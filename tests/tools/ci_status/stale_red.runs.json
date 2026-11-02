@@ -1,0 +1,10 @@
+[
+ {
+  "conclusion": "failure",
+  "databaseId": 109,
+  "event": "push",
+  "headSha": "1111111111111111111111111111111111111111",
+  "status": "completed",
+  "url": "https://github.com/skreamz/WidgetBox/actions/runs/109"
+ }
+]

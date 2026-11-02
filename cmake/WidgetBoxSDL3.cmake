@@ -40,6 +40,13 @@ if(NOT WB_SDL3_TARGET)
     set(SDL_TEST_LIBRARY OFF)
     set(SDL_TESTS OFF)
     set(SDL_EXAMPLES OFF)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+      # With GLES on, SDL's offscreen driver gets an EGL GL_CreateContext and every window that
+      # names no graphics flag is created SDL_WINDOW_OPENGL, which fails on macOS (no libEGL):
+      # "Could not initialize OpenGL / GLES library". WidgetBox renders through SDL_GPU; Cocoa
+      # keeps CGL. iOS has CMAKE_SYSTEM_NAME iOS, so it is untouched.
+      set(SDL_OPENGLES OFF)
+    endif()
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     # Installing needs SDL3 in the default build and installed next to WidgetBox, so it is
     # excluded from the build only when nothing is installed.

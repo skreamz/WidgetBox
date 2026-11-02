@@ -19,6 +19,13 @@
 #           launches Settings (the app is suspended: "lifecycle=DidEnterBackground suspended=1"),
 #           then relaunches the app ("frame-after-resume"), then terminates it.
 #
+# WB_IOS_SMOKE_HEADLESS=1 launches the apps with WIDGETBOX_APP_HEADLESS=1 (SIMCTL_CHILD_ passes it
+# into the simulator): the App's headless mode, which runs the UIKit window, layout, painting into
+# draw data and the lifecycle but creates no renderer. CI sets it because the hosted runner's
+# simulator has no GPU that SDL_GPU Metal accepts ("Device does not meet the hardware requirements
+# for SDL_GPU Metal"). Every marker below is printed in headless mode too. The default is GPU
+# rendering; Metal rendering on iOS is then not verified by CI (the manual checklist has not been run yet).
+#
 # Tap, keyboard, rotation, Back and the long-press dock drag have no simctl driver: they are
 # manual on iOS (see the mobile guide). Environment: WB_SMOKE_WORKDIR (default: a new temporary
 # directory; holds app.log, stream.log and bootstatus.log).
@@ -190,8 +197,16 @@ STREAM_PID=$!
 # --- Launch ------------------------------------------------------------------------------------
 : >"$LOG"
 args=()
+HEADLESS=${WB_IOS_SMOKE_HEADLESS:-0}
+launch_env=()
+if [[ $HEADLESS == 1 ]]; then
+    say "headless mode (WIDGETBOX_APP_HEADLESS=1): no Metal renderer, window, layout and lifecycle only"
+    launch_env=(SIMCTL_CHILD_WIDGETBOX_APP_HEADLESS=1)
+else
+    say "GPU mode (set WB_IOS_SMOKE_HEADLESS=1 for a simulator without SDL_GPU Metal)"
+fi
 [[ $MODE == smoke ]] && args+=(--wb-smoke-continuous)
-xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" ${args[@]+"${args[@]}"} >"$LOG" 2>&1 &
+env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" ${args[@]+"${args[@]}"} >"$LOG" 2>&1 &
 LAUNCH_PID=$!
 
 if [[ $MODE == hello ]]; then
@@ -216,7 +231,11 @@ REQUIRE_LAUNCHER=0
 wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
 
 # The app to the front again: it keeps its process (and its console), and draws a frame.
-simctl launch "$UDID" "$BUNDLE" >/dev/null
+# (A subshell keeps the variable off the Settings launch above and every other simctl call.)
+(
+    [[ $HEADLESS != 1 ]] || export SIMCTL_CHILD_WIDGETBOX_APP_HEADLESS=1
+    simctl launch "$UDID" "$BUNDLE" >/dev/null
+)
 wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
 
 simctl terminate "$UDID" "$BUNDLE"

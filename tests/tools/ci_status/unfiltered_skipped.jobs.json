@@ -1,0 +1,29 @@
+{
+ "jobs": [
+  {
+   "conclusion": "skipped",
+   "name": "linux-gcc16",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "success",
+   "name": "linux-clang23",
+   "status": "completed",
+   "steps": [
+    {
+     "conclusion": "success",
+     "name": "Set up job",
+     "number": 1,
+     "status": "completed"
+    },
+    {
+     "conclusion": "success",
+     "name": "Build and test",
+     "number": 2,
+     "status": "completed"
+    }
+   ]
+  }
+ ]
+}

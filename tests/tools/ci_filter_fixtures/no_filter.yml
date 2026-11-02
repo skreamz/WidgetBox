@@ -1,0 +1,9 @@
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        default: all
+
+jobs:
+  linux-tsan:
+    runs-on: x

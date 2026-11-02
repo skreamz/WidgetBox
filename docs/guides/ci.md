@@ -1,0 +1,70 @@
+# Continuous integration
+
+`.github/workflows/ci.yml` runs 12 jobs on every push to `main` and every pull request. Each job calls `tools/ci/run.cmake`, which holds the job's exact configure, build and test commands, so any job that can run on your machine runs the same way locally.
+
+## The jobs and what each proves
+
+| Job | Proves |
+|---|---|
+| `linux-gcc16` | Builds and tests with GCC 16.2 (the current compiler), from the official GCC image. |
+| `linux-clang23` | Builds and tests with Clang 23, and the committed shader bytecode matches the GLSL sources. |
+| `linux-min-gcc15` | Builds and tests with GCC 15, the README's minimum. |
+| `linux-min-clang20` | Builds and tests with Clang 20, the README's minimum. |
+| `linux-lavapipe` | The GPU tests and the embedded example run on Mesa's software Vulkan driver with the validation layers, against the system SDL3, FreeType and HarfBuzz. CI only: there is no software Vulkan device in the default local run. |
+| `linux-nocode` | The toolkit without parts of it: `-DWIDGETBOX_CODE=OFF` with SDL3 and the examples, then `widgetbox::code` with `-DWIDGETBOX_TEXT=OFF`, through the consumer-install check. |
+| `linux-tsan` | The test suite under ThreadSanitizer. |
+| `windows-msvc` | Visual Studio 2026 (MSVC, multi-config). CI only. |
+| `windows-mingw` | MSYS2 UCRT64 GCC, which exercises `-mbig-obj`. |
+| `macos-appleclang` | Apple Clang and Apple's libc++, plus `metal -c` over the committed `.msl` shaders. CI only. |
+| `android` | NDK r30 builds the library and both app `.so` files (arm64-v8a), Gradle builds the APKs (x86_64), and `tools/mobile/android_smoke.sh` runs the hello world, the smoke app and the Vulkan smoke app (mode vulkan) on an emulator the job starts and kills itself. The runner's Android emulator is CI only (locally the same job uses the isolated `widgetbox-test` AVD on port 5580). |
+| `ios` | Xcode builds both apps for the simulator, and `tools/mobile/ios_smoke.sh` runs them headless on a simulator device it creates and deletes. CI only. Headless because the hosted runner's simulator has no GPU that SDL_GPU Metal accepts, so Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. |
+
+Pull requests and pushes run all 12. A manual run (`workflow_dispatch`) takes a `jobs` input, a comma-separated list of job ids with no spaces, or `all`; jobs not named show as skipped.
+
+## Reproducing a job locally
+
+```
+cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake
+```
+
+`JOB` is one of `default`, `shaders`, `lavapipe`, `tsan`, `nocode`, `msvc`, `macos`, `libcxx`, `android`, `ios`; the build goes to `build-ci-<JOB>` unless `BUILD_DIR` says otherwise. Every command is echoed, and the first failure stops the job. Run jobs one at a time, and never run `android` next to anything else.
+
+- Non-GPU `ctest` runs on Linux unset `DISPLAY` and `WAYLAND_DISPLAY`, as on the runners, so a test that secretly needs a display fails locally too.
+- `JOB=libcxx` builds with Clang and libc++ (`-stdlib=libc++`): the local stand-in for the `macos-appleclang` job. It exists only locally.
+- A machine that has system Vulkan headers hides the failures of one that has not. To build the way a bare runner does: `cmake -S . -B build-fetched-vk -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Vulkan=ON -DCMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON -DWIDGETBOX_BUILD_EXAMPLES=OFF`, then `cmake --build build-fetched-vk` and `ctest --test-dir build-fetched-vk -L consumer --no-tests=error`.
+- Always confirm the build exits 0 before `ctest`, and pass `--no-tests=error`: ctest never reconfigures, and `-R` with no match exits 0.
+
+## The stage-end rule
+
+After a stage's `git push origin main` (without `[skip ci]`), read the run it started:
+
+```
+cmake -DWAIT=ON -P tools/ci/main_status.cmake
+```
+
+The script reads the latest `main` push run of the `ci` workflow with `gh` (it needs `gh` installed and authenticated), prints one line per job (`<name>: <conclusion> [<first failed step>]`) and a verdict. With `-DWAIT=ON` it polls every 60 seconds (at most 120 polls) until the run completes, and also waits for a run for `origin/main` to appear right after a push.
+
+| Exit | Verdict | Meaning |
+|---|---|---|
+| 0 | `GREEN` | completed, every job succeeded, the run is for `origin/main` |
+| 1 | `RED` | a job failed, was cancelled or skipped (`CANCELLED/SKIPPED`), or no job ran (`NOTHING RAN`: zero jobs, or all filtered out) |
+| 2 | `PENDING` | queued or in progress |
+| 3 | `NOT STARTED` | failed jobs with no steps: billing or runner capacity, not code (cancelled or skipped jobs are not this) |
+| 4 | `STALE` | the latest run is not for `origin/main`; the line says how that run ended (`was RED`, `was GREEN`), so treat `was RED` as an open item |
+| 5 | `UNAVAILABLE` | `gh` missing or not authenticated, `git fetch origin main` failed (so `origin/main` may be behind), or git cannot resolve `origin/main` |
+
+A push with `[skip ci]` in its message creates no run, so between filtered rounds the default mode reports `STALE` by design, and that is not an open item. A round's dispatched run is read by id:
+
+```
+cmake -DWAIT=ON -DRUN=<id> -P tools/ci/main_status.cmake
+```
+
+Jobs the filter skipped print as `skipped (filtered)` and do not count; the verdict names the jobs that ran (`GREEN (filtered: windows-msvc)`) and never stands for the whole matrix. Only a full GREEN run ends a CI repair.
+
+Report the verdict and the per-job lines to the user. Treat `RED`, `NOT STARTED` and, outside rounds, `STALE` as an open item for the next stage: its first task fixes it, or the user explicitly defers it.
+
+`tests/tools/check_main_status.cmake` runs the script against recorded `gh` output in `tests/tools/ci_status/` (ctest `widgetbox_ci_main_status`, no network).
+
+## Billing and minutes
+
+The repository is private, so every job is billed. A full run of all 12 jobs costs roughly 650-700 billed minutes: about 168 Linux minutes, the two Windows jobs at 2x (MSYS2 around 36 minutes, so about 72 billed) and the two macOS jobs at 10x. If a payment fails or the spending limit is reached, GitHub marks the jobs failed without starting a single step; the script reports that as `NOT STARTED`. Check the account's billing page and spending limit, then re-run. Filtered rounds (`-f jobs=...`) and `[skip ci]` pushes exist to spend minutes only on the jobs being fixed.

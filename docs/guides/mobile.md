@@ -7,7 +7,7 @@ Requirements:
 - **Android:** an Android SDK with NDK `30.0.16248370` (r30, the only NDK verified), platform `android-36` and build-tools `36.0.0`, JDK 17, Ninja, CMake 3.28 or later on `PATH` (for `fetchSdl`), and CMake 3.30 or later as `cmake.dir` (for the native build). The app targets SDK 36 and Android 8.0 (API 26) and later, on devices with Vulkan 1.0.3.
 - **iOS:** macOS with Xcode (CI uses the `macos-26` runner's Xcode) and CMake 3.30 or later. The app targets iOS 15.0 and later, on iPhone and iPad.
 
-Android is verified on an API 33 emulator; iOS is built and run only by CI and is not yet verified.
+Android is verified on an API 33 emulator. iOS is built and run only by CI, which runs the apps headless (no renderer) because the runner's simulator has no GPU that SDL_GPU Metal accepts; Metal rendering on iOS is not verified by CI; the manual checklist (section 10) has not been run yet.
 
 ## 1. Entry point
 
@@ -254,6 +254,7 @@ tools/mobile/ios_smoke.sh <path>/widgetbox_mobile_smoke.app org.widgetbox.mobile
 ```
 
 - The script creates its own simulator device `widgetbox-test` (the newest iOS runtime and the newest iPhone) and deletes that device, by UDID, on exit. It never shuts down, erases or deletes another simulator.
+- `WB_IOS_SMOKE_HEADLESS=1` launches the apps with `WIDGETBOX_APP_HEADLESS=1` (the App's headless mode: window, layout, painting into draw data and the lifecycle, no renderer). The `ios` CI job sets it, because the runner's simulator fails with "Device does not meet the hardware requirements for SDL_GPU Metal". Without it the script runs the apps with GPU rendering. CI therefore proves the iOS build, bundle, install, launch, layout, the code module's painting, suspend and resume; Metal rendering on iOS is not verified by CI; the manual checklist (section 10) has not been run yet.
 - `smoke` checks frames, `dock-ready`, `textedit-ready` and `code-ready`, then backgrounds the app by launching Settings (`lifecycle=DidEnterBackground suspended=1`), then relaunches it and checks the first frame after resume.
 
 ## 10. Manual iOS checklist

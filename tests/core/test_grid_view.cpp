@@ -49,6 +49,7 @@ struct Fixture {
 
     explicit Fixture(std::size_t cells = 1000, bool icons = false)
         : model(std::make_shared<CellModel>(cells, icons)) {
+        ctx.setAppleModifiers(false);  // Primary is Ctrl here on every platform (Cmd on Apple by default)
         grid.setModel(model);
         ctx.update(0);
     }

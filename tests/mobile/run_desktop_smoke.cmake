@@ -1,6 +1,7 @@
 # Runs the mobile smoke app on the desktop, headless under the offscreen video driver, for a few
 # continuous frames. cmake -DAPP=<widgetbox_mobile_smoke> -P run_desktop_smoke.cmake
 # Passes only with exit code 0 and the final marker, so a crash after the marker still fails.
+cmake_minimum_required(VERSION 3.30)
 if(NOT APP)
   message(FATAL_ERROR "usage: cmake -DAPP=<widgetbox_mobile_smoke> -P run_desktop_smoke.cmake")
 endif()

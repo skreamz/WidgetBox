@@ -1,6 +1,7 @@
 # Checks wb_add_app's BUNDLE_ID derivation and validation and its VERSION handling, without
 # configuring a project: cmake -DMODULE=<WidgetBoxApp.cmake> -P check_bundle_id.cmake
 # A case that must be a FATAL_ERROR runs in a child cmake -P (this file with -DCHILD_ID=<id>).
+cmake_minimum_required(VERSION 3.30)
 if(NOT MODULE)
   message(FATAL_ERROR "usage: cmake -DMODULE=<WidgetBoxApp.cmake> -P check_bundle_id.cmake")
 endif()

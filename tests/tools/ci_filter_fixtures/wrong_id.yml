@@ -1,0 +1,10 @@
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        default: all
+
+jobs:
+  linux-tsan:
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-gcc16,')
+    runs-on: x

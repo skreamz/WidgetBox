@@ -45,6 +45,33 @@ endif()
 doctest_discover_tests(widgetbox_core_tests)
 # Backstop: the whole suite as one ctest entry, so a case discovery misses still runs.
 add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
+# Lint: ci.yml's workflow_dispatch job filter (every job carries the same if: line).
+add_test(NAME widgetbox_ci_workflow_filter COMMAND ${CMAKE_COMMAND}
+  -DWORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
+# tools/ci/main_status.cmake against recorded gh output (exit codes and verdicts; no network).
+add_test(NAME widgetbox_ci_main_status COMMAND ${CMAKE_COMMAND}
+  -DSCRIPT=${PROJECT_SOURCE_DIR}/tools/ci/main_status.cmake
+  -DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_status
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_main_status.cmake)
+# Lint: every .cmake script under tests/ and tools/ pins its policies (cmake_minimum_required first).
+add_test(NAME widgetbox_cmake_scripts_pin_policies COMMAND ${CMAKE_COMMAND}
+  -DROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_script_policies.cmake)
+# RED cases of the lint: each fixture must be rejected, naming the offender (PASS_REGULAR_EXPRESSION
+# replaces the exit-code check, so these pass only when the message matches).
+foreach(_wb_case IN ITEMS
+    "wrong_id|job linux-tsan: 0 filter if: lines naming ',linux-tsan,'"
+    "no_filter|job linux-tsan: 0 filter if: lines naming ',linux-tsan,'"
+    "unclassified|cannot classify line under jobs:.*Odd.Job")
+  string(REPLACE "|" ";" _wb_parts "${_wb_case}")
+  list(GET _wb_parts 0 _wb_name)
+  list(GET _wb_parts 1 _wb_re)
+  add_test(NAME widgetbox_ci_workflow_filter_rejects_${_wb_name} COMMAND ${CMAKE_COMMAND}
+    -DWORKFLOW=${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_filter_fixtures/${_wb_name}.yml -DEXPECT_ALL_JOBS=OFF
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
+  set_tests_properties(widgetbox_ci_workflow_filter_rejects_${_wb_name} PROPERTIES
+    PASS_REGULAR_EXPRESSION "${_wb_re}")
+endforeach()
 
 # Allocation counting: alloc_counter.cpp replaces the global operator new/delete for this
 # executable only, so each case can prove a steady-state frame allocates nothing.
@@ -154,6 +181,9 @@ if(TARGET widgetbox_text)
     -DWIDGETBOX_SOURCE_DIR=${PROJECT_SOURCE_DIR}
     -DGENERATOR=${CMAKE_GENERATOR}
     -DCXX_COMPILER=${CMAKE_CXX_COMPILER})
+  if(WB_VULKAN_HEADERS_FETCHED)  # offline consumers resolve the headers the way this build did
+    list(APPEND _wb_consumer_args -DVULKAN_HEADERS_SRC=${widgetbox_vulkan_headers_SOURCE_DIR})
+  endif()
   add_test(NAME widgetbox_consumer_reuses_freetype_and_harfbuzz
     COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHAS_HARFBUZZ=ON
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-both -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
@@ -341,6 +371,9 @@ if(TARGET widgetbox_sdl3)
     -DWIDGETBOX_SOURCE_DIR=${PROJECT_SOURCE_DIR}
     -DGENERATOR=${CMAKE_GENERATOR}
     -DCXX_COMPILER=${CMAKE_CXX_COMPILER})
+  if(WB_VULKAN_HEADERS_FETCHED)  # offline consumers resolve the headers the way this build did
+    list(APPEND _wb_sdl3_consumer_args -DVULKAN_HEADERS_SRC=${widgetbox_vulkan_headers_SOURCE_DIR})
+  endif()
   add_test(NAME widgetbox_consumer_reuses_sdl3
     COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args}
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3 -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
@@ -358,11 +391,16 @@ if(WIDGETBOX_INSTALL AND TARGET widgetbox_sdl3)
   # Installs this build tree into a staged prefix, then builds and runs a find_package consumer
   # against it. Nothing is downloaded. TIMEOUT: the consumer build is a full C++ compile and link.
   # CXX_FLAGS, EXE_LINKER_FLAGS: the consumer is built like the libraries it links (sanitizer builds).
+  set(_wb_install_vulkan_args "")
+  if(WB_VULKAN_HEADERS_FETCHED)  # the consumer gets the headers this build fetched (none on the host)
+    set(_wb_install_vulkan_args -DVULKAN_HEADERS_INCLUDE=${widgetbox_vulkan_headers_SOURCE_DIR}/include)
+  endif()
   add_test(NAME widgetbox_consumer_find_package
     COMMAND ${CMAKE_COMMAND} -DBIN=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
       -DSTAGE=${CMAKE_CURRENT_BINARY_DIR}/install-stage
       -DGENERATOR=${CMAKE_GENERATOR} -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
       "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}" "-DEXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+      ${_wb_install_vulkan_args}
       -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/consumer_install
       -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_install/check.cmake)
   set_tests_properties(widgetbox_consumer_find_package PROPERTIES LABELS consumer TIMEOUT 1800
