@@ -11,6 +11,12 @@ function(wb_set_warnings target)
         -Wshorten-64-to-32 -Wimplicit-int-conversion -Wimplicit-float-conversion
         -Wimplicit-int-float-conversion -Wsign-compare -Wshadow -Wshadow-uncaptured-local)
     endif()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      # Proxy for MSVC /W4 C4458: GCC's -Wshadow reports a local that hides a member of the class
+      # or of a base (Clang's does not). Neither reports one hiding a member of an enclosing
+      # class from a nested class, which MSVC also does.
+      target_compile_options(${target} PRIVATE -Wshadow)
+    endif()
     if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
       target_compile_options(${target} PRIVATE -Wa,-mbig-obj)
     endif()
