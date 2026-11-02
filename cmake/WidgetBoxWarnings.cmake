@@ -1,6 +1,11 @@
 function(wb_set_warnings target)
   if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /WX /permissive- /utf-8)
+    # Headers included with angle brackets (the standard library, SDL, vendored libraries) are
+    # external and warning-free, as system headers are under GCC and Clang. Without this, /W4
+    # reports conversions inside std templates, e.g. <optional> when an int is assigned to a
+    # std::optional<float> such as LayoutParams::preferred.w.
+    target_compile_options(${target} PRIVATE /W4 /WX /permissive- /utf-8
+      /external:anglebrackets /external:W0)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
