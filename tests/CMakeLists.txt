@@ -49,6 +49,11 @@ add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 add_test(NAME widgetbox_ci_workflow_filter COMMAND ${CMAKE_COMMAND}
   -DWORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml
   -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
+# tools/ci/main_status.cmake against recorded gh output (exit codes and verdicts; no network).
+add_test(NAME widgetbox_ci_main_status COMMAND ${CMAKE_COMMAND}
+  -DSCRIPT=${PROJECT_SOURCE_DIR}/tools/ci/main_status.cmake
+  -DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_status
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_main_status.cmake)
 # Lint: every .cmake script under tests/ and tools/ pins its policies (cmake_minimum_required first).
 add_test(NAME widgetbox_cmake_scripts_pin_policies COMMAND ${CMAKE_COMMAND}
   -DROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_script_policies.cmake)

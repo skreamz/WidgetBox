@@ -659,7 +659,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - Apple Clang 17
 - Android NDK r30 (Clang 21)
 
-CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is verified only by hand.
+CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is verified only by hand. Each job and what it proves, how to reproduce one locally, and how to read the status of `main`'s latest run (`cmake -DWAIT=ON -P tools/ci/main_status.cmake`) are in [docs/guides/ci.md](docs/guides/ci.md).
 
 ## Third-party notices
 

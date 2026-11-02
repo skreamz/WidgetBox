@@ -1,0 +1,76 @@
+{
+ "jobs": [
+  {
+   "conclusion": "skipped",
+   "name": "linux-gcc16",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "linux-clang23",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "linux-min-gcc15",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "linux-min-clang20",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "linux-lavapipe",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "linux-nocode",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "linux-tsan",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "windows-msvc",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "windows-mingw",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "macos-appleclang",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "android",
+   "status": "completed",
+   "steps": []
+  },
+  {
+   "conclusion": "skipped",
+   "name": "ios",
+   "status": "completed",
+   "steps": []
+  }
+ ]
+}
