@@ -49,6 +49,21 @@ add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 add_test(NAME widgetbox_ci_workflow_filter COMMAND ${CMAKE_COMMAND}
   -DWORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml
   -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
+# RED cases of the lint: each fixture must be rejected, naming the offender (PASS_REGULAR_EXPRESSION
+# replaces the exit-code check, so these pass only when the message matches).
+foreach(_wb_case IN ITEMS
+    "wrong_id|job linux-tsan: 0 filter if: lines naming ',linux-tsan,'"
+    "no_filter|job linux-tsan: 0 filter if: lines naming ',linux-tsan,'"
+    "unclassified|cannot classify line under jobs:.*Odd.Job")
+  string(REPLACE "|" ";" _wb_parts "${_wb_case}")
+  list(GET _wb_parts 0 _wb_name)
+  list(GET _wb_parts 1 _wb_re)
+  add_test(NAME widgetbox_ci_workflow_filter_rejects_${_wb_name} COMMAND ${CMAKE_COMMAND}
+    -DWORKFLOW=${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_filter_fixtures/${_wb_name}.yml -DEXPECT_ALL_JOBS=OFF
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
+  set_tests_properties(widgetbox_ci_workflow_filter_rejects_${_wb_name} PROPERTIES
+    PASS_REGULAR_EXPRESSION "${_wb_re}")
+endforeach()
 
 # Allocation counting: alloc_counter.cpp replaces the global operator new/delete for this
 # executable only, so each case can prove a steady-state frame allocates nothing.

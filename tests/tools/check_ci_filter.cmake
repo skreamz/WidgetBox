@@ -3,14 +3,22 @@ cmake_minimum_required(VERSION 3.30)
 #   -DWORKFLOW=<ci.yml>
 # - the on: block has workflow_dispatch: with an input jobs whose default is all,
 # - the job ids are exactly the 12 expected names,
-# - each job's block holds exactly one line equal to the filter expression (4-space indent).
+# - each job's block holds exactly one line equal to the filter expression (4-space indent),
+#   built from the job's own id (github.job is null in a job-level if:, so each id is spelled out),
+# - every 2-space key under jobs: is a job id (GitHub's id characters, optional trailing comment).
+#   -DEXPECT_ALL_JOBS=OFF skips the 12-name check (the RED fixtures hold one job each).
 if(NOT WORKFLOW OR NOT EXISTS "${WORKFLOW}")
   message(FATAL_ERROR "check_ci_filter: -DWORKFLOW=<ci.yml> missing or not a file: '${WORKFLOW}'")
 endif()
 
 set(_expected_jobs linux-gcc16 linux-clang23 linux-min-gcc15 linux-min-clang20 linux-lavapipe
   linux-nocode linux-tsan windows-msvc windows-mingw macos-appleclang android ios)
-set(_filter "    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))")
+function(_wb_filter_for id out)
+  set(${out} "    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',${id},')" PARENT_SCOPE)
+endfunction()
+if(NOT DEFINED EXPECT_ALL_JOBS)
+  set(EXPECT_ALL_JOBS ON)
+endif()
 
 file(READ "${WORKFLOW}" _text)
 # Keep ';' and brackets from splitting or mangling list elements.
@@ -18,7 +26,6 @@ string(REPLACE ";" "<SC>" _text "${_text}")
 string(REPLACE "[" "<LB>" _text "${_text}")
 string(REPLACE "]" "<RB>" _text "${_text}")
 string(REPLACE "\n" ";" _lines "${_text}")
-string(REPLACE "<SC>" ";" _filter_cmp "${_filter}")
 
 set(_offenders "")
 set(_section "")        # top-level key being read: on, jobs, other
@@ -65,11 +72,17 @@ foreach(_line IN LISTS _lines)
       set(_have_default TRUE)
     endif()
   elseif(_section STREQUAL "jobs")
-    if(_line MATCHES "^  ([a-z0-9-]+):$")
+    if(_line MATCHES "^[ ]*(#.*)?$")
+      # blank or comment
+    elseif(_line MATCHES "^  ([A-Za-z_][A-Za-z0-9_-]*):[ ]*(#.*)?$")
       set(_job "${CMAKE_MATCH_1}")
       list(APPEND _found_jobs "${_job}")
       set(_count_${_job} 0)
-    elseif(_job AND _line STREQUAL _filter_cmp)
+      _wb_filter_for("${_job}" _want_${_job})
+    elseif(_line MATCHES "^  [^ ]")
+      string(APPEND _offenders "cannot classify line under jobs: ${_line}\n")
+      set(_job "")
+    elseif(_job AND _line STREQUAL _want_${_job})
       math(EXPR _count_${_job} "${_count_${_job}} + 1")
     endif()
   endif()
@@ -80,16 +93,18 @@ if(NOT _have_dispatch)
 elseif(NOT _have_default)
   string(APPEND _offenders "on: workflow_dispatch: inputs: jobs: has no 'default: all'\n")
 endif()
-foreach(_j IN LISTS _expected_jobs)
-  if(NOT _j IN_LIST _found_jobs)
-    string(APPEND _offenders "job missing: ${_j}\n")
-  endif()
-endforeach()
+if(EXPECT_ALL_JOBS)
+  foreach(_j IN LISTS _expected_jobs)
+    if(NOT _j IN_LIST _found_jobs)
+      string(APPEND _offenders "job missing: ${_j}\n")
+    endif()
+  endforeach()
+endif()
 foreach(_j IN LISTS _found_jobs)
-  if(NOT _j IN_LIST _expected_jobs)
+  if(EXPECT_ALL_JOBS AND NOT _j IN_LIST _expected_jobs)
     string(APPEND _offenders "unexpected job: ${_j}\n")
   elseif(NOT _count_${_j} EQUAL 1)
-    string(APPEND _offenders "job ${_j}: ${_count_${_j}} filter if: lines, expected exactly 1\n")
+    string(APPEND _offenders "job ${_j}: ${_count_${_j}} filter if: lines naming ',${_j},', expected exactly 1\n")
   endif()
 endforeach()
 

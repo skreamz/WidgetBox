@@ -7,8 +7,10 @@
 # both emulator smoke runs on an isolated local emulator). Everything else is marked
 # "verified on first push" below.
 name: ci
-# Manual rounds: gh workflow run ci --ref main -f jobs=<comma-separated job ids|all> (no spaces).
-# Only the main session dispatches; no ci/* branch is ever pushed.
+# Manual rounds: gh workflow run ci --ref main -f jobs=<comma-separated job ids|all>
+# (no spaces after the commas; a list that matches no job runs no job). Only the main session
+# dispatches; no ci/* branch is ever pushed. Each job's if: spells out its own id (github.job is
+# null in a job-level if:), and tests/tools/check_ci_filter.cmake lints that.
 # Pushes to main, plus every pull request (pushes to PR branches would otherwise run twice), plus
 # the manual trigger above.
 on:
@@ -26,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch-' || '' }}${{ github.ref }}
   # Superseded runs are cancelled, except on main, where every commit keeps its result.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -44,7 +46,7 @@ jobs:
   # GCC 16.2 from the official image (Ubuntu 26.04's g++-16 is a pre-release snapshot).
   # The container's apt step is verified on first push.
   linux-gcc16:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-gcc16,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     container:
@@ -65,7 +67,7 @@ jobs:
 
   # Clang 23 plus the check that the committed shader bytecode matches the GLSL sources.
   linux-clang23:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-clang23,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -91,7 +93,7 @@ jobs:
 
   # The README's minimum GCC, preinstalled on the runner. Verified on first push.
   linux-min-gcc15:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-min-gcc15,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -107,7 +109,7 @@ jobs:
 
   # The README's minimum Clang, preinstalled on the runner. Verified on first push.
   linux-min-clang20:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-min-clang20,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -124,7 +126,7 @@ jobs:
   # GPU tests and the embedded example on Mesa's software Vulkan driver, with validation layers,
   # against the system SDL3, FreeType and HarfBuzz. Lavapipe itself is verified on first push.
   linux-lavapipe:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-lavapipe,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -154,7 +156,7 @@ jobs:
   # with SDL3 and the examples, then widgetbox::code with -DWIDGETBOX_TEXT=OFF through the
   # consumer-install check. Verified on first push.
   linux-nocode:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-nocode,')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -169,7 +171,7 @@ jobs:
         run: cmake -DJOB=nocode -DCC=clang-20 -DCXX=clang++-20 -P tools/ci/run.cmake
 
   linux-tsan:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-tsan,')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -196,7 +198,7 @@ jobs:
   # Visual Studio 2026 (multi-config: the driver builds and tests --config/-C Release).
   # Verified on first push.
   windows-msvc:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',windows-msvc,')
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
     steps:
@@ -209,7 +211,7 @@ jobs:
   # MSYS2 UCRT64 GCC (exercises -mbig-obj). git is for the doctest fetch: the MSYS2 shell does not
   # see the runner's git. Verified on first push.
   windows-mingw:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',windows-mingw,')
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     defaults:
@@ -233,7 +235,7 @@ jobs:
 
   # Apple Clang, plus metal -c over the committed .msl shaders. Verified on first push.
   macos-appleclang:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',macos-appleclang,')
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -250,7 +252,7 @@ jobs:
   # any it did not start). Verified on first push: the KVM and sdkmanager steps, JAVA_HOME_17_X64
   # on ubuntu-26.04, and the emulator on the runner.
   android:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',android,')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -323,7 +325,7 @@ jobs:
   # iOS: Xcode builds both apps for the simulator (arm64), and tools/mobile/ios_smoke.sh runs them
   # on a simulator device it creates and deletes itself. The whole job is verified on first push.
   ios:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), format(',{0},', github.job))
+    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',ios,')
     runs-on: macos-26
     timeout-minutes: 90
     steps:
