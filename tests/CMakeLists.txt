@@ -45,6 +45,10 @@ endif()
 doctest_discover_tests(widgetbox_core_tests)
 # Backstop: the whole suite as one ctest entry, so a case discovery misses still runs.
 add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
+# Lint: ci.yml's workflow_dispatch job filter (every job carries the same if: line).
+add_test(NAME widgetbox_ci_workflow_filter COMMAND ${CMAKE_COMMAND}
+  -DWORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
 
 # Allocation counting: alloc_counter.cpp replaces the global operator new/delete for this
 # executable only, so each case can prove a steady-state frame allocates nothing.
