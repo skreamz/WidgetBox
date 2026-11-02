@@ -29,7 +29,9 @@ TEST_CASE("a draining bar and a counting counter allocate nothing per frame") {
         ctx.update(1.0 / 60);
         return ctx.paintWindow(win).vertices.size();
     };
-    for (int i = 0; i < 30; ++i) step();
+    // One whole cycle (six targets, a heal at frame 50) before measuring, so every buffer has
+    // reached the size the measured frames need whatever a library's growth factor.
+    for (int i = 0; i < 60; ++i) step();
     const std::size_t before = wb::test::allocations();
     int counted = 0, drained = 0;
     std::int64_t last = counter.displayedValue();
