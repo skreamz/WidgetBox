@@ -29,7 +29,7 @@ struct OffscreenVideo {
 // children first, then the folder. SDL_GetPathInfo follows symbolic links, so this would recurse
 // through one; the tests create none.
 void removeTree(const std::string& path) {
-  SDL_PathInfo info;
+  SDL_PathInfo info{};
   if (!SDL_GetPathInfo(path.c_str(), &info)) return;
   if (info.type == SDL_PATHTYPE_DIRECTORY) {
     std::vector<std::string> children;
@@ -57,7 +57,7 @@ public:
     SDL_Time now = 0;
     SDL_GetCurrentTime(&now);
     path_ = b + "/wb_fs_test_" + std::to_string(now) + "_" + std::to_string(SDL_GetTicksNS());
-    SDL_PathInfo existing;
+    SDL_PathInfo existing{};
     REQUIRE_FALSE(SDL_GetPathInfo(path_.c_str(), &existing));
     REQUIRE(SDL_CreateDirectory(path_.c_str()));
   }
@@ -125,7 +125,7 @@ TEST_CASE("the SDL file system lists files and folders with sizes and times") {
   CHECK(file->size == 3);
   CHECK_FALSE(file->hidden);
   REQUIRE(file->modified.has_value());
-  SDL_PathInfo info;
+  SDL_PathInfo info{};
   REQUIRE(SDL_GetPathInfo((tmp / "abc.txt").c_str(), &info));
   CHECK(*file->modified == floorSeconds(info.modify_time));
   const auto* sub = findEntry(listing, "sub");
