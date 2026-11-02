@@ -2,6 +2,7 @@
 // that keeps the matches, Next and Previous, Replace and Replace All.
 #include <algorithm>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>

@@ -53,8 +53,8 @@ inline constexpr bool mapped = std::is_same_v<M, bool> || std::is_same_v<M, Colo
 template <class I>
 std::int64_t toInt(I v) {
     if constexpr (std::is_unsigned_v<I> && sizeof(I) >= sizeof(std::int64_t)) {
-        constexpr auto top = static_cast<I>(std::numeric_limits<std::int64_t>::max());
-        if (v > top) return std::numeric_limits<std::int64_t>::max();
+        constexpr auto top = static_cast<I>((std::numeric_limits<std::int64_t>::max)());
+        if (v > top) return (std::numeric_limits<std::int64_t>::max)();
     }
     return static_cast<std::int64_t>(v);
 }
@@ -112,12 +112,12 @@ template <class I>
 I saturate(std::int64_t v) {
     using L = std::numeric_limits<I>;
     if constexpr (std::is_unsigned_v<I>) {
-        if (v < 0) return L::min();
+        if (v < 0) return (L::min)();
     } else if constexpr (sizeof(I) < sizeof(std::int64_t)) {
-        if (v < static_cast<std::int64_t>(L::min())) return L::min();
+        if (v < static_cast<std::int64_t>((L::min)())) return (L::min)();
     }
     if constexpr (sizeof(I) < sizeof(std::int64_t)) {
-        if (v > static_cast<std::int64_t>(L::max())) return L::max();
+        if (v > static_cast<std::int64_t>((L::max)())) return (L::max)();
     }
     return static_cast<I>(v);
 }

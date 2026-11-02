@@ -2,10 +2,12 @@
 #
 #   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake
 #
-# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, android, ios (see
-# .github/workflows/ci.yml for which runner uses which). BUILD_DIR defaults to build-ci-<JOB>; a
+# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios (see
+# .github/workflows/ci.yml for which runner uses which; libcxx is local only). BUILD_DIR defaults to build-ci-<JOB>; a
 # relative BUILD_DIR resolves against the repository root. CC/CXX select the compilers for the
 # Ninja jobs. Every command is echoed before it runs, and the first non-zero exit stops the job.
+# libcxx is the local stand-in for the macos job: the default build with clang and libc++
+# (CC/CXX default to clang/clang++).
 # Non-GPU ctest runs on Linux unset DISPLAY and WAYLAND_DISPLAY, as on the runners.
 #
 # The nocode job builds the toolkit twice without parts of it: -DWIDGETBOX_CODE=OFF with SDL3 and
@@ -82,6 +84,15 @@ set(_ctest_default -LE gpu --output-on-failure --no-tests=error -j 4)
 
 if(JOB STREQUAL "default" OR JOB STREQUAL "macos")
   set(_configure ${_release} ${_compilers})
+elseif(JOB STREQUAL "libcxx")
+  if(NOT CC)
+    set(CC clang)
+  endif()
+  if(NOT CXX)
+    set(CXX clang++)
+  endif()
+  set(_configure ${_release} -DCMAKE_C_COMPILER=${CC} -DCMAKE_CXX_COMPILER=${CXX}
+    -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++)
 elseif(JOB STREQUAL "shaders")
   set(_configure ${_release} -DWIDGETBOX_CHECK_SHADERS=ON ${_compilers})
 elseif(JOB STREQUAL "lavapipe")
@@ -103,7 +114,7 @@ elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
     message(FATAL_ERROR "[ci:${JOB}] CC/CXX are not used: the ${JOB} job uses the platform toolchain")
   endif()
 else()
-  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, android, ios)")
+  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios)")
 endif()
 
 set(_mobile_apps widgetbox_hello_world widgetbox_mobile_smoke)
