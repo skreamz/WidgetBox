@@ -32,7 +32,9 @@
 # 12+ for a root activity); both outcomes pass.
 #
 # Environment: ANDROID_SDK_ROOT (default $HOME/Android/Sdk), WB_SMOKE_WORKDIR (default: a new
-# temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only).
+# temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only). The script
+# sets ANDROID_AVD_HOME=$HOME/.android/avd itself, so avdmanager and the emulator use the same
+# directory as the lock and the .ini check below, whatever the runner image exports.
 set -euo pipefail
 
 usage() { echo "usage: $0 <apk> <package> hello|smoke|vulkan" >&2; exit 2; }
@@ -44,6 +46,7 @@ MODE=$3
 [[ -f $APK ]] || { echo "android smoke: no such APK: $APK" >&2; exit 2; }
 
 export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
+export ANDROID_AVD_HOME=$HOME/.android/avd
 ADB=$ANDROID_SDK_ROOT/platform-tools/adb
 EMULATOR=$ANDROID_SDK_ROOT/emulator/emulator
 AVDMANAGER=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager
@@ -251,6 +254,13 @@ booted=
 while ((SECONDS < end)); do
     if emulator_gone; then
         tail -n 50 "$WORKDIR/emulator.log" >&2
+        {
+            for v in ANDROID_AVD_HOME ANDROID_USER_HOME ANDROID_SDK_HOME ANDROID_PREFS_ROOT XDG_CONFIG_HOME; do
+                echo "android smoke: $v=${!v-}"
+            done
+            echo "android smoke: $AVD.ini files under $HOME:"
+            find "$HOME" -maxdepth 5 -name "$AVD.ini" 2>/dev/null
+        } >&2
         die "the emulator exited during boot"
     fi
     if [[ $(adbx shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then
