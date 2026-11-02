@@ -524,7 +524,7 @@ TEST_CASE("a filter shows matching rows with their ancestors and clearing it res
     f.ctx.update(0);
     REQUIRE(f.grid.rowFor(path("speed")) == nullptr);
     // Typed into the search field.
-    auto* search = dynamic_cast<wb::TextField*>(f.grid.children().at(0).get());
+    auto* search = dynamic_cast<wb::TextField*>(f.grid.children()[0].get());
     REQUIRE(search != nullptr);
     CHECK(search->placeholder() == "Search");
     search->focus();
