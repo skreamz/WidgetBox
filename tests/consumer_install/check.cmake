@@ -104,7 +104,14 @@ if(_vulkan_built)
 endif()
 
 # 4. A fetched SDL3 is installed with WidgetBox and resolves from the prefix.
-file(GLOB _sdl3_config_dirs LIST_DIRECTORIES true "${STAGE}/lib*/cmake/SDL3")
+# SDL installs its package to lib*/cmake/SDL3, but elsewhere with MSVC (cmake/ at the prefix root):
+# wherever SDL3Config.cmake is.
+file(GLOB_RECURSE _sdl3_configs "${STAGE}/SDL3Config.cmake")
+set(_sdl3_config_dirs "")
+foreach(_config IN LISTS _sdl3_configs)
+  get_filename_component(_dir "${_config}" DIRECTORY)
+  list(APPEND _sdl3_config_dirs "${_dir}")
+endforeach()
 if(_sdl3_config_dirs)
   file(STRINGS "${_build}/CMakeCache.txt" _sdl3_dir REGEX "^SDL3_DIR:")
   string(REGEX REPLACE "^SDL3_DIR:[A-Z]+=" "" _sdl3_dir "${_sdl3_dir}")
