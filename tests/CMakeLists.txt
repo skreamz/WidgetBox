@@ -176,6 +176,9 @@ if(TARGET widgetbox_text)
     -DWIDGETBOX_SOURCE_DIR=${PROJECT_SOURCE_DIR}
     -DGENERATOR=${CMAKE_GENERATOR}
     -DCXX_COMPILER=${CMAKE_CXX_COMPILER})
+  if(WB_VULKAN_HEADERS_FETCHED)  # offline consumers resolve the headers the way this build did
+    list(APPEND _wb_consumer_args -DVULKAN_HEADERS_SRC=${widgetbox_vulkan_headers_SOURCE_DIR})
+  endif()
   add_test(NAME widgetbox_consumer_reuses_freetype_and_harfbuzz
     COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DHAS_HARFBUZZ=ON
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-both -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
@@ -363,6 +366,9 @@ if(TARGET widgetbox_sdl3)
     -DWIDGETBOX_SOURCE_DIR=${PROJECT_SOURCE_DIR}
     -DGENERATOR=${CMAKE_GENERATOR}
     -DCXX_COMPILER=${CMAKE_CXX_COMPILER})
+  if(WB_VULKAN_HEADERS_FETCHED)  # offline consumers resolve the headers the way this build did
+    list(APPEND _wb_sdl3_consumer_args -DVULKAN_HEADERS_SRC=${widgetbox_vulkan_headers_SOURCE_DIR})
+  endif()
   add_test(NAME widgetbox_consumer_reuses_sdl3
     COMMAND ${CMAKE_COMMAND} ${_wb_sdl3_consumer_args}
       -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-sdl3 -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer_sdl3/check.cmake)
