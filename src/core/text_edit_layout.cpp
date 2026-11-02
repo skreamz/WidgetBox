@@ -1353,7 +1353,7 @@ void TextEdit::Impl::paint(Painter& p) {
     const Color curBg = self.partStyle(3).background;
     const Color matchBg = self.partStyle(4).background;
     const Color currentBg = self.partStyle(5).background;
-    const bool focused = self.hasFocus();
+    const bool isFocused = self.hasFocus();
     auto rowY = [&](std::size_t row) { return o.y + static_cast<float>(static_cast<double>(row) * lh); };
     p.pushClip(box);
     if (doc->length() == 0 && !placeholder.empty() && hint.a > 0) {
@@ -1384,7 +1384,7 @@ void TextEdit::Impl::paint(Painter& p) {
     };
     // The current line: the row of each caret with an empty selection.
     std::vector<std::size_t> current;
-    if (focused && curBg.a > 0)
+    if (isFocused && curBg.a > 0)
         for (std::size_t i = selLo; i < selHi; ++i)
             if (sels[i].empty() && caretLineShown(i)) current.push_back(caretRow(i));
     std::vector<Rect> rects;
@@ -1592,7 +1592,7 @@ void TextEdit::Impl::paint(Painter& p) {
     // The boxes after folded lines.
     paintFoldBoxes(p, first, last);
     // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.
-    if (focused && caretOn && fg.a > 0 && s > 0) {
+    if (isFocused && caretOn && fg.a > 0 && s > 0) {
         for (std::size_t i = selLo; i < selHi; ++i) {
             // The primary caret shows inside the preedit while composing.
             if (!caretLineShown(i)) continue;
