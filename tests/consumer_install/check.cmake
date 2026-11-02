@@ -2,6 +2,7 @@
 #       [-DEXE_LINKER_FLAGS=...] -DSOURCE=... -P check.cmake
 # Installs the WidgetBox build tree BIN into the prefix STAGE, then builds and runs the
 # find_package consumer in SOURCE against it. Never downloads anything.
+cmake_minimum_required(VERSION 3.30)
 set(_build "${STAGE}-build")
 set(_core_build "${STAGE}-build-core")
 file(REMOVE_RECURSE "${STAGE}" "${_build}" "${_core_build}")

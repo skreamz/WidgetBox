@@ -2,6 +2,7 @@
 # ASAN, UBSAN and TSAN options, so a report from the child never hides in a client's stderr tail).
 #   -DDIR=<dir> -DMODE=clear   removes old logs (the fixture's setup)
 #   -DDIR=<dir> -DMODE=check   fails, printing each, when any log exists (the fixture's cleanup)
+cmake_minimum_required(VERSION 3.30)
 file(GLOB _logs "${DIR}/fake_lsp_san*")
 if(MODE STREQUAL "clear")
   if(_logs)

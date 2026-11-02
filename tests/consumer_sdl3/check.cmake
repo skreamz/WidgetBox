@@ -1,6 +1,7 @@
 # cmake -DWIDGETBOX_SOURCE_DIR=... -DBUILD_DIR=... -DGENERATOR=... -DCXX_COMPILER=...
 #       [-DOVERRIDE=ON] -P check.cmake
 # Configures tests/consumer_sdl3 from scratch in BUILD_DIR. Never downloads anything.
+cmake_minimum_required(VERSION 3.30)
 file(REMOVE_RECURSE "${BUILD_DIR}")
 set(_args -S "${CMAKE_CURRENT_LIST_DIR}" -B "${BUILD_DIR}" -G "${GENERATOR}"
   "-DWIDGETBOX_SOURCE_DIR=${WIDGETBOX_SOURCE_DIR}"

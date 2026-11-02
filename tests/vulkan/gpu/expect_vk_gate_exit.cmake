@@ -1,6 +1,7 @@
 # Runs the Vulkan GPU test executable with a Vulkan driver manifest that does not exist (the
 # loader then has no driver) and checks its exit code.
 # -DEXE=<path> -DEXPECT=<code> -DREQUIRE=ON|OFF (sets or unsets WB_REQUIRE_GPU)
+cmake_minimum_required(VERSION 3.30)
 if(REQUIRE)
   set(_wb_env WB_REQUIRE_GPU=1)
 else()

@@ -1,5 +1,6 @@
 # Generates an Info.plist from the iOS template the way CMake does for a MACOSX_BUNDLE target and
 # checks the text. Runs on any host: cmake -DTEMPLATE=<Info.plist.in> -DOUT=<file> -P check_plist.cmake
+cmake_minimum_required(VERSION 3.30)
 if(NOT TEMPLATE OR NOT OUT)
   message(FATAL_ERROR "usage: cmake -DTEMPLATE=<Info.plist.in> -DOUT=<file> -P check_plist.cmake")
 endif()

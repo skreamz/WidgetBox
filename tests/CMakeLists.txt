@@ -49,6 +49,9 @@ add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
 add_test(NAME widgetbox_ci_workflow_filter COMMAND ${CMAKE_COMMAND}
   -DWORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml
   -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
+# Lint: every .cmake script under tests/ and tools/ pins its policies (cmake_minimum_required first).
+add_test(NAME widgetbox_cmake_scripts_pin_policies COMMAND ${CMAKE_COMMAND}
+  -DROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_script_policies.cmake)
 # RED cases of the lint: each fixture must be rejected, naming the offender (PASS_REGULAR_EXPRESSION
 # replaces the exit-code check, so these pass only when the message matches).
 foreach(_wb_case IN ITEMS

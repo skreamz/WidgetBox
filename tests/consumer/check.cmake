@@ -2,6 +2,7 @@
 #       [-DHAS_HARFBUZZ=ON] [-DHARFBUZZ_SRC=<dir>] -P check.cmake
 # Configures tests/consumer from scratch in BUILD_DIR. Never downloads anything: either the
 # consumer has a HarfBuzz target too, or HARFBUZZ_SRC is an already-fetched HarfBuzz source tree.
+cmake_minimum_required(VERSION 3.30)
 file(REMOVE_RECURSE "${BUILD_DIR}")
 set(_args -S "${CMAKE_CURRENT_LIST_DIR}" -B "${BUILD_DIR}" -G "${GENERATOR}"
   "-DWIDGETBOX_SOURCE_DIR=${WIDGETBOX_SOURCE_DIR}"
