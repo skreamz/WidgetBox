@@ -3,9 +3,10 @@
 #   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake
 #
 # JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios (see
-# .github/workflows/ci.yml for which runner uses which; libcxx is local only). BUILD_DIR defaults to build-ci-<JOB>; a
-# relative BUILD_DIR resolves against the repository root. CC/CXX select the compilers for the
-# Ninja jobs. Every command is echoed before it runs, and the first non-zero exit stops the job.
+# .github/workflows/ci.yml for which runner uses which; libcxx is local only). BUILD_DIR defaults to
+# build-ci-<JOB>; a relative BUILD_DIR resolves against the repository root. CC/CXX select the
+# compilers for the Ninja jobs. Every command is echoed before it runs, and the first non-zero exit
+# stops the job.
 # libcxx is the local stand-in for the macos job: the default build with clang and libc++
 # (CC/CXX default to clang/clang++).
 # Non-GPU ctest runs on Linux unset DISPLAY and WAYLAND_DISPLAY, as on the runners.
@@ -72,7 +73,6 @@ if(CXX)
 endif()
 
 set(_release -G Ninja -DCMAKE_BUILD_TYPE=Release)
-# Non-GPU ctest runs see no display on Linux, as on the runners.
 set(_ctest_env "")
 set(_ctest_unset "")
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
