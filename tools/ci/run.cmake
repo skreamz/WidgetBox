@@ -6,6 +6,7 @@
 # .github/workflows/ci.yml for which runner uses which). BUILD_DIR defaults to build-ci-<JOB>; a
 # relative BUILD_DIR resolves against the repository root. CC/CXX select the compilers for the
 # Ninja jobs. Every command is echoed before it runs, and the first non-zero exit stops the job.
+# Non-GPU ctest runs on Linux unset DISPLAY and WAYLAND_DISPLAY, as on the runners.
 #
 # The nocode job builds the toolkit twice without parts of it: -DWIDGETBOX_CODE=OFF with SDL3 and
 # the examples (so the WB_HAVE_CODE=0 paths of the examples and the mobile smoke app compile, and
@@ -69,6 +70,13 @@ if(CXX)
 endif()
 
 set(_release -G Ninja -DCMAKE_BUILD_TYPE=Release)
+# Non-GPU ctest runs see no display on Linux, as on the runners.
+set(_ctest_env "")
+set(_ctest_unset "")
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  set(_ctest_unset --unset=DISPLAY --unset=WAYLAND_DISPLAY)
+  set(_ctest_env "${CMAKE_COMMAND}" -E env ${_ctest_unset})
+endif()
 # --no-tests=error: a label filter that matches nothing fails the job instead of passing it.
 set(_ctest_default -LE gpu --output-on-failure --no-tests=error -j 4)
 
@@ -223,33 +231,33 @@ wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}" --no-warn-unused-cli ${_conf
 
 if(JOB STREQUAL "msvc")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Release)
-  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -C Release ${_ctest_default})
+  wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" -C Release ${_ctest_default})
 elseif(JOB STREQUAL "lavapipe")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
   # WB_REQUIRE_VALIDATION: the Vulkan GPU tests fail without VK_LAYER_KHRONOS_validation.
   wb_ci_run("${CMAKE_COMMAND}" -E env WB_REQUIRE_GPU=1 WB_REQUIRE_VALIDATION=1
     "${_ctest}" --test-dir "${BUILD_DIR}" -L gpu --output-on-failure --no-tests=error)
-  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
+  wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
 elseif(JOB STREQUAL "tsan")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
-  wb_ci_run("${CMAKE_COMMAND}" -E env TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
+  wb_ci_run("${CMAKE_COMMAND}" -E env ${_ctest_unset} TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
     "${_ctest}" --test-dir "${BUILD_DIR}" -LE "gpu|consumer" --output-on-failure --no-tests=error -j 4)
 elseif(JOB STREQUAL "nocode")
   # 1. Without widgetbox::code: everything else, the examples and the mobile smoke app included.
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
-  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -LE "gpu|consumer" --output-on-failure --no-tests=error -j 4)
+  wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" -LE "gpu|consumer" --output-on-failure --no-tests=error -j 4)
   # The install of that build omits the code component and its headers (check.cmake 5b).
-  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" -R "^widgetbox_consumer_find_package$" --output-on-failure
+  wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" -R "^widgetbox_consumer_find_package$" --output-on-failure
     --no-tests=error)
   # 2. widgetbox::code without widgetbox::text (no embedded font): its tests and the
   # consumer-install check of that install (check.cmake 5b's text-off branch).
   wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}-notext" --no-warn-unused-cli ${_release}
     -DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BUILD_EXAMPLES=OFF ${_compilers})
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}-notext")
-  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}-notext" ${_ctest_default})
+  wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}-notext" ${_ctest_default})
 else()
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
-  wb_ci_run("${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
+  wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
 endif()
 
 if(JOB STREQUAL "macos")
