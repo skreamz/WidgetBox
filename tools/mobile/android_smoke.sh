@@ -259,7 +259,7 @@ while ((SECONDS < end)); do
                 echo "android smoke: $v=${!v-}"
             done
             echo "android smoke: $AVD.ini files under $HOME:"
-            find "$HOME" -maxdepth 5 -name "$AVD.ini" 2>/dev/null
+            find "$HOME" -maxdepth 5 -name "$AVD.ini" 2>/dev/null || true
         } >&2
         die "the emulator exited during boot"
     fi
