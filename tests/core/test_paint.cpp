@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstddef>
 
 #include <doctest/doctest.h>
 
@@ -464,7 +465,7 @@ std::shared_ptr<wb::Theme> inkTheme() {
     t->rule({"Button"}, {.clearShadow = true});
     return t;
 }
-long shadowCount(const wb::DrawList& dl) {
+std::ptrdiff_t shadowCount(const wb::DrawList& dl) {
     return std::ranges::count_if(dl.commands, [](auto& c) { return c.effect == wb::Effect::Shadow; });
 }
 }  // namespace

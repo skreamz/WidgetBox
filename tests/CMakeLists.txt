@@ -336,6 +336,10 @@ if(TARGET widgetbox_sdl3)
     # Failed parity cases dump their images there (created by the sdl3 tests above).
     target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")
     wb_set_warnings(widgetbox_vulkan_gpu_tests)
+    if(MSVC)
+      # vk_main.cpp writes its PNG dumps with std::fopen (C4996 under /W4 /WX).
+      target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
       # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
       target_compile_options(widgetbox_vulkan_gpu_tests PRIVATE "-Wno-#warnings")
