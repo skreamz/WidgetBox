@@ -560,15 +560,15 @@ void Splitter::paintContent(Painter& p) {
     const std::uint8_t plain = state() & static_cast<std::uint8_t>(~(Hovered | Pressed));
     const std::uint8_t restState = plain & static_cast<std::uint8_t>(~Focused);
     const Style rest = theme().resolve(typeName(), tag(), restState, kParts[0]);
-    const bool focused = hasFocus();
+    const bool isFocused = hasFocus();
     const std::size_t cur = currentHandle().value_or(npos);
-    const Style keyed = focused ? theme().resolve(typeName(), tag(), plain, kParts[0]) : rest;
+    const Style keyed = isFocused ? theme().resolve(typeName(), tag(), plain, kParts[0]) : rest;
     for (std::size_t i = 0; i < handles_.size(); ++i) {
         // The lit handle, or the one fading out after it (its animated style heads for the
         // resting look once the splitter is no longer Hovered or Pressed).
-        const bool fading = !focused && !(state() & (Hovered | Pressed));
+        const bool fading = !isFocused && !(state() & (Hovered | Pressed));
         const Style& st = i == active_ && (handleLit() || fading) ? partStyle(0)
-                          : focused && i == cur                   ? keyed
+                          : isFocused && i == cur                 ? keyed
                                                                   : rest;
         const Rect hr = handleRect(i);
         if (st.background.a != 0) p.fillRoundedRect(hr, st.radius, st.background);

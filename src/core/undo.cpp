@@ -37,7 +37,7 @@ private:
 
 class UndoStack::Macro final : public UndoCommand {
 public:
-    Macro(std::string label, std::uint64_t id) : id(id), label_(std::move(label)) {}
+    Macro(std::string label, std::uint64_t macroId) : id(macroId), label_(std::move(label)) {}
     void redo() override {
         std::size_t i = 0;
         try {

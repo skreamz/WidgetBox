@@ -379,7 +379,7 @@ namespace wb {
 struct TextEdit::Impl {
     static constexpr float kUnset = std::numeric_limits<float>::quiet_NaN();
 
-    explicit Impl(TextEdit& self) : self(self) {
+    explicit Impl(TextEdit& owner) : self(owner) {
         rows.setCounter(&stats.lineEntriesMoved);
         layouts.setCounter(&stats.lineEntriesMoved);
         estimated.setCounter(&stats.lineEntriesMoved);
