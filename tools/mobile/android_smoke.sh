@@ -229,6 +229,20 @@ wait_count() {
 }
 app_running() { adbx shell pidof "$PACKAGE" >/dev/null 2>&1; }
 
+# wait_ime_shown <seconds>: waits until the input method service reports its window shown. The
+# app logs "keyboard=1" when it asks for the keyboard; on a slow emulator the IME window appears
+# later, and a Back sent before then goes to the app instead of closing the keyboard.
+wait_ime_shown() {
+    local end=$((SECONDS + $1))
+    while ((SECONDS < end)); do
+        require_alive
+        adbx shell dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true' && return 0
+        sleep 1
+    done
+    adbx shell dumpsys input_method 2>/dev/null | tr -d '\r' | grep -E 'mInputShown|mCurMethodId' >&2 || true
+    die "the keyboard was requested but the input method never showed it"
+}
+
 # The window that has input focus, e.g. "org.example/org.example.Activity".
 focus() {
     adbx shell dumpsys window 2>/dev/null | tr -d '\r' |
@@ -485,6 +499,7 @@ wait_for 'WB_SMOKE dock=split' "$MARKER_TIMEOUT"
 # 3. Tap the text probe: the keyboard shows.
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
 wait_for 'WB_SMOKE keyboard=1' "$MARKER_TIMEOUT"
+wait_ime_shown "$MARKER_TIMEOUT"
 
 # 3a. Back with the keyboard up closes only the keyboard: the IME takes the Back, so neither the
 #     focused probe (which logs "probe back" for any Back it sees) nor the app's own Back handler
@@ -500,6 +515,7 @@ app_running || die "$PACKAGE is gone after Back closed the keyboard"
 # 3b. A tap on the still-focused probe brings the keyboard back.
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
 wait_count 'WB_SMOKE keyboard=1' 2 "$MARKER_TIMEOUT"
+wait_ime_shown "$MARKER_TIMEOUT"
 
 # 4. Type: the probe logs its whole text, then moves focus to the button, which closes the keyboard.
 adbx shell input text hello
