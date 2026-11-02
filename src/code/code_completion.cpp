@@ -171,7 +171,7 @@ void CodeEditor::Impl::Plugin::edited(TextEdit&) {
     Impl* d = ed;
     const auto a = d->alive;
     const bool typed = d->comp.typed;
-    const char ch = std::exchange(d->sig.typed, 0);
+    const char ch = std::exchange(d->sig.typed, '\0');
     d->completionEdited();
     if (*a && d->te) d->cardsEdited(typed, ch);
 }

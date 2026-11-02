@@ -124,13 +124,13 @@ struct Style {
 // tints whatever lower-specificity rules produced). Member initializers keep partial designated initialization warning-free.
 struct StylePatch {
     std::optional<Color> background{}, foreground{}, border{};
-    std::optional<float> borderWidth{}, radius{};
+    OptionalFloat borderWidth{}, radius{};
     std::optional<Insets> padding{};
     std::optional<Shadow> shadow{};
     std::optional<NineSlice> skin{};
     bool clearShadow = false, clearSkin = false;
-    std::optional<float> fontSize{};
-    std::optional<float> transitionSeconds{};
+    OptionalFloat fontSize{};
+    OptionalFloat transitionSeconds{};
     std::optional<Easing> transitionEase{};
     std::optional<ColorMix> backgroundMix{}, foregroundMix{}, borderMix{};
     std::optional<FocusRing> focusRing{};

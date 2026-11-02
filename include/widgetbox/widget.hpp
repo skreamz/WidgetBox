@@ -90,7 +90,7 @@ struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
 // an std::optional<Size>: code that tested it (`if (lp.preferred)`), dereferenced it or called
 // reset() no longer compiles; test or reset `.w` and `.h` instead.
 struct PreferredSize {
-    std::optional<float> w, h;
+    OptionalFloat w, h;
     PreferredSize() = default;
     PreferredSize(Size s) : w(s.w), h(s.h) {}
 };
@@ -155,7 +155,24 @@ public:
     template <class T, class... A>
     T& insert(std::size_t index, A&&... args) {
         assert(!dying_ && "do not add children from a destroyed handler");
-        auto child = std::make_unique<T>(std::forward<A>(args)...);
+        // Built here, not in std::make_unique, so an int argument to a float parameter
+        // (add<Slider>(0, 100, 50)) converts in this header, where the conversion warning is
+        // silenced: inside <memory> MSVC /W4 reports it (C4244), though the same constructor call
+        // written directly with those constants does not warn. Clang's system-header exemption
+        // covered it there and the pragma keeps that here.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wimplicit-int-float-conversion"
+#elif defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4244)
+#endif
+        std::unique_ptr<T> child(new T(std::forward<A>(args)...));
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
         T& ref = *child;
         attach(std::move(child), index);
         return ref;
