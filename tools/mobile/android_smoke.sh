@@ -229,14 +229,21 @@ wait_count() {
 }
 app_running() { adbx shell pidof "$PACKAGE" >/dev/null 2>&1; }
 
-# wait_ime_shown <seconds>: waits until the input method service reports its window shown. The
-# app logs "keyboard=1" when it asks for the keyboard; on a slow emulator the IME window appears
-# later, and a Back sent before then goes to the app instead of closing the keyboard.
+# wait_ime_shown <seconds>: waits until the input method service reports its window shown, then
+# IME_SETTLE seconds more. The app logs "keyboard=1" when it asks for the keyboard; on a slow
+# emulator the IME window appears later, and a Back sent before the IME takes keys goes to the app
+# instead of closing the keyboard. mInputShown turns true before that (a CI runner's emulator,
+# where closing the keyboard then took 11 s, still passed Back to the app), so the settle covers
+# the rest.
+IME_SETTLE=${IME_SETTLE:-3}
 wait_ime_shown() {
     local end=$((SECONDS + $1))
     while ((SECONDS < end)); do
         require_alive
-        adbx shell dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true' && return 0
+        if adbx shell dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true'; then
+            sleep "$IME_SETTLE"
+            return 0
+        fi
         sleep 1
     done
     adbx shell dumpsys input_method 2>/dev/null | tr -d '\r' | grep -E 'mInputShown|mCurMethodId' >&2 || true
