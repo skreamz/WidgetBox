@@ -103,10 +103,19 @@ struct Budget {
 #define NANOSVGRAST_CPLUSPLUS
 #define NANOSVG_IMPLEMENTATION
 #define NANOSVGRAST_IMPLEMENTATION
+// MSVC reports C4702 (unreachable code) on nanosvg's trailing return after an exhaustive switch,
+// and /WX makes it fatal; the code is vendored, so the warning is silenced for its span only.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4702)
+#endif
 namespace wb::detail::svg {
 #include <nanosvg.h>
 #include <nanosvgrast.h>
 }  // namespace wb::detail::svg
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
 namespace wb {
 namespace {
