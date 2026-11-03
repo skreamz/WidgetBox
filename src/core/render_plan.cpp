@@ -34,15 +34,18 @@ void premultiplyRgba8(std::span<std::byte> rgba) {
 
 void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output, float sdrWhiteScale,
                const std::function<std::optional<PixelFormat>(TextureId)>& formatOf,
-               std::vector<PlannedDraw>& out) {
+               std::vector<PlannedDraw>& out, bool effects) {
     out.clear();
     const float whiteScale = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
     out.reserve(list.commands.size());
     const std::uint64_t indexCount = list.indices.size();
     for (const DrawCmd& c : list.commands) {
         if (c.indexCount == 0) continue;
-        // Composites (3c): skipped, which draws the plain content (the draw.hpp ordering contract).
-        if (c.effect == Effect::Layer || c.effect == Effect::Backdrop) continue;
+        // Composites (3c): skipped without effects, which draws the plain content (the draw.hpp
+        // ordering contract); with effects, only those naming an entry draw.
+        if ((c.effect == Effect::Layer || c.effect == Effect::Backdrop) &&
+            (!effects || c.ref == 0 || c.ref > list.layers.size()))
+            continue;
         if (std::uint64_t{c.indexOffset} + c.indexCount > indexCount) continue;
         const auto sc = scissorFor(c.clip, targetW, targetH);
         if (!sc) continue;
@@ -54,6 +57,7 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
         d.indexCount = c.indexCount;
         d.uniforms.output = static_cast<std::int32_t>(output);
         d.uniforms.params[2] = whiteScale;
+        d.owner = c.layer;
 
         std::optional<PixelFormat> fmt;
         if (c.effect == Effect::Textured || c.effect == Effect::SdfText) {
@@ -84,7 +88,13 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
                 break;
             }
             case Effect::Layer:
-            case Effect::Backdrop: continue;  // skipped above
+            case Effect::Backdrop:
+                // The renderer binds the layer's own textures and draws it with layer.frag.
+                d.uniforms.mode =
+                    static_cast<std::int32_t>(c.effect == Effect::Layer ? FragMode::Layer : FragMode::Backdrop);
+                d.texture = TextureId::Invalid;
+                d.layer = static_cast<std::uint16_t>(c.ref - 1u);
+                break;
         }
         out.push_back(d);
     }

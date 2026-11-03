@@ -1,0 +1,165 @@
+#pragma once
+// GPU-free planning of a DrawList's offscreen effect passes (3c), shared by the GPU renderers
+// (wb::sdl3 and wb::vulkan), and the std140 uniform blocks of src/shaders/layer.frag and
+// blur.frag and of the custom-shader ABI. Plain data: nothing here touches a GPU API.
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "widgetbox/detail/render_plan.hpp"
+#include "widgetbox/draw.hpp"
+
+namespace wb::detail {
+
+// Scratch slots named by EffectPass::src and dst. Slots belong to one DrawList::layers entry: a
+// renderer keeps one texture per (entry, slot) for the frame, sized like the pass target.
+inline constexpr std::uint8_t kSlotLayer = 0;     // the layer texture (cached across frames)
+inline constexpr std::uint8_t kSlotSpreadA = 1;   // spread ping-pong; the dilated outline
+inline constexpr std::uint8_t kSlotSpreadB = 2;   // the blurred glow or drop shadow
+inline constexpr std::uint8_t kSlotBackdrop = 3;  // the captured, then blurred, backdrop
+inline constexpr std::uint8_t kSlotWindow = 0xff;  // a Capture's source: the window
+
+// The largest spread or backdrop blur radius in pixels: sigma is at most 32.
+inline constexpr float kMaxBlurRadiusPx = 64;
+
+// One offscreen pass. `layer` is the index into DrawList::layers. `target` is in window pixels:
+// the layer texture's rect for LayerContent and the spread passes, the captured rect for a
+// backdrop's passes. `radiusPx` is the blur radius (sigma = radiusPx / 2) or the dilate radius.
+// - LayerContent: draws the layer's own commands (sub-layer composites included) into slot 0.
+// - BlurH, BlurV: a separable Gaussian, src to dst (spread: 0 -> 1 -> 2; backdrop: 3 -> 1 -> 3).
+// - Dilate: a max over a disc of radiusPx, 0 -> 1 (Outline).
+// - Capture: the window's commands before the Backdrop command, over the host scene image when
+//   given, into slot 3 (src is kSlotWindow).
+struct EffectPass {
+    enum class Kind : std::uint8_t { LayerContent, BlurH, BlurV, Dilate, Capture };
+    Kind kind;
+    std::uint16_t layer;
+    IRect target;
+    std::uint8_t src, dst;
+    float radiusPx;
+};
+
+// `passes` run in order. `layerNeedsRender` has one entry per DrawList::layers index: 1 when that
+// layer has a LayerContent pass this frame, 0 for a cache hit, a backdrop entry or an empty layer.
+// `any` is true when the list has at least one non-empty layer or backdrop to composite (possibly
+// all cached, with no pass).
+struct EffectPlan {
+    std::vector<EffectPass> passes;
+    std::vector<std::uint8_t> layerNeedsRender;
+    bool any = false;
+};
+
+// A renderer's cache entry for one DrawList::layers index (looked up by key through its map). A
+// zeroed entry means not cached.
+struct LayerCacheState {
+    std::uint64_t hash = 0;
+    int w = 0, h = 0;
+    std::uint32_t generation = 0;
+};
+
+// Whether `l` is a backdrop entry (one with a non-empty LayerFx::backdropRect; layers leave it
+// unset) rather than a layer.
+bool isBackdrop(const DrawLayer& l);
+
+// The texture rect of layer `l`: its rect clamped to kMaxLayerExtent per axis (the Painter has
+// already clamped it to the clip and the viewport padded by the spread). Empty when w or h is 0.
+IRect layerTarget(const DrawLayer& l);
+
+// The rect a backdrop entry captures: its rect (backdropRect rounded out and clipped), padded by
+// 3 sigma rounded up, clamped to the target {0, 0, targetW, targetH} and kMaxLayerExtent.
+IRect backdropTarget(const DrawLayer& l, int targetW, int targetH);
+
+// Clears `out` (keeping its capacity) and plans the frame's offscreen passes. Layers are planned
+// in DrawList::layers order: every layer after the layers composited inside it (deepest first)
+// and every backdrop after the layers drawn before it, so a Capture sees finished composites.
+// - A layer needs a LayerContent pass unless cached[i] matches its contentHash, its target's
+//   size and `generation`. A layer containing a Backdrop (directly or nested) always does: its
+//   hash does not cover what is behind the backdrop. `cached` may be shorter than the layers
+//   (missing entries are not cached).
+// - A spread adds BlurH and BlurV (Glow, DropShadow) or Dilate (Outline) with radiusPx = the
+//   spread radius in pixels (LayerFx::spreadFx.radius, scaled at paint) capped at
+//   kMaxBlurRadiusPx, every frame its composite is drawn (its parent is the window or renders).
+// - A backdrop adds Capture, BlurH and BlurV over backdropTarget, radiusPx = the backdrop radius
+//   in pixels, capped likewise.
+// - An entry with an empty target plans nothing.
+// At most layers + 2 * spreads + 3 * backdrops passes. Allocates only to grow `out`.
+void planEffects(const DrawList& list, int targetW, int targetH, std::span<const LayerCacheState> cached,
+                 std::uint32_t generation, EffectPlan& out);
+
+/// LayerUniforms::mode. Matches `mode` in src/shaders/layer.frag.
+enum class LayerMode : std::int32_t {
+    Layer = 0,          // samples the layer at texel centres (texelFetch at floor(uv * size))
+    LayerDeformed = 1,  // a deformed mesh: linear filtering at uv
+    Backdrop = 2,       // samples slot 3 at uv (window px) - params.yz, clipped to the rounded rect
+};
+
+/// The std140 LayerUniforms block of src/shaders/layer.frag (set 3, binding 0). Colours are
+/// straight alpha, sRGB-encoded, 0..1. There is no opacity: a composite's opacity
+/// (LayerFx::opacity) is its vertex colour, which the shader multiplies by.
+/// Layer and LayerDeformed:
+/// - rect: the layer texture's rect x0, y0, x1, y1 in window pixels;
+/// - color: ColorEffect::color; spreadColor: SpreadEffect::color with its alpha times strength;
+/// - params: x amount, y shine width (px), z shine band position (0..1 across: amount when speed
+///   is 0, else fract(time * speed)), w the dissolve seed's bits (floatBitsToUint);
+/// - params2: x SDR white scale, y shine angle (radians), zw the spread offset (px);
+/// - colorKind: ColorEffectKind, -1 for none; spreadKind: SpreadKind, -1 for none.
+/// Backdrop:
+/// - rect: LayerFx::backdropRect x0, y0, x1, y1 in window pixels; color: the tint;
+/// - params: x the corner radius (px), yz the captured rect's origin (backdropTarget; its size is
+///   slot 3's size); params2.x the SDR white scale; colorKind and spreadKind -1.
+/// `output` is the OutputMode, as in FragmentUniforms.
+struct LayerUniforms {
+    float rect[4];
+    float color[4];
+    float spreadColor[4];
+    float params[4];
+    float params2[4];
+    std::int32_t mode, output, colorKind, spreadKind;
+};
+static_assert(sizeof(LayerUniforms) == 96);
+
+/// The std140 BlurUniforms block of src/shaders/blur.frag (set 3, binding 0).
+/// - dir: (1, 0) for BlurH, (0, 1) for BlurV, (0, 0) for Dilate;
+/// - sigma: radius / 2 (Gaussian); radius: radiusPx;
+/// - srcRect: the source texels sampled, x0, y0, x1, y1 (the whole pass target; samples clamp to
+///   it);
+/// - mode: 0 Gaussian, 1 Dilate; taps: Gaussian samples per side including the centre (linear
+///   pairs: 1 + ceil(ceil(3 sigma) / 2), at most 49), or the dilate radius in whole texels.
+struct BlurUniforms {
+    float dir[2];
+    float sigma;
+    float radius;
+    float srcRect[4];
+    std::int32_t mode, taps, pad0, pad1;
+};
+static_assert(sizeof(BlurUniforms) == 48);
+
+/// The custom-shader ABI version (CustomUniforms::version).
+inline constexpr std::uint32_t kCustomShaderAbi = 1;
+
+/// The std140 CustomUniforms block of include/widgetbox/shaders/custom_effect.glsl (set 3,
+/// binding 0): the custom-shader ABI, version kCustomShaderAbi.
+/// - rect: the composite's rect x0, y0, x1, y1 in window pixels; layerRect: the layer texture's;
+/// - time: Context::time() at paint (s); opacity: LayerFx::opacity (already in the vertex
+///   colour); scale: the raster scale; state: the widget's state bits (0 in ABI 1);
+/// - params: CustomShader::params; version: kCustomShaderAbi.
+struct CustomUniforms {
+    float rect[4];
+    float layerRect[4];
+    float time, opacity, scale;
+    std::uint32_t state;
+    float params[16];
+    std::uint32_t version;
+    std::uint32_t pad[3];
+    float pad2[12];
+};
+static_assert(sizeof(CustomUniforms) == 176);
+
+/// Fills the LayerUniforms of a layer's composite, or of a backdrop entry's (Backdrop mode). A
+/// non-finite or non-positive sdrWhiteScale is 1.
+void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, LayerUniforms& out);
+
+/// Fills the BlurUniforms of a BlurH, BlurV or Dilate pass.
+void blurUniforms(const EffectPass& p, BlurUniforms& out);
+
+}  // namespace wb::detail

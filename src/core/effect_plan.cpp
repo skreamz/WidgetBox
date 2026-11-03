@@ -1,0 +1,210 @@
+#include "widgetbox/detail/effect_plan.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+
+namespace wb::detail {
+
+namespace {
+
+// Bits of EffectPlan::layerNeedsRender while planning; reduced to 0 or 1 at the end.
+constexpr std::uint8_t kRender = 1;        // a LayerContent pass this frame
+constexpr std::uint8_t kHasBackdrop = 2;   // a Backdrop inside it, directly or nested
+
+// A blur or dilate radius in pixels: NaN and negatives are 0, at most kMaxBlurRadiusPx.
+float blurRadius(float r) { return r > 0.f ? std::min(r, kMaxBlurRadiusPx) : 0.f; }
+
+// 3 sigma (sigma = radius / 2), rounded up to whole pixels.
+int threeSigma(float radiusPx) { return static_cast<int>(std::ceil(1.5f * blurRadius(radiusPx))); }
+
+bool emptyRect(IRect r) { return r.w <= 0 || r.h <= 0; }
+
+IRect intersect(IRect a, IRect b) {
+    const int x0 = std::max(a.x, b.x), y0 = std::max(a.y, b.y);
+    const int x1 = std::min(a.x + a.w, b.x + b.w), y1 = std::min(a.y + a.h, b.y + b.h);
+    return {x0, y0, std::max(x1 - x0, 0), std::max(y1 - y0, 0)};
+}
+
+// The backdrop entry's rect padded by 3 sigma, before clamping to the target.
+IRect paddedBackdrop(const DrawLayer& l) {
+    const int by = threeSigma(l.fx.backdrop.radius);
+    const IRect r = l.rect;
+    if (emptyRect(r)) return {};
+    return {r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by};
+}
+
+void store(float (&dst)[4], Color c) {
+    dst[0] = static_cast<float>(c.r) / 255.f;
+    dst[1] = static_cast<float>(c.g) / 255.f;
+    dst[2] = static_cast<float>(c.b) / 255.f;
+    dst[3] = static_cast<float>(c.a) / 255.f;
+}
+
+void push(EffectPlan& out, EffectPass::Kind kind, std::size_t layer, IRect target, std::uint8_t src,
+          std::uint8_t dst, float radiusPx) {
+    out.passes.push_back({kind, static_cast<std::uint16_t>(layer), target, src, dst, radiusPx});
+}
+
+}  // namespace
+
+bool isBackdrop(const DrawLayer& l) { return l.fx.backdropRect.w > 0.f && l.fx.backdropRect.h > 0.f; }
+
+IRect layerTarget(const DrawLayer& l) {
+    return {l.rect.x, l.rect.y, std::clamp(l.rect.w, 0, kMaxLayerExtent), std::clamp(l.rect.h, 0, kMaxLayerExtent)};
+}
+
+IRect backdropTarget(const DrawLayer& l, int targetW, int targetH) {
+    IRect r = intersect(paddedBackdrop(l), {0, 0, std::max(targetW, 0), std::max(targetH, 0)});
+    r.w = std::min(r.w, kMaxLayerExtent);
+    r.h = std::min(r.h, kMaxLayerExtent);
+    return emptyRect(r) ? IRect{} : r;
+}
+
+void planEffects(const DrawList& list, int targetW, int targetH, std::span<const LayerCacheState> cached,
+                 std::uint32_t generation, EffectPlan& out) {
+    out.passes.clear();
+    out.any = false;
+    const std::size_t n = list.layers.size();
+    std::vector<std::uint8_t>& flags = out.layerNeedsRender;
+    flags.assign(n, 0);  // keeps the capacity
+
+    // Layers are recorded after the entries inside them, so one forward sweep marks every layer
+    // enclosing a backdrop.
+    for (std::size_t i = 0; i < n; ++i) {
+        const DrawLayer& l = list.layers[i];
+        const bool backdropInside = isBackdrop(l) || (flags[i] & kHasBackdrop) != 0;
+        if (backdropInside && l.parent >= 1 && l.parent <= n) flags[l.parent - 1u] |= kHasBackdrop;
+    }
+    // Which layers render their content: a cache miss, or a backdrop inside.
+    for (std::size_t i = 0; i < n; ++i) {
+        const DrawLayer& l = list.layers[i];
+        if (isBackdrop(l)) continue;
+        const IRect t = layerTarget(l);
+        if (emptyRect(t)) continue;
+        out.any = true;
+        const bool hit = i < cached.size() && cached[i].hash == l.contentHash && cached[i].w == t.w &&
+                         cached[i].h == t.h && cached[i].generation == generation && !(flags[i] & kHasBackdrop);
+        if (!hit) flags[i] |= kRender;
+    }
+
+    // In record order: every layer after the layers composited inside it (deepest first), and
+    // every backdrop after the layers drawn before it, so its Capture sees their composites.
+    using Kind = EffectPass::Kind;
+    for (std::size_t i = 0; i < n; ++i) {
+        const DrawLayer& l = list.layers[i];
+        // Whether its composite is drawn this frame: into the window, or into a layer that renders.
+        const bool drawn = l.parent == 0 || (l.parent <= n && (flags[l.parent - 1u] & kRender) != 0);
+        if (isBackdrop(l)) {
+            const IRect t = backdropTarget(l, targetW, targetH);
+            if (emptyRect(t)) continue;
+            out.any = true;
+            if (!drawn) continue;
+            const float r = blurRadius(l.fx.backdrop.radius);
+            push(out, Kind::Capture, i, t, kSlotWindow, kSlotBackdrop, r);
+            push(out, Kind::BlurH, i, t, kSlotBackdrop, kSlotSpreadA, r);
+            push(out, Kind::BlurV, i, t, kSlotSpreadA, kSlotBackdrop, r);
+            continue;
+        }
+        const IRect t = layerTarget(l);
+        if (emptyRect(t)) continue;
+        if (flags[i] & kRender) push(out, Kind::LayerContent, i, t, kSlotLayer, kSlotLayer, 0.f);
+        if (!drawn || l.fx.spread == 0xff) continue;
+        const float r = blurRadius(l.fx.spreadFx.radius);
+        switch (static_cast<SpreadKind>(l.fx.spread)) {
+            case SpreadKind::Glow:
+            case SpreadKind::DropShadow:
+                push(out, Kind::BlurH, i, t, kSlotLayer, kSlotSpreadA, r);
+                push(out, Kind::BlurV, i, t, kSlotSpreadA, kSlotSpreadB, r);
+                break;
+            case SpreadKind::Outline: push(out, Kind::Dilate, i, t, kSlotLayer, kSlotSpreadA, r); break;
+            default: break;  // not a spread kind
+        }
+    }
+    for (std::uint8_t& f : flags) f = (f & kRender) != 0 ? 1 : 0;
+}
+
+void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, LayerUniforms& out) {
+    out = {};
+    out.output = static_cast<std::int32_t>(output);
+    out.colorKind = -1;
+    out.spreadKind = -1;
+    out.params2[0] = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
+    const LayerFx& fx = l.fx;
+
+    if (isBackdrop(l)) {
+        out.mode = static_cast<std::int32_t>(LayerMode::Backdrop);
+        const Rect& r = fx.backdropRect;
+        out.rect[0] = r.x;
+        out.rect[1] = r.y;
+        out.rect[2] = r.x + r.w;
+        out.rect[3] = r.y + r.h;
+        store(out.color, fx.backdrop.tint);
+        out.params[0] = fx.backdropRadiusPx;
+        // backdropTarget's origin: clamping to the target moves only a negative origin.
+        const IRect padded = paddedBackdrop(l);
+        out.params[1] = static_cast<float>(std::max(padded.x, 0));
+        out.params[2] = static_cast<float>(std::max(padded.y, 0));
+        return;
+    }
+
+    out.mode = static_cast<std::int32_t>(fx.deform != 0xff ? LayerMode::LayerDeformed : LayerMode::Layer);
+    const IRect t = layerTarget(l);
+    out.rect[0] = static_cast<float>(t.x);
+    out.rect[1] = static_cast<float>(t.y);
+    out.rect[2] = static_cast<float>(t.x) + static_cast<float>(t.w);
+    out.rect[3] = static_cast<float>(t.y) + static_cast<float>(t.h);
+
+    if (fx.color <= static_cast<std::uint8_t>(ColorEffectKind::Shine)) {
+        const ColorEffect& c = fx.colorFx;
+        out.colorKind = fx.color;
+        store(out.color, c.color);
+        out.params[0] = c.amount;
+        out.params[1] = c.width;
+        // The shine band's position: held at `amount`, or crossing once every 1 / speed seconds.
+        float band = c.amount;
+        if (c.speed != 0.f) {
+            const float cycles = fx.time * c.speed;
+            band = std::isfinite(cycles) ? cycles - std::floor(cycles) : 0.f;
+        }
+        out.params[2] = band;
+        // The seed's bits, unchanged (copied, never through a float value).
+        std::memcpy(&out.params[3], &c.seed, sizeof c.seed);
+        out.params2[1] = c.angle * (std::numbers::pi_v<float> / 180.f);
+    }
+    if (fx.spread <= static_cast<std::uint8_t>(SpreadKind::DropShadow)) {
+        const SpreadEffect& s = fx.spreadFx;
+        out.spreadKind = fx.spread;
+        store(out.spreadColor, s.color);
+        out.spreadColor[3] *= s.strength;
+        out.params2[2] = s.offset.x;
+        out.params2[3] = s.offset.y;
+    }
+}
+
+void blurUniforms(const EffectPass& p, BlurUniforms& out) {
+    out = {};
+    const float r = blurRadius(p.radiusPx);
+    out.radius = r;
+    out.srcRect[2] = static_cast<float>(std::max(p.target.w, 0));
+    out.srcRect[3] = static_cast<float>(std::max(p.target.h, 0));
+    out.taps = 1;
+    switch (p.kind) {
+        case EffectPass::Kind::BlurH:
+        case EffectPass::Kind::BlurV: {
+            out.dir[p.kind == EffectPass::Kind::BlurH ? 0 : 1] = 1.f;
+            out.sigma = r / 2.f;
+            // The centre plus linear-filtered pairs out to 3 sigma: at most 1 + 48.
+            out.taps = 1 + (threeSigma(r) + 1) / 2;
+            break;
+        }
+        case EffectPass::Kind::Dilate:
+            out.mode = 1;
+            out.taps = static_cast<std::int32_t>(std::ceil(r));
+            break;
+        default: break;
+    }
+}
+
+}  // namespace wb::detail

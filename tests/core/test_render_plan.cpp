@@ -201,3 +201,42 @@ TEST_CASE("the uniform block is 48 bytes with the scale in params.z") {
   CHECK(offsetof(FragmentUniforms, params) == 16);
   CHECK(offsetof(FragmentUniforms, mode) == 32);
 }
+
+TEST_CASE("planDraws without effects skips composites and with effects emits them in order") {
+  DrawCmd content = cmd(Effect::Solid, TextureId::Invalid, 0, 6);
+  content.layer = 1;
+  DrawCmd layer = cmd(Effect::Layer, TextureId::Invalid, 6, 6);
+  layer.ref = 1;
+  DrawCmd backdrop = cmd(Effect::Backdrop, TextureId::Invalid, 18, 6);
+  backdrop.ref = 2;
+  DrawCmd dangling = cmd(Effect::Layer, TextureId::Invalid, 24, 6);
+  dangling.ref = 3;  // names no entry
+  DrawCmd unset = cmd(Effect::Backdrop, TextureId::Invalid, 24, 6);  // ref 0
+  DrawList l = listOf({content, layer, cmd(Effect::Solid, TextureId::Invalid, 12, 6), backdrop, dangling, unset});
+  l.layers.resize(2);
+  l.layers[1].fx.backdrop.radius = 4;
+
+  std::vector<PlannedDraw> out;
+  planDraws(l, 64, 64, OutputMode::Linear, 1.f, formats, out);
+  REQUIRE(out.size() == 2);
+  CHECK(out[0].uniforms.mode == static_cast<std::int32_t>(FragMode::Solid));
+  CHECK(out[0].owner == 1);
+  CHECK(out[1].indexOffset == 12);
+  CHECK(out[1].owner == 0);
+
+  planDraws(l, 64, 64, OutputMode::Linear, 1.f, formats, out, true);
+  REQUIRE(out.size() == 4);
+  CHECK(out[0].indexOffset == 0);
+  CHECK(out[1].uniforms.mode == static_cast<std::int32_t>(FragMode::Layer));
+  CHECK(out[1].layer == 0);
+  CHECK(out[1].owner == 0);
+  CHECK(out[1].indexOffset == 6);
+  CHECK(out[1].texture == TextureId::Invalid);
+  CHECK(out[1].uniforms.output == 1);
+  CHECK(out[2].indexOffset == 12);
+  CHECK(out[2].layer == 0);
+  CHECK(out[3].uniforms.mode == static_cast<std::int32_t>(FragMode::Backdrop));
+  CHECK(out[3].layer == 1);
+  CHECK(out[3].indexOffset == 18);
+  CHECK(out[3].texture == TextureId::Invalid);
+}
