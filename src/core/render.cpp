@@ -41,6 +41,21 @@ Rect Widget::inkBounds() const {
         ink = unite(ink, outset(r, 1.5f * std::max(s.shadow->blur, 0.f)));
     }
     if (focusRingShows()) ink = unite(ink, outset(bounds(), s.focusRing.offset + s.focusRing.width));
+    // Effects draw the ink through a layer: a deform moves it, and a spread reaches past it.
+    const Effects& fx = effects();
+    float grow = 0;
+    if (fx.deform) {
+        const float amplitude = std::abs(fx.deform->amplitude);
+        grow += fx.deform->kind == DeformKind::ScalePulse ? 0.5f * std::hypot(ink.w, ink.h) * amplitude / 100.f
+                                                          : amplitude;
+    }
+    if (fx.spread) {
+        // A blur's sigma is radius / 2: a 1.5-radius tail, doubled for safety.
+        const SpreadEffect& sp = *fx.spread;
+        grow += sp.kind == SpreadKind::Outline ? sp.radius
+                                               : sp.radius * 3 + std::hypot(sp.offset.x, sp.offset.y);
+    }
+    if (grow > 0) ink = outset(ink, grow);
     return ink;
 }
 
@@ -73,6 +88,8 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     const detail::WidgetVisual* v = w.visual_.get();
     // A ghost (an exit playing) is painted at its last bounds although it is hidden.
     if (!w.visible() && !(v && v->exiting)) return;
+    // A time-driven effect ticks while drawn: painting starts it again (after a hide, say).
+    if (!(v && v->effectTick) && w.effects().timeDriven()) w.startEffectTick();
     const bool transformed = v && !v->transform.isIdentity();
     const bool translucent = v && v->opacity < 1;
     if (!transformed && !translucent) {

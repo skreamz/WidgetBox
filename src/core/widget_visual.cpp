@@ -110,6 +110,28 @@ void Widget::setOpacity(float alpha) {
 
 float Widget::opacity() const { return visual_ ? visual_->opacity : 1.f; }
 
+Widget& Widget::setEffects(std::optional<Effects> e) {
+    if (e) detail::sanitize(*e);
+    if (visual_ ? visual_->effectsOverride == e : !e) return *this;
+    visual().effectsOverride = std::move(e);
+    if (drawn()) {
+        invalidatePaint();
+        startEffectTick();
+    }
+    return *this;
+}
+
+const Effects& Widget::effects() const {
+    if (visual_ && visual_->effectsOverride) return *visual_->effectsOverride;
+    return style().effects;
+}
+
+std::uint64_t Widget::nextSerial() {
+    // Relaxed: only uniqueness matters, and Contexts may live on different threads.
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 float Widget::effectiveOpacity() const {
     float o = 1;
     for (const Widget* w = this; w; w = w->parent_) o *= w->opacity();

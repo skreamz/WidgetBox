@@ -43,6 +43,13 @@ void StylePatch::applyTo(Style& s) const {
     if (onDisappear) s.triggers.disappear = *onDisappear;
     if (onEnter) s.triggers.enter = *onEnter;
     if (onLeave) s.triggers.leave = *onLeave;
+    if (clearEffects) s.effects = {};
+    if (spread) s.effects.spread = spread;
+    if (colorEffect) s.effects.color = colorEffect;
+    if (deform) s.effects.deform = deform;
+    if (backdrop) s.effects.backdrop = backdrop;
+    if (shader) s.effects.shader = shader;
+    if (isolate) s.effects.isolate = *isolate;
     // Relative: after every absolute field.
     s.background = applyMix(s.background, backgroundMix);
     s.foreground = applyMix(s.foreground, foregroundMix);
@@ -69,6 +76,7 @@ Style lerp(const Style& a, const Style& b, float t) {
                    mix(a.focusRing.offset, b.focusRing.offset, t)};
     r.fontFamily = snap.fontFamily;
     r.triggers = snap.triggers;
+    r.effects = lerp(a.effects, b.effects, t);
     return r;
 }
 
@@ -151,6 +159,7 @@ Style Theme::resolve(std::string_view type, std::string_view tag, std::uint8_t s
         return a->selector.specificity() < b->selector.specificity();
     });
     for (const Rule* r : matched) r->patch.applyTo(s);
+    detail::sanitize(s.effects);
     return s;
 }
 

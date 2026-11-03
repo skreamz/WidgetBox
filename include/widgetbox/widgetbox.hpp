@@ -14,6 +14,7 @@
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/easing.hpp"
+#include "widgetbox/effects.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/file_dialog.hpp"
 #include "widgetbox/file_system.hpp"

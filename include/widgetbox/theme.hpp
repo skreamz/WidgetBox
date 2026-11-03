@@ -13,6 +13,7 @@
 #include "widgetbox/color.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/easing.hpp"
+#include "widgetbox/effects.hpp"
 #include "widgetbox/geometry.hpp"
 
 namespace wb {
@@ -113,6 +114,8 @@ struct Style {
     std::string fontFamily;
     // Read from the resolved style of the widget's state (never an interpolated one).
     AnimationTriggers triggers{};
+    // Theme::resolve sanitises them (detail::sanitize); Widget::setEffects overrides them.
+    Effects effects{};
     friend bool operator==(const Style&, const Style&) = default;
 };
 
@@ -121,7 +124,10 @@ struct Style {
 // same patch. The triggers (onAppear, onDisappear, onEnter, onLeave) set that animation; an
 // engaged null clears one a lower-specificity rule set. The mixes are relative: they run after
 // every absolute field and tint the colour the style holds at that point (so a state rule's mix
-// tints whatever lower-specificity rules produced). Member initializers keep partial designated initialization warning-free.
+// tints whatever lower-specificity rules produced). The effect fields set their slot of
+// Style::effects (colorEffect sets effects.color); clearEffects empties the whole Effects first,
+// before the patch's own effect fields apply. Member initializers keep partial designated
+// initialization warning-free.
 struct StylePatch {
     std::optional<Color> background{}, foreground{}, border{};
     OptionalFloat borderWidth{}, radius{};
@@ -136,13 +142,21 @@ struct StylePatch {
     std::optional<FocusRing> focusRing{};
     std::optional<std::string> fontFamily{};
     std::optional<std::shared_ptr<const Animation>> onAppear{}, onDisappear{}, onEnter{}, onLeave{};
+    std::optional<SpreadEffect> spread{};
+    std::optional<ColorEffect> colorEffect{};
+    std::optional<DeformEffect> deform{};
+    std::optional<BackdropBlur> backdrop{};
+    std::optional<CustomShader> shader{};
+    std::optional<bool> isolate{};
+    bool clearEffects = false;
 
     void applyTo(Style& s) const;
 };
 
 // Colors and floats (the focus ring's colour, width and offset included) interpolate (t clamped
 // to [0, 1], NaN means 0, as for Color's lerp and ColorMix amounts); the optionals and
-// fontFamily, transitionEase and the triggers snap at t >= 0.5.
+// fontFamily, transitionEase and the triggers snap at t >= 0.5. The effects lerp as
+// lerp(Effects, Effects, float) does.
 Style lerp(const Style& a, const Style& b, float t);
 
 struct Selector {

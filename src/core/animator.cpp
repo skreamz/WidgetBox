@@ -574,22 +574,39 @@ void AnimatorCore::step(double dt) {
             Widget* w = ticks[i];
             if (!w) continue;
             WidgetVisual& v = *w->visual_;
-            v.tickSlept += scaled;
-            if (v.tickSleep > 0) {
-                v.tickSleep -= scaled;
-                // Asleep: no tick, no redraw. A float wake time rounds within kWakeSlack.
-                if (v.tickSleep > kWakeSlack) continue;
-                v.tickSleep = 0;
+            // A time-driven effect: a redraw while it stays time-driven and drawn.
+            if (v.effectTick) {
+                if (w->effects().timeDriven() && w->drawn())
+                    animating = true;
+                else
+                    v.effectTick = false;
             }
-            animating = true;
-            const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
-            v.tickSlept = 0;
-            const bool more = w->tick(static_cast<float>(tickDt));
-            if (!more && ticks[i] == w) {
+            if (v.ownTick) {
+                v.tickSlept += scaled;
+                bool awake = true;
+                if (v.tickSleep > 0) {
+                    v.tickSleep -= scaled;
+                    // Asleep: no tick, no redraw. A float wake time rounds within kWakeSlack.
+                    if (v.tickSleep > kWakeSlack)
+                        awake = false;
+                    else
+                        v.tickSleep = 0;
+                }
+                if (awake) {
+                    animating = true;
+                    const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
+                    v.tickSlept = 0;
+                    const bool more = w->tick(static_cast<float>(tickDt));
+                    if (!more && ticks[i] == w) {
+                        v.ownTick = false;
+                        v.tickSleep = v.tickSlept = 0;
+                    }
+                }
+            }
+            if (!v.ownTick && !v.effectTick && ticks[i] == w) {
                 ticks[i] = nullptr;
                 ++tickHoles;
                 v.ticking = false;
-                v.tickSleep = v.tickSlept = 0;
             }
         }
         // Instances. Slots added meanwhile are fresh.
@@ -689,7 +706,7 @@ void AnimatorCore::widgetGone(Widget& w) {
             ticks[v->tickIndex] = nullptr;
             ++tickHoles;
         }
-        v->ticking = false;
+        v->ticking = v->ownTick = v->effectTick = false;
         v->tickSleep = v->tickSlept = 0;
     }
     // Only the instances that list w. None is freed below while w is still among its targets,
@@ -945,7 +962,7 @@ std::optional<double> AnimatorCore::nextWork() const {
     for (Widget* w : ticks) {
         if (!w) continue;
         const double sleep = w->visual_->tickSleep;
-        if (!(sleep > 0)) return 0.0;
+        if (w->visual_->effectTick || !(sleep > 0)) return 0.0;
         const double wait = sleep / static_cast<double>(timeScale);
         if (!best || wait < *best) best = wait;
     }
@@ -1147,24 +1164,43 @@ void Widget::startTicking() {
     Context* c = context();
     if (!c || dying_ || c->tearingDown_) return;
     detail::WidgetVisual& v = visual();
-    if (v.ticking) {
+    if (v.ownTick) {
         v.tickSleep = 0;  // wakes a sleeper: its next tick's dt includes the time slept
         return;
     }
-    v.ticking = true;
+    v.ownTick = true;
     v.tickSleep = v.tickSlept = 0;
-    c->animator().core().addTick(*this);
+    if (!v.ticking) {
+        v.ticking = true;
+        c->animator().core().addTick(*this);
+    }
 }
 
+void Widget::startEffectTick() {
+    Context* c = context();
+    if (!c || dying_ || c->tearingDown_) return;
+    if (visual_ && visual_->effectTick) return;
+    if (!effects().timeDriven() || !drawn()) return;
+    detail::WidgetVisual& v = visual();
+    v.effectTick = true;
+    if (!v.ticking) {
+        v.ticking = true;
+        c->animator().core().addTick(*this);
+    }
+    c->requestRedraw();
+}
+
+bool Widget::isTicking() const { return visual_ && visual_->ticking; }
+
 float Widget::wakeTicking() {
-    if (!visual_ || !visual_->ticking || !(visual_->tickSleep > 0)) return 0;
+    if (!visual_ || !visual_->ownTick || !(visual_->tickSleep > 0)) return 0;
     const auto slept = static_cast<float>(visual_->tickSlept);
     visual_->tickSleep = visual_->tickSlept = 0;
     return slept;
 }
 
 void Widget::sleepTicking(float seconds) {
-    if (!visual_ || !visual_->ticking || !(seconds > 0)) return;
+    if (!visual_ || !visual_->ownTick || !(seconds > 0)) return;
     visual_->tickSleep = std::min(static_cast<double>(seconds), detail::AnimatorCore::kMaxStepSeconds);
 }
 

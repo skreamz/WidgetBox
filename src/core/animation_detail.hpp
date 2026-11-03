@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "widgetbox/animation.hpp"
+#include "widgetbox/effects.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
@@ -100,8 +101,13 @@ struct WidgetVisual {
     // their targets or as their origin: one slot index per reference, in no order. Teardown,
     // theme restarts and stopAll visit these, never the whole pool. Keeps its capacity.
     std::vector<std::uint32_t> instances;
-    // In AnimatorCore::ticks (Widget::startTicking), at tickIndex.
+    // In AnimatorCore::ticks, at tickIndex, while ownTick or effectTick is set.
     bool ticking = false;
+    // Widget::startTicking: Widget::tick runs (until it returns false).
+    bool ownTick = false;
+    // Widget::startEffectTick: the effects are time-driven and the widget drawn (each step
+    // checks again and drops it otherwise). Only requests redraws.
+    bool effectTick = false;
     std::uint32_t tickIndex = 0;
     // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
     // so far (the next tick's dt includes them).
@@ -115,6 +121,8 @@ struct WidgetVisual {
     bool exiting = false;
     bool exitRemoves = false;
     AnimOwner exit{};
+    // Widget::setEffects: the code override, sanitised (nullopt: the style's effects).
+    std::optional<Effects> effectsOverride{};
 };
 
 // The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;

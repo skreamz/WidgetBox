@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "widgetbox/backend.hpp"
+#include "widgetbox/effects.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
@@ -368,6 +369,22 @@ public:
     float opacity() const;
     // The product of this widget's and every ancestor's opacity().
     float effectiveOpacity() const;
+    // Visual effects (effects.hpp). A set value is a code override of the style's effects
+    // (Style::effects, from the theme), sanitised (detail::sanitize); std::nullopt returns to the
+    // style's. Kept in the visual block. A change repaints, never relayouts. Returns *this.
+    // A widget whose effects are time-driven (Effects::timeDriven) ticks while it is drawn: its
+    // update requests a redraw (Widget::tick is not called for it); the tick stops when the
+    // effects are no longer time-driven or the widget is no longer drawn, and starts again when
+    // it is painted or setEffects is called while it is drawn.
+    Widget& setEffects(std::optional<Effects> e);
+    // The resolved effects: the override, else style().effects. Always sanitised.
+    const Effects& effects() const;
+    // A process-unique id, never reused (so unique within a Context): a stable key for this
+    // widget's caches (an effect layer's), unlike its address. Never 0.
+    std::uint64_t serial() const { return serial_; }
+    // Whether the animation step ticks this widget: startTicking (until tick returns false) or a
+    // time-driven effect.
+    bool isTicking() const;
     // The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
     // root first: maps this widget's frame to window layout units. Identity when no widget of
     // the chain is transformed. O(depth).
@@ -442,7 +459,10 @@ public:
     const Style& style() const;
 
     // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
-    // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring. Painting skips a
+    // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring; then outset by the
+    // effects' reach: a deform's amplitude (ScalePulse: that ink's half-diagonal times
+    // amplitude / 100) plus a spread's (Outline: its radius; Glow and DropShadow:
+    // radius * 3 + |offset|). Painting skips a
     // widget whose ink bounds miss the clip, and its whole subtree with it (children are
     // expected inside their parent's ink; one that overflows a culled, non-clipping parent is not
     // painted). The anti-aliasing fringe (half a physical pixel outside the shapes) is not
@@ -753,6 +773,10 @@ private:
     Rect visibleBoundsTransformed() const;
     // Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
     bool focusRingShows() const;
+    // Starts the effect tick when the effects are time-driven and the widget is drawn, in a live
+    // Context (animator.cpp). Idempotent.
+    void startEffectTick();
+    static std::uint64_t nextSerial();
     void snapStyle() const;
     void snapStyle(const Theme& th) const;
     // Animated style values (widget_visual.cpp): the overrides are written into
@@ -776,6 +800,7 @@ private:
 
     Widget* parent_ = nullptr;
     Window* window_ = nullptr;
+    std::uint64_t serial_ = nextSerial();
     std::vector<std::unique_ptr<Widget>> children_;
     Rect bounds_{};
     bool visible_ = true;
