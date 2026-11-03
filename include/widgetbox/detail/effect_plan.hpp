@@ -11,9 +11,14 @@
 
 namespace wb::detail {
 
-// Scratch slots named by EffectPass::src and dst. Slots belong to one DrawList::layers entry: a
-// renderer keeps one texture per (entry, slot) for the frame, sized like the pass target.
-inline constexpr std::uint8_t kSlotLayer = 0;     // the layer texture (cached across frames)
+// Slots named by EffectPass::src and dst. Slots belong to one DrawList::layers entry and are sized
+// like the pass target.
+// - Persistent, cached with the layer (by key) across frames: slot 0 and the spread result (slot 2
+//   for Glow and DropShadow, slot 1 for Outline). A frame that plans no pass for them composites
+//   what they hold.
+// - Per-frame scratch: slot 1 of a Glow or DropShadow (the blur's intermediate) and both slots of a
+//   backdrop (3 and its intermediate 1), each per entry, kept until the frame's composites ran.
+inline constexpr std::uint8_t kSlotLayer = 0;     // the layer texture
 inline constexpr std::uint8_t kSlotSpreadA = 1;   // spread ping-pong; the dilated outline
 inline constexpr std::uint8_t kSlotSpreadB = 2;   // the blurred glow or drop shadow
 inline constexpr std::uint8_t kSlotBackdrop = 3;  // the captured, then blurred, backdrop
@@ -50,16 +55,24 @@ struct EffectPlan {
 };
 
 // A renderer's cache entry for one DrawList::layers index (looked up by key through its map). A
-// zeroed entry means not cached.
+// default entry means not cached. `spreadKind` and `spreadRadiusPx` describe the cached spread
+// result (LayerFx::spread and spreadRadiusPx() when its passes ran; 0xff for none): what the
+// result depends on besides the content. Colour, strength and offset apply at composite.
 struct LayerCacheState {
     std::uint64_t hash = 0;
     int w = 0, h = 0;
     std::uint32_t generation = 0;
+    std::uint8_t spreadKind = 0xff;
+    float spreadRadiusPx = 0;
 };
 
 // Whether `l` is a backdrop entry (one with a non-empty LayerFx::backdropRect; layers leave it
 // unset) rather than a layer.
 bool isBackdrop(const DrawLayer& l);
+
+// The radius a layer's spread passes use: LayerFx::spreadFx.radius (pixels, scaled at paint), NaN
+// and negatives 0, capped at kMaxBlurRadiusPx.
+float spreadRadiusPx(const DrawLayer& l);
 
 // The texture rect of layer `l`: its rect clamped to kMaxLayerExtent per axis (the Painter has
 // already clamped it to the clip and the viewport padded by the spread). Empty when w or h is 0.
@@ -76,15 +89,25 @@ IRect backdropTarget(const DrawLayer& l, int targetW, int targetH);
 //   size and `generation`. A layer containing a Backdrop (directly or nested) always does: its
 //   hash does not cover what is behind the backdrop. `cached` may be shorter than the layers
 //   (missing entries are not cached).
-// - A spread adds BlurH and BlurV (Glow, DropShadow) or Dilate (Outline) with radiusPx = the
-//   spread radius in pixels (LayerFx::spreadFx.radius, scaled at paint) capped at
-//   kMaxBlurRadiusPx, every frame its composite is drawn (its parent is the window or renders).
-// - A backdrop adds Capture, BlurH and BlurV over backdropTarget, radiusPx = the backdrop radius
-//   in pixels, capped likewise.
-// - An entry with an empty target plans nothing.
+// - A spread adds BlurH and BlurV (Glow, DropShadow) or Dilate (Outline) with radiusPx =
+//   spreadRadiusPx(), when the layer's LayerContent pass runs or cached[i]'s spreadKind or
+//   spreadRadiusPx differ.
+// - A backdrop adds Capture, then BlurH and BlurV unless its radius is 0, over backdropTarget,
+//   radiusPx = the backdrop radius in pixels, capped likewise. Its Capture replays the scene image
+//   and captureCommands().
+// - An entry whose composite is not drawn this frame (its parent layer is a cache hit, or not
+//   drawn itself) plans nothing, nor does an entry with an empty target.
 // At most layers + 2 * spreads + 3 * backdrops passes. Allocates only to grow `out`.
 void planEffects(const DrawList& list, int targetW, int targetH, std::span<const LayerCacheState> cached,
                  std::uint32_t generation, EffectPlan& out);
+
+// Clears `out` (keeping its capacity) and lists, in order, what the Capture of the Backdrop
+// command list.commands[backdropCmdIndex] replays in window pixels (clipped to its rect, over the
+// scene image): every earlier command whose `layer` is 0 or an ancestor of the backdrop (its
+// owning layer, that layer's parent, and so on), Layer composites of finished layers included,
+// Backdrop commands excluded. Empty when the index is not a Backdrop command. Exact because a
+// layer's content precedes its composite.
+void captureCommands(const DrawList& list, std::uint32_t backdropCmdIndex, std::vector<std::uint32_t>& out);
 
 /// LayerUniforms::mode. Matches `mode` in src/shaders/layer.frag.
 enum class LayerMode : std::int32_t {

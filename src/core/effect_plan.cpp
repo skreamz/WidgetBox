@@ -12,6 +12,7 @@ namespace {
 // Bits of EffectPlan::layerNeedsRender while planning; reduced to 0 or 1 at the end.
 constexpr std::uint8_t kRender = 1;        // a LayerContent pass this frame
 constexpr std::uint8_t kHasBackdrop = 2;   // a Backdrop inside it, directly or nested
+constexpr std::uint8_t kDrawn = 4;         // its composite is drawn this frame
 
 // A blur or dilate radius in pixels: NaN and negatives are 0, at most kMaxBlurRadiusPx.
 float blurRadius(float r) { return r > 0.f ? std::min(r, kMaxBlurRadiusPx) : 0.f; }
@@ -62,6 +63,8 @@ IRect backdropTarget(const DrawLayer& l, int targetW, int targetH) {
     return emptyRect(r) ? IRect{} : r;
 }
 
+float spreadRadiusPx(const DrawLayer& l) { return blurRadius(l.fx.spreadFx.radius); }
+
 void planEffects(const DrawList& list, int targetW, int targetH, std::span<const LayerCacheState> cached,
                  std::uint32_t generation, EffectPlan& out) {
     out.passes.clear();
@@ -77,13 +80,23 @@ void planEffects(const DrawList& list, int targetW, int targetH, std::span<const
         const bool backdropInside = isBackdrop(l) || (flags[i] & kHasBackdrop) != 0;
         if (backdropInside && l.parent >= 1 && l.parent <= n) flags[l.parent - 1u] |= kHasBackdrop;
     }
-    // Which layers render their content: a cache miss, or a backdrop inside.
-    for (std::size_t i = 0; i < n; ++i) {
+    // Backwards (parents first): an entry's composite is drawn when its parent is the window or a
+    // layer that renders; a drawn layer renders on a cache miss or with a backdrop inside.
+    for (std::size_t i = n; i-- > 0;) {
         const DrawLayer& l = list.layers[i];
-        if (isBackdrop(l)) continue;
+        const std::size_t parent = l.parent;  // index + 1; a valid parent comes later
+        const bool drawn = parent == 0 || (parent <= n && parent - 1 > i && (flags[parent - 1] & kRender) != 0);
+        if (isBackdrop(l)) {
+            if (emptyRect(backdropTarget(l, targetW, targetH))) continue;
+            out.any = true;
+            if (drawn) flags[i] |= kDrawn;
+            continue;
+        }
         const IRect t = layerTarget(l);
         if (emptyRect(t)) continue;
         out.any = true;
+        if (!drawn) continue;
+        flags[i] |= kDrawn;
         const bool hit = i < cached.size() && cached[i].hash == l.contentHash && cached[i].w == t.w &&
                          cached[i].h == t.h && cached[i].generation == generation && !(flags[i] & kHasBackdrop);
         if (!hit) flags[i] |= kRender;
@@ -93,25 +106,28 @@ void planEffects(const DrawList& list, int targetW, int targetH, std::span<const
     // every backdrop after the layers drawn before it, so its Capture sees their composites.
     using Kind = EffectPass::Kind;
     for (std::size_t i = 0; i < n; ++i) {
+        if (!(flags[i] & kDrawn)) continue;
         const DrawLayer& l = list.layers[i];
-        // Whether its composite is drawn this frame: into the window, or into a layer that renders.
-        const bool drawn = l.parent == 0 || (l.parent <= n && (flags[l.parent - 1u] & kRender) != 0);
         if (isBackdrop(l)) {
             const IRect t = backdropTarget(l, targetW, targetH);
-            if (emptyRect(t)) continue;
-            out.any = true;
-            if (!drawn) continue;
             const float r = blurRadius(l.fx.backdrop.radius);
             push(out, Kind::Capture, i, t, kSlotWindow, kSlotBackdrop, r);
-            push(out, Kind::BlurH, i, t, kSlotBackdrop, kSlotSpreadA, r);
-            push(out, Kind::BlurV, i, t, kSlotSpreadA, kSlotBackdrop, r);
+            if (r > 0.f) {
+                push(out, Kind::BlurH, i, t, kSlotBackdrop, kSlotSpreadA, r);
+                push(out, Kind::BlurV, i, t, kSlotSpreadA, kSlotBackdrop, r);
+            }
             continue;
         }
         const IRect t = layerTarget(l);
-        if (emptyRect(t)) continue;
-        if (flags[i] & kRender) push(out, Kind::LayerContent, i, t, kSlotLayer, kSlotLayer, 0.f);
-        if (!drawn || l.fx.spread == 0xff) continue;
-        const float r = blurRadius(l.fx.spreadFx.radius);
+        const bool renders = (flags[i] & kRender) != 0;
+        if (renders) push(out, Kind::LayerContent, i, t, kSlotLayer, kSlotLayer, 0.f);
+        if (l.fx.spread == 0xff) continue;
+        const float r = spreadRadiusPx(l);
+        // The spread result is cached with the layer: re-run it with the content, or when what it
+        // depends on (kind and radius) changed.
+        const bool spreadHit = !renders && i < cached.size() && cached[i].spreadKind == l.fx.spread &&
+                               cached[i].spreadRadiusPx == r;
+        if (spreadHit) continue;
         switch (static_cast<SpreadKind>(l.fx.spread)) {
             case SpreadKind::Glow:
             case SpreadKind::DropShadow:
@@ -123,6 +139,30 @@ void planEffects(const DrawList& list, int targetW, int targetH, std::span<const
         }
     }
     for (std::uint8_t& f : flags) f = (f & kRender) != 0 ? 1 : 0;
+}
+
+void captureCommands(const DrawList& list, std::uint32_t backdropCmdIndex, std::vector<std::uint32_t>& out) {
+    out.clear();
+    if (backdropCmdIndex >= list.commands.size()) return;
+    const DrawCmd& b = list.commands[backdropCmdIndex];
+    if (b.effect != Effect::Backdrop) return;
+    const std::size_t n = list.layers.size();
+    // Whether `layer` is the backdrop's owner or one of its ancestors (bounded, so a malformed
+    // parent cycle ends).
+    auto isAncestor = [&](std::uint16_t layer) {
+        std::uint16_t at = b.layer;
+        for (std::size_t steps = 0; at != 0 && steps <= n; ++steps) {
+            if (at == layer) return true;
+            if (at > n) return false;
+            at = list.layers[at - 1u].parent;
+        }
+        return false;
+    };
+    for (std::uint32_t i = 0; i < backdropCmdIndex; ++i) {
+        const DrawCmd& c = list.commands[i];
+        if (c.effect == Effect::Backdrop) continue;
+        if (c.layer == 0 || isAncestor(c.layer)) out.push_back(i);
+    }
 }
 
 void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, LayerUniforms& out) {

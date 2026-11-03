@@ -1,5 +1,7 @@
 #include "widgetbox/detail/render_plan.hpp"
 
+#include "widgetbox/detail/effect_plan.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -42,10 +44,12 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
     for (const DrawCmd& c : list.commands) {
         if (c.indexCount == 0) continue;
         // Composites (3c): skipped without effects, which draws the plain content (the draw.hpp
-        // ordering contract); with effects, only those naming an entry draw.
-        if ((c.effect == Effect::Layer || c.effect == Effect::Backdrop) &&
-            (!effects || c.ref == 0 || c.ref > list.layers.size()))
-            continue;
+        // ordering contract); with effects, only those naming an entry of their kind draw.
+        if (c.effect == Effect::Layer || c.effect == Effect::Backdrop) {
+            if (!effects || c.ref == 0 || c.ref > list.layers.size()) continue;
+            // As planEffects: a Backdrop names a backdrop entry and a Layer a layer.
+            if (isBackdrop(list.layers[c.ref - 1u]) != (c.effect == Effect::Backdrop)) continue;
+        }
         if (std::uint64_t{c.indexOffset} + c.indexCount > indexCount) continue;
         const auto sc = scissorFor(c.clip, targetW, targetH);
         if (!sc) continue;

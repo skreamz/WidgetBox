@@ -73,12 +73,18 @@ EffectPlan planOf(const wb::DrawList& dl, int w, int h, std::span<const LayerCac
     return p;
 }
 
-// The cache a renderer holds after rendering `dl` at `generation`.
-std::vector<LayerCacheState> cacheOf(const wb::DrawList& dl, std::uint32_t generation) {
+// The cache a renderer holds after rendering `dl` at `generation`, with its spread results unless
+// `spreads` is false.
+std::vector<LayerCacheState> cacheOf(const wb::DrawList& dl, std::uint32_t generation, bool spreads = true) {
     std::vector<LayerCacheState> c;
     for (const wb::DrawLayer& l : dl.layers) {
         const wb::IRect t = wb::detail::layerTarget(l);
-        c.push_back({l.contentHash, t.w, t.h, generation});
+        LayerCacheState e{l.contentHash, t.w, t.h, generation};
+        if (spreads && l.fx.spread != 0xff) {
+            e.spreadKind = l.fx.spread;
+            e.spreadRadiusPx = wb::detail::spreadRadiusPx(l);
+        }
+        c.push_back(e);
     }
     return c;
 }
@@ -231,8 +237,9 @@ TEST_CASE("glow plans BlurH then BlurV and outline plans one Dilate") {
     dl.layers[3].fx.spread = static_cast<std::uint8_t>(wb::SpreadKind::Glow);
     dl.layers[3].fx.spreadFx = {.kind = wb::SpreadKind::Glow, .radius = std::nanf("")};
     for (std::uint16_t i = 1; i <= 4; ++i) dl.commands.push_back(composite(wb::Effect::Layer, i));
-    const std::vector<LayerCacheState> cached = cacheOf(dl, 1);
-    const EffectPlan p = planOf(dl, 300, 200, cached, 1);  // every layer cached: spreads still run
+    // Every layer's content cached, but no spread result: the spreads run.
+    const std::vector<LayerCacheState> cached = cacheOf(dl, 1, false);
+    const EffectPlan p = planOf(dl, 300, 200, cached, 1);
     REQUIRE(p.passes.size() == 7);
     const wb::IRect r0{10, 10, 80, 60};
     CHECK(p.passes[0].kind == Kind::BlurH);
@@ -488,7 +495,21 @@ TEST_CASE("the pass count is at most layers + 2 spreads + 3 backdrops") {
     REQUIRE(next.layers.size() == dl.layers.size());
     const EffectPlan steady = planOf(next, 640, 400, cached, 1);
     CHECK(count(steady, Kind::LayerContent) == 0);
-    CHECK(static_cast<int>(steady.passes.size()) == 2 * spreads + 3 * backdrops);
+    // The spread results are cached with their layers: only the backdrop runs.
+    CHECK(steady.passes.size() == 3);
+    CHECK(count(steady, Kind::Capture) == 1);
+
+    // One glow's content re-renders: its spread re-runs with it, and nothing else.
+    std::vector<LayerCacheState> stale = cached;
+    std::size_t glow = 0;
+    while (next.layers[glow].fx.spread == 0xff || isBackdropEntry(next, glow)) ++glow;
+    stale[glow].hash ^= 1;
+    const EffectPlan one = planOf(next, 640, 400, stale, 1);
+    CHECK(one.passes.size() == 1 + 2 + 3);
+    CHECK(count(one, Kind::LayerContent) == 1);
+    CHECK(count(one, Kind::BlurH) == 1 + 1);
+    for (const EffectPass& e : one.passes)
+        if (e.kind != Kind::Capture && e.layer != glow) CHECK(isBackdropEntry(next, e.layer));
 }
 
 TEST_CASE("planEffects reuses its output") {
@@ -523,4 +544,145 @@ TEST_CASE("planEffects reuses its output") {
     CHECK(p.passes.empty());
     CHECK_FALSE(p.any);
     CHECK(p.passes.capacity() == passCapacity);
+}
+
+TEST_CASE("a cached spread result plans no spread pass until its kind or radius changes") {
+    wb::DrawList dl;
+    dl.layers = {layerAt({10, 10, 80, 60})};
+    dl.layers[0].fx.spread = static_cast<std::uint8_t>(wb::SpreadKind::Glow);
+    dl.layers[0].fx.spreadFx = {.kind = wb::SpreadKind::Glow, .radius = 12};
+    dl.commands = {composite(wb::Effect::Layer, 1)};
+    std::vector<LayerCacheState> cached = cacheOf(dl, 1);
+    CHECK(cached[0].spreadKind == static_cast<std::uint8_t>(wb::SpreadKind::Glow));
+    CHECK(cached[0].spreadRadiusPx == 12);
+    CHECK(planOf(dl, 300, 200, cached, 1).passes.empty());
+
+    SUBCASE("colour, strength and offset are applied at composite") {
+        dl.layers[0].fx.spreadFx.color = {1, 2, 3, 4};
+        dl.layers[0].fx.spreadFx.strength = 3;
+        dl.layers[0].fx.spreadFx.offset = {5, 6};
+        CHECK(planOf(dl, 300, 200, cached, 1).passes.empty());
+    }
+    SUBCASE("a changed radius re-runs the spread only") {
+        dl.layers[0].fx.spreadFx.radius = 13;
+        const EffectPlan p = planOf(dl, 300, 200, cached, 1);
+        REQUIRE(p.passes.size() == 2);
+        CHECK(p.passes[0].kind == Kind::BlurH);
+        CHECK(p.passes[1].kind == Kind::BlurV);
+        CHECK(p.layerNeedsRender == std::vector<std::uint8_t>{0});
+    }
+    SUBCASE("a radius beyond the cap matches the capped cache") {
+        dl.layers[0].fx.spreadFx.radius = 500;
+        cached = cacheOf(dl, 1);
+        CHECK(cached[0].spreadRadiusPx == wb::detail::kMaxBlurRadiusPx);
+        dl.layers[0].fx.spreadFx.radius = 600;
+        CHECK(planOf(dl, 300, 200, cached, 1).passes.empty());
+    }
+    SUBCASE("a changed kind re-runs the spread only") {
+        dl.layers[0].fx.spread = static_cast<std::uint8_t>(wb::SpreadKind::Outline);
+        dl.layers[0].fx.spreadFx.kind = wb::SpreadKind::Outline;
+        const EffectPlan p = planOf(dl, 300, 200, cached, 1);
+        REQUIRE(p.passes.size() == 1);
+        CHECK(p.passes[0].kind == Kind::Dilate);
+    }
+    SUBCASE("a re-rendered layer re-runs its spread") {
+        cached[0].hash ^= 1;
+        const EffectPlan p = planOf(dl, 300, 200, cached, 1);
+        REQUIRE(p.passes.size() == 3);
+        CHECK(p.passes[0].kind == Kind::LayerContent);
+        CHECK(p.passes[1].kind == Kind::BlurH);
+        CHECK(p.passes[2].kind == Kind::BlurV);
+    }
+}
+
+TEST_CASE("a layer whose parent is a cache hit plans nothing") {
+    // child (inside parent, which is inside grand), parent, grand; child has a glow.
+    wb::DrawList dl;
+    dl.layers = {layerAt({20, 20, 20, 20}, 1, 2), layerAt({10, 10, 50, 50}, 2, 3), layerAt({0, 0, 80, 80}, 3)};
+    dl.layers[0].fx.spread = static_cast<std::uint8_t>(wb::SpreadKind::Glow);
+    dl.layers[0].fx.spreadFx = {.kind = wb::SpreadKind::Glow, .radius = 4};
+    dl.commands = {composite(wb::Effect::Layer, 1, 2), composite(wb::Effect::Layer, 2, 3),
+                   composite(wb::Effect::Layer, 3)};
+    std::vector<LayerCacheState> cached = cacheOf(dl, 1, false);
+    cached[0] = {};  // the child is not cached
+    SUBCASE("the parent is cached") {
+        const EffectPlan p = planOf(dl, 300, 200, cached, 1);
+        CHECK(p.passes.empty());
+        CHECK(p.layerNeedsRender == std::vector<std::uint8_t>{0, 0, 0});
+    }
+    SUBCASE("the grandparent is cached") {
+        cached[1] = {};
+        const EffectPlan p = planOf(dl, 300, 200, cached, 1);
+        CHECK(p.passes.empty());
+    }
+    SUBCASE("every ancestor renders") {
+        cached[1] = {};
+        cached[2] = {};
+        const EffectPlan p = planOf(dl, 300, 200, cached, 1);
+        REQUIRE(p.passes.size() == 5);
+        CHECK(p.passes[0].layer == 0);
+        CHECK(p.passes[1].kind == Kind::BlurH);
+        CHECK(p.passes[3].layer == 1);
+        CHECK(p.passes[4].layer == 2);
+        CHECK(p.layerNeedsRender == std::vector<std::uint8_t>{1, 1, 1});
+    }
+}
+
+TEST_CASE("a backdrop with radius 0 plans only its Capture") {
+    wb::DrawList dl;
+    dl.layers = {backdropAt({40, 60, 100, 50}, 0)};
+    dl.commands = {composite(wb::Effect::Backdrop, 1)};
+    const EffectPlan p = planOf(dl, 300, 200);
+    REQUIRE(p.passes.size() == 1);
+    CHECK(p.passes[0].kind == Kind::Capture);
+    CHECK(p.passes[0].dst == wb::detail::kSlotBackdrop);
+    CHECK(p.passes[0].target == wb::IRect{40, 60, 100, 50});
+}
+
+TEST_CASE("captureCommands lists the earlier window commands of a window-level backdrop") {
+    wb::DrawList dl;
+    dl.layers = {layerAt({0, 0, 10, 10}), backdropAt({0, 0, 50, 50}, 4), backdropAt({50, 50, 50, 50}, 4)};
+    wb::DrawCmd window = composite(wb::Effect::Solid, 0);
+    wb::DrawCmd inLayer = composite(wb::Effect::Solid, 0, 1);
+    dl.commands = {window, inLayer, composite(wb::Effect::Layer, 1), composite(wb::Effect::Backdrop, 2), window,
+                   composite(wb::Effect::Backdrop, 3), window};
+    std::vector<std::uint32_t> out{99};
+    wb::detail::captureCommands(dl, 5, out);
+    CHECK(out == std::vector<std::uint32_t>{0, 2, 4});
+    wb::detail::captureCommands(dl, 3, out);
+    CHECK(out == std::vector<std::uint32_t>{0, 2});
+    // Not a Backdrop command, or out of range: nothing.
+    wb::detail::captureCommands(dl, 4, out);
+    CHECK(out.empty());
+    wb::detail::captureCommands(dl, 70, out);
+    CHECK(out.empty());
+}
+
+TEST_CASE("captureCommands of a nested backdrop includes its ancestors' earlier content") {
+    // Layers: S (window), T (inside outer), the backdrop (inside inner), inner (inside outer),
+    // outer (window).
+    wb::DrawList dl;
+    dl.layers = {layerAt({0, 0, 10, 10}), layerAt({0, 0, 10, 10}, 1, 5), backdropAt({20, 20, 30, 30}, 4, 4),
+                 layerAt({10, 10, 60, 60}, 1, 5), layerAt({0, 0, 100, 100})};
+    auto solid = [](std::uint16_t owner) { return composite(wb::Effect::Solid, 0, owner); };
+    dl.commands = {
+        solid(0),                                 // 0: window
+        solid(1),                                 // 1: S content
+        composite(wb::Effect::Layer, 1),          // 2: S composite
+        solid(5),                                 // 3: outer background
+        solid(2),                                 // 4: T content
+        composite(wb::Effect::Layer, 2, 5),       // 5: T composite, in outer
+        solid(4),                                 // 6: inner background
+        composite(wb::Effect::Backdrop, 3, 4),    // 7: the backdrop
+        solid(4),                                 // 8: inner, after
+        composite(wb::Effect::Layer, 4, 5),       // 9: inner composite
+        composite(wb::Effect::Layer, 5),          // 10: outer composite
+        solid(0),                                 // 11: window, after
+    };
+    std::vector<std::uint32_t> out;
+    out.reserve(32);
+    const std::uint32_t* data = out.data();
+    wb::detail::captureCommands(dl, 7, out);
+    CHECK(out == std::vector<std::uint32_t>{0, 2, 3, 5, 6});
+    CHECK(out.data() == data);
 }

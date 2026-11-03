@@ -215,6 +215,7 @@ TEST_CASE("planDraws without effects skips composites and with effects emits the
   DrawList l = listOf({content, layer, cmd(Effect::Solid, TextureId::Invalid, 12, 6), backdrop, dangling, unset});
   l.layers.resize(2);
   l.layers[1].fx.backdrop.radius = 4;
+  l.layers[1].fx.backdropRect = {10, 10, 20, 20};
 
   std::vector<PlannedDraw> out;
   planDraws(l, 64, 64, OutputMode::Linear, 1.f, formats, out);
@@ -239,4 +240,21 @@ TEST_CASE("planDraws without effects skips composites and with effects emits the
   CHECK(out[3].layer == 1);
   CHECK(out[3].indexOffset == 18);
   CHECK(out[3].texture == TextureId::Invalid);
+}
+
+TEST_CASE("planDraws with effects skips a composite whose entry is of the other kind") {
+  DrawCmd backdrop = cmd(Effect::Backdrop, TextureId::Invalid, 0, 6);
+  backdrop.ref = 1;  // a layer entry: empty backdropRect
+  DrawCmd layer = cmd(Effect::Layer, TextureId::Invalid, 6, 6);
+  layer.ref = 2;  // a backdrop entry
+  DrawCmd good = cmd(Effect::Backdrop, TextureId::Invalid, 12, 6);
+  good.ref = 2;
+  DrawList l = listOf({backdrop, layer, good});
+  l.layers.resize(2);
+  l.layers[1].fx.backdropRect = {10, 10, 20, 20};
+  std::vector<PlannedDraw> out;
+  planDraws(l, 64, 64, OutputMode::Encoded, 1.f, formats, out, true);
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].indexOffset == 12);
+  CHECK(out[0].layer == 1);
 }

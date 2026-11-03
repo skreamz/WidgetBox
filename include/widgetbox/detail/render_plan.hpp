@@ -76,7 +76,8 @@ void premultiplyRgba8(std::span<std::byte> rgba);
 /// non-positive scale is 1).
 /// Layer and Backdrop commands are skipped unless `effects` is true (which draws the plain content,
 /// see DrawList). Then each emits a draw with mode FragMode::Layer or FragMode::Backdrop and the
-/// entry's index in PlannedDraw::layer; one whose `ref` names no entry is skipped.
+/// entry's index in PlannedDraw::layer; one whose `ref` names no entry, or an entry of the other
+/// kind (detail::isBackdrop), is skipped.
 void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output, float sdrWhiteScale,
                const std::function<std::optional<PixelFormat>(TextureId)>& formatOf,
                std::vector<PlannedDraw>& out, bool effects = false);
