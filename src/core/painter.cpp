@@ -1,7 +1,10 @@
 #include "widgetbox/painter.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
+#include <cstdint>
+#include <limits>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -102,6 +105,10 @@ void Painter::start(Rect viewport) {
     scratch_->transforms.clear();
     singularAt_ = static_cast<std::size_t>(-1);
     scratch_->opacities.clear();
+    scratch_->layers.clear();
+    layer_ = 0;
+    depth_ = 0;
+    opacityFloor_ = 0;
     scratch_->clips.push_back(scaled(viewport, base_));
 }
 
@@ -161,7 +168,7 @@ void Painter::pushOpacity(float alpha) {
 }
 
 void Painter::popOpacity() {
-    if (scratch_->opacities.empty()) return;
+    if (scratch_->opacities.size() <= opacityFloor_) return;
     scratch_->opacities.pop_back();
     opacity_ = scratch_->opacities.empty() ? 1.f : scratch_->opacities.back();
 }
@@ -173,11 +180,11 @@ void Painter::ensureCmd(TextureId tex, Effect effect) {
     if (!list_->commands.empty()) {
         const DrawCmd& last = list_->commands.back();
         if (last.texture == tex && last.effect == effect && effect != Effect::Shadow &&
-            sameRect(last.clip, c))
+            sameRect(last.clip, c) && last.layer == layer_)
             return;
     }
     list_->commands.push_back(
-        {tex, effect, c, static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}});
+        {tex, effect, c, static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}, layer_, 0});
 }
 
 // The residual and the opacity are applied here, so every primitive is generated exactly as
@@ -547,6 +554,321 @@ void Painter::pushClip(Rect r) {
 
 void Painter::popClip() {
     if (scratch_->clips.size() > 1) scratch_->clips.pop_back();
+}
+
+// ---- Layers (3c) ----
+
+namespace {
+
+// Provisional layer ids count down from 0xffff, one per open layer; recorded ids (index + 1)
+// stay below them.
+constexpr std::uint16_t kProvisionalTop = 0xffff;
+constexpr std::size_t kMaxOpenLayers = 0x3fff;
+constexpr std::size_t kMaxRecordedLayers = 0xffff - kMaxOpenLayers - 1;
+
+// Float to int, saturating (and NaN to 0), so no conversion is undefined.
+int toInt(float v) {
+    constexpr float lim = 1 << 30;
+    return std::isnan(v) ? 0 : static_cast<int>(std::clamp(v, -lim, lim));
+}
+
+IRect roundOut(Rect r) {
+    const int x0 = toInt(std::floor(r.x)), y0 = toInt(std::floor(r.y));
+    const int x1 = toInt(std::ceil(r.x + r.w)), y1 = toInt(std::ceil(r.y + r.h));
+    return {x0, y0, std::max(x1 - x0, 0), std::max(y1 - y0, 0)};
+}
+
+IRect intersect(IRect a, IRect b) {
+    const int x0 = std::max(a.x, b.x), y0 = std::max(a.y, b.y);
+    const int x1 = std::min(a.x + a.w, b.x + b.w), y1 = std::min(a.y + a.h, b.y + b.h);
+    return {x0, y0, std::max(x1 - x0, 0), std::max(y1 - y0, 0)};
+}
+
+IRect pad(IRect r, int by) { return {r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by}; }
+
+bool emptyRect(IRect r) { return r.w <= 0 || r.h <= 0; }
+
+std::uint32_t whiteTimes(float opacity) {
+    const auto a = static_cast<std::uint32_t>(std::lround(255.f * std::clamp(opacity, 0.f, 1.f)));
+    return 0x00FFFFFFu | (a << 24);
+}
+
+// 64-bit FNV-1a, fed field by field (never padding bytes).
+struct Fnv {
+    std::uint64_t h = 14695981039346656037ull;
+    void byte(std::uint8_t b) {
+        h ^= b;
+        h *= 1099511628211ull;
+    }
+    void u32(std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) byte(static_cast<std::uint8_t>(v >> (8 * i)));
+    }
+    void u64(std::uint64_t v) {
+        u32(static_cast<std::uint32_t>(v));
+        u32(static_cast<std::uint32_t>(v >> 32));
+    }
+    void f32(float v) { u32(std::bit_cast<std::uint32_t>(v == 0.f ? 0.f : v)); }
+    void rect(Rect r) {
+        f32(r.x);
+        f32(r.y);
+        f32(r.w);
+        f32(r.h);
+    }
+    void color(Color c) { u32(c.packABGR()); }
+};
+
+// Whether a composite's look changes with time on its own.
+bool timeDriven(const LayerFx& fx) {
+    return fx.deform != 0xff || fx.shader != ShaderId::Invalid ||
+           (fx.color == static_cast<std::uint8_t>(ColorEffectKind::Shine) && fx.colorFx.speed != 0);
+}
+
+// What a nested layer's (or backdrop's) composite looks like, for the enclosing layer's hash.
+void hashFx(Fnv& f, const LayerFx& fx, float ox, float oy) {
+    f.byte(fx.spread);
+    f.byte(fx.color);
+    f.byte(fx.deform);
+    if (fx.spread != 0xff) {
+        f.byte(static_cast<std::uint8_t>(fx.spreadFx.kind));
+        f.color(fx.spreadFx.color);
+        f.f32(fx.spreadFx.radius);
+        f.f32(fx.spreadFx.offset.x);
+        f.f32(fx.spreadFx.offset.y);
+        f.f32(fx.spreadFx.strength);
+    }
+    if (fx.color != 0xff) {
+        f.byte(static_cast<std::uint8_t>(fx.colorFx.kind));
+        f.color(fx.colorFx.color);
+        f.f32(fx.colorFx.amount);
+        f.f32(fx.colorFx.angle);
+        f.f32(fx.colorFx.width);
+        f.f32(fx.colorFx.speed);
+        f.u32(fx.colorFx.seed);
+    }
+    f.u32(static_cast<std::uint32_t>(fx.shader));
+    if (fx.shader != ShaderId::Invalid) {
+        for (float v : fx.shaderParams) f.f32(v);
+        for (TextureId t : fx.shaderTextures) f.u32(static_cast<std::uint32_t>(t));
+    }
+    f.f32(fx.opacity);
+    f.f32(fx.scale);
+    if (timeDriven(fx)) f.f32(fx.time);
+    f.f32(fx.backdrop.radius);
+    f.color(fx.backdrop.tint);
+    f.f32(fx.backdrop.cornerRadius);
+    f.rect({fx.backdropRect.x - ox, fx.backdropRect.y - oy, fx.backdropRect.w, fx.backdropRect.h});
+    f.f32(fx.backdropRadiusPx);
+}
+
+}  // namespace
+
+void Painter::beginLayer(const Effects& fx, Rect logicalBounds, std::uint64_t key) {
+    auto& stack = scratch_->layers;
+    detail::PainterLayer& f = stack.emplace_back();
+    // Every open layer records one entry when it ends, so ids never reach the provisional ones.
+    f.passthrough = depth_ >= kMaxOpenLayers || list_->layers.size() + depth_ >= kMaxRecordedLayers;
+    if (f.passthrough) return;
+    f.fx = fx;
+    detail::sanitize(f.fx);
+    f.logical = logicalBounds;
+    f.key = key;
+    f.firstCmd = list_->commands.size();
+    f.firstVertex = list_->vertices.size();
+    f.firstIndex = list_->indices.size();
+    f.firstLayer = list_->layers.size();
+    f.parentClip = clip();
+    f.opacity = opacity_;
+    f.scale = scale_;
+    f.parentLayer = layer_;
+    // The content renders at opacity 1 relative to the layer: a 1 on the stack resets it, and
+    // popOpacity never pops below it.
+    f.opacityDepth = scratch_->opacities.size();
+    f.prevOpacityFloor = opacityFloor_;
+    scratch_->opacities.push_back(1.f);
+    opacity_ = 1.f;
+    opacityFloor_ = scratch_->opacities.size();
+    // A new layer id forces a command boundary: ensureCmd merges only within a layer.
+    layer_ = static_cast<std::uint16_t>(kProvisionalTop - depth_);
+    ++depth_;
+}
+
+void Painter::endLayer() {
+    auto& stack = scratch_->layers;
+    if (stack.empty()) return;
+    const detail::PainterLayer& f = stack.back();
+    if (f.passthrough) {
+        stack.pop_back();
+        return;
+    }
+    const std::uint16_t provisional = layer_;
+    // Back in the parent: its layer id, opacity and pop floor.
+    --depth_;
+    layer_ = f.parentLayer;
+    scratch_->opacities.resize(f.opacityDepth);
+    opacity_ = scratch_->opacities.empty() ? 1.f : scratch_->opacities.back();
+    opacityFloor_ = f.prevOpacityFloor;
+
+    DrawList& dl = *list_;
+    auto dropContent = [&] {
+        dl.commands.resize(f.firstCmd);
+        dl.vertices.resize(f.firstVertex);
+        dl.indices.resize(f.firstIndex);
+        dl.layers.resize(f.firstLayer);
+        stack.pop_back();
+    };
+    if (!validRect(f.logical) || dl.indices.size() == f.firstIndex) return dropContent();
+
+    // The content's device bounds, rounded out.
+    float x0 = std::numeric_limits<float>::max(), y0 = x0;
+    float x1 = std::numeric_limits<float>::lowest(), y1 = x1;
+    for (std::size_t i = f.firstVertex; i < dl.vertices.size(); ++i) {
+        const Vec2 p = dl.vertices[i].pos;
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) continue;
+        x0 = std::min(x0, p.x);
+        y0 = std::min(y0, p.y);
+        x1 = std::max(x1, p.x);
+        y1 = std::max(y1, p.y);
+    }
+    if (!(x1 >= x0) || !(y1 >= y0)) return dropContent();
+    const IRect content = roundOut({x0, y0, x1 - x0, y1 - y0});
+    IRect rect = intersect(content, roundOut(f.parentClip));
+    if (emptyRect(rect)) return dropContent();
+    // Padded by the spread's reach, then clamped to the padded viewport and the largest extent.
+    const float reach = f.fx.spread ? detail::spreadReach(*f.fx.spread) * f.scale : 0.f;
+    const int by = toInt(std::ceil(std::min(reach, static_cast<float>(kMaxLayerExtent))));
+    rect = intersect(pad(rect, by), pad(roundOut(scratch_->clips.front()), by));
+    rect.w = std::min(rect.w, kMaxLayerExtent);
+    rect.h = std::min(rect.h, kMaxLayerExtent);
+    if (emptyRect(rect)) return dropContent();
+
+    // The content hash, rebased to the rect's origin (a whole-pixel move keeps it). A clip only
+    // matters where there is content, so it is hashed as it cuts the content's bounds.
+    const float ox = static_cast<float>(rect.x), oy = static_cast<float>(rect.y);
+    const Rect frame{static_cast<float>(content.x), static_cast<float>(content.y), static_cast<float>(content.w),
+                     static_cast<float>(content.h)};
+    Fnv h;
+    for (std::size_t i = f.firstVertex; i < dl.vertices.size(); ++i) {
+        const Vertex& v = dl.vertices[i];
+        h.f32(v.pos.x - ox);
+        h.f32(v.pos.y - oy);
+        h.f32(v.uv.x);
+        h.f32(v.uv.y);
+        h.u32(v.color);
+    }
+    const auto firstVertex = static_cast<std::uint32_t>(f.firstVertex);
+    for (std::size_t i = f.firstIndex; i < dl.indices.size(); ++i) h.u32(dl.indices[i] - firstVertex);
+    for (std::size_t i = f.firstCmd; i < dl.commands.size(); ++i) {
+        const DrawCmd& c = dl.commands[i];
+        h.u32(static_cast<std::uint32_t>(c.texture));
+        h.byte(static_cast<std::uint8_t>(c.effect));
+        const Rect cl = c.clip.intersect(frame);
+        h.rect({cl.x - ox, cl.y - oy, cl.w, cl.h});
+        h.u32(c.indexOffset - static_cast<std::uint32_t>(f.firstIndex));
+        h.u32(c.indexCount);
+        if (c.effect == Effect::Shadow) {
+            h.f32(c.shadowParams.x);
+            h.f32(c.shadowParams.y);
+            h.rect({c.shadowRect.x - ox, c.shadowRect.y - oy, c.shadowRect.w, c.shadowRect.h});
+        }
+        if ((c.effect == Effect::Layer || c.effect == Effect::Backdrop) && c.ref >= 1 && c.ref <= dl.layers.size()) {
+            const DrawLayer& sub = dl.layers[c.ref - 1u];
+            h.u64(sub.contentHash);
+            hashFx(h, sub.fx, ox, oy);
+        }
+    }
+
+    // Record the layer (deepest first: nested ones ended earlier) and give its content, and the
+    // layers drawn into it, their final id.
+    const auto id = static_cast<std::uint16_t>(dl.layers.size() + 1);
+    for (std::size_t i = f.firstCmd; i < dl.commands.size(); ++i)
+        if (dl.commands[i].layer == provisional) dl.commands[i].layer = id;
+    for (std::size_t i = f.firstLayer; i < dl.layers.size(); ++i)
+        if (dl.layers[i].parent == provisional) dl.layers[i].parent = id;
+    LayerFx fx{};
+    if (f.fx.spread) {
+        fx.spread = static_cast<std::uint8_t>(f.fx.spread->kind);
+        fx.spreadFx = *f.fx.spread;
+        fx.spreadFx.radius *= f.scale;
+        fx.spreadFx.offset = fx.spreadFx.offset * f.scale;
+    }
+    if (f.fx.color) {
+        fx.color = static_cast<std::uint8_t>(f.fx.color->kind);
+        fx.colorFx = *f.fx.color;
+        fx.colorFx.width *= f.scale;
+    }
+    if (f.fx.deform) fx.deform = static_cast<std::uint8_t>(f.fx.deform->kind);
+    if (f.fx.shader) {
+        fx.shader = f.fx.shader->id;
+        fx.shaderParams = f.fx.shader->params;
+        fx.shaderTextures = f.fx.shader->textures;
+    }
+    fx.opacity = f.opacity;
+    fx.time = time_;
+    fx.scale = f.scale;
+    dl.layers.push_back({f.key, h.h, rect, layer_, depth_, fx});
+    compositeMesh(f, rect, id);
+    stack.pop_back();
+}
+
+void Painter::compositeMesh(const detail::PainterLayer& f, IRect rect, std::uint16_t ref) {
+    DrawList& dl = *list_;
+    const auto base = static_cast<std::uint32_t>(dl.vertices.size());
+    dl.commands.push_back({TextureId::Invalid, Effect::Layer, f.parentClip,
+                           static_cast<std::uint32_t>(dl.indices.size()), 0, {}, {}, layer_, ref});
+    const std::uint32_t color = whiteTimes(f.opacity);
+    const Size size{static_cast<float>(rect.w), static_cast<float>(rect.h)};
+    const int gx = f.fx.deform ? std::clamp(f.fx.deform->gridX, 1, 64) : 1;
+    const int gy = f.fx.deform ? std::clamp(f.fx.deform->gridY, 1, 64) : 1;
+    // Row-major from the top-left; uv on the undeformed grid, positions displaced.
+    for (int j = 0; j <= gy; ++j) {
+        for (int i = 0; i <= gx; ++i) {
+            const Vec2 uv{static_cast<float>(i) / static_cast<float>(gx), static_cast<float>(j) / static_cast<float>(gy)};
+            Vec2 pos{static_cast<float>(rect.x) + uv.x * size.w, static_cast<float>(rect.y) + uv.y * size.h};
+            if (f.fx.deform) pos = pos + detail::deformOffset(*f.fx.deform, uv, size, time_, f.scale);
+            dl.vertices.push_back({pos, uv, color});
+        }
+    }
+    const auto row = static_cast<std::uint32_t>(gx + 1);
+    for (std::uint32_t j = 0; j < static_cast<std::uint32_t>(gy); ++j) {
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(gx); ++i) {
+            const std::uint32_t a = base + j * row + i, b = a + 1, c = a + row + 1, d = a + row;
+            addTri(a, b, c);
+            addTri(a, c, d);
+        }
+    }
+}
+
+void Painter::backdrop(const BackdropBlur& b, Rect r, float radius) {
+    if (degenerate_) return;
+    const Rect px = scaled(r, scale_);
+    if (!validRect(px)) return;
+    const Rect dev = residualKind_ == Residual::Identity ? px : residual_.mapBounds(px);
+    const IRect rect = intersect(roundOut(dev), roundOut(clip()));
+    if (emptyRect(rect) || list_->layers.size() + depth_ >= kMaxRecordedLayers) return;
+    Effects clean{.backdrop = b};
+    detail::sanitize(clean);
+    LayerFx fx{};
+    fx.backdrop = *clean.backdrop;
+    fx.backdrop.radius *= scale_;
+    fx.backdropRadiusPx = std::isfinite(radius) ? std::max(radius, 0.f) * scale_ : 0.f;
+    fx.backdrop.cornerRadius = fx.backdropRadiusPx;
+    fx.backdropRect = dev;
+    fx.opacity = opacity_;
+    fx.time = time_;
+    fx.scale = scale_;
+    list_->layers.push_back({0, 0, rect, layer_, depth_, fx});
+    const auto ref = static_cast<std::uint16_t>(list_->layers.size());
+    list_->commands.push_back({TextureId::Invalid, Effect::Backdrop, clip(),
+                               static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}, layer_, ref});
+    const std::uint32_t color = whiteTimes(opacity_);
+    const Vec2 corners[4] = {{px.x, px.y}, {px.x + px.w, px.y}, {px.x + px.w, px.y + px.h}, {px.x, px.y + px.h}};
+    const auto base = static_cast<std::uint32_t>(list_->vertices.size());
+    for (Vec2 c : corners) {
+        const Vec2 at = residualKind_ == Residual::Identity ? c : residual_.map(c);
+        list_->vertices.push_back({at, at, color});
+    }
+    addTri(base, base + 1, base + 2);
+    addTri(base, base + 2, base + 3);
 }
 
 }  // namespace wb

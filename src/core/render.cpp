@@ -41,20 +41,12 @@ Rect Widget::inkBounds() const {
         ink = unite(ink, outset(r, 1.5f * std::max(s.shadow->blur, 0.f)));
     }
     if (focusRingShows()) ink = unite(ink, outset(bounds(), s.focusRing.offset + s.focusRing.width));
-    // Effects draw the ink through a layer: a deform moves it, and a spread reaches past it.
+    // Effects draw the ink through a layer: a spread reaches past it, and a deform moves the
+    // whole composite (the spread included).
     const Effects& fx = effects();
-    float grow = 0;
-    if (fx.deform) {
-        const float amplitude = std::abs(fx.deform->amplitude);
-        grow += fx.deform->kind == DeformKind::ScalePulse ? 0.5f * std::hypot(ink.w, ink.h) * amplitude / 100.f
-                                                          : amplitude;
-    }
-    if (fx.spread) {
-        // A blur's sigma is radius / 2: a 1.5-radius tail, doubled for safety.
-        const SpreadEffect& sp = *fx.spread;
-        grow += sp.kind == SpreadKind::Outline ? sp.radius
-                                               : sp.radius * 3 + std::hypot(sp.offset.x, sp.offset.y);
-    }
+    const float spread = fx.spread ? detail::spreadReach(*fx.spread) : 0.f;
+    float grow = spread;
+    if (fx.deform) grow += detail::deformReach(*fx.deform, 0.5f * std::hypot(ink.w, ink.h), spread);
     if (grow > 0) ink = outset(ink, grow);
     return ink;
 }
@@ -92,7 +84,9 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     if (!(v && v->effectTick) && w.effects().timeDriven()) w.startEffectTick();
     const bool transformed = v && !v->transform.isIdentity();
     const bool translucent = v && v->opacity < 1;
-    if (!transformed && !translucent) {
+    const Effects& fx = w.effects();
+    const bool layered = fx.needsLayer();
+    if (!transformed && !translucent && !layered && !fx.backdrop) {
         if (w.inkBounds().intersect(clip).empty()) return;
         w.paint(p);
         paintChildren(w, p, clip);
@@ -110,9 +104,19 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     if (w.inkBounds().intersect(clip).empty()) return;
     if (transformed) p.pushTransform(m);
     if (translucent) p.pushOpacity(v->opacity);
+    // A backdrop goes under the widget, in the enclosing layer. A layer then takes the opacity in
+    // effect here (ancestors times the widget's own) to its composite, and its content renders
+    // at opacity 1 relative to it (Painter::beginLayer): group opacity, applied once.
+    if (fx.backdrop) {
+        const float corner = fx.backdrop->cornerRadius < 0 ? w.style().radius : fx.backdrop->cornerRadius;
+        p.backdrop(*fx.backdrop, w.bounds(), corner);
+    }
+    // beginLayer copies what it needs: paint() may change the effects.
+    if (layered) p.beginLayer(fx, w.bounds(), w.serial());
     w.paint(p);
     paintChildren(w, p, clip);
     w.paintOverChildren(p);
+    if (layered) p.endLayer();
     if (translucent) p.popOpacity();
     if (transformed) p.popTransform();
 }
@@ -137,6 +141,7 @@ const DrawList& Context::paintWindow(Window& w) {
         if (sz.w > 0.f && sz.h > 0.f) {
             Rect view{0, 0, sz.w, sz.h};
             Painter p(dl, w.dpiScale() * userScale(), view, *w.painterScratch_);
+            p.time_ = static_cast<float>(time());
             if (w.clearBackground_) p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
             Widget::paintTree(*w.rootPtr_, p, view);
             Widget::paintTree(*w.overlayPtr_, p, view);  // the view is the overlay's only clip

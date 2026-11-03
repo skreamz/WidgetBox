@@ -190,6 +190,15 @@ Vec2 deformOffset(const DeformEffect& d, Vec2 uv, Size sizePx, float time, float
     return {0, 0};
 }
 
+float spreadReach(const SpreadEffect& s) {
+    return s.kind == SpreadKind::Outline ? s.radius : s.radius * 3 + std::hypot(s.offset.x, s.offset.y);
+}
+
+float deformReach(const DeformEffect& d, float halfDiagonal, float spread, float scale) {
+    const float amplitude = std::abs(d.amplitude);
+    return d.kind == DeformKind::ScalePulse ? (halfDiagonal + spread) * amplitude / 100.f : amplitude * scale;
+}
+
 }  // namespace detail
 
 }  // namespace wb

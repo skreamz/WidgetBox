@@ -5,8 +5,8 @@
 #include <optional>
 
 #include "widgetbox/color.hpp"
-#include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/texture_id.hpp"
 
 namespace wb {
 
@@ -130,6 +130,15 @@ float hashNoise(std::uint32_t x, std::uint32_t y, std::uint32_t seed);
 // at time `time` (seconds). `scale` converts the amplitude's logical pixels to pixels (Wobble,
 // Ripple); ScalePulse's percent needs none.
 Vec2 deformOffset(const DeformEffect& d, Vec2 uv, Size sizePx, float time, float scale);
+// How far a spread draws past the content, in the spread's units: Outline its radius; Glow and
+// DropShadow radius * 3 + |offset| (a blur's sigma is radius / 2: a 1.5-radius tail, doubled
+// for safety). Widget::inkBounds and the layer rect's padding (Painter::endLayer) both use it.
+float spreadReach(const SpreadEffect& s);
+// How far a deform moves the composite past what it draws, which reaches `spread` past content
+// whose half-diagonal is `halfDiagonal` (same units): Wobble and Ripple their amplitude;
+// ScalePulse (halfDiagonal + spread) * amplitude / 100, since the spread is drawn inside the
+// pulsing composite. `scale` converts Wobble's and Ripple's logical amplitude to those units.
+float deformReach(const DeformEffect& d, float halfDiagonal, float spread, float scale = 1);
 }  // namespace detail
 
 }  // namespace wb

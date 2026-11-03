@@ -41,6 +41,8 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
     const std::uint64_t indexCount = list.indices.size();
     for (const DrawCmd& c : list.commands) {
         if (c.indexCount == 0) continue;
+        // Composites (3c): skipped, which draws the plain content (the draw.hpp ordering contract).
+        if (c.effect == Effect::Layer || c.effect == Effect::Backdrop) continue;
         if (std::uint64_t{c.indexOffset} + c.indexCount > indexCount) continue;
         const auto sc = scissorFor(c.clip, targetW, targetH);
         if (!sc) continue;
@@ -81,6 +83,8 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
                 d.uniforms.params[1] = blur > 0.f ? blur * 0.5f : 0.f;
                 break;
             }
+            case Effect::Layer:
+            case Effect::Backdrop: continue;  // skipped above
         }
         out.push_back(d);
     }

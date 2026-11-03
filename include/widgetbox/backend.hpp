@@ -79,6 +79,12 @@ struct PlatformCapabilities {
 //   guaranteed to match a non-sRGB target there; translucent pixels differ.
 // - Effect::Shadow is evaluated in the shadow's own frame, from each vertex's `uv` and
 //   DrawCmd::shadowRect's size, never from vertex positions (see DrawCmd in draw.hpp).
+// - Layers (3c, draw.hpp): a layer's content commands are contiguous and come before its
+//   Effect::Layer command, which belongs to the parent layer (DrawCmd::layer is the DrawLayer's
+//   parent); nested layers nest their ranges. Drawing every command except Effect::Layer and
+//   Effect::Backdrop in order is the plain content, so a backend that knows no layers skips those
+//   two kinds and draws the rest as before. A backend that composites layers renders each
+//   layer's content into a texture of exactly DrawLayer::rect (window pixels).
 //
 // R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
 // are R8. RGBA8 pixel data is straight alpha.

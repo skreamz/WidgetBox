@@ -460,10 +460,10 @@ public:
 
     // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
     // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring; then outset by the
-    // effects' reach: a deform's amplitude (ScalePulse: that ink's half-diagonal times
-    // amplitude / 100) plus a spread's (Outline: its radius; Glow and DropShadow:
-    // radius * 3 + |offset|). Painting skips a
-    // widget whose ink bounds miss the clip, and its whole subtree with it (children are
+    // effects' reach: a spread's (detail::spreadReach; Outline: its radius; Glow and
+    // DropShadow: radius * 3 + |offset|) plus a deform's (detail::deformReach: its amplitude;
+    // ScalePulse: (that ink's half-diagonal + the spread's reach) * amplitude / 100, as the
+    // spread pulses with the composite). Painting skips a widget whose ink bounds miss the clip, and its whole subtree with it (children are
     // expected inside their parent's ink; one that overflows a culled, non-clipping parent is not
     // painted). The anti-aliasing fringe (half a physical pixel outside the shapes) is not
     // included, so at a clip edge it may be culled with its widget. Override when paint() draws

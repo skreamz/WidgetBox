@@ -193,6 +193,14 @@ TEST_CASE("inkBounds grows by the spread and the deform") {
     const float grow = std::hypot(50.f, 20.f) * 0.1f;
     CHECK(x.inkBounds().x == Approx(100 - grow));
     CHECK(x.inkBounds().w == Approx(100 + 2 * grow));
+
+    // The spread is drawn inside the pulsing composite, so the pulse scales it too: the reach is
+    // spread + (half-diagonal + spread) * amplitude / 100.
+    x.setEffects(wb::Effects{.spread = wb::SpreadEffect{.radius = 2},
+                             .deform = wb::DeformEffect{.kind = wb::DeformKind::ScalePulse, .amplitude = 10}});
+    const float both = 6 + (std::hypot(50.f, 20.f) + 6) * 0.1f;
+    CHECK(x.inkBounds().x == Approx(100 - both));
+    CHECK(x.inkBounds().w == Approx(100 + 2 * both));
 }
 
 TEST_CASE("a time-driven effect ticks while drawn and stops when hidden") {

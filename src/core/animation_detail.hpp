@@ -27,10 +27,26 @@ namespace wb::detail {
 // Everything a Painter grows while painting: its clip, transform and opacity stacks and the
 // tessellation scratch. A window keeps one (Context::paintWindow) and reuses it frame to frame,
 // so a steady-state frame allocates nothing. A Painter clears the stacks when it starts.
+// An open Painter::beginLayer: where its content starts in the DrawList and what endLayer needs.
+struct PainterLayer {
+    Effects fx{};             // sanitised copy
+    Rect logical{};           // the layer's logical bounds (empty: the layer emits nothing)
+    std::uint64_t key = 0;
+    std::size_t firstCmd = 0, firstVertex = 0, firstIndex = 0, firstLayer = 0;
+    Rect parentClip{};        // the clip at beginLayer: the composite's
+    std::size_t opacityDepth = 0;  // the opacity stack's size before the layer's reset marker
+    std::size_t prevOpacityFloor = 0;
+    float opacity = 1;        // the opacity at beginLayer: the composite's
+    float scale = 1;          // the raster scale at beginLayer
+    std::uint16_t parentLayer = 0;  // the layer id the composite is drawn in
+    bool passthrough = false;  // over the id limits: the content is drawn into the parent instead
+};
+
 struct PainterScratch {
     std::vector<Rect> clips;        // physical pixels; the viewport first
     std::vector<Affine2> transforms;  // composed layout-to-layout matrices; empty is the identity
-    std::vector<float> opacities;   // composed; empty is 1
+    std::vector<float> opacities;   // composed; empty is 1 (a layer pushes a 1 that resets it)
+    std::vector<PainterLayer> layers;  // open beginLayer calls, innermost last
     // Tessellation (each primitive clears what it uses).
     std::vector<Vec2> outline;   // roundedOutline's points
     std::vector<Vec2> arc;       // roundedOutline's points before duplicates are removed
