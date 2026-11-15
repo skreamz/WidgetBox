@@ -26,7 +26,10 @@
 //               candidate is weighed against the whole `radius`. A `last` pass writes the kept
 //               weight to all four channels (white, premultiplied; layer.frag reads only the
 //               alpha); the others write (offset.x, offset.y, 0, alpha) into a half-float slot,
-//               where whole-pixel offsets up to 64 are exact.
+//               where whole-pixel offsets up to 64 are exact. The chain matches one pass
+//               exactly for opaque sources; on antialiased rims at large radii a texel kept by
+//               an earlier pass may not be the one weighing most here, so it can differ by
+//               about 0.2 alpha.
 
 layout(location = 0) in vec2 vUv;    // unused; the interface matches ui.frag's
 layout(location = 1) in vec4 vColor; // unused

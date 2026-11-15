@@ -45,7 +45,7 @@ Drawn under the content, from the content's alpha. Fields: `kind`, `color` (defa
 | Kind | What it draws |
 |---|---|
 | `Glow` | The alpha blurred by `radius` (a Gaussian, sigma `radius / 2`), tinted with `color`. |
-| `Outline` | The alpha dilated by `radius` (a disc with an antialiased edge), in `color`: a band `radius` wide around the shape. Up to 8 px it is one pass; a wider outline is `ceil((radius + 1) / 8)` passes (at most 9 at 64 px), each searching 8 px (289 texels per pixel), which compute the same disc as one pass would. |
+| `Outline` | The alpha dilated by `radius` (a disc with an antialiased edge), in `color`: a band `radius` wide around the shape. Up to 8 px it is one pass; a wider outline is `ceil((radius + 1) / 8)` passes (at most 9 at 64 px), each searching 8 px (289 texels per pixel). The passes match one pass exactly for opaque content; on antialiased edges at large radii the outline's rim can differ by about 0.2 alpha. |
 | `DropShadow` | The blurred alpha shifted by `offset`, in `color`. |
 
 `strength` multiplies the spread's alpha. The layer is padded by the spread's reach, so the spread is never cut at the widget's edge (it is still clipped by the parent's clip).

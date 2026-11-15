@@ -41,8 +41,9 @@ inline constexpr int kDilateStepPx = 8;
 // - Dilate: a max over a disc of radiusPx (Outline), into slot 1. Up to kDilateStepPx it is one
 //   pass, 0 -> 1. Wider, it is ceil((radiusPx + 1) / kDilateStepPx) passes searching
 //   kDilateStepPx each, from slot 0, ping-ponging between slots 1 and 2 and ending in 1: each
-//   pass carries, per pixel, the source texel that weighs most (its offset and alpha), so the
-//   chain computes the same disc as one pass (blur.frag documents it). Slot 2 is scratch.
+//   pass carries, per pixel, the source texel that weighs most (its offset and alpha). The chain
+//   matches one pass exactly for opaque sources; on antialiased rims at large radii it can
+//   differ by about 0.2 alpha (blur.frag documents it). Slot 2 is scratch.
 // - Capture: the window's commands before the Backdrop command, over the host scene image when
 //   given, into slot 3 (src is kSlotWindow).
 struct EffectPass {
