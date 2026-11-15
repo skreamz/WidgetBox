@@ -95,6 +95,10 @@ if(TARGET widgetbox_sdl3)
   target_link_libraries(widgetbox_alloc_tests PRIVATE widgetbox::sdl3)
   target_compile_definitions(widgetbox_alloc_tests PRIVATE WB_HAS_SDL3_GPU=1)
 endif()
+if(MSVC)
+  # test_alloc_effects.cpp reads WB_REQUIRE_GPU with std::getenv (C4996 under /W4 /WX).
+  target_compile_definitions(widgetbox_alloc_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
   target_compile_options(widgetbox_alloc_tests PRIVATE "-Wno-#warnings")
