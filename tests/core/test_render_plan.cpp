@@ -134,6 +134,17 @@ TEST_CASE("planDraws skips empty, clipped-away and out-of-range commands") {
   CHECK(plan(l, 64, 64, OutputMode::Encoded).size() == 1);
 }
 
+TEST_CASE("each planned draw names the command it was planned from") {
+  DrawCmd away = cmd(Effect::Solid, TextureId::Invalid, 6);
+  away.clip = {100, 100, 10, 10};
+  const DrawList l = listOf({cmd(Effect::Solid, TextureId::Invalid, 0, 0), cmd(Effect::Solid, TextureId::Invalid, 0),
+                             away, cmd(Effect::Textured, TextureId{3}, 12)});
+  const auto out = plan(l, 64, 64, OutputMode::Encoded);
+  REQUIRE(out.size() == 2);
+  CHECK(out[0].command == 1);
+  CHECK(out[1].command == 3);
+}
+
 TEST_CASE("planDraws clamps a negative or NaN blur to sigma 0") {
   DrawCmd neg = cmd(Effect::Shadow, TextureId::Invalid);
   neg.shadowRect = {1, 1, 2, 2};

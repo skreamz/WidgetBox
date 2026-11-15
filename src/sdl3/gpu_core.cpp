@@ -68,7 +68,9 @@ std::unique_ptr<GpuCore> GpuCore::create(SDL_GPUDevice* device) {
   const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device);
   const auto vs = shaderBlob(ShaderStage::Vertex, formats);
   const auto fs = shaderBlob(ShaderStage::Fragment, formats);
-  if (!vs || !fs) {
+  const auto ls = shaderBlob(ShaderStage::LayerFragment, formats);
+  const auto bs = shaderBlob(ShaderStage::BlurFragment, formats);
+  if (!vs || !fs || !ls || !bs) {
     SDL_SetError("wb::sdl3: the GPU device supports none of the SPIR-V, DXIL and MSL shader formats");
     return nullptr;
   }
@@ -78,6 +80,11 @@ std::unique_ptr<GpuCore> GpuCore::create(SDL_GPUDevice* device) {
   if (!core->vertexShader_) return nullptr;
   core->fragmentShader_ = makeShader(device, *fs, SDL_GPU_SHADERSTAGE_FRAGMENT, 1);
   if (!core->fragmentShader_) return nullptr;
+  // layer.frag: the layer, the spread and the backdrop; blur.frag: its source.
+  core->layerShader_ = makeShader(device, *ls, SDL_GPU_SHADERSTAGE_FRAGMENT, 3);
+  if (!core->layerShader_) return nullptr;
+  core->blurShader_ = makeShader(device, *bs, SDL_GPU_SHADERSTAGE_FRAGMENT, 1);
+  if (!core->blurShader_) return nullptr;
 
   SDL_GPUSamplerCreateInfo si{};
   si.min_filter = SDL_GPU_FILTER_LINEAR;
@@ -99,17 +106,26 @@ std::unique_ptr<GpuCore> GpuCore::create(SDL_GPUDevice* device) {
   ti.num_levels = 1;
   core->fallbackWhite_ = SDL_CreateGPUTexture(device, &ti);
   if (!core->fallbackWhite_) return nullptr;
+  // The offscreen layer format's pipelines, with the renderer (never inside a frame).
+  core->layerPipelines_ = core->pipelinesFor(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+  if (!core->layerPipelines_) return nullptr;
   return core;
 }
 
 GpuCore::~GpuCore() {
   for (auto& [id, tex] : textures_) SDL_ReleaseGPUTexture(device_, tex.gpu);
-  for (auto& [fmt, pipeline] : pipelines_) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+  for (PoolTexture& t : pool_)
+    if (t.tex) SDL_ReleaseGPUTexture(device_, t.tex);
+  for (auto& [fmt, set] : pipelines_)
+    for (SDL_GPUGraphicsPipeline* pipeline : {set.ui, set.layer, set.blur})
+      if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
   if (vertices_.buffer) SDL_ReleaseGPUBuffer(device_, vertices_.buffer);
   if (indices_.buffer) SDL_ReleaseGPUBuffer(device_, indices_.buffer);
   if (transfer_) SDL_ReleaseGPUTransferBuffer(device_, transfer_);
   if (fallbackWhite_) SDL_ReleaseGPUTexture(device_, fallbackWhite_);
   if (sampler_) SDL_ReleaseGPUSampler(device_, sampler_);
+  if (blurShader_) SDL_ReleaseGPUShader(device_, blurShader_);
+  if (layerShader_) SDL_ReleaseGPUShader(device_, layerShader_);
   if (fragmentShader_) SDL_ReleaseGPUShader(device_, fragmentShader_);
   if (vertexShader_) SDL_ReleaseGPUShader(device_, vertexShader_);
 }
@@ -144,15 +160,17 @@ void GpuCore::updateTexture(TextureId id, int x, int y, int w, int h, std::span<
 }
 
 void GpuCore::destroyTexture(TextureId id) {
-  externals_.erase(id);
+  if (externals_.erase(id)) ++generation_;  // a cached layer may sample it
   uploads_.forget(id);
   const auto it = textures_.find(id);
   if (it == textures_.end()) return;
   SDL_ReleaseGPUTexture(device_, it->second.gpu);  // deferred by SDL while a command buffer uses it
   textures_.erase(it);
+  ++generation_;
 }
 
 void GpuCore::setExternal(TextureId id, SDL_GPUTexture* texture) {
+  ++generation_;  // a cached layer may sample the id
   if (!texture) {
     externals_.erase(id);
     return;
@@ -167,8 +185,8 @@ SDL_GPUTexture* GpuCore::textureFor(TextureId id) const {
   return ext == externals_.end() ? nullptr : ext->second;
 }
 
-SDL_GPUGraphicsPipeline* GpuCore::pipelineFor(SDL_GPUTextureFormat format) {
-  if (const auto it = pipelines_.find(format); it != pipelines_.end()) return it->second;
+const GpuCore::Pipelines* GpuCore::pipelinesFor(SDL_GPUTextureFormat format) {
+  if (const auto it = pipelines_.find(format); it != pipelines_.end()) return &it->second;
   if (format == SDL_GPU_TEXTUREFORMAT_INVALID ||
       !SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D,
                                     SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
@@ -177,6 +195,8 @@ SDL_GPUGraphicsPipeline* GpuCore::pipelineFor(SDL_GPUTextureFormat format) {
     return nullptr;
   }
 
+  // Premultiplied source-over for every stage: offscreen passes clear their target first, so a
+  // blur's single full-target quad writes its result unchanged.
   SDL_GPUColorTargetDescription color{};
   color.format = format;
   color.blend_state.enable_blend = true;
@@ -196,7 +216,6 @@ SDL_GPUGraphicsPipeline* GpuCore::pipelineFor(SDL_GPUTextureFormat format) {
 
   SDL_GPUGraphicsPipelineCreateInfo info{};
   info.vertex_shader = vertexShader_;
-  info.fragment_shader = fragmentShader_;
   info.vertex_input_state.vertex_buffer_descriptions = &buffer;
   info.vertex_input_state.num_vertex_buffers = 1;
   info.vertex_input_state.vertex_attributes = attributes;
@@ -206,9 +225,19 @@ SDL_GPUGraphicsPipeline* GpuCore::pipelineFor(SDL_GPUTextureFormat format) {
   info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
   info.target_info.color_target_descriptions = &color;
   info.target_info.num_color_targets = 1;
-  SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
-  if (pipeline) pipelines_.emplace(format, pipeline);
-  return pipeline;
+  Pipelines set;
+  for (auto [slot, shader] : {std::pair{&set.ui, fragmentShader_}, std::pair{&set.layer, layerShader_},
+                              std::pair{&set.blur, blurShader_}}) {
+    info.fragment_shader = shader;
+    *slot = SDL_CreateGPUGraphicsPipeline(device_, &info);
+    if (!*slot) {
+      for (SDL_GPUGraphicsPipeline* p : {set.ui, set.layer, set.blur})
+        if (p) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+      return nullptr;  // SDL_GetError() says why
+    }
+    ++stats_.pipelinesCreated;
+  }
+  return &pipelines_.emplace(format, set).first->second;
 }
 
 bool GpuCore::reserve(Buffer& b, SDL_GPUBufferUsageFlags usage, std::uint64_t bytes) {
@@ -260,62 +289,88 @@ void GpuCore::clearOnly(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> 
 void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
                      const std::function<const RenderTarget*(WindowId)>& targetOf) {
   if (!cmd) return;
+  ++frame_;
+  // The uploads below land before any pass: a cached layer that sampled a texture they change
+  // must render again (planEffects compares the generation).
+  if (!uploads_.pending().empty()) ++generation_;
 
-  // 1. Plan every targeted frame and lay its geometry out in one vertex and one index stream.
-  struct Pass {
-    const RenderTarget* target;
-    const DrawList* list;
-    SDL_GPUGraphicsPipeline* pipeline;
-    std::span<const PlannedDraw> draws;  // into plans_[index in passes]
-    std::uint64_t firstIndex, firstVertex;
-  };
+  // 1. Plan every targeted frame (its draws, then its effect passes and their textures) and lay
+  // its geometry out in one vertex and one index stream, followed by the extra quads.
   const auto formatOf = [this](TextureId id) -> std::optional<PixelFormat> {
     if (const auto it = textures_.find(id); it != textures_.end()) return it->second.desc.format;
     if (externals_.contains(id)) return PixelFormat::RGBA8;  // drawn in TextureRGBA mode
     return std::nullopt;
   };
-  std::vector<Pass> passes;
+  passes_.clear();
+  extraVertices_.clear();
+  // The unit quad: with a viewport uniform of (1, 1, 0, 0) it covers the whole viewport.
+  for (const Vec2 c : {Vec2{0, 0}, Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}}) extraVertices_.push_back({c, c, 0xffffffffu});
+  bool anyEffects = false;
   std::uint64_t vertexCount = 0, indexCount = 0;
   for (const FrameOutput& frame : frames) {
     const RenderTarget* target = targetOf ? targetOf(frame.window) : nullptr;
     if (!target || !target->texture) continue;
-    Pass pass{target, frame.drawList, nullptr, {}, indexCount, vertexCount};
+    Pass pass{target, frame.drawList, nullptr, {}, indexCount, vertexCount, UINT64_MAX};
+    const std::size_t slot = passes_.size();
+    // A pass skipped below leaves its slot to the next one, which replans into it.
+    if (plans_.size() <= slot) plans_.resize(slot + 1);
+    if (effects_.size() <= slot) effects_.resize(slot + 1);
+    FrameEffects& fe = effects_[slot];
+    fe.active = false;
     // A zero-size target draws nothing, but a clearing target is still cleared: a swapchain image
     // that was acquired must not be presented without a render pass.
     if (pass.list && target->width != 0 && target->height != 0 && indicesInRange(*pass.list)) {
-      // A pass skipped below leaves its slot to the next one, which replans into it.
-      if (plans_.size() <= passes.size()) plans_.resize(passes.size() + 1);
-      std::vector<PlannedDraw>& plan = plans_[passes.size()];
+      std::vector<PlannedDraw>& plan = plans_[slot];
       planDraws(*pass.list, toInt(target->width), toInt(target->height),
-                isSrgbFormat(target->format) ? OutputMode::Linear : OutputMode::Encoded, 1.f, formatOf, plan);
+                isSrgbFormat(target->format) ? OutputMode::Linear : OutputMode::Encoded, 1.f, formatOf, plan,
+                !pass.list->layers.empty());
       pass.draws = plan;
     }
     if (pass.draws.empty() && !target->clear) continue;
     if (!pass.draws.empty()) {
-      pass.pipeline = pipelineFor(target->format);
-      if (!pass.pipeline) pass.draws = {};  // not a usable colour target: no geometry, clear only
+      pass.pipelines = pipelinesFor(target->format);  // a format first seen here: counted
+      if (!pass.pipelines) pass.draws = {};  // not a usable colour target: no geometry, clear only
     }
     if (pass.draws.empty() && !target->clear) continue;
     if (!pass.draws.empty()) {
       vertexCount += pass.list->vertices.size();
       indexCount += pass.list->indices.size();
-      if (vertexCount > INT32_MAX) {  // SDL_DrawGPUIndexedPrimitives takes a signed vertex offset
-        SDL_SetError("wb::sdl3: too many vertices in one frame");
-        clearOnly(cmd, frames, targetOf);
-        return;
+      if (!pass.list->layers.empty()) {
+        planFrameEffects(fe, *pass.list, frame.window, toInt(target->width), toInt(target->height), generation_);
+        anyEffects = anyEffects || fe.active;
+        const bool captures = std::ranges::any_of(fe.plan.passes, [](const wb::detail::EffectPass& e) {
+          return e.kind == wb::detail::EffectPass::Kind::Capture;
+        });
+        if (target->sceneTexture && captures) {
+          // The scene image over the whole target, in window pixels.
+          pass.sceneVertex = extraVertices_.size();
+          const float w = static_cast<float>(target->width), h = static_cast<float>(target->height);
+          for (const Vec2 c : {Vec2{0, 0}, Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}})
+            extraVertices_.push_back({{c.x * w, c.y * h}, c, 0xffffffffu});
+        }
       }
     }
-    passes.push_back(std::move(pass));
+    passes_.push_back(pass);
+  }
+  // The extra quads only when an effect pass or composite may draw them.
+  if (!anyEffects) extraVertices_.clear();
+  extraVertexBase_ = vertexCount;
+  extraIndexBase_ = indexCount;
+  vertexCount += extraVertices_.size();
+  if (anyEffects) indexCount += 6;
+  if (vertexCount > INT32_MAX) {  // SDL_DrawGPUIndexedPrimitives takes a signed vertex offset
+    SDL_SetError("wb::sdl3: too many vertices in one frame");
+    clearOnly(cmd, frames, targetOf);
+    return;
   }
 
   // 2. Stage uploads first, then the geometry, in one transfer buffer.
   const auto pending = uploads_.pending();
   const bool uploadWhite = !fallbackUploaded_;
-  std::vector<std::uint64_t> uploadOffsets;
-  uploadOffsets.reserve(pending.size());
+  uploadOffsets_.clear();
   std::uint64_t size = 0;
   for (const PendingUpload& u : pending) {
-    uploadOffsets.push_back(size);
+    uploadOffsets_.push_back(size);
     size = alignUp(size + u.pixels.size());
   }
   const std::uint64_t whiteOffset = size;
@@ -326,10 +381,8 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
   size += indexBytes;
 
   if (size > 0) {
-    if (!reserveTransfer(size) ||
-        (vertexBytes && !reserve(vertices_, SDL_GPU_BUFFERUSAGE_VERTEX, vertexBytes)) ||
-        (indexBytes && !reserve(indices_, SDL_GPU_BUFFERUSAGE_INDEX, indexBytes)))
-    {
+    if (!reserveTransfer(size) || (vertexBytes && !reserve(vertices_, SDL_GPU_BUFFERUSAGE_VERTEX, vertexBytes)) ||
+        (indexBytes && !reserve(indices_, SDL_GPU_BUFFERUSAGE_INDEX, indexBytes))) {
       clearOnly(cmd, frames, targetOf);  // no geometry; the uploads stay queued
       return;
     }
@@ -339,14 +392,20 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
       return;
     }
     for (std::size_t i = 0; i < pending.size(); ++i)
-      std::memcpy(mapped + uploadOffsets[i], pending[i].pixels.data(), pending[i].pixels.size());
+      std::memcpy(mapped + uploadOffsets_[i], pending[i].pixels.data(), pending[i].pixels.size());
     if (uploadWhite) std::memset(mapped + whiteOffset, 0xff, 4);
-    for (const Pass& p : passes) {
+    for (const Pass& p : passes_) {
       if (p.draws.empty()) continue;
       std::memcpy(mapped + vertexOffset + p.firstVertex * sizeof(Vertex), p.list->vertices.data(),
                   p.list->vertices.size() * sizeof(Vertex));
       std::memcpy(mapped + indexOffset + p.firstIndex * sizeof(std::uint32_t), p.list->indices.data(),
                   p.list->indices.size() * sizeof(std::uint32_t));
+    }
+    if (anyEffects) {
+      std::memcpy(mapped + vertexOffset + extraVertexBase_ * sizeof(Vertex), extraVertices_.data(),
+                  extraVertices_.size() * sizeof(Vertex));
+      const std::uint32_t quadIndices[6]{0, 1, 2, 2, 1, 3};
+      std::memcpy(mapped + indexOffset + extraIndexBase_ * sizeof(std::uint32_t), quadIndices, sizeof quadIndices);
     }
     SDL_UnmapGPUTransferBuffer(device_, transfer_);
 
@@ -360,7 +419,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
       const PendingUpload& u = pending[i];
       SDL_GPUTextureTransferInfo src{};
       src.transfer_buffer = transfer_;
-      src.offset = static_cast<Uint32>(uploadOffsets[i]);
+      src.offset = static_cast<Uint32>(uploadOffsets_[i]);
       src.pixels_per_row = static_cast<Uint32>(u.w);
       src.rows_per_layer = static_cast<Uint32>(u.h);
       SDL_GPUTextureRegion dst{};
@@ -394,45 +453,36 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     uploads_.clear();
   }
 
-  // 4. One render pass per targeted frame.
-  for (const Pass& p : passes) {
+  // 4. Per targeted frame: its offscreen effect passes, then one render pass into its target.
+  for (std::size_t k = 0; k < passes_.size(); ++k) {
+    const Pass& p = passes_[k];
+    FrameEffects& fe = effects_[k];
+    if (fe.active) {
+      assignDraws(fe, p);
+      recordEffects(cmd, p, fe);
+    }
     const RenderTarget& t = *p.target;
     SDL_GPUColorTargetInfo color{};
     color.texture = t.texture;
     color.clear_color = t.clearColor;
     color.load_op = t.clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
     color.store_op = SDL_GPU_STOREOP_STORE;
-    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &color, 1, nullptr);
-    if (!pass) continue;
+    SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &color, 1, nullptr);
+    if (!rp) continue;
     if (!p.draws.empty()) {
-      const float w = static_cast<float>(t.width), h = static_cast<float>(t.height);
-      const SDL_GPUViewport viewport{0, 0, w, h, 0, 1};
-      SDL_BindGPUGraphicsPipeline(pass, p.pipeline);
-      SDL_SetGPUViewport(pass, &viewport);
-      const float viewportUniform[4]{w, h, 0, 0};
-      SDL_PushGPUVertexUniformData(cmd, 0, viewportUniform, sizeof viewportUniform);
+      const SDL_GPUViewport viewport{0, 0, static_cast<float>(t.width), static_cast<float>(t.height), 0, 1};
+      SDL_SetGPUViewport(rp, &viewport);
       const SDL_GPUBufferBinding vb{vertices_.buffer, 0};
-      SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+      SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
       const SDL_GPUBufferBinding ib{indices_.buffer, 0};
-      SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-      SDL_GPUTexture* bound = nullptr;
-      for (const PlannedDraw& d : p.draws) {
-        const SDL_Rect scissor{d.scissor.x, d.scissor.y, d.scissor.w, d.scissor.h};
-        SDL_SetGPUScissor(pass, &scissor);
-        SDL_GPUTexture* tex = textureFor(d.texture);
-        if (!tex) tex = fallbackWhite_;  // planDraws only names unregistered textures for kWhiteTexture
-        if (tex != bound) {
-          const SDL_GPUTextureSamplerBinding binding{tex, sampler_};
-          SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-          bound = tex;
-        }
-        SDL_PushGPUFragmentUniformData(cmd, 0, &d.uniforms, sizeof d.uniforms);
-        SDL_DrawGPUIndexedPrimitives(pass, d.indexCount, 1, static_cast<Uint32>(p.firstIndex + d.indexOffset),
-                                     static_cast<Sint32>(p.firstVertex), 0);
-      }
+      SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+      const PassContext ctx{p.pipelines, isSrgbFormat(t.format) ? OutputMode::Linear : OutputMode::Encoded, 1.f,
+                            0, 0, toInt(t.width), toInt(t.height)};
+      drawRange(rp, cmd, ctx, p, fe, 0, static_cast<std::uint32_t>(p.draws.size()), 0);
     }
-    SDL_EndGPURenderPass(pass);
+    SDL_EndGPURenderPass(rp);
   }
+  evict();
 }
 
 }  // namespace wb::sdl3::detail

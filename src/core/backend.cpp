@@ -192,6 +192,7 @@ void Context::prepareFrame() {
             discardPreparedFrame();
             paintFrame(prepared_);
             for (const FrameOutput& o : prepared_) preparedIds_.push_back(o.window);
+            if (renderer_) renderer_->prepareFrame(prepared_);
             framePrepared_ = true;
             preparedGeneration_ = redrawGeneration_;  // after painting, as render() clears after it
         }

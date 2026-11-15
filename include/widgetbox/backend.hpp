@@ -116,6 +116,10 @@ public:
     virtual void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels) = 0;
     virtual void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels) = 0;
     virtual void destroyTexture(TextureId) = 0;
+    // Context::prepareFrame() calls it after painting, with the frame render() will draw (the draw
+    // lists are valid only during the call): a renderer may create what the frame needs (offscreen
+    // layer textures, 3c) before the host acquires its command buffer. The default does nothing.
+    virtual void prepareFrame(std::span<const FrameOutput>) {}
     virtual void render(std::span<const FrameOutput>) = 0;
 };
 

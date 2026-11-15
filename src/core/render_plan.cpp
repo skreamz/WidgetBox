@@ -41,7 +41,8 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
     const float whiteScale = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
     out.reserve(list.commands.size());
     const std::uint64_t indexCount = list.indices.size();
-    for (const DrawCmd& c : list.commands) {
+    for (std::size_t ci = 0; ci < list.commands.size(); ++ci) {
+        const DrawCmd& c = list.commands[ci];
         if (c.indexCount == 0) continue;
         // Composites (3c): skipped without effects, which draws the plain content (the draw.hpp
         // ordering contract); with effects, only those naming an entry of their kind draw.
@@ -62,6 +63,7 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
         d.uniforms.output = static_cast<std::int32_t>(output);
         d.uniforms.params[2] = whiteScale;
         d.owner = c.layer;
+        d.command = static_cast<std::uint32_t>(ci);
 
         std::optional<PixelFormat> fmt;
         if (c.effect == Effect::Textured || c.effect == Effect::SdfText) {

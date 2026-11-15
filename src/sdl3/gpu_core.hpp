@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,6 +12,7 @@
 #include <SDL3/SDL_gpu.h>
 
 #include "draw_plan.hpp"
+#include "widgetbox/detail/effect_plan.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/sdl3.hpp"
 
@@ -22,7 +24,7 @@ namespace wb::sdl3::detail {
 class GpuCore {
 public:
   // Null (with SDL_SetError) if the device is null, supports no embedded shader format, or a
-  // shader or the sampler cannot be created.
+  // shader, the sampler or the RGBA8 layer-format pipelines cannot be created.
   static std::unique_ptr<GpuCore> create(SDL_GPUDevice* device);
   ~GpuCore();
   GpuCore(const GpuCore&) = delete;
@@ -44,8 +46,21 @@ public:
   // Successful SDL_CreateGPUTexture calls made by createTexture (not the fallback white texture).
   std::uint64_t texturesCreated() const { return texturesCreated_; }
 
+  // Creates the ui, layer and blur pipelines for `format` unless they exist (counted in
+  // Stats::pipelinesCreated). False, with SDL_SetError, for a format that is not a colour target.
+  bool preparePipelines(SDL_GPUTextureFormat format) { return pipelinesFor(format) != nullptr; }
+  const Renderer::Stats& stats() const { return stats_; }
+  // Layers and captures wider or taller than this degrade to plain content (tests).
+  void setLayerExtentLimit(int px) { extentLimit_ = px; }
+
+  // Plans the frames' effects and creates the offscreen textures they need in the pool, as the
+  // next record() of the same frames will (each frame's size is its pixelSize). Nothing is
+  // recorded.
+  void prepareEffects(std::span<const FrameOutput> frames);
+
   // Records the staged uploads and every frame that has a target into `cmd`: one copy pass,
-  // then one render pass per frame. Frames whose target is null or has no texture are skipped.
+  // then, per frame, its offscreen effect passes (layers, spreads, backdrop captures) and one
+  // render pass into its target. Frames whose target is null or has no texture are skipped.
   // A clearing target is always cleared, even when its geometry cannot be recorded (zero size,
   // no pipeline, buffer or vertex-count failure). No pass may be open on `cmd`.
   void record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
@@ -60,33 +75,140 @@ private:
     SDL_GPUBuffer* buffer = nullptr;
     std::uint32_t capacity = 0;
   };
+  // The pipelines of one target format: ui.frag, layer.frag and blur.frag, all with ui.vert.
+  struct Pipelines {
+    SDL_GPUGraphicsPipeline* ui = nullptr;
+    SDL_GPUGraphicsPipeline* layer = nullptr;
+    SDL_GPUGraphicsPipeline* blur = nullptr;
+  };
+
+  // --- Effects (effects.cpp) ---
+  // A pooled RGBA8_UNORM colour-target-and-sampled texture of an exact size. `tex` is null for a
+  // released slot (reused by the next creation, so indices into pool_ stay valid).
+  struct PoolTexture {
+    SDL_GPUTexture* tex = nullptr;
+    int w = 0, h = 0;
+    std::uint64_t lastUsed = 0;  // frame_ when last used
+    bool inUse = false;          // held by a cache entry or by the frame being planned
+  };
+  // A cached layer: its texture (slot 0) and spread result (pool indices, -1 for none) and what
+  // they hold (`state`: default when nothing valid).
+  struct CacheEntry {
+    int layerTex = -1, spreadTex = -1;
+    wb::detail::LayerCacheState state{};
+    std::uint64_t lastUsed = 0;  // frame_
+    std::uint64_t claim = 0;     // the planning run (stamp_) that claimed it
+  };
+  struct CacheKey {
+    WindowId window;
+    std::uint64_t key;
+    friend auto operator<=>(const CacheKey&, const CacheKey&) = default;
+  };
+  // One frame's (window's) effects for one record() or prepareEffects(), per DrawList::layers
+  // index. Reused from frame to frame so planning allocates only to grow.
+  struct FrameEffects {
+    wb::detail::EffectPlan plan;
+    std::vector<wb::detail::LayerCacheState> cached;
+    std::vector<CacheEntry*> entries;           // the claimed cache entry, or null (not cached)
+    std::vector<std::array<int, 4>> slots;      // per-frame pool textures by slot, -1 for none
+    std::vector<std::uint8_t> flags;            // kVolatile, kDegraded
+    std::vector<std::uint32_t> compositeCmd;    // the command index of each entry's composite
+    std::vector<std::uint16_t> passOf;          // the pass each layer's content draws in
+    std::vector<std::array<std::uint32_t, 2>> range;  // [first, last) planned draws of a subtree
+    std::vector<std::uint32_t> capture;         // captureCommands scratch
+    bool active = false;                        // the list has layers and they are planned
+  };
+  // How one render pass draws: its format's pipelines, output, and the target's rect in the
+  // draw list's (window) pixels.
+  struct PassContext {
+    const Pipelines* pipelines;
+    OutputMode output;
+    float whiteScale;
+    int x, y, w, h;
+    // A capture: the backdrop entry it captures for (its draws come from FrameEffects::capture).
+    bool capture = false;
+    std::size_t backdrop = 0;
+  };
+
+  // One render pass of record() (a targeted frame), reused frame to frame.
+  struct Pass {
+    const RenderTarget* target;
+    const DrawList* list;
+    const Pipelines* pipelines;
+    std::span<const PlannedDraw> draws;  // into plans_[index in passes_]
+    std::uint64_t firstIndex, firstVertex;
+    std::uint64_t sceneVertex;  // the window quad for the scene image (extra geometry), if any
+  };
 
   explicit GpuCore(SDL_GPUDevice* device) : device_(device) {}
   void clearOnly(SDL_GPUCommandBuffer*, std::span<const FrameOutput>,
                  const std::function<const RenderTarget*(WindowId)>&);
-  SDL_GPUGraphicsPipeline* pipelineFor(SDL_GPUTextureFormat);
+  const Pipelines* pipelinesFor(SDL_GPUTextureFormat);
   bool reserve(Buffer&, SDL_GPUBufferUsageFlags, std::uint64_t bytes);
   bool reserveTransfer(std::uint64_t bytes);
   SDL_GPUTexture* textureFor(TextureId) const;
 
+  // Plans `list`'s effects for a target of tw x th in `fe` and acquires every texture its passes
+  // need (creating pool textures on a miss); degrades layers whose texture cannot be had.
+  void planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId window, int tw, int th,
+                        std::uint32_t generation);
+  int acquire(int w, int h);  // a free pool texture of w x h (created on a miss), or -1
+  void release(int index);
+  int& slotRef(FrameEffects&, const DrawList&, std::size_t layer, std::uint8_t slot);
+  bool ensureSlot(FrameEffects&, const DrawList&, std::size_t layer, std::uint8_t slot, int w, int h);
+  void endPlanning(FrameEffects&);  // releases the frame's scratch textures to the pool
+  void evict();                     // ages out cache entries and pool textures unused for 120 frames
+  // Records `p`'s effect passes in plan order (before its own render pass).
+  void recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffects& fe);
+  // Computes fe.passOf and fe.range for p's planned draws (after planning, before recording).
+  void assignDraws(FrameEffects& fe, const Pass& p);
+  // Draws p.draws[i] for i in [first, last) that belong to pass `passId` (0: the window,
+  // otherwise layer index + 1), or with ctx.capture those the capture replays, into the open
+  // render pass `rp`.
+  void drawRange(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const PassContext& ctx, const Pass& p,
+                 FrameEffects& fe, std::uint32_t first, std::uint32_t last, std::uint16_t passId);
+  // Draws the unit quad (the first extra vertices) with whatever pipeline is bound.
+  void drawUnitQuad(SDL_GPURenderPass* rp);
+  SDL_GPUTexture* poolTexture(int index) const {
+    return index >= 0 && static_cast<std::size_t>(index) < pool_.size() ? pool_[static_cast<std::size_t>(index)].tex
+                                                                         : nullptr;
+  }
+
   SDL_GPUDevice* device_;
   SDL_GPUShader* vertexShader_ = nullptr;
   SDL_GPUShader* fragmentShader_ = nullptr;
+  SDL_GPUShader* layerShader_ = nullptr;
+  SDL_GPUShader* blurShader_ = nullptr;
   SDL_GPUSampler* sampler_ = nullptr;
-  // Bound when a draw names kWhiteTexture and the host never registered it.
+  // Bound when a draw names kWhiteTexture and the host never registered it, and for the unused
+  // samplers of layer.frag.
   SDL_GPUTexture* fallbackWhite_ = nullptr;
   bool fallbackUploaded_ = false;
-  std::map<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*> pipelines_;
+  std::map<SDL_GPUTextureFormat, Pipelines> pipelines_;
   std::map<TextureId, Texture> textures_;
   std::map<TextureId, SDL_GPUTexture*> externals_;  // host textures, sampled as RGBA8, never released
   UploadQueue uploads_;
   // One plan per render pass of record(), reused frame to frame so planning does not allocate
   // once the vectors have grown. Inner vectors move with their buffers when this one grows.
   std::vector<std::vector<PlannedDraw>> plans_;
+  std::vector<FrameEffects> effects_;  // parallel to plans_
+  std::vector<Pass> passes_;
+  std::vector<std::uint64_t> uploadOffsets_;
+  std::vector<Vertex> extraVertices_;  // the unit quad, then one scene quad per frame that has one
+  std::uint64_t extraVertexBase_ = 0, extraIndexBase_ = 0;  // where they start in this record()
+  const Pipelines* layerPipelines_ = nullptr;  // RGBA8_UNORM's: offscreen passes
   Buffer vertices_, indices_;
   SDL_GPUTransferBuffer* transfer_ = nullptr;
   std::uint32_t transferCapacity_ = 0;
   std::uint64_t texturesCreated_ = 0;
+
+  std::vector<PoolTexture> pool_;
+  std::map<CacheKey, CacheEntry> cache_;
+  std::uint32_t generation_ = 0;  // bumped by every record() that applies texture uploads
+  std::uint64_t frame_ = 0;       // record() calls
+  std::uint64_t stamp_ = 0;       // planning runs
+  int extentLimit_ = kMaxLayerExtent;
+  Renderer::Stats stats_{};
 };
 
 }  // namespace wb::sdl3::detail

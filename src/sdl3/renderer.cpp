@@ -45,6 +45,8 @@ bool Renderer::createDevice() {
       ok = SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
                                          SDL_GPU_PRESENTMODE_VSYNC);
     }
+    // The swapchain format's pipelines, before any frame.
+    if (ok) ok = core->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
   }
   if (!ok) {
     const std::string error = SDL_GetError();  // the releases below may overwrite it
@@ -55,6 +57,7 @@ bool Renderer::createDevice() {
     return false;
   }
   core_ = std::move(core);
+  core_->setLayerExtentLimit(extentLimit_);
   return true;
 }
 
@@ -103,6 +106,9 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
     SDL_ReleaseWindowFromGPUDevice(device, window);
     return SDL_SetError("%s", error.c_str());
   }
+  // The swapchain format's pipelines, before any frame (a format that is not a colour target only
+  // fails its frames' geometry, as before).
+  core_->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
   windows_[id] = window;
   return true;
 }
@@ -138,7 +144,27 @@ void Renderer::beginFrame(SDL_GPUCommandBuffer* cmd) {
 }
 
 void Renderer::setTarget(WindowId window, const RenderTarget& target) {
-  if (!owning_) targets_[window] = target;
+  if (owning_) return;
+  // The target format's pipelines are created here, never in the draw (R5).
+  if (core_ && target.texture && target.format != SDL_GPU_TEXTUREFORMAT_INVALID)
+    core_->preparePipelines(target.format);
+  for (auto& [id, t] : targets_)
+    if (id == window) {
+      t = target;
+      return;
+    }
+  targets_.emplace_back(window, target);
+}
+
+Renderer::Stats Renderer::stats() const { return core_ ? core_->stats() : Stats{}; }
+
+void Renderer::injectLayerExtentLimit(int px) {
+  extentLimit_ = px;
+  if (core_) core_->setLayerExtentLimit(px);
+}
+
+void Renderer::prepareFrame(std::span<const FrameOutput> frames) {
+  if (core_ && !paused_) core_->prepareEffects(frames);
 }
 
 std::size_t Renderer::textureCount() const { return core_ ? core_->textureCount() : 0; }
@@ -203,12 +229,15 @@ void Renderer::render(std::span<const FrameOutput> frames) {
   }
   // Both are consumed by this call, whether or not anything is recorded.
   SDL_GPUCommandBuffer* cmd = std::exchange(cmd_, nullptr);
-  const auto targets = std::exchange(targets_, {});
-  if (!cmd || paused_) return;  // no beginFrame, or paused: the uploads stay queued for the next frame
-  core_->record(cmd, frames, [&targets](WindowId id) -> const RenderTarget* {
-    const auto it = targets.find(id);
-    return it == targets.end() ? nullptr : &it->second;
-  });
+  if (cmd && !paused_) core_->record(cmd, frames, [this](WindowId id) { return targetFor(id); });
+  // Otherwise (no beginFrame, or paused) the uploads stay queued for the next frame.
+  targets_.clear();  // keeps its capacity
+}
+
+const RenderTarget* Renderer::targetFor(WindowId id) const {
+  for (const auto& [window, target] : targets_)
+    if (window == id) return &target;
+  return nullptr;
 }
 
 }  // namespace wb::sdl3
@@ -216,9 +245,13 @@ void Renderer::render(std::span<const FrameOutput> frames) {
 namespace wb::sdl3 {
 
 // No texture is created between acquiring the command buffer and submitting it: textures are
-// created by Context::createTexture before render(), and record() only creates buffers and
-// pipelines. (SDL_CreateGPUTexture submits an internal command buffer on Vulkan.)
+// created by Context::createTexture before render(), the offscreen layer textures by
+// prepareFrame(), and record() creates only buffers (and, for a frame prepareFrame did not see,
+// counted pool textures). (SDL_CreateGPUTexture submits an internal command buffer on Vulkan.)
 void Renderer::renderOwning(std::span<const FrameOutput> frames) {
+  // The offscreen layer textures, before the command buffer exists (prepareFrame() may already
+  // have made them; then this only plans).
+  core_->prepareEffects(frames);
   SDL_GPUCommandBuffer* cmd = nullptr;
   if (injectedFrameFailures_ > 0)
     --injectedFrameFailures_;
@@ -228,20 +261,18 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
     ++frameFailures_;
     return;  // the uploads stay queued for the next frame
   }
-  std::map<WindowId, RenderTarget> targets;
+  targets_.clear();
   for (const FrameOutput& frame : frames) {
-    if (!windows_.contains(frame.window) || targets.contains(frame.window)) continue;
+    if (!windows_.contains(frame.window) || targetFor(frame.window)) continue;
     SDL_GPUTexture* texture = nullptr;
     Uint32 w = 0, h = 0;
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, windows_.at(frame.window), &texture, &w, &h) || !texture)
       continue;  // minimized, or the swapchain is unavailable (SDL_GetError() says why)
-    targets[frame.window] = {texture, SDL_GetGPUSwapchainTextureFormat(core_->device(), windows_.at(frame.window)),
-                             w, h, true, {0, 0, 0, 1}};
+    const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(core_->device(), windows_.at(frame.window));
+    targets_.emplace_back(frame.window, RenderTarget{texture, format, w, h, true, {0, 0, 0, 1}});
   }
-  core_->record(cmd, frames, [&targets](WindowId id) -> const RenderTarget* {
-    const auto it = targets.find(id);
-    return it == targets.end() ? nullptr : &it->second;
-  });
+  core_->record(cmd, frames, [this](WindowId id) { return targetFor(id); });
+  targets_.clear();
   // On failure SDL_GetError() says why.
   if (SDL_SubmitGPUCommandBuffer(cmd)) {
     frameFailures_ = 0;

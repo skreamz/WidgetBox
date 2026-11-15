@@ -538,6 +538,25 @@ TEST_CASE("prepareFrame paints every window once and render reuses it without pa
     ctx.render();  // consumed: the next render paints again
     CHECK(n == 4);
 }
+TEST_CASE("prepareFrame hands the renderer the frame it painted, and render does not") {
+    wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
+    int n = 0;
+    auto& a = ctx.createWindow({.size{100, 100}});
+    a.root().add<PaintCounter>(&n);
+    auto& b = ctx.createWindow({.size{50, 50}});
+    ctx.update(0);
+    ctx.prepareFrame();
+    REQUIRE(r.prepareCalls.size() == 1);
+    REQUIRE(r.prepareCalls[0].size() == 2);
+    CHECK(r.prepareCalls[0][0].first == a.id());
+    CHECK(r.prepareCalls[0][1].first == b.id());
+    ctx.render();
+    CHECK(r.prepareCalls.size() == 1);
+    REQUIRE(r.renderCalls.size() == 1);
+    CHECK(r.renderCalls[0][0].drawList.commands.size() == r.prepareCalls[0][0].second);
+    ctx.render();  // no prepareFrame: render paints and draws, and the renderer prepares nothing
+    CHECK(r.prepareCalls.size() == 1);
+}
 TEST_CASE("textures created while painting are created in prepareFrame, never in render") {
     wb::Context ctx; wb::test::RecordingRenderer r; ctx.setRenderer(&r);
     auto& m = ctx.createWindow({.size{100, 100}}).root().add<MakesTexture>();

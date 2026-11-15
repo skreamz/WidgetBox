@@ -35,6 +35,7 @@ add_library(widgetbox_sdl3 STATIC
   app.cpp
   ${_wb_app_text}
   draw_plan.cpp
+  effects.cpp
   events.cpp
   file_system.cpp
   gpu_core.cpp

@@ -1,0 +1,45 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct NoiseUniforms
+{
+    uint4 xySeed;
+};
+
+struct main0_out
+{
+    float4 outColor [[color(0)]];
+};
+
+static inline __attribute__((always_inline))
+uint wbPcg(thread const uint& v)
+{
+    uint state = (v * 747796405u) + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+static inline __attribute__((always_inline))
+float hashNoise(thread const uint& x, thread const uint& y, thread const uint& seed)
+{
+    uint param = seed;
+    uint param_1 = y + wbPcg(param);
+    uint param_2 = x + wbPcg(param_1);
+    return float(wbPcg(param_2) >> 8u) * 5.9604644775390625e-08;
+}
+
+fragment main0_out main0(constant NoiseUniforms& u [[buffer(0)]])
+{
+    main0_out out = {};
+    uint param = u.xySeed.x;
+    uint param_1 = u.xySeed.y;
+    uint param_2 = u.xySeed.z;
+    uint v = uint(hashNoise(param, param_1, param_2) * 16777216.0);
+    out.outColor = float4(float((v >> 16u) & 255u), float((v >> 8u) & 255u), float(v & 255u), 255.0) / float4(255.0);
+    return out;
+}
+

@@ -52,7 +52,8 @@ static_assert(sizeof(FragmentUniforms) == 48);
 /// `owner` is the command's DrawCmd::layer (0: the window, otherwise DrawList::layers[owner - 1]):
 /// the pass that draws it. `layer` is, for a Layer or Backdrop composite, the index into
 /// DrawList::layers (DrawCmd::ref - 1), and 0 otherwise. A composite's `texture` is Invalid: the
-/// renderer binds the layer's own textures.
+/// renderer binds the layer's own textures. `command` is the index of the DrawCmd it was planned
+/// from (a backdrop's capture replays draws by command index, detail::captureCommands).
 struct PlannedDraw {
     TextureId texture;
     Scissor scissor;
@@ -60,6 +61,7 @@ struct PlannedDraw {
     FragmentUniforms uniforms;
     std::uint16_t owner = 0;
     std::uint16_t layer = 0;
+    std::uint32_t command = 0;
 };
 
 /// The built-in 1x1 white texture the renderers register under this id.
