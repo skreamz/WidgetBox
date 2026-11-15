@@ -126,8 +126,10 @@ struct Style {
 // every absolute field and tint the colour the style holds at that point (so a state rule's mix
 // tints whatever lower-specificity rules produced). The effect fields set their slot of
 // Style::effects (colorEffect sets effects.color); clearEffects empties the whole Effects first,
-// before the patch's own effect fields apply. Member initializers keep partial designated
-// initialization warning-free.
+// before the patch's own effect fields apply, and clearSpread, clearColorEffect, clearDeform,
+// clearBackdrop and clearShader each remove one slot (winning over a value set in the same
+// patch, as clearShadow does). Member initializers keep partial designated initialization
+// warning-free.
 struct StylePatch {
     std::optional<Color> background{}, foreground{}, border{};
     OptionalFloat borderWidth{}, radius{};
@@ -149,6 +151,8 @@ struct StylePatch {
     std::optional<CustomShader> shader{};
     std::optional<bool> isolate{};
     bool clearEffects = false;
+    bool clearSpread = false, clearColorEffect = false, clearDeform = false, clearBackdrop = false,
+         clearShader = false;
 
     void applyTo(Style& s) const;
 };

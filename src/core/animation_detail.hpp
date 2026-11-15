@@ -6,6 +6,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -61,19 +62,52 @@ std::unique_ptr<PainterScratch, PainterScratchDeleter> makePainterScratch();
 // The properties an animation instance can own on a widget's owner array: every AnimProperty
 // but Custom (whose owners live in the host property entries). Listed, so the array depends on
 // neither the enumerators' order nor their values: a new property is added here too.
+// ShaderParam stays last: its 16 indices own kShaderParams entries from its own on.
 inline constexpr AnimProperty kOwnedPropertyList[] = {
-    AnimProperty::TranslateX, AnimProperty::TranslateY, AnimProperty::ScaleX,     AnimProperty::ScaleY,
-    AnimProperty::Rotate,     AnimProperty::OriginX,    AnimProperty::OriginY,    AnimProperty::Opacity,
-    AnimProperty::Background, AnimProperty::Foreground, AnimProperty::BorderColor, AnimProperty::Radius,
+    AnimProperty::TranslateX,   AnimProperty::TranslateY,   AnimProperty::ScaleX,
+    AnimProperty::ScaleY,       AnimProperty::Rotate,       AnimProperty::OriginX,
+    AnimProperty::OriginY,      AnimProperty::Opacity,      AnimProperty::Background,
+    AnimProperty::Foreground,   AnimProperty::BorderColor,  AnimProperty::Radius,
+    AnimProperty::EffectAmount, AnimProperty::SpreadRadius, AnimProperty::SpreadStrength,
+    AnimProperty::DeformAmplitude, AnimProperty::DeformPhase, AnimProperty::BackdropRadius,
+    AnimProperty::EffectColor,  AnimProperty::ShaderParam,
 };
 inline constexpr std::size_t kOwnedProperties = std::size(kOwnedPropertyList);
-// p's index in the owner array; kOwnedProperties for Custom (or a value not listed).
+// A custom shader's params (CustomShader::params).
+inline constexpr std::size_t kShaderParams = 16;
+// The owner array: one entry per listed property, the ShaderParam one per index.
+inline constexpr std::size_t kOwnerSlots = kOwnedProperties + kShaderParams - 1;
+// p's index in the owner array (ShaderParam: its index 0's); kOwnedProperties for Custom (or a
+// value not listed).
 constexpr std::size_t ownedIndex(AnimProperty p) {
     for (std::size_t i = 0; i < kOwnedProperties; ++i)
         if (kOwnedPropertyList[i] == p) return i;
     return kOwnedProperties;
 }
 static_assert(ownedIndex(AnimProperty::Custom) == kOwnedProperties);
+static_assert(ownedIndex(AnimProperty::ShaderParam) == kOwnedProperties - 1);
+
+// The index a ShaderParam track names (AnimationTrack::custom): exactly "0" to "15" (no sign,
+// space or leading zero); nullopt otherwise.
+constexpr std::optional<std::uint32_t> shaderParamIndex(std::string_view s) {
+    if (s.empty() || s.size() > 2 || (s.size() == 2 && s[0] == '0')) return std::nullopt;
+    std::uint32_t v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return std::nullopt;
+        v = v * 10 + static_cast<std::uint32_t>(c - '0');
+    }
+    if (v >= kShaderParams) return std::nullopt;
+    return v;
+}
+
+// The animated effect values (AnimProperty::EffectAmount .. EffectColor, ShaderParam), fields of
+// WidgetVisual::effectValues: 0 the colour slot's amount, 1 the spread's radius, 2 its strength,
+// 3 the deform's amplitude, 4 its phase, 5 the backdrop's radius, 6 the colour slot's colour
+// (WidgetVisual::effectColor), and kShaderParamField + n the custom shader's param n.
+inline constexpr std::uint8_t kEffectColorField = 6;
+inline constexpr std::uint8_t kShaderParamField = 7;
+inline constexpr std::size_t kEffectFields = kShaderParamField + kShaderParams;
+static_assert(kEffectFields <= 32);  // a bit each in WidgetVisual::effectAnimated
 
 // Which animation instance drives a property: a slot of AnimatorCore and its generation
 // (generation 0: none).
@@ -104,7 +138,7 @@ struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
     // The instance driving each property (the newest wins; AnimatorCore).
-    std::array<AnimOwner, kOwnedProperties> owners{};
+    std::array<AnimOwner, kOwnerSlots> owners{};
     // Animated style values: bit i set when field i (background, foreground, border, radius)
     // is overridden. While `styleApplied`, Widget::style_.self.current holds the overrides and
     // themeColors/themeRadius the values they replaced.
@@ -139,6 +173,13 @@ struct WidgetVisual {
     AnimOwner exit{};
     // Widget::setEffects: the code override, sanitised (nullopt: the style's effects).
     std::optional<Effects> effectsOverride{};
+    // Animated effect values: bit i set when field i (kEffectFields) is animated. Each replaces
+    // its field of the resolved effects while that slot is set; Widget::effects() then returns
+    // `animatedEffects`, rebuilt (and sanitised) by each call.
+    std::uint32_t effectAnimated = 0;
+    std::array<float, kEffectFields> effectValues{};
+    Color effectColor{};
+    Effects animatedEffects{};
 };
 
 // The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;
@@ -293,6 +334,11 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     static WidgetVisual* visualOf(const Widget& w);
     static void setStyleValue(Widget& w, std::uint8_t field, Color c, float r);
     static void clearStyleValue(Widget& w, std::uint8_t field);
+    // Animated effect values (WidgetVisual::effectValues, kEffectFields): set (v, or c for
+    // kEffectColorField), clear, and whether one is set. A change repaints, never relayouts.
+    static void setEffectValue(Widget& w, std::uint8_t field, float v, Color c);
+    static void clearEffectValue(Widget& w, std::uint8_t field);
+    static bool hasEffectValue(const Widget& w, std::uint8_t field);
     // The owner slot of r's property on w (the host property's for Custom); null when w has no
     // visual block or the host property is gone.
     static AnimOwner* ownerOf(const Widget& w, const Run& r);

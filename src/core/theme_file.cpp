@@ -239,6 +239,7 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
         po.path = path_;
         po.root = options_.root;
         po.read = [&](const std::string& p) { return read(p); };
+        po.resolveShader = [this](std::string_view name) { return ctx_.shaderByName(name); };
         po.resolveImage = [&](const std::string& p) -> std::optional<ResolvedImage> {
             // Read (and so hashed and watched) even when a host loader decodes it.
             const std::optional<std::string>& bytes = read(p);

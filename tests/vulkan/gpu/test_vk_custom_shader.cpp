@@ -141,8 +141,8 @@ TEST_CASE("a custom shader on an sRGB target matches the built-in composite with
 }
 
 TEST_CASE("shader params changed over frames change the output") {
-    // The ShaderParam animation track arrives with Task 9's AnimProperty::ShaderParam; here the
-    // params change from frame to frame and the layer's content stays cached.
+    // The params change from frame to frame (an AnimProperty::ShaderParam track writes the same
+    // draw data: tests/core/test_effect_animation.cpp) and the layer's content stays cached.
     RenderFixture f;
     const wb::ShaderId id = registerTint(*f.renderer);
     std::vector<int> reds;

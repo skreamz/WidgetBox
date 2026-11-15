@@ -214,7 +214,8 @@ AnimationBuilder& AnimationBuilder::origin(Vec2 fraction) {
 
 namespace {
 bool colorProperty(AnimProperty p) {
-    return p == AnimProperty::Background || p == AnimProperty::Foreground || p == AnimProperty::BorderColor;
+    return p == AnimProperty::Background || p == AnimProperty::Foreground || p == AnimProperty::BorderColor ||
+           p == AnimProperty::EffectColor;
 }
 }  // namespace
 
@@ -238,6 +239,26 @@ AnimationBuilder& AnimationBuilder::radius(float from, float to) {
 AnimationBuilder& AnimationBuilder::radiusTo(float to) {
     if (!impl_) return *this;  // moved from: inert
     impl_->toValue(AnimProperty::Radius, to);
+    return *this;
+}
+AnimationBuilder& AnimationBuilder::effectAmount(float from, float to) {
+    if (!impl_) return *this;  // moved from: inert
+    impl_->fromTo(AnimProperty::EffectAmount, from, to);
+    return *this;
+}
+AnimationBuilder& AnimationBuilder::spreadRadius(float from, float to) {
+    if (!impl_) return *this;  // moved from: inert
+    impl_->fromTo(AnimProperty::SpreadRadius, from, to);
+    return *this;
+}
+AnimationBuilder& AnimationBuilder::deformAmplitude(float from, float to) {
+    if (!impl_) return *this;  // moved from: inert
+    impl_->fromTo(AnimProperty::DeformAmplitude, from, to);
+    return *this;
+}
+AnimationBuilder& AnimationBuilder::shaderParam(int index, float from, float to) {
+    if (!impl_) return *this;  // moved from: inert
+    impl_->add(AnimProperty::ShaderParam, std::to_string(index), {key(0, from, impl_->easing), key(1, to)}, impl_->dur);
     return *this;
 }
 AnimationBuilder& AnimationBuilder::propertyTo(std::string name, float to) {

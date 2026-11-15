@@ -377,7 +377,9 @@ public:
     // effects are no longer time-driven or the widget is no longer drawn, and starts again when
     // it is painted or setEffects is called while it is drawn.
     Widget& setEffects(std::optional<Effects> e);
-    // The resolved effects: the override, else style().effects. Always sanitised.
+    // The resolved effects: the override, else style().effects, with the values animations
+    // write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.
+    // The reference is valid until this widget's style, effects or animated values change.
     const Effects& effects() const;
     // A process-unique id, never reused (so unique within a Context): a stable key for this
     // widget's caches (an effect layer's), unlike its address. Never 0.
@@ -403,8 +405,9 @@ public:
     // removes it, and its running tracks stop writing. Never relayouts by itself.
     void setAnimatableProperty(std::string name, std::function<void(float)> set, std::function<float()> get);
     // Drops the style values animations wrote (AnimProperty::Background, Foreground,
-    // BorderColor, Radius): style() is the theme's again at once. An animation still running
-    // on them writes them again at its next update. Repaints, never relayouts.
+    // BorderColor, Radius) and the effect values (EffectAmount .. EffectColor, ShaderParam):
+    // style() is the theme's and effects() the resolved effects again at once. An animation
+    // still running on them writes them again at its next update. Repaints, never relayouts.
     void clearAnimatedStyle();
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible

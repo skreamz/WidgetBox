@@ -29,11 +29,22 @@ struct AnimatorCore;
 // Widget::setAnimatableProperty) floats. The style values are overrides of the widget's own
 // Style (not its parts), kept until Widget::clearAnimatedStyle() or a Revert fill; they never
 // relayout. A Custom track whose name the target does not have is dropped at start.
+// The effect values (effects.hpp) animate one field of a slot of the widget's resolved effects
+// (Widget::effects(), the code override or the style's): EffectAmount the colour slot's
+// `amount`, EffectColor its `color` (the keys' `color`), SpreadRadius and SpreadStrength the
+// spread's, DeformAmplitude and DeformPhase the deform's, BackdropRadius the backdrop's, and
+// ShaderParam one of the custom shader's params, its index in AnimationTrack::custom ("0" to
+// "15"; any other text drops the track at start). An animated value replaces that field while
+// the slot is set (on a widget whose slot is not set it does nothing) and is sanitised with the
+// rest (detail::sanitize), so an overshooting easing stays in range. Kept like the style values
+// (until Widget::clearAnimatedStyle() or a Revert fill); they repaint, never relayout.
 // The values are stable (new properties take new values; none is renumbered), but theme files
 // name properties, and data meant to outlive a version should too.
 enum class AnimProperty : std::uint8_t {
     TranslateX = 0, TranslateY = 1, ScaleX = 2, ScaleY = 3, Rotate = 4, OriginX = 5, OriginY = 6,
-    Opacity = 7, Background = 8, Foreground = 9, BorderColor = 10, Radius = 11, Custom = 12
+    Opacity = 7, Background = 8, Foreground = 9, BorderColor = 10, Radius = 11, Custom = 12,
+    EffectAmount = 13, SpreadRadius = 14, SpreadStrength = 15, DeformAmplitude = 16, DeformPhase = 17,
+    BackdropRadius = 18, ShaderParam = 19, EffectColor = 20
 };
 // Hold keeps the last values when an animation ends; Revert restores each property's underlying
 // value: the one it had when the animation started, or, when the animation took the property
@@ -216,7 +227,8 @@ public:
     // Starts `animation` on `target`, applying every track's first value at once. A target in no
     // window of this Context (or being destroyed), or a null animation, gives an inert handle.
     // An animation with nothing to animate (no track with keys, other than Custom tracks whose
-    // host property the target lacks, or a stagger on a widget with no visible children) ends
+    // host property the target lacks and ShaderParam tracks whose index is not "0" to "15", or a
+    // stagger on a widget with no visible children) ends
     // at once, Completed: the handle is not running and its onFinish runs in the next update.
     // Starting reads a host getter for a Custom track that starts from the current value (or
     // has a Revert fill) and applies the first values through the host setters: an exception
@@ -303,7 +315,10 @@ AnimationBuilder animate(std::span<Widget* const> targets, float stagger = 0);
 //   units away; slideTo(edge) from the current translation to one own size away. scale writes
 //   ScaleX and ScaleY, translate TranslateX and TranslateY. origin is a zero-length pair of
 //   OriginX/OriginY tracks at the step's start. color/colorTo take Background, Foreground or
-//   BorderColor (any other property is ignored). radius/radiusTo animate the style's radius.
+//   BorderColor, or EffectColor (any other property is ignored). radius/radiusTo animate the
+//   style's radius. effectAmount, spreadRadius and deformAmplitude animate those effect values,
+//   and shaderParam(index, ...) the custom shader's param `index` (0 to 15; another index adds a
+//   track that is dropped at start).
 //   property/propertyTo animate a host property (Widget::setAnimatableProperty; propertyTo
 //   starts from its getter). keys adds a track with the given keys (none: ignored).
 // - repeat, yoyo, fill and startDelay (Animation::delay) apply to the whole animation;
@@ -347,6 +362,10 @@ public:
     AnimationBuilder& colorTo(AnimProperty p, Color to);
     AnimationBuilder& radius(float from, float to);
     AnimationBuilder& radiusTo(float to);
+    AnimationBuilder& effectAmount(float from, float to);
+    AnimationBuilder& spreadRadius(float from, float to);
+    AnimationBuilder& deformAmplitude(float from, float to);
+    AnimationBuilder& shaderParam(int index, float from, float to);
     AnimationBuilder& property(std::string name, float from, float to);
     AnimationBuilder& propertyTo(std::string name, float to);
     AnimationBuilder& keys(AnimProperty p, std::vector<AnimationKey> keys);

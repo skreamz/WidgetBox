@@ -160,9 +160,9 @@ TEST_CASE("a custom shader on an sRGB target matches the built-in composite with
 }
 
 TEST_CASE("shader params changed over frames change the output") {
-  // The ShaderParam animation track arrives with Task 9's AnimProperty::ShaderParam; here the
-  // params change through setEffects from frame to frame. The layer's content stays cached:
-  // params apply at the composite.
+  // The params change through setEffects from frame to frame (an AnimProperty::ShaderParam track
+  // writes the same draw data: tests/core/test_effect_animation.cpp). The layer's content stays
+  // cached: params apply at the composite.
   GpuFixture f;
   const wb::ShaderId id = registerTint(f);
   wb::Context ctx;

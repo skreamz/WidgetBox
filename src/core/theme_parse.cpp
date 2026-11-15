@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "number_detail.hpp"
 #include "widgetbox/animation.hpp"
 #include "widgetbox/easing.hpp"
@@ -61,6 +62,8 @@ constexpr std::size_t kMaxAnimatedProperties = 64;
 // Keys in all the animations of one parse (imports included): with it, memory stays linear in
 // the source although a keyframe list writes each declaration to many keyframes.
 constexpr std::size_t kMaxAnimationKeys = 65536;
+// A keyframe property shader-param-<n> animates the custom shader's param n (0 to 15).
+constexpr std::string_view kShaderParamPrefix = "shader-param-";
 
 using Severity = ThemeDiagnostic::Severity;
 
@@ -941,6 +944,7 @@ private:
         }
         next();  // '{'
         StylePatch patch;
+        effectSlots_ = 0;
         while (!st_.stop) {
             const Token& t = peek();
             if (t.kind == Tok::RBrace) {
@@ -1130,12 +1134,281 @@ private:
                           : n == "on-enter"     ? patch.onEnter
                                                 : patch.onLeave;
             field = std::move(*a);
+        } else if (isEffectProperty(n)) {
+            if (!effectDeclaration(name, patch)) return false;
         } else {
             diag(Severity::Warning, name, "unknown property '" + clip(n) + "'");
             skipDeclaration();
             return true;
         }
         return endOfDeclaration();
+    }
+
+    // -- Effects (effects.hpp). Each property fills one slot of Style::effects; none removes it.
+
+    enum : std::uint8_t { kSpreadSlot = 1, kColorSlot = 2, kDeformSlot = 4, kBackdropSlot = 8, kShaderSlot = 16 };
+
+    static bool isEffectProperty(std::string_view n) {
+        for (std::string_view k : {"glow", "outline", "shadow-shape", "tint", "desaturate", "dissolve", "shine",
+                                   "wobble", "ripple", "pulse", "backdrop-blur", "shader", "isolate", "effects"})
+            if (n == k) return true;
+        return false;
+    }
+
+    static std::uint8_t effectSlot(std::string_view n) {
+        if (n == "glow" || n == "outline" || n == "shadow-shape") return kSpreadSlot;
+        if (n == "tint" || n == "desaturate" || n == "dissolve" || n == "shine") return kColorSlot;
+        if (n == "wobble" || n == "ripple" || n == "pulse") return kDeformSlot;
+        if (n == "backdrop-blur") return kBackdropSlot;
+        return kShaderSlot;
+    }
+
+    // Only one property per slot applies in a rule: a later one wins, with a Warning.
+    void markEffectSlot(const Token& name, std::uint8_t slot) {
+        if (effectSlots_ & slot) {
+            const char* slotName = slot == kSpreadSlot  ? "spread"
+                                   : slot == kColorSlot ? "color"
+                                   : slot == kDeformSlot ? "deform"
+                                   : slot == kBackdropSlot ? "backdrop"
+                                                           : "shader";
+            diag(Severity::Warning, name, std::string("effect slot ") + slotName + " set twice");
+        }
+        effectSlots_ = static_cast<std::uint8_t>(effectSlots_ | slot);
+    }
+
+    // `none` as the whole value.
+    bool atNone() const {
+        const Tok after = peek(1).kind;
+        return peek().kind == Tok::Ident && peek().text == "none" &&
+               (after == Tok::Semicolon || after == Tok::RBrace || after == Tok::End);
+    }
+
+    std::optional<float> effectNumber() {
+        auto v = expectValue(Kind::Number, 0);
+        if (!v) return std::nullopt;
+        return v->number;
+    }
+    // A number, or a percentage as a fraction (an amount).
+    std::optional<float> effectAmount() {
+        const Token& t = peek();
+        auto v = expectValue(std::nullopt, 0, "a number or a percentage");
+        if (!v) return std::nullopt;
+        if (v->kind == Kind::Number || v->kind == Kind::Percent) return v->number;
+        error(t, "expected a number or a percentage");
+        return std::nullopt;
+    }
+    std::optional<Color> effectColor() {
+        auto v = expectValue(Kind::Color, 0);
+        if (!v) return std::nullopt;
+        return v->color;
+    }
+    // A whole number from lo to hi.
+    std::optional<double> wholeNumber(double lo, double hi) {
+        const Token& t = peek();
+        auto v = expectValue(Kind::Number, 0);
+        if (!v) return std::nullopt;
+        const double d = v->number;
+        if (!(d >= lo && d <= hi) || d != static_cast<double>(static_cast<std::int64_t>(d))) {
+            error(t, "expected a whole number from " + std::to_string(static_cast<std::int64_t>(lo)) + " to " +
+                         std::to_string(static_cast<std::int64_t>(hi)));
+            return std::nullopt;
+        }
+        return d;
+    }
+
+    // One effect property's value (the caller ends the declaration).
+    bool effectDeclaration(const Token& name, StylePatch& patch) {
+        const std::string& n = name.text;
+        if (n == "effects") {
+            if (!atNone()) {
+                error(peek(), "expected none");
+                return false;
+            }
+            next();
+            // Clears the effects the lower-specificity rules set, and what this rule set so far.
+            patch.spread.reset();
+            patch.colorEffect.reset();
+            patch.deform.reset();
+            patch.backdrop.reset();
+            patch.shader.reset();
+            patch.isolate.reset();
+            patch.clearSpread = patch.clearColorEffect = patch.clearDeform = patch.clearBackdrop =
+                patch.clearShader = false;
+            patch.clearEffects = true;
+            effectSlots_ = 0;
+            return true;
+        }
+        if (n == "isolate") {
+            const Token& t = peek();
+            auto v = expectValue(std::nullopt, 0, "true, false or none");
+            if (!v) return false;
+            if (v->kind != Kind::Ident || (v->text != "true" && v->text != "false" && v->text != "none")) {
+                error(t, "expected true, false or none");
+                return false;
+            }
+            patch.isolate = v->text == "true";
+            return true;
+        }
+        const std::uint8_t slot = effectSlot(n);
+        if (atNone()) {
+            next();
+            markEffectSlot(name, slot);
+            switch (slot) {
+                case kSpreadSlot: patch.spread.reset(); patch.clearSpread = true; break;
+                case kColorSlot: patch.colorEffect.reset(); patch.clearColorEffect = true; break;
+                case kDeformSlot: patch.deform.reset(); patch.clearDeform = true; break;
+                case kBackdropSlot: patch.backdrop.reset(); patch.clearBackdrop = true; break;
+                default: patch.shader.reset(); patch.clearShader = true; break;
+            }
+            return true;
+        }
+        if (slot == kSpreadSlot) {
+            SpreadEffect fx{.kind = n == "glow"      ? SpreadKind::Glow
+                                    : n == "outline" ? SpreadKind::Outline
+                                                     : SpreadKind::DropShadow};
+            auto c = effectColor();
+            if (!c) return false;
+            fx.color = *c;
+            auto r = effectNumber();
+            if (!r) return false;
+            fx.radius = *r;
+            if (fx.kind == SpreadKind::Glow && !atDeclarationEnd()) {
+                auto strength = effectNumber();
+                if (!strength) return false;
+                fx.strength = *strength;
+            } else if (fx.kind == SpreadKind::DropShadow) {
+                auto dx = effectNumber();
+                if (!dx) return false;
+                auto dy = effectNumber();
+                if (!dy) return false;
+                fx.offset = {*dx, *dy};
+            }
+            markEffectSlot(name, slot);
+            patch.spread = fx;
+            patch.clearSpread = false;
+            return true;
+        }
+        if (slot == kColorSlot) {
+            ColorEffect fx{.kind = n == "tint"         ? ColorEffectKind::Tint
+                                   : n == "desaturate" ? ColorEffectKind::Desaturate
+                                   : n == "dissolve"   ? ColorEffectKind::Dissolve
+                                                       : ColorEffectKind::Shine};
+            if (fx.kind == ColorEffectKind::Tint || fx.kind == ColorEffectKind::Shine) {
+                auto c = effectColor();
+                if (!c) return false;
+                fx.color = *c;
+            }
+            if (fx.kind == ColorEffectKind::Shine) {
+                auto angle = effectNumber();
+                if (!angle) return false;
+                auto width = effectNumber();
+                if (!width) return false;
+                auto speed = effectNumber();
+                if (!speed) return false;
+                fx.angle = *angle;
+                fx.width = *width;
+                fx.speed = *speed;
+            } else {
+                auto amount = effectAmount();
+                if (!amount) return false;
+                fx.amount = *amount;
+            }
+            if (fx.kind == ColorEffectKind::Dissolve) {
+                auto c = effectColor();
+                if (!c) return false;
+                fx.color = *c;
+                if (!atDeclarationEnd()) {
+                    auto seed = wholeNumber(0, 4294967295.0);
+                    if (!seed) return false;
+                    fx.seed = static_cast<std::uint32_t>(*seed);
+                }
+            }
+            markEffectSlot(name, slot);
+            patch.colorEffect = fx;
+            patch.clearColorEffect = false;
+            return true;
+        }
+        if (slot == kDeformSlot) {
+            DeformEffect fx{.kind = n == "wobble"   ? DeformKind::Wobble
+                                    : n == "ripple" ? DeformKind::Ripple
+                                                    : DeformKind::ScalePulse};
+            if (fx.kind == DeformKind::ScalePulse) {
+                // The amplitude in percent: 5 or 5%.
+                const Token& t = peek();
+                auto v = expectValue(std::nullopt, 0, "a percentage");
+                if (!v) return false;
+                if (v->kind != Kind::Number && v->kind != Kind::Percent) {
+                    error(t, "expected a percentage");
+                    return false;
+                }
+                fx.amplitude = v->kind == Kind::Percent ? v->number * 100 : v->number;
+            } else {
+                auto amplitude = effectNumber();
+                if (!amplitude) return false;
+                auto frequency = effectNumber();
+                if (!frequency) return false;
+                fx.amplitude = *amplitude;
+                fx.frequency = *frequency;
+            }
+            auto speed = effectNumber();
+            if (!speed) return false;
+            fx.speed = *speed;
+            if (fx.kind == DeformKind::Wobble && !atDeclarationEnd()) {
+                auto gx = wholeNumber(1, 64);
+                if (!gx) return false;
+                auto gy = wholeNumber(1, 64);
+                if (!gy) return false;
+                fx.gridX = static_cast<int>(*gx);
+                fx.gridY = static_cast<int>(*gy);
+            }
+            markEffectSlot(name, slot);
+            patch.deform = fx;
+            patch.clearDeform = false;
+            return true;
+        }
+        if (slot == kBackdropSlot) {
+            BackdropBlur fx{};
+            auto r = effectNumber();
+            if (!r) return false;
+            fx.radius = *r;
+            if (!atDeclarationEnd()) {
+                auto c = effectColor();
+                if (!c) return false;
+                fx.tint = *c;
+            }
+            markEffectSlot(name, slot);
+            patch.backdrop = fx;
+            patch.clearBackdrop = false;
+            return true;
+        }
+        // shader: <name> [<p0> ... <p15>]
+        const Token& nameTok = peek();
+        if (nameTok.kind != Tok::Ident && nameTok.kind != Tok::String) {
+            error(nameTok, "expected a shader name or none");
+            return false;
+        }
+        next();
+        CustomShader fx{};
+        std::size_t count = 0;
+        while (!atDeclarationEnd()) {
+            const Token& t = peek();
+            auto p = effectNumber();
+            if (!p) return false;
+            if (count == fx.params.size()) {
+                error(t, "a shader takes at most 16 parameters");
+                return false;
+            }
+            fx.params[count++] = *p;
+        }
+        fx.id = st_.options.resolveShader ? st_.options.resolveShader(nameTok.text) : ShaderId::Invalid;
+        if (fx.id == ShaderId::Invalid) {
+            diag(Severity::Warning, nameTok, "unknown shader '" + clip(nameTok.text) + "'");
+            return true;  // ignored
+        }
+        markEffectSlot(name, slot);
+        patch.shader = fx;
+        patch.clearShader = false;
+        return true;
     }
 
     std::optional<Insets> padding() {
@@ -1486,9 +1759,11 @@ private:
 
     static bool isKeyframeProperty(std::string_view n) {
         for (std::string_view k : {"translate", "translate-x", "translate-y", "scale", "scale-x", "scale-y", "rotate",
-                                   "origin", "opacity", "background", "color", "border-color", "radius"})
+                                   "origin", "opacity", "background", "color", "border-color", "radius",
+                                   "effect-amount", "spread-radius", "spread-strength", "deform-amplitude",
+                                   "deform-phase", "backdrop-radius", "effect-color"})
             if (n == k) return true;
-        return n.size() > 2 && n.starts_with("x-");
+        return (n.size() > 2 && n.starts_with("x-")) || n.starts_with(kShaderParamPrefix);
     }
 
     // Takes n keys from the parse's budget; past it, reports one Error (for the whole parse)
@@ -1669,6 +1944,28 @@ private:
             out.push_back({{p}, {.color = v->color}});
         } else if (n.size() > 2 && n.starts_with("x-")) {
             if (!number(AnimProperty::Custom, false, n.substr(2))) return false;
+        } else if (n == "effect-amount") {
+            if (!number(AnimProperty::EffectAmount, true)) return false;
+        } else if (n == "spread-radius" || n == "spread-strength" || n == "deform-amplitude" ||
+                   n == "deform-phase" || n == "backdrop-radius") {
+            const AnimProperty p = n == "spread-radius"      ? AnimProperty::SpreadRadius
+                                   : n == "spread-strength"  ? AnimProperty::SpreadStrength
+                                   : n == "deform-amplitude" ? AnimProperty::DeformAmplitude
+                                   : n == "deform-phase"     ? AnimProperty::DeformPhase
+                                                             : AnimProperty::BackdropRadius;
+            if (!number(p, false)) return false;
+        } else if (n == "effect-color") {
+            auto v = expectValue(Kind::Color, 0);
+            if (!v) return false;
+            out.push_back({{AnimProperty::EffectColor}, {.color = v->color}});
+        } else if (n.starts_with(kShaderParamPrefix) &&
+                   detail::shaderParamIndex(std::string_view(n).substr(kShaderParamPrefix.size()))) {
+            if (!number(AnimProperty::ShaderParam, false, n.substr(kShaderParamPrefix.size()))) return false;
+        } else if (n.starts_with(kShaderParamPrefix)) {
+            diag(Severity::Warning, name,
+                 "unknown animation property '" + clip(n) + "' (shader-param-<n> takes n from 0 to 15)");
+            skipDeclaration();
+            return true;
         } else {
             diag(Severity::Warning, name, "unknown animation property '" + clip(n) + "'");
             skipDeclaration();
@@ -1852,6 +2149,7 @@ private:
     std::vector<Token> toks_;
     std::size_t pos_ = 0;
     bool root_;
+    std::uint8_t effectSlots_ = 0;  // the effect slots the current rule has set (k*Slot bits)
 };
 
 // A path in angle brackets ("<memory>") names no file.

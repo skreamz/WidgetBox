@@ -50,6 +50,11 @@ void StylePatch::applyTo(Style& s) const {
     if (backdrop) s.effects.backdrop = backdrop;
     if (shader) s.effects.shader = shader;
     if (isolate) s.effects.isolate = *isolate;
+    if (clearSpread) s.effects.spread.reset();
+    if (clearColorEffect) s.effects.color.reset();
+    if (clearDeform) s.effects.deform.reset();
+    if (clearBackdrop) s.effects.backdrop.reset();
+    if (clearShader) s.effects.shader.reset();
     // Relative: after every absolute field.
     s.background = applyMix(s.background, backgroundMix);
     s.foreground = applyMix(s.foreground, foregroundMix);
