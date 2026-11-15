@@ -16,23 +16,33 @@ namespace wb::detail {
 // - Persistent, cached with the layer (by key) across frames: slot 0 and the spread result (slot 2
 //   for Glow and DropShadow, slot 1 for Outline). A frame that plans no pass for them composites
 //   what they hold.
-// - Per-frame scratch: slot 1 of a Glow or DropShadow (the blur's intermediate) and both slots of a
-//   backdrop (3 and its intermediate 1), each per entry, kept until the frame's composites ran.
+// - Per-frame scratch: slot 1 of a Glow or DropShadow (the blur's intermediate), slot 2 of an
+//   Outline dilated in several passes (the chain's other half) and both slots of a backdrop (3 and
+//   its intermediate 1), each per entry, kept until the frame's composites ran.
 inline constexpr std::uint8_t kSlotLayer = 0;     // the layer texture
 inline constexpr std::uint8_t kSlotSpreadA = 1;   // spread ping-pong; the dilated outline
-inline constexpr std::uint8_t kSlotSpreadB = 2;   // the blurred glow or drop shadow
+inline constexpr std::uint8_t kSlotSpreadB = 2;   // the blurred glow or drop shadow; dilate scratch
 inline constexpr std::uint8_t kSlotBackdrop = 3;  // the captured, then blurred, backdrop
 inline constexpr std::uint8_t kSlotWindow = 0xff;  // a Capture's source: the window
 
 // The largest spread or backdrop blur radius in pixels: sigma is at most 32.
 inline constexpr float kMaxBlurRadiusPx = 64;
 
+// The largest disc one Dilate pass searches, in pixels: an Outline wider than this dilates in
+// several passes ((2 * 8 + 1)^2 = 289 fetches per pixel each), never one O(r^2) pass.
+inline constexpr int kDilateStepPx = 8;
+
 // One offscreen pass. `layer` is the index into DrawList::layers. `target` is in window pixels:
 // the layer texture's rect for LayerContent and the spread passes, the captured rect for a
-// backdrop's passes. `radiusPx` is the blur radius (sigma = radiusPx / 2) or the dilate radius.
+// backdrop's passes. `radiusPx` is the blur radius (sigma = radiusPx / 2) or the outline's whole
+// dilate radius. `step` and `steps` number a Dilate chain (0 and 1 for every other pass).
 // - LayerContent: draws the layer's own commands (sub-layer composites included) into slot 0.
 // - BlurH, BlurV: a separable Gaussian, src to dst (spread: 0 -> 1 -> 2; backdrop: 3 -> 1 -> 3).
-// - Dilate: a max over a disc of radiusPx, 0 -> 1 (Outline).
+// - Dilate: a max over a disc of radiusPx (Outline), into slot 1. Up to kDilateStepPx it is one
+//   pass, 0 -> 1. Wider, it is ceil((radiusPx + 1) / kDilateStepPx) passes searching
+//   kDilateStepPx each, from slot 0, ping-ponging between slots 1 and 2 and ending in 1: each
+//   pass carries, per pixel, the source texel that weighs most (its offset and alpha), so the
+//   chain computes the same disc as one pass (blur.frag documents it). Slot 2 is scratch.
 // - Capture: the window's commands before the Backdrop command, over the host scene image when
 //   given, into slot 3 (src is kSlotWindow).
 struct EffectPass {
@@ -42,6 +52,7 @@ struct EffectPass {
     IRect target;
     std::uint8_t src, dst;
     float radiusPx;
+    std::uint8_t step = 0, steps = 1;
 };
 
 // `passes` run in order. `layerNeedsRender` has one entry per DrawList::layers index: 1 when that
@@ -89,15 +100,16 @@ IRect backdropTarget(const DrawLayer& l, int targetW, int targetH);
 //   size and `generation`. A layer containing a Backdrop (directly or nested) always does: its
 //   hash does not cover what is behind the backdrop. `cached` may be shorter than the layers
 //   (missing entries are not cached).
-// - A spread adds BlurH and BlurV (Glow, DropShadow) or Dilate (Outline) with radiusPx =
-//   spreadRadiusPx(), when the layer's LayerContent pass runs or cached[i]'s spreadKind or
-//   spreadRadiusPx differ.
+// - A spread adds BlurH and BlurV (Glow, DropShadow) or its Dilate chain (Outline) with
+//   radiusPx = spreadRadiusPx(), when the layer's LayerContent pass runs or cached[i]'s
+//   spreadKind or spreadRadiusPx differ.
 // - A backdrop adds Capture, then BlurH and BlurV unless its radius is 0, over backdropTarget,
 //   radiusPx = the backdrop radius in pixels, capped likewise. Its Capture replays the scene image
 //   and captureCommands().
 // - An entry whose composite is not drawn this frame (its parent layer is a cache hit, or not
 //   drawn itself) plans nothing, nor does an entry with an empty target.
-// At most layers + 2 * spreads + 3 * backdrops passes. Allocates only to grow `out`.
+// At most layers + 2 * blurred spreads + 9 * outlines + 3 * backdrops passes (an outline plans
+// 1 pass up to 8 px and ceil((r + 1) / 8), at most 9, beyond). Allocates only to grow `out`.
 void planEffects(const DrawList& list, int targetW, int targetH, std::span<const LayerCacheState> cached,
                  std::uint32_t generation, EffectPlan& out);
 
@@ -154,17 +166,22 @@ static_assert(sizeof(LayerUniforms) == 128);
 
 /// The std140 BlurUniforms block of src/shaders/blur.frag (set 3, binding 0).
 /// - dir: (1, 0) for BlurH, (0, 1) for BlurV, (0, 0) for Dilate;
-/// - sigma: radius / 2 (Gaussian); radius: radiusPx;
+/// - sigma: radius / 2 (Gaussian); radius: radiusPx (Dilate: the outline's whole radius, which
+///   every pass of its chain weighs by);
 /// - srcRect: the source texels sampled, x0, y0, x1, y1 (the whole pass target; samples clamp to
 ///   it);
 /// - mode: 0 Gaussian, 1 Dilate; taps: Gaussian samples per side including the centre (linear
-///   pairs: 1 + ceil(ceil(3 sigma) / 2), at most 49), or the dilate radius in whole texels.
+///   pairs: 1 + ceil(ceil(3 sigma) / 2), at most 49), or the texels this Dilate pass searches
+///   per side: ceil(radius) for a single pass, kDilateStepPx in a chain;
+/// - first: Dilate, 1 when the source is the layer (its alpha seeds the search), 0 when it is an
+///   earlier pass of the chain; last: Dilate, 1 when the pass writes the outline's coverage, 0
+///   when it writes the chain's carried texel. Both 0 for a blur.
 struct BlurUniforms {
     float dir[2];
     float sigma;
     float radius;
     float srcRect[4];
-    std::int32_t mode, taps, pad0, pad1;
+    std::int32_t mode, taps, first, last;
 };
 static_assert(sizeof(BlurUniforms) == 48);
 

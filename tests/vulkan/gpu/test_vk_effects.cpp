@@ -353,6 +353,32 @@ TEST_CASE("vk outline draws a band of the given width") {
     CHECK(f.px(img, 64, 64) == Px{255, 255, 255, 255});
 }
 
+TEST_CASE("vk a 20 px outline in three dilate passes matches the single-pass disc") {
+    RenderFixture f;
+    constexpr float kR = 20;
+    const wb::SpreadEffect outline{.kind = wb::SpreadKind::Outline, .color = {255, 0, 0, 255}, .radius = kR};
+    const Stats before = f.renderer->stats();
+    const Image img = render(f, squareWith(wb::Effects{.spread = outline}));
+    CHECK(f.renderer->stats().blurPasses - before.blurPasses == 3);  // ceil((20 + 1) / 8)
+    // One pass over a disc of radius r weighs each covered texel q by clamp(r + 0.5 - |p - q|):
+    // around an opaque square that is clamp(r + 0.5 - d) with d the distance to its nearest texel.
+    int worst = 0, edge = 0;
+    for (int y = 0; y < kSize; ++y)
+        for (int x = 0; x < kSize; ++x) {
+            if (x >= 48 && x < 80 && y >= 48 && y < 80) continue;  // the content
+            const float dx = static_cast<float>(std::max({48 - x, 0, x - 79}));
+            const float dy = static_cast<float>(std::max({48 - y, 0, y - 79}));
+            const float a = std::clamp(kR + 0.5f - std::hypot(dx, dy), 0.f, 1.f);
+            const int want = static_cast<int>(std::lround(255 * a));
+            const Px got = f.px(img, x, y);
+            worst = std::max({worst, std::abs(got[3] - want), std::abs(got[0] - want)});
+            edge += want > 0 && want < 255 ? 1 : 0;
+        }
+    CAPTURE(edge);
+    CHECK(edge > 100);  // the disc's antialiased rim was checked
+    CHECK(worst <= 1);
+}
+
 TEST_CASE("vk drop shadow is offset") {
     RenderFixture f;
     const wb::SpreadEffect shadow{
@@ -1303,7 +1329,8 @@ std::size_t effectScreenAllocations(wb::vulkan::Device& dev) {
     CHECK(after.layerPasses > before.layerPasses);
     CHECK(after.layerCacheHits > before.layerCacheHits);
     CHECK(after.backdropCaptures == before.backdropCaptures + 120);
-    // The pass budget: at most layers + 2 * spreads + 3 * backdrops per frame (11 + 2 * 5 + 3).
+    // The pass budget: at most layers + 2 * blurred spreads + outline passes + 3 * backdrops per
+    // frame (11 + 2 * 5 + 0 + 3).
     CHECK(after.layerPasses + after.blurPasses + after.backdropCaptures -
               (before.layerPasses + before.blurPasses + before.backdropCaptures) <=
           120u * 24u);

@@ -654,7 +654,8 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
         f.vkCmdEndRenderPass(cmd);
         ++s.stats.blurPasses;
         // A layer's spread result is complete: cache what it was made with.
-        const bool result = !isBackdrop(l) && (pass.kind == Kind::BlurV || pass.kind == Kind::Dilate);
+        const bool result = !isBackdrop(l) && (pass.kind == Kind::BlurV ||
+                                               (pass.kind == Kind::Dilate && pass.step + 1 >= pass.steps));
         if (LayerCacheEntry* e = fx.entries[li]; e && result) {
           e->state.spreadKind = l.fx.spread;
           e->state.spreadRadiusPx = pass.radiusPx;

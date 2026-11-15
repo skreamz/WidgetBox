@@ -13,8 +13,8 @@ struct BlurUniforms
     float4 srcRect;
     int mode;
     int taps;
-    int pad0;
-    int pad1;
+    int first;
+    int last;
 };
 
 struct main0_out
@@ -36,46 +36,81 @@ fragment main0_out main0(constant BlurUniforms& u [[buffer(0)]], texture2d<float
     float2 p = gl_FragCoord.xy;
     if (u.mode == 1)
     {
-        int r = clamp(u.taps, 0, 64);
+        int r = clamp(u.taps, 0, 8);
         int2 c = int2(floor(p));
         int2 lo = int2(u.srcRect.xy);
         int2 hi = int2(u.srcRect.zw) - int2(1);
-        float m = 0.0;
-        int _97 = -r;
-        for (int dy = _97; dy <= r; dy++)
+        float best = -1.0;
+        float bestDist = 0.0;
+        float2 bestOffset = float2(0.0);
+        float bestAlpha = 0.0;
+        int _102 = -r;
+        float2 _168;
+        for (int dy = _102; dy <= r; dy++)
         {
-            int _108 = -r;
-            for (int dx = _108; dx <= r; dx++)
+            int _113 = -r;
+            for (int dx = _113; dx <= r; dx++)
             {
-                float w = fast::clamp((u.radius + 0.5) - length(float2(float(dx), float(dy))), 0.0, 1.0);
                 int2 q = c + int2(dx, dy);
-                bool _139 = w <= 0.0;
-                bool _148;
-                if (!_139)
+                bool _132 = any(q < lo);
+                bool _140;
+                if (!_132)
                 {
-                    _148 = any(q < lo);
+                    _140 = any(q > hi);
                 }
                 else
                 {
-                    _148 = _139;
+                    _140 = _132;
                 }
-                bool _156;
-                if (!_148)
-                {
-                    _156 = any(q > hi);
-                }
-                else
-                {
-                    _156 = _148;
-                }
-                if (_156)
+                if (_140)
                 {
                     continue;
                 }
-                m = fast::max(m, src.read(uint2(q), 0).w * w);
+                float4 t = src.read(uint2(q), 0);
+                if (t.w <= 0.0)
+                {
+                    continue;
+                }
+                if (u.first != 0)
+                {
+                    _168 = float2(0.0);
+                }
+                else
+                {
+                    _168 = t.xy;
+                }
+                float2 offset = float2(float(dx), float(dy)) + _168;
+                float dist = length(offset);
+                float w = t.w * fast::clamp((u.radius + 0.5) - dist, 0.0, 1.0);
+                bool _194 = w > best;
+                bool _205;
+                if (!_194)
+                {
+                    _205 = (w == best) && (dist < bestDist);
+                }
+                else
+                {
+                    _205 = _194;
+                }
+                if (_205)
+                {
+                    best = w;
+                    bestDist = dist;
+                    bestOffset = offset;
+                    bestAlpha = t.w;
+                }
             }
         }
-        out.outColor = float4(m);
+        float4 _223;
+        if (u.last != 0)
+        {
+            _223 = float4(fast::max(best, 0.0));
+        }
+        else
+        {
+            _223 = float4(bestOffset, 0.0, bestAlpha);
+        }
+        out.outColor = _223;
         return out;
     }
     float2 param = p;

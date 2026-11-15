@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -292,6 +293,51 @@ TEST_CASE("glow plans BlurH then BlurV and outline plans one Dilate") {
     CHECK(u.taps == 1);
 }
 
+TEST_CASE("a wide outline dilates in passes of at most 8 px") {
+    // Radius r: one pass up to 8 px, else ceil((r + 1) / 8) passes of 8 px each, so a disc of
+    // radius r + 1 / 2 is covered with a pixel to spare; the last one writes slot 1 (the result),
+    // the others ping-pong between slots 1 and 2.
+    struct Want {
+        float radius;
+        int passes;
+    };
+    for (const Want w : {Want{3, 1}, Want{8, 1}, Want{8.5f, 2}, Want{15, 2}, Want{16, 3}, Want{20, 3},
+                         Want{37.5f, 5}, Want{64, 9}, Want{500, 9}}) {
+        CAPTURE(w.radius);
+        wb::DrawList dl;
+        dl.layers = {layerAt({10, 10, 80, 60})};
+        dl.layers[0].fx.spread = static_cast<std::uint8_t>(wb::SpreadKind::Outline);
+        dl.layers[0].fx.spreadFx = {.kind = wb::SpreadKind::Outline, .radius = w.radius};
+        dl.commands = {composite(wb::Effect::Layer, 1)};
+        const EffectPlan p = planOf(dl, 300, 200);
+        REQUIRE(p.passes.size() == static_cast<std::size_t>(1 + w.passes));
+        CHECK(p.passes[0].kind == Kind::LayerContent);
+        const float r = std::min(w.radius, wb::detail::kMaxBlurRadiusPx);
+        std::uint8_t src = 0;
+        for (int k = 0; k < w.passes; ++k) {
+            CAPTURE(k);
+            const EffectPass& e = p.passes[static_cast<std::size_t>(1 + k)];
+            CHECK(e.kind == Kind::Dilate);
+            CHECK(e.radiusPx == r);  // the whole radius: each pass weighs by it
+            CHECK(e.step == k);
+            CHECK(e.steps == w.passes);
+            CHECK(e.src == src);
+            CHECK(e.dst != e.src);
+            CHECK((e.dst == 1 || e.dst == 2));
+            if (k == w.passes - 1) CHECK(e.dst == 1);
+            src = e.dst;
+            wb::detail::BlurUniforms u{};
+            wb::detail::blurUniforms(e, u);
+            CHECK(u.mode == 1);
+            CHECK(u.radius == r);
+            CHECK(u.taps == (w.passes == 1 ? static_cast<int>(std::ceil(r)) : 8));
+            CHECK(u.taps <= 8);
+            CHECK(u.first == (k == 0 ? 1 : 0));
+            CHECK(u.last == (k == w.passes - 1 ? 1 : 0));
+        }
+    }
+}
+
 TEST_CASE("a backdrop plans Capture, BlurH, BlurV") {
     wb::DrawList dl;
     dl.layers = {backdropAt({40, 60, 200, 80}, 12), backdropAt({5.5f, 4, 30, 20}, 6)};
@@ -573,24 +619,34 @@ TEST_CASE("layerUniforms does not carry the composite opacity") {
     CHECK(std::memcmp(&opaque, &faded, sizeof opaque) == 0);
 }
 
-TEST_CASE("the pass count is at most layers + 2 spreads + 3 backdrops") {
+TEST_CASE("the pass count is at most layers + 2 blurred spreads + 9 outlines + 3 backdrops") {
     ReferenceScreen s;
     s.ctx.update(0);
     const wb::DrawList& dl = s.ctx.paintWindow(*s.win);
-    int layers = 0, spreads = 0, backdrops = 0;
+    int layers = 0, spreads = 0, outlines = 0, backdrops = 0;
     for (std::size_t i = 0; i < dl.layers.size(); ++i) {
         if (isBackdropEntry(dl, i)) {
             ++backdrops;
             continue;
         }
         ++layers;
-        if (dl.layers[i].fx.spread != 0xff) ++spreads;
+        if (dl.layers[i].fx.spread == static_cast<std::uint8_t>(wb::SpreadKind::Outline)) ++outlines;
+        else if (dl.layers[i].fx.spread != 0xff) ++spreads;
     }
     CHECK(layers == 11);
     CHECK(spreads == 5);
+    CHECK(outlines == 0);
     CHECK(backdrops == 1);
     const EffectPlan first = planOf(dl, 640, 400);
-    CHECK(static_cast<int>(first.passes.size()) <= layers + 2 * spreads + 3 * backdrops);
+    CHECK(static_cast<int>(first.passes.size()) <= layers + 2 * spreads + 9 * outlines + 3 * backdrops);
+
+    // The widest outline, 64 px, is 9 passes of at most 8 px each.
+    wb::DrawList wide;
+    wide.layers = {layerAt({10, 10, 80, 60})};
+    wide.layers[0].fx.spread = static_cast<std::uint8_t>(wb::SpreadKind::Outline);
+    wide.layers[0].fx.spreadFx = {.kind = wb::SpreadKind::Outline, .radius = 64};
+    wide.commands = {composite(wb::Effect::Layer, 1)};
+    CHECK(planOf(wide, 300, 200).passes.size() == 1 + 9);
     CHECK(count(first, Kind::LayerContent) == 11);
     CHECK(count(first, Kind::Capture) == 1);
 
@@ -688,8 +744,10 @@ TEST_CASE("a cached spread result plans no spread pass until its kind or radius 
         dl.layers[0].fx.spread = static_cast<std::uint8_t>(wb::SpreadKind::Outline);
         dl.layers[0].fx.spreadFx.kind = wb::SpreadKind::Outline;
         const EffectPlan p = planOf(dl, 300, 200, cached, 1);
-        REQUIRE(p.passes.size() == 1);
+        REQUIRE(p.passes.size() == 2);  // a 12 px outline dilates in two 8 px passes
         CHECK(p.passes[0].kind == Kind::Dilate);
+        CHECK(p.passes[1].kind == Kind::Dilate);
+        CHECK(p.layerNeedsRender == std::vector<std::uint8_t>{0});
     }
     SUBCASE("a re-rendered layer re-runs its spread") {
         cached[0].hash ^= 1;

@@ -15,10 +15,18 @@
 //               pairs per side (texels 2k - 1 and 2k at their weighted offset), weights
 //               exp(-x^2 / (2 sigma^2)) normalised to 1. All four premultiplied channels blur.
 //               A sigma below 1e-3 copies the source.
-//   1 Dilate    the maximum alpha over a disc of `radius` texels: each texel within
-//               min(taps, 64) on both axes weighs clamp(radius + 0.5 - distance, 0, 1), so the
-//               disc's edge is antialiased. Writes the alpha to all four channels (white,
-//               premultiplied); layer.frag reads only the alpha.
+//   1 Dilate    an outline: the maximum over source texels q of alpha(q) * clamp(radius + 0.5 -
+//               |p - q|, 0, 1), a disc of `radius` texels with an antialiased edge. One pass
+//               searches the texels within min(taps, 8) of p on both axes, so a wider disc is a
+//               chain of passes (wb::detail::planEffects) that carries, per pixel, the source
+//               texel q weighing most so far (ties: the nearer): `first` reads the layer (each
+//               texel is its own candidate, at offset d from p), a later pass reads the previous
+//               one, whose texel at p + d holds its kept q as (offset from that texel in .rg,
+//               alpha(q) in .a; alpha 0: none), a candidate at offset d + rg from p. Every
+//               candidate is weighed against the whole `radius`. A `last` pass writes the kept
+//               weight to all four channels (white, premultiplied; layer.frag reads only the
+//               alpha); the others write (offset.x, offset.y, 0, alpha) into a half-float slot,
+//               where whole-pixel offsets up to 64 are exact.
 
 layout(location = 0) in vec2 vUv;    // unused; the interface matches ui.frag's
 layout(location = 1) in vec4 vColor; // unused
@@ -35,8 +43,8 @@ layout(set = 3, binding = 0, std140) uniform BlurUniforms {
     vec4 srcRect; // x0, y0, x1, y1 in texels
     int mode;
     int taps;
-    int pad0;
-    int pad1;
+    int first; // Dilate: the source is the layer
+    int last;  // Dilate: write the coverage, not the carried texel
 } u;
 
 vec4 sampleAt(vec2 p) {
@@ -48,20 +56,32 @@ vec4 sampleAt(vec2 p) {
 void main() {
     vec2 p = gl_FragCoord.xy;
     if (u.mode == 1) {
-        int r = clamp(u.taps, 0, 64);
+        int r = clamp(u.taps, 0, 8);
         ivec2 c = ivec2(floor(p));
         ivec2 lo = ivec2(u.srcRect.xy);
         ivec2 hi = ivec2(u.srcRect.zw) - 1;
-        float m = 0.0;
+        float best = -1.0;      // the kept candidate's weight (-1: none yet)
+        float bestDist = 0.0;
+        vec2 bestOffset = vec2(0.0);
+        float bestAlpha = 0.0;
         for (int dy = -r; dy <= r; ++dy) {
             for (int dx = -r; dx <= r; ++dx) {
-                float w = clamp(u.radius + 0.5 - length(vec2(dx, dy)), 0.0, 1.0);
                 ivec2 q = c + ivec2(dx, dy);
-                if (w <= 0.0 || any(lessThan(q, lo)) || any(greaterThan(q, hi))) continue;
-                m = max(m, texelFetch(src, q, 0).a * w);
+                if (any(lessThan(q, lo)) || any(greaterThan(q, hi))) continue;
+                vec4 t = texelFetch(src, q, 0);
+                if (t.a <= 0.0) continue;
+                vec2 offset = vec2(dx, dy) + (u.first != 0 ? vec2(0.0) : t.rg);
+                float dist = length(offset);
+                float w = t.a * clamp(u.radius + 0.5 - dist, 0.0, 1.0);
+                if (w > best || (w == best && dist < bestDist)) {
+                    best = w;
+                    bestDist = dist;
+                    bestOffset = offset;
+                    bestAlpha = t.a;
+                }
             }
         }
-        outColor = vec4(m);
+        outColor = u.last != 0 ? vec4(max(best, 0.0)) : vec4(bestOffset, 0.0, bestAlpha);
         return;
     }
     vec4 acc = sampleAt(p);

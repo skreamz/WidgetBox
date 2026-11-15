@@ -63,8 +63,15 @@ void store(float (&dst)[4], Color c) {
 }
 
 void push(EffectPlan& out, EffectPass::Kind kind, std::size_t layer, IRect target, std::uint8_t src,
-          std::uint8_t dst, float radiusPx) {
-    out.passes.push_back({kind, static_cast<std::uint16_t>(layer), target, src, dst, radiusPx});
+          std::uint8_t dst, float radiusPx, std::uint8_t step = 0, std::uint8_t steps = 1) {
+    out.passes.push_back({kind, static_cast<std::uint16_t>(layer), target, src, dst, radiusPx, step, steps});
+}
+
+// The passes of an Outline's dilate: one up to kDilateStepPx, else enough kDilateStepPx searches
+// to cover a disc of r + 1/2 with a pixel to spare (at most 9 for r = 64).
+int dilateSteps(float r) {
+    constexpr auto step = static_cast<float>(kDilateStepPx);
+    return r <= step ? 1 : static_cast<int>(std::ceil((r + 1.f) / step));
 }
 
 }  // namespace
@@ -153,7 +160,18 @@ void planEffects(const DrawList& list, int targetW, int targetH, std::span<const
                 push(out, Kind::BlurH, i, t, kSlotLayer, kSlotSpreadA, r);
                 push(out, Kind::BlurV, i, t, kSlotSpreadA, kSlotSpreadB, r);
                 break;
-            case SpreadKind::Outline: push(out, Kind::Dilate, i, t, kSlotLayer, kSlotSpreadA, r); break;
+            case SpreadKind::Outline: {
+                // Ping-pong between slots 1 and 2 so that the last pass writes slot 1.
+                const int steps = dilateSteps(r);
+                std::uint8_t src = kSlotLayer;
+                for (int k = 0; k < steps; ++k) {
+                    const std::uint8_t dst = (steps - 1 - k) % 2 == 0 ? kSlotSpreadA : kSlotSpreadB;
+                    push(out, Kind::Dilate, i, t, src, dst, r, static_cast<std::uint8_t>(k),
+                         static_cast<std::uint8_t>(steps));
+                    src = dst;
+                }
+                break;
+            }
             default: break;  // not a spread kind
         }
     }
@@ -305,7 +323,9 @@ void blurUniforms(const EffectPass& p, BlurUniforms& out) {
         }
         case EffectPass::Kind::Dilate:
             out.mode = 1;
-            out.taps = static_cast<std::int32_t>(std::ceil(r));
+            out.taps = p.steps <= 1 ? static_cast<std::int32_t>(std::ceil(r)) : kDilateStepPx;
+            out.first = p.step == 0 ? 1 : 0;
+            out.last = p.step + 1 >= p.steps ? 1 : 0;
             break;
         default: break;
     }

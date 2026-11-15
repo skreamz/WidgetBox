@@ -149,7 +149,7 @@ TEST_CASE("blur.frag binds one sampler and BlurUniforms with the planner's offse
   const Offsets expected{offsetof(BlurUniforms, dir),     offsetof(BlurUniforms, sigma),
                          offsetof(BlurUniforms, radius),  offsetof(BlurUniforms, srcRect),
                          offsetof(BlurUniforms, mode),    offsetof(BlurUniforms, taps),
-                         offsetof(BlurUniforms, pad0),    offsetof(BlurUniforms, pad1)};
+                         offsetof(BlurUniforms, first),   offsetof(BlurUniforms, last)};
   CHECK(f.blockOffsets.at({3u, 0u}) == expected);
   CHECK(expected.back() + 4 == sizeof(BlurUniforms));
 }

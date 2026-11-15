@@ -45,7 +45,7 @@ Drawn under the content, from the content's alpha. Fields: `kind`, `color` (defa
 | Kind | What it draws |
 |---|---|
 | `Glow` | The alpha blurred by `radius` (a Gaussian, sigma `radius / 2`), tinted with `color`. |
-| `Outline` | The alpha dilated by `radius` (a disc), in `color`: a band `radius` wide around the shape. |
+| `Outline` | The alpha dilated by `radius` (a disc with an antialiased edge), in `color`: a band `radius` wide around the shape. Up to 8 px it is one pass; a wider outline is `ceil((radius + 1) / 8)` passes (at most 9 at 64 px), each searching 8 px (289 texels per pixel), which compute the same disc as one pass would. |
 | `DropShadow` | The blurred alpha shifted by `offset`, in `color`. |
 
 `strength` multiplies the spread's alpha. The layer is padded by the spread's reach, so the spread is never cut at the widget's edge (it is still clipped by the parent's clip).
@@ -323,7 +323,7 @@ Why overlapping translucency gets 2: the plain drawing rounds every blend to 8 b
 Counted, never timed, on a reference effect screen of 12 widgets, all animating: 4 with glow, 2 with shine, 2 with wobble, 1 with a backdrop, 1 with dissolve and 2 isolated (Task 7's `buildEffectScreen`, and the gallery has the same mix and more):
 
 - When nothing changes but time-driven parameters, a frame renders 0 `layerPasses` beyond the time-driven ones: a wobble or a shine animates its composite only.
-- Offscreen passes per frame are at most `layers + 2 * spreads + 3 * backdrops`.
+- Offscreen passes per frame are at most `layers + 2 * blurred spreads + outline passes + 3 * backdrops`, where a glow or drop shadow is 2 passes and an outline `radius` px wide is 1 pass up to 8 px and `ceil((radius + 1) / 8)` beyond (at most 9). No pass reads more than 289 texels per pixel for a dilate, or 97 for a blur.
 - A steady-state frame allocates nothing on either renderer (paint, plan, render, prepare and draw; the allocation tests). Growth (a new layer key, a bigger layer, a new shader) may allocate.
 - No pipeline, shader module, render pass, descriptor set layout or sampler is created inside a frame: only at renderer creation, `addTarget`, `recreate` and `registerShader`, and on SDL3 at `setTarget`, `claimWindow` and device re-creation for a new target format (`Stats::pipelinesCreated`).
 

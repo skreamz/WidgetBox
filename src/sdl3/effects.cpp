@@ -322,7 +322,8 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
         SDL_EndGPURenderPass(rp);
         ++stats_.blurPasses;
         // A layer's spread result is complete: cache what it was made with.
-        const bool result = !isBackdrop(l) && (pass.kind == Kind::BlurV || pass.kind == Kind::Dilate);
+        const bool result = !isBackdrop(l) && (pass.kind == Kind::BlurV ||
+                                               (pass.kind == Kind::Dilate && pass.step + 1 >= pass.steps));
         if (CacheEntry* e = fe.entries[i]; e && result) {
           e->state.spreadKind = l.fx.spread;
           e->state.spreadRadiusPx = pass.radiusPx;
