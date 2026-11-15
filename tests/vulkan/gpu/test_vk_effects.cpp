@@ -70,7 +70,7 @@ wb::Rect viewport(float scale) { return {0, 0, kSize / scale, kSize / scale}; }
 int maxDiff(const Image& a, const Image& b) { return vt::maxDiff(a, b, kSize).diff; }
 
 // A mixed scene filling most of the viewport `s` layout units wide: opaque, translucent,
-// anti-aliased, gradient and shadow primitives.
+// anti-aliased, gradient and shadow primitives, translucent draws overlapping each other.
 void scene(wb::Painter& p, float s) {
     const auto at = [s](float x, float y, float w, float h) { return wb::Rect{x * s, y * s, w * s, h * s}; };
     p.fillRect(at(0.05f, 0.05f, 0.4f, 0.3f), {200, 40, 40, 255});
@@ -79,6 +79,34 @@ void scene(wb::Painter& p, float s) {
                    {0, 0, 0, 64});
     p.strokeRoundedRect(at(0.3f, 0.1f, 0.4f, 0.6f), 0.05f * s, 0.02f * s, {255, 255, 255, 180});
     p.shadow(at(0.55f, 0.55f, 0.2f, 0.15f), 0.03f * s, 0.05f * s, {0.02f * s, 0.03f * s}, {0, 0, 0, 160});
+}
+
+// A scene with no overlapping translucent draws (R22): opaque fills, anti-aliased edges of opaque
+// shapes, coverage "glyphs" (an R8 atlas, as text draws) and one translucent shape, each over an
+// opaque fill or the clear colour only, filling most of the viewport `s` layout units wide.
+void crispScene(wb::Painter& p, float s, wb::TextureId glyphAtlas) {
+    const auto at = [s](float x, float y, float w, float h) { return wb::Rect{x * s, y * s, w * s, h * s}; };
+    p.fillRect(at(0.05f, 0.05f, 0.9f, 0.4f), {30, 40, 60, 255});
+    p.fillRoundedRect(at(0.1f, 0.1f, 0.35f, 0.3f), 0.06f * s, {200, 40, 40, 255});
+    p.strokeRoundedRect(at(0.52f, 0.08f, 0.38f, 0.32f), 0.05f * s, 0.02f * s, {240, 240, 240, 255});
+    p.fillRoundedRect(at(0.6f, 0.16f, 0.22f, 0.16f), 0.04f * s, {40, 160, 230, 150});
+    p.fillRoundedRect(at(0.1f, 0.55f, 0.3f, 0.35f), 0.08f * s, {40, 200, 90, 255});
+    std::array<wb::Rect, 4> dst{}, uv{};
+    for (std::size_t g = 0; g < dst.size(); ++g) {
+        dst[g] = at(0.5f + 0.11f * static_cast<float>(g), 0.6f, 0.09f, 0.12f);
+        uv[g] = {0, 0, 1, 1};
+    }
+    p.fillRect(at(0.47f, 0.55f, 0.5f, 0.25f), {250, 250, 245, 255});
+    p.glyphs(glyphAtlas, dst, uv, {20, 20, 30, 255});
+}
+
+// An 8 x 8 R8 "glyph": coverage rising from the left to the right, with a hole in row 4.
+std::vector<std::byte> glyphPixels() {
+    std::vector<std::byte> px(64);
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            px[static_cast<std::size_t>(y * 8 + x)] = static_cast<std::byte>(y == 4 && x > 2 ? 0 : x * 36 + 3);
+    return px;
 }
 
 // A white 32 px square at (48, 48) through a layer with `fx`, at scale 1.
@@ -173,6 +201,41 @@ W& addAt(wb::Widget& canvas, wb::Insets edges) {
 }  // namespace
 
 TEST_CASE("vk an isolate layer matches the plain drawing") {
+    // No overlapping translucent draws: within 1 at every scale (R22, the crispness bar).
+    RenderFixture f;
+    const wb::TextureId atlas{40};
+    f.renderer->createTexture(atlas, {8, 8, wb::PixelFormat::R8}, glyphPixels());
+    for (const float scale : {1.f, 1.5f, 2.f, 3.f}) {
+        for (const VkClearColorValue clear : {kClear, VkClearColorValue{{0.2f, 0.3f, 0.4f, 1.f}}}) {
+            CAPTURE(scale);
+            CAPTURE(clear.float32[3]);
+            const float s = kSize / scale;
+            wb::DrawList plain, layered;
+            {
+                wb::Painter p(plain, scale, viewport(scale));
+                crispScene(p, s, atlas);
+            }
+            {
+                wb::Painter p(layered, scale, viewport(scale));
+                p.beginLayer(wb::Effects{.isolate = true}, {0, 0, s, s}, 1);
+                crispScene(p, s, atlas);
+                p.endLayer();
+            }
+            REQUIRE(layered.layers.size() == 1);
+            const Image a = render(f, plain, clear);
+            const Stats before = f.renderer->stats();
+            const Image b = render(f, layered, clear);
+            const Stats after = f.renderer->stats();
+            CHECK(after.layerPasses + after.layerCacheHits == before.layerPasses + before.layerCacheHits + 1);
+            const vt::PixelDiff d = vt::maxDiff(a, b, kSize);
+            CHECK_MESSAGE(d.diff <= 1, vt::str(d));
+        }
+    }
+}
+
+TEST_CASE("vk an isolate layer over overlapping translucent draws matches the plain drawing within 2") {
+    // Overlapping translucent draws (R22): the plain drawing rounds every blend to 8 bits, the
+    // layer (16-bit float, R19) rounds once at its composite, so they may differ by 2 there.
     RenderFixture f;
     for (const float scale : {1.f, 1.5f, 2.f, 3.f}) {
         for (const VkClearColorValue clear : {kClear, VkClearColorValue{{0.2f, 0.3f, 0.4f, 1.f}}}) {
@@ -197,7 +260,7 @@ TEST_CASE("vk an isolate layer matches the plain drawing") {
             const Stats after = f.renderer->stats();
             CHECK(after.layerPasses + after.layerCacheHits == before.layerPasses + before.layerCacheHits + 1);
             const vt::PixelDiff d = vt::maxDiff(a, b, kSize);
-            CHECK_MESSAGE(d.diff <= 1, vt::str(d));
+            CHECK_MESSAGE(d.diff <= 2, vt::str(d));
         }
     }
 }
@@ -378,7 +441,8 @@ TEST_CASE("vk dissolve removes the noise cells below the amount") {
 
 TEST_CASE("vk the GPU hashNoise matches the CPU reference") {
     // Drawn with the renderer's own pipeline layout, vertex shader, offscreen render pass and
-    // uniform set layouts (set 1 viewport, set 3 the noise uniforms), into a 4 x 1 pool-format image.
+    // uniform set layouts (set 1 viewport, set 3 the noise uniforms), into a 4 x 1 pool image
+    // (R16G16B16A16_SFLOAT).
     RenderFixture f;
     wb::vulkan::detail::RendererState& s = RendererAccess::state(*f.renderer);
     const wb::vulkan::detail::DeviceFns& d = s.dfn;
@@ -393,7 +457,8 @@ TEST_CASE("vk the GPU hashNoise matches the CPU reference") {
     VkShaderModule frag = VK_NULL_HANDLE;
     REQUIRE(d.vkCreateShaderModule(dev, &mi, nullptr, &frag) == VK_SUCCESS);
     VkPipeline pipeline = VK_NULL_HANDLE;
-    REQUIRE(s.createPipeline(frag, s.pipelineLayout, s.effectRenderPass, 0, false, kFormat, VK_SAMPLE_COUNT_1_BIT,
+    REQUIRE(s.createPipeline(frag, s.pipelineLayout, s.effectRenderPass, 0, false, wb::vulkan::detail::kLayerFormat,
+                             VK_SAMPLE_COUNT_1_BIT,
                              1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, pipeline));
 
     // A 4 x 1 target from the renderer's pool (its framebuffer is of the offscreen pass).
@@ -461,15 +526,24 @@ TEST_CASE("vk the GPU hashNoise matches the CPU reference") {
     }
     d.vkCmdEndRenderPass(cmd);
     f.submitAndWait(cmd);
-    const Image img = f.readback(target.texture.image, kFormat, {4, 1}, kRead);
+    // The pool's half floats; each channel holds n / 255 (n an integer), recovered exactly by
+    // rounding (a half's error is far below half a step).
+    const Image img = f.readback(target.texture.image, VK_FORMAT_R16G16B16A16_SFLOAT, {4, 1}, kRead);
+    const auto channel = [&](std::size_t texel, std::size_t c) {
+        const std::size_t o = (texel * 4 + c) * 2;
+        const unsigned h = static_cast<unsigned>(img[o] | img[o + 1] << 8);
+        const int exponent = static_cast<int>((h >> 10) & 31u);
+        const float mantissa = static_cast<float>(h & 1023u);
+        const float v = exponent == 0 ? std::ldexp(mantissa, -24) : std::ldexp(1024.f + mantissa, exponent - 25);
+        return static_cast<std::uint32_t>(std::lround(v * 255.f));
+    };
     for (std::size_t i = 0; i < triples.size(); ++i) {
         const auto& tr = triples[i];
         CAPTURE(tr[0]);
         CAPTURE(tr[1]);
         CAPTURE(tr[2]);
         const auto cpu = static_cast<std::uint32_t>(wb::detail::hashNoise(tr[0], tr[1], tr[2]) * 16777216.f);
-        const std::size_t o = i * 4;
-        const auto gpu = static_cast<std::uint32_t>(img[o] << 16 | img[o + 1] << 8 | img[o + 2]);
+        const std::uint32_t gpu = channel(i, 0) << 16 | channel(i, 1) << 8 | channel(i, 2);
         CHECK(gpu == cpu);
     }
     s.releaseLayerImage(index);

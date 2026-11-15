@@ -84,7 +84,10 @@ struct PlatformCapabilities {
 //   parent); nested layers nest their ranges. Drawing every command except Effect::Layer and
 //   Effect::Backdrop in order is the plain content, so a backend that knows no layers skips those
 //   two kinds and draws the rest as before. A backend that composites layers renders each
-//   layer's content into a texture of exactly DrawLayer::rect (window pixels).
+//   layer's content into a texture of exactly DrawLayer::rect (window pixels). The GPU renderers
+//   use R16G16B16A16 float layer textures holding premultiplied, sRGB-encoded colour, so a layer
+//   composited 1:1 matches the plain drawing within 1 per channel (8-bit layers round stacked
+//   translucent content twice). A backdrop's capture starts transparent.
 //
 // R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
 // are R8. RGBA8 pixel data is straight alpha.

@@ -165,12 +165,13 @@ struct PrepareInfo {
 // redrawn.
 //
 // Effects (3c): prepare also records the frame's offscreen passes (layer contents, spreads,
-// backdrop captures and blurs) into pooled RGBA8 images, sized from each window's pixel size in
-// the frame; draw and renderToImage composite them. A layer whose content is unchanged is not
-// rendered again (a cache per window and layer key). A draw of a frame its slot's last prepare
-// did not record draws every layer's content plainly, without effects. A backdrop captures the
-// window's PrepareInfo scene image (if any), then what WidgetBox drew before it, starting from
-// transparent (the host's clear colour is not known at prepare).
+// backdrop captures and blurs) into pooled R16G16B16A16_SFLOAT images (premultiplied,
+// sRGB-encoded colour), sized from each window's pixel size in the frame; draw and renderToImage
+// composite them. A layer whose content is unchanged is not rendered again (a cache per window
+// and layer key). A draw of a frame its slot's last prepare did not record draws every layer's
+// content plainly, without effects. A backdrop's capture starts transparent (the host's clear
+// colour is not WidgetBox content), then the window's PrepareInfo scene image (if any), then
+// what WidgetBox drew before it.
 //
 // Render to image: renderToImage(frame, window, cmd, target) outside any pass draws a window into
 // a host image (an in-world screen, say), with dynamic rendering when the host enabled it and
@@ -208,7 +209,9 @@ class Renderer final : public RendererBackend {
     // Null on failure, with the reason in *error when given: a missing handle or function, an
     // apiVersion below 1.1, framesInFlight outside 1..8, a queue family without graphics, an
     // unsupported target format ("unsupported target format <n>") or one without blending
-    // ("target format <n> does not support blending"), or a Vulkan object that failed.
+    // ("target format <n> does not support blending"), a device that cannot blend into and
+    // linearly sample R16G16B16A16_SFLOAT (the layer format; mandatory in Vulkan), or a Vulkan
+    // object that failed.
     static std::unique_ptr<Renderer> create(const RendererCreateInfo& info, std::string* error = nullptr);
     ~Renderer() override;
     Renderer(const Renderer&) = delete;

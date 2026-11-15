@@ -18,13 +18,18 @@
 
 namespace wb::sdl3::detail {
 
+// The offscreen layer and scratch texture format (R19): premultiplied, sRGB-encoded colour in
+// half floats, so a layer composited 1:1 matches the plain drawing within 1 per channel.
+inline constexpr SDL_GPUTextureFormat kLayerFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+
 // The device-level half of the renderer, shared by the owning and borrowing front-ends: GPU
 // textures, the staged uploads, the vertex/index/transfer buffers, the pipelines (one per
 // target format) and the recording of a frame into a caller's command buffer.
 class GpuCore {
 public:
   // Null (with SDL_SetError) if the device is null, supports no embedded shader format, or a
-  // shader, the sampler or the RGBA8 layer-format pipelines cannot be created.
+  // shader, the sampler or the layer-format (kLayerFormat) pipelines cannot be created, or the
+  // device cannot render to and sample kLayerFormat.
   static std::unique_ptr<GpuCore> create(SDL_GPUDevice* device);
   ~GpuCore();
   GpuCore(const GpuCore&) = delete;
@@ -83,7 +88,7 @@ private:
   };
 
   // --- Effects (effects.cpp) ---
-  // A pooled RGBA8_UNORM colour-target-and-sampled texture of an exact size. `tex` is null for a
+  // A pooled kLayerFormat colour-target-and-sampled texture of an exact size. `tex` is null for a
   // released slot (reused by the next creation, so indices into pool_ stay valid).
   struct PoolTexture {
     SDL_GPUTexture* tex = nullptr;
@@ -196,7 +201,7 @@ private:
   std::vector<std::uint64_t> uploadOffsets_;
   std::vector<Vertex> extraVertices_;  // the unit quad, then one scene quad per frame that has one
   std::uint64_t extraVertexBase_ = 0, extraIndexBase_ = 0;  // where they start in this record()
-  const Pipelines* layerPipelines_ = nullptr;  // RGBA8_UNORM's: offscreen passes
+  const Pipelines* layerPipelines_ = nullptr;  // kLayerFormat's: offscreen passes
   Buffer vertices_, indices_;
   SDL_GPUTransferBuffer* transfer_ = nullptr;
   std::uint32_t transferCapacity_ = 0;

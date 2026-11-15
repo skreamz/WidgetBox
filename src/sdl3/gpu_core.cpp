@@ -107,7 +107,13 @@ std::unique_ptr<GpuCore> GpuCore::create(SDL_GPUDevice* device) {
   core->fallbackWhite_ = SDL_CreateGPUTexture(device, &ti);
   if (!core->fallbackWhite_) return nullptr;
   // The offscreen layer format's pipelines, with the renderer (never inside a frame).
-  core->layerPipelines_ = core->pipelinesFor(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+  // Layer textures are float (R19): stacked translucent content is not rounded to 8 bits twice.
+  if (!SDL_GPUTextureSupportsFormat(device, kLayerFormat, SDL_GPU_TEXTURETYPE_2D,
+                                    SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
+    SDL_SetError("wb::sdl3: the device cannot render to and sample R16G16B16A16_FLOAT (the layer format)");
+    return nullptr;
+  }
+  core->layerPipelines_ = core->pipelinesFor(kLayerFormat);
   if (!core->layerPipelines_) return nullptr;
   return core;
 }

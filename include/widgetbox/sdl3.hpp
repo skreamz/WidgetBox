@@ -87,10 +87,10 @@ std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 sdlGamepadButton);
 // scene say, for backdrop blurs: a texture on the renderer's device with
 // SDL_GPU_TEXTUREUSAGE_SAMPLER, the same size as the target (width x height), sampled 1:1 in window
 // pixels, premultiplied and sRGB-encoded in a non-sRGB format (like an external texture). A
-// backdrop's capture starts from the clear colour (a `clear` target) or transparent, then this
-// texture, then the WidgetBox content drawn before the backdrop. Null: the capture holds only
-// WidgetBox content (and the clear colour). If the host renders into it in the same command buffer,
-// it does so before Context::render().
+// backdrop's capture starts transparent (never the clear colour, which is not WidgetBox content),
+// then this texture, then the WidgetBox content drawn before the backdrop. Null: the capture holds
+// only WidgetBox content. If the host renders into it in the same command buffer, it does so before
+// Context::render().
 struct RenderTarget {
     SDL_GPUTexture* texture = nullptr;
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
@@ -305,7 +305,7 @@ public:
 
     // Effects (3c): counters since the device was created (recreateDevice starts them again from
     // zero; the failed state reports zeros). Pipelines are created with the renderer (the
-    // RGBA8_UNORM layer format) and for each target format at setTarget(), claimWindow() and
+    // R16G16B16A16_FLOAT layer format) and for each target format at setTarget(), claimWindow() and
     // device re-creation; render() creates one only for a format first seen there (a host that
     // never calls setTarget for it).
     struct Stats {

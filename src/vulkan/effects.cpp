@@ -101,7 +101,8 @@ int RendererState::acquireLayerImage(int w, int h) {
   p.h = h;
   if (!createTexture({w, h, PixelFormat::RGBA8}, p.texture,
                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                     kLayerFormat))
     return -1;  // the layer degrades to plain content
   VkFramebufferCreateInfo fi{};
   fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;

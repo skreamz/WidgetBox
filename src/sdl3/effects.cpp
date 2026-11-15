@@ -31,12 +31,6 @@ std::uint8_t spreadResultSlot(const DrawLayer& l) {
   return l.fx.spread == static_cast<std::uint8_t>(SpreadKind::Outline) ? kSlotSpreadA : kSlotSpreadB;
 }
 
-// The piecewise sRGB OETF (linear -> encoded).
-float encodeSrgb(float c) {
-  c = std::clamp(c, 0.f, 1.f);
-  return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.f / 2.4f) - 0.055f;
-}
-
 }  // namespace
 
 int GpuCore::acquire(int w, int h) {
@@ -55,7 +49,7 @@ int GpuCore::acquire(int w, int h) {
   // A pool miss: growth, counted. Outside any pass, which SDL_GPU permits.
   SDL_GPUTextureCreateInfo ti{};
   ti.type = SDL_GPU_TEXTURETYPE_2D;
-  ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  ti.format = kLayerFormat;
   ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
   ti.width = static_cast<Uint32>(w);
   ti.height = static_cast<Uint32>(h);
@@ -285,17 +279,9 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
     SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
     return rp;
   };
-  // A capture starts from what a clearing target starts from: its clear colour, encoded like the
-  // layer textures (it is linear on an sRGB target).
-  SDL_FColor captureClear{0, 0, 0, 0};
-  if (target.clear) {
-    captureClear = target.clearColor;
-    if (isSrgbFormat(target.format)) {
-      captureClear.r = encodeSrgb(captureClear.r);
-      captureClear.g = encodeSrgb(captureClear.g);
-      captureClear.b = encodeSrgb(captureClear.b);
-    }
-  }
+  // A capture starts transparent (R21): the host's clear colour is not WidgetBox content, and
+  // the Vulkan renderer cannot know it; the scene image, then WidgetBox's content, go over it.
+  constexpr SDL_FColor captureClear{0, 0, 0, 0};
   const auto draws = static_cast<std::uint32_t>(p.draws.size());
   using Kind = EffectPass::Kind;
   for (const EffectPass& pass : fe.plan.passes) {

@@ -120,12 +120,24 @@ bool RendererState::createPipelineObjects(std::string& error) {
     return false;
   }
 
+  // Layer images are half floats (R19). Blending and linear filtering of R16G16B16A16_SFLOAT are
+  // mandatory in Vulkan; checked rather than assumed.
+  VkFormatProperties layerProps{};
+  ifn.vkGetPhysicalDeviceFormatProperties(info.physicalDevice, kLayerFormat, &layerProps);
+  constexpr VkFormatFeatureFlags kLayerFeatures =
+      VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+      VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+  if ((layerProps.optimalTilingFeatures & kLayerFeatures) != kLayerFeatures) {
+    error = "wb::vulkan: the device cannot blend into and linearly sample R16G16B16A16_SFLOAT (the layer format)";
+    return false;
+  }
+
   // The offscreen render pass (3c): every layer, spread, capture and blur pass clears its pool
   // image and leaves it ready to sample. Its contents never carry over, so it starts from
   // UNDEFINED; the dependencies order it after earlier passes' and frames' reads and writes of
   // the image, and the sampling after it (later passes, the host's pass, later frames).
   VkAttachmentDescription attachment{};
-  attachment.format = VK_FORMAT_R8G8B8A8_UNORM;
+  attachment.format = kLayerFormat;
   attachment.samples = VK_SAMPLE_COUNT_1_BIT;
   attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -172,7 +184,7 @@ bool RendererState::createPipelineObjects(std::string& error) {
   for (const Offscreen& o : {Offscreen{fragmentShader, pipelineLayout, &offscreenUi},
                              Offscreen{layerShader, layerPipelineLayout, &offscreenLayer},
                              Offscreen{blurShader, pipelineLayout, &offscreenBlur}}) {
-    if (!createPipeline(o.module, o.layout, effectRenderPass, 0, false, VK_FORMAT_R8G8B8A8_UNORM,
+    if (!createPipeline(o.module, o.layout, effectRenderPass, 0, false, kLayerFormat,
                         VK_SAMPLE_COUNT_1_BIT, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, *o.out)) {
       error = "wb::vulkan: creating the offscreen effect pipelines failed";
       return false;

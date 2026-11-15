@@ -75,7 +75,7 @@ Diff diff(const Image& a, const Image& b) {
 using Stats = wb::sdl3::Renderer::Stats;
 
 // A mixed scene filling most of the viewport `s` layout units wide: opaque, translucent,
-// anti-aliased, gradient and shadow primitives.
+// anti-aliased, gradient and shadow primitives, translucent draws overlapping each other.
 void scene(wb::Painter& p, float s) {
   const auto at = [s](float x, float y, float w, float h) { return wb::Rect{x * s, y * s, w * s, h * s}; };
   p.fillRect(at(0.05f, 0.05f, 0.4f, 0.3f), {200, 40, 40, 255});
@@ -84,6 +84,34 @@ void scene(wb::Painter& p, float s) {
                  {0, 0, 0, 64});
   p.strokeRoundedRect(at(0.3f, 0.1f, 0.4f, 0.6f), 0.05f * s, 0.02f * s, {255, 255, 255, 180});
   p.shadow(at(0.55f, 0.55f, 0.2f, 0.15f), 0.03f * s, 0.05f * s, {0.02f * s, 0.03f * s}, {0, 0, 0, 160});
+}
+
+// A scene with no overlapping translucent draws (R22): opaque fills, anti-aliased edges of opaque
+// shapes, coverage "glyphs" (an R8 atlas, as text draws) and one translucent shape, each over an
+// opaque fill or the clear colour only, filling most of the viewport `s` layout units wide.
+void crispScene(wb::Painter& p, float s, wb::TextureId glyphAtlas) {
+  const auto at = [s](float x, float y, float w, float h) { return wb::Rect{x * s, y * s, w * s, h * s}; };
+  p.fillRect(at(0.05f, 0.05f, 0.9f, 0.4f), {30, 40, 60, 255});
+  p.fillRoundedRect(at(0.1f, 0.1f, 0.35f, 0.3f), 0.06f * s, {200, 40, 40, 255});
+  p.strokeRoundedRect(at(0.52f, 0.08f, 0.38f, 0.32f), 0.05f * s, 0.02f * s, {240, 240, 240, 255});
+  p.fillRoundedRect(at(0.6f, 0.16f, 0.22f, 0.16f), 0.04f * s, {40, 160, 230, 150});
+  p.fillRoundedRect(at(0.1f, 0.55f, 0.3f, 0.35f), 0.08f * s, {40, 200, 90, 255});
+  std::array<wb::Rect, 4> dst{}, uv{};
+  for (std::size_t g = 0; g < dst.size(); ++g) {
+      dst[g] = at(0.5f + 0.11f * static_cast<float>(g), 0.6f, 0.09f, 0.12f);
+      uv[g] = {0, 0, 1, 1};
+  }
+  p.fillRect(at(0.47f, 0.55f, 0.5f, 0.25f), {250, 250, 245, 255});
+  p.glyphs(glyphAtlas, dst, uv, {20, 20, 30, 255});
+}
+
+// An 8 x 8 R8 "glyph": coverage rising from 0 at the left to 255 at the right, with a hole.
+std::vector<std::byte> glyphPixels() {
+  std::vector<std::byte> px(64);
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x)
+      px[static_cast<std::size_t>(y * 8 + x)] = static_cast<std::byte>(y == 4 && x > 2 ? 0 : x * 36 + 3);
+  return px;
 }
 
 // A white 32 px square at (48, 48) through a layer with `fx`, at scale 1.
@@ -141,6 +169,43 @@ void renderInto(GpuFixture& f, const wb::DrawList& dl, SDL_GPUTexture* target, S
 }  // namespace
 
 TEST_CASE("an isolate layer matches the plain drawing") {
+  // No overlapping translucent draws: within 1 at every scale (R22, the crispness bar).
+  GpuFixture f;
+  const wb::TextureId atlas{40};
+  const std::vector<std::byte> glyph = glyphPixels();
+  f.renderer->createTexture(atlas, {8, 8, wb::PixelFormat::R8}, glyph);
+  for (const float scale : {1.f, 1.5f, 2.f, 3.f}) {
+    for (const SDL_FColor clear : {kClear, SDL_FColor{0.2f, 0.3f, 0.4f, 1.f}}) {
+      CAPTURE(scale);
+      CAPTURE(clear.a);
+      const float s = kSize / scale;
+      wb::DrawList plain, layered;
+      {
+        wb::Painter p(plain, scale, viewport(scale));
+        crispScene(p, s, atlas);
+      }
+      {
+        wb::Painter p(layered, scale, viewport(scale));
+        p.beginLayer(wb::Effects{.isolate = true}, {0, 0, s, s}, 1);
+        crispScene(p, s, atlas);
+        p.endLayer();
+      }
+      REQUIRE(layered.layers.size() == 1);
+      const Image a = render(f, plain, clear);
+      const Stats before = f.renderer->stats();
+      const Image b = render(f, layered, clear);
+      const Stats after = f.renderer->stats();
+      CHECK(after.layerPasses + after.layerCacheHits == before.layerPasses + before.layerCacheHits + 1);
+      const Diff d = diff(a, b);
+      CHECK_MESSAGE(d.max <= 1, "max difference " << d.max << " at " << d.x << ", " << d.y);
+    }
+  }
+  CHECK(f.gpuWarnings == 0);
+}
+
+TEST_CASE("an isolate layer over overlapping translucent draws matches the plain drawing within 2") {
+  // Overlapping translucent draws (R22): the plain drawing rounds every blend to 8 bits, the
+  // layer (16-bit float, R19) rounds once at its composite, so they may differ by 2 there.
   GpuFixture f;
   for (const float scale : {1.f, 1.5f, 2.f, 3.f}) {
     for (const SDL_FColor clear : {kClear, SDL_FColor{0.2f, 0.3f, 0.4f, 1.f}}) {
@@ -162,11 +227,10 @@ TEST_CASE("an isolate layer matches the plain drawing") {
       const Image a = render(f, plain, clear);
       const Stats before = f.renderer->stats();
       const Image b = render(f, layered, clear);
-      // Drawn through the layer: rendered, or (the second clear colour) from the cache.
       const Stats after = f.renderer->stats();
       CHECK(after.layerPasses + after.layerCacheHits == before.layerPasses + before.layerCacheHits + 1);
       const Diff d = diff(a, b);
-      CHECK_MESSAGE(d.max <= 1, "max difference " << d.max << " at " << d.x << ", " << d.y);
+      CHECK_MESSAGE(d.max <= 2, "max difference " << d.max << " at " << d.x << ", " << d.y);
     }
   }
   CHECK(f.gpuWarnings == 0);

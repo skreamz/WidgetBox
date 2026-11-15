@@ -155,11 +155,14 @@ void RendererState::writeUniformSet(const DescriptorRef& ref, VkBuffer buffer, V
   dfn.vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
 }
 
-bool RendererState::createTexture(const TextureDesc& desc, GpuTexture& out, VkImageUsageFlags usage) {
+bool RendererState::createTexture(const TextureDesc& desc, GpuTexture& out, VkImageUsageFlags usage,
+                                  VkFormat formatOverride) {
   out = {};
   out.desc = desc;
   const VkDevice d = device();
-  const VkFormat format = desc.format == PixelFormat::R8 ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+  const VkFormat format = formatOverride != VK_FORMAT_UNDEFINED ? formatOverride
+                          : desc.format == PixelFormat::R8   ? VK_FORMAT_R8_UNORM
+                                                              : VK_FORMAT_R8G8B8A8_UNORM;
   VkImageCreateInfo ii{};
   ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   ii.imageType = VK_IMAGE_TYPE_2D;

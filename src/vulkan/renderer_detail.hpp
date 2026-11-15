@@ -78,6 +78,10 @@ class ChildToken {
 // smaller). Every uniform reservation ends with that many spare bytes, so a dynamic offset plus
 // the range stays inside the buffer.
 inline constexpr VkDeviceSize kVertexUniformBytes = 4 * sizeof(float);
+
+// The offscreen layer and scratch image format (R19): premultiplied, sRGB-encoded colour in half
+// floats, so a layer composited 1:1 matches the plain drawing within 1 per channel.
+inline constexpr VkFormat kLayerFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 inline constexpr VkDeviceSize kFragmentUniformRange = sizeof(wb::detail::LayerUniforms);
 
 // A buffer in its own memory, persistently mapped when host-visible.
@@ -147,7 +151,7 @@ struct Reservation {
 
 // --- Effects (3c, effects.cpp) ---
 
-// A pooled offscreen image: R8G8B8A8_UNORM, COLOR_ATTACHMENT | SAMPLED (| TRANSFER_SRC, for
+// A pooled offscreen image: kLayerFormat, COLOR_ATTACHMENT | SAMPLED (| TRANSFER_SRC, for
 // readback in tests), dedicated memory, its view, a set-2 descriptor set sampling it (a blur's
 // source) and a framebuffer of RendererState::effectRenderPass. Between passes it is in
 // SHADER_READ_ONLY_OPTIMAL (the effect render pass ends there). `texture.image` is null for a
@@ -267,7 +271,7 @@ struct RendererState {
   VkSampler sampler = VK_NULL_HANDLE;
   // 3c: layer.frag and blur.frag, layer.frag's set 2 (three combined image samplers) and its
   // pipeline layout (sets 0, 1 and 3 as pipelineLayout's), and the offscreen render pass (one
-  // R8G8B8A8_UNORM attachment, CLEAR, UNDEFINED to SHADER_READ_ONLY_OPTIMAL) with its ui, layer
+  // kLayerFormat attachment, CLEAR, UNDEFINED to SHADER_READ_ONLY_OPTIMAL) with its ui, layer
   // and blur pipelines.
   VkShaderModule layerShader = VK_NULL_HANDLE, blurShader = VK_NULL_HANDLE;
   VkDescriptorSetLayout layerTextureLayout = VK_NULL_HANDLE;
@@ -368,8 +372,10 @@ struct RendererState {
   // Points a set-1 or set-3 descriptor at `buffer` (range bytes from offset 0).
   void writeUniformSet(const DescriptorRef& ref, VkBuffer buffer, VkDeviceSize range);
   // A device-local image (with `usage`), view and descriptor set for `desc` (layout UNDEFINED).
+  // `format` overrides the one desc.format implies (R8_UNORM or R8G8B8A8_UNORM).
   bool createTexture(const TextureDesc& desc, GpuTexture& out,
-                     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                     VkFormat format = VK_FORMAT_UNDEFINED);
   void destroyTexture(GpuTexture& texture);
   // Records the upload of `pixels` (tightly packed w x h) into the texture region at (x, y),
   // through `slot`'s staging ring or a one-off buffer. `fresh`: the image is in UNDEFINED layout.
