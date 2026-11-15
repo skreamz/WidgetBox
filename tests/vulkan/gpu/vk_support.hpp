@@ -376,6 +376,10 @@ struct SdlReference {
     std::string warnings_;
 };
 
+// Skips the rest of the case for `why`: under ctest (WB_VK_SKIP_EXITS) the process ends with 77
+// ("Not Run") after main's teardown; a direct run prints `why` and the caller returns.
+void skipCase(const std::string& why);
+
 // Runs the rest of the test case once per Mode, each in its own doctest SUBCASE, with `mode` set.
 #define WB_VK_EACH_MODE(mode)                                                           \
     ::wb::vulkan::test::Mode mode = ::wb::vulkan::test::Mode::RenderPass;               \

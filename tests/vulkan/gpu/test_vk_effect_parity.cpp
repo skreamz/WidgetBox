@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -90,7 +91,10 @@ struct Pair {
     }
 };
 
-// Forwards every call to both renderers, so one Context paint feeds both.
+// Forwards every call to both renderers, so one Context paint feeds both. It overrides every
+// virtual of wb::RendererBackend (the texture calls, R17's prepareFrame and render): a virtual
+// added there later must be forwarded here too, or one Context frame would reach the renderers
+// differently from a real host's.
 struct Tee final : wb::RendererBackend {
     wb::RendererBackend& a;
     wb::RendererBackend& b;
@@ -196,9 +200,11 @@ namespace {
 
 // Builds a Context window on both renderers at each scale (`build` returns the widget to isolate),
 // renders it plain and with that widget isolated, and compares each renderer's layer with its
-// plain drawing within `tolerance` and the two renderers' layers within 1.
+// plain drawing within `tolerance` and the two renderers' layers within 1. `checkPlain(plain,
+// extent, scale)`, when given, checks the plain frame first.
 template <class Build>
-void checkWindowIdentity(const FormatPair& format, Mode mode, const char* name, int tolerance, Build build) {
+void checkWindowIdentity(const FormatPair& format, Mode mode, const char* name, int tolerance, Build build,
+                         const std::function<void(const Images&, VkExtent2D, float)>& checkPlain = {}) {
     const vt::ParitySession session;
     if (!session.run()) return;
     for (const float scale : {1.f, 1.5f, 2.f, 3.f}) {
@@ -216,12 +222,12 @@ void checkWindowIdentity(const FormatPair& format, Mode mode, const char* name, 
         const VkExtent2D extent{static_cast<std::uint32_t>(240 * scale), static_cast<std::uint32_t>(160 * scale)};
         ctx.update(0);
         const Images plain = renderContext(r, ctx, w, format, mode, extent);
+        if (checkPlain) checkPlain(plain, extent, scale);
         isolated.setEffects(wb::Effects{.isolate = true});
         ctx.update(0);
         const wb::vulkan::Renderer::Stats before = r.vf.renderer->stats();
         const Images layered = renderContext(r, ctx, w, format, mode, extent);
         CHECK(r.vf.renderer->stats().layerPasses == before.layerPasses + 1);  // it went through a layer
-        CHECK(vt::nonZeroTexels(layered.vk) > 0);
         const std::string at = std::string(name) + " " + where(format, mode, scale);
         const char* category = tolerance == kIdentity ? "identity-text" : "identity-window";
         expectWithin(category, "SDL3 layer vs plain, " + at, plain.sdl, layered.sdl, extent, format, tolerance);
@@ -237,11 +243,40 @@ void checkWindowIdentity(const FormatPair& format, Mode mode, const char* name, 
 TEST_CASE("real-font text wrapped in an isolate layer matches its plain drawing on both renderers") {
     // Labels and a Counter over an opaque fill at 1x, 1.5x, 2x and 3x: the crispness bar for text
     // (R22: no overlapping translucency, within 1).
+    // Without wb::text the Labels draw nothing, so the case would pass with no text: it is skipped
+    // ("Not Run" under ctest) instead.
+#if !(defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT)
+    vt::skipCase("wb::text is not built (WIDGETBOX_TEXT off): no real-font text to compare");
+    return;
+#else
     WB_EACH_FORMAT_AND_MODE(format, mode)
-    checkWindowIdentity(format, mode, "the text window", kIdentity,
-                        [](wb::Context& ctx, float scale) -> wb::Widget& {
-                            return vt::buildParityTextWindow(ctx, scale);
-                        });
+    // The text is drawn: inside the box (inset 2 px from its edges), texels other than the box's
+    // fill. The five lines measured 3175 such texels at 1x, 5982 at 1.5x, 9753 at 2x and 18962 at
+    // 3x (RADV, both renderers); requiring 1500 * scale^2 leaves margin for other fonts' hinting
+    // while an empty window (0) fails.
+    const auto glyphsDrawn = [&format](const Images& plain, VkExtent2D extent, float scale) {
+        const wb::Color fill = vt::OpaqueBox{}.fill;
+        const vt::Px want = format.bgra ? vt::Px{fill.b, fill.g, fill.r, fill.a} : vt::Px{fill.r, fill.g, fill.b, fill.a};
+        const auto x0 = static_cast<std::uint32_t>(8 * scale) + 2, x1 = static_cast<std::uint32_t>(232 * scale) - 2;
+        const auto y0 = static_cast<std::uint32_t>(8 * scale) + 2, y1 = static_cast<std::uint32_t>(152 * scale) - 2;
+        for (const Image* img : {&plain.sdl, &plain.vk}) {
+            std::size_t ink = 0;
+            for (std::uint32_t y = y0; y < y1; ++y)
+                for (std::uint32_t x = x0; x < x1; ++x) {
+                    const std::size_t i = (std::size_t{y} * extent.width + x) * 4;
+                    ink += vt::Px{(*img)[i], (*img)[i + 1], (*img)[i + 2], (*img)[i + 3]} != want;
+                }
+            if (const char* m = std::getenv("WB_PARITY_MEASURE"); m != nullptr && *m != '\0' && *m != '0')
+                MESSAGE("measure: text-ink | " << scale << "x | " << ink);
+            CHECK_MESSAGE(static_cast<double>(ink) >= 1500.0 * scale * scale,
+                          ink << " texels of text in the plain frame at " << scale << "x");
+        }
+    };
+    checkWindowIdentity(
+        format, mode, "the text window", kIdentity,
+        [](wb::Context& ctx, float scale) -> wb::Widget& { return vt::buildParityTextWindow(ctx, scale); },
+        glyphsDrawn);
+#endif
 }
 
 TEST_CASE("the parity window wrapped in an isolate layer matches its plain drawing on both renderers") {

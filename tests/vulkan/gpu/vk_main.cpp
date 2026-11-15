@@ -862,6 +862,11 @@ ParitySession::~ParitySession() {
   CHECK_MESSAGE(late.empty(), "Vulkan validation while destroying the parity device:\n" << late);
 }
 
+void skipCase(const std::string& why) {
+  if (envSet("WB_VK_SKIP_EXITS")) exitSkipped(why);
+  MESSAGE(why);
+}
+
 bool ParitySession::run() const {
   // Under ctest (one case per process, WB_VK_SKIP_EXITS set by the registration) a skip is a real
   // "Not Run": the process ends with 77 after main's teardown. A direct run of the whole binary

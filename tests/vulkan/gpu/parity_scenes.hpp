@@ -185,7 +185,10 @@ inline void ParityScene::build(DrawList& dl, float scale, bool isolate) const {
 // - nine-slice: the two frames do not touch; their translucent insides lie over the clear colour.
 // - images: no image overlaps another; the translucent texels lie over the clear colour.
 // - SDF text: the yellow (160) disc is drawn over the white one's anti-aliased edge.
-// - shadows: the blurred tails of the offset shadow and the rotated one overlap each other.
+// - shadows: every shadow lies over the opaque white fill, so each pixel rounds once from an
+//   opaque base; where the blurred tails of the offset and rotated shadows meet they stack, but
+//   unflagged the scene measured at most 1 on RADV (all modes, formats and scales, 3 runs), so it
+//   is held to the within-1 bar.
 // - clips: the translucent (200) rounded rect lies over the opaque blue fill only (clips are
 //   scissors rounded out to whole pixels, so the fill covers every pixel the clip lets through).
 // - polyline: the translucent (200) thin line crosses the zigzag's anti-aliased edges, and the
@@ -199,7 +202,7 @@ inline std::span<const ParityScene> parityScenes() {
         {"nine-slice", &parity_detail::nineSlice, false},
         {"RGBA8 and R8 images", &parity_detail::images, false},
         {"SDF text", &parity_detail::sdfText, true},
-        {"shadows with blur 0 and 6 and one rotated 30 degrees", &parity_detail::shadows, true},
+        {"shadows with blur 0 and 6 and one rotated 30 degrees", &parity_detail::shadows, false},
         {"nested fractional clips", &parity_detail::clips, false},
         {"polyline", &parity_detail::polyline, true},
         {"transform and opacity", &parity_detail::transformOpacity, true},
