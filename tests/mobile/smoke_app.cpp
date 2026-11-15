@@ -21,8 +21,18 @@
 // "keyword" span on line 0, the app logs "code-ready" (once). Built without widgetbox::code
 // (WB_HAVE_CODE 0), it logs "code-ready" at the first frame, so the scripts' wait holds.
 //
+// Effects (3c): beside the title a blue 16 x 16 box with a green glow (radius 6, strength 2) and a
+// teal one that wobbles. From the third frame, when the App has a GPU renderer, the app paints
+// its window again (Context::paintWindow), draws that draw list into an offscreen texture on the
+// App's own GPU device with a borrowing renderer of its own, and reads back the pixel 2 layout
+// units right of the glowing box, inside its halo: "effect-glow ok pixel=<r>,<g>,<b>,<a>" when
+// green is lit there (at least 24 above red and blue) but below full (at most 250), otherwise
+// "effect-glow fail ..." (once). Headless (no renderer) it logs "effect-glow skipped (headless)".
+// Only the Android script requires "effect-glow ok"; the desktop ctest runs headless.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -30,6 +40,7 @@
 #include <exception>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -39,11 +50,13 @@
 #include <widgetbox/color.hpp>
 #include <widgetbox/color_picker.hpp>
 #include <widgetbox/dock.hpp>
+#include <widgetbox/effects.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/main.hpp>
 #include <widgetbox/number_field.hpp>
+#include <widgetbox/painter.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_edit.hpp>
@@ -137,6 +150,92 @@ ScreenOffset windowOnScreen() {
     return o;
 }
 
+// A solid 16 x 16 box, drawn through the effect layer set on it (glow or wobble).
+class EffectBox : public wb::Widget {
+public:
+    explicit EffectBox(wb::Color c) : color_(c) { layout().minSize = layout().maxSize = wb::Size{16, 16}; }
+    wb::Size measure(wb::Size) override { return {16, 16}; }
+
+protected:
+    void paintContent(wb::Painter& p) override { p.fillRect(bounds(), color_); }
+
+private:
+    wb::Color color_;
+};
+
+// Draws `frame` into a cleared (opaque black) R8G8B8A8 texture on `device` with a borrowing
+// renderer of its own and reads back the pixel at (x, y). Textures the Context made on the App's
+// renderer (glyphs) are unknown to this renderer and skipped; plain fills and layers draw. Throws
+// on an SDL failure.
+std::array<std::uint8_t, 4> readBack(SDL_GPUDevice* device, const wb::FrameOutput& frame, Uint32 x, Uint32 y) {
+    auto fail = [](const char* what) { throw std::runtime_error(std::string(what) + ": " + SDL_GetError()); };
+    std::unique_ptr<wb::sdl3::Renderer> r = wb::sdl3::Renderer::createBorrowing(device);
+    if (!r) fail("createBorrowing");
+    const std::byte white[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
+    r->createTexture(wb::TextureId{1}, {1, 1, wb::PixelFormat::RGBA8}, white);  // the Context's built-in white
+    r->prepareFrame({&frame, 1});  // the layer textures, before the command buffer is open
+    const auto w = static_cast<Uint32>(std::lround(frame.pixelSize.w));
+    const auto h = static_cast<Uint32>(std::lround(frame.pixelSize.h));
+    if (x >= w || y >= h) throw std::runtime_error("the probe point is outside the window");
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    ti.width = w;
+    ti.height = h;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = 1;
+    SDL_GPUTexture* target = SDL_CreateGPUTexture(device, &ti);
+    if (!target) fail("SDL_CreateGPUTexture");
+    SDL_GPUTransferBufferCreateInfo bi{};
+    bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    bi.size = 4;
+    SDL_GPUTransferBuffer* buffer = SDL_CreateGPUTransferBuffer(device, &bi);
+    std::array<std::uint8_t, 4> px{};
+    bool ok = buffer != nullptr;
+    SDL_GPUCommandBuffer* cmd = ok ? SDL_AcquireGPUCommandBuffer(device) : nullptr;
+    ok = ok && cmd;
+    if (ok) {
+        r->beginFrame(cmd);
+        r->setTarget(frame.window, {target, ti.format, w, h, true, SDL_FColor{0, 0, 0, 1}});
+        r->render({&frame, 1});
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureRegion src{};
+        src.texture = target;
+        src.x = x;
+        src.y = y;
+        src.w = 1;
+        src.h = 1;
+        src.d = 1;
+        SDL_GPUTextureTransferInfo dst{};
+        dst.transfer_buffer = buffer;
+        SDL_DownloadFromGPUTexture(copy, &src, &dst);
+        SDL_EndGPUCopyPass(copy);
+        SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+        ok = fence && SDL_WaitForGPUFences(device, true, &fence, 1);
+        if (fence) SDL_ReleaseGPUFence(device, fence);
+        const void* mapped = ok ? SDL_MapGPUTransferBuffer(device, buffer, false) : nullptr;
+        ok = mapped != nullptr;
+        if (ok) {
+            const auto* b = static_cast<const std::uint8_t*>(mapped);
+            px = {b[0], b[1], b[2], b[3]};
+            SDL_UnmapGPUTransferBuffer(device, buffer);
+        }
+    }
+    const std::string error = ok ? std::string() : SDL_GetError();
+    if (buffer) SDL_ReleaseGPUTransferBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, target);
+    r.reset();
+    if (!ok) throw std::runtime_error("the glow probe's readback failed: " + error);
+    return px;
+}
+
+// The glow probe's verdict on the pixel in the halo: green lit, but below full.
+bool haloLit(const std::array<std::uint8_t, 4>& px) {
+    const int g = px[1];
+    return g >= int{px[0]} + 24 && g >= int{px[2]} + 24 && g <= 250;
+}
+
 struct Flags {
     bool continuous = false;
     std::uint64_t exitAfter = 0;  // 0: never
@@ -165,7 +264,18 @@ int runSmoke(const Flags& flags) {
 
     auto& page = app.window().root().add<wb::Column>();
     page.setSpacing(8).setPadding(wb::Insets::all(16));
-    page.add<wb::Label>("WidgetBox smoke");
+    // The title row also holds the effect widgets (3c): a glowing box the probe reads beside, then
+    // a wobbling one, 16 apart so the glow's halo and the wobble stay clear of each other. No
+    // taller than the title, so the scripts' tap points stay where they were.
+    auto& title = page.add<wb::Row>();
+    title.setSpacing(16);
+    title.add<wb::Label>("WidgetBox smoke");
+    auto& glowBox = title.add<EffectBox>(wb::Color{0, 0, 255, 255});
+    glowBox.setEffects(wb::Effects{.spread = wb::SpreadEffect{.color = {0, 255, 0, 255}, .radius = 6, .strength = 2}});
+    glowBox.layout().crossAlign = wb::Align::Center;
+    auto& wobbleBox = title.add<EffectBox>(wb::Color{0, 160, 160, 255});
+    wobbleBox.setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
+    wobbleBox.layout().crossAlign = wb::Align::Center;
     // The dock space, the button, the list and the probe share the spare height 1:2:1:2, so the
     // scripts' tap at 35% of the screen hits the button, their swipe between 55% and 45% the list
     // (it starts there), and their tap at 80% the probe.
@@ -264,7 +374,7 @@ int runSmoke(const Flags& flags) {
         }
     });
 
-    bool loggedFrame1 = false, loggedFrame10 = false;
+    bool loggedFrame1 = false, loggedFrame10 = false, probedGlow = false;
     // The frame count at which the TextEdit was first seen laid out (its first row has a
     // rectangle); the marker follows on a later frame, which painted it.
     std::optional<std::uint64_t> textEditLaidOutAt;
@@ -300,6 +410,29 @@ int runSmoke(const Flags& flags) {
         if (!loggedCode && codeColouredAt && frames > *codeColouredAt) {
             loggedCode = true;
             WB_SMOKE_LOG("code-ready");
+        }
+        // The glow probe, once the layout has settled (see the top of the file).
+        if (!probedGlow && frames >= 3) {
+            probedGlow = true;
+            if (wb::sdl3::Renderer* renderer = app.renderer()) {
+                wb::Window& w = app.window();
+                const float dpi = w.dpiScale();
+                const float k = dpi * app.context().userScale();  // layout units -> pixels
+                const wb::DrawList& dl = app.context().paintWindow(w);
+                const wb::FrameOutput frame{w.id(), {w.size().w * dpi, w.size().h * dpi}, k, &dl};
+                const wb::Rect g = glowBox.bounds();
+                const auto x = static_cast<Uint32>(std::floor((g.x + g.w + 2) * k));
+                const auto y = static_cast<Uint32>(std::floor((g.y + g.h / 2) * k));
+                const std::array<std::uint8_t, 4> px = readBack(renderer->device(), frame, x, y);
+                if (haloLit(px)) {
+                    WB_SMOKE_LOG("effect-glow ok pixel=%d,%d,%d,%d", px[0], px[1], px[2], px[3]);
+                } else {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE effect-glow fail pixel=%d,%d,%d,%d at %u,%u",
+                                 px[0], px[1], px[2], px[3], x, y);
+                }
+            } else {
+                WB_SMOKE_LOG("effect-glow skipped (headless)");
+            }
         }
         if (awaitResumeFrame && frames > framesAtResume) {
             awaitResumeFrame = false;

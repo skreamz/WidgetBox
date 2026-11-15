@@ -109,6 +109,20 @@ TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pi
     return id;
 }
 
+void Context::registerShaderName(std::string name, ShaderId id) {
+    if (name.empty()) return;
+    if (id == ShaderId::Invalid) {
+        if (const auto it = shaderNames_.find(name); it != shaderNames_.end()) shaderNames_.erase(it);
+        return;
+    }
+    shaderNames_.insert_or_assign(std::move(name), id);
+}
+
+ShaderId Context::shaderByName(std::string_view name) const {
+    const auto it = shaderNames_.find(name);
+    return it == shaderNames_.end() ? ShaderId::Invalid : it->second;
+}
+
 TextureId Context::createExternalTexture(TextureDesc desc) {
     if (desc.width <= 0 || desc.height <= 0) return TextureId::Invalid;
     auto id = static_cast<TextureId>(nextTexture_++);
@@ -192,6 +206,7 @@ void Context::prepareFrame() {
             discardPreparedFrame();
             paintFrame(prepared_);
             for (const FrameOutput& o : prepared_) preparedIds_.push_back(o.window);
+            if (renderer_) renderer_->prepareFrame(prepared_);
             framePrepared_ = true;
             preparedGeneration_ = redrawGeneration_;  // after painting, as render() clears after it
         }

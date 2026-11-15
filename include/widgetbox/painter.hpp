@@ -18,6 +18,7 @@ class Context;
 namespace detail {
 // The Painter's stacks and tessellation scratch (src/core/animation_detail.hpp).
 struct PainterScratch;
+struct PainterLayer;  // an open beginLayer (src/core/animation_detail.hpp)
 struct PainterScratchDeleter {
     void operator()(PainterScratch* s) const noexcept;
 };
@@ -113,6 +114,9 @@ public:
     // alpha is clamped to [0, 1]; NaN counts as 1.
     void pushOpacity(float alpha);
     void popOpacity();
+    // The composed opacity primitives are drawn at, relative to the innermost open layer
+    // (beginLayer resets it to 1: the layer's own opacity goes to its composite), or to the
+    // window outside any layer.
     float opacity() const { return opacity_; }
     // The composed layout-to-layout transform (identity when none is pushed).
     const Affine2& transform() const { return transform_; }
@@ -124,6 +128,40 @@ public:
     float baseScale() const { return base_; }
     // True while a singular transform is pushed: every primitive emits nothing.
     bool degenerate() const { return degenerate_; }
+
+    // Layers (3c; the ordering contract is in draw.hpp). beginLayer starts drawing into an
+    // offscreen layer keyed by `key` (a widget's serial()): the commands that follow are its
+    // content (DrawCmd::layer) until the matching endLayer, which records the DrawLayer and emits
+    // the Effect::Layer composite into the enclosing layer (or the window). `fx` gives the
+    // composite's effects (sanitised on entry; its backdrop slot is ignored: see backdrop());
+    // `logicalBounds` is the widget's rect in layout units, and an empty one makes the layer emit
+    // nothing at all, its content included.
+    //   - Opacity: the opacity in effect at beginLayer (every pushOpacity so far, the widget's own
+    //     included) goes to the composite (LayerFx::opacity and the composite's vertex colour),
+    //     and the content renders at opacity 1 relative to the layer: true group opacity, never
+    //     applied twice. Opacity pushed inside the layer bakes into its content as usual.
+    //   - The rect (DrawLayer::rect) is the device bounds of the content's vertices rounded out
+    //     to whole pixels, intersected with the clip at beginLayer, padded by the spread's reach
+    //     (detail::spreadReach) in pixels, rounded up, and clamped to the viewport padded the same
+    //     way and to kMaxLayerExtent per axis. Content that draws nothing, or a rect that is
+    //     empty, emits nothing: no DrawLayer, no composite, and its commands are dropped.
+    //   - The frame (LayerFx::frame) is `logicalBounds` in device pixels (the bounding box
+    //     under a transform), padded the same way but neither clipped nor clamped.
+    //   - The composite is clipped by the clip at beginLayer. With a deform it is a mesh of
+    //     gridX x gridY cells (at most 64 per axis) over the rect, displaced by
+    //     detail::deformOffset at the paint time (Context::time()) with uv and size taken over
+    //     the frame, so a clip cutting the layer does not move the deform.
+    // Every beginLayer needs its endLayer before the painter is done; an endLayer without one is
+    // ignored. Past 16383 open layers, or 49151 layers and backdrops in one list, a layer draws its
+    // content straight into the enclosing one (plain content) and a backdrop emits nothing.
+    void beginLayer(const Effects& fx, Rect logicalBounds, std::uint64_t key);
+    void endLayer();
+    // A backdrop blur over the rounded rect `r` (layout units, corner radius `radius`): records a
+    // DrawLayer with fx.backdrop (lengths in pixels) and emits an Effect::Backdrop command whose
+    // quad covers r (through the current transform) with `uv` its window pixel position, clipped
+    // by the current clip; its vertex colour is white times the current opacity. Draw it before
+    // what sits on it. A degenerate rect or transform, or an empty clip, emits nothing.
+    void backdrop(const BackdropBlur& b, Rect r, float radius);
 
     // The quarter-octave raster ladder: 2^(ceil(4 log2 s) / 4), clamped to [1/16, 16]. A value
     // within 1e-4 (relative) of a ladder step snaps to it, so 1 is exactly 1. s <= 0 or not
@@ -158,10 +196,23 @@ private:
 
     enum class Residual : std::uint8_t { Identity, Translation, Linear };
 
+    // Pushes a white composite (alpha = opacity) over `rect` for layer `ref`, in the current
+    // layer: a quad, or the deform's mesh, displaced as laid out over `frame` (LayerFx::frame).
+    void compositeMesh(const detail::PainterLayer& f, IRect rect, Rect frame, std::uint16_t ref);
+
     DrawList* list_;
     float base_;
     float scale_;
     float opacity_ = 1;
+    // Context::time() at paint (seconds), for deforms and LayerFx::time; 0 for a Painter of
+    // one's own.
+    float time_ = 0;
+    // The layer the next commands belong to: 0 (the window) or an open layer's provisional id,
+    // which endLayer rewrites to the recorded one.
+    std::uint16_t layer_ = 0;
+    std::uint16_t depth_ = 0;  // open layers (passthrough ones not counted)
+    // popOpacity does not pop below this (an open layer's reset marker).
+    std::size_t opacityFloor_ = 0;
     bool degenerate_ = false;
     // The stack depth below the first singular transform pushed (none: SIZE_MAX).
     std::size_t singularAt_ = static_cast<std::size_t>(-1);

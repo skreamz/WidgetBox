@@ -38,6 +38,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/context.cpp
   src/core/layout.cpp
   src/core/theme.cpp
+  src/core/effects.cpp
   src/core/themes_builtin.cpp
   src/core/theme_parse.cpp
   src/core/theme_file.cpp
@@ -81,6 +82,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/widget_text.cpp
   src/core/render.cpp
   src/core/render_plan.cpp
+  src/core/effect_plan.cpp
   src/core/input.cpp
   src/core/focus.cpp
   src/core/popup.cpp

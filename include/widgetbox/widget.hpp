@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "widgetbox/backend.hpp"
+#include "widgetbox/effects.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
@@ -368,6 +369,27 @@ public:
     float opacity() const;
     // The product of this widget's and every ancestor's opacity().
     float effectiveOpacity() const;
+    // Visual effects (effects.hpp). A set value is a code override of the style's effects
+    // (Style::effects, from the theme), sanitised (detail::sanitize); std::nullopt returns to the
+    // style's. Kept in the visual block. A change repaints, never relayouts. Returns *this.
+    // A widget whose effects are time-driven (Effects::timeDriven) ticks while it is drawn: its
+    // update requests a redraw (Widget::tick is not called for it); the tick stops when the
+    // effects are no longer time-driven, the widget is no longer drawn, or an update finds it
+    // not painted since the update before (culled by a clip or its ink bounds: scrolled out, say),
+    // and starts again when it is painted or setEffects is called while it is drawn.
+    Widget& setEffects(std::optional<Effects> e);
+    // The resolved effects: the override, else style().effects, with the values animations
+    // write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.
+    // While animated values apply, the reference is to this widget's scratch, which each call
+    // rewrites: it is valid until the next effects() call on this widget, or until its style,
+    // effects or animated values change. Copy it to keep it.
+    const Effects& effects() const;
+    // A process-unique id, never reused (so unique within a Context): a stable key for this
+    // widget's caches (an effect layer's), unlike its address. Never 0.
+    std::uint64_t serial() const { return serial_; }
+    // Whether the animation step ticks this widget: startTicking (until tick returns false) or a
+    // time-driven effect.
+    bool isTicking() const;
     // The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
     // root first: maps this widget's frame to window layout units. Identity when no widget of
     // the chain is transformed. O(depth).
@@ -386,8 +408,9 @@ public:
     // removes it, and its running tracks stop writing. Never relayouts by itself.
     void setAnimatableProperty(std::string name, std::function<void(float)> set, std::function<float()> get);
     // Drops the style values animations wrote (AnimProperty::Background, Foreground,
-    // BorderColor, Radius): style() is the theme's again at once. An animation still running
-    // on them writes them again at its next update. Repaints, never relayouts.
+    // BorderColor, Radius) and the effect values (EffectAmount .. EffectColor, ShaderParam):
+    // style() is the theme's and effects() the resolved effects again at once. An animation
+    // still running on them writes them again at its next update. Repaints, never relayouts.
     void clearAnimatedStyle();
 
     // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
@@ -442,8 +465,11 @@ public:
     const Style& style() const;
 
     // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
-    // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring. Painting skips a
-    // widget whose ink bounds miss the clip, and its whole subtree with it (children are
+    // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring; then outset by the
+    // effects' reach: a spread's (detail::spreadReach; Outline: its radius; Glow and
+    // DropShadow: radius * 3 + |offset|) plus a deform's (detail::deformReach: its amplitude;
+    // ScalePulse: (that ink's half-diagonal + the spread's reach) * amplitude / 100, as the
+    // spread pulses with the composite). Painting skips a widget whose ink bounds miss the clip, and its whole subtree with it (children are
     // expected inside their parent's ink; one that overflows a culled, non-clipping parent is not
     // painted). The anti-aliasing fringe (half a physical pixel outside the shapes) is not
     // included, so at a clip edge it may be culled with its widget. Override when paint() draws
@@ -753,6 +779,10 @@ private:
     Rect visibleBoundsTransformed() const;
     // Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
     bool focusRingShows() const;
+    // Starts the effect tick when the effects are time-driven and the widget is drawn, in a live
+    // Context (animator.cpp). Idempotent.
+    void startEffectTick();
+    static std::uint64_t nextSerial();
     void snapStyle() const;
     void snapStyle(const Theme& th) const;
     // Animated style values (widget_visual.cpp): the overrides are written into
@@ -776,6 +806,7 @@ private:
 
     Widget* parent_ = nullptr;
     Window* window_ = nullptr;
+    std::uint64_t serial_ = nextSerial();
     std::vector<std::unique_ptr<Widget>> children_;
     Rect bounds_{};
     bool visible_ = true;

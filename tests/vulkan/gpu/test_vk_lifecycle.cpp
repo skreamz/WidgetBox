@@ -345,7 +345,7 @@ TEST_CASE("recreate keeps target ids and rejects mismatched targets") {
     SUBCASE("the same targets") {
         REQUIRE_MESSAGE(f.renderer->recreate(info, &error), error);
         // Every target is rebuilt under its id: the two declared at create and the two added.
-        CHECK(f.renderer->stats().pipelinesCreated == pipelines + 4);
+        CHECK(f.renderer->stats().pipelinesCreated == pipelines + vt::kSetupPipelines + 4 * vt::kPipelinesPerTarget);
         CHECK(drawRed(TargetId{0}));
         CHECK(drawRed(TargetId{3}));
         const std::optional<TargetId> next = f.renderer->addTarget(declared[1], &error);
@@ -745,7 +745,7 @@ TEST_CASE("a destroyed Presenter's targets are retired under dynamic rendering t
     lf.ctx.deviceLost();
     REQUIRE_MESSAGE(lf.renderer->recreate(withImageTarget(lf.dev.rendererInfo(2)), &error), error);
     // Only the host's render-to-image target: no orphan pipeline per destroyed Presenter.
-    CHECK(lf.renderer->stats().pipelinesCreated == pipelines + 1);
+    CHECK(lf.renderer->stats().pipelinesCreated == pipelines + vt::kSetupPipelines + vt::kPipelinesPerTarget);
     lf.ctx.resume();
     vt::VkFixture f(lf.dev);
     CHECK(countNear(renderWindow(*lf.renderer, f, lf.ctx, lf.window, lf.target), kRedPx) >= 32 * 32);

@@ -19,9 +19,9 @@ constexpr VkDeviceSize kUniformRingBytes = 64u << 10;
 constexpr VkDeviceSize kMinStagingBytes = 4096;
 constexpr VkDeviceSize kGeometryAlign = 16;
 constexpr std::uint32_t kMaxFramesInFlight = 8;
-// The shader's uniform blocks: VertexUniforms (vec4 viewport) and FragmentUniforms.
-constexpr VkDeviceSize kVertexUniformBytes = 4 * sizeof(float);
 constexpr VkDeviceSize kFragmentUniformBytes = sizeof(wb::detail::FragmentUniforms);
+using detail::kFragmentUniformRange;
+using detail::kVertexUniformBytes;
 
 VkDeviceSize alignUp(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
 
@@ -66,19 +66,29 @@ void RendererState::releaseObjects() {
   if (dfn.vkDestroyBuffer) {  // otherwise the device functions never loaded: nothing was created
     const VkDevice d = device();
     for (Slot& slot : slots) destroySlot(slot);
+    releaseEffects();
     for (auto& [id, texture] : textures) destroyTexture(texture);
     for (auto& [id, external] : externals) freeSet(external.set);
     for (CachedFramebuffer& fb : framebuffers) dfn.vkDestroyFramebuffer(d, fb.framebuffer, allocator());
     destroyTexture(fallbackWhite);
     for (Target& target : targets) destroyTarget(target);
+    destroyCustomShaders();
     for (VkDescriptorPool pool : pools) dfn.vkDestroyDescriptorPool(d, pool, allocator());
+    for (VkPipeline p : {offscreenUi, offscreenLayer, offscreenBlur})
+      if (p) dfn.vkDestroyPipeline(d, p, allocator());
+    if (effectRenderPass) dfn.vkDestroyRenderPass(d, effectRenderPass, allocator());
     if (sampler) dfn.vkDestroySampler(d, sampler, allocator());
-    if (pipelineLayout) dfn.vkDestroyPipelineLayout(d, pipelineLayout, allocator());
-    for (VkDescriptorSetLayout layout : {emptyLayout, vertexUniformLayout, textureLayout, fragmentUniformLayout})
+    for (VkPipelineLayout layout : {pipelineLayout, layerPipelineLayout})
+      if (layout) dfn.vkDestroyPipelineLayout(d, layout, allocator());
+    for (VkDescriptorSetLayout layout :
+         {emptyLayout, vertexUniformLayout, textureLayout, fragmentUniformLayout, layerTextureLayout})
       if (layout) dfn.vkDestroyDescriptorSetLayout(d, layout, allocator());
-    if (vertexShader) dfn.vkDestroyShaderModule(d, vertexShader, allocator());
-    if (fragmentShader) dfn.vkDestroyShaderModule(d, fragmentShader, allocator());
+    for (VkShaderModule module : {vertexShader, fragmentShader, layerShader, blurShader})
+      if (module) dfn.vkDestroyShaderModule(d, module, allocator());
   }
+  layerPool.clear();
+  layerCache.clear();
+  stats.layerTexturesLive = 0;
   slots.clear();
   lastSlot = UINT32_MAX;
   textures.clear();
@@ -89,9 +99,11 @@ void RendererState::releaseObjects() {
   fallbackUploaded = false;
   pools.clear();
   sampler = VK_NULL_HANDLE;
-  pipelineLayout = VK_NULL_HANDLE;
-  emptyLayout = vertexUniformLayout = textureLayout = fragmentUniformLayout = VK_NULL_HANDLE;
-  vertexShader = fragmentShader = VK_NULL_HANDLE;
+  pipelineLayout = layerPipelineLayout = VK_NULL_HANDLE;
+  emptyLayout = vertexUniformLayout = textureLayout = fragmentUniformLayout = layerTextureLayout = VK_NULL_HANDLE;
+  vertexShader = fragmentShader = layerShader = blurShader = VK_NULL_HANDLE;
+  effectRenderPass = VK_NULL_HANDLE;
+  offscreenUi = offscreenLayer = offscreenBlur = VK_NULL_HANDLE;
   stats.imagesLive = 0;
   child.reset();  // nothing is left on the device
 }
@@ -117,8 +129,22 @@ bool RendererState::initDevice(const RendererCreateInfo& devInfo, std::string& e
   nonCoherentAtom = std::max<VkDeviceSize>(props.limits.nonCoherentAtomSize, 1);
   copyAlign = std::max<VkDeviceSize>(props.limits.optimalBufferCopyOffsetAlignment, 16);
   ifn.vkGetPhysicalDeviceMemoryProperties(devInfo.physicalDevice, &memory);
+  // Offscreen layer images: kMaxLayerExtent, or less where the device's images or framebuffers
+  // cannot be that large.
+  layerExtentLimit = static_cast<int>(std::min<std::uint32_t>(
+      {static_cast<std::uint32_t>(kMaxLayerExtent), props.limits.maxImageDimension2D,
+       props.limits.maxFramebufferWidth, props.limits.maxFramebufferHeight}));
 
   if (!createPipelineObjects(error)) return false;
+  // Registered custom shaders (a recreate): their modules and offscreen pipelines again; the
+  // targets' pipelines follow with buildTarget. One that fails on this device is dropped.
+  for (auto it = customShaders.begin(); it != customShaders.end();) {
+    std::string why;
+    it->second.slotsUsed = 0;
+    if (createCustomShader(it->first, it->second, false, why)) ++it;
+    else it = customShaders.erase(it);
+  }
+  stats.customShadersLive = customShaders.size();
   if (!createTexture({1, 1, PixelFormat::RGBA8}, fallbackWhite)) {
     error = "wb::vulkan: creating the fallback white texture failed";
     return false;
@@ -152,6 +178,10 @@ void RendererState::unapplySlot(std::uint32_t slotIndex) {
     replay.push_back(r);
   }
   slot.journal.clear();
+  // The layer passes that prepare recorded never ran: what every cached layer image holds is
+  // unknown, so each renders again before it is sampled.
+  invalidateLayerCache();
+  slot.effects.frameNumber = 0;
   if (slot.journalFallback) fallbackUploaded = false;
   slot.journalFallback = false;
   // What it staged is dead: the next prepare starts the slot over instead of appending behind it.
@@ -177,8 +207,9 @@ bool RendererState::createSlot(Slot& slot, std::size_t stagingBytes) {
   slot.fragmentSet = allocateSet(fragmentUniformLayout);
   if (!slot.vertexSet.set || !slot.fragmentSet.set) return false;
   writeUniformSet(slot.vertexSet, slot.uniforms.buffer.buffer, kVertexUniformBytes);
-  writeUniformSet(slot.fragmentSet, slot.uniforms.buffer.buffer, kFragmentUniformBytes);
+  writeUniformSet(slot.fragmentSet, slot.uniforms.buffer.buffer, kFragmentUniformRange);
   slot.oneOffs.reserve(8);
+  slot.poolReleases.reserve(8);
   slot.releases.reserve(16);
   slot.setReleases.reserve(16);
   slot.framebufferReleases.reserve(4);
@@ -200,6 +231,8 @@ void RendererState::releaseSlotHoldings(Slot& slot) {
   slot.setReleases.clear();
   for (VkFramebuffer fb : slot.framebufferReleases) dfn.vkDestroyFramebuffer(device(), fb, allocator());
   slot.framebufferReleases.clear();
+  for (PoolImage& image : slot.poolReleases) destroyPoolImage(image);
+  slot.poolReleases.clear();
 }
 
 void RendererState::destroySlot(Slot& slot) {
@@ -207,6 +240,9 @@ void RendererState::destroySlot(Slot& slot) {
   for (Ring* ring : {&slot.staging, &slot.vertices, &slot.indices, &slot.uniforms}) destroyBuffer(ring->buffer);
   freeSet(slot.vertexSet);
   freeSet(slot.fragmentSet);
+  for (DescriptorRef& set : slot.effects.layerSets) freeSet(set);
+  for (DescriptorRef& set : slot.effects.sceneSets) freeSet(set);
+  slot.effects = {};
 }
 
 void RendererState::beginSlot(std::uint32_t index, std::uint64_t frameNumber, bool prepare) {
@@ -219,8 +255,13 @@ void RendererState::beginSlot(std::uint32_t index, std::uint64_t frameNumber, bo
   // The GPU work recorded with this slot has completed (the host's promise): its one-off buffers
   // and the textures, descriptor sets and framebuffers released through it go now.
   releaseSlotHoldings(slot);
+  retireShaderUses(index);
   slot.journal.clear();
   slot.journalFallback = false;
+  // Its effect descriptor sets are free to rewrite. What its last prepare recorded stays known:
+  // a draw of that frame may still follow (in a new command buffer).
+  slot.effects.layerSetsUsed = 0;
+  slot.effects.sceneSetsUsed = 0;
 
   // A ring that overflowed since the last reset is replaced by one of the size it needed. The
   // overflow must be read before reset() clears it.
@@ -246,7 +287,7 @@ void RendererState::beginSlot(std::uint32_t index, std::uint64_t frameNumber, bo
     ++stats.buffersGrown;
     if (&spec.ring == &slot.uniforms) {
       writeUniformSet(slot.vertexSet, slot.uniforms.buffer.buffer, kVertexUniformBytes);
-      writeUniformSet(slot.fragmentSet, slot.uniforms.buffer.buffer, kFragmentUniformBytes);
+      writeUniformSet(slot.fragmentSet, slot.uniforms.buffer.buffer, kFragmentUniformRange);
     }
   }
 }
@@ -273,7 +314,7 @@ bool RendererState::reserve(Slot& slot, Ring& ring, VkBufferUsageFlags usage, Vk
       return false;
     }
     writeUniformSet(o.vertexSet, o.buffer.buffer, kVertexUniformBytes);
-    writeUniformSet(o.fragmentSet, o.buffer.buffer, kFragmentUniformBytes);
+    writeUniformSet(o.fragmentSet, o.buffer.buffer, kFragmentUniformRange);
   }
   ++stats.buffersGrown;
   slot.oneOffs.push_back(o);
@@ -310,7 +351,8 @@ const detail::FrameData* Renderer::Impl::frameOf(const Frame& frame) const {
 }
 
 bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target,
-                                 VkExtent2D extent, std::uint32_t slotIndex, detail::StagedWindow& out) {
+                                 VkExtent2D extent, std::uint32_t slotIndex, detail::StagedWindow& out,
+                                 const detail::WindowEffects* fx) {
   detail::RendererState& s = state;
   out = {};
   const detail::WindowSnapshot* snapshot = nullptr;
@@ -319,6 +361,7 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
   if (!snapshot) return false;
   const DrawList& list = snapshot->list;
   if (!indicesInRange(list)) return false;
+  out.list = &list;
 
   out.width = toInt(extent.width);
   out.height = toInt(extent.height);
@@ -328,12 +371,17 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
   detail::Slot& slot = s.slots[slotIndex];
   s.beginSlot(slotIndex, data.number, false);
   slot.used = true;
-  wb::detail::planDraws(list, out.width, out.height, target.output, target.desc.sdrWhiteScale, formatOf, plan);
+  // With the window's prepared effects, composites are planned too (and the content of a layer
+  // draws in its layer's pass); without, every layer's content draws plainly.
+  wb::detail::planDraws(list, out.width, out.height, target.output, target.desc.sdrWhiteScale, formatOf, plan,
+                        fx != nullptr);
   if (plan.empty()) return true;
   const VkDeviceSize vertexBytes = list.vertices.size() * sizeof(Vertex);
   const VkDeviceSize indexBytes = list.indices.size() * sizeof(std::uint32_t);
-  out.uniformStride = alignUp(std::max(kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
-  const VkDeviceSize uniformBytes = out.uniformStride * (plan.size() + 1);
+  // A composite's record holds LayerUniforms or CustomUniforms.
+  out.uniformStride =
+      alignUp(std::max(fx ? kFragmentUniformRange : kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
+  const VkDeviceSize uniformBytes = out.uniformStride * (plan.size() + 1) + kFragmentUniformRange;
   detail::Reservation& v = out.vertices;
   detail::Reservation& i = out.indices;
   detail::Reservation& u = out.uniforms;
@@ -349,8 +397,27 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
   std::memcpy(i.buffer.mapped + i.offset, list.indices.data(), indexBytes);
   const float viewport[4]{static_cast<float>(out.width), static_cast<float>(out.height), 0, 0};
   std::memcpy(u.buffer.mapped + u.offset, viewport, sizeof viewport);
-  for (std::size_t k = 0; k < plan.size(); ++k)
-    std::memcpy(u.buffer.mapped + u.offset + out.uniformStride * (k + 1), &plan[k].uniforms, sizeof plan[k].uniforms);
+  for (std::size_t k = 0; k < plan.size(); ++k) {
+    std::byte* record = u.buffer.mapped + u.offset + out.uniformStride * (k + 1);
+    const wb::detail::PlannedDraw& d = plan[k];
+    const bool composite = d.uniforms.mode == static_cast<std::int32_t>(wb::detail::FragMode::Layer) ||
+                           d.uniforms.mode == static_cast<std::int32_t>(wb::detail::FragMode::Backdrop);
+    if (!composite || !fx || d.layer >= list.layers.size() || d.layer >= fx->images.size()) {
+      std::memcpy(record, &d.uniforms, sizeof d.uniforms);
+      continue;
+    }
+    const DrawLayer& l = list.layers[d.layer];
+    if (s.customPipeline(&target, l)) {
+      wb::detail::CustomUniforms cu;
+      wb::detail::customUniforms(l, target.output, target.desc.sdrWhiteScale, cu);
+      std::memcpy(record, &cu, sizeof cu);
+      continue;
+    }
+    wb::detail::LayerUniforms lu;
+    wb::detail::layerUniforms(l, target.output, target.desc.sdrWhiteScale, lu);
+    if (!wb::detail::isBackdrop(l) && fx->images[d.layer][1] < 0) lu.spreadKind = -1;  // the content alone
+    std::memcpy(record, &lu, sizeof lu);
+  }
   s.flush(v.buffer, v.offset, vertexBytes);
   s.flush(i.buffer, i.offset, indexBytes);
   s.flush(u.buffer, u.offset, uniformBytes);
@@ -481,6 +548,37 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
 
 void Renderer::injectRecreateFailure() { impl_->failNextRecreate = true; }
 
+ShaderId Renderer::registerShader(std::span<const std::uint32_t> spirv, std::string* error) {
+  return registerShaderAs(wb::detail::nextShaderId(), spirv, error);
+}
+
+ShaderId Renderer::registerShaderAs(ShaderId id, std::span<const std::uint32_t> spirv, std::string* error) {
+  detail::RendererState& s = impl_->state;
+  const auto fail = [&](std::string why) {
+    if (error) *error = std::move(why);
+    return ShaderId::Invalid;
+  };
+  if (id == ShaderId::Invalid) return fail("wb::vulkan: registerShader: ShaderId::Invalid");
+  if (s.customShaders.contains(id))
+    return fail("wb::vulkan: registerShader: shader id " + std::to_string(static_cast<std::uint32_t>(id)) +
+                " is already registered");
+  if (deviceLost() || !s.pipelineLayout) return fail("wb::vulkan: registerShader: the renderer is lost (recreate it first)");
+  if (spirv.empty()) return fail("wb::vulkan: registerShader: the SPIR-V is empty");
+  if (!wb::detail::isFragmentSpirv(spirv))
+    return fail("wb::vulkan: registerShader: the SPIR-V is not a fragment shader with an entry point \"main\"");
+  detail::CustomShaderEntry entry;
+  entry.spirv.assign(spirv.begin(), spirv.end());
+  std::string why;
+  if (!s.createCustomShader(id, entry, true, why)) return fail(why);
+  s.customShaders.emplace(id, std::move(entry));
+  s.stats.customShadersLive = s.customShaders.size();
+  return id;
+}
+
+void Renderer::releaseShader(ShaderId id) { impl_->state.releaseCustomShader(id); }
+
+void Renderer::injectLayerExtentLimit(int px) { impl_->state.injectedExtentLimit = std::max(px, 0); }
+
 std::optional<TargetId> Renderer::addTarget(const TargetDesc& desc, std::string* error) {
   detail::RendererState& s = impl_->state;
   std::string why;
@@ -507,7 +605,7 @@ void Renderer::render(std::span<const FrameOutput> outputs) { impl_->exchange.ca
 
 Frame Renderer::takeFrame() { return impl_->exchange.take(); }
 
-bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
+bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot, const PrepareInfo& info) {
   detail::RendererState& s = impl_->state;
   if (deviceLost()) return false;
   const detail::FrameData* data = impl_->frameOf(frame);
@@ -536,6 +634,7 @@ bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
     // Already prepared: nothing again, unless that prepare's command buffer never reached the
     // queue (a frame presented again after Presenter::present returned Failed).
     if (!s.replay.empty() || !s.fallbackUploaded) applyPending();
+    impl_->prepareEffects(*data, cmd, slot, info);
     return true;
   }
 
@@ -544,6 +643,7 @@ bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) {
   impl_->exchange.markPrepared(data->number);
   impl_->lastPrepared = data->number;
   ++s.stats.framesPrepared;
+  impl_->prepareEffects(*data, cmd, slot, info);
   return true;
 }
 
@@ -561,9 +661,13 @@ bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, co
   if (target.extent.width == 0 || target.extent.height == 0) return false;
   // The fallback white texture is uploaded by the first prepare; never preparing is unsupported.
   if (!s.fallbackUploaded) return false;
+  // The effects this slot's prepare recorded for the window of this frame; none (plain content)
+  // when the frame was not prepared with this slot or a later prepare ran.
+  const detail::WindowEffects* fx = impl_->effectsForDraw(target.slot, data->number, window);
   detail::StagedWindow staged;
-  if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged)) return false;
-  impl_->recordDraws(cmd, t, staged);
+  if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged, fx)) return false;
+  if (fx) impl_->recordEffectDraws(cmd, t, staged, *staged.list, *fx, target.slot);
+  else impl_->recordDraws(cmd, t, staged);
   return true;
 }
 

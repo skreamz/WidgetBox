@@ -1,8 +1,11 @@
 // Shader modules, descriptor set layouts, the pipeline layout, the sampler and one pipeline per
-// declared target (decisions "Shaders", "Targets and pipelines"). Created in create, addTarget,
-// recreate and Presenter (re)creation only, never inside a frame.
+// declared target (decisions "Shaders", "Targets and pipelines"), and the custom shaders' (3c).
+// Created in create, addTarget, recreate, registerShader and Presenter (re)creation only, never
+// inside a frame.
 
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,13 +28,17 @@ std::string failed(const char* what, VkResult r) {
 
 bool RendererState::createPipelineObjects(std::string& error) {
   const VkDevice d = device();
-  for (const ShaderStage stage : {ShaderStage::Vertex, ShaderStage::Fragment}) {
+  for (const ShaderStage stage :
+       {ShaderStage::Vertex, ShaderStage::Fragment, ShaderStage::LayerFragment, ShaderStage::BlurFragment}) {
     const std::span<const std::uint32_t> code = spirv(stage);
     VkShaderModuleCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     ci.codeSize = code.size_bytes();
     ci.pCode = code.data();
-    VkShaderModule& module = stage == ShaderStage::Vertex ? vertexShader : fragmentShader;
+    VkShaderModule& module = stage == ShaderStage::Vertex           ? vertexShader
+                             : stage == ShaderStage::Fragment       ? fragmentShader
+                             : stage == ShaderStage::LayerFragment ? layerShader
+                                                                    : blurShader;
     if (const VkResult r = dfn.vkCreateShaderModule(d, &ci, allocator(), &module); r != VK_SUCCESS) {
       error = failed("vkCreateShaderModule", r);
       return false;
@@ -77,6 +84,30 @@ bool RendererState::createPipelineObjects(std::string& error) {
     return false;
   }
 
+  // layer.frag's set 2: the layer, its spread result and the blurred backdrop (3c).
+  VkDescriptorSetLayoutBinding samplers[3]{};
+  for (std::uint32_t b = 0; b < 3; ++b) {
+    samplers[b].binding = b;
+    samplers[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    samplers[b].descriptorCount = 1;
+    samplers[b].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  }
+  VkDescriptorSetLayoutCreateInfo lci{};
+  lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+  lci.bindingCount = 3;
+  lci.pBindings = samplers;
+  if (const VkResult r = dfn.vkCreateDescriptorSetLayout(d, &lci, allocator(), &layerTextureLayout); r != VK_SUCCESS) {
+    error = failed("vkCreateDescriptorSetLayout", r);
+    return false;
+  }
+  const VkDescriptorSetLayout layerSetLayouts[]{emptyLayout, vertexUniformLayout, layerTextureLayout,
+                                                fragmentUniformLayout};
+  li.pSetLayouts = layerSetLayouts;
+  if (const VkResult r = dfn.vkCreatePipelineLayout(d, &li, allocator(), &layerPipelineLayout); r != VK_SUCCESS) {
+    error = failed("vkCreatePipelineLayout", r);
+    return false;
+  }
+
   // Linear, clamp to edge (as the SDL3 renderer's sampler).
   VkSamplerCreateInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -90,6 +121,77 @@ bool RendererState::createPipelineObjects(std::string& error) {
   if (const VkResult r = dfn.vkCreateSampler(d, &si, allocator(), &sampler); r != VK_SUCCESS) {
     error = failed("vkCreateSampler", r);
     return false;
+  }
+
+  // Layer images are half floats (R19). Blending and linear filtering of R16G16B16A16_SFLOAT are
+  // mandatory in Vulkan; checked rather than assumed.
+  VkFormatProperties layerProps{};
+  ifn.vkGetPhysicalDeviceFormatProperties(info.physicalDevice, kLayerFormat, &layerProps);
+  constexpr VkFormatFeatureFlags kLayerFeatures =
+      VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+      VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+  if ((layerProps.optimalTilingFeatures & kLayerFeatures) != kLayerFeatures) {
+    error = "wb::vulkan: the device cannot blend into and linearly sample R16G16B16A16_SFLOAT (the layer format)";
+    return false;
+  }
+
+  // The offscreen render pass (3c): every layer, spread, capture and blur pass clears its pool
+  // image and leaves it ready to sample. Its contents never carry over, so it starts from
+  // UNDEFINED; the dependencies order it after earlier passes' and frames' reads and writes of
+  // the image, and the sampling after it (later passes, the host's pass, later frames).
+  VkAttachmentDescription attachment{};
+  attachment.format = kLayerFormat;
+  attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  attachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkSubpassDescription subpass{};
+  subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  subpass.colorAttachmentCount = 1;
+  subpass.pColorAttachments = &ref;
+  VkSubpassDependency deps[2]{};
+  deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+  deps[0].dstSubpass = 0;
+  deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[1].srcSubpass = 0;
+  deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+  deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  VkRenderPassCreateInfo rpi{};
+  rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  rpi.attachmentCount = 1;
+  rpi.pAttachments = &attachment;
+  rpi.subpassCount = 1;
+  rpi.pSubpasses = &subpass;
+  rpi.dependencyCount = 2;
+  rpi.pDependencies = deps;
+  if (const VkResult r = dfn.vkCreateRenderPass(d, &rpi, allocator(), &effectRenderPass); r != VK_SUCCESS) {
+    error = failed("vkCreateRenderPass", r);
+    return false;
+  }
+  ++stats.renderPassesCreated;
+  struct Offscreen {
+    VkShaderModule module;
+    VkPipelineLayout layout;
+    VkPipeline* out;
+  };
+  for (const Offscreen& o : {Offscreen{fragmentShader, pipelineLayout, &offscreenUi},
+                             Offscreen{layerShader, layerPipelineLayout, &offscreenLayer},
+                             Offscreen{blurShader, pipelineLayout, &offscreenBlur}}) {
+    if (!createPipeline(o.module, o.layout, effectRenderPass, 0, false, kLayerFormat,
+                        VK_SAMPLE_COUNT_1_BIT, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, *o.out)) {
+      error = "wb::vulkan: creating the offscreen effect pipelines failed";
+      return false;
+    }
   }
   return true;
 }
@@ -179,6 +281,168 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
     // The declared sample count stays in desc: renderToImage refuses a multisampled target.
   }
 
+  // ui.frag, and layer.frag for effect composites (3c); a target without both is refused.
+  const std::uint32_t subpassIndex = dynamic ? 0 : (target.ownRenderPass ? 0 : desc.subpass);
+  const VkSampleCountFlagBits samples = target.ownRenderPass ? VK_SAMPLE_COUNT_1_BIT : target.desc.samples;
+  const std::uint32_t attachments = target.desc.colorAttachmentCount;
+  if (!createPipeline(fragmentShader, pipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex, dynamic,
+                      desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat, target.pipeline) ||
+      !createPipeline(layerShader, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex, dynamic,
+                      desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat,
+                      target.layerPipeline)) {
+    destroyTarget(target);
+    error = "wb::vulkan: vkCreateGraphicsPipelines failed for a target";
+    return false;
+  }
+  // Each registered custom shader's pipeline (3c); one that cannot be built leaves its layers
+  // compositing with layer.frag on this target, said once here.
+  for (const auto& [id, entry] : customShaders) {
+    if (!entry.module) continue;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    bool made = false;
+    if (injectedCustomPipelineFailures > 0)
+      --injectedCustomPipelineFailures;
+    else
+      made = createPipeline(entry.module, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex,
+                            dynamic, desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat, pipeline);
+    if (made) {
+      target.custom.emplace(id, pipeline);
+      continue;
+    }
+    warn("wb::vulkan: custom shader " + std::to_string(static_cast<std::uint32_t>(id)) +
+         ": creating its pipeline for a target of format " + std::to_string(static_cast<int>(desc.format)) +
+         " failed, so its layers composite with layer.frag on that target");
+  }
+  out = target;
+  return true;
+}
+
+void RendererState::warn(const std::string& message) const {
+  if (warnings) {
+    warnings->push_back(message);
+    return;
+  }
+  std::fprintf(stderr, "%s\n", message.c_str());
+}
+
+bool RendererState::createCustomShader(ShaderId id, CustomShaderEntry& entry, bool everyTarget, std::string& error) {
+  const VkDevice d = device();
+  VkShaderModuleCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+  ci.codeSize = entry.spirv.size() * sizeof(std::uint32_t);
+  ci.pCode = entry.spirv.data();
+  if (const VkResult r = dfn.vkCreateShaderModule(d, &ci, allocator(), &entry.module); r != VK_SUCCESS) {
+    entry.module = VK_NULL_HANDLE;
+    error = failed("registerShader: vkCreateShaderModule", r);
+    return false;
+  }
+  std::vector<std::pair<std::size_t, VkPipeline>> made;
+  const auto undo = [&] {
+    for (const auto& [index, pipeline] : made) dfn.vkDestroyPipeline(d, pipeline, allocator());
+    if (entry.offscreen) dfn.vkDestroyPipeline(d, entry.offscreen, allocator());
+    dfn.vkDestroyShaderModule(d, entry.module, allocator());
+    entry.offscreen = VK_NULL_HANDLE;
+    entry.module = VK_NULL_HANDLE;
+  };
+  if (!createPipeline(entry.module, layerPipelineLayout, effectRenderPass, 0, false, kLayerFormat,
+                      VK_SAMPLE_COUNT_1_BIT, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, entry.offscreen)) {
+    undo();
+    error = "wb::vulkan: registerShader: vkCreateGraphicsPipelines failed for the offscreen layer pass";
+    return false;
+  }
+  if (everyTarget) {
+    for (std::size_t t = 0; t < targets.size(); ++t) {
+      const Target& target = targets[t];
+      if (!target.pipeline) continue;  // retired or released: built with it later
+      const TargetDesc& desc = target.desc;
+      const bool dynamic = desc.renderPass == VK_NULL_HANDLE && !target.ownRenderPass;
+      const VkRenderPass pass = target.ownRenderPass ? target.ownRenderPass : desc.renderPass;
+      const std::uint32_t subpassIndex = (dynamic || target.ownRenderPass) ? 0 : desc.subpass;
+      const VkSampleCountFlagBits samples = target.ownRenderPass ? VK_SAMPLE_COUNT_1_BIT : desc.samples;
+      VkPipeline pipeline = VK_NULL_HANDLE;
+      if (!createPipeline(entry.module, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : pass, subpassIndex, dynamic,
+                          desc.format, samples, desc.colorAttachmentCount, desc.depthFormat, desc.stencilFormat,
+                          pipeline)) {
+        undo();
+        error = "wb::vulkan: registerShader: vkCreateGraphicsPipelines failed for target " + std::to_string(t);
+        return false;
+      }
+      made.emplace_back(t, pipeline);
+    }
+    for (const auto& [index, pipeline] : made) targets[index].custom.emplace(id, pipeline);
+  }
+  return true;
+}
+
+void RendererState::releaseCustomShader(ShaderId id) {
+  const auto it = customShaders.find(id);
+  if (it == customShaders.end()) return;
+  RetiredShader retired;
+  retired.module = it->second.module;
+  retired.slots = it->second.slotsUsed;
+  if (it->second.offscreen) retired.pipelines.push_back(it->second.offscreen);
+  for (Target& target : targets) {
+    if (const auto p = target.custom.find(id); p != target.custom.end()) {
+      retired.pipelines.push_back(p->second);
+      target.custom.erase(p);
+    }
+  }
+  customShaders.erase(it);
+  stats.customShadersLive = customShaders.size();
+  if (retired.slots != 0) {
+    retiredShaders.push_back(std::move(retired));
+    return;
+  }
+  for (VkPipeline p : retired.pipelines) dfn.vkDestroyPipeline(device(), p, allocator());
+  if (retired.module) dfn.vkDestroyShaderModule(device(), retired.module, allocator());
+}
+
+void RendererState::retireShaderUses(std::uint32_t index) {
+  const std::uint32_t bit = index < 32 ? 1u << index : 0u;
+  for (auto& [id, entry] : customShaders) entry.slotsUsed &= ~bit;
+  for (auto it = retiredShaders.begin(); it != retiredShaders.end();) {
+    it->slots &= ~bit;
+    if (it->slots != 0) {
+      ++it;
+      continue;
+    }
+    for (VkPipeline p : it->pipelines) dfn.vkDestroyPipeline(device(), p, allocator());
+    if (it->module) dfn.vkDestroyShaderModule(device(), it->module, allocator());
+    it = retiredShaders.erase(it);
+  }
+}
+
+void RendererState::destroyCustomShaders() {
+  const VkDevice d = device();
+  for (auto& [id, entry] : customShaders) {
+    if (entry.offscreen) dfn.vkDestroyPipeline(d, entry.offscreen, allocator());
+    if (entry.module) dfn.vkDestroyShaderModule(d, entry.module, allocator());
+    entry.offscreen = VK_NULL_HANDLE;
+    entry.module = VK_NULL_HANDLE;
+    entry.slotsUsed = 0;
+  }
+  for (RetiredShader& r : retiredShaders) {
+    for (VkPipeline p : r.pipelines) dfn.vkDestroyPipeline(d, p, allocator());
+    if (r.module) dfn.vkDestroyShaderModule(d, r.module, allocator());
+  }
+  retiredShaders.clear();
+}
+
+VkPipeline RendererState::customPipeline(const Target* target, const DrawLayer& layer) const {
+  if (layer.fx.shader == ShaderId::Invalid || wb::detail::isBackdrop(layer)) return VK_NULL_HANDLE;
+  if (!target) {
+    const auto it = customShaders.find(layer.fx.shader);
+    return it == customShaders.end() ? VK_NULL_HANDLE : it->second.offscreen;
+  }
+  const auto it = target->custom.find(layer.fx.shader);
+  return it == target->custom.end() ? VK_NULL_HANDLE : it->second;
+}
+
+bool RendererState::createPipeline(VkShaderModule fragment, VkPipelineLayout layout, VkRenderPass renderPass,
+                                   std::uint32_t subpass, bool dynamic, VkFormat format,
+                                   VkSampleCountFlagBits samples, std::uint32_t attachments, VkFormat depthFormat,
+                                   VkFormat stencilFormat, VkPipeline& out) {
+  out = VK_NULL_HANDLE;
   VkPipelineShaderStageCreateInfo stages[2]{};
   stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -186,7 +450,7 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   stages[0].pName = "main";
   stages[1] = stages[0];
   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  stages[1].module = fragmentShader;
+  stages[1].module = fragment;
 
   const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
   const VkVertexInputAttributeDescription attributes[]{
@@ -219,7 +483,7 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
 
   VkPipelineMultisampleStateCreateInfo multisample{};
   multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-  multisample.rasterizationSamples = target.ownRenderPass ? VK_SAMPLE_COUNT_1_BIT : target.desc.samples;
+  multisample.rasterizationSamples = samples;
 
   VkPipelineDepthStencilStateCreateInfo depthStencil{};
   depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -230,7 +494,8 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   depthStencil.maxDepthBounds = 1.0f;
 
   // Premultiplied source-over on attachment 0; any other attachment of the subpass is untouched.
-  const std::uint32_t attachments = target.desc.colorAttachmentCount;
+  // Offscreen passes clear their image first, so a blur's single full-target quad writes its
+  // result unchanged.
   std::vector<VkPipelineColorBlendAttachmentState> blends(attachments);
   blends[0].blendEnable = VK_TRUE;
   blends[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -255,13 +520,13 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   // Dynamic rendering: WidgetBox writes attachment 0 in the target's format; the others are
   // declared unused.
   std::vector<VkFormat> colorFormats(attachments, VK_FORMAT_UNDEFINED);
-  colorFormats[0] = desc.format;
+  colorFormats[0] = format;
   VkPipelineRenderingCreateInfo rendering{};
   rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
   rendering.colorAttachmentCount = attachments;
   rendering.pColorAttachmentFormats = colorFormats.data();
-  rendering.depthAttachmentFormat = desc.depthFormat;
-  rendering.stencilAttachmentFormat = desc.stencilFormat;
+  rendering.depthAttachmentFormat = depthFormat;
+  rendering.stencilAttachmentFormat = stencilFormat;
 
   VkGraphicsPipelineCreateInfo pi{};
   pi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -276,25 +541,25 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   pi.pDepthStencilState = &depthStencil;
   pi.pColorBlendState = &blend;
   pi.pDynamicState = &dynamicState;
-  pi.layout = pipelineLayout;
+  pi.layout = layout;
   pi.renderPass = dynamic ? VK_NULL_HANDLE : renderPass;
-  pi.subpass = dynamic ? 0 : (target.ownRenderPass ? 0 : desc.subpass);
-  const VkResult r = dfn.vkCreateGraphicsPipelines(d, info.pipelineCache, 1, &pi, allocator(), &target.pipeline);
-  if (r != VK_SUCCESS) {
-    target.pipeline = VK_NULL_HANDLE;
-    destroyTarget(target);
-    error = failed("vkCreateGraphicsPipelines", r);
+  pi.subpass = dynamic ? 0 : subpass;
+  if (dfn.vkCreateGraphicsPipelines(device(), info.pipelineCache, 1, &pi, allocator(), &out) != VK_SUCCESS) {
+    out = VK_NULL_HANDLE;
     return false;
   }
   ++stats.pipelinesCreated;
-  out = target;
   return true;
 }
 
 void RendererState::destroyTarget(Target& target) {
+  for (const auto& [id, pipeline] : target.custom) dfn.vkDestroyPipeline(device(), pipeline, allocator());
+  target.custom.clear();
   if (target.pipeline) dfn.vkDestroyPipeline(device(), target.pipeline, allocator());
+  if (target.layerPipeline) dfn.vkDestroyPipeline(device(), target.layerPipeline, allocator());
   if (target.ownRenderPass) dfn.vkDestroyRenderPass(device(), target.ownRenderPass, allocator());
   target.pipeline = VK_NULL_HANDLE;
+  target.layerPipeline = VK_NULL_HANDLE;
   target.ownRenderPass = VK_NULL_HANDLE;
 }
 

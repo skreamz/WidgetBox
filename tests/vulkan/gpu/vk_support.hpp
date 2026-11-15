@@ -159,6 +159,13 @@ struct Dispatch {
 };
 bool loadDispatch(const Device& dev, Dispatch& out, std::string& error);
 
+// What a renderer builds besides its targets (3c): the offscreen ui, layer and blur pipelines and
+// the offscreen render pass, at create and at every recreate; and per target, its ui and layer
+// pipelines.
+inline constexpr std::uint64_t kSetupPipelines = 3;
+inline constexpr std::uint64_t kSetupRenderPasses = 1;
+inline constexpr std::uint64_t kPipelinesPerTarget = 2;
+
 // Bytes per texel of the formats the tests read back (0 for any other).
 std::uint32_t texelBytes(VkFormat format);
 
@@ -368,6 +375,10 @@ struct SdlReference {
     void* prevLogData_ = nullptr;
     std::string warnings_;
 };
+
+// Skips the rest of the case for `why`: under ctest (WB_VK_SKIP_EXITS) the process ends with 77
+// ("Not Run") after main's teardown; a direct run prints `why` and the caller returns.
+void skipCase(const std::string& why);
 
 // Runs the rest of the test case once per Mode, each in its own doctest SUBCASE, with `mode` set.
 #define WB_VK_EACH_MODE(mode)                                                           \

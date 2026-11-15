@@ -225,3 +225,42 @@ TEST_CASE("an external texture registered and destroyed while suspended is unbou
   CHECK(drawImage(f, id) == Px{0, 0, 0, 255});
   CHECK(f.gpuWarnings == 0);
 }
+
+TEST_CASE("a layer sampling an external texture is never cached and shows the host's new contents") {
+  GpuFixture f;
+  SDL_GPUTexture* tex = makeHostTexture(f);
+  const auto hostClear = [&](SDL_FColor c) {
+    SDL_GPUCommandBuffer* cmd = f.acquire();
+    SDL_GPUColorTargetInfo color{};
+    color.texture = tex;
+    color.clear_color = c;
+    color.load_op = SDL_GPU_LOADOP_CLEAR;
+    color.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &color, 1, nullptr);
+    REQUIRE_MESSAGE(pass != nullptr, SDL_GetError());
+    SDL_EndGPURenderPass(pass);
+    f.wait(f.submit(cmd));
+  };
+  hostClear({0, 1, 0, 1});
+  const wb::TextureId id{40};
+  f.renderer->setExternalTexture(id, tex);
+  wb::DrawList dl;
+  {
+    wb::Painter p(dl, 1, kFull);
+    p.beginLayer(wb::Effects{.isolate = true}, kFull, 9);
+    p.image(id, kFull, kUnitUv);
+    p.endLayer();
+  }
+  CHECK(f.px(f.renderList(dl), 32, 32) == Px{0, 255, 0, 255});
+  CHECK(f.px(f.renderList(dl), 32, 32) == Px{0, 255, 0, 255});
+  // The host draws into its texture without telling WidgetBox (R18): the layer shows it.
+  hostClear({1, 0, 0, 1});
+  CHECK(f.px(f.renderList(dl), 32, 32) == Px{255, 0, 0, 255});
+  const wb::sdl3::Renderer::Stats s = f.renderer->stats();
+  CHECK(s.layerPasses == 3);
+  CHECK(s.layerCacheHits == 0);
+
+  f.renderer->setExternalTexture(id, nullptr);
+  SDL_WaitForGPUIdle(f.device);
+  SDL_ReleaseGPUTexture(f.device, tex);
+}

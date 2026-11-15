@@ -33,7 +33,30 @@ std::uint8_t styleField(AnimProperty p) {
     }
 }
 bool isStyle(AnimProperty p) { return styleField(p) != kNoStyleField; }
-bool isColor(AnimProperty p) { return isStyle(p) && p != AnimProperty::Radius; }
+
+// The effect values: their field of WidgetVisual::effectValues (ShaderParam: param 0's; the
+// run's `custom` holds the index), by name.
+constexpr std::uint8_t kNoEffectField = 0xFF;
+std::uint8_t effectField(AnimProperty p) {
+    switch (p) {
+    case AnimProperty::EffectAmount: return 0;
+    case AnimProperty::SpreadRadius: return 1;
+    case AnimProperty::SpreadStrength: return 2;
+    case AnimProperty::DeformAmplitude: return 3;
+    case AnimProperty::DeformPhase: return 4;
+    case AnimProperty::BackdropRadius: return 5;
+    case AnimProperty::EffectColor: return detail::kEffectColorField;
+    case AnimProperty::ShaderParam: return detail::kShaderParamField;
+    default: return kNoEffectField;
+    }
+}
+bool isEffect(AnimProperty p) { return effectField(p) != kNoEffectField; }
+std::uint8_t effectField(AnimProperty p, std::uint32_t custom) {
+    return static_cast<std::uint8_t>(effectField(p) + (p == AnimProperty::ShaderParam ? custom : 0));
+}
+bool isColor(AnimProperty p) {
+    return (isStyle(p) && p != AnimProperty::Radius) || p == AnimProperty::EffectColor;
+}
 
 using Run = detail::AnimatorCore::Run;
 using Instance = detail::AnimatorCore::Instance;
@@ -66,6 +89,14 @@ float read(const Widget& w, AnimProperty p, std::uint32_t custom) {
     case AnimProperty::OriginY: return t.origin.y;
     case AnimProperty::Opacity: return w.opacity();
     case AnimProperty::Radius: return w.style().radius;
+    case AnimProperty::EffectAmount: return w.effects().color ? w.effects().color->amount : 0.f;
+    case AnimProperty::SpreadRadius: return w.effects().spread ? w.effects().spread->radius : 0.f;
+    case AnimProperty::SpreadStrength: return w.effects().spread ? w.effects().spread->strength : 0.f;
+    case AnimProperty::DeformAmplitude: return w.effects().deform ? w.effects().deform->amplitude : 0.f;
+    case AnimProperty::DeformPhase: return w.effects().deform ? w.effects().deform->phase : 0.f;
+    case AnimProperty::BackdropRadius: return w.effects().backdrop ? w.effects().backdrop->radius : 0.f;
+    case AnimProperty::ShaderParam:
+        return w.effects().shader && custom < detail::kShaderParams ? w.effects().shader->params[custom] : 0.f;
     case AnimProperty::Custom: {
         detail::HostProperty* h = hostProperty(w, custom);
         if (!h || !h->get) return 0;
@@ -77,6 +108,7 @@ float read(const Widget& w, AnimProperty p, std::uint32_t custom) {
 }
 
 Color readColor(const Widget& w, AnimProperty p) {
+    if (p == AnimProperty::EffectColor) return w.effects().color ? w.effects().color->color : Color{};
     const Style& s = w.style();
     return p == AnimProperty::Background ? s.background : p == AnimProperty::Foreground ? s.foreground : s.border;
 }
@@ -91,6 +123,10 @@ void write(Widget& w, const Run& r, float v) {
     }
     if (p == AnimProperty::Radius) {
         detail::AnimatorCore::setStyleValue(w, styleField(p), {}, v);
+        return;
+    }
+    if (isEffect(p)) {
+        detail::AnimatorCore::setEffectValue(w, effectField(p, r.custom), v, {});
         return;
     }
     if (p == AnimProperty::Custom) {
@@ -114,13 +150,21 @@ void write(Widget& w, const Run& r, float v) {
     w.setRenderTransform(t);
 }
 
+// Writes a colour property.
+void writeColor(Widget& w, AnimProperty p, Color c) {
+    if (p == AnimProperty::EffectColor) detail::AnimatorCore::setEffectValue(w, detail::kEffectColorField, 0, c);
+    else detail::AnimatorCore::setStyleValue(w, styleField(p), c, 0);
+}
+
 // The run's underlying value (Revert, exits): from before its instance started, or from before
 // the instances it displaced started.
 void restore(Widget& w, const Run& r) {
-    if (isStyle(r.property) && !r.hadOverride) {
+    if (isEffect(r.property) && !r.hadOverride) {
+        detail::AnimatorCore::clearEffectValue(w, effectField(r.property, r.custom));
+    } else if (isStyle(r.property) && !r.hadOverride) {
         detail::AnimatorCore::clearStyleValue(w, styleField(r.property));
     } else if (isColor(r.property)) {
-        detail::AnimatorCore::setStyleValue(w, styleField(r.property), r.baseColor, 0);
+        writeColor(w, r.property, r.baseColor);
     } else if (r.baseKnown) {
         write(w, r, r.base);
     }
@@ -255,6 +299,29 @@ bool AnimatorCore::writable(const Widget* w) const { return w && !w->dying_ && !
 WidgetVisual* AnimatorCore::visualOf(const Widget& w) { return w.visual_.get(); }
 void AnimatorCore::setStyleValue(Widget& w, std::uint8_t field, Color c, float r) { w.setStyleOverride(field, c, r); }
 void AnimatorCore::clearStyleValue(Widget& w, std::uint8_t field) { w.clearStyleOverride(field); }
+
+bool AnimatorCore::hasEffectValue(const Widget& w, std::uint8_t field) {
+    return w.visual_ && field < kEffectFields && (w.visual_->effectAnimated & (1u << field));
+}
+
+void AnimatorCore::setEffectValue(Widget& w, std::uint8_t field, float v, Color c) {
+    if (field >= kEffectFields) return;
+    WidgetVisual& vis = w.visual();
+    const std::uint32_t bit = 1u << field;
+    if (vis.effectAnimated & bit) {
+        if (field == kEffectColorField ? vis.effectColor == c : vis.effectValues[field] == v) return;
+    }
+    if (field == kEffectColorField) vis.effectColor = c;
+    else vis.effectValues[field] = v;
+    vis.effectAnimated |= bit;
+    if (w.drawn()) w.invalidatePaint();  // effect values never relayout
+}
+
+void AnimatorCore::clearEffectValue(Widget& w, std::uint8_t field) {
+    if (!hasEffectValue(w, field)) return;
+    w.visual_->effectAnimated &= ~(1u << field);
+    if (w.drawn()) w.invalidatePaint();
+}
 void AnimatorCore::deferError(std::exception_ptr e) { ctx.deferError(std::move(e)); }
 
 AnimOwner* AnimatorCore::ownerOf(const Widget& w, const Run& r) {
@@ -262,8 +329,9 @@ AnimOwner* AnimatorCore::ownerOf(const Widget& w, const Run& r) {
     if (!v) return nullptr;
     if (r.property == AnimProperty::Custom)
         return r.custom < v->hostProperties.size() ? &v->hostProperties[r.custom].owner : nullptr;
-    const std::size_t i = ownedIndex(r.property);
-    return i < kOwnedProperties ? &v->owners[i] : nullptr;
+    std::size_t i = ownedIndex(r.property);
+    if (r.property == AnimProperty::ShaderParam) i += r.custom;  // one owner per param
+    return i < kOwnerSlots ? &v->owners[i] : nullptr;
 }
 
 double AnimatorCore::total(const Instance& in) const {
@@ -375,7 +443,7 @@ bool AnimatorCore::evaluate(std::uint32_t slot, bool atEnd) {
         }
         if (isColor(r.property)) {
             const Color c = sampleColor(tr, u, r);
-            if (writable(w)) setStyleValue(*w, styleField(r.property), c, 0);
+            if (writable(w)) writeColor(*w, r.property, c);
         } else {
             const float v = sample(tr, u, r, *w);
             if (writable(w)) write(*w, r, v);
@@ -451,7 +519,12 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         Run run{.track = track, .target = static_cast<std::uint16_t>(index), .property = p, .offset = offset};
         run.ofSize = (p == AnimProperty::TranslateX || p == AnimProperty::TranslateY) &&
                      std::any_of(tr.keys.begin(), tr.keys.end(), [](const AnimationKey& k) { return k.ofSize; });
-        if (p == AnimProperty::Custom) {
+        if (p == AnimProperty::ShaderParam) {
+            const std::optional<std::uint32_t> i = shaderParamIndex(tr.custom);
+            if (!i) return;  // not "0" to "15": the track is dropped
+            run.custom = *i;
+            run.before = read(w, p, run.custom);
+        } else if (p == AnimProperty::Custom) {
             const std::optional<std::uint32_t> i = findHostProperty(w, tr.custom);
             if (!i) return;  // the target has no such property: the track is dropped
             run.custom = *i;
@@ -471,6 +544,7 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         run.base = run.before;
         run.baseColor = run.beforeColor;
         if (isStyle(p)) run.hadOverride = w.hasStyleOverride(styleField(p));
+        if (isEffect(p)) run.hadOverride = hasEffectValue(w, effectField(p, run.custom));
         // The newest instance wins the property: a running instance that drove it drops its
         // run here and passes on its underlying value.
         w.visual();  // the owner slots live in the visual block
@@ -481,8 +555,8 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         if (old) {
             bool left = false;
             for (Run& r : old->runs) {
-                if (r.live && r.property == p && old->targets[r.target] == &w &&
-                    (p != AnimProperty::Custom || r.custom == run.custom)) {
+                // custom: the host property (Custom), the param (ShaderParam), else 0.
+                if (r.live && r.property == p && old->targets[r.target] == &w && r.custom == run.custom) {
                     r.live = false;
                     if (r.baseKnown) {
                         run.base = r.base;
@@ -568,28 +642,50 @@ void AnimatorCore::step(double dt) {
             ~Reset() { f = false; }
         } reset{stepping};
         stepping = true;
-        // Widget ticks. Registrations made by a tick wait for the next update.
+        // Widget ticks, over the list as it was when the step began. A widget a tick adds to the
+        // list (startTicking, startEffectTick) is appended past nTicks and first ticks at the next
+        // update; one already in the list (asleep, or ticking an effect) that a tick starts or
+        // wakes ticks in this step if its entry comes later.
         const std::size_t nTicks = ticks.size();
         for (std::size_t i = 0; i < nTicks; ++i) {
             Widget* w = ticks[i];
             if (!w) continue;
             WidgetVisual& v = *w->visual_;
-            v.tickSlept += scaled;
-            if (v.tickSleep > 0) {
-                v.tickSleep -= scaled;
-                // Asleep: no tick, no redraw. A float wake time rounds within kWakeSlack.
-                if (v.tickSleep > kWakeSlack) continue;
-                v.tickSleep = 0;
+            // A time-driven effect: a redraw while it stays time-driven, drawn, and painted since
+            // the last step (past the ink and clip cull; paintTree starts it again otherwise).
+            if (v.effectTick) {
+                if (v.effectPainted && w->effects().timeDriven() && w->drawn())
+                    animating = true;
+                else
+                    v.effectTick = false;
+                v.effectPainted = false;
             }
-            animating = true;
-            const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
-            v.tickSlept = 0;
-            const bool more = w->tick(static_cast<float>(tickDt));
-            if (!more && ticks[i] == w) {
+            if (v.ownTick) {
+                v.tickSlept += scaled;
+                bool awake = true;
+                if (v.tickSleep > 0) {
+                    v.tickSleep -= scaled;
+                    // Asleep: no tick, no redraw. A float wake time rounds within kWakeSlack.
+                    if (v.tickSleep > kWakeSlack)
+                        awake = false;
+                    else
+                        v.tickSleep = 0;
+                }
+                if (awake) {
+                    animating = true;
+                    const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
+                    v.tickSlept = 0;
+                    const bool more = w->tick(static_cast<float>(tickDt));
+                    if (!more && ticks[i] == w) {
+                        v.ownTick = false;
+                        v.tickSleep = v.tickSlept = 0;
+                    }
+                }
+            }
+            if (!v.ownTick && !v.effectTick && ticks[i] == w) {
                 ticks[i] = nullptr;
                 ++tickHoles;
                 v.ticking = false;
-                v.tickSleep = v.tickSlept = 0;
             }
         }
         // Instances. Slots added meanwhile are fresh.
@@ -689,7 +785,7 @@ void AnimatorCore::widgetGone(Widget& w) {
             ticks[v->tickIndex] = nullptr;
             ++tickHoles;
         }
-        v->ticking = false;
+        v->ticking = v->ownTick = v->effectTick = false;
         v->tickSleep = v->tickSlept = 0;
     }
     // Only the instances that list w. None is freed below while w is still among its targets,
@@ -945,7 +1041,7 @@ std::optional<double> AnimatorCore::nextWork() const {
     for (Widget* w : ticks) {
         if (!w) continue;
         const double sleep = w->visual_->tickSleep;
-        if (!(sleep > 0)) return 0.0;
+        if (w->visual_->effectTick || !(sleep > 0)) return 0.0;
         const double wait = sleep / static_cast<double>(timeScale);
         if (!best || wait < *best) best = wait;
     }
@@ -1147,24 +1243,44 @@ void Widget::startTicking() {
     Context* c = context();
     if (!c || dying_ || c->tearingDown_) return;
     detail::WidgetVisual& v = visual();
-    if (v.ticking) {
+    if (v.ownTick) {
         v.tickSleep = 0;  // wakes a sleeper: its next tick's dt includes the time slept
         return;
     }
-    v.ticking = true;
+    v.ownTick = true;
     v.tickSleep = v.tickSlept = 0;
-    c->animator().core().addTick(*this);
+    if (!v.ticking) {
+        v.ticking = true;
+        c->animator().core().addTick(*this);
+    }
 }
 
+void Widget::startEffectTick() {
+    Context* c = context();
+    if (!c || dying_ || c->tearingDown_) return;
+    if (visual_ && visual_->effectTick) return;
+    if (!effects().timeDriven() || !drawn()) return;
+    detail::WidgetVisual& v = visual();
+    v.effectTick = true;
+    v.effectPainted = true;  // the next step requests a redraw, which paints it (or not)
+    if (!v.ticking) {
+        v.ticking = true;
+        c->animator().core().addTick(*this);
+    }
+    c->requestRedraw();
+}
+
+bool Widget::isTicking() const { return visual_ && visual_->ticking; }
+
 float Widget::wakeTicking() {
-    if (!visual_ || !visual_->ticking || !(visual_->tickSleep > 0)) return 0;
+    if (!visual_ || !visual_->ownTick || !(visual_->tickSleep > 0)) return 0;
     const auto slept = static_cast<float>(visual_->tickSlept);
     visual_->tickSleep = visual_->tickSlept = 0;
     return slept;
 }
 
 void Widget::sleepTicking(float seconds) {
-    if (!visual_ || !visual_->ticking || !(seconds > 0)) return;
+    if (!visual_ || !visual_->ownTick || !(seconds > 0)) return;
     visual_->tickSleep = std::min(static_cast<double>(seconds), detail::AnimatorCore::kMaxStepSeconds);
 }
 

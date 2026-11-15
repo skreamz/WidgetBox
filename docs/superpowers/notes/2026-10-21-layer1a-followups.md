@@ -585,3 +585,28 @@ Open (3b):
     > Validation (1.4.363) reports nothing. Reproduction: create device A and B, render and read back on A in a loop, compare with the first result.
     > Linux 7.2, open kernel module 615.78.08, hybrid laptop (runtime D3 fine-grained enabled); a minimal repro program can be provided.
   → open (user to report; re-test parity on NVIDIA with `WB_PARITY_ALLOW_NVIDIA=1` on each new driver)
+
+## From Layer 3c
+
+Done (plan `docs/superpowers/plans/2026-11-03-layer3c-layers-effects.md`): effect types, sanitising and lerp (`effects.hpp`) and the widget, style and theme API (Task 1, Task 9); layers in draw data and the Painter (Task 2); the shared GPU-free planner `wb::detail::planEffects` (Task 3); `layer.frag` and `blur.frag` (Task 4); effects on the SDL3 renderer (Task 5) and on `wb::vulkan` (Task 6); parity and crispness (Task 7); custom shaders (Task 8); effect properties and keyframes in theme files and animations (Task 9); the guide (`docs/guides/effects.md`), the `widgetbox_effects_gallery` example and the Android glow probes (Task 10).
+
+Rulings in force (3c):
+- Layer and scratch textures are `R16G16B16A16_SFLOAT` (premultiplied, sRGB-encoded) on both renderers, not RGBA8 (R19): 8-bit layers round stacked translucent content twice. Cost: 8 bytes per layer pixel.
+- Every backdrop capture starts transparent on both renderers, then the scene image, then the replayed WidgetBox content (R21, R11).
+- Layer-vs-plain identity is within 1 where translucent draws do not overlap, and within 2 where they do (R22): the plain drawing rounds each blend to 8 bits, a layer rounds once. Cross-renderer parity stays within 1.
+- An animated effect value replaces its field (absolute, like Background and Radius tracks); a held value outlives its slot, applies across colour kinds, and comes back when the slot is set again (R23).
+- Theme `shader:` names resolve when the theme is parsed: a shader registered after a ThemeFile parsed needs a reload (R25: an unknown name and a slot set twice are Warnings).
+- `CustomUniforms::rect` is the widget's unclipped frame (`LayerFx::frame`) and `layerRect` the clipped layer texture's rect; `state == 0` in ABI 1; the first pad word is the output mode (R13). Deform, Dissolve and Shine are laid out over the same frame (final review I1), so clipping never moves them.
+- Layers containing a backdrop, or sampling an external texture, are never cache hits (R8, R18); spread results are cached with their layer (R12).
+
+Open (3c):
+- Custom vertex shaders: ABI 1 has only the fragment stage (ui.vert draws the composite); the version leaves room. → follow-up
+- Effects on individual skin parts (a `CustomShader` on a skin): arrives with skins. → 3d
+- Metal at runtime on iOS is still a manual check per release (`mobile.md` section 10); CI only compiles the `.msl` (`metal -c` in the macos job). → open
+- DXIL (the built-in `layer.frag`/`blur.frag` and custom shaders on D3D12) is verified only by compilation: no Windows GPU run. → open
+- A layer with both a custom shader and a spread still runs the spread passes the custom composite ignores (planEffects cannot know which ids are registered). Wasted work only; documented in effects.md. → follow-up
+- Review minors deferred during execution (the full list is in the local SDD progress log for the final review), among them: `nextShaderId` wraps to 0 after 2^32 registrations; a dissolve seed is parsed through a float (above 2^24 rounds); `Widget::effects()` returns a reference to shared scratch, invalidated by the next call; Vulkan reserves `composites * (1 + captures)` descriptor sets per window per slot (an upper bound); `Context` time is a float in `LayerFx` (precision in long sessions); the SDL3 owning mode plans effects three times per frame (CPU only). → final review
+- One texture generation for the whole renderer (final review I3, ruling R26): every texture op a frame applies (a creation, an update, a destroy, an external bind) bumps it, and every cached layer compares it, so any one op re-renders every cached layer that frame. In an editor this is most frames: a viewport that rebinds its external image every frame (`setExternal`/`setExternalTexture` bumps the generation), or typing that uploads new glyph-atlas pages, renders the content of every cached glow, shine or isolated panel again, though none of them samples the texture that changed. Correct, but the R12 cache stops saving anything there. Proposal: a generation per `TextureId` (bumped by that id's ops only), and per cached layer the ids its content samples with the generations it was rendered at (collected while planning its draws; a small inline list, since a layer samples few textures), compared in place of the global generation; `planEffects`' `LayerCacheState` grows that list or a hash of it. External ids stay never-cached (R18). Documented in effects.md section 10. → follow-up
+- The Vulkan renderer has no log path: a custom shader whose pipeline cannot be built for a later target is reported by `RendererState::warn` to stderr, which Android does not show (logcat). Proposal: a message callback in `wb::vulkan::RendererCreateInfo` (like `DeviceCreateInfo::onMessage`), defaulting to stderr; as an interim option, `__android_log_print` under `__ANDROID__` (linking `log`). → follow-up
+- The SDL3 Android glow probe (`tests/mobile/smoke_app.cpp`) draws the app's window again offscreen with a borrowing renderer on the App's device: it does not cover the owning renderer's effect paths or the presented image. → follow-up
+- The pre-existing (3b) vkgpu case "renderToImage without dynamic rendering uses the renderer's own render pass" still fails intermittently on NVIDIA Release builds (see the 3b NVIDIA multi-device entry). → open

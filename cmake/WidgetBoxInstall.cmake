@@ -177,6 +177,8 @@ endif()
 if(NOT "vulkan" IN_LIST WB_INSTALLED_COMPONENTS)
   list(APPEND _wb_header_excludes PATTERN "vulkan.hpp" EXCLUDE)
 endif()
+# The whole tree, so include/widgetbox/shaders/custom_effect.glsl (the custom-shader ABI, 3c)
+# installs with the headers: an application compiles its effect shaders against it.
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/widgetbox"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" ${_wb_header_excludes})
 install(EXPORT WidgetBoxTargets NAMESPACE widgetbox:: DESTINATION "${_wb_cmake_dir}")

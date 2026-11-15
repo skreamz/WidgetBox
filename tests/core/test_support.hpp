@@ -105,6 +105,8 @@ struct RecordingRenderer : RendererBackend {
     };
     std::map<TextureId, Texture> textures;
     std::vector<std::vector<Frame>> renderCalls;
+    // Per prepareFrame call: the windows and draw-list sizes it was given.
+    std::vector<std::vector<std::pair<WindowId, std::size_t>>> prepareCalls;
     int createCalls = 0, updateCalls = 0, destroyCalls = 0;
 
     int textureCalls() const { return createCalls + updateCalls + destroyCalls; }
@@ -126,6 +128,10 @@ struct RecordingRenderer : RendererBackend {
     void destroyTexture(TextureId id) override {
         ++destroyCalls;
         textures.erase(id);
+    }
+    void prepareFrame(std::span<const FrameOutput> outs) override {
+        auto& call = prepareCalls.emplace_back();
+        for (const auto& o : outs) call.emplace_back(o.window, o.drawList->commands.size());
     }
     void render(std::span<const FrameOutput> outs) override {
         auto& call = renderCalls.emplace_back();

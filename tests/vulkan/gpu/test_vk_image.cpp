@@ -315,7 +315,7 @@ TEST_CASE("renderToImage without dynamic rendering uses the renderer's own rende
     RenderFixture f;
     f.makeRenderer([](RendererCreateInfo& info) { info.dynamicRendering = false; });
     const TargetId target = imageTarget(f);
-    CHECK(f.renderer->stats().renderPassesCreated == 1);  // one LOAD_OP_LOAD pass serves both
+    CHECK(f.renderer->stats().renderPassesCreated == vt::kSetupRenderPasses + 1);  // one LOAD_OP_LOAD pass serves both
     const HostImage h = makeHostImage(f);
     const wb::DrawList dl = redRectList();
 
@@ -332,7 +332,7 @@ TEST_CASE("renderToImage without dynamic rendering uses the renderer's own rende
         checkRedRect(f, img, kBluePx, "own_pass_frame_" + std::to_string(i));
     }
     CHECK(f.renderer->stats().framebuffersCreated == 1);
-    CHECK(f.renderer->stats().renderPassesCreated == 1);
+    CHECK(f.renderer->stats().renderPassesCreated == vt::kSetupRenderPasses + 1);
 
     // A forgotten view's framebuffer is released (with its slot) and made again on the next use.
     f.renderer->forgetImageView(h.view);
@@ -434,6 +434,31 @@ TEST_CASE("a window rendered to an image is drawn as an external texture in anot
     CHECK(f.px(img, 4, 4) == kBlackPx);  // outside the image
     ctx.destroyTexture(id);
     ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a layer sampling an external image is never cached and shows the host's new contents") {
+    RenderFixture f;
+    const HostImage x = makeHostImage(f);
+    clearImage(f, x.image, kGreen, kRead);
+    const wb::TextureId id{40};
+    f.renderer->setExternal(id, x.view, kRead);
+    wb::DrawList dl;
+    {
+        wb::Painter p(dl, 1, {0, 0, 64, 64});
+        p.beginLayer(wb::Effects{.isolate = true}, {0, 0, 64, 64}, 9);
+        p.image(id, {0, 0, 64, 64}, {0, 0, 1, 1});
+        p.endLayer();
+    }
+    const auto frame = [&] { return f.px(f.renderList(dl, kUnorm, Mode::RenderPass, {{0, 0, 0, 1}}, kExtent), 32, 32); };
+    CHECK(frame() == kGreenPx);
+    CHECK(frame() == kGreenPx);
+    // The host draws into its image without telling WidgetBox (R18): the layer shows it.
+    clearImage(f, x.image, kRed, kRead);
+    CHECK(frame() == kRedPx);
+    const wb::vulkan::Renderer::Stats s = f.renderer->stats();
+    CHECK(s.layerPasses == 3);
+    CHECK(s.layerCacheHits == 0);
+    f.renderer->setExternal(id, VK_NULL_HANDLE, kRead);
 }
 
 TEST_CASE("setExternal swaps the view for later frames only") {

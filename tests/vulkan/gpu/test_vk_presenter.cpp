@@ -611,7 +611,7 @@ TEST_CASE("a format change found during recreation declares a new target") {
     CHECK(f.presenter->format() == other);
     REQUIRE(f.presenter->target().has_value());
     CHECK(f.presenter->target() != firstTarget);
-    CHECK(f.renderer->stats().pipelinesCreated == pipelines + 1);
+    CHECK(f.renderer->stats().pipelinesCreated == pipelines + vt::kPipelinesPerTarget);
     CHECK(f.frame(2) == Status::Presented);
     // Back to the first format: its target is reused, no pipeline is built.
     PresenterAccess::setFormatFilter(*f.presenter, {});
@@ -619,6 +619,6 @@ TEST_CASE("a format change found during recreation declares a new target") {
     CHECK(f.frame(3) == Status::OutOfDate);
     CHECK(f.presenter->format() == first);
     CHECK(f.presenter->target() == firstTarget);
-    CHECK(f.renderer->stats().pipelinesCreated == pipelines + 1);
+    CHECK(f.renderer->stats().pipelinesCreated == pipelines + vt::kPipelinesPerTarget);
     CHECK(f.frame(4) == Status::Presented);
 }

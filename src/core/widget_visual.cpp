@@ -110,6 +110,53 @@ void Widget::setOpacity(float alpha) {
 
 float Widget::opacity() const { return visual_ ? visual_->opacity : 1.f; }
 
+Widget& Widget::setEffects(std::optional<Effects> e) {
+    if (e) detail::sanitize(*e);
+    if (visual_ ? visual_->effectsOverride == e : !e) return *this;
+    visual().effectsOverride = std::move(e);
+    if (drawn()) {
+        invalidatePaint();
+        startEffectTick();
+    }
+    return *this;
+}
+
+const Effects& Widget::effects() const {
+    detail::WidgetVisual* v = visual_.get();
+    const Effects& resolved = v && v->effectsOverride ? *v->effectsOverride : style().effects;
+    if (!v || v->effectAnimated == 0) return resolved;
+    // Animated values replace their fields of the slots that are set, then everything is
+    // sanitised again (an overshooting easing stays in range). No allocation: Effects is flat.
+    Effects& e = v->animatedEffects;
+    e = resolved;
+    const auto animated = [&](std::size_t field) { return (v->effectAnimated & (1u << field)) != 0; };
+    const auto& f = v->effectValues;
+    if (e.color) {
+        if (animated(0)) e.color->amount = f[0];
+        if (animated(detail::kEffectColorField)) e.color->color = v->effectColor;
+    }
+    if (e.spread) {
+        if (animated(1)) e.spread->radius = f[1];
+        if (animated(2)) e.spread->strength = f[2];
+    }
+    if (e.deform) {
+        if (animated(3)) e.deform->amplitude = f[3];
+        if (animated(4)) e.deform->phase = f[4];
+    }
+    if (e.backdrop && animated(5)) e.backdrop->radius = f[5];
+    if (e.shader)
+        for (std::size_t i = 0; i < detail::kShaderParams; ++i)
+            if (animated(detail::kShaderParamField + i)) e.shader->params[i] = f[detail::kShaderParamField + i];
+    detail::sanitize(e);
+    return e;
+}
+
+std::uint64_t Widget::nextSerial() {
+    // Relaxed: only uniqueness matters, and Contexts may live on different threads.
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 float Widget::effectiveOpacity() const {
     float o = 1;
     for (const Widget* w = this; w; w = w->parent_) o *= w->opacity();
@@ -320,6 +367,10 @@ void Widget::clearStyleOverride(std::uint8_t field) {
 
 void Widget::clearAnimatedStyle() {
     for (std::uint8_t i = 0; i < detail::kStyleFields; ++i) clearStyleOverride(i);
+    if (visual_ && visual_->effectAnimated != 0) {
+        visual_->effectAnimated = 0;
+        if (drawn()) invalidatePaint();
+    }
 }
 
 }  // namespace wb

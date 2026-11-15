@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -82,17 +83,36 @@ std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 sdlGamepadButton);
 // the existing contents are loaded and drawn over.
 // A format ending in _SRGB is supported, but it blends in linear space: opaque colours match a
 // non-sRGB target, translucent ones do not (50% white over black reads 188, not 128).
+// `sceneTexture` (3c, optional) is what lies behind the window's WidgetBox content, the host's 3D
+// scene say, for backdrop blurs: a texture on the renderer's device with
+// SDL_GPU_TEXTUREUSAGE_SAMPLER, the same size as the target (width x height), sampled 1:1 in window
+// pixels, premultiplied and sRGB-encoded in a non-sRGB format (like an external texture). A
+// backdrop's capture starts transparent (never the clear colour, which is not WidgetBox content),
+// then this texture, then the WidgetBox content drawn before the backdrop. Null: the capture holds
+// only WidgetBox content. If the host renders into it in the same command buffer, it does so before
+// Context::render().
 struct RenderTarget {
     SDL_GPUTexture* texture = nullptr;
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
     std::uint32_t width = 0, height = 0;
     bool clear = false;
     SDL_FColor clearColor{0, 0, 0, 0};
+    SDL_GPUTexture* sceneTexture = nullptr;
 };
 
 struct RendererOptions {
     bool debug = false;
     const char* driver = nullptr;
+};
+
+// A custom effect shader (3c) for Renderer::registerShader: a fragment shader written against
+// include/widgetbox/shaders/custom_effect.glsl, compiled by the developer to each format. The
+// renderer uses the format its device takes (SPIR-V, else DXIL, else MSL, as for its built-in
+// shaders); only that one needs bytes. MSL is source text (no NUL needed) with the entry point
+// `mslEntry`; SPIR-V and DXIL use "main". The bytes are copied.
+struct CustomShaderDesc {
+    std::span<const std::byte> spirv, msl, dxil;
+    const char* mslEntry = "main0";
 };
 
 // SDL_GPU renderer. Vertex colours and RGBA8 textures follow the alpha contract in backend.hpp;
@@ -101,7 +121,9 @@ struct RendererOptions {
 // Borrowing mode (createBorrowing): the host owns the device, the command buffer and the frame.
 // Per frame the host calls beginFrame(cmd) and setTarget() for each window to draw, then
 // Context::render(), which calls render(). render() records one copy pass (texture uploads and
-// geometry) and one render pass per targeted window into `cmd`; it never acquires a swapchain
+// geometry), then per targeted window its offscreen effect passes (3c: layers, spreads and
+// backdrop captures, each a render pass of its own into a pooled texture) and one render pass
+// into its target, all into `cmd`; it never acquires a swapchain
 // texture or submits. No pass may be open on `cmd` when render() runs. Afterwards the command
 // buffer and the targets are forgotten, so every frame needs a new beginFrame() and setTarget().
 // render() without beginFrame() records nothing and drops the targets, but keeps the texture
@@ -117,8 +139,9 @@ struct RendererOptions {
 // SDL_CreateGPUTexture. On Vulkan that submits an internal command buffer and can defragment
 // memory that textures referenced by `cmd` use, so no texture may be created while `cmd` is open.
 // prepareFrame() paints every window, which runs the font provider's beginFrame() (atlas
-// eviction) and creates every texture the frame needs, before `cmd` exists; render() after it
-// paints nothing and creates no texture. A prepared frame is discarded, and render() then paints
+// eviction) and creates every texture the frame needs, before `cmd` exists, the offscreen layer
+// textures included (prepareFrame(), sized by each window's pixel size); render() after it paints
+// nothing and creates no texture. A prepared frame is discarded, and render() then paints
 // with `cmd` open, by anything that changes the frame between the two calls: Context::update(),
 // creating or destroying a window, Window::resize() or setDpiScale(), setUserScale(), setTheme(),
 // setFontProvider(), suspend() or deviceLost() (see Context::prepareFrame). Hosts make those calls
@@ -128,7 +151,9 @@ struct RendererOptions {
 // texture created while `cmd` is open is still created, so the frame draws, but the renderer
 // logs one SDL_LOG_CATEGORY_GPU message naming Context::prepareFrame(), once per renderer. It is
 // logged with SDL_LogError, so SDL shows it under its default log priorities. render() itself (the
-// recording) creates only buffers, transfer buffers and pipelines, which never submit.
+// recording) creates only buffers, transfer buffers and pipelines, which never submit, and offscreen
+// layer textures only for a frame prepareFrame() did not see (or a target whose size differs from
+// the window's pixel size), counted in Stats::layerTexturesCreated.
 // Owning mode is not affected: it acquires its command buffer only inside render(), after painting.
 //
 // Owning mode (createOwning): the renderer creates the SDL_GPUDevice and owns the whole frame.
@@ -137,8 +162,11 @@ struct RendererOptions {
 // texture, such as a minimized window, skips that window), clears it to opaque black, records the
 // frame and submits (also when no window was acquired, so queued uploads still land). Presentation
 // is SDR with VSYNC through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
-// Textures are created when Context calls createTexture(), before render(); render() itself never
-// creates a texture between acquiring the command buffer and submitting it, because on Vulkan
+// Textures are created when Context calls createTexture(), before render(), and the offscreen
+// layer textures at the start of render(), before it acquires; render() itself never creates a
+// texture between acquiring the command buffer and submitting it (save a backdrop's capture
+// texture when the swapchain's size differs from the window's pixel size: counted growth in
+// Stats::layerTexturesCreated), because on Vulkan
 // SDL_CreateGPUTexture submits an internal command buffer that can trigger memory defragmentation.
 //
 // External textures: a host (an editor viewport, say) can render into its own SDL_GPUTexture
@@ -202,12 +230,14 @@ struct RendererOptions {
 //     "External textures" above).
 class Renderer final : public RendererBackend {
 public:
-    // Null (with SDL_SetError) if `device` is null or supports none of the embedded shader
-    // formats (SPIR-V, DXIL, MSL).
+    // Null (with SDL_SetError) if `device` is null, supports none of the embedded shader
+    // formats (SPIR-V, DXIL, MSL), or cannot render to and sample R16G16B16A16_FLOAT (the layer
+    // texture format, effects.md section 7).
     static std::unique_ptr<Renderer> createBorrowing(SDL_GPUDevice* device);
 
     // Creates its own device (debug layers if options.debug, a specific backend if options.driver).
-    // Null (with SDL_SetError) if no device can be created or it supports no embedded shader format.
+    // Null (with SDL_SetError) if no device can be created, it supports no embedded shader format,
+    // or it cannot render to and sample R16G16B16A16_FLOAT (the layer texture format).
     static std::unique_ptr<Renderer> createOwning(const RendererOptions& options = {});
 
     // Releases every GPU object the renderer created; never a borrowed device, targets or external
@@ -285,9 +315,57 @@ public:
     // SDL_SetError, leaving the renderer in the failed state.
     void injectRecreateFailure();
 
+    // Custom shaders (3c, custom_effect.glsl). registerShader registers `desc` under a new id
+    // from wb::detail::nextShaderId() and builds its pipelines at once: one for the offscreen
+    // layer format and one per target format the renderer has seen (setTarget, claimWindow);
+    // a format first seen later gets its pipeline with its built-in ones. Returns the id, or
+    // ShaderId::Invalid with the reason in *error (when given; also SDL_SetError) when the
+    // device's format has no bytes, the SPIR-V is not a fragment shader with an entry point
+    // "main", or SDL cannot create the shader or a pipeline. registerShaderAs registers under
+    // `id` (one another renderer returned, so both draw the same Effects::shader); Invalid, or an
+    // id already registered here, fails. An owning renderer keeps the bytes and registers its
+    // shaders again on recreateDevice (one that then fails is dropped). releaseShader forgets the
+    // id at once (later frames composite its layers plainly, as an unknown id does); SDL releases
+    // the GPU objects once the command buffers using them complete. Unknown ids are ignored.
+    // UI thread, outside render().
+    ShaderId registerShader(const CustomShaderDesc& desc, std::string* error = nullptr);
+    ShaderId registerShaderAs(ShaderId id, const CustomShaderDesc& desc, std::string* error = nullptr);
+    void releaseShader(ShaderId id);
+
+    // Effects (3c): counters since the device was created (recreateDevice starts them again from
+    // zero; the failed state reports zeros). Pipelines are created with the renderer (the
+    // R16G16B16A16_FLOAT layer format) and for each target format at setTarget(), claimWindow() and
+    // device re-creation, and for each custom shader at registerShader; render() creates them
+    // only for a format first seen there (a host that never calls setTarget for it).
+    struct Stats {
+        std::uint64_t pipelinesCreated = 0;
+        std::uint64_t layerPasses = 0;       // offscreen layer content passes
+        std::uint64_t layerCacheHits = 0;    // layer composites drawn from a cached texture, no pass
+        std::uint64_t blurPasses = 0;        // blur and dilate passes (spreads and backdrops)
+        std::uint64_t backdropCaptures = 0;  // backdrop capture passes
+        std::uint64_t layerTexturesCreated = 0;  // offscreen textures created for the pool
+        std::uint64_t layerTexturesLive = 0;     // offscreen textures alive now
+        std::uint64_t customShadersLive = 0;     // custom shaders registered now
+    };
+    Stats stats() const;
+    // For tests only: layers (and backdrop captures) wider or taller than `px` pixels degrade to
+    // plain content, as one whose texture cannot be created does. The default is kMaxLayerExtent.
+    void injectLayerExtentLimit(int px);
+    // For tests only: of the offscreen effect passes render() records from now on, the `n`
+    // after the next `after` behave as if SDL_BeginGPURenderPass failed (their layers draw as
+    // plain content). The device's current core only: recreateDevice clears it.
+    void injectEffectPassFailures(std::uint32_t n, std::uint32_t after = 0);
+    // For tests only: of the graphics pipelines the renderer creates from now on, the `n` after
+    // the next `after` fail as if SDL_CreateGPUGraphicsPipeline returned null. The device's
+    // current core only: recreateDevice clears it.
+    void injectPipelineFailures(std::uint32_t n, std::uint32_t after = 0);
+
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
     void destroyTexture(TextureId id) override;
+    // Creates the offscreen textures the frames' layers and backdrops need (pooled), so render()
+    // creates none while the host's command buffer is open. Called by Context::prepareFrame().
+    void prepareFrame(std::span<const FrameOutput> frames) override;
     void render(std::span<const FrameOutput> frames) override;
 
 private:
@@ -296,10 +374,16 @@ private:
         bool debug;
         std::string driver;
     };
+    // A registered custom shader's bytes, for recreateDevice (owning mode).
+    struct StoredShader {
+        std::vector<std::byte> spirv, msl, dxil;
+        std::string mslEntry;
+    };
 
     Renderer(std::unique_ptr<detail::GpuCore> core, bool owning);
 
     void renderOwning(std::span<const FrameOutput> frames);
+    const RenderTarget* targetFor(WindowId id) const;
     void releaseDevice();
     bool createDevice();
 
@@ -312,8 +396,12 @@ private:
     bool injectedRecreateFailure_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     bool warnedLateTexture_ = false;  // the frame-order message is logged once
-    std::map<WindowId, RenderTarget> targets_;
+    int extentLimit_ = kMaxLayerExtent;  // injectLayerExtentLimit, kept across device re-creation
+    // This frame's targets (borrowing: setTarget; owning: the acquired swapchain textures),
+    // cleared after each render() and kept at capacity, so a frame allocates nothing.
+    std::vector<std::pair<WindowId, RenderTarget>> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
+    std::map<ShaderId, StoredShader> shaders_;  // registered custom shaders (owning mode)
     std::atomic<bool> paused_{false};
 };
 

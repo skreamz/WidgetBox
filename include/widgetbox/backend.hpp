@@ -79,6 +79,15 @@ struct PlatformCapabilities {
 //   guaranteed to match a non-sRGB target there; translucent pixels differ.
 // - Effect::Shadow is evaluated in the shadow's own frame, from each vertex's `uv` and
 //   DrawCmd::shadowRect's size, never from vertex positions (see DrawCmd in draw.hpp).
+// - Layers (3c, draw.hpp): a layer's content commands are contiguous and come before its
+//   Effect::Layer command, which belongs to the parent layer (DrawCmd::layer is the DrawLayer's
+//   parent); nested layers nest their ranges. Drawing every command except Effect::Layer and
+//   Effect::Backdrop in order is the plain content, so a backend that knows no layers skips those
+//   two kinds and draws the rest as before. A backend that composites layers renders each
+//   layer's content into a texture of exactly DrawLayer::rect (window pixels). The GPU renderers
+//   use R16G16B16A16 float layer textures holding premultiplied, sRGB-encoded colour, so a layer
+//   composited 1:1 matches the plain drawing within 1 per channel (8-bit layers round stacked
+//   translucent content twice). A backdrop's capture starts transparent.
 //
 // R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
 // are R8. RGBA8 pixel data is straight alpha.
@@ -110,6 +119,10 @@ public:
     virtual void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels) = 0;
     virtual void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels) = 0;
     virtual void destroyTexture(TextureId) = 0;
+    // Context::prepareFrame() calls it after painting, with the frame render() will draw (the draw
+    // lists are valid only during the call): a renderer may create what the frame needs (offscreen
+    // layer textures, 3c) before the host acquires its command buffer. The default does nothing.
+    virtual void prepareFrame(std::span<const FrameOutput>) {}
     virtual void render(std::span<const FrameOutput>) = 0;
 };
 

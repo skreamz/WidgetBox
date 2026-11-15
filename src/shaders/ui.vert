@@ -11,12 +11,14 @@ layout(location = 1) out vec4 vColor;
 layout(location = 2) out vec2 vPos;   // physical px (ui.frag no longer reads it: shadows use vUv)
 
 layout(set = 1, binding = 0) uniform VertexUniforms {
-    vec4 viewport; // xy: target size in px
+    vec4 viewport; // xy: target size in px; zw: the target's origin in inPos's pixel space (an
+                   // offscreen layer's or capture's window-pixel origin; 0 for a window)
 };
 
 void main() {
     vUv = inUv;
     vColor = inColor;
     vPos = inPos;
-    gl_Position = vec4(inPos.x / viewport.x * 2.0 - 1.0, 1.0 - inPos.y / viewport.y * 2.0, 0.0, 1.0);
+    vec2 p = inPos - viewport.zw;
+    gl_Position = vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
 }

@@ -155,11 +155,14 @@ void RendererState::writeUniformSet(const DescriptorRef& ref, VkBuffer buffer, V
   dfn.vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
 }
 
-bool RendererState::createTexture(const TextureDesc& desc, GpuTexture& out) {
+bool RendererState::createTexture(const TextureDesc& desc, GpuTexture& out, VkImageUsageFlags usage,
+                                  VkFormat formatOverride) {
   out = {};
   out.desc = desc;
   const VkDevice d = device();
-  const VkFormat format = desc.format == PixelFormat::R8 ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+  const VkFormat format = formatOverride != VK_FORMAT_UNDEFINED ? formatOverride
+                          : desc.format == PixelFormat::R8   ? VK_FORMAT_R8_UNORM
+                                                              : VK_FORMAT_R8G8B8A8_UNORM;
   VkImageCreateInfo ii{};
   ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   ii.imageType = VK_IMAGE_TYPE_2D;
@@ -169,7 +172,7 @@ bool RendererState::createTexture(const TextureDesc& desc, GpuTexture& out) {
   ii.arrayLayers = 1;
   ii.samples = VK_SAMPLE_COUNT_1_BIT;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ii.usage = usage;
   ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   if (dfn.vkCreateImage(d, &ii, allocator(), &out.image) != VK_SUCCESS) {
@@ -281,6 +284,8 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
     entry.pixels = staged;
     slot.journal.push_back(entry);
   };
+  // A cached layer that sampled the id must render again (planEffects compares the generation).
+  ++textureGeneration;
   switch (op.kind) {
     case TextureOp::Create: {
       if (const auto it = textures.find(op.id); it != textures.end()) release(it);

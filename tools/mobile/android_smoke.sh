@@ -13,18 +13,20 @@
 #
 #   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
-#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp) through tap, a swipe over
+#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): its glow probe (a pixel
+#           read back inside a glowing widget's halo, "effect-glow ok"), then tap, a swipe over
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
 #           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
 #           "WB_SMOKE ..." markers.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
-#           with a pixel probe, HOME (the swapchain and the surface go) and resume (a new surface,
+#           with a pixel probe and a glow probe (a pixel inside a glowing widget's halo,
+#           "effect-glow ok"), HOME (the swapchain and the surface go) and resume (a new surface,
 #           no texture created again, the probe), rotation (a swapchain recreation, then 60
 #           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
 #           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
-#           "WB_VK error" or "WB_VK validation" fails the run at once.
+#           "WB_VK effect-glow fail", "WB_VK error" or "WB_VK validation" fails the run at once.
 #
 # The system Back (the second Back in smoke mode, which the app does not handle; the only one in
 # vulkan mode) either finishes the activity
@@ -352,7 +354,7 @@ fi
 # --- vulkan ----------------------------------------------------------------------------------------
 if [[ $MODE == vulkan ]]; then
     # The marker texts are those of tests/mobile/vulkan_smoke_app.cpp.
-    VK_FAIL='WB_VK (unavailable|probe=fail|error|validation)'
+    VK_FAIL='WB_VK (unavailable|probe=fail|effect-glow fail|error|validation)'
 
     # vk_wait <regex> <n> <seconds>: waits until the log holds at least n matching lines; a
     # failure line from the app ends the run at once.
@@ -383,6 +385,8 @@ if [[ $MODE == vulkan ]]; then
     # 1. The first frame, presented and probed.
     adbx shell am start -n "$ACTIVITY"
     vk_wait 'WB_VK first-frame probe=ok' 1 "$MARKER_TIMEOUT"
+    # The glow widget's halo, read back from the same first frame (3c effects on the device).
+    vk_wait 'WB_VK effect-glow ok' 1 "$MARKER_TIMEOUT"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
     # 2. HOME: the swapchain and the surface are gone.
@@ -458,6 +462,11 @@ adbx shell am start -n "$ACTIVITY" --es wb_args "--wb-smoke-continuous"
 
 # 1. Frames.
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+# 1a. The glow widget's halo, drawn again offscreen on the app's GPU device and read back (3c
+#     effects on the device). A failed probe logs "WB_SMOKE effect-glow fail ...".
+wait_for 'WB_SMOKE effect-glow (ok|fail)' "$MARKER_TIMEOUT"
+line=$(logs | grep -E 'WB_SMOKE effect-glow (ok|fail)' | tail -n 1)
+grep -qE 'WB_SMOKE effect-glow ok' <<<"$line" || { dump_app_log; die "the glow probe failed: $line"; }
 # Taps and keys go to the focused window: make sure that is the app.
 wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 

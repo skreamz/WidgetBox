@@ -500,6 +500,34 @@ Release notes (source changes for code written against Layer 2f-2):
 - New public headers `transform.hpp`, `easing.hpp`, `animation.hpp` and `hud.hpp`, all included by `<widgetbox/widgetbox.hpp>`. No enumerator is named `None` (X11 defines it): `Ease::Linear`, `AnimFill::Hold`, `Transition::Immediate`.
 - The built-in themes, and the theme switcher's `widgets.wbtheme`, gained the `ValueBar` rules (track, `fill`, `lag`, `gain`). The built-in themes define no animations or triggers.
 
+### Layer 3c: layers and effects
+
+Any widget subtree can render into an offscreen layer and be composited back with an effect, set from code or a theme file and animated like any style value. The [effects guide](docs/guides/effects.md) covers it all.
+
+- **Built-in effects** (`<widgetbox/effects.hpp>`, `Widget::setEffects`): glow, outline and a drop shadow from the content's shape; tint, desaturate, dissolve and a shine sweep; the mesh deformations wobble, ripple and scale pulse; true group opacity (`isolate`); and a backdrop blur of what lies behind a widget, the host's 3D scene included.
+- **Custom shaders**: your own fragment shader against the documented ABI in `<widgetbox/shaders/custom_effect.glsl>`, registered on each renderer (`registerShader`), with 16 animatable parameters and two textures; theme files name them (`shader: crackle 1 0.5`).
+- **Theme files and animation**: `glow: $primary 8`, `dissolve: 0 #ff8000`, `backdrop-blur: 12`, and keyframes such as `effect-amount` and `shader-param-1`; the builder has `effectAmount`, `spreadRadius`, `deformAmplitude` and `shaderParam`.
+- **The same on both renderers, crisp, reused**: layers are draw data planned by one GPU-free planner and drawn by `wb::sdl3` and `wb::vulkan` with the same shaders (within 1 per channel of each other for layers). Layers are rendered at the pixel size they are shown at, in 16-bit float, and match the plain drawing within 1 where nothing translucent overlaps; a layer is rendered again only when its content changes; no pipeline is created inside a frame; a steady frame allocates nothing. A renderer or frame that cannot draw an effect draws the plain content.
+
+```cpp
+card.setEffects(wb::Effects{.spread = wb::SpreadEffect{.color = {120, 200, 255, 255}, .radius = 10}});
+wb::animate(card).duration(1.5f).spreadRadius(4, 16).repeat(-1).yoyo();
+```
+
+```wbtheme
+Panel.glass { backdrop-blur: 12 alpha(black, 20%); radius: 14 }
+Button:hover { glow: $primary 10; shine: alpha(white, 60%) 30 24 0.8 }
+```
+
+The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_effects_gallery_smoke`, headless, and `example_effects_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a pixel of a glow's halo on the device.
+
+Release notes (source changes for code written against Layer 3b):
+
+- New public header `effects.hpp` (in the umbrella), and `texture_id.hpp`, which now holds `TextureId`. `Style` gained `effects`; `StylePatch` gained `spread`, `colorEffect`, `deform`, `backdrop`, `shader`, `isolate`, `clearEffects` and the per-slot `clearSpread`, `clearColorEffect`, `clearDeform`, `clearBackdrop` and `clearShader`. `Widget` gained `setEffects`, `effects`, `serial` and `isTicking`. `AnimProperty` gained `EffectAmount` (13) to `EffectColor` (20).
+- **Draw data:** `Effect` gained `Layer` and `Backdrop`, `DrawCmd` gained `layer` and `ref`, and `DrawList` gained `layers`. A custom `RendererBackend` that does not composite layers must skip the two new kinds; drawing the rest in order is the plain content. Lists without effects are unchanged.
+- `RendererBackend` gained a defaulted virtual `prepareFrame(frames)`, called by `Context::prepareFrame` before the host's command buffer is open. `Painter` gained `beginLayer`, `endLayer` and `backdrop`; inside a layer, `Painter::opacity()` is relative to the layer.
+- `Context` gained `registerShaderName` and `shaderByName`; `ThemeParseOptions` gained `resolveShader` (`ThemeFile` fills it). `wb::sdl3`: `RenderTarget::sceneTexture`, `CustomShaderDesc`, `registerShader`, `registerShaderAs`, `releaseShader`, `stats()` and `injectLayerExtentLimit`. `wb::vulkan`: `PrepareInfo` and `SceneImage` (a 4-argument `prepare`), `registerShader`, `registerShaderAs`, `releaseShader`, and the effect counters in `Stats`. Both renderers now need a device that renders to and samples `R16G16B16A16` float.
+
 ## Theming
 
 Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:

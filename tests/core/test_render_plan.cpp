@@ -134,6 +134,17 @@ TEST_CASE("planDraws skips empty, clipped-away and out-of-range commands") {
   CHECK(plan(l, 64, 64, OutputMode::Encoded).size() == 1);
 }
 
+TEST_CASE("each planned draw names the command it was planned from") {
+  DrawCmd away = cmd(Effect::Solid, TextureId::Invalid, 6);
+  away.clip = {100, 100, 10, 10};
+  const DrawList l = listOf({cmd(Effect::Solid, TextureId::Invalid, 0, 0), cmd(Effect::Solid, TextureId::Invalid, 0),
+                             away, cmd(Effect::Textured, TextureId{3}, 12)});
+  const auto out = plan(l, 64, 64, OutputMode::Encoded);
+  REQUIRE(out.size() == 2);
+  CHECK(out[0].command == 1);
+  CHECK(out[1].command == 3);
+}
+
 TEST_CASE("planDraws clamps a negative or NaN blur to sigma 0") {
   DrawCmd neg = cmd(Effect::Shadow, TextureId::Invalid);
   neg.shadowRect = {1, 1, 2, 2};
@@ -200,4 +211,61 @@ TEST_CASE("the uniform block is 48 bytes with the scale in params.z") {
   static_assert(sizeof(FragmentUniforms) == 48);
   CHECK(offsetof(FragmentUniforms, params) == 16);
   CHECK(offsetof(FragmentUniforms, mode) == 32);
+}
+
+TEST_CASE("planDraws without effects skips composites and with effects emits them in order") {
+  DrawCmd content = cmd(Effect::Solid, TextureId::Invalid, 0, 6);
+  content.layer = 1;
+  DrawCmd layer = cmd(Effect::Layer, TextureId::Invalid, 6, 6);
+  layer.ref = 1;
+  DrawCmd backdrop = cmd(Effect::Backdrop, TextureId::Invalid, 18, 6);
+  backdrop.ref = 2;
+  DrawCmd dangling = cmd(Effect::Layer, TextureId::Invalid, 24, 6);
+  dangling.ref = 3;  // names no entry
+  DrawCmd unset = cmd(Effect::Backdrop, TextureId::Invalid, 24, 6);  // ref 0
+  DrawList l = listOf({content, layer, cmd(Effect::Solid, TextureId::Invalid, 12, 6), backdrop, dangling, unset});
+  l.layers.resize(2);
+  l.layers[1].fx.backdrop.radius = 4;
+  l.layers[1].fx.backdropRect = {10, 10, 20, 20};
+
+  std::vector<PlannedDraw> out;
+  planDraws(l, 64, 64, OutputMode::Linear, 1.f, formats, out);
+  REQUIRE(out.size() == 2);
+  CHECK(out[0].uniforms.mode == static_cast<std::int32_t>(FragMode::Solid));
+  CHECK(out[0].owner == 1);
+  CHECK(out[1].indexOffset == 12);
+  CHECK(out[1].owner == 0);
+
+  planDraws(l, 64, 64, OutputMode::Linear, 1.f, formats, out, true);
+  REQUIRE(out.size() == 4);
+  CHECK(out[0].indexOffset == 0);
+  CHECK(out[1].uniforms.mode == static_cast<std::int32_t>(FragMode::Layer));
+  CHECK(out[1].layer == 0);
+  CHECK(out[1].owner == 0);
+  CHECK(out[1].indexOffset == 6);
+  CHECK(out[1].texture == TextureId::Invalid);
+  CHECK(out[1].uniforms.output == 1);
+  CHECK(out[2].indexOffset == 12);
+  CHECK(out[2].layer == 0);
+  CHECK(out[3].uniforms.mode == static_cast<std::int32_t>(FragMode::Backdrop));
+  CHECK(out[3].layer == 1);
+  CHECK(out[3].indexOffset == 18);
+  CHECK(out[3].texture == TextureId::Invalid);
+}
+
+TEST_CASE("planDraws with effects skips a composite whose entry is of the other kind") {
+  DrawCmd backdrop = cmd(Effect::Backdrop, TextureId::Invalid, 0, 6);
+  backdrop.ref = 1;  // a layer entry: empty backdropRect
+  DrawCmd layer = cmd(Effect::Layer, TextureId::Invalid, 6, 6);
+  layer.ref = 2;  // a backdrop entry
+  DrawCmd good = cmd(Effect::Backdrop, TextureId::Invalid, 12, 6);
+  good.ref = 2;
+  DrawList l = listOf({backdrop, layer, good});
+  l.layers.resize(2);
+  l.layers[1].fx.backdropRect = {10, 10, 20, 20};
+  std::vector<PlannedDraw> out;
+  planDraws(l, 64, 64, OutputMode::Encoded, 1.f, formats, out, true);
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].indexOffset == 12);
+  CHECK(out[0].layer == 1);
 }

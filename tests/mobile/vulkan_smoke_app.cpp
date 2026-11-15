@@ -5,6 +5,7 @@
 // the desktop). The marker texts are an interface: keep them in step with the script.
 //
 //   WB_VK first-frame probe=ok
+//   WB_VK effect-glow ok pixel=<r>,<g>,<b>,<a>
 //   WB_VK lifecycle=background surface-lost
 //   WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok
 //   WB_VK swapchain-recreated extent=<w>x<h>
@@ -17,6 +18,12 @@
 // Renderer::renderToImage into an image of the window's pixel size, and one pixel at the panel's
 // centre is read back: probe=ok when it is (255, 0, 0, 255) within 1. A failed probe logs
 // "WB_VK probe=fail ..." and the app exits with 1.
+//
+// Effects (3c): beside them a blue 16 x 16 box with a green glow (radius 6, strength 2) and a
+// teal one that wobbles. The first frame's probe also reads a pixel 2 layout units right of the
+// glowing box, inside its halo: "effect-glow ok" when green is lit there (at least 24 above red
+// and blue) but below full (at most 250), so the layer, its blur passes and the composite ran on
+// the device. Otherwise "WB_VK effect-glow fail ..." and the app exits with 1.
 //
 // Lifecycle (decisions "Android lifecycle"), in an SDL event watch on the thread that owns the
 // Context and the device (SDL raises the Android lifecycle events there, from its event pump):
@@ -47,6 +54,7 @@
 // (SDL_SendAndroidBackButton).
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -54,12 +62,14 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include <widgetbox/effects.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/main.hpp>
 #include <widgetbox/painter.hpp>
@@ -85,6 +95,7 @@ constexpr VkFormat kProbeFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr int kProbeEvery = 30;
 constexpr int kSteadyFrames = 60;
 constexpr std::uint64_t kSelftestIterationLimit = 1200;
+constexpr std::size_t kMaxProbePoints = 2;
 
 // "unavailable": the environment has no usable Vulkan (exit 77), as opposed to a failure (1).
 struct Unavailable : std::runtime_error {
@@ -123,6 +134,25 @@ public:
 protected:
     void paintContent(wb::Painter& p) override { p.fillRect(bounds(), wb::Color{255, 0, 0, 255}); }
 };
+
+// A solid 16 x 16 box, drawn through the effect layer set on it (glow or wobble).
+class EffectBox : public wb::Widget {
+public:
+    explicit EffectBox(wb::Color c) : color_(c) { layout().minSize = layout().maxSize = wb::Size{16, 16}; }
+    wb::Size measure(wb::Size) override { return {16, 16}; }
+
+protected:
+    void paintContent(wb::Painter& p) override { p.fillRect(bounds(), color_); }
+
+private:
+    wb::Color color_;
+};
+
+// The glow probe's verdict on the pixel in the halo: green lit, but below full.
+bool haloLit(const std::array<std::uint8_t, 4>& px) {
+    const int g = px[1];
+    return g >= int{px[0]} + 24 && g >= int{px[2]} + 24 && g <= 250;
+}
 
 // The device commands the probe uses, resolved through the loader SDL loaded.
 #define WB_VK_SMOKE_DEVICE_FNS(X)    \
@@ -188,7 +218,7 @@ public:
 
         VkBufferCreateInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bi.size = 4;
+        bi.size = 4 * kMaxProbePoints;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         check(vkCreateBuffer(device_, &bi, nullptr, &buffer_), "vkCreateBuffer");
@@ -208,9 +238,11 @@ public:
     Probe(const Probe&) = delete;
     Probe& operator=(const Probe&) = delete;
 
-    // The pixel at (x, y) of `window` in `frame` drawn into a cleared (black) image of `extent`.
-    std::array<std::uint8_t, 4> read(Presenter& presenter, Frame& frame, wb::WindowId window, VkExtent2D extent,
-                                     std::uint32_t x, std::uint32_t y) {
+    // The pixels at `points` (at most kMaxProbePoints) of `window` in `frame`, drawn once into a
+    // cleared (black) image of `extent`.
+    std::vector<std::array<std::uint8_t, 4>> read(Presenter& presenter, Frame& frame, wb::WindowId window,
+                                                  VkExtent2D extent, std::span<const VkOffset2D> points) {
+        if (points.empty() || points.size() > kMaxProbePoints) throw std::runtime_error("probe: bad point count");
         presenter.waitIdle();
         if (extent.width != extent_.width || extent.height != extent_.height) makeImage(extent);
         check(vkResetCommandPool(device_, pool_, 0), "vkResetCommandPool");
@@ -218,7 +250,8 @@ public:
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check(vkBeginCommandBuffer(cmd_, &begin), "vkBeginCommandBuffer");
-        // The Presenter prepared this frame already: prepare records nothing again.
+        // The Presenter prepared this frame already: prepare records no texture work again, only the
+        // frame's effect passes (cheap when layers are cached).
         if (!renderer_.prepare(frame, cmd_, 0)) throw std::runtime_error("probe: prepare failed");
         wb::vulkan::ImageTarget t;
         t.target = target_;
@@ -231,11 +264,16 @@ public:
         t.clearColor = VkClearColorValue{{0, 0, 0, 1}};
         t.slot = 0;
         if (!renderer_.renderToImage(frame, window, cmd_, t)) throw std::runtime_error("probe: renderToImage failed");
-        VkBufferImageCopy region{};
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageOffset = {static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), 0};
-        region.imageExtent = {1, 1, 1};
-        vkCmdCopyImageToBuffer(cmd_, image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer_, 1, &region);
+        std::array<VkBufferImageCopy, kMaxProbePoints> regions{};
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            VkBufferImageCopy& region = regions[i];
+            region.bufferOffset = 4 * i;
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageOffset = {points[i].x, points[i].y, 0};
+            region.imageExtent = {1, 1, 1};
+        }
+        vkCmdCopyImageToBuffer(cmd_, image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer_,
+                               static_cast<std::uint32_t>(points.size()), regions.data());
         VkBufferMemoryBarrier toHost{};
         toHost.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -255,7 +293,10 @@ public:
         check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         check(vkResetFences(device_, 1, &fence_), "vkResetFences");
         const auto* px = static_cast<const std::uint8_t*>(mapped_);
-        return {px[0], px[1], px[2], px[3]};
+        std::vector<std::array<std::uint8_t, 4>> out(points.size());
+        for (std::size_t i = 0; i < points.size(); ++i)
+            out[i] = {px[4 * i], px[4 * i + 1], px[4 * i + 2], px[4 * i + 3]};
+        return out;
     }
 
 private:
@@ -383,7 +424,9 @@ private:
     void enterForeground();
     void frame();
     void afterPresent(Status status, Frame& f);
-    bool probeOk(Frame& f, const char* what);
+    bool probeOk(Frame& f, const char* what, bool glow = false);
+    // Layout units -> pixels (userScale, then the window's pixels per platform unit).
+    VkOffset2D toPixels(wb::Vec2 p) const;
     void selftestStep();
     // The presenter's and the renderer's state, for a failure message.
     std::string describe(const Frame& f) const {
@@ -431,6 +474,7 @@ private:
     wb::Context ctx_;
     wb::Window* window_ = nullptr;
     RedPanel* panel_ = nullptr;
+    EffectBox* glowBox_ = nullptr;
     std::unique_ptr<Presenter> presenter_;
     std::unique_ptr<Probe> probe_;
     bool watching_ = false;
@@ -457,7 +501,7 @@ private:
     // --wb-vk-selftest progress.
     int selftestStage_ = 0;
     std::uint64_t iterations_ = 0;  // frame() calls
-    bool sawForeground_ = false, sawSteady_ = false;
+    bool sawForeground_ = false, sawSteady_ = false, sawGlow_ = false;
 };
 
 bool SDLCALL SmokeApp::eventWatch(void* userdata, SDL_Event* e) {
@@ -514,31 +558,58 @@ void SmokeApp::enterForeground() {
     awaitForeground_ = true;
 }
 
-bool SmokeApp::probeOk(Frame& f, const char* what) {
-    const wb::Rect b = panel_->bounds();
+VkOffset2D SmokeApp::toPixels(wb::Vec2 p) const {
+    const wb::Size size = window_->size();
+    const double kx = static_cast<double>(ctx_.userScale()) * pixelSize_.width / static_cast<double>(size.w);
+    const double ky = static_cast<double>(ctx_.userScale()) * pixelSize_.height / static_cast<double>(size.h);
+    const double x = std::floor(static_cast<double>(p.x) * kx), y = std::floor(static_cast<double>(p.y) * ky);
+    if (!(x >= 0 && y >= 0 && x < pixelSize_.width && y < pixelSize_.height)) return {-1, -1};
+    return {static_cast<std::int32_t>(x), static_cast<std::int32_t>(y)};
+}
+
+bool SmokeApp::probeOk(Frame& f, const char* what, bool glow) {
     const wb::Size size = window_->size();
     if (size.w <= 0 || size.h <= 0 || pixelSize_.width == 0 || pixelSize_.height == 0) {
         fail("probe: the window has no size");
         return false;
     }
-    // Layout units -> platform logical units (userScale) -> pixels.
-    const double kx = static_cast<double>(ctx_.userScale()) * pixelSize_.width / static_cast<double>(size.w);
-    const double ky = static_cast<double>(ctx_.userScale()) * pixelSize_.height / static_cast<double>(size.h);
-    const double cx = (static_cast<double>(b.x) + static_cast<double>(b.w) / 2) * kx;
-    const double cy = (static_cast<double>(b.y) + static_cast<double>(b.h) / 2) * ky;
-    if (cx < 0 || cy < 0 || cx >= pixelSize_.width || cy >= pixelSize_.height) {
-        fail("probe: the panel is outside the window");
-        return false;
+    // The panel's centre, and with `glow` a point 2 layout units right of the glowing box.
+    const wb::Rect b = panel_->bounds();
+    std::array<VkOffset2D, kMaxProbePoints> points{};
+    std::size_t n = 0;
+    points[n++] = toPixels({b.x + b.w / 2, b.y + b.h / 2});
+    if (glow) {
+        const wb::Rect g = glowBox_->bounds();
+        points[n++] = toPixels({g.x + g.w + 2, g.y + g.h / 2});
     }
-    const auto x = static_cast<std::uint32_t>(cx), y = static_cast<std::uint32_t>(cy);
-    const std::array<std::uint8_t, 4> px = probe_->read(*presenter_, f, window_->id(), pixelSize_, x, y);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (points[i].x < 0) {
+            fail(i == 0 ? "probe: the panel is outside the window" : "probe: the glow box is outside the window");
+            return false;
+        }
+    }
+    const std::vector<std::array<std::uint8_t, 4>> px =
+        probe_->read(*presenter_, f, window_->id(), pixelSize_, std::span<const VkOffset2D>(points.data(), n));
     const std::array<int, 4> want{255, 0, 0, 255};
     bool ok = true;
-    for (std::size_t i = 0; i < 4; ++i) ok = ok && std::abs(int{px[i]} - want[i]) <= 1;
+    for (std::size_t i = 0; i < 4; ++i) ok = ok && std::abs(int{px[0][i]} - want[i]) <= 1;
     if (!ok) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_VK probe=fail (%s) pixel=%d,%d,%d,%d at %u,%u of %ux%u", what,
-                     px[0], px[1], px[2], px[3], x, y, pixelSize_.width, pixelSize_.height);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_VK probe=fail (%s) pixel=%d,%d,%d,%d at %d,%d of %ux%u", what,
+                     px[0][0], px[0][1], px[0][2], px[0][3], points[0].x, points[0].y, pixelSize_.width,
+                     pixelSize_.height);
         failed_ = true;
+    }
+    if (glow) {
+        const std::array<std::uint8_t, 4>& halo = px[1];
+        if (haloLit(halo)) {
+            sawGlow_ = true;
+            WB_VK_LOG("effect-glow ok pixel=%d,%d,%d,%d", halo[0], halo[1], halo[2], halo[3]);
+        } else {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_VK effect-glow fail pixel=%d,%d,%d,%d at %d,%d of %ux%u",
+                         halo[0], halo[1], halo[2], halo[3], points[1].x, points[1].y, pixelSize_.width,
+                         pixelSize_.height);
+            failed_ = true;
+        }
     }
     return ok;
 }
@@ -581,7 +652,8 @@ void SmokeApp::afterPresent(Status status, Frame& f) {
 
     if (!loggedFirstFrame_) {
         loggedFirstFrame_ = true;
-        WB_VK_LOG("first-frame probe=%s", probeOk(f, "first frame") ? "ok" : "fail");
+        // The first frame was prepared with slot 0, the probe's: its effect layers composite.
+        WB_VK_LOG("first-frame probe=%s", probeOk(f, "first frame", true) ? "ok" : "fail");
     } else if (awaitForeground_) {
         awaitForeground_ = false;
         const std::uint64_t created = renderer_->stats().imagesCreated - imagesAtBackground_;
@@ -754,6 +826,14 @@ int SmokeApp::run() {
     }
     const wb::TextureId texture = ctx_.createTexture({8, 8, wb::PixelFormat::RGBA8}, green);
     row.add<wb::Image>(texture, wb::Size{40, 40}).setFit(wb::ImageFit::Fill);
+    // The effect widgets (3c): a glowing box the first-frame probe reads beside, then a wobbling
+    // one, 16 apart so the glow's halo and the wobble stay clear of each other.
+    auto& effects = page.add<wb::Row>();
+    effects.setSpacing(16);
+    glowBox_ = &effects.add<EffectBox>(wb::Color{0, 0, 255, 255});
+    glowBox_->setEffects(wb::Effects{.spread = wb::SpreadEffect{.color = {0, 255, 0, 255}, .radius = 6, .strength = 2}});
+    effects.add<EffectBox>(wb::Color{0, 160, 160, 255})
+        .setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
 
     // 4. The Presenter on the device's surface.
     int pw = 0, ph = 0;
@@ -779,7 +859,8 @@ int SmokeApp::run() {
     if (presenter_) presenter_->waitIdle();
     validationMessages_ = device_->messageCount(wb::vulkan::MessageSeverity::Warning);
     if (validationMessages_ != 0) fail("Vulkan validation reported messages");
-    if (flags_.selftest && !(loggedFirstFrame_ && sawForeground_ && sawSteady_)) fail("selftest: markers missing");
+    if (flags_.selftest && !(loggedFirstFrame_ && sawGlow_ && sawForeground_ && sawSteady_))
+        fail("selftest: markers missing");
     return failed_ ? 1 : 0;
 }
 

@@ -22,8 +22,17 @@ struct Scissor {
 /// empty or any input is NaN.
 std::optional<Scissor> scissorFor(Rect clipPx, int targetW, int targetH);
 
-/// Matches `flags.x` in src/shaders/ui.frag.
-enum class FragMode : std::int32_t { Solid = 0, TextureRGBA = 1, TextureCoverage = 2, Sdf = 3, Shadow = 4 };
+/// Matches `flags.x` in src/shaders/ui.frag. Layer and Backdrop (3c) are not ui.frag modes: the
+/// renderer draws those composites with src/shaders/layer.frag and LayerUniforms.
+enum class FragMode : std::int32_t {
+    Solid = 0,
+    TextureRGBA = 1,
+    TextureCoverage = 2,
+    Sdf = 3,
+    Shadow = 4,
+    Layer = 5,
+    Backdrop = 6,
+};
 
 /// How the shader writes colour to the target. Matches `flags.y` in src/shaders/ui.frag.
 enum class OutputMode : std::int32_t {
@@ -40,11 +49,19 @@ struct FragmentUniforms {
 };
 static_assert(sizeof(FragmentUniforms) == 48);
 
+/// `owner` is the command's DrawCmd::layer (0: the window, otherwise DrawList::layers[owner - 1]):
+/// the pass that draws it. `layer` is, for a Layer or Backdrop composite, the index into
+/// DrawList::layers (DrawCmd::ref - 1), and 0 otherwise. A composite's `texture` is Invalid: the
+/// renderer binds the layer's own textures. `command` is the index of the DrawCmd it was planned
+/// from (a backdrop's capture replays draws by command index, detail::captureCommands).
 struct PlannedDraw {
     TextureId texture;
     Scissor scissor;
     std::uint32_t indexOffset, indexCount;
     FragmentUniforms uniforms;
+    std::uint16_t owner = 0;
+    std::uint16_t layer = 0;
+    std::uint32_t command = 0;
 };
 
 /// The built-in 1x1 white texture the renderers register under this id.
@@ -59,8 +76,12 @@ void premultiplyRgba8(std::span<std::byte> rgba);
 /// kWhiteTexture id draws the white texture. Every draw carries `output` and, in params[2],
 /// `sdrWhiteScale` (what SDR white maps to on a LinearScaled target; a non-finite or
 /// non-positive scale is 1).
+/// Layer and Backdrop commands are skipped unless `effects` is true (which draws the plain content,
+/// see DrawList). Then each emits a draw with mode FragMode::Layer or FragMode::Backdrop and the
+/// entry's index in PlannedDraw::layer; one whose `ref` names no entry, or an entry of the other
+/// kind (detail::isBackdrop), is skipped.
 void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output, float sdrWhiteScale,
                const std::function<std::optional<PixelFormat>(TextureId)>& formatOf,
-               std::vector<PlannedDraw>& out);
+               std::vector<PlannedDraw>& out, bool effects = false);
 
 }  // namespace wb::detail

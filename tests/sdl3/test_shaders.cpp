@@ -11,7 +11,8 @@ using wb::sdl3::detail::shaderBlob;
 using wb::sdl3::detail::ShaderStage;
 
 namespace {
-constexpr ShaderStage kStages[] = {ShaderStage::Vertex, ShaderStage::Fragment};
+constexpr ShaderStage kStages[] = {ShaderStage::Vertex, ShaderStage::Fragment, ShaderStage::LayerFragment,
+                                   ShaderStage::BlurFragment};
 
 std::string_view text(std::span<const std::uint8_t> code) {
   return {reinterpret_cast<const char*>(code.data()), code.size()};
@@ -64,13 +65,18 @@ TEST_CASE("MSL blobs are NUL-terminated source with main0") {
   }
 }
 
-TEST_CASE("vertex and fragment blobs differ in every format") {
+TEST_CASE("every stage's blob differs from every other's in every format") {
   for (auto f : {SDL_GPU_SHADERFORMAT_SPIRV, SDL_GPU_SHADERFORMAT_DXIL, SDL_GPU_SHADERFORMAT_MSL}) {
-    auto v = shaderBlob(ShaderStage::Vertex, f);
-    auto fr = shaderBlob(ShaderStage::Fragment, f);
-    REQUIRE(v);
-    REQUIRE(fr);
-    CHECK(text(v->code) != text(fr->code));
+    for (auto a : kStages) {
+      for (auto b : kStages) {
+        if (a == b) continue;
+        auto x = shaderBlob(a, f);
+        auto y = shaderBlob(b, f);
+        REQUIRE(x);
+        REQUIRE(y);
+        CHECK(text(x->code) != text(y->code));
+      }
+    }
   }
 }
 

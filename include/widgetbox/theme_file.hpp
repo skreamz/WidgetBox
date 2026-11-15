@@ -14,6 +14,7 @@
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/draw.hpp"
+#include "widgetbox/effects.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/image.hpp"
 #include "widgetbox/path.hpp"
@@ -64,6 +65,10 @@ struct ThemeParseOptions {
     FileReader read{};
     // Loads skin images. Empty: an image() is an error.
     ImageResolver resolveImage{};
+    // Resolves a `shader:` property's name to a custom shader (ThemeFile passes
+    // Context::shaderByName). ShaderId::Invalid, or no resolver, gives the Warning
+    // "unknown shader '<name>'" and the property is ignored.
+    std::function<ShaderId(std::string_view name)> resolveShader{};
     // Confines the files a theme names. When set, an @import, image() or @font path that,
     // joined and normalised (joinThemePath), is not inside this directory is the Error
     // "'<path>' is outside the theme root '<root>'" and is neither read nor resolved. The test
