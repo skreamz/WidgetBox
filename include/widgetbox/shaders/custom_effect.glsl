@@ -5,7 +5,7 @@
 //   #version 450
 //   #extension GL_GOOGLE_include_directive : require
 //   #include <widgetbox/shaders/custom_effect.glsl>
-//   void main() { outColor = texture(wbLayer, uv) * color; }
+//   void main() { outColor = wbOutput(texture(wbLayer, uv)) * color.a; }
 //
 // and compile it yourself, with the include directory of the installed headers, to the formats
 // your renderer needs, as tools/compile_shaders.cmake does for the built-in shaders:
@@ -18,27 +18,42 @@
 // shader is WidgetBox's own (ui.vert), drawing the composite's quad, or its displaced mesh when a
 // DeformEffect is set alongside.
 //
+// A custom shader is drawn only for a layer composite (never a backdrop) and only on a renderer
+// it is registered with: an id the renderer does not know composites as layer.frag would. It
+// replaces the built-in composite: the layer's spread and colour effects are not drawn.
+//
 // Inputs (ui.vert's outputs):
-//   uv     0..1 across the layer texture (on a deformed mesh, the undeformed grid's coordinates)
+//   uv     0..1 across the layer texture (on a deformed mesh, the undeformed grid's coordinates);
+//          linear filtering at uv on an undeformed composite lands on texel centres, so the
+//          layer is reproduced exactly
 //   color  the vertex colour: white, its alpha the composite's opacity (straight alpha). The
-//          composite's opacity is applied only by multiplying by it.
+//          pipeline applies no opacity: the composite's opacity is applied only by the shader
+//          multiplying by color.a (as layer.frag does)
 //   wbPos  the vertex position in window pixels (interpolated)
 // Output:
-//   outColor  premultiplied colour, blended with ONE, ONE_MINUS_SRC_ALPHA.
+//   outColor  premultiplied colour in the target's output mode, blended with ONE,
+//             ONE_MINUS_SRC_ALPHA. Pass the premultiplied, sRGB-encoded result through
+//             wbOutput() before writing it (then multiply by color.a): the target may be
+//             _SRGB (linear output) or float (linear times the SDR white scale), and inside an
+//             enclosing layer it is encoded.
 // Textures (set 2; linear filtering, clamp to edge):
-//   binding 0  wbLayer     the layer: premultiplied, sRGB-encoded colour
-//   binding 1  wbTexture0  CustomShader::textures[0] (premultiplied; white when Invalid)
+//   binding 0  wbLayer     the layer: premultiplied, sRGB-encoded colour (half floats)
+//   binding 1  wbTexture0  CustomShader::textures[0] as stored (RGBA8 textures premultiplied on
+//                          upload; R8 ones in .r); white when Invalid or not on the renderer
 //   binding 2  wbTexture1  CustomShader::textures[1]
-// Uniforms (set 3, binding 0, std140): the block `wb`, wb::detail::CustomUniforms.
-//   wb.rect       the composite's rect x0, y0, x1, y1 in window pixels
-//   wb.layerRect  the layer texture's rect x0, y0, x1, y1 in window pixels
-//   wb.time       Context::time() at paint, in seconds
-//   wb.opacity    the composite's opacity (already in `color`: informational)
-//   wb.scale      the raster scale (physical pixels per logical pixel)
-//   wb.state      the widget's state bits (0 in ABI 1)
-//   wb.params     CustomShader::params as four vec4: params[i] is wb.params[i / 4][i % 4], or
-//                 wbParam(i)
-//   wb.version    the ABI version, 1
+// Uniforms (set 3, binding 0, std140): the block `wb`, wb::detail::CustomUniforms, whose member
+// names it shares (C++ `output` is `outputMode` here: `output` is reserved in GLSL).
+//   wb.rect           the composite's rect x0, y0, x1, y1 in window pixels (= layerRect in ABI 1)
+//   wb.layerRect      the layer texture's rect x0, y0, x1, y1 in window pixels
+//   wb.time           Context::time() at paint, in seconds
+//   wb.opacity        the composite's opacity (already in `color`: informational)
+//   wb.scale          the raster scale (physical pixels per logical pixel)
+//   wb.state          the widget's state bits (0 in ABI 1)
+//   wb.params         CustomShader::params as four vec4: params[i] is wb.params[i / 4][i % 4], or
+//                     wbParam(i)
+//   wb.version        the ABI version, 1
+//   wb.outputMode     the target's output: 0 Encoded, 1 Linear, 2 LinearScaled (see wbOutput)
+//   wb.sdrWhiteScale  LinearScaled's SDR white scale
 // The pad members keep the block's size; do not use them.
 #ifndef WIDGETBOX_CUSTOM_EFFECT_GLSL
 #define WIDGETBOX_CUSTOM_EFFECT_GLSL
@@ -62,13 +77,29 @@ layout(set = 3, binding = 0, std140) uniform CustomUniforms {
     uint state;
     vec4 params[4];
     uint version;
-    uint pad0;
-    uint pad1;
-    uint pad2;
-    vec4 pad3[3];
+    uint outputMode;
+    float sdrWhiteScale;
+    uint pad;
+    vec4 pad2[3];
 } wb;
 
 // CustomShader::params[i], i in 0..15.
 float wbParam(int i) { return wb.params[i >> 2][i & 3]; }
+
+// The piecewise sRGB EOTF.
+vec3 wbToLinear(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+// A premultiplied, sRGB-encoded colour in the target's output mode, as ui.frag and layer.frag
+// convert theirs: Encoded as is; Linear and LinearScaled unpremultiply, convert sRGB -> linear
+// (LinearScaled times wb.sdrWhiteScale) and premultiply again.
+vec4 wbOutput(vec4 premultipliedEncoded) {
+    vec4 p = premultipliedEncoded;
+    if (wb.outputMode != 0u && p.a > 0.0) {
+        p.rgb = wbToLinear(min(p.rgb / p.a, vec3(1.0))) * (wb.outputMode == 2u ? wb.sdrWhiteScale : 1.0) * p.a;
+    }
+    return p;
+}
 
 #endif

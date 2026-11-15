@@ -68,6 +68,7 @@ std::uint16_t passFor(const WindowEffects& fx, const DrawList& list, std::uint16
 // records, and for a capture the backdrop entry it captures for.
 struct DrawContext {
   VkPipeline ui = VK_NULL_HANDLE, layer = VK_NULL_HANDLE;
+  const Target* target = nullptr;  // custom shaders' pipelines: the target's, or offscreen when null
   int x = 0, y = 0, w = 0, h = 0;
   const Reservation* uniforms = nullptr;
   VkDeviceSize stride = 0;
@@ -153,6 +154,12 @@ void RendererState::releaseEffects() {
 }
 
 VkDescriptorSet RendererState::layerSet(Slot& slot, VkImageView layer, VkImageView spread, VkImageView backdrop) {
+  constexpr VkImageLayout kRead = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  return compositeSet(slot, {layer, spread, backdrop}, {kRead, kRead, kRead});
+}
+
+VkDescriptorSet RendererState::compositeSet(Slot& slot, const std::array<VkImageView, 3>& views,
+                                            const std::array<VkImageLayout, 3>& layouts) {
   SlotEffects& e = slot.effects;
   if (e.layerSetsUsed == e.layerSets.size()) {
     const DescriptorRef ref = allocateSet(layerTextureLayout);
@@ -160,9 +167,9 @@ VkDescriptorSet RendererState::layerSet(Slot& slot, VkImageView layer, VkImageVi
     e.layerSets.push_back(ref);
   }
   const VkDescriptorSet set = e.layerSets[e.layerSetsUsed++].set;
-  const VkDescriptorImageInfo images[3]{{sampler, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                                        {sampler, spread, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                                        {sampler, backdrop, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+  const VkDescriptorImageInfo images[3]{{sampler, views[0], layouts[0]},
+                                        {sampler, views[1], layouts[1]},
+                                        {sampler, views[2], layouts[2]}};
   VkWriteDescriptorSet write{};
   write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   write.dstSet = set;
@@ -172,6 +179,15 @@ VkDescriptorSet RendererState::layerSet(Slot& slot, VkImageView layer, VkImageVi
   write.pImageInfo = images;
   dfn.vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
   return set;
+}
+
+std::pair<VkImageView, VkImageLayout> RendererState::sampledView(TextureId id) const {
+  if (id != TextureId::Invalid) {
+    if (const auto it = textures.find(id); it != textures.end())
+      return {it->second.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    if (const auto it = externals.find(id); it != externals.end()) return {it->second.view, it->second.layout};
+  }
+  return {fallbackWhite.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 }
 
 bool RendererState::reserveEffectSets(Slot& slot, std::size_t layerSets, std::size_t sceneSets) {
@@ -392,6 +408,32 @@ void drawRange(RendererState& s, Slot& slot, VkCommandBuffer cmd, const DrawCont
       const std::size_t i = d.layer;
       if (i >= n || (fx.flags[i] & kDegraded)) continue;
       const DrawLayer& l = list.layers[i];
+      // A registered custom shader replaces layer.frag (its record holds CustomUniforms).
+      if (const VkPipeline custom = s.customPipeline(ctx.target, l)) {
+        const VkImageView layerView = s.poolView(fx.images[i][0]);
+        if (!layerView) continue;
+        const auto [view0, layout0] = s.sampledView(l.fx.shaderTextures[0]);
+        const auto [view1, layout1] = s.sampledView(l.fx.shaderTextures[1]);
+        const VkDescriptorSet set = s.compositeSet(slot, {layerView, view0, view1},
+                                                   {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, layout0, layout1});
+        if (!set) continue;
+        if (bound != custom) {
+          f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, custom);
+          bound = custom;
+        }
+        // The frames in flight with this slot use the shader: a release waits for the slot.
+        if (const auto entry = s.customShaders.find(l.fx.shader); entry != s.customShaders.end())
+          entry->second.slotsUsed |= 1u << static_cast<std::uint32_t>(&slot - s.slots.data());
+        f.vkCmdSetScissor(cmd, 0, 1, &scissor);
+        const VkDescriptorSet sets[2]{set, u.fragmentSet.set};
+        f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layerPipelineLayout, 2, 2, sets, 1,
+                                  &fragmentOffset);
+        f.vkCmdDrawIndexed(cmd, d.indexCount, 1, d.indexOffset, 0, 0);
+        ++s.stats.drawCalls;
+        if (!ctx.capture && i < fx.plan.layerNeedsRender.size() && !fx.plan.layerNeedsRender[i])
+          ++s.stats.layerCacheHits;
+        continue;
+      }
       VkImageView views[3]{white, white, white};
       if (isBackdrop(l)) {
         views[2] = s.poolView(fx.images[i][2]);
@@ -518,6 +560,12 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
     }
     // A composite inside a layer pass or a capture: layer images hold encoded colour.
     const DrawLayer& l = list.layers[d.layer];
+    if (s.customPipeline(nullptr, l)) {
+      wb::detail::CustomUniforms cu;
+      wb::detail::customUniforms(l, OutputMode::Encoded, 1.f, cu);
+      std::memcpy(rec, &cu, sizeof cu);
+      continue;
+    }
     wb::detail::LayerUniforms lu;
     wb::detail::layerUniforms(l, OutputMode::Encoded, 1.f, lu);
     if (!isBackdrop(l) && (l.fx.spread == 0xff || slotRef(fx, list, d.layer, spreadResultSlot(l)) < 0))
@@ -761,6 +809,7 @@ void Renderer::Impl::recordEffectDraws(VkCommandBuffer cmd, const detail::Target
   detail::DrawContext ctx;
   ctx.ui = target.pipeline;
   ctx.layer = target.layerPipeline;
+  ctx.target = &target;
   ctx.w = staged.width;
   ctx.h = staged.height;
   ctx.uniforms = &staged.uniforms;

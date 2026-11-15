@@ -162,15 +162,15 @@ TEST_CASE("custom_effect.glsl declares CustomUniforms with the planner's offsets
   REQUIRE(f.wellFormed);
   CHECK(f.bindings == Bindings{{2u, 0u}, {2u, 1u}, {2u, 2u}, {3u, 0u}});
   CHECK(f.inputLocations == std::set<std::uint32_t>{0u, 1u, 2u});
-  // GLSL members: rect, layerRect, time, opacity, scale, state, vec4 params[4], version, three uint
-  // pads, vec4 pad2[3] (std140 arrays stride 16, so the C++ float arrays are vec4 arrays here).
-  const std::size_t pad = offsetof(CustomUniforms, pad);
+  // GLSL members: rect, layerRect, time, opacity, scale, state, vec4 params[4], version,
+  // outputMode (C++ `output`: a reserved word in GLSL), sdrWhiteScale, pad, vec4 pad2[3] (std140
+  // arrays stride 16, so the C++ float arrays are vec4 arrays here).
   const Offsets expected{offsetof(CustomUniforms, rect),    offsetof(CustomUniforms, layerRect),
                          offsetof(CustomUniforms, time),    offsetof(CustomUniforms, opacity),
                          offsetof(CustomUniforms, scale),   offsetof(CustomUniforms, state),
                          offsetof(CustomUniforms, params),  offsetof(CustomUniforms, version),
-                         pad,                               pad + 4,
-                         pad + 8,                           offsetof(CustomUniforms, pad2)};
+                         offsetof(CustomUniforms, output),  offsetof(CustomUniforms, sdrWhiteScale),
+                         offsetof(CustomUniforms, pad),     offsetof(CustomUniforms, pad2)};
   CHECK(f.blockOffsets.at({3u, 0u}) == expected);
   CHECK(offsetof(CustomUniforms, pad2) + 48 == sizeof(CustomUniforms));
 }

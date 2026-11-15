@@ -6,6 +6,7 @@
 // function tables and the one-Presenter flag). Render-thread state unless noted (decisions
 // "Snapshots and threads").
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <compare>
@@ -18,6 +19,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <vulkan/vulkan_core.h>
@@ -74,15 +76,16 @@ class ChildToken {
 };
 
 // The uniform blocks: VertexUniforms (vec4 viewport), and the range every set-3 descriptor covers:
-// the largest fragment block a draw binds (LayerUniforms; FragmentUniforms and BlurUniforms are
-// smaller). Every uniform reservation ends with that many spare bytes, so a dynamic offset plus
+// the largest fragment block a draw binds (CustomUniforms; LayerUniforms, FragmentUniforms and
+// BlurUniforms are smaller). Every uniform reservation ends with that many spare bytes, so a dynamic offset plus
 // the range stays inside the buffer.
 inline constexpr VkDeviceSize kVertexUniformBytes = 4 * sizeof(float);
 
 // The offscreen layer and scratch image format (R19): premultiplied, sRGB-encoded colour in half
 // floats, so a layer composited 1:1 matches the plain drawing within 1 per channel.
 inline constexpr VkFormat kLayerFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-inline constexpr VkDeviceSize kFragmentUniformRange = sizeof(wb::detail::LayerUniforms);
+inline constexpr VkDeviceSize kFragmentUniformRange =
+    std::max(sizeof(wb::detail::LayerUniforms), sizeof(wb::detail::CustomUniforms));
 
 // A buffer in its own memory, persistently mapped when host-visible.
 struct GpuBuffer {
@@ -243,11 +246,33 @@ struct Target {
   wb::detail::OutputMode output = wb::detail::OutputMode::Encoded;
   VkPipeline pipeline = VK_NULL_HANDLE;
   VkPipeline layerPipeline = VK_NULL_HANDLE;  // layer.frag: effect composites (3c)
+  // Each registered custom shader's composite pipeline (3c); one that could not be built is
+  // missing, and its layers composite with layerPipeline.
+  std::map<ShaderId, VkPipeline> custom;
   // The renderer's own single-attachment render pass for a null-renderPass target on a device
   // without dynamic rendering (for renderToImage); draw refuses such a target.
   VkRenderPass ownRenderPass = VK_NULL_HANDLE;
   bool retired = false;
   bool presenterOwned = false;  // declared by a Presenter: not in RendererCreateInfo::targets on recreate
+};
+
+// A registered custom shader (3c, Renderer::registerShader): its SPIR-V (kept to rebuild it on
+// recreate), its module and its pipeline for the offscreen render pass (null while the renderer
+// is released). Each target holds its own pipeline in Target::custom. `slotsUsed`: the slots
+// (bit per index) that recorded with it since their last reset.
+struct CustomShaderEntry {
+  std::vector<std::uint32_t> spirv;
+  VkShaderModule module = VK_NULL_HANDLE;
+  VkPipeline offscreen = VK_NULL_HANDLE;
+  std::uint32_t slotsUsed = 0;
+};
+
+// A released custom shader's objects, destroyed once every slot in `slots` has been reset (the
+// frames in flight that used them have completed).
+struct RetiredShader {
+  VkShaderModule module = VK_NULL_HANDLE;
+  std::vector<VkPipeline> pipelines;
+  std::uint32_t slots = 0;
 };
 
 // An op of a slot whose command buffer never reached the queue, applied again by the next
@@ -282,6 +307,9 @@ struct RendererState {
   VkRenderPass effectRenderPass = VK_NULL_HANDLE;
   VkPipeline offscreenUi = VK_NULL_HANDLE, offscreenLayer = VK_NULL_HANDLE, offscreenBlur = VK_NULL_HANDLE;
   std::vector<Target> targets;
+  // Custom shaders (3c, pipelines.cpp): registered ones, and released ones waiting for their slots.
+  std::map<ShaderId, CustomShaderEntry> customShaders;
+  std::vector<RetiredShader> retiredShaders;
 
   // Descriptor pools (textures.cpp): 256 sets each, freeable, a new one when all are full.
   std::vector<VkDescriptorPool> pools;
@@ -359,6 +387,23 @@ struct RendererState {
   // Builds the target again with `renderPass` (a Presenter's pass on a new device), un-retiring
   // it. False (and retired) when the pipeline cannot be built.
   bool rebuildTarget(TargetId id, VkRenderPass renderPass, std::string& error);
+  // Custom shaders. createCustomShader makes `entry`'s module (from entry.spirv) and its offscreen
+  // pipeline; with `everyTarget`, also its pipeline for every target that has pipelines (added
+  // to Target::custom under `id` only when all succeed). False with `error` (naming the target
+  // whose pipeline failed), leaving nothing created.
+  bool createCustomShader(ShaderId id, CustomShaderEntry& entry, bool everyTarget, std::string& error);
+  // Moves `id`'s objects (module, offscreen and target pipelines) out of the registry: destroyed
+  // now when no slot used them since its reset, otherwise when those slots are next reset.
+  void releaseCustomShader(ShaderId id);
+  // Slot `index` was reset: what it recorded has completed. Clears its bit from every shader and
+  // destroys the retired ones no slot holds any more.
+  void retireShaderUses(std::uint32_t index);
+  // Destroys every custom shader object (retired ones too); the registry keeps the SPIR-V.
+  void destroyCustomShaders();
+  // The pipeline a layer's composite uses in place of layer.frag: its registered custom shader's
+  // for `target` (null: the offscreen render pass), or null for a backdrop, no shader, an id not
+  // registered here or a pipeline that could not be built.
+  VkPipeline customPipeline(const Target* target, const DrawLayer& layer) const;
 
   // textures.cpp
   // A memory type with `required` (and `preferred`, when one has it) among `typeBits`, or
@@ -417,6 +462,12 @@ struct RendererState {
   // image: handed out from the slot's sets (allocated on first need), written now. Null when no
   // set can be allocated.
   VkDescriptorSet layerSet(Slot& slot, VkImageView layer, VkImageView spread, VkImageView backdrop);
+  // The same for a custom shader's composite: the layer, then each view in its own layout.
+  VkDescriptorSet compositeSet(Slot& slot, const std::array<VkImageView, 3>& views,
+                               const std::array<VkImageLayout, 3>& layouts);
+  // What a custom shader samples for `id`: a texture's view (SHADER_READ_ONLY_OPTIMAL), an
+  // external's view in its layout, or the fallback white (Invalid, or not on the renderer).
+  std::pair<VkImageView, VkImageLayout> sampledView(TextureId id) const;
   VkDescriptorSet sceneSet(Slot& slot, VkImageView view);
   // Makes sure `slot` can hand out `layerSets` more composite sets and `sceneSets` more scene sets
   // (allocating them now); false when the descriptor memory runs out.

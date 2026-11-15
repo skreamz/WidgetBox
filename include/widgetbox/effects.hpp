@@ -84,7 +84,9 @@ struct BackdropBlur {
     friend bool operator==(const BackdropBlur&, const BackdropBlur&) = default;
 };
 
-// A shader registered with the renderers.
+// A custom shader registered with the renderers (wb::sdl3::Renderer::registerShader,
+// wb::vulkan::Renderer::registerShader). Ids come from one process-wide counter
+// (detail::nextShaderId), so one id can name the same shader on two renderers.
 enum class ShaderId : std::uint32_t { Invalid = 0 };
 
 // A custom fragment shader the layer is composited with, its parameters and up to two textures.
@@ -121,6 +123,9 @@ struct Effects {
 Effects lerp(const Effects& a, const Effects& b, float t);
 
 namespace detail {
+// A new custom shader id from a process-wide atomic counter: never Invalid, never handed out
+// twice. The renderers' registerShader take theirs from it.
+ShaderId nextShaderId();
 // Cleans every parameter in place (see the top of this header).
 void sanitize(Effects& e);
 // The value noise of Dissolve, in [0, 1): a PCG hash of (x, y, seed). The GLSL port computes the

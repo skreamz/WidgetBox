@@ -1,6 +1,7 @@
 #include "widgetbox/effects.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -117,6 +118,11 @@ Effects lerp(const Effects& a, const Effects& b, float t) {
 }
 
 namespace detail {
+
+ShaderId nextShaderId() {
+    static std::atomic<std::uint32_t> next{1};
+    return ShaderId{next.fetch_add(1, std::memory_order_relaxed)};
+}
 
 void sanitize(Effects& e) {
     if (e.spread) {

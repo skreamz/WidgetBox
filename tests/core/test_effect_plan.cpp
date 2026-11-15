@@ -438,8 +438,65 @@ TEST_CASE("the uniform blocks have their std140 sizes and offsets") {
     CHECK(offsetof(CustomUniforms, state) == 44);
     CHECK(offsetof(CustomUniforms, params) == 48);
     CHECK(offsetof(CustomUniforms, version) == 112);
-    CHECK(offsetof(CustomUniforms, pad) == 116);
+    CHECK(offsetof(CustomUniforms, output) == 116);
+    CHECK(offsetof(CustomUniforms, sdrWhiteScale) == 120);
+    CHECK(offsetof(CustomUniforms, pad) == 124);
     CHECK(offsetof(CustomUniforms, pad2) == 128);
+}
+
+TEST_CASE("customUniforms fills the custom-shader ABI block") {
+    wb::DrawLayer l = layerAt({10, 20, 100, 50});
+    l.fx.shader = wb::ShaderId{9};
+    for (std::size_t i = 0; i < l.fx.shaderParams.size(); ++i) l.fx.shaderParams[i] = static_cast<float>(i) * 0.5f;
+    l.fx.opacity = 0.25f;
+    l.fx.time = 3.5f;
+    l.fx.scale = 2;
+    wb::detail::CustomUniforms u{};
+    wb::detail::customUniforms(l, wb::detail::OutputMode::LinearScaled, 2.5f, u);
+    CHECK(u.rect[0] == 10);
+    CHECK(u.rect[1] == 20);
+    CHECK(u.rect[2] == 110);
+    CHECK(u.rect[3] == 70);
+    for (std::size_t i = 0; i < 4; ++i) CHECK(u.layerRect[i] == u.rect[i]);
+    CHECK(u.time == 3.5f);
+    CHECK(u.opacity == 0.25f);
+    CHECK(u.scale == 2);
+    CHECK(u.state == 0);
+    for (std::size_t i = 0; i < 16; ++i) CHECK(u.params[i] == static_cast<float>(i) * 0.5f);
+    CHECK(u.version == wb::detail::kCustomShaderAbi);
+    CHECK(u.output == static_cast<std::uint32_t>(wb::detail::OutputMode::LinearScaled));
+    CHECK(u.sdrWhiteScale == 2.5f);
+    CHECK(u.pad == 0);
+    for (const float v : u.pad2) CHECK(v == 0);
+    // A non-finite or non-positive white scale and raster scale are 1.
+    l.fx.scale = -1;
+    wb::detail::customUniforms(l, wb::detail::OutputMode::Encoded, std::nanf(""), u);
+    CHECK(u.output == static_cast<std::uint32_t>(wb::detail::OutputMode::Encoded));
+    CHECK(u.sdrWhiteScale == 1);
+    CHECK(u.scale == 1);
+}
+
+TEST_CASE("isFragmentSpirv accepts only a fragment entry point named main") {
+    // A minimal module: the header, OpEntryPoint <model> %1 "main" (or "mian"), nothing else the
+    // check reads.
+    const auto module = [](std::uint32_t model, const char* name) {
+        std::vector<std::uint32_t> w{0x07230203u, 0x00010000u, 0u, 2u, 0u};
+        std::uint32_t nameWord = 0;
+        std::memcpy(&nameWord, name, 4);
+        // OpEntryPoint: 4 words + the name (4 chars, then a NUL word).
+        w.insert(w.end(), {(5u << 16) | 15u, model, 1u, nameWord, 0u});
+        return w;
+    };
+    CHECK(wb::detail::isFragmentSpirv(module(4, "main")));
+    CHECK_FALSE(wb::detail::isFragmentSpirv(module(0, "main")));  // Vertex
+    CHECK_FALSE(wb::detail::isFragmentSpirv(module(4, "mian")));
+    CHECK_FALSE(wb::detail::isFragmentSpirv({}));
+    std::vector<std::uint32_t> bad = module(4, "main");
+    bad[0] = 0x12345678u;
+    CHECK_FALSE(wb::detail::isFragmentSpirv(bad));
+    bad = module(4, "main");
+    bad[5] = (40u << 16) | 15u;  // a word count past the end
+    CHECK_FALSE(wb::detail::isFragmentSpirv(bad));
 }
 
 TEST_CASE("layerUniforms fills the colour and spread effects") {

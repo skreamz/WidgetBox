@@ -229,6 +229,44 @@ void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, L
     }
 }
 
+void customUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, CustomUniforms& out) {
+    out = {};
+    const IRect t = layerTarget(l);
+    const float rect[4]{static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.x) + static_cast<float>(t.w),
+                        static_cast<float>(t.y) + static_cast<float>(t.h)};
+    std::memcpy(out.rect, rect, sizeof rect);
+    std::memcpy(out.layerRect, rect, sizeof rect);
+    const LayerFx& fx = l.fx;
+    out.time = fx.time;
+    out.opacity = fx.opacity;
+    out.scale = std::isfinite(fx.scale) && fx.scale > 0.f ? fx.scale : 1.f;
+    out.state = 0;
+    std::memcpy(out.params, fx.shaderParams.data(), sizeof out.params);
+    out.version = kCustomShaderAbi;
+    out.output = static_cast<std::uint32_t>(output);
+    out.sdrWhiteScale = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
+}
+
+bool isFragmentSpirv(std::span<const std::uint32_t> words) {
+    constexpr std::uint32_t kMagic = 0x07230203u, kOpEntryPoint = 15, kFragment = 4;
+    if (words.size() < 5 || words[0] != kMagic) return false;
+    bool found = false;
+    std::size_t i = 5;
+    while (i < words.size()) {
+        const std::uint32_t count = words[i] >> 16, op = words[i] & 0xffffu;
+        if (count == 0 || count > words.size() - i) return false;
+        // OpEntryPoint: model, id, then the NUL-terminated name.
+        if (op == kOpEntryPoint && count >= 4 && words[i + 1] == kFragment) {
+            char name[5]{};
+            std::memcpy(name, &words[i + 3], 4);
+            const bool terminated = count >= 5 && words[i + 4] == 0;
+            if (std::memcmp(name, "main", 4) == 0 && terminated) found = true;
+        }
+        i += count;
+    }
+    return found;
+}
+
 void blurUniforms(const EffectPass& p, BlurUniforms& out) {
     out = {};
     const float r = blurRadius(p.radiusPx);

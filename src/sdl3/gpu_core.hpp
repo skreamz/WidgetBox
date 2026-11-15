@@ -51,9 +51,20 @@ public:
   // Successful SDL_CreateGPUTexture calls made by createTexture (not the fallback white texture).
   std::uint64_t texturesCreated() const { return texturesCreated_; }
 
-  // Creates the ui, layer and blur pipelines for `format` unless they exist (counted in
-  // Stats::pipelinesCreated). False, with SDL_SetError, for a format that is not a colour target.
+  // Creates the ui, layer and blur pipelines for `format` unless they exist, and each custom
+  // shader's (counted in Stats::pipelinesCreated). False, with SDL_SetError, for a format that is
+  // not a colour target. A custom shader whose pipeline cannot be made for a format composites
+  // plainly on targets of that format.
   bool preparePipelines(SDL_GPUTextureFormat format) { return pipelinesFor(format) != nullptr; }
+
+  // Custom shaders (Renderer::registerShader). Creates `id`'s fragment shader from `desc` in the
+  // device's format and its pipeline for every format that has pipelines (the layer format
+  // included). False, with the reason in `error` and nothing kept, when `id` is Invalid or
+  // already registered, the format's bytes are empty or not a fragment shader, or SDL fails.
+  bool registerShader(ShaderId id, const CustomShaderDesc& desc, std::string& error);
+  // Releases `id`'s shader and pipelines (SDL defers that while command buffers use them).
+  void releaseShader(ShaderId id);
+  bool hasShader(ShaderId id) const { return customShaders_.contains(id); }
   const Renderer::Stats& stats() const { return stats_; }
   // Layers and captures wider or taller than this degrade to plain content (tests).
   void setLayerExtentLimit(int px) { extentLimit_ = px; }
@@ -80,11 +91,13 @@ private:
     SDL_GPUBuffer* buffer = nullptr;
     std::uint32_t capacity = 0;
   };
-  // The pipelines of one target format: ui.frag, layer.frag and blur.frag, all with ui.vert.
+  // The pipelines of one target format: ui.frag, layer.frag and blur.frag, all with ui.vert, and
+  // each custom shader's.
   struct Pipelines {
     SDL_GPUGraphicsPipeline* ui = nullptr;
     SDL_GPUGraphicsPipeline* layer = nullptr;
     SDL_GPUGraphicsPipeline* blur = nullptr;
+    std::map<ShaderId, SDL_GPUGraphicsPipeline*> custom;
   };
 
   // --- Effects (effects.cpp) ---
@@ -149,6 +162,9 @@ private:
   void clearOnly(SDL_GPUCommandBuffer*, std::span<const FrameOutput>,
                  const std::function<const RenderTarget*(WindowId)>&);
   const Pipelines* pipelinesFor(SDL_GPUTextureFormat);
+  // A graphics pipeline of ui.vert and `fragment` for `format` (premultiplied source-over), or
+  // null (SDL_GetError() says why). Counted in Stats::pipelinesCreated.
+  SDL_GPUGraphicsPipeline* makePipeline(SDL_GPUTextureFormat format, SDL_GPUShader* fragment);
   bool reserve(Buffer&, SDL_GPUBufferUsageFlags, std::uint64_t bytes);
   bool reserveTransfer(std::uint64_t bytes);
   SDL_GPUTexture* textureFor(TextureId) const;
@@ -190,6 +206,7 @@ private:
   SDL_GPUTexture* fallbackWhite_ = nullptr;
   bool fallbackUploaded_ = false;
   std::map<SDL_GPUTextureFormat, Pipelines> pipelines_;
+  std::map<ShaderId, SDL_GPUShader*> customShaders_;  // registered custom fragment shaders
   std::map<TextureId, Texture> textures_;
   std::map<TextureId, SDL_GPUTexture*> externals_;  // host textures, sampled as RGBA8, never released
   UploadQueue uploads_;

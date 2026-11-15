@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -122,9 +123,12 @@ GpuCore::~GpuCore() {
   for (auto& [id, tex] : textures_) SDL_ReleaseGPUTexture(device_, tex.gpu);
   for (PoolTexture& t : pool_)
     if (t.tex) SDL_ReleaseGPUTexture(device_, t.tex);
-  for (auto& [fmt, set] : pipelines_)
+  for (auto& [fmt, set] : pipelines_) {
     for (SDL_GPUGraphicsPipeline* pipeline : {set.ui, set.layer, set.blur})
       if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+    for (auto& [id, pipeline] : set.custom) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+  }
+  for (auto& [id, shader] : customShaders_) SDL_ReleaseGPUShader(device_, shader);
   if (vertices_.buffer) SDL_ReleaseGPUBuffer(device_, vertices_.buffer);
   if (indices_.buffer) SDL_ReleaseGPUBuffer(device_, indices_.buffer);
   if (transfer_) SDL_ReleaseGPUTransferBuffer(device_, transfer_);
@@ -191,16 +195,7 @@ SDL_GPUTexture* GpuCore::textureFor(TextureId id) const {
   return ext == externals_.end() ? nullptr : ext->second;
 }
 
-const GpuCore::Pipelines* GpuCore::pipelinesFor(SDL_GPUTextureFormat format) {
-  if (const auto it = pipelines_.find(format); it != pipelines_.end()) return &it->second;
-  if (format == SDL_GPU_TEXTUREFORMAT_INVALID ||
-      !SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D,
-                                    SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
-    SDL_SetError("wb::sdl3: render target format %d is not a supported colour target",
-                 static_cast<int>(format));
-    return nullptr;
-  }
-
+SDL_GPUGraphicsPipeline* GpuCore::makePipeline(SDL_GPUTextureFormat format, SDL_GPUShader* fragment) {
   // Premultiplied source-over for every stage: offscreen passes clear their target first, so a
   // blur's single full-target quad writes its result unchanged.
   SDL_GPUColorTargetDescription color{};
@@ -222,6 +217,7 @@ const GpuCore::Pipelines* GpuCore::pipelinesFor(SDL_GPUTextureFormat format) {
 
   SDL_GPUGraphicsPipelineCreateInfo info{};
   info.vertex_shader = vertexShader_;
+  info.fragment_shader = fragment;
   info.vertex_input_state.vertex_buffer_descriptions = &buffer;
   info.vertex_input_state.num_vertex_buffers = 1;
   info.vertex_input_state.vertex_attributes = attributes;
@@ -231,19 +227,133 @@ const GpuCore::Pipelines* GpuCore::pipelinesFor(SDL_GPUTextureFormat format) {
   info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
   info.target_info.color_target_descriptions = &color;
   info.target_info.num_color_targets = 1;
+  SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
+  if (pipeline) ++stats_.pipelinesCreated;
+  return pipeline;
+}
+
+const GpuCore::Pipelines* GpuCore::pipelinesFor(SDL_GPUTextureFormat format) {
+  if (const auto it = pipelines_.find(format); it != pipelines_.end()) return &it->second;
+  if (format == SDL_GPU_TEXTUREFORMAT_INVALID ||
+      !SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D,
+                                    SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+    SDL_SetError("wb::sdl3: render target format %d is not a supported colour target",
+                 static_cast<int>(format));
+    return nullptr;
+  }
   Pipelines set;
   for (auto [slot, shader] : {std::pair{&set.ui, fragmentShader_}, std::pair{&set.layer, layerShader_},
                               std::pair{&set.blur, blurShader_}}) {
-    info.fragment_shader = shader;
-    *slot = SDL_CreateGPUGraphicsPipeline(device_, &info);
+    *slot = makePipeline(format, shader);
     if (!*slot) {
       for (SDL_GPUGraphicsPipeline* p : {set.ui, set.layer, set.blur})
         if (p) SDL_ReleaseGPUGraphicsPipeline(device_, p);
       return nullptr;  // SDL_GetError() says why
     }
-    ++stats_.pipelinesCreated;
   }
-  return &pipelines_.emplace(format, set).first->second;
+  // The custom shaders' too; one that fails composites plainly on this format.
+  for (const auto& [id, shader] : customShaders_)
+    if (SDL_GPUGraphicsPipeline* p = makePipeline(format, shader)) set.custom.emplace(id, p);
+  return &pipelines_.emplace(format, std::move(set)).first->second;
+}
+
+bool GpuCore::registerShader(ShaderId id, const CustomShaderDesc& desc, std::string& error) {
+  if (id == ShaderId::Invalid) {
+    error = "wb::sdl3: registerShader: ShaderId::Invalid";
+    return false;
+  }
+  if (customShaders_.contains(id)) {
+    error = "wb::sdl3: registerShader: shader id " + std::to_string(static_cast<std::uint32_t>(id)) +
+            " is already registered";
+    return false;
+  }
+  // The format the built-in shaders use: SPIR-V, else DXIL, else MSL.
+  const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
+  std::span<const std::byte> code;
+  const char* entry = "main";
+  const char* name = "";
+  SDL_GPUShaderFormat format = SDL_GPU_SHADERFORMAT_INVALID;
+  if (formats & SDL_GPU_SHADERFORMAT_SPIRV) {
+    code = desc.spirv;
+    name = "SPIR-V";
+    format = SDL_GPU_SHADERFORMAT_SPIRV;
+  } else if (formats & SDL_GPU_SHADERFORMAT_DXIL) {
+    code = desc.dxil;
+    name = "DXIL";
+    format = SDL_GPU_SHADERFORMAT_DXIL;
+  } else if (formats & SDL_GPU_SHADERFORMAT_MSL) {
+    code = desc.msl;
+    entry = desc.mslEntry ? desc.mslEntry : "main0";
+    name = "MSL";
+    format = SDL_GPU_SHADERFORMAT_MSL;
+  }
+  if (format == SDL_GPU_SHADERFORMAT_INVALID) {
+    error = "wb::sdl3: registerShader: the device takes none of SPIR-V, DXIL and MSL";
+    return false;
+  }
+  if (code.empty()) {
+    error = std::string("wb::sdl3: registerShader: the device takes ") + name + ", and the shader's " + name +
+            " bytes are empty";
+    return false;
+  }
+  std::vector<std::byte> text;  // MSL with a NUL terminator, as for the built-in blobs
+  if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
+    std::vector<std::uint32_t> words(code.size() / 4);
+    std::memcpy(words.data(), code.data(), words.size() * 4);
+    if (code.size() % 4 != 0 || !wb::detail::isFragmentSpirv(words)) {
+      error = "wb::sdl3: registerShader: the SPIR-V is not a fragment shader with an entry point \"main\"";
+      return false;
+    }
+  } else if (format == SDL_GPU_SHADERFORMAT_MSL) {
+    text.assign(code.begin(), code.end());
+    text.push_back(std::byte{0});
+    code = std::span<const std::byte>(text.data(), text.size() - 1);
+  }
+  SDL_GPUShaderCreateInfo info{};
+  info.code = reinterpret_cast<const Uint8*>(code.data());
+  info.code_size = code.size();
+  info.entrypoint = entry;
+  info.format = format;
+  info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+  info.num_samplers = 3;  // the layer, textures[0] and textures[1]
+  info.num_uniform_buffers = 1;
+  SDL_GPUShader* shader = SDL_CreateGPUShader(device_, &info);
+  if (!shader) {
+    error = std::string("wb::sdl3: registerShader: creating the ") + name + " shader failed: " + SDL_GetError();
+    return false;
+  }
+  // Every format's pipeline now, never inside a frame.
+  std::vector<std::pair<Pipelines*, SDL_GPUGraphicsPipeline*>> made;
+  for (auto& [fmt, set] : pipelines_) {
+    SDL_GPUGraphicsPipeline* p = makePipeline(fmt, shader);
+    if (!p) {
+      error = "wb::sdl3: registerShader: creating its pipeline for texture format " +
+              std::to_string(static_cast<int>(fmt)) + " failed: " + SDL_GetError();
+      for (auto& [owner, pipeline] : made) SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+      SDL_ReleaseGPUShader(device_, shader);
+      return false;
+    }
+    made.emplace_back(&set, p);
+  }
+  for (auto& [owner, pipeline] : made) owner->custom.emplace(id, pipeline);
+  customShaders_.emplace(id, shader);
+  stats_.customShadersLive = customShaders_.size();
+  return true;
+}
+
+void GpuCore::releaseShader(ShaderId id) {
+  const auto it = customShaders_.find(id);
+  if (it == customShaders_.end()) return;
+  // Deferred by SDL while a command buffer uses them.
+  for (auto& [fmt, set] : pipelines_) {
+    if (const auto p = set.custom.find(id); p != set.custom.end()) {
+      SDL_ReleaseGPUGraphicsPipeline(device_, p->second);
+      set.custom.erase(p);
+    }
+  }
+  SDL_ReleaseGPUShader(device_, it->second);
+  customShaders_.erase(it);
+  stats_.customShadersLive = customShaders_.size();
 }
 
 bool GpuCore::reserve(Buffer& b, SDL_GPUBufferUsageFlags usage, std::uint64_t bytes) {

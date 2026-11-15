@@ -10,6 +10,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -651,6 +652,14 @@ public:
     // re-attached). Returns TextureId::Invalid (registering nothing) for a non-positive size.
     TextureId createExternalTexture(TextureDesc desc);
 
+    // Custom shader names (3c): a theme file's `shader:` property names a shader, resolved
+    // through shaderByName. registerShaderName binds `name` to `id`, replacing an earlier binding;
+    // ShaderId::Invalid removes it, and an empty name is ignored. The id is one the renderers'
+    // registerShader returned (the Context never checks it: an id no renderer knows composites
+    // plainly). shaderByName returns ShaderId::Invalid for a name never bound.
+    void registerShaderName(std::string name, ShaderId id);
+    ShaderId shaderByName(std::string_view name) const;
+
     // Paints every window (in windows() order, empty ones included) and calls
     // renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
     // a DispatchGuard, so removals requested by the renderer are deferred. Clears needsRedraw,
@@ -948,6 +957,7 @@ private:
     PlatformBackend* platform_ = nullptr;
     std::map<TextureId, Texture> textures_;
     std::uint32_t nextTexture_ = 2;
+    std::map<std::string, ShaderId, std::less<>> shaderNames_;  // registerShaderName
     bool suspended_ = false;
     bool deviceLost_ = false;  // also set when the renderer is attached while suspended
     // Changes to replay on resume() (see there). Ids from firstSuspendedTexture_ on were

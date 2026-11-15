@@ -105,6 +105,16 @@ struct RendererOptions {
     const char* driver = nullptr;
 };
 
+// A custom effect shader (3c) for Renderer::registerShader: a fragment shader written against
+// include/widgetbox/shaders/custom_effect.glsl, compiled by the developer to each format. The
+// renderer uses the format its device takes (SPIR-V, else DXIL, else MSL, as for its built-in
+// shaders); only that one needs bytes. MSL is source text (no NUL needed) with the entry point
+// `mslEntry`; SPIR-V and DXIL use "main". The bytes are copied.
+struct CustomShaderDesc {
+    std::span<const std::byte> spirv, msl, dxil;
+    const char* mslEntry = "main0";
+};
+
 // SDL_GPU renderer. Vertex colours and RGBA8 textures follow the alpha contract in backend.hpp;
 // RGBA8 textures are premultiplied on upload and blended with ONE, ONE_MINUS_SRC_ALPHA.
 //
@@ -303,11 +313,28 @@ public:
     // SDL_SetError, leaving the renderer in the failed state.
     void injectRecreateFailure();
 
+    // Custom shaders (3c, custom_effect.glsl). registerShader registers `desc` under a new id
+    // from wb::detail::nextShaderId() and builds its pipelines at once: one for the offscreen
+    // layer format and one per target format the renderer has seen (setTarget, claimWindow);
+    // a format first seen later gets its pipeline with its built-in ones. Returns the id, or
+    // ShaderId::Invalid with the reason in *error (when given; also SDL_SetError) when the
+    // device's format has no bytes, the SPIR-V is not a fragment shader with an entry point
+    // "main", or SDL cannot create the shader or a pipeline. registerShaderAs registers under
+    // `id` (one another renderer returned, so both draw the same Effects::shader); Invalid, or an
+    // id already registered here, fails. An owning renderer keeps the bytes and registers its
+    // shaders again on recreateDevice (one that then fails is dropped). releaseShader forgets the
+    // id at once (later frames composite its layers plainly, as an unknown id does); SDL releases
+    // the GPU objects once the command buffers using them complete. Unknown ids are ignored.
+    // UI thread, outside render().
+    ShaderId registerShader(const CustomShaderDesc& desc, std::string* error = nullptr);
+    ShaderId registerShaderAs(ShaderId id, const CustomShaderDesc& desc, std::string* error = nullptr);
+    void releaseShader(ShaderId id);
+
     // Effects (3c): counters since the device was created (recreateDevice starts them again from
     // zero; the failed state reports zeros). Pipelines are created with the renderer (the
     // R16G16B16A16_FLOAT layer format) and for each target format at setTarget(), claimWindow() and
-    // device re-creation; render() creates one only for a format first seen there (a host that
-    // never calls setTarget for it).
+    // device re-creation, and for each custom shader at registerShader; render() creates them
+    // only for a format first seen there (a host that never calls setTarget for it).
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
         std::uint64_t layerPasses = 0;       // offscreen layer content passes
@@ -316,7 +343,7 @@ public:
         std::uint64_t backdropCaptures = 0;  // backdrop capture passes
         std::uint64_t layerTexturesCreated = 0;  // offscreen textures created for the pool
         std::uint64_t layerTexturesLive = 0;     // offscreen textures alive now
-        std::uint64_t customShadersLive = 0;     // registered custom shaders (none yet)
+        std::uint64_t customShadersLive = 0;     // custom shaders registered now
     };
     Stats stats() const;
     // For tests only: layers (and backdrop captures) wider or taller than `px` pixels degrade to
@@ -336,6 +363,11 @@ private:
     struct StoredOptions {
         bool debug;
         std::string driver;
+    };
+    // A registered custom shader's bytes, for recreateDevice (owning mode).
+    struct StoredShader {
+        std::vector<std::byte> spirv, msl, dxil;
+        std::string mslEntry;
     };
 
     Renderer(std::unique_ptr<detail::GpuCore> core, bool owning);
@@ -359,6 +391,7 @@ private:
     // cleared after each render() and kept at capacity, so a frame allocates nothing.
     std::vector<std::pair<WindowId, RenderTarget>> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
+    std::map<ShaderId, StoredShader> shaders_;  // registered custom shaders (owning mode)
     std::atomic<bool> paused_{false};
 };
 

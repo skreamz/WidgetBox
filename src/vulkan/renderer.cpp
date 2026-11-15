@@ -72,6 +72,7 @@ void RendererState::releaseObjects() {
     for (CachedFramebuffer& fb : framebuffers) dfn.vkDestroyFramebuffer(d, fb.framebuffer, allocator());
     destroyTexture(fallbackWhite);
     for (Target& target : targets) destroyTarget(target);
+    destroyCustomShaders();
     for (VkDescriptorPool pool : pools) dfn.vkDestroyDescriptorPool(d, pool, allocator());
     for (VkPipeline p : {offscreenUi, offscreenLayer, offscreenBlur})
       if (p) dfn.vkDestroyPipeline(d, p, allocator());
@@ -135,6 +136,15 @@ bool RendererState::initDevice(const RendererCreateInfo& devInfo, std::string& e
        props.limits.maxFramebufferWidth, props.limits.maxFramebufferHeight}));
 
   if (!createPipelineObjects(error)) return false;
+  // Registered custom shaders (a recreate): their modules and offscreen pipelines again; the
+  // targets' pipelines follow with buildTarget. One that fails on this device is dropped.
+  for (auto it = customShaders.begin(); it != customShaders.end();) {
+    std::string why;
+    it->second.slotsUsed = 0;
+    if (createCustomShader(it->first, it->second, false, why)) ++it;
+    else it = customShaders.erase(it);
+  }
+  stats.customShadersLive = customShaders.size();
   if (!createTexture({1, 1, PixelFormat::RGBA8}, fallbackWhite)) {
     error = "wb::vulkan: creating the fallback white texture failed";
     return false;
@@ -245,6 +255,7 @@ void RendererState::beginSlot(std::uint32_t index, std::uint64_t frameNumber, bo
   // The GPU work recorded with this slot has completed (the host's promise): its one-off buffers
   // and the textures, descriptor sets and framebuffers released through it go now.
   releaseSlotHoldings(slot);
+  retireShaderUses(index);
   slot.journal.clear();
   slot.journalFallback = false;
   // Its effect descriptor sets are free to rewrite. What its last prepare recorded stays known:
@@ -367,7 +378,7 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
   if (plan.empty()) return true;
   const VkDeviceSize vertexBytes = list.vertices.size() * sizeof(Vertex);
   const VkDeviceSize indexBytes = list.indices.size() * sizeof(std::uint32_t);
-  // A composite's record holds LayerUniforms.
+  // A composite's record holds LayerUniforms or CustomUniforms.
   out.uniformStride =
       alignUp(std::max(fx ? kFragmentUniformRange : kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
   const VkDeviceSize uniformBytes = out.uniformStride * (plan.size() + 1) + kFragmentUniformRange;
@@ -396,6 +407,12 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
       continue;
     }
     const DrawLayer& l = list.layers[d.layer];
+    if (s.customPipeline(&target, l)) {
+      wb::detail::CustomUniforms cu;
+      wb::detail::customUniforms(l, target.output, target.desc.sdrWhiteScale, cu);
+      std::memcpy(record, &cu, sizeof cu);
+      continue;
+    }
     wb::detail::LayerUniforms lu;
     wb::detail::layerUniforms(l, target.output, target.desc.sdrWhiteScale, lu);
     if (!wb::detail::isBackdrop(l) && fx->images[d.layer][1] < 0) lu.spreadKind = -1;  // the content alone
@@ -530,6 +547,35 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
 }
 
 void Renderer::injectRecreateFailure() { impl_->failNextRecreate = true; }
+
+ShaderId Renderer::registerShader(std::span<const std::uint32_t> spirv, std::string* error) {
+  return registerShaderAs(wb::detail::nextShaderId(), spirv, error);
+}
+
+ShaderId Renderer::registerShaderAs(ShaderId id, std::span<const std::uint32_t> spirv, std::string* error) {
+  detail::RendererState& s = impl_->state;
+  const auto fail = [&](std::string why) {
+    if (error) *error = std::move(why);
+    return ShaderId::Invalid;
+  };
+  if (id == ShaderId::Invalid) return fail("wb::vulkan: registerShader: ShaderId::Invalid");
+  if (s.customShaders.contains(id))
+    return fail("wb::vulkan: registerShader: shader id " + std::to_string(static_cast<std::uint32_t>(id)) +
+                " is already registered");
+  if (deviceLost() || !s.pipelineLayout) return fail("wb::vulkan: registerShader: the renderer is lost (recreate it first)");
+  if (spirv.empty()) return fail("wb::vulkan: registerShader: the SPIR-V is empty");
+  if (!wb::detail::isFragmentSpirv(spirv))
+    return fail("wb::vulkan: registerShader: the SPIR-V is not a fragment shader with an entry point \"main\"");
+  detail::CustomShaderEntry entry;
+  entry.spirv.assign(spirv.begin(), spirv.end());
+  std::string why;
+  if (!s.createCustomShader(id, entry, true, why)) return fail(why);
+  s.customShaders.emplace(id, std::move(entry));
+  s.stats.customShadersLive = s.customShaders.size();
+  return id;
+}
+
+void Renderer::releaseShader(ShaderId id) { impl_->state.releaseCustomShader(id); }
 
 void Renderer::injectLayerExtentLimit(int px) { impl_->state.injectedExtentLimit = std::max(px, 0); }
 

@@ -325,3 +325,27 @@ TEST_CASE("serial is unique and never reused") {
     CHECK(b.serial() > first);
     CHECK(b.serial() == b.serial());
 }
+
+TEST_CASE("nextShaderId hands out distinct valid ids") {
+    const wb::ShaderId a = wb::detail::nextShaderId();
+    const wb::ShaderId b = wb::detail::nextShaderId();
+    CHECK(a != wb::ShaderId::Invalid);
+    CHECK(b != wb::ShaderId::Invalid);
+    CHECK(static_cast<std::uint32_t>(b) > static_cast<std::uint32_t>(a));
+}
+
+TEST_CASE("shader names resolve through the context") {
+    wb::Context ctx;
+    CHECK(ctx.shaderByName("tint") == wb::ShaderId::Invalid);
+    ctx.registerShaderName("tint", wb::ShaderId{7});
+    ctx.registerShaderName("glass", wb::ShaderId{8});
+    CHECK(ctx.shaderByName("tint") == wb::ShaderId{7});
+    CHECK(ctx.shaderByName("glass") == wb::ShaderId{8});
+    CHECK(ctx.shaderByName("Tint") == wb::ShaderId::Invalid);
+    ctx.registerShaderName("tint", wb::ShaderId{9});  // replaces
+    CHECK(ctx.shaderByName("tint") == wb::ShaderId{9});
+    ctx.registerShaderName("tint", wb::ShaderId::Invalid);  // removes
+    CHECK(ctx.shaderByName("tint") == wb::ShaderId::Invalid);
+    ctx.registerShaderName("", wb::ShaderId{3});  // ignored
+    CHECK(ctx.shaderByName("") == wb::ShaderId::Invalid);
+}

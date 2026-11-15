@@ -418,6 +418,31 @@ void GpuCore::drawRange(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const 
       const std::size_t i = d.layer;
       if (i >= n || (fe.flags[i] & kDegraded)) continue;
       const DrawLayer& l = list.layers[i];
+      // A registered custom shader replaces the built-in composite (an unknown id: layer.frag).
+      if (!isBackdrop(l) && l.fx.shader != ShaderId::Invalid) {
+        const auto custom = ctx.pipelines->custom.find(l.fx.shader);
+        SDL_GPUTexture* layer = poolTexture(slotRef(fe, list, i, kSlotLayer));
+        if (custom != ctx.pipelines->custom.end() && layer) {
+          const auto texture = [&](TextureId id) {
+            SDL_GPUTexture* tex = id == TextureId::Invalid ? nullptr : textureFor(id);
+            return tex ? tex : fallbackWhite_;
+          };
+          const SDL_GPUTextureSamplerBinding bindings[3]{{layer, sampler_},
+                                                         {texture(l.fx.shaderTextures[0]), sampler_},
+                                                         {texture(l.fx.shaderTextures[1]), sampler_}};
+          wb::detail::CustomUniforms cu;
+          wb::detail::customUniforms(l, ctx.output, ctx.whiteScale, cu);
+          bind(custom->second);
+          SDL_SetGPUScissor(rp, &scissor);
+          SDL_BindGPUFragmentSamplers(rp, 0, bindings, 3);
+          boundTex = nullptr;
+          SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof cu);
+          SDL_DrawGPUIndexedPrimitives(rp, d.indexCount, 1, static_cast<Uint32>(p.firstIndex + d.indexOffset),
+                                       static_cast<Sint32>(p.firstVertex), 0);
+          if (!ctx.capture && !fe.plan.layerNeedsRender[i]) ++stats_.layerCacheHits;
+          continue;
+        }
+      }
       wb::detail::LayerUniforms u;
       wb::detail::layerUniforms(l, ctx.output, ctx.whiteScale, u);
       SDL_GPUTextureSamplerBinding bindings[3]{{fallbackWhite_, sampler_}, {fallbackWhite_, sampler_},

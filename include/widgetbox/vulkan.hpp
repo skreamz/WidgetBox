@@ -314,6 +314,24 @@ class Renderer final : public RendererBackend {
     // recreate may succeed.
     bool recreate(const RendererCreateInfo& info, std::string* error = nullptr);
 
+    // Render thread. Custom shaders (3c, include/widgetbox/shaders/custom_effect.glsl).
+    // registerShader registers a fragment shader's SPIR-V under a new id from
+    // wb::detail::nextShaderId() and builds its pipelines at once: one for the offscreen layer
+    // pass and one per live target (a target added or rebuilt later gets its own with its
+    // built-in pipelines). Returns the id, or ShaderId::Invalid with the reason in *error (when
+    // given) while the renderer is lost, for empty SPIR-V, SPIR-V without a fragment entry point
+    // named "main", or when Vulkan cannot build the module or a pipeline (the message names the
+    // target). registerShaderAs registers under `id` (one another renderer returned, so both
+    // draw the same Effects::shader); Invalid, or an id already registered here, fails. The
+    // SPIR-V is copied: recreate builds every registered shader again (one that then fails is
+    // dropped). releaseShader forgets the id at once (later draws composite its layers plainly,
+    // as an unknown id does) and destroys its objects once every slot that recorded with them has
+    // been reset (the slot promise: that work has completed), or at once when none did. Unknown
+    // ids are ignored.
+    ShaderId registerShader(std::span<const std::uint32_t> spirv, std::string* error = nullptr);
+    ShaderId registerShaderAs(ShaderId id, std::span<const std::uint32_t> spirv, std::string* error = nullptr);
+    void releaseShader(ShaderId id);
+
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
         std::uint64_t imagesCreated = 0;  // texture images (not the built-in fallback)
@@ -334,7 +352,7 @@ class Renderer final : public RendererBackend {
         std::uint64_t backdropCaptures = 0;      // backdrop capture passes
         std::uint64_t layerTexturesCreated = 0;  // offscreen images created for the pool
         std::uint64_t layerTexturesLive = 0;     // offscreen images alive now
-        std::uint64_t customShadersLive = 0;     // registered custom shaders (none yet)
+        std::uint64_t customShadersLive = 0;     // custom shaders registered now
     };
     // Render thread.
     const Stats& stats() const;

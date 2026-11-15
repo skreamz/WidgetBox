@@ -1,6 +1,7 @@
 // Shader modules, descriptor set layouts, the pipeline layout, the sampler and one pipeline per
-// declared target (decisions "Shaders", "Targets and pipelines"). Created in create, addTarget,
-// recreate and Presenter (re)creation only, never inside a frame.
+// declared target (decisions "Shaders", "Targets and pipelines"), and the custom shaders' (3c).
+// Created in create, addTarget, recreate, registerShader and Presenter (re)creation only, never
+// inside a frame.
 
 #include <cstddef>
 #include <string>
@@ -291,8 +292,130 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
     error = "wb::vulkan: vkCreateGraphicsPipelines failed for a target";
     return false;
   }
+  // Each registered custom shader's pipeline (3c); one that cannot be built leaves its layers
+  // compositing with layer.frag on this target.
+  for (const auto& [id, entry] : customShaders) {
+    if (!entry.module) continue;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (createPipeline(entry.module, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex, dynamic,
+                       desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat, pipeline))
+      target.custom.emplace(id, pipeline);
+  }
   out = target;
   return true;
+}
+
+bool RendererState::createCustomShader(ShaderId id, CustomShaderEntry& entry, bool everyTarget, std::string& error) {
+  const VkDevice d = device();
+  VkShaderModuleCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+  ci.codeSize = entry.spirv.size() * sizeof(std::uint32_t);
+  ci.pCode = entry.spirv.data();
+  if (const VkResult r = dfn.vkCreateShaderModule(d, &ci, allocator(), &entry.module); r != VK_SUCCESS) {
+    entry.module = VK_NULL_HANDLE;
+    error = failed("registerShader: vkCreateShaderModule", r);
+    return false;
+  }
+  std::vector<std::pair<std::size_t, VkPipeline>> made;
+  const auto undo = [&] {
+    for (const auto& [index, pipeline] : made) dfn.vkDestroyPipeline(d, pipeline, allocator());
+    if (entry.offscreen) dfn.vkDestroyPipeline(d, entry.offscreen, allocator());
+    dfn.vkDestroyShaderModule(d, entry.module, allocator());
+    entry.offscreen = VK_NULL_HANDLE;
+    entry.module = VK_NULL_HANDLE;
+  };
+  if (!createPipeline(entry.module, layerPipelineLayout, effectRenderPass, 0, false, kLayerFormat,
+                      VK_SAMPLE_COUNT_1_BIT, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, entry.offscreen)) {
+    undo();
+    error = "wb::vulkan: registerShader: vkCreateGraphicsPipelines failed for the offscreen layer pass";
+    return false;
+  }
+  if (everyTarget) {
+    for (std::size_t t = 0; t < targets.size(); ++t) {
+      const Target& target = targets[t];
+      if (!target.pipeline) continue;  // retired or released: built with it later
+      const TargetDesc& desc = target.desc;
+      const bool dynamic = desc.renderPass == VK_NULL_HANDLE && !target.ownRenderPass;
+      const VkRenderPass pass = target.ownRenderPass ? target.ownRenderPass : desc.renderPass;
+      const std::uint32_t subpassIndex = (dynamic || target.ownRenderPass) ? 0 : desc.subpass;
+      const VkSampleCountFlagBits samples = target.ownRenderPass ? VK_SAMPLE_COUNT_1_BIT : desc.samples;
+      VkPipeline pipeline = VK_NULL_HANDLE;
+      if (!createPipeline(entry.module, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : pass, subpassIndex, dynamic,
+                          desc.format, samples, desc.colorAttachmentCount, desc.depthFormat, desc.stencilFormat,
+                          pipeline)) {
+        undo();
+        error = "wb::vulkan: registerShader: vkCreateGraphicsPipelines failed for target " + std::to_string(t);
+        return false;
+      }
+      made.emplace_back(t, pipeline);
+    }
+    for (const auto& [index, pipeline] : made) targets[index].custom.emplace(id, pipeline);
+  }
+  return true;
+}
+
+void RendererState::releaseCustomShader(ShaderId id) {
+  const auto it = customShaders.find(id);
+  if (it == customShaders.end()) return;
+  RetiredShader retired;
+  retired.module = it->second.module;
+  retired.slots = it->second.slotsUsed;
+  if (it->second.offscreen) retired.pipelines.push_back(it->second.offscreen);
+  for (Target& target : targets) {
+    if (const auto p = target.custom.find(id); p != target.custom.end()) {
+      retired.pipelines.push_back(p->second);
+      target.custom.erase(p);
+    }
+  }
+  customShaders.erase(it);
+  stats.customShadersLive = customShaders.size();
+  if (retired.slots != 0) {
+    retiredShaders.push_back(std::move(retired));
+    return;
+  }
+  for (VkPipeline p : retired.pipelines) dfn.vkDestroyPipeline(device(), p, allocator());
+  if (retired.module) dfn.vkDestroyShaderModule(device(), retired.module, allocator());
+}
+
+void RendererState::retireShaderUses(std::uint32_t index) {
+  const std::uint32_t bit = index < 32 ? 1u << index : 0u;
+  for (auto& [id, entry] : customShaders) entry.slotsUsed &= ~bit;
+  for (auto it = retiredShaders.begin(); it != retiredShaders.end();) {
+    it->slots &= ~bit;
+    if (it->slots != 0) {
+      ++it;
+      continue;
+    }
+    for (VkPipeline p : it->pipelines) dfn.vkDestroyPipeline(device(), p, allocator());
+    if (it->module) dfn.vkDestroyShaderModule(device(), it->module, allocator());
+    it = retiredShaders.erase(it);
+  }
+}
+
+void RendererState::destroyCustomShaders() {
+  const VkDevice d = device();
+  for (auto& [id, entry] : customShaders) {
+    if (entry.offscreen) dfn.vkDestroyPipeline(d, entry.offscreen, allocator());
+    if (entry.module) dfn.vkDestroyShaderModule(d, entry.module, allocator());
+    entry.offscreen = VK_NULL_HANDLE;
+    entry.module = VK_NULL_HANDLE;
+    entry.slotsUsed = 0;
+  }
+  for (RetiredShader& r : retiredShaders) {
+    for (VkPipeline p : r.pipelines) dfn.vkDestroyPipeline(d, p, allocator());
+    if (r.module) dfn.vkDestroyShaderModule(d, r.module, allocator());
+  }
+  retiredShaders.clear();
+}
+
+VkPipeline RendererState::customPipeline(const Target* target, const DrawLayer& layer) const {
+  if (layer.fx.shader == ShaderId::Invalid || wb::detail::isBackdrop(layer)) return VK_NULL_HANDLE;
+  if (!target) {
+    const auto it = customShaders.find(layer.fx.shader);
+    return it == customShaders.end() ? VK_NULL_HANDLE : it->second.offscreen;
+  }
+  const auto it = target->custom.find(layer.fx.shader);
+  return it == target->custom.end() ? VK_NULL_HANDLE : it->second;
 }
 
 bool RendererState::createPipeline(VkShaderModule fragment, VkPipelineLayout layout, VkRenderPass renderPass,
@@ -410,6 +533,8 @@ bool RendererState::createPipeline(VkShaderModule fragment, VkPipelineLayout lay
 }
 
 void RendererState::destroyTarget(Target& target) {
+  for (const auto& [id, pipeline] : target.custom) dfn.vkDestroyPipeline(device(), pipeline, allocator());
+  target.custom.clear();
   if (target.pipeline) dfn.vkDestroyPipeline(device(), target.pipeline, allocator());
   if (target.layerPipeline) dfn.vkDestroyPipeline(device(), target.layerPipeline, allocator());
   if (target.ownRenderPass) dfn.vkDestroyRenderPass(device(), target.ownRenderPass, allocator());

@@ -167,11 +167,16 @@ static_assert(sizeof(BlurUniforms) == 48);
 inline constexpr std::uint32_t kCustomShaderAbi = 1;
 
 /// The std140 CustomUniforms block of include/widgetbox/shaders/custom_effect.glsl (set 3,
-/// binding 0): the custom-shader ABI, version kCustomShaderAbi.
-/// - rect: the composite's rect x0, y0, x1, y1 in window pixels; layerRect: the layer texture's;
+/// binding 0): the custom-shader ABI, version kCustomShaderAbi. The GLSL block uses these names,
+/// except `output`, a reserved word in GLSL, which is `outputMode` there.
+/// - rect: the composite's rect x0, y0, x1, y1 in window pixels; layerRect: the layer texture's
+///   (both DrawLayer::rect in ABI 1: the composite covers the layer texture);
 /// - time: Context::time() at paint (s); opacity: LayerFx::opacity (already in the vertex
 ///   colour); scale: the raster scale; state: the widget's state bits (0 in ABI 1);
-/// - params: CustomShader::params; version: kCustomShaderAbi.
+/// - params: CustomShader::params; version: kCustomShaderAbi;
+/// - output: the target's OutputMode (Encoded, Linear or LinearScaled) and sdrWhiteScale its SDR
+///   white scale (LinearScaled), which wbOutput() applies as ui.frag and layer.frag do;
+/// - pad, pad2: reserved, zero.
 struct CustomUniforms {
     float rect[4];
     float layerRect[4];
@@ -179,10 +184,21 @@ struct CustomUniforms {
     std::uint32_t state;
     float params[16];
     std::uint32_t version;
-    std::uint32_t pad[3];
+    std::uint32_t output;
+    float sdrWhiteScale;
+    std::uint32_t pad;
     float pad2[12];
 };
 static_assert(sizeof(CustomUniforms) == 176);
+
+/// Fills the CustomUniforms of a layer's composite through a custom shader. A non-finite or
+/// non-positive sdrWhiteScale or LayerFx::scale is 1.
+void customUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, CustomUniforms& out);
+
+/// Whether `words` is a SPIR-V module (its magic number, and every instruction within the span)
+/// with an OpEntryPoint of the Fragment execution model named "main": what a custom shader must
+/// be. Reads nothing past the span.
+bool isFragmentSpirv(std::span<const std::uint32_t> words);
 
 /// Fills the LayerUniforms of a layer's composite, or of a backdrop entry's (Backdrop mode). A
 /// non-finite or non-positive sdrWhiteScale is 1.

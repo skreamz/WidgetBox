@@ -58,6 +58,18 @@ bool Renderer::createDevice() {
   }
   core_ = std::move(core);
   core_->setLayerExtentLimit(extentLimit_);
+  // The custom shaders, again under their ids (one that fails on the new device is dropped).
+  for (auto it = shaders_.begin(); it != shaders_.end();) {
+    const StoredShader& stored = it->second;
+    const CustomShaderDesc desc{stored.spirv, stored.msl, stored.dxil, stored.mslEntry.c_str()};
+    std::string why;
+    if (core_->registerShader(it->first, desc, why)) {
+      ++it;
+    } else {
+      SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s (dropped on device re-creation)", why.c_str());
+      it = shaders_.erase(it);
+    }
+  }
   return true;
 }
 
@@ -154,6 +166,33 @@ void Renderer::setTarget(WindowId window, const RenderTarget& target) {
       return;
     }
   targets_.emplace_back(window, target);
+}
+
+ShaderId Renderer::registerShader(const CustomShaderDesc& desc, std::string* error) {
+  return registerShaderAs(wb::detail::nextShaderId(), desc, error);
+}
+
+ShaderId Renderer::registerShaderAs(ShaderId id, const CustomShaderDesc& desc, std::string* error) {
+  std::string why;
+  if (!core_) why = "wb::sdl3: registerShader: the renderer has no device (failed state)";
+  if (why.empty() && core_->registerShader(id, desc, why)) {
+    if (owning_) {
+      StoredShader& stored = shaders_[id];
+      stored.spirv.assign(desc.spirv.begin(), desc.spirv.end());
+      stored.msl.assign(desc.msl.begin(), desc.msl.end());
+      stored.dxil.assign(desc.dxil.begin(), desc.dxil.end());
+      stored.mslEntry = desc.mslEntry ? desc.mslEntry : "main0";
+    }
+    return id;
+  }
+  SDL_SetError("%s", why.c_str());
+  if (error) *error = std::move(why);
+  return ShaderId::Invalid;
+}
+
+void Renderer::releaseShader(ShaderId id) {
+  shaders_.erase(id);
+  if (core_) core_->releaseShader(id);
 }
 
 Renderer::Stats Renderer::stats() const { return core_ ? core_->stats() : Stats{}; }

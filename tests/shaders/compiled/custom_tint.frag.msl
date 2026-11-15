@@ -1,3 +1,5 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
 #include <metal_stdlib>
 #include <simd/simd.h>
 
@@ -13,10 +15,10 @@ struct CustomUniforms
     uint state;
     float4 params[4];
     uint version;
-    uint pad0;
-    uint pad1;
-    uint pad2;
-    float4 pad3[3];
+    uint outputMode;
+    float sdrWhiteScale;
+    uint pad;
+    float4 pad2[3];
 };
 
 struct main0_out
@@ -30,10 +32,52 @@ struct main0_in
     float4 color [[user(locn1)]];
 };
 
+static inline __attribute__((always_inline))
+float3 wbToLinear(thread const float3& c)
+{
+    return mix(c / float3(12.9200000762939453125), powr((c + float3(0.054999999701976776123046875)) / float3(1.05499994754791259765625), float3(2.400000095367431640625)), step(float3(0.040449999272823333740234375), c));
+}
+
+static inline __attribute__((always_inline))
+float4 wbOutput(thread const float4& premultipliedEncoded, constant CustomUniforms& wb)
+{
+    float4 p = premultipliedEncoded;
+    bool _57 = wb.outputMode != 0u;
+    bool _65;
+    if (_57)
+    {
+        _65 = p.w > 0.0;
+    }
+    else
+    {
+        _65 = _57;
+    }
+    if (_65)
+    {
+        float3 param = fast::min(p.xyz / float3(p.w), float3(1.0));
+        float _83;
+        if (wb.outputMode == 2u)
+        {
+            _83 = wb.sdrWhiteScale;
+        }
+        else
+        {
+            _83 = 1.0;
+        }
+        float _94 = p.w;
+        float3 _95 = (wbToLinear(param) * _83) * _94;
+        p.x = _95.x;
+        p.y = _95.y;
+        p.z = _95.z;
+    }
+    return p;
+}
+
 fragment main0_out main0(main0_in in [[stage_in]], constant CustomUniforms& wb [[buffer(0)]], texture2d<float> wbLayer [[texture(0)]], texture2d<float> wbTexture0 [[texture(1)]], sampler wbLayerSmplr [[sampler(0)]], sampler wbTexture0Smplr [[sampler(1)]])
 {
     main0_out out = {};
-    out.outColor = ((wbLayer.sample(wbLayerSmplr, in.uv) * wb.params[0]) * wbTexture0.sample(wbTexture0Smplr, in.uv)) * in.color.w;
+    float4 param = (wbLayer.sample(wbLayerSmplr, in.uv) * wb.params[0]) * wbTexture0.sample(wbTexture0Smplr, in.uv);
+    out.outColor = wbOutput(param, wb) * in.color.w;
     return out;
 }
 
