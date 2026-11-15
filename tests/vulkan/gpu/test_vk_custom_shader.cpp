@@ -210,6 +210,30 @@ TEST_CASE("registering bytecode of the wrong stage fails with a message") {
     CHECK(!error.empty());
 }
 
+TEST_CASE("a custom shader whose pipeline fails for a later target logs once, naming both") {
+    RenderFixture f;
+    render(f, squareWith(wb::Effects{.isolate = true}), Mode::RenderPass);
+    const wb::ShaderId id = registerTint(*f.renderer);
+    auto& state = wb::vulkan::detail::RendererAccess::state(*f.renderer);
+    std::vector<std::string> warnings;
+    state.warnings = &warnings;
+    state.injectedCustomPipelineFailures = 1;
+    // A target added later: its built-in pipelines are made, the shader's fails.
+    f.target(kSrgb, Mode::RenderPass);
+    state.warnings = nullptr;
+    REQUIRE(warnings.size() == 1);
+    const std::string& m = warnings.front();
+    CAPTURE(m);
+    CHECK(m.find("custom shader " + std::to_string(static_cast<std::uint32_t>(id))) != std::string::npos);
+    CHECK(m.find("format " + std::to_string(static_cast<int>(kSrgb))) != std::string::npos);
+    // Its layers composite plainly there: as an isolate layer.
+    const Image shaded = render(f, squareWith(wb::Effects{.shader = tint(id, {1, 1, 1, 1})}, {200, 100, 50, 255}),
+                                Mode::RenderPass, kSrgb);
+    const Image plain = render(f, squareWith(wb::Effects{.isolate = true}, {200, 100, 50, 255}), Mode::RenderPass,
+                               kSrgb);
+    CHECK(vt::maxDiff(shaded, plain, 128).diff == 0);
+}
+
 TEST_CASE("registration creates its pipelines at once and none later") {
     WB_VK_EACH_MODE(mode);
     RenderFixture f;

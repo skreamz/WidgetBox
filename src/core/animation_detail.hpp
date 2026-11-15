@@ -159,6 +159,10 @@ struct WidgetVisual {
     // Widget::startEffectTick: the effects are time-driven and the widget drawn (each step
     // checks again and drops it otherwise). Only requests redraws.
     bool effectTick = false;
+    // Set when paintTree paints the widget past its ink and clip cull (and by startEffectTick);
+    // each step clears it, and drops the effect tick of a widget it finds clear: one not painted
+    // since the step before (scrolled out, say) requests no more redraws.
+    bool effectPainted = false;
     std::uint32_t tickIndex = 0;
     // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
     // so far (the next tick's dt includes them).

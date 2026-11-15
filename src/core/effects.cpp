@@ -99,7 +99,9 @@ Effects lerp(const Effects& a, const Effects& b, float t) {
         void operator()(const BackdropBlur& x, const BackdropBlur& y, float u, BackdropBlur& o) const {
             o.radius = mix(x.radius, y.radius, u);
             o.tint = lerp(x.tint, y.tint, u);
-            o.cornerRadius = mix(x.cornerRadius, y.cornerRadius, u);
+            // A negative radius means the style's: blend only two of the same sign, else keep the
+            // snapped side's.
+            if ((x.cornerRadius < 0) == (y.cornerRadius < 0)) o.cornerRadius = mix(x.cornerRadius, y.cornerRadius, u);
         }
     };
     struct ShaderBlend {

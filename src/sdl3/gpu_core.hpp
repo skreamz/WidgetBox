@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <span>
 #include <vector>
@@ -68,6 +69,14 @@ public:
   const Renderer::Stats& stats() const { return stats_; }
   // Layers and captures wider or taller than this degrade to plain content (tests).
   void setLayerExtentLimit(int px) { extentLimit_ = px; }
+  void injectPipelineFailures(std::uint32_t n, std::uint32_t after) {
+    pipelineFailures_ = n;
+    pipelineFailuresAfter_ = after;
+  }
+  void injectEffectPassFailures(std::uint32_t n, std::uint32_t after) {
+    passFailures_ = n;
+    passFailuresAfter_ = after;
+  }
 
   // Plans the frames' effects and creates the offscreen textures they need in the pool, as the
   // next record() of the same frames will (each frame's size is its pixelSize). Nothing is
@@ -183,6 +192,8 @@ private:
   void recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffects& fe);
   // Computes fe.passOf and fe.range for p's planned draws (after planning, before recording).
   void assignDraws(FrameEffects& fe, const Pass& p);
+  // Computes fe.passOf from the layers' kDegraded flags (again when recording degrades one).
+  static void routePasses(FrameEffects& fe, const DrawList& list);
   // Draws p.draws[i] for i in [first, last) that belong to pass `passId` (0: the window,
   // otherwise layer index + 1), or with ctx.capture those the capture replays, into the open
   // render pass `rp`.
@@ -206,6 +217,9 @@ private:
   SDL_GPUTexture* fallbackWhite_ = nullptr;
   bool fallbackUploaded_ = false;
   std::map<SDL_GPUTextureFormat, Pipelines> pipelines_;
+  // Formats whose built-in pipelines could not be made (or that are no colour target): refused
+  // from then on, never tried again every frame.
+  std::set<SDL_GPUTextureFormat> failedFormats_;
   std::map<ShaderId, SDL_GPUShader*> customShaders_;  // registered custom fragment shaders
   std::map<TextureId, Texture> textures_;
   std::map<TextureId, SDL_GPUTexture*> externals_;  // host textures, sampled as RGBA8, never released
@@ -230,6 +244,8 @@ private:
   std::uint64_t frame_ = 0;       // record() calls
   std::uint64_t stamp_ = 0;       // planning runs
   int extentLimit_ = kMaxLayerExtent;
+  std::uint32_t passFailures_ = 0, passFailuresAfter_ = 0;  // injectEffectPassFailures
+  std::uint32_t pipelineFailures_ = 0, pipelineFailuresAfter_ = 0;  // injectPipelineFailures
   Renderer::Stats stats_{};
 };
 

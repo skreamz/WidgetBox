@@ -4,6 +4,8 @@
 // inside a frame.
 
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
@@ -293,16 +295,34 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
     return false;
   }
   // Each registered custom shader's pipeline (3c); one that cannot be built leaves its layers
-  // compositing with layer.frag on this target.
+  // compositing with layer.frag on this target, said once here.
   for (const auto& [id, entry] : customShaders) {
     if (!entry.module) continue;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    if (createPipeline(entry.module, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex, dynamic,
-                       desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat, pipeline))
+    bool made = false;
+    if (injectedCustomPipelineFailures > 0)
+      --injectedCustomPipelineFailures;
+    else
+      made = createPipeline(entry.module, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex,
+                            dynamic, desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat, pipeline);
+    if (made) {
       target.custom.emplace(id, pipeline);
+      continue;
+    }
+    warn("wb::vulkan: custom shader " + std::to_string(static_cast<std::uint32_t>(id)) +
+         ": creating its pipeline for a target of format " + std::to_string(static_cast<int>(desc.format)) +
+         " failed, so its layers composite with layer.frag on that target");
   }
   out = target;
   return true;
+}
+
+void RendererState::warn(const std::string& message) const {
+  if (warnings) {
+    warnings->push_back(message);
+    return;
+  }
+  std::fprintf(stderr, "%s\n", message.c_str());
 }
 
 bool RendererState::createCustomShader(ShaderId id, CustomShaderEntry& entry, bool everyTarget, std::string& error) {

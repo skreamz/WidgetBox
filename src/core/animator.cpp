@@ -642,18 +642,23 @@ void AnimatorCore::step(double dt) {
             ~Reset() { f = false; }
         } reset{stepping};
         stepping = true;
-        // Widget ticks. Registrations made by a tick wait for the next update.
+        // Widget ticks, over the list as it was when the step began. A widget a tick adds to the
+        // list (startTicking, startEffectTick) is appended past nTicks and first ticks at the next
+        // update; one already in the list (asleep, or ticking an effect) that a tick starts or
+        // wakes ticks in this step if its entry comes later.
         const std::size_t nTicks = ticks.size();
         for (std::size_t i = 0; i < nTicks; ++i) {
             Widget* w = ticks[i];
             if (!w) continue;
             WidgetVisual& v = *w->visual_;
-            // A time-driven effect: a redraw while it stays time-driven and drawn.
+            // A time-driven effect: a redraw while it stays time-driven, drawn, and painted since
+            // the last step (past the ink and clip cull; paintTree starts it again otherwise).
             if (v.effectTick) {
-                if (w->effects().timeDriven() && w->drawn())
+                if (v.effectPainted && w->effects().timeDriven() && w->drawn())
                     animating = true;
                 else
                     v.effectTick = false;
+                v.effectPainted = false;
             }
             if (v.ownTick) {
                 v.tickSlept += scaled;
@@ -1257,6 +1262,7 @@ void Widget::startEffectTick() {
     if (!effects().timeDriven() || !drawn()) return;
     detail::WidgetVisual& v = visual();
     v.effectTick = true;
+    v.effectPainted = true;  // the next step requests a redraw, which paints it (or not)
     if (!v.ticking) {
         v.ticking = true;
         c->animator().core().addTick(*this);

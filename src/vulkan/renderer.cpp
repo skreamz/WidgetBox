@@ -662,7 +662,7 @@ bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, co
   // The fallback white texture is uploaded by the first prepare; never preparing is unsupported.
   if (!s.fallbackUploaded) return false;
   // The effects this slot's prepare recorded for the window of this frame; none (plain content)
-  // when the frame was not prepared with this slot.
+  // when the frame was not prepared with this slot or a later prepare ran.
   const detail::WindowEffects* fx = impl_->effectsForDraw(target.slot, data->number, window);
   detail::StagedWindow staged;
   if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged, fx)) return false;

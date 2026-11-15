@@ -225,8 +225,7 @@ void GpuCore::prepareEffects(std::span<const FrameOutput> frames) {
   fe.active = false;
 }
 
-void GpuCore::assignDraws(FrameEffects& fe, const Pass& p) {
-  const DrawList& list = *p.list;
+void GpuCore::routePasses(FrameEffects& fe, const DrawList& list) {
   const std::size_t n = list.layers.size();
   // The pass a layer's content draws in: its own, or, degraded, its parent's (parents come later).
   fe.passOf.assign(n, 0);
@@ -235,6 +234,12 @@ void GpuCore::assignDraws(FrameEffects& fe, const Pass& p) {
     const std::uint16_t parentPass = parent > i + 1 && parent <= n ? fe.passOf[parent - 1] : 0;
     fe.passOf[i] = (fe.flags[i] & kDegraded) ? parentPass : static_cast<std::uint16_t>(i + 1);
   }
+}
+
+void GpuCore::assignDraws(FrameEffects& fe, const Pass& p) {
+  const DrawList& list = *p.list;
+  const std::size_t n = list.layers.size();
+  routePasses(fe, list);
   // Each layer's draws, then each subtree's (contiguous by the ordering contract).
   fe.range.assign(n, {UINT32_MAX, 0});
   for (std::uint32_t k = 0; k < p.draws.size(); ++k) {
@@ -264,6 +269,13 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
   const SDL_GPUBufferBinding vb{vertices_.buffer, 0};
   const SDL_GPUBufferBinding ib{indices_.buffer, 0};
   const auto begin = [&](SDL_GPUTexture* tex, SDL_FColor clear, const IRect& t) -> SDL_GPURenderPass* {
+    if (passFailuresAfter_ > 0) {
+      --passFailuresAfter_;
+    } else if (passFailures_ > 0) {
+      --passFailures_;
+      return nullptr;  // injectEffectPassFailures
+    }
+    if (!tex) return nullptr;
     SDL_GPUColorTargetInfo color{};
     color.texture = tex;
     color.clear_color = clear;
@@ -282,6 +294,13 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
   // A capture starts transparent (R21): the host's clear colour is not WidgetBox content, and
   // the Vulkan renderer cannot know it; the scene image, then WidgetBox's content, go over it.
   constexpr SDL_FColor captureClear{0, 0, 0, 0};
+  // A pass that cannot run degrades its layer, as planning does: its content draws plainly in
+  // its parent's pass, and nothing samples a texture the pass did not write.
+  const auto degrade = [&](std::size_t i) {
+    fe.flags[i] |= kDegraded;
+    if (CacheEntry* e = fe.entries[i]) e->state = {};
+    routePasses(fe, list);
+  };
   const auto draws = static_cast<std::uint32_t>(p.draws.size());
   using Kind = EffectPass::Kind;
   for (const EffectPass& pass : fe.plan.passes) {
@@ -294,7 +313,7 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
       case Kind::LayerContent: {
         SDL_GPURenderPass* rp = begin(poolTexture(slotRef(fe, list, i, kSlotLayer)), {0, 0, 0, 0}, t);
         if (!rp) {
-          if (CacheEntry* e = fe.entries[i]) e->state = {};
+          degrade(i);
           continue;
         }
         drawRange(rp, cmd, ctx, p, fe, fe.range[i][0], std::min(fe.range[i][1], draws),
@@ -308,12 +327,19 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
       case Kind::BlurV:
       case Kind::Dilate: {
         SDL_GPUTexture* src = poolTexture(slotRef(fe, list, i, pass.src));
+        if (!src) {  // nothing to blur: never the white fallback
+          degrade(i);
+          continue;
+        }
         SDL_GPURenderPass* rp = begin(poolTexture(slotRef(fe, list, i, pass.dst)), {0, 0, 0, 0}, t);
-        if (!rp) continue;
+        if (!rp) {
+          degrade(i);
+          continue;
+        }
         SDL_BindGPUGraphicsPipeline(rp, layerPipelines_->blur);
         const float unit[4]{1, 1, 0, 0};
         SDL_PushGPUVertexUniformData(cmd, 0, unit, sizeof unit);
-        const SDL_GPUTextureSamplerBinding binding{src ? src : fallbackWhite_, sampler_};
+        const SDL_GPUTextureSamplerBinding binding{src, sampler_};
         SDL_BindGPUFragmentSamplers(rp, 0, &binding, 1);
         wb::detail::BlurUniforms u;
         wb::detail::blurUniforms(pass, u);
@@ -332,7 +358,10 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
       }
       case Kind::Capture: {
         SDL_GPURenderPass* rp = begin(poolTexture(fe.slots[i][kSlotBackdrop]), captureClear, t);
-        if (!rp) continue;
+        if (!rp) {
+          degrade(i);
+          continue;
+        }
         if (p.sceneVertex != UINT64_MAX && target.sceneTexture) {
           // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
           SDL_BindGPUGraphicsPipeline(rp, layerPipelines_->ui);

@@ -332,6 +332,13 @@ struct RendererState {
   std::uint64_t effectStamp = 0;        // planning runs
   int layerExtentLimit = 0;             // initDevice: kMaxLayerExtent capped by the device's limits
   int injectedExtentLimit = 0;          // injectLayerExtentLimit (0: none)
+  // Test hooks: the next n custom-shader pipelines buildTarget makes fail; warn() appends to
+  // `warnings` instead of writing to stderr while it is set.
+  std::uint32_t injectedCustomPipelineFailures = 0;
+  std::vector<std::string>* warnings = nullptr;
+  // A problem the renderer works around without failing a call (a custom shader with no
+  // pipeline on a target): written once, where it happens, to stderr ("wb::vulkan: ...").
+  void warn(const std::string& message) const;
 
   std::vector<Slot> slots;
   std::uint32_t lastSlot = UINT32_MAX;  // the slot beginSlot saw last; UINT32_MAX: none yet

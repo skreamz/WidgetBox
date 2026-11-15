@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include <SDL3/SDL_log.h>
+
 #include "shaders.hpp"
 
 namespace wb::sdl3::detail {
@@ -227,6 +229,13 @@ SDL_GPUGraphicsPipeline* GpuCore::makePipeline(SDL_GPUTextureFormat format, SDL_
   info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
   info.target_info.color_target_descriptions = &color;
   info.target_info.num_color_targets = 1;
+  if (pipelineFailuresAfter_ > 0) {
+    --pipelineFailuresAfter_;
+  } else if (pipelineFailures_ > 0) {
+    --pipelineFailures_;
+    SDL_SetError("wb::sdl3: injected pipeline failure");
+    return nullptr;
+  }
   SDL_GPUGraphicsPipeline* pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
   if (pipeline) ++stats_.pipelinesCreated;
   return pipeline;
@@ -234,11 +243,17 @@ SDL_GPUGraphicsPipeline* GpuCore::makePipeline(SDL_GPUTextureFormat format, SDL_
 
 const GpuCore::Pipelines* GpuCore::pipelinesFor(SDL_GPUTextureFormat format) {
   if (const auto it = pipelines_.find(format); it != pipelines_.end()) return &it->second;
+  if (failedFormats_.contains(format)) {
+    SDL_SetError("wb::sdl3: render target format %d has no pipelines (creating them failed)",
+                 static_cast<int>(format));
+    return nullptr;
+  }
   if (format == SDL_GPU_TEXTUREFORMAT_INVALID ||
       !SDL_GPUTextureSupportsFormat(device_, format, SDL_GPU_TEXTURETYPE_2D,
                                     SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
     SDL_SetError("wb::sdl3: render target format %d is not a supported colour target",
                  static_cast<int>(format));
+    failedFormats_.insert(format);
     return nullptr;
   }
   Pipelines set;
@@ -248,12 +263,22 @@ const GpuCore::Pipelines* GpuCore::pipelinesFor(SDL_GPUTextureFormat format) {
     if (!*slot) {
       for (SDL_GPUGraphicsPipeline* p : {set.ui, set.layer, set.blur})
         if (p) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+      failedFormats_.insert(format);  // refused from now on, not tried again every frame
       return nullptr;  // SDL_GetError() says why
     }
   }
-  // The custom shaders' too; one that fails composites plainly on this format.
-  for (const auto& [id, shader] : customShaders_)
-    if (SDL_GPUGraphicsPipeline* p = makePipeline(format, shader)) set.custom.emplace(id, p);
+  // The custom shaders' too; one that fails composites plainly on this format, said once here
+  // (the format's pipelines are made once).
+  for (const auto& [id, shader] : customShaders_) {
+    if (SDL_GPUGraphicsPipeline* p = makePipeline(format, shader)) {
+      set.custom.emplace(id, p);
+      continue;
+    }
+    SDL_LogError(SDL_LOG_CATEGORY_GPU,
+                 "wb::sdl3: custom shader %u: creating its pipeline for texture format %d failed, so its "
+                 "layers composite plainly on that format: %s",
+                 static_cast<unsigned>(id), static_cast<int>(format), SDL_GetError());
+  }
   return &pipelines_.emplace(format, std::move(set)).first->second;
 }
 
@@ -298,9 +323,13 @@ bool GpuCore::registerShader(ShaderId id, const CustomShaderDesc& desc, std::str
   }
   std::vector<std::byte> text;  // MSL with a NUL terminator, as for the built-in blobs
   if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
-    std::vector<std::uint32_t> words(code.size() / 4);
-    std::memcpy(words.data(), code.data(), words.size() * 4);
-    if (code.size() % 4 != 0 || !wb::detail::isFragmentSpirv(words)) {
+    // Whole words only (code is not empty here), checked before copying them.
+    std::vector<std::uint32_t> words;
+    if (code.size() % 4 == 0) {
+      words.resize(code.size() / 4);
+      std::memcpy(words.data(), code.data(), code.size());
+    }
+    if (words.empty() || !wb::detail::isFragmentSpirv(words)) {
       error = "wb::sdl3: registerShader: the SPIR-V is not a fragment shader with an entry point \"main\"";
       return false;
     }

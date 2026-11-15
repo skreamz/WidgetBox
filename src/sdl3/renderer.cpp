@@ -202,6 +202,14 @@ void Renderer::injectLayerExtentLimit(int px) {
   if (core_) core_->setLayerExtentLimit(px);
 }
 
+void Renderer::injectEffectPassFailures(std::uint32_t n, std::uint32_t after) {
+  if (core_) core_->injectEffectPassFailures(n, after);
+}
+
+void Renderer::injectPipelineFailures(std::uint32_t n, std::uint32_t after) {
+  if (core_) core_->injectPipelineFailures(n, after);
+}
+
 void Renderer::prepareFrame(std::span<const FrameOutput> frames) {
   if (core_ && !paused_) core_->prepareEffects(frames);
 }

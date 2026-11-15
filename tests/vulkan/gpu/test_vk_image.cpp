@@ -436,6 +436,31 @@ TEST_CASE("a window rendered to an image is drawn as an external texture in anot
     ctx.setRenderer(nullptr);
 }
 
+TEST_CASE("a layer sampling an external image is never cached and shows the host's new contents") {
+    RenderFixture f;
+    const HostImage x = makeHostImage(f);
+    clearImage(f, x.image, kGreen, kRead);
+    const wb::TextureId id{40};
+    f.renderer->setExternal(id, x.view, kRead);
+    wb::DrawList dl;
+    {
+        wb::Painter p(dl, 1, {0, 0, 64, 64});
+        p.beginLayer(wb::Effects{.isolate = true}, {0, 0, 64, 64}, 9);
+        p.image(id, {0, 0, 64, 64}, {0, 0, 1, 1});
+        p.endLayer();
+    }
+    const auto frame = [&] { return f.px(f.renderList(dl, kUnorm, Mode::RenderPass, {{0, 0, 0, 1}}, kExtent), 32, 32); };
+    CHECK(frame() == kGreenPx);
+    CHECK(frame() == kGreenPx);
+    // The host draws into its image without telling WidgetBox (R18): the layer shows it.
+    clearImage(f, x.image, kRed, kRead);
+    CHECK(frame() == kRedPx);
+    const wb::vulkan::Renderer::Stats s = f.renderer->stats();
+    CHECK(s.layerPasses == 3);
+    CHECK(s.layerCacheHits == 0);
+    f.renderer->setExternal(id, VK_NULL_HANDLE, kRead);
+}
+
 TEST_CASE("setExternal swaps the view for later frames only") {
     RenderFixture f;
     wb::Context ctx;

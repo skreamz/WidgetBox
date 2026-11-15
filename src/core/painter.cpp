@@ -566,9 +566,11 @@ constexpr std::uint16_t kProvisionalTop = 0xffff;
 constexpr std::size_t kMaxOpenLayers = 0x3fff;
 constexpr std::size_t kMaxRecordedLayers = 0xffff - kMaxOpenLayers - 1;
 
-// Float to int, saturating (and NaN to 0), so no conversion is undefined.
+// Float to int, saturating at +-2^29 (and NaN to 0), so no conversion is undefined and the rect
+// arithmetic on the results (a width x1 - x0 up to 2^30, a far edge x + w, a pad by at most
+// kMaxLayerExtent) stays inside int.
 int toInt(float v) {
-    constexpr float lim = 1 << 30;
+    constexpr float lim = 1 << 29;
     return std::isnan(v) ? 0 : static_cast<int>(std::clamp(v, -lim, lim));
 }
 

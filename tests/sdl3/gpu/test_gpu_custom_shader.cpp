@@ -228,6 +228,22 @@ TEST_CASE("registering an empty blob fails with a message") {
   CHECK(f.renderer->registerShader(wb::sdl3::CustomShaderDesc{}) == wb::ShaderId::Invalid);
 }
 
+TEST_CASE("registering SPIR-V of 1 to 7 bytes fails with a message") {
+  GpuFixture f;
+  if (!(SDL_GetGPUShaderFormats(f.device) & SDL_GPU_SHADERFORMAT_SPIRV)) return;  // the device takes no SPIR-V
+  const std::byte junk[7]{std::byte{3}, std::byte{2}, std::byte{0x23}, std::byte{7},
+                          std::byte{1}, std::byte{2}, std::byte{3}};
+  for (std::size_t n = 1; n <= 7; ++n) {
+    CAPTURE(n);
+    wb::sdl3::CustomShaderDesc d;
+    d.spirv = std::span<const std::byte>(junk, n);  // never a whole module: under 5 words
+    std::string error;
+    CHECK(f.renderer->registerShader(d, &error) == wb::ShaderId::Invalid);
+    CHECK(error.find("registerShader") != std::string::npos);
+  }
+  CHECK(f.renderer->stats().customShadersLive == 0);
+}
+
 TEST_CASE("registering bytecode of the wrong stage fails with a message") {
   GpuFixture f;
   const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(f.device);
@@ -245,6 +261,51 @@ TEST_CASE("registering bytecode of the wrong stage fails with a message") {
   MESSAGE("wrong-stage message: " << error);
   CHECK(f.renderer->stats().customShadersLive == 0);
   CHECK(f.renderer->stats().pipelinesCreated == pipelines);
+}
+
+TEST_CASE("a custom shader whose pipeline fails for a later format logs once, naming both") {
+  GpuFixture f;
+  constexpr auto kOther = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+  if (!SDL_GPUTextureSupportsFormat(f.device, kOther, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET))
+    return;
+  std::string error;
+  const wb::ShaderId id = f.renderer->registerShader(tintDesc(), &error);
+  REQUIRE_MESSAGE(id != wb::ShaderId::Invalid, error);
+  struct Capture {
+    SDL_LogOutputFunction prev = nullptr;
+    void* prevData = nullptr;
+    std::vector<std::string> errors;
+    static void log(void* self, int category, SDL_LogPriority priority, const char* message) {
+      auto* c = static_cast<Capture*>(self);
+      if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_ERROR) c->errors.emplace_back(message);
+      if (c->prev) c->prev(c->prevData, category, priority, message);
+    }
+  } capture;
+  SDL_GetLogOutputFunction(&capture.prev, &capture.prevData);
+  SDL_SetLogOutputFunction(&Capture::log, &capture);
+  // The new format's ui, layer and blur pipelines are made; the shader's fails.
+  f.renderer->injectPipelineFailures(1, 3);
+  wb::DrawList dl;
+  {
+    wb::Painter p(dl, 1, {0, 0, 128, 128});
+    wb::CustomShader s;
+    s.id = id;
+    s.params = {1, 1, 1, 1};
+    p.beginLayer(wb::Effects{.shader = s}, {48, 48, 32, 32}, 1);
+    p.fillRect({48, 48, 32, 32}, {200, 100, 50, 255});
+    p.endLayer();
+  }
+  for (int i = 0; i < 3; ++i) {
+    const auto img = f.renderList(dl, kOther, {0, 0, 0, 0}, 128, 128);
+    // Composited plainly on that format (B8G8R8A8: blue first).
+    WB_CHECK_PX(f.px(img, 64, 64), (Px{50, 100, 200, 255}), 0);
+  }
+  SDL_SetLogOutputFunction(capture.prev, capture.prevData);
+  REQUIRE(capture.errors.size() == 1);
+  const std::string& m = capture.errors.front();
+  CAPTURE(m);
+  CHECK(m.find("custom shader " + std::to_string(static_cast<std::uint32_t>(id))) != std::string::npos);
+  CHECK(m.find("format " + std::to_string(static_cast<int>(kOther))) != std::string::npos);
 }
 
 TEST_CASE("registration creates its pipelines at once and none later") {

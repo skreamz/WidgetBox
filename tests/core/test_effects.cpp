@@ -12,6 +12,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
+#include "widgetbox/widgets.hpp"
 
 using doctest::Approx;
 
@@ -156,6 +157,19 @@ TEST_CASE("lerp blends the same kind and snaps different kinds") {
     CHECK(wb::lerp(none, wb::Effects{.isolate = true}, 0.5f).isolate);
     CHECK_FALSE(wb::lerp(none, wb::Effects{.isolate = true}, 0.4f).isolate);
 
+    // A backdrop's corner radius blends between two lengths, and snaps at 0.5 when one side is
+    // negative (the style's radius): a blend through -1 would mean nothing.
+    const wb::Effects r4{.backdrop = wb::BackdropBlur{.cornerRadius = 4}};
+    const wb::Effects r12{.backdrop = wb::BackdropBlur{.cornerRadius = 12}};
+    const wb::Effects styled{.backdrop = wb::BackdropBlur{.cornerRadius = -1}};
+    CHECK(wb::lerp(r4, r12, 0.25f).backdrop->cornerRadius == Approx(6));
+    CHECK(wb::lerp(r12, styled, 0.25f).backdrop->cornerRadius == 12);
+    CHECK(wb::lerp(r12, styled, 0.75f).backdrop->cornerRadius == -1);
+    CHECK(wb::lerp(styled, r12, 0.25f).backdrop->cornerRadius == -1);
+    CHECK(wb::lerp(styled, r12, 0.75f).backdrop->cornerRadius == 12);
+    CHECK(wb::lerp(styled, wb::Effects{.backdrop = wb::BackdropBlur{.cornerRadius = -3}}, 0.5f).backdrop->cornerRadius <
+          0);
+
     // NaN t is 0, as Style lerp.
     CHECK(wb::lerp(a, b, kNaN) == a);
 
@@ -247,6 +261,47 @@ TEST_CASE("a time-driven effect ticks while drawn and stops when hidden") {
     CHECK(x.isTicking());
 }
 
+TEST_CASE("a scrolled-out wobbling widget stops needing redraws") {
+    struct View : wb::Canvas {
+        bool clipsChildren() const override { return true; }
+    };
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{200, 100}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& view = canvas.add<View>();
+    place(view, {0, 0, 200, 100});
+    auto& x = view.add<wb::Canvas>();
+    place(x, {20, 20, 60, 30});
+    x.setEffects(wb::Effects{.deform = wb::DeformEffect{}});
+    auto frame = [&] {
+        wb::test::clearRedraw(ctx);
+        ctx.update(0.016f);
+        const bool redraw = ctx.needsRedraw();
+        ctx.paintWindow(win);
+        return redraw;
+    };
+    CHECK(frame());
+    CHECK(frame());
+    CHECK(x.isTicking());
+
+    // Scrolled out of the view (still visible and laid out): culled by the clip, so not drawn.
+    place(x, {20, 300, 60, 30});
+    ctx.update(0);
+    ctx.paintWindow(win);
+    frame();  // its step still sees the paint before the move
+    frame();  // this one sees none since: the tick is dropped
+    CHECK_FALSE(x.isTicking());
+    CHECK_FALSE(frame());
+    CHECK_FALSE(frame());
+
+    // Scrolled back in: the next paint starts it again.
+    place(x, {20, 20, 60, 30});
+    ctx.update(0);
+    ctx.paintWindow(win);
+    CHECK(x.isTicking());
+    CHECK(frame());
+}
+
 TEST_CASE("an effect tick leaves the widget's own ticks alone") {
     struct Ticker : wb::Widget {
         int ticks = 0;
@@ -262,7 +317,10 @@ TEST_CASE("an effect tick leaves the widget's own ticks alone") {
     REQUIRE(x.isTicking());
     CHECK(x.ticks == 0);  // the effect does not call tick()
     x.begin();
-    for (int i = 0; i < 4; ++i) ctx.update(0.016f);
+    for (int i = 0; i < 4; ++i) {
+        ctx.update(0.016f);
+        ctx.paintWindow(win);  // an effect ticks while painted
+    }
     CHECK(x.ticks == 2);  // its own tick stopped after returning false
     CHECK(x.isTicking());  // the effect still ticks
     x.setEffects(std::nullopt);

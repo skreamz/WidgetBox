@@ -374,12 +374,15 @@ public:
     // style's. Kept in the visual block. A change repaints, never relayouts. Returns *this.
     // A widget whose effects are time-driven (Effects::timeDriven) ticks while it is drawn: its
     // update requests a redraw (Widget::tick is not called for it); the tick stops when the
-    // effects are no longer time-driven or the widget is no longer drawn, and starts again when
-    // it is painted or setEffects is called while it is drawn.
+    // effects are no longer time-driven, the widget is no longer drawn, or an update finds it
+    // not painted since the update before (culled by a clip or its ink bounds: scrolled out, say),
+    // and starts again when it is painted or setEffects is called while it is drawn.
     Widget& setEffects(std::optional<Effects> e);
     // The resolved effects: the override, else style().effects, with the values animations
     // write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.
-    // The reference is valid until this widget's style, effects or animated values change.
+    // While animated values apply, the reference is to this widget's scratch, which each call
+    // rewrites: it is valid until the next effects() call on this widget, or until its style,
+    // effects or animated values change. Copy it to keep it.
     const Effects& effects() const;
     // A process-unique id, never reused (so unique within a Context): a stable key for this
     // widget's caches (an effect layer's), unlike its address. Never 0.

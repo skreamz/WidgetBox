@@ -230,12 +230,14 @@ struct CustomShaderDesc {
 //     "External textures" above).
 class Renderer final : public RendererBackend {
 public:
-    // Null (with SDL_SetError) if `device` is null or supports none of the embedded shader
-    // formats (SPIR-V, DXIL, MSL).
+    // Null (with SDL_SetError) if `device` is null, supports none of the embedded shader
+    // formats (SPIR-V, DXIL, MSL), or cannot render to and sample R16G16B16A16_FLOAT (the layer
+    // texture format, effects.md section 7).
     static std::unique_ptr<Renderer> createBorrowing(SDL_GPUDevice* device);
 
     // Creates its own device (debug layers if options.debug, a specific backend if options.driver).
-    // Null (with SDL_SetError) if no device can be created or it supports no embedded shader format.
+    // Null (with SDL_SetError) if no device can be created, it supports no embedded shader format,
+    // or it cannot render to and sample R16G16B16A16_FLOAT (the layer texture format).
     static std::unique_ptr<Renderer> createOwning(const RendererOptions& options = {});
 
     // Releases every GPU object the renderer created; never a borrowed device, targets or external
@@ -349,6 +351,14 @@ public:
     // For tests only: layers (and backdrop captures) wider or taller than `px` pixels degrade to
     // plain content, as one whose texture cannot be created does. The default is kMaxLayerExtent.
     void injectLayerExtentLimit(int px);
+    // For tests only: of the offscreen effect passes render() records from now on, the `n`
+    // after the next `after` behave as if SDL_BeginGPURenderPass failed (their layers draw as
+    // plain content). The device's current core only: recreateDevice clears it.
+    void injectEffectPassFailures(std::uint32_t n, std::uint32_t after = 0);
+    // For tests only: of the graphics pipelines the renderer creates from now on, the `n` after
+    // the next `after` fail as if SDL_CreateGPUGraphicsPipeline returned null. The device's
+    // current core only: recreateDevice clears it.
+    void injectPipelineFailures(std::uint32_t n, std::uint32_t after = 0);
 
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;

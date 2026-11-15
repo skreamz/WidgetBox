@@ -114,6 +114,9 @@ public:
     // alpha is clamped to [0, 1]; NaN counts as 1.
     void pushOpacity(float alpha);
     void popOpacity();
+    // The composed opacity primitives are drawn at, relative to the innermost open layer
+    // (beginLayer resets it to 1: the layer's own opacity goes to its composite), or to the
+    // window outside any layer.
     float opacity() const { return opacity_; }
     // The composed layout-to-layout transform (identity when none is pushed).
     const Affine2& transform() const { return transform_; }

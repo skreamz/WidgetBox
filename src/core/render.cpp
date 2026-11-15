@@ -80,8 +80,6 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     const detail::WidgetVisual* v = w.visual_.get();
     // A ghost (an exit playing) is painted at its last bounds although it is hidden.
     if (!w.visible() && !(v && v->exiting)) return;
-    // A time-driven effect ticks while drawn: painting starts it again (after a hide, say).
-    if (!(v && v->effectTick) && w.effects().timeDriven()) w.startEffectTick();
     const bool transformed = v && !v->transform.isIdentity();
     const bool translucent = v && v->opacity < 1;
     const Effects& fx = w.effects();
@@ -102,6 +100,12 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
         clip = inverse->mapBounds(clip);
     }
     if (w.inkBounds().intersect(clip).empty()) return;
+    // A time-driven effect ticks while painted (past the cull): painting starts it again (after a
+    // hide or a scroll back into view) and marks it painted for the next step.
+    if (fx.timeDriven()) {
+        if (!(v && v->effectTick)) w.startEffectTick();
+        if (detail::WidgetVisual* painted = w.visual_.get()) painted->effectPainted = true;
+    }
     if (transformed) p.pushTransform(m);
     if (translucent) p.pushOpacity(v->opacity);
     // A backdrop goes under the widget, in the enclosing layer. A layer then takes the opacity in

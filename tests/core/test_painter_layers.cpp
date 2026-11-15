@@ -622,3 +622,54 @@ TEST_CASE("a wobble stays fixed to the widget as a scroll clip cuts it") {
     }
     CHECK(checked > 0);
 }
+
+TEST_CASE("a layer over a widget of about 2^31 px keeps its content") {
+    // Its bounds round out to the toInt clamp on both sides: the rect's width and the intersect's
+    // far edges must not overflow int.
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, {0, 0, 300, 200});
+    const wb::Rect huge{-1e10f, -1e10f, 2e10f, 2e10f};
+    p.beginLayer(wb::Effects{.spread = wb::SpreadEffect{.radius = 4}}, huge, 3);
+    p.fillRect(huge, {10, 20, 30, 255});
+    p.endLayer();
+    REQUIRE(dl.layers.size() == 1);
+    // Clipped to the viewport padded by the glow's reach (12 px).
+    CHECK(dl.layers[0].rect == wb::IRect{-12, -12, 300 + 24, 200 + 24});
+    CHECK(countEffect(dl, wb::Effect::Layer) == 1);
+}
+
+TEST_CASE("a layer's composite carries its ancestors' opacity times its own (R6)") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 200}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& fading = canvas.add<Box>();  // translucent, not layered
+    place(fading, {10, 10, 260, 160});
+    fading.setOpacity(0.5f);
+    auto& x = fading.add<Box>();
+    place(x, {20, 20, 100, 60});
+    x.setEffects(wb::Effects{.isolate = true});
+    x.setOpacity(0.5f);
+    // Nested: a layer inside x's layer, at 0.5 of its own.
+    auto& inner = x.add<Box>();
+    place(inner, {10, 10, 40, 20});
+    inner.setEffects(wb::Effects{.isolate = true});
+    inner.setOpacity(0.5f);
+    ctx.update(0);
+    const wb::DrawList& dl = ctx.paintWindow(win);
+    REQUIRE(dl.layers.size() == 2);
+    const wb::DrawLayer& in = dl.layers[0];  // deepest first
+    const wb::DrawLayer& out = dl.layers[1];
+    CHECK(out.key == x.serial());
+    CHECK(out.fx.opacity == Approx(0.25f));  // 0.5 x 0.5
+    // Inside x's layer the opacity starts again at 1: the inner layer carries its own 0.5 only.
+    CHECK(in.fx.opacity == Approx(0.5f));
+    for (const wb::DrawCmd& c : dl.commands) {
+        CAPTURE(c.layer);
+        for (std::uint32_t i = 0; i < c.indexCount; ++i) {
+            const std::uint32_t alpha = dl.vertices[dl.indices[c.indexOffset + i]].color >> 24;
+            if (c.effect == wb::Effect::Layer && c.ref == 2) CHECK(alpha == 64);  // white times 0.25
+            if (c.effect == wb::Effect::Layer && c.ref == 1) CHECK(alpha == 128);  // white times 0.5
+            if (c.effect != wb::Effect::Layer && c.layer != 0) CHECK((alpha == 255 || alpha == 0));
+        }
+    }
+}
