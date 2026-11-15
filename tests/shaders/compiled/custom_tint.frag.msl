@@ -1,0 +1,39 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct CustomUniforms
+{
+    float4 rect;
+    float4 layerRect;
+    float time;
+    float opacity;
+    float scale;
+    uint state;
+    float4 params[4];
+    uint version;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    float4 pad3[3];
+};
+
+struct main0_out
+{
+    float4 outColor [[color(0)]];
+};
+
+struct main0_in
+{
+    float2 uv [[user(locn0)]];
+    float4 color [[user(locn1)]];
+};
+
+fragment main0_out main0(main0_in in [[stage_in]], constant CustomUniforms& wb [[buffer(0)]], texture2d<float> wbLayer [[texture(0)]], texture2d<float> wbTexture0 [[texture(1)]], sampler wbLayerSmplr [[sampler(0)]], sampler wbTexture0Smplr [[sampler(1)]])
+{
+    main0_out out = {};
+    out.outColor = ((wbLayer.sample(wbLayerSmplr, in.uv) * wb.params[0]) * wbTexture0.sample(wbTexture0Smplr, in.uv)) * in.color.w;
+    return out;
+}
+

@@ -1,0 +1,110 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct BlurUniforms
+{
+    float2 dir;
+    float sigma;
+    float radius;
+    float4 srcRect;
+    int mode;
+    int taps;
+    int pad0;
+    int pad1;
+};
+
+struct main0_out
+{
+    float4 outColor [[color(0)]];
+};
+
+static inline __attribute__((always_inline))
+float4 sampleAt(thread const float2& p, constant BlurUniforms& u, texture2d<float> src, sampler srcSmplr)
+{
+    float2 lo = u.srcRect.xy + float2(0.5);
+    float2 hi = fast::max(u.srcRect.zw - float2(0.5), lo);
+    return src.sample(srcSmplr, (fast::clamp(p, lo, hi) / float2(int2(src.get_width(), src.get_height()))));
+}
+
+fragment main0_out main0(constant BlurUniforms& u [[buffer(0)]], texture2d<float> src [[texture(0)]], sampler srcSmplr [[sampler(0)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    float2 p = gl_FragCoord.xy;
+    if (u.mode == 1)
+    {
+        int r = clamp(u.taps, 0, 64);
+        int2 c = int2(floor(p));
+        int2 lo = int2(u.srcRect.xy);
+        int2 hi = int2(u.srcRect.zw) - int2(1);
+        float m = 0.0;
+        int _97 = -r;
+        for (int dy = _97; dy <= r; dy++)
+        {
+            int _108 = -r;
+            for (int dx = _108; dx <= r; dx++)
+            {
+                float w = fast::clamp((u.radius + 0.5) - length(float2(float(dx), float(dy))), 0.0, 1.0);
+                int2 q = c + int2(dx, dy);
+                bool _139 = w <= 0.0;
+                bool _148;
+                if (!_139)
+                {
+                    _148 = any(q < lo);
+                }
+                else
+                {
+                    _148 = _139;
+                }
+                bool _156;
+                if (!_148)
+                {
+                    _156 = any(q > hi);
+                }
+                else
+                {
+                    _156 = _148;
+                }
+                if (_156)
+                {
+                    continue;
+                }
+                m = fast::max(m, src.read(uint2(q), 0).w * w);
+            }
+        }
+        out.outColor = float4(m);
+        return out;
+    }
+    float2 param = p;
+    float4 acc = sampleAt(param, u, src, srcSmplr);
+    if (u.sigma < 0.001000000047497451305389404296875)
+    {
+        out.outColor = acc;
+        return out;
+    }
+    float k2 = 1.0 / ((2.0 * u.sigma) * u.sigma);
+    float sum = 1.0;
+    int taps = clamp(u.taps, 1, 49);
+    for (int k = 1; k < taps; k++)
+    {
+        float i = float((2 * k) - 1);
+        float g1 = exp(((-i) * i) * k2);
+        float g2 = exp(((-(i + 1.0)) * (i + 1.0)) * k2);
+        float w_1 = g1 + g2;
+        if (w_1 <= 0.0)
+        {
+            break;
+        }
+        float off = ((i * g1) + ((i + 1.0) * g2)) / w_1;
+        float2 param_1 = p + (u.dir * off);
+        float2 param_2 = p - (u.dir * off);
+        acc += ((sampleAt(param_1, u, src, srcSmplr) + sampleAt(param_2, u, src, srcSmplr)) * w_1);
+        sum += (2.0 * w_1);
+    }
+    out.outColor = acc / float4(sum);
+    return out;
+}
+

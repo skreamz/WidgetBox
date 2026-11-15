@@ -279,7 +279,9 @@ if(JOB STREQUAL "macos")
   if(NOT _metal_rc EQUAL 0)
     wb_ci_run(xcodebuild -downloadComponent MetalToolchain)
   endif()
-  file(GLOB _msl RELATIVE "${_repo}" "${_repo}/src/shaders/compiled/*.msl")
+  # The built-in shaders and the test custom shaders (WB_TEST_SHADERS) alike.
+  file(GLOB _msl RELATIVE "${_repo}" "${_repo}/src/shaders/compiled/*.msl"
+    "${_repo}/tests/shaders/compiled/*.msl")
   if(NOT _msl)
     message(FATAL_ERROR "[ci:macos] no .msl files under src/shaders/compiled")
   endif()

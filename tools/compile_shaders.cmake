@@ -19,8 +19,13 @@
 #     Windows x64   dxc_2026_09_29.zip
 #                   SHA256 ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1
 #
-# Pipeline, for S in ui.vert, ui.frag:
-#   glslang -V --target-env vulkan1.0 S -o S.spv
+# Stages: WB_SHADERS (src/shaders -> src/shaders/compiled) and WB_TEST_SHADERS (tests/shaders ->
+# tests/shaders/compiled), both from cmake/WidgetBoxShaderList.cmake. Every stage may
+# #include "<file>" (GL_GOOGLE_include_directive) relative to itself or to include/, as an
+# application's custom shader includes <widgetbox/shaders/custom_effect.glsl>.
+#
+# Pipeline, for each stage S:
+#   glslang -V --target-env vulkan1.0 -I<repo>/include S -o S.spv
 #   spirv-cross S.spv --msl --msl-decoration-binding --output S.msl
 #   spirv-cross S.spv --hlsl --shader-model 60 --output S.hlsl
 #   dxc -T vs_6_0|ps_6_0 -E main S.hlsl -Fo S.dxil
@@ -31,8 +36,7 @@ if(NOT TOOLS_DIR)
   set(TOOLS_DIR "${_repo}/build-shadertools")
 endif()
 get_filename_component(TOOLS_DIR "${TOOLS_DIR}" ABSOLUTE BASE_DIR "${_repo}")
-set(_src_dir "${_repo}/src/shaders")
-set(_out_dir "${_src_dir}/compiled")
+include("${_repo}/cmake/WidgetBoxShaderList.cmake")
 
 set(_tag "vulkan-sdk-1.4.363.0")
 set(_glslang_commit "e1b562a8bed273a02f30b59b66a5d499793cede5")
@@ -133,45 +137,65 @@ endif()
 
 # --- Compile ---------------------------------------------------------------------------------
 
-if(CHECK)
-  set(_dest "${TOOLS_DIR}/check")
-  file(REMOVE_RECURSE "${_dest}")
-else()
-  set(_dest "${_out_dir}")
-endif()
 set(_work "${TOOLS_DIR}/work")
-file(MAKE_DIRECTORY "${_dest}" "${_work}")
+if(CHECK)
+  file(REMOVE_RECURSE "${TOOLS_DIR}/check")
+endif()
 
+# _outputs: "<committed dir>|<written dir>|<file>" per output.
 set(_outputs "")
-foreach(_s IN ITEMS ui.vert ui.frag)
-  if(_s MATCHES "\\.vert$")
-    set(_profile vs_6_0)
+foreach(_group IN ITEMS src tests)
+  if(_group STREQUAL "src")
+    set(_stages ${WB_SHADERS})
   else()
-    set(_profile ps_6_0)
+    set(_stages ${WB_TEST_SHADERS})
   endif()
-  message(STATUS "Compiling ${_s}")
-  _wb_run("${GLSLANG}" -V --target-env vulkan1.0 "${_src_dir}/${_s}" -o "${_dest}/${_s}.spv")
-  _wb_run("${SPIRV_CROSS}" "${_dest}/${_s}.spv" --msl --msl-decoration-binding --output "${_dest}/${_s}.msl")
-  _wb_run("${SPIRV_CROSS}" "${_dest}/${_s}.spv" --hlsl --shader-model 60 --output "${_work}/${_s}.hlsl")
-  _wb_run(${_dxc_cmd} -T ${_profile} -E main "${_work}/${_s}.hlsl" -Fo "${_dest}/${_s}.dxil")
-  # The committed MSL is LF-only (.gitattributes), whatever the host writes.
-  file(READ "${_dest}/${_s}.msl" _msl)
-  string(REPLACE "\r\n" "\n" _msl "${_msl}")
-  file(WRITE "${_dest}/${_s}.msl" "${_msl}")
-  list(APPEND _outputs ${_s}.spv ${_s}.dxil ${_s}.msl)
+  set(_src_dir "${_repo}/${_group}/shaders")
+  set(_out_dir "${_src_dir}/compiled")
+  if(CHECK)
+    set(_dest "${TOOLS_DIR}/check/${_group}")
+  else()
+    set(_dest "${_out_dir}")
+  endif()
+  file(MAKE_DIRECTORY "${_dest}" "${_work}")
+  foreach(_s IN LISTS _stages)
+    if(_s MATCHES "\\.vert$")
+      set(_profile vs_6_0)
+    else()
+      set(_profile ps_6_0)
+    endif()
+    message(STATUS "Compiling ${_group}/shaders/${_s}")
+    _wb_run("${GLSLANG}" -V --target-env vulkan1.0 "-I${_repo}/include" "${_src_dir}/${_s}"
+      -o "${_dest}/${_s}.spv")
+    _wb_run("${SPIRV_CROSS}" "${_dest}/${_s}.spv" --msl --msl-decoration-binding --output "${_dest}/${_s}.msl")
+    _wb_run("${SPIRV_CROSS}" "${_dest}/${_s}.spv" --hlsl --shader-model 60 --output "${_work}/${_s}.hlsl")
+    _wb_run(${_dxc_cmd} -T ${_profile} -E main "${_work}/${_s}.hlsl" -Fo "${_dest}/${_s}.dxil")
+    # The committed MSL is LF-only (.gitattributes), whatever the host writes.
+    file(READ "${_dest}/${_s}.msl" _msl)
+    string(REPLACE "\r\n" "\n" _msl "${_msl}")
+    file(WRITE "${_dest}/${_s}.msl" "${_msl}")
+    foreach(_ext IN ITEMS spv dxil msl)
+      list(APPEND _outputs "${_out_dir}|${_dest}|${_s}.${_ext}")
+    endforeach()
+  endforeach()
 endforeach()
 
 if(CHECK)
   set(_differ "")
-  foreach(_f IN LISTS _outputs)
-    file(SHA256 "${_dest}/${_f}" _new)
-    if(EXISTS "${_out_dir}/${_f}")
-      file(SHA256 "${_out_dir}/${_f}" _old)
+  foreach(_o IN LISTS _outputs)
+    string(REPLACE "|" ";" _o "${_o}")
+    list(GET _o 0 _committed)
+    list(GET _o 1 _written)
+    list(GET _o 2 _f)
+    file(SHA256 "${_written}/${_f}" _new)
+    if(EXISTS "${_committed}/${_f}")
+      file(SHA256 "${_committed}/${_f}" _old)
     else()
       set(_old "")
     endif()
     if(NOT _new STREQUAL _old)
-      list(APPEND _differ "${_f}")
+      file(RELATIVE_PATH _rel "${_repo}" "${_committed}/${_f}")
+      list(APPEND _differ "${_rel}")
     endif()
   endforeach()
   if(_differ)
@@ -182,5 +206,6 @@ if(CHECK)
   list(LENGTH _outputs _n)
   message(STATUS "All ${_n} compiled shaders are up to date.")
 else()
-  message(STATUS "Wrote ${_outputs} to ${_out_dir}")
+  list(LENGTH _outputs _n)
+  message(STATUS "Wrote ${_n} compiled shaders to src/shaders/compiled and tests/shaders/compiled")
 endif()

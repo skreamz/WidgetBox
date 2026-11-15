@@ -8,11 +8,13 @@
 
 namespace wb::sdl3::detail {
 
-enum class ShaderStage { Vertex, Fragment };
+// The shared shader stages (src/shaders/): ui.vert, ui.frag, and the 3c layer composite
+// (layer.frag) and blur (blur.frag) fragment stages, which pair with ui.vert.
+enum class ShaderStage { Vertex, Fragment, LayerFragment, BlurFragment };
 
-// One stage of the UI shader (src/shaders/ui.{vert,frag}) in one bytecode format. The code
-// is embedded at configure time from src/shaders/compiled/. MSL blobs are source text, and
-// code.data()[code.size()] is a NUL terminator, as SDL_CreateGPUShader expects.
+// One shader stage in one bytecode format. The code is embedded at configure time from
+// src/shaders/compiled/. MSL blobs are source text, and code.data()[code.size()] is a NUL
+// terminator, as SDL_CreateGPUShader expects.
 struct ShaderBlob {
   std::span<const std::uint8_t> code;
   const char* entry;
