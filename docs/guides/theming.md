@@ -265,6 +265,7 @@ An unknown state (`Button:hovered`) is an error. Specificity and ties are sectio
 | `skin` | `none`, or `nine-slice(image("path"[, x, y, w, h]), slices)` with 1, 2 or 4 slice numbers in CSS order | skin / clearSkin (`region` from x y w h) |
 | `font-family` | string | fontFamily |
 | `focus-ring` | `none`, or `width offset colour` | focusRing (`none` is a transparent colour) |
+| `glow`, `outline`, `shadow-shape`, `tint`, `desaturate`, `dissolve`, `shine`, `wobble`, `ripple`, `pulse`, `backdrop-blur`, `shader`, `isolate`, `effects` | Layer 3c effects: see the [effects guide](effects.md), section 2, for each one's values. Every slot property also takes `none`; `effects: none` clears them all | effects (`StylePatch::spread`, `colorEffect`, `deform`, `backdrop`, `shader`, `isolate`; `clearSpread` .. `clearShader`, `clearEffects`) |
 
 Padding forms:
 
@@ -312,9 +313,11 @@ Button:hover { on-enter: wiggle; on-leave: settle; transition-ease: out-cubic }
 | `background`, `color`, `border-color` | absolute colours: literals, tokens, `mix(a, b, p%)`, `alpha(c, p%)`; a relative `mix(c, p%)` is an Error |
 | `radius` | number |
 | `x-<name>` | number: the host property `<name>` (`Widget::setAnimatableProperty`) |
+| `effect-amount`, `spread-radius`, `spread-strength`, `deform-amplitude`, `deform-phase`, `backdrop-radius`, `shader-param-<n>` (n 0 to 15) | numbers (`effect-amount` also a percent): the effect fields of the widget's set slots ([effects](effects.md), section 3) |
+| `effect-color` | an absolute colour: the colour effect's `color` |
 | `ease` | that keyframe's easing |
 
-Transforms, opacity and the style values never relayout ([animation](animation.md), sections 1 and 7).
+Transforms, opacity, the style values and the effect values never relayout ([animation](animation.md), sections 1 and 7). An effect value replaces its field (it is absolute, not an offset) and applies only while that slot is set.
 
 **Easing names:** `linear`, `smoothstep`, `in-quad`, `out-quad`, `in-out-quad`, `in-cubic`, `out-cubic`, `in-out-cubic`, `in-back`, `out-back`, `in-out-back`, `out-elastic`, `out-bounce`; CSS's `ease`, `ease-in`, `ease-out` and `ease-in-out` (the beziers (0.25, 0.1, 0.25, 1), (0.42, 0, 1, 1), (0, 0, 0.58, 1) and (0.42, 0, 0.58, 1)); and `cubic-bezier(x1, y1, x2, y2)`, whose x values must be from 0 to 1 (the y values may overshoot).
 
@@ -337,6 +340,7 @@ wb::ThemeParseResult r = wb::parseTheme("A { radius: ; }\nB { radius: 2 }");
 - Everything else is an **Error**: a syntax error, an unknown state, at-rule, token or `@base` value, a wrong value type or count, a relative mix in `@tokens`, an image without a resolver, an unreadable import or image, an import cycle.
 - After an Error the parser skips to the next `}` (or the end of the statement) and continues, so one run reports several problems. Inside `@tokens` it skips only the failed definition (to its `;`), so the later tokens are still defined; after an `@tokens` Error a reference to an undefined token is not reported again. A string's bad escape, control character or invalid UTF-8 is reported at that byte. It stops collecting after 50 diagnostics (the first Error is always kept).
 - Names quoted from the source in a message are cut to 64 bytes.
+- **Effects** add the Warnings `effect slot <slot> set twice` (a second property of one slot in one rule; the later wins) and `unknown shader '<name>'` (the declaration is ignored; shader names resolve when the theme is parsed, so register them first), and the Error for more than 16 shader parameters ([effects](effects.md), section 2).
 - **Animations** add these Errors: `unknown animation '<name>'`, `animation '<name>' is already defined`, `an @animation needs a positive duration`, `a keyframe must be a percent from 0% to 100%, 'from' or 'to'`, `unknown easing '<name>'`, `expected an easing name`, `cubic-bezier x values must be from 0 to 1`, `expected a number`, `a relative mix() cannot be animated`, `delay cannot be negative`, `stagger cannot be negative`, `expected a whole number from 0 to 1000000, or infinite`, `expected true or false`, `expected hold or revert`, `'<property>' goes inside a keyframe (a from, to or percent block)`, `expected an animation name or none`, `expected an animation name after @animation`, `'none' cannot name an animation (it clears a trigger)`, and the limits: `too many animations (more than 1024)`, `an @animation has too many keyframes (more than 256)`, `a keyframe list names more than 256 offsets`, `an @animation animates too many properties (more than 64)`, `too many animation keys (more than 65536)`. And these Warnings (the item is skipped): `unknown animation property '<name>'`, `unknown animation setting '<name>'`. An animation whose block had an Error is still known by name, so the rules naming it add no further Errors (the parse fails anyway).
 - `ThemeParseResult::ok()` means no Error. A result that is not ok has **no theme**. Warnings do not stop a theme from loading.
 

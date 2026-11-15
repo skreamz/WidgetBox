@@ -88,6 +88,53 @@ WB_SHELL_LSP=$<TARGET_FILE:widgetbox_fake_lsp>;WB_SHELL_LSP_ARGS=--mode normal"
   endif()
 endif()
 
+# The Layer 3c effects gallery: every built-in effect, a backdrop blur over a moving pattern and
+# the test custom shader (tests/shaders/custom_tint.frag, embedded in every format), through
+# wb::App, or with --vulkan the same window on wb::vulkan's Presenter. Its smoke tests run 120
+# frames and exit (--frames 120 --exit): headless through wb::App (the effects' draw data is
+# checked), and on a Vulkan device under the offscreen video driver (label gpu, 77 without one).
+include(WidgetBoxEmbed)
+set(_wb_gallery_sources effects_gallery/main.cpp)
+foreach(_wb_fmt IN ITEMS spv dxil msl)
+  set(_wb_in "${PROJECT_SOURCE_DIR}/tests/shaders/compiled/custom_tint.frag.${_wb_fmt}")
+  set(_wb_out "${CMAKE_CURRENT_BINARY_DIR}/generated/gallery_custom_tint_frag_${_wb_fmt}.cpp")
+  if(_wb_fmt STREQUAL "msl")
+    set(_wb_nul NUL_TERMINATE)
+  else()
+    set(_wb_nul "")
+  endif()
+  wb_embed_file(INPUT "${_wb_in}" SYMBOL custom_tint_frag_${_wb_fmt} OUTPUT "${_wb_out}"
+    NAMESPACE gallery ${_wb_nul})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wb_in}")
+  list(APPEND _wb_gallery_sources "${_wb_out}")
+endforeach()
+add_executable(widgetbox_effects_gallery ${_wb_gallery_sources})
+target_link_libraries(widgetbox_effects_gallery PRIVATE widgetbox::sdl3)
+if(TARGET widgetbox_vulkan)
+  target_link_libraries(widgetbox_effects_gallery PRIVATE widgetbox::vulkan)
+  target_compile_definitions(widgetbox_effects_gallery PRIVATE WB_GALLERY_VULKAN=1)
+else()
+  target_compile_definitions(widgetbox_effects_gallery PRIVATE WB_GALLERY_VULKAN=0)
+endif()
+wb_set_warnings(widgetbox_effects_gallery)
+if(WIDGETBOX_BUILD_TESTS)
+  add_test(NAME example_effects_gallery_smoke COMMAND widgetbox_effects_gallery --frames 120 --exit)
+  set_tests_properties(example_effects_gallery_smoke PROPERTIES ENVIRONMENT
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1" TIMEOUT 120 ${_wb_sdl3_tsan_env})
+  if(TARGET widgetbox_vulkan)
+    add_test(NAME example_effects_gallery_vulkan_smoke
+      COMMAND widgetbox_effects_gallery --vulkan --frames 120 --exit)
+    set_tests_properties(example_effects_gallery_vulkan_smoke PROPERTIES
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
+      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+    # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
+    if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
+      set_tests_properties(example_effects_gallery_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
+        "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+    endif()
+  endif()
+endif()
+
 # A host that owns its SDL window, its SDL_GPUDevice and its loop, and embeds WidgetBox with the
 # borrowing renderer. Its smoke test draws real frames on a real GPU device: under offscreen the
 # windows cannot be claimed, so it draws each one into an offscreen texture instead.
