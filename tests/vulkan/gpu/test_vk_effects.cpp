@@ -439,6 +439,46 @@ TEST_CASE("vk dissolve removes the noise cells below the amount") {
     }
 }
 
+TEST_CASE("vk a dissolve pattern stays fixed to the widget as a scroll clip cuts it") {
+    RenderFixture f;
+    // A 64 px square at y `top` dissolving, inside a scroll view whose clip starts at `clipTop`.
+    const auto paint = [](float top, float clipTop) {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1, viewport(1));
+        p.pushClip({0, clipTop, kSize, kSize - clipTop});
+        const wb::Rect r{24, top, 64, 64};
+        p.beginLayer(wb::Effects{.color = wb::ColorEffect{.kind = wb::ColorEffectKind::Dissolve,
+                                                          .color = {255, 0, 0, 255},
+                                                          .amount = 0.5f,
+                                                          .seed = 77}},
+                     r, 1);
+        p.fillRect(r, kWhite);
+        p.endLayer();
+        p.popClip();
+        return dl;
+    };
+    const Image whole = render(f, paint(40, 0));
+    // Scrolled up 20 px under a clip from y 46: the layer's rect starts at the clip, 26 px into
+    // the widget, yet each pixel of the widget shows what it showed before the scroll.
+    const wb::DrawList cutList = paint(20, 46);
+    REQUIRE(cutList.layers.size() == 1);
+    CHECK(cutList.layers[0].rect.y == 46);
+    const Image cut = render(f, cutList);
+    int compared = 0, removed = 0;
+    for (int y = 46; y < 84; ++y)
+        for (int x = 24; x < 88; ++x) {
+            CAPTURE(x);
+            CAPTURE(y);
+            const Px want = f.px(whole, x, y + 20);
+            CHECK(f.px(cut, x, y) == want);
+            ++compared;
+            removed += want[3] == 0 ? 1 : 0;
+        }
+    CHECK(compared == 38 * 64);
+    CHECK(removed > 0);
+    CHECK(removed < compared);
+}
+
 TEST_CASE("vk the GPU hashNoise matches the CPU reference") {
     // Drawn with the renderer's own pipeline layout, vertex shader, offscreen render pass and
     // uniform set layouts (set 1 viewport, set 3 the noise uniforms), into a 4 x 1 pool image

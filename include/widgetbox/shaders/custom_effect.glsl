@@ -23,7 +23,8 @@
 // replaces the built-in composite: the layer's spread and colour effects are not drawn.
 //
 // Inputs (ui.vert's outputs):
-//   uv     0..1 across the layer texture (on a deformed mesh, the undeformed grid's coordinates);
+//   uv     0..1 across the layer texture, wb.layerRect (on a deformed mesh, the undeformed grid's
+//          coordinates);
 //          linear filtering at uv on an undeformed composite lands on texel centres, so the
 //          layer is reproduced exactly
 //   color  the vertex colour: white, its alpha the composite's opacity (straight alpha). The
@@ -43,8 +44,11 @@
 //   binding 2  wbTexture1  CustomShader::textures[1]
 // Uniforms (set 3, binding 0, std140): the block `wb`, wb::detail::CustomUniforms, whose member
 // names it shares (C++ `output` is `outputMode` here: `output` is reserved in GLSL).
-//   wb.rect           the composite's rect x0, y0, x1, y1 in window pixels (= layerRect in ABI 1)
-//   wb.layerRect      the layer texture's rect x0, y0, x1, y1 in window pixels
+//   wb.rect           the widget's unclipped frame x0, y0, x1, y1 in window pixels (its bounds,
+//                     padded by a spread's reach as the layer is): lay patterns out over it, as
+//                     wbFramePx() does, so they stay with the widget while a clip cuts the layer
+//   wb.layerRect      the layer texture's rect x0, y0, x1, y1 in window pixels: the part of the
+//                     padded widget inside the clip, which uv spans (= rect when nothing clips)
 //   wb.time           Context::time() at paint, in seconds
 //   wb.opacity        the composite's opacity (already in `color`: informational)
 //   wb.scale          the raster scale (physical pixels per logical pixel)
@@ -85,6 +89,10 @@ layout(set = 3, binding = 0, std140) uniform CustomUniforms {
 
 // CustomShader::params[i], i in 0..15.
 float wbParam(int i) { return wb.params[i >> 2][i & 3]; }
+
+// This fragment's position in the widget's frame, in pixels from wb.rect's top-left (on a deformed
+// mesh, where it was before the deform). The frame is wb.rect.zw - wb.rect.xy pixels large.
+vec2 wbFramePx() { return wb.layerRect.xy + uv * (wb.layerRect.zw - wb.layerRect.xy) - wb.rect.xy; }
 
 // The piecewise sRGB EOTF.
 vec3 wbToLinear(vec3 c) {

@@ -136,6 +136,10 @@ enum class LayerMode : std::int32_t {
 /// sets yz: the captured rect's size (backdropTarget's, as far as it bounds texels a fragment
 /// inside the target can read: the padded rect from its clamped origin, capped at
 /// kMaxLayerExtent), which the shader clamps its lookups to; w is reserved (0).
+/// frame, Layer and LayerDeformed: LayerFx::frame x0, y0, x1, y1 in window pixels (the rect when
+/// the frame is empty or not finite). Dissolve's cells and Shine's band are laid out over it, so
+/// they stay with the widget while a clip cuts `rect`: the shader offsets its layer pixel by
+/// rect.xy - frame.xy. Backdrop: zero.
 struct LayerUniforms {
     float rect[4];
     float color[4];
@@ -144,8 +148,9 @@ struct LayerUniforms {
     float params2[4];
     std::int32_t mode, output, colorKind, spreadKind;
     float params3[4];
+    float frame[4];
 };
-static_assert(sizeof(LayerUniforms) == 112);
+static_assert(sizeof(LayerUniforms) == 128);
 
 /// The std140 BlurUniforms block of src/shaders/blur.frag (set 3, binding 0).
 /// - dir: (1, 0) for BlurH, (0, 1) for BlurV, (0, 0) for Dilate;
@@ -169,8 +174,9 @@ inline constexpr std::uint32_t kCustomShaderAbi = 1;
 /// The std140 CustomUniforms block of include/widgetbox/shaders/custom_effect.glsl (set 3,
 /// binding 0): the custom-shader ABI, version kCustomShaderAbi. The GLSL block uses these names,
 /// except `output`, a reserved word in GLSL, which is `outputMode` there.
-/// - rect: the composite's rect x0, y0, x1, y1 in window pixels; layerRect: the layer texture's
-///   (both DrawLayer::rect in ABI 1: the composite covers the layer texture);
+/// - rect: the widget's unclipped frame x0, y0, x1, y1 in window pixels (LayerFx::frame; the
+///   layer texture's rect when the frame is empty or not finite); layerRect: the layer texture's
+///   rect (DrawLayer::rect, clipped), which uv spans;
 /// - time: Context::time() at paint (s); opacity: LayerFx::opacity (already in the vertex
 ///   colour); scale: the raster scale; state: the widget's state bits (0 in ABI 1);
 /// - params: CustomShader::params; version: kCustomShaderAbi;

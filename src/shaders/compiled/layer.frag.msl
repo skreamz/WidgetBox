@@ -17,6 +17,7 @@ struct LayerUniforms
     int colorKind;
     int spreadKind;
     float4 params3;
+    float4 frame;
 };
 
 struct main0_out
@@ -146,7 +147,7 @@ float hashNoise(thread const uint& x, thread const uint& y, thread const uint& s
 static inline __attribute__((always_inline))
 bool dissolved(thread const float2& p, thread const float& cellPx, thread const uint& seed, constant LayerUniforms& u)
 {
-    uint2 cell = uint2(fast::max(floor(p / float2(cellPx)), float2(0.0)));
+    uint2 cell = uint2(int2(floor(p / float2(cellPx))));
     uint param = cell.x;
     uint param_1 = cell.y;
     uint param_2 = seed;
@@ -333,42 +334,43 @@ fragment main0_out main0(main0_in in [[stage_in]], constant LayerUniforms& u [[b
     {
         bool exact = u.mode == 0;
         float2 size = u.rect.zw - u.rect.xy;
-        float2 px = in.vUv * size;
-        float2 param_3 = px;
+        float2 tx = in.vUv * size;
+        float2 px = tx + (u.rect.xy - u.frame.xy);
+        float2 param_3 = tx;
         float2 param_4 = size;
         bool param_5 = exact;
         c = sampleRegion(layerTex, layerTexSmplr, param_3, param_4, param_5);
-        bool _741 = u.colorKind >= 0;
-        bool _747;
-        if (_741)
+        bool _752 = u.colorKind >= 0;
+        bool _758;
+        if (_752)
         {
-            _747 = u.colorKind != 2;
+            _758 = u.colorKind != 2;
         }
         else
         {
-            _747 = _741;
+            _758 = _752;
         }
-        if (_747)
+        if (_758)
         {
             float4 param_6 = c;
             float2 param_7 = px;
-            float2 param_8 = size;
-            float4 _756 = colorEffect(param_6, param_7, param_8, u);
-            c = _756;
+            float2 param_8 = u.frame.zw - u.frame.xy;
+            float4 _773 = colorEffect(param_6, param_7, param_8, u);
+            c = _773;
         }
         if (u.spreadKind >= 0)
         {
-            float2 _767;
+            float2 _784;
             if (u.spreadKind == 2)
             {
-                _767 = u.params2.zw;
+                _784 = u.params2.zw;
             }
             else
             {
-                _767 = float2(0.0);
+                _784 = float2(0.0);
             }
-            float2 offset = _767;
-            float2 param_9 = px - offset;
+            float2 offset = _784;
+            float2 param_9 = tx - offset;
             float2 param_10 = size;
             bool param_11 = exact && all(offset == float2(0.0));
             float s = sampleRegion(spreadTex, spreadTexSmplr, param_9, param_10, param_11).w;
@@ -379,13 +381,13 @@ fragment main0_out main0(main0_in in [[stage_in]], constant LayerUniforms& u [[b
         {
             float4 param_12 = c;
             float2 param_13 = px;
-            float4 _822 = dissolve(param_12, param_13, u);
-            c = _822;
+            float4 _839 = dissolve(param_12, param_13, u);
+            c = _839;
         }
     }
     float4 param_14 = c;
-    float4 _825 = applyOutput(param_14, u);
-    c = _825;
+    float4 _842 = applyOutput(param_14, u);
+    c = _842;
     out.outColor = float4(c.xyz * in.vColor.xyz, c.w) * in.vColor.w;
     return out;
 }

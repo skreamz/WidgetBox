@@ -142,9 +142,12 @@ public:
     //     (detail::spreadReach) in pixels, rounded up, and clamped to the viewport padded the same
     //     way and to kMaxLayerExtent per axis. Content that draws nothing, or a rect that is
     //     empty, emits nothing: no DrawLayer, no composite, and its commands are dropped.
+    //   - The frame (LayerFx::frame) is `logicalBounds` in device pixels (the bounding box
+    //     under a transform), padded the same way but neither clipped nor clamped.
     //   - The composite is clipped by the clip at beginLayer. With a deform it is a mesh of
-    //     gridX x gridY cells (at most 64 per axis) displaced by detail::deformOffset at the
-    //     paint time (Context::time()).
+    //     gridX x gridY cells (at most 64 per axis) over the rect, displaced by
+    //     detail::deformOffset at the paint time (Context::time()) with uv and size taken over
+    //     the frame, so a clip cutting the layer does not move the deform.
     // Every beginLayer needs its endLayer before the painter is done; an endLayer without one is
     // ignored. Past 16383 open layers, or 49151 layers and backdrops in one list, a layer draws its
     // content straight into the enclosing one (plain content) and a backdrop emits nothing.
@@ -191,8 +194,8 @@ private:
     enum class Residual : std::uint8_t { Identity, Translation, Linear };
 
     // Pushes a white composite (alpha = opacity) over `rect` for layer `ref`, in the current
-    // layer: a quad, or the deform's mesh.
-    void compositeMesh(const detail::PainterLayer& f, IRect rect, std::uint16_t ref);
+    // layer: a quad, or the deform's mesh, displaced as laid out over `frame` (LayerFx::frame).
+    void compositeMesh(const detail::PainterLayer& f, IRect rect, Rect frame, std::uint16_t ref);
 
     DrawList* list_;
     float base_;

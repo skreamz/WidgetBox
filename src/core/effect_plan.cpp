@@ -36,6 +36,25 @@ IRect paddedBackdrop(const DrawLayer& l) {
     return {r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by};
 }
 
+// A layer's frame as x0, y0, x1, y1: LayerFx::frame, or its texture rect when the frame is empty
+// or not finite (a hand-built entry).
+void frameOf(const DrawLayer& l, float (&dst)[4]) {
+    const Rect& f = l.fx.frame;
+    if (std::isfinite(f.x) && std::isfinite(f.y) && std::isfinite(f.w) && std::isfinite(f.h) && f.w > 0.f &&
+        f.h > 0.f) {
+        dst[0] = f.x;
+        dst[1] = f.y;
+        dst[2] = f.x + f.w;
+        dst[3] = f.y + f.h;
+        return;
+    }
+    const IRect t = layerTarget(l);
+    dst[0] = static_cast<float>(t.x);
+    dst[1] = static_cast<float>(t.y);
+    dst[2] = static_cast<float>(t.x) + static_cast<float>(t.w);
+    dst[3] = static_cast<float>(t.y) + static_cast<float>(t.h);
+}
+
 void store(float (&dst)[4], Color c) {
     dst[0] = static_cast<float>(c.r) / 255.f;
     dst[1] = static_cast<float>(c.g) / 255.f;
@@ -201,6 +220,7 @@ void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, L
     out.rect[1] = static_cast<float>(t.y);
     out.rect[2] = static_cast<float>(t.x) + static_cast<float>(t.w);
     out.rect[3] = static_cast<float>(t.y) + static_cast<float>(t.h);
+    frameOf(l, out.frame);
 
     if (fx.color <= static_cast<std::uint8_t>(ColorEffectKind::Shine)) {
         const ColorEffect& c = fx.colorFx;
@@ -234,8 +254,8 @@ void customUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, 
     const IRect t = layerTarget(l);
     const float rect[4]{static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.x) + static_cast<float>(t.w),
                         static_cast<float>(t.y) + static_cast<float>(t.h)};
-    std::memcpy(out.rect, rect, sizeof rect);
     std::memcpy(out.layerRect, rect, sizeof rect);
+    frameOf(l, out.rect);
     const LayerFx& fx = l.fx;
     out.time = fx.time;
     out.opacity = fx.opacity;

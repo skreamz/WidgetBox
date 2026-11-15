@@ -10,6 +10,7 @@
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/effect_plan.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/effects.hpp"
 #include "widgetbox/layout.hpp"
@@ -447,17 +448,23 @@ TEST_CASE("a wobble composite is a gridX x gridY mesh displaced by deformOffset"
     CHECK(hi - lo + 1 == 9u * 5u);
     const wb::IRect r = dl.layers[0].rect;
     const wb::Size size{static_cast<float>(r.w), static_cast<float>(r.h)};
+    // The deform is laid out over the frame: the widget's device bounds (60, 60, 150 x 60).
+    const wb::Rect f = dl.layers[0].fx.frame;
+    CHECK(f == wb::Rect{60, 60, 150, 60});
     // Row-major from the top-left: vertex (i, j) is lo + j * (gridX + 1) + i.
     auto check = [&](int i, int j) {
         CAPTURE(i);
         CAPTURE(j);
         const wb::Vec2 uv{static_cast<float>(i) / 8, static_cast<float>(j) / 4};
-        const wb::Vec2 off = wb::detail::deformOffset(d, uv, size, static_cast<float>(ctx.time()), 1.5f);
+        const wb::Vec2 at{static_cast<float>(r.x) + uv.x * size.w, static_cast<float>(r.y) + uv.y * size.h};
+        const wb::Vec2 over{(at.x - f.x) / f.w, (at.y - f.y) / f.h};
+        const wb::Vec2 off =
+            wb::detail::deformOffset(d, over, {f.w, f.h}, static_cast<float>(ctx.time()), 1.5f);
         const wb::Vertex& v = dl.vertices[lo + static_cast<std::uint32_t>(j * 9 + i)];
         CHECK(v.uv.x == Approx(uv.x));
         CHECK(v.uv.y == Approx(uv.y));
-        CHECK(v.pos.x == Approx(static_cast<float>(r.x) + uv.x * size.w + off.x));
-        CHECK(v.pos.y == Approx(static_cast<float>(r.y) + uv.y * size.h + off.y));
+        CHECK(v.pos.x == Approx(at.x + off.x));
+        CHECK(v.pos.y == Approx(at.y + off.y));
     };
     check(0, 0);
     check(5, 3);
@@ -503,4 +510,115 @@ TEST_CASE("a backdrop emits a Backdrop command before the widget's own paint") {
     CHECK(fx.backdrop.radius == 12);  // in pixels
     CHECK(fx.backdrop.tint == wb::Color{0, 0, 0, 64});
     CHECK(countEffect(dl, wb::Effect::Layer) == 0);
+}
+
+namespace {
+
+// Where layer.frag evaluates Dissolve and Shine for the window pixel `at`: vUv runs 0..1 over
+// u.rect, px = vUv * the rect's size, offset into the frame (u.frame).
+wb::Vec2 patternPx(const wb::detail::LayerUniforms& u, wb::Vec2 at) {
+    const float w = u.rect[2] - u.rect[0], h = u.rect[3] - u.rect[1];
+    const wb::Vec2 uv{(at.x - u.rect[0]) / w, (at.y - u.rect[1]) / h};
+    return {uv.x * w + (u.rect[0] - u.frame[0]), uv.y * h + (u.rect[1] - u.frame[1])};
+}
+
+}  // namespace
+
+TEST_CASE("a dissolve pattern stays fixed to the widget as a scroll clip cuts it") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 200}, .dpiScale = 1.5f});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& view = canvas.add<ClipBox>();  // a scroll view's clip
+    place(view, {20, 20, 120, 80});
+    auto& x = view.add<Box>();
+    x.aa = false;
+    x.setEffects(wb::Effects{.color = wb::ColorEffect{.kind = wb::ColorEffectKind::Dissolve, .amount = 0.4f}});
+
+    // The widget scrolled fully into view, then 25 logical px up so the clip cuts its top.
+    struct Seen {
+        wb::IRect rect;
+        wb::Rect frame;
+        wb::detail::LayerUniforms u;
+        float widgetY;  // the widget's top in window px
+    };
+    auto paintAt = [&](float y) {
+        place(x, {10, y, 80, 40});
+        ctx.update(0.016);
+        const wb::DrawList& dl = ctx.paintWindow(win);
+        REQUIRE(dl.layers.size() == 1);
+        Seen s{dl.layers[0].rect, dl.layers[0].fx.frame, {}, (20 + y) * 1.5f};
+        wb::detail::layerUniforms(dl.layers[0], wb::detail::OutputMode::Encoded, 1.f, s.u);
+        return s;
+    };
+    const Seen in = paintAt(10);
+    const Seen cut = paintAt(-15);
+    // The texture rect is clipped; the frame is the whole widget wherever it is.
+    CHECK(in.rect.y == 45);
+    CHECK(cut.rect.y == 30);  // the clip's top
+    CHECK(cut.rect.h < in.rect.h);
+    CHECK(in.frame == wb::Rect{45, 45, 120, 60});
+    CHECK(cut.frame == wb::Rect{45, 7.5f, 120, 60});
+    CHECK(cut.widgetY == 7.5f);
+    CHECK(cut.frame.w == in.frame.w);
+    CHECK(cut.frame.h == in.frame.h);
+    for (int k = 0; k < 4; ++k) {
+        CHECK(in.u.frame[k] == (k == 0 ? in.frame.x : k == 1 ? in.frame.y : k == 2 ? in.frame.x + in.frame.w
+                                                                                    : in.frame.y + in.frame.h));
+    }
+    // The same point of the widget evaluates the pattern at the same place, cut or not.
+    for (const wb::Vec2 local : {wb::Vec2{30, 50}, wb::Vec2{100.5f, 59.5f}, wb::Vec2{3, 40}}) {
+        CAPTURE(local.x);
+        CAPTURE(local.y);
+        const wb::Vec2 a = patternPx(in.u, {45 + local.x, in.widgetY + local.y});
+        const wb::Vec2 b = patternPx(cut.u, {45 + local.x, cut.widgetY + local.y});
+        CHECK(a.x == Approx(local.x));
+        CHECK(a.y == Approx(local.y));
+        CHECK(b.x == Approx(a.x));
+        CHECK(b.y == Approx(a.y));
+    }
+}
+
+TEST_CASE("a wobble stays fixed to the widget as a scroll clip cuts it") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 200}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& view = canvas.add<ClipBox>();
+    place(view, {20, 20, 200, 120});
+    auto& x = view.add<Box>();
+    x.aa = false;
+    place(x, {10, 10, 120, 60});
+    const wb::DeformEffect d{.kind = wb::DeformKind::Wobble, .amplitude = 5, .frequency = 1.3f, .gridX = 12,
+                             .gridY = 6};
+    x.setEffects(wb::Effects{.deform = d});
+    ctx.update(0.4);
+    const wb::DrawList& whole = ctx.paintWindow(win);
+    REQUIRE(whole.layers.size() == 1);
+    const wb::IRect f = whole.layers[0].rect;  // unclipped: the frame
+    CHECK(whole.layers[0].fx.frame == wb::Rect{static_cast<float>(f.x), static_cast<float>(f.y),
+                                               static_cast<float>(f.w), static_cast<float>(f.h)});
+
+    // The view shrinks so its clip cuts the widget's right half; the widget does not move.
+    place(view, {20, 20, 70, 120});
+    ctx.update(0);
+    const wb::DrawList& dl = ctx.paintWindow(win);
+    REQUIRE(dl.layers.size() == 1);
+    const wb::IRect r = dl.layers[0].rect;
+    CHECK(r.w < f.w);
+    CHECK(dl.layers[0].fx.frame == whole.layers[0].fx.frame);
+    const wb::DrawCmd* comp = firstOf(dl, wb::Effect::Layer);
+    REQUIRE(comp != nullptr);
+    // Each vertex is displaced as the unclipped widget's mesh would be at that point.
+    const wb::Size size{static_cast<float>(f.w), static_cast<float>(f.h)};
+    int checked = 0;
+    for (std::uint32_t i = 0; i < comp->indexCount; ++i) {
+        const wb::Vertex& v = dl.vertices[dl.indices[comp->indexOffset + i]];
+        const wb::Vec2 at{static_cast<float>(r.x) + v.uv.x * static_cast<float>(r.w),
+                          static_cast<float>(r.y) + v.uv.y * static_cast<float>(r.h)};
+        const wb::Vec2 uv{(at.x - static_cast<float>(f.x)) / size.w, (at.y - static_cast<float>(f.y)) / size.h};
+        const wb::Vec2 off = wb::detail::deformOffset(d, uv, size, static_cast<float>(ctx.time()), 1.f);
+        CHECK(v.pos.x == Approx(at.x + off.x));
+        CHECK(v.pos.y == Approx(at.y + off.y));
+        ++checked;
+    }
+    CHECK(checked > 0);
 }

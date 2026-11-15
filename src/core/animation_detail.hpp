@@ -32,6 +32,7 @@ namespace wb::detail {
 struct PainterLayer {
     Effects fx{};             // sanitised copy
     Rect logical{};           // the layer's logical bounds (empty: the layer emits nothing)
+    Rect frame{};             // `logical` in device pixels (LayerFx::frame before the padding)
     std::uint64_t key = 0;
     std::size_t firstCmd = 0, firstVertex = 0, firstIndex = 0, firstLayer = 0;
     Rect parentClip{};        // the clip at beginLayer: the composite's

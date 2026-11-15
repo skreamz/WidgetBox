@@ -131,7 +131,8 @@ TEST_CASE("layer.frag binds three samplers at set 2 and LayerUniforms at set 3 w
                          offsetof(LayerUniforms, spreadColor), offsetof(LayerUniforms, params),
                          offsetof(LayerUniforms, params2),  offsetof(LayerUniforms, mode),
                          offsetof(LayerUniforms, output),   offsetof(LayerUniforms, colorKind),
-                         offsetof(LayerUniforms, spreadKind), offsetof(LayerUniforms, params3)};
+                         offsetof(LayerUniforms, spreadKind), offsetof(LayerUniforms, params3),
+                         offsetof(LayerUniforms, frame)};
   CHECK(f.blockOffsets.at({3u, 0u}) == expected);
   CHECK(expected.back() + 16 == sizeof(LayerUniforms));
 }

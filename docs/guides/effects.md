@@ -59,13 +59,15 @@ Fields: `kind`, `color` (white), `amount` (1), `angle` (30), `width` (24), `spee
 | `Tint` | Mixes RGB toward `color` by `amount`. |
 | `Desaturate` | Mixes toward luma by `amount`. |
 | `Dissolve` | Removes the 8 px cells where `hashNoise(px / 8, seed) < amount`, and draws `color` within 2 px of a removed cell's edge. Cells and edge are logical pixels, so the pattern does not change with DPI. The spread dissolves with the content: a removed cell loses its glow too. |
-| `Shine` | A band `width` wide, at `angle` degrees, crossing the layer once every `1 / speed` seconds, adding `color * color.a` where the content has alpha. `speed` 0 holds the band at `amount` (0 to 1 across). |
+| `Shine` | A band `width` wide, at `angle` degrees, crossing the widget once every `1 / speed` seconds, adding `color * color.a` where the content has alpha. `speed` 0 holds the band at `amount` (0 to 1 across). |
+
+Dissolve's cells and Shine's band are laid out over the widget's unclipped frame (`LayerFx::frame`: its bounds in pixels, padded by the spread's reach), not over the layer's clipped texture. A widget scrolled half out of a scroll view, or sliding in from past the window's edge, keeps its pattern where it was on the widget.
 
 `detail::hashNoise(x, y, seed)` is a 32-bit PCG hash, the same bits in C++ and GLSL.
 
 ### Deformations (`DeformEffect`)
 
-The composite is drawn as a `gridX x gridY` mesh (default 16 x 16, at most 64 per axis) whose vertices are displaced on the CPU at paint. Fields: `kind`, `amplitude` (4), `frequency` (1.5), `speed` (1), `phase` (0, in cycles), `gridX`, `gridY`. `u` and `v` run 0 to 1 over the layer.
+The composite is drawn as a `gridX x gridY` mesh (default 16 x 16, at most 64 per axis) whose vertices are displaced on the CPU at paint. Fields: `kind`, `amplitude` (4), `frequency` (1.5), `speed` (1), `phase` (0, in cycles), `gridX`, `gridY`. `u` and `v` run 0 to 1 over the widget's unclipped frame (as Dissolve's cells do), so a clip that cuts the layer does not move the wave; the mesh covers the visible part of the layer.
 
 | Kind | Displacement of each vertex |
 |---|---|
@@ -235,8 +237,8 @@ Uniforms: set 3, binding 0, std140, the block `wb`, which is `wb::detail::Custom
 
 | Offset | C++ (`CustomUniforms`) | GLSL (`wb.`) | Type | Meaning |
 |---|---|---|---|---|
-| 0 | `rect[4]` | `rect` | vec4 | The composite's rect x0, y0, x1, y1 in window pixels (equal to `layerRect` in ABI 1). |
-| 16 | `layerRect[4]` | `layerRect` | vec4 | The layer texture's rect x0, y0, x1, y1 in window pixels. |
+| 0 | `rect[4]` | `rect` | vec4 | The widget's unclipped frame x0, y0, x1, y1 in window pixels (`LayerFx::frame`: its bounds, padded by a spread's reach). Lay patterns out over it (`wbFramePx()`), so they stay with the widget while a clip cuts the layer. |
+| 16 | `layerRect[4]` | `layerRect` | vec4 | The layer texture's rect x0, y0, x1, y1 in window pixels: the part of the padded widget inside the clip, which `uv` spans. Equal to `rect` when nothing clips the widget. |
 | 32 | `time` | `time` | float | `Context::time()` at paint, in seconds. |
 | 36 | `opacity` | `opacity` | float | The composite's opacity (already in `color.a`: informational). |
 | 40 | `scale` | `scale` | float | The raster scale, physical pixels per logical pixel. |
@@ -248,7 +250,7 @@ Uniforms: set 3, binding 0, std140, the block `wb`, which is `wb::detail::Custom
 | 124 | `pad` | `pad` | uint | Reserved, 0. |
 | 128 | `pad2[12]` | `pad2` | vec4[3] | Reserved, 0. |
 
-The include also defines `wbParam(i)`, `wbToLinear(rgb)` and `wbOutput(premultipliedEncoded)`. A later ABI version keeps these offsets and uses the reserved words.
+The include also defines `wbParam(i)`, `wbToLinear(rgb)`, `wbOutput(premultipliedEncoded)` and `wbFramePx()` (the fragment's pixel in the frame, from `rect`'s top-left). A later ABI version keeps these offsets and uses the reserved words.
 
 ## 5. The backdrop and the scene image
 
@@ -284,7 +286,7 @@ Empty layers emit nothing at all: a zero-size widget, content that draws nothing
 
 - **Layers are draw data.** `DrawList::layers` holds a `DrawLayer` per layer and backdrop: a stable `key` (the widget's `serial()`, never an address), a `contentHash`, its pixel `rect`, its `parent` and `depth`, and its `LayerFx` (lengths in pixels). Each `DrawCmd` names the layer its content belongs to (`layer`; 0 is the window). A layer's content commands are contiguous and come before its composite, which belongs to the parent layer; nested layers nest their ranges and are recorded deepest first. The full contract is in `draw.hpp` and `backend.hpp`.
 - **Rendered at the size it is shown at.** Layer content is tessellated in window pixel space (render transforms are already applied per vertex), and the layer's texture is exactly the content's device bounds rounded out to whole pixels, intersected with the clip, padded by the spread. The composite samples it 1:1 at texel centres unless a deform moves it. Spreads pad the layer; they never shrink the content. Nothing is drawn into a low-resolution buffer and stretched.
-- **Clipping.** The content is clipped exactly as without the layer, and the composite by the parent's clip. Opacity in effect at the layer (the widget's own and its ancestors') applies once, to the composite; opacity pushed inside the layer bakes into its content.
+- **Clipping.** The content is clipped exactly as without the layer, and the composite by the parent's clip. Effect patterns (a deform's wave, Dissolve's cells, Shine's band, a custom shader's `rect`) are anchored to the widget's unclipped frame, so clipping never moves them. Opacity in effect at the layer (the widget's own and its ancestors') applies once, to the composite; opacity pushed inside the layer bakes into its content.
 - **16-bit float layers.** Layer and scratch textures are `R16G16B16A16_SFLOAT` holding premultiplied, sRGB-encoded colour, on both renderers. 8-bit layers would round stacked translucent content twice and miss the "within 1" bar; 16F also removes banding from blurs and glows. The cost is memory: 8 bytes per pixel, so a full 1920 x 1080 layer is about 16 MB. `wb::vulkan::Renderer::create` fails on a device that cannot blend into and linearly sample that format (it is mandatory in Vulkan); the SDL3 renderer requires it too.
 - **Tolerances**, per channel, measured by the parity suite (`tests/vulkan/gpu/test_vk_effect_parity.cpp`, both renderers, both pass modes, `R8G8B8A8_UNORM` and `B8G8R8A8_UNORM`, scales 1, 1.5, 2 and 3, targets cleared to transparent so alpha is compared):
 
@@ -335,5 +337,5 @@ The Android smoke apps each draw a glow and a wobble widget and read back a pixe
 
 - Custom vertex shaders are not in ABI 1 (the version leaves room for them).
 - Effects on individual skin parts arrive with skins in Layer 3d.
-- `CustomUniforms::state` is 0, and `rect` equals `layerRect`, in ABI 1.
+- `CustomUniforms::state` is 0 in ABI 1.
 - A shader layer with a spread still runs the spread passes.

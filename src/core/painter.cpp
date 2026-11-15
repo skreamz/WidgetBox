@@ -658,6 +658,7 @@ void hashFx(Fnv& f, const LayerFx& fx, float ox, float oy) {
     f.f32(fx.backdrop.cornerRadius);
     f.rect({fx.backdropRect.x - ox, fx.backdropRect.y - oy, fx.backdropRect.w, fx.backdropRect.h});
     f.f32(fx.backdropRadiusPx);
+    f.rect({fx.frame.x - ox, fx.frame.y - oy, fx.frame.w, fx.frame.h});
 }
 
 }  // namespace
@@ -671,6 +672,8 @@ void Painter::beginLayer(const Effects& fx, Rect logicalBounds, std::uint64_t ke
     f.fx = fx;
     detail::sanitize(f.fx);
     f.logical = logicalBounds;
+    const Rect px = scaled(logicalBounds, scale_);
+    f.frame = residualKind_ == Residual::Identity ? px : residual_.mapBounds(px);
     f.key = key;
     f.firstCmd = list_->commands.size();
     f.firstVertex = list_->vertices.size();
@@ -805,12 +808,14 @@ void Painter::endLayer() {
     fx.opacity = f.opacity;
     fx.time = time_;
     fx.scale = f.scale;
+    const float byPx = static_cast<float>(by);
+    fx.frame = {f.frame.x - byPx, f.frame.y - byPx, f.frame.w + 2 * byPx, f.frame.h + 2 * byPx};
     dl.layers.push_back({f.key, h.h, rect, layer_, depth_, fx});
-    compositeMesh(f, rect, id);
+    compositeMesh(f, rect, fx.frame, id);
     stack.pop_back();
 }
 
-void Painter::compositeMesh(const detail::PainterLayer& f, IRect rect, std::uint16_t ref) {
+void Painter::compositeMesh(const detail::PainterLayer& f, IRect rect, Rect frame, std::uint16_t ref) {
     DrawList& dl = *list_;
     const auto base = static_cast<std::uint32_t>(dl.vertices.size());
     dl.commands.push_back({TextureId::Invalid, Effect::Layer, f.parentClip,
@@ -819,12 +824,19 @@ void Painter::compositeMesh(const detail::PainterLayer& f, IRect rect, std::uint
     const Size size{static_cast<float>(rect.w), static_cast<float>(rect.h)};
     const int gx = f.fx.deform ? std::clamp(f.fx.deform->gridX, 1, 64) : 1;
     const int gy = f.fx.deform ? std::clamp(f.fx.deform->gridY, 1, 64) : 1;
+    // The deform is laid out over the unclipped frame, so a clip cutting the layer does not move it.
+    const bool framed = std::isfinite(frame.x) && std::isfinite(frame.y) && frame.w > 0.f && frame.h > 0.f &&
+                        std::isfinite(frame.w) && std::isfinite(frame.h);
+    const Rect over = framed ? frame : Rect{static_cast<float>(rect.x), static_cast<float>(rect.y), size.w, size.h};
     // Row-major from the top-left; uv on the undeformed grid, positions displaced.
     for (int j = 0; j <= gy; ++j) {
         for (int i = 0; i <= gx; ++i) {
             const Vec2 uv{static_cast<float>(i) / static_cast<float>(gx), static_cast<float>(j) / static_cast<float>(gy)};
             Vec2 pos{static_cast<float>(rect.x) + uv.x * size.w, static_cast<float>(rect.y) + uv.y * size.h};
-            if (f.fx.deform) pos = pos + detail::deformOffset(*f.fx.deform, uv, size, time_, f.scale);
+            if (f.fx.deform) {
+                const Vec2 at{(pos.x - over.x) / over.w, (pos.y - over.y) / over.h};
+                pos = pos + detail::deformOffset(*f.fx.deform, at, Size{over.w, over.h}, time_, f.scale);
+            }
             dl.vertices.push_back({pos, uv, color});
         }
     }

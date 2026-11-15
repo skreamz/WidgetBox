@@ -77,6 +77,11 @@ inline constexpr int kMaxLayerExtent = 8192;
 // the widget's own): group opacity, also in the composite's vertex colour. The backdrop fields
 // are used only by Backdrop commands: `backdrop` (radius and cornerRadius in pixels),
 // `backdropRect` (window pixels) and `backdropRadiusPx` (the rect's corner radius).
+// `frame` (a layer's only) is the widget's unclipped frame in window pixels: its bounds mapped to
+// the device (the bounding box under a transform), padded by the spread's reach in whole pixels
+// as DrawLayer::rect is, but neither clipped nor clamped. Effect patterns are anchored to it, not
+// to the clipped rect: the deform's uv and size, Dissolve's cells, Shine's band and a custom
+// shader's `rect`, so they stay put while a clip or the window edge cuts the layer.
 struct LayerFx {
     std::uint8_t spread = 0xff, color = 0xff, deform = 0xff;
     SpreadEffect spreadFx{};
@@ -90,6 +95,7 @@ struct LayerFx {
     BackdropBlur backdrop{};
     Rect backdropRect{};
     float backdropRadiusPx = 0;
+    Rect frame{};
     friend bool operator==(const LayerFx&, const LayerFx&) = default;
 };
 

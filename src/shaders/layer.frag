@@ -23,8 +23,10 @@
 //                    the captured size params3.yz (a larger pooled slot 3 is never read past
 //                    it), source-overs the tint (u.color) and clips to the rounded rect u.rect,
 //                    radius params.x.
-// In Layer and LayerDeformed, in this order (lengths in layer pixels: px = vUv * rect size; s is
-// the raster scale params3.x):
+// In Layer and LayerDeformed, in this order (lengths in layer pixels; s is the raster scale
+// params3.x). The texture is sampled at vUv * rect size; the patterns (Dissolve's cells, Shine's
+// band) are laid out over u.frame, the widget's unclipped frame, at px = vUv * rect size +
+// rect.xy - frame.xy, so they stay with the widget while a clip cuts the rect:
 //   1. Tint, Desaturate or Shine (u.colorKind) applies to the layer;
 //   2. the spread (u.spreadKind) is drawn under it;
 //   3. Dissolve (u.colorKind) applies to that combined result, so a removed cell loses its
@@ -32,13 +34,14 @@
 //   Tint        rgb = mix(rgb, color.rgb, amount)
 //   Desaturate  rgb = mix(rgb, luma, amount), luma = Rec. 709 weights on the encoded values
 //   Dissolve    cells are 8 logical px square (8 s layer px, ruling R16): a pixel whose cell
-//               floor(px / (8 s)) has hashNoise(cell, seed) < amount is removed; a kept pixel
+//               floor(px / (8 s)) has hashNoise(cell, seed) < amount is removed (a cell left of
+//               or above the frame is negative; hashNoise takes its int bits as uint); a kept pixel
 //               with a removed cell at 2 s px in any of the 8 directions (axes and diagonals)
 //               becomes `color` source-over the combined result, within its alpha.
 //   Shine       a band `width` px wide (smoothstep falloff to its edges), perpendicular to
-//               (cos angle, sin angle) (y down), crossing the layer from fully before it at
+//               (cos angle, sin angle) (y down), crossing the frame from fully before it at
 //               position 0 to fully past it at 1; adds color.rgb * color.a * band * content alpha.
-//   Spread      the spread's alpha, sampled at px - offset (DropShadow) or px, times
+//   Spread      the spread's alpha, sampled at the texture's pixel - offset (DropShadow), times
 //               spreadColor.a (strength included), clamped to 1, tinted spreadColor.rgb, under
 //               the content (destination-over).
 // Output (u.outputMode, wb::detail::OutputMode) as in ui.frag: Encoded as is; Linear and
@@ -70,6 +73,7 @@ layout(set = 3, binding = 0, std140) uniform LayerUniforms {
     int colorKind;
     int spreadKind;
     vec4 params3;     // raster scale; Backdrop: the captured size (yz)
+    vec4 frame;       // Layer modes: the widget's unclipped frame x0, y0, x1, y1 in window px
 } u;
 
 // Piecewise sRGB EOTF.
@@ -98,7 +102,7 @@ vec4 sampleRegion(sampler2D t, vec2 p, vec2 size, bool exact) {
 }
 
 bool dissolved(vec2 p, float cellPx, uint seed) {
-    uvec2 cell = uvec2(max(floor(p / cellPx), vec2(0.0)));
+    uvec2 cell = uvec2(ivec2(floor(p / cellPx)));
     return hashNoise(cell.x, cell.y, seed) < u.params.x;
 }
 
@@ -162,12 +166,13 @@ void main() {
     } else {
         bool exact = u.mode == 0;
         vec2 size = u.rect.zw - u.rect.xy;
-        vec2 px = vUv * size;
-        c = sampleRegion(layerTex, px, size, exact);
-        if (u.colorKind >= 0 && u.colorKind != 2) c = colorEffect(c, px, size);
+        vec2 tx = vUv * size;                      // the layer texture's pixel
+        vec2 px = tx + (u.rect.xy - u.frame.xy);   // the frame's pixel: where the patterns are
+        c = sampleRegion(layerTex, tx, size, exact);
+        if (u.colorKind >= 0 && u.colorKind != 2) c = colorEffect(c, px, u.frame.zw - u.frame.xy);
         if (u.spreadKind >= 0) {
             vec2 offset = u.spreadKind == 2 ? u.params2.zw : vec2(0.0);
-            float s = sampleRegion(spreadTex, px - offset, size, exact && offset == vec2(0.0)).a;
+            float s = sampleRegion(spreadTex, tx - offset, size, exact && offset == vec2(0.0)).a;
             float sa = clamp(u.spreadColor.a * s, 0.0, 1.0);
             c += (1.0 - c.a) * vec4(u.spreadColor.rgb * sa, sa);
         }

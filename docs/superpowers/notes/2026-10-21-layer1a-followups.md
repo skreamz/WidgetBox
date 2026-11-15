@@ -596,7 +596,7 @@ Rulings in force (3c):
 - Layer-vs-plain identity is within 1 where translucent draws do not overlap, and within 2 where they do (R22): the plain drawing rounds each blend to 8 bits, a layer rounds once. Cross-renderer parity stays within 1.
 - An animated effect value replaces its field (absolute, like Background and Radius tracks); a held value outlives its slot, applies across colour kinds, and comes back when the slot is set again (R23).
 - Theme `shader:` names resolve when the theme is parsed: a shader registered after a ThemeFile parsed needs a reload (R25: an unknown name and a slot set twice are Warnings).
-- `CustomUniforms::rect == layerRect` and `state == 0` in ABI 1; the first pad word is the output mode (R13).
+- `CustomUniforms::rect` is the widget's unclipped frame (`LayerFx::frame`) and `layerRect` the clipped layer texture's rect; `state == 0` in ABI 1; the first pad word is the output mode (R13). Deform, Dissolve and Shine are laid out over the same frame (final review I1), so clipping never moves them.
 - Layers containing a backdrop, or sampling an external texture, are never cache hits (R8, R18); spread results are cached with their layer (R12).
 
 Open (3c):

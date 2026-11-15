@@ -410,7 +410,7 @@ TEST_CASE("the uniform blocks have their std140 sizes and offsets") {
     using wb::detail::BlurUniforms;
     using wb::detail::CustomUniforms;
     using wb::detail::LayerUniforms;
-    static_assert(sizeof(LayerUniforms) == 112);
+    static_assert(sizeof(LayerUniforms) == 128);
     static_assert(sizeof(BlurUniforms) == 48);
     static_assert(sizeof(CustomUniforms) == 176);
     static_assert(wb::detail::kCustomShaderAbi == 1);
@@ -424,6 +424,7 @@ TEST_CASE("the uniform blocks have their std140 sizes and offsets") {
     CHECK(offsetof(LayerUniforms, colorKind) == 88);
     CHECK(offsetof(LayerUniforms, spreadKind) == 92);
     CHECK(offsetof(LayerUniforms, params3) == 96);
+    CHECK(offsetof(LayerUniforms, frame) == 112);
     CHECK(offsetof(BlurUniforms, dir) == 0);
     CHECK(offsetof(BlurUniforms, sigma) == 8);
     CHECK(offsetof(BlurUniforms, radius) == 12);
@@ -468,6 +469,23 @@ TEST_CASE("customUniforms fills the custom-shader ABI block") {
     CHECK(u.sdrWhiteScale == 2.5f);
     CHECK(u.pad == 0);
     for (const float v : u.pad2) CHECK(v == 0);
+    // rect is the widget's unclipped frame; layerRect stays the (clipped) texture rect.
+    l.fx.frame = {4.5f, -30, 120, 80};
+    wb::detail::customUniforms(l, wb::detail::OutputMode::Encoded, 1.f, u);
+    CHECK(u.rect[0] == 4.5f);
+    CHECK(u.rect[1] == -30);
+    CHECK(u.rect[2] == 124.5f);
+    CHECK(u.rect[3] == 50);
+    CHECK(u.layerRect[0] == 10);
+    CHECK(u.layerRect[1] == 20);
+    CHECK(u.layerRect[2] == 110);
+    CHECK(u.layerRect[3] == 70);
+    wb::detail::LayerUniforms lu{};
+    wb::detail::layerUniforms(l, wb::detail::OutputMode::Encoded, 1.f, lu);
+    CHECK(lu.frame[0] == 4.5f);
+    CHECK(lu.frame[3] == 50);
+    CHECK(lu.rect[1] == 20);
+    l.fx.frame = {};
     // A non-finite or non-positive white scale and raster scale are 1.
     l.fx.scale = -1;
     wb::detail::customUniforms(l, wb::detail::OutputMode::Encoded, std::nanf(""), u);
