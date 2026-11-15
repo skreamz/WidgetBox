@@ -31,6 +31,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL_log.h>
@@ -440,6 +441,10 @@ public:
         if (s.blurPasses == 0) return failCheck("no blur pass");
         if (s.backdropCaptures == 0) return failCheck("no backdrop capture");
         if (s.customShadersLive != 1) return failCheck("the custom shader is not registered");
+        // The custom tile's layer names the registered shader in the draw data the renderer drew.
+        bool shaderLayer = false;
+        for (const wb::DrawLayer& l : ctx_.paintWindow(w).layers) shaderLayer = shaderLayer || l.fx.shader == shader;
+        if (!shaderLayer) return failCheck("no layer names the registered custom shader");
         if (s.pipelinesCreated != pipelinesAfterFirst) return failCheck("a pipeline was created after the first frame");
         if (device_->messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
             return failCheck("Vulkan validation reported messages");

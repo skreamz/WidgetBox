@@ -250,7 +250,8 @@ public:
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check(vkBeginCommandBuffer(cmd_, &begin), "vkBeginCommandBuffer");
-        // The Presenter prepared this frame already: prepare records nothing again.
+        // The Presenter prepared this frame already: prepare records no texture work again, only the
+        // frame's effect passes (cheap when layers are cached).
         if (!renderer_.prepare(frame, cmd_, 0)) throw std::runtime_error("probe: prepare failed");
         wb::vulkan::ImageTarget t;
         t.target = target_;

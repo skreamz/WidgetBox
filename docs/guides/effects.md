@@ -94,7 +94,7 @@ Each effect is a rule property (the theme grammar is in the [theming guide](them
 | `shadow-shape` | `shadow-shape: <color> <radius> <dx> <dy>` | spread: DropShadow, `color`, `radius`, `offset` (`shadow` is the box shadow) |
 | `tint` | `tint: <color> <amount>` | color: Tint |
 | `desaturate` | `desaturate: <amount>` | color: Desaturate |
-| `dissolve` | `dissolve: <amount> <edge-color> [<seed>]` | color: Dissolve; `seed` a whole number from 0 to 4294967295 (default 0) |
+| `dissolve` | `dissolve: <amount> <edge-color> [<seed>]` | color: Dissolve; `seed` a whole number (default 0), read through a float: exact up to 16777216 (2^24); larger values round to a nearby float, and 4294967295 itself is rejected |
 | `shine` | `shine: <color> <angle> <width> <speed>` | color: Shine (`amount` stays 1) |
 | `wobble` | `wobble: <amplitude> <frequency> <speed> [<gridX> <gridY>]` | deform: Wobble; grids whole numbers 1 to 64 (default 16) |
 | `ripple` | `ripple: <amplitude> <frequency> <speed>` | deform: Ripple |
@@ -173,7 +173,7 @@ void main() {
 }
 ```
 
-That is `tests/shaders/custom_tint.frag`, the shader the tests and the gallery register.
+This is equivalent to `tests/shaders/custom_tint.frag`, the shader the tests and the gallery register.
 
 **Compile it** with the include directory, to the formats your renderers need (the commands `tools/compile_shaders.cmake` runs for the built-in shaders, with the same pinned glslang, SPIRV-Cross and DXC):
 
@@ -323,7 +323,7 @@ Counted, never timed, on a reference effect screen of 12 widgets, all animating:
 - When nothing changes but time-driven parameters, a frame renders 0 `layerPasses` beyond the time-driven ones: a wobble or a shine animates its composite only.
 - Offscreen passes per frame are at most `layers + 2 * spreads + 3 * backdrops`.
 - A steady-state frame allocates nothing on either renderer (paint, plan, render, prepare and draw; the allocation tests). Growth (a new layer key, a bigger layer, a new shader) may allocate.
-- No pipeline, shader module, render pass, descriptor set layout or sampler is created inside a frame: only at renderer creation, `addTarget`, `recreate` and `registerShader` (`Stats::pipelinesCreated`).
+- No pipeline, shader module, render pass, descriptor set layout or sampler is created inside a frame: only at renderer creation, `addTarget`, `recreate` and `registerShader`, and on SDL3 at `setTarget`, `claimWindow` and device re-creation for a new target format (`Stats::pipelinesCreated`).
 
 The gallery's Vulkan smoke run shows the budget at work: over 120 frames of 13 animated effects it reports about 47 layer passes and 1400 cache hits: the first frame renders every layer, and after it only the glow renders its content again, because its animated radius changes the padded size of its layer. Shine, wobble, ripple, pulse, the tint and dissolve amounts, the isolated tile's opacity and the shader parameter animate the composite alone.
 
