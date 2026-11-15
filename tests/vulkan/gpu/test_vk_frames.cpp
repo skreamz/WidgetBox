@@ -266,7 +266,7 @@ TEST_CASE("declared targets get ids in order and addTarget the next") {
         b.renderPass = srgb;
         info.targets = {a, b};
     });
-    CHECK(f.renderer->stats().pipelinesCreated == 2);
+    CHECK(f.renderer->stats().pipelinesCreated == vt::kSetupPipelines + 2 * vt::kPipelinesPerTarget);
     TargetDesc c;
     c.format = kUnorm;
     c.renderPass = unorm;
@@ -274,7 +274,7 @@ TEST_CASE("declared targets get ids in order and addTarget the next") {
     const std::optional<TargetId> added = f.renderer->addTarget(c, &error);
     REQUIRE_MESSAGE(added.has_value(), error);
     CHECK(*added == TargetId{2});
-    CHECK(f.renderer->stats().pipelinesCreated == 3);
+    CHECK(f.renderer->stats().pipelinesCreated == vt::kSetupPipelines + 3 * vt::kPipelinesPerTarget);
 
     const wb::DrawList red = fillList({255, 0, 0, 255});
     const HostTarget t0 = f.makeTarget(kUnorm), t1 = f.makeTarget(VK_FORMAT_R8G8B8A8_SRGB), t2 = f.makeTarget(kUnorm);
@@ -386,7 +386,7 @@ TEST_CASE("a null-renderPass target without dynamic rendering refuses draw") {
     std::string error;
     const std::optional<TargetId> id = f.renderer->addTarget(desc, &error);
     REQUIRE_MESSAGE(id.has_value(), error);
-    CHECK(f.renderer->stats().renderPassesCreated == 1);  // its own pass, for renderToImage
+    CHECK(f.renderer->stats().renderPassesCreated == vt::kSetupRenderPasses + 1);  // its own pass, for renderToImage
 
     const wb::DrawList red = fillList({255, 0, 0, 255});
     const wb::FrameOutput fo = RenderFixture::frame(red);

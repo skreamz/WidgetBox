@@ -20,6 +20,7 @@ endforeach()
 add_library(widgetbox_vulkan STATIC
   device.cpp
   dispatch.cpp
+  effects.cpp
   formats.cpp
   frame_exchange.cpp
   image_target.cpp

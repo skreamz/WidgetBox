@@ -131,6 +131,23 @@ struct ImageTarget {
     std::uint32_t slot = 0;
 };
 
+// The host's scene image for one window (3c backdrops): what lies under WidgetBox's drawing, so
+// a backdrop blur captures it. A view of the window's own pixels (`extent`, drawn 1:1 from the
+// window's origin), sampled in SHADER_READ_ONLY_OPTIMAL when prepare's commands run; a non-sRGB
+// format holding premultiplied, sRGB-encoded colour, like an external image. Without one, a
+// backdrop captures only what WidgetBox drew.
+struct SceneImage {
+    WindowId window{};
+    VkImageView view = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+};
+
+// What prepare needs besides the frame: the scene images of the windows that have one (a window
+// listed twice uses the first).
+struct PrepareInfo {
+    std::span<const SceneImage> scenes{};
+};
+
 // Draws WidgetBox frames into the host's command buffers on the host's device (embedded mode: it
 // never submits). Pass it to Context::setRenderer.
 //
@@ -143,8 +160,17 @@ struct ImageTarget {
 // submitted to one queue in recording order. Each of those begins a new use of the slot, which
 // reuses its buffers; so a prepare and the draws after it with one slot belong to one command
 // buffer (or several not yet waited for), and a later prepare with that slot is the next frame.
-// Redrawing the last Frame while nothing changed (an idle UI) is prepare (which records nothing)
-// then draw, as for a new frame: the renderer's memory stays flat however often it is redrawn.
+// Redrawing the last Frame while nothing changed (an idle UI) is prepare (which records no texture
+// work) then draw, as for a new frame: the renderer's memory stays flat however often it is
+// redrawn.
+//
+// Effects (3c): prepare also records the frame's offscreen passes (layer contents, spreads,
+// backdrop captures and blurs) into pooled RGBA8 images, sized from each window's pixel size in
+// the frame; draw and renderToImage composite them. A layer whose content is unchanged is not
+// rendered again (a cache per window and layer key). A draw of a frame its slot's last prepare
+// did not record draws every layer's content plainly, without effects. A backdrop captures the
+// window's PrepareInfo scene image (if any), then what WidgetBox drew before it, starting from
+// transparent (the host's clear colour is not known at prepare).
 //
 // Render to image: renderToImage(frame, window, cmd, target) outside any pass draws a window into
 // a host image (an in-world screen, say), with dynamic rendering when the host enabled it and
@@ -214,7 +240,10 @@ class Renderer final : public RendererBackend {
     // prepare on a redraw (the buffers would grow without bound). Not allowed: a prepare again
     // after a draw in the same command buffer, and mixing two slots within one frame.
     // Skipping prepare on a new frame is supported: draw then uses the textures of the last prepare.
-    bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot);
+    // Also records the frame's offscreen effect passes (every prepare, a redraw's too: cached
+    // layers make them cheap), using info's scene images for backdrops.
+    bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot, const PrepareInfo& info);
+    bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot) { return prepare(frame, cmd, slot, {}); }
     // Render thread, inside the host's pass: records `window` of the frame. True when recorded
     // (an empty draw list records nothing and is true); false, recording nothing, while the
     // renderer is lost, and for an empty, foreign or pre-recreate frame, a window not in the
@@ -291,6 +320,14 @@ class Renderer final : public RendererBackend {
         std::uint64_t drawCalls = 0;  // vkCmdDrawIndexed calls
         std::uint64_t framesAllocated = 0;  // frames allocated past the pool
         std::uint64_t queuedOpBytes = 0;  // pixel bytes of texture ops not yet prepared
+        // 3c effects.
+        std::uint64_t layerPasses = 0;           // offscreen layer content passes
+        std::uint64_t layerCacheHits = 0;        // layer composites drawn from a cached image, no pass
+        std::uint64_t blurPasses = 0;            // blur and dilate passes (spreads and backdrops)
+        std::uint64_t backdropCaptures = 0;      // backdrop capture passes
+        std::uint64_t layerTexturesCreated = 0;  // offscreen images created for the pool
+        std::uint64_t layerTexturesLive = 0;     // offscreen images alive now
+        std::uint64_t customShadersLive = 0;     // registered custom shaders (none yet)
     };
     // Render thread.
     const Stats& stats() const;
@@ -298,6 +335,10 @@ class Renderer final : public RendererBackend {
     // Test hook: the next recreate fails after destroying the old device's objects, as if a
     // Vulkan object could not be built on the new device.
     void injectRecreateFailure();
+    // Test hook: layers (and backdrop captures) wider or taller than `px` pixels draw as plain
+    // content, as one whose image cannot be created does. The default is the smaller of
+    // kMaxLayerExtent and the device's image and framebuffer limits.
+    void injectLayerExtentLimit(int px);
 
    private:
     friend struct detail::RendererAccess;

@@ -354,7 +354,16 @@ if(TARGET widgetbox_sdl3)
     file(GLOB WB_VULKAN_GPU_TEST_SOURCES CONFIGURE_DEPENDS vulkan/gpu/*.cpp)
     wb_reject_semicolon_test_names(${WB_VULKAN_GPU_TEST_SOURCES})
 
-    add_executable(widgetbox_vulkan_gpu_tests ${WB_VULKAN_GPU_TEST_SOURCES} alloc/alloc_counter.cpp)
+    # The test-only hashNoise stage's SPIR-V (as for widgetbox_sdl3_gpu_tests): the GPU hashNoise case.
+    include(WidgetBoxEmbed)
+    set(_wb_vk_noise_in "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compiled/hash_noise.frag.spv")
+    set(_wb_vk_noise_out "${CMAKE_CURRENT_BINARY_DIR}/generated/vk_hash_noise_frag_spv.cpp")
+    wb_embed_file(INPUT "${_wb_vk_noise_in}" SYMBOL hash_noise_frag_spv OUTPUT "${_wb_vk_noise_out}"
+      NAMESPACE wb::vulkan::test)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wb_vk_noise_in}")
+
+    add_executable(widgetbox_vulkan_gpu_tests ${WB_VULKAN_GPU_TEST_SOURCES} alloc/alloc_counter.cpp
+      "${_wb_vk_noise_out}")
     target_link_libraries(widgetbox_vulkan_gpu_tests PRIVATE widgetbox::vulkan widgetbox::sdl3 doctest::doctest)
     target_include_directories(widgetbox_vulkan_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu"
       "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${PROJECT_SOURCE_DIR}/src/vulkan")

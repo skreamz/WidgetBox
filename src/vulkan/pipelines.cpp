@@ -25,13 +25,17 @@ std::string failed(const char* what, VkResult r) {
 
 bool RendererState::createPipelineObjects(std::string& error) {
   const VkDevice d = device();
-  for (const ShaderStage stage : {ShaderStage::Vertex, ShaderStage::Fragment}) {
+  for (const ShaderStage stage :
+       {ShaderStage::Vertex, ShaderStage::Fragment, ShaderStage::LayerFragment, ShaderStage::BlurFragment}) {
     const std::span<const std::uint32_t> code = spirv(stage);
     VkShaderModuleCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     ci.codeSize = code.size_bytes();
     ci.pCode = code.data();
-    VkShaderModule& module = stage == ShaderStage::Vertex ? vertexShader : fragmentShader;
+    VkShaderModule& module = stage == ShaderStage::Vertex           ? vertexShader
+                             : stage == ShaderStage::Fragment       ? fragmentShader
+                             : stage == ShaderStage::LayerFragment ? layerShader
+                                                                    : blurShader;
     if (const VkResult r = dfn.vkCreateShaderModule(d, &ci, allocator(), &module); r != VK_SUCCESS) {
       error = failed("vkCreateShaderModule", r);
       return false;
@@ -77,6 +81,30 @@ bool RendererState::createPipelineObjects(std::string& error) {
     return false;
   }
 
+  // layer.frag's set 2: the layer, its spread result and the blurred backdrop (3c).
+  VkDescriptorSetLayoutBinding samplers[3]{};
+  for (std::uint32_t b = 0; b < 3; ++b) {
+    samplers[b].binding = b;
+    samplers[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    samplers[b].descriptorCount = 1;
+    samplers[b].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  }
+  VkDescriptorSetLayoutCreateInfo lci{};
+  lci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+  lci.bindingCount = 3;
+  lci.pBindings = samplers;
+  if (const VkResult r = dfn.vkCreateDescriptorSetLayout(d, &lci, allocator(), &layerTextureLayout); r != VK_SUCCESS) {
+    error = failed("vkCreateDescriptorSetLayout", r);
+    return false;
+  }
+  const VkDescriptorSetLayout layerSetLayouts[]{emptyLayout, vertexUniformLayout, layerTextureLayout,
+                                                fragmentUniformLayout};
+  li.pSetLayouts = layerSetLayouts;
+  if (const VkResult r = dfn.vkCreatePipelineLayout(d, &li, allocator(), &layerPipelineLayout); r != VK_SUCCESS) {
+    error = failed("vkCreatePipelineLayout", r);
+    return false;
+  }
+
   // Linear, clamp to edge (as the SDL3 renderer's sampler).
   VkSamplerCreateInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -90,6 +118,65 @@ bool RendererState::createPipelineObjects(std::string& error) {
   if (const VkResult r = dfn.vkCreateSampler(d, &si, allocator(), &sampler); r != VK_SUCCESS) {
     error = failed("vkCreateSampler", r);
     return false;
+  }
+
+  // The offscreen render pass (3c): every layer, spread, capture and blur pass clears its pool
+  // image and leaves it ready to sample. Its contents never carry over, so it starts from
+  // UNDEFINED; the dependencies order it after earlier passes' and frames' reads and writes of
+  // the image, and the sampling after it (later passes, the host's pass, later frames).
+  VkAttachmentDescription attachment{};
+  attachment.format = VK_FORMAT_R8G8B8A8_UNORM;
+  attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  attachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+  VkSubpassDescription subpass{};
+  subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  subpass.colorAttachmentCount = 1;
+  subpass.pColorAttachments = &ref;
+  VkSubpassDependency deps[2]{};
+  deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+  deps[0].dstSubpass = 0;
+  deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[1].srcSubpass = 0;
+  deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+  deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  VkRenderPassCreateInfo rpi{};
+  rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  rpi.attachmentCount = 1;
+  rpi.pAttachments = &attachment;
+  rpi.subpassCount = 1;
+  rpi.pSubpasses = &subpass;
+  rpi.dependencyCount = 2;
+  rpi.pDependencies = deps;
+  if (const VkResult r = dfn.vkCreateRenderPass(d, &rpi, allocator(), &effectRenderPass); r != VK_SUCCESS) {
+    error = failed("vkCreateRenderPass", r);
+    return false;
+  }
+  ++stats.renderPassesCreated;
+  struct Offscreen {
+    VkShaderModule module;
+    VkPipelineLayout layout;
+    VkPipeline* out;
+  };
+  for (const Offscreen& o : {Offscreen{fragmentShader, pipelineLayout, &offscreenUi},
+                             Offscreen{layerShader, layerPipelineLayout, &offscreenLayer},
+                             Offscreen{blurShader, pipelineLayout, &offscreenBlur}}) {
+    if (!createPipeline(o.module, o.layout, effectRenderPass, 0, false, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_SAMPLE_COUNT_1_BIT, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, *o.out)) {
+      error = "wb::vulkan: creating the offscreen effect pipelines failed";
+      return false;
+    }
   }
   return true;
 }
@@ -179,6 +266,28 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
     // The declared sample count stays in desc: renderToImage refuses a multisampled target.
   }
 
+  // ui.frag, and layer.frag for effect composites (3c); a target without both is refused.
+  const std::uint32_t subpassIndex = dynamic ? 0 : (target.ownRenderPass ? 0 : desc.subpass);
+  const VkSampleCountFlagBits samples = target.ownRenderPass ? VK_SAMPLE_COUNT_1_BIT : target.desc.samples;
+  const std::uint32_t attachments = target.desc.colorAttachmentCount;
+  if (!createPipeline(fragmentShader, pipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex, dynamic,
+                      desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat, target.pipeline) ||
+      !createPipeline(layerShader, layerPipelineLayout, dynamic ? VK_NULL_HANDLE : renderPass, subpassIndex, dynamic,
+                      desc.format, samples, attachments, desc.depthFormat, desc.stencilFormat,
+                      target.layerPipeline)) {
+    destroyTarget(target);
+    error = "wb::vulkan: vkCreateGraphicsPipelines failed for a target";
+    return false;
+  }
+  out = target;
+  return true;
+}
+
+bool RendererState::createPipeline(VkShaderModule fragment, VkPipelineLayout layout, VkRenderPass renderPass,
+                                   std::uint32_t subpass, bool dynamic, VkFormat format,
+                                   VkSampleCountFlagBits samples, std::uint32_t attachments, VkFormat depthFormat,
+                                   VkFormat stencilFormat, VkPipeline& out) {
+  out = VK_NULL_HANDLE;
   VkPipelineShaderStageCreateInfo stages[2]{};
   stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -186,7 +295,7 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   stages[0].pName = "main";
   stages[1] = stages[0];
   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  stages[1].module = fragmentShader;
+  stages[1].module = fragment;
 
   const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
   const VkVertexInputAttributeDescription attributes[]{
@@ -219,7 +328,7 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
 
   VkPipelineMultisampleStateCreateInfo multisample{};
   multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-  multisample.rasterizationSamples = target.ownRenderPass ? VK_SAMPLE_COUNT_1_BIT : target.desc.samples;
+  multisample.rasterizationSamples = samples;
 
   VkPipelineDepthStencilStateCreateInfo depthStencil{};
   depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -230,7 +339,8 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   depthStencil.maxDepthBounds = 1.0f;
 
   // Premultiplied source-over on attachment 0; any other attachment of the subpass is untouched.
-  const std::uint32_t attachments = target.desc.colorAttachmentCount;
+  // Offscreen passes clear their image first, so a blur's single full-target quad writes its
+  // result unchanged.
   std::vector<VkPipelineColorBlendAttachmentState> blends(attachments);
   blends[0].blendEnable = VK_TRUE;
   blends[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -255,13 +365,13 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   // Dynamic rendering: WidgetBox writes attachment 0 in the target's format; the others are
   // declared unused.
   std::vector<VkFormat> colorFormats(attachments, VK_FORMAT_UNDEFINED);
-  colorFormats[0] = desc.format;
+  colorFormats[0] = format;
   VkPipelineRenderingCreateInfo rendering{};
   rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
   rendering.colorAttachmentCount = attachments;
   rendering.pColorAttachmentFormats = colorFormats.data();
-  rendering.depthAttachmentFormat = desc.depthFormat;
-  rendering.stencilAttachmentFormat = desc.stencilFormat;
+  rendering.depthAttachmentFormat = depthFormat;
+  rendering.stencilAttachmentFormat = stencilFormat;
 
   VkGraphicsPipelineCreateInfo pi{};
   pi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -276,25 +386,23 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   pi.pDepthStencilState = &depthStencil;
   pi.pColorBlendState = &blend;
   pi.pDynamicState = &dynamicState;
-  pi.layout = pipelineLayout;
+  pi.layout = layout;
   pi.renderPass = dynamic ? VK_NULL_HANDLE : renderPass;
-  pi.subpass = dynamic ? 0 : (target.ownRenderPass ? 0 : desc.subpass);
-  const VkResult r = dfn.vkCreateGraphicsPipelines(d, info.pipelineCache, 1, &pi, allocator(), &target.pipeline);
-  if (r != VK_SUCCESS) {
-    target.pipeline = VK_NULL_HANDLE;
-    destroyTarget(target);
-    error = failed("vkCreateGraphicsPipelines", r);
+  pi.subpass = dynamic ? 0 : subpass;
+  if (dfn.vkCreateGraphicsPipelines(device(), info.pipelineCache, 1, &pi, allocator(), &out) != VK_SUCCESS) {
+    out = VK_NULL_HANDLE;
     return false;
   }
   ++stats.pipelinesCreated;
-  out = target;
   return true;
 }
 
 void RendererState::destroyTarget(Target& target) {
   if (target.pipeline) dfn.vkDestroyPipeline(device(), target.pipeline, allocator());
+  if (target.layerPipeline) dfn.vkDestroyPipeline(device(), target.layerPipeline, allocator());
   if (target.ownRenderPass) dfn.vkDestroyRenderPass(device(), target.ownRenderPass, allocator());
   target.pipeline = VK_NULL_HANDLE;
+  target.layerPipeline = VK_NULL_HANDLE;
   target.ownRenderPass = VK_NULL_HANDLE;
 }
 

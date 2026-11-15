@@ -315,7 +315,7 @@ TEST_CASE("renderToImage without dynamic rendering uses the renderer's own rende
     RenderFixture f;
     f.makeRenderer([](RendererCreateInfo& info) { info.dynamicRendering = false; });
     const TargetId target = imageTarget(f);
-    CHECK(f.renderer->stats().renderPassesCreated == 1);  // one LOAD_OP_LOAD pass serves both
+    CHECK(f.renderer->stats().renderPassesCreated == vt::kSetupRenderPasses + 1);  // one LOAD_OP_LOAD pass serves both
     const HostImage h = makeHostImage(f);
     const wb::DrawList dl = redRectList();
 
@@ -332,7 +332,7 @@ TEST_CASE("renderToImage without dynamic rendering uses the renderer's own rende
         checkRedRect(f, img, kBluePx, "own_pass_frame_" + std::to_string(i));
     }
     CHECK(f.renderer->stats().framebuffersCreated == 1);
-    CHECK(f.renderer->stats().renderPassesCreated == 1);
+    CHECK(f.renderer->stats().renderPassesCreated == vt::kSetupRenderPasses + 1);
 
     // A forgotten view's framebuffer is released (with its slot) and made again on the next use.
     f.renderer->forgetImageView(h.view);

@@ -133,6 +133,7 @@ void FrameExchange::capture(std::span<const FrameOutput> outputs) {
       snap.list.vertices.assign(out.drawList->vertices.begin(), out.drawList->vertices.end());
       snap.list.indices.assign(out.drawList->indices.begin(), out.drawList->indices.end());
       snap.list.commands.assign(out.drawList->commands.begin(), out.drawList->commands.end());
+      snap.list.layers.assign(out.drawList->layers.begin(), out.drawList->layers.end());  // 3c effects
     } else {
       snap.list.clear();
     }

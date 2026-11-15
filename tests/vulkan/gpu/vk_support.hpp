@@ -159,6 +159,13 @@ struct Dispatch {
 };
 bool loadDispatch(const Device& dev, Dispatch& out, std::string& error);
 
+// What a renderer builds besides its targets (3c): the offscreen ui, layer and blur pipelines and
+// the offscreen render pass, at create and at every recreate; and per target, its ui and layer
+// pipelines.
+inline constexpr std::uint64_t kSetupPipelines = 3;
+inline constexpr std::uint64_t kSetupRenderPasses = 1;
+inline constexpr std::uint64_t kPipelinesPerTarget = 2;
+
 // Bytes per texel of the formats the tests read back (0 for any other).
 std::uint32_t texelBytes(VkFormat format);
 

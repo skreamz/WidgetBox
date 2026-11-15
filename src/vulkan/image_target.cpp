@@ -1,4 +1,5 @@
-// Render to image: a window drawn into a host image outside any pass, with dynamic rendering or
+// Render to image: a window drawn into a host image outside any pass (its effect composites from
+// the passes the frame's prepare recorded), with dynamic rendering or
 // the target's own LOAD_OP_LOAD render pass (cleared with vkCmdClearAttachments) and a framebuffer
 // cached per (view, extent) (decisions "Render to image", "Targets and pipelines").
 
@@ -88,8 +89,11 @@ bool Renderer::renderToImage(const Frame& frame, WindowId window, VkCommandBuffe
   // The fallback white texture is uploaded by the first prepare; never preparing is unsupported.
   if (!s.fallbackUploaded) return false;
   // Everything that can fail happens before the first command is recorded.
+  // The window's effects, recorded by this slot's prepare of the frame (outside any pass, before
+  // this one); none, and plain content, when the frame was not prepared with this slot.
+  const detail::WindowEffects* fx = impl_->effectsFor(target.slot, data->number, window);
   detail::StagedWindow staged;
-  if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged)) return false;
+  if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged, fx)) return false;
   const VkFramebuffer framebuffer =
       dynamic ? VK_NULL_HANDLE : s.framebufferFor(t.ownRenderPass, target.view, target.extent, target.slot);
   if (!dynamic && framebuffer == VK_NULL_HANDLE) return false;
@@ -132,7 +136,8 @@ bool Renderer::renderToImage(const Frame& frame, WindowId window, VkCommandBuffe
       f.vkCmdClearAttachments(cmd, 1, &attachment, 1, &rect);
     }
   }
-  impl_->recordDraws(cmd, t, staged);
+  if (fx) impl_->recordEffectDraws(cmd, t, staged, *staged.list, *fx, target.slot);
+  else impl_->recordDraws(cmd, t, staged);
   if (dynamic) f.vkCmdEndRendering(cmd);
   else f.vkCmdEndRenderPass(cmd);
   const VkImageMemoryBarrier toFinal = detail::layoutBarrier(

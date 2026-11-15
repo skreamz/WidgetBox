@@ -6,10 +6,13 @@
 // function tables and the one-Presenter flag). Render-thread state unless noted (decisions
 // "Snapshots and threads").
 
+#include <array>
 #include <atomic>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -21,6 +24,7 @@
 
 #include "dispatch.hpp"
 #include "frame_exchange.hpp"
+#include "widgetbox/detail/effect_plan.hpp"
 #include "widgetbox/detail/render_plan.hpp"
 #include "widgetbox/vulkan.hpp"
 
@@ -68,6 +72,13 @@ class ChildToken {
  private:
   std::shared_ptr<DeviceChildren> children_;
 };
+
+// The uniform blocks: VertexUniforms (vec4 viewport), and the range every set-3 descriptor covers:
+// the largest fragment block a draw binds (LayerUniforms; FragmentUniforms and BlurUniforms are
+// smaller). Every uniform reservation ends with that many spare bytes, so a dynamic offset plus
+// the range stays inside the buffer.
+inline constexpr VkDeviceSize kVertexUniformBytes = 4 * sizeof(float);
+inline constexpr VkDeviceSize kFragmentUniformRange = sizeof(wb::detail::LayerUniforms);
 
 // A buffer in its own memory, persistently mapped when host-visible.
 struct GpuBuffer {
@@ -134,6 +145,65 @@ struct Reservation {
   DescriptorRef vertexSet{}, fragmentSet{};
 };
 
+// --- Effects (3c, effects.cpp) ---
+
+// A pooled offscreen image: R8G8B8A8_UNORM, COLOR_ATTACHMENT | SAMPLED (| TRANSFER_SRC, for
+// readback in tests), dedicated memory, its view, a set-2 descriptor set sampling it (a blur's
+// source) and a framebuffer of RendererState::effectRenderPass. Between passes it is in
+// SHADER_READ_ONLY_OPTIMAL (the effect render pass ends there). `texture.image` is null for a
+// released entry (reused by the next creation, so indices into the pool stay valid).
+struct PoolImage {
+  GpuTexture texture{};
+  VkFramebuffer framebuffer = VK_NULL_HANDLE;
+  int w = 0, h = 0;
+  std::uint64_t lastUsed = 0;  // RendererState::effectFrame when last used
+  bool inUse = false;          // held by a cache entry or by the prepare being planned
+};
+
+// A cached layer: its image (slot 0) and spread result (pool indices, -1 for none) and what they
+// hold (`state`: default when nothing valid).
+struct LayerCacheEntry {
+  int layerTex = -1, spreadTex = -1;
+  wb::detail::LayerCacheState state{};
+  std::uint64_t lastUsed = 0;  // effectFrame
+  std::uint64_t claim = 0;     // the planning run (effectStamp) that claimed it
+};
+
+struct LayerCacheKey {
+  WindowId window;
+  std::uint64_t key;
+  friend auto operator<=>(const LayerCacheKey&, const LayerCacheKey&) = default;
+};
+
+// One window's effects as a prepare planned and recorded them, per DrawList::layers index; the
+// draws of the same frame and slot composite from it. Reused from frame to frame so planning
+// allocates only to grow.
+struct WindowEffects {
+  WindowId window{};
+  int width = 0, height = 0;  // the planned target size (the window's pixel size)
+  wb::detail::EffectPlan plan;
+  std::vector<wb::detail::LayerCacheState> cached;
+  std::vector<LayerCacheEntry*> entries;              // the claimed cache entry, or null
+  std::vector<std::array<int, 4>> slots;              // per-frame pool images by slot, -1 for none
+  std::vector<std::array<int, 3>> images;             // layer, spread result, backdrop (after prepare)
+  std::vector<std::uint8_t> flags;                    // effects.cpp's kVolatile, kDegraded, ...
+  std::vector<std::uint32_t> compositeCmd;            // the command index of each entry's composite
+  std::vector<std::array<std::uint32_t, 2>> range;    // [first, last) planned draws of a subtree
+  std::vector<std::uint32_t> capture;                 // captureCommands scratch
+  std::vector<wb::detail::PlannedDraw> draws;         // the offscreen plan (Encoded output)
+};
+
+// A slot's effect state: the windows its last prepare recorded (for frame `frameNumber`), and
+// descriptor sets handed out per use (updated when handed out, so only after the slot's earlier
+// work has completed): three-sampler sets for composites, one-sampler sets for scene images.
+struct SlotEffects {
+  std::uint64_t frameNumber = 0;  // 0: no prepare recorded effects with this slot
+  std::vector<WindowEffects> windows;
+  std::size_t windowCount = 0;
+  std::vector<DescriptorRef> layerSets, sceneSets;
+  std::size_t layerSetsUsed = 0, sceneSetsUsed = 0;
+};
+
 // One frame-in-flight slot. Reset (rings rewound or grown, releases done) when a new use of it
 // begins (beginSlot): the host promises the GPU work it recorded with this slot before has
 // completed.
@@ -149,6 +219,8 @@ struct Slot {
   std::vector<GpuTexture> releases;  // destroyed or replaced textures, released at the reset
   std::vector<DescriptorRef> setReleases;  // unbound or replaced externals' sets, freed at the reset
   std::vector<VkFramebuffer> framebufferReleases;  // forgotten views' framebuffers, destroyed at the reset
+  std::vector<PoolImage> poolReleases;  // offscreen images aged out of the pool, destroyed at the reset
+  SlotEffects effects;
   // The texture ops the slot's last prepare applied, Create and Update pixels pointing at their
   // staged copies (valid until the reset), and whether it uploaded the fallback white: what
   // unapplySlot replays when that command buffer never reaches the queue.
@@ -163,6 +235,7 @@ struct Target {
   TargetDesc desc{};      // as built
   wb::detail::OutputMode output = wb::detail::OutputMode::Encoded;
   VkPipeline pipeline = VK_NULL_HANDLE;
+  VkPipeline layerPipeline = VK_NULL_HANDLE;  // layer.frag: effect composites (3c)
   // The renderer's own single-attachment render pass for a null-renderPass target on a device
   // without dynamic rendering (for renderToImage); draw refuses such a target.
   VkRenderPass ownRenderPass = VK_NULL_HANDLE;
@@ -192,6 +265,15 @@ struct RendererState {
                         textureLayout = VK_NULL_HANDLE, fragmentUniformLayout = VK_NULL_HANDLE;
   VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
+  // 3c: layer.frag and blur.frag, layer.frag's set 2 (three combined image samplers) and its
+  // pipeline layout (sets 0, 1 and 3 as pipelineLayout's), and the offscreen render pass (one
+  // R8G8B8A8_UNORM attachment, CLEAR, UNDEFINED to SHADER_READ_ONLY_OPTIMAL) with its ui, layer
+  // and blur pipelines.
+  VkShaderModule layerShader = VK_NULL_HANDLE, blurShader = VK_NULL_HANDLE;
+  VkDescriptorSetLayout layerTextureLayout = VK_NULL_HANDLE;
+  VkPipelineLayout layerPipelineLayout = VK_NULL_HANDLE;
+  VkRenderPass effectRenderPass = VK_NULL_HANDLE;
+  VkPipeline offscreenUi = VK_NULL_HANDLE, offscreenLayer = VK_NULL_HANDLE, offscreenBlur = VK_NULL_HANDLE;
   std::vector<Target> targets;
 
   // Descriptor pools (textures.cpp): 256 sets each, freeable, a new one when all are full.
@@ -206,6 +288,15 @@ struct RendererState {
 
   // Render to image without dynamic rendering (image_target.cpp).
   std::vector<CachedFramebuffer> framebuffers;
+
+  // Effects (effects.cpp).
+  std::vector<PoolImage> layerPool;
+  std::map<LayerCacheKey, LayerCacheEntry> layerCache;
+  std::uint32_t textureGeneration = 0;  // bumped by every texture op applied (planEffects compares it)
+  std::uint64_t effectFrame = 0;        // prepares that recorded effects (ages the pool and cache)
+  std::uint64_t effectStamp = 0;        // planning runs
+  int layerExtentLimit = 0;             // initDevice: kMaxLayerExtent capped by the device's limits
+  int injectedExtentLimit = 0;          // injectLayerExtentLimit (0: none)
 
   std::vector<Slot> slots;
   std::uint32_t lastSlot = UINT32_MAX;  // the slot beginSlot saw last; UINT32_MAX: none yet
@@ -243,6 +334,12 @@ struct RendererState {
 
   // pipelines.cpp
   bool createPipelineObjects(std::string& error);
+  // One graphics pipeline of ui.vert and `fragment` with the shared vertex layout, premultiplied
+  // source-over on attachment 0, dynamic viewport and scissor: for `renderPass`/`subpass`, or
+  // dynamic rendering (the attachment formats given). Counted in stats.pipelinesCreated.
+  bool createPipeline(VkShaderModule fragment, VkPipelineLayout layout, VkRenderPass renderPass,
+                      std::uint32_t subpass, bool dynamic, VkFormat format, VkSampleCountFlagBits samples,
+                      std::uint32_t attachments, VkFormat depthFormat, VkFormat stencilFormat, VkPipeline& out);
   // Validates `desc` and builds its pipeline (and own render pass) into `out`.
   bool buildTarget(const TargetDesc& desc, Target& out, std::string& error);
   // buildTarget, appended to `targets`.
@@ -270,8 +367,9 @@ struct RendererState {
   void freeSet(DescriptorRef& ref);
   // Points a set-1 or set-3 descriptor at `buffer` (range bytes from offset 0).
   void writeUniformSet(const DescriptorRef& ref, VkBuffer buffer, VkDeviceSize range);
-  // A device-local image, view and descriptor set for `desc` (layout UNDEFINED).
-  bool createTexture(const TextureDesc& desc, GpuTexture& out);
+  // A device-local image (with `usage`), view and descriptor set for `desc` (layout UNDEFINED).
+  bool createTexture(const TextureDesc& desc, GpuTexture& out,
+                     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
   void destroyTexture(GpuTexture& texture);
   // Records the upload of `pixels` (tightly packed w x h) into the texture region at (x, y),
   // through `slot`'s staging ring or a one-off buffer. `fresh`: the image is in UNDEFINED layout.
@@ -294,6 +392,27 @@ struct RendererState {
   VkFramebuffer framebufferFor(VkRenderPass renderPass, VkImageView view, VkExtent2D extent, std::uint32_t slot);
   // Moves the framebuffers over `view` to their last slot's releases.
   void forgetView(VkImageView view);
+
+  // effects.cpp
+  // A free pool image of w x h (created on a miss: growth, counted), marked in use; -1 when it
+  // cannot be created.
+  int acquireLayerImage(int w, int h);
+  void releaseLayerImage(int index);
+  // Destroys a pool image now (nothing may still use it).
+  void destroyPoolImage(PoolImage& image);
+  // Forgets every cached layer (what their images hold is unknown: a prepare that never ran).
+  void invalidateLayerCache();
+  // Destroys the pool and forgets the cache (releaseObjects).
+  void releaseEffects();
+  // The per-slot descriptor sets of a composite (layer, spread, backdrop views) and of a scene
+  // image: handed out from the slot's sets (allocated on first need), written now. Null when no
+  // set can be allocated.
+  VkDescriptorSet layerSet(Slot& slot, VkImageView layer, VkImageView spread, VkImageView backdrop);
+  VkDescriptorSet sceneSet(Slot& slot, VkImageView view);
+  VkImageView poolView(int index) const {
+    return index >= 0 && static_cast<std::size_t>(index) < layerPool.size() ? layerPool[static_cast<std::size_t>(index)].texture.view
+                                                                       : VK_NULL_HANDLE;
+  }
 
   // renderer.cpp
   bool createSlot(Slot& slot, std::size_t stagingBytes);
@@ -338,6 +457,7 @@ struct PresenterAccess {
 struct StagedWindow {
   Reservation vertices{}, indices{}, uniforms{};
   VkDeviceSize uniformStride = 0;
+  const DrawList* list = nullptr;
   int width = 0, height = 0;
   bool empty = true;  // nothing to draw
 };
@@ -356,10 +476,24 @@ struct Renderer::Impl {
   // Plans `window` of `data` for `target` at `extent` and writes its vertices, indices and
   // uniforms into `slot`'s rings (CPU copies only). False, with nothing to record, for a window
   // not in the frame, indices past its vertices, or when buffer memory runs out.
+  // With `fx` (the window's prepared effects), composites are planned and get LayerUniforms.
   bool stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target, VkExtent2D extent,
-                   std::uint32_t slot, detail::StagedWindow& out);
+                   std::uint32_t slot, detail::StagedWindow& out, const detail::WindowEffects* fx = nullptr);
   // Binds `target`'s pipeline and records the staged draws (inside a pass).
   void recordDraws(VkCommandBuffer cmd, const detail::Target& target, const detail::StagedWindow& staged);
+
+  // effects.cpp
+  // Plans and records every window's offscreen effect passes of `data` into `cmd` (outside any
+  // pass) with `slot`, and keeps what the draws of the frame composite in the slot's effects.
+  void prepareEffects(const detail::FrameData& data, VkCommandBuffer cmd, std::uint32_t slot,
+                      const PrepareInfo& info);
+  // The effects `slot`'s last prepare recorded for `window` of frame `frameNumber`, or null.
+  const detail::WindowEffects* effectsFor(std::uint32_t slot, std::uint64_t frameNumber, WindowId window) const;
+  // stageWindow and recordDraws with effects: planned with composites, each draw's uniforms
+  // (LayerUniforms for a composite) in a stride that holds the largest block; the draws of the
+  // window's own pass only (degraded layers' content included), composites from `fx`.
+  void recordEffectDraws(VkCommandBuffer cmd, const detail::Target& target, const detail::StagedWindow& staged,
+                         const DrawList& list, const detail::WindowEffects& fx, std::uint32_t slot);
 
   detail::RendererState state;
   detail::FrameExchange exchange;
