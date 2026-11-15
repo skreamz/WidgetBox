@@ -131,9 +131,9 @@ TEST_CASE("layer.frag binds three samplers at set 2 and LayerUniforms at set 3 w
                          offsetof(LayerUniforms, spreadColor), offsetof(LayerUniforms, params),
                          offsetof(LayerUniforms, params2),  offsetof(LayerUniforms, mode),
                          offsetof(LayerUniforms, output),   offsetof(LayerUniforms, colorKind),
-                         offsetof(LayerUniforms, spreadKind)};
+                         offsetof(LayerUniforms, spreadKind), offsetof(LayerUniforms, params3)};
   CHECK(f.blockOffsets.at({3u, 0u}) == expected);
-  CHECK(expected.back() + 4 == sizeof(LayerUniforms));
+  CHECK(expected.back() + 16 == sizeof(LayerUniforms));
 }
 
 TEST_CASE("blur.frag binds one sampler and BlurUniforms with the planner's offsets") {

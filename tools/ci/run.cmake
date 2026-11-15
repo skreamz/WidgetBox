@@ -283,7 +283,7 @@ if(JOB STREQUAL "macos")
   file(GLOB _msl RELATIVE "${_repo}" "${_repo}/src/shaders/compiled/*.msl"
     "${_repo}/tests/shaders/compiled/*.msl")
   if(NOT _msl)
-    message(FATAL_ERROR "[ci:macos] no .msl files under src/shaders/compiled")
+    message(FATAL_ERROR "[ci:macos] no .msl files under src/shaders/compiled or tests/shaders/compiled")
   endif()
   foreach(_s IN LISTS _msl)
     get_filename_component(_name "${_s}" NAME_WLE)

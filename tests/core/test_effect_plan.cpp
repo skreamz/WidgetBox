@@ -337,9 +337,39 @@ TEST_CASE("a backdrop plans Capture, BlurH, BlurV") {
     CHECK(u.color[3] == Approx(0.2f));
     CHECK(u.colorKind == -1);
     CHECK(u.spreadKind == -1);
+    // The captured size bounds the lookups: the padded rect from its clamped origin (the target
+    // clip on the right and bottom never matters to a fragment inside the target).
+    CHECK(u.params3[1] == 36 + 9);
+    CHECK(u.params3[2] == 24 + 9);
     wb::detail::layerUniforms(dl.layers[0], wb::detail::OutputMode::Linear, 1.f, u);
     CHECK(u.params[1] == 22);
     CHECK(u.params[2] == 42);
+    CHECK(u.params3[1] == 236);
+    CHECK(u.params3[2] == 116);
+}
+
+TEST_CASE("layerUniforms carries the raster scale for the dissolve's logical-px cells") {
+    wb::DrawLayer l = layerAt({10, 20, 100, 50});
+    l.fx.color = static_cast<std::uint8_t>(wb::ColorEffectKind::Dissolve);
+    l.fx.colorFx = {.kind = wb::ColorEffectKind::Dissolve, .amount = 0.5f};
+    l.fx.scale = 2.5f;
+    wb::detail::LayerUniforms u{};
+    wb::detail::layerUniforms(l, wb::detail::OutputMode::Encoded, 1.f, u);
+    CHECK(u.params3[0] == 2.5f);
+    CHECK(u.params3[1] == 0);
+    CHECK(u.params3[2] == 0);
+    CHECK(u.params3[3] == 0);
+    l.fx.scale = std::nanf("");
+    wb::detail::layerUniforms(l, wb::detail::OutputMode::Encoded, 1.f, u);
+    CHECK(u.params3[0] == 1);
+    l.fx.scale = 0;
+    wb::detail::layerUniforms(l, wb::detail::OutputMode::Encoded, 1.f, u);
+    CHECK(u.params3[0] == 1);
+    // A backdrop carries it too.
+    wb::DrawLayer b = backdropAt({40, 60, 200, 80}, 12);
+    b.fx.scale = 3;
+    wb::detail::layerUniforms(b, wb::detail::OutputMode::Encoded, 1.f, u);
+    CHECK(u.params3[0] == 3);
 }
 
 TEST_CASE("an oversize layer is clamped to the clip and the cap") {
@@ -380,7 +410,7 @@ TEST_CASE("the uniform blocks have their std140 sizes and offsets") {
     using wb::detail::BlurUniforms;
     using wb::detail::CustomUniforms;
     using wb::detail::LayerUniforms;
-    static_assert(sizeof(LayerUniforms) == 96);
+    static_assert(sizeof(LayerUniforms) == 112);
     static_assert(sizeof(BlurUniforms) == 48);
     static_assert(sizeof(CustomUniforms) == 176);
     static_assert(wb::detail::kCustomShaderAbi == 1);
@@ -393,6 +423,7 @@ TEST_CASE("the uniform blocks have their std140 sizes and offsets") {
     CHECK(offsetof(LayerUniforms, output) == 84);
     CHECK(offsetof(LayerUniforms, colorKind) == 88);
     CHECK(offsetof(LayerUniforms, spreadKind) == 92);
+    CHECK(offsetof(LayerUniforms, params3) == 96);
     CHECK(offsetof(BlurUniforms, dir) == 0);
     CHECK(offsetof(BlurUniforms, sigma) == 8);
     CHECK(offsetof(BlurUniforms, radius) == 12);

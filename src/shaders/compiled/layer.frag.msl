@@ -16,6 +16,7 @@ struct LayerUniforms
     int outputMode;
     int colorKind;
     int spreadKind;
+    float4 params3;
 };
 
 struct main0_out
@@ -43,17 +44,17 @@ float roundedRectCoverage(thread const float2& p, thread const float4& r, thread
 static inline __attribute__((always_inline))
 float4 sampleRegion(texture2d<float> t, sampler tSmplr, thread const float2& p, thread const float2& size, thread const bool& exact)
 {
-    bool _191 = any(p < float2(0.0));
-    bool _199;
-    if (!_191)
+    bool _197 = any(p < float2(0.0));
+    bool _205;
+    if (!_197)
     {
-        _199 = any(p > size);
+        _205 = any(p > size);
     }
     else
     {
-        _199 = _191;
+        _205 = _197;
     }
-    if (_199)
+    if (_205)
     {
         return float4(0.0);
     }
@@ -64,6 +65,65 @@ float4 sampleRegion(texture2d<float> t, sampler tSmplr, thread const float2& p, 
     }
     float2 q = fast::clamp(p, float2(0.5), fast::max(size - float2(0.5), float2(0.5)));
     return t.sample(tSmplr, (q / float2(int2(t.get_width(), t.get_height()))));
+}
+
+static inline __attribute__((always_inline))
+float4 colorEffect(thread float4& c, thread const float2& px, thread const float2& size, constant LayerUniforms& u)
+{
+    int kind = u.colorKind;
+    float amount = u.params.x;
+    if (kind == 0)
+    {
+        float4 _461 = c;
+        float _467 = c.w;
+        float3 _471 = mix(_461.xyz, u.color.xyz * _467, float3(amount));
+        c.x = _471.x;
+        c.y = _471.y;
+        c.z = _471.z;
+    }
+    else
+    {
+        if (kind == 1)
+        {
+            float luma = dot(c.xyz, float3(0.2125999927520751953125, 0.715200006961822509765625, 0.072200000286102294921875));
+            float4 _491 = c;
+            float3 _497 = mix(_491.xyz, float3(luma), float3(amount));
+            c.x = _497.x;
+            c.y = _497.y;
+            c.z = _497.z;
+        }
+        else
+        {
+            if (kind == 3)
+            {
+                float2 dir = float2(cos(u.params2.y), sin(u.params2.y));
+                float2 ext = dir * size;
+                float lo = fast::min(ext.x, 0.0) + fast::min(ext.y, 0.0);
+                float hi = fast::max(ext.x, 0.0) + fast::max(ext.y, 0.0);
+                float halfW = 0.5 * fast::max(u.params.y, 0.0);
+                float centre = mix(lo - halfW, hi + halfW, u.params.z);
+                float d = abs(dot(px, dir) - centre);
+                float _562;
+                if (halfW > 0.0)
+                {
+                    _562 = 1.0 - smoothstep(0.0, halfW, d);
+                }
+                else
+                {
+                    _562 = 0.0;
+                }
+                float band = _562;
+                float4 _571 = c;
+                float _582 = c.w;
+                float _586 = c.w;
+                float3 _588 = fast::min(_571.xyz + (((u.color.xyz * u.color.w) * band) * _582), float3(_586));
+                c.x = _588.x;
+                c.y = _588.y;
+                c.z = _588.z;
+            }
+        }
+    }
+    return c;
 }
 
 static inline __attribute__((always_inline))
@@ -84,9 +144,9 @@ float hashNoise(thread const uint& x, thread const uint& y, thread const uint& s
 }
 
 static inline __attribute__((always_inline))
-bool dissolved(thread const float2& p, thread const uint& seed, constant LayerUniforms& u)
+bool dissolved(thread const float2& p, thread const float& cellPx, thread const uint& seed, constant LayerUniforms& u)
 {
-    uint2 cell = uint2(fast::max(floor(p), float2(0.0))) / uint2(8u);
+    uint2 cell = uint2(fast::max(floor(p / float2(cellPx)), float2(0.0)));
     uint param = cell.x;
     uint param_1 = cell.y;
     uint param_2 = seed;
@@ -94,114 +154,121 @@ bool dissolved(thread const float2& p, thread const uint& seed, constant LayerUn
 }
 
 static inline __attribute__((always_inline))
-float4 colorEffect(thread float4& c, thread const float2& px, thread const float2& size, constant LayerUniforms& u)
+float4 dissolve(thread float4& c, thread const float2& px, constant LayerUniforms& u)
 {
-    int kind = u.colorKind;
-    float amount = u.params.x;
-    if (kind == 0)
+    uint seed = as_type<uint>(u.params.w);
+    float _285;
+    if (u.params3.x > 0.0)
     {
-        float4 _281 = c;
-        float _288 = c.w;
-        float3 _292 = mix(_281.xyz, u.color.xyz * _288, float3(amount));
-        c.x = _292.x;
-        c.y = _292.y;
-        c.z = _292.z;
+        _285 = u.params3.x;
     }
     else
     {
-        if (kind == 1)
-        {
-            float luma = dot(c.xyz, float3(0.2125999927520751953125, 0.715200006961822509765625, 0.072200000286102294921875));
-            float4 _312 = c;
-            float3 _318 = mix(_312.xyz, float3(luma), float3(amount));
-            c.x = _318.x;
-            c.y = _318.y;
-            c.z = _318.z;
-        }
-        else
-        {
-            if (kind == 2)
-            {
-                uint seed = as_type<uint>(u.params.w);
-                float2 param = px;
-                uint param_1 = seed;
-                if (dissolved(param, param_1, u))
-                {
-                    return float4(0.0);
-                }
-                float2 param_2 = px + float2(2.0, 0.0);
-                uint param_3 = seed;
-                bool _350 = dissolved(param_2, param_3, u);
-                bool _360;
-                if (!_350)
-                {
-                    float2 param_4 = px - float2(2.0, 0.0);
-                    uint param_5 = seed;
-                    _360 = dissolved(param_4, param_5, u);
-                }
-                else
-                {
-                    _360 = _350;
-                }
-                bool _371;
-                if (!_360)
-                {
-                    float2 param_6 = px + float2(0.0, 2.0);
-                    uint param_7 = seed;
-                    _371 = dissolved(param_6, param_7, u);
-                }
-                else
-                {
-                    _371 = _360;
-                }
-                bool _381;
-                if (!_371)
-                {
-                    float2 param_8 = px - float2(0.0, 2.0);
-                    uint param_9 = seed;
-                    _381 = dissolved(param_8, param_9, u);
-                }
-                else
-                {
-                    _381 = _371;
-                }
-                bool edge = _381;
-                if (edge)
-                {
-                    c = mix(c, float4(u.color.xyz, 1.0) * c.w, float4(u.color.w));
-                }
-            }
-            else
-            {
-                if (kind == 3)
-                {
-                    float2 dir = float2(cos(u.params2.y), sin(u.params2.y));
-                    float2 ext = dir * size;
-                    float lo = fast::min(ext.x, 0.0) + fast::min(ext.y, 0.0);
-                    float hi = fast::max(ext.x, 0.0) + fast::max(ext.y, 0.0);
-                    float halfW = 0.5 * fast::max(u.params.y, 0.0);
-                    float centre = mix(lo - halfW, hi + halfW, u.params.z);
-                    float d = abs(dot(px, dir) - centre);
-                    float _458;
-                    if (halfW > 0.0)
-                    {
-                        _458 = 1.0 - smoothstep(0.0, halfW, d);
-                    }
-                    else
-                    {
-                        _458 = 0.0;
-                    }
-                    float band = _458;
-                    float4 _467 = c;
-                    float _478 = c.w;
-                    float _482 = c.w;
-                    float3 _484 = fast::min(_467.xyz + (((u.color.xyz * u.color.w) * band) * _478), float3(_482));
-                    c.x = _484.x;
-                    c.y = _484.y;
-                    c.z = _484.z;
-                }
-            }
-        }
+        _285 = 1.0;
+    }
+    float s = _285;
+    float cellPx = 8.0 * s;
+    float2 param = px;
+    float param_1 = cellPx;
+    uint param_2 = seed;
+    if (dissolved(param, param_1, param_2, u))
+    {
+        return float4(0.0);
+    }
+    float d = 2.0 * s;
+    float e = d * 0.707106769084930419921875;
+    float2 param_3 = px + float2(d, 0.0);
+    float param_4 = cellPx;
+    uint param_5 = seed;
+    bool _324 = dissolved(param_3, param_4, param_5, u);
+    bool _338;
+    if (!_324)
+    {
+        float2 param_6 = px - float2(d, 0.0);
+        float param_7 = cellPx;
+        uint param_8 = seed;
+        _338 = dissolved(param_6, param_7, param_8, u);
+    }
+    else
+    {
+        _338 = _324;
+    }
+    bool _352;
+    if (!_338)
+    {
+        float2 param_9 = px + float2(0.0, d);
+        float param_10 = cellPx;
+        uint param_11 = seed;
+        _352 = dissolved(param_9, param_10, param_11, u);
+    }
+    else
+    {
+        _352 = _338;
+    }
+    bool _366;
+    if (!_352)
+    {
+        float2 param_12 = px - float2(0.0, d);
+        float param_13 = cellPx;
+        uint param_14 = seed;
+        _366 = dissolved(param_12, param_13, param_14, u);
+    }
+    else
+    {
+        _366 = _352;
+    }
+    bool _380;
+    if (!_366)
+    {
+        float2 param_15 = px + float2(e);
+        float param_16 = cellPx;
+        uint param_17 = seed;
+        _380 = dissolved(param_15, param_16, param_17, u);
+    }
+    else
+    {
+        _380 = _366;
+    }
+    bool _394;
+    if (!_380)
+    {
+        float2 param_18 = px - float2(e);
+        float param_19 = cellPx;
+        uint param_20 = seed;
+        _394 = dissolved(param_18, param_19, param_20, u);
+    }
+    else
+    {
+        _394 = _380;
+    }
+    bool _410;
+    if (!_394)
+    {
+        float2 param_21 = px + float2(e, -e);
+        float param_22 = cellPx;
+        uint param_23 = seed;
+        _410 = dissolved(param_21, param_22, param_23, u);
+    }
+    else
+    {
+        _410 = _394;
+    }
+    bool _426;
+    if (!_410)
+    {
+        float2 param_24 = px - float2(e, -e);
+        float param_25 = cellPx;
+        uint param_26 = seed;
+        _426 = dissolved(param_24, param_25, param_26, u);
+    }
+    else
+    {
+        _426 = _410;
+    }
+    bool edge = _426;
+    if (edge)
+    {
+        c = mix(c, float4(u.color.xyz, 1.0) * c.w, float4(u.color.w));
     }
     return c;
 }
@@ -215,33 +282,33 @@ float3 toLinear(thread const float3& c)
 static inline __attribute__((always_inline))
 float4 applyOutput(thread float4& p, constant LayerUniforms& u)
 {
-    bool _136 = u.outputMode != 0;
-    bool _144;
-    if (_136)
+    bool _142 = u.outputMode != 0;
+    bool _150;
+    if (_142)
     {
-        _144 = p.w > 0.0;
+        _150 = p.w > 0.0;
     }
     else
     {
-        _144 = _136;
+        _150 = _142;
     }
-    if (_144)
+    if (_150)
     {
         float3 param = fast::min(p.xyz / float3(p.w), float3(1.0));
-        float _162;
+        float _168;
         if (u.outputMode == 2)
         {
-            _162 = u.params2.x;
+            _168 = u.params2.x;
         }
         else
         {
-            _162 = 1.0;
+            _168 = 1.0;
         }
-        float _174 = p.w;
-        float3 _175 = (toLinear(param) * _162) * _174;
-        p.x = _175.x;
-        p.y = _175.y;
-        p.z = _175.z;
+        float _180 = p.w;
+        float3 _181 = (toLinear(param) * _168) * _180;
+        p.x = _181.x;
+        p.y = _181.y;
+        p.z = _181.z;
     }
     return p;
 }
@@ -253,7 +320,8 @@ fragment main0_out main0(main0_in in [[stage_in]], constant LayerUniforms& u [[b
     if (u.mode == 2)
     {
         float2 t = in.vUv - u.params.yz;
-        int2 i = clamp(int2(floor(t)), int2(0), int2(backdropTex.get_width(), backdropTex.get_height()) - int2(1));
+        int2 captured = max(int2(u.params3.yz), int2(1));
+        int2 i = clamp(int2(floor(t)), int2(0), captured - int2(1));
         float4 b = backdropTex.read(uint2(i), 0);
         b = float4(u.color.xyz * u.color.w, u.color.w) + (b * (1.0 - u.color.w));
         float2 param = in.vUv;
@@ -270,26 +338,36 @@ fragment main0_out main0(main0_in in [[stage_in]], constant LayerUniforms& u [[b
         float2 param_4 = size;
         bool param_5 = exact;
         c = sampleRegion(layerTex, layerTexSmplr, param_3, param_4, param_5);
-        if (u.colorKind >= 0)
+        bool _741 = u.colorKind >= 0;
+        bool _747;
+        if (_741)
+        {
+            _747 = u.colorKind != 2;
+        }
+        else
+        {
+            _747 = _741;
+        }
+        if (_747)
         {
             float4 param_6 = c;
             float2 param_7 = px;
             float2 param_8 = size;
-            float4 _641 = colorEffect(param_6, param_7, param_8, u);
-            c = _641;
+            float4 _756 = colorEffect(param_6, param_7, param_8, u);
+            c = _756;
         }
         if (u.spreadKind >= 0)
         {
-            float2 _652;
+            float2 _767;
             if (u.spreadKind == 2)
             {
-                _652 = u.params2.zw;
+                _767 = u.params2.zw;
             }
             else
             {
-                _652 = float2(0.0);
+                _767 = float2(0.0);
             }
-            float2 offset = _652;
+            float2 offset = _767;
             float2 param_9 = px - offset;
             float2 param_10 = size;
             bool param_11 = exact && all(offset == float2(0.0));
@@ -297,10 +375,17 @@ fragment main0_out main0(main0_in in [[stage_in]], constant LayerUniforms& u [[b
             float sa = fast::clamp(u.spreadColor.w * s, 0.0, 1.0);
             c += (float4(u.spreadColor.xyz * sa, sa) * (1.0 - c.w));
         }
+        if (u.colorKind == 2)
+        {
+            float4 param_12 = c;
+            float2 param_13 = px;
+            float4 _822 = dissolve(param_12, param_13, u);
+            c = _822;
+        }
     }
-    float4 param_12 = c;
-    float4 _700 = applyOutput(param_12, u);
-    c = _700;
+    float4 param_14 = c;
+    float4 _825 = applyOutput(param_14, u);
+    c = _825;
     out.outColor = float4(c.xyz * in.vColor.xyz, c.w) * in.vColor.w;
     return out;
 }

@@ -131,6 +131,11 @@ enum class LayerMode : std::int32_t {
 /// - params: x the corner radius (px), yz the captured rect's origin (backdropTarget; its size is
 ///   slot 3's size); params2.x the SDR white scale; colorKind and spreadKind -1.
 /// `output` is the OutputMode, as in FragmentUniforms.
+/// params3, every mode: x the raster scale (LayerFx::scale; non-finite or non-positive is 1),
+/// which scales Dissolve's 8 px cells and 2 px edge (logical px) to layer pixels. Backdrop also
+/// sets yz: the captured rect's size (backdropTarget's, as far as it bounds texels a fragment
+/// inside the target can read: the padded rect from its clamped origin, capped at
+/// kMaxLayerExtent), which the shader clamps its lookups to; w is reserved (0).
 struct LayerUniforms {
     float rect[4];
     float color[4];
@@ -138,8 +143,9 @@ struct LayerUniforms {
     float params[4];
     float params2[4];
     std::int32_t mode, output, colorKind, spreadKind;
+    float params3[4];
 };
-static_assert(sizeof(LayerUniforms) == 96);
+static_assert(sizeof(LayerUniforms) == 112);
 
 /// The std140 BlurUniforms block of src/shaders/blur.frag (set 3, binding 0).
 /// - dir: (1, 0) for BlurH, (0, 1) for BlurV, (0, 0) for Dilate;

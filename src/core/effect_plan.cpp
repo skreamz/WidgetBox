@@ -172,6 +172,7 @@ void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, L
     out.spreadKind = -1;
     out.params2[0] = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
     const LayerFx& fx = l.fx;
+    out.params3[0] = std::isfinite(fx.scale) && fx.scale > 0.f ? fx.scale : 1.f;
 
     if (isBackdrop(l)) {
         out.mode = static_cast<std::int32_t>(LayerMode::Backdrop);
@@ -184,8 +185,13 @@ void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, L
         out.params[0] = fx.backdropRadiusPx;
         // backdropTarget's origin: clamping to the target moves only a negative origin.
         const IRect padded = paddedBackdrop(l);
-        out.params[1] = static_cast<float>(std::max(padded.x, 0));
-        out.params[2] = static_cast<float>(std::max(padded.y, 0));
+        const int x0 = std::max(padded.x, 0), y0 = std::max(padded.y, 0);
+        out.params[1] = static_cast<float>(x0);
+        out.params[2] = static_cast<float>(y0);
+        // The captured size. backdropTarget also clips to the target's right and bottom edges, but
+        // a fragment inside the target never reads past them, so this bound is exact for it.
+        out.params3[1] = static_cast<float>(std::clamp(padded.x + padded.w - x0, 0, kMaxLayerExtent));
+        out.params3[2] = static_cast<float>(std::clamp(padded.y + padded.h - y0, 0, kMaxLayerExtent));
         return;
     }
 

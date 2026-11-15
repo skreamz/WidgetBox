@@ -19,15 +19,22 @@
 //   0 Layer          vUv runs 0..1 over u.rect; samples at texel centres with texelFetch, so a
 //                    1:1 composite reproduces the layer exactly.
 //   1 LayerDeformed  the same, but vUv on a displaced mesh: linear filtering at vUv.
-//   2 Backdrop       vUv is the window pixel; samples binding 2 at vUv - params.yz, source-overs
-//                    the tint (u.color) and clips to the rounded rect u.rect, radius params.x.
-// In Layer and LayerDeformed, the colour effect (u.colorKind) applies to the layer, then the
-// spread (u.spreadKind) is drawn under it. Lengths are in layer pixels: px = vUv * rect size.
+//   2 Backdrop       vUv is the window pixel; samples binding 2 at vUv - params.yz, clamped to
+//                    the captured size params3.yz (a larger pooled slot 3 is never read past
+//                    it), source-overs the tint (u.color) and clips to the rounded rect u.rect,
+//                    radius params.x.
+// In Layer and LayerDeformed, in this order (lengths in layer pixels: px = vUv * rect size; s is
+// the raster scale params3.x):
+//   1. Tint, Desaturate or Shine (u.colorKind) applies to the layer;
+//   2. the spread (u.spreadKind) is drawn under it;
+//   3. Dissolve (u.colorKind) applies to that combined result, so a removed cell loses its
+//      glow, outline or shadow too (ruling R14).
 //   Tint        rgb = mix(rgb, color.rgb, amount)
 //   Desaturate  rgb = mix(rgb, luma, amount), luma = Rec. 709 weights on the encoded values
-//   Dissolve    a pixel whose 8 x 8 cell (floor(px / 8)) has hashNoise(cell, seed) < amount is
-//               removed; a kept pixel with a removed cell 2 px away (left, right, up or down)
-//               becomes `color` source-over the content, within the content's alpha.
+//   Dissolve    cells are 8 logical px square (8 s layer px, ruling R16): a pixel whose cell
+//               floor(px / (8 s)) has hashNoise(cell, seed) < amount is removed; a kept pixel
+//               with a removed cell at 2 s px in any of the 8 directions (axes and diagonals)
+//               becomes `color` source-over the combined result, within its alpha.
 //   Shine       a band `width` px wide (smoothstep falloff to its edges), perpendicular to
 //               (cos angle, sin angle) (y down), crossing the layer from fully before it at
 //               position 0 to fully past it at 1; adds color.rgb * color.a * band * content alpha.
@@ -62,6 +69,7 @@ layout(set = 3, binding = 0, std140) uniform LayerUniforms {
     int outputMode;
     int colorKind;
     int spreadKind;
+    vec4 params3;     // raster scale; Backdrop: the captured size (yz)
 } u;
 
 // Piecewise sRGB EOTF.
@@ -89,11 +97,28 @@ vec4 sampleRegion(sampler2D t, vec2 p, vec2 size, bool exact) {
     return texture(t, q / vec2(textureSize(t, 0)));
 }
 
-bool dissolved(vec2 p, uint seed) {
-    uvec2 cell = uvec2(max(floor(p), vec2(0.0))) / 8u;
+bool dissolved(vec2 p, float cellPx, uint seed) {
+    uvec2 cell = uvec2(max(floor(p / cellPx), vec2(0.0)));
     return hashNoise(cell.x, cell.y, seed) < u.params.x;
 }
 
+// Dissolve on the combined (spread under content) result.
+vec4 dissolve(vec4 c, vec2 px) {
+    uint seed = floatBitsToUint(u.params.w);
+    float s = u.params3.x > 0.0 ? u.params3.x : 1.0;
+    float cellPx = 8.0 * s;
+    if (dissolved(px, cellPx, seed)) return vec4(0.0);
+    float d = 2.0 * s;
+    float e = d * 0.70710678;
+    bool edge = dissolved(px + vec2(d, 0.0), cellPx, seed) || dissolved(px - vec2(d, 0.0), cellPx, seed) ||
+                dissolved(px + vec2(0.0, d), cellPx, seed) || dissolved(px - vec2(0.0, d), cellPx, seed) ||
+                dissolved(px + vec2(e, e), cellPx, seed) || dissolved(px - vec2(e, e), cellPx, seed) ||
+                dissolved(px + vec2(e, -e), cellPx, seed) || dissolved(px - vec2(e, -e), cellPx, seed);
+    if (edge) c = mix(c, vec4(u.color.rgb, 1.0) * c.a, u.color.a);
+    return c;
+}
+
+// Tint, Desaturate and Shine; Dissolve is dissolve(), after the spread.
 vec4 colorEffect(vec4 c, vec2 px, vec2 size) {
     int kind = u.colorKind;
     float amount = u.params.x;
@@ -102,12 +127,6 @@ vec4 colorEffect(vec4 c, vec2 px, vec2 size) {
     } else if (kind == 1) {
         float luma = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
         c.rgb = mix(c.rgb, vec3(luma), amount);
-    } else if (kind == 2) {
-        uint seed = floatBitsToUint(u.params.w);
-        if (dissolved(px, seed)) return vec4(0.0);
-        bool edge = dissolved(px + vec2(2.0, 0.0), seed) || dissolved(px - vec2(2.0, 0.0), seed) ||
-                    dissolved(px + vec2(0.0, 2.0), seed) || dissolved(px - vec2(0.0, 2.0), seed);
-        if (edge) c = mix(c, vec4(u.color.rgb, 1.0) * c.a, u.color.a);
     } else if (kind == 3) {
         vec2 dir = vec2(cos(u.params2.y), sin(u.params2.y));
         vec2 ext = dir * size;
@@ -135,7 +154,8 @@ void main() {
     vec4 c;
     if (u.mode == 2) {
         vec2 t = vUv - u.params.yz;
-        ivec2 i = clamp(ivec2(floor(t)), ivec2(0), textureSize(backdropTex, 0) - 1);
+        ivec2 captured = max(ivec2(u.params3.yz), ivec2(1));
+        ivec2 i = clamp(ivec2(floor(t)), ivec2(0), captured - 1);
         vec4 b = texelFetch(backdropTex, i, 0);
         b = vec4(u.color.rgb * u.color.a, u.color.a) + (1.0 - u.color.a) * b;
         c = b * roundedRectCoverage(vUv, u.rect, u.params.x);
@@ -144,13 +164,14 @@ void main() {
         vec2 size = u.rect.zw - u.rect.xy;
         vec2 px = vUv * size;
         c = sampleRegion(layerTex, px, size, exact);
-        if (u.colorKind >= 0) c = colorEffect(c, px, size);
+        if (u.colorKind >= 0 && u.colorKind != 2) c = colorEffect(c, px, size);
         if (u.spreadKind >= 0) {
             vec2 offset = u.spreadKind == 2 ? u.params2.zw : vec2(0.0);
             float s = sampleRegion(spreadTex, px - offset, size, exact && offset == vec2(0.0)).a;
             float sa = clamp(u.spreadColor.a * s, 0.0, 1.0);
             c += (1.0 - c.a) * vec4(u.spreadColor.rgb * sa, sa);
         }
+        if (u.colorKind == 2) c = dissolve(c, px);
     }
     c = applyOutput(c);
     outColor = vec4(c.rgb * vColor.rgb, c.a) * vColor.a;
