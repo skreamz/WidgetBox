@@ -202,6 +202,9 @@ struct WindowEffects {
 // work has completed): three-sampler sets for composites, one-sampler sets for scene images.
 struct SlotEffects {
   std::uint64_t frameNumber = 0;  // 0: no prepare recorded effects with this slot
+  // RendererState::effectFrame of that prepare: its images are valid only while no later prepare
+  // (with any slot) has re-rendered or reused them.
+  std::uint64_t prepareSerial = 0;
   std::vector<WindowEffects> windows;
   std::size_t windowCount = 0;
   std::vector<DescriptorRef> layerSets, sceneSets;
@@ -415,6 +418,9 @@ struct RendererState {
   // set can be allocated.
   VkDescriptorSet layerSet(Slot& slot, VkImageView layer, VkImageView spread, VkImageView backdrop);
   VkDescriptorSet sceneSet(Slot& slot, VkImageView view);
+  // Makes sure `slot` can hand out `layerSets` more composite sets and `sceneSets` more scene sets
+  // (allocating them now); false when the descriptor memory runs out.
+  bool reserveEffectSets(Slot& slot, std::size_t layerSets, std::size_t sceneSets);
   VkImageView poolView(int index) const {
     return index >= 0 && static_cast<std::size_t>(index) < layerPool.size() ? layerPool[static_cast<std::size_t>(index)].texture.view
                                                                        : VK_NULL_HANDLE;
@@ -495,6 +501,9 @@ struct Renderer::Impl {
                       const PrepareInfo& info);
   // The effects `slot`'s last prepare recorded for `window` of frame `frameNumber`, or null.
   const detail::WindowEffects* effectsFor(std::uint32_t slot, std::uint64_t frameNumber, WindowId window) const;
+  // effectsFor, for a draw or renderToImage: also reserves the slot's descriptor sets for the
+  // window's composites; null (the window draws plainly) when they cannot be had.
+  const detail::WindowEffects* effectsForDraw(std::uint32_t slot, std::uint64_t frameNumber, WindowId window);
   // stageWindow and recordDraws with effects: planned with composites, each draw's uniforms
   // (LayerUniforms for a composite) in a stride that holds the largest block; the draws of the
   // window's own pass only (degraded layers' content included), composites from `fx`.

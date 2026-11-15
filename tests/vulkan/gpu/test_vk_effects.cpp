@@ -894,6 +894,116 @@ TEST_CASE("vk prepare creates the frame's layer textures and draw creates none")
     ctx.setRenderer(nullptr);
 }
 
+// A layer nested in an isolate layer: opaque content with anti-aliased edges, no overlapping
+// translucency (R22).
+void nestedScene(wb::Painter& p, bool layered) {
+    p.fillRect({4, 4, 120, 120}, {30, 40, 60, 255});
+    if (layered) p.beginLayer(wb::Effects{.isolate = true}, {16, 16, 96, 96}, 1);
+    p.fillRoundedRect({16, 16, 96, 96}, 12, {40, 90, 200, 255});
+    if (layered) p.beginLayer(wb::Effects{.isolate = true}, {36, 36, 50, 40}, 2);
+    p.fillRoundedRect({36.5f, 36.5f, 49, 39}, 9, {220, 60, 40, 255});
+    if (layered) p.endLayer();
+    if (layered) p.endLayer();
+}
+
+// A glowing green square drawn before a backdrop panel over it, on black.
+wb::DrawList glowUnderBackdrop() {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, viewport(1));
+    p.fillRect({0, 0, kSize, kSize}, {0, 0, 0, 255});
+    p.beginLayer(wb::Effects{.spread = wb::SpreadEffect{.color = {0, 255, 0, 255}, .radius = 8}}, {24, 24, 24, 24}, 1);
+    p.fillRect({24, 24, 24, 24}, {0, 255, 0, 255});
+    p.endLayer();
+    p.backdrop(wb::BackdropBlur{.radius = 8}, {16, 16, 64, 64}, 8);
+    return dl;
+}
+
+TEST_CASE("vk a layer nested in an isolate layer matches the plain drawing") {
+    RenderFixture f;
+    wb::DrawList plain, layered;
+    {
+        wb::Painter p(plain, 1, viewport(1));
+        nestedScene(p, false);
+    }
+    {
+        wb::Painter p(layered, 1, viewport(1));
+        nestedScene(p, true);
+    }
+    REQUIRE(layered.layers.size() == 2);
+    for (const VkClearColorValue clear : {kClear, VkClearColorValue{{0.2f, 0.3f, 0.4f, 1.f}}}) {
+        CAPTURE(clear.float32[3]);
+        const Image a = render(f, plain, clear);
+        const Image b = render(f, layered, clear);
+        CHECK(f.px(b, 60, 55) == Px{220, 60, 40, 255});  // the nested layer is composited
+        const vt::PixelDiff d = vt::maxDiff(a, b, kSize);
+        CHECK_MESSAGE(d.diff <= 1, vt::str(d));
+    }
+}
+
+TEST_CASE("vk a backdrop blurs a glowing layer drawn before it") {
+    RenderFixture f;
+    const Image img = render(f, glowUnderBackdrop(), kBlack);
+    const Px centre = f.px(img, 36, 36);  // the square's centre, under the panel
+    CAPTURE(centre);
+    CHECK(centre[1] > 100);
+    CHECK(centre[0] <= 2);
+    CHECK(centre[3] == 255);
+    CHECK(f.px(img, 52, 36)[1] > 0);  // the glow, 4 px outside the square, blurred too
+    CHECK(f.px(img, 100, 100) == Px{0, 0, 0, 255});  // outside the panel and the glow
+}
+
+TEST_CASE("vk a glowing layer under a backdrop matches the SDL3 renderer within 4") {
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    RenderFixture vf(*session.dev);
+    vt::SdlReference sf(session.sdl);
+    const wb::DrawList dl = glowUnderBackdrop();
+    const Image reference = sf.renderList(dl, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, kExtent, {0, 0, 0, 1});
+    const Image actual = vf.renderList(dl, kFormat, Mode::RenderPass, kBlack, kExtent);
+    CHECK(vf.px(actual, 36, 36)[1] > 100);
+    const vt::PixelDiff d = vt::maxDiff(reference, actual, kSize);
+    CHECK_MESSAGE(d.diff <= 4, vt::str(d));
+}
+
+TEST_CASE("a frame drawn after a later frame's prepare draws plain content") {
+    RenderFixture f;
+    const TargetId id = f.target(kFormat, Mode::RenderPass);
+    const wb::DrawList n = squareWith(wb::Effects{.spread = wb::SpreadEffect{.radius = 8},
+                                                  .color = wb::ColorEffect{.kind = wb::ColorEffectKind::Tint,
+                                                                           .color = {255, 0, 0, 255},
+                                                                           .amount = 1}});
+    const wb::DrawList next = squareWith(wb::Effects{.spread = wb::SpreadEffect{.radius = 8}}, {0, 0, 255, 255});
+    const wb::FrameOutput fn = RenderFixture::frame(n, kWindow, kSize, kSize);
+    f.renderer->render({&fn, 1});
+    Frame frameN = f.renderer->takeFrame();
+    const wb::FrameOutput fnext = RenderFixture::frame(next, kWindow, kSize, kSize);
+    f.renderer->render({&fnext, 1});
+    Frame frameNext = f.renderer->takeFrame();
+
+    // Frame N prepared on slot 0, then N + 1 prepared and drawn on slot 1 (the same layer key, so
+    // it re-renders the image N's prepare wrote).
+    VkCommandBuffer cmd = f.begin();
+    CHECK(f.renderer->prepare(frameN, cmd, 0));
+    f.submitAndWait(cmd);
+    const HostTarget tNext = f.makeTarget(kFormat, kExtent);
+    cmd = f.begin();
+    CHECK(f.renderer->prepare(frameNext, cmd, 1));
+    f.beginPass(cmd, tNext, Mode::RenderPass, kClear);
+    CHECK(f.renderer->draw(frameNext, kWindow, cmd, {id, kExtent, 1}));
+    f.endPass(cmd, Mode::RenderPass);
+    f.submitAndWait(cmd);
+    CHECK(f.px(f.read(tNext), 64, 64) == Px{0, 0, 255, 255});
+
+    // Then N drawn on slot 0: plain content, not N + 1's images.
+    const HostTarget tN = f.makeTarget(kFormat, kExtent);
+    cmd = f.begin();
+    f.beginPass(cmd, tN, Mode::RenderPass, kClear);
+    CHECK(f.renderer->draw(frameN, kWindow, cmd, {id, kExtent, 0}));
+    f.endPass(cmd, Mode::RenderPass);
+    f.submitAndWait(cmd);
+    CHECK(maxDiff(f.read(tN), render(f, plainSquare())) == 0);
+}
+
 // --- Vulkan only ---
 
 TEST_CASE("draw without prepare composites nothing and draws plain content") {

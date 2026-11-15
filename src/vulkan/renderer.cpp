@@ -617,7 +617,7 @@ bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, co
   if (!s.fallbackUploaded) return false;
   // The effects this slot's prepare recorded for the window of this frame; none (plain content)
   // when the frame was not prepared with this slot.
-  const detail::WindowEffects* fx = impl_->effectsFor(target.slot, data->number, window);
+  const detail::WindowEffects* fx = impl_->effectsForDraw(target.slot, data->number, window);
   detail::StagedWindow staged;
   if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged, fx)) return false;
   if (fx) impl_->recordEffectDraws(cmd, t, staged, *staged.list, *fx, target.slot);

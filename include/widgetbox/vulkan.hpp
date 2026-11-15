@@ -168,8 +168,8 @@ struct PrepareInfo {
 // backdrop captures and blurs) into pooled R16G16B16A16_SFLOAT images (premultiplied,
 // sRGB-encoded colour), sized from each window's pixel size in the frame; draw and renderToImage
 // composite them. A layer whose content is unchanged is not rendered again (a cache per window
-// and layer key). A draw of a frame its slot's last prepare did not record draws every layer's
-// content plainly, without effects. A backdrop's capture starts transparent (the host's clear
+// and layer key). A draw of a frame the latest prepare (with that slot) did not record draws
+// every layer's content plainly, without effects. A backdrop's capture starts transparent (the host's clear
 // colour is not WidgetBox content), then the window's PrepareInfo scene image (if any), then
 // what WidgetBox drew before it.
 //
@@ -243,6 +243,10 @@ class Renderer final : public RendererBackend {
     // prepare on a redraw (the buffers would grow without bound). Not allowed: a prepare again
     // after a draw in the same command buffer, and mixing two slots within one frame.
     // Skipping prepare on a new frame is supported: draw then uses the textures of the last prepare.
+    // Effects (3c) composite only in draws of the frame and slot of the latest prepare: a draw of a
+    // frame that was not prepared, or prepared with another slot, or whose prepare was followed by
+    // another prepare (frame N prepared on slot 0, N + 1 on slot 1, then N drawn on slot 0), draws
+    // every layer's content plainly, since its offscreen images may have been re-rendered or reused.
     // Also records the frame's offscreen effect passes (every prepare, a redraw's too: cached
     // layers make them cheap), using info's scene images for backdrops.
     bool prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot, const PrepareInfo& info);

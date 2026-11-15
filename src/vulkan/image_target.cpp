@@ -91,7 +91,7 @@ bool Renderer::renderToImage(const Frame& frame, WindowId window, VkCommandBuffe
   // Everything that can fail happens before the first command is recorded.
   // The window's effects, recorded by this slot's prepare of the frame (outside any pass, before
   // this one); none, and plain content, when the frame was not prepared with this slot.
-  const detail::WindowEffects* fx = impl_->effectsFor(target.slot, data->number, window);
+  const detail::WindowEffects* fx = impl_->effectsForDraw(target.slot, data->number, window);
   detail::StagedWindow staged;
   if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged, fx)) return false;
   const VkFramebuffer framebuffer =

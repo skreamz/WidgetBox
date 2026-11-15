@@ -802,6 +802,67 @@ TEST_CASE("a layer that contains a backdrop is never cached") {
   CHECK(f.renderer->stats().layerCacheHits == 0);
 }
 
+namespace {
+
+// A layer nested in an isolate layer: opaque content with anti-aliased edges, no overlapping
+// translucency (R22).
+void nestedScene(wb::Painter& p, bool layered) {
+  p.fillRect({4, 4, 120, 120}, {30, 40, 60, 255});
+  if (layered) p.beginLayer(wb::Effects{.isolate = true}, {16, 16, 96, 96}, 1);
+  p.fillRoundedRect({16, 16, 96, 96}, 12, {40, 90, 200, 255});
+  if (layered) p.beginLayer(wb::Effects{.isolate = true}, {36, 36, 50, 40}, 2);
+  p.fillRoundedRect({36.5f, 36.5f, 49, 39}, 9, {220, 60, 40, 255});
+  if (layered) p.endLayer();
+  if (layered) p.endLayer();
+}
+
+}  // namespace
+
+TEST_CASE("a layer nested in an isolate layer matches the plain drawing") {
+  GpuFixture f;
+  wb::DrawList plain, layered;
+  {
+    wb::Painter p(plain, 1, viewport(1));
+    nestedScene(p, false);
+  }
+  {
+    wb::Painter p(layered, 1, viewport(1));
+    nestedScene(p, true);
+  }
+  REQUIRE(layered.layers.size() == 2);
+  for (const SDL_FColor clear : {kClear, SDL_FColor{0.2f, 0.3f, 0.4f, 1.f}}) {
+    CAPTURE(clear.a);
+    const Image a = render(f, plain, clear);
+    const Image b = render(f, layered, clear);
+    CHECK(f.px(b, 60, 55) == Px{220, 60, 40, 255});  // the nested layer is composited
+    const Diff d = diff(a, b);
+    CHECK_MESSAGE(d.max <= 1, "max difference " << d.max << " at " << d.x << ", " << d.y);
+  }
+  CHECK(f.gpuWarnings == 0);
+}
+
+TEST_CASE("a backdrop blurs a glowing layer drawn before it") {
+  GpuFixture f;
+  wb::DrawList dl;
+  {
+    wb::Painter p(dl, 1, viewport(1));
+    p.fillRect({0, 0, kSize, kSize}, {0, 0, 0, 255});
+    p.beginLayer(wb::Effects{.spread = wb::SpreadEffect{.color = {0, 255, 0, 255}, .radius = 8}}, {24, 24, 24, 24}, 1);
+    p.fillRect({24, 24, 24, 24}, {0, 255, 0, 255});
+    p.endLayer();
+    p.backdrop(wb::BackdropBlur{.radius = 8}, {16, 16, 64, 64}, 8);
+  }
+  const Image img = render(f, dl, kBlack);
+  const Px centre = f.px(img, 36, 36);  // the square's centre, under the panel
+  CAPTURE(centre);
+  CHECK(centre[1] > 100);
+  CHECK(centre[0] <= 2);
+  CHECK(centre[3] == 255);
+  CHECK(f.px(img, 52, 36)[1] > 0);  // the glow, 4 px outside the square, blurred too
+  CHECK(f.px(img, 100, 100) == Px{0, 0, 0, 255});
+  CHECK(f.gpuWarnings == 0);
+}
+
 TEST_CASE("no pipeline is created after the first frame") {
   GpuFixture f;
   wb::Context ctx;

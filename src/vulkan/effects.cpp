@@ -174,6 +174,21 @@ VkDescriptorSet RendererState::layerSet(Slot& slot, VkImageView layer, VkImageVi
   return set;
 }
 
+bool RendererState::reserveEffectSets(Slot& slot, std::size_t layerSets, std::size_t sceneSets) {
+  SlotEffects& e = slot.effects;
+  while (e.layerSets.size() < e.layerSetsUsed + layerSets) {
+    const DescriptorRef ref = allocateSet(layerTextureLayout);
+    if (!ref.set) return false;
+    e.layerSets.push_back(ref);
+  }
+  while (e.sceneSets.size() < e.sceneSetsUsed + sceneSets) {
+    const DescriptorRef ref = allocateSet(textureLayout);
+    if (!ref.set) return false;
+    e.sceneSets.push_back(ref);
+  }
+  return true;
+}
+
 VkDescriptorSet RendererState::sceneSet(Slot& slot, VkImageView view) {
   SlotEffects& e = slot.effects;
   if (e.sceneSetsUsed == e.sceneSets.size()) {
@@ -386,6 +401,7 @@ void drawRange(RendererState& s, Slot& slot, VkCommandBuffer cmd, const DrawCont
         if (!views[0]) continue;
         if (const VkImageView spread = s.poolView(fx.images[i][1])) views[1] = spread;
       }
+      // Reserved before recording (prepare) or before drawing (draw), so never null here.
       const VkDescriptorSet set = s.layerSet(slot, views[0], views[1], views[2]);
       if (!set) continue;
       if (bound != ctx.layer) {
@@ -427,6 +443,15 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
     for (std::size_t i = 0; i < n; ++i) degrade(fx, i);
   };
   if (fx.plan.passes.empty()) return;
+  // Every descriptor set the passes may use, up front: a composite is drawn in its parent's pass
+  // and replayed by each capture at most. Without them the window's layers draw plainly.
+  std::size_t composites = 0, captures = 0;
+  for (const PlannedDraw& d : fx.draws) composites += isComposite(d) ? 1 : 0;
+  for (const EffectPass& pass : fx.plan.passes) captures += pass.kind == EffectPass::Kind::Capture ? 1 : 0;
+  if (!s.reserveEffectSets(slot, composites * (1 + captures), scene ? captures : 0)) {
+    degradeAll();
+    return;
+  }
 
   // Geometry: the list's, then the unit quad and the scene quad; the quads' six indices.
   constexpr VkDeviceSize kGeometryAlign = 16;
@@ -636,6 +661,7 @@ void Renderer::Impl::prepareEffects(const detail::FrameData& data, VkCommandBuff
   detail::SlotEffects& se = slot.effects;
   ++s.effectFrame;
   se.frameNumber = data.number;
+  se.prepareSerial = s.effectFrame;
   se.windowCount = 0;
   for (const detail::WindowSnapshot& w : data.captured()) {
     const DrawList& list = w.list;
@@ -650,6 +676,14 @@ void Renderer::Impl::prepareEffects(const detail::FrameData& data, VkCommandBuff
     fx.width = width;
     fx.height = height;
     detail::planWindow(s, fx, list, formatOf);
+    // What the composites sample (the layer image, its spread result and the blurred backdrop),
+    // known before any pass is recorded: sub-layer composites and captures' replays use it.
+    for (std::size_t i = 0; i < list.layers.size(); ++i) {
+      const DrawLayer& l = list.layers[i];
+      fx.images[i][0] = detail::slotRef(fx, list, i, wb::detail::kSlotLayer);
+      fx.images[i][1] = l.fx.spread == 0xff ? -1 : detail::slotRef(fx, list, i, detail::spreadResultSlot(l));
+      fx.images[i][2] = fx.slots[i][wb::detail::kSlotBackdrop];
+    }
     const SceneImage* scene = nullptr;
     for (const SceneImage& si : info.scenes) {
       if (si.window == w.window && si.view != VK_NULL_HANDLE && si.extent.width > 0 && si.extent.height > 0) {
@@ -658,13 +692,6 @@ void Renderer::Impl::prepareEffects(const detail::FrameData& data, VkCommandBuff
       }
     }
     detail::recordWindow(s, slot, cmd, fx, list, scene);
-    // What the composites sample: the layer image, its spread result and the blurred backdrop.
-    for (std::size_t i = 0; i < list.layers.size(); ++i) {
-      const DrawLayer& l = list.layers[i];
-      fx.images[i][0] = detail::slotRef(fx, list, i, wb::detail::kSlotLayer);
-      fx.images[i][1] = l.fx.spread == 0xff ? -1 : detail::slotRef(fx, list, i, detail::spreadResultSlot(l));
-      fx.images[i][2] = fx.slots[i][wb::detail::kSlotBackdrop];
-    }
   }
   // Scratch goes back to the pool once every window is recorded (their composites run in the
   // draws that follow, so no later pass of this prepare may reuse it). A later prepare reuses it
@@ -702,9 +729,22 @@ const detail::WindowEffects* Renderer::Impl::effectsFor(std::uint32_t slot, std:
   if (slot >= state.slots.size()) return nullptr;
   const detail::SlotEffects& se = state.slots[slot].effects;
   if (se.frameNumber == 0 || se.frameNumber != frameNumber) return nullptr;
+  // A later prepare (another frame, or this one again with another slot) may have re-rendered or
+  // reused the images this one recorded: the draw gets plain content.
+  if (se.prepareSerial != state.effectFrame) return nullptr;
   for (std::size_t k = 0; k < se.windowCount; ++k)
     if (se.windows[k].window == window) return &se.windows[k];
   return nullptr;
+}
+
+const detail::WindowEffects* Renderer::Impl::effectsForDraw(std::uint32_t slot, std::uint64_t frameNumber,
+                                                            WindowId window) {
+  const detail::WindowEffects* fx = effectsFor(slot, frameNumber, window);
+  if (!fx) return nullptr;
+  // One composite set per entry with a composite command (each is drawn at most once).
+  const auto composites = static_cast<std::size_t>(
+      std::ranges::count_if(fx->compositeCmd, [](std::uint32_t c) { return c != UINT32_MAX; }));
+  return state.reserveEffectSets(state.slots[slot], composites, 0) ? fx : nullptr;
 }
 
 void Renderer::Impl::recordEffectDraws(VkCommandBuffer cmd, const detail::Target& target,
