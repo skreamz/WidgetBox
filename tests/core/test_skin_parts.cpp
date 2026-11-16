@@ -180,6 +180,15 @@ wb::Widget& menu(Scene& s) {
     return it;
 }
 
+// The same menu's submenu item (its arrow shows).
+wb::Widget& submenuItem(Scene& s) {
+    auto& checkedItem = static_cast<wb::MenuItem&>(menu(s));
+    for (const auto& c : checkedItem.parent()->children())
+        if (auto* it = dynamic_cast<wb::MenuItem*>(c.get()); it && it->submenu()) return *it;
+    FAIL("no submenu item");
+    return checkedItem;
+}
+
 // Three closable tabs, the first current, with the insert caret at 1.
 wb::Widget& tabs(Scene& s) {
     auto& bar = s.col.add<wb::TabBar>();
@@ -267,7 +276,7 @@ const std::vector<Entry>& catalogue() {
         {"ValueBar", "lag", Kind::Box, valueLag},
         {"ValueBar", "gain", Kind::Box, valueGain},
         {"MenuItem", "check", Kind::Mark, menu},
-        {"MenuItem", "arrow", Kind::Mark, menu},
+        {"MenuItem", "arrow", Kind::Mark, submenuItem},
         {"TabBar", "", Kind::Box, tabs},
         {"TabBar", "tab", Kind::Box, tabs},
         {"TabBar", "indicator", Kind::Box, tabs},
@@ -311,6 +320,12 @@ wb::StylePatch imagePatch(const Entry& e, std::uint32_t id, std::optional<wb::Co
     return p;
 }
 
+// The code skin that gives the entry's image texture `id`.
+wb::PartSkin imageSkin(const Entry& e, std::uint32_t id) {
+    if (e.kind == Kind::Box) return {.skin = nine(id)};
+    return {.mark = nine(id)};
+}
+
 // The patch that draws the entry's mark shape in kShape.
 wb::StylePatch shapePatch(const Entry& e) {
     wb::StylePatch p;
@@ -331,6 +346,24 @@ TEST_CASE("every catalogued part draws its skin") {
             s.theme->rule(selectorOf(e), imagePatch(e, id));
             e.make(s);
             CHECK_FALSE(commandsWith(s.paint(), tex(id)).empty());
+        }
+    }
+}
+
+TEST_CASE("every catalogued part draws a code skin") {
+    std::uint32_t id = 400;
+    for (const Entry& e : catalogue()) {
+        ++id;
+        const std::string name = nameOf(e);
+        SUBCASE(name.c_str()) {
+            Scene s;
+            wb::Widget& w = e.make(s);
+            s.paint();
+            w.setSkin(e.part, e.states, imageSkin(e, id));
+            CHECK_FALSE(commandsWith(s.paint(), tex(id)).empty());
+            // Removing it removes the image.
+            w.setSkin(e.part, e.states, std::nullopt);
+            CHECK(commandsWith(s.paint(), tex(id)).empty());
         }
     }
 }
@@ -484,32 +517,73 @@ TEST_CASE("ScrollArea's track draws under the thumb only while the bar shows") {
     CHECK(commandsWith(none, tex(53)).empty());
 }
 
+// Whether a vertex of a command not drawing texture `except` lies strictly inside `r`.
+bool drawsInside(const wb::DrawList& dl, wb::Rect r, wb::TextureId except) {
+    for (const wb::DrawCmd& c : dl.commands) {
+        if (c.texture == except || c.effect == wb::Effect::Layer || c.effect == wb::Effect::Backdrop) continue;
+        for (std::uint32_t k = 0; k < c.indexCount; ++k) {
+            const wb::Vec2 v = dl.vertices[dl.indices[c.indexOffset + k]].pos;
+            if (v.x > r.x && v.x < r.x + r.w && v.y > r.y && v.y < r.y + r.h) return true;
+        }
+    }
+    return false;
+}
+
 TEST_CASE("the built-in themes leave ScrollArea's track transparent") {
-    Scene s;
-    auto& sa = scrolled(s);
     for (const auto& th : {wb::themes::dark(), wb::themes::light()}) {
         const wb::Style st = th->resolve("ScrollArea", "", 0, "track");
         CHECK(st.background.a == 0);
         CHECK_FALSE(st.skin);
     }
-    CHECK(sa.style().background.a == s.theme->resolve("ScrollArea", "", 0, "").background.a);
+    // On the stock rules, nothing but the thumb draws in the bar's column (the track's extent
+    // along the bar: the area's height). The thumb is found by a skin.
+    Scene s;
+    auto& sa = scrolled(s);
+    s.theme->rule({.type = "ScrollArea", .part = "thumb"}, {.skin = nine(59)});
+    const wb::DrawList& dl = s.paint();
+    const auto thumb = commandsWith(dl, tex(59));
+    REQUIRE(thumb.size() == 1);
+    const wb::Rect t = extentOf(dl, thumb[0]).pos;
+    // Widened by half a unit, so a fill exactly as wide as the thumb has its vertices inside.
+    const wb::Rect column{t.x - 0.5f, sa.bounds().y, t.w + 1, sa.bounds().h};
+    CHECK(t.h < column.h);
+    CHECK_FALSE(drawsInside(dl, column, tex(59)));
+    // A track rule does draw there.
+    s.theme->rule({.type = "ScrollArea", .part = "track"}, {.background = wb::Color{9, 9, 9, 255}});
+    CHECK(drawsInside(s.paint(), column, tex(59)));
 }
 
 TEST_CASE("a Dropdown arrow mark draws in the markBox of the chevron") {
     Scene s;
-    auto& d = dropdown(s);
+    dropdown(s);
+    // The chevron's own extent: the stroked shape's vertices (the stroke and its fringe add at
+    // most 2 units on each side).
+    s.theme->rule({.type = "Dropdown", .part = "arrow"}, {.foreground = kShape});
+    const wb::DrawList& plain = s.paint();
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (const wb::Vertex& v : plain.vertices)
+        if ((v.color & 0x00ffffffu) == (kShape.packABGR() & 0x00ffffffu)) {
+            x0 = std::min(x0, v.pos.x);
+            y0 = std::min(y0, v.pos.y);
+            x1 = std::max(x1, v.pos.x);
+            y1 = std::max(y1, v.pos.y);
+        }
+    REQUIRE(x1 > x0);
+    const wb::Rect shape{x0, y0, x1 - x0, y1 - y0};
+    REQUIRE(shape.w > shape.h);  // a chevron wider than tall: the square is its width
     s.theme->rule({.type = "Dropdown", .part = "arrow"}, {.mark = nine(54)});
     const wb::DrawList& dl = s.paint();
     const auto cmds = commandsWith(dl, tex(54));
     REQUIRE(cmds.size() == 1);
-    const wb::Rect b = d.bounds();
-    const wb::Rect content = b.inset(d.style().padding);
-    const float right = b.x + b.w - 12, cy = content.y + content.h * 0.5f;
-    const wb::Rect chevron{right - 10, cy - 3, 10, 6};
-    const wb::Rect expect = wb::detail::markBox(chevron);
-    CHECK(expect.w == 10);
-    CHECK(expect.h == 10);
-    CHECK(near(extentOf(dl, cmds[0]).pos, expect));
+    const wb::Rect m = extentOf(dl, cmds[0]).pos;
+    // A square with the chevron's centre, as wide as the chevron (less its stroke).
+    CHECK(m.w == doctest::Approx(m.h));
+    CHECK(m.w <= shape.w);
+    CHECK(m.w >= shape.w - 4);
+    CHECK(near(wb::Rect{m.x + m.w * 0.5f, 0, 0, 0}, wb::Rect{shape.x + shape.w * 0.5f, 0, 0, 0}, 0.5f));
+    CHECK(near(wb::Rect{0, m.y + m.h * 0.5f, 0, 0}, wb::Rect{0, shape.y + shape.h * 0.5f, 0, 0}, 2.f));
+    CHECK(m.x <= shape.x + 2);
+    CHECK(m.x + m.w >= shape.x + shape.w - 2);
 }
 
 TEST_CASE("a glow on a Slider thumb layers the thumb only") {

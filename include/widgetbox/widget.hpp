@@ -657,6 +657,14 @@ protected:
     const Style& partStyle(std::size_t i) const;
     // style() for slot 0, otherwise partStyle(slot - 1).
     const Style& slotStyle(detail::PartSlot slot) const;
+    // th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) that match: for
+    // a widget that draws a part in states other than its own (TabBar's tabs, Splitter's resting
+    // handles). A cache of these results keys on codeSkinVersion() too.
+    Style resolvePartIn(const Theme& th, std::uint8_t state, std::size_t part) const {
+        return resolveSlot(th, state, part + 1);
+    }
+    // Changes with every setSkin or clearSkins that changes the code skins (0 before any).
+    std::uint64_t codeSkinVersion() const;
     // Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
     // already changed, and the focused or blurred signal follows. Unlike those signals it cannot
     // be disconnected, so a widget keeps its own focus bookkeeping here (TextField's caret timer).

@@ -268,6 +268,7 @@ private:
     struct StyleCache {
         const Theme* theme = nullptr;
         std::uint64_t generation = 0;
+        std::uint64_t skins = 0;  // codeSkinVersion()
         std::string tag;
         std::array<std::array<std::optional<Style>, 32>, 2> styles;
     };

@@ -64,15 +64,17 @@ std::size_t TabBar::indexOfId(std::uint64_t id) const {
 
 const Style& TabBar::tabPartStyle(std::size_t part, std::uint8_t state) const {
     const Theme& th = theme();
-    if (cache_.theme != &th || cache_.generation != th.generation() || cache_.tag != tag()) {
+    if (cache_.theme != &th || cache_.generation != th.generation() || cache_.skins != codeSkinVersion() ||
+        cache_.tag != tag()) {
         cache_.theme = &th;
         cache_.generation = th.generation();
+        cache_.skins = codeSkinVersion();
         cache_.tag = tag();
         for (auto& row : cache_.styles)
             for (auto& s : row) s.reset();
     }
     std::optional<Style>& slot = cache_.styles[part][state & 31u];
-    if (!slot) slot = th.resolve(typeName(), tag(), state, kParts[part]);
+    if (!slot) slot = resolvePartIn(th, state, part);  // the theme, then the code skins
     return *slot;
 }
 

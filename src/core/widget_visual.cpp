@@ -195,7 +195,10 @@ Widget& Widget::clearSkins() {
     return *this;
 }
 
+std::uint64_t Widget::codeSkinVersion() const { return visual_ ? visual_->skinVersion : 0; }
+
 void Widget::skinsChanged() {
+    ++visual_->skinVersion;  // every caller has the visual block
     // A lazily resolved style picks the entries up when it is first read.
     reresolveSkins();
     if (drawn()) {

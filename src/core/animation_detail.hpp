@@ -212,6 +212,8 @@ struct WidgetVisual {
     // Widget::setSkin: the code skins in the order they were first set (resolution orders them by
     // state count, ties in this order). Allocates when an entry is added, never when applied.
     std::vector<CodeSkin> skins;
+    // Bumped by every change of `skins` (Widget::codeSkinVersion).
+    std::uint64_t skinVersion = 0;
 };
 
 // The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;
