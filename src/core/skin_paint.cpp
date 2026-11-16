@@ -23,10 +23,21 @@ Color timesAlpha(Color c, float alpha) {
     return c;
 }
 
+// `r` clamped to `bounds`; empty when they do not overlap.
+Rect clampTo(Rect r, Rect bounds) {
+    const float x0 = std::clamp(r.x, bounds.x, bounds.x + bounds.w);
+    const float y0 = std::clamp(r.y, bounds.y, bounds.y + bounds.h);
+    const float x1 = std::clamp(r.x + r.w, bounds.x, bounds.x + bounds.w);
+    const float y1 = std::clamp(r.y + r.h, bounds.y, bounds.y + bounds.h);
+    return x1 > x0 && y1 > y0 ? Rect{x0, y0, x1 - x0, y1 - y0} : Rect{};
+}
+
 // The Painter draw of image `n`, or nullopt when it draws nothing (a name that does not
 // resolve). A named image takes the resolved texture, size and base region (a set region is
-// relative to the base region's origin, the densities multiply), and is sanitised again: with a
-// known texture size, the region, frames and slices are clamped to it now.
+// relative to the base region's origin and clamped to it, an empty clamp giving the base region;
+// the densities multiply), and is sanitised again: with a known texture size, the region, frames
+// and slices are clamped to the texture now. The frames are then cut to those inside the base
+// region, so neither the region nor a frame samples an atlas neighbour.
 std::optional<NineSliceDraw> drawOf(const Widget& w, const NineSlice& n, Color tint, TextureFilter filter,
                                     std::uint16_t frame) {
     NineSlice e = n;
@@ -37,11 +48,31 @@ std::optional<NineSliceDraw> drawOf(const Widget& w, const NineSlice& n, Color t
         const Rect base = hasArea(ref->region) ? ref->region : Rect{0, 0, ref->textureSize.w, ref->textureSize.h};
         e.texture = ref->texture;
         e.textureSize = ref->textureSize;
-        e.region = hasArea(n.region) ? Rect{base.x + n.region.x, base.y + n.region.y, n.region.w, n.region.h} : base;
+        Rect region = base;
+        if (hasArea(n.region)) {
+            region = clampTo({base.x + n.region.x, base.y + n.region.y, n.region.w, n.region.h}, base);
+            if (!hasArea(region)) region = base;
+        }
+        e.region = region;
         e.density = n.density * ref->density;
         e.name = TextureName::Invalid;
+        sanitize(e);
+        // The frames inside the base region (frame 0 is: sanitize keeps it inside the texture,
+        // and the region was clamped to the base region).
+        const float right = base.x + base.w, bottom = base.y + base.h;
+        std::uint16_t fit = 1;
+        while (fit < e.frames.count) {
+            const Rect r = frameRegion(e, fit);
+            if (r.x + r.w > right || r.y + r.h > bottom) break;
+            ++fit;
+        }
+        if (fit < e.frames.count) {
+            e.frames.count = fit;
+            if (e.frames.columns > fit) e.frames.columns = fit;
+        }
+    } else {
+        sanitize(e);
     }
-    sanitize(e);
     NineSliceDraw d;
     d.texture = e.texture;
     d.textureSize = e.textureSize;

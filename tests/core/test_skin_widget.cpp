@@ -13,6 +13,7 @@
 
 #include "skin_paint.hpp"
 #include "test_support.hpp"
+#include "widgetbox/animation.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/render_plan.hpp"
 #include "widgetbox/draw.hpp"
@@ -336,8 +337,18 @@ TEST_CASE("a reveal fill draws the whole skin clipped to the span") {
     const wb::Rect clip = dl.commands[cmds[0]].clip;
     CHECK(clip.x == f.probe.span.x);
     CHECK(clip.w == 10);
-    // The commands after it are unclipped again.
-    CHECK(commandsWith(dl, tex(50)).back() == cmds[0]);
+    // The glyph's square, drawn after it, has the whole window's clip again (popClip restored it).
+    bool shapeSeen = false;
+    for (std::size_t i = cmds[0] + 1; i < dl.commands.size(); ++i) {
+        const wb::DrawCmd& c = dl.commands[i];
+        for (std::uint32_t k = 0; k < c.indexCount; ++k)
+            if ((dl.vertices[dl.indices[c.indexOffset + k]].color & 0x00ffffffu) == (kShape.packABGR() & 0x00ffffffu)) {
+                shapeSeen = true;
+                CHECK(c.clip == wb::Rect{0, 0, 100, 40});
+                break;
+            }
+    }
+    CHECK(shapeSeen);
 }
 
 TEST_CASE("a stretch fill lays the skin over the span") {
@@ -459,6 +470,74 @@ TEST_CASE("a named skin draws its resolved texture and region-relative sub-rect"
     CHECK(e.uv.x <= 16.5f / 64 + 1e-6f);
     CHECK(e.uv.x + e.uv.w >= 47.5f / 64 - 1e-6f);
     CHECK(e.uv.x + e.uv.w <= 48.f / 64 + 1e-6f);
+}
+
+TEST_CASE("a named skin's relative region is clamped to the resolved region") {
+    Fixture f;
+    f.ctx.setTextureResolver([](std::string_view) -> std::optional<wb::TextureRef> {
+        return wb::TextureRef{tex(92), {64, 64}, {16, 16, 16, 16}, 1};
+    });
+    wb::NineSlice n;
+    n.name = f.ctx.textureName("entry");
+    n.region = {8, 8, 32, 32};  // texels 24..56: past the entry's 16..32, into its neighbours
+    f.probe.setSkin("box", 0, wb::PartSkin{.skin = n});
+    f.ctx.update(0);
+    const wb::DrawList& dl = f.paint();
+    const auto cmds = commandsWith(dl, tex(92));
+    REQUIRE(cmds.size() == 1);
+    const Extent e = extentOf(dl, cmds[0]);
+    // Texels 24..32 (inset by at most half a texel: the edges lie inside the texture).
+    CHECK(e.uv.x >= 24.f / 64 - 1e-6f);
+    CHECK(e.uv.y >= 24.f / 64 - 1e-6f);
+    CHECK(e.uv.x + e.uv.w <= 32.f / 64 + 1e-6f);
+    CHECK(e.uv.y + e.uv.h <= 32.f / 64 + 1e-6f);
+    CHECK(e.uv.x + e.uv.w >= 31.5f / 64 - 1e-6f);
+
+}
+
+TEST_CASE("setSkin in a state signal handler keeps that state's transition and triggers") {
+    Fixture f;
+    auto a = std::make_shared<wb::Animation>();
+    a->name = "lift";
+    a->tracks = {{.property = wb::AnimProperty::TranslateY, .duration = 1,
+                  .keys = {wb::AnimationKey{.at = 0, .value = 3}, wb::AnimationKey{.at = 1, .value = 3}}}};
+    f.theme->rule({.type = "SkinProbe", .states = wb::Focused}, {.onEnter = a});
+    f.theme->rule(part("box"), {.background = kRed, .transitionSeconds = 1.f, .transitionEase = wb::Ease::Linear});
+    f.theme->rule(part("box", wb::Focused), {.background = wb::Color{0, 0, 200, 255}});
+    f.ctx.update(0);
+    int calls = 0;
+    f.probe.focused.connect([&] {
+        ++calls;
+        f.probe.setSkin("glyph", 0, wb::PartSkin{.mark = nine(70)});
+    });
+    const auto started = f.ctx.animator().stats().instancesStarted;
+    f.probe.focus();
+    REQUIRE(calls == 1);
+    REQUIRE(f.probe.partStyle(1).mark);  // the skin applies at once
+    CHECK(f.probe.partStyle(0).background == kRed);  // the state change waits for the update
+    f.ctx.update(0);
+    CHECK(f.ctx.animator().stats().instancesStarted == started + 1);
+    CHECK(f.probe.renderTransform().translate.y == 3);
+    f.ctx.update(0.5f);
+    CHECK(f.probe.partStyle(0).background == wb::lerp(kRed, wb::Color{0, 0, 200, 255}, 0.5f));
+}
+
+TEST_CASE("setSkin during a running transition retargets it without cutting it short") {
+    Fixture f;
+    f.theme->rule(part("box"), {.background = kRed, .transitionSeconds = 1.f, .transitionEase = wb::Ease::Linear});
+    f.theme->rule(part("box", wb::Hovered), {.background = wb::Color{0, 0, 200, 255}});
+    f.ctx.update(0);
+    wb::test::setState(f.probe, wb::Hovered);
+    f.ctx.update(0);
+    f.ctx.update(0.25f);
+    f.probe.setSkin("box", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{0, 255, 0, 255}});
+    f.ctx.update(0.25f);
+    // Half way, as before the setSkin, now toward the new target too.
+    CHECK(f.probe.partStyle(0).background == wb::lerp(kRed, wb::Color{0, 0, 200, 255}, 0.5f));
+    CHECK(f.probe.partStyle(0).skinTint == wb::lerp(wb::Color{255, 255, 255, 255}, wb::Color{0, 255, 0, 255}, 0.5f));
+    f.ctx.update(0.5f);
+    CHECK(f.probe.partStyle(0).background == wb::Color{0, 0, 200, 255});
+    CHECK(f.probe.partStyle(0).skinTint == wb::Color{0, 255, 0, 255});
 }
 
 TEST_CASE("a named skin whose region exceeds the resolved texture is clamped at paint") {

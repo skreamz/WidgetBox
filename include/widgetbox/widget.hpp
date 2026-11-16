@@ -393,8 +393,11 @@ public:
     // of its fields (PartSkin::effects sets the part's whole Style::effects), in order of how
     // many states they name, ties in the order they were first set (replacing an entry keeps its
     // place). An entry matches when (state() & states) == states. A change re-resolves the
-    // styles at once without a transition (as a theme change does), repaints, and never
-    // relayouts. Kept in the visual block; setting an entry allocates, applying one does not.
+    // styles at once without starting a transition (a running state transition heads for the
+    // new target), repaints, and never relayouts. Called from a state signal handler (focused,
+    // say), it leaves that state change to the next update, which transitions and starts its
+    // triggers as usual. Kept in the visual block; setting an entry allocates, applying one
+    // does not.
     Widget& setSkin(std::string_view part, std::uint8_t states, std::optional<PartSkin> s);
     // setSkin("", 0, s).
     Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, 0, std::move(s)); }
@@ -802,15 +805,20 @@ private:
     void startEffectTick();
     static std::uint64_t nextSerial();
     void snapStyle() const;
-    // `restartTriggers` false (a code skin change) leaves the instances its triggers started
-    // running.
-    void snapStyle(const Theme& th, bool restartTriggers = true) const;
+    void snapStyle(const Theme& th) const;
     // th.resolve for slot `slot` (0 the widget, i + 1 styleParts()[i]; wider than a PartSlot so
     // that a part past the 255th never aliases another) in `state`, then the code skins
     // (setSkin) that match.
     Style resolveSlot(const Theme& th, std::uint8_t state, std::size_t slot) const;
     // After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
+    // The code-skin re-resolve: each track's target is resolved again in the state it was
+    // resolved in (never the live state(), so a state change made before a signal handler
+    // called setSkin still transitions and starts its triggers in the next update). A running
+    // transition keeps its start and elapsed time and heads for the new target; a resting track
+    // takes it at once. A style not yet resolved, resolved against another theme or generation,
+    // or with a stale part list is left for the next snap.
+    void reresolveSkins() const;
     // Whether the widget's or a part's effects are time-driven.
     bool effectsTimeDriven() const;
     bool partEffectsTimeDriven() const;

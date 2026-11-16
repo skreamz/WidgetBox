@@ -762,7 +762,7 @@ void Widget::restartSkinClocks(StyleTrack& t, const Style& next, bool first) con
 
 void Widget::snapStyle() const { snapStyle(theme()); }
 
-void Widget::snapStyle(const Theme& th, bool restartTriggers) const {
+void Widget::snapStyle(const Theme& th) const {
     StyleState& s = style_;
     const bool first = !s.resolved;
     s.resolvedState = state();
@@ -788,9 +788,30 @@ void Widget::snapStyle(const Theme& th, bool restartTriggers) const {
     // The theme (or the tag) may have changed: the instances this widget's triggers started are
     // restarted by name in the next style phase (never here: style() snaps lazily during
     // measure and paint, where no user code may run).
-    if (restartTriggers && visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
+    if (visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
     // Animated style values go on top of the fresh theme values.
     if (visual_) visual_->styleApplied = false;
+    applyStyleOverrides();
+}
+
+void Widget::reresolveSkins() const {
+    StyleState& s = style_;
+    if (!s.resolved || s.parts.size() != styleParts().size()) return;
+    const Theme& th = theme();
+    if (&th != s.theme || th.generation() != s.generation) return;  // the next update snaps
+    // Animated style values sit in self.current: out while it is rewritten, then back on top.
+    unapplyStyleOverrides();
+    auto retarget = [&](StyleTrack& t, std::size_t slot) {
+        Style next = resolveSlot(th, s.resolvedState, slot);
+        restartSkinClocks(t, next, false);
+        if (t.animating) {
+            t.to = std::move(next);  // the next advance lerps from `from` toward it
+        } else {
+            t.current = t.from = t.to = std::move(next);
+        }
+    };
+    retarget(s.self, 0);
+    for (std::size_t i = 0; i < s.parts.size(); ++i) retarget(s.parts[i], i + 1);
     applyStyleOverrides();
 }
 

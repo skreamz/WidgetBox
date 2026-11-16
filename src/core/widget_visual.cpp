@@ -197,7 +197,7 @@ Widget& Widget::clearSkins() {
 
 void Widget::skinsChanged() {
     // A lazily resolved style picks the entries up when it is first read.
-    if (style_.resolved) snapStyle(theme(), false);
+    reresolveSkins();
     if (drawn()) {
         invalidatePaint();  // skins never relayout
         startEffectTick();  // a part's effects may now be time-driven
