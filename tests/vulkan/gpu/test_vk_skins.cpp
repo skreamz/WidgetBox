@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "vk_support.hpp"
@@ -438,8 +439,10 @@ TEST_CASE("a skin whose name rebinds to a new external shows it in the next fram
 }
 
 TEST_CASE("a skin bound to an external survives device loss through the resolver") {
-    // 3b's injected loss on an embedded host: the old external dies with the device, and after
-    // resume() the resolver (asked again for every name) registers the host's new image.
+    // 3b's injected loss on an embedded host: the old external dies with the device, and only
+    // resume() asks the resolver again (Context::resume marks every name pending); the resolver
+    // then registers the host's new image. The stale id is not destroyed until after that frame,
+    // since destroyTexture would itself mark the name pending.
     vt::ValidationScope validation;
     wb::vulkan::Device& dev = vt::device();
     std::string error;
@@ -452,8 +455,9 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
     ctx.setRenderer(renderer.get());
     VkImageView view = VK_NULL_HANDLE;  // the host's current image, or none
     wb::TextureId bound = wb::TextureId::Invalid;
-    int registrations = 0;
+    int calls = 0, registrations = 0;
     ctx.setTextureResolver([&](std::string_view name) -> std::optional<wb::TextureRef> {
+        ++calls;
         if (name != "viewport" || view == VK_NULL_HANDLE) return std::nullopt;
         if (bound == wb::TextureId::Invalid) {
             bound = renderer->registerExternal(ctx, view, kRead, 16, 16);
@@ -480,14 +484,15 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
         return f.readback(out.image, kUnorm, out.extent, kRead);
     };
     Image before;
+    wb::TextureId stale = wb::TextureId::Invalid;
     {
         vt::VkFixture f(dev);
         const HostImage ext = clearedImage(f, {16, 16}, kGreen);
         view = ext.view;
         before = frame(f);
+        CHECK(calls == 1);
         CHECK(registrations == 1);
-        const std::size_t green = count(before, kGreen, 0);
-        CHECK(green == 32 * 32);
+        CHECK(count(before, kGreen, 0) == 32 * 32);
 
         dev.injectDeviceLost();
         CHECK(dev.lost());
@@ -495,11 +500,12 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
         renderer->setDeviceLost();  // the host saw VK_ERROR_DEVICE_LOST
         ctx.deviceLost();
         renderer->releaseDevice();
-        // The host's image goes with the device: it forgets the binding (the Context sends the
-        // destroy on resume) and has no image until it makes a new one.
-        ctx.destroyTexture(bound);
-        bound = wb::TextureId::Invalid;
+        // The host's image goes with the device: it forgets the binding (destroying the stale id
+        // only after recovery) and has no image until it makes a new one.
+        stale = std::exchange(bound, wb::TextureId::Invalid);
         view = VK_NULL_HANDLE;
+        ctx.update(1.0 / 60);
+        CHECK(calls == 1);  // nothing asks the resolver while the device is lost
     }  // the host's own objects go before its device is replaced
     REQUIRE_MESSAGE(dev.recreateDevice(&error), error);
     RendererCreateInfo info = dev.rendererInfo(2);
@@ -509,12 +515,16 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
     vt::VkFixture f(dev);
     const HostImage ext = clearedImage(f, {16, 16}, kGreen);
     view = ext.view;
+    CHECK(calls == 1);
     ctx.resume();
     const Image after = frame(f);
+    CHECK(calls == 2);  // resume() asked again
     CHECK(registrations == 2);
+    CHECK(bound != stale);
     CHECK(renderer->hasExternal(bound));
     const vt::PixelDiff d = vt::maxDiff(before, after, kExtent.width);
     CHECK_MESSAGE(d.diff == 0, vt::str(d));
+    ctx.destroyTexture(stale);
     ctx.destroyTexture(bound);
     ctx.setRenderer(nullptr);
 }

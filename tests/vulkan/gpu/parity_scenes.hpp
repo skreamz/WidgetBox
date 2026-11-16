@@ -3,8 +3,8 @@
 // position them, and a Context window of widgets. test_vk_parity.cpp renders them through
 // wb::sdl3::Renderer and wb::vulkan::Renderer and compares; later tasks reuse them. 3c adds the
 // effect scenes, clipped and nested layers and the reference effect screen, which
-// test_vk_effect_parity.cpp compares the same way. 3d adds the skin scenes and the reference skin
-// screen, which test_vk_skin_parity.cpp compares.
+// test_vk_effect_parity.cpp compares the same way. 3d adds the skin scenes, which
+// test_vk_skin_parity.cpp compares (with the reference skin screen of tests/alloc/skin_screen.hpp).
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -14,7 +14,6 @@
 #include <string_view>
 #include <vector>
 
-#include "skin_screen.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/widgetbox.hpp"
 #if defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT
@@ -590,6 +589,9 @@ inline void createSkinParityTextures(RendererBackend& r) {
     r.createTexture(kParitySkinAtlas, {w, h, PixelFormat::RGBA8}, px);
 }
 
+// The skin scenes are built by hand: each mirrors the Painter calls of the skin paint helpers
+// (src/core/skin_paint.cpp: detail::paintSkinOrFill for skins, revealed fills and cross-fades,
+// detail::paintMark for marks), without a Context.
 namespace parity_detail {
 
 // A region of the skin atlas as a skin draws it (the paint helpers' Painter::nineSlice call).
@@ -689,18 +691,6 @@ inline std::span<const ParityScene> skinParityScenes() {
         {"a cross-fade at 0.5", &parity_detail::crossFade},
     };
     return kScenes;
-}
-
-// The reference skin screen (tests/alloc/skin_screen.hpp, plan "Performance budget") as a Context
-// window: its textures created in `ctx` (one opaque colour per role), the looping flipbooks
-// sampled nearest, everything else linear. Installs wb::text on `ctx` when WB_VK_HAS_TEXT. The
-// window is screen->win (800 x 1400 layout units at dpi scale 1.5).
-inline std::unique_ptr<wb::test::SkinScreen> buildSkinScreen(Context& ctx) {
-#if defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT
-    text::install(ctx);
-#endif
-    const wb::test::SkinIds ids = wb::test::createSkinTextures(ctx);
-    return std::make_unique<wb::test::SkinScreen>(ctx, ids, TextureFilter::Nearest);
 }
 
 }  // namespace wb::vulkan::test
