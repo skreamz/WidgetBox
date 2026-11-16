@@ -94,7 +94,8 @@ SkinFrameAt skinFrame(const SkinFrames& f, double elapsed) {
     const double fps = cleanFps(f.fps);
     if (std::isnan(elapsed) || elapsed < 0) elapsed = 0;
     const auto last = static_cast<std::uint16_t>(count - 1);
-    if (std::isinf(elapsed)) return f.loop ? SkinFrameAt{0, 1 / fps} : SkinFrameAt{last};
+    // An infinite time, or one whose frame count overflows a double.
+    if (!std::isfinite(elapsed * fps)) return f.loop ? SkinFrameAt{0, 1 / fps} : SkinFrameAt{last};
     const double step = std::floor(elapsed * fps);
     const double nextIn = std::max(0.0, (step + 1) / fps - elapsed);
     if (!f.loop) {

@@ -73,9 +73,10 @@ inline constexpr TextureId kWhiteTexture{1};
 void premultiplyRgba8(std::span<std::byte> rgba);
 
 /// Clears `out` (keeping its capacity) and appends one PlannedDraw per drawable command, in
-/// order (never merging two commands, so never across a filter). Empty, clipped-away and out-of-range commands are skipped, as are Textured and SdfText
-/// commands whose texture is Invalid or unknown (formatOf returns nullopt). Only an explicit
-/// kWhiteTexture id draws the white texture. Every draw carries `output` and, in params[2],
+/// order (never merging two commands, so never across a filter). Empty, clipped-away and
+/// out-of-range commands are skipped, as are Textured and SdfText commands whose texture is
+/// Invalid or unknown (formatOf returns nullopt). Only an explicit kWhiteTexture id draws the
+/// white texture. Every draw carries `output` and, in params[2],
 /// `sdrWhiteScale` (what SDR white maps to on a LinearScaled target; a non-finite or
 /// non-positive scale is 1).
 /// Layer and Backdrop commands are skipped unless `effects` is true (which draws the plain content,

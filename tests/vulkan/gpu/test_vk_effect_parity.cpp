@@ -19,7 +19,6 @@
 #include <cstdlib>
 #include <functional>
 #include <optional>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -30,8 +29,6 @@
 
 namespace vt = wb::vulkan::test;
 using vt::Mode;
-using vt::RenderFixture;
-using vt::SdlReference;
 using namespace vt::parity;
 
 namespace {

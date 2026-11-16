@@ -771,7 +771,7 @@ void Widget::snapStyle() const { snapStyle(theme()); }
 void Widget::snapStyle(const Theme& th) const {
     StyleState& s = style_;
     const bool first = !s.resolved;
-    s.resolvedState = state();
+    s.resolvedState = s.fromState = state();
     Style next = resolveSlot(th, s.resolvedState, 0);
     restartSkinClocks(s.self, next, first);
     s.self.current = s.self.from = s.self.to = std::move(next);
@@ -855,6 +855,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         return false;
     }
     if (std::uint8_t now = state(); now != s.resolvedState) {
+        s.fromState = s.resolvedState;
         s.resolvedState = now;
         s.self.from = s.self.current;
         Style next = resolveSlot(th, now, 0);

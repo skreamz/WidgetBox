@@ -60,7 +60,12 @@ void Toggle::paintContent(Painter& p) {
         paintSkinOrFill(p, *this, slot, box, part, part.radius);
         if (part.border.a > 0 && part.borderWidth > 0)
             p.strokeRoundedRect(box, part.radius, part.borderWidth, part.border);
-        if (checked() || index != 0) paintMark(p, *this, slot, box, part, [&] { paintIndicator(p, box, part); });
+        // The mark shows while checked (or in the other parts): a transition into or out of
+        // the checked state fades it in or out, never through a look neither end shows.
+        const bool always = index != 0;
+        const MarkShown shown{.from = always || (SkinClocks::transitionFrom(*this) & Checked) != 0,
+                              .to = always || checked()};
+        paintMark(p, *this, slot, box, part, shown, [&] { paintIndicator(p, box, part); });
     }
     const float x = content.x + kIndicator + kGap;
     paintText(p, *this, text_, {x, content.y, std::max(0.f, content.x + content.w - x), content.h},

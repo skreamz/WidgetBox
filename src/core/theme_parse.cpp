@@ -71,6 +71,8 @@ constexpr std::string_view kShaderParamPrefix = "shader-param-";
 constexpr float kMaxFrameCount = 1024;
 constexpr float kMaxFrameColumns = 1024;
 constexpr float kMaxFrameGap = 4096;
+constexpr float kMaxRegion = 16384;  // an image() or texture() region value
+constexpr float kMaxDensity = 16;    // sanitize's density cap
 
 using Severity = ThemeDiagnostic::Severity;
 
@@ -1611,12 +1613,13 @@ private:
         if (!path) return std::nullopt;
         spec.path = path->text;
         if (at(Tok::Comma) && peek(1).kind != Tok::Density) {
+            // Whole numbers, clamped to 0 to 16384.
             float r[4] = {};
             for (float& v : r) {
                 if (!expect(Tok::Comma, shape)) return std::nullopt;
-                auto n = expectValue(Kind::Number, 0);
+                auto n = integerValue();
                 if (!n) return std::nullopt;
-                v = n->number;
+                v = std::clamp(*n, 0.f, kMaxRegion);
             }
             spec.region = Rect{r[0], r[1], r[2], r[3]};
         }
@@ -1638,14 +1641,15 @@ private:
             auto id = resolveTexture(spec.where, spec.path);
             if (!id) return std::nullopt;
             n.name = *id;
-            n.density = spec.density;
+            n.density = std::min(spec.density, kMaxDensity);
             return n;
         }
         auto image = resolveImage(spec.where, spec.path);
         if (!image) return std::nullopt;
         n.texture = image->texture;
         n.textureSize = image->textureSize;
-        n.density = spec.density * image->density;
+        // Capped as sanitize caps it, before it scales the region, slices and gap.
+        n.density = std::min(spec.density * image->density, kMaxDensity);
         // An image's region is in 1x units, like its slices: times the total density into
         // texture pixels, so one theme picks the same art at every raster scale (sanitize
         // clamps it to the texture). A texture() region stays in the resolved texture's pixels.

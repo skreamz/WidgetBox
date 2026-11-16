@@ -23,6 +23,7 @@
 // a device that presents to the window, --vulkan prints why and exits with 77 (1 with
 // WB_REQUIRE_GPU set). A theme diagnostic is logged as "<file>:<line>:<column>: error: ..." (or
 // "warning:"), which the smoke tests also fail on.
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>

@@ -247,18 +247,21 @@ void MenuItem::paintContent(Painter& p) {
     const float cy = c.y + c.h * 0.5f;
     const Menu* m = menu();
     float x = c.x;
-    if (state() & Checked) {
+    {
         // Part "check"'s mark (one image for the tick and the radio dot), over the square
-        // around the shape.
+        // around the shape. It shows while checked: a transition into or out of the checked
+        // state fades it in or out.
         const Style& cs = partStyle(0);
         const Color col = cs.foreground;
         const float cx = x + kCheckWidth * 0.5f;
+        const detail::MarkShown shown{.from = (detail::SkinClocks::transitionFrom(*this) & Checked) != 0,
+                                      .to = (state() & Checked) != 0};
         if (radio_) {
             const Rect dot{cx - 3, cy - 3, 6, 6};
-            detail::paintMark(p, *this, 1, detail::markBox(dot), cs, [&] { p.fillRoundedRect(dot, 3, col); });
+            detail::paintMark(p, *this, 1, detail::markBox(dot), cs, shown, [&] { p.fillRoundedRect(dot, 3, col); });
         } else {
             const Vec2 pts[] = {{cx - 4, cy}, {cx - 1, cy + 3}, {cx + 4, cy - 3}};
-            detail::paintMark(p, *this, 1, detail::markBox({cx - 4, cy - 3, 8, 6}), cs,
+            detail::paintMark(p, *this, 1, detail::markBox({cx - 4, cy - 3, 8, 6}), cs, shown,
                               [&] { p.strokePolyline(pts, 1.5f, col); });
         }
     }

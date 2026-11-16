@@ -383,6 +383,32 @@ TEST_CASE("a texture region is relative to the resolved region") {
     CHECK(found == 1);
 }
 
+TEST_CASE("an image or texture region is a whole number bounded at 16384") {
+    Images images;
+    const wb::ThemeParseOptions opts{.resolveImage = images.resolver(),
+                                     .resolveTextureName = [](std::string_view) { return std::pair(name(3), true); }};
+    CHECK(hasDiagnostic(parse(R"(Button { skin: image("s.png", 0.5, 0, 8, 8) })", opts), Severity::Error,
+                        "expected an integer"));
+    CHECK(hasDiagnostic(parse(R"(Button { skin: texture("t", 0, 0, 8.25, 8) })", opts), Severity::Error,
+                        "expected an integer"));
+    // A texture() region is not clamped to a texture at parse: the bound holds it.
+    auto r = parseOk(R"(Button { skin: texture("t", 20000, 0, 100000, 16384) })", opts);
+    const auto s = button(r).skin;
+    REQUIRE(s);
+    CHECK(s->region == wb::Rect{16384, 0, 16384, 16384});
+}
+
+TEST_CASE("an image density is capped at 16x before it scales the region and slices") {
+    Images images;
+    const wb::ThemeParseOptions opts{.resolveImage = images.resolver()};
+    auto r = parseOk(R"(Button { skin: nine-slice(image("s.png", 0, 0, 8, 8, 1000x), 1) })", opts);
+    const auto s = button(r).skin;
+    REQUIRE(s);
+    CHECK(s->density == 16);
+    CHECK(s->region == wb::Rect{0, 0, 128, 128});
+    CHECK(s->slice == wb::Insets::all(16));
+}
+
 TEST_CASE("a density outside an image value is an Error") {
     const std::string_view message = "a density (2x) is only allowed in image(), texture() and image-set()";
     CHECK(hasDiagnostic(parse("Button { radius: 2x }", {}), Severity::Error, message));

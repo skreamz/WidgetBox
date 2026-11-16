@@ -75,21 +75,22 @@ void paintBox(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, const 
 
 // The checkerboard under translucent colours (the "checker" part, slot `slot` of w): its skin
 // over r, or else its background with its foreground on alternate kChecker squares, clipped to r.
+// A skin cross-fades with the squares as its fallback.
 void paintChecker(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, const Style& s) {
     if (r.empty()) return;
     detail::PartEffects fx(p, w, slot, r, s);
-    if (s.skin || s.skinFrom) {
-        detail::paintSkinOrFill(p, w, slot, r, s, 0);
-        return;
-    }
-    p.fillRect(r, s.background);
-    if (s.foreground.a == 0) return;
-    p.pushClip(r);
-    int row = 0;
-    for (float y = r.y; y < r.y + r.h; y += kChecker, ++row)
-        for (float x = r.x + (row % 2 ? kChecker : 0.f); x < r.x + r.w; x += 2 * kChecker)
-            p.fillRect({x, y, kChecker, kChecker}, s.foreground);
-    p.popClip();
+    // Without a skin the squares always draw; in a cross-fade they count only when visible.
+    const bool shows = s.background.a > 0 || s.foreground.a > 0 || !(s.skin || s.skinFrom);
+    detail::paintSkinOr(p, w, slot, r, s, shows, [&] {
+        p.fillRect(r, s.background);
+        if (s.foreground.a == 0) return;
+        p.pushClip(r);
+        int row = 0;
+        for (float y = r.y; y < r.y + r.h; y += kChecker, ++row)
+            for (float x = r.x + (row % 2 ? kChecker : 0.f); x < r.x + r.w; x += 2 * kChecker)
+                p.fillRect({x, y, kChecker, kChecker}, s.foreground);
+        p.popClip();
+    });
 }
 
 // Sets a flag for its scope; a throwing handler cannot leave it set.

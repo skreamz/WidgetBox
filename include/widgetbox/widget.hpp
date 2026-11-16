@@ -910,6 +910,7 @@ private:
         const Theme* theme = nullptr;   // what it was resolved against
         std::uint64_t generation = 0;
         std::uint8_t resolvedState = 0;
+        std::uint8_t fromState = 0;     // the state the latest transition left
         bool resolved = false;
         bool animating = false;         // any track
     };

@@ -126,8 +126,9 @@ struct Style {
 
 // Every Style field, optional. A set field overrides the style it is applied to.
 // shadow/skin/mark/focusRingSkin are removed with clearShadow/clearSkin/clearMark/
-// clearFocusRingSkin, which win over a value set in the same patch. The triggers (onAppear, onDisappear, onEnter, onLeave) set that animation; an
-// engaged null clears one a lower-specificity rule set. The mixes are relative: they run after
+// clearFocusRingSkin, which win over a value set in the same patch. The triggers (onAppear,
+// onDisappear, onEnter, onLeave) set that animation; an engaged null clears one a
+// lower-specificity rule set. The mixes are relative: they run after
 // every absolute field and tint the colour the style holds at that point (so a state rule's mix
 // tints whatever lower-specificity rules produced). The effect fields set their slot of
 // Style::effects (colorEffect sets effects.color); clearEffects empties the whole Effects first,

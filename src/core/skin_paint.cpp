@@ -160,6 +160,8 @@ std::optional<float> SkinClocks::heldFrame(const Widget& w) {
     return v->overrideSkinFrame;
 }
 
+std::uint8_t SkinClocks::transitionFrom(const Widget& w) { return w.style_.fromState; }
+
 void SkinClocks::noteFrameChange(const Widget& w, double at) {
     // A widget is never a const object: the helpers see it const only through paint.
     WidgetVisual& v = const_cast<Widget&>(w).visual();
@@ -184,12 +186,20 @@ bool paintSkinOrFill(Painter& p, const Widget& w, PartSlot slot, Rect box, const
         p.fillRoundedRect(fillRect, radius, timesAlpha(s.background, alpha));
         return true;
     };
-    // The cross-fade: the old look at full opacity, then the new one over it at the mix.
+    // The cross-fade: the old look at full opacity, then the new one over it at the mix; or,
+    // when the new look draws nothing (no skin over an invisible fill), the old one fading out.
     const bool fading = s.skinMix < 1.f && (s.skin || s.skinFrom);
+    if (fading && !s.skin && s.background.a == 0) return look(s.skinFrom, 1.f - s.skinMix, Image::SkinFrom);
     bool drew = false;
     if (fading) drew = look(s.skinFrom, 1.f, Image::SkinFrom);
     drew |= look(s.skin, fading ? s.skinMix : 1.f, Image::Skin);
     return drew;
+}
+
+bool paintSkinImage(Painter& p, const Widget& w, PartSlot slot, const NineSlice& n, Rect dst, const Style& s,
+                    float alpha, bool outgoing) {
+    return drawImage(p, w, n, dst, s.skinTint, s.imageFilter, alpha,
+                     {slot, outgoing ? Image::SkinFrom : Image::Skin});
 }
 
 bool paintMarkImage(Painter& p, const Widget& w, PartSlot slot, const NineSlice& n, Rect dst, const Style& s,

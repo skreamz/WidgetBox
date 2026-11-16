@@ -1683,10 +1683,11 @@ void ItemView::paintOverChildren(Painter& p) {
     const auto slot = static_cast<detail::PartSlot>(part + 1);
     p.pushClip(bounds());
     if (indicator_->position.kind == DropPosition::Kind::OnItem) {
-        // A skin covers the item (the fill alone never does: the outline is the indicator).
+        // A skin covers the item (the fill alone never does: the outline is the indicator, so a
+        // skin to none transition fades the skin out).
         if (s.skin || s.skinFrom) {
             detail::PartEffects fx(p, *this, slot, box, s);
-            detail::paintSkinOrFill(p, *this, slot, box, s, s.radius);
+            detail::paintSkinOr(p, *this, slot, box, s, false, [] {});
         }
         if (s.border.a > 0) p.strokeRoundedRect(box, s.radius, t, s.border);
     } else {

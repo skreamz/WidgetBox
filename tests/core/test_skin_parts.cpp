@@ -1278,3 +1278,78 @@ TEST_CASE("a drop indicator on an item lays its skin over the item, the outline 
     CHECK(commandsWith(plain, tex(72)).empty());
     CHECK_FALSE(hasRgb(plain, wb::Color{4, 5, 6, 255}));
 }
+
+namespace {
+
+// The largest vertex alpha of the commands drawing texture `id` (-1: none draws it).
+int textureAlpha(const wb::DrawList& dl, wb::TextureId id) {
+    int a = -1;
+    for (std::size_t cmd : commandsWith(dl, id)) {
+        const wb::DrawCmd& c = dl.commands[cmd];
+        for (std::uint32_t i = 0; i < c.indexCount; ++i)
+            a = std::max(a, static_cast<int>(dl.vertices[dl.indices[c.indexOffset + i]].color >> 24));
+    }
+    return a;
+}
+
+// A part whose checked state alone has a mark image (texture 81), its shape in kShape, over a
+// 0.2 s transition: checking fades the image in and unchecking fades it out, and the shape,
+// which neither endpoint shows, never draws.
+void checkMarkFades(Scene& s, std::string_view type, std::string_view partName,
+                    const std::function<void(bool)>& setChecked) {
+    s.theme->rule({.type = std::string(type), .part = std::string(partName)},
+                  {.foreground = kShape, .transitionSeconds = 0.2f});
+    s.theme->rule({.type = std::string(type), .states = wb::Checked, .part = std::string(partName)},
+                  {.foreground = kShape, .mark = nine(81)});
+    s.ctx.update(0);
+    CHECK(textureAlpha(s.paint(), tex(81)) == -1);
+    setChecked(true);
+    s.ctx.update(0);
+    s.ctx.update(0.1);
+    const wb::DrawList& in = s.paint();
+    CHECK_FALSE(hasRgb(in, kShape));
+    CHECK(textureAlpha(in, tex(81)) == doctest::Approx(128).epsilon(0.02));
+    s.ctx.update(0.2);
+    const wb::DrawList& on = s.paint();
+    CHECK_FALSE(hasRgb(on, kShape));
+    CHECK(textureAlpha(on, tex(81)) == 255);
+    setChecked(false);
+    s.ctx.update(0);
+    s.ctx.update(0.1);
+    const wb::DrawList& out = s.paint();
+    CHECK_FALSE(hasRgb(out, kShape));
+    CHECK(textureAlpha(out, tex(81)) == doctest::Approx(128).epsilon(0.02));
+    s.ctx.update(0.2);
+    const wb::DrawList& off = s.paint();
+    CHECK_FALSE(hasRgb(off, kShape));
+    CHECK(textureAlpha(off, tex(81)) == -1);
+}
+
+}  // namespace
+
+TEST_CASE("checking a Checkbox fades its checked-only mark image without the built-in tick") {
+    Scene s;
+    auto& box = s.col.add<wb::Checkbox>("Check");
+    checkMarkFades(s, "Checkbox", "indicator", [&](bool on) { box.setChecked(on); });
+}
+
+TEST_CASE("checking a Radio fades its checked-only mark image without the built-in dot") {
+    Scene s;
+    auto& radio = s.col.add<wb::Radio>("Radio");
+    checkMarkFades(s, "Radio", "indicator", [&](bool on) { radio.setChecked(on); });
+}
+
+TEST_CASE("checking a checkable MenuItem fades its checked-only mark image without the built-in tick") {
+    Scene s;
+    auto& anchor = s.col.add<wb::Button>("Anchor");
+    anchor.layout().crossAlign = wb::Align::Start;
+    auto& m = s.win.overlay().add<wb::Menu>();
+    wb::Command& c = s.command("grid", "Grid");
+    c.setCheckable(true);
+    m.addCommand(c);
+    s.ctx.update(0);
+    m.showBelow(anchor);
+    s.ctx.update(0);
+    s.ctx.update(1);
+    checkMarkFades(s, "MenuItem", "check", [&](bool on) { c.setChecked(on); });
+}

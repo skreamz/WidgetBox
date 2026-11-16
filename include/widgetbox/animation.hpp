@@ -324,8 +324,8 @@ AnimationBuilder animate(std::span<Widget* const> targets, float stagger = 0);
 //   BorderColor, EffectColor or SkinTint (any other property is ignored). radius/radiusTo
 //   animate the style's radius. skinTint and skinFrame animate the widget's own skin's tint
 //   and frame (SkinTint, SkinFrame). effectAmount, spreadRadius and deformAmplitude animate
-//   those effect values, and shaderParam(index, ...) the custom shader's param `index` (0 to 15; another index adds a
-//   track that is dropped at start).
+//   those effect values, and shaderParam(index, ...) the custom shader's param `index` (0 to
+//   15; another index adds a track that is dropped at start).
 //   property/propertyTo animate a host property (Widget::setAnimatableProperty; propertyTo
 //   starts from its getter). keys adds a track with the given keys (none: ignored).
 // - repeat, yoyo, fill and startDelay (Animation::delay) apply to the whole animation;

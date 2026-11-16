@@ -169,10 +169,10 @@ struct PrepareInfo {
 // sRGB-encoded colour), sized from each window's pixel size in the frame; draw and renderToImage
 // composite them. A layer whose content is unchanged is not rendered again (a cache per window
 // and layer key) until a texture it samples is created, updated, destroyed or rebound; a layer
-// that samples an external image renders every frame. A draw of a frame the latest prepare (with that slot) did not record draws
-// every layer's content plainly, without effects. A backdrop's capture starts transparent (the host's clear
-// colour is not WidgetBox content), then the window's PrepareInfo scene image (if any), then
-// what WidgetBox drew before it.
+// that samples an external image renders every frame. A draw of a frame the latest prepare
+// (with that slot) did not record draws every layer's content plainly, without effects. A
+// backdrop's capture starts transparent (the host's clear colour is not WidgetBox content), then
+// the window's PrepareInfo scene image (if any), then what WidgetBox drew before it.
 //
 // Render to image: renderToImage(frame, window, cmd, target) outside any pass draws a window into
 // a host image (an in-world screen, say), with dynamic rendering when the host enabled it and

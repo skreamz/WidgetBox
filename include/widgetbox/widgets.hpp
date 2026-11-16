@@ -124,7 +124,8 @@ protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
     // Draws the indicator's mark in `box` from the part style, after the box itself, while
-    // checked() or while indicatorPart() is not 0.
+    // checked() or while indicatorPart() is not 0 (and, with a mark image, while a transition
+    // out of the checked state fades it out).
     virtual void paintIndicator(Painter& p, Rect box, const Style& part) = 0;
     // The index in styleParts() of the part that draws the box (default 0, "indicator").
     virtual std::size_t indicatorPart() const { return 0; }

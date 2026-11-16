@@ -128,6 +128,18 @@ TEST_CASE("skinFrame steps at the frame rate and loops") {
     CHECK(wb::detail::skinFrame(f, std::numeric_limits<double>::quiet_NaN()).index == 0);
 }
 
+TEST_CASE("skinFrame treats an elapsed time whose frame count overflows as infinite") {
+    // 1e306 s at 240 fps overflows a double: the infinite time's answer, never a NaN frame.
+    const wb::SkinFrames loop{.count = 8, .fps = 1000};
+    const auto a = wb::detail::skinFrame(loop, 1e306);
+    CHECK(a.index == 0);
+    CHECK(a.nextIn == Approx(1.0 / 240));
+    const wb::SkinFrames once{.count = 8, .fps = 1000, .loop = false};
+    const auto b = wb::detail::skinFrame(once, 1e306);
+    CHECK(b.index == 7);
+    CHECK(std::isinf(b.nextIn));
+}
+
 TEST_CASE("a one-shot holds its last frame and reports no next change") {
     const wb::SkinFrames f{.count = 8, .fps = 12, .loop = false};
     auto a = wb::detail::skinFrame(f, 10);

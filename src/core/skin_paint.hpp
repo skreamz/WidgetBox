@@ -22,7 +22,9 @@
 //
 // Cross-fades (Style::skinMix, markMix below 1, written by lerp): the old look (skinFrom, or the
 // fallback when there is none) is drawn at full opacity, then the new look (skin, or the
-// fallback) over it at the mix.
+// fallback) over it at the mix. When the new look draws nothing (no image, and a fallback that
+// does not show: an invisible fill, an unchecked box's mark), the old look fades out instead,
+// at 1 - mix.
 //
 // Frames (Decisions "Animated skins"): an image shows the frame of its part's clock, the
 // Context::time() since it became the resolved image (Widget::StyleTrack), on the frame clock
@@ -47,6 +49,9 @@ struct SkinClocks {
     static double elapsed(const Widget& w, PartSlot slot, Image image);
     // The held SkinFrame value (the widget's own skin), or nullopt.
     static std::optional<float> heldFrame(const Widget& w);
+    // The widget state its latest style transition left (its resolved state before any ran):
+    // while a cross-fade runs, whether a mark showed in the outgoing look.
+    static std::uint8_t transitionFrom(const Widget& w);
     // Lowers the widget's skinNextFrame to `at` (allocating its visual block if it has none).
     static void noteFrameChange(const Widget& w, double at);
 };
@@ -74,24 +79,80 @@ bool paintSkinOrFill(Painter& p, const Widget& w, PartSlot slot, Rect box, const
 bool paintMarkImage(Painter& p, const Widget& w, PartSlot slot, const NineSlice& n, Rect dst, const Style& s,
                     float alpha, bool outgoing);
 
-// Draws s.mark stretched over `markBox` in s.markTint, or else calls shape(). It cross-fades by
-// the same rule as the skin (the shape at the mix goes through Painter::pushOpacity).
+// Draws `n` stretched over `dst` (a skin: s.skinTint) at `alpha` times the tint's alpha, at the
+// frame of the part's skin clock, or held at the outgoing skin's frame when `outgoing`.
+// Returns whether it drew. Internal to paintSkinOr.
+bool paintSkinImage(Painter& p, const Widget& w, PartSlot slot, const NineSlice& n, Rect dst, const Style& s,
+                    float alpha, bool outgoing);
+
+// One look of a cross-fade at `alpha`: drawImage(image, alpha) when there is an image, else
+// shape() when it shows (through Painter::pushOpacity below 1). Internal.
+template <class DrawImage, class Shape>
+void paintLook(Painter& p, const std::optional<NineSlice>& image, bool shapeShows, float alpha,
+               DrawImage&& drawImage, Shape& shape) {
+    if (!(alpha > 0.f)) return;
+    if (image) {
+        drawImage(*image, alpha);
+    } else if (shapeShows) {
+        if (alpha < 1.f) p.pushOpacity(alpha);
+        shape();
+        if (alpha < 1.f) p.popOpacity();
+    }
+}
+
+// Whether a part's mark (its image, or else its shape) shows in the look a cross-fade leaves
+// (`from`) and in the one it goes to (`to`): a checkbox's tick shows only while it is checked.
+struct MarkShown {
+    bool from = true, to = true;
+};
+
+// Draws s.mark stretched over `markBox` in s.markTint, or else calls shape(), when shown.to. It
+// cross-fades by the same rule as the skin, the old look showing only when shown.from (the
+// shape at a mix goes through Painter::pushOpacity).
+template <class Shape>
+void paintMark(Painter& p, const Widget& w, PartSlot slot, Rect markBox, const Style& s, MarkShown shown,
+               Shape&& shape) {
+    auto image = [&](bool outgoing) {
+        return [&p, &w, slot, markBox, &s, outgoing](const NineSlice& n, float alpha) {
+            paintMarkImage(p, w, slot, n, markBox, s, alpha, outgoing);
+        };
+    };
+    const bool fading = s.markMix < 1.f && (s.mark || s.markFrom);
+    if (!fading) {
+        if (shown.to) paintLook(p, s.mark, true, 1.f, image(false), shape);
+    } else if (!shown.to) {
+        if (shown.from) paintLook(p, s.markFrom, true, 1.f - s.markMix, image(true), shape);
+    } else {
+        if (shown.from) paintLook(p, s.markFrom, true, 1.f, image(true), shape);
+        paintLook(p, s.mark, true, s.markMix, image(false), shape);
+    }
+}
+
+// paintMark for a mark that shows in every state.
 template <class Shape>
 void paintMark(Painter& p, const Widget& w, PartSlot slot, Rect markBox, const Style& s, Shape&& shape) {
-    const bool fading = s.markMix < 1.f && (s.mark || s.markFrom);
-    if (fading) {
-        if (s.markFrom) paintMarkImage(p, w, slot, *s.markFrom, markBox, s, 1.f, true);
-        else shape();
-    }
-    const float mix = fading ? s.markMix : 1.f;
-    if (s.mark) {
-        paintMarkImage(p, w, slot, *s.mark, markBox, s, mix, false);
-    } else if (mix >= 1.f) {
-        std::forward<Shape>(shape)();
-    } else if (mix > 0.f) {
-        p.pushOpacity(mix);
-        std::forward<Shape>(shape)();
-        p.popOpacity();
+    paintMark(p, w, slot, markBox, s, MarkShown{}, shape);
+}
+
+// Draws the part's skin over `box` (with the cross-fade, tinted by s.skinTint, sampled with
+// s.imageFilter), or else fallback() when `fallbackShows`: a fill the caller draws itself (the
+// fallback at a mix goes through Painter::pushOpacity).
+template <class Fallback>
+void paintSkinOr(Painter& p, const Widget& w, PartSlot slot, Rect box, const Style& s, bool fallbackShows,
+                 Fallback&& fallback) {
+    auto image = [&](bool outgoing) {
+        return [&p, &w, slot, box, &s, outgoing](const NineSlice& n, float alpha) {
+            paintSkinImage(p, w, slot, n, box, s, alpha, outgoing);
+        };
+    };
+    const bool fading = s.skinMix < 1.f && (s.skin || s.skinFrom);
+    if (!fading) {
+        paintLook(p, s.skin, fallbackShows, 1.f, image(false), fallback);
+    } else if (!s.skin && !fallbackShows) {
+        paintLook(p, s.skinFrom, fallbackShows, 1.f - s.skinMix, image(true), fallback);
+    } else {
+        paintLook(p, s.skinFrom, fallbackShows, 1.f, image(true), fallback);
+        paintLook(p, s.skin, fallbackShows, s.skinMix, image(false), fallback);
     }
 }
 

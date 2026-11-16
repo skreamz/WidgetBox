@@ -312,6 +312,22 @@ TEST_CASE("a skin to plain fill transition draws the fill over the old skin") {
     CHECK(fillAlpha == doctest::Approx(128).epsilon(0.01));
 }
 
+TEST_CASE("a skin to no skin transition over a transparent background fades the old skin out") {
+    Fixture f;
+    f.theme->rule(part("box"), {.background = wb::Color{0, 0, 0, 0}, .skin = nine(50), .transitionSeconds = 0.2f});
+    f.theme->rule(part("box", wb::Hovered), {.clearSkin = true});
+    f.ctx.update(0);
+    wb::test::setState(f.probe, wb::Hovered);
+    f.ctx.update(0);
+    f.ctx.update(0.1f);
+    const wb::DrawList& dl = f.paint();
+    const auto old = commandsWith(dl, tex(50));
+    REQUIRE(old.size() == 1);
+    CHECK(maxAlpha(dl, old[0]) == doctest::Approx(128).epsilon(0.01));
+    f.ctx.update(0.2f);
+    CHECK(commandsWith(f.paint(), tex(50)).empty());
+}
+
 TEST_CASE("the skin tint multiplies the vertex colour") {
     Fixture f;
     const wb::Color tint{255, 128, 64, 200};

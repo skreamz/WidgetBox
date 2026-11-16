@@ -84,8 +84,8 @@ void TextureGenerations::bump(TextureId id) {
 
 void TextureGenerations::forget(TextureId id) { entries_.erase(id); }
 
-void TextureGenerations::setExternal(TextureId id, bool external) {
-    if (external) {
+void TextureGenerations::setExternal(TextureId id, bool on) {
+    if (on) {
         entries_[id].external = true;
         return;
     }

@@ -93,7 +93,7 @@ class TextureGenerations {
 public:
     void bump(TextureId id);
     void forget(TextureId id);
-    void setExternal(TextureId id, bool external);
+    void setExternal(TextureId id, bool on);
     // 0 for an id never bumped (or forgotten).
     std::uint32_t of(TextureId id) const;
     bool external(TextureId id) const;
