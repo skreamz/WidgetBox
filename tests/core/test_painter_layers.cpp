@@ -299,6 +299,21 @@ TEST_CASE("a pure move keeps the content hash and a changed label changes it") {
     CHECK(c.layers[0].contentHash != h0);
 }
 
+TEST_CASE("a layer's content hash covers the texture filter") {
+    // A cached layer must re-render when its image switches between Linear and Nearest.
+    const auto hashWith = [](wb::TextureFilter filter) {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1, {0, 0, 200, 200});
+        p.beginLayer(wb::Effects{.isolate = true}, {20, 20, 40, 40}, 1);
+        p.image(static_cast<wb::TextureId>(5), {20, 20, 40, 40}, {0, 0, 1, 1}, {255, 255, 255, 255}, filter);
+        p.endLayer();
+        REQUIRE(dl.layers.size() == 1);
+        return dl.layers[0].contentHash;
+    };
+    CHECK(hashWith(wb::TextureFilter::Linear) != hashWith(wb::TextureFilter::Nearest));
+    CHECK(hashWith(wb::TextureFilter::Nearest) == hashWith(wb::TextureFilter::Nearest));
+}
+
 TEST_CASE("a wholly clipped layer emits nothing") {
     wb::DrawList dl;
     wb::Painter p(dl, 1, {0, 0, 100, 100});

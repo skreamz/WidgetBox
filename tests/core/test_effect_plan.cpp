@@ -67,20 +67,22 @@ wb::DrawCmd composite(wb::Effect e, std::uint16_t ref, std::uint16_t owner = 0) 
     return c;
 }
 
+// Plans `dl` with every layer's texture key `key`.
 EffectPlan planOf(const wb::DrawList& dl, int w, int h, std::span<const LayerCacheState> cached = {},
-                  std::uint32_t generation = 1) {
+                  std::uint64_t key = 1) {
+    const std::vector<std::uint64_t> keys(dl.layers.size(), key);
     EffectPlan p;
-    wb::detail::planEffects(dl, w, h, cached, generation, p);
+    wb::detail::planEffects(dl, w, h, cached, keys, p);
     return p;
 }
 
-// The cache a renderer holds after rendering `dl` at `generation`, with its spread results unless
-// `spreads` is false.
-std::vector<LayerCacheState> cacheOf(const wb::DrawList& dl, std::uint32_t generation, bool spreads = true) {
+// The cache a renderer holds after rendering `dl` with every texture key `key`, with its spread
+// results unless `spreads` is false.
+std::vector<LayerCacheState> cacheOf(const wb::DrawList& dl, std::uint64_t key, bool spreads = true) {
     std::vector<LayerCacheState> c;
     for (const wb::DrawLayer& l : dl.layers) {
         const wb::IRect t = wb::detail::layerTarget(l);
-        LayerCacheState e{l.contentHash, t.w, t.h, generation};
+        LayerCacheState e{l.contentHash, t.w, t.h, key};
         if (spreads && l.fx.spread != 0xff) {
             e.spreadKind = l.fx.spread;
             e.spreadRadiusPx = wb::detail::spreadRadiusPx(l);
@@ -176,33 +178,187 @@ TEST_CASE("nested layers plan deepest first") {
     CHECK(q.passes[2].layer == 2);
 }
 
-TEST_CASE("a cached layer with the same hash, size and generation plans no content pass") {
+namespace {
+
+// One isolate layer at {10, 10, 50, 40} with content hash 42, composited into the window.
+wb::DrawList cachedLayerList() {
     wb::DrawList dl;
     dl.layers = {layerAt({10, 10, 50, 40}, 42)};
     dl.commands = {composite(wb::Effect::Layer, 1)};
+    return dl;
+}
+
+// Whether planning cachedLayerList() against `c` with texture key `key` plans exactly its
+// content pass.
+void checkMisses(LayerCacheState c, std::uint64_t key) {
+    const wb::DrawList dl = cachedLayerList();
+    const std::vector<LayerCacheState> cached{c};
+    const EffectPlan q = planOf(dl, 300, 200, cached, key);
+    REQUIRE(q.passes.size() == 1);
+    CHECK(q.passes[0].kind == Kind::LayerContent);
+    CHECK(q.passes[0].layer == 0);
+    CHECK(q.layerNeedsRender == std::vector<std::uint8_t>{1});
+}
+
+// A Textured command of `owner` (layer index + 1, 0 for the window) sampling `tex`.
+wb::DrawCmd sampling(std::uint32_t tex, std::uint16_t owner) {
+    wb::DrawCmd c;
+    c.effect = wb::Effect::Textured;
+    c.texture = static_cast<wb::TextureId>(tex);
+    c.layer = owner;
+    c.clip = {0, 0, 300, 200};
+    c.indexCount = 6;
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("planEffects plans no content pass when hash, size and texture key match") {
+    const wb::DrawList dl = cachedLayerList();
     const std::vector<LayerCacheState> hit{{42, 50, 40, 7}};
-    EffectPlan p = planOf(dl, 300, 200, hit, 7);
+    const EffectPlan p = planOf(dl, 300, 200, hit, 7);
     CHECK(p.passes.empty());
     CHECK(p.any);
     CHECK(p.layerNeedsRender == std::vector<std::uint8_t>{0});
+    // A layer missing from the cache or the keys is not cached.
+    CHECK(planOf(dl, 300, 200, {}, 7).passes.size() == 1);
+    checkMisses({}, 7);
+    EffectPlan q;
+    wb::detail::planEffects(dl, 300, 200, hit, {}, q);
+    CHECK(q.passes.size() == 1);
+}
 
-    auto missesWith = [&](LayerCacheState c, std::uint32_t generation) {
-        const std::vector<LayerCacheState> cached{c};
-        const EffectPlan q = planOf(dl, 300, 200, cached, generation);
-        REQUIRE(q.passes.size() == 1);
-        CHECK(q.passes[0].kind == Kind::LayerContent);
-        CHECK(q.passes[0].layer == 0);
-        CHECK(q.layerNeedsRender == std::vector<std::uint8_t>{1});
+TEST_CASE("planEffects plans a content pass when the hash differs") { checkMisses({43, 50, 40, 7}, 7); }
+
+TEST_CASE("planEffects plans a content pass when the size differs") {
+    checkMisses({42, 51, 40, 7}, 7);
+    checkMisses({42, 50, 39, 7}, 7);
+}
+
+TEST_CASE("planEffects plans a content pass when the texture key differs") {
+    checkMisses({42, 50, 40, 7}, 8);
+    // An uncacheable key never hits, not even an entry that recorded it.
+    checkMisses({42, 50, 40, wb::detail::kUncacheableTextures}, wb::detail::kUncacheableTextures);
+}
+
+TEST_CASE("layerTextureKeys changes only for layers that sample the bumped id") {
+    // inner (inside outer) samples 5; outer samples 6 and holds inner; side samples 7; the window
+    // samples 5 too.
+    wb::DrawList dl;
+    dl.layers = {layerAt({20, 20, 20, 20}, 1, 2), layerAt({10, 10, 60, 60}, 2), layerAt({100, 10, 40, 40}, 3)};
+    dl.layers[0].depth = 1;
+    dl.commands = {sampling(5, 1), composite(wb::Effect::Layer, 1, 2), sampling(6, 2), composite(wb::Effect::Layer, 2),
+                   sampling(7, 3), composite(wb::Effect::Layer, 3), sampling(5, 0)};
+    wb::detail::TextureGenerations g;
+    for (std::uint32_t id : {5u, 6u, 7u}) g.bump(static_cast<wb::TextureId>(id));
+    std::vector<std::uint64_t> before, after;
+    wb::detail::layerTextureKeys(dl, g, before);
+    REQUIRE(before.size() == 3);
+    CHECK(before[0] != before[1]);
+    CHECK(before[1] != before[2]);
+    // Stable while nothing changes.
+    wb::detail::layerTextureKeys(dl, g, after);
+    CHECK(after == before);
+
+    const auto bumped = [&](std::uint32_t id) {
+        g.bump(static_cast<wb::TextureId>(id));
+        wb::detail::layerTextureKeys(dl, g, after);
+        std::vector<bool> changed;
+        for (std::size_t i = 0; i < before.size(); ++i) changed.push_back(after[i] != before[i]);
+        before = after;
+        return changed;
     };
-    SUBCASE("a changed hash") { missesWith({43, 50, 40, 7}, 7); }
-    SUBCASE("a changed width") { missesWith({42, 51, 40, 7}, 7); }
-    SUBCASE("a changed height") { missesWith({42, 50, 39, 7}, 7); }
-    SUBCASE("a changed generation") { missesWith({42, 50, 40, 7}, 8); }
-    SUBCASE("a zeroed entry") { missesWith({}, 7); }
-    SUBCASE("no entry at all") {
-        const EffectPlan q = planOf(dl, 300, 200, {}, 7);
-        CHECK(q.passes.size() == 1);
+    CHECK(bumped(5) == std::vector<bool>{true, true, false});   // inner, and outer around it
+    CHECK(bumped(6) == std::vector<bool>{false, true, false});  // outer only
+    CHECK(bumped(7) == std::vector<bool>{false, false, true});  // side only
+    CHECK(bumped(9) == std::vector<bool>{false, false, false});  // sampled by none
+
+    // A forgotten (destroyed) id changes its samplers' keys, and so does creating it again, to a
+    // key never seen before.
+    const std::vector<std::uint64_t> live = before;
+    g.forget(static_cast<wb::TextureId>(7));
+    wb::detail::layerTextureKeys(dl, g, after);
+    CHECK(after[2] != live[2]);
+    CHECK(after[0] == live[0]);
+    g.bump(static_cast<wb::TextureId>(7));
+    wb::detail::layerTextureKeys(dl, g, after);
+    CHECK(after[2] != live[2]);
+    CHECK(g.of(static_cast<wb::TextureId>(7)) != 0);
+    CHECK(g.of(static_cast<wb::TextureId>(8)) == 0);
+
+    // A custom shader's composite samples its textures in its parent's pass.
+    wb::DrawList custom;
+    custom.layers = {layerAt({20, 20, 20, 20}, 1, 2), layerAt({10, 10, 60, 60}, 2)};
+    custom.layers[0].fx.shader = static_cast<wb::ShaderId>(3);
+    custom.layers[0].fx.shaderTextures = {static_cast<wb::TextureId>(6), wb::TextureId::Invalid};
+    custom.commands = {sampling(5, 1), composite(wb::Effect::Layer, 1, 2), composite(wb::Effect::Layer, 2)};
+    wb::detail::layerTextureKeys(custom, g, before);
+    g.bump(static_cast<wb::TextureId>(6));
+    wb::detail::layerTextureKeys(custom, g, after);
+    CHECK(after[0] == before[0]);
+    CHECK(after[1] != before[1]);
+}
+
+TEST_CASE("a layer sampling an external is never cached") {
+    // inner (inside outer) samples 5, side samples 6.
+    wb::DrawList dl;
+    dl.layers = {layerAt({20, 20, 20, 20}, 1, 2), layerAt({10, 10, 60, 60}, 2), layerAt({100, 10, 40, 40}, 3)};
+    dl.layers[0].depth = 1;
+    dl.commands = {sampling(5, 1), composite(wb::Effect::Layer, 1, 2), composite(wb::Effect::Layer, 2),
+                   sampling(6, 3), composite(wb::Effect::Layer, 3)};
+    wb::detail::TextureGenerations g;
+    g.bump(static_cast<wb::TextureId>(5));
+    g.bump(static_cast<wb::TextureId>(6));
+    g.setExternal(static_cast<wb::TextureId>(5), true);
+    CHECK(g.external(static_cast<wb::TextureId>(5)));
+    CHECK_FALSE(g.external(static_cast<wb::TextureId>(6)));
+    std::vector<std::uint64_t> keys;
+    wb::detail::layerTextureKeys(dl, g, keys);
+    REQUIRE(keys.size() == 3);
+    CHECK(keys[0] == wb::detail::kUncacheableTextures);
+    CHECK(keys[1] == wb::detail::kUncacheableTextures);  // encloses it
+    CHECK(keys[2] != wb::detail::kUncacheableTextures);
+
+    // Even a cache entry recorded with the same keys re-renders the external's layers only.
+    std::vector<LayerCacheState> cached;
+    for (std::size_t i = 0; i < dl.layers.size(); ++i) {
+        const wb::IRect t = wb::detail::layerTarget(dl.layers[i]);
+        cached.push_back({dl.layers[i].contentHash, t.w, t.h, keys[i]});
     }
+    EffectPlan p;
+    wb::detail::planEffects(dl, 300, 200, cached, keys, p);
+    CHECK(p.layerNeedsRender == std::vector<std::uint8_t>{1, 1, 0});
+
+    // Unbound, it is cacheable again; a forgotten id is not external.
+    g.setExternal(static_cast<wb::TextureId>(5), false);
+    wb::detail::layerTextureKeys(dl, g, keys);
+    CHECK(keys[0] != wb::detail::kUncacheableTextures);
+    g.setExternal(static_cast<wb::TextureId>(6), true);
+    g.forget(static_cast<wb::TextureId>(6));
+    CHECK_FALSE(g.external(static_cast<wb::TextureId>(6)));
+}
+
+TEST_CASE("layerTextureKeys reuses its output") {
+    ReferenceScreen s;
+    s.ctx.update(0);
+    const wb::DrawList& dl = s.ctx.paintWindow(*s.win);
+    REQUIRE_FALSE(dl.layers.empty());
+    wb::detail::TextureGenerations g;
+    g.bump(static_cast<wb::TextureId>(1));
+    std::vector<std::uint64_t> keys;
+    wb::detail::layerTextureKeys(dl, g, keys);
+    CHECK(keys.size() == dl.layers.size());
+    const std::size_t capacity = keys.capacity();
+    const std::uint64_t* data = keys.data();
+    const std::vector<std::uint64_t> first = keys;
+    wb::detail::layerTextureKeys(dl, g, keys);
+    CHECK(keys.capacity() == capacity);
+    CHECK(keys.data() == data);
+    CHECK(keys == first);
+    // An empty list clears it and keeps the capacity.
+    wb::detail::layerTextureKeys(wb::DrawList{}, g, keys);
+    CHECK(keys.empty());
+    CHECK(keys.capacity() == capacity);
 }
 
 TEST_CASE("a layer containing a backdrop is always re-rendered") {
@@ -679,14 +835,14 @@ TEST_CASE("planEffects reuses its output") {
     s.ctx.update(0);
     const wb::DrawList& dl = s.ctx.paintWindow(*s.win);
     EffectPlan p;
-    wb::detail::planEffects(dl, 640, 400, {}, 1, p);
+    wb::detail::planEffects(dl, 640, 400, {}, {}, p);
     REQUIRE_FALSE(p.passes.empty());
     const std::size_t passCapacity = p.passes.capacity(), flagCapacity = p.layerNeedsRender.capacity();
     const EffectPass* passData = p.passes.data();
     const std::uint8_t* flagData = p.layerNeedsRender.data();
     const std::vector<EffectPass> passes = p.passes;
     const std::vector<std::uint8_t> flags = p.layerNeedsRender;
-    wb::detail::planEffects(dl, 640, 400, {}, 1, p);
+    wb::detail::planEffects(dl, 640, 400, {}, {}, p);
     CHECK(p.passes.capacity() == passCapacity);
     CHECK(p.layerNeedsRender.capacity() == flagCapacity);
     CHECK(p.passes.data() == passData);
@@ -702,7 +858,7 @@ TEST_CASE("planEffects reuses its output") {
     }
     CHECK(p.layerNeedsRender == flags);
     // An empty list clears it and keeps the capacity.
-    wb::detail::planEffects(wb::DrawList{}, 640, 400, {}, 1, p);
+    wb::detail::planEffects(wb::DrawList{}, 640, 400, {}, {}, p);
     CHECK(p.passes.empty());
     CHECK_FALSE(p.any);
     CHECK(p.passes.capacity() == passCapacity);

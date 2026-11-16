@@ -98,6 +98,13 @@ std::unique_ptr<GpuCore> GpuCore::create(SDL_GPUDevice* device) {
   si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
   core->sampler_ = SDL_CreateGPUSampler(device, &si);
   if (!core->sampler_) return nullptr;
+  ++core->stats_.samplersCreated;
+  // The nearest sampler with it (DrawCmd::filter), never inside a frame.
+  si.min_filter = SDL_GPU_FILTER_NEAREST;
+  si.mag_filter = SDL_GPU_FILTER_NEAREST;
+  core->nearestSampler_ = SDL_CreateGPUSampler(device, &si);
+  if (!core->nearestSampler_) return nullptr;
+  ++core->stats_.samplersCreated;
 
   SDL_GPUTextureCreateInfo ti{};
   ti.type = SDL_GPU_TEXTURETYPE_2D;
@@ -136,6 +143,7 @@ GpuCore::~GpuCore() {
   if (transfer_) SDL_ReleaseGPUTransferBuffer(device_, transfer_);
   if (fallbackWhite_) SDL_ReleaseGPUTexture(device_, fallbackWhite_);
   if (sampler_) SDL_ReleaseGPUSampler(device_, sampler_);
+  if (nearestSampler_) SDL_ReleaseGPUSampler(device_, nearestSampler_);
   if (blurShader_) SDL_ReleaseGPUShader(device_, blurShader_);
   if (layerShader_) SDL_ReleaseGPUShader(device_, layerShader_);
   if (fragmentShader_) SDL_ReleaseGPUShader(device_, fragmentShader_);
@@ -162,33 +170,41 @@ void GpuCore::createTexture(TextureId id, const TextureDesc& desc, std::span<con
   ++texturesCreated_;
   textures_.emplace(id, Texture{desc, gpu});
   uploads_.add(id, desc, 0, 0, desc.width, desc.height, pixels);
+  generations_.bump(id);
 }
 
 void GpuCore::updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) {
   const auto it = textures_.find(id);
   if (it == textures_.end()) return;
-  if (!uploads_.add(id, it->second.desc, x, y, w, h, pixels))
+  if (!uploads_.add(id, it->second.desc, x, y, w, h, pixels)) {
     SDL_SetError("wb::sdl3: texture update region or pixel data out of range");
+    return;
+  }
+  generations_.bump(id);  // the cached layers that sample it re-render
 }
 
 void GpuCore::destroyTexture(TextureId id) {
-  if (externals_.erase(id)) ++generation_;  // a cached layer may sample it
+  // Generation 0, which no bump gives: a cached layer that sampled the id re-renders.
+  generations_.forget(id);
+  externals_.erase(id);
   uploads_.forget(id);
   const auto it = textures_.find(id);
   if (it == textures_.end()) return;
   SDL_ReleaseGPUTexture(device_, it->second.gpu);  // deferred by SDL while a command buffer uses it
   textures_.erase(it);
-  ++generation_;
 }
 
 void GpuCore::setExternal(TextureId id, SDL_GPUTexture* texture) {
-  ++generation_;  // a cached layer may sample the id
   if (!texture) {
-    externals_.erase(id);
+    // Only unbinds (a texture created under the id stays); the id's samplers re-render.
+    if (externals_.erase(id)) generations_.forget(id);
     return;
   }
-  destroyTexture(id);
+  destroyTexture(id);  // replaces a texture or binding under the id, and forgets its generation
   externals_[id] = texture;
+  // A layer sampling it is never cached (R18); the bump re-renders any that sampled the id before.
+  generations_.bump(id);
+  generations_.setExternal(id, true);
 }
 
 SDL_GPUTexture* GpuCore::textureFor(TextureId id) const {
@@ -435,9 +451,8 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
                      const std::function<const RenderTarget*(WindowId)>& targetOf) {
   if (!cmd) return;
   ++frame_;
-  // The uploads below land before any pass: a cached layer that sampled a texture they change
-  // must render again (planEffects compares the generation).
-  if (!uploads_.pending().empty()) ++generation_;
+  // The uploads below land before any pass; the texture calls that queued them bumped their ids'
+  // generations, so a cached layer that samples one renders again.
 
   // 1. Plan every targeted frame (its draws, then its effect passes and their textures) and lay
   // its geometry out in one vertex and one index stream, followed by the extra quads.
@@ -481,7 +496,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
       vertexCount += pass.list->vertices.size();
       indexCount += pass.list->indices.size();
       if (!pass.list->layers.empty()) {
-        planFrameEffects(fe, *pass.list, frame.window, toInt(target->width), toInt(target->height), generation_);
+        planFrameEffects(fe, *pass.list, frame.window, toInt(target->width), toInt(target->height));
         anyEffects = anyEffects || fe.active;
         const bool captures = std::ranges::any_of(fe.plan.passes, [](const wb::detail::EffectPass& e) {
           return e.kind == wb::detail::EffectPass::Kind::Capture;

@@ -811,6 +811,7 @@ void Painter::endLayer() {
         const DrawCmd& c = dl.commands[i];
         h.u32(static_cast<std::uint32_t>(c.texture));
         h.byte(static_cast<std::uint8_t>(c.effect));
+        h.byte(static_cast<std::uint8_t>(c.filter));  // a cached layer re-renders when its sampling changes
         const Rect cl = c.clip.intersect(frame);
         h.rect({cl.x - ox, cl.y - oy, cl.w, cl.h});
         h.u32(c.indexOffset - static_cast<std::uint32_t>(f.firstIndex));

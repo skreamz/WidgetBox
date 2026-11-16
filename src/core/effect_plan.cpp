@@ -76,6 +76,70 @@ int dilateSteps(float r) {
 
 }  // namespace
 
+void TextureGenerations::bump(TextureId id) {
+    // Never 0 (of() for an unknown id), even past a wrap of the sequence.
+    if (++next_ == 0) ++next_;
+    entries_[id].generation = next_;
+}
+
+void TextureGenerations::forget(TextureId id) { entries_.erase(id); }
+
+void TextureGenerations::setExternal(TextureId id, bool external) {
+    if (external) {
+        entries_[id].external = true;
+        return;
+    }
+    if (const auto it = entries_.find(id); it != entries_.end()) it->second.external = false;
+}
+
+std::uint32_t TextureGenerations::of(TextureId id) const {
+    const auto it = entries_.find(id);
+    return it == entries_.end() ? 0 : it->second.generation;
+}
+
+bool TextureGenerations::external(TextureId id) const {
+    const auto it = entries_.find(id);
+    return it != entries_.end() && it->second.external;
+}
+
+void layerTextureKeys(const DrawList& list, const TextureGenerations& generations, std::vector<std::uint64_t>& out) {
+    constexpr std::uint64_t kBasis = 14695981039346656037ull, kPrime = 1099511628211ull;
+    const std::size_t n = list.layers.size();
+    out.assign(n, kBasis);  // keeps the capacity
+    // Folds texture `id` into the key of layer `owner` (index + 1) and of every layer enclosing
+    // it, bounded so that a malformed parent cycle ends.
+    const auto fold = [&](std::uint16_t owner, TextureId id) {
+        if (id == TextureId::Invalid) return;
+        const bool external = generations.external(id);
+        const std::uint32_t words[2]{static_cast<std::uint32_t>(id), generations.of(id)};
+        std::size_t at = owner;
+        for (std::size_t steps = 0; at >= 1 && at <= n && steps < n; ++steps) {
+            std::uint64_t& key = out[at - 1];
+            if (external) {
+                key = kUncacheableTextures;
+            } else if (key != kUncacheableTextures) {
+                for (const std::uint32_t w : words)
+                    for (int b = 0; b < 4; ++b) {
+                        key ^= (w >> (8 * b)) & 0xffu;
+                        key *= kPrime;
+                    }
+                if (key == kUncacheableTextures) key = kUncacheableTextures - 1;  // only an external makes it
+            }
+            at = list.layers[at - 1].parent;
+        }
+    };
+    for (const DrawCmd& c : list.commands) {
+        if (c.effect == Effect::Textured || c.effect == Effect::SdfText) {
+            fold(c.layer, c.texture);
+        } else if (c.effect == Effect::Layer && c.ref >= 1 && c.ref <= n) {
+            // A custom shader's composite samples its textures in the pass it is drawn in.
+            const DrawLayer& sub = list.layers[c.ref - 1u];
+            if (!isBackdrop(sub) && sub.fx.shader != ShaderId::Invalid)
+                for (const TextureId t : sub.fx.shaderTextures) fold(c.layer, t);
+        }
+    }
+}
+
 bool isBackdrop(const DrawLayer& l) { return l.fx.backdropRect.w > 0.f && l.fx.backdropRect.h > 0.f; }
 
 IRect layerTarget(const DrawLayer& l) {
@@ -92,7 +156,7 @@ IRect backdropTarget(const DrawLayer& l, int targetW, int targetH) {
 float spreadRadiusPx(const DrawLayer& l) { return blurRadius(l.fx.spreadFx.radius); }
 
 void planEffects(const DrawList& list, int targetW, int targetH, std::span<const LayerCacheState> cached,
-                 std::uint32_t generation, EffectPlan& out) {
+                 std::span<const std::uint64_t> textureKeys, EffectPlan& out) {
     out.passes.clear();
     out.any = false;
     const std::size_t n = list.layers.size();
@@ -123,8 +187,9 @@ void planEffects(const DrawList& list, int targetW, int targetH, std::span<const
         out.any = true;
         if (!drawn) continue;
         flags[i] |= kDrawn;
-        const bool hit = i < cached.size() && cached[i].hash == l.contentHash && cached[i].w == t.w &&
-                         cached[i].h == t.h && cached[i].generation == generation && !(flags[i] & kHasBackdrop);
+        const bool hit = i < cached.size() && i < textureKeys.size() && textureKeys[i] != kUncacheableTextures &&
+                         cached[i].hash == l.contentHash && cached[i].w == t.w && cached[i].h == t.h &&
+                         cached[i].textures == textureKeys[i] && !(flags[i] & kHasBackdrop);
         if (!hit) flags[i] |= kRender;
     }
 

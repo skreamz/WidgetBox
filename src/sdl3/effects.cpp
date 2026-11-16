@@ -102,8 +102,7 @@ bool GpuCore::ensureSlot(FrameEffects& fe, const DrawList& list, std::size_t lay
   return ref >= 0;
 }
 
-void GpuCore::planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId window, int tw, int th,
-                               std::uint32_t generation) {
+void GpuCore::planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId window, int tw, int th) {
   const std::size_t n = list.layers.size();
   fe.active = n > 0;
   if (!fe.active) return;
@@ -114,21 +113,18 @@ void GpuCore::planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId 
   fe.flags.assign(n, 0);
   fe.compositeCmd.assign(n, UINT32_MAX);
 
-  // A layer whose content samples a host texture is never cached: the host may change it at any
-  // time. Nor is any layer enclosing it (children come before their parents).
   for (std::size_t ci = 0; ci < list.commands.size(); ++ci) {
     const DrawCmd& c = list.commands[ci];
-    if (c.layer >= 1 && c.layer <= n && (c.effect == Effect::Textured || c.effect == Effect::SdfText) &&
-        externals_.contains(c.texture))
-      fe.flags[c.layer - 1u] |= kVolatile;
     if ((c.effect == Effect::Layer || c.effect == Effect::Backdrop) && c.ref >= 1 && c.ref <= n &&
         fe.compositeCmd[c.ref - 1u] == UINT32_MAX)
       fe.compositeCmd[c.ref - 1u] = static_cast<std::uint32_t>(ci);
   }
-  for (std::size_t i = 0; i < n; ++i) {
-    const std::size_t parent = list.layers[i].parent;
-    if ((fe.flags[i] & kVolatile) && parent > i + 1 && parent <= n) fe.flags[parent - 1] |= kVolatile;
-  }
+  // Each layer's key over the textures it samples (nested ones included). A layer that samples a
+  // host texture is never cached: the host may change it at any time. Nor is any layer enclosing
+  // it (the key says so for both).
+  wb::detail::layerTextureKeys(list, generations_, fe.textureKeys);
+  for (std::size_t i = 0; i < n; ++i)
+    if (fe.textureKeys[i] == wb::detail::kUncacheableTextures) fe.flags[i] |= kVolatile;
   // Claim each cacheable layer's entry (a new key allocates one: growth). A key seen twice in one
   // list caches only its first layer.
   for (std::size_t i = 0; i < n; ++i) {
@@ -144,7 +140,7 @@ void GpuCore::planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId 
     if (e.spreadTex < 0) fe.cached[i].spreadKind = 0xff;
     if (e.layerTex < 0) fe.cached[i] = {};
   }
-  wb::detail::planEffects(list, tw, th, fe.cached, generation, fe.plan);
+  wb::detail::planEffects(list, tw, th, fe.cached, fe.textureKeys, fe.plan);
 
   // Acquire every texture the passes use, in pass order. A layer whose texture cannot be had (too
   // large, or creation failed) degrades to plain content.
@@ -211,8 +207,6 @@ void GpuCore::evict() {
 }
 
 void GpuCore::prepareEffects(std::span<const FrameOutput> frames) {
-  // The generation record() will plan with: one more when uploads are queued.
-  const std::uint32_t generation = generation_ + (uploads_.pending().empty() ? 0u : 1u);
   if (effects_.empty()) effects_.resize(1);
   FrameEffects& fe = effects_.front();  // scratch: record() plans again
   for (const FrameOutput& frame : frames) {
@@ -220,7 +214,7 @@ void GpuCore::prepareEffects(std::span<const FrameOutput> frames) {
     const int w = static_cast<int>(std::lround(std::clamp(frame.pixelSize.w, 0.f, 65536.f)));
     const int h = static_cast<int>(std::lround(std::clamp(frame.pixelSize.h, 0.f, 65536.f)));
     if (w <= 0 || h <= 0) continue;
-    planFrameEffects(fe, *frame.drawList, frame.window, w, h, generation);
+    planFrameEffects(fe, *frame.drawList, frame.window, w, h);
   }
   fe.active = false;
 }
@@ -320,7 +314,7 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
                   static_cast<std::uint16_t>(i + 1));
         SDL_EndGPURenderPass(rp);
         ++stats_.layerPasses;
-        if (CacheEntry* e = fe.entries[i]) e->state = {l.contentHash, t.w, t.h, generation_, 0xff, 0.f};
+        if (CacheEntry* e = fe.entries[i]) e->state = {l.contentHash, t.w, t.h, fe.textureKeys[i], 0xff, 0.f};
         break;
       }
       case Kind::BlurH:
@@ -415,6 +409,7 @@ void GpuCore::drawRange(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const 
                     static_cast<float>(ctx.y)};
   SDL_GPUGraphicsPipeline* bound = nullptr;
   SDL_GPUTexture* boundTex = nullptr;
+  SDL_GPUSampler* boundSampler = nullptr;
   const auto bind = [&](SDL_GPUGraphicsPipeline* pipeline) {
     if (bound == pipeline) return;
     SDL_BindGPUGraphicsPipeline(rp, pipeline);
@@ -504,10 +499,12 @@ void GpuCore::drawRange(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const 
     SDL_SetGPUScissor(rp, &scissor);
     SDL_GPUTexture* tex = textureFor(d.texture);
     if (!tex) tex = fallbackWhite_;  // planDraws only names unregistered textures for kWhiteTexture
-    if (tex != boundTex) {
-      const SDL_GPUTextureSamplerBinding binding{tex, sampler_};
+    SDL_GPUSampler* smp = samplerFor(d.filter);
+    if (tex != boundTex || smp != boundSampler) {
+      const SDL_GPUTextureSamplerBinding binding{tex, smp};
       SDL_BindGPUFragmentSamplers(rp, 0, &binding, 1);
       boundTex = tex;
+      boundSampler = smp;
     }
     if (ctx.output == static_cast<OutputMode>(d.uniforms.output)) {
       SDL_PushGPUFragmentUniformData(cmd, 0, &d.uniforms, sizeof d.uniforms);

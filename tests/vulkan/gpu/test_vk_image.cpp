@@ -504,11 +504,11 @@ TEST_CASE("rebinding an external used by a frame in flight defers the old descri
     f.renderer->setExternal(id, y.view, kRead);
     Submitted second = recordWindow(f, ctx, w.id(), tb, 1);  // its prepare applies the rebind
     CHECK(f.renderer->stats().descriptorPoolsCreated == pools);
-    CHECK(heldSets(1) == 1);  // X's set, freed when slot 1 retires
+    CHECK(heldSets(1) == 2);  // X's linear and nearest sets, freed when slot 1 retires
 
     f.wait(first);
     Submitted third = recordWindow(f, ctx, w.id(), ta, 0);
-    CHECK(heldSets(1) == 1);
+    CHECK(heldSets(1) == 2);
     f.wait(second);
     Submitted fourth = recordWindow(f, ctx, w.id(), tb, 1);  // slot 1's previous work waited: freed
     CHECK(heldSets(1) == 0);

@@ -339,6 +339,7 @@ public:
     // only for a format first seen there (a host that never calls setTarget for it).
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
+        std::uint64_t samplersCreated = 0;   // linear and nearest, with the renderer (3d)
         std::uint64_t layerPasses = 0;       // offscreen layer content passes
         std::uint64_t layerCacheHits = 0;    // layer composites drawn from a cached texture, no pass
         std::uint64_t blurPasses = 0;        // blur and dilate passes (spreads and backdrops)

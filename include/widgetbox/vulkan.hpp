@@ -168,7 +168,8 @@ struct PrepareInfo {
 // backdrop captures and blurs) into pooled R16G16B16A16_SFLOAT images (premultiplied,
 // sRGB-encoded colour), sized from each window's pixel size in the frame; draw and renderToImage
 // composite them. A layer whose content is unchanged is not rendered again (a cache per window
-// and layer key). A draw of a frame the latest prepare (with that slot) did not record draws
+// and layer key) until a texture it samples is created, updated, destroyed or rebound; a layer
+// that samples an external image renders every frame. A draw of a frame the latest prepare (with that slot) did not record draws
 // every layer's content plainly, without effects. A backdrop's capture starts transparent (the host's clear
 // colour is not WidgetBox content), then the window's PrepareInfo scene image (if any), then
 // what WidgetBox drew before it.
@@ -334,6 +335,7 @@ class Renderer final : public RendererBackend {
 
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
+        std::uint64_t samplersCreated = 0;  // linear and nearest, with the renderer (3d)
         std::uint64_t imagesCreated = 0;  // texture images (not the built-in fallback)
         std::uint64_t imagesLive = 0;
         std::uint64_t buffersGrown = 0;  // ring replacements and one-off buffers

@@ -782,6 +782,155 @@ TEST_CASE("updating a texture a cached layer samples re-renders it") {
   CHECK(f.renderer->stats().layerPasses == 2);
 }
 
+TEST_CASE("nearest sampling draws hard texel edges") {
+  GpuFixture f;
+  // A 2 x 2 texture drawn over 64 x 64 px: Nearest gives four flat 32 px quadrants.
+  const wb::TextureId tex{5};
+  const std::array<Px, 4> texels{Px{255, 0, 0, 255}, Px{0, 255, 0, 255}, Px{0, 0, 255, 255},
+                                 Px{255, 255, 0, 255}};
+  std::vector<std::byte> pixels;
+  for (const Px& t : texels)
+    for (const int c : t) pixels.push_back(static_cast<std::byte>(c));
+  f.renderer->createTexture(tex, {2, 2, wb::PixelFormat::RGBA8}, pixels);
+  const auto drawn = [&](wb::TextureFilter filter) {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, viewport(1));
+    p.image(tex, {16, 16, 64, 64}, {0, 0, 1, 1}, kWhite, filter);
+    return render(f, dl);
+  };
+  const Image img = drawn(wb::TextureFilter::Nearest);
+  int wrong = 0;
+  for (int y = 16; y < 80; ++y)
+    for (int x = 16; x < 80; ++x) {
+      const std::size_t texel = static_cast<std::size_t>((y - 16) / 32 * 2 + (x - 16) / 32);
+      if (f.px(img, x, y) != texels[texel]) ++wrong;
+    }
+  CHECK(wrong == 0);
+  // Linear blends across the quadrant edges.
+  const Image soft = drawn(wb::TextureFilter::Linear);
+  CHECK(f.px(soft, 47, 30) != texels[0]);
+}
+
+TEST_CASE("updating a texture a cached layer does not sample keeps it cached") {
+  GpuFixture f;
+  const wb::TextureId sampled{5}, other{6};
+  const std::byte red[4]{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+  const std::byte green[4]{std::byte{0}, std::byte{255}, std::byte{0}, std::byte{255}};
+  f.renderer->createTexture(sampled, {1, 1, wb::PixelFormat::RGBA8}, red);
+  f.renderer->createTexture(other, {1, 1, wb::PixelFormat::RGBA8}, red);
+  wb::DrawList dl;
+  {
+    wb::Painter p(dl, 1, viewport(1));
+    p.beginLayer(wb::Effects{.isolate = true}, {32, 32, 64, 64}, 3);
+    p.image(sampled, {32, 32, 64, 64}, {0, 0, 1, 1});
+    p.endLayer();
+    p.image(other, {0, 0, 16, 16}, {0, 0, 1, 1});  // the window samples it, the layer does not
+  }
+  CHECK(f.px(render(f, dl), 64, 64) == Px{255, 0, 0, 255});
+  const Stats before = f.renderer->stats();
+  CHECK(before.layerPasses == 1);
+  f.renderer->updateTexture(other, 0, 0, 1, 1, green);
+  const Image img = render(f, dl);
+  CHECK(f.px(img, 8, 8) == Px{0, 255, 0, 255});
+  CHECK(f.px(img, 64, 64) == Px{255, 0, 0, 255});
+  const Stats after = f.renderer->stats();
+  CHECK(after.layerPasses - before.layerPasses == 0);
+  CHECK(after.layerCacheHits == before.layerCacheHits + 1);
+}
+
+namespace {
+
+// A kSize x kSize texture usable as a colour target and sampled as an external, cleared to `c`.
+SDL_GPUTexture* clearedTexture(GpuFixture& f, SDL_FColor c) {
+  SDL_GPUTexture* t = makeSceneTexture(f);
+  SDL_GPUCommandBuffer* cmd = f.acquire();
+  SDL_GPUColorTargetInfo color{};
+  color.texture = t;
+  color.clear_color = c;
+  color.load_op = SDL_GPU_LOADOP_CLEAR;
+  color.store_op = SDL_GPU_STOREOP_STORE;
+  SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &color, 1, nullptr));
+  f.wait(f.submit(cmd));
+  return t;
+}
+
+}  // namespace
+
+TEST_CASE("rebinding an external every frame re-renders only the layers that sample it") {
+  GpuFixture f;
+  SDL_GPUTexture* a = clearedTexture(f, {1, 0, 0, 1});
+  SDL_GPUTexture* b = clearedTexture(f, {0, 0, 1, 1});
+  const wb::TextureId external{5}, plain{6};
+  const std::byte green[4]{std::byte{0}, std::byte{255}, std::byte{0}, std::byte{255}};
+  f.renderer->createTexture(plain, {1, 1, wb::PixelFormat::RGBA8}, green);
+  wb::DrawList dl;
+  {
+    wb::Painter p(dl, 1, viewport(1));
+    p.beginLayer(wb::Effects{.isolate = true}, {8, 8, 40, 40}, 3);  // samples the external
+    p.image(external, {8, 8, 40, 40}, {0, 0, 1, 1});
+    p.endLayer();
+    p.beginLayer(wb::Effects{.isolate = true}, {64, 8, 40, 40}, 4);  // samples the plain texture
+    p.image(plain, {64, 8, 40, 40}, {0, 0, 1, 1});
+    p.endLayer();
+    p.beginLayer(wb::Effects{.isolate = true}, {8, 64, 40, 40}, 5);  // samples nothing
+    p.fillRect({8, 64, 40, 40}, {200, 100, 50, 255});
+    p.endLayer();
+  }
+  f.renderer->setExternalTexture(external, a);
+  render(f, dl);
+  const Stats warm = f.renderer->stats();
+  CHECK(warm.layerPasses == 3);
+  for (int frame = 0; frame < 6; ++frame) {
+    f.renderer->setExternalTexture(external, frame % 2 == 0 ? b : a);
+    const Stats before = f.renderer->stats();
+    const Image img = render(f, dl);
+    CHECK(f.px(img, 28, 28) == (frame % 2 == 0 ? Px{0, 0, 255, 255} : Px{255, 0, 0, 255}));
+    CHECK(f.px(img, 84, 28) == Px{0, 255, 0, 255});
+    CHECK(f.px(img, 28, 84) == Px{200, 100, 50, 255});
+    const Stats after = f.renderer->stats();
+    CHECK(after.layerPasses == before.layerPasses + 1);
+    CHECK(after.layerCacheHits == before.layerCacheHits + 2);
+  }
+  f.renderer->setExternalTexture(external, nullptr);
+  SDL_WaitForGPUIdle(f.device);
+  SDL_ReleaseGPUTexture(f.device, a);
+  SDL_ReleaseGPUTexture(f.device, b);
+}
+
+TEST_CASE("no sampler or pipeline is created after setup") {
+  GpuFixture f;
+  const Stats setup = f.renderer->stats();
+  CHECK(setup.samplersCreated == 2);  // linear and nearest, with the renderer
+  const wb::TextureId tex{5};
+  const std::byte px4[16]{std::byte{255}, std::byte{0},   std::byte{0},   std::byte{255},
+                          std::byte{0},   std::byte{255}, std::byte{0},   std::byte{255},
+                          std::byte{0},   std::byte{0},   std::byte{255}, std::byte{255},
+                          std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
+  f.renderer->createTexture(tex, {2, 2, wb::PixelFormat::RGBA8}, px4);
+  std::uint64_t pipelines = 0;
+  for (int frame = 0; frame < 60; ++frame) {
+    // Filters mix within a frame and from frame to frame, in and out of a layer.
+    wb::DrawList dl;
+    {
+      wb::Painter p(dl, 1, viewport(1));
+      const auto first = frame % 2 == 0 ? wb::TextureFilter::Nearest : wb::TextureFilter::Linear;
+      const auto second = frame % 3 == 0 ? wb::TextureFilter::Nearest : wb::TextureFilter::Linear;
+      p.image(tex, {0, 0, 40, 40}, {0, 0, 1, 1}, kWhite, first);
+      p.image(tex, {40, 0, 40, 40}, {0, 0, 1, 1}, kWhite, second);
+      p.beginLayer(wb::Effects{.isolate = true}, {0, 64, 64, 64}, 3);
+      p.image(tex, {0, 64, 64, 64}, {0, 0, 1, 1}, kWhite, second);
+      p.image(tex, {16, 80, 32, 32}, {0, 0, 1, 1}, kWhite, first);
+      p.endLayer();
+    }
+    render(f, dl);
+    if (frame == 0) pipelines = f.renderer->stats().pipelinesCreated;
+  }
+  CHECK(pipelines > 0);
+  CHECK(f.renderer->stats().pipelinesCreated == pipelines);
+  CHECK(f.renderer->stats().samplersCreated == 2);
+  CHECK(f.gpuWarnings == 0);
+}
+
 TEST_CASE("a moved layer re-renders") {
   GpuFixture f;
   const auto at = [](float x, bool layered) {

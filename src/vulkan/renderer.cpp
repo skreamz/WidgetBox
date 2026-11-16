@@ -68,7 +68,10 @@ void RendererState::releaseObjects() {
     for (Slot& slot : slots) destroySlot(slot);
     releaseEffects();
     for (auto& [id, texture] : textures) destroyTexture(texture);
-    for (auto& [id, external] : externals) freeSet(external.set);
+    for (auto& [id, external] : externals) {
+      freeSet(external.set);
+      freeSet(external.nearestSet);
+    }
     for (CachedFramebuffer& fb : framebuffers) dfn.vkDestroyFramebuffer(d, fb.framebuffer, allocator());
     destroyTexture(fallbackWhite);
     for (Target& target : targets) destroyTarget(target);
@@ -78,6 +81,7 @@ void RendererState::releaseObjects() {
       if (p) dfn.vkDestroyPipeline(d, p, allocator());
     if (effectRenderPass) dfn.vkDestroyRenderPass(d, effectRenderPass, allocator());
     if (sampler) dfn.vkDestroySampler(d, sampler, allocator());
+    if (nearestSampler) dfn.vkDestroySampler(d, nearestSampler, allocator());
     for (VkPipelineLayout layout : {pipelineLayout, layerPipelineLayout})
       if (layout) dfn.vkDestroyPipelineLayout(d, layout, allocator());
     for (VkDescriptorSetLayout layout :
@@ -93,12 +97,13 @@ void RendererState::releaseObjects() {
   lastSlot = UINT32_MAX;
   textures.clear();
   externals.clear();
+  textureGenerations = {};  // the layer cache is gone with them
   // Keyed on the targets' own render passes, which are gone with them.
   framebuffers.clear();
   fallbackWhite = {};
   fallbackUploaded = false;
   pools.clear();
-  sampler = VK_NULL_HANDLE;
+  sampler = nearestSampler = VK_NULL_HANDLE;
   pipelineLayout = layerPipelineLayout = VK_NULL_HANDLE;
   emptyLayout = vertexUniformLayout = textureLayout = fragmentUniformLayout = layerTextureLayout = VK_NULL_HANDLE;
   vertexShader = fragmentShader = layerShader = blurShader = VK_NULL_HANDLE;
@@ -449,7 +454,7 @@ void Renderer::Impl::recordDraws(VkCommandBuffer cmd, const detail::Target& targ
                            {static_cast<std::uint32_t>(d.scissor.w), static_cast<std::uint32_t>(d.scissor.h)}};
     f.vkCmdSetScissor(cmd, 0, 1, &scissor);
     // planDraws names an unregistered texture only for kWhiteTexture.
-    const VkDescriptorSet texture = s.textureSet(d.texture);
+    const VkDescriptorSet texture = s.textureSet(d.texture, d.filter);
     const VkDescriptorSet sets[2]{texture ? texture : s.fallbackWhite.set.set, u.fragmentSet.set};
     const auto fragmentOffset = static_cast<std::uint32_t>(u.offset + staged.uniformStride * (k + 1));
     f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 2, 2, sets, 1, &fragmentOffset);
