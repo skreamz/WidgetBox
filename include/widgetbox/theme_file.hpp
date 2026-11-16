@@ -38,10 +38,13 @@ struct ThemeDiagnostic {
 // Reads a whole file; nullopt when it cannot be read.
 using FileReader = std::function<std::optional<std::string>(const std::string& path)>;
 
-// A theme image, already uploaded: the texture and its size in pixels.
+// A theme image, already uploaded: the texture, its size in pixels and its density (texture
+// pixels per layout unit; ThemeFile gives an SVG rasterised at ThemeParseOptions::imageScale that
+// scale). A density written in the theme (image("a.png", 2x)) multiplies this one.
 struct ResolvedImage {
     TextureId texture{TextureId::Invalid};
     Size textureSize{};
+    float density = 1;
 };
 // Turns a theme image path (already joined to the theme file's directory) into a texture;
 // nullopt when the image cannot be loaded.
@@ -69,6 +72,20 @@ struct ThemeParseOptions {
     // Context::shaderByName). ShaderId::Invalid, or no resolver, gives the Warning
     // "unknown shader '<name>'" and the property is ignored.
     std::function<ShaderId(std::string_view name)> resolveShader{};
+    // Resolves a texture("name") to an interned TextureName and whether it resolved now
+    // (ThemeFile passes Context::resolveTextureName, so every parse asks the host again). Called
+    // once per distinct name per parse. Unset: a texture() is the Error "texture() needs a
+    // texture resolver (none was given)". An unresolved name (false) is the Warning "unknown
+    // texture '<name>'" and the skin is kept: it draws nothing until the name resolves (a
+    // Context::refreshTextureName, or a resolver set later), with no theme reload. A
+    // TextureName::Invalid result (Context::resolveTextureName called from inside the Context's
+    // own resolver returns {Invalid, false}) is that Warning too, and the kept skin names nothing
+    // until the next parse. A throw is the Error "texture resolver threw: <what()>".
+    std::function<std::pair<TextureName, bool>(std::string_view name)> resolveTextureName{};
+    // The scale image-set() chooses for: the smallest density at or above it, else the largest.
+    // A value that is not a positive finite number counts as 1. ThemeFile passes
+    // Context::largestWindowScale().
+    float imageScale = 1;
     // Confines the files a theme names. When set, an @import, image() or @font path that,
     // joined and normalised (joinThemePath), is not inside this directory is the Error
     // "'<path>' is outside the theme root '<root>'" and is neither read nor resolved. The test
@@ -93,6 +110,8 @@ struct ThemeParseResult {
     // file), imports and images, including the ones that could not be read.
     std::vector<std::string> files;
     std::vector<ThemeFontRef> fonts;
+    // Whether an image-set() chose by imageScale (so a parse at another scale may differ).
+    bool scaleDependent = false;
     // True when no diagnostic is an Error (Warnings are allowed).
     bool ok() const;
 };
@@ -185,8 +204,21 @@ struct ThemeFileOptions {
 // Font diagnostics are located at the @font's path in the theme file (ThemeFontRef::file, line
 // and column) and name the font file in the message.
 //
-// Textures: ThemeFile owns the textures its skins use (images rasterised at 1 px per layout
-// unit). A failed parse destroys the ones it created. A successful reload keeps the replaced
+// Scale: every parse uses imageScale = ctx.largestWindowScale() (image-set() chooses by it) and
+// rasterises SVG images at that scale, with ResolvedImage::density = that scale, so they draw
+// texel-exact at it (PNG and JPEG, and every image from options.imageLoader, have density 1).
+// When Context::windowScalesChanged is emitted (inside update(), before styles) and the last
+// applied parse used an SVG or an image-set at another scale, the ThemeFile parses again: a
+// reload with the retire rule below and `reloaded` emitted, so the same update paints crisp.
+//
+// Texture names: each parse resolves its texture() names through Context::resolveTextureName,
+// once per name, so a reload asks the host's resolver again. Without a Context resolver every
+// texture() is the Warning "unknown texture '<name>'"; the skin is kept and draws once a resolver
+// set later resolves the name (setTextureResolver marks every name pending). A resolver that
+// throws is the Error "texture resolver threw: <what()>" (the theme is not applied).
+//
+// Textures: ThemeFile owns the textures its skins use. A failed parse destroys the ones it
+// created. A successful reload keeps the replaced
 // textures until the next Context::update() (a zero-delay timer destroys them there), which
 // also re-resolves every widget before anything paints again, so no frame, painted or prepared,
 // draws a destroyed texture. The destructor destroys every texture it owns.
@@ -253,6 +285,10 @@ private:
     std::vector<ImageAsset> retired_;
     TimerId pollTimer_ = TimerId::Invalid;
     TimerId retireTimer_ = TimerId::Invalid;
+    // The last applied parse rasterised an SVG or chose from an image-set, at parsedScale_.
+    bool scaleDependent_ = false;
+    float parsedScale_ = 1;
+    ScopedConnection scaleConnection_;
     // Set false by the destructor: a callback that destroyed this ThemeFile is detected.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

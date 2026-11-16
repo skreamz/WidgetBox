@@ -10,6 +10,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1002,6 +1003,178 @@ TEST_CASE("a reload after device loss is uploaded with every texture on resume")
         CHECK(drawnTexturesLive(rr));
     }
     CHECK(rr.textures.size() == wb::test::registeredTextures(ctx));
+    ctx.setTheme(nullptr);
+    ctx.setRenderer(nullptr);
+}
+
+// ---- Layer 3d: skins in theme files.
+
+TEST_CASE("SVG skins rasterise at the largest window scale and re-rasterise when it changes") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    files["plain.wbtheme"] = kRadius4;
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        wb::ThemeFile plain(ctx, "plain.wbtheme", optionsFor(files));
+        REQUIRE(f.ok());
+        int reloads = 0, plainReloads = 0;
+        f.reloaded.connect([&] { ++reloads; });
+        plain.reloaded.connect([&] { ++plainReloads; });
+        auto skin = f.theme()->resolve("Button", "", 0).skin;
+        REQUIRE(skin);
+        const wb::TextureId first = skin->texture;
+        CHECK(skin->textureSize == wb::Size{4, 4});
+        CHECK(skin->density == 1);
+        CHECK(skin->slice == wb::Insets::all(1));
+
+        w.setDpiScale(2);
+        ctx.update(0);
+        CHECK(reloads == 1);
+        CHECK(plainReloads == 0);  // no SVG and no image-set: nothing to re-rasterise
+        skin = f.theme()->resolve("Button", "", 0).skin;
+        REQUIRE(skin);
+        CHECK(skin->texture != first);
+        CHECK(skin->textureSize == wb::Size{8, 8});
+        CHECK(skin->density == 2);
+        CHECK(skin->slice == wb::Insets::all(2));  // still 1 layout unit
+        CHECK(rr.textures.at(skin->texture).desc.width == 8);
+        // The replaced texture follows the usual retire rule.
+        CHECK(rr.textures.contains(first));
+        ctx.update(0);
+        CHECK_FALSE(rr.textures.contains(first));
+        CHECK(reloads == 1);
+
+        // The same scale again (a change that came back) parses nothing.
+        w.setDpiScale(3);
+        w.setDpiScale(2);
+        ctx.update(0);
+        CHECK(reloads == 1);
+    }
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a ThemeFile reload asks the resolver again for every texture name it uses") {
+    wb::Context ctx;
+    std::map<std::string, int> calls;
+    ctx.setTextureResolver([&](std::string_view n) -> std::optional<wb::TextureRef> {
+        ++calls[std::string(n)];
+        if (n == "gone") return std::nullopt;
+        return wb::TextureRef{wb::TextureId{77}, {32, 32}, {}, 1};
+    });
+    Files files;
+    files["theme.wbtheme"] =
+        "@base dark;\nButton { skin: texture(\"ui/a\"); mark: texture(\"ui/a\") }\n"
+        "Checkbox::indicator { mark: texture(\"ui/b\") }\nLabel { skin: texture(\"gone\") }";
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    CHECK(f.ok());
+    // An unknown name is a Warning and keeps the skin.
+    REQUIRE(f.diagnostics().size() == 1);
+    CHECK(f.diagnostics()[0].severity == wb::ThemeDiagnostic::Severity::Warning);
+    CHECK(f.diagnostics()[0].message == "unknown texture 'gone'");
+    CHECK(calls == std::map<std::string, int>{{"gone", 1}, {"ui/a", 1}, {"ui/b", 1}});
+    const auto skin = f.theme()->resolve("Button", "", 0).skin;
+    REQUIRE(skin);
+    CHECK(skin->name == ctx.textureName("ui/a"));
+    CHECK(ctx.lookupTexture(skin->name));
+    CHECK(f.theme()->resolve("Label", "", 0).skin);
+
+    CHECK(f.reload());
+    CHECK(calls == std::map<std::string, int>{{"gone", 2}, {"ui/a", 2}, {"ui/b", 2}});
+    // Resolved during the parse: the next update asks nothing more.
+    ctx.update(0);
+    CHECK(calls == std::map<std::string, int>{{"gone", 2}, {"ui/a", 2}, {"ui/b", 2}});
+}
+
+TEST_CASE("a texture resolver that throws during a ThemeFile parse is an Error") {
+    wb::Context ctx;
+    ctx.setTextureResolver([](std::string_view) -> std::optional<wb::TextureRef> {
+        throw std::runtime_error("atlas gone");
+    });
+    Files files;
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: texture(\"ui/a\") }";
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    CHECK_FALSE(f.ok());
+    bool found = false;
+    for (const auto& d : f.diagnostics())
+        found = found || (d.severity == wb::ThemeDiagnostic::Severity::Error &&
+                          d.message == "texture resolver threw: atlas gone");
+    CHECK(found);
+}
+
+TEST_CASE("a hot reload changes a widget's mark on the next frame") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["tick.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nCheckbox::indicator { mark: image(\"tick.svg\"); }";
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        REQUIRE(f.ok());
+        ctx.setTheme(f.theme());
+        w.root().add<wb::Checkbox>("x").setChecked(true);
+        ctx.update(0);
+        ctx.render();
+        const wb::TextureId first = f.theme()->resolve("Checkbox", "", 0, "indicator").mark->texture;
+        CHECK(drawsTexture(rr, first));
+
+        files["tick.svg"] = svg("#00ff00");
+        CHECK_FALSE(f.poll());
+        CHECK(f.poll());
+        const wb::TextureId second = f.theme()->resolve("Checkbox", "", 0, "indicator").mark->texture;
+        CHECK(second != first);
+        ctx.update(0);
+        ctx.render();
+        CHECK(drawsTexture(rr, second));
+        CHECK_FALSE(drawsTexture(rr, first));
+        CHECK(drawnTexturesLive(rr));
+    }
+    ctx.setTheme(nullptr);
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a reload between prepareFrame and render draws the prepared frame and destroys nothing it uses") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["tick.svg"] = svg("#ff0000");
+    files["box.svg"] = svg("#0000ff");
+    files["theme.wbtheme"] =
+        "@base dark;\nCheckbox::indicator { skin: image(\"box.svg\"); mark: image(\"tick.svg\"); }";
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+        REQUIRE(f.ok());
+        ctx.setTheme(f.theme());
+        w.root().add<wb::Checkbox>("x").setChecked(true);
+        ctx.update(0);
+        const wb::Style before = f.theme()->resolve("Checkbox", "", 0, "indicator");
+        const int destroys = rr.destroyCalls;
+
+        ctx.prepareFrame();
+        files["tick.svg"] = svg("#00ff00");
+        files["box.svg"] = svg("#00ffff");
+        CHECK(f.reload());
+        ctx.render();
+        CHECK(drawsTexture(rr, before.mark->texture));
+        CHECK(drawsTexture(rr, before.skin->texture));
+        CHECK(drawnTexturesLive(rr));
+        CHECK(rr.destroyCalls == destroys);
+
+        // The next update re-resolves the widget, then the old textures go.
+        ctx.update(0);
+        ctx.render();
+        CHECK(rr.destroyCalls == destroys + 2);
+        CHECK(drawnTexturesLive(rr));
+        CHECK_FALSE(drawsTexture(rr, before.mark->texture));
+    }
     ctx.setTheme(nullptr);
     ctx.setRenderer(nullptr);
 }

@@ -59,6 +59,14 @@ std::optional<std::string> readCaught(const FileReader& read, const std::string&
     }
 }
 
+// Whether decodeImage reads these bytes as SVG: the first byte after an optional UTF-8 byte order
+// mark and white space is '<' (image.hpp).
+bool looksLikeSvg(std::string_view bytes) {
+    std::size_t i = bytes.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+    while (i < bytes.size() && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) ++i;
+    return i < bytes.size() && bytes[i] == '<';
+}
+
 // A problem with a whole file: no line or column.
 ThemeDiagnostic fileDiagnostic(ThemeDiagnostic::Severity severity, const std::string& file, std::string message) {
     return {severity, file, 0, 0, std::move(message)};
@@ -164,6 +172,10 @@ ThemeFile::ThemeFile(Context& ctx, std::string path, ThemeFileOptions options)
     }
     if (!(options_.pollSeconds > 0) || !std::isfinite(options_.pollSeconds)) options_.pollSeconds = kDefaultPollSeconds;
     parse({}, true);
+    // Re-rasterises at a new largest window scale (emitted inside update(), before styles).
+    scaleConnection_ = ctx_.windowScalesChanged.connect([this] {
+        if (scaleDependent_ && ctx_.largestWindowScale() != parsedScale_) reload();
+    });
     // After the parse: if it throws, no timer captures this half-built object.
     if (options_.watch) armPoll();
 }
@@ -234,23 +246,33 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
 
     std::vector<ImageAsset> created;
     ThemeParseResult result;
+    const float scale = ctx_.largestWindowScale();
+    bool usedSvg = false;
     if (const std::optional<std::string>& root = read(path_)) {
         ThemeParseOptions po;
         po.path = path_;
         po.root = options_.root;
         po.read = [&](const std::string& p) { return read(p); };
         po.resolveShader = [this](std::string_view name) { return ctx_.shaderByName(name); };
+        // Asked once per name per parse, so a reload asks the host again. Context's own resolver
+        // throwing reaches the parser, which reports it.
+        po.resolveTextureName = [this](std::string_view name) { return ctx_.resolveTextureName(name); };
+        po.imageScale = scale;
         po.resolveImage = [&](const std::string& p) -> std::optional<ResolvedImage> {
             // Read (and so hashed and watched) even when a host loader decodes it.
             const std::optional<std::string>& bytes = read(p);
             try {
                 std::optional<DecodedImage> img;
+                // An SVG is rasterised at the parse's scale, so it draws at its own density.
+                const bool isSvg = !options_.imageLoader && bytes && looksLikeSvg(*bytes);
+                const float density = isSvg ? scale : 1.f;
                 if (options_.imageLoader) img = options_.imageLoader(p);
-                else if (bytes) img = decodeImage(asBytes(*bytes));
+                else if (bytes) img = decodeImage(asBytes(*bytes), density);
                 if (!img) return std::nullopt;
-                ImageAsset asset(ctx_, *img);
+                usedSvg = usedSvg || isSvg;
+                ImageAsset asset(ctx_, *img, density);
                 if (!asset) return std::nullopt;
-                const ResolvedImage resolved{asset.texture(), asset.pixelSize()};
+                const ResolvedImage resolved{asset.texture(), asset.pixelSize(), density};
                 created.push_back(std::move(asset));
                 return resolved;
             } catch (...) {
@@ -327,6 +349,8 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
     // Every member is updated before any user callback runs.
     if (applied) {
         theme_->assign(*result.theme);
+        scaleDependent_ = usedSvg || result.scaleDependent;
+        parsedScale_ = scale;
         retire(std::exchange(textures_, std::move(created)));
         lastGood_.clear();
         for (const auto& entry : hashes) lastGood_.push_back(entry.first);

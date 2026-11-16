@@ -262,7 +262,10 @@ An unknown state (`Button:hovered`) is an error. Specificity and ties are sectio
 | `on-appear`, `on-disappear`, `on-enter`, `on-leave` | an animation defined earlier, or `none` (clears one a less specific rule set) | triggers.appear / disappear / enter / leave (`onAppear` / `onDisappear` / `onEnter` / `onLeave`) |
 | `padding` | 1, 2 or 4 numbers in CSS order (top right bottom left; 2 numbers are vertical then horizontal) | padding (`Insets`) |
 | `shadow` | `none`, `x y blur colour`, or a shadow token | shadow / clearShadow |
-| `skin` | `none`, or `nine-slice(image("path"[, x, y, w, h]), slices)` with 1, 2 or 4 slice numbers in CSS order | skin / clearSkin (`region` from x y w h) |
+| `skin`, `mark`, `focus-ring-skin` | `none`, an image (section 7), or `nine-slice(<image>, slices)` with 1, 2 or 4 slice numbers in CSS order | skin / mark / focusRingSkin, and clearSkin / clearMark / clearFocusRingSkin (`region` from x y w h) |
+| `skin-tint`, `mark-tint` | a colour, or `none` (white: no tint) | skinTint / markTint |
+| `skin-fit` | `stretch`, `reveal`, or `none` (stretch) | skinFit |
+| `image-rendering` | `smooth`, `pixelated` (nearest sampling), or `none` (smooth) | imageFilter |
 | `font-family` | string | fontFamily |
 | `focus-ring` | `none`, or `width offset colour` | focusRing (`none` is a transparent colour) |
 | `glow`, `outline`, `shadow-shape`, `tint`, `desaturate`, `dissolve`, `shine`, `wobble`, `ripple`, `pulse`, `backdrop-blur`, `shader`, `isolate`, `effects` | Layer 3c effects: see the [effects guide](effects.md), section 2, for each one's values. Every slot property also takes `none`; `effects: none` clears them all | effects (`StylePatch::spread`, `colorEffect`, `deform`, `backdrop`, `shader`, `isolate`; `clearSpread` .. `clearShader`, `clearEffects`) |
@@ -315,6 +318,8 @@ Button:hover { on-enter: wiggle; on-leave: settle; transition-ease: out-cubic }
 | `x-<name>` | number: the host property `<name>` (`Widget::setAnimatableProperty`) |
 | `effect-amount`, `spread-radius`, `spread-strength`, `deform-amplitude`, `deform-phase`, `backdrop-radius`, `shader-param-<n>` (n 0 to 15) | numbers (`effect-amount` also a percent): the effect fields of the widget's set slots ([effects](effects.md), section 3) |
 | `effect-color` | an absolute colour: the colour effect's `color` |
+| `skin-tint` | an absolute colour: the widget's own `skinTint` (`SkinTint`) |
+| `skin-frame` | number: the frame of the widget's own sprite sheet, floored and clamped (`SkinFrame`) |
 | `ease` | that keyframe's easing |
 
 Transforms, opacity, the style values and the effect values never relayout ([animation](animation.md), sections 1 and 7). An effect value replaces its field (it is absolute, not an offset) and applies only while that slot is set.
@@ -354,9 +359,17 @@ Panel { skin: nine-slice(image("panel.png"), 1 2 3 4) }
 Panel.plain { skin: none }
 ```
 
-`image("path")` names a PNG, JPEG or SVG file, resolved against the directory of the theme file that contains it. `image("path", x, y, w, h)` uses a sub-rectangle of the image in texture pixels (an atlas entry): the `region`. The slices are the border sizes in layout units, in CSS order (`1 2 3 4` is top 1, right 2, bottom 3, left 4). `skin: none` removes a skin from a more general rule.
+`image("path")` names a PNG, JPEG or SVG file, resolved against the directory of the theme file that contains it. `image("path", x, y, w, h)` uses a sub-rectangle of the image in texture pixels (an atlas entry): the `region`. The slices are the border sizes in layout units, in CSS order (`1 2 3 4` is top 1, right 2, bottom 3, left 4). `skin: none` removes a skin from a more general rule. `skin`, `mark` and `focus-ring-skin` take the same values; a bare image is a nine-slice with no slices.
 
-`decodeImage(bytes, svgScale)` decodes PNG, JPEG and SVG to straight-alpha sRGB RGBA8. An input is SVG when its first byte after an optional UTF-8 byte order mark and white space is `<` (with or without an XML declaration, comment or DOCTYPE); anything else is PNG or JPEG. Inside a theme file, SVGs are rasterised at **1 pixel per layout unit**; re-rasterising for the display scale is not done (Layer 3, with SDF text). For a sharper SVG, load it yourself with `loadImage(ctx, bytes, svgScale)`, whose `ImageAsset::size()` is in layout units, as the theme switcher does for its logo (`wb::sdl3::readFile` is declared in `<widgetbox/sdl3.hpp>`):
+The image values (Layer 3d):
+
+- `image("path"[, x, y, w, h][, <d>x])` and `texture("name"[, x, y, w, h][, <d>x])`. A density `2x` is texture pixels per layout unit; the slices are multiplied by it into texture pixels, so `nine-slice(image("a.png", 2x), 8)` has 16-pixel corners drawn 8 units wide. The number unit `x` is allowed only there and in `image-set()`; anywhere else it is the Error "a density (2x) is only allowed in image(), texture() and image-set()".
+- `texture("name")` names a texture the host resolves (`ThemeParseOptions::resolveTextureName`; ThemeFile uses `Context::resolveTextureName`, once per name per parse). Its region is relative to the resolved region, and its density multiplies the resolved one. An unknown name is the Warning "unknown texture '<name>'" and the skin is kept: it draws nothing until the name resolves, without a theme reload. Without a resolver option, `texture()` is an Error.
+- `image-set(image(..., 1x), image(..., 2x), ...)` loads only the entry with the smallest density at or above `ThemeParseOptions::imageScale` (ThemeFile: `Context::largestWindowScale()`), else the largest. An entry without a density is 1x.
+- `frames(<image>, count, fps[, columns[, gap]][, loop | once])`: a sprite sheet whose first frame is the image's region. The count is a whole number from 1 to 1024; columns (0 means one row) and the gap are whole numbers, clamped to 0 to 1024 and 0 to 4096. A fraction is the Error "expected an integer".
+- `nine-slice`, `image`, `image-set`, `texture` and `frames` in any other property are the Error "<name>() is only allowed in skin, mark and focus-ring-skin values".
+
+`decodeImage(bytes, svgScale)` decodes PNG, JPEG and SVG to straight-alpha sRGB RGBA8. An input is SVG when its first byte after an optional UTF-8 byte order mark and white space is `<` (with or without an XML declaration, comment or DOCTYPE); anything else is PNG or JPEG. Inside a ThemeFile, SVGs are rasterised at `Context::largestWindowScale()` with that density, and parsed again (a reload) when that scale changes; `parseTheme` alone takes whatever its `resolveImage` returns. Outside a theme, load an SVG yourself with `loadImage(ctx, bytes, svgScale)`, whose `ImageAsset::size()` is in layout units, as the theme switcher does for its logo (`wb::sdl3::readFile` is declared in `<widgetbox/sdl3.hpp>`):
 
 ```cpp
 if (std::optional<std::string> svg = wb::sdl3::readFile(dir + "/logo.svg"))
