@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" viewBox="0 0 48 24">
+  <!-- The skin gallery's SVG badge: a rounded pill, rasterised by the ThemeFile at the window's
+       scale (Context::largestWindowScale), so its curves stay sharp at every scale. -->
+  <defs>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7FD6FF"/>
+      <stop offset="1" stop-color="#2F6FD8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="47" height="23" rx="11.5" fill="#1B2440"/>
+  <rect x="2" y="2" width="44" height="20" rx="10" fill="url(#face)"/>
+  <rect x="7" y="4" width="34" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.35"/>
+</svg>

@@ -30,16 +30,28 @@
 // "effect-glow fail ..." (once). Headless (no renderer) it logs "effect-glow skipped (headless)".
 // Only the Android script requires "effect-glow ok"; the desktop ctest runs headless.
 //
+// Skins (3d): after the effect boxes a checked Checkbox styled by an in-memory theme (parseTheme,
+// scoped to the checkbox with Widget::setTheme): its indicator has a looping 4-frame
+// frames(texture("probe/sheet", ...)) skin and a texture("probe/tick") mark, both named through an
+// app-side TextureResolver over textures the app generates. The glow probe's readback also reads
+// the pixel at the indicator's centre (the borrowing renderer gets the two textures under the same
+// ids) and compares it with the tick's centre texel: "skin-mark ok pixel=<r>,<g>,<b>,<a>" within 2
+// per channel, otherwise "skin-mark fail ..." (once). Headless it checks that the draw data draws
+// the tick texture: "skin-mark skipped (headless, drawn)" (the desktop ctest requires it).
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -58,9 +70,11 @@
 #include <widgetbox/number_field.hpp>
 #include <widgetbox/painter.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/skin.hpp>
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
+#include <widgetbox/theme_file.hpp>
 #include <widgetbox/widgets.hpp>
 #if WB_HAVE_CODE
 #include <widgetbox/code.hpp>
@@ -163,20 +177,37 @@ private:
     wb::Color color_;
 };
 
+// A texture the readback's renderer gets under the same id as on the App's renderer.
+struct ProbeTexture {
+    wb::TextureId id;
+    wb::TextureDesc desc;
+    std::span<const std::byte> pixels;
+};
+struct ProbePoint {
+    Uint32 x = 0, y = 0;
+};
+constexpr std::size_t kMaxProbePoints = 2;
+
 // Draws `frame` into a cleared (opaque black) R8G8B8A8 texture on `device` with a borrowing
-// renderer of its own and reads back the pixel at (x, y). Textures the Context made on the App's
-// renderer (glyphs) are unknown to this renderer and skipped; plain fills and layers draw. Throws
+// renderer of its own and reads back the pixels at `points` (at most kMaxProbePoints). The
+// renderer knows the Context's built-in white and `textures`; other textures the Context made on
+// the App's renderer (glyphs) are unknown to it and skipped; plain fills and layers draw. Throws
 // on an SDL failure.
-std::array<std::uint8_t, 4> readBack(SDL_GPUDevice* device, const wb::FrameOutput& frame, Uint32 x, Uint32 y) {
+std::vector<std::array<std::uint8_t, 4>> readBack(SDL_GPUDevice* device, const wb::FrameOutput& frame,
+                                                  std::span<const ProbeTexture> textures,
+                                                  std::span<const ProbePoint> points) {
     auto fail = [](const char* what) { throw std::runtime_error(std::string(what) + ": " + SDL_GetError()); };
+    if (points.empty() || points.size() > kMaxProbePoints) throw std::runtime_error("readBack: bad point count");
     std::unique_ptr<wb::sdl3::Renderer> r = wb::sdl3::Renderer::createBorrowing(device);
     if (!r) fail("createBorrowing");
     const std::byte white[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
     r->createTexture(wb::TextureId{1}, {1, 1, wb::PixelFormat::RGBA8}, white);  // the Context's built-in white
+    for (const ProbeTexture& t : textures) r->createTexture(t.id, t.desc, t.pixels);
     r->prepareFrame({&frame, 1});  // the layer textures, before the command buffer is open
     const auto w = static_cast<Uint32>(std::lround(frame.pixelSize.w));
     const auto h = static_cast<Uint32>(std::lround(frame.pixelSize.h));
-    if (x >= w || y >= h) throw std::runtime_error("the probe point is outside the window");
+    for (const ProbePoint& pt : points)
+        if (pt.x >= w || pt.y >= h) throw std::runtime_error("a probe point is outside the window");
     SDL_GPUTextureCreateInfo ti{};
     ti.type = SDL_GPU_TEXTURETYPE_2D;
     ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -189,9 +220,9 @@ std::array<std::uint8_t, 4> readBack(SDL_GPUDevice* device, const wb::FrameOutpu
     if (!target) fail("SDL_CreateGPUTexture");
     SDL_GPUTransferBufferCreateInfo bi{};
     bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-    bi.size = 4;
+    bi.size = static_cast<Uint32>(4 * points.size());
     SDL_GPUTransferBuffer* buffer = SDL_CreateGPUTransferBuffer(device, &bi);
-    std::array<std::uint8_t, 4> px{};
+    std::vector<std::array<std::uint8_t, 4>> px(points.size());
     bool ok = buffer != nullptr;
     SDL_GPUCommandBuffer* cmd = ok ? SDL_AcquireGPUCommandBuffer(device) : nullptr;
     ok = ok && cmd;
@@ -200,16 +231,19 @@ std::array<std::uint8_t, 4> readBack(SDL_GPUDevice* device, const wb::FrameOutpu
         r->setTarget(frame.window, {target, ti.format, w, h, true, SDL_FColor{0, 0, 0, 1}});
         r->render({&frame, 1});
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
-        SDL_GPUTextureRegion src{};
-        src.texture = target;
-        src.x = x;
-        src.y = y;
-        src.w = 1;
-        src.h = 1;
-        src.d = 1;
-        SDL_GPUTextureTransferInfo dst{};
-        dst.transfer_buffer = buffer;
-        SDL_DownloadFromGPUTexture(copy, &src, &dst);
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            SDL_GPUTextureRegion src{};
+            src.texture = target;
+            src.x = points[i].x;
+            src.y = points[i].y;
+            src.w = 1;
+            src.h = 1;
+            src.d = 1;
+            SDL_GPUTextureTransferInfo dst{};
+            dst.transfer_buffer = buffer;
+            dst.offset = static_cast<Uint32>(4 * i);
+            SDL_DownloadFromGPUTexture(copy, &src, &dst);
+        }
         SDL_EndGPUCopyPass(copy);
         SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
         ok = fence && SDL_WaitForGPUFences(device, true, &fence, 1);
@@ -218,7 +252,8 @@ std::array<std::uint8_t, 4> readBack(SDL_GPUDevice* device, const wb::FrameOutpu
         ok = mapped != nullptr;
         if (ok) {
             const auto* b = static_cast<const std::uint8_t*>(mapped);
-            px = {b[0], b[1], b[2], b[3]};
+            for (std::size_t i = 0; i < points.size(); ++i)
+                px[i] = {b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]};
             SDL_UnmapGPUTransferBuffer(device, buffer);
         }
     }
@@ -226,7 +261,7 @@ std::array<std::uint8_t, 4> readBack(SDL_GPUDevice* device, const wb::FrameOutpu
     if (buffer) SDL_ReleaseGPUTransferBuffer(device, buffer);
     SDL_ReleaseGPUTexture(device, target);
     r.reset();
-    if (!ok) throw std::runtime_error("the glow probe's readback failed: " + error);
+    if (!ok) throw std::runtime_error("the probe's readback failed: " + error);
     return px;
 }
 
@@ -234,6 +269,73 @@ std::array<std::uint8_t, 4> readBack(SDL_GPUDevice* device, const wb::FrameOutpu
 bool haloLit(const std::array<std::uint8_t, 4>& px) {
     const int g = px[1];
     return g >= int{px[0]} + 24 && g >= int{px[2]} + 24 && g <= 250;
+}
+
+// The skin probe's textures (3d): a 16 x 16 tick (an opaque magenta diamond on transparent, so
+// its centre texel and its neighbours are the same colour) and a 64 x 16 sheet of four 16 x 16
+// frames in four oranges. Named "probe/tick" and "probe/sheet" through the app's resolver.
+constexpr std::array<std::uint8_t, 4> kTickTexel{255, 0, 255, 255};
+struct SkinProbe {
+    std::vector<std::byte> tickPixels, sheetPixels;
+    wb::TextureId tick{wb::TextureId::Invalid}, sheet{wb::TextureId::Invalid};
+    static constexpr wb::TextureDesc kTickDesc{16, 16, wb::PixelFormat::RGBA8};
+    static constexpr wb::TextureDesc kSheetDesc{64, 16, wb::PixelFormat::RGBA8};
+
+    explicit SkinProbe(wb::Context& ctx) {
+        tickPixels.resize(16 * 16 * 4);
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                const bool on = std::abs(x - 7.5) + std::abs(y - 7.5) <= 6;
+                for (std::size_t c = 0; c < 4; ++c)
+                    tickPixels[static_cast<std::size_t>((y * 16 + x) * 4) + c] =
+                        std::byte{on ? kTickTexel[c] : std::uint8_t{0}};
+            }
+        }
+        sheetPixels.resize(64 * 16 * 4);
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 64; ++x) {
+                const auto frame = static_cast<std::uint8_t>(x / 16);
+                const std::array<std::uint8_t, 4> c{255, static_cast<std::uint8_t>(80 + 40 * frame), 0, 255};
+                for (std::size_t i = 0; i < 4; ++i)
+                    sheetPixels[static_cast<std::size_t>((y * 64 + x) * 4) + i] = std::byte{c[i]};
+            }
+        }
+        tick = ctx.createTexture(kTickDesc, tickPixels);
+        sheet = ctx.createTexture(kSheetDesc, sheetPixels);
+    }
+
+    // The app's resolver: the two probe names, nothing else.
+    wb::TextureResolver resolver() const {
+        return [tickId = tick, sheetId = sheet](std::string_view name) -> std::optional<wb::TextureRef> {
+            if (name == "probe/tick") return wb::TextureRef{.texture = tickId, .textureSize = {16, 16}};
+            if (name == "probe/sheet") return wb::TextureRef{.texture = sheetId, .textureSize = {64, 16}};
+            return std::nullopt;
+        };
+    }
+
+    std::array<ProbeTexture, 2> textures() const {
+        return {ProbeTexture{tick, kTickDesc, tickPixels}, ProbeTexture{sheet, kSheetDesc, sheetPixels}};
+    }
+};
+
+// The probe checkbox's theme: the dark theme plus the indicator's flipbook skin and tick mark.
+constexpr std::string_view kSkinTheme = R"(@base dark;
+Checkbox::indicator:checked {
+    skin: frames(texture("probe/sheet", 0, 0, 16, 16), 4, 8, loop);
+    mark: texture("probe/tick");
+})";
+
+// The indicator's centre of a Checkbox (toggles.cpp: a 16-unit box at the content's left,
+// centred vertically).
+wb::Vec2 indicatorCentre(const wb::Widget& box) {
+    const wb::Rect c = box.bounds().inset(box.style().padding);
+    return {c.x + 8, c.y + c.h / 2};
+}
+
+bool nearTexel(const std::array<std::uint8_t, 4>& px, const std::array<std::uint8_t, 4>& want) {
+    for (std::size_t i = 0; i < 4; ++i)
+        if (std::abs(int{px[i]} - int{want[i]}) > 2) return false;
+    return true;
 }
 
 struct Flags {
@@ -276,6 +378,21 @@ int runSmoke(const Flags& flags) {
     auto& wobbleBox = title.add<EffectBox>(wb::Color{0, 160, 160, 255});
     wobbleBox.setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
     wobbleBox.layout().crossAlign = wb::Align::Center;
+    // The skinned checkbox (3d): its theme's texture() names resolve while it is parsed.
+    const SkinProbe skinProbe(app.context());
+    app.context().setTextureResolver(skinProbe.resolver());
+    wb::ThemeParseOptions themeOptions;
+    themeOptions.path = "<skin-probe>";
+    themeOptions.resolveTextureName = [&ctx = app.context()](std::string_view name) {
+        return ctx.resolveTextureName(name);
+    };
+    const wb::ThemeParseResult skinTheme = wb::parseTheme(kSkinTheme, themeOptions);
+    for (const wb::ThemeDiagnostic& d : skinTheme.diagnostics)
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE skin theme: %s", d.format().c_str());
+    if (!skinTheme.ok()) throw std::runtime_error("the skin probe's theme did not parse");
+    auto& skinBox = title.add<wb::Checkbox>("", true);
+    skinBox.setTheme(skinTheme.theme);
+    skinBox.layout().crossAlign = wb::Align::Center;
     // The dock space, the button, the list and the probe share the spare height 1:2:1:2, so the
     // scripts' tap at 35% of the screen hits the button, their swipe between 55% and 45% the list
     // (it starts there), and their tap at 80% the probe.
@@ -411,27 +528,46 @@ int runSmoke(const Flags& flags) {
             loggedCode = true;
             WB_SMOKE_LOG("code-ready");
         }
-        // The glow probe, once the layout has settled (see the top of the file).
+        // The glow and skin probes, once the layout has settled (see the top of the file).
         if (!probedGlow && frames >= 3) {
             probedGlow = true;
+            wb::Window& w = app.window();
+            const wb::Vec2 tickAt = indicatorCentre(skinBox);
             if (wb::sdl3::Renderer* renderer = app.renderer()) {
-                wb::Window& w = app.window();
                 const float dpi = w.dpiScale();
                 const float k = dpi * app.context().userScale();  // layout units -> pixels
                 const wb::DrawList& dl = app.context().paintWindow(w);
                 const wb::FrameOutput frame{w.id(), {w.size().w * dpi, w.size().h * dpi}, k, &dl};
                 const wb::Rect g = glowBox.bounds();
-                const auto x = static_cast<Uint32>(std::floor((g.x + g.w + 2) * k));
-                const auto y = static_cast<Uint32>(std::floor((g.y + g.h / 2) * k));
-                const std::array<std::uint8_t, 4> px = readBack(renderer->device(), frame, x, y);
-                if (haloLit(px)) {
-                    WB_SMOKE_LOG("effect-glow ok pixel=%d,%d,%d,%d", px[0], px[1], px[2], px[3]);
+                auto toPixel = [k](wb::Vec2 v) {
+                    return ProbePoint{static_cast<Uint32>(std::floor(v.x * k)),
+                                      static_cast<Uint32>(std::floor(v.y * k))};
+                };
+                const std::array<ProbePoint, kMaxProbePoints> points{toPixel({g.x + g.w + 2, g.y + g.h / 2}),
+                                                                     toPixel(tickAt)};
+                const std::array<ProbeTexture, 2> textures = skinProbe.textures();
+                const std::vector<std::array<std::uint8_t, 4>> px =
+                    readBack(renderer->device(), frame, textures, points);
+                if (haloLit(px[0])) {
+                    WB_SMOKE_LOG("effect-glow ok pixel=%d,%d,%d,%d", px[0][0], px[0][1], px[0][2], px[0][3]);
                 } else {
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE effect-glow fail pixel=%d,%d,%d,%d at %u,%u",
-                                 px[0], px[1], px[2], px[3], x, y);
+                                 px[0][0], px[0][1], px[0][2], px[0][3], points[0].x, points[0].y);
+                }
+                if (nearTexel(px[1], kTickTexel)) {
+                    WB_SMOKE_LOG("skin-mark ok pixel=%d,%d,%d,%d", px[1][0], px[1][1], px[1][2], px[1][3]);
+                } else {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE skin-mark fail pixel=%d,%d,%d,%d at %u,%u",
+                                 px[1][0], px[1][1], px[1][2], px[1][3], points[1].x, points[1].y);
                 }
             } else {
                 WB_SMOKE_LOG("effect-glow skipped (headless)");
+                // No pixels headless: the draw data draws the tick texture.
+                bool drawn = false;
+                for (const wb::DrawCmd& c : app.context().paintWindow(w).commands)
+                    drawn = drawn || (c.texture == skinProbe.tick && c.indexCount > 0);
+                if (drawn) WB_SMOKE_LOG("skin-mark skipped (headless, drawn)");
+                else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE skin-mark fail (headless, not drawn)");
             }
         }
         if (awaitResumeFrame && frames > framesAtResume) {

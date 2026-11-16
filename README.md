@@ -528,6 +528,44 @@ Release notes (source changes for code written against Layer 3b):
 - `RendererBackend` gained a defaulted virtual `prepareFrame(frames)`, called by `Context::prepareFrame` before the host's command buffer is open. `Painter` gained `beginLayer`, `endLayer` and `backdrop`; inside a layer, `Painter::opacity()` is relative to the layer.
 - `Context` gained `registerShaderName` and `shaderByName`; `ThemeParseOptions` gained `resolveShader` (`ThemeFile` fills it). `wb::sdl3`: `RenderTarget::sceneTexture`, `CustomShaderDesc`, `registerShader`, `registerShaderAs`, `releaseShader`, `stats()` and `injectLayerExtentLimit`. `wb::vulkan`: `PrepareInfo` and `SceneImage` (a 4-argument `prepare`), `registerShader`, `registerShaderAs`, `releaseShader`, and the effect counters in `Stats`. Both renderers now need a device that renders to and samples `R16G16B16A16` float.
 
+### Layer 3d: full skinning
+
+Every part of every widget can be drawn from an image, including the parts drawn as shapes until now: a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring. The [skinning guide](docs/guides/skinning.md) covers it all, with the full catalogue of parts.
+
+- **Skins, marks and ring skins** (`<widgetbox/skin.hpp>`): a part's box takes a nine-slice `skin`, its glyph a `mark`, its focus ring a `focus-ring-skin`; `skin-tint`, `mark-tint`, `skin-fit: reveal` (a fill uncovers its image) and `image-rendering: pixelated` (nearest sampling) cascade on their own. The scroll views gained a `track` part.
+- **Per state, cross-faded**: a skin per state rule, cross-faded over the state's transition (the old image, then the new one over it).
+- **In code**: `Widget::setSkin(part, states, PartSkin)` wins over the theme, per part and per state; `clearSkins()`.
+- **Animated**: sprite sheets (`frames(image, count, fps, columns, gap, loop | once)`) on the unscaled frame clock, redrawn only when a frame changes; `skin-tint` and `skin-frame` animate like other style values.
+- **Named by the host**: `texture("name")` in a theme, or `NineSlice::name` in code, resolved through `Context::setTextureResolver` (inside `update()` only, with hot reload, refresh and diagnostics), so a theme can draw an engine's assets and its `VkImage`s or SDL textures.
+- **Crisp, and the same on both renderers**: densities (`image("a.png", 2x)`), `image-set(...)`, SVG rasterised at the window's scale and again when it changes, and a half-texel inset rule that keeps atlas neighbours out of scaled skins without padding. Skins match within 1 per channel between `wb::sdl3` and `wb::vulkan`, art at its own density is texel-exact, a part's effects (`Slider::thumb { glow: ... }`) apply to the part alone, cached layers re-render only when a texture they sample changes, and a steady skinned frame allocates nothing and creates no texture, sampler or pipeline.
+
+```wbtheme
+Button { skin: nine-slice(texture("ui/button"), 4); image-rendering: pixelated; transition: 0.15 }
+Button:hover { skin: nine-slice(texture("ui/button-hover"), 4) }
+Checkbox::indicator:checked { mark: texture("ui/tick") }
+Slider::fill { skin: nine-slice(image("fill.png", 2x), 2); skin-fit: reveal }
+Button.flame { skin: frames(texture("ui/flame", 0, 0, 8, 8), 8, 10, 4) }
+```
+
+```cpp
+ctx.setTextureResolver([&](std::string_view name) -> std::optional<wb::TextureRef> {
+    if (const Asset* a = assets.find(name)) return wb::TextureRef{.texture = a->id, .textureSize = a->size};
+    return std::nullopt;
+});
+play.setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
+```
+
+The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.
+
+Release notes (source changes for code written against Layer 3c):
+
+- New public header `skin.hpp` (in the umbrella): `TextureName`, `TextureRef`, `TextureResolver`, `SkinFrames`, `SkinFit`, `PartSkin`, and `NineSlice`, which moved there from `theme.hpp` (which includes it) and gained `name`, `density` and `frames` after its four fields, so aggregate code compiles unchanged. `TextureFilter` is in `texture_id.hpp`.
+- `Style` gained `mark`, `focusRingSkin`, `skinTint`, `markTint`, `imageFilter`, `skinFit` and the cross-fade state `skinFrom`, `markFrom`, `skinMix` and `markMix`; `StylePatch` gained `mark`, `focusRingSkin`, `clearMark`, `clearFocusRingSkin`, `skinTint`, `markTint`, `imageFilter` and `skinFit`. `Widget` gained `setSkin`, `clearSkins`, `slotStyle`, `resolvePartIn` and `codeSkinVersion`. `AnimProperty` gained `SkinTint` (21) and `SkinFrame` (22), the builder `skinTint` and `skinFrame`.
+- **New parts:** `track` is appended to `ScrollArea`, `TextEdit`, `ItemView` and `GridView`'s parts (no existing index moves); the built-in rules leave it transparent.
+- **Draw data:** `DrawCmd` gained `filter` (a renderer must sample `Nearest` commands with a nearest sampler; `planDraws` never merges across it). `Painter` gained `NineSliceDraw` and `nineSlice(dst, NineSliceDraw)` (with a density and the inset rule), and `image` a trailing filter. A cell edge inside the texture is now inset by half a texel when its cell is scaled.
+- `Context` gained the texture names (`setTextureResolver`, `textureName`, `resolveTextureName`, `refreshTextureNames`, `refreshTextureName`, `lookupTexture`, `textureNameText`, `textureNameUnresolved`), `largestWindowScale` and `windowScalesChanged`; `Window` gained `paintCount`. `ThemeParseOptions` gained `resolveTextureName` and `imageScale`, `ThemeParseResult` `scaleDependent` and `ResolvedImage` `density`. A ThemeFile now rasterises SVG images at the largest window scale (it was 1 pixel per layout unit) and reloads when that scale changes.
+- **Layer caches:** `detail::TextureGenerations` and `detail::layerTextureKeys` replace the single texture generation; `LayerCacheState::generation` became `textures`, and `planEffects` takes the layers' texture keys. Both renderers gained `Stats::samplersCreated`; the Vulkan renderer allocates a second (nearest) descriptor set per texture and external binding.
+
 ## Theming
 
 Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:
@@ -547,7 +585,7 @@ TextField:focus { border-color: $primary }
 app.loadTheme("themes/brand.wbtheme");  // logs problems, keeps the last good theme, reloads on save
 ```
 
-`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. Skins (nine-slice PNG, JPEG or SVG images), fonts, imports and scoped themes are covered in the [theming guide](docs/guides/theming.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
+`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. Fonts, imports, scoped themes and the image syntax are covered in the [theming guide](docs/guides/theming.md), and skins (images for every widget part, per state, animated, named by the host) in the [skinning guide](docs/guides/skinning.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
 
 ## Phones
 

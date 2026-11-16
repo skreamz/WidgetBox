@@ -1,0 +1,104 @@
+// The skin gallery's theme (Layer 3d, docs/guides/skinning.md): every game-facing widget part
+// drawn from images. Edit and save it while the gallery runs: it reloads live.
+//
+// texture("ui/<name>") names the pixel art main.cpp generates. Its TextureResolver returns each
+// whole texture at density 0.5 (two layout units per texel), so the regions and slices written
+// here are in texels: nine-slice(texture("ui/box"), 3) keeps 3 texels (6 layout units) at each
+// edge. image("badge.svg") is a file next to this one; the ThemeFile rasterises it at the window's
+// scale, and its slices are in 1x image units.
+@base dark;
+
+// ---- Buttons: one atlas, three states (12 x 12 texels each), cross-faded over 0.15 s ----
+Button {
+    skin: nine-slice(texture("ui/buttons", 0, 0, 12, 12), 4);
+    image-rendering: pixelated;
+    border-width: 0;
+    color: #FFF4D6;
+    padding: 8 16;
+    transition: 0.15;
+}
+Button:hover { skin: nine-slice(texture("ui/buttons", 12, 0, 12, 12), 4) }
+Button:pressed { skin: nine-slice(texture("ui/buttons", 24, 0, 12, 12), 4) }
+// The focus ring is an image too (drawn untinted, outside the button).
+Button:focus { focus-ring-skin: nine-slice(texture("ui/ring"), 3) }
+
+// A looping flipbook: 8 frames of 8 x 8 texels, 4 per row, 10 frames a second. The same image in
+// every state keeps its clock; only the tint changes on hover.
+Button.flame, Button.flame:hover, Button.flame:pressed {
+    skin: nine-slice(frames(texture("ui/flame", 0, 0, 8, 8), 8, 10, 4, loop), 3);
+}
+Button.flame:hover { skin-tint: #FFE0A0 }
+
+// SVG at scale: smooth sampling, 11 x 12 unit corners of the 48 x 24 badge.
+Button.badge, Button.badge:hover, Button.badge:pressed {
+    skin: nine-slice(image("badge.svg"), 11 12);
+    image-rendering: smooth;
+    color: #FFFFFF;
+}
+Button.badge:hover { skin-tint: #E0F0FF }
+Button.badge:pressed { skin-tint: #A0B8E0 }
+
+// ---- Toggles: the box or disc is the skin, the tick, dash or dot the mark ----
+Checkbox::indicator, Checkbox::mixed {
+    skin: nine-slice(texture("ui/box"), 3);
+    image-rendering: pixelated;
+    border-width: 0;
+}
+Checkbox::indicator:checked { mark: texture("ui/tick"); border-width: 0 }
+Checkbox::indicator:hover { skin-tint: #FFF0C0 }
+Checkbox::mixed { mark: texture("ui/dash") }
+Radio::indicator { skin: texture("ui/round"); image-rendering: pixelated; border-width: 0 }
+Radio::indicator:checked { mark: texture("ui/dot"); border-width: 0 }
+Radio::indicator:hover { skin-tint: #FFF0C0 }
+
+// ---- Ranges: tracks, fills revealed over the whole track, a knob ----
+Slider::track { skin: nine-slice(texture("ui/bar"), 1); image-rendering: pixelated }
+Slider::fill { skin: nine-slice(texture("ui/fill"), 1); skin-fit: reveal; image-rendering: pixelated }
+Slider::thumb { skin: texture("ui/knob"); image-rendering: pixelated }
+ProgressBar { skin: nine-slice(texture("ui/bar"), 1); image-rendering: pixelated }
+ProgressBar::fill { skin: nine-slice(texture("ui/fill"), 1); skin-fit: reveal; image-rendering: pixelated }
+ValueBar { skin: nine-slice(texture("ui/bar"), 1); image-rendering: pixelated }
+ValueBar::fill, ValueBar::lag, ValueBar::gain {
+    skin: nine-slice(texture("ui/fill"), 1);
+    skin-fit: reveal;
+    image-rendering: pixelated;
+}
+ValueBar::lag { skin-tint: #FF5A40 }
+ValueBar::gain { skin-tint: #70FF90 }
+
+// ---- Fields: selections tinted from one box, a value fill, arrow marks ----
+TextField::selection, NumberField::selection, ComboBox::selection {
+    skin: nine-slice(texture("ui/box"), 3);
+    skin-tint: #5A8CFF;
+    image-rendering: pixelated;
+}
+NumberField::fill { skin: nine-slice(texture("ui/fill"), 1); skin-fit: reveal; skin-tint: #FFFFFF60 }
+Dropdown::arrow, ComboBox::arrow { mark: texture("ui/chevron-down"); mark-tint: #FFD27A; image-rendering: pixelated }
+
+// ---- Containers ----
+TabBar::tab { skin: nine-slice(texture("ui/buttons", 0, 0, 12, 12), 4); image-rendering: pixelated }
+TabBar::tab:hover { skin: nine-slice(texture("ui/buttons", 12, 0, 12, 12), 4) }
+TabBar::tab:checked { skin: nine-slice(texture("ui/buttons", 24, 0, 12, 12), 4) }
+TabBar::indicator, TabBar::insert { skin: nine-slice(texture("ui/fill"), 1) }
+TabBar::close { mark: texture("ui/cross"); mark-tint: #FFE8D0; image-rendering: pixelated }
+TabBar::close:hover { mark-tint: #FF7050 }
+TabBar::overflow { mark: texture("ui/chevron-right"); image-rendering: pixelated }
+ScrollArea::track { skin: nine-slice(texture("ui/bar"), 1); image-rendering: pixelated }
+ScrollArea::thumb { skin: nine-slice(texture("ui/knob"), 3); image-rendering: pixelated }
+// The grip mark is drawn over the handle's centre line, which needs a border width.
+Splitter::handle {
+    skin: nine-slice(texture("ui/bar"), 1);
+    mark: texture("ui/grip");
+    border-width: 2;
+    image-rendering: pixelated;
+}
+ToolbarOverflow { mark: texture("ui/chevron-down"); image-rendering: pixelated }
+Image.pixel { image-rendering: pixelated }
+
+// ---- Popups: a menu's tick and arrow, a toast's accent and close, a dialog's card and grip ----
+MenuItem::check { mark: texture("ui/tick"); image-rendering: pixelated }
+MenuItem::arrow { mark: texture("ui/chevron-right"); image-rendering: pixelated }
+Toast::accent { skin: nine-slice(texture("ui/fill"), 1); image-rendering: pixelated }
+Toast::close { mark: texture("ui/cross"); image-rendering: pixelated }
+Dialog::card { skin: nine-slice(texture("ui/panel"), 4); image-rendering: pixelated }
+Dialog::grip { mark: texture("ui/grip"); image-rendering: pixelated }

@@ -335,7 +335,9 @@ class Renderer final : public RendererBackend {
 
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
-        std::uint64_t samplersCreated = 0;  // linear and nearest, with the renderer (3d)
+        // Linear and nearest (3d): two per device creation (create and each recreate), never in
+        // a frame; cumulative across recreate.
+        std::uint64_t samplersCreated = 0;
         std::uint64_t imagesCreated = 0;  // texture images (not the built-in fallback)
         std::uint64_t imagesLive = 0;
         std::uint64_t buffersGrown = 0;  // ring replacements and one-off buffers

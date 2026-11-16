@@ -71,6 +71,8 @@ ctx.animator().setTimeScale(0.25f);   // slow motion; 0 pauses every animation a
 
 **Redraw on demand.** While a tick or an unpaused instance past its delay runs on something drawn, the update requests a redraw. Delayed instances, paused instances and sleeping ticks do not, and neither do instances whose targets are not drawn: hidden, under a hidden ancestor, in no window, or under an ancestor's transform that draws nothing (a scale of 0); their changes request no redraw either. A target's own transform does not count: a pop-in from scale 0, or a keyframe hold at 0, redraws every frame. `Context::timeUntilNextTimer()` reports the earliest delayed start or wake in real seconds (animation time divided by the time scale; nothing while the scale is 0), and for an instance whose targets are not drawn, its end (so its `onFinish` runs on time); an endless one on hidden widgets (a spinner on a closed loading screen) lets `wb::App` sleep, and catches up from the elapsed time when something wakes it.
 
+**Skins are not scaled.** Sprite-sheet skins (Layer 3d) run on `Context::time()`, the unscaled frame clock, not on the Animator's scaled time: a paused game (time scale 0) still animates its menus' flipbooks. They redraw only when a frame changes, and `Context::timeUntilNextTimer()` includes the next change ([skinning guide](skinning.md), section 8).
+
 **In tests**, drive the clock yourself: `ctx.update(1.0 / 60)` advances every animation by one 60 Hz frame, deterministically; the project's tests count frames, never wall-clock time.
 
 ## 4. Animations as data
@@ -88,7 +90,7 @@ for (wb::AnimProperty p : {wb::AnimProperty::ScaleX, wb::AnimProperty::ScaleY})
 wb::AnimationHandle h = ctx.animator().start(button, pulse);
 ```
 
-- `AnimationTrack`: one property (`AnimProperty`: `TranslateX`, `TranslateY`, `ScaleX`, `ScaleY`, `Rotate`, `OriginX`, `OriginY`, `Opacity`, the style colours `Background`, `Foreground`, `BorderColor`, `Radius`, and `Custom`, a host property named by `custom`), of one target (`target` 0 is the started widget, i the i-th of `StartOptions::extraTargets`), from `start` for `duration` seconds within one iteration.
+- `AnimationTrack`: one property (`AnimProperty`: `TranslateX`, `TranslateY`, `ScaleX`, `ScaleY`, `Rotate`, `OriginX`, `OriginY`, `Opacity`, the style colours `Background`, `Foreground`, `BorderColor`, `Radius`, the effect values of the [effects guide](effects.md) section 3, the skin values `SkinTint` and `SkinFrame` (section 7), and `Custom`, a host property named by `custom`), of one target (`target` 0 is the started widget, i the i-th of `StartOptions::extraTargets`), from `start` for `duration` seconds within one iteration.
 - `AnimationKey`: `at` (a fraction of the track's duration), `value` (or `color`), `fromCurrent` (take the value from the property: at offset 0 its value when the instance starts, so an animation that interrupts another continues from where it was; at a later offset its underlying value, see below), `ofSize` (`value` is a fraction of the target's own width for `TranslateX`, height for `TranslateY`, read at every evaluation), and `easing`, which shapes the segment from this key to the next.
 - `Animation`: `tracks`, `delay`, `repeat` (extra iterations; -1 forever), `yoyo`, `fill` (`Hold` keeps the last values; `Revert` restores each property's underlying value) and `stagger` (started on a widget, the animation plays on each of its visible children instead, child i offset by `i * stagger`). `iterationSeconds()` and `totalSeconds()` give the timing; `normalize()` sorts keys, clamps `at` to [0, 1] and cleans timings.
 
@@ -140,6 +142,15 @@ wb::AnimationHandle h = wb::animate(toast).delay(3).slideTo(wb::Edge::Right).sta
 ## 7. Style values and host properties
 
 **Style values.** `Background`, `Foreground`, `BorderColor` and `Radius` animate the widget's own style (not its parts). They are overrides on top of the theme: the state transitions keep running underneath, `style()` and paint see the override, and `Widget::clearAnimatedStyle()` (or a `Revert` fill) brings the theme's values back. Padding, border width and font fields are never animated (they would relayout).
+
+**Skin values** (Layer 3d). `SkinTint` animates the widget's own `skinTint` (through the key's `color`) and `SkinFrame` the frame of its own skin's sprite sheet (floored and clamped to `[0, count - 1]`); parts' skins are not reached. Builder: `.skinTint(Color from, Color to)` and `.skinFrame(float from, float to)`; theme keyframes: `skin-tint` and `skin-frame`.
+
+```cpp
+wb::animate(heart).duration(0.4f).skinTint({255, 255, 255, 255}, {255, 80, 80, 255}).repeat(1).yoyo();  // a hit flash
+wb::animate(gauge).duration(1).skinFrame(0, 15);                                                     // scrub a 16-frame sheet
+```
+
+Like the effect values they replace their field (absolute) and never relayout. A held value outlives the skin it was written on and applies again when a skin is set again; `clearAnimatedStyle()` drops it. While a `SkinFrame` value is held it replaces the frame clock's frame, and the widget requests no clock redraws for its skin, so a HUD can show a sheet by value (a charge level, a gauge) with no flipbook running.
 
 **Host properties.** Anything the host owns can be animated by name:
 
@@ -226,7 +237,7 @@ Both widgets only repaint as they move: no relayout, no `Animator` instance per 
 
 ## 11. Performance
 
-**Zero allocation per frame in steady state**, proven by `widgetbox_alloc_tests` (desktop): painting a static window, a moving, scaled, rotated and translucent subtree, a running looping animation, style colour, radius and host property tracks, exits and trigger animations, a draining ValueBar and a counting Counter all allocate nothing per frame after warm-up; restarting a shared animation (a theme's hover pulse) on a warm pool allocates nothing, and hovering in and out of looping enter animations (each loop stopped by its leave) adds no allocation to what resolving the hovered styles costs.
+**Zero allocation per frame in steady state**, proven by `widgetbox_alloc_tests` (desktop): painting a static window, a moving, scaled, rotated and translucent subtree, a running looping animation, style colour, radius and host property tracks, exits and trigger animations, a draining ValueBar, a counting Counter, and skinned widgets cross-fading and running flipbooks ([skinning guide](skinning.md), section 13) all allocate nothing per frame after warm-up; restarting a shared animation (a theme's hover pulse) on a warm pool allocates nothing, and hovering in and out of looping enter animations (each loop stopped by its leave) adds no allocation to what resolving the hovered styles costs.
 
 What does allocate:
 
