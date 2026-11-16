@@ -921,7 +921,7 @@ public:
 
 protected:
     // {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current", "gutter",
-    // "line-number", "line-number-current", "fold-marker", "fold"}.
+    // "line-number", "line-number-current", "fold-marker", "fold", "track"}.
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;

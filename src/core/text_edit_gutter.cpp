@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "skin_paint.hpp"
 #include "text_edit_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/painter.hpp"
@@ -19,16 +20,21 @@ constexpr std::string_view kLineNumbersId = "line-numbers", kFoldingId = "foldin
 // styleParts() indices.
 constexpr std::size_t kGutterPart = 6, kLineNumberPart = 7, kLineNumberCurrentPart = 8, kFoldMarkerPart = 9;
 
-// A chevron centred in `r`: pointing right while folded, down otherwise.
-void paintChevron(Painter& p, Rect r, bool right, Color c) {
+// A chevron centred in `r`: pointing right while folded, down otherwise, in s.foreground; or
+// part "fold-marker"'s mark (style s) over the square around it (2a either way round).
+void paintChevron(Painter& p, const Widget& w, Rect r, bool right, const Style& s) {
     const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
-    if (right) {
-        const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
-        p.strokePolyline(pts, 1.5f, c);
-    } else {
-        const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
-        p.strokePolyline(pts, 1.5f, c);
-    }
+    const Color c = s.foreground;
+    constexpr auto slot = static_cast<detail::PartSlot>(kFoldMarkerPart + 1);
+    detail::paintMark(p, w, slot, {cx - a, cy - a, 2 * a, 2 * a}, s, [&] {
+        if (right) {
+            const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
+            p.strokePolyline(pts, 1.5f, c);
+        } else {
+            const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
+            p.strokePolyline(pts, 1.5f, c);
+        }
+    });
 }
 
 // Whether a marker entry is on a line before `line` (for partition_point).
@@ -248,7 +254,13 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
     const float lh = lineHeight();
     const Vec2 o = origin();
     p.pushClip(gb);
-    if (const Color bg = self.partStyle(kGutterPart).background; bg.a > 0) p.fillRect(gb, bg);
+    {
+        // Part "gutter"'s box (slot 7): its skin or background.
+        const Style& gs = self.partStyle(kGutterPart);
+        constexpr auto slot = static_cast<detail::PartSlot>(kGutterPart + 1);
+        detail::PartEffects fx(p, self, slot, gb, gs);
+        detail::paintSkinOrFill(p, self, slot, gb, gs, 0);
+    }
     if (first >= last) {
         p.popClip();
         return;
@@ -288,11 +300,11 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
         }
         if (col.gutter == GutterColumn::kFolding) {
             // An arrow on each region's start line: down while unfolded, right while folded.
-            const Color c = self.partStyle(kFoldMarkerPart).foreground;
-            if (c.a == 0) continue;
+            const Style& fm = self.partStyle(kFoldMarkerPart);
+            if (fm.foreground.a == 0 && !fm.mark && !fm.markFrom) continue;
             for (std::size_t i = foldsFrom(firstLine); i < folds.size() && folds[i].startLine <= lastLine; ++i)
                 if (const std::optional<float> y = lineTop(folds[i].startLine))
-                    paintChevron(p, {x, *y, col.width, lh}, folded[i] != 0, c);
+                    paintChevron(p, self, {x, *y, col.width, lh}, folded[i] != 0, fm);
             continue;
         }
         if (!(col.width > 0)) continue;

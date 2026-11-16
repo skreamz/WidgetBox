@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "number_detail.hpp"
+#include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/number_field.hpp"
@@ -52,21 +53,35 @@ bool drawsShadow(const Style& s) {
            std::isfinite(s.shadow->offset.x) && std::isfinite(s.shadow->offset.y);
 }
 
-// A part's box: its shadow, background and border.
-void paintBox(Painter& p, Rect r, const Style& s) {
-    if (drawsShadow(s)) p.shadow(r, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
-    if (s.background.a > 0) p.fillRoundedRect(r, s.radius, s.background);
-    if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
-}
-
 void strokeBorder(Painter& p, Rect r, const Style& s) {
     if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
 }
 
-// The checkerboard under translucent colours: the part's background with its foreground on
-// alternate kChecker squares, clipped to r.
-void paintChecker(Painter& p, Rect r, const Style& s) {
+// A shape box: its shadow, background and border (ColorArea's marker without a mark image).
+void paintShapeBox(Painter& p, Rect r, const Style& s) {
+    if (drawsShadow(s)) p.shadow(r, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
+    if (s.background.a > 0) p.fillRoundedRect(r, s.radius, s.background);
+    strokeBorder(p, r, s);
+}
+
+// A part's box (style s, slot `slot` of w): its shadow, then through its effects its skin or
+// background, and its border.
+void paintBox(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, const Style& s) {
+    if (drawsShadow(s)) p.shadow(r, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
+    detail::PartEffects fx(p, w, slot, r, s);
+    detail::paintSkinOrFill(p, w, slot, r, s, s.radius);
+    strokeBorder(p, r, s);
+}
+
+// The checkerboard under translucent colours (the "checker" part, slot `slot` of w): its skin
+// over r, or else its background with its foreground on alternate kChecker squares, clipped to r.
+void paintChecker(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, const Style& s) {
     if (r.empty()) return;
+    detail::PartEffects fx(p, w, slot, r, s);
+    if (s.skin || s.skinFrom) {
+        detail::paintSkinOrFill(p, w, slot, r, s, 0);
+        return;
+    }
     p.fillRect(r, s.background);
     if (s.foreground.a == 0) return;
     p.pushClip(r);
@@ -319,7 +334,10 @@ protected:
         strokeBorder(p, b, s);
         const Hsv h = picker().hsv_;
         const Vec2 c{b.x + h.s * b.w, b.y + (1 - h.v) * b.h};
-        paintBox(p, {c.x - kMarker * 0.5f, c.y - kMarker * 0.5f, kMarker, kMarker}, partStyle(0));
+        // Part "marker" is a mark: its image replaces the whole box.
+        const Rect m{c.x - kMarker * 0.5f, c.y - kMarker * 0.5f, kMarker, kMarker};
+        const Style& ms = partStyle(0);
+        detail::paintMark(p, *this, 1, m, ms, [&] { paintShapeBox(p, m, ms); });
     }
 };
 
@@ -367,7 +385,7 @@ protected:
         ColorPicker& pk = picker();
         float t;
         if (alpha_) {
-            paintChecker(p, in, partStyle(1));
+            paintChecker(p, *this, 2, in, partStyle(1));
             const Color c = pk.base().toColor();
             Color from = c, to = c;
             from.a = 0;
@@ -388,7 +406,7 @@ protected:
         strokeBorder(p, b, s);
         const float cx = std::clamp(b.x + std::clamp(t, 0.f, 1.f) * b.w, b.x + kThumbWidth * 0.5f,
                                     std::max(b.x + kThumbWidth * 0.5f, b.x + b.w - kThumbWidth * 0.5f));
-        paintBox(p, {cx - kThumbWidth * 0.5f, b.y, kThumbWidth, b.h}, partStyle(0));
+        paintBox(p, *this, 1, {cx - kThumbWidth * 0.5f, b.y, kThumbWidth, b.h}, partStyle(0));
     }
 
 private:
@@ -849,10 +867,18 @@ void ColorPicker::paintOverChildren(Painter& p) {
     const Rect o = originalBox_->bounds(), c = currentBox_->bounds();
     if (o.empty() || c.empty()) return;
     const Rect both = unite(o, c);
-    paintChecker(p, both, partStyle(1));
-    p.fillRect(o, original_.toColor());
-    p.fillRect(c, color_.toColor());
-    strokeBorder(p, both, partStyle(0));
+    // The checker (slot 2), the preview's skin or background (slot 1), then the colours over
+    // them, inset by the preview's padding.
+    const Style& ps = partStyle(0);
+    paintChecker(p, *this, 2, both, partStyle(1));
+    {
+        detail::PartEffects fx(p, *this, 1, both, ps);
+        detail::paintSkinOrFill(p, *this, 1, both, ps, ps.radius);
+    }
+    const Rect in = both.inset(ps.padding);
+    p.fillRect(o.intersect(in), original_.toColor());
+    p.fillRect(c.intersect(in), color_.toColor());
+    strokeBorder(p, both, ps);
 }
 
 // --- ColorButton ---------------------------------------------------------------------------------
@@ -1033,27 +1059,37 @@ std::span<const std::string_view> ColorButton::styleParts() const { return kButt
 void ColorButton::paintContent(Painter& p) {
     const Rect sw = bounds().inset(style().padding);
     if (sw.empty()) return;
+    // The swatch's skin or background (slot 1), then the colour over it, inset by the swatch's
+    // padding (the checker is slot 2).
     const Style& ss = partStyle(0);
     const Style& cs = partStyle(1);
-    if (mixed_) {
-        // A diagonal hatch in the checker's colours.
-        p.fillRect(sw, cs.background);
-        p.pushClip(sw);
-        for (float x = sw.x - sw.h; x < sw.x + sw.w; x += kChecker) {
-            const Vec2 line[] = {{x, sw.y + sw.h}, {x + sw.h, sw.y}};
-            p.strokePolyline(line, 1.5f, cs.foreground);
-        }
-        p.popClip();
-    } else {
-        const Color c = color_.toColor();
-        if (c.a == 255) {
-            p.fillRect(sw, c);
+    {
+        detail::PartEffects fx(p, *this, 1, sw, ss);
+        detail::paintSkinOrFill(p, *this, 1, sw, ss, ss.radius);
+    }
+    const Rect in = sw.inset(ss.padding);
+    // (A padding covering the swatch leaves only its skin and border.)
+    if (!in.empty()) {
+        if (mixed_) {
+            // A diagonal hatch in the checker's colours.
+            p.fillRect(in, cs.background);
+            p.pushClip(in);
+            for (float x = in.x - in.h; x < in.x + in.w; x += kChecker) {
+                const Vec2 line[] = {{x, in.y + in.h}, {x + in.h, in.y}};
+                p.strokePolyline(line, 1.5f, cs.foreground);
+            }
+            p.popClip();
         } else {
-            const float half = std::floor(sw.w * 0.5f);
-            p.fillRect({sw.x, sw.y, half, sw.h}, opaque(c));
-            const Rect right{sw.x + half, sw.y, sw.w - half, sw.h};
-            paintChecker(p, right, cs);
-            p.fillRect(right, c);
+            const Color c = color_.toColor();
+            if (c.a == 255) {
+                p.fillRect(in, c);
+            } else {
+                const float half = std::floor(in.w * 0.5f);
+                p.fillRect({in.x, in.y, half, in.h}, opaque(c));
+                const Rect right{in.x + half, in.y, in.w - half, in.h};
+                paintChecker(p, *this, 2, right, cs);
+                p.fillRect(right, c);
+            }
         }
     }
     strokeBorder(p, sw, ss);

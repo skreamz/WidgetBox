@@ -56,6 +56,10 @@ constexpr std::uint64_t partLayerKey(std::uint64_t serial, PartSlot slot) {
     return (std::uint64_t{slot} << 56) | serial;
 }
 
+// Whether paintSkinOrFill draws anything for `s` (a skin, an outgoing skin, or a visible
+// background): for a caller that gathers rects only when they will show.
+inline bool boxShows(const Style& s) { return s.background.a > 0 || s.skin || s.skinFrom; }
+
 // Draws the part's skin (with the cross-fade, tinted by s.skinTint, sampled with s.imageFilter),
 // or else fillRoundedRect(span or box, radius, s.background) when the background is visible.
 // A non-empty `span` is a fill's extent: SkinFit::Stretch lays the skin over the span, Reveal

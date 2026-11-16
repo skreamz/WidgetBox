@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "layout_detail.hpp"
+#include "skin_paint.hpp"
 #include "text_edit_detail.hpp"
 #include "text_segment.hpp"
 #include "widget_text.hpp"
@@ -1348,11 +1349,17 @@ void TextEdit::Impl::paint(Painter& p) {
     const Vec2 o = origin();
     const Vec2 off = self.scrollOffset();
     const Color fg = self.style().foreground;
-    const Color selBg = self.partStyle(1).background;
+    // The boxes of parts "selection" (slot 2), "current-line" (4), "find-match" (5) and
+    // "find-current" (6): each rect a skin or a fill.
+    const Style& selSt = self.partStyle(1);
     const Color hint = self.partStyle(2).foreground;
-    const Color curBg = self.partStyle(3).background;
-    const Color matchBg = self.partStyle(4).background;
-    const Color currentBg = self.partStyle(5).background;
+    const Style& curSt = self.partStyle(3);
+    const Style& matchSt = self.partStyle(4);
+    const Style& currentSt = self.partStyle(5);
+    auto partBox = [&](detail::PartSlot slot, Rect r, const Style& st) {
+        detail::PartEffects fx(p, self, slot, r, st);
+        detail::paintSkinOrFill(p, self, slot, r, st, 0);
+    };
     const bool isFocused = self.hasFocus();
     auto rowY = [&](std::size_t row) { return o.y + static_cast<float>(static_cast<double>(row) * lh); };
     p.pushClip(box);
@@ -1384,7 +1391,7 @@ void TextEdit::Impl::paint(Painter& p) {
     };
     // The current line: the row of each caret with an empty selection.
     std::vector<std::size_t> current;
-    if (isFocused && curBg.a > 0)
+    if (isFocused && detail::boxShows(curSt))
         for (std::size_t i = selLo; i < selHi; ++i)
             if (sels[i].empty() && caretLineShown(i)) current.push_back(caretRow(i));
     std::vector<Rect> rects;
@@ -1428,17 +1435,17 @@ void TextEdit::Impl::paint(Painter& p) {
                 cur = *it;
                 continue;
             }
-            if (matchBg.a <= 0) continue;
+            if (!detail::boxShows(matchSt)) continue;
             ++stats.matchesPainted;
             rects.clear();
             spanRects(L, lo, hi, shownColumn(line, it->start.column), shownColumn(line, it->end.column), y);
-            for (const Rect& r : rects) p.fillRect(r, matchBg);
+            for (const Rect& r : rects) partBox(5, r, matchSt);
         }
-        if (cur && currentBg.a > 0) {
+        if (cur && detail::boxShows(currentSt)) {
             ++stats.matchesPainted;
             rects.clear();
             spanRects(L, lo, hi, shownColumn(line, cur->start.column), shownColumn(line, cur->end.column), y);
-            for (const Rect& r : rects) p.fillRect(r, currentBg);
+            for (const Rect& r : rects) partBox(6, r, currentSt);
         }
     };
     // The spans' looks of each line in view, resolved once per paint (lines ascending; the
@@ -1466,7 +1473,7 @@ void TextEdit::Impl::paint(Painter& p) {
         const auto [line, sub] = rows.lineAtRow(row);
         LineLayout& L = shown(line);
         const float y = rowY(row);
-        if (std::find(current.begin(), current.end(), row) != current.end()) p.fillRect({box.x, y, box.w, lh}, curBg);
+        if (std::find(current.begin(), current.end(), row) != current.end()) partBox(4, {box.x, y, box.w, lh}, curSt);
         if (!decos.empty() && sub < L.rows) {
             const auto r32 = static_cast<std::uint32_t>(sub);
             paintDecorations(p, decos, DecorationKind::Highlight, line, L, r32, y, columnsInView(line, L, r32),
@@ -1487,7 +1494,7 @@ void TextEdit::Impl::paint(Painter& p) {
             }
         }
         paintMatches(line, sub, L, y);
-        if (selBg.a <= 0 || sub >= L.rows) continue;
+        if (!detail::boxShows(selSt) || sub >= L.rows) continue;
         const auto r32 = static_cast<std::uint32_t>(sub);
         const auto [lo, hi] = rowSegments(L, r32);
         // The selections, per segment of the row from its stops, merged where they touch.
@@ -1509,7 +1516,7 @@ void TextEdit::Impl::paint(Painter& p) {
                     m.w = std::max(m.x + m.w, rects[i + 1].x + rects[i + 1].w) - m.x;
                     ++i;
                 }
-                p.fillRect(m, selBg);
+                partBox(2, m, selSt);
             }
         }
     }
