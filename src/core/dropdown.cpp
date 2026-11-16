@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -329,7 +330,11 @@ void Dropdown::paintContent(Painter& p) {
     const Vec2 pts[] = {{right - kArrowWidth, cy - kArrowHeight * 0.5f},
                         {right - kArrowWidth * 0.5f, cy + kArrowHeight * 0.5f},
                         {right, cy - kArrowHeight * 0.5f}};
-    p.strokePolyline(pts, kArrowStroke, partStyle(0).foreground);
+    // The arrow is part "arrow"'s mark, over the square around the chevron.
+    const Style& as = partStyle(0);
+    const Rect chevron{right - kArrowWidth, cy - kArrowHeight * 0.5f, kArrowWidth, kArrowHeight};
+    detail::paintMark(p, *this, 1, detail::markBox(chevron), as,
+                      [&] { p.strokePolyline(pts, kArrowStroke, as.foreground); });
 }
 
 }  // namespace wb

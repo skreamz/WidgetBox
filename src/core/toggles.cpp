@@ -6,6 +6,7 @@
 #include <variant>
 #include <vector>
 
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -52,9 +53,15 @@ void Toggle::paintContent(Painter& p) {
     const std::size_t index = indicatorPart();
     const Style& part = partStyle(index);
     const Rect box = indicatorBox(content);
-    if (part.background.a > 0) p.fillRoundedRect(box, part.radius, part.background);
-    if (part.border.a > 0 && part.borderWidth > 0) p.strokeRoundedRect(box, part.radius, part.borderWidth, part.border);
-    if (checked() || index != 0) paintIndicator(p, box, part);
+    {
+        // The box, then its mark (the tick, dash or dot) over the whole indicator box.
+        const auto slot = static_cast<PartSlot>(index + 1);
+        PartEffects fx(p, *this, slot, box, part);
+        paintSkinOrFill(p, *this, slot, box, part, part.radius);
+        if (part.border.a > 0 && part.borderWidth > 0)
+            p.strokeRoundedRect(box, part.radius, part.borderWidth, part.border);
+        if (checked() || index != 0) paintMark(p, *this, slot, box, part, [&] { paintIndicator(p, box, part); });
+    }
     const float x = content.x + kIndicator + kGap;
     paintText(p, *this, text_, {x, content.y, std::max(0.f, content.x + content.w - x), content.h},
               style().foreground, {});

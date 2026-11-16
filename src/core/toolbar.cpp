@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
@@ -215,16 +216,21 @@ void ToolbarOverflow::paintContent(Painter& p) {
     const Toolbar* t = toolbar();
     const bool vertical = t && t->orientation() == Orientation::Vertical;
     const Vec2 c = bounds().center();
-    const Color col = style().foreground;
-    for (const float o : {-3.f, 3.f}) {
-        if (vertical) {
-            const Vec2 pts[] = {{c.x - 4, c.y + o - 2}, {c.x, c.y + o + 2}, {c.x + 4, c.y + o - 2}};
-            p.strokePolyline(pts, 1.5f, col);
-        } else {
-            const Vec2 pts[] = {{c.x + o - 2, c.y - 4}, {c.x + o + 2, c.y}, {c.x + o - 2, c.y + 4}};
-            p.strokePolyline(pts, 1.5f, col);
+    const Style& s = style();
+    const Color col = s.foreground;
+    // The chevrons are the widget's own mark, over the square around them.
+    const Rect shape = vertical ? Rect{c.x - 4, c.y - 5, 8, 10} : Rect{c.x - 5, c.y - 4, 10, 8};
+    detail::paintMark(p, *this, 0, detail::markBox(shape), s, [&] {
+        for (const float o : {-3.f, 3.f}) {
+            if (vertical) {
+                const Vec2 pts[] = {{c.x - 4, c.y + o - 2}, {c.x, c.y + o + 2}, {c.x + 4, c.y + o - 2}};
+                p.strokePolyline(pts, 1.5f, col);
+            } else {
+                const Vec2 pts[] = {{c.x + o - 2, c.y - 4}, {c.x + o + 2, c.y}, {c.x + o - 2, c.y + 4}};
+                p.strokePolyline(pts, 1.5f, col);
+            }
         }
-    }
+    });
 }
 
 // Toolbar.

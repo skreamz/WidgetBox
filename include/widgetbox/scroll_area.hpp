@@ -27,7 +27,8 @@ enum class KeyboardScroll { Auto, Always, Never };
 // wide and tall as their measure on each scrollable axis (at least the viewport), and as the
 // viewport on the others. They are offset by -scrollOffset() and clipped to the bounds. Its
 // measure is the content's, clamped to the available size, so it shrinks or stretches like any
-// child. It is hit-test visible. typeName "ScrollArea", part "thumb".
+// child. It is hit-test visible. typeName "ScrollArea", parts "thumb" and
+// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default).
 //
 // Input (only along the scrollable axes, see setDirections):
 // - Wheel: kWheelStep units per notch. The event is consumed only when the offset changed, so a

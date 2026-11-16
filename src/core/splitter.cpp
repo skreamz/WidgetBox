@@ -13,6 +13,7 @@
 
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
+#include "skin_paint.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -571,12 +572,16 @@ void Splitter::paintContent(Painter& p) {
                           : isFocused && i == cur                 ? keyed
                                                                   : rest;
         const Rect hr = handleRect(i);
-        if (st.background.a != 0) p.fillRoundedRect(hr, st.radius, st.background);
+        detail::PartEffects fx(p, *this, 1, hr, st);
+        detail::paintSkinOrFill(p, *this, 1, hr, st, st.radius);
+        // The centred line is the part's mark, over the line's own rect (not squared).
         const float lw = clean(st.borderWidth);
-        if (st.border.a != 0 && lw > 0) {
+        if (lw > 0) {
             const Rect line = horizontal ? Rect{hr.x + (hr.w - lw) * 0.5f, hr.y, lw, hr.h}
                                          : Rect{hr.x, hr.y + (hr.h - lw) * 0.5f, hr.w, lw};
-            p.fillRect(line, st.border);
+            detail::paintMark(p, *this, 1, line, st, [&] {
+                if (st.border.a != 0) p.fillRect(line, st.border);
+            });
         }
     }
 }

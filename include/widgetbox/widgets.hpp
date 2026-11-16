@@ -246,7 +246,8 @@ private:
 enum class ImageFit { Contain, Cover, Fill, Natural };
 
 // A textured quad. `natural` is the size in layout units the image measures at (plus the
-// padding); `uv` is the sub-rect of the texture to show (normalised, {x, y, w, h}).
+// padding); `uv` is the sub-rect of the texture to show (normalised, {x, y, w, h}). It samples
+// with style().imageFilter (a theme's image-rendering).
 class Image : public Widget {
 public:
     Image(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});

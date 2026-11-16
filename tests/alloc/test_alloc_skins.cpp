@@ -1,3 +1,4 @@
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -35,14 +36,16 @@ wb::PartSkin mark(std::uint32_t id) { return {.mark = image(id)}; }
 // marks, 2 sliders with skinned track, fill and thumb, 2 progress bars with revealed fills, 2
 // scroll areas with thumb and track skins, 2 dropdowns with arrow marks, 4 buttons with
 // per-state skins cross-fading on a hover toggle every 10 frames, 2 looping flipbook buttons and
-// 1 one-shot, 1 named-texture skin and 1 focused button with a ring skin.
+// 1 one-shot, 1 named-texture skin and 1 focused button with a ring skin. The window is tall
+// enough for the column to give every widget its natural size, and each measured frame checks
+// that every texture the screen claims to exercise is drawn.
 TEST_CASE("painting skinned animated and cross-fading widgets allocates nothing per frame") {
     wb::Context ctx;
     ctx.setTextureResolver([](std::string_view name) -> std::optional<wb::TextureRef> {
         if (name != "named") return std::nullopt;
         return wb::TextureRef{static_cast<wb::TextureId>(90), {64, 64}, {16, 16, 32, 32}, 1};
     });
-    auto& win = ctx.createWindow({.size{800, 600}, .dpiScale = 1.5f});
+    auto& win = ctx.createWindow({.size{800, 1400}, .dpiScale = 1.5f});
     auto& grid = win.root().add<wb::Panel>();
     auto& leaf = grid.add<wb::test::CountingLeaf>();
     for (int i = 0; i < 4; ++i) grid.add<wb::Checkbox>("Check", i % 2 == 0).setSkin("indicator", 0, mark(10));
@@ -59,6 +62,7 @@ TEST_CASE("painting skinned animated and cross-fading widgets allocates nothing 
     for (int i = 0; i < 2; ++i) {
         auto& a = grid.add<wb::ScrollArea>();
         a.layout().minSize = {100, 60};
+        a.layout().preferred = wb::Size{100, 60};  // shorter than its content: the bar shows
         a.add<wb::Label>("Line").layout().minSize = {80, 200};
         a.setSkin("thumb", 0, skin(16)).setSkin("track", 0, skin(17));
     }
@@ -88,6 +92,13 @@ TEST_CASE("painting skinned animated and cross-fading widgets allocates nothing 
     REQUIRE(win.focusVisible());
     REQUIRE(focusedButton.hasFocus());
 
+    // The textures the screen exercises: drawn in every measured frame, except the Fade buttons'
+    // resting and hovered skins (20, 21), which alternate and are each drawn in some frame.
+    constexpr std::array<std::uint32_t, 15> kTextures{10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 30, 31, 40, 90};
+    std::array<int, kTextures.size()> framesWith{};
+    int measured = 0;
+    bool measuring = false;
+
     const std::size_t textures = wb::test::registeredTextures(ctx);
     const wb::TextureName name = named.name;
     int frame = 0;
@@ -102,15 +113,31 @@ TEST_CASE("painting skinned animated and cross-fading widgets allocates nothing 
         ++frame;
         ctx.update(1.0 / 60);  // no texture names pending
         resolved = resolved && ctx.lookupTexture(name) != nullptr;
-        drawn += ctx.paintWindow(win).commands.size();
+        const wb::DrawList& dl = ctx.paintWindow(win);
+        drawn += dl.commands.size();
+        if (!measuring) return;
+        ++measured;
+        for (std::size_t t = 0; t < kTextures.size(); ++t) {
+            bool seen = false;
+            for (const wb::DrawCmd& c : dl.commands)
+                seen = seen || (c.indexCount > 0 && c.texture == static_cast<wb::TextureId>(kTextures[t]));
+            if (seen) ++framesWith[t];
+        }
     };
     for (int i = 0; i < 30; ++i) step();
     const int layoutPasses = leaf.measures + leaf.arranges;
     REQUIRE(fading[0]->style().transitionSeconds > 0);  // the hover toggles cross-fade
+    measuring = true;
     const std::size_t before = wb::test::allocations();
     for (int i = 0; i < 120; ++i) step();
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
+    REQUIRE(measured == 120);
+    for (std::size_t t = 0; t < kTextures.size(); ++t) {
+        CAPTURE(kTextures[t]);
+        if (kTextures[t] == 20 || kTextures[t] == 21) CHECK(framesWith[t] > 0);
+        else CHECK(framesWith[t] == measured);
+    }
     CHECK(leaf.measures + leaf.arranges == layoutPasses);
     CHECK(wb::test::registeredTextures(ctx) == textures);
     CHECK(resolved);

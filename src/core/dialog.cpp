@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
@@ -513,25 +514,27 @@ void Dialog::arrange(Rect r) {
 void Dialog::paint(Painter& p) {
     const Style& s = style();
     const Rect r = bounds();
-    if (s.skin) p.nineSlice(s.skin->texture, r, s.skin->slice, s.skin->textureSize, s.skin->region);
-    else if (s.background.a > 0) p.fillRect(r, s.background);  // the scrim
+    detail::paintSkinOrFill(p, *this, 0, r, s, 0);  // the scrim
 
     const Style& c = partStyle(0);
     const Rect card = cardRect();
-    if (drawsShadow(c)) p.shadow(card, c.radius, c.shadow->blur, c.shadow->offset, c.shadow->color);
-    if (c.skin) p.nineSlice(c.skin->texture, card, c.skin->slice, c.skin->textureSize, c.skin->region);
-    else if (c.background.a > 0) p.fillRoundedRect(card, c.radius, c.background);
-    if (c.borderWidth > 0 && c.border.a > 0) p.strokeRoundedRect(card, c.radius, c.borderWidth, c.border);
+    {
+        detail::PartEffects fx(p, *this, 1, card, c);
+        if (drawsShadow(c)) p.shadow(card, c.radius, c.shadow->blur, c.shadow->offset, c.shadow->color);
+        detail::paintSkinOrFill(p, *this, 1, card, c, c.radius);
+        if (c.borderWidth > 0 && c.border.a > 0) p.strokeRoundedRect(card, c.radius, c.borderWidth, c.border);
+    }
     if (resizable_) {
-        // The grip: three diagonal lines in the bottom-right corner.
+        // The grip: three diagonal lines in the bottom-right corner, part "grip"'s mark.
         const Style& g = partStyle(2);
-        if (g.foreground.a > 0) {
-            const float right = card.x + card.w - 3, bottom = card.y + card.h - 3;
+        const float right = card.x + card.w - 3, bottom = card.y + card.h - 3;
+        detail::paintMark(p, *this, 3, {right - 9, bottom - 9, 9, 9}, g, [&] {
+            if (g.foreground.a == 0) return;
             for (const float len : {3.f, 6.f, 9.f}) {
                 const Vec2 line[] = {{right - len, bottom}, {right, bottom - len}};
                 p.strokePolyline(line, 1.f, g.foreground);
             }
-        }
+        });
     }
 
     Context* ctx = context();

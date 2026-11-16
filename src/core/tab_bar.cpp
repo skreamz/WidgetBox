@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -25,8 +26,6 @@ constexpr float kInsertW = 2;        // the insert caret
 constexpr float kStroke = 1.5f;
 
 float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
-
-Rect grow(Rect r, float by) { return {r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by}; }
 
 // A menu label showing `text` literally ('&' marks a mnemonic in menus).
 std::string menuLabel(const std::string& text) {
@@ -712,7 +711,7 @@ void TabBar::windowChanged(Window* /*old*/) {
 void TabBar::paint(Painter& p) {
     const Style& s = style();
     const Rect b = bounds();
-    if (s.background.a > 0) p.fillRect(b, s.background);
+    detail::paintSkinOrFill(p, *this, 0, b, s, 0);
     const Rect strip = stripRect();
     const std::uint8_t base = state() & Disabled;
     const bool hovered = (state() & Hovered) != 0;
@@ -728,23 +727,33 @@ void TabBar::paint(Painter& p) {
         if (hovered && dragged == npos && hoverTab_ == i) st |= Hovered;
         if (i == pressed) st |= Pressed;
         if (current_ == i) st |= Checked;
+        // The parts' slots: tab 1, close 2, indicator 3, overflow 4, insert 5.
         const Style& ts = tabPartStyle(0, st);
-        if (ts.background.a > 0) p.fillRoundedRect(r, ts.radius, ts.background);
-        if (current_ == i && indicator.background.a > 0)
-            p.fillRect({r.x, r.y + r.h - kIndicatorH, r.w, kIndicatorH}, indicator.background);
+        {
+            detail::PartEffects fx(p, *this, 1, r, ts);
+            detail::paintSkinOrFill(p, *this, 1, r, ts, ts.radius);
+        }
+        if (current_ == i) {
+            const Rect bar{r.x, r.y + r.h - kIndicatorH, r.w, kIndicatorH};
+            detail::PartEffects fx(p, *this, 3, bar, indicator);
+            detail::paintSkinOrFill(p, *this, 3, bar, indicator, 0);
+        }
         Rect in = r.inset(ts.padding);
         const TabInfo& info = tabs_[i].info;
         if (info.closable && in.w > kCloseSize) {
             const Rect c{in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize};
             const bool overClose = hovered && dragged == npos && hoverTab_ == i && hoverClose_;
             const Style& cs = tabPartStyle(1, static_cast<std::uint8_t>(base | (overClose ? Hovered : 0)));
-            if (cs.background.a > 0) p.fillRoundedRect(c, cs.radius, cs.background);
+            detail::PartEffects fx(p, *this, 2, c, cs);
+            detail::paintSkinOrFill(p, *this, 2, c, cs, cs.radius);
             const Vec2 m = c.center();
             constexpr float h = 3.5f;
             const Vec2 a[] = {{m.x - h, m.y - h}, {m.x + h, m.y + h}};
             const Vec2 d[] = {{m.x - h, m.y + h}, {m.x + h, m.y - h}};
-            p.strokePolyline(a, kStroke, cs.foreground);
-            p.strokePolyline(d, kStroke, cs.foreground);
+            detail::paintMark(p, *this, 2, {m.x - h, m.y - h, 2 * h, 2 * h}, cs, [&] {
+                p.strokePolyline(a, kStroke, cs.foreground);
+                p.strokePolyline(d, kStroke, cs.foreground);
+            });
             in.w = std::max(0.f, in.w - kCloseSize - kGap);
         }
         if (info.icon) {
@@ -765,11 +774,9 @@ void TabBar::paint(Painter& p) {
             detail::paintText(p, *this, ts, info.text, in, ts.foreground, opts);
         }
         const FocusRing& fr = ts.focusRing;
-        if (ring && current_ == i && fr.color.a > 0 && fr.width > 0 && std::isfinite(fr.width) &&
-            std::isfinite(fr.offset)) {
-            const float out = fr.offset + fr.width;
-            p.strokeRoundedRect(grow(r, out), std::max(0.f, ts.radius + out), fr.width, fr.color);
-        }
+        if (ring && current_ == i && (fr.color.a > 0 || ts.focusRingSkin) && fr.width > 0 &&
+            std::isfinite(fr.width) && std::isfinite(fr.offset))
+            detail::paintFocusRing(p, *this, 1, r, ts.radius, ts);
     };
     p.pushClip(strip);
     for (std::size_t i = 0; i < tabs_.size(); ++i)
@@ -790,16 +797,20 @@ void TabBar::paint(Painter& p) {
         else if (n > 0) x = tabRect(n - 1).x + tabRect(n - 1).w;
         x = std::clamp(x, strip.x + kInsertW * 0.5f, std::max(strip.x, strip.x + strip.w - kInsertW * 0.5f));
         const Style& is = partStyle(4);
-        if (is.background.a > 0)
-            p.fillRect({x - kInsertW * 0.5f, b.y, kInsertW, std::max(0.f, b.h - positiveOr0(s.borderWidth))},
-                       is.background);
+        const Rect caret{x - kInsertW * 0.5f, b.y, kInsertW, std::max(0.f, b.h - positiveOr0(s.borderWidth))};
+        if (caret.h > 0) {
+            detail::PartEffects fx(p, *this, 5, caret, is);
+            detail::paintSkinOrFill(p, *this, 5, caret, is, 0);
+        }
     }
     p.popClip();
     if (overflowing_) {
         // A chevron pointing down: the menu of every tab.
         const Vec2 c = overflowRect().center();
         const Vec2 pts[] = {{c.x - 4, c.y - 2}, {c.x, c.y + 2}, {c.x + 4, c.y - 2}};
-        p.strokePolyline(pts, kStroke, partStyle(3).foreground);
+        const Style& os = partStyle(3);
+        detail::paintMark(p, *this, 4, detail::markBox({c.x - 4, c.y - 2, 8, 4}), os,
+                          [&] { p.strokePolyline(pts, kStroke, os.foreground); });
     }
     // The bottom line.
     const float lw = positiveOr0(s.borderWidth);
