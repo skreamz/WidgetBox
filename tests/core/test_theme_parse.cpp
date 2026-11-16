@@ -465,7 +465,10 @@ TEST_CASE("skin parses nine-slice with an image region") {
     CHECK(r.files == std::vector<std::string>{"skins/main.wbtheme", "skins/btn.png", "skins/panel.png"});
     auto skin = r.theme->resolve("Button", "", 0).skin;
     REQUIRE(skin);
-    CHECK(*skin == wb::NineSlice{wb::TextureId{7}, wb::Insets::all(8), {64, 64}, {32, 0, 32, 32}});
+    // resolve sanitises skins, which sets columns 0 to the frame count.
+    wb::NineSlice want{wb::TextureId{7}, wb::Insets::all(8), {64, 64}, {32, 0, 32, 32}};
+    wb::detail::sanitize(want);
+    CHECK(*skin == want);
     auto panel = r.theme->resolve("Panel", "", 0).skin;
     REQUIRE(panel);
     CHECK(panel->slice == wb::Insets{4, 1, 2, 3});

@@ -17,6 +17,24 @@ Color applyMix(Color c, const std::optional<ColorMix>& m) {
     return m ? lerp(c, m->toward, clamp01(m->amount)) : c;
 }
 
+// The image rule of Style's lerp: an unchanged image stays; a changed one (to or from none
+// included) cross-fades from a's to b's by t, finished at t >= 1.
+void crossFade(const std::optional<NineSlice>& a, const std::optional<NineSlice>& b, float t,
+               std::optional<NineSlice>& to, std::optional<NineSlice>& from, float& amount) {
+    to = b;
+    if (a == b || t >= 1) {
+        from.reset();
+        amount = 1;
+    } else {
+        from = a;
+        amount = t;
+    }
+}
+
+void sanitize(std::optional<NineSlice>& n) {
+    if (n) detail::sanitize(*n);
+}
+
 std::uint64_t nextGeneration() {
     static std::atomic<std::uint64_t> counter{1};
     return counter.fetch_add(1, std::memory_order_relaxed);
@@ -34,6 +52,14 @@ void StylePatch::applyTo(Style& s) const {
     if (clearShadow) s.shadow.reset();
     if (skin) s.skin = skin;
     if (clearSkin) s.skin.reset();
+    if (mark) s.mark = mark;
+    if (clearMark) s.mark.reset();
+    if (focusRingSkin) s.focusRingSkin = focusRingSkin;
+    if (clearFocusRingSkin) s.focusRingSkin.reset();
+    if (skinTint) s.skinTint = *skinTint;
+    if (markTint) s.markTint = *markTint;
+    if (imageFilter) s.imageFilter = *imageFilter;
+    if (skinFit) s.skinFit = *skinFit;
     if (fontSize) s.fontSize = *fontSize;
     if (transitionSeconds) s.transitionSeconds = *transitionSeconds;
     if (transitionEase) s.transitionEase = *transitionEase;
@@ -73,7 +99,13 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.padding = {mix(a.padding.left, b.padding.left, t), mix(a.padding.top, b.padding.top, t),
                  mix(a.padding.right, b.padding.right, t), mix(a.padding.bottom, b.padding.bottom, t)};
     r.shadow = snap.shadow;
-    r.skin = snap.skin;
+    crossFade(a.skin, b.skin, t, r.skin, r.skinFrom, r.skinMix);
+    crossFade(a.mark, b.mark, t, r.mark, r.markFrom, r.markMix);
+    r.focusRingSkin = snap.focusRingSkin;
+    r.skinTint = lerp(a.skinTint, b.skinTint, t);
+    r.markTint = lerp(a.markTint, b.markTint, t);
+    r.imageFilter = snap.imageFilter;
+    r.skinFit = snap.skinFit;
     r.fontSize = mix(a.fontSize, b.fontSize, t);
     r.transitionSeconds = mix(a.transitionSeconds, b.transitionSeconds, t);
     r.transitionEase = snap.transitionEase;
@@ -165,6 +197,9 @@ Style Theme::resolve(std::string_view type, std::string_view tag, std::uint8_t s
     });
     for (const Rule* r : matched) r->patch.applyTo(s);
     detail::sanitize(s.effects);
+    sanitize(s.skin);
+    sanitize(s.mark);
+    sanitize(s.focusRingSkin);
     return s;
 }
 
