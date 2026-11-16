@@ -157,7 +157,7 @@ TEST_CASE("image density scales the slices") {
     Images images;
     const wb::ThemeParseOptions opts{.resolveImage = images.resolver()};
     auto r = parseOk(R"(Button { skin: nine-slice(image("1.png", 2x), 8) }
-                        Button.r { skin: nine-slice(image("1.png", 0, 0, 48, 48, 1.5x), 2 4) })",
+                        Button.r { skin: nine-slice(image("1.png", 0, 0, 32, 32, 1.5x), 2 4) })",
                      opts);
     auto s = button(r).skin;
     REQUIRE(s);
@@ -213,6 +213,24 @@ TEST_CASE("image-set picks the smallest density at or above the scale, else the 
     CHECK_FALSE(parseOk(R"(Button { skin: image("1.png") })", {.resolveImage = images.resolver()}).scaleDependent);
 }
 
+TEST_CASE("an image-set region is in 1x units, so each entry picks the same art") {
+    const char* src = R"(Button { skin: image-set(image("1.png", 0, 16, 16, 16, 1x), image("2.png", 0, 16, 16, 16, 2x)) })";
+    // The normalised region: the uv rect.
+    const auto uvs = [&](float scale, wb::TextureId want) {
+        Images images;
+        auto r = parseOk(src, {.resolveImage = images.resolver(), .imageScale = scale});
+        const auto s = button(r).skin;
+        REQUIRE(s);
+        CHECK(s->texture == want);
+        return wb::Rect{s->region.x / s->textureSize.w, s->region.y / s->textureSize.h,
+                        s->region.w / s->textureSize.w, s->region.h / s->textureSize.h};
+    };
+    // 1.png is 64 px, 2.png 128 px: the same quarter-sized cell of each.
+    const wb::Rect one = uvs(1, tex(1));
+    CHECK(one == wb::Rect{0, 0.25f, 0.25f, 0.25f});
+    CHECK(uvs(2, tex(2)) == one);
+}
+
 TEST_CASE("frames parses its counts and rejects fractions") {
     Images images;
     const wb::ThemeParseOptions opts{.resolveImage = images.resolver()};
@@ -235,6 +253,24 @@ TEST_CASE("frames parses its counts and rejects fractions") {
     s = button(r, 0, "far").skin;
     REQUIRE(s);
     CHECK(s->frames.gap == 4096);
+
+    // An image's gap and region are 1x units, times the density; a texture()'s are not.
+    auto d = parseOk(R"(Button { skin: frames(image("s.png", 0, 0, 8, 8, 2x), 2, 12, 2, 3) }
+                        Button.big { skin: frames(image("s.png", 0, 0, 8, 8, 2x), 2, 12, 2, 4000) }
+                        Button.t { skin: frames(texture("sheet", 0, 0, 8, 8, 2x), 2, 12, 2, 3) })",
+                     {.resolveImage = images.resolver(),
+                      .resolveTextureName = [](std::string_view) { return std::pair(name(3), true); }});
+    s = button(d).skin;
+    REQUIRE(s);
+    CHECK(s->region == wb::Rect{0, 0, 16, 16});
+    CHECK(s->frames.gap == 6);
+    s = button(d, 0, "big").skin;
+    REQUIRE(s);
+    CHECK(s->frames.gap == 4096);  // re-clamped after scaling
+    s = button(d, 0, "t").skin;
+    REQUIRE(s);
+    CHECK(s->region == wb::Rect{0, 0, 8, 8});
+    CHECK(s->frames.gap == 3);
 
     CHECK(hasDiagnostic(parse(R"(Button { skin: frames(image("s.png"), 2.5, 12) })", opts), Severity::Error,
                         "expected an integer"));
@@ -272,6 +308,17 @@ TEST_CASE("texture resolves through the option and an unknown name is a Warning 
     const auto m = r.theme->resolve("Checkbox", "", 0, "indicator").mark;
     REQUIRE(m);
     CHECK(m->name == name(6));
+
+    // An Invalid name (Context::resolveTextureName called from inside its own resolver) is the
+    // same Warning, and the skin is kept naming nothing.
+    auto inv = parse(R"(Button { skin: texture("ui/again") })",
+                     {.resolveTextureName = [](std::string_view) { return std::pair(wb::TextureName::Invalid, false); }});
+    REQUIRE(inv.ok());
+    CHECK(hasDiagnostic(inv, Severity::Warning, "unknown texture 'ui/again'"));
+    const auto kept = button(inv).skin;
+    REQUIRE(kept);
+    CHECK(kept->name == wb::TextureName::Invalid);
+    CHECK(kept->texture == wb::TextureId::Invalid);
 }
 
 TEST_CASE("texture without a resolver is an Error") {
@@ -329,6 +376,8 @@ TEST_CASE("a texture region is relative to the resolved region") {
         CHECK(u1 >= 27.5f / 64 - 1e-6f);
         CHECK(u1 <= 28.f / 64 + 1e-6f);
         CHECK(v0 >= 20.f / 64 - 1e-6f);
+        CHECK(v0 <= 20.5f / 64 + 1e-6f);
+        CHECK(v1 >= 27.5f / 64 - 1e-6f);
         CHECK(v1 <= 28.f / 64 + 1e-6f);
     }
     CHECK(found == 1);

@@ -1058,6 +1058,33 @@ TEST_CASE("SVG skins rasterise at the largest window scale and re-rasterise when
     ctx.setRenderer(nullptr);
 }
 
+TEST_CASE("an SVG skin region picks the same art at every window scale") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["sheet.svg"] = svg("#ff0000", 8);
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"sheet.svg\", 4, 0, 4, 4), 1); }";
+    wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
+    REQUIRE(f.ok());
+    // The skin's uv rect (the region over the texture size) and its corners in layout units.
+    const auto uvs = [&] {
+        const auto s = f.theme()->resolve("Button", "", 0).skin;
+        REQUIRE(s);
+        CHECK(s->slice.left / s->density == 1);
+        return wb::Rect{s->region.x / s->textureSize.w, s->region.y / s->textureSize.h,
+                        s->region.w / s->textureSize.w, s->region.h / s->textureSize.h};
+    };
+    const wb::Rect at1 = uvs();
+    CHECK(at1 == wb::Rect{0.5f, 0, 0.5f, 0.5f});
+    w.setDpiScale(2);
+    ctx.update(0);
+    CHECK(f.theme()->resolve("Button", "", 0).skin->textureSize == wb::Size{16, 16});
+    CHECK(uvs() == at1);
+    w.setDpiScale(1);
+    ctx.update(0);
+    CHECK(uvs() == at1);
+}
+
 TEST_CASE("a ThemeFile reload asks the resolver again for every texture name it uses") {
     wb::Context ctx;
     std::map<std::string, int> calls;

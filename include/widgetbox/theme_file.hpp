@@ -217,6 +217,11 @@ struct ThemeFileOptions {
 // set later resolves the name (setTextureResolver marks every name pending). A resolver that
 // throws is the Error "texture resolver threw: <what()>" (the theme is not applied).
 //
+// Units: in a theme file the slices, and an image()'s region and frames gap, are in 1x image
+// units, multiplied by the image's total density (the raster density, such as an SVG's scale,
+// times any written Nx) into texture pixels, so one theme draws the same art at every scale. A
+// texture() name's region and gap are in the resolved texture's pixels (relative to its region).
+//
 // Textures: ThemeFile owns the textures its skins use. A failed parse destroys the ones it
 // created. A successful reload keeps the replaced
 // textures until the next Context::update() (a zero-delay timer destroys them there), which

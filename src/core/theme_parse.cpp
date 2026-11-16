@@ -1503,7 +1503,9 @@ private:
     //          | image-set(<image() or texture()>[, ...])
     //          | frames(<image>, <count>, <fps>[, <columns>[, <gap>]][, loop | once])
     // value    = none | <image> | nine-slice(<image>, <slices>)
-    // Slices are layout units, multiplied by the image's density into texture pixels.
+    // Slices are layout units, multiplied by the image's density into texture pixels. For
+    // image() (and image-set() entries) the region and the frames gap are in the same 1x units
+    // and multiplied likewise; for texture() they are in the resolved texture's pixels.
 
     static bool isImageFunction(std::string_view n) {
         return n == "nine-slice" || n == "image" || n == "image-set" || n == "texture" || n == "frames";
@@ -1644,6 +1646,11 @@ private:
         n.texture = image->texture;
         n.textureSize = image->textureSize;
         n.density = spec.density * image->density;
+        // An image's region is in 1x units, like its slices: times the total density into
+        // texture pixels, so one theme picks the same art at every raster scale (sanitize
+        // clamps it to the texture). A texture() region stays in the resolved texture's pixels.
+        const float d = n.density;
+        n.region = Rect{spec.region.x * d, spec.region.y * d, spec.region.w * d, spec.region.h * d};
         return n;
     }
 
@@ -1739,7 +1746,11 @@ private:
             auto v = integerValue();
             if (!v) return std::nullopt;
             if (optional++ == 0) f.columns = static_cast<std::uint16_t>(std::clamp(*v, 0.f, kMaxFrameColumns));
-            else f.gap = static_cast<std::uint16_t>(std::clamp(*v, 0.f, kMaxFrameGap));
+            else {
+                // An image's gap is in 1x units (see resolveSpec); a texture()'s in its pixels.
+                const float gap = image->name == TextureName::Invalid ? std::round(*v * image->density) : *v;
+                f.gap = static_cast<std::uint16_t>(std::clamp(gap, 0.f, kMaxFrameGap));
+            }
         }
         if (!expect(Tok::RParen, "')' after frames(...)")) return std::nullopt;
         return image;
