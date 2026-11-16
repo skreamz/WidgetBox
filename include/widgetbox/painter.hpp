@@ -15,6 +15,21 @@ namespace wb {
 struct GlyphRun;
 class Context;
 
+// A nine-slice draw (Painter::nineSlice). `regionPx` is the sliced part of the texture and
+// `slicePx` the border sizes inside it, both in texture pixels; an empty region is the whole
+// texture. `density` is texture pixels per layout unit, so the corners measure slicePx / density
+// layout units on the destination (a density that is not finite or not positive counts as 1, and
+// it is capped at 16). `filter` selects the sampler (DrawCmd::filter).
+struct NineSliceDraw {
+    TextureId texture{TextureId::Invalid};
+    Size textureSize{};
+    Rect regionPx{};
+    Insets slicePx{};
+    float density = 1;
+    Color tint{255, 255, 255, 255};
+    TextureFilter filter = TextureFilter::Linear;
+};
+
 namespace detail {
 // The Painter's stacks and tessellation scratch (src/core/animation_detail.hpp).
 struct PainterScratch;
@@ -79,15 +94,25 @@ public:
     // `blur` follows CSS box-shadow semantics (sigma = blur / 2); the quad is expanded by
     // 1.5 * blur (3 sigma) on every side. The un-expanded rect goes in DrawCmd::shadowRect.
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);
-    void image(TextureId tex, Rect dst, Rect uv, Color tint = {255, 255, 255, 255});
-    // slicePx: border sizes in texture pixels; also used as the corner sizes on dst in layout units
-    // (shrunk proportionally if dst is smaller than the borders). Grid lines snap to whole pixels,
-    // so each border may differ from its exact size by up to 1 px; neighbouring cells always
-    // share their edge exactly. regionPx is the sliced part of the texture, in texture pixels;
-    // the slices are measured inside it. An empty region is the whole texture. The uvs reach the
-    // region's edges exactly (no half-texel inset), so with linear filtering an atlas entry can
-    // pick up its neighbours' edge texels: leave at least 1 px of padding (or a duplicated edge)
-    // around each entry in an atlas.
+    // `uv` is used as given (no inset). `filter` selects the sampler (DrawCmd::filter).
+    void image(TextureId tex, Rect dst, Rect uv, Color tint = {255, 255, 255, 255},
+               TextureFilter filter = TextureFilter::Linear);
+    // Nine cells: the corners measure d.slicePx / d.density layout units on dst (shrunk
+    // proportionally if dst is smaller than the borders; slices larger than the region are
+    // scaled down to fit it). Grid lines snap to whole pixels, so each border may differ from its
+    // exact size by up to 1 px; neighbouring cells always share their edge exactly, and no cell
+    // is inverted.
+    // The inset rule: a cell edge on the region's outer border that lies inside the texture (an
+    // atlas or sheet neighbour) is inset by half a texel (at most half the region) when that cell
+    // is scaled: its snapped pixel extent on that axis differs from its texel extent, or a
+    // residual other than a pure translation is pushed. Edges on the texture's own border are
+    // never inset (clamp-to-edge already holds), the inner slice lines are never inset, and a
+    // 1:1 cell keeps exact uvs. So with bilinear filtering no sample's footprint leaves the
+    // region at any magnification, or at minification up to 2x; under a rotating residual the
+    // anti-aliased fringe samples the same inset edges. A region that reaches past the texture is
+    // not clamped: its outside edges are not inset.
+    void nineSlice(Rect dst, const NineSliceDraw& d);
+    // nineSlice(dst, {tex, textureSize, regionPx, slicePx, density 1, tint}).
     void nineSlice(TextureId tex, Rect dst, Insets slicePx, Size textureSize, Rect regionPx,
                    Color tint = {255, 255, 255, 255});
     // The whole texture: regionPx = {0, 0, textureSize.w, textureSize.h}.
@@ -179,7 +204,7 @@ private:
     // (alpha 0 skips the glyph).
     void glyphQuads(const GlyphRun& run, Vec2 originLayout, Color c,
                     std::span<const Color> glyphColors);
-    void ensureCmd(TextureId tex, Effect effect);
+    void ensureCmd(TextureId tex, Effect effect, TextureFilter filter = TextureFilter::Linear);
     std::uint32_t addVertex(Vec2 pos, Vec2 uv, std::uint32_t color);
     void addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c);
     void addQuadPx(Rect px, Rect uv, std::uint32_t color);

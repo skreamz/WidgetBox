@@ -60,7 +60,7 @@ bool sameCmd(const wb::DrawCmd& a, const wb::DrawCmd& b) {
     return a.texture == b.texture && a.effect == b.effect && a.clip == b.clip &&
            a.indexOffset == b.indexOffset && a.indexCount == b.indexCount &&
            a.shadowParams == b.shadowParams && a.shadowRect == b.shadowRect && a.layer == b.layer &&
-           a.ref == b.ref;
+           a.ref == b.ref && a.filter == b.filter;
 }
 
 bool isComposite(const wb::DrawCmd& c) { return c.effect == wb::Effect::Layer || c.effect == wb::Effect::Backdrop; }

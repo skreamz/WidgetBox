@@ -392,3 +392,163 @@ TEST_CASE("fillGradient emits one quad with a colour per corner") {
     CHECK(empty.vertices.empty());
     CHECK(empty.commands.empty());
 }
+
+// Layer 3d: filters, density and the half-texel inset rule.
+namespace {
+// Cell (i, j) of a nine-slice is quad j * 3 + i; its vertices are top-left, top-right,
+// bottom-right, bottom-left.
+const wb::Vertex& cellVertex(const wb::DrawList& dl, int i, int j, int corner) {
+    return dl.vertices[static_cast<std::size_t>((j * 3 + i) * 4 + corner)];
+}
+}  // namespace
+
+TEST_CASE("a nine-slice at density 2 draws corners at half their texel size") {
+    wb::NineSliceDraw d;
+    d.texture = wb::TextureId{7};
+    d.textureSize = {32, 32};
+    d.slicePx = wb::Insets::all(8);
+    d.density = 2;
+    {
+        wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+        p.nineSlice({0, 0, 40, 40}, d);
+        REQUIRE(dl.vertices.size() == 9 * 4);
+        for (int k : {0, 2}) {
+            CHECK(cellVertex(dl, k, k, 1).pos.x - cellVertex(dl, k, k, 0).pos.x == 4);
+            CHECK(cellVertex(dl, k, k, 3).pos.y - cellVertex(dl, k, k, 0).pos.y == 4);
+        }
+    }
+    {
+        wb::DrawList dl; wb::Painter p(dl, 2.0f, {0,0,200,200});
+        p.nineSlice({0, 0, 40, 40}, d);
+        REQUIRE(dl.vertices.size() == 9 * 4);
+        for (int k : {0, 2}) {
+            CHECK(cellVertex(dl, k, k, 1).pos.x - cellVertex(dl, k, k, 0).pos.x == 8);
+            CHECK(cellVertex(dl, k, k, 3).pos.y - cellVertex(dl, k, k, 0).pos.y == 8);
+            CHECK((cellVertex(dl, k, k, 1).uv.x - cellVertex(dl, k, k, 0).uv.x) * 32 == 8);
+            CHECK((cellVertex(dl, k, k, 3).uv.y - cellVertex(dl, k, k, 0).uv.y) * 32 == 8);
+        }
+    }
+}
+
+TEST_CASE("a scaled cell inside an atlas is inset by half a texel and a 1:1 cell is exact") {
+    wb::NineSliceDraw d;
+    d.texture = wb::TextureId{7};
+    d.textureSize = {64, 64};
+    d.regionPx = {10, 10, 20, 20};
+    {
+        wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+        p.nineSlice({0, 0, 20, 20}, d);
+        REQUIRE(dl.vertices.size() == 9 * 4);
+        for (const auto& v : dl.vertices) {
+            CHECK((v.uv.x == 10.f / 64 || v.uv.x == 30.f / 64));
+            CHECK((v.uv.y == 10.f / 64 || v.uv.y == 30.f / 64));
+        }
+        CHECK(cellVertex(dl, 1, 1, 0).uv == wb::Vec2{10.f / 64, 10.f / 64});
+        CHECK(cellVertex(dl, 1, 1, 2).uv == wb::Vec2{30.f / 64, 30.f / 64});
+    }
+    {
+        wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+        p.nineSlice({0, 0, 30, 30}, d);
+        REQUIRE(dl.vertices.size() == 9 * 4);
+        // Only the centre cell has an extent: it is scaled, so its outer edges are inset.
+        CHECK(cellVertex(dl, 1, 1, 0).uv == wb::Vec2{10.5f / 64, 10.5f / 64});
+        CHECK(cellVertex(dl, 1, 1, 2).uv == wb::Vec2{29.5f / 64, 29.5f / 64});
+    }
+}
+
+TEST_CASE("an edge on the texture border is never inset") {
+    wb::NineSliceDraw d;
+    d.texture = wb::TextureId{7};
+    d.textureSize = {64, 64};
+    d.regionPx = {0, 0, 20, 20};
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+    p.nineSlice({0, 0, 30, 30}, d);
+    REQUIRE(dl.vertices.size() == 9 * 4);
+    CHECK(cellVertex(dl, 1, 1, 0).uv == wb::Vec2{0, 0});
+    CHECK(cellVertex(dl, 1, 1, 2).uv == wb::Vec2{19.5f / 64, 19.5f / 64});
+}
+
+TEST_CASE("a rotated nine-slice insets every edge inside the texture") {
+    wb::NineSliceDraw d;
+    d.texture = wb::TextureId{7};
+    d.textureSize = {64, 64};
+    d.regionPx = {10, 10, 20, 20};
+    d.slicePx = wb::Insets::all(4);
+    wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,200,200});
+    p.pushTransform(wb::Affine2::rotation(0.3f));
+    p.nineSlice({0, 0, 20, 20}, d);
+    REQUIRE(dl.vertices.size() > 9 * 4);  // the cells and the anti-aliased fringe
+    for (const auto& v : dl.vertices) {
+        CHECK(v.uv.x >= 10.5f / 64); CHECK(v.uv.x <= 29.5f / 64);
+        CHECK(v.uv.y >= 10.5f / 64); CHECK(v.uv.y <= 29.5f / 64);
+    }
+    CHECK(cellVertex(dl, 0, 0, 0).uv == wb::Vec2{10.5f / 64, 10.5f / 64});
+    CHECK(cellVertex(dl, 2, 2, 2).uv == wb::Vec2{29.5f / 64, 29.5f / 64});
+    // The inner slice lines are shared by neighbouring cells, never inset.
+    CHECK(cellVertex(dl, 0, 0, 2).uv == wb::Vec2{14.f / 64, 14.f / 64});
+}
+
+TEST_CASE("a destination smaller than its corners shrinks them and emits no inverted quad") {
+    wb::NineSliceDraw d;
+    d.texture = wb::TextureId{7};
+    d.textureSize = {32, 32};
+    d.slicePx = wb::Insets::all(8);
+    for (float scale : {1.0f, 1.25f, 1.5f}) {
+        CAPTURE(scale);
+        wb::DrawList dl; wb::Painter p(dl, scale, {0,0,200,200});
+        p.nineSlice({0.3f, 0.3f, 6, 6}, d);
+        REQUIRE(dl.vertices.size() == 9 * 4);
+        for (std::size_t q = 0; q < 9; ++q) {
+            const auto& v0 = dl.vertices[q * 4];
+            const auto& v2 = dl.vertices[q * 4 + 2];
+            CHECK(v2.pos.x >= v0.pos.x); CHECK(v2.pos.y >= v0.pos.y);
+            CHECK(v2.uv.x >= v0.uv.x); CHECK(v2.uv.y >= v0.uv.y);
+        }
+    }
+}
+
+TEST_CASE("the destination snaps to whole pixels at scale 1.5") {
+    wb::NineSliceDraw d;
+    d.texture = wb::TextureId{7};
+    d.textureSize = {32, 32};
+    d.slicePx = wb::Insets::all(8);
+    wb::DrawList dl; wb::Painter p(dl, 1.5f, {0,0,200,200});
+    p.nineSlice({10.3f, 7.7f, 33, 21}, d);
+    REQUIRE(dl.vertices.size() == 9 * 4);
+    for (const auto& v : dl.vertices) { CHECK(v.pos.x == std::round(v.pos.x)); CHECK(v.pos.y == std::round(v.pos.y)); }
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i + 1 < 3; ++i) CHECK(cellVertex(dl, i, j, 1).pos.x == cellVertex(dl, i + 1, j, 0).pos.x);
+    for (int j = 0; j + 1 < 3; ++j)
+        for (int i = 0; i < 3; ++i) CHECK(cellVertex(dl, i, j, 3).pos.y == cellVertex(dl, i, j + 1, 0).pos.y);
+}
+
+TEST_CASE("nearest and linear draws never share a command") {
+    {
+        wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+        p.image(wb::TextureId{3}, {0,0,4,4}, {0,0,1,1}, {255,255,255,255}, wb::TextureFilter::Nearest);
+        p.image(wb::TextureId{3}, {4,0,4,4}, {0,0,1,1}, {255,255,255,255}, wb::TextureFilter::Linear);
+        REQUIRE(dl.commands.size() == 2);
+        CHECK(dl.commands[0].filter == wb::TextureFilter::Nearest);
+        CHECK(dl.commands[1].filter == wb::TextureFilter::Linear);
+        CHECK(dl.commands[1].indexOffset == 6);
+    }
+    {
+        wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+        p.image(wb::TextureId{3}, {0,0,4,4}, {0,0,1,1}, {255,255,255,255}, wb::TextureFilter::Nearest);
+        p.image(wb::TextureId{3}, {4,0,4,4}, {0,0,1,1}, {255,255,255,255}, wb::TextureFilter::Nearest);
+        REQUIRE(dl.commands.size() == 1);
+        CHECK(dl.commands[0].filter == wb::TextureFilter::Nearest);
+    }
+    {
+        wb::NineSliceDraw d;
+        d.texture = wb::TextureId{3};
+        d.textureSize = {16, 16};
+        d.filter = wb::TextureFilter::Nearest;
+        wb::DrawList dl; wb::Painter p(dl, 1.0f, {0,0,100,100});
+        p.nineSlice({0, 0, 16, 16}, d);
+        p.image(wb::TextureId{3}, {0,0,4,4}, {0,0,1,1});
+        REQUIRE(dl.commands.size() == 2);
+        CHECK(dl.commands[0].filter == wb::TextureFilter::Nearest);
+        CHECK(dl.commands[1].filter == wb::TextureFilter::Linear);
+    }
+}

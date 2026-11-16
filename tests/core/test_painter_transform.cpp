@@ -23,14 +23,28 @@ float maxX(const wb::DrawList& dl) {
     return m;
 }
 
-// One of every primitive, including a glyph run shaped by MonoTestFont.
-void paintScene(wb::Painter& p) {
+// One of every primitive, including a glyph run shaped by MonoTestFont. `explicitDefaults` draws
+// the nine-slice through NineSliceDraw (density 1, Linear) and adds an image with an explicit
+// Linear filter; otherwise the image takes the default filter.
+void paintScene(wb::Painter& p, bool explicitDefaults = false) {
     const wb::Color c{200, 100, 50, 255};
     p.fillRect({2, 3, 10, 12}, c);
     p.fillRoundedRect({20, 4, 30, 20}, 4, c);
     p.strokeRoundedRect({20, 30, 30, 20}, 4, 2, c);
     p.shadow({60, 10, 20, 20}, 4, 6, {1, 2}, {0, 0, 0, 128});
-    p.nineSlice(wb::TextureId{7}, {5, 40, 30, 30}, wb::Insets::all(4), {16, 16});
+    if (explicitDefaults) {
+        wb::NineSliceDraw d;
+        d.texture = wb::TextureId{7};
+        d.textureSize = {16, 16};
+        d.slicePx = wb::Insets::all(4);
+        d.density = 1;
+        d.filter = wb::TextureFilter::Linear;
+        p.nineSlice({5, 40, 30, 30}, d);
+        p.image(wb::TextureId{8}, {40, 40, 12, 9}, {0.1f, 0.2f, 0.5f, 0.5f}, c, wb::TextureFilter::Linear);
+    } else {
+        p.nineSlice(wb::TextureId{7}, {5, 40, 30, 30}, wb::Insets::all(4), {16, 16});
+        p.image(wb::TextureId{8}, {40, 40, 12, 9}, {0.1f, 0.2f, 0.5f, 0.5f}, c);
+    }
     p.fillGradient({40, 60, 20, 10}, c, {0, 0, 255, 255}, {0, 255, 0, 255}, {255, 255, 255, 0});
     const wb::Vec2 pts[] = {{0, 80}, {20, 85}, {30, 95}};
     p.strokePolyline(pts, 2, c);
@@ -46,7 +60,7 @@ bool sameVertex(const wb::Vertex& a, const wb::Vertex& b) {
 bool sameCmd(const wb::DrawCmd& a, const wb::DrawCmd& b) {
     return a.texture == b.texture && a.effect == b.effect && a.clip == b.clip &&
            a.indexOffset == b.indexOffset && a.indexCount == b.indexCount &&
-           a.shadowParams == b.shadowParams && a.shadowRect == b.shadowRect;
+           a.shadowParams == b.shadowParams && a.shadowRect == b.shadowRect && a.filter == b.filter;
 }
 
 }  // namespace
@@ -123,6 +137,30 @@ TEST_CASE("an identity transform and opacity 1 leave the draw list byte-identica
         CHECK(sameVertex(plain.vertices[i], pushed.vertices[i]));
     for (std::size_t i = 0; i < plain.commands.size(); ++i)
         CHECK(sameCmd(plain.commands[i], pushed.commands[i]));
+}
+
+TEST_CASE("a list without filters is byte-identical to before") {
+    for (float scale : {1.0f, 1.25f, 1.5f}) {
+        CAPTURE(scale);
+        wb::DrawList plain, explicitList;
+        {
+            wb::Painter p(plain, scale, {0, 0, 200, 200});
+            paintScene(p);
+        }
+        {
+            wb::Painter p(explicitList, scale, {0, 0, 200, 200});
+            paintScene(p, true);
+        }
+        REQUIRE(plain.vertices.size() == explicitList.vertices.size());
+        REQUIRE(plain.commands.size() == explicitList.commands.size());
+        CHECK(plain.indices == explicitList.indices);
+        for (std::size_t i = 0; i < plain.vertices.size(); ++i)
+            CHECK(sameVertex(plain.vertices[i], explicitList.vertices[i]));
+        for (std::size_t i = 0; i < plain.commands.size(); ++i) {
+            CHECK(sameCmd(plain.commands[i], explicitList.commands[i]));
+            CHECK(plain.commands[i].filter == wb::TextureFilter::Linear);
+        }
+    }
 }
 
 TEST_CASE("a translation residual is rounded to whole physical pixels") {
