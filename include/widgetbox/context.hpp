@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <map>
@@ -23,6 +24,7 @@
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/skin.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
@@ -509,7 +511,8 @@ public:
     // reference is. Whatever a hook uses must outlive any concurrent post(), so own it through
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
-    // Order inside update(): route events, posted jobs, timers, animations (Animator: widget
+    // Order inside update(): route events, posted jobs, timers, the pending texture names and
+    // windowScalesChanged (see "Texture names"), animations (Animator: widget
     // ticks, then animation instances, then due onFinish callbacks; time there is dt *
     // animator().timeScale(); exits that ended let their ghosts go and their removals happen),
     // styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
@@ -600,6 +603,12 @@ public:
     bool needsRedraw() const { return needsRedraw_; }
     void setUserScale(float s);
     float userScale() const { return userScale_; }
+    // The largest dpiScale() * userScale() over the windows, or 1 without windows.
+    float largestWindowScale() const;
+    // Emitted in update() (after timers, before styles) when largestWindowScale() differs from
+    // its value at the last emission (1 before the first). A ThemeFile that rasterised SVG or
+    // chose from an image-set parses again on it.
+    Signal<> windowScalesChanged;
 
     // Whether Shortcut's Primary modifier is Cmd (Modifiers::super) rather than Ctrl. Defaults to
     // the build platform (true when __APPLE__); a test or a host that knows better may set it.
@@ -659,6 +668,49 @@ public:
     // plainly). shaderByName returns ShaderId::Invalid for a name never bound.
     void registerShaderName(std::string name, ShaderId id);
     ShaderId shaderByName(std::string_view name) const;
+
+    // Texture names (3d, texture_names.cpp; UI thread only). A skin may name its image
+    // (NineSlice::name) instead of holding a TextureId; the host's resolver maps the name to a
+    // TextureRef.
+    // - textureName interns `name` without resolving it (the same text gives the same id; empty
+    //   gives Invalid). A new name is pending.
+    // - Pending names are resolved in update(), after posted jobs and timers and before styles,
+    //   one resolver call each. resolveTextureName interns and calls the resolver now, returning
+    //   whether the name resolved (ThemeFile calls it once per name per parse, so a reload asks
+    //   again). The resolver is never called anywhere else: not during paint, layout, render()
+    //   or prepareFrame(), and never on another thread. Until a pending name resolves, its
+    //   lookup keeps the previous binding.
+    // - setTextureResolver marks every name pending; refreshTextureNames does too, and
+    //   refreshTextureName marks one (an unknown name is ignored). destroyTexture(id) marks every
+    //   name bound to id pending, and resume() after deviceLost() marks every name pending
+    //   (hosts re-register externals under new ids).
+    // - The result is sanitised: an invalid id or a non-positive or non-finite size counts as
+    //   unresolved, the region is clamped to the texture (empty after clamping, or not finite,
+    //   means the whole texture) and a density that is not a positive finite number becomes 1.
+    // - A changed binding requests a redraw, never a relayout (skins never change layout).
+    // - textureNameUnresolved is emitted once per failed resolution inside update() (a
+    //   resolveTextureName reports through its result instead). Without a resolver, update()
+    //   unbinds the pending names, asking nothing and emitting nothing.
+    // - The Context keeps the resolver until it is replaced or the Context is destroyed: its
+    //   captures must outlive that, or the host calls setTextureResolver({}) first. The textures
+    //   it returns are the host's; the Context never destroys them.
+    // - The resolver may create or destroy textures and register externals. It must not call
+    //   update() or destroy the Context. A setTextureResolver, resolveTextureName or refresh call
+    //   made from inside it does nothing (resolveTextureName then returns {Invalid, false}).
+    // - A throw propagates (from update() or resolveTextureName). The name it was resolving is
+    //   left unbound until a refresh; in update(), the other pending names resolve in the next
+    //   update.
+    void setTextureResolver(TextureResolver r);
+    TextureName textureName(std::string_view name);
+    std::pair<TextureName, bool> resolveTextureName(std::string_view name);
+    void refreshTextureNames();
+    void refreshTextureName(std::string_view name);
+    // Null unless the name is resolved (O(1)). The pointer stays valid until the name's next
+    // resolution.
+    const TextureRef* lookupTexture(TextureName name) const;
+    // The interned text, or empty for Invalid or an unknown id.
+    std::string_view textureNameText(TextureName name) const;
+    Signal<std::string_view> textureNameUnresolved;
 
     // Paints every window (in windows() order, empty ones included) and calls
     // renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
@@ -767,6 +819,20 @@ private:
     // Stores e for rethrowDeferred() unless an error is already stored (the flushDeferred rule).
     void deferError(std::exception_ptr e);
     void discardPreparedFrame();
+    // Texture names (texture_names.cpp). One entry per interned name, at index id - 1.
+    struct TextureNameEntry {
+        std::string text;
+        std::optional<TextureRef> ref;
+        bool pending = true;
+    };
+    // Calls the resolver for entry i (resolvingTextureNames_ is up meanwhile), sanitises and
+    // stores the result, requesting a redraw when the binding changes. Returns whether it
+    // resolved. A throw leaves the entry unbound and propagates.
+    bool resolveTextureEntry(std::size_t i);
+    void markTextureNamesPending();
+    // update()'s step: resolves the pending names, then emits windowScalesChanged when due.
+    void resolvePendingTextureNames();
+    void checkWindowScales();
     // Clears `outputs` (keeping its capacity), then fonts().beginFrame() and paintWindow for every
     // window, appending one FrameOutput each (render() and prepareFrame()).
     void paintFrame(std::vector<FrameOutput>& outputs);
@@ -958,6 +1024,14 @@ private:
     std::map<TextureId, Texture> textures_;
     std::uint32_t nextTexture_ = 2;
     std::map<std::string, ShaderId, std::less<>> shaderNames_;  // registerShaderName
+    // A deque, so an entry's text (handed to the resolver and to textureNameText callers as a
+    // string_view, and keyed by textureNameIds_) never moves when a name is interned.
+    std::deque<TextureNameEntry> textureNames_;
+    std::map<std::string_view, TextureName> textureNameIds_;
+    TextureResolver textureResolver_;
+    bool resolvingTextureNames_ = false;  // a resolver call is running (re-entrant calls do nothing)
+    bool textureNamesPending_ = false;    // some entry may be pending (update() scans only then)
+    float emittedWindowScale_ = 1;        // largestWindowScale() at the last windowScalesChanged
     bool suspended_ = false;
     bool deviceLost_ = false;  // also set when the renderer is attached while suspended
     // Changes to replay on resume() (see there). Ids from firstSuspendedTexture_ on were

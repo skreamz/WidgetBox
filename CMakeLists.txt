@@ -40,6 +40,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/theme.cpp
   src/core/effects.cpp
   src/core/skin.cpp
+  src/core/texture_names.cpp
   src/core/themes_builtin.cpp
   src/core/theme_parse.cpp
   src/core/theme_file.cpp
