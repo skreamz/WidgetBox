@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
+#include "animation_detail.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb::detail {
@@ -32,14 +34,34 @@ Rect clampTo(Rect r, Rect bounds) {
     return x1 > x0 && y1 > y0 ? Rect{x0, y0, x1 - x0, y1 - y0} : Rect{};
 }
 
+using Image = SkinClocks::Image;
+
+// Added to an image's clock time before the frame is picked: the time() the helpers report for a
+// frame change is this much early, so the paint a redraw at that time() makes lands on the new
+// frame even when time() summed from many dt values sits a rounding error below it.
+constexpr double kFrameSlack = 1e-10;
+
+// Which frame of which image: the part and the image (for its clock).
+struct FrameOf {
+    PartSlot slot = 0;
+    Image image = Image::Skin;
+};
+
+// A Painter draw and the seconds to the next frame change of what it draws (infinite: none).
+struct ImageDraw {
+    NineSliceDraw draw;
+    double nextIn = std::numeric_limits<double>::infinity();
+};
+
 // The Painter draw of image `n`, or nullopt when it draws nothing (a name that does not
 // resolve). A named image takes the resolved texture, size and base region (a set region is
 // relative to the base region's origin and clamped to it, an empty clamp giving the base region;
 // the densities multiply), and is sanitised again: with a known texture size, the region, frames
 // and slices are clamped to the texture now. The frames are then cut to those inside the base
 // region, so neither the region nor a frame samples an atlas neighbour.
-std::optional<NineSliceDraw> drawOf(const Widget& w, const NineSlice& n, Color tint, TextureFilter filter,
-                                    std::uint16_t frame) {
+// The frame comes from the image's clock (FrameOf), or from a held SkinFrame value for the
+// widget's own skin.
+std::optional<ImageDraw> drawOf(const Widget& w, const NineSlice& n, Color tint, TextureFilter filter, FrameOf of) {
     NineSlice e = n;
     if (n.name != TextureName::Invalid) {
         const Context* c = w.context();
@@ -73,7 +95,21 @@ std::optional<NineSliceDraw> drawOf(const Widget& w, const NineSlice& n, Color t
     } else {
         sanitize(e);
     }
-    NineSliceDraw d;
+    ImageDraw out;
+    std::uint16_t frame = 0;
+    const std::optional<float> held =
+        of.slot == 0 && of.image == Image::Skin ? SkinClocks::heldFrame(w) : std::nullopt;
+    if (held) {
+        // Floored and clamped to the frames; a held value asks for no clock redraws.
+        const float last = static_cast<float>(e.frames.count - 1);
+        frame = static_cast<std::uint16_t>(std::clamp(std::floor(*held), 0.f, last));
+    } else if (e.frames.count > 1) {
+        const SkinFrameAt at = skinFrame(e.frames, SkinClocks::elapsed(w, of.slot, of.image) + kFrameSlack);
+        frame = at.index;
+        // An outgoing image holds its frame.
+        if (of.image != Image::SkinFrom && of.image != Image::MarkFrom) out.nextIn = at.nextIn;
+    }
+    NineSliceDraw& d = out.draw;
     d.texture = e.texture;
     d.textureSize = e.textureSize;
     d.regionPx = frameRegion(e, frame);
@@ -81,32 +117,66 @@ std::optional<NineSliceDraw> drawOf(const Widget& w, const NineSlice& n, Color t
     d.density = e.density;
     d.tint = tint;
     d.filter = filter;
-    return d;
+    return out;
 }
 
-// Draws image `n` over `dst` at `alpha` times the tint's alpha. Returns whether it drew.
+// Draws image `n` over `dst` at `alpha` times the tint's alpha, and reports its next frame
+// change. Returns whether it drew.
 bool drawImage(Painter& p, const Widget& w, const NineSlice& n, Rect dst, Color tint, TextureFilter filter,
-               float alpha) {
+               float alpha, FrameOf of) {
     if (!(alpha > 0.f)) return false;
-    const std::optional<NineSliceDraw> d = drawOf(w, n, timesAlpha(tint, alpha), filter, 0);
+    const std::optional<ImageDraw> d = drawOf(w, n, timesAlpha(tint, alpha), filter, of);
     if (!d) return false;
-    p.nineSlice(dst, *d);
+    p.nineSlice(dst, d->draw);
+    if (std::isfinite(d->nextIn)) {
+        if (const Context* c = w.context()) SkinClocks::noteFrameChange(w, c->time() + d->nextIn);
+    }
     return true;
 }
 
 }  // namespace
 
-bool paintSkinOrFill(Painter& p, const Widget& w, PartSlot /*slot*/, Rect box, const Style& s, float radius,
+double SkinClocks::elapsed(const Widget& w, PartSlot slot, Image image) {
+    const Context* c = w.context();
+    if (!c) return 0;
+    const Widget::StyleState& st = w.style_;
+    const Widget::StyleTrack* t = nullptr;
+    if (slot == 0) t = &st.self;
+    else if (slot - 1u < st.parts.size()) t = &st.parts[slot - 1u];
+    if (!t) return 0;
+    switch (image) {
+    case Image::Skin: return c->time() - t->skinSince;
+    case Image::SkinFrom: return t->skinFromAt;
+    case Image::Mark: return c->time() - t->markSince;
+    case Image::MarkFrom: return t->markFromAt;
+    case Image::Ring: return c->time() - t->ringSince;
+    }
+    return 0;
+}
+
+std::optional<float> SkinClocks::heldFrame(const Widget& w) {
+    const WidgetVisual* v = w.visual_.get();
+    if (!v || !(v->styleOverrides & (1u << kSkinFrameField))) return std::nullopt;
+    return v->overrideSkinFrame;
+}
+
+void SkinClocks::noteFrameChange(const Widget& w, double at) {
+    // A widget is never a const object: the helpers see it const only through paint.
+    WidgetVisual& v = const_cast<Widget&>(w).visual();
+    v.skinNextFrame = std::min(v.skinNextFrame, at);
+}
+
+bool paintSkinOrFill(Painter& p, const Widget& w, PartSlot slot, Rect box, const Style& s, float radius,
                      Rect span) {
     const bool spanned = hasArea(span);
     const bool reveal = spanned && s.skinFit == SkinFit::Reveal;
     const Rect fillRect = spanned ? span : box;
     const Rect skinRect = spanned && !reveal ? span : box;
     // One look: the image, or the fill without one.
-    auto look = [&](const std::optional<NineSlice>& image, float alpha) {
+    auto look = [&](const std::optional<NineSlice>& image, float alpha, Image which) {
         if (image) {
             if (reveal) p.pushClip(span);
-            const bool drew = drawImage(p, w, *image, skinRect, s.skinTint, s.imageFilter, alpha);
+            const bool drew = drawImage(p, w, *image, skinRect, s.skinTint, s.imageFilter, alpha, {slot, which});
             if (reveal) p.popClip();
             return drew;
         }
@@ -117,14 +187,15 @@ bool paintSkinOrFill(Painter& p, const Widget& w, PartSlot /*slot*/, Rect box, c
     // The cross-fade: the old look at full opacity, then the new one over it at the mix.
     const bool fading = s.skinMix < 1.f && (s.skin || s.skinFrom);
     bool drew = false;
-    if (fading) drew = look(s.skinFrom, 1.f);
-    drew |= look(s.skin, fading ? s.skinMix : 1.f);
+    if (fading) drew = look(s.skinFrom, 1.f, Image::SkinFrom);
+    drew |= look(s.skin, fading ? s.skinMix : 1.f, Image::Skin);
     return drew;
 }
 
-bool paintMarkImage(Painter& p, const Widget& w, PartSlot /*slot*/, const NineSlice& n, Rect dst, const Style& s,
-                    float alpha) {
-    return drawImage(p, w, n, dst, s.markTint, s.imageFilter, alpha);
+bool paintMarkImage(Painter& p, const Widget& w, PartSlot slot, const NineSlice& n, Rect dst, const Style& s,
+                    float alpha, bool outgoing) {
+    return drawImage(p, w, n, dst, s.markTint, s.imageFilter, alpha,
+                     {slot, outgoing ? Image::MarkFrom : Image::Mark});
 }
 
 Rect markBox(Rect shapeBounds) {
@@ -133,14 +204,14 @@ Rect markBox(Rect shapeBounds) {
     return {cx - 0.5f * side, cy - 0.5f * side, side, side};
 }
 
-void paintFocusRing(Painter& p, const Widget& w, PartSlot /*slot*/, Rect bounds, float radius, const Style& s) {
+void paintFocusRing(Painter& p, const Widget& w, PartSlot slot, Rect bounds, float radius, const Style& s) {
     // The ring's inner edge sits `offset` outside the bounds and it is stroked `width` wide
     // (inside the outset rect); a ring skin covers that whole outset rect.
     const FocusRing& fr = s.focusRing;
     const float out = fr.offset + fr.width;
     const Rect ring = outset(bounds, out);
     if (s.focusRingSkin) {
-        drawImage(p, w, *s.focusRingSkin, ring, Color{255, 255, 255, 255}, s.imageFilter, 1.f);
+        drawImage(p, w, *s.focusRingSkin, ring, Color{255, 255, 255, 255}, s.imageFilter, 1.f, {slot, Image::Ring});
         return;
     }
     p.strokeRoundedRect(ring, radius + out, fr.width, fr.color);

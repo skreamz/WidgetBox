@@ -755,8 +755,14 @@ Style Widget::resolveSlot(const Theme& th, std::uint8_t st, std::size_t slot) co
 void Widget::restartSkinClocks(StyleTrack& t, const Style& next, bool first) const {
     const Context* c = context();
     const double now = c ? c->time() : 0.0;
-    if (first || t.to.skin != next.skin) t.skinSince = now;
-    if (first || t.to.mark != next.mark) t.markSince = now;
+    if (first || t.to.skin != next.skin) {
+        t.skinFromAt = now - t.skinSince;
+        t.skinSince = now;
+    }
+    if (first || t.to.mark != next.mark) {
+        t.markFromAt = now - t.markSince;
+        t.markSince = now;
+    }
     if (first || t.to.focusRingSkin != next.focusRingSkin) t.ringSince = now;
 }
 

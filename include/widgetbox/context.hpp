@@ -102,6 +102,9 @@ public:
     // setDpiScale, and a change of the provider's fontsGeneration() seen by Context::update.
     // Widget::measureCached and arrangeCached miss when it differs from their entries'.
     std::uint64_t layoutEpoch() const { return layoutEpoch_; }
+    // How many times Context::paintWindow has painted this window (read-only): a widget that
+    // animates a skin stops asking for redraws once its window painted a frame without it.
+    std::uint64_t paintCount() const { return paintCount_; }
     Context& context() { return *ctx_; }
     // True for a detached window that has no OS window of its own (no platform, or one without
     // multi-window support): the layer above should float it inside the host window.
@@ -389,6 +392,7 @@ private:
     float dpi_;
     bool layoutDirty_ = true;
     std::uint64_t layoutEpoch_ = 0;
+    std::uint64_t paintCount_ = 0;  // Context::paintWindow
     bool clearBackground_ = false;
     bool fallbackFloating_ = false;
     bool detached_ = false;
@@ -563,7 +567,9 @@ public:
     // Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers
     // and no animation work. Animations count too: a delayed instance's start (its remaining
     // delay / timeScale; none while the time scale is 0), and 0 while an instance runs past its
-    // delay or an onFinish callback is due. So a host may sleep until then.
+    // delay or an onFinish callback is due. Animated skins count on the frame clock, whatever
+    // the time scale: the time to the earliest next frame change of a painted sprite sheet. So
+    // a host may sleep until then.
     std::optional<double> timeUntilNextTimer() const;
     // Firing a timer does not by itself request a redraw; a timer that changes what is shown
     // must call requestRedraw() (or change widget state, which does).

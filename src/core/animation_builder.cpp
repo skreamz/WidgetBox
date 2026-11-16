@@ -215,7 +215,7 @@ AnimationBuilder& AnimationBuilder::origin(Vec2 fraction) {
 namespace {
 bool colorProperty(AnimProperty p) {
     return p == AnimProperty::Background || p == AnimProperty::Foreground || p == AnimProperty::BorderColor ||
-           p == AnimProperty::EffectColor;
+           p == AnimProperty::EffectColor || p == AnimProperty::SkinTint;
 }
 }  // namespace
 
@@ -239,6 +239,12 @@ AnimationBuilder& AnimationBuilder::radius(float from, float to) {
 AnimationBuilder& AnimationBuilder::radiusTo(float to) {
     if (!impl_) return *this;  // moved from: inert
     impl_->toValue(AnimProperty::Radius, to);
+    return *this;
+}
+AnimationBuilder& AnimationBuilder::skinTint(Color from, Color to) { return color(AnimProperty::SkinTint, from, to); }
+AnimationBuilder& AnimationBuilder::skinFrame(float from, float to) {
+    if (!impl_) return *this;  // moved from: inert
+    impl_->fromTo(AnimProperty::SkinFrame, from, to);
     return *this;
 }
 AnimationBuilder& AnimationBuilder::effectAmount(float from, float to) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 #include "widgetbox/geometry.hpp"
@@ -23,8 +24,32 @@
 // fallback when there is none) is drawn at full opacity, then the new look (skin, or the
 // fallback) over it at the mix.
 //
-// None of the helpers allocates.
+// Frames (Decisions "Animated skins"): an image shows the frame of its part's clock, the
+// Context::time() since it became the resolved image (Widget::StyleTrack), on the frame clock
+// (never the Animator's scaled time). The outgoing image of a cross-fade holds the frame it
+// showed when the transition began. A held AnimProperty::SkinFrame value replaces the clock's
+// frame of the widget's own skin (slot 0). Each helper lowers the widget's
+// WidgetVisual::skinNextFrame to the time() of the next frame change of what it drew (a held
+// frame, a finished one-shot and a single frame have none), which drives the redraws.
+//
+// None of the helpers allocates, except the widget's visual block on the first paint of an
+// animated image.
 namespace wb::detail {
+
+// The helpers' access to a widget's frame clocks (a friend of Widget).
+struct SkinClocks {
+    // Which image of a part: its skin, the outgoing skin of a cross-fade, its mark, the outgoing
+    // mark, or its focus ring skin.
+    enum class Image : std::uint8_t { Skin, SkinFrom, Mark, MarkFrom, Ring };
+    // The image's frame time in seconds: the time on its clock, or for an outgoing image the
+    // time its clock showed when the transition began. 0 for a slot the widget does not have,
+    // or outside a Context.
+    static double elapsed(const Widget& w, PartSlot slot, Image image);
+    // The held SkinFrame value (the widget's own skin), or nullopt.
+    static std::optional<float> heldFrame(const Widget& w);
+    // Lowers the widget's skinNextFrame to `at` (allocating its visual block if it has none).
+    static void noteFrameChange(const Widget& w, double at);
+};
 
 // The layer key of a part's effects: the slot in the top byte over the widget's serial.
 constexpr std::uint64_t partLayerKey(std::uint64_t serial, PartSlot slot) {
@@ -39,10 +64,11 @@ constexpr std::uint64_t partLayerKey(std::uint64_t serial, PartSlot slot) {
 bool paintSkinOrFill(Painter& p, const Widget& w, PartSlot slot, Rect box, const Style& s, float radius,
                      Rect span = {});
 
-// Draws `n` stretched over `dst` (a mark: s.markTint) at `alpha` times the tint's alpha.
+// Draws `n` stretched over `dst` (a mark: s.markTint) at `alpha` times the tint's alpha, at the
+// frame of the part's mark clock, or held at the outgoing mark's frame when `outgoing`.
 // Returns whether it drew. Internal to paintMark.
 bool paintMarkImage(Painter& p, const Widget& w, PartSlot slot, const NineSlice& n, Rect dst, const Style& s,
-                    float alpha);
+                    float alpha, bool outgoing);
 
 // Draws s.mark stretched over `markBox` in s.markTint, or else calls shape(). It cross-fades by
 // the same rule as the skin (the shape at the mix goes through Painter::pushOpacity).
@@ -50,12 +76,12 @@ template <class Shape>
 void paintMark(Painter& p, const Widget& w, PartSlot slot, Rect markBox, const Style& s, Shape&& shape) {
     const bool fading = s.markMix < 1.f && (s.mark || s.markFrom);
     if (fading) {
-        if (s.markFrom) paintMarkImage(p, w, slot, *s.markFrom, markBox, s, 1.f);
+        if (s.markFrom) paintMarkImage(p, w, slot, *s.markFrom, markBox, s, 1.f, true);
         else shape();
     }
     const float mix = fading ? s.markMix : 1.f;
     if (s.mark) {
-        paintMarkImage(p, w, slot, *s.mark, markBox, s, mix);
+        paintMarkImage(p, w, slot, *s.mark, markBox, s, mix, false);
     } else if (mix >= 1.f) {
         std::forward<Shape>(shape)();
     } else if (mix > 0.f) {

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/animation.hpp"
 
@@ -189,12 +190,22 @@ Style Theme::resolve(std::string_view type, std::string_view tag, std::uint8_t s
     s.fontFamily = tokens_.fontFamily;
     s.focusRing = {tokens_.palette.focusRing, 2, 0};
 
-    std::vector<const Rule*> matched;
-    for (const Rule& r : rules_)
-        if (r.selector.matches(type, tag, state, part)) matched.push_back(&r);
-    std::stable_sort(matched.begin(), matched.end(), [](const Rule* a, const Rule* b) {
-        return a->selector.specificity() < b->selector.specificity();
-    });
+    // The matches, in a per-thread scratch that keeps its capacity (no user code runs here, so
+    // it is never re-entered), stably insertion-sorted by specificity (std::stable_sort may take
+    // a temporary buffer): a steady-state re-resolve, such as a hover toggle, allocates nothing.
+    thread_local std::vector<const Rule*> matched;
+    matched.clear();
+    for (const Rule& r : rules_) {
+        if (!r.selector.matches(type, tag, state, part)) continue;
+        const int spec = r.selector.specificity();
+        std::size_t at = matched.size();
+        matched.push_back(&r);
+        while (at > 0 && matched[at - 1]->selector.specificity() > spec) {
+            matched[at] = matched[at - 1];
+            --at;
+        }
+        matched[at] = &r;
+    }
     for (const Rule* r : matched) r->patch.applyTo(s);
     detail::sanitize(s.effects);
     sanitize(s.skin);

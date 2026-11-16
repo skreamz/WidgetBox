@@ -41,6 +41,7 @@ struct DragHooksDeleter {
     void operator()(DragHooks* h) const noexcept;
 };
 struct AnimatorCore;
+struct SkinClocks;
 struct WidgetVisual;
 struct WidgetVisualDeleter {
     void operator()(WidgetVisual* v) const noexcept;
@@ -406,8 +407,9 @@ public:
     // A process-unique id, never reused (so unique within a Context): a stable key for this
     // widget's caches (an effect layer's), unlike its address. Never 0.
     std::uint64_t serial() const { return serial_; }
-    // Whether the animation step ticks this widget: startTicking (until tick returns false) or a
-    // time-driven effect.
+    // Whether the animation step ticks this widget: startTicking (until tick returns false), a
+    // time-driven effect, or an animated skin (a sprite sheet still changing frames, while it is
+    // drawn and painted).
     bool isTicking() const;
     // The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
     // root first: maps this widget's frame to window layout units. Identity when no widget of
@@ -427,8 +429,9 @@ public:
     // removes it, and its running tracks stop writing. Never relayouts by itself.
     void setAnimatableProperty(std::string name, std::function<void(float)> set, std::function<float()> get);
     // Drops the style values animations wrote (AnimProperty::Background, Foreground,
-    // BorderColor, Radius) and the effect values (EffectAmount .. EffectColor, ShaderParam):
-    // style() is the theme's and effects() the resolved effects again at once. An animation
+    // BorderColor, Radius, SkinTint, SkinFrame) and the effect values (EffectAmount ..
+    // EffectColor, ShaderParam): style() is the theme's, effects() the resolved effects and the
+    // skin's frame the frame clock's again at once. An animation
     // still running on them writes them again at its next update. Repaints, never relayouts.
     void clearAnimatedStyle();
 
@@ -753,6 +756,7 @@ private:
     friend class CommandRegistry;  // rejects scope widgets that are being destroyed
     friend struct TestAccess;
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
+    friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
@@ -800,8 +804,9 @@ private:
     Rect visibleBoundsTransformed() const;
     // Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
     bool focusRingShows() const;
-    // Starts the effect tick when the effects are time-driven and the widget is drawn, in a live
-    // Context (animator.cpp). Idempotent.
+    // Starts the visual tick (WidgetVisual::effectTick) when the effects are time-driven (it then
+    // requests a redraw) or a skin image animates (a finite WidgetVisual::skinNextFrame), and the
+    // widget is drawn, in a live Context (animator.cpp). Idempotent.
     void startEffectTick();
     static std::uint64_t nextSerial();
     void snapStyle() const;
@@ -881,11 +886,14 @@ private:
     // The skin clocks: the Context::time() at which `to`'s skin, mark and focusRingSkin became
     // the resolved image (a state change, setSkin, a theme change or the first resolve). The same
     // image across a re-resolve keeps its clock; a changed one (changed frames included)
-    // restarts it.
+    // restarts it. A restart keeps the outgoing skin's and mark's clock time in skinFromAt and
+    // markFromAt: a cross-fade draws the outgoing image (Style::skinFrom, markFrom) held at the
+    // frame it showed when the transition began.
     struct StyleTrack {
         Style current, from, to;
         bool animating = false;
         double skinSince = 0, markSince = 0, ringSince = 0;
+        double skinFromAt = 0, markFromAt = 0;
     };
     struct StyleState {
         StyleTrack self;

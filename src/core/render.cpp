@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 #include "animation_detail.hpp"
@@ -100,12 +101,26 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
         if (!(v && v->effectTick)) w.startEffectTick();
         if (detail::WidgetVisual* painted = w.visual_.get()) painted->effectPainted = true;
     };
+    // Animated skins: the helpers lower skinNextFrame while the widget paints (from +inf); the
+    // paint is recorded against the window's paintCount, and an image still animating starts
+    // the visual tick (which asks for a redraw at that time).
+    auto skinsBefore = [&w] {
+        if (detail::WidgetVisual* sv = w.visual_.get()) sv->skinNextFrame = std::numeric_limits<double>::infinity();
+    };
+    auto skinsAfter = [&w] {
+        detail::WidgetVisual* sv = w.visual_.get();
+        if (!sv) return;
+        sv->paintedAt = w.window_ ? w.window_->paintCount() : 0;
+        if (std::isfinite(sv->skinNextFrame) && !sv->effectTick) w.startEffectTick();
+    };
     if (!transformed && !translucent && !layered && !fx.backdrop) {
         if (w.inkBounds().intersect(clip).empty()) return;
         ticks();
+        skinsBefore();
         w.paint(p);
         paintChildren(w, p, clip);
         w.paintOverChildren(p);
+        skinsAfter();
         return;
     }
     if (translucent && p.opacity() * v->opacity <= 0) return;
@@ -129,9 +144,11 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     }
     // beginLayer copies what it needs: paint() may change the effects.
     if (layered) p.beginLayer(fx, w.bounds(), w.serial());
+    skinsBefore();
     w.paint(p);
     paintChildren(w, p, clip);
     w.paintOverChildren(p);
+    skinsAfter();
     if (layered) p.endLayer();
     if (translucent) p.popOpacity();
     if (transformed) p.popTransform();
@@ -150,6 +167,7 @@ void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
 
 const DrawList& Context::paintWindow(Window& w) {
     DrawList& dl = w.drawList_;
+    ++w.paintCount_;
     {
         DispatchGuard guard(*this);  // removals requested by paint overrides apply after painting
         dl.clear();

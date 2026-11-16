@@ -20,8 +20,8 @@ namespace {
 float cleanTime(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 double cleanTime(double v) { return std::isfinite(v) && v > 0 ? v : 0.0; }
 
-// Background, Foreground, BorderColor, Radius: Widget's style override fields 0..3 (by name, so
-// the enumerators' order does not matter).
+// Background, Foreground, BorderColor, Radius, SkinTint, SkinFrame: Widget's style override
+// fields 0..5 (by name, so the enumerators' order does not matter).
 constexpr std::uint8_t kNoStyleField = 0xFF;
 std::uint8_t styleField(AnimProperty p) {
     switch (p) {
@@ -29,6 +29,8 @@ std::uint8_t styleField(AnimProperty p) {
     case AnimProperty::Foreground: return 1;
     case AnimProperty::BorderColor: return 2;
     case AnimProperty::Radius: return 3;
+    case AnimProperty::SkinTint: return detail::kSkinTintField;
+    case AnimProperty::SkinFrame: return detail::kSkinFrameField;
     default: return kNoStyleField;
     }
 }
@@ -55,7 +57,7 @@ std::uint8_t effectField(AnimProperty p, std::uint32_t custom) {
     return static_cast<std::uint8_t>(effectField(p) + (p == AnimProperty::ShaderParam ? custom : 0));
 }
 bool isColor(AnimProperty p) {
-    return (isStyle(p) && p != AnimProperty::Radius) || p == AnimProperty::EffectColor;
+    return (isStyle(p) && p != AnimProperty::Radius && p != AnimProperty::SkinFrame) || p == AnimProperty::EffectColor;
 }
 
 using Run = detail::AnimatorCore::Run;
@@ -89,6 +91,11 @@ float read(const Widget& w, AnimProperty p, std::uint32_t custom) {
     case AnimProperty::OriginY: return t.origin.y;
     case AnimProperty::Opacity: return w.opacity();
     case AnimProperty::Radius: return w.style().radius;
+    case AnimProperty::SkinFrame: {
+        // The held value; the frame clock's frame is not a value (0 then).
+        const detail::WidgetVisual* v = detail::AnimatorCore::visualOf(w);
+        return v && (v->styleOverrides & (1u << detail::kSkinFrameField)) ? v->overrideSkinFrame : 0.f;
+    }
     case AnimProperty::EffectAmount: return w.effects().color ? w.effects().color->amount : 0.f;
     case AnimProperty::SpreadRadius: return w.effects().spread ? w.effects().spread->radius : 0.f;
     case AnimProperty::SpreadStrength: return w.effects().spread ? w.effects().spread->strength : 0.f;
@@ -110,6 +117,7 @@ float read(const Widget& w, AnimProperty p, std::uint32_t custom) {
 Color readColor(const Widget& w, AnimProperty p) {
     if (p == AnimProperty::EffectColor) return w.effects().color ? w.effects().color->color : Color{};
     const Style& s = w.style();
+    if (p == AnimProperty::SkinTint) return s.skinTint;
     return p == AnimProperty::Background ? s.background : p == AnimProperty::Foreground ? s.foreground : s.border;
 }
 
@@ -121,7 +129,7 @@ void write(Widget& w, const Run& r, float v) {
         w.setOpacity(v);
         return;
     }
-    if (p == AnimProperty::Radius) {
+    if (p == AnimProperty::Radius || p == AnimProperty::SkinFrame) {
         detail::AnimatorCore::setStyleValue(w, styleField(p), {}, v);
         return;
     }
@@ -297,6 +305,12 @@ namespace detail {
 bool AnimatorCore::writable(const Widget* w) const { return w && !w->dying_ && !ctx.tearingDown_; }
 
 WidgetVisual* AnimatorCore::visualOf(const Widget& w) { return w.visual_.get(); }
+
+bool AnimatorCore::skinClockRuns(const Widget& w) {
+    const WidgetVisual* v = w.visual_.get();
+    return v && std::isfinite(v->skinNextFrame) && w.window_ && v->paintedAt == w.window_->paintCount() &&
+           w.drawn();
+}
 void AnimatorCore::setStyleValue(Widget& w, std::uint8_t field, Color c, float r) { w.setStyleOverride(field, c, r); }
 void AnimatorCore::clearStyleValue(Widget& w, std::uint8_t field) { w.clearStyleOverride(field); }
 
@@ -636,7 +650,7 @@ void AnimatorCore::step(double dt) {
     Context::DispatchGuard guard(ctx);
     bool animating = false;
     for (auto& in : slots) in->fresh = false;  // what the previous step started joins now
-    if (scaled > 0) {
+    {
         struct Reset {
             bool& f;
             ~Reset() { f = false; }
@@ -645,22 +659,33 @@ void AnimatorCore::step(double dt) {
         // Widget ticks, over the list as it was when the step began. A widget a tick adds to the
         // list (startTicking, startEffectTick) is appended past nTicks and first ticks at the next
         // update; one already in the list (asleep, or ticking an effect) that a tick starts or
-        // wakes ticks in this step if its entry comes later.
+        // wakes ticks in this step if its entry comes later. Skins run on the frame clock
+        // (Context::time()), so their part runs whatever the time scale; the rest only when
+        // animation time passes.
+        const double now = ctx.time();
         const std::size_t nTicks = ticks.size();
         for (std::size_t i = 0; i < nTicks; ++i) {
             Widget* w = ticks[i];
             if (!w) continue;
             WidgetVisual& v = *w->visual_;
-            // A time-driven effect: a redraw while it stays time-driven, drawn, and painted since
-            // the last step (past the ink and clip cull; paintTree starts it again otherwise).
+            // The visual tick. A time-driven effect: a redraw while it stays time-driven, drawn,
+            // and painted since the last step (past the ink and clip cull; paintTree starts it
+            // again otherwise). An animated skin: a redraw once time() reaches its next frame
+            // change, while it is drawn and was painted in its window's last paint.
             if (v.effectTick) {
-                if (v.effectPainted && w->effectsTimeDriven() && w->drawn())
-                    animating = true;
-                else
-                    v.effectTick = false;
-                v.effectPainted = false;
+                const bool skin = skinClockRuns(*w);
+                if (skin && now >= v.skinNextFrame) animating = true;
+                bool fx;
+                if (scaled > 0) {
+                    fx = v.effectPainted && w->effectsTimeDriven() && w->drawn();
+                    if (fx) animating = true;
+                    v.effectPainted = false;
+                } else {
+                    fx = w->effectsTimeDriven();  // no animation time: kept, no redraw
+                }
+                if (!fx && !skin) v.effectTick = false;
             }
-            if (v.ownTick) {
+            if (v.ownTick && scaled > 0) {
                 v.tickSlept += scaled;
                 bool awake = true;
                 if (v.tickSleep > 0) {
@@ -689,7 +714,7 @@ void AnimatorCore::step(double dt) {
             }
         }
         // Instances. Slots added meanwhile are fresh.
-        const std::size_t nSlots = slots.size();
+        const std::size_t nSlots = scaled > 0 ? slots.size() : 0;
         for (std::size_t i = 0; i < nSlots; ++i) {
             const auto slot = static_cast<std::uint32_t>(i);
             Instance& in = *slots[i];
@@ -1036,12 +1061,22 @@ void AnimatorCore::cancelExit(Widget& w) {
 
 std::optional<double> AnimatorCore::nextWork() const {
     if (!due.empty()) return 0.0;
-    if (!(timeScale > 0)) return std::nullopt;
     std::optional<double> best;
+    // Animated skins, on the frame clock whatever the time scale: the earliest next frame change.
+    const double now = ctx.time();
+    for (Widget* w : ticks) {
+        if (!w || !w->visual_->effectTick || !skinClockRuns(*w)) continue;
+        const double wait = std::max(0.0, w->visual_->skinNextFrame - now);
+        if (!best || wait < *best) best = wait;
+    }
+    if (!(timeScale > 0)) return best;
     for (Widget* w : ticks) {
         if (!w) continue;
-        const double sleep = w->visual_->tickSleep;
-        if (w->visual_->effectTick || !(sleep > 0)) return 0.0;
+        const WidgetVisual& v = *w->visual_;
+        if (v.effectTick && w->effectsTimeDriven()) return 0.0;
+        if (!v.ownTick) continue;
+        const double sleep = v.tickSleep;
+        if (!(sleep > 0)) return 0.0;
         const double wait = sleep / static_cast<double>(timeScale);
         if (!best || wait < *best) best = wait;
     }
@@ -1259,7 +1294,11 @@ void Widget::startEffectTick() {
     Context* c = context();
     if (!c || dying_ || c->tearingDown_) return;
     if (visual_ && visual_->effectTick) return;
-    if (!effectsTimeDriven() || !drawn()) return;
+    // An animated skin's next frame change (paintTree, after the skin paint helpers ran) needs
+    // no redraw now: the step asks for one at that time.
+    const bool fx = effectsTimeDriven();
+    const bool skin = visual_ && std::isfinite(visual_->skinNextFrame);
+    if ((!fx && !skin) || !drawn()) return;
     detail::WidgetVisual& v = visual();
     v.effectTick = true;
     v.effectPainted = true;  // the next step requests a redraw, which paints it (or not)
@@ -1267,7 +1306,7 @@ void Widget::startEffectTick() {
         v.ticking = true;
         c->animator().core().addTick(*this);
     }
-    c->requestRedraw();
+    if (fx) c->requestRedraw();
 }
 
 bool Widget::isTicking() const { return visual_ && visual_->ticking; }
