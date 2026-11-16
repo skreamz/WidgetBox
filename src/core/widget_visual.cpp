@@ -151,6 +151,59 @@ const Effects& Widget::effects() const {
     return e;
 }
 
+bool Widget::effectsTimeDriven() const { return effects().timeDriven() || partEffectsTimeDriven(); }
+
+bool Widget::partEffectsTimeDriven() const {
+    const std::size_t n = styleParts().size();
+    for (std::size_t i = 0; i < n; ++i)
+        if (partStyle(i).effects.timeDriven()) return true;
+    return false;
+}
+
+// ---- Code skins ----
+
+Widget& Widget::setSkin(std::string_view part, std::uint8_t states, std::optional<PartSkin> s) {
+    detail::PartSlot slot = 0;
+    if (!part.empty()) {
+        const auto names = styleParts();
+        const auto it = std::ranges::find(names, part);
+        // A slot is a byte: parts past the 255th cannot be skinned (no widget has that many).
+        if (it == names.end() || it - names.begin() >= 255) return *this;
+        slot = static_cast<detail::PartSlot>(it - names.begin() + 1);
+    }
+    if (!s && !visual_) return *this;
+    auto& entries = visual().skins;
+    const auto at = std::ranges::find_if(
+        entries, [&](const detail::CodeSkin& e) { return e.slot == slot && e.states == states; });
+    if (!s) {
+        if (at == entries.end()) return *this;
+        entries.erase(at);
+    } else if (at != entries.end()) {
+        if (at->skin == *s) return *this;
+        at->skin = std::move(*s);
+    } else {
+        entries.push_back({slot, states, std::move(*s)});
+    }
+    skinsChanged();
+    return *this;
+}
+
+Widget& Widget::clearSkins() {
+    if (!visual_ || visual_->skins.empty()) return *this;
+    visual_->skins.clear();
+    skinsChanged();
+    return *this;
+}
+
+void Widget::skinsChanged() {
+    // A lazily resolved style picks the entries up when it is first read.
+    if (style_.resolved) snapStyle(theme(), false);
+    if (drawn()) {
+        invalidatePaint();  // skins never relayout
+        startEffectTick();  // a part's effects may now be time-driven
+    }
+}
+
 std::uint64_t Widget::nextSerial() {
     // Relaxed: only uniqueness matters, and Contexts may live on different threads.
     static std::atomic<std::uint64_t> counter{1};

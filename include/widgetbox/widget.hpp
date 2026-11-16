@@ -45,6 +45,8 @@ struct WidgetVisual;
 struct WidgetVisualDeleter {
     void operator()(WidgetVisual* v) const noexcept;
 };
+// A style part of a widget: 0 is the widget itself, i + 1 is styleParts()[i].
+using PartSlot = std::uint8_t;
 }  // namespace detail
 
 enum class Role {
@@ -372,11 +374,12 @@ public:
     // Visual effects (effects.hpp). A set value is a code override of the style's effects
     // (Style::effects, from the theme), sanitised (detail::sanitize); std::nullopt returns to the
     // style's. Kept in the visual block. A change repaints, never relayouts. Returns *this.
-    // A widget whose effects are time-driven (Effects::timeDriven) ticks while it is drawn: its
-    // update requests a redraw (Widget::tick is not called for it); the tick stops when the
-    // effects are no longer time-driven, the widget is no longer drawn, or an update finds it
-    // not painted since the update before (culled by a clip or its ink bounds: scrolled out, say),
-    // and starts again when it is painted or setEffects is called while it is drawn.
+    // A widget whose effects, or a part's (partStyle's Style::effects), are time-driven
+    // (Effects::timeDriven) ticks while it is drawn: its update requests a redraw (Widget::tick
+    // is not called for it); the tick stops when the effects are no longer time-driven, the
+    // widget is no longer drawn, or an update finds it not painted since the update before
+    // (culled by a clip or its ink bounds: scrolled out, say), and starts again when it is
+    // painted or setEffects (or setSkin) is called while it is drawn.
     Widget& setEffects(std::optional<Effects> e);
     // The resolved effects: the override, else style().effects, with the values animations
     // write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.
@@ -384,6 +387,19 @@ public:
     // rewrites: it is valid until the next effects() call on this widget, or until its style,
     // effects or animated values change. Copy it to keep it.
     const Effects& effects() const;
+    // Skins in code (skin.hpp), keyed by part and state: sets the entry for (part, states), or
+    // removes it with std::nullopt. `part` is a styleParts() name, or "" for the widget itself;
+    // an unknown part is ignored. The entries apply after every theme rule, each as a StylePatch
+    // of its fields (PartSkin::effects sets the part's whole Style::effects), in order of how
+    // many states they name, ties in the order they were first set (replacing an entry keeps its
+    // place). An entry matches when (state() & states) == states. A change re-resolves the
+    // styles at once without a transition (as a theme change does), repaints, and never
+    // relayouts. Kept in the visual block; setting an entry allocates, applying one does not.
+    Widget& setSkin(std::string_view part, std::uint8_t states, std::optional<PartSkin> s);
+    // setSkin("", 0, s).
+    Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, 0, std::move(s)); }
+    // Removes every entry.
+    Widget& clearSkins();
     // A process-unique id, never reused (so unique within a Context): a stable key for this
     // widget's caches (an effect layer's), unlike its address. Never 0.
     std::uint64_t serial() const { return serial_; }
@@ -633,6 +649,8 @@ protected:
     // it runs for the part's own transitionSeconds. An out-of-range i asserts and returns
     // style().
     const Style& partStyle(std::size_t i) const;
+    // style() for slot 0, otherwise partStyle(slot - 1).
+    const Style& slotStyle(detail::PartSlot slot) const;
     // Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
     // already changed, and the focused or blurred signal follows. Unlike those signals it cannot
     // be disconnected, so a widget keeps its own focus bookkeeping here (TextField's caret timer).
@@ -784,7 +802,18 @@ private:
     void startEffectTick();
     static std::uint64_t nextSerial();
     void snapStyle() const;
-    void snapStyle(const Theme& th) const;
+    // `restartTriggers` false (a code skin change) leaves the instances its triggers started
+    // running.
+    void snapStyle(const Theme& th, bool restartTriggers = true) const;
+    // th.resolve for slot `slot` (0 the widget, i + 1 styleParts()[i]; wider than a PartSlot so
+    // that a part past the 255th never aliases another) in `state`, then the code skins
+    // (setSkin) that match.
+    Style resolveSlot(const Theme& th, std::uint8_t state, std::size_t slot) const;
+    // After a setSkin or clearSkins change: re-resolves without animating and repaints.
+    void skinsChanged();
+    // Whether the widget's or a part's effects are time-driven.
+    bool effectsTimeDriven() const;
+    bool partEffectsTimeDriven() const;
     // Animated style values (widget_visual.cpp): the overrides are written into
     // style_.self.current after every snap and style update ("applied"), and taken out again
     // (the theme's values restored) before an update computes the next style.
@@ -841,9 +870,14 @@ private:
     std::uint64_t layoutEpoch_ = 0;  // the window's layoutEpoch() the caches were taken in
 
     // Lazily resolved (hence mutable) so style() is valid before the first update().
+    // The skin clocks: the Context::time() at which `to`'s skin, mark and focusRingSkin became
+    // the resolved image (a state change, setSkin, a theme change or the first resolve). The same
+    // image across a re-resolve keeps its clock; a changed one (changed frames included)
+    // restarts it.
     struct StyleTrack {
         Style current, from, to;
         bool animating = false;
+        double skinSince = 0, markSince = 0, ringSince = 0;
     };
     struct StyleState {
         StyleTrack self;
@@ -856,6 +890,10 @@ private:
         bool animating = false;         // any track
     };
     mutable StyleState style_;
+
+    // Before t.to becomes `next`: restarts t's skin clocks whose image differs between t.to and
+    // `next`, or all of them on the track's first resolve.
+    void restartSkinClocks(StyleTrack& t, const Style& next, bool first) const;
 };
 
 }  // namespace wb

@@ -1,6 +1,7 @@
 #include "widgetbox/widget.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -691,18 +692,92 @@ const Style& Widget::partStyle(std::size_t i) const {
     return style_.parts[i].current;
 }
 
+const Style& Widget::slotStyle(detail::PartSlot slot) const {
+    return slot == 0 ? style() : partStyle(static_cast<std::size_t>(slot) - 1);
+}
+
+namespace {
+
+// A code skin as the StylePatch it applies as: its effects replace the whole Style::effects.
+StylePatch patchOf(const PartSkin& k) {
+    StylePatch p;
+    p.skin = k.skin;
+    p.clearSkin = k.clearSkin;
+    p.mark = k.mark;
+    p.clearMark = k.clearMark;
+    p.focusRingSkin = k.focusRingSkin;
+    p.clearFocusRingSkin = k.clearFocusRingSkin;
+    p.skinTint = k.skinTint;
+    p.markTint = k.markTint;
+    p.imageFilter = k.imageFilter;
+    p.skinFit = k.skinFit;
+    if (k.effects) {
+        p.clearEffects = true;
+        p.spread = k.effects->spread;
+        p.colorEffect = k.effects->color;
+        p.deform = k.effects->deform;
+        p.backdrop = k.effects->backdrop;
+        p.shader = k.effects->shader;
+        p.isolate = k.effects->isolate;
+    }
+    return p;
+}
+
+void sanitizeImage(std::optional<NineSlice>& n) {
+    if (n) detail::sanitize(*n);
+}
+
+}  // namespace
+
+Style Widget::resolveSlot(const Theme& th, std::uint8_t st, std::size_t slot) const {
+    const auto names = styleParts();
+    const std::string_view part = slot == 0 || slot > names.size() ? std::string_view{} : names[slot - 1];
+    Style s = th.resolve(typeName(), tag_, st, part);
+    if (!visual_ || visual_->skins.empty()) return s;
+    // By state count, ties in first-set order.
+    bool applied = false;
+    for (int count = 0; count <= 8; ++count)
+        for (const detail::CodeSkin& e : visual_->skins) {
+            if (std::size_t{e.slot} != slot || std::popcount(e.states) != count || (st & e.states) != e.states)
+                continue;
+            patchOf(e.skin).applyTo(s);
+            applied = true;
+        }
+    if (applied) {
+        sanitizeImage(s.skin);
+        sanitizeImage(s.mark);
+        sanitizeImage(s.focusRingSkin);
+        detail::sanitize(s.effects);
+    }
+    return s;
+}
+
+void Widget::restartSkinClocks(StyleTrack& t, const Style& next, bool first) const {
+    const Context* c = context();
+    const double now = c ? c->time() : 0.0;
+    if (first || t.to.skin != next.skin) t.skinSince = now;
+    if (first || t.to.mark != next.mark) t.markSince = now;
+    if (first || t.to.focusRingSkin != next.focusRingSkin) t.ringSince = now;
+}
+
 void Widget::snapStyle() const { snapStyle(theme()); }
 
-void Widget::snapStyle(const Theme& th) const {
+void Widget::snapStyle(const Theme& th, bool restartTriggers) const {
     StyleState& s = style_;
+    const bool first = !s.resolved;
     s.resolvedState = state();
-    s.self.current = s.self.from = s.self.to = th.resolve(typeName(), tag_, s.resolvedState);
+    Style next = resolveSlot(th, s.resolvedState, 0);
+    restartSkinClocks(s.self, next, first);
+    s.self.current = s.self.from = s.self.to = std::move(next);
     s.self.animating = false;
     const auto names = styleParts();
+    const std::size_t had = first ? 0 : s.parts.size();
     s.parts.resize(names.size());
     for (std::size_t i = 0; i < names.size(); ++i) {
         StyleTrack& p = s.parts[i];
-        p.current = p.from = p.to = th.resolve(typeName(), tag_, s.resolvedState, names[i]);
+        Style part = resolveSlot(th, s.resolvedState, i + 1);
+        restartSkinClocks(p, part, i >= had);
+        p.current = p.from = p.to = std::move(part);
         p.animating = false;
     }
     s.theme = &th;
@@ -713,7 +788,7 @@ void Widget::snapStyle(const Theme& th) const {
     // The theme (or the tag) may have changed: the instances this widget's triggers started are
     // restarted by name in the next style phase (never here: style() snaps lazily during
     // measure and paint, where no user code may run).
-    if (visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
+    if (restartTriggers && visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
     // Animated style values go on top of the fresh theme values.
     if (visual_) visual_->styleApplied = false;
     applyStyleOverrides();
@@ -755,7 +830,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
     if (std::uint8_t now = state(); now != s.resolvedState) {
         s.resolvedState = now;
         s.self.from = s.self.current;
-        Style next = th.resolve(typeName(), tag_, now);
+        Style next = resolveSlot(th, now, 0);
         // Enter and leave follow the cascade (the target styles, never interpolated ones): the
         // new style's enter when it differs from the old one's, the old style's leave when it
         // differs from the new one's. Started in the style phase, after the walk.
@@ -772,13 +847,15 @@ bool Widget::updateStyle(float dt, const Theme& th) {
             if (left) queue.push_back({this, was.enter, true});
             if (enter) queue.push_back({this, is.enter});
         }
+        restartSkinClocks(s.self, next, false);
         s.self.to = std::move(next);
         s.self.animating = true;
-        const auto names = styleParts();
         for (std::size_t i = 0; i < s.parts.size(); ++i) {
             StyleTrack& p = s.parts[i];
             p.from = p.current;
-            p.to = th.resolve(typeName(), tag_, now, names[i]);
+            Style part = resolveSlot(th, now, i + 1);
+            restartSkinClocks(p, part, false);
+            p.to = std::move(part);
             p.animating = true;
         }
         s.elapsed = 0;

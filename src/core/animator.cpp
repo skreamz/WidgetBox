@@ -654,7 +654,7 @@ void AnimatorCore::step(double dt) {
             // A time-driven effect: a redraw while it stays time-driven, drawn, and painted since
             // the last step (past the ink and clip cull; paintTree starts it again otherwise).
             if (v.effectTick) {
-                if (v.effectPainted && w->effects().timeDriven() && w->drawn())
+                if (v.effectPainted && w->effectsTimeDriven() && w->drawn())
                     animating = true;
                 else
                     v.effectTick = false;
@@ -1259,7 +1259,7 @@ void Widget::startEffectTick() {
     Context* c = context();
     if (!c || dying_ || c->tearingDown_) return;
     if (visual_ && visual_->effectTick) return;
-    if (!effects().timeDriven() || !drawn()) return;
+    if (!effectsTimeDriven() || !drawn()) return;
     detail::WidgetVisual& v = visual();
     v.effectTick = true;
     v.effectPainted = true;  // the next step requests a redraw, which paints it (or not)

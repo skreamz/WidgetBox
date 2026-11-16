@@ -16,6 +16,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/skin.hpp"
 #include "widgetbox/transform.hpp"
 
 namespace wb {
@@ -135,6 +136,13 @@ inline constexpr std::size_t kStyleFields = 4;
 // A widget's visual state beyond its style (Widget::visual_, allocated on first use): the render
 // transform and opacity, the animation bookkeeping, the animated style values and the host
 // properties.
+// One Widget::setSkin entry: the part's slot (detail::PartSlot), the states it needs, and the skin.
+struct CodeSkin {
+    std::uint8_t slot = 0;
+    std::uint8_t states = 0;
+    PartSkin skin{};
+};
+
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
@@ -185,6 +193,9 @@ struct WidgetVisual {
     std::array<float, kEffectFields> effectValues{};
     Color effectColor{};
     Effects animatedEffects{};
+    // Widget::setSkin: the code skins in the order they were first set (resolution orders them by
+    // state count, ties in this order). Allocates when an entry is added, never when applied.
+    std::vector<CodeSkin> skins;
 };
 
 // The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;
