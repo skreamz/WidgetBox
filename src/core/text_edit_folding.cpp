@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "skin_paint.hpp"
 #include "text_edit_detail.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/text_cache.hpp"
@@ -422,7 +423,7 @@ void TextEdit::Impl::paintFoldBoxes(Painter& p, std::size_t first, std::size_t l
     Context* ctx = self.context();
     if (!ctx || folds.empty() || first >= last) return;
     const Style& st = self.partStyle(kFoldPart);
-    if (st.background.a == 0 && st.foreground.a == 0) return;
+    if (!detail::boxShows(st) && st.foreground.a == 0) return;
     const std::size_t firstLine = rows.lineAtRow(first).first, lastLine = rows.lineAtRow(last - 1).first;
     for (std::size_t i = foldsFrom(firstLine); i < folds.size() && folds[i].startLine <= lastLine; ++i) {
         const std::size_t line = folds[i].startLine;
@@ -431,7 +432,12 @@ void TextEdit::Impl::paintFoldBoxes(Painter& p, std::size_t first, std::size_t l
         const std::size_t row = rows.firstRow(line) + shown(line).rows - 1;
         if (row < first || row >= last) continue;
         const Rect r = foldBox(line);
-        if (st.background.a > 0) p.fillRoundedRect(r, st.radius, st.background);
+        {
+            // Part "fold"'s box (slot 11): its skin or background, under the ellipsis.
+            constexpr auto slot = static_cast<detail::PartSlot>(kFoldPart + 1);
+            detail::PartEffects fx(p, self, slot, r, st);
+            detail::paintSkinOrFill(p, self, slot, r, st, st.radius);
+        }
         if (st.foreground.a > 0) {
             const auto run = ctx->textCache().shape(ctx->fonts(), kEllipsis, keyFamily, keySize, keyScale, {});
             p.glyphRun(*run, {r.x + st.padding.left, r.y}, st.foreground);

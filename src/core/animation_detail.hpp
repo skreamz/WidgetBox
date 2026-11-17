@@ -5,6 +5,7 @@
 #include <exception>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/skin.hpp"
 #include "widgetbox/transform.hpp"
 
 namespace wb {
@@ -71,7 +73,8 @@ inline constexpr AnimProperty kOwnedPropertyList[] = {
     AnimProperty::Foreground,   AnimProperty::BorderColor,  AnimProperty::Radius,
     AnimProperty::EffectAmount, AnimProperty::SpreadRadius, AnimProperty::SpreadStrength,
     AnimProperty::DeformAmplitude, AnimProperty::DeformPhase, AnimProperty::BackdropRadius,
-    AnimProperty::EffectColor,  AnimProperty::ShaderParam,
+    AnimProperty::EffectColor,  AnimProperty::SkinTint,     AnimProperty::SkinFrame,
+    AnimProperty::ShaderParam,
 };
 inline constexpr std::size_t kOwnedProperties = std::size(kOwnedPropertyList);
 // A custom shader's params (CustomShader::params).
@@ -129,24 +132,37 @@ struct HostProperty {
     AnimOwner owner{};  // the instance driving it
 };
 
-// The animated style values (AnimProperty::Background .. Radius), as fields 0..3.
-inline constexpr std::size_t kStyleFields = 4;
+// The animated style values: fields 0..3 (AnimProperty::Background .. Radius), 4 (SkinTint,
+// Style::skinTint) and 5 (SkinFrame, which has no Style field: the skin paint helpers read it
+// through kSkinFrameField). Colour fields are 0, 1, 2 and 4.
+inline constexpr std::size_t kStyleFields = 6;
+inline constexpr std::uint8_t kSkinTintField = 4;
+inline constexpr std::uint8_t kSkinFrameField = 5;
 
 // A widget's visual state beyond its style (Widget::visual_, allocated on first use): the render
 // transform and opacity, the animation bookkeeping, the animated style values and the host
 // properties.
+// One Widget::setSkin entry: the part's slot (detail::PartSlot), the states it needs, and the skin.
+struct CodeSkin {
+    std::uint8_t slot = 0;
+    std::uint8_t states = 0;
+    PartSkin skin{};
+};
+
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
     // The instance driving each property (the newest wins; AnimatorCore).
     std::array<AnimOwner, kOwnerSlots> owners{};
-    // Animated style values: bit i set when field i (background, foreground, border, radius)
-    // is overridden. While `styleApplied`, Widget::style_.self.current holds the overrides and
-    // themeColors/themeRadius the values they replaced.
+    // Animated style values: bit i set when field i (background, foreground, border, radius,
+    // skin tint, skin frame) is overridden. While `styleApplied`, Widget::style_.self.current
+    // holds the overrides and themeColors/themeRadius the values they replaced (indexed by field;
+    // the skin frame replaces no Style field, so it is never applied or unapplied).
     std::uint8_t styleOverrides = 0;
     bool styleApplied = false;
-    std::array<Color, 3> overrideColors{}, themeColors{};
+    std::array<Color, kStyleFields> overrideColors{}, themeColors{};
     float overrideRadius = 0, themeRadius = 0;
+    float overrideSkinFrame = 0;
     std::vector<HostProperty> hostProperties;
     // The pooled instances (running or awaiting their callback) that list this widget among
     // their targets or as their origin: one slot index per reference, in no order. Teardown,
@@ -185,6 +201,19 @@ struct WidgetVisual {
     std::array<float, kEffectFields> effectValues{};
     Color effectColor{};
     Effects animatedEffects{};
+    // Animated skins: the Context::time() of the next frame change of anything the widget drew
+    // in its last paint (paintTree sets it to +inf before painting the widget and the skin paint
+    // helpers lower it), and Window::paintCount() of that paint. A finite value starts the
+    // visual tick (effectTick): each step requests a redraw once time() reaches it, and drops the
+    // tick when the widget's window painted a frame without painting the widget, when it is no
+    // longer drawn, or when no image of it animates any more.
+    double skinNextFrame = std::numeric_limits<double>::infinity();
+    std::uint64_t paintedAt = 0;
+    // Widget::setSkin: the code skins in the order they were first set (resolution orders them by
+    // state count, ties in this order). Allocates when an entry is added, never when applied.
+    std::vector<CodeSkin> skins;
+    // Bumped by every change of `skins` (Widget::codeSkinVersion).
+    std::uint64_t skinVersion = 0;
 };
 
 // The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;
@@ -337,6 +366,9 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     void deferError(std::exception_ptr e);
     // Widget's private visual state, for animator.cpp's helpers (AnimatorCore is its friend).
     static WidgetVisual* visualOf(const Widget& w);
+    // Whether w's skin frame clock asks for redraws: a frame change ahead (skinNextFrame finite),
+    // painted in its window's last paint, and drawn.
+    static bool skinClockRuns(const Widget& w);
     static void setStyleValue(Widget& w, std::uint8_t field, Color c, float r);
     static void clearStyleValue(Widget& w, std::uint8_t field);
     // Animated effect values (WidgetVisual::effectValues, kEffectFields): set (v, or c for

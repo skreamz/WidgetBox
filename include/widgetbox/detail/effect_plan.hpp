@@ -4,6 +4,7 @@
 // blur.frag and of the custom-shader ABI. Plain data: nothing here touches a GPU API.
 #include <cstdint>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "widgetbox/detail/render_plan.hpp"
@@ -73,10 +74,46 @@ struct EffectPlan {
 struct LayerCacheState {
     std::uint64_t hash = 0;
     int w = 0, h = 0;
-    std::uint32_t generation = 0;
+    std::uint64_t textures = 0;  // the layer's texture key (layerTextureKeys) when it rendered
     std::uint8_t spreadKind = 0xff;
     float spreadRadiusPx = 0;
 };
+
+// The texture key of a layer that samples an external (host) texture, directly or nested: never
+// cached (3c R18), since the host may change the texture at any time.
+inline constexpr std::uint64_t kUncacheableTextures = ~0ull;
+
+// Per-texture generations (3d, replacing 3c R26's single generation): a renderer bumps an id when
+// it creates, updates or binds it and forgets it when it destroys it, and a cached layer re-renders
+// only when a texture it samples changed. Generations come from one sequence, so an id that is
+// forgotten (of() 0) and created again never repeats a generation a cached key was made with.
+// `external` marks an id bound to a host texture. Lookups allocate nothing; bump and setExternal
+// allocate only for an id not seen before (a host call, never inside a frame).
+class TextureGenerations {
+public:
+    void bump(TextureId id);
+    void forget(TextureId id);
+    void setExternal(TextureId id, bool on);
+    // 0 for an id never bumped (or forgotten).
+    std::uint32_t of(TextureId id) const;
+    bool external(TextureId id) const;
+
+private:
+    struct Entry {
+        std::uint32_t generation = 0;
+        bool external = false;
+    };
+    std::unordered_map<TextureId, Entry> entries_;
+    std::uint32_t next_ = 0;
+};
+
+// Clears `out` (keeping its capacity) and gives it one key per DrawList::layers index: FNV-1a 64
+// over (id, generation) of each texture the layer's content samples, in command order, nested
+// content included (a sub-layer's textures, and those its custom-shader composite binds, count
+// for every layer enclosing it). Textured and SdfText commands sample their texture. The key is
+// kUncacheableTextures when any of them is external. A layer that samples nothing gets the FNV
+// offset basis; a backdrop entry's key is meaningless. Allocates only to grow `out`.
+void layerTextureKeys(const DrawList& list, const TextureGenerations& generations, std::vector<std::uint64_t>& out);
 
 // Whether `l` is a backdrop entry (one with a non-empty LayerFx::backdropRect; layers leave it
 // unset) rather than a layer.
@@ -98,9 +135,10 @@ IRect backdropTarget(const DrawLayer& l, int targetW, int targetH);
 // in DrawList::layers order: every layer after the layers composited inside it (deepest first)
 // and every backdrop after the layers drawn before it, so a Capture sees finished composites.
 // - A layer needs a LayerContent pass unless cached[i] matches its contentHash, its target's
-//   size and `generation`. A layer containing a Backdrop (directly or nested) always does: its
-//   hash does not cover what is behind the backdrop. `cached` may be shorter than the layers
-//   (missing entries are not cached).
+//   size and textureKeys[i] (layerTextureKeys). A layer whose key is kUncacheableTextures always
+//   does, as does a layer containing a Backdrop (directly or nested): its hash does not cover what
+//   is behind the backdrop. `cached` and `textureKeys` may be shorter than the layers (a layer
+//   missing from either is not cached).
 // - A spread adds BlurH and BlurV (Glow, DropShadow) or its Dilate chain (Outline) with
 //   radiusPx = spreadRadiusPx(), when the layer's LayerContent pass runs or cached[i]'s
 //   spreadKind or spreadRadiusPx differ.
@@ -112,7 +150,7 @@ IRect backdropTarget(const DrawLayer& l, int targetW, int targetH);
 // At most layers + 2 * blurred spreads + 9 * outlines + 3 * backdrops passes (an outline plans
 // 1 pass up to 8 px and ceil((r + 1) / 8), at most 9, beyond). Allocates only to grow `out`.
 void planEffects(const DrawList& list, int targetW, int targetH, std::span<const LayerCacheState> cached,
-                 std::uint32_t generation, EffectPlan& out);
+                 std::span<const std::uint64_t> textureKeys, EffectPlan& out);
 
 // Clears `out` (keeping its capacity) and lists, in order, what the Capture of the Backdrop
 // command list.commands[backdropCmdIndex] replays in window pixels (clipped to its rect, over the

@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "skin_paint.hpp"
 #include "text_segment.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
@@ -706,8 +707,13 @@ void TextField::paintContent(Painter& p) {
     const bool composing = !preedit_.empty();
     if (anchor_ != caret_ && !composing) {
         const float x0 = stopX(anchor_), x1 = stopX(caret_);
-        const Color sel = partStyle(0).background;
-        if (sel.a > 0) p.fillRect({origin.x + std::min(x0, x1), origin.y, std::abs(x1 - x0), lh}, sel);
+        // Part "selection": a box per selection rect (square: the fill ignores the radius).
+        const Style& sel = partStyle(0);
+        const Rect box{origin.x + std::min(x0, x1), origin.y, std::abs(x1 - x0), lh};
+        if (box.w > 0 && box.h > 0) {
+            detail::PartEffects fx(p, *this, 1, box, sel);
+            detail::paintSkinOrFill(p, *this, 1, box, sel, 0);
+        }
     }
     const std::string display = paintedText();
     const bool empty = display.empty();

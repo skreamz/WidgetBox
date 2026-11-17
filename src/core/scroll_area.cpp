@@ -9,13 +9,15 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "layout_detail.hpp"
+#include "skin_paint.hpp"
 
 namespace wb {
 
 namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
-constexpr std::array<std::string_view, 1> kParts{"thumb"};
+// "track" was appended in 3d: the indices of the earlier parts never change.
+constexpr std::array<std::string_view, 2> kParts{"thumb", "track"};
 constexpr std::size_t kMaxTouches = 16;
 
 float finiteOr0(float v) { return std::isfinite(v) ? v : 0.f; }
@@ -308,12 +310,29 @@ bool ScrollArea::claimsPointerAt(Vec2 p, PointerType type) const {
     return (bar(1, b) && b.track.contains(p)) || (bar(0, b) && b.track.contains(p));
 }
 
+// The tracks (part "track", looked up by name: a subclass lists its own parts, "thumb" first),
+// then the thumbs over them, of the bars that show.
 void ScrollArea::paintOverChildren(Painter& p) {
+    const auto names = styleParts();
+    std::size_t track = names.size();
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (names[i] == "track") track = i;
+    if (track < names.size()) {
+        const auto slot = static_cast<detail::PartSlot>(track + 1);
+        const Style& ts = partStyle(track);
+        for (int axis : {1, 0}) {
+            Bar b;
+            if (!bar(axis, b)) continue;
+            detail::PartEffects fx(p, *this, slot, b.track, ts);
+            detail::paintSkinOrFill(p, *this, slot, b.track, ts, ts.radius);
+        }
+    }
     const Style& s = partStyle(0);
-    if (s.background.a == 0) return;
     for (int axis : {1, 0}) {
         Bar b;
-        if (bar(axis, b)) p.fillRoundedRect(b.thumb, s.radius, s.background);
+        if (!bar(axis, b)) continue;
+        detail::PartEffects fx(p, *this, 1, b.thumb, s);
+        detail::paintSkinOrFill(p, *this, 1, b.thumb, s, s.radius);
     }
 }
 

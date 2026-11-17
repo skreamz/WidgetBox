@@ -122,6 +122,16 @@ bool RendererState::createPipelineObjects(std::string& error) {
     error = failed("vkCreateSampler", r);
     return false;
   }
+  ++stats.samplersCreated;
+  // The nearest sampler with it (DrawCmd::filter), never inside a frame.
+  si.magFilter = VK_FILTER_NEAREST;
+  si.minFilter = VK_FILTER_NEAREST;
+  if (const VkResult r = dfn.vkCreateSampler(d, &si, allocator(), &nearestSampler); r != VK_SUCCESS) {
+    nearestSampler = VK_NULL_HANDLE;
+    error = failed("vkCreateSampler", r);
+    return false;
+  }
+  ++stats.samplersCreated;
 
   // Layer images are half floats (R19). Blending and linear filtering of R16G16B16A16_SFLOAT are
   // mandatory in Vulkan; checked rather than assumed.

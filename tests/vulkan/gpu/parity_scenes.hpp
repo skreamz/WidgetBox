@@ -3,7 +3,8 @@
 // position them, and a Context window of widgets. test_vk_parity.cpp renders them through
 // wb::sdl3::Renderer and wb::vulkan::Renderer and compares; later tasks reuse them. 3c adds the
 // effect scenes, clipped and nested layers and the reference effect screen, which
-// test_vk_effect_parity.cpp compares the same way.
+// test_vk_effect_parity.cpp compares the same way. 3d adds the skin scenes, which
+// test_vk_skin_parity.cpp compares (with the reference skin screen of tests/alloc/skin_screen.hpp).
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -537,6 +538,159 @@ inline void animateEffectScreen(EffectScreen& s, double t) {
     s.tiles[10]->setOpacity(0.4f + 0.5f * wave(2.5, 0));
     s.tiles[11]->setEffects(Effects{.isolate = true});
     s.tiles[11]->setOpacity(0.4f + 0.5f * wave(2.5, 0.5));
+}
+
+// ---- 3d: skin scenes (Task 10) ----
+
+// The skin atlas, 64 x 32 RGBA8 (straight alpha), every texel outside the three regions opaque red
+// (an atlas neighbour that must never show):
+// - frame A at {2, 2, 24, 24}: a 6-texel opaque border of distinct colours round a translucent
+//   inside;
+// - frame B at {28, 2, 24, 24}: opaque throughout, other colours (the cross-fade's other image);
+// - a mark at {54, 2, 8, 8}: a near-white disc, opaque inside, half covered on its rim, clear
+//   outside.
+inline constexpr TextureId kParitySkinAtlas{5};
+inline constexpr Size kSkinAtlasSize{64, 32};
+inline constexpr Rect kSkinFrameA{2, 2, 24, 24};
+inline constexpr Rect kSkinFrameB{28, 2, 24, 24};
+inline constexpr Rect kSkinMark{54, 2, 8, 8};
+
+inline void createSkinParityTextures(RendererBackend& r) {
+    constexpr int w = 64, h = 32;
+    std::vector<std::byte> px(std::size_t{w} * h * 4);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int c[4]{255, 0, 0, 255};
+            if (x >= 2 && x < 26 && y >= 2 && y < 26) {
+                const int u = x - 2, v = y - 2;
+                const bool border = u < 6 || v < 6 || u >= 18 || v >= 18;
+                c[0] = 20 + 9 * u;
+                c[1] = 30 + 8 * v;
+                c[2] = 220 - 6 * u;
+                c[3] = border ? 255 : 120 + 2 * (u + v);
+            } else if (x >= 28 && x < 52 && y >= 2 && y < 26) {
+                const int u = x - 28, v = y - 2;
+                c[0] = 240 - 8 * u;
+                c[1] = 200 - 5 * v;
+                c[2] = 40 + 4 * (u + v);
+                c[3] = 255;
+            } else if (x >= 54 && x < 62 && y >= 2 && y < 10) {
+                const float dx = static_cast<float>(x - 54) + 0.5f - 4, dy = static_cast<float>(y - 2) + 0.5f - 4;
+                const float d2 = dx * dx + dy * dy;
+                c[0] = 250;
+                c[1] = 250;
+                c[2] = 240;
+                c[3] = d2 <= 6.25f ? 255 : (d2 <= 12.5f ? 128 : 0);
+            }
+            const std::size_t i = (static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)) * 4;
+            for (std::size_t k = 0; k < 4; ++k) px[i + k] = static_cast<std::byte>(c[k]);
+        }
+    }
+    r.createTexture(kParitySkinAtlas, {w, h, PixelFormat::RGBA8}, px);
+}
+
+// The skin scenes are built by hand: each mirrors the Painter calls of the skin paint helpers
+// (src/core/skin_paint.cpp: detail::paintSkinOrFill for skins, revealed fills and cross-fades,
+// detail::paintMark for marks), without a Context.
+namespace parity_detail {
+
+// A region of the skin atlas as a skin draws it (the paint helpers' Painter::nineSlice call).
+inline NineSliceDraw skinOf(Rect region, Insets slice, float density = 1, Color tint = {255, 255, 255, 255},
+                            TextureFilter filter = TextureFilter::Linear) {
+    return {kParitySkinAtlas, kSkinAtlasSize, region, slice, density, tint, filter};
+}
+
+// Frame A and B at `density`: at its natural size (whole pixels at every scale), stretched,
+// narrow and tall, and smaller than its slices.
+inline void nineSlicesAt(Painter& p, float density) {
+    const NineSliceDraw a = skinOf(kSkinFrameA, {6, 6, 6, 6}, density);
+    const float n = 24 / density;
+    p.nineSlice({4, 4, n, n}, a);
+    p.nineSlice({40.5f, 6.25f, 80.3f, 50.5f}, a);
+    p.nineSlice({8.75f, 70.5f, 26, 50}, a);
+    p.nineSlice({44, 66, 7.5f, 6.25f}, a);
+    p.nineSlice({64.4f, 64.6f, 58, 58}, skinOf(kSkinFrameB, {5, 4, 7, 3}, density));
+}
+template <int TwiceDensity>
+void nineSlicesAtDensity(Painter& p) {
+    nineSlicesAt(p, static_cast<float>(TwiceDensity) / 2);
+}
+
+// Marks: the mark region stretched over square boxes (a checkbox's tick), one at a mix.
+inline void marks(Painter& p) {
+    const Color tint{255, 220, 120, 255};
+    p.nineSlice({6, 6, 16, 16}, skinOf(kSkinMark, {}, 1, tint));
+    p.nineSlice({30.5f, 8.25f, 13.5f, 13.5f}, skinOf(kSkinMark, {}, 1, tint));
+    p.nineSlice({52, 4, 40, 40}, skinOf(kSkinMark, {}, 1, {120, 255, 200, 255}));
+    p.nineSlice({100.3f, 10.7f, 9, 9}, skinOf(kSkinMark, {}, 2));
+    p.nineSlice({10, 60, 60, 60}, skinOf(kSkinMark, {}, 1, {255, 255, 255, 180}));
+}
+
+// Revealed fills (SkinFit::Reveal): the skin over the whole box, clipped to the fill's extent.
+inline void revealedFills(Painter& p) {
+    const NineSliceDraw a = skinOf(kSkinFrameA, {6, 6, 6, 6});
+    const NineSliceDraw b = skinOf(kSkinFrameB, {4, 4, 4, 4});
+    const auto reveal = [&p](Rect box, Rect span, const NineSliceDraw& d) {
+        p.pushClip(span);
+        p.nineSlice(box, d);
+        p.popClip();
+    };
+    reveal({8, 10, 112, 18}, {8, 10, 70.4f, 18}, a);
+    reveal({8, 40, 112, 18}, {8, 40, 33.3f, 18}, b);
+    reveal({20, 64, 22, 60}, {20, 82.4f, 22, 41.6f}, a);
+    reveal({60.5f, 70.25f, 60, 20.5f}, {60.5f, 70.25f, 59.9f, 20.5f}, b);
+}
+
+// A skin sampled nearest: at its natural size, magnified by fractions and minified.
+inline void nearestSkin(Painter& p) {
+    const TextureFilter n = TextureFilter::Nearest;
+    p.nineSlice({6, 6, 24, 24}, skinOf(kSkinFrameA, {6, 6, 6, 6}, 1, {255, 255, 255, 255}, n));
+    p.nineSlice({36.5f, 4.25f, 85.3f, 57.7f}, skinOf(kSkinFrameB, {6, 6, 6, 6}, 1, {255, 255, 255, 255}, n));
+    p.nineSlice({6, 70, 40, 52}, skinOf(kSkinFrameA, {3, 6, 9, 2}, 1, {255, 255, 255, 255}, n));
+    p.nineSlice({60, 70, 16, 16}, skinOf(kSkinFrameA, {6, 6, 6, 6}, 1.5f, {255, 255, 255, 255}, n));
+    p.nineSlice({84.2f, 72.6f, 37, 37}, skinOf(kSkinMark, {}, 1, {255, 255, 255, 255}, n));
+}
+
+// Tints (Style::skinTint, markTint): opaque and translucent, over the clear colour and over
+// another skin.
+inline void tints(Painter& p) {
+    p.nineSlice({4, 4, 56, 56}, skinOf(kSkinFrameA, {6, 6, 6, 6}, 1, {255, 128, 64, 255}));
+    p.nineSlice({64, 8, 60, 50}, skinOf(kSkinFrameB, {6, 6, 6, 6}, 1, {128, 255, 255, 200}));
+    p.nineSlice({10, 70, 40, 40}, skinOf(kSkinMark, {}, 1, {0, 255, 128, 128}));
+    p.nineSlice({60, 66, 60, 56}, skinOf(kSkinFrameB, {6, 6, 6, 6}, 1.5f));
+    p.nineSlice({70.5f, 74.5f, 40, 40}, skinOf(kSkinFrameA, {6, 6, 6, 6}, 1, {255, 255, 255, 96}));
+}
+
+// A cross-fade at 0.5, as paintSkinOrFill draws it: the outgoing skin at full opacity, then the
+// incoming one over it with its tint's alpha halved (128).
+inline void crossFade(Painter& p) {
+    const auto fade = [&p](Rect box, float density) {
+        p.nineSlice(box, skinOf(kSkinFrameB, {6, 6, 6, 6}, density));
+        p.nineSlice(box, skinOf(kSkinFrameA, {6, 6, 6, 6}, density, {255, 255, 255, 128}));
+    };
+    fade({4, 4, 24, 24}, 1);
+    fade({34.5f, 6.5f, 88, 54}, 1);
+    fade({8, 68, 16, 16}, 1.5f);
+    fade({40.25f, 66.75f, 80, 56}, 2);
+}
+
+}  // namespace parity_detail
+
+// The skin scenes (Decisions "Crispness and parity": skins are content, within 1 between the
+// renderers): every one samples kParitySkinAtlas, so atlas neighbours are opaque red throughout.
+inline std::span<const ParityScene> skinParityScenes() {
+    static constexpr ParityScene kScenes[]{
+        {"nine-slices at density 1", &parity_detail::nineSlicesAtDensity<2>},
+        {"nine-slices at density 1.5", &parity_detail::nineSlicesAtDensity<3>},
+        {"nine-slices at density 2", &parity_detail::nineSlicesAtDensity<4>},
+        {"nine-slices at density 3", &parity_detail::nineSlicesAtDensity<6>},
+        {"marks", &parity_detail::marks},
+        {"revealed fills", &parity_detail::revealedFills},
+        {"a nearest skin", &parity_detail::nearestSkin},
+        {"tints", &parity_detail::tints},
+        {"a cross-fade at 0.5", &parity_detail::crossFade},
+    };
+    return kScenes;
 }
 
 }  // namespace wb::vulkan::test

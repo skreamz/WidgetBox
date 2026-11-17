@@ -9,6 +9,7 @@
 #include <utility>
 #include <variant>
 
+#include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
@@ -306,9 +307,9 @@ void Toast::paintContent(Painter& p) {
     const Rect b = bounds();
     const Style& a = partStyle(0);
     const Rect accent{b.x + accent_.x, b.y + accent_.y, accent_.w, accent_.h};
-    if (a.background.a > 0) {
-        if (a.radius > 0) p.fillRoundedRect(accent, a.radius, a.background);
-        else p.fillRect(accent, a.background);
+    {
+        detail::PartEffects fx(p, *this, 1, accent, a);
+        detail::paintSkinOrFill(p, *this, 1, accent, a, a.radius > 0 ? a.radius : 0.f);
     }
     const Style& s = style();
     if (s.foreground.a > 0 && !text_.empty()) {
@@ -316,14 +317,19 @@ void Toast::paintContent(Painter& p) {
         detail::paintText(p, *this, text_, box, s.foreground, {.maxWidth = box.w, .wrap = true}, Align::Start, b);
     }
     if (!closable_) return;
-    const Color xc = partStyle(1).foreground;
-    if (xc.a == 0) return;
+    // The x is part "close"'s mark, over the square around it.
+    const Style& cs = partStyle(1);
+    const Color xc = cs.foreground;
     const Rect c = closeRect();
     constexpr float kInset = 4;
     const Vec2 a1[] = {{c.x + kInset, c.y + kInset}, {c.x + c.w - kInset, c.y + c.h - kInset}};
     const Vec2 a2[] = {{c.x + c.w - kInset, c.y + kInset}, {c.x + kInset, c.y + c.h - kInset}};
-    p.strokePolyline(a1, 1.5f, xc);
-    p.strokePolyline(a2, 1.5f, xc);
+    const Rect shape{c.x + kInset, c.y + kInset, c.w - 2 * kInset, c.h - 2 * kInset};
+    detail::paintMark(p, *this, 2, detail::markBox(shape), cs, [&] {
+        if (xc.a == 0) return;
+        p.strokePolyline(a1, 1.5f, xc);
+        p.strokePolyline(a2, 1.5f, xc);
+    });
 }
 
 // --- notify and the internal hooks ------------------------------------------------------------

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "property_grid_internal.hpp"
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -54,16 +55,20 @@ bool containsNoCase(std::string_view hay, std::string_view needle) {
     return false;
 }
 
-// A chevron in `r`: pointing right while collapsed, down while expanded.
-void paintChevron(Painter& p, Rect r, bool expanded, Color c) {
+// A chevron in `r`: pointing right while collapsed, down while expanded, in s.foreground; or
+// the part's mark (style s, slot `slot` of w) over the square around it (2a either way round).
+void paintChevron(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, bool expanded, const Style& s) {
     const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
-    if (expanded) {
-        const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
-        p.strokePolyline(pts, 1.5f, c);
-    } else {
-        const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
-        p.strokePolyline(pts, 1.5f, c);
-    }
+    const Color c = s.foreground;
+    detail::paintMark(p, w, slot, {cx - a, cy - a, 2 * a, 2 * a}, s, [&] {
+        if (expanded) {
+            const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
+            p.strokePolyline(pts, 1.5f, c);
+        } else {
+            const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
+            p.strokePolyline(pts, 1.5f, c);
+        }
+    });
 }
 
 // The widget itself when focusable, else its first focusable descendant (visible, enabled).
@@ -354,20 +359,30 @@ void PropertyRow::paintContent(Painter& p) {
     const Style& s = style();
     if (expandable()) {
         const Rect a = arrowRect();
-        paintChevron(p, {a.x, a.y + s.padding.top, a.w, std::max(0.f, a.h - s.padding.top - s.padding.bottom)},
-                     shownExpanded_, partStyle(0).foreground);
+        // The parts' slots: arrow 1, grip 2, insert 3.
+        paintChevron(p, *this, 1,
+                     {a.x, a.y + s.padding.top, a.w, std::max(0.f, a.h - s.padding.top - s.padding.bottom)},
+                     shownExpanded_, partStyle(0));
     }
     if (const std::optional<Rect> g = grip()) {
-        // Two columns of three dots.
-        const Color c = partStyle(1).foreground;
+        // Two columns of three dots (6 x 10), or the grip's mark over the square around them.
+        const Style& gs = partStyle(1);
+        const Color c = gs.foreground;
         const Vec2 m = g->center();
-        for (int col = 0; col < 2; ++col)
-            for (int row = 0; row < 3; ++row)
-                p.fillRect({m.x - 3.f + 4.f * static_cast<float>(col), m.y - 5.f + 4.f * static_cast<float>(row), 2, 2}, c);
+        detail::paintMark(p, *this, 2, detail::markBox({m.x - 3.f, m.y - 5.f, 6, 10}), gs, [&] {
+            for (int col = 0; col < 2; ++col)
+                for (int row = 0; row < 3; ++row) {
+                    const float x = m.x - 3.f + 4.f * static_cast<float>(col);
+                    p.fillRect({x, m.y - 5.f + 4.f * static_cast<float>(row), 2, 2}, c);
+                }
+        });
     }
     if (const auto& line = grid_->insertLine_; line && line->row == ctx_.path()) {
         const Rect b = bounds();
-        p.fillRect({b.x, line->above ? b.y : b.y + b.h - 2, b.w, 2}, partStyle(2).background);
+        const Rect bar{b.x, line->above ? b.y : b.y + b.h - 2, b.w, 2};
+        const Style& is = partStyle(2);
+        detail::PartEffects fx(p, *this, 3, bar, is);
+        detail::paintSkinOrFill(p, *this, 3, bar, is, 0);
     }
 }
 
@@ -409,7 +424,7 @@ bool PropertyCategory::handleEvent(const Event& e) {
 
 void PropertyCategory::paintContent(Painter& p) {
     const Rect c = bounds().inset(style().padding);
-    paintChevron(p, {c.x, c.y, PropertyGrid::kIndent, c.h}, shownExpanded_, partStyle(0).foreground);
+    paintChevron(p, *this, 1, {c.x, c.y, PropertyGrid::kIndent, c.h}, shownExpanded_, partStyle(0));
     const Rect text{c.x + PropertyGrid::kIndent, c.y, std::max(0.f, c.w - PropertyGrid::kIndent), c.h};
     detail::paintText(p, *this, name_, text, style().foreground, {}, Align::Start, bounds());
 }

@@ -15,6 +15,7 @@
 #include "widgetbox/easing.hpp"
 #include "widgetbox/effects.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/skin.hpp"
 
 namespace wb {
 
@@ -25,16 +26,6 @@ struct Shadow {
     float blur = 0;
     Color color{0, 0, 0, 0};
     friend constexpr bool operator==(const Shadow&, const Shadow&) = default;
-};
-
-struct NineSlice {
-    TextureId texture{TextureId::Invalid};
-    Insets slice{};
-    Size textureSize{};
-    // The sub-rectangle of the texture to slice, in texture pixels (an atlas entry). Empty means
-    // the whole texture, {0, 0, textureSize}.
-    Rect region{};
-    friend constexpr bool operator==(const NineSlice&, const NineSlice&) = default;
 };
 
 // A relative colour: the colour it is applied to, mixed `amount` of the way toward `toward`
@@ -116,13 +107,28 @@ struct Style {
     AnimationTriggers triggers{};
     // Theme::resolve sanitises them (detail::sanitize); Widget::setEffects overrides them.
     Effects effects{};
+    // A part's glyph image (a checkbox's tick, a dropdown's arrow), drawn in place of its shape,
+    // and the image drawn in place of the focus ring's stroke. Theme::resolve sanitises skin,
+    // mark and focusRingSkin (detail::sanitize).
+    std::optional<NineSlice> mark{}, focusRingSkin{};
+    // Multiply the skin's and the mark's texels (the vertex colour, straight alpha). Style fields,
+    // not image fields: they cascade independently of the rule that set the image.
+    Color skinTint{255, 255, 255, 255}, markTint{255, 255, 255, 255};
+    TextureFilter imageFilter = TextureFilter::Linear;
+    SkinFit skinFit = SkinFit::Stretch;
+    // The cross-fade state, written only by lerp: below a mix of 1 the painter draws the old
+    // image (skinFrom, or the fill when there is none) at full opacity, then the new one (skin,
+    // or the fill) over it at opacity skinMix. Marks likewise.
+    std::optional<NineSlice> skinFrom{}, markFrom{};
+    float skinMix = 1, markMix = 1;
     friend bool operator==(const Style&, const Style&) = default;
 };
 
 // Every Style field, optional. A set field overrides the style it is applied to.
-// shadow/skin are removed with clearShadow/clearSkin, which win over a value set in the
-// same patch. The triggers (onAppear, onDisappear, onEnter, onLeave) set that animation; an
-// engaged null clears one a lower-specificity rule set. The mixes are relative: they run after
+// shadow/skin/mark/focusRingSkin are removed with clearShadow/clearSkin/clearMark/
+// clearFocusRingSkin, which win over a value set in the same patch. The triggers (onAppear,
+// onDisappear, onEnter, onLeave) set that animation; an engaged null clears one a
+// lower-specificity rule set. The mixes are relative: they run after
 // every absolute field and tint the colour the style holds at that point (so a state rule's mix
 // tints whatever lower-specificity rules produced). The effect fields set their slot of
 // Style::effects (colorEffect sets effects.color); clearEffects empties the whole Effects first,
@@ -137,6 +143,11 @@ struct StylePatch {
     std::optional<Shadow> shadow{};
     std::optional<NineSlice> skin{};
     bool clearShadow = false, clearSkin = false;
+    std::optional<NineSlice> mark{}, focusRingSkin{};
+    bool clearMark = false, clearFocusRingSkin = false;
+    std::optional<Color> skinTint{}, markTint{};
+    std::optional<TextureFilter> imageFilter{};
+    std::optional<SkinFit> skinFit{};
     OptionalFloat fontSize{};
     OptionalFloat transitionSeconds{};
     std::optional<Easing> transitionEase{};
@@ -160,7 +171,10 @@ struct StylePatch {
 // Colors and floats (the focus ring's colour, width and offset included) interpolate (t clamped
 // to [0, 1], NaN means 0, as for Color's lerp and ColorMix amounts); the optionals and
 // fontFamily, transitionEase and the triggers snap at t >= 0.5. The effects lerp as
-// lerp(Effects, Effects, float) does.
+// lerp(Effects, Effects, float) does. Images: equal skins (==) keep the skin, and the tints lerp
+// as colours; different skins (image to none and none to image included) give skin = b.skin,
+// skinFrom = a.skin and skinMix = t, and at t >= 1 skinFrom is empty and skinMix 1. Marks follow
+// the same rule. imageFilter, skinFit and focusRingSkin snap at t >= 0.5.
 Style lerp(const Style& a, const Style& b, float t);
 
 struct Selector {

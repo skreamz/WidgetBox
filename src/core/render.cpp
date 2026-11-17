@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 #include "animation_detail.hpp"
+#include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -25,12 +27,25 @@ bool drawsShadow(const Style& s) {
 
 }  // namespace
 
-// The ring only shows for keyboard/gamepad focus (Window::focusVisible).
+// The ring only shows for keyboard/gamepad focus (Window::focusVisible). A ring skin shows
+// whatever the stroke's colour.
 bool Widget::focusRingShows() const {
-    const FocusRing& fr = style().focusRing;
-    return (state() & Focused) && window() && window()->focusVisible() && fr.color.a > 0 &&
+    const Style& s = style();
+    const FocusRing& fr = s.focusRing;
+    return (state() & Focused) && window() && window()->focusVisible() && (fr.color.a > 0 || s.focusRingSkin) &&
            fr.width > 0.f && std::isfinite(fr.width) && std::isfinite(fr.offset);
 }
+
+namespace {
+// How far effects drawn through a layer reach past the ink `ink`: the spread's reach plus the
+// deform's.
+float effectsReach(const Effects& fx, Rect ink) {
+    const float spread = fx.spread ? detail::spreadReach(*fx.spread) : 0.f;
+    float grow = spread;
+    if (fx.deform) grow += detail::deformReach(*fx.deform, 0.5f * std::hypot(ink.w, ink.h), spread);
+    return grow;
+}
+}  // namespace
 
 Rect Widget::inkBounds() const {
     const Style& s = style();
@@ -41,12 +56,15 @@ Rect Widget::inkBounds() const {
         ink = unite(ink, outset(r, 1.5f * std::max(s.shadow->blur, 0.f)));
     }
     if (focusRingShows()) ink = unite(ink, outset(bounds(), s.focusRing.offset + s.focusRing.width));
+    // The parts' effects draw parts through their own layers, inside the widget's: the ink grows
+    // by the largest reach among them (conservative: the parts' rects are not known here).
+    float parts = 0;
+    const std::size_t n = styleParts().size();
+    for (std::size_t i = 0; i < n; ++i) parts = std::max(parts, effectsReach(partStyle(i).effects, ink));
+    if (parts > 0) ink = outset(ink, parts);
     // Effects draw the ink through a layer: a spread reaches past it, and a deform moves the
     // whole composite (the spread included).
-    const Effects& fx = effects();
-    const float spread = fx.spread ? detail::spreadReach(*fx.spread) : 0.f;
-    float grow = spread;
-    if (fx.deform) grow += detail::deformReach(*fx.deform, 0.5f * std::hypot(ink.w, ink.h), spread);
+    const float grow = effectsReach(effects(), ink);
     if (grow > 0) ink = outset(ink, grow);
     return ink;
 }
@@ -56,19 +74,10 @@ void Widget::paint(Painter& p) {
     Rect r = bounds();
     if (drawsShadow(s))
         p.shadow(r, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
-    if (s.skin)
-        p.nineSlice(s.skin->texture, r, s.skin->slice, s.skin->textureSize, s.skin->region);
-    else if (s.background.a > 0)
-        p.fillRoundedRect(r, s.radius, s.background);
+    detail::paintSkinOrFill(p, *this, 0, r, s, s.radius);
     if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
     paintContent(p);
-    // The ring's inner edge sits `offset` outside the bounds and it is stroked `width` wide
-    // (inside the outset rect).
-    if (focusRingShows()) {
-        const FocusRing& fr = s.focusRing;
-        const float out = fr.offset + fr.width;
-        p.strokeRoundedRect(outset(r, out), s.radius + out, fr.width, fr.color);
-    }
+    if (focusRingShows()) detail::paintFocusRing(p, *this, 0, r, s.radius, s);
 }
 
 // A culled widget takes its subtree with it: children are expected inside their parent's ink.
@@ -84,11 +93,34 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     const bool translucent = v && v->opacity < 1;
     const Effects& fx = w.effects();
     const bool layered = fx.needsLayer();
+    // A time-driven effect (the widget's or a part's) ticks while painted (past the cull):
+    // painting starts it again (after a hide or a scroll back into view) and marks it painted
+    // for the next step.
+    auto ticks = [&w, &fx, v] {
+        if (!fx.timeDriven() && !w.partEffectsTimeDriven()) return;
+        if (!(v && v->effectTick)) w.startEffectTick();
+        if (detail::WidgetVisual* painted = w.visual_.get()) painted->effectPainted = true;
+    };
+    // Animated skins: the helpers lower skinNextFrame while the widget paints (from +inf); the
+    // paint is recorded against the window's paintCount, and an image still animating starts
+    // the visual tick (which asks for a redraw at that time).
+    auto skinsBefore = [&w] {
+        if (detail::WidgetVisual* sv = w.visual_.get()) sv->skinNextFrame = std::numeric_limits<double>::infinity();
+    };
+    auto skinsAfter = [&w] {
+        detail::WidgetVisual* sv = w.visual_.get();
+        if (!sv) return;
+        sv->paintedAt = w.window_ ? w.window_->paintCount() : 0;
+        if (std::isfinite(sv->skinNextFrame) && !sv->effectTick) w.startEffectTick();
+    };
     if (!transformed && !translucent && !layered && !fx.backdrop) {
         if (w.inkBounds().intersect(clip).empty()) return;
+        ticks();
+        skinsBefore();
         w.paint(p);
         paintChildren(w, p, clip);
         w.paintOverChildren(p);
+        skinsAfter();
         return;
     }
     if (translucent && p.opacity() * v->opacity <= 0) return;
@@ -100,12 +132,7 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
         clip = inverse->mapBounds(clip);
     }
     if (w.inkBounds().intersect(clip).empty()) return;
-    // A time-driven effect ticks while painted (past the cull): painting starts it again (after a
-    // hide or a scroll back into view) and marks it painted for the next step.
-    if (fx.timeDriven()) {
-        if (!(v && v->effectTick)) w.startEffectTick();
-        if (detail::WidgetVisual* painted = w.visual_.get()) painted->effectPainted = true;
-    }
+    ticks();
     if (transformed) p.pushTransform(m);
     if (translucent) p.pushOpacity(v->opacity);
     // A backdrop goes under the widget, in the enclosing layer. A layer then takes the opacity in
@@ -117,9 +144,11 @@ void Widget::paintTree(Widget& w, Painter& p, Rect clip) {
     }
     // beginLayer copies what it needs: paint() may change the effects.
     if (layered) p.beginLayer(fx, w.bounds(), w.serial());
+    skinsBefore();
     w.paint(p);
     paintChildren(w, p, clip);
     w.paintOverChildren(p);
+    skinsAfter();
     if (layered) p.endLayer();
     if (translucent) p.popOpacity();
     if (transformed) p.popTransform();
@@ -138,6 +167,7 @@ void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
 
 const DrawList& Context::paintWindow(Window& w) {
     DrawList& dl = w.drawList_;
+    ++w.paintCount_;
     {
         DispatchGuard guard(*this);  // removals requested by paint overrides apply after painting
         dl.clear();

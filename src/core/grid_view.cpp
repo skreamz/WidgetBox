@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 
+#include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -12,7 +13,8 @@ namespace wb {
 
 namespace {
 
-constexpr std::array<std::string_view, 3> kParts{"thumb", "marquee", "dropIndicator"};
+// "track" was appended in 3d: the indices of the earlier parts never change.
+constexpr std::array<std::string_view, 4> kParts{"thumb", "marquee", "dropIndicator", "track"};
 constexpr std::size_t kMaxColumns = std::size_t{1} << 20;
 
 float finitePositiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
@@ -363,8 +365,11 @@ void GridView::paintOverChildren(Painter& p) {
     if (!r) return;
     const Style& s = partStyle(1);
     p.pushClip(bounds());
-    if (s.background.a > 0) p.fillRoundedRect(*r, s.radius, s.background);
-    if (s.border.a > 0 && s.borderWidth > 0) p.strokeRoundedRect(*r, s.radius, s.borderWidth, s.border);
+    {
+        detail::PartEffects fx(p, *this, 2, *r, s);
+        detail::paintSkinOrFill(p, *this, 2, *r, s, s.radius);
+        if (s.border.a > 0 && s.borderWidth > 0) p.strokeRoundedRect(*r, s.radius, s.borderWidth, s.border);
+    }
     p.popClip();
 }
 

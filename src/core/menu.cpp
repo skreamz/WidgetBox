@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "menu_detail.hpp"
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/context.hpp"
@@ -246,14 +247,22 @@ void MenuItem::paintContent(Painter& p) {
     const float cy = c.y + c.h * 0.5f;
     const Menu* m = menu();
     float x = c.x;
-    if (state() & Checked) {
-        const Color col = partStyle(0).foreground;
+    {
+        // Part "check"'s mark (one image for the tick and the radio dot), over the square
+        // around the shape. It shows while checked: a transition into or out of the checked
+        // state fades it in or out.
+        const Style& cs = partStyle(0);
+        const Color col = cs.foreground;
         const float cx = x + kCheckWidth * 0.5f;
+        const detail::MarkShown shown{.from = (detail::SkinClocks::transitionFrom(*this) & Checked) != 0,
+                                      .to = (state() & Checked) != 0};
         if (radio_) {
-            p.fillRoundedRect({cx - 3, cy - 3, 6, 6}, 3, col);
+            const Rect dot{cx - 3, cy - 3, 6, 6};
+            detail::paintMark(p, *this, 1, detail::markBox(dot), cs, shown, [&] { p.fillRoundedRect(dot, 3, col); });
         } else {
             const Vec2 pts[] = {{cx - 4, cy}, {cx - 1, cy + 3}, {cx + 4, cy - 3}};
-            p.strokePolyline(pts, 1.5f, col);
+            detail::paintMark(p, *this, 1, detail::markBox({cx - 4, cy - 3, 8, 6}), cs, shown,
+                              [&] { p.strokePolyline(pts, 1.5f, col); });
         }
     }
     x += kCheckWidth;
@@ -287,7 +296,9 @@ void MenuItem::paintContent(Painter& p) {
     if (submenu_) {
         const float ax = right + kArrowWidth * 0.5f;
         const Vec2 pts[] = {{ax - 2, cy - 4}, {ax + 2, cy}, {ax - 2, cy + 4}};
-        p.strokePolyline(pts, 1.5f, partStyle(2).foreground);
+        const Style& as = partStyle(2);
+        detail::paintMark(p, *this, 3, detail::markBox({ax - 2, cy - 4, 4, 8}), as,
+                          [&] { p.strokePolyline(pts, 1.5f, as.foreground); });
     }
 }
 

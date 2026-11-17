@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "number_detail.hpp"
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -445,11 +446,17 @@ Insets NumberField::reservedInsets() const {
 void NumberField::paintContent(Painter& p) {
     if (!mixed_ && rangeFinite()) {
         const double lo = minimum(), hi = maximum();
-        const Color c = partStyle(kFillPart).background;
+        // Part "fill": its box is the content box, its span the value's fraction (square).
+        const Style& fs = partStyle(kFillPart);
         const Rect box = contentBox();
-        if (hi > lo && c.a > 0 && box.w > 0 && box.h > 0) {
+        if (hi > lo && box.w > 0 && box.h > 0) {
             const double f = std::clamp((value_ - lo) / (hi - lo), 0.0, 1.0);
-            if (f > 0) p.fillRect({box.x, box.y, box.w * static_cast<float>(f), box.h}, c);
+            const Rect span{box.x, box.y, box.w * static_cast<float>(f), box.h};
+            if (span.w > 0) {
+                const auto slot = static_cast<detail::PartSlot>(kFillPart + 1);
+                detail::PartEffects fx(p, *this, slot, box, fs);
+                detail::paintSkinOrFill(p, *this, slot, box, fs, 0, span);
+            }
         }
     }
     if (!prefix_.empty()) {

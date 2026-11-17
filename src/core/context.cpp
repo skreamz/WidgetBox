@@ -369,6 +369,9 @@ void Context::update(double dtSeconds) {
             timers_.erase(best);
             fn();
         }
+        // Texture names, then windowScalesChanged (texture_names.cpp): after jobs and timers,
+        // before styles, so a re-resolved skin or a re-parsed theme paints in this update.
+        resolvePendingTextureNames();
     }
     // Animations (with their own DispatchGuard): widget ticks, instances, then due callbacks.
     animator_.core().step(dtSeconds);

@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "layout_detail.hpp"
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -19,7 +20,8 @@ namespace wb {
 namespace {
 
 constexpr std::array<std::string_view, 1> kItemParts{"branch"};
-constexpr std::array<std::string_view, 2> kViewParts{"thumb", "dropIndicator"};
+// "track" was appended in 3d: the indices of the earlier parts never change.
+constexpr std::array<std::string_view, 3> kViewParts{"thumb", "dropIndicator", "track"};
 constexpr float kDefaultIndicatorWidth = 2;  // a line's thickness without a borderWidth
 constexpr float kIconGap = 6;  // between a row's icon and its text
 constexpr float kInf = std::numeric_limits<float>::infinity();
@@ -170,8 +172,10 @@ void ViewItem::arrange(Rect r) {
 
 bool ViewItem::ringShows() const {
     if (!current_ || !view_ || !view_->hasFocus() || !window() || !window()->focusVisible()) return false;
-    const FocusRing& fr = style().focusRing;
-    return fr.color.a > 0 && fr.width > 0.f && std::isfinite(fr.width) && std::isfinite(fr.offset);
+    const Style& s = style();
+    const FocusRing& fr = s.focusRing;
+    return (fr.color.a > 0 || s.focusRingSkin) && fr.width > 0.f && std::isfinite(fr.width) &&
+           std::isfinite(fr.offset);
 }
 
 Rect ViewItem::inkBounds() const {
@@ -186,12 +190,7 @@ Rect ViewItem::inkBounds() const {
 void ViewItem::paint(Painter& p) {
     Widget::paint(p);
     // The current row's ring, as Widget::paint draws a focused widget's.
-    if (ringShows()) {
-        const Style& s = style();
-        const FocusRing& fr = s.focusRing;
-        const float out = fr.offset + fr.width;
-        p.strokeRoundedRect(outset(bounds(), out), s.radius + out, fr.width, fr.color);
-    }
+    if (ringShows()) detail::paintFocusRing(p, *this, 0, bounds(), style().radius, style());
 }
 
 void ViewItem::paintContent(Painter& p) {
@@ -200,14 +199,18 @@ void ViewItem::paintContent(Painter& p) {
         const Rect r = view_->branchRect(*this);
         if (r.w > 0 && r.h > 0) {
             const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
-            const Color c = partStyle(0).foreground;
-            if (branch_ == Branch::Collapsed) {
-                const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
-                p.strokePolyline(pts, 1.5f, c);
-            } else {
-                const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
-                p.strokePolyline(pts, 1.5f, c);
-            }
+            // Part "branch"'s mark, over the square around the chevron (2a either way round).
+            const Style& bs = partStyle(0);
+            const Color c = bs.foreground;
+            detail::paintMark(p, *this, 1, {cx - a, cy - a, 2 * a, 2 * a}, bs, [&] {
+                if (branch_ == Branch::Collapsed) {
+                    const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
+                    p.strokePolyline(pts, 1.5f, c);
+                } else {
+                    const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
+                    p.strokePolyline(pts, 1.5f, c);
+                }
+            });
         }
     }
     if (content_) return;
@@ -1677,12 +1680,20 @@ void ItemView::paintOverChildren(Painter& p) {
     box.x += cb.x;
     box.y += cb.y;
     const float t = std::isfinite(s.borderWidth) && s.borderWidth > 0 ? s.borderWidth : kDefaultIndicatorWidth;
+    const auto slot = static_cast<detail::PartSlot>(part + 1);
     p.pushClip(bounds());
     if (indicator_->position.kind == DropPosition::Kind::OnItem) {
+        // A skin covers the item (the fill alone never does: the outline is the indicator, so a
+        // skin to none transition fades the skin out).
+        if (s.skin || s.skinFrom) {
+            detail::PartEffects fx(p, *this, slot, box, s);
+            detail::paintSkinOr(p, *this, slot, box, s, false, [] {});
+        }
         if (s.border.a > 0) p.strokeRoundedRect(box, s.radius, t, s.border);
-    } else if (s.background.a > 0) {
+    } else {
         const Rect r = box.h == 0 ? Rect{box.x, box.y - t * 0.5f, box.w, t} : Rect{box.x - t * 0.5f, box.y, t, box.h};
-        p.fillRoundedRect(r, s.radius, s.background);
+        detail::PartEffects fx(p, *this, slot, r, s);
+        detail::paintSkinOrFill(p, *this, slot, r, s, s.radius);
     }
     p.popClip();
 }

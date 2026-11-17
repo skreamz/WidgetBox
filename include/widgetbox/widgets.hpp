@@ -124,7 +124,8 @@ protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
     // Draws the indicator's mark in `box` from the part style, after the box itself, while
-    // checked() or while indicatorPart() is not 0.
+    // checked() or while indicatorPart() is not 0 (and, with a mark image, while a transition
+    // out of the checked state fades it out).
     virtual void paintIndicator(Painter& p, Rect box, const Style& part) = 0;
     // The index in styleParts() of the part that draws the box (default 0, "indicator").
     virtual std::size_t indicatorPart() const { return 0; }
@@ -246,7 +247,8 @@ private:
 enum class ImageFit { Contain, Cover, Fill, Natural };
 
 // A textured quad. `natural` is the size in layout units the image measures at (plus the
-// padding); `uv` is the sub-rect of the texture to show (normalised, {x, y, w, h}).
+// padding); `uv` is the sub-rect of the texture to show (normalised, {x, y, w, h}). It samples
+// with style().imageFilter (a theme's image-rendering).
 class Image : public Widget {
 public:
     Image(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});

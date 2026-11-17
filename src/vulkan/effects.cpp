@@ -270,21 +270,18 @@ void planWindow(RendererState& s, WindowEffects& fx, const DrawList& list,
   fx.compositeCmd.assign(n, UINT32_MAX);
   wb::detail::planDraws(list, fx.width, fx.height, OutputMode::Encoded, 1.f, formatOf, fx.draws, true);
 
-  // A layer whose content samples a host image is never cached: the host may change it at any
-  // time. Nor is any layer enclosing it (children come before their parents).
   for (std::size_t ci = 0; ci < list.commands.size(); ++ci) {
     const DrawCmd& c = list.commands[ci];
-    if (c.layer >= 1 && c.layer <= n && (c.effect == Effect::Textured || c.effect == Effect::SdfText) &&
-        s.externals.contains(c.texture))
-      fx.flags[c.layer - 1u] |= kVolatile;
     if ((c.effect == Effect::Layer || c.effect == Effect::Backdrop) && c.ref >= 1 && c.ref <= n &&
         fx.compositeCmd[c.ref - 1u] == UINT32_MAX)
       fx.compositeCmd[c.ref - 1u] = static_cast<std::uint32_t>(ci);
   }
-  for (std::size_t i = 0; i < n; ++i) {
-    const std::size_t parent = list.layers[i].parent;
-    if ((fx.flags[i] & kVolatile) && parent > i + 1 && parent <= n) fx.flags[parent - 1] |= kVolatile;
-  }
+  // Each layer's key over the textures it samples (nested ones included). A layer that samples a
+  // host image is never cached: the host may change it at any time. Nor is any layer enclosing it
+  // (the key says so for both).
+  wb::detail::layerTextureKeys(list, s.textureGenerations, fx.textureKeys);
+  for (std::size_t i = 0; i < n; ++i)
+    if (fx.textureKeys[i] == wb::detail::kUncacheableTextures) fx.flags[i] |= kVolatile;
   // Claim each cacheable layer's entry (a new key allocates one: growth). A key seen twice in one
   // list caches only its first layer.
   for (std::size_t i = 0; i < n; ++i) {
@@ -300,7 +297,7 @@ void planWindow(RendererState& s, WindowEffects& fx, const DrawList& list,
     if (e.spreadTex < 0) fx.cached[i].spreadKind = 0xff;
     if (e.layerTex < 0) fx.cached[i] = {};
   }
-  wb::detail::planEffects(list, fx.width, fx.height, fx.cached, s.textureGeneration, fx.plan);
+  wb::detail::planEffects(list, fx.width, fx.height, fx.cached, fx.textureKeys, fx.plan);
 
   // Acquire every image the passes use, in pass order. A layer whose image cannot be had (too
   // large, or creation failed) degrades to plain content.
@@ -467,7 +464,7 @@ void drawRange(RendererState& s, Slot& slot, VkCommandBuffer cmd, const DrawCont
     }
     f.vkCmdSetScissor(cmd, 0, 1, &scissor);
     // planDraws names an unregistered texture only for kWhiteTexture.
-    const VkDescriptorSet texture = s.textureSet(d.texture);
+    const VkDescriptorSet texture = s.textureSet(d.texture, d.filter);
     const VkDescriptorSet sets[2]{texture ? texture : s.fallbackWhite.set.set, u.fragmentSet.set};
     f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 2, 2, sets, 1,
                               &fragmentOffset);
@@ -628,7 +625,7 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
         drawRange(s, slot, cmd, ctx, list, fx, fx.draws, fx.range[li][0], std::min(fx.range[li][1], draws));
         f.vkCmdEndRenderPass(cmd);
         ++s.stats.layerPasses;
-        if (LayerCacheEntry* e = fx.entries[li]) e->state = {l.contentHash, t.w, t.h, s.textureGeneration, 0xff, 0.f};
+        if (LayerCacheEntry* e = fx.entries[li]) e->state = {l.contentHash, t.w, t.h, fx.textureKeys[li], 0xff, 0.f};
         break;
       }
       case Kind::BlurH:

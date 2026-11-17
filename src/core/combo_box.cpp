@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/list_view.hpp"
@@ -427,7 +428,11 @@ void ComboBox::paintContent(Painter& p) {
     const Vec2 pts[] = {{cx - kChevronWidth * 0.5f, cy - kChevronHeight * 0.5f},
                         {cx, cy + kChevronHeight * 0.5f},
                         {cx + kChevronWidth * 0.5f, cy - kChevronHeight * 0.5f}};
-    p.strokePolyline(pts, kChevronStroke, partStyle(2).foreground);
+    // The arrow is part "arrow"'s mark, over the square around the chevron.
+    const Style& as = partStyle(2);
+    const Rect chevron{cx - kChevronWidth * 0.5f, cy - kChevronHeight * 0.5f, kChevronWidth, kChevronHeight};
+    detail::paintMark(p, *this, 3, detail::markBox(chevron), as,
+                      [&] { p.strokePolyline(pts, kChevronStroke, as.foreground); });
 }
 
 }  // namespace wb

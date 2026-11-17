@@ -269,3 +269,27 @@ TEST_CASE("planDraws with effects skips a composite whose entry is of the other 
   CHECK(out[0].indexOffset == 12);
   CHECK(out[0].layer == 1);
 }
+
+TEST_CASE("planDraws carries the filter and never merges across it") {
+  DrawCmd nearest = cmd(Effect::Textured, TextureId{3}, 6);
+  nearest.filter = TextureFilter::Nearest;
+  DrawCmd nearestAgain = cmd(Effect::Textured, TextureId{3}, 12);
+  nearestAgain.filter = TextureFilter::Nearest;
+  const DrawList l = listOf({cmd(Effect::Textured, TextureId{3}, 0), nearest, nearestAgain,
+                             cmd(Effect::Textured, TextureId{3}, 18)});
+  const auto out = plan(l, 64, 64, OutputMode::Encoded);
+  REQUIRE(out.size() == 4);
+  CHECK(out[0].filter == TextureFilter::Linear);
+  CHECK(out[1].filter == TextureFilter::Nearest);
+  CHECK(out[2].filter == TextureFilter::Nearest);
+  CHECK(out[3].filter == TextureFilter::Linear);
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    CHECK(out[i].command == i);
+    CHECK(out[i].indexOffset == 6 * i);
+    CHECK(out[i].indexCount == 6);
+  }
+  // A draw that samples no texture keeps the default.
+  const auto solid = plan(listOf({cmd(Effect::Solid, TextureId::Invalid)}), 64, 64, OutputMode::Encoded);
+  REQUIRE(solid.size() == 1);
+  CHECK(solid[0].filter == TextureFilter::Linear);
+}

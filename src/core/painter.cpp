@@ -175,16 +175,16 @@ void Painter::popOpacity() {
 
 Rect Painter::clip() const { return scratch_->clips.back(); }
 
-void Painter::ensureCmd(TextureId tex, Effect effect) {
+void Painter::ensureCmd(TextureId tex, Effect effect, TextureFilter filter) {
     const Rect c = clip();
     if (!list_->commands.empty()) {
         const DrawCmd& last = list_->commands.back();
         if (last.texture == tex && last.effect == effect && effect != Effect::Shadow &&
-            sameRect(last.clip, c) && last.layer == layer_)
+            sameRect(last.clip, c) && last.layer == layer_ && last.filter == filter)
             return;
     }
     list_->commands.push_back(
-        {tex, effect, c, static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}, layer_, 0});
+        {tex, effect, c, static_cast<std::uint32_t>(list_->indices.size()), 0, {}, {}, layer_, 0, filter});
 }
 
 // The residual and the opacity are applied here, so every primitive is generated exactly as
@@ -450,11 +450,11 @@ void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {
     addQuadPx(q, {q.x - ctr.x, q.y - ctr.y, q.w, q.h}, c.packABGR());
 }
 
-void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint) {
+void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint, TextureFilter filter) {
     if (degenerate_) return;
     Rect px = scaled(dst, scale_);
     if (!validRect(px)) return;
-    ensureCmd(tex, Effect::Textured);
+    ensureCmd(tex, Effect::Textured, filter);
     addQuadPx(px, uv, tint.packABGR());
     if (rotating_) {  // rotated edges are anti-aliased
         const float xs[2] = {px.x, px.x + px.w}, ys[2] = {px.y, px.y + px.h};
@@ -465,34 +465,79 @@ void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint) {
 }
 
 void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) {
-    nineSlice(tex, dst, s, ts, {0.f, 0.f, ts.w, ts.h}, tint);
+    nineSlice(dst, NineSliceDraw{tex, ts, {0.f, 0.f, ts.w, ts.h}, s, 1.f, tint});
 }
 
 void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Rect region, Color tint) {
+    nineSlice(dst, NineSliceDraw{tex, ts, region, s, 1.f, tint});
+}
+
+void Painter::nineSlice(Rect dst, const NineSliceDraw& d) {
     if (degenerate_) return;
-    Rect px = scaled(dst, scale_);
+    const Rect px = scaled(dst, scale_);
+    const Size ts = d.textureSize;
     if (!validRect(px) || !(ts.w > 0.f) || !(ts.h > 0.f) || !std::isfinite(ts.w) || !std::isfinite(ts.h)) return;
-    if (!validRect(region)) region = {0.f, 0.f, ts.w, ts.h};
-    s = {std::max(s.left, 0.f), std::max(s.top, 0.f), std::max(s.right, 0.f), std::max(s.bottom, 0.f)};
-    // Destination borders in pixels, shrunk proportionally if they don't fit.
-    float fx = (s.left + s.right) * scale_, fy = (s.top + s.bottom) * scale_;
-    float kx = fx > px.w ? px.w / fx : 1.f, ky = fy > px.h ? px.h / fy : 1.f;
-    const float xs[4] = {std::round(px.x), std::round(px.x + s.left * scale_ * kx),
-                         std::round(px.x + px.w - s.right * scale_ * kx), std::round(px.x + px.w)};
-    const float ys[4] = {std::round(px.y), std::round(px.y + s.top * scale_ * ky),
-                         std::round(px.y + px.h - s.bottom * scale_ * ky), std::round(px.y + px.h)};
-    const float us[4] = {region.x / ts.w, (region.x + s.left) / ts.w, (region.x + region.w - s.right) / ts.w,
-                         (region.x + region.w) / ts.w};
-    const float vs[4] = {region.y / ts.h, (region.y + s.top) / ts.h, (region.y + region.h - s.bottom) / ts.h,
-                         (region.y + region.h) / ts.h};
-    ensureCmd(tex, Effect::Textured);
-    const std::uint32_t col = tint.packABGR();
-    for (int j = 0; j < 3; ++j)
-        for (int i = 0; i < 3; ++i)
-            addQuadPx({xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]},
-                      {us[i], vs[j], us[i + 1] - us[i], vs[j + 1] - vs[j]}, col);
+    const Rect region = validRect(d.regionPx) ? d.regionPx : Rect{0.f, 0.f, ts.w, ts.h};
+    const float density = std::isfinite(d.density) && d.density > 0.f ? std::min(d.density, 16.f) : 1.f;
+    // Slices in texels: negatives give 0 (NaN too), and each pair is scaled down to fit the region.
+    auto texelPair = [](float a, float b, float extent, float& outA, float& outB) {
+        outA = a > 0.f && std::isfinite(a) ? a : 0.f;
+        outB = b > 0.f && std::isfinite(b) ? b : 0.f;
+        if (outA + outB > extent) {
+            const float fit = extent / (outA + outB);
+            outA *= fit;
+            outB *= fit;
+        }
+    };
+    Insets s{};
+    texelPair(d.slicePx.left, d.slicePx.right, region.w, s.left, s.right);
+    texelPair(d.slicePx.top, d.slicePx.bottom, region.h, s.top, s.bottom);
+    // Destination borders in pixels (slice / density layout units), shrunk proportionally if
+    // they don't fit, then snapped to whole pixels and kept in order.
+    const float k = scale_ / density;
+    const float fx = (s.left + s.right) * k, fy = (s.top + s.bottom) * k;
+    const float kx = fx > px.w ? px.w / fx : 1.f, ky = fy > px.h ? px.h / fy : 1.f;
+    float xs[4] = {std::round(px.x), std::round(px.x + s.left * k * kx), std::round(px.x + px.w - s.right * k * kx),
+                   std::round(px.x + px.w)};
+    float ys[4] = {std::round(px.y), std::round(px.y + s.top * k * ky), std::round(px.y + px.h - s.bottom * k * ky),
+                   std::round(px.y + px.h)};
+    xs[1] = std::clamp(xs[1], xs[0], xs[3]);
+    xs[2] = std::clamp(xs[2], xs[1], xs[3]);
+    ys[1] = std::clamp(ys[1], ys[0], ys[3]);
+    ys[2] = std::clamp(ys[2], ys[1], ys[3]);
+    // Grid lines in texels.
+    const float tx[4] = {region.x, region.x + s.left, region.x + region.w - s.right, region.x + region.w};
+    const float ty[4] = {region.y, region.y + s.top, region.y + region.h - s.bottom, region.y + region.h};
+    // The inset rule (painter.hpp): grid line `at` of cell `cell`, in texels. On the region's outer
+    // border and inside the texture, it moves half a texel (at most half the region) inwards when
+    // the cell is scaled.
+    const bool linearResidual = residualKind_ == Residual::Linear;
+    auto edge = [linearResidual](const float (&t)[4], const float (&p)[4], int cell, int at, float textureExtent) {
+        const bool scaledCell = linearResidual || p[cell + 1] - p[cell] != t[cell + 1] - t[cell];
+        float v = t[at];
+        if (!scaledCell) return v;
+        const float h = std::min(0.5f, (t[3] - t[0]) * 0.5f);
+        if (v == t[0] && t[0] > 0.f) v += h;
+        else if (v == t[3] && t[3] < textureExtent) v -= h;
+        return v;
+    };
+    ensureCmd(d.texture, Effect::Textured, d.filter);
+    const std::uint32_t col = d.tint.packABGR();
+    for (int j = 0; j < 3; ++j) {
+        const float v0 = edge(ty, ys, j, j, ts.h) / ts.h, v1 = edge(ty, ys, j, j + 1, ts.h) / ts.h;
+        for (int i = 0; i < 3; ++i) {
+            const float u0 = edge(tx, xs, i, i, ts.w) / ts.w, u1 = edge(tx, xs, i, i + 1, ts.w) / ts.w;
+            addQuadPx({xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]}, {u0, v0, u1 - u0, v1 - v0}, col);
+        }
+    }
     if (rotating_) {  // rotated edges are anti-aliased, each slice's edge texels sampled
-        const Color corners[4] = {tint, tint, tint, tint};
+        // A rotating residual scales every cell, so every border edge inside the texture is inset.
+        float us[4], vs[4];
+        for (int i = 0; i < 4; ++i) {
+            us[i] = edge(tx, xs, i < 3 ? i : 2, i, ts.w) / ts.w;
+            vs[i] = edge(ty, ys, i < 3 ? i : 2, i, ts.h) / ts.h;
+        }
+        const Color corners[4] = {d.tint, d.tint, d.tint, d.tint};
         edgeFringe(xs, ys, us, vs, corners);
     }
 }
@@ -766,6 +811,7 @@ void Painter::endLayer() {
         const DrawCmd& c = dl.commands[i];
         h.u32(static_cast<std::uint32_t>(c.texture));
         h.byte(static_cast<std::uint8_t>(c.effect));
+        h.byte(static_cast<std::uint8_t>(c.filter));  // a cached layer re-renders when its sampling changes
         const Rect cl = c.clip.intersect(frame);
         h.rect({cl.x - ox, cl.y - oy, cl.w, cl.h});
         h.u32(c.indexOffset - static_cast<std::uint32_t>(f.firstIndex));

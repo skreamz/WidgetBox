@@ -120,6 +120,24 @@ Label.plain           { glow: none }
 - **Shader names.** `shader:` resolves the name through `Context::shaderByName` when the theme is **parsed** (`ThemeFile` passes it as `ThemeParseOptions::resolveShader`). Register the shader and its name (`ctx.registerShaderName("crackle", id)`) before loading the theme: a name registered after the theme was parsed takes effect only when the theme is parsed again (a hot reload, or loading it again). An unknown name is the Warning `unknown shader '<name>'` at the name, and that declaration is ignored (the rest of the rule applies). More than 16 parameters is an Error.
 - Malformed values are Errors, as for every property. Hot reload applies effects like every other property.
 
+### Effects on parts (Layer 3d)
+
+A part rule's effects apply to that part's drawing alone, through the same layers. So a skin part can glow, wobble or run your shader while the rest of its widget does not:
+
+```wbtheme
+Slider::thumb             { skin: texture("ui/knob"); glow: $primary 6 }
+Slider::thumb:pressed     { glow: $primary 10 1.5 }
+Toast::accent             { shine: alpha(white, 60%) 30 12 0.8 }
+Checkbox::indicator       { shader: "crackle" 1 0.5 0.2 1 }
+```
+
+- In code, `PartSkin::effects` sets a part's whole `Style::effects` (`widget.setSkin("thumb", wb::Pressed, wb::PartSkin{.effects = ...})`, the [skinning guide](skinning.md), section 7).
+- A part's layer covers the part's box (its skin, fill and mark) and is keyed by the widget's `serial()` with the part's slot in the top byte. A part backdrop blurs behind the part's box, with the part's `radius` as its corner unless `cornerRadius` is set.
+- The layer, cache, degrade and crispness rules are the widget's (sections 6 to 8). A part's time-driven effects tick the widget like its own.
+- `Widget::inkBounds()` grows by the largest reach among the parts' effects: conservative, since the parts' rects are not known there.
+- Part effects are not animatable by tracks (tracks target widgets, section 3); a state transition lerps them like the widget's.
+- **Known limit:** repeated boxes of one part (a ScrollArea's two thumbs, a TabBar's tabs, a Splitter's handles, a TextEdit's selection rects, a table header's sections) share one layer key, so with part effects only the first box is cached and the others render their layer every frame.
+
 ## 3. Animating effect values
 
 Eight animatable properties drive effect fields (`AnimProperty` 13 to 20). In code:
@@ -305,9 +323,10 @@ Why overlapping translucency gets 2: the plain drawing rounds every blend to 8 b
 
 ## 8. Reuse and caching
 
-- Each renderer keeps a layer cache per (window, key): the texture, the content hash, the size and the texture generation (bumped by every texture creation or update the frame applies). A layer whose hash, size and generation match is drawn from its cached texture with no pass (`Stats::layerCacheHits`). The hash is rebased to the layer's origin, so a whole-pixel move keeps it.
+- Each renderer keeps a layer cache per (window, key): the texture, the content hash, the size and the layer's **texture key**. A layer whose hash, size and texture key match is drawn from its cached texture with no pass (`Stats::layerCacheHits`). The hash is rebased to the layer's origin, so a whole-pixel move keeps it.
+- **Per-texture generations** (Layer 3d; `wb::detail::TextureGenerations` in `detail/effect_plan.hpp`). Each renderer keeps a generation per texture id: creating, updating or binding an id bumps it, and destroying one forgets it (its generation becomes 0; generations come from one sequence, so an id created again never repeats a generation a cached key was made with). A layer's texture key (`layerTextureKeys`) hashes the id and generation of every texture its content samples, nested layers and custom-shader bindings included. So a cached layer renders again only when a texture **it samples** changes: a new glyph-atlas page, a skin's texture replaced, or a flipbook inside the layer moving to another frame (a frame change changes the content hash). No context-wide counter invalidates every layer.
 - Spread results are cached with their layer: the blur or dilate passes run only when the content pass runs or the spread's kind or radius changed. A static glow does not blur every frame; an animated radius does.
-- Never cached: a layer containing a backdrop (its hash cannot see what is behind it), and a layer that samples an external texture (the host can change it without telling WidgetBox). Backdrop captures run every frame.
+- Never cached: a layer containing a backdrop (its hash cannot see what is behind it), and a layer that samples an external texture (the host can change it without telling WidgetBox; its texture key is `kUncacheableTextures`). Backdrop captures run every frame.
 - Colour amounts, shine, deforms, opacity and shader params apply at the composite, so animating them renders no layer content again.
 - Offscreen textures come from a pool keyed by size. An entry unused for 120 frames is released. A pool miss inside a frame is allowed (growth) and counts in `Stats::layerTexturesCreated`; `layerTexturesLive` counts the live ones. The SDL3 renderer creates them in `prepareFrame`, before the host's command buffer is open.
 - Counters on both renderers' `Stats`: `layerPasses`, `layerCacheHits`, `blurPasses` (blur and dilate passes), `backdropCaptures`, `layerTexturesCreated`, `layerTexturesLive`, `customShadersLive`.
@@ -324,7 +343,7 @@ Counted, never timed, on a reference effect screen of 12 widgets, all animating:
 
 - When nothing changes but time-driven parameters, a frame renders 0 `layerPasses` beyond the time-driven ones: a wobble or a shine animates its composite only.
 - Offscreen passes per frame are at most `layers + 2 * blurred spreads + outline passes + 3 * backdrops`, where a glow or drop shadow is 2 passes and an outline `radius` px wide is 1 pass up to 8 px and `ceil((radius + 1) / 8)` beyond (at most 9). No pass reads more than 289 texels per pixel for a dilate, or 97 for a blur.
-- **Known limit: one texture generation.** The cache compares a single generation that every texture op bumps (section 8), so any texture creation, update, destroy or external bind re-renders every cached layer in that frame, not just those that sample the texture. A host that rebinds an external image every frame, or text input that uploads new glyph-atlas pages, keeps every layer rendering its content again: correct output, but no cache saving in those frames. Per-texture generations are a recorded follow-up.
+- **Texture changes re-render only the layers that sample them** (per-texture generations, section 8). A texture created, updated, destroyed or bound by the host renders again the cached layers whose content samples it, and no others: text input that uploads a new glyph-atlas page re-renders the layers that draw text from that page, and a host that rebinds an external image every frame affects only layers that sample it (which are never cached anyway). Computing the keys allocates nothing per frame.
 - A steady-state frame allocates nothing on either renderer (paint, plan, render, prepare and draw; the allocation tests). Growth (a new layer key, a bigger layer, a new shader) may allocate.
 - No pipeline, shader module, render pass, descriptor set layout or sampler is created inside a frame: only at renderer creation, `addTarget`, `recreate` and `registerShader`, and on SDL3 at `setTarget`, `claimWindow` and device re-creation for a new target format (`Stats::pipelinesCreated`).
 
@@ -337,6 +356,6 @@ The Android smoke apps each draw a glow and a wobble widget and read back a pixe
 ## 12. Known limits
 
 - Custom vertex shaders are not in ABI 1 (the version leaves room for them).
-- Effects on individual skin parts arrive with skins in Layer 3d.
+- Repeated boxes of one part share one layer key, so with part effects only the first is cached (section 2, "Effects on parts").
 - `CustomUniforms::state` is 0 in ABI 1.
 - A shader layer with a spread still runs the spread passes.

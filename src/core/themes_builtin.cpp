@@ -102,6 +102,7 @@ void addRules(Theme& t) {
     t.rule({"ScrollArea", "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
     thumb.a = 0xB3;
     t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
+    // No rule for "track" (3d): the bars' tracks stay transparent unless a theme skins them.
     // Inset, so a ScrollArea filling the window still shows its focus ring.
     t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});

@@ -40,6 +40,7 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/skin.hpp"
 #include "widgetbox/splitter.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"

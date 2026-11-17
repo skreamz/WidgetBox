@@ -11,6 +11,7 @@
 
 #include "animation_detail.hpp"
 #include "dock_detail.hpp"
+#include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -521,24 +522,36 @@ void DockDropOverlay::paintContent(Painter& p) {
 }
 
 void DockDropOverlay::paintFeedback(Painter& p) {
+    // The parts' slots: preview 1, marker 2, markerHot 3.
     if (preview_.w > 0 && preview_.h > 0) {
         const Style& s = partStyle(0);
-        if (s.background.a > 0) p.fillRoundedRect(preview_, s.radius, s.background);
+        {
+            PartEffects fx(p, *this, 1, preview_, s);
+            paintSkinOrFill(p, *this, 1, preview_, s, s.radius);
+        }
         if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(preview_, s.radius, s.borderWidth, s.border);
     }
     for (std::size_t i = 0; i < markers_.size(); ++i) {
         const Rect r = markers_[i];
-        const Style& s = partStyle(hot_ == i ? 2 : 1);
+        const std::size_t part = hot_ == i ? 2 : 1;
+        const auto slot = static_cast<PartSlot>(part + 1);
+        const Style& s = partStyle(part);
         if (s.shadow && s.shadow->color.a > 0)
             p.shadow(r, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
-        if (s.background.a > 0) p.fillRoundedRect(r, s.radius, s.background);
+        {
+            PartEffects fx(p, *this, slot, r, s);
+            paintSkinOrFill(p, *this, slot, r, s, s.radius);
+        }
         if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
-        // The glyph: a frame with the side the panels take filled.
+        // The glyph: a frame with the side the panels take filled, or the part's mark over it.
         const Rect g = r.inset({kGlyphInset, kGlyphInset, kGlyphInset, kGlyphInset});
-        if (!(g.w > 0) || !(g.h > 0) || s.foreground.a == 0) continue;
-        p.strokeRoundedRect(g, 1, 1, s.foreground);
-        const DockSide side = i < sides_.size() ? sides_[i] : DockSide::Center;
-        p.fillRect(side == DockSide::Center ? g.inset({3, 3, 3, 3}) : cut(g, side, 0.5f), s.foreground);
+        if (!(g.w > 0) || !(g.h > 0)) continue;
+        paintMark(p, *this, slot, g, s, [&] {
+            if (s.foreground.a == 0) return;
+            p.strokeRoundedRect(g, 1, 1, s.foreground);
+            const DockSide side = i < sides_.size() ? sides_[i] : DockSide::Center;
+            p.fillRect(side == DockSide::Center ? g.inset({3, 3, 3, 3}) : cut(g, side, 0.5f), s.foreground);
+        });
     }
 }
 

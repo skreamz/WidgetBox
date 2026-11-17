@@ -41,6 +41,8 @@ struct Vertex {
 // `layer` is the layer whose content this command is: 0 is the window, otherwise
 // DrawList::layers[layer - 1]. `ref` is, for Layer and Backdrop commands, the index into
 // DrawList::layers plus 1 (0 for every other command).
+// `filter` is how a Textured or SdfText command samples its texture (Linear by default); the
+// Painter never merges commands across it. Commands that sample no texture keep Linear.
 //
 // Effect::Layer geometry: a quad over the layer's rect with `uv` 0..1 across the layer texture, or,
 // with a deform, a gridX x gridY mesh (row-major from the top-left, (gridX + 1) * (gridY + 1)
@@ -57,6 +59,7 @@ struct DrawCmd {
     Rect shadowRect{};
     std::uint16_t layer = 0;
     std::uint16_t ref = 0;
+    TextureFilter filter = TextureFilter::Linear;
 };
 
 // A whole-pixel rect in window pixels.

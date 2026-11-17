@@ -60,7 +60,7 @@ bool sameCmd(const wb::DrawCmd& a, const wb::DrawCmd& b) {
     return a.texture == b.texture && a.effect == b.effect && a.clip == b.clip &&
            a.indexOffset == b.indexOffset && a.indexCount == b.indexCount &&
            a.shadowParams == b.shadowParams && a.shadowRect == b.shadowRect && a.layer == b.layer &&
-           a.ref == b.ref;
+           a.ref == b.ref && a.filter == b.filter;
 }
 
 bool isComposite(const wb::DrawCmd& c) { return c.effect == wb::Effect::Layer || c.effect == wb::Effect::Backdrop; }
@@ -297,6 +297,21 @@ TEST_CASE("a pure move keeps the content hash and a changed label changes it") {
     const wb::DrawList& c = ctx.paintWindow(win);
     REQUIRE(c.layers.size() == 1);
     CHECK(c.layers[0].contentHash != h0);
+}
+
+TEST_CASE("a layer's content hash covers the texture filter") {
+    // A cached layer must re-render when its image switches between Linear and Nearest.
+    const auto hashWith = [](wb::TextureFilter filter) {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1, {0, 0, 200, 200});
+        p.beginLayer(wb::Effects{.isolate = true}, {20, 20, 40, 40}, 1);
+        p.image(static_cast<wb::TextureId>(5), {20, 20, 40, 40}, {0, 0, 1, 1}, {255, 255, 255, 255}, filter);
+        p.endLayer();
+        REQUIRE(dl.layers.size() == 1);
+        return dl.layers[0].contentHash;
+    };
+    CHECK(hashWith(wb::TextureFilter::Linear) != hashWith(wb::TextureFilter::Nearest));
+    CHECK(hashWith(wb::TextureFilter::Nearest) == hashWith(wb::TextureFilter::Nearest));
 }
 
 TEST_CASE("a wholly clipped layer emits nothing") {

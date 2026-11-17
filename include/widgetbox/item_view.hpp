@@ -35,8 +35,9 @@ class ItemView;
 // it paints only its background and places the content in that box with arrangeCached. With
 // cells (setCells: a table row's columns) it paints each text cell in its own box and places
 // each cell widget there with arrangeCached, instead of the text and icon. The
-// view's current row draws its focus ring (style().focusRing) while the view has focus and its
-// window shows focus (Window::focusVisible).
+// view's current row draws its focus ring (style().focusRing, or its focusRingSkin) while the
+// view has focus and its window shows focus (Window::focusVisible). The expander is part
+// "branch"'s mark when it has one.
 //
 // The view sets the index, key, depth, the Checked state (selected rows) and the tag
 // ("inactive" while rowsActive() is false: by default, while the view has no focus within it):
@@ -289,7 +290,8 @@ struct ItemDelegate {
 //   (DragEvent::source is this view and the data holds DraggedItems naming it) as a Move, except
 //   that a sorted table refuses its own items at Between positions (the sort would put them back).
 //   An accepted position shows as the indicator (part "dropIndicator": a line borderWidth thick in
-//   its background between rows or cells, the item's outline in its border colour on an item),
+//   its skin or background between rows or cells, the item's outline in its border colour on an
+//   item, over its skin when it has one),
 //   drawn over the rows and cleared when the drag leaves, is cancelled or drops. The drop reads the
 //   position and the refusal again at the release (the rows may have changed since the last Move; a
 //   place that is gone or refused now refuses the drop, without asking the filter again) and emits
@@ -552,7 +554,8 @@ protected:
     void dragKeysRemoved(std::span<const ItemKey> removed);
     // The keys of an active drag of this view's rows (empty without one), in drag order.
     std::vector<ItemKey> draggedKeys();
-    // {"thumb", "dropIndicator"}. A subclass with more parts keeps "dropIndicator" among them.
+    // {"thumb", "dropIndicator", "track"}. A subclass with more parts keeps "dropIndicator" and
+    // "track" among them.
     std::span<const std::string_view> styleParts() const override;
     // ScrollArea's scrollbars, then the drop indicator.
     void paintOverChildren(Painter& p) override;

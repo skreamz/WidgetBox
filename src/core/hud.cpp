@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -182,19 +183,20 @@ void ValueBar::paintContent(Painter& p) {
     };
     // By region: the gain is what the fill has yet to reach below the value (and the trail),
     // the lag what the trail still shows above both the fill and the value.
+    // Each bar's box is the content box, its span its extent.
+    auto bar = [&](std::size_t part, Rect extent) {
+        if (!(extent.w > 0) || !(extent.h > 0)) return;
+        const Style& s = partStyle(part);
+        const auto slot = static_cast<detail::PartSlot>(part + 1);
+        detail::PartEffects fx(p, *this, slot, c, s);
+        detail::paintSkinOrFill(p, *this, slot, c, s, s.radius, extent);
+    };
     const float f = fraction(fill_.value()), t = fraction(trail_.value()), v = fraction(value_);
     const float gainEnd = std::min(v, t);
-    if (gainEnd > f) {
-        const Style& s = partStyle(kGain);
-        if (s.background.a > 0) p.fillRoundedRect(span(f, gainEnd), s.radius, s.background);
-    }
+    if (gainEnd > f) bar(kGain, span(f, gainEnd));
     const float lagStart = std::max(f, v);
-    if (t > lagStart) {
-        const Style& s = partStyle(kLag);
-        if (s.background.a > 0) p.fillRoundedRect(span(lagStart, t), s.radius, s.background);
-    }
-    const Style& fs = partStyle(kFill);
-    if (f > 0 && fs.background.a > 0) p.fillRoundedRect(span(0, f), fs.radius, fs.background);
+    if (t > lagStart) bar(kLag, span(lagStart, t));
+    if (f > 0) bar(kFill, span(0, f));
 }
 
 // ---- Counter ----

@@ -121,7 +121,8 @@ protected:
 
 private:
     friend class TableView;
-    // A section's style for a state (cached per theme and generation).
+    // A section's style for a state, the code skins included (cached per theme, generation and
+    // codeSkinVersion).
     const Style& sectionStyle(std::uint8_t state) const;
     // The column whose resize edge holds p for that pointer type, or npos.
     std::size_t edgeAt(Vec2 p, PointerType type) const;
@@ -178,6 +179,7 @@ private:
     struct SectionCache {
         const Theme* theme = nullptr;
         std::uint64_t generation = 0;
+        std::uint64_t skins = 0;  // codeSkinVersion()
         std::string tag;
         std::array<std::optional<Style>, 32> styles;
     };

@@ -27,8 +27,8 @@ class Context;
 // columns. Keys are the cell indices (they shift on insert and remove, as a ListView's).
 // typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
 // fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's),
-// "marquee" and "dropIndicator" (ItemView's). The view keeps its model alive. Drops on cells
-// are on by default (setDropOnItems).
+// "marquee", "dropIndicator" (ItemView's) and "track" (ScrollArea's). The view keeps its model
+// alive. Drops on cells are on by default (setDropOnItems).
 //
 // Only the grid rows meeting the viewport are materialised, plus ItemView::kOverscan cells on
 // each side. A change of the column count (a resize, setCellSize, setCellSpacing, the padding)

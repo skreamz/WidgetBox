@@ -135,6 +135,44 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
 endif()
 
+# The Layer 3d skin gallery: every game-facing widget skinned from skins.wbtheme (read in place,
+# hot reload on): pixel-art buttons with per-state skins, a tick mark, an 8-frame flame flipbook and
+# the other textures generated at startup and named through a TextureResolver, and badge.svg drawn
+# at the window's scale. Through wb::App, or with --vulkan the same window on wb::vulkan's
+# Presenter. Its smoke tests run 120 frames and exit (--frames 120 --exit), as the effects
+# gallery's: headless through wb::App (the skins' draw data is checked), and on a Vulkan device
+# under the offscreen video driver (label gpu, 77 without one). A theme diagnostic fails them.
+add_executable(widgetbox_skin_gallery skin_gallery/main.cpp)
+target_link_libraries(widgetbox_skin_gallery PRIVATE widgetbox::sdl3)
+target_compile_definitions(widgetbox_skin_gallery PRIVATE
+  WB_SKIN_GALLERY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/skin_gallery")
+if(TARGET widgetbox_vulkan)
+  target_link_libraries(widgetbox_skin_gallery PRIVATE widgetbox::vulkan)
+  target_compile_definitions(widgetbox_skin_gallery PRIVATE WB_SKIN_GALLERY_VULKAN=1)
+else()
+  target_compile_definitions(widgetbox_skin_gallery PRIVATE WB_SKIN_GALLERY_VULKAN=0)
+endif()
+wb_set_warnings(widgetbox_skin_gallery)
+if(WIDGETBOX_BUILD_TESTS)
+  add_test(NAME example_skin_gallery_smoke COMMAND widgetbox_skin_gallery --frames 120 --exit)
+  set_tests_properties(example_skin_gallery_smoke PROPERTIES ENVIRONMENT
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1" TIMEOUT 120
+    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):" ${_wb_sdl3_tsan_env})
+  if(TARGET widgetbox_vulkan)
+    add_test(NAME example_skin_gallery_vulkan_smoke
+      COMMAND widgetbox_skin_gallery --vulkan --frames 120 --exit)
+    set_tests_properties(example_skin_gallery_vulkan_smoke PROPERTIES
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
+      FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):"
+      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+    # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
+    if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
+      set_tests_properties(example_skin_gallery_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
+        "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+    endif()
+  endif()
+endif()
+
 # A host that owns its SDL window, its SDL_GPUDevice and its loop, and embeds WidgetBox with the
 # borrowing renderer. Its smoke test draws real frames on a real GPU device: under offscreen the
 # windows cannot be claimed, so it draws each one into an offscreen texture instead.

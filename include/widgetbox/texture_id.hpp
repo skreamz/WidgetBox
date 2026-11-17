@@ -9,4 +9,8 @@ namespace wb {
 // both name it. `Invalid` (not `None`): X11 defines a `None` macro.
 enum class TextureId : std::uint32_t { Invalid = 0 };
 
+// How a texture is sampled: Linear (bilinear) or Nearest (texel-sharp at integer scales; uneven
+// texel widths at fractional ones).
+enum class TextureFilter : std::uint8_t { Linear, Nearest };
+
 }  // namespace wb

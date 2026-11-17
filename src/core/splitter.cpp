@@ -13,6 +13,7 @@
 
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
+#include "skin_paint.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -559,10 +560,11 @@ void Splitter::paintContent(Painter& p) {
     const bool horizontal = orientation_ == Orientation::Horizontal;
     const std::uint8_t plain = state() & static_cast<std::uint8_t>(~(Hovered | Pressed));
     const std::uint8_t restState = plain & static_cast<std::uint8_t>(~Focused);
-    const Style rest = theme().resolve(typeName(), tag(), restState, kParts[0]);
+    // Resolved with the code skins (setSkin), like partStyle(0).
+    const Style rest = resolvePartIn(theme(), restState, 0);
     const bool isFocused = hasFocus();
     const std::size_t cur = currentHandle().value_or(npos);
-    const Style keyed = isFocused ? theme().resolve(typeName(), tag(), plain, kParts[0]) : rest;
+    const Style keyed = isFocused ? resolvePartIn(theme(), plain, 0) : rest;
     for (std::size_t i = 0; i < handles_.size(); ++i) {
         // The lit handle, or the one fading out after it (its animated style heads for the
         // resting look once the splitter is no longer Hovered or Pressed).
@@ -571,12 +573,16 @@ void Splitter::paintContent(Painter& p) {
                           : isFocused && i == cur                 ? keyed
                                                                   : rest;
         const Rect hr = handleRect(i);
-        if (st.background.a != 0) p.fillRoundedRect(hr, st.radius, st.background);
+        detail::PartEffects fx(p, *this, 1, hr, st);
+        detail::paintSkinOrFill(p, *this, 1, hr, st, st.radius);
+        // The centred line is the part's mark, over the line's own rect (not squared).
         const float lw = clean(st.borderWidth);
-        if (st.border.a != 0 && lw > 0) {
+        if (lw > 0) {
             const Rect line = horizontal ? Rect{hr.x + (hr.w - lw) * 0.5f, hr.y, lw, hr.h}
                                          : Rect{hr.x, hr.y + (hr.h - lw) * 0.5f, hr.w, lw};
-            p.fillRect(line, st.border);
+            detail::paintMark(p, *this, 1, line, st, [&] {
+                if (st.border.a != 0) p.fillRect(line, st.border);
+            });
         }
     }
 }

@@ -151,6 +151,62 @@ const Effects& Widget::effects() const {
     return e;
 }
 
+bool Widget::effectsTimeDriven() const { return effects().timeDriven() || partEffectsTimeDriven(); }
+
+bool Widget::partEffectsTimeDriven() const {
+    const std::size_t n = styleParts().size();
+    for (std::size_t i = 0; i < n; ++i)
+        if (partStyle(i).effects.timeDriven()) return true;
+    return false;
+}
+
+// ---- Code skins ----
+
+Widget& Widget::setSkin(std::string_view part, std::uint8_t states, std::optional<PartSkin> s) {
+    detail::PartSlot slot = 0;
+    if (!part.empty()) {
+        const auto names = styleParts();
+        const auto it = std::ranges::find(names, part);
+        // A slot is a byte: parts past the 255th cannot be skinned (no widget has that many).
+        if (it == names.end() || it - names.begin() >= 255) return *this;
+        slot = static_cast<detail::PartSlot>(it - names.begin() + 1);
+    }
+    if (!s && !visual_) return *this;
+    auto& entries = visual().skins;
+    const auto at = std::ranges::find_if(
+        entries, [&](const detail::CodeSkin& e) { return e.slot == slot && e.states == states; });
+    if (!s) {
+        if (at == entries.end()) return *this;
+        entries.erase(at);
+    } else if (at != entries.end()) {
+        if (at->skin == *s) return *this;
+        at->skin = std::move(*s);
+    } else {
+        entries.push_back({slot, states, std::move(*s)});
+    }
+    skinsChanged();
+    return *this;
+}
+
+Widget& Widget::clearSkins() {
+    if (!visual_ || visual_->skins.empty()) return *this;
+    visual_->skins.clear();
+    skinsChanged();
+    return *this;
+}
+
+std::uint64_t Widget::codeSkinVersion() const { return visual_ ? visual_->skinVersion : 0; }
+
+void Widget::skinsChanged() {
+    ++visual_->skinVersion;  // every caller has the visual block
+    // A lazily resolved style picks the entries up when it is first read.
+    reresolveSkins();
+    if (drawn()) {
+        invalidatePaint();  // skins never relayout
+        startEffectTick();  // a part's effects may now be time-driven
+    }
+}
+
 std::uint64_t Widget::nextSerial() {
     // Relaxed: only uniqueness matters, and Contexts may live on different threads.
     static std::atomic<std::uint64_t> counter{1};
@@ -290,8 +346,11 @@ void Widget::setAnimatableProperty(std::string name, std::function<void(float)> 
 
 namespace {
 
+// Fields 0, 1, 2 and kSkinTintField are colours; kSkinFrameField replaces no Style field.
+bool colorField(std::size_t field) { return field < 3 || field == detail::kSkinTintField; }
+
 Color& styleColor(Style& s, std::size_t field) {
-    return field == 0 ? s.background : field == 1 ? s.foreground : s.border;
+    return field == 0 ? s.background : field == 1 ? s.foreground : field == 2 ? s.border : s.skinTint;
 }
 
 }  // namespace
@@ -300,8 +359,8 @@ void Widget::applyStyleOverrides() const {
     detail::WidgetVisual* v = visual_.get();
     if (!v || v->styleApplied || v->styleOverrides == 0 || !style_.resolved) return;
     Style& cur = style_.self.current;
-    for (std::size_t i = 0; i < 3; ++i) {
-        if (!(v->styleOverrides & (1u << i))) continue;
+    for (std::size_t i = 0; i < detail::kStyleFields; ++i) {
+        if (!colorField(i) || !(v->styleOverrides & (1u << i))) continue;
         Color& c = styleColor(cur, i);
         v->themeColors[i] = c;
         c = v->overrideColors[i];
@@ -317,8 +376,8 @@ void Widget::unapplyStyleOverrides() const {
     detail::WidgetVisual* v = visual_.get();
     if (!v || !v->styleApplied) return;
     Style& cur = style_.self.current;
-    for (std::size_t i = 0; i < 3; ++i)
-        if (v->styleOverrides & (1u << i)) styleColor(cur, i) = v->themeColors[i];
+    for (std::size_t i = 0; i < detail::kStyleFields; ++i)
+        if (colorField(i) && (v->styleOverrides & (1u << i))) styleColor(cur, i) = v->themeColors[i];
     if (v->styleOverrides & (1u << 3)) cur.radius = v->themeRadius;
     v->styleApplied = false;
 }
@@ -336,12 +395,15 @@ void Widget::setStyleOverride(std::uint8_t field, Color c, float r) {
     Style& cur = style_.self.current;
     const auto bit = static_cast<std::uint8_t>(1u << field);
     const bool fresh = !(v.styleOverrides & bit);
-    if (field < 3) {
+    if (colorField(field)) {
         Color& slot = styleColor(cur, field);
         if (fresh) v.themeColors[field] = slot;
         else if (v.overrideColors[field] == c) return;
         v.overrideColors[field] = c;
         slot = c;
+    } else if (field == detail::kSkinFrameField) {
+        if (!fresh && v.overrideSkinFrame == r) return;
+        v.overrideSkinFrame = r;
     } else {
         if (fresh) v.themeRadius = cur.radius;
         else if (v.overrideRadius == r) return;
@@ -357,8 +419,8 @@ void Widget::clearStyleOverride(std::uint8_t field) {
     detail::WidgetVisual& v = *visual_;
     if (v.styleApplied) {
         Style& cur = style_.self.current;
-        if (field < 3) styleColor(cur, field) = v.themeColors[field];
-        else cur.radius = v.themeRadius;
+        if (colorField(field)) styleColor(cur, field) = v.themeColors[field];
+        else if (field == 3) cur.radius = v.themeRadius;
     }
     v.styleOverrides = static_cast<std::uint8_t>(v.styleOverrides & ~(1u << field));
     if (v.styleOverrides == 0) v.styleApplied = false;

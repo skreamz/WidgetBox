@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "layout_detail.hpp"
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/image.hpp"
@@ -190,8 +191,9 @@ Size Image::measure(Size) {
 void Image::paintContent(Painter& p) {
     const Rect box = bounds().inset(style().padding);
     if (tex_ == TextureId::Invalid || tint_.a == 0 || box.empty()) return;
+    const TextureFilter filter = style().imageFilter;
     if (fit_ == ImageFit::Fill) {
-        p.image(tex_, box, uv_, tint_);
+        p.image(tex_, box, uv_, tint_, filter);
         return;
     }
     if (natural_.w <= 0 || natural_.h <= 0) return;
@@ -207,7 +209,7 @@ void Image::paintContent(Painter& p) {
     const float fx = vis.w / shown.w, fy = vis.h / shown.h;
     const Rect uv{uv_.x + uv_.w * (1 - fx) * 0.5f, uv_.y + uv_.h * (1 - fy) * 0.5f, uv_.w * fx, uv_.h * fy};
     const Rect dst{box.x + (box.w - vis.w) * 0.5f, box.y + (box.h - vis.h) * 0.5f, vis.w, vis.h};
-    p.image(tex_, dst, uv, tint_);
+    p.image(tex_, dst, uv, tint_, filter);
 }
 
 }  // namespace wb

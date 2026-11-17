@@ -38,13 +38,19 @@ struct AnimatorCore;
 // the slot is set (on a widget whose slot is not set it does nothing) and is sanitised with the
 // rest (detail::sanitize), so an overshooting easing stays in range. Kept like the style values
 // (until Widget::clearAnimatedStyle() or a Revert fill); they repaint, never relayout.
+// The skin values animate the widget's own skin (Style::skin, not its parts'): SkinTint its
+// Style::skinTint (the keys' `color`), SkinFrame the frame of its sprite sheet, floored and
+// clamped to [0, count - 1], which replaces the frame clock's while held (and the widget then
+// requests no clock redraws for its skin). Kept like the style values: each replaces its field,
+// outlives the skin it was written on (applying again to a skin set later), and goes with
+// Widget::clearAnimatedStyle() or a Revert fill; they repaint, never relayout.
 // The values are stable (new properties take new values; none is renumbered), but theme files
 // name properties, and data meant to outlive a version should too.
 enum class AnimProperty : std::uint8_t {
     TranslateX = 0, TranslateY = 1, ScaleX = 2, ScaleY = 3, Rotate = 4, OriginX = 5, OriginY = 6,
     Opacity = 7, Background = 8, Foreground = 9, BorderColor = 10, Radius = 11, Custom = 12,
     EffectAmount = 13, SpreadRadius = 14, SpreadStrength = 15, DeformAmplitude = 16, DeformPhase = 17,
-    BackdropRadius = 18, ShaderParam = 19, EffectColor = 20
+    BackdropRadius = 18, ShaderParam = 19, EffectColor = 20, SkinTint = 21, SkinFrame = 22
 };
 // Hold keeps the last values when an animation ends; Revert restores each property's underlying
 // value: the one it had when the animation started, or, when the animation took the property
@@ -314,11 +320,12 @@ AnimationBuilder animate(std::span<Widget* const> targets, float stagger = 0);
 //   Bottom) away to 0, read at every update; slideFrom(edge, distance) from `distance` layout
 //   units away; slideTo(edge) from the current translation to one own size away. scale writes
 //   ScaleX and ScaleY, translate TranslateX and TranslateY. origin is a zero-length pair of
-//   OriginX/OriginY tracks at the step's start. color/colorTo take Background, Foreground or
-//   BorderColor, or EffectColor (any other property is ignored). radius/radiusTo animate the
-//   style's radius. effectAmount, spreadRadius and deformAmplitude animate those effect values,
-//   and shaderParam(index, ...) the custom shader's param `index` (0 to 15; another index adds a
-//   track that is dropped at start).
+//   OriginX/OriginY tracks at the step's start. color/colorTo take Background, Foreground,
+//   BorderColor, EffectColor or SkinTint (any other property is ignored). radius/radiusTo
+//   animate the style's radius. skinTint and skinFrame animate the widget's own skin's tint
+//   and frame (SkinTint, SkinFrame). effectAmount, spreadRadius and deformAmplitude animate
+//   those effect values, and shaderParam(index, ...) the custom shader's param `index` (0 to
+//   15; another index adds a track that is dropped at start).
 //   property/propertyTo animate a host property (Widget::setAnimatableProperty; propertyTo
 //   starts from its getter). keys adds a track with the given keys (none: ignored).
 // - repeat, yoyo, fill and startDelay (Animation::delay) apply to the whole animation;
@@ -362,6 +369,8 @@ public:
     AnimationBuilder& colorTo(AnimProperty p, Color to);
     AnimationBuilder& radius(float from, float to);
     AnimationBuilder& radiusTo(float to);
+    AnimationBuilder& skinTint(Color from, Color to);
+    AnimationBuilder& skinFrame(float from, float to);
     AnimationBuilder& effectAmount(float from, float to);
     AnimationBuilder& spreadRadius(float from, float to);
     AnimationBuilder& deformAmplitude(float from, float to);

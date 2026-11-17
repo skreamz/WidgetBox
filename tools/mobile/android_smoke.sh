@@ -14,19 +14,22 @@
 #   hello   launches the app, waits for "wb::App: first frame" and checks the process is still
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): its glow probe (a pixel
-#           read back inside a glowing widget's halo, "effect-glow ok"), then tap, a swipe over
+#           read back inside a glowing widget's halo, "effect-glow ok") and its skin probe (the
+#           centre of a checkbox's texture("probe/tick") mark, "skin-mark ok"), then tap, a swipe over
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
 #           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
 #           "WB_SMOKE ..." markers.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
-#           with a pixel probe and a glow probe (a pixel inside a glowing widget's halo,
-#           "effect-glow ok"), HOME (the swapchain and the surface go) and resume (a new surface,
+#           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
+#           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
+#           mark, "skin-mark ok"), HOME (the swapchain and the surface go) and resume (a new surface,
 #           no texture created again, the probe), rotation (a swapchain recreation, then 60
 #           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
 #           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
-#           "WB_VK effect-glow fail", "WB_VK error" or "WB_VK validation" fails the run at once.
+#           "WB_VK effect-glow fail", "WB_VK skin-mark fail", "WB_VK error" or "WB_VK validation"
+#           fails the run at once.
 #
 # The system Back (the second Back in smoke mode, which the app does not handle; the only one in
 # vulkan mode) either finishes the activity
@@ -354,7 +357,7 @@ fi
 # --- vulkan ----------------------------------------------------------------------------------------
 if [[ $MODE == vulkan ]]; then
     # The marker texts are those of tests/mobile/vulkan_smoke_app.cpp.
-    VK_FAIL='WB_VK (unavailable|probe=fail|effect-glow fail|error|validation)'
+    VK_FAIL='WB_VK (unavailable|probe=fail|effect-glow fail|skin-mark fail|error|validation)'
 
     # vk_wait <regex> <n> <seconds>: waits until the log holds at least n matching lines; a
     # failure line from the app ends the run at once.
@@ -387,6 +390,9 @@ if [[ $MODE == vulkan ]]; then
     vk_wait 'WB_VK first-frame probe=ok' 1 "$MARKER_TIMEOUT"
     # The glow widget's halo, read back from the same first frame (3c effects on the device).
     vk_wait 'WB_VK effect-glow ok' 1 "$MARKER_TIMEOUT"
+    # The checkbox's tick mark, a theme texture("probe/tick") over a looping 4-frame frames() skin,
+    # read back from the same first frame (3d skins on the device).
+    vk_wait 'WB_VK skin-mark ok' 1 "$MARKER_TIMEOUT"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
     # 2. HOME: the swapchain and the surface are gone.
@@ -467,6 +473,12 @@ wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE effect-glow (ok|fail)' "$MARKER_TIMEOUT"
 line=$(logs | grep -E 'WB_SMOKE effect-glow (ok|fail)' | tail -n 1)
 grep -qE 'WB_SMOKE effect-glow ok' <<<"$line" || { dump_app_log; die "the glow probe failed: $line"; }
+# 1b. The checkbox's tick mark (a theme texture("probe/tick") over a looping 4-frame frames()
+#     skin), read back in the same offscreen draw (3d skins on the device). A failed probe logs
+#     "WB_SMOKE skin-mark fail ...".
+wait_for 'WB_SMOKE skin-mark (ok|fail)' "$MARKER_TIMEOUT"
+line=$(logs | grep -E 'WB_SMOKE skin-mark (ok|fail)' | tail -n 1)
+grep -qE 'WB_SMOKE skin-mark ok' <<<"$line" || { dump_app_log; die "the skin probe failed: $line"; }
 # Taps and keys go to the focused window: make sure that is the app.
 wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 

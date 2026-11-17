@@ -157,6 +157,12 @@ void Context::destroyTexture(TextureId id) {
     const bool external = it->second.external;
     textures_.erase(it);
     requestRedraw();
+    // The names bound to it ask the resolver again in the next update.
+    for (TextureNameEntry& e : textureNames_)
+        if (e.ref && e.ref->texture == id) {
+            e.pending = true;
+            textureNamesPending_ = true;
+        }
     if (rendererUsable()) {
         renderer_->destroyTexture(id);
     } else if (external) {
@@ -260,6 +266,8 @@ void Context::resume() {
     deviceLost_ = false;
     auto stale = std::exchange(staleTextures_, {});
     requestRedraw();
+    // Hosts re-register externals under new ids: every name asks again in the next update.
+    if (fullUpload) markTextureNamesPending();
     if (!rendererUsable()) return;  // the orphans wait for setRenderer
     for (TextureId id : std::exchange(orphanedTextures_, {})) renderer_->destroyTexture(id);
     if (fullUpload) {

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 
+#include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -30,14 +31,16 @@ std::span<const std::string_view> TableHeader::styleParts() const { return kHead
 
 const Style& TableHeader::sectionStyle(std::uint8_t state) const {
     const Theme& th = theme();
-    if (cache_.theme != &th || cache_.generation != th.generation() || cache_.tag != tag()) {
+    if (cache_.theme != &th || cache_.generation != th.generation() || cache_.skins != codeSkinVersion() ||
+        cache_.tag != tag()) {
         cache_.theme = &th;
         cache_.generation = th.generation();
+        cache_.skins = codeSkinVersion();
         cache_.tag = tag();
         for (auto& s : cache_.styles) s.reset();
     }
     std::optional<Style>& slot = cache_.styles[state & 31u];
-    if (!slot) slot = th.resolve(typeName(), tag(), state, kHeaderParts[0]);
+    if (!slot) slot = resolvePartIn(th, state, 0);  // the theme, then the code skins
     return *slot;
 }
 
@@ -376,7 +379,7 @@ bool TableHeader::handleEvent(const Event& e) {
 void TableHeader::paint(Painter& p) {
     const Style& s = style();
     const Rect b = bounds();
-    if (s.background.a > 0) p.fillRect(b, s.background);
+    detail::paintSkinOrFill(p, *this, 0, b, s, 0);
     const TableView& t = *table_;
     const std::uint8_t base = state() & Disabled;
     const bool hovered = (state() & Hovered) != 0 && !resize_;
@@ -389,8 +392,12 @@ void TableHeader::paint(Painter& p) {
         if (hovered && !dragging && i == hoverSection_) st |= Hovered;
         if (i == pressed) st |= Pressed;
         if (i == sorted) st |= Checked;
+        // The parts' slots: section 1, sortArrow 2.
         const Style& ss = sectionStyle(st);
-        if (ss.background.a > 0) p.fillRect(r, ss.background);
+        {
+            detail::PartEffects fx(p, *this, 1, r, ss);
+            detail::paintSkinOrFill(p, *this, 1, r, ss, 0);
+        }
         const float bw = positiveOr0(ss.borderWidth);
         if (bw > 0 && ss.border.a > 0) p.fillRect({r.x + r.w - bw, r.y, bw, r.h}, ss.border);
         Rect in = r.inset(ss.padding);
@@ -401,7 +408,10 @@ void TableHeader::paint(Painter& p) {
             const float hy = t.sortOrder_ == SortOrder::Ascending ? kArrowH * 0.5f : -kArrowH * 0.5f;
             const std::array<Vec2, 3> pts{Vec2{cx - kArrowW * 0.5f, cy + hy}, Vec2{cx, cy - hy},
                                           Vec2{cx + kArrowW * 0.5f, cy + hy}};
-            p.strokePolyline(pts, kArrowStroke, partStyle(1).foreground);
+            const Style& as = partStyle(1);
+            const Rect shape{cx - kArrowW * 0.5f, cy - kArrowH * 0.5f, kArrowW, kArrowH};
+            detail::paintMark(p, *this, 2, detail::markBox(shape), as,
+                              [&] { p.strokePolyline(pts, kArrowStroke, as.foreground); });
             in.w = std::max(0.f, in.w - kArrowW - kArrowGap);
             if (!(in.w > 0)) return;
         }

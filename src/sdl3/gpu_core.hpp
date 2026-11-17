@@ -29,8 +29,9 @@ inline constexpr SDL_GPUTextureFormat kLayerFormat = SDL_GPU_TEXTUREFORMAT_R16G1
 class GpuCore {
 public:
   // Null (with SDL_SetError) if the device is null, supports no embedded shader format, or a
-  // shader, the sampler or the layer-format (kLayerFormat) pipelines cannot be created, or the
-  // device cannot render to and sample kLayerFormat.
+  // shader, either sampler (linear and nearest, counted in Stats::samplersCreated) or the
+  // layer-format (kLayerFormat) pipelines cannot be created, or the device cannot render to and
+  // sample kLayerFormat.
   static std::unique_ptr<GpuCore> create(SDL_GPUDevice* device);
   ~GpuCore();
   GpuCore(const GpuCore&) = delete;
@@ -38,7 +39,8 @@ public:
 
   SDL_GPUDevice* device() const { return device_; }
 
-  // Mirror RendererBackend. Uploads are staged and land in the next record().
+  // Mirror RendererBackend. Uploads are staged and land in the next record(). Each call bumps the
+  // id's generation (destroyTexture forgets it), so cached layers that sample it re-render.
   void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels);
   void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels);
   void destroyTexture(TextureId);
@@ -136,6 +138,7 @@ private:
   struct FrameEffects {
     wb::detail::EffectPlan plan;
     std::vector<wb::detail::LayerCacheState> cached;
+    std::vector<std::uint64_t> textureKeys;     // per layer, wb::detail::layerTextureKeys
     std::vector<CacheEntry*> entries;           // the claimed cache entry, or null (not cached)
     std::vector<std::array<int, 4>> slots;      // per-frame pool textures by slot, -1 for none
     std::vector<std::uint8_t> flags;            // kVolatile, kDegraded
@@ -177,11 +180,13 @@ private:
   bool reserve(Buffer&, SDL_GPUBufferUsageFlags, std::uint64_t bytes);
   bool reserveTransfer(std::uint64_t bytes);
   SDL_GPUTexture* textureFor(TextureId) const;
+  SDL_GPUSampler* samplerFor(TextureFilter f) const {
+    return f == TextureFilter::Nearest ? nearestSampler_ : sampler_;
+  }
 
   // Plans `list`'s effects for a target of tw x th in `fe` and acquires every texture its passes
   // need (creating pool textures on a miss); degrades layers whose texture cannot be had.
-  void planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId window, int tw, int th,
-                        std::uint32_t generation);
+  void planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId window, int tw, int th);
   int acquire(int w, int h);  // a free pool texture of w x h (created on a miss), or -1
   void release(int index);
   int& slotRef(FrameEffects&, const DrawList&, std::size_t layer, std::uint8_t slot);
@@ -211,7 +216,8 @@ private:
   SDL_GPUShader* fragmentShader_ = nullptr;
   SDL_GPUShader* layerShader_ = nullptr;
   SDL_GPUShader* blurShader_ = nullptr;
-  SDL_GPUSampler* sampler_ = nullptr;
+  SDL_GPUSampler* sampler_ = nullptr;         // linear, clamp to edge
+  SDL_GPUSampler* nearestSampler_ = nullptr;  // nearest, clamp to edge (DrawCmd::filter)
   // Bound when a draw names kWhiteTexture and the host never registered it, and for the unused
   // samplers of layer.frag.
   SDL_GPUTexture* fallbackWhite_ = nullptr;
@@ -240,7 +246,9 @@ private:
 
   std::vector<PoolTexture> pool_;
   std::map<CacheKey, CacheEntry> cache_;
-  std::uint32_t generation_ = 0;  // bumped by every record() that applies texture uploads
+  // Per texture id: bumped by create, update and external binds, forgotten by destroy and unbind
+  // (planFrameEffects keys each cached layer on the textures it samples).
+  wb::detail::TextureGenerations generations_;
   std::uint64_t frame_ = 0;       // record() calls
   std::uint64_t stamp_ = 0;       // planning runs
   int extentLimit_ = kMaxLayerExtent;

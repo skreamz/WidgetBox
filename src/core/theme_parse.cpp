@@ -18,9 +18,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -64,6 +67,12 @@ constexpr std::size_t kMaxAnimatedProperties = 64;
 constexpr std::size_t kMaxAnimationKeys = 65536;
 // A keyframe property shader-param-<n> animates the custom shader's param n (0 to 15).
 constexpr std::string_view kShaderParamPrefix = "shader-param-";
+// Skin bounds (skin.hpp's sanitize), applied before narrowing to SkinFrames' 16-bit fields.
+constexpr float kMaxFrameCount = 1024;
+constexpr float kMaxFrameColumns = 1024;
+constexpr float kMaxFrameGap = 4096;
+constexpr float kMaxRegion = 16384;  // an image() or texture() region value
+constexpr float kMaxDensity = 16;    // sanitize's density cap
 
 using Severity = ThemeDiagnostic::Severity;
 
@@ -99,6 +108,17 @@ std::string clip(std::string_view s) {
 }
 
 std::string normalisePath(std::string_view p);
+
+// What a caught exception says.
+std::string describe(const std::exception_ptr& e) {
+    try {
+        std::rethrow_exception(e);
+    } catch (const std::exception& x) {
+        return x.what();
+    } catch (...) {
+        return "an exception that is not a std::exception";
+    }
+}
 
 // The offset of the first byte that does not start a valid UTF-8 sequence; npos when s is valid.
 std::size_t invalidUtf8At(std::string_view s) {
@@ -143,7 +163,7 @@ std::size_t invalidUtf8At(std::string_view s) {
 enum class Tok {
     Ident, Number, Percent, Hash, String, At, Ref,
     LBrace, RBrace, LParen, RParen, Comma, Semicolon, Colon, DoubleColon, Dot, Star,
-    Invalid, End
+    Density, Invalid, End
 };
 
 struct Token {
@@ -151,7 +171,7 @@ struct Token {
     // Ident/At/Ref: the name without its sigil. Hash: the digits. String: the unescaped
     // contents. Invalid: the diagnostic message.
     std::string text;
-    float number = 0;  // Number; Percent already divided by 100
+    float number = 0;  // Number and Density; Percent already divided by 100
     int line = 1, column = 1;
     bool spaceBefore = false;
 };
@@ -316,6 +336,9 @@ private:
         }
         const bool percent = at(i_) == '%';
         if (percent) ++i_;
+        // The one unit: x, a density (2x).
+        const bool density = !percent && at(i_) == 'x' && !isIdentChar(at(i_ + 1));
+        if (density) ++i_;
         if (isIdentStart(at(i_))) {
             while (more(i_) && isIdentChar(s_[i_])) ++i_;
             invalid(t, "numbers take no units");
@@ -326,7 +349,7 @@ private:
             invalid(t, "number has too many digits");
             return;
         }
-        t.kind = percent ? Tok::Percent : Tok::Number;
+        t.kind = percent ? Tok::Percent : density ? Tok::Density : Tok::Number;
         t.number = *v;
     }
 
@@ -554,6 +577,8 @@ struct State {
     std::vector<std::string> importStack;
     std::map<std::string, std::optional<std::string>, std::less<>> fileCache;
     std::map<std::string, std::optional<ResolvedImage>, std::less<>> imageCache;
+    // texture() names asked this parse; nullopt when the resolver threw.
+    std::map<std::string, std::optional<std::pair<TextureName, bool>>, std::less<>> textureCache;
     // The @animation blocks parsed so far, by name (rules may name them), and in parse order.
     std::map<std::string, AnimationDefinition, std::less<>> animations;
     std::vector<std::shared_ptr<const Animation>> animationOrder;
@@ -1116,8 +1141,31 @@ private:
                 error(first, "expected a focus ring (width offset colour) or none");
                 return false;
             }
-        } else if (n == "skin") {
-            if (!skin(patch)) return false;
+        } else if (n == "skin" || n == "mark" || n == "focus-ring-skin") {
+            auto& field = n == "skin" ? patch.skin : n == "mark" ? patch.mark : patch.focusRingSkin;
+            bool& clear = n == "skin" ? patch.clearSkin : n == "mark" ? patch.clearMark : patch.clearFocusRingSkin;
+            if (!imageProperty(field, clear)) return false;
+        } else if (n == "skin-tint" || n == "mark-tint") {
+            const Token& first = peek();
+            auto v = expectValue(std::nullopt, 0, "a colour or none");
+            if (!v) return false;
+            auto& field = n == "skin-tint" ? patch.skinTint : patch.markTint;
+            if (v->kind == Kind::Color) {
+                field = v->color;
+            } else if (v->kind == Kind::Ident && v->text == "none") {
+                field = Color{255, 255, 255, 255};  // no tint
+            } else {
+                error(first, "expected a colour or none");
+                return false;
+            }
+        } else if (n == "skin-fit") {
+            auto v = keyword({"stretch", "reveal", "none"}, "expected stretch, reveal or none");
+            if (!v) return false;
+            patch.skinFit = *v == "reveal" ? SkinFit::Reveal : SkinFit::Stretch;
+        } else if (n == "image-rendering") {
+            auto v = keyword({"smooth", "pixelated", "none"}, "expected smooth, pixelated or none");
+            if (!v) return false;
+            patch.imageFilter = *v == "pixelated" ? TextureFilter::Nearest : TextureFilter::Linear;
         } else if (n == "font-family") {
             auto v = expectValue(Kind::String, 0);
             if (!v) return false;
@@ -1450,67 +1498,288 @@ private:
                !peek(1).spaceBefore;
     }
 
-    // skin: none | nine-slice(image("path"[, x, y, w, h]), slices)
-    bool skin(StylePatch& patch) {
-        if (!isCall("nine-slice")) {
-            const Token& first = peek();
-            auto v = expectValue(std::nullopt, 0, "nine-slice(...) or none");
-            if (!v) return false;
-            if (v->kind != Kind::Ident || v->text != "none") {
-                error(first, "expected nine-slice(...) or none");
-                return false;
+    // -- Skin images (skin, mark, focus-ring-skin).
+    //
+    // <image>  = image("path"[, x, y, w, h][, <d>x])
+    //          | texture("name"[, x, y, w, h][, <d>x])
+    //          | image-set(<image() or texture()>[, ...])
+    //          | frames(<image>, <count>, <fps>[, <columns>[, <gap>]][, loop | once])
+    // value    = none | <image> | nine-slice(<image>, <slices>)
+    // Slices are layout units, multiplied by the image's density into texture pixels. For
+    // image() (and image-set() entries) the region and the frames gap are in the same 1x units
+    // and multiplied likewise; for texture() they are in the resolved texture's pixels.
+
+    static bool isImageFunction(std::string_view n) {
+        return n == "nine-slice" || n == "image" || n == "image-set" || n == "texture" || n == "frames";
+    }
+
+    // One of `words` as the whole value; reports `message` otherwise.
+    std::optional<std::string> keyword(std::initializer_list<std::string_view> words, const char* message) {
+        const Token& t = peek();
+        if (t.kind == Tok::Ident && (peek(1).kind != Tok::LParen || peek(1).spaceBefore)) {
+            for (std::string_view w : words) {
+                if (t.text == w) {
+                    next();
+                    return t.text;
+                }
             }
-            patch.skin.reset();
-            patch.clearSkin = true;
+        }
+        error(t, message);
+        return std::nullopt;
+    }
+
+    bool imageProperty(std::optional<NineSlice>& field, bool& clear) {
+        if (atNone()) {
+            next();
+            field.reset();
+            clear = true;
             return true;
         }
-        next();
-        next();
-        if (!isCall("image")) {
-            error(peek(), "expected image(\"path\") as the first argument of nine-slice()");
-            return false;
-        }
-        next();
-        next();
-        const Token& pathTok = peek();
-        auto path = expectValue(Kind::String, 0);
-        if (!path) return false;
-        Rect region{};
-        if (at(Tok::Comma)) {
-            float r[4] = {};
-            for (int k = 0; k < 4; ++k) {
-                if (!expect(Tok::Comma, "',' (image() takes a path, or a path and x, y, w, h)")) return false;
+        std::optional<NineSlice> image;
+        if (isCall("nine-slice")) {
+            next();
+            next();
+            image = imageValue(true);
+            if (!image) return false;
+            if (!expect(Tok::Comma, "',' and the slice sizes")) return false;
+            float s[5] = {};
+            int count = 0;
+            const Token& firstSlice = peek();
+            do {
                 auto n = expectValue(Kind::Number, 0);
                 if (!n) return false;
-                r[k] = n->number;
+                if (count == 4) break;
+                s[count++] = n->number;
+            } while (!at(Tok::RParen) && !at(Tok::End));
+            if (count == 3 || !at(Tok::RParen)) {
+                error(firstSlice, "nine-slice takes 1, 2 or 4 slice numbers");
+                return false;
             }
-            region = Rect{r[0], r[1], r[2], r[3]};
+            next();
+            // Layout units to texture pixels.
+            const float d = image->density;
+            image->slice = count == 1   ? Insets::all(s[0] * d)
+                           : count == 2 ? Insets{s[1] * d, s[0] * d, s[1] * d, s[0] * d}
+                                        : Insets{s[3] * d, s[0] * d, s[1] * d, s[2] * d};
+        } else if (atImageCall(true)) {
+            image = imageValue(true);
+            if (!image) return false;
+        } else {
+            error(peek(), "expected an image (image(), texture(), image-set() or frames()), nine-slice(...) or none");
+            return false;
         }
-        if (!expect(Tok::RParen, "')' after image(...) (it takes a path, or a path and x, y, w, h)"))
-            return false;
-        if (!expect(Tok::Comma, "',' and the slice sizes")) return false;
-        float s[5] = {};
-        int count = 0;
-        const Token& firstSlice = peek();
-        do {
-            auto n = expectValue(Kind::Number, 0);
-            if (!n) return false;
-            if (count == 4) break;
-            s[count++] = n->number;
-        } while (!at(Tok::RParen) && !at(Tok::End));
-        if (count == 3 || !at(Tok::RParen)) {
-            error(firstSlice, "nine-slice takes 1, 2 or 4 slice numbers");
-            return false;
+        field = std::move(*image);
+        clear = false;
+        return true;
+    }
+
+    bool atImageCall(bool framesOk) const {
+        return isCall("image") || isCall("texture") || isCall("image-set") || (framesOk && isCall("frames"));
+    }
+
+    // image("path" ...) or texture("name" ...), not yet resolved.
+    struct ImageSpec {
+        bool texture = false;
+        Token where{};
+        std::string path{};
+        Rect region{};
+        float density = 1;
+    };
+
+    std::optional<float> densityValue() {
+        const Token& t = peek();
+        if (t.kind != Tok::Density) {
+            error(t, "expected a density such as 2x");
+            return std::nullopt;
+        }
+        if (!(t.number > 0)) {
+            error(t, "a density must be greater than 0");
+            return std::nullopt;
         }
         next();
-        Insets slice = count == 1 ? Insets::all(s[0])
-                       : count == 2 ? Insets{s[1], s[0], s[1], s[0]}
-                                    : Insets{s[3], s[0], s[1], s[2]};
-        auto image = resolveImage(pathTok, path->text);
-        if (!image) return false;
-        patch.skin = NineSlice{image->texture, slice, image->textureSize, region};
-        patch.clearSkin = false;
-        return true;
+        return t.number;
+    }
+
+    std::optional<ImageSpec> imageSpec() {
+        ImageSpec spec;
+        const Token& fn = next();
+        spec.texture = fn.text == "texture";
+        next();  // '('
+        const char* shape = spec.texture
+                                ? "',' (texture() takes a name, then optionally x, y, w, h and a density such as 2x)"
+                                : "',' (image() takes a path, then optionally x, y, w, h and a density such as 2x)";
+        spec.where = peek();
+        auto path = expectValue(Kind::String, 0, spec.texture ? "a texture name string" : "a path string");
+        if (!path) return std::nullopt;
+        spec.path = path->text;
+        if (at(Tok::Comma) && peek(1).kind != Tok::Density) {
+            // Whole numbers, clamped to 0 to 16384.
+            float r[4] = {};
+            for (float& v : r) {
+                if (!expect(Tok::Comma, shape)) return std::nullopt;
+                auto n = integerValue();
+                if (!n) return std::nullopt;
+                v = std::clamp(*n, 0.f, kMaxRegion);
+            }
+            spec.region = Rect{r[0], r[1], r[2], r[3]};
+        }
+        if (at(Tok::Comma)) {
+            next();
+            auto d = densityValue();
+            if (!d) return std::nullopt;
+            spec.density = *d;
+        }
+        if (!expect(Tok::RParen, spec.texture ? "')' after texture(...)" : "')' after image(...)")) return std::nullopt;
+        return spec;
+    }
+
+    // Loads (image) or names (texture) a spec.
+    std::optional<NineSlice> resolveSpec(const ImageSpec& spec) {
+        NineSlice n;
+        n.region = spec.region;
+        if (spec.texture) {
+            auto id = resolveTexture(spec.where, spec.path);
+            if (!id) return std::nullopt;
+            n.name = *id;
+            n.density = std::min(spec.density, kMaxDensity);
+            return n;
+        }
+        auto image = resolveImage(spec.where, spec.path);
+        if (!image) return std::nullopt;
+        n.texture = image->texture;
+        n.textureSize = image->textureSize;
+        // Capped as sanitize caps it, before it scales the region, slices and gap.
+        n.density = std::min(spec.density * image->density, kMaxDensity);
+        // An image's region is in 1x units, like its slices: times the total density into
+        // texture pixels, so one theme picks the same art at every raster scale (sanitize
+        // clamps it to the texture). A texture() region stays in the resolved texture's pixels.
+        const float d = n.density;
+        n.region = Rect{spec.region.x * d, spec.region.y * d, spec.region.w * d, spec.region.h * d};
+        return n;
+    }
+
+    std::optional<NineSlice> imageValue(bool framesOk) {
+        if (framesOk && isCall("frames")) return framesValue();
+        if (isCall("image") || isCall("texture")) {
+            auto spec = imageSpec();
+            if (!spec) return std::nullopt;
+            return resolveSpec(*spec);
+        }
+        if (isCall("image-set")) return imageSet();
+        error(peek(), framesOk ? "expected image(), texture(), image-set() or frames()"
+                               : "expected image(), texture() or image-set()");
+        return std::nullopt;
+    }
+
+    // image-set(a, b, ...): the smallest density at or above imageScale, else the largest. Only
+    // the chosen entry is loaded.
+    std::optional<NineSlice> imageSet() {
+        next();
+        next();
+        std::vector<ImageSpec> specs;
+        do {
+            if (!specs.empty()) next();  // ','
+            if (!isCall("image") && !isCall("texture")) {
+                error(peek(), "expected image() or texture() in image-set()");
+                return std::nullopt;
+            }
+            auto spec = imageSpec();
+            if (!spec) return std::nullopt;
+            specs.push_back(std::move(*spec));
+        } while (at(Tok::Comma));
+        if (!expect(Tok::RParen, "',' or ')' in image-set()")) return std::nullopt;
+        const float scale = st_.options.imageScale > 0 && std::isfinite(st_.options.imageScale)
+                                ? st_.options.imageScale
+                                : 1.f;
+        const ImageSpec* above = nullptr;
+        const ImageSpec* largest = &specs.front();
+        for (const ImageSpec& spec : specs) {
+            if (spec.density >= scale && (!above || spec.density < above->density)) above = &spec;
+            if (spec.density > largest->density) largest = &spec;
+        }
+        st_.result.scaleDependent = true;
+        return resolveSpec(above ? *above : *largest);
+    }
+
+    // A whole number (else "expected an integer"), bounded before any narrowing.
+    std::optional<float> integerValue() {
+        const Token& t = peek();
+        auto v = expectValue(Kind::Number, 0);
+        if (!v) return std::nullopt;
+        if (v->number != std::floor(v->number)) {
+            error(t, "expected an integer");
+            return std::nullopt;
+        }
+        return v->number;
+    }
+
+    // frames(<image>, count, fps[, columns[, gap]][, loop | once]). Columns are clamped to 0 to
+    // 1024 and the gap to 0 to 4096 (sanitize's bounds) before narrowing.
+    std::optional<NineSlice> framesValue() {
+        next();
+        next();
+        auto image = imageValue(false);
+        if (!image) return std::nullopt;
+        SkinFrames& f = image->frames;
+        if (!expect(Tok::Comma, "',' and the frame count")) return std::nullopt;
+        const Token& countTok = peek();
+        auto count = integerValue();
+        if (!count) return std::nullopt;
+        if (!(*count >= 1 && *count <= kMaxFrameCount)) {
+            error(countTok, "frame count must be 1 to 1024");
+            return std::nullopt;
+        }
+        f.count = static_cast<std::uint16_t>(*count);
+        if (!expect(Tok::Comma, "',' and the frames per second")) return std::nullopt;
+        auto fps = expectValue(Kind::Number, 0, "the frames per second");
+        if (!fps) return std::nullopt;
+        f.fps = fps->number;
+        int optional = 0;  // columns, then gap
+        while (at(Tok::Comma)) {
+            next();
+            if (peek().kind == Tok::Ident) {
+                auto mode = keyword({"loop", "once"}, "expected loop or once");
+                if (!mode) return std::nullopt;
+                f.loop = *mode == "loop";
+                break;
+            }
+            if (optional == 2) {
+                error(peek(), "expected loop or once (frames() takes a count, fps, columns and gap)");
+                return std::nullopt;
+            }
+            auto v = integerValue();
+            if (!v) return std::nullopt;
+            if (optional++ == 0) f.columns = static_cast<std::uint16_t>(std::clamp(*v, 0.f, kMaxFrameColumns));
+            else {
+                // An image's gap is in 1x units (see resolveSpec); a texture()'s in its pixels.
+                const float gap = image->name == TextureName::Invalid ? std::round(*v * image->density) : *v;
+                f.gap = static_cast<std::uint16_t>(std::clamp(gap, 0.f, kMaxFrameGap));
+            }
+        }
+        if (!expect(Tok::RParen, "')' after frames(...)")) return std::nullopt;
+        return image;
+    }
+
+    // A texture() name through options.resolveTextureName, once per name per parse.
+    std::optional<TextureName> resolveTexture(const Token& where, const std::string& textureName) {
+        if (!st_.options.resolveTextureName) {
+            error(where, "texture() needs a texture resolver (none was given)");
+            return std::nullopt;
+        }
+        auto it = st_.textureCache.find(textureName);
+        if (it == st_.textureCache.end()) {
+            std::optional<std::pair<TextureName, bool>> got;
+            try {
+                got = st_.options.resolveTextureName(textureName);
+            } catch (...) {
+                error(where, "texture resolver threw: " + describe(std::current_exception()));
+            }
+            it = st_.textureCache.emplace(textureName, got).first;
+            if (got && (!got->second || got->first == TextureName::Invalid))
+                diag(Severity::Warning, where, "unknown texture '" + clip(textureName) + "'");
+        }
+        if (!it->second) return std::nullopt;
+        return it->second->first;
     }
 
     std::optional<ResolvedImage> resolveImage(const Token& where, const std::string& relative) {
@@ -1761,7 +2030,7 @@ private:
         for (std::string_view k : {"translate", "translate-x", "translate-y", "scale", "scale-x", "scale-y", "rotate",
                                    "origin", "opacity", "background", "color", "border-color", "radius",
                                    "effect-amount", "spread-radius", "spread-strength", "deform-amplitude",
-                                   "deform-phase", "backdrop-radius", "effect-color"})
+                                   "deform-phase", "backdrop-radius", "effect-color", "skin-tint", "skin-frame"})
             if (n == k) return true;
         return (n.size() > 2 && n.starts_with("x-")) || n.starts_with(kShaderParamPrefix);
     }
@@ -1954,10 +2223,12 @@ private:
                                    : n == "deform-phase"     ? AnimProperty::DeformPhase
                                                              : AnimProperty::BackdropRadius;
             if (!number(p, false)) return false;
-        } else if (n == "effect-color") {
+        } else if (n == "effect-color" || n == "skin-tint") {
             auto v = expectValue(Kind::Color, 0);
             if (!v) return false;
-            out.push_back({{AnimProperty::EffectColor}, {.color = v->color}});
+            out.push_back({{n == "skin-tint" ? AnimProperty::SkinTint : AnimProperty::EffectColor}, {.color = v->color}});
+        } else if (n == "skin-frame") {
+            if (!number(AnimProperty::SkinFrame, false)) return false;
         } else if (n.starts_with(kShaderParamPrefix) &&
                    detail::shaderParamIndex(std::string_view(n).substr(kShaderParamPrefix.size()))) {
             if (!number(AnimProperty::ShaderParam, false, n.substr(kShaderParamPrefix.size()))) return false;
@@ -2022,7 +2293,7 @@ private:
     static bool startsValue(const Token& t) {
         switch (t.kind) {
             case Tok::Number: case Tok::Percent: case Tok::Hash: case Tok::String:
-            case Tok::Ident: case Tok::Ref:
+            case Tok::Ident: case Tok::Ref: case Tok::Density:
                 return true;
             default:
                 return false;
@@ -2071,6 +2342,9 @@ private:
             case Tok::Number: next(); return numberValue(t.number);
             case Tok::Percent: next(); return Value{.kind = Kind::Percent, .number = t.number};
             case Tok::String: next(); return Value{.kind = Kind::String, .text = t.text};
+            case Tok::Density:
+                error(t, "a density (2x) is only allowed in image(), texture() and image-set()");
+                return std::nullopt;
             case Tok::Hash: {
                 auto c = parseHex(t.text);
                 if (!c) {
@@ -2096,8 +2370,8 @@ private:
         // An identifier: a colour name, a function call, or a bare name.
         if (peek(1).kind == Tok::LParen && !peek(1).spaceBefore) {
             if (t.text == "mix" || t.text == "alpha") return colorFunction(depth);
-            if (t.text == "nine-slice" || t.text == "image")
-                error(t, t.text + "() is only allowed in a skin value");
+            if (isImageFunction(t.text))
+                error(t, t.text + "() is only allowed in skin, mark and focus-ring-skin values");
             else
                 error(t, "unknown function '" + clip(t.text) + "()' (mix and alpha are colour functions)");
             return std::nullopt;

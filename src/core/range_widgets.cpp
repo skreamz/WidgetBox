@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 
+#include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/widgets.hpp"
@@ -196,16 +197,24 @@ void Slider::paintContent(Painter& p) {
     const float cy = v ? c.y + c.h - kThumb * 0.5f - t * std::max(0.f, c.h - kThumb) : c.y + c.h * 0.5f;
     const Rect track = v ? Rect{cx - kTrackH * 0.5f, c.y, kTrackH, c.h} : Rect{c.x, cy - kTrackH * 0.5f, c.w, kTrackH};
     const Style& ts = partStyle(0);
-    if (ts.background.a > 0) p.fillRoundedRect(track, ts.radius, ts.background);
+    {
+        detail::PartEffects fx(p, *this, 1, track, ts);
+        detail::paintSkinOrFill(p, *this, 1, track, ts, ts.radius);
+    }
+    // The fill: its box is the track, its span the filled part.
     const Style& fs = partStyle(1);
     const Rect fill = v ? Rect{track.x, cy, kTrackH, std::max(0.f, c.y + c.h - cy)}
                         : Rect{c.x, track.y, std::max(0.f, cx - c.x), kTrackH};
-    if (fs.background.a > 0 && fill.w > 0 && fill.h > 0) p.fillRoundedRect(fill, fs.radius, fs.background);
+    if (fill.w > 0 && fill.h > 0) {
+        detail::PartEffects fx(p, *this, 2, track, fs);
+        detail::paintSkinOrFill(p, *this, 2, track, fs, fs.radius, fill);
+    }
     const Style& th = partStyle(2);
     const Rect thumb{cx - kThumb * 0.5f, cy - kThumb * 0.5f, kThumb, kThumb};
+    detail::PartEffects fx(p, *this, 3, thumb, th);
     if (showsShadow(th))
         p.shadow(thumb, th.radius, th.shadow->blur, th.shadow->offset, th.shadow->color);
-    if (th.background.a > 0) p.fillRoundedRect(thumb, th.radius, th.background);
+    detail::paintSkinOrFill(p, *this, 3, thumb, th, th.radius);
     if (th.border.a > 0 && th.borderWidth > 0) p.strokeRoundedRect(thumb, th.radius, th.borderWidth, th.border);
 }
 
@@ -297,11 +306,18 @@ void ProgressBar::paintContent(Painter& p) {
         const float seg = c.w * kSweepFraction;
         const float left = c.x - seg + phase * (c.w + seg);
         const float x0 = std::max(c.x, left), x1 = std::min(c.x + c.w, left + seg);
-        if (fs.background.a > 0 && x1 > x0) p.fillRoundedRect({x0, c.y, x1 - x0, c.h}, fs.radius, fs.background);
+        if (x1 > x0 && c.h > 0) {
+            detail::PartEffects fx(p, *this, 1, c, fs);
+            detail::paintSkinOrFill(p, *this, 1, c, fs, fs.radius, {x0, c.y, x1 - x0, c.h});
+        }
         return;
     }
+    // The fill: its box is the content, its span the value.
     const float w = c.w * value_;
-    if (fs.background.a > 0 && w > 0) p.fillRoundedRect({c.x, c.y, w, c.h}, fs.radius, fs.background);
+    if (w > 0 && c.h > 0) {
+        detail::PartEffects fx(p, *this, 1, c, fs);
+        detail::paintSkinOrFill(p, *this, 1, c, fs, fs.radius, {c.x, c.y, w, c.h});
+    }
 }
 
 }  // namespace wb

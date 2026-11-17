@@ -1,0 +1,147 @@
+#pragma once
+// The cross-renderer parity harness shared by test_vk_effect_parity.cpp and
+// test_vk_skin_parity.cpp: both renderers on one vt::ParitySession, the target formats, a Tee
+// that feeds one Context frame to both renderers, and the within-tolerance comparison with its
+// failure dump. A RendererBackend virtual added later is forwarded in Tee, here, once.
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "parity_scenes.hpp"
+#include "vk_support.hpp"
+
+namespace wb::vulkan::test::parity {
+
+struct FormatPair {
+    VkFormat vk;
+    SDL_GPUTextureFormat sdl;
+    const char* name;
+    bool bgra = false;
+};
+
+inline constexpr FormatPair kRgba{VK_FORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM"};
+inline constexpr FormatPair kBgra{VK_FORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, "B8G8R8A8_UNORM",
+                                  true};
+inline constexpr SDL_FColor kSdlClear{0, 0, 0, 0};
+inline constexpr VkClearColorValue kVkClear{{0, 0, 0, 0}};
+
+inline const char* modeName(Mode mode) { return mode == Mode::RenderPass ? "renderpass" : "dynamic"; }
+
+// A square target of `size` layout units at `scale`.
+inline VkExtent2D extentAt(float size, float scale) {
+    const auto px = static_cast<std::uint32_t>(std::lround(size * scale));
+    return {px, px};
+}
+
+inline std::string where(const FormatPair& format, Mode mode, float scale) {
+    return std::string(format.name) + " " + modeName(mode) + " " + std::to_string(scale).substr(0, 4) + "x";
+}
+
+// Compares `a` and `b` (4-byte texels, `extent`) within `tolerance`: on failure a CHECK naming
+// `what` and a dump of both images. With WB_PARITY_MEASURE set, prints the difference as
+// "measure: <category> | <what> | <diff>".
+inline void expectWithin(const char* category, const std::string& what, const std::vector<std::uint8_t>& a,
+                         const std::vector<std::uint8_t>& b, VkExtent2D extent, const FormatPair& format,
+                         int tolerance) {
+    const PixelDiff d = maxDiff(a, b, extent.width);
+    if (const char* m = std::getenv("WB_PARITY_MEASURE"); m != nullptr && *m != '\0' && *m != '0')
+        MESSAGE("measure: " << std::string(category) << " | " << what << " | " << d.diff);
+    if (d.diff <= tolerance) return;
+    std::string tag;
+    for (const char c : what) tag += (c == ' ' || c == ',' || c == '/') ? '_' : c;
+    const std::string dump = dumpFailure(tag, a, b, extent, format.bgra, what + "\n" + str(d));
+    CHECK_MESSAGE(d.diff <= tolerance, what << ": " << str(d) << " (tolerance " << tolerance << "); " << dump);
+}
+
+// Both renderers on one ParitySession, with the parity textures created on each.
+struct Pair {
+    RenderFixture vf;
+    SdlReference sf;
+    explicit Pair(const ParitySession& session) : vf(*session.dev), sf(session.sdl) {
+        createParityTextures(*vf.renderer);
+        createParityTextures(*sf.renderer);
+    }
+    std::vector<std::uint8_t> sdl(const DrawList& dl, const FormatPair& f, VkExtent2D extent) {
+        return sf.renderList(dl, f.sdl, extent, kSdlClear);
+    }
+    std::vector<std::uint8_t> vk(const DrawList& dl, const FormatPair& f, Mode mode, VkExtent2D extent) {
+        return vf.renderList(dl, f.vk, mode, kVkClear, extent);
+    }
+};
+
+// Forwards every call to both renderers, so one Context paint feeds both. It overrides every
+// virtual of wb::RendererBackend (the texture calls, R17's prepareFrame and render): a virtual
+// added there later must be forwarded here too, or one Context frame would reach the renderers
+// differently from a real host's.
+struct Tee final : RendererBackend {
+    RendererBackend& a;
+    RendererBackend& b;
+    Tee(RendererBackend& first, RendererBackend& second) : a(first), b(second) {}
+    void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> px) override {
+        a.createTexture(id, desc, px);
+        b.createTexture(id, desc, px);
+    }
+    void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> px) override {
+        a.updateTexture(id, x, y, w, h, px);
+        b.updateTexture(id, x, y, w, h, px);
+    }
+    void destroyTexture(TextureId id) override {
+        a.destroyTexture(id);
+        b.destroyTexture(id);
+    }
+    void prepareFrame(std::span<const FrameOutput> outputs) override {
+        a.prepareFrame(outputs);
+        b.prepareFrame(outputs);
+    }
+    void render(std::span<const FrameOutput> outputs) override {
+        a.render(outputs);
+        b.render(outputs);
+    }
+};
+
+struct Images {
+    std::vector<std::uint8_t> sdl, vk;
+};
+
+// One frame of `ctx` (prepared, then rendered once into both renderers through the Tee) into a
+// fresh `extent` target of `format` on each, cleared to transparent black; both read back.
+inline Images renderContext(Pair& r, Context& ctx, const Window& w, const FormatPair& format, Mode mode,
+                            VkExtent2D extent) {
+    Images out;
+    ctx.prepareFrame();  // paints, and creates every texture, before SDL's command buffer exists
+    SDL_GPUTexture* st = r.sf.makeTarget(format.sdl, extent);
+    SDL_GPUCommandBuffer* scmd = r.sf.acquire();
+    r.sf.renderer->beginFrame(scmd);
+    r.sf.renderer->setTarget(w.id(), {st, format.sdl, extent.width, extent.height, true, kSdlClear});
+    ctx.render();  // records SDL's frame and captures wb::vulkan's
+    r.sf.submitAndWait(scmd);
+    out.sdl = r.sf.download(st, extent);
+
+    Frame frame = r.vf.renderer->takeFrame();
+    REQUIRE_FALSE(frame.empty());
+    const TargetId target = r.vf.target(format.vk, mode);
+    const HostTarget t = r.vf.makeTarget(format.vk, extent);
+    VkCommandBuffer cmd = r.vf.begin();
+    CHECK(r.vf.renderer->prepare(frame, cmd, 0));
+    r.vf.beginPass(cmd, t, mode, kVkClear);
+    CHECK(r.vf.renderer->draw(frame, w.id(), cmd, {target, extent, 0}));
+    r.vf.endPass(cmd, mode);
+    r.vf.submitAndWait(cmd);
+    out.vk = r.vf.read(t);
+    return out;
+}
+
+}  // namespace wb::vulkan::test::parity
+
+// Runs the rest of the test case once per host pass mode and target format, each in its own
+// SUBCASE, with `format` and `mode` set.
+#define WB_EACH_FORMAT_AND_MODE(format, mode)                                       \
+    WB_VK_EACH_MODE(mode)                                                           \
+    ::wb::vulkan::test::parity::FormatPair format = ::wb::vulkan::test::parity::kRgba; \
+    SUBCASE("R8G8B8A8_UNORM") { format = ::wb::vulkan::test::parity::kRgba; }      \
+    SUBCASE("B8G8R8A8_UNORM") { format = ::wb::vulkan::test::parity::kBgra; }

@@ -15,6 +15,7 @@
 
 #include "alloc_counter.hpp"
 #include "renderer_detail.hpp"
+#include "skin_screen.hpp"
 #include "vk_support.hpp"
 #include "widgetbox/detail/effect_plan.hpp"
 #include "widgetbox/effects.hpp"
@@ -807,6 +808,218 @@ TEST_CASE("vk updating a texture a cached layer samples re-renders it") {
     CHECK(f.renderer->stats().layerPasses == 2);
 }
 
+TEST_CASE("vk nearest sampling draws hard texel edges") {
+    RenderFixture f;
+    // A 2 x 2 texture drawn over 64 x 64 px: Nearest gives four flat 32 px quadrants.
+    const wb::TextureId tex{5};
+    const std::array<Px, 4> texels{Px{255, 0, 0, 255}, Px{0, 255, 0, 255}, Px{0, 0, 255, 255},
+                                   Px{255, 255, 0, 255}};
+    std::vector<std::byte> pixels;
+    for (const Px& t : texels)
+        for (const int c : t) pixels.push_back(static_cast<std::byte>(c));
+    f.renderer->createTexture(tex, {2, 2, wb::PixelFormat::RGBA8}, pixels);
+    const auto drawn = [&](wb::TextureFilter filter) {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1, viewport(1));
+        p.image(tex, {16, 16, 64, 64}, {0, 0, 1, 1}, kWhite, filter);
+        return render(f, dl);
+    };
+    const Image img = drawn(wb::TextureFilter::Nearest);
+    int wrong = 0;
+    for (int y = 16; y < 80; ++y)
+        for (int x = 16; x < 80; ++x) {
+            const std::size_t texel = static_cast<std::size_t>((y - 16) / 32 * 2 + (x - 16) / 32);
+            if (f.px(img, x, y) != texels[texel]) ++wrong;
+        }
+    CHECK(wrong == 0);
+    // Linear blends across the quadrant edges.
+    const Image soft = drawn(wb::TextureFilter::Linear);
+    CHECK(f.px(soft, 47, 30) != texels[0]);
+}
+
+TEST_CASE("vk updating a texture a cached layer does not sample keeps it cached") {
+    RenderFixture f;
+    const wb::TextureId sampled{5}, other{6};
+    const std::byte red[4]{std::byte{255}, std::byte{0}, std::byte{0}, std::byte{255}};
+    const std::byte green[4]{std::byte{0}, std::byte{255}, std::byte{0}, std::byte{255}};
+    f.renderer->createTexture(sampled, {1, 1, wb::PixelFormat::RGBA8}, red);
+    f.renderer->createTexture(other, {1, 1, wb::PixelFormat::RGBA8}, red);
+    wb::DrawList dl;
+    {
+        wb::Painter p(dl, 1, viewport(1));
+        p.beginLayer(wb::Effects{.isolate = true}, {32, 32, 64, 64}, 3);
+        p.image(sampled, {32, 32, 64, 64}, {0, 0, 1, 1});
+        p.endLayer();
+        p.image(other, {0, 0, 16, 16}, {0, 0, 1, 1});  // the window samples it, the layer does not
+    }
+    CHECK(f.px(render(f, dl), 64, 64) == Px{255, 0, 0, 255});
+    const Stats before = f.renderer->stats();
+    CHECK(before.layerPasses == 1);
+    f.renderer->updateTexture(other, 0, 0, 1, 1, green);
+    const Image img = render(f, dl);
+    CHECK(f.px(img, 8, 8) == Px{0, 255, 0, 255});
+    CHECK(f.px(img, 64, 64) == Px{255, 0, 0, 255});
+    const Stats after = f.renderer->stats();
+    CHECK(after.layerPasses - before.layerPasses == 0);
+    CHECK(after.layerCacheHits == before.layerCacheHits + 1);
+}
+
+namespace {
+
+// A kSize x kSize host image the renderer samples as an external, cleared to `color` and left in
+// SHADER_READ_ONLY_OPTIMAL, and its view (both released with the fixture).
+HostImage clearedImage(vt::VkFixture& f, VkClearColorValue color) {
+    HostImage h;
+    h.image = f.makeImage(kFormat, kExtent, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    h.view = f.viewOf(h.image, kFormat);
+    const auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst) {
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.srcAccessMask = src;
+        b.dstAccessMask = dst;
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = h.image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        return b;
+    };
+    const vt::DeviceFns& d = f.fns.device;
+    VkCommandBuffer cmd = f.begin();
+    const VkImageMemoryBarrier toDst =
+        barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    d.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                           nullptr, 1, &toDst);
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    d.vkCmdClearColorImage(cmd, h.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
+    const VkImageMemoryBarrier toRead =
+        barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kRead, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    d.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+                           0, nullptr, 1, &toRead);
+    f.submitAndWait(cmd);
+    return h;
+}
+
+}  // namespace
+
+TEST_CASE("vk rebinding an external every frame re-renders only the layers that sample it") {
+    RenderFixture f;
+    const HostImage a = clearedImage(f, {{1, 0, 0, 1}});
+    const HostImage b = clearedImage(f, {{0, 0, 1, 1}});
+    const wb::TextureId external{5}, plain{6};
+    const std::byte green[4]{std::byte{0}, std::byte{255}, std::byte{0}, std::byte{255}};
+    f.renderer->createTexture(plain, {1, 1, wb::PixelFormat::RGBA8}, green);
+    wb::DrawList dl;
+    {
+        wb::Painter p(dl, 1, viewport(1));
+        p.beginLayer(wb::Effects{.isolate = true}, {8, 8, 40, 40}, 3);  // samples the external
+        p.image(external, {8, 8, 40, 40}, {0, 0, 1, 1});
+        p.endLayer();
+        p.beginLayer(wb::Effects{.isolate = true}, {64, 8, 40, 40}, 4);  // samples the plain texture
+        p.image(plain, {64, 8, 40, 40}, {0, 0, 1, 1});
+        p.endLayer();
+        p.beginLayer(wb::Effects{.isolate = true}, {8, 64, 40, 40}, 5);  // samples nothing
+        p.fillRect({8, 64, 40, 40}, {200, 100, 50, 255});
+        p.endLayer();
+    }
+    f.renderer->setExternal(external, a.view, kRead);
+    render(f, dl);
+    CHECK(f.renderer->stats().layerPasses == 3);
+    for (int frame = 0; frame < 6; ++frame) {
+        f.renderer->setExternal(external, frame % 2 == 0 ? b.view : a.view, kRead);
+        const Stats before = f.renderer->stats();
+        const Image img = render(f, dl);
+        CHECK(f.px(img, 28, 28) == (frame % 2 == 0 ? Px{0, 0, 255, 255} : Px{255, 0, 0, 255}));
+        CHECK(f.px(img, 84, 28) == Px{0, 255, 0, 255});
+        CHECK(f.px(img, 28, 84) == Px{200, 100, 50, 255});
+        const Stats after = f.renderer->stats();
+        CHECK(after.layerPasses == before.layerPasses + 1);
+        CHECK(after.layerCacheHits == before.layerCacheHits + 2);
+    }
+    f.renderer->setExternal(external, VK_NULL_HANDLE, kRead);
+}
+
+namespace {
+
+// A 2 x 2 RGBA texture: red, green, blue and white texels.
+void createQuadTexture(RenderFixture& f, wb::TextureId tex) {
+    const std::byte px4[16]{std::byte{255}, std::byte{0},   std::byte{0},   std::byte{255},
+                            std::byte{0},   std::byte{255}, std::byte{0},   std::byte{255},
+                            std::byte{0},   std::byte{0},   std::byte{255}, std::byte{255},
+                            std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
+    f.renderer->createTexture(tex, {2, 2, wb::PixelFormat::RGBA8}, px4);
+}
+
+// Frame `frame` of a list mixing filters within the frame, from frame to frame, and in and out of
+// a layer, sampling `tex`.
+wb::DrawList mixedFilters(int frame, wb::TextureId tex) {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, viewport(1));
+    const auto first = frame % 2 == 0 ? wb::TextureFilter::Nearest : wb::TextureFilter::Linear;
+    const auto second = frame % 3 == 0 ? wb::TextureFilter::Nearest : wb::TextureFilter::Linear;
+    p.image(tex, {0, 0, 40, 40}, {0, 0, 1, 1}, kWhite, first);
+    p.image(tex, {40, 0, 40, 40}, {0, 0, 1, 1}, kWhite, second);
+    p.beginLayer(wb::Effects{.isolate = true}, {0, 64, 64, 64}, 3);
+    p.image(tex, {0, 64, 64, 64}, {0, 0, 1, 1}, kWhite, second);
+    p.image(tex, {16, 80, 32, 32}, {0, 0, 1, 1}, kWhite, first);
+    p.endLayer();
+    return dl;
+}
+
+}  // namespace
+
+TEST_CASE("vk no sampler or pipeline is created after setup") {
+    RenderFixture f;
+    const Stats setup = f.renderer->stats();
+    CHECK(setup.samplersCreated == 2);  // linear and nearest, with the renderer
+    const wb::TextureId tex{5};
+    createQuadTexture(f, tex);
+    std::uint64_t pipelines = 0;
+    for (int frame = 0; frame < 60; ++frame) {
+        render(f, mixedFilters(frame, tex));
+        if (frame == 0) pipelines = f.renderer->stats().pipelinesCreated;
+    }
+    CHECK(pipelines > 0);
+    CHECK(f.renderer->stats().pipelinesCreated == pipelines);
+    CHECK(f.renderer->stats().samplersCreated == 2);
+}
+
+TEST_CASE("nearest draws and external bindings are validation clean in RenderPass and Dynamic modes") {
+    WB_VK_EACH_MODE(mode)
+    RenderFixture f;
+    if (!f.supports(mode)) {
+        MESSAGE("the device has no dynamic rendering: this mode was not exercised");
+        return;
+    }
+    const HostImage a = clearedImage(f, {{1, 0, 0, 1}});
+    const HostImage b = clearedImage(f, {{0, 0, 1, 1}});
+    const wb::TextureId tex{5}, external{6};
+    createQuadTexture(f, tex);
+    for (int frame = 0; frame < 4; ++frame) {
+        // The external rebound, with both filters, in a layer and in the window.
+        f.renderer->setExternal(external, frame % 2 == 0 ? a.view : b.view, kRead);
+        wb::DrawList dl = mixedFilters(frame, tex);
+        {
+            wb::Painter p(dl, 1, viewport(1));
+            p.image(external, {80, 0, 40, 40}, {0, 0, 1, 1}, kWhite, wb::TextureFilter::Nearest);
+            p.beginLayer(wb::Effects{.isolate = true}, {80, 64, 40, 40}, 4);
+            p.image(external, {80, 64, 40, 40}, {0, 0, 1, 1}, kWhite, wb::TextureFilter::Linear);
+            p.image(external, {90, 74, 20, 20}, {0, 0, 1, 1}, kWhite, wb::TextureFilter::Nearest);
+            p.endLayer();
+        }
+        const Image img = render(f, dl, kBlack, mode);
+        const Px want = frame % 2 == 0 ? Px{255, 0, 0, 255} : Px{0, 0, 255, 255};
+        CHECK(f.px(img, 100, 20) == want);
+        CHECK(f.px(img, 100, 84) == want);
+        CHECK(f.px(img, 8, 8) == Px{255, 0, 0, 255});  // the quad texture's first texel
+    }
+    // Unbound: the id draws nothing, and the views can go.
+    f.renderer->setExternal(external, VK_NULL_HANDLE, kRead);
+    const Image after = render(f, mixedFilters(0, tex), kBlack, mode);
+    CHECK(f.px(after, 100, 20) == Px{0, 0, 0, 255});
+}
+
 TEST_CASE("vk a moved layer re-renders") {
     RenderFixture f;
     const auto at = [](float x, bool layered) {
@@ -1348,5 +1561,79 @@ TEST_CASE("the Vulkan renderer prepares and draws the effect screen without allo
     const vt::AllocationDevice alloc;
     REQUIRE(alloc.dev != nullptr);
     const std::size_t counted = effectScreenAllocations(*alloc.dev);
+    CHECK_MESSAGE(counted == 0, "on " << alloc.dev->deviceName());
+}
+
+namespace {
+
+// The reference skin screen (skin_screen.hpp) on `dev`, its looping flipbooks sampled Nearest and
+// everything else Linear, 1200 x 2100. Per frame: update, render, takeFrame, prepare, a host pass
+// with draw, submit and wait. Returns the allocations counted around the WidgetBox calls of the
+// 120 measured frames (after 30 warm-up).
+std::size_t skinScreenAllocations(wb::vulkan::Device& dev) {
+    RenderFixture f(dev);
+    const TargetId id = f.target(kFormat, Mode::RenderPass);
+    wb::Context ctx;
+    ctx.setRenderer(f.renderer.get());
+    const wb::test::SkinIds ids = wb::test::createSkinTextures(ctx);
+    wb::test::SkinScreen screen(ctx, ids, wb::TextureFilter::Nearest);
+    REQUIRE(screen.ringButton->hasFocus());
+    constexpr VkExtent2D kScreen{1200, 2100};  // the window's pixel size at scale 1.5
+    const HostTarget t = f.makeTarget(kFormat, kScreen);
+
+    std::size_t counted = 0;
+    const auto step = [&] {
+        const auto slot = static_cast<std::uint32_t>(screen.frame % 2);
+        VkCommandBuffer cmd = f.begin();  // the test's own Vulkan calls are not counted
+        std::size_t before = wb::test::allocations();
+        screen.toggle();
+        ctx.update(1.0 / 60);
+        ctx.render();
+        Frame fr = f.renderer->takeFrame();
+        const bool prepared = f.renderer->prepare(fr, cmd, slot);
+        counted += wb::test::allocations() - before;
+        f.beginPass(cmd, t, Mode::RenderPass);
+        before = wb::test::allocations();
+        const bool drawn = f.renderer->draw(fr, screen.win->id(), cmd, {id, kScreen, slot});
+        counted += wb::test::allocations() - before;
+        f.endPass(cmd, Mode::RenderPass);
+        f.submitAndWait(cmd);
+        before = wb::test::allocations();
+        fr = Frame{};
+        counted += wb::test::allocations() - before;
+        CHECK(prepared);
+        CHECK(drawn);
+    };
+    for (int i = 0; i < 30; ++i) step();
+    counted = 0;
+    const int layoutPasses = screen.layoutPasses();
+    const std::size_t registered = wb::test::registeredTextures(ctx);
+    const Stats before = f.renderer->stats();
+    for (int i = 0; i < 120; ++i) step();
+    const Stats after = f.renderer->stats();
+    CHECK(screen.layoutPasses() == layoutPasses);
+    CHECK(wb::test::registeredTextures(ctx) == registered);
+    CHECK(after.imagesCreated == before.imagesCreated);
+    CHECK(before.imagesCreated >= wb::test::kSkinRoles);
+    CHECK(after.pipelinesCreated == before.pipelinesCreated);
+    CHECK(after.samplersCreated == 2);
+    CHECK(after.layerTexturesCreated == before.layerTexturesCreated);
+    CHECK(after.buffersGrown == before.buffersGrown);
+    CHECK(after.descriptorPoolsCreated == before.descriptorPoolsCreated);
+    CHECK(after.drawCalls > before.drawCalls);
+    ctx.setRenderer(nullptr);
+    return counted;
+}
+
+}  // namespace
+
+TEST_CASE("the Vulkan renderer draws the skin screen without allocating per frame") {
+    {
+        INFO("validated device, not counted");
+        skinScreenAllocations(vt::device());
+    }
+    const vt::AllocationDevice alloc;
+    REQUIRE(alloc.dev != nullptr);
+    const std::size_t counted = skinScreenAllocations(*alloc.dev);
     CHECK_MESSAGE(counted == 0, "on " << alloc.dev->deviceName());
 }

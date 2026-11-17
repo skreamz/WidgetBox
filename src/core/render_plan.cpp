@@ -64,6 +64,7 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
         d.uniforms.params[2] = whiteScale;
         d.owner = c.layer;
         d.command = static_cast<std::uint32_t>(ci);
+        d.filter = c.filter;
 
         std::optional<PixelFormat> fmt;
         if (c.effect == Effect::Textured || c.effect == Effect::SdfText) {

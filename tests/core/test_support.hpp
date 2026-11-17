@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -49,6 +50,8 @@ struct TestAccess {
     // Whether the widget's visual block (transform, opacity) has been allocated.
     static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
     static Rect childClipRect(const Widget& w) { return w.childClipRect(); }
+    // Widget::styleParts (protected).
+    static std::span<const std::string_view> styleParts(const Widget& w) { return w.styleParts(); }
 };
 namespace test {
 inline std::uint64_t transformInversions() { return ::wb::detail::transformInversions(); }

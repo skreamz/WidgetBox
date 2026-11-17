@@ -6,6 +6,7 @@
 //
 //   WB_VK first-frame probe=ok
 //   WB_VK effect-glow ok pixel=<r>,<g>,<b>,<a>
+//   WB_VK skin-mark ok pixel=<r>,<g>,<b>,<a>
 //   WB_VK lifecycle=background surface-lost
 //   WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok
 //   WB_VK swapchain-recreated extent=<w>x<h>
@@ -24,6 +25,13 @@
 // glowing box, inside its halo: "effect-glow ok" when green is lit there (at least 24 above red
 // and blue) but below full (at most 250), so the layer, its blur passes and the composite ran on
 // the device. Otherwise "WB_VK effect-glow fail ..." and the app exits with 1.
+//
+// Skins (3d): beside the effect boxes a checked Checkbox styled by an in-memory theme (parseTheme,
+// scoped to the checkbox with Widget::setTheme): its indicator has a looping 4-frame
+// frames(texture("probe/sheet", ...)) skin and a texture("probe/tick") mark, named through an
+// app-side TextureResolver over textures the app generates. The first frame's probe also reads the
+// pixel at the indicator's centre: "skin-mark ok" when it is the tick's centre texel within 2 per
+// channel, otherwise "WB_VK skin-mark fail ..." and the app exits with 1.
 //
 // Lifecycle (decisions "Android lifecycle"), in an SDL event watch on the thread that owns the
 // Context and the device (SDL raises the Android lifecycle events there, from its event pump):
@@ -74,6 +82,8 @@
 #include <widgetbox/main.hpp>
 #include <widgetbox/painter.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/skin.hpp>
+#include <widgetbox/theme_file.hpp>
 #include <widgetbox/vulkan.hpp>
 #include <widgetbox/widgets.hpp>
 // After vulkan.hpp: SDL then uses <vulkan/vulkan_core.h>'s handle types.
@@ -95,7 +105,7 @@ constexpr VkFormat kProbeFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr int kProbeEvery = 30;
 constexpr int kSteadyFrames = 60;
 constexpr std::uint64_t kSelftestIterationLimit = 1200;
-constexpr std::size_t kMaxProbePoints = 2;
+constexpr std::size_t kMaxProbePoints = 3;
 
 // "unavailable": the environment has no usable Vulkan (exit 77), as opposed to a failure (1).
 struct Unavailable : std::runtime_error {
@@ -147,6 +157,42 @@ protected:
 private:
     wb::Color color_;
 };
+
+// The skin probe's textures (3d): a 16 x 16 tick (an opaque magenta diamond on transparent, so
+// its centre texel and its neighbours are the same colour) and a 64 x 16 sheet of four 16 x 16
+// frames in four oranges, named "probe/tick" and "probe/sheet" through the app's resolver.
+constexpr std::array<std::uint8_t, 4> kTickTexel{255, 0, 255, 255};
+
+std::vector<std::byte> tickPixels() {
+    std::vector<std::byte> px(16 * 16 * 4);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            const bool on = std::abs(x - 7.5) + std::abs(y - 7.5) <= 6;
+            for (std::size_t c = 0; c < 4; ++c)
+                px[static_cast<std::size_t>((y * 16 + x) * 4) + c] = std::byte{on ? kTickTexel[c] : std::uint8_t{0}};
+        }
+    }
+    return px;
+}
+
+std::vector<std::byte> sheetPixels() {
+    std::vector<std::byte> px(64 * 16 * 4);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const auto frame = static_cast<std::uint8_t>(x / 16);
+            const std::array<std::uint8_t, 4> c{255, static_cast<std::uint8_t>(80 + 40 * frame), 0, 255};
+            for (std::size_t i = 0; i < 4; ++i) px[static_cast<std::size_t>((y * 64 + x) * 4) + i] = std::byte{c[i]};
+        }
+    }
+    return px;
+}
+
+// The probe checkbox's theme: the dark theme plus the indicator's flipbook skin and tick mark.
+constexpr std::string_view kSkinTheme = R"(@base dark;
+Checkbox::indicator:checked {
+    skin: frames(texture("probe/sheet", 0, 0, 16, 16), 4, 8, loop);
+    mark: texture("probe/tick");
+})";
 
 // The glow probe's verdict on the pixel in the halo: green lit, but below full.
 bool haloLit(const std::array<std::uint8_t, 4>& px) {
@@ -475,6 +521,7 @@ private:
     wb::Window* window_ = nullptr;
     RedPanel* panel_ = nullptr;
     EffectBox* glowBox_ = nullptr;
+    wb::Checkbox* skinBox_ = nullptr;
     std::unique_ptr<Presenter> presenter_;
     std::unique_ptr<Probe> probe_;
     bool watching_ = false;
@@ -501,7 +548,7 @@ private:
     // --wb-vk-selftest progress.
     int selftestStage_ = 0;
     std::uint64_t iterations_ = 0;  // frame() calls
-    bool sawForeground_ = false, sawSteady_ = false, sawGlow_ = false;
+    bool sawForeground_ = false, sawSteady_ = false, sawGlow_ = false, sawSkinMark_ = false;
 };
 
 bool SDLCALL SmokeApp::eventWatch(void* userdata, SDL_Event* e) {
@@ -573,7 +620,9 @@ bool SmokeApp::probeOk(Frame& f, const char* what, bool glow) {
         fail("probe: the window has no size");
         return false;
     }
-    // The panel's centre, and with `glow` a point 2 layout units right of the glowing box.
+    // The panel's centre, and with `glow` a point 2 layout units right of the glowing box and the
+    // skinned checkbox's indicator centre (toggles.cpp: a 16-unit box at the content's left,
+    // centred vertically).
     const wb::Rect b = panel_->bounds();
     std::array<VkOffset2D, kMaxProbePoints> points{};
     std::size_t n = 0;
@@ -581,10 +630,15 @@ bool SmokeApp::probeOk(Frame& f, const char* what, bool glow) {
     if (glow) {
         const wb::Rect g = glowBox_->bounds();
         points[n++] = toPixels({g.x + g.w + 2, g.y + g.h / 2});
+        const wb::Rect c = skinBox_->bounds().inset(skinBox_->style().padding);
+        points[n++] = toPixels({c.x + 8, c.y + c.h / 2});
     }
+    static constexpr std::array<const char*, kMaxProbePoints> kOutside{
+        "probe: the panel is outside the window", "probe: the glow box is outside the window",
+        "probe: the skinned checkbox is outside the window"};
     for (std::size_t i = 0; i < n; ++i) {
         if (points[i].x < 0) {
-            fail(i == 0 ? "probe: the panel is outside the window" : "probe: the glow box is outside the window");
+            fail(kOutside[i]);
             return false;
         }
     }
@@ -607,6 +661,18 @@ bool SmokeApp::probeOk(Frame& f, const char* what, bool glow) {
         } else {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_VK effect-glow fail pixel=%d,%d,%d,%d at %d,%d of %ux%u",
                          halo[0], halo[1], halo[2], halo[3], points[1].x, points[1].y, pixelSize_.width,
+                         pixelSize_.height);
+            failed_ = true;
+        }
+        const std::array<std::uint8_t, 4>& tick = px[2];
+        bool tickOk = true;
+        for (std::size_t i = 0; i < 4; ++i) tickOk = tickOk && std::abs(int{tick[i]} - int{kTickTexel[i]}) <= 2;
+        if (tickOk) {
+            sawSkinMark_ = true;
+            WB_VK_LOG("skin-mark ok pixel=%d,%d,%d,%d", tick[0], tick[1], tick[2], tick[3]);
+        } else {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_VK skin-mark fail pixel=%d,%d,%d,%d at %d,%d of %ux%u",
+                         tick[0], tick[1], tick[2], tick[3], points[2].x, points[2].y, pixelSize_.width,
                          pixelSize_.height);
             failed_ = true;
         }
@@ -834,6 +900,25 @@ int SmokeApp::run() {
     glowBox_->setEffects(wb::Effects{.spread = wb::SpreadEffect{.color = {0, 255, 0, 255}, .radius = 6, .strength = 2}});
     effects.add<EffectBox>(wb::Color{0, 160, 160, 255})
         .setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
+    // The skinned checkbox (3d): the resolver first, so the theme's texture() names resolve while
+    // it is parsed. The textures are the app's; the Context keeps them until it is destroyed.
+    const wb::TextureId tick = ctx_.createTexture({16, 16, wb::PixelFormat::RGBA8}, tickPixels());
+    const wb::TextureId sheet = ctx_.createTexture({64, 16, wb::PixelFormat::RGBA8}, sheetPixels());
+    ctx_.setTextureResolver([tick, sheet](std::string_view name) -> std::optional<wb::TextureRef> {
+        if (name == "probe/tick") return wb::TextureRef{.texture = tick, .textureSize = {16, 16}};
+        if (name == "probe/sheet") return wb::TextureRef{.texture = sheet, .textureSize = {64, 16}};
+        return std::nullopt;
+    });
+    wb::ThemeParseOptions themeOptions;
+    themeOptions.path = "<skin-probe>";
+    themeOptions.resolveTextureName = [this](std::string_view name) { return ctx_.resolveTextureName(name); };
+    const wb::ThemeParseResult skinTheme = wb::parseTheme(kSkinTheme, themeOptions);
+    for (const wb::ThemeDiagnostic& d : skinTheme.diagnostics)
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_VK error: skin theme: %s", d.format().c_str());
+    if (!skinTheme.ok()) throw std::runtime_error("the skin probe's theme did not parse");
+    skinBox_ = &effects.add<wb::Checkbox>("", true);
+    skinBox_->setTheme(skinTheme.theme);
+    skinBox_->layout().crossAlign = wb::Align::Center;
 
     // 4. The Presenter on the device's surface.
     int pw = 0, ph = 0;
@@ -859,7 +944,7 @@ int SmokeApp::run() {
     if (presenter_) presenter_->waitIdle();
     validationMessages_ = device_->messageCount(wb::vulkan::MessageSeverity::Warning);
     if (validationMessages_ != 0) fail("Vulkan validation reported messages");
-    if (flags_.selftest && !(loggedFirstFrame_ && sawGlow_ && sawForeground_ && sawSteady_))
+    if (flags_.selftest && !(loggedFirstFrame_ && sawGlow_ && sawSkinMark_ && sawForeground_ && sawSteady_))
         fail("selftest: markers missing");
     return failed_ ? 1 : 0;
 }

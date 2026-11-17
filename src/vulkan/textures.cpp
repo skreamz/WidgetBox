@@ -219,8 +219,8 @@ bool RendererState::createTexture(const TextureDesc& desc, GpuTexture& out, VkIm
   return true;
 }
 
-void RendererState::writeImageSet(const DescriptorRef& ref, VkImageView view, VkImageLayout layout) {
-  const VkDescriptorImageInfo imageInfo{sampler, view, layout};
+void RendererState::writeImageSet(const DescriptorRef& ref, VkImageView view, VkImageLayout layout, VkSampler with) {
+  const VkDescriptorImageInfo imageInfo{with ? with : sampler, view, layout};
   VkWriteDescriptorSet write{};
   write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   write.dstSet = ref.set;
@@ -234,6 +234,7 @@ void RendererState::writeImageSet(const DescriptorRef& ref, VkImageView view, Vk
 void RendererState::destroyTexture(GpuTexture& texture) {
   const VkDevice d = device();
   freeSet(texture.set);
+  freeSet(texture.nearestSet);
   if (texture.view) dfn.vkDestroyImageView(d, texture.view, allocator());
   if (texture.image) dfn.vkDestroyImage(d, texture.image, allocator());
   if (texture.memory) dfn.vkFreeMemory(d, texture.memory, allocator());
@@ -284,8 +285,10 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
     entry.pixels = staged;
     slot.journal.push_back(entry);
   };
-  // A cached layer that sampled the id must render again (planEffects compares the generation).
-  ++textureGeneration;
+  // A cached layer that sampled the id must render again: Create, Destroy and Bind forget its
+  // generation, and the ops that leave something to sample under it bump it (planWindow keys
+  // layers on them).
+  if (op.kind != TextureOp::Update) textureGenerations.forget(op.id);
   switch (op.kind) {
     case TextureOp::Create: {
       if (const auto it = textures.find(op.id); it != textures.end()) release(it);
@@ -293,6 +296,13 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
       journal({});  // the release and unbinding above, even when the creation below fails
       GpuTexture texture;
       if (!createTexture(op.desc, texture)) return;
+      // Its nearest set, here with its linear one (never in draw).
+      texture.nearestSet = allocateSet(textureLayout);
+      if (!texture.nearestSet.set) {
+        destroyTexture(texture);  // never recorded: nothing uses it yet
+        return;
+      }
+      writeImageSet(texture.nearestSet, texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, nearestSampler);
       ++stats.imagesCreated;
       ++stats.imagesLive;
       std::span<const std::byte> staged;
@@ -301,12 +311,14 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
         return;
       }
       textures.emplace(op.id, texture);
+      textureGenerations.bump(op.id);
       slot.journal.back().pixels = staged;
       return;
     }
     case TextureOp::Update: {
       const auto it = textures.find(op.id);
       if (it == textures.end()) return;
+      textureGenerations.bump(op.id);
       std::span<const std::byte> staged;
       if (upload(slot, cmd, it->second, op.x, op.y, op.w, op.h, op.pixels, false, &staged)) journal(staged);
       return;
@@ -325,10 +337,20 @@ void RendererState::apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op) 
       unbindExternal(slot, op.id);
       journal({});
       if (op.view == VK_NULL_HANDLE) return;
-      External external{op.view, op.layout, allocateSet(textureLayout)};
-      if (!external.set.set) return;  // no descriptor memory: the id is skipped like an unbound one
+      // Both sets here (never in draw). Without descriptor memory the id is skipped like an
+      // unbound one.
+      External external{op.view, op.layout, allocateSet(textureLayout), {}};
+      if (!external.set.set) return;
+      external.nearestSet = allocateSet(textureLayout);
+      if (!external.nearestSet.set) {
+        freeSet(external.set);  // never written into a command buffer
+        return;
+      }
       writeImageSet(external.set, op.view, op.layout);
+      writeImageSet(external.nearestSet, op.view, op.layout, nearestSampler);
       externals.emplace(op.id, external);
+      textureGenerations.bump(op.id);
+      textureGenerations.setExternal(op.id, true);  // a layer sampling it is never cached (R18)
       return;
     }
   }
@@ -338,12 +360,16 @@ void RendererState::unbindExternal(Slot& slot, TextureId id) {
   const auto it = externals.find(id);
   if (it == externals.end()) return;
   slot.setReleases.push_back(it->second.set);
+  slot.setReleases.push_back(it->second.nearestSet);
   externals.erase(it);
 }
 
-VkDescriptorSet RendererState::textureSet(TextureId id) const {
-  if (const auto it = textures.find(id); it != textures.end()) return it->second.set.set;
-  if (const auto it = externals.find(id); it != externals.end()) return it->second.set.set;
+VkDescriptorSet RendererState::textureSet(TextureId id, TextureFilter filter) const {
+  const bool nearest = filter == TextureFilter::Nearest;
+  if (const auto it = textures.find(id); it != textures.end())
+    return nearest && it->second.nearestSet.set ? it->second.nearestSet.set : it->second.set.set;
+  if (const auto it = externals.find(id); it != externals.end())
+    return nearest ? it->second.nearestSet.set : it->second.set.set;
   return VK_NULL_HANDLE;
 }
 

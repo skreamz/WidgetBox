@@ -104,21 +104,24 @@ struct DescriptorRef {
 };
 
 // A texture's GPU side: a device-local image kept in SHADER_READ_ONLY_OPTIMAL, its view and its
-// set-2 descriptor set.
+// set-2 descriptor sets: `set` samples it linearly; `nearestSet` with the nearest sampler (3d),
+// for a host texture only (allocated by its Create op; null for pool images and the fallback).
 struct GpuTexture {
   VkImage image = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;
   DescriptorRef set{};
+  DescriptorRef nearestSet{};
   TextureDesc desc{0, 0, PixelFormat::RGBA8};
 };
 
 // A host image view bound under a texture id (Renderer::setExternal): sampled in `layout`
-// through its own set-2 descriptor set.
+// through its own set-2 descriptor sets, linear (`set`) and nearest (`nearestSet`).
 struct External {
   VkImageView view = VK_NULL_HANDLE;
   VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
   DescriptorRef set{};
+  DescriptorRef nearestSet{};
 };
 
 // A framebuffer of a target's own render pass over a host view (render to image without dynamic
@@ -190,6 +193,7 @@ struct WindowEffects {
   int width = 0, height = 0;  // the planned target size (the window's pixel size)
   wb::detail::EffectPlan plan;
   std::vector<wb::detail::LayerCacheState> cached;
+  std::vector<std::uint64_t> textureKeys;             // per layer, wb::detail::layerTextureKeys
   std::vector<LayerCacheEntry*> entries;              // the claimed cache entry, or null
   std::vector<std::array<int, 4>> slots;              // per-frame pool images by slot, -1 for none
   std::vector<std::array<int, 3>> images;             // layer, spread result, backdrop (after prepare)
@@ -296,7 +300,8 @@ struct RendererState {
   VkDescriptorSetLayout emptyLayout = VK_NULL_HANDLE, vertexUniformLayout = VK_NULL_HANDLE,
                         textureLayout = VK_NULL_HANDLE, fragmentUniformLayout = VK_NULL_HANDLE;
   VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-  VkSampler sampler = VK_NULL_HANDLE;
+  VkSampler sampler = VK_NULL_HANDLE;         // linear, clamp to edge
+  VkSampler nearestSampler = VK_NULL_HANDLE;  // nearest, clamp to edge (DrawCmd::filter, 3d)
   // 3c: layer.frag and blur.frag, layer.frag's set 2 (three combined image samplers) and its
   // pipeline layout (sets 0, 1 and 3 as pipelineLayout's), and the offscreen render pass (one
   // kLayerFormat attachment, CLEAR, UNDEFINED to SHADER_READ_ONLY_OPTIMAL) with its ui, layer
@@ -327,7 +332,9 @@ struct RendererState {
   // Effects (effects.cpp).
   std::vector<PoolImage> layerPool;
   std::map<LayerCacheKey, LayerCacheEntry> layerCache;
-  std::uint32_t textureGeneration = 0;  // bumped by every texture op applied (planEffects compares it)
+  // Per texture id: bumped by every Create, Update and Bind applied, forgotten by Destroy and
+  // unbinding (planWindow keys each cached layer on the textures it samples).
+  wb::detail::TextureGenerations textureGenerations;
   std::uint64_t effectFrame = 0;        // prepares that recorded effects (ages the pool and cache)
   std::uint64_t effectStamp = 0;        // planning runs
   int layerExtentLimit = 0;             // initDevice: kMaxLayerExtent capped by the device's limits
@@ -437,15 +444,17 @@ struct RendererState {
   // `staged`, when given, receives the staged copy of the pixels (valid until the slot's reset).
   bool upload(Slot& slot, VkCommandBuffer cmd, const GpuTexture& texture, int x, int y, int w, int h,
               std::span<const std::byte> pixels, bool fresh, std::span<const std::byte>* staged = nullptr);
-  // Points a set-2 descriptor at `view`, sampled in `layout`.
-  void writeImageSet(const DescriptorRef& ref, VkImageView view, VkImageLayout layout);
+  // Points a set-2 descriptor at `view`, sampled in `layout` through `with` (the linear sampler
+  // when null).
+  void writeImageSet(const DescriptorRef& ref, VkImageView view, VkImageLayout layout, VkSampler with = VK_NULL_HANDLE);
   // Applies one texture op in `slot` (releases are deferred to the slot's reset) and records it in
   // the slot's journal.
   void apply(Slot& slot, VkCommandBuffer cmd, const TextureOp& op);
   // Removes the external bound under `id`, if any; its set is freed at `slot`'s reset.
   void unbindExternal(Slot& slot, TextureId id);
-  // The set-2 descriptor set `id` samples through (a texture or an external), or null.
-  VkDescriptorSet textureSet(TextureId id) const;
+  // The set-2 descriptor set `id` samples through with `filter` (a texture or an external), or
+  // null.
+  VkDescriptorSet textureSet(TextureId id, TextureFilter filter = TextureFilter::Linear) const;
 
   // image_target.cpp
   // The framebuffer of `renderPass` over `view` at `extent` (made and cached on first use, with

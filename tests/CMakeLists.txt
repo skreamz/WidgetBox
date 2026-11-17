@@ -378,7 +378,7 @@ if(TARGET widgetbox_sdl3)
       ${_wb_vk_stage_sources})
     target_link_libraries(widgetbox_vulkan_gpu_tests PRIVATE widgetbox::vulkan widgetbox::sdl3 doctest::doctest)
     target_include_directories(widgetbox_vulkan_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu"
-      "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${PROJECT_SOURCE_DIR}/src/vulkan")
+      "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/vulkan")
     target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE VK_NO_PROTOTYPES)
     if(TARGET widgetbox_text)
       # The parity window's text goes through wb::text when it is built.

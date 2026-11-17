@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/animation.hpp"
 
@@ -15,6 +16,24 @@ float clamp01(float t) { return std::isnan(t) ? 0.f : std::clamp(t, 0.f, 1.f); }
 float mix(float a, float b, float t) { return a + (b - a) * t; }
 Color applyMix(Color c, const std::optional<ColorMix>& m) {
     return m ? lerp(c, m->toward, clamp01(m->amount)) : c;
+}
+
+// The image rule of Style's lerp: an unchanged image stays; a changed one (to or from none
+// included) cross-fades from a's to b's by t, finished at t >= 1.
+void crossFade(const std::optional<NineSlice>& a, const std::optional<NineSlice>& b, float t,
+               std::optional<NineSlice>& to, std::optional<NineSlice>& from, float& amount) {
+    to = b;
+    if (a == b || t >= 1) {
+        from.reset();
+        amount = 1;
+    } else {
+        from = a;
+        amount = t;
+    }
+}
+
+void sanitize(std::optional<NineSlice>& n) {
+    if (n) detail::sanitize(*n);
 }
 
 std::uint64_t nextGeneration() {
@@ -34,6 +53,14 @@ void StylePatch::applyTo(Style& s) const {
     if (clearShadow) s.shadow.reset();
     if (skin) s.skin = skin;
     if (clearSkin) s.skin.reset();
+    if (mark) s.mark = mark;
+    if (clearMark) s.mark.reset();
+    if (focusRingSkin) s.focusRingSkin = focusRingSkin;
+    if (clearFocusRingSkin) s.focusRingSkin.reset();
+    if (skinTint) s.skinTint = *skinTint;
+    if (markTint) s.markTint = *markTint;
+    if (imageFilter) s.imageFilter = *imageFilter;
+    if (skinFit) s.skinFit = *skinFit;
     if (fontSize) s.fontSize = *fontSize;
     if (transitionSeconds) s.transitionSeconds = *transitionSeconds;
     if (transitionEase) s.transitionEase = *transitionEase;
@@ -73,7 +100,13 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.padding = {mix(a.padding.left, b.padding.left, t), mix(a.padding.top, b.padding.top, t),
                  mix(a.padding.right, b.padding.right, t), mix(a.padding.bottom, b.padding.bottom, t)};
     r.shadow = snap.shadow;
-    r.skin = snap.skin;
+    crossFade(a.skin, b.skin, t, r.skin, r.skinFrom, r.skinMix);
+    crossFade(a.mark, b.mark, t, r.mark, r.markFrom, r.markMix);
+    r.focusRingSkin = snap.focusRingSkin;
+    r.skinTint = lerp(a.skinTint, b.skinTint, t);
+    r.markTint = lerp(a.markTint, b.markTint, t);
+    r.imageFilter = snap.imageFilter;
+    r.skinFit = snap.skinFit;
     r.fontSize = mix(a.fontSize, b.fontSize, t);
     r.transitionSeconds = mix(a.transitionSeconds, b.transitionSeconds, t);
     r.transitionEase = snap.transitionEase;
@@ -157,14 +190,27 @@ Style Theme::resolve(std::string_view type, std::string_view tag, std::uint8_t s
     s.fontFamily = tokens_.fontFamily;
     s.focusRing = {tokens_.palette.focusRing, 2, 0};
 
-    std::vector<const Rule*> matched;
-    for (const Rule& r : rules_)
-        if (r.selector.matches(type, tag, state, part)) matched.push_back(&r);
-    std::stable_sort(matched.begin(), matched.end(), [](const Rule* a, const Rule* b) {
-        return a->selector.specificity() < b->selector.specificity();
-    });
+    // The matches, in a per-thread scratch that keeps its capacity (no user code runs here, so
+    // it is never re-entered), stably insertion-sorted by specificity (std::stable_sort may take
+    // a temporary buffer): a steady-state re-resolve, such as a hover toggle, allocates nothing.
+    thread_local std::vector<const Rule*> matched;
+    matched.clear();
+    for (const Rule& r : rules_) {
+        if (!r.selector.matches(type, tag, state, part)) continue;
+        const int spec = r.selector.specificity();
+        std::size_t at = matched.size();
+        matched.push_back(&r);
+        while (at > 0 && matched[at - 1]->selector.specificity() > spec) {
+            matched[at] = matched[at - 1];
+            --at;
+        }
+        matched[at] = &r;
+    }
     for (const Rule* r : matched) r->patch.applyTo(s);
     detail::sanitize(s.effects);
+    sanitize(s.skin);
+    sanitize(s.mark);
+    sanitize(s.focusRingSkin);
     return s;
 }
 
