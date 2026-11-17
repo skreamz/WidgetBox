@@ -552,8 +552,8 @@ int runApp(const Options& o) {
     app.context().setTextureResolver({});
     if (!o.exitAfter) return 0;
     if (!why.empty()) return failCheck(why);
-    SDL_Log("gallery-ready (%llu frames, wb::App, %zu flipbook frames seen)",
-            static_cast<unsigned long long>(app.frameCount()), flipbook.seen.size());
+    SDL_Log("gallery-ready (%llu frames, wb::App, %llu flipbook frames seen)",
+            static_cast<unsigned long long>(app.frameCount()), static_cast<unsigned long long>(flipbook.seen.size()));
     return 0;
 }
 
@@ -709,9 +709,9 @@ public:
         if (s.pipelinesCreated != pipelinesAfterFirst) return failCheck("a pipeline was created after the first frame");
         if (device_->messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
             return failCheck("Vulkan validation reported messages");
-        SDL_Log("gallery-ready (%llu frames, wb::vulkan on %.*s: %zu flipbook frames seen, %llu draw calls)",
+        SDL_Log("gallery-ready (%llu frames, wb::vulkan on %.*s: %llu flipbook frames seen, %llu draw calls)",
                 static_cast<unsigned long long>(presented), static_cast<int>(device_->deviceName().size()),
-                device_->deviceName().data(), flipbook.seen.size(), static_cast<unsigned long long>(s.drawCalls));
+                device_->deviceName().data(), static_cast<unsigned long long>(flipbook.seen.size()), static_cast<unsigned long long>(s.drawCalls));
         return 0;
     }
 
