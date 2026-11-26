@@ -1,0 +1,173 @@
+# Game input and navigation
+
+Layer 3e makes WidgetBox usable with a gamepad, a TV remote-style D-pad and a touch screen, as well as a keyboard and mouse. This guide covers the events a custom host feeds in, input families, stick navigation, focus neighbours and groups, bindings, tabs, the screen stack, button prompts, scaling presets, touch controls and the performance budget. The runnable `widgetbox_game_menu` example (`examples/game_menu`) uses most of it.
+
+Everything here is opt-in. With no preset, no focus group, no neighbour and no screen stack, layout, painting and input behave exactly as before.
+
+## 1. The event API for custom hosts
+
+`wb::sdl3::Platform` already feeds all of this. A host that owns its input (an engine, a console layer) queues the events itself, on the UI thread, through `Context::queueEvent(window, event)`.
+
+- **Buttons.** `GamepadEvent{button, down, gamepadId, repeat}`. `GamepadButton` gained `LeftStick, RightStick, Guide, Misc, Touchpad, LeftTrigger, RightTrigger`.
+- **Names are positions.** `A`, `B`, `X` and `Y` name the position on the pad (south, east, west, north), not the label printed on it. The built-in **activate is A (south) and back is B (east) in every family**, so on a Nintendo pad the button labelled B (south) activates. Button prompts show each family's own labels (section 8).
+- **Axes.** `GamepadAxisEvent{axis, value, gamepadId}` with `GamepadAxis::{LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger}`. Sticks run from -1 to 1 with +Y down (SDL's convention); triggers run from 0 to 1. The Context clamps the value and turns NaN into 0. An axis routes like a button: to the focused widget, bubbling, then to the modal. Only an axis nobody consumed reaches the stick-to-D-pad synthesis (section 3).
+- **Triggers as buttons.** The Context synthesises `LeftTrigger` and `RightTrigger` button events from the trigger axes. A host with digital triggers queues those `GamepadEvent`s directly, and must not do both for one pad.
+- **Devices.** `Context::queueGamepadDevice(GamepadDeviceEvent{id, connected, type, name})` goes through the same queue, so a pad's "added" is routed before its first button. `GamepadType` is `Generic, Xbox, PlayStation, Nintendo`. An "added" for a known id updates its type and name; a "removed" for an unknown id is ignored. `Context::gamepads()` lists the connected pads (`GamepadInfo{id, type, name}`) in connection order, and `gamepadConnected` and `gamepadDisconnected` are emitted while routing. A removed pad first releases its held directions and triggers.
+- **The virtual pad.** Events with `kVirtualGamepadId` (-1) come from touch controls (section 10). They navigate, activate and trigger bindings like any pad, they never switch the input family and they are not in `gamepads()`.
+
+SDL3 maps `SDL_GetGamepadType` to the family (Xbox 360 and One to Xbox; PS3, PS4 and PS5 to PlayStation; Switch Pro and the Joy-Cons to Nintendo; the rest to Generic) with `wb::sdl3::gamepadTypeFromSdl`. Paddles stay dropped.
+
+## 2. Input families
+
+`InputFamily` is `KeyboardMouse, Touch, Xbox, PlayStation, Nintendo, Gamepad` (`Gamepad` is a generic pad). `Context::inputFamily()` returns the current one (default `KeyboardMouse`), `setInputFamily` sets it and `inputFamilyChanged` is emitted on a real change, which also redraws every window. Setting the current family again is silent.
+
+What switches the family, checked as each event is routed:
+
+| Input | Switches to |
+|---|---|
+| a gamepad button down (not a repeat) | the pad's family from `gamepads()` (`Gamepad` if the id is unknown) |
+| a stick or trigger axis with an absolute value of at least **0.5** | the pad's family |
+| a touch or pen pointer Down | `Touch` |
+| a mouse button Down, a wheel scroll, mouse moves adding up to **8 layout units** since the family last left `KeyboardMouse`, a key down (not a repeat) | `KeyboardMouse` |
+
+Exceptions: `Key::Back` never switches; text input and composition events never switch; while the family is `Touch` and a text-input widget is focused, key events do not switch (they come from the soft keyboard); `kVirtualGamepadId` never switches; disconnecting the active pad does not switch (the game decides what to show).
+
+The starting family: `wb::App` starts mobile apps in `Touch`. `wb::sdl3::Platform` does not guess, and embedded hosts call `setInputFamily` themselves.
+
+## 3. Dead zones, stick navigation and repeat
+
+The left stick drives focus like a D-pad. `detail::GamepadState`, owned by the Context, is polled in `update()` after timers and before animations.
+
+- Only `LeftX` and `LeftY` are synthesised; the right stick never is. The dominant axis wins, so one direction is held at a time.
+- A direction **presses at 0.5 and releases below 0.35**, a hysteresis. Triggers use the same thresholds. A change of the dominant axis releases the old direction and presses the new one. Presses and releases become ordinary `GamepadEvent{DPad*}`s.
+- **Repeat.** Only the four D-pad directions repeat, real or synthesised, after **0.4 s** and then every **0.1 s**, as `GamepadEvent{..., repeat = true}`. `Context::setNavRepeat(delay, interval)` changes it: a delay of zero, negative or not finite turns repeat off, and the interval is at least 1/240 s. One update yields at most one repeat per held direction, so a long frame never bursts. A real and a synthesised press of one direction on one pad count as one hold.
+- Built-in handlers that act on a press (A activates; B dismisses, rejects or cancels) ignore repeats. The D-pad consumers (`Slider`, `ScrollArea`, `Dropdown`, `Menu`, `GridView`) take them.
+- Timing comes from `Context::time()`, so tests drive it with `update(dt)`. No timers are created for input.
+- Events synthesised during `update()`, and events queued while routing (the virtual pad), are routed in the same update: the queue drains up to 8 passes.
+
+## 4. Neighbours, groups, wrap and memory
+
+Spatial navigation (D-pad, stick) picks the best candidate in the pressed direction. These controls shape it:
+
+```cpp
+play.setFocusNeighbor(wb::NavDirection::Down, &settings);  // an explicit target
+quit.blockFocus(wb::NavDirection::Down);                    // stay put, consume the move
+column.setFocusGroup(wb::FocusGroup{.vertical = wb::FocusWrap::Wrap});
+```
+
+- `FocusGroup{horizontal, vertical, remember}`. Each axis is `Escape` (default: the move leaves the group), `Stop` (consumed, focus stays) or `Wrap` (the move goes to the far side). `remember` (default true) makes the group remember its last focused descendant.
+- `Widget::enterFocus()` focuses the widget if it is eligible, else a remembering group's eligible remembered descendant, else the first descendant Tab would stop at. It returns whether focus moved here or inside, and shows no focus ring by itself.
+- **Order of a move.** The focused widget's neighbour for the direction (a block consumes; an eligible target, or one whose `enterFocus()` succeeds, wins; an ineligible target is ignored). Then the candidates of the innermost group (the whole window with none), with the usual cone and score; a winner inside a nested remembering group is redirected through that group's memory **only when it has an eligible remembered widget**: with none, the nearest widget in the pressed direction keeps the focus, as games do. With no winner, the group's own neighbour, then its wrap for that axis (`Escape` repeats the search one group out). With no group left the move is not consumed.
+- Eligible means drawn, enabled, focusable, in the same window and inside the modal region. Tab and Shift+Tab ignore groups and neighbours.
+- **Lifetime.** Neighbours and the group memory are not owned. A neighbour is cleared when its target dies. Since Layer 3e's performance work the memory is an intrusive list that `~Widget` clears, not a watched `destroyed` connection (a connection per focus change would allocate), so it never dangles and a dead widget is never focused. A widget with none of these settings pays one pointer.
+
+## 5. Bindings
+
+Commands and bare bindings take gamepad buttons, like shortcuts:
+
+```cpp
+registry.add("save", "Save").setGamepadButton(wb::GamepadButton::Y);  // then connect its triggered signal
+auto pauseBinding = registry.bindButton(wb::GamepadButton::Start, wb::ShortcutScope::of(window),
+                                        [&] { pause(); return true; });  // keep the binding alive
+```
+
+A button down that the focused chain did not consume searches the scopes as keys do (widget scopes innermost out, window, application, fallback). For the D-pad and A the built-in navigation or activation runs first, then bindings when it did nothing; for every other button, bindings run first. Repeats reach only commands with `autoRepeat()` and handlers bound through `bindButton`; up events never trigger bindings. `commandsForButton(b)` lists the commands on a button.
+
+## 6. Tabs
+
+`TabView` switches pages with `LeftShoulder` and `RightShoulder` bubbled from inside it, including its bar, wrapping at the ends. It emits `currentChanged` as a user gesture and focuses the new page through `enterFocus()` (falling back to the bar). With nested TabViews the innermost wins. `setShoulderSwitching(false)` lets the shoulders bubble on. A focused bare `TabBar` takes shoulders as it takes Left and Right. Ctrl+Tab also goes through `enterFocus()`, so a page set up as a remembering group returns to its last widget.
+
+## 7. The screen stack and its back rule
+
+`ScreenStack` holds full-size screens, only the top one visible:
+
+```cpp
+auto& stack = root.add<wb::ScreenStack>();
+stack.push<MainMenu>();            // created and owned; destroyed on pop
+stack.push(existingPanel);         // an existing child; hidden, not destroyed, on pop
+stack.pop();  stack.popTo(menu);   // pop returns false at depth 1
+```
+
+- Screens below the top keep their state but are hidden: not laid out, not painted.
+- A pushed screen without a group gets a remembering `FocusGroup`, so it returns focus to where it was. Push and pop focus the new top through `enterFocus()`.
+- **Back.** With `setBackPops(true)` (default) and a depth above 1, the stack consumes a bubbled back input and pops. Back inputs are a gamepad B down (not a repeat), Escape (no modifiers, not a repeat) and `Key::Back`. At depth 1 it does not consume. Popups, dialogs and drags take back first.
+- A top screen with nothing focusable makes the stack itself focusable (it skips Tab) so back still reaches it. Such a stack draws **no focus ring**: the built-in themes give `ScreenStack` a zero-width ring, and your theme can set one.
+- `setTransition(ScreenTransition{kind, seconds, ease})` with `Kind::Theme` (the screens' own appear and disappear triggers only), `Fade` or `Slide` (the incoming screen from the right, mirrored on pop). They animate transform and opacity only, so nothing relayouts. The exiting screen takes no input and is hidden when its animation ends. A push or pop during a transition finishes the running one.
+- Signals `pushed` and `popped` (`popped` fires before a created screen is destroyed). Screens are tracked through `childDetached`.
+
+## 8. Button prompts
+
+`ButtonPrompt` shows the icon of a button in the input family in use, live:
+
+```cpp
+bar.add<wb::ButtonPrompt>(wb::GamepadButton::B, "Back").setKey(wb::Shortcut{wb::Key::Escape});
+bar.add<wb::ButtonPrompt>(command);        // follows the command's button, shortcut and label
+```
+
+In a gamepad family it shows the theme's icon for (family, button), else a built-in vector glyph; in `KeyboardMouse` the theme's icon for the key, else a keycap with the shortcut's text; in `Touch` the theme's icon, else nothing. With nothing to show the prompt and its label measure 0 x 0. `setFamily(f)` pins a family. The icon is 1.5 times the font size tall. Its role is `Image` and its label (else the shown control's name) is its accessible name.
+
+Built-in glyphs (circles hold a letter or shape, pills hold text; D-pad glyphs are a cross with the pressed arm filled):
+
+| button (position) | Xbox / Gamepad | PlayStation | Nintendo |
+|---|---|---|---|
+| A (south) | A | cross | B |
+| B (east) | B | circle | A |
+| X (west) | X | square | Y |
+| Y (north) | Y | triangle | X |
+| shoulders | LB RB | L1 R1 | L R |
+| triggers | LT RT | L2 R2 | ZL ZR |
+| sticks | LS RS | L3 R3 | LS RS |
+| Start, Back | Menu, View | Options, Share | +, - |
+| Guide, Misc, Touchpad | Guide, Share, Pad | PS, Mic, Pad | Home, Capture, Pad |
+
+Remember that the names are positions: the Nintendo prompt for `GamepadButton::A` reads "B" because activate is the south button.
+
+Skinning prompts: `Theme::setPromptIcon(family, button, NineSlice)` and `setPromptIcon(Key, NineSlice)`, or in a theme file:
+
+```wbtheme
+@prompts xbox { a: image("xbox-a.png", 2x); left-trigger: texture("ui/lt"); }
+@prompts keyboard { escape: image("esc.png"); "1": image("one.png"); }
+```
+
+Families: `keyboard`, `touch`, `xbox`, `playstation`, `nintendo`, `gamepad`. Controls: `a b x y dpad-up dpad-down dpad-left dpad-right start back left-shoulder right-shoulder left-stick right-stick guide misc touchpad left-trigger right-trigger`; in `keyboard` the names are `Shortcut` key names, case-insensitive. Key names that lex as numbers or punctuation (`"1"`, `"-"`, `"="`) must be quoted. The value is anything a `mark` accepts (`image()`, `image-set()`, SVG, `texture()`, `frames()`); `none` is ignored (it cannot remove a built-in glyph). An unknown family or control is an Error like any other theme-file error (`unknown prompt family 'x'`, `unknown prompt control 'x'`, at its line): the theme does not load, but parsing continues so later diagnostics are reported too. Icons are marks: tinted by `mark-tint`, and hot reload replaces the table.
+
+## 9. Presets and overscan
+
+`Context::setScalePreset(ScalePreset)` rescales the UI for the display. `ScalePreset{name, scale, fontScale, minTargetSize, overscan, safeMargin}`:
+
+| preset | scale | fontScale | minTargetSize | overscan | safeMargin |
+|---|---|---|---|---|---|
+| `wb::presets::desktop()` (default, the identity) | 1 | 1 | 0 | 0 | 0 |
+| `tv()` | 1.5 | 1.25 | 48 | 0.05 | 0 |
+| `handheld()` | 1.25 | 1.1 | 40 | 0 | 8 |
+| `phone()` | 1 | 1 | 48 | 0 | 8 |
+
+Values are sanitised (scale to [0.25, 8], fontScale [0.5, 4], minTargetSize [0, 256], overscan [0, 0.2]; non-finite values reset; negative margins become 0). `userScale()` is the host's `setUserScale` times the preset's `scale`. A change relayouts once and re-resolves styles without animating; `scalePresetChanged` is emitted.
+
+With `minTargetSize > 0` every focusable widget measures at least that size on both axes, and `ItemView` rows and `TabBar` tabs at least that tall.
+
+**Overscan and the safe rect.** Each edge of `Window::contentRect()` is inset by `max(platform safe inset, overscan x window dimension) + safeMargin`. `setRespectSafeArea(false)` turns it all off. `Window::safeRect()` returns the same rect even then, for HUD anchors; `safeInsets()` stays the raw platform value.
+
+## 10. Touch controls
+
+`<widgetbox/touch_controls.hpp>`:
+
+- `VirtualStick`: a Floating (default; the base appears under the finger) or Fixed stick. `setRadius` (default 64, [8, 512]), `setDeadZone` (default 0.15, [0, 0.9]). `value()` is the finger's offset over the radius in the unit disc, 0 below the dead zone and rescaled above it. `moved` fires once per update in which the value changed; Up, Cancel, hiding, removal, losing the capture or a switch away from Touch emits `moved(0)` then `released`, once. A second pointer is ignored. `setGamepadStick(Left | Right)` also queues `GamepadAxisEvent`s with `kVirtualGamepadId`, so a left virtual stick moves focus. `setAcceptsMouse(true)` is for desktop testing. Parts: `base` and `knob`.
+- `TouchButton`: a touch Down presses and the button stays down while the finger slides off. Several work at once, each with its own pointer. `setHold` (default 0.5 s; 0 disables) fires `held`; `setRepeat(delay, interval)` fires `repeated`. `setGamepadButton` queues virtual `GamepadEvent`s. It has the Pressed state while down and is not focusable.
+- `TouchControls`: a `Canvas` placing its children by anchors inside `Window::safeRect()`. Empty space passes the pointer through. It shows only in the `Touch` family unless `setAlwaysVisible(true)`, and a switch away first releases every held control.
+
+Hold and repeat are polled from `Context::time()` through a Context-owned list. Window or Context teardown drops held controls silently (no `released`, no virtual events); removing a control inside a live window releases it.
+
+## 11. Lifetime notes
+
+- Neighbours and group memory: see section 4 (an intrusive list cleared by `~Widget`; the earlier plan watched widgets through `destroyed`, which allocated per focus change).
+- A virtual stick or button holding a pointer is released when the widget is hidden or removed.
+- Nothing here focuses a widget that is hidden, disabled, pending removal, in another window or outside the modal region.
+
+## 12. Performance budget
+
+These allocate nothing in a steady frame (the allocation tests count them): the gamepad poll, repeats and stick synthesis; focus moves driven by a held D-pad or stick; a held touch button's hold and repeat; a dragged stick; prompt painting; family checks. Growth may allocate: a new device, the first press of a button, a family switch that relayouts prompts, a push or a pop.
+
+## 13. Not in 3e
+
+Right-stick scrolling, per-preset rules in theme files, gestures and long press (Layer 4), a second focus cursor, world-UI focus entry and HUD anchoring beyond `safeRect()` (Layer 3f).

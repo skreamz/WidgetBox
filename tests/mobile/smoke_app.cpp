@@ -39,6 +39,18 @@
 // per channel, otherwise "skin-mark fail ..." (once). Headless it checks that the draw data draws
 // the tick texture: "skin-mark skipped (headless, drawn)" (the desktop ctest requires it).
 //
+// Game input (3e): a TouchControls layer (always visible) over the page holds a tiny VirtualStick
+// (radius 8) at the bottom right and a ButtonPrompt (A, pinned to the Xbox family) at the bottom
+// left, so no tap point of the scripts moves. At the first frame the app logs
+// "input-family=<keyboard-mouse|touch|xbox|playstation|nintendo|gamepad>" (the names are local to
+// this file); wb::App starts a mobile app in "touch". From the fourth frame it queues a touch Down
+// and Move on the stick (after the family was logged: a touch Down switches to Touch) and, a frame
+// later, logs "touch-stick ok value=<x>,<y>" (two decimals) when the stick's x is above 0.5, else
+// "touch-stick fail ...", then queues the Up. Once laid out, "prompt ok" is logged when painting
+// the window with the prompt shown draws more indices than with it hidden (its glyph), else
+// "prompt fail ...". The desktop ctest requires all three (family keyboard-mouse), the Android
+// script too (family touch).
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <array>
@@ -59,6 +71,7 @@
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/button_prompt.hpp>
 #include <widgetbox/color.hpp>
 #include <widgetbox/color_picker.hpp>
 #include <widgetbox/dock.hpp>
@@ -75,6 +88,7 @@
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/theme_file.hpp>
+#include <widgetbox/touch_controls.hpp>
 #include <widgetbox/widgets.hpp>
 #if WB_HAVE_CODE
 #include <widgetbox/code.hpp>
@@ -361,6 +375,25 @@ Flags parseFlags(int argc, char* argv[]) {
     return f;
 }
 
+// The family names of the "input-family=" line (local to the smoke app).
+const char* familyName(wb::InputFamily f) {
+    switch (f) {
+        case wb::InputFamily::KeyboardMouse: return "keyboard-mouse";
+        case wb::InputFamily::Touch: return "touch";
+        case wb::InputFamily::Xbox: return "xbox";
+        case wb::InputFamily::PlayStation: return "playstation";
+        case wb::InputFamily::Nintendo: return "nintendo";
+        case wb::InputFamily::Gamepad: return "gamepad";
+    }
+    return "unknown";
+}
+
+unsigned long long totalIndices(const wb::DrawList& dl) {
+    unsigned long long n = 0;
+    for (const wb::DrawCmd& c : dl.commands) n += c.indexCount;
+    return n;
+}
+
 int runSmoke(const Flags& flags) {
     wb::App app{"WidgetBox smoke", {480, 800}};
 
@@ -393,6 +426,18 @@ int runSmoke(const Flags& flags) {
     auto& skinBox = title.add<wb::Checkbox>("", true);
     skinBox.setTheme(skinTheme.theme);
     skinBox.layout().crossAlign = wb::Align::Center;
+    // The game input probes (3e): a touch layer over the page, so the page's layout is unchanged.
+    auto& touchLayer = app.window().root().add<wb::TouchControls>();
+    touchLayer.layout().anchors = {0, 0, 1, 1};
+    touchLayer.setAlwaysVisible(true);
+    auto& probeStick = touchLayer.add<wb::VirtualStick>();
+    probeStick.setRadius(8);
+    probeStick.layout().anchors = {1, 1, 1, 1};
+    probeStick.layout().offsets = {-24, -24, -8, -8};
+    auto& probePrompt = touchLayer.add<wb::ButtonPrompt>(wb::GamepadButton::A);
+    probePrompt.setFamily(wb::InputFamily::Xbox);
+    probePrompt.layout().anchors = {0, 1, 0, 1};
+    probePrompt.layout().offsets = {8, -40, 40, -8};
     // The dock space, the button, the list and the probe share the spare height 1:2:1:2, so the
     // scripts' tap at 35% of the screen hits the button, their swipe between 55% and 45% the list
     // (it starts there), and their tap at 80% the probe.
@@ -500,6 +545,10 @@ int runSmoke(const Flags& flags) {
     std::optional<std::uint64_t> codeColouredAt;
     bool loggedCode = false;
     std::string lastGeometry, lastDock;
+    bool loggedFamily = false, probedPrompt = false;
+    int stickStage = 0;  // 0 not yet, 1 injected (waiting a frame), 2 done
+    std::uint64_t stickInjectedAt = 0;
+    constexpr std::uint64_t kStickPointer = 9001;
     // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
     std::optional<ScreenOffset> screenAt;
     while (app.iterate(true)) {
@@ -511,6 +560,46 @@ int runSmoke(const Flags& flags) {
         if (frames >= 10 && !loggedFrame10) {
             loggedFrame10 = true;
             WB_SMOKE_LOG("frames=10");
+        }
+        // The family before any injected touch (that Down switches to Touch).
+        if (frames >= 1 && !loggedFamily) {
+            loggedFamily = true;
+            WB_SMOKE_LOG("input-family=%s", familyName(app.context().inputFamily()));
+        }
+        if (loggedFamily && stickStage == 0 && frames >= 4 && !probeStick.bounds().empty()) {
+            const wb::Rect sb = probeStick.bounds();
+            const wb::Vec2 c = probeStick.mapToWindow({sb.x + sb.w / 2, sb.y + sb.h / 2});
+            const wb::WindowId wid = app.window().id();
+            wb::PointerEvent down{wb::PointerAction::Down, wb::PointerType::Touch, c, 0, kStickPointer};
+            wb::PointerEvent move{wb::PointerAction::Move, wb::PointerType::Touch, {c.x + 6, c.y}, 0, kStickPointer};
+            app.context().queueEvent(wid, down);
+            app.context().queueEvent(wid, move);
+            stickStage = 1;
+            stickInjectedAt = frames;
+        } else if (stickStage == 1 && frames > stickInjectedAt) {
+            stickStage = 2;
+            const wb::Vec2 v = probeStick.value();
+            if (v.x > 0.5f && probeStick.active()) {
+                WB_SMOKE_LOG("touch-stick ok value=%.2f,%.2f", static_cast<double>(v.x), static_cast<double>(v.y));
+            } else {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE touch-stick fail value=%.2f,%.2f active=%d",
+                             static_cast<double>(v.x), static_cast<double>(v.y), probeStick.active() ? 1 : 0);
+            }
+            wb::PointerEvent up{wb::PointerAction::Up, wb::PointerType::Touch, {}, 0, kStickPointer};
+            app.context().queueEvent(app.window().id(), up);
+        }
+        if (!probedPrompt && frames >= 3 && !probePrompt.bounds().empty()) {
+            probedPrompt = true;
+            wb::Window& w = app.window();
+            const unsigned long long shown = totalIndices(app.context().paintWindow(w));
+            probePrompt.setVisible(false, wb::Transition::Immediate);
+            const unsigned long long hidden = totalIndices(app.context().paintWindow(w));
+            probePrompt.setVisible(true, wb::Transition::Immediate);
+            if (shown > hidden) {
+                WB_SMOKE_LOG("prompt ok");
+            } else {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE prompt fail shown=%llu hidden=%llu", shown, hidden);
+            }
         }
         if (!textEditLaidOutAt && !textEdit.bounds().empty() && textEdit.rectAt({0, 0}))
             textEditLaidOutAt = frames;

@@ -145,7 +145,10 @@ if(JOB STREQUAL "android")
   wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}/ndk" -G Ninja
     "-DCMAKE_TOOLCHAIN_FILE=${_toolchain}" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
     -DANDROID_STL=c++_static -DWIDGETBOX_BUILD_TESTS=OFF -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON
-    -DWIDGETBOX_INSTALL=OFF)
+    -DWIDGETBOX_INSTALL=OFF
+    # CMake 4.5 finds the host's libstdc++.modules.json for the NDK compiler and scans std.cc;
+    # the library uses no C++ modules.
+    -DCMAKE_CXX_SCAN_FOR_MODULES=OFF)
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}/ndk")
 
   # 2. Gradle's CMake is the one running this script (wb.cmakeVersion below must match it).

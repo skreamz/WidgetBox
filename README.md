@@ -566,6 +566,22 @@ Release notes (source changes for code written against Layer 3c):
 - `Context` gained the texture names (`setTextureResolver`, `textureName`, `resolveTextureName`, `refreshTextureNames`, `refreshTextureName`, `lookupTexture`, `textureNameText`, `textureNameUnresolved`), `largestWindowScale` and `windowScalesChanged`; `Window` gained `paintCount`. `ThemeParseOptions` gained `resolveTextureName` and `imageScale`, `ThemeParseResult` `scaleDependent` and `ResolvedImage` `density`. A ThemeFile now rasterises SVG images at the largest window scale (it was 1 pixel per layout unit) and reloads when that scale changes; SVGs that a host `ThemeFileOptions::imageLoader` decodes are not rasterised at the window's scale (they come back at density 1).
 - **Layer caches:** `detail::TextureGenerations` and `detail::layerTextureKeys` replace the single texture generation; `LayerCacheState::generation` became `textures`, and `planEffects` takes the layers' texture keys. Both renderers gained `Stats::samplersCreated`; the Vulkan renderer allocates a second (nearest) descriptor set per texture and external binding.
 
+### Layer 3e: game navigation and input
+
+WidgetBox is now usable with a gamepad, a D-pad and a touch screen as well as a keyboard and mouse. The [game input guide](docs/guides/game-input.md) covers it all.
+
+- **Gamepad events**: axes (`GamepadAxisEvent`), device add and remove with a type (Xbox, PlayStation, Nintendo, generic), more buttons, repeat flags, and a virtual pad for touch controls. `GamepadButton` names are positions: activate is A (south) and back is B (east) in every family.
+- **Input families** (`Context::inputFamily()`): keyboard and mouse, touch, and one per pad type, switched by the last input used; mobile apps start in Touch.
+- **Stick and D-pad navigation**: the left stick drives focus with hysteresis and repeat (`setNavRepeat`), with focus neighbours, blocks, focus groups (wrap, stop, memory) and `enterFocus()`.
+- **Bindings and tabs**: gamepad buttons on commands and `bindButton`; shoulders switch `TabView` pages.
+- **`ScreenStack`**: push and pop screens with a back rule (B, Escape, Back) and fade or slide transitions.
+- **`ButtonPrompt`**: the right glyph for the current family (built in, or from `@prompts` in a theme file).
+- **Presets and overscan** (`wb::presets::tv()`, `handheld()`, `phone()`): scale, font scale, minimum target size, overscan and `Window::safeRect()`.
+- **Touch controls**: `VirtualStick`, `TouchButton` and `TouchControls`.
+- **Allocation-free in a steady frame**: polling, repeats, held focus moves, a dragged stick and prompt painting.
+
+The `widgetbox_game_menu` example (`examples/game_menu`) is a game menu with a screen stack, tabs, prompts and a touch layer, run with a keyboard, a pad or a touch screen.
+
 ## Theming
 
 Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:

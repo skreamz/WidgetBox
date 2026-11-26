@@ -273,7 +273,16 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 
 `widgetbox::code` builds and runs on Android and iOS: the lexers, the highlighter, the editing plug-ins, host language services with their completion list, hover card and signature hint, and the embedded JetBrains Mono. The smoke app highlights a line of Lua (`code-ready`). The **LSP client is not built** there: phones cannot launch language servers, so `WIDGETBOX_CODE_LSP` is forced OFF (configure prints `WidgetBox: WIDGETBOX_CODE_LSP forced OFF`), `WB_CODE_HAS_LSP` is 0, and including `widgetbox/code/lsp_client.hpp` or `lsp_servers.hpp` is an `#error` naming the option. Guard LSP code with `#if WB_CODE_HAS_LSP`; `<widgetbox/code.hpp>` already does. JSON (`json.hpp`) and file URIs (`uri.hpp`) are still built, and `App::processLauncher()` exists but its `supported()` is false and `start` fails with a message. A phone app gets completion and diagnostics from a host service instead ([code module guide](code.md), sections 6 and 13).
 
-## 12. What Layer 4 adds
+## 12. Touch controls, presets and the Touch family
+
+Layer 3e adds what a touch game needs on top of the phone basics (the [game input guide](game-input.md) has the details):
+
+- **The Touch start family.** `wb::App` calls `setInputFamily(InputFamily::Touch)` on mobile, so button prompts and `TouchControls` start in their touch look. A real gamepad button or a hardware key switches the family; a touch Down switches back.
+- **Touch controls** (`<widgetbox/touch_controls.hpp>`): `VirtualStick` (Floating or Fixed, dead zone, optionally driving the virtual pad's left or right stick so it moves focus), `TouchButton` (several at once, hold and repeat, optionally a virtual gamepad button) and `TouchControls`, a canvas that places them by anchors inside `Window::safeRect()` and shows only in the Touch family.
+- **Presets.** `ctx.setScalePreset(wb::presets::phone())` gives 48-unit minimum targets and an 8-unit safe margin; `handheld()` and `tv()` (with overscan) are there too. `Window::safeRect()` is the platform safe area plus overscan and margin, even when `setRespectSafeArea(false)` is set.
+- **The smoke probes.** The smoke app logs `input-family=touch` on Android, injects a touch drag on a `VirtualStick` (`touch-stick ok value=<x>,<y>`) and checks a `ButtonPrompt`'s glyph is in the draw data (`prompt ok`); `android_smoke.sh` requires all three.
+
+## 13. What Layer 4 adds
 
 Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 
