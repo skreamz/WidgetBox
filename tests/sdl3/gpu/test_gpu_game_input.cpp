@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <vector>
 
+#include <SDL3/SDL_stdinc.h>
+
 #include "game_input_window.hpp"
 #include "gpu_support.hpp"
 #include "widgetbox/effects.hpp"
@@ -98,7 +100,7 @@ TEST_CASE("prompt glyphs and touch controls match the plain drawing at 1x, 1.5x,
     const wb::sdl3::Renderer::Stats after = f.renderer->stats();
     CHECK(after.layerPasses + after.layerCacheHits == before.layerPasses + before.layerCacheHits + 1);
     const Diff d = diff(plain, layered);
-    if (const char* m = std::getenv("WB_PARITY_MEASURE"); m != nullptr && *m != '\0' && *m != '0')
+    if (const char* m = SDL_getenv("WB_PARITY_MEASURE"); m != nullptr && *m != '\0' && *m != '0')
       MESSAGE("measure: game-input-identity | SDL3 " << scale << "x | " << d.max);
     CHECK_MESSAGE(d.max <= kTolerance, "max difference " << d.max << " at " << d.at % static_cast<std::size_t>(pw)
                                                          << ", " << d.at / static_cast<std::size_t>(pw));
