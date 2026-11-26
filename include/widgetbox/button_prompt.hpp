@@ -81,8 +81,9 @@ private:
     ScopedConnection familyConn_, changedConn_, removedConn_;
     Size lastSize_{};      // what the latest measure returned
     float iconW_ = 0;      // the icon's width in that measure
-    mutable std::string keyText_;  // the keycap's text, for keyTextApple_
+    mutable std::string keyText_;  // the keycap's text, for keyTextFor_ and keyTextApple_
     mutable int keyTextApple_ = -1;
+    mutable Shortcut keyTextFor_;  // the shortcut keyText_ was built from
 };
 
 }  // namespace wb

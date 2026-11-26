@@ -65,7 +65,6 @@ ButtonPrompt& ButtonPrompt::setButton(std::optional<GamepadButton> b) {
 ButtonPrompt& ButtonPrompt::setKey(std::optional<Shortcut> k) {
     if (key_ == k) return *this;
     key_ = k;
-    keyTextApple_ = -1;
     refresh();
     return *this;
 }
@@ -152,9 +151,10 @@ ButtonPrompt::Shown ButtonPrompt::resolve() const {
     }
     if (s.kind == Shown::Kind::Keycap) {
         const bool apple = context() && context()->appleModifiers();
-        if (keyTextApple_ != static_cast<int>(apple)) {
+        if (keyTextApple_ != static_cast<int>(apple) || keyTextFor_ != *key_) {
             keyText_ = key_->text(apple);
             keyTextApple_ = static_cast<int>(apple);
+            keyTextFor_ = *key_;
         }
     }
     return s;

@@ -312,3 +312,17 @@ TEST_CASE("a prompt is crisp: glyph edges are vector at 1x, 1.5x, 2x and 3x") {
         if (c.indexCount > 0 && c.texture != wb::TextureId::Invalid)
             CHECK((c.effect == wb::Effect::SdfText || c.effect == wb::Effect::Textured));
 }
+
+TEST_CASE("a Command prompt's keycap follows the command's shortcut") {
+    Fixture f;
+    f.ctx.setAppleModifiers(false);
+    wb::Command& cmd = f.ctx.commands().add("save", "", wb::Shortcut::parse("S"));
+    auto& p = f.prompt(cmd);
+    f.ctx.update(0);
+    CHECK(p.accessibleName() == "S");
+    const float w0 = p.bounds().w;
+    cmd.setShortcut(wb::Shortcut::parse("Ctrl+Shift+S"));
+    f.ctx.update(0);
+    CHECK(p.accessibleName() == "Ctrl+Shift+S");
+    CHECK(p.bounds().w > w0);
+}
