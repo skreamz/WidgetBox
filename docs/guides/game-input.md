@@ -2,7 +2,7 @@
 
 Layer 3e makes WidgetBox usable with a gamepad, a TV remote-style D-pad and a touch screen, as well as a keyboard and mouse. This guide covers the events a custom host feeds in, input families, stick navigation, focus neighbours and groups, bindings, tabs, the screen stack, button prompts, scaling presets, touch controls and the performance budget. The runnable `widgetbox_game_menu` example (`examples/game_menu`) uses most of it.
 
-Everything here is opt-in. With no preset, no focus group, no neighbour and no screen stack, layout, painting and input behave exactly as before.
+Everything here is opt-in. With no preset, no focus group, no neighbour and no screen stack, layout and painting are unchanged. Input changed in a few ways a custom host can notice (section 1, "What changed for existing hosts"); the input family is tracked on every event.
 
 ## 1. The event API for custom hosts
 
@@ -14,6 +14,12 @@ Everything here is opt-in. With no preset, no focus group, no neighbour and no s
 - **Triggers as buttons.** The Context synthesises `LeftTrigger` and `RightTrigger` button events from the trigger axes. A host with digital triggers queues those `GamepadEvent`s directly, and must not do both for one pad.
 - **Devices.** `Context::queueGamepadDevice(GamepadDeviceEvent{id, connected, type, name})` goes through the same queue, so a pad's "added" is routed before its first button. `GamepadType` is `Generic, Xbox, PlayStation, Nintendo`. An "added" for a known id updates its type and name; a "removed" for an unknown id is ignored. `Context::gamepads()` lists the connected pads (`GamepadInfo{id, type, name}`) in connection order, and `gamepadConnected` and `gamepadDisconnected` are emitted while routing. A removed pad first releases its held directions and triggers.
 - **The virtual pad.** Events with `kVirtualGamepadId` (-1) come from touch controls (section 10). They navigate, activate and trigger bindings like any pad, they never switch the input family and they are not in `gamepads()`.
+
+**What changed for existing hosts.**
+
+- **Same-update draining.** Events queued while routing are routed in the same `update()`, in up to 8 passes. So are events queued after the gamepad poll, which includes those queued by posted jobs and timers that ran earlier in that update. Before 3e they waited for the next update.
+- **Unconsumed D-pad and A reach bindings.** When the built-in navigation or activation did nothing (no move at a list's edge, nothing focused to activate), the D-pad direction or A goes on to the button bindings (`Command::setGamepadButton`, `bindButton`).
+- **A held D-pad direction is one hold.** A second `down` for a direction that is already held, without `repeat = true`, is treated as the same hold and ignored until its `up`. A host that signals its own repeats must send them with `repeat = true`; otherwise only the first press moves focus. A real press and a stick press of one direction also count as one hold (section 3).
 
 SDL3 maps `SDL_GetGamepadType` to the family (Xbox 360 and One to Xbox; PS3, PS4 and PS5 to PlayStation; Switch Pro and the Joy-Cons to Nintendo; the rest to Generic) with `wb::sdl3::gamepadTypeFromSdl`. Paddles stay dropped.
 
@@ -30,7 +36,7 @@ What switches the family, checked as each event is routed:
 | a touch or pen pointer Down | `Touch` |
 | a mouse button Down, a wheel scroll, mouse moves adding up to **8 layout units** since the family last left `KeyboardMouse`, a key down (not a repeat) | `KeyboardMouse` |
 
-Exceptions: `Key::Back` never switches; text input and composition events never switch; while the family is `Touch` and a text-input widget is focused, key events do not switch (they come from the soft keyboard); `kVirtualGamepadId` never switches; disconnecting the active pad does not switch (the game decides what to show).
+Exceptions: `Key::Back` never switches; `Key::Unknown` (headset and media buttons, OEM keys SDL maps to nothing) never switches; text input and composition events never switch; while the family is `Touch` and a text-input widget is focused, key events do not switch (they come from the soft keyboard); `kVirtualGamepadId` never switches; disconnecting the active pad does not switch (the game decides what to show).
 
 The starting family: `wb::App` starts mobile apps in `Touch`. `wb::sdl3::Platform` does not guess, and embedded hosts call `setInputFamily` themselves.
 
@@ -40,7 +46,7 @@ The left stick drives focus like a D-pad. `detail::GamepadState`, owned by the C
 
 - Only `LeftX` and `LeftY` are synthesised; the right stick never is. The dominant axis wins, so one direction is held at a time.
 - A direction **presses at 0.5 and releases below 0.35**, a hysteresis. Triggers use the same thresholds. A change of the dominant axis releases the old direction and presses the new one. Presses and releases become ordinary `GamepadEvent{DPad*}`s.
-- **Repeat.** Only the four D-pad directions repeat, real or synthesised, after **0.4 s** and then every **0.1 s**, as `GamepadEvent{..., repeat = true}`. `Context::setNavRepeat(delay, interval)` changes it: a delay of zero, negative or not finite turns repeat off, and the interval is at least 1/240 s. One update yields at most one repeat per held direction, so a long frame never bursts. A real and a synthesised press of one direction on one pad count as one hold.
+- **Repeat.** Only the four D-pad directions repeat, real or synthesised, after **0.4 s** and then every **0.1 s**, as `GamepadEvent{..., repeat = true}`. `Context::setNavRepeat(delay, interval)` changes it: a delay of zero, negative or not finite turns repeat off, and the interval is at least 1/240 s (a NaN or infinite interval counts as 1/240 s, as for `TouchButton::setRepeat`). One update yields at most one repeat per held direction, so a long frame never bursts. A real and a synthesised press of one direction on one pad count as one hold. Repeats go to the window the pad's last event went to; when that window is destroyed, every pad's held directions and triggers for it are dropped silently (no repeat or release reaches another window), and the pad's next event starts afresh.
 - Built-in handlers that act on a press (A activates; B dismisses, rejects or cancels) ignore repeats. The D-pad consumers (`Slider`, `ScrollArea`, `Dropdown`, `Menu`, `GridView`) take them.
 - Timing comes from `Context::time()`, so tests drive it with `update(dt)`. No timers are created for input.
 - Events synthesised during `update()`, and events queued while routing (the virtual pad), are routed in the same update: the queue drains up to 8 passes.
@@ -58,6 +64,7 @@ column.setFocusGroup(wb::FocusGroup{.vertical = wb::FocusWrap::Wrap});
 - `FocusGroup{horizontal, vertical, remember}`. Each axis is `Escape` (default: the move leaves the group), `Stop` (consumed, focus stays) or `Wrap` (the move goes to the far side). `remember` (default true) makes the group remember its last focused descendant.
 - `Widget::enterFocus()` focuses the widget if it is eligible, else a remembering group's eligible remembered descendant, else the first descendant Tab would stop at. It returns whether focus moved here or inside, and shows no focus ring by itself.
 - **Order of a move.** The focused widget's neighbour for the direction (a block consumes; an eligible target, or one whose `enterFocus()` succeeds, wins; an ineligible target is ignored). Then the candidates of the innermost group (the whole window with none), with the usual cone and score; a winner inside a nested remembering group is redirected through that group's memory **only when it has an eligible remembered widget**: with none, the nearest widget in the pressed direction keeps the focus, as games do. With no winner, the group's own neighbour, then its wrap for that axis (`Escape` repeats the search one group out). With no group left the move is not consumed.
+- A neighbour that is an ancestor container of the focused widget acts as a block: its `enterFocus()` finds focus already inside and focuses the same widget again, so the move is consumed and focus stays put.
 - Eligible means drawn, enabled, focusable, in the same window and inside the modal region. Tab and Shift+Tab ignore groups and neighbours.
 - **Lifetime.** Neighbours and the group memory are not owned. A neighbour is cleared when its target dies. Since Layer 3e's performance work the memory is an intrusive list that `~Widget` clears, not a watched `destroyed` connection (a connection per focus change would allocate), so it never dangles and a dead widget is never focused. A widget with none of these settings pays one pointer.
 
@@ -92,7 +99,8 @@ stack.pop();  stack.popTo(menu);   // pop returns false at depth 1
 - A pushed screen without a group gets a remembering `FocusGroup`, so it returns focus to where it was. Push and pop focus the new top through `enterFocus()`.
 - **Back.** With `setBackPops(true)` (default) and a depth above 1, the stack consumes a bubbled back input and pops. Back inputs are a gamepad B down (not a repeat), Escape (no modifiers, not a repeat) and `Key::Back`. At depth 1 it does not consume. Popups, dialogs and drags take back first.
 - A top screen with nothing focusable makes the stack itself focusable (it skips Tab) so back still reaches it. Such a stack draws **no focus ring**: the built-in themes give `ScreenStack` a zero-width ring, and your theme can set one.
-- `setTransition(ScreenTransition{kind, seconds, ease})` with `Kind::Theme` (the screens' own appear and disappear triggers only), `Fade` or `Slide` (the incoming screen from the right, mirrored on pop). They animate transform and opacity only, so nothing relayouts. The exiting screen takes no input and is hidden when its animation ends. A push or pop during a transition finishes the running one.
+- When focus leaves the stack for nowhere (the top's focused widget is hidden, disabled or removed, or `Window::clearFocus()` runs), the next layout focuses the top again (`enterFocus()`), else the stack, so back keeps popping instead of reaching `Window::backRequested`.
+- `setTransition(ScreenTransition{kind, seconds, ease})` with `Kind::Theme` (the screens' own appear and disappear triggers only), `Fade` or `Slide` (the incoming screen from the right, mirrored on pop). They animate transform and opacity only, so nothing relayouts. The exiting screen takes no input (a press held on it when the pop started is dropped, so it never clicks) and is hidden when its animation ends. A push or pop during a transition finishes the running one.
 - Signals `pushed` and `popped` (`popped` fires before a created screen is destroyed). Screens are tracked through `childDetached`.
 
 ## 8. Button prompts
@@ -144,7 +152,7 @@ Families: `keyboard`, `touch`, `xbox`, `playstation`, `nintendo`, `gamepad`. Con
 
 Values are sanitised (scale to [0.25, 8], fontScale [0.5, 4], minTargetSize [0, 256], overscan [0, 0.2]; non-finite values reset; negative margins become 0). `userScale()` is the host's `setUserScale` times the preset's `scale`. A change relayouts once and re-resolves styles without animating; `scalePresetChanged` is emitted.
 
-With `minTargetSize > 0` every focusable widget measures at least that size on both axes, and `ItemView` rows and `TabBar` tabs at least that tall.
+With `minTargetSize > 0` every focusable widget measures at least that size on both axes, and `ItemView` rows and `TabBar` tabs at least that tall. A widget with both preferred sizes set (`layout().preferred` width and height) is not measured, so it keeps the explicit size and the floor does not apply to it.
 
 **Overscan and the safe rect.** Each edge of `Window::contentRect()` is inset by `max(platform safe inset, overscan x window dimension) + safeMargin`. `setRespectSafeArea(false)` turns it all off. `Window::safeRect()` returns the same rect even then, for HUD anchors; `safeInsets()` stays the raw platform value.
 
