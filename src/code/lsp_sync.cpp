@@ -55,6 +55,9 @@ struct DocumentSync::Entry {
     std::deque<std::pair<std::int64_t, std::uint64_t>> versions;  // version -> revision, oldest first
     std::deque<Logged> log;  // consecutive revisions, at most kMaxRevisionLag
     ColumnCache cache;
+    // The last diagnostics delivered for the bound document, for an editor that joins later.
+    std::vector<Diagnostic> published;
+    std::uint64_t publishedRevision = 0;
     ScopedConnection adjustingConn, changedConn, resetConn;
 };
 
@@ -105,6 +108,8 @@ void DocumentSync::bind(Entry& e, const std::shared_ptr<const DocumentInfo>& doc
     e.versions.clear();
     e.log.clear();
     e.cache.valid = false;
+    e.published.clear();
+    e.publishedRevision = 0;
     e.adjustingConn = e.doc->adjusting.connect([this, &e](const TextChange& c) { onAdjusting(e, c); });
     e.changedConn = e.doc->changed.connect([this, &e](const TextChange& c) { onChanged(e, c); });
     e.resetConn = e.doc->reset.connect([this, &e] { onReset(e); });
@@ -120,6 +125,7 @@ void DocumentSync::open(const std::shared_ptr<const DocumentInfo>& doc, Diagnost
             rebind(*existing, doc);
         } else if (existing->docId == doc->document->id()) {
             existing->opens.push_back({doc, &sink});
+            if (!existing->published.empty()) replay(*existing, sink);
         } else {
             existing->waiting.push_back({doc, &sink});
         }
@@ -533,11 +539,30 @@ void DocumentSync::clearDiagnostics() {
 // Publishes through every sink open on the uri's bound document now. A sink's publish runs host
 // code (the editor's diagnosticsChanged), which may close documents or remove the client: each
 // sink is looked up again before its call, and the first exception is rethrown after the others.
+// An editor joining an entry whose document has diagnostics gets them from the next update
+// (not inside open(): that is the editor's addService), while the document is still at their
+// revision: its own change log starts at its opening, so it could not map older ones forward.
+// After an edit the server's next publish reaches every open.
+void DocumentSync::replay(Entry& e, DiagnosticSink& sink) {
+    ctx_.post([this, alive = std::weak_ptr<bool>(alive_), uri = e.uri, docId = e.docId, s = &sink] {
+        if (alive.expired()) return;
+        Entry* x = find(uri);
+        if (!x || x->docId != docId || x->published.empty()) return;
+        if (x->publishedRevision != x->doc->revision()) return;
+        if (std::none_of(x->opens.begin(), x->opens.end(), [s](const Entry::Open& o) { return o.sink == s; }))
+            return;  // closed again first
+        s->publish(x->published, x->publishedRevision);
+    });
+}
+
 void DocumentSync::deliver(const std::string& uri, std::uint64_t docId, const std::vector<Diagnostic>& ds,
                            std::uint64_t revision) {
     std::vector<DiagnosticSink*> sinks;
-    if (const auto it = entries_.find(uri); it != entries_.end())
+    if (const auto it = entries_.find(uri); it != entries_.end() && it->second->docId == docId) {
+        it->second->published = ds;
+        it->second->publishedRevision = revision;
         for (const Entry::Open& o : it->second->opens) sinks.push_back(o.sink);
+    }
     const std::weak_ptr<bool> alive = alive_;
     std::exception_ptr error;
     for (DiagnosticSink* sink : sinks) {

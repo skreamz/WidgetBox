@@ -732,6 +732,27 @@ TEST_CASE("versions strictly increase across undo, redo and setText") {
     for (std::size_t i = 1; i < versions.size(); ++i) CHECK(versions[i] > versions[i - 1]);
 }
 
+TEST_CASE("an editor that joins an open document gets the diagnostics it already has") {
+    Sync s("bad\n");
+    REQUIRE(s.running());
+    REQUIRE(pumpUntil(s.ctx, [&] { return hasWarningOn(*s.editor, s.te, range(0, 0, 0, 3)); }));
+    const std::size_t opens = s.count("textDocument/didOpen");
+    auto second = s.view(s.te.sharedDocument());
+    REQUIRE(pumpUntil(s.ctx, [&] { return hasWarningOn(*second.editor, *second.te, range(0, 0, 0, 3)); }));
+    CHECK(hasWarningOn(*s.editor, s.te, range(0, 0, 0, 3)));
+    CHECK(s.count("textDocument/didOpen") == opens);  // from the client, not a second didOpen
+    // One that joins and goes before the next update is not published to.
+    {
+        auto& te3 = s.column.add<wb::TextEdit>();
+        te3.setDocument(s.te.sharedDocument());
+        auto third = std::make_unique<CodeEditor>(te3, CodeOptions{.uri = s.uri, .languageId = "lua"});
+        third->addService(s.client);
+        third.reset();
+    }
+    s.ctx.update(0);
+    CHECK(hasWarningOn(*second.editor, *second.te, range(0, 0, 0, 3)));
+}
+
 TEST_CASE("a client that stops or fails clears its squiggles") {
     SUBCASE("Stopped") {
         Sync s("bad\n");

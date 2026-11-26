@@ -107,6 +107,7 @@ private:
     void flushAll();
     void deliver(const std::string& uri, std::uint64_t docId, const std::vector<Diagnostic>& ds,
                  std::uint64_t revision);
+    void replay(Entry& e, DiagnosticSink& sink);
 
     Context& ctx_;
     RpcConnection* conn_ = nullptr;
