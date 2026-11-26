@@ -513,6 +513,9 @@ private:
     // D-pad's moves allocate nothing once it has grown (detail::NavScratch leases it; a nested
     // navigation from a focus handler finds it leased and uses a list of its own).
     std::vector<Widget*> navScratch_;
+    // The binding chain routeShortcut and routeButton reuse (leased the same way), so a held
+    // D-pad at the end of a list, whose repeats fall through to the bindings, allocates nothing.
+    std::vector<const Widget*> bindingScratch_;
     // focused_'s ancestors already got focusWithinChanged(false) (a removal detaching the
     // subtree that holds focus); the next focusWithinMoved skips the old chain.
     bool focusWithinGone_ = false;

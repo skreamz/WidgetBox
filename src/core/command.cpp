@@ -407,6 +407,7 @@ bool CommandRegistry::routeWith(const Window& win, std::span<const Widget* const
         int pass;   // 0 Normal, 1 Fallback
         std::size_t level;  // chain index, then window, then application
     };
+    // Empty until an entry matches, so an input no binding wants allocates nothing.
     std::vector<Candidate> found;
     for (const auto& e : entries_) {
         if (e->dead || !matches(*e)) continue;

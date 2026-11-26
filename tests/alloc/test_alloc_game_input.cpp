@@ -81,6 +81,32 @@ TEST_CASE("a steady frame with a held D-pad repeat allocates nothing") {
     CHECK(counter.moves - movesBefore >= kFrames - 1);  // focus moved on every repeat
 }
 
+TEST_CASE("a steady frame with a held D-pad repeat at the end of a list allocates nothing") {
+    // A plain, non-wrapping column with focus on its last button: every repeat finds no move,
+    // so it falls through to the button bindings (none match), which must allocate nothing.
+    wb::Context ctx;
+    ctx.setNavRepeat(0.1, 1.0 / 60);
+    auto& win = ctx.createWindow({.size{400, 600}});
+    auto& outer = win.root().add<wb::Column>();
+    auto& col = outer.add<wb::Column>();
+    std::array<wb::Button*, 4> buttons{};
+    for (auto*& b : buttons) b = &col.add<wb::Button>("Item");
+    ctx.update(0);
+    buttons.back()->focus();
+    REQUIRE(buttons.back()->hasFocus());
+    ctx.queueEvent(win.id(), wb::GamepadEvent{wb::GamepadButton::DPadDown, true, 0});
+    auto step = [&] {
+        ctx.update(1.0 / 60);
+        return ctx.paintWindow(win).vertices.size();
+    };
+    for (int i = 0; i < kFrames; ++i) step();
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < kFrames; ++i) step();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(buttons.back()->hasFocus());  // the walk stopped at the end
+}
+
 TEST_CASE("a steady frame dragging a virtual stick with a virtual pad allocates nothing") {
     wb::Context ctx;
     ctx.setNavRepeat(0.1, 1.0 / 30);

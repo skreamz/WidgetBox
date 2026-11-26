@@ -23,20 +23,24 @@ namespace {
 // See detail::routedKey. Per thread: Contexts on different threads route keys independently.
 thread_local const KeyEvent* gRoutedKey = nullptr;
 
-// Leases a window's navigation list (Window::navScratch_) for one navigation: `list` holds it,
-// cleared, and goes back when the lease ends, so its capacity is reused. A navigation nested in
-// a focus handler finds the member empty (moved out) and grows a list of its own, which goes
-// back only if it is the larger.
-struct NavScratch {
-    std::vector<Widget*>& home;
-    std::vector<Widget*> list;
-    explicit NavScratch(std::vector<Widget*>& h) : home(h), list(std::move(h)) { list.clear(); }
-    NavScratch(const NavScratch&) = delete;
-    NavScratch& operator=(const NavScratch&) = delete;
-    ~NavScratch() {
+// Leases one of a window's reused lists (Window::navScratch_ for a navigation, bindingScratch_
+// for a binding chain): `list` holds it, cleared, and goes back when the lease ends, so its
+// capacity is reused. A use nested in a handler (a navigation from a focus handler, a binding
+// routed from a command) finds the member empty (moved out) and grows a list of its own, which
+// goes back only if it is the larger.
+template <class T>
+struct ScratchLease {
+    std::vector<T>& home;
+    std::vector<T> list;
+    explicit ScratchLease(std::vector<T>& h) : home(h), list(std::move(h)) { list.clear(); }
+    ScratchLease(const ScratchLease&) = delete;
+    ScratchLease& operator=(const ScratchLease&) = delete;
+    ~ScratchLease() {
         if (list.capacity() >= home.capacity()) home = std::move(list);
     }
 };
+using NavScratch = ScratchLease<Widget*>;
+using ChainScratch = ScratchLease<const Widget*>;
 
 bool effectivelyVisible(const Widget* w) {
     for (; w; w = w->parent())
@@ -562,7 +566,8 @@ bool Window::bindingChain(std::vector<const Widget*>& chain) const {
 }
 
 bool Window::routeShortcut(const KeyEvent& k) {
-    std::vector<const Widget*> chain;
+    ChainScratch scratch(bindingScratch_);
+    std::vector<const Widget*>& chain = scratch.list;
     if (!bindingChain(chain)) return false;
     const bool textInput = focused_ && focused_->acceptsTextInput();
     // While a modal is set, window and application bindings are skipped.
@@ -570,7 +575,8 @@ bool Window::routeShortcut(const KeyEvent& k) {
 }
 
 bool Window::routeButton(const GamepadEvent& g) {
-    std::vector<const Widget*> chain;
+    ChainScratch scratch(bindingScratch_);
+    std::vector<const Widget*>& chain = scratch.list;
     if (!bindingChain(chain)) return false;
     return ctx_->commands().routeButton(*this, chain, g, !modals_.empty());
 }
