@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "focus_nav.hpp"
 #include "menu_detail.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
@@ -54,6 +55,8 @@ void Window::setFocus(Widget* w) {
     if (old) old->focusChanged(false);
     if (w) w->focusChanged(true);
     focusWithinMoved(old, w);
+    // Focus groups' memory: no user code (the watch on w's destroyed may allocate).
+    if (w) rememberFocus(*w);
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.
@@ -288,7 +291,10 @@ void Window::focusAndReveal(Widget* w) {
 }
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
+// The order (Decisions "Navigation"): the focused widget's neighbour; then, from its innermost
+// focus group outwards, the group's search, its neighbour and its wrap rule for the axis.
 bool Window::navigateSpatial(Vec2 dir) {
+    Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
     std::vector<Widget*> list = focusOrder();
     if (list.empty()) return false;
     if (!focused_) {
@@ -297,23 +303,27 @@ bool Window::navigateSpatial(Vec2 dir) {
     }
     // Where each widget is drawn (render transforms included), so focus moves the way the
     // player sees; a widget whose transform chain draws nothing is not a candidate.
-    const Vec2 from = focused_->mapRectToWindow(focused_->bounds()).center();
-    Widget* best = nullptr;
-    float bestScore = 0;
-    for (Widget* c : list) {
-        if (c == focused_) continue;
-        if (!c->drawn()) continue;
-        Vec2 to = c->mapRectToWindow(c->bounds()).center();
-        float dx = to.x - from.x, dy = to.y - from.y;
-        float primary = dx * dir.x + dy * dir.y;
-        float perp = std::abs(dx * dir.y - dy * dir.x);
-        if (!(primary > 0) || perp > primary) continue;
-        float score = primary + 2 * perp;
-        if (!best || score < bestScore) { best = c; bestScore = score; }
+    std::erase_if(list, [](const Widget* c) { return !c->drawn(); });
+    Widget& from = *focused_;
+    const NavDirection d = detail::navDirectionOf(dir);
+    if (followNeighbor(from, d)) return true;
+    const bool horizontal = dir.x != 0;
+    for (Widget* g = detail::innermostFocusGroup(from.parent());; g = detail::innermostFocusGroup(g->parent())) {
+        if (Widget* best = detail::coneWinner(list, from, g, dir)) {
+            focusNavWinner(*best, g);
+            return true;
+        }
+        if (!g) return false;  // the window: nothing used the move
+        if (followNeighbor(*g, d)) return true;
+        const FocusGroup& rules = *g->focusGroup();
+        const FocusWrap wrap = horizontal ? rules.horizontal : rules.vertical;
+        if (wrap == FocusWrap::Stop) return true;
+        if (wrap == FocusWrap::Wrap) {
+            if (Widget* w = detail::wrapWinner(list, from, *g, dir)) focusNavWinner(*w, g);
+            return true;
+        }
+        // Escape: the next group out searches next.
     }
-    if (!best) return false;
-    focusAndReveal(best);
-    return true;
 }
 
 void Window::setFocusVisible(bool v) {

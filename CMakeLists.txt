@@ -88,6 +88,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/effect_plan.cpp
   src/core/input.cpp
   src/core/focus.cpp
+  src/core/focus_nav.cpp
   src/core/gamepad_state.cpp
   src/core/popup.cpp
   src/core/dropdown.cpp

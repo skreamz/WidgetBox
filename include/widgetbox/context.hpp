@@ -379,7 +379,23 @@ private:
     bool navigateTab(bool backwards);
     // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
     void focusAndReveal(Widget* w);
+    // Arrows, the D-pad and the stick (direction is a unit axis vector): the focused widget's
+    // neighbour, then its focus groups' searches and edge rules, innermost first (focus_nav.cpp
+    // has the helpers). Returns false when nothing used the move.
     bool navigateSpatial(Vec2 direction);
+    // Focus neighbours, groups and memory (focus_nav.cpp).
+    // Whether w could take focus from navigation now: in this window, drawn, focusable, enabled,
+    // visible, not dying or awaiting removal, and in the modal region.
+    bool navEligible(const Widget& w) const;
+    // from's neighbour (or block) for d: true when it consumed the move (blocked, or focus went to
+    // the target or into it), false when there is none or it was ignored.
+    bool followNeighbor(Widget& from, NavDirection d);
+    // Focuses `to`, a navigation winner found while searching `group` (null: the window): through
+    // the outermost remembering group strictly inside `group` that holds `to` but not the focused
+    // widget, when there is one (Widget::enterFocus), else directly. Reveals what took focus.
+    void focusNavWinner(Widget& to, const Widget* group);
+    // Records w in each remembering focus group among its ancestors (setFocus).
+    void rememberFocus(Widget& w);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
     // The root's focusable widgets, then the overlay's.
     std::vector<Widget*> focusOrder() const;
