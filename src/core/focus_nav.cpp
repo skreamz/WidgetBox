@@ -192,21 +192,17 @@ bool Window::followNeighbor(Widget& from, NavDirection d) {
 }
 
 void Window::focusNavWinner(Widget& to, const Widget* group) {
-    // The outermost remembering group between `to` and `group` that focus is not already in.
-    Widget* enter = nullptr;
+    // Ruling R4: a D-pad move lands on the nearest widget in the pressed direction, unless it
+    // enters a remembering group (strictly inside `group`, focus not already in it) that holds an
+    // eligible remembered widget: then that widget. The outermost such group wins.
+    Widget* remembered = nullptr;
     for (Widget* x = to.parent_; x && x != group; x = x->parent_) {
-        const FocusGroup* g = x->focusGroup();
-        if (g && g->remember && !detail::within(focused_, *x)) enter = x;
+        const detail::FocusNav* nav = x->focusNav_.get();
+        if (!nav || !nav->group || !nav->group->remember || detail::within(focused_, *x)) continue;
+        Widget* m = nav->memory;
+        if (m && m != x && detail::within(m, *x) && navEligible(*m)) remembered = m;
     }
-    if (enter) {
-        Widget* const before = focused_;
-        if (enter->enterFocus()) {
-            if (focused_) focused_->scrollIntoView();
-            return;
-        }
-        if (focused_ != before) return;
-    }
-    focusAndReveal(&to);
+    focusAndReveal(remembered ? remembered : &to);
 }
 
 void Window::rememberFocus(Widget& w) {

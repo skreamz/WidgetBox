@@ -1,7 +1,9 @@
 // Focus neighbours, focus groups (Stop, Wrap, Escape) and focus memory (Layer 3e Task 4).
 #include <doctest/doctest.h>
 
+#include <functional>
 #include <string_view>
+#include <variant>
 
 #include "test_support.hpp"
 #include "widgetbox/command.hpp"
@@ -224,14 +226,14 @@ struct TwoColumns {
 TEST_CASE("entering a remembering group returns to its last focused widget") {
     TwoColumns f;
     f.l2.focus();
-    f.press(Key::Right); CHECK(f.r1.hasFocus());  // nothing remembered: the first Tab stop
-    f.press(Key::Down); CHECK(f.r2.hasFocus());
+    f.press(Key::Right); CHECK(f.r2.hasFocus());  // nothing remembered: the nearest (ruling R4)
     f.press(Key::Down); CHECK(f.r3.hasFocus());
     f.press(Key::Left); CHECK(f.l2.hasFocus());   // not l3, the spatial winner
-    f.press(Key::Right); CHECK(f.r3.hasFocus());
+    f.press(Key::Right); CHECK(f.r3.hasFocus());  // not r2
     f.press(Key::Up); CHECK(f.r2.hasFocus());
-    f.press(Key::Left); CHECK(f.l2.hasFocus());
-    f.press(Key::Right); CHECK(f.r2.hasFocus());
+    f.press(Key::Up); CHECK(f.r1.hasFocus());
+    f.press(Key::Left); CHECK(f.l2.hasFocus());   // not l1
+    f.press(Key::Right); CHECK(f.r1.hasFocus());
     // Memory never moves focus by itself.
     f.l1.focus();
     f.ctx.update(0);
@@ -251,15 +253,81 @@ TEST_CASE("remember false always enters at the spatial winner") {
 TEST_CASE("a remembered widget that was destroyed is forgotten and entering the group focuses its first") {
     TwoColumns f;
     f.l2.focus();
-    f.press(Key::Right); CHECK(f.r1.hasFocus());
-    f.press(Key::Down); f.press(Key::Down); CHECK(f.r3.hasFocus());
+    f.r3.focus();
     f.l2.remove(); f.ctx.update(0);
-    f.press(Key::Left); CHECK(f.l1.hasFocus());   // not l3, the spatial winner
-    // A hidden remembered widget is passed over too.
+    CHECK(f.left.enterFocus());
+    CHECK(f.l1.hasFocus());                        // the first Tab stop
     f.l3.focus(); f.r1.focus();
-    f.l3.setVisible(false); f.ctx.update(0);
+    f.l3.remove(); f.ctx.update(0);
+    f.press(Key::Left); CHECK(f.l1.hasFocus());    // navigation: the nearest, l3 forgotten
+    // A hidden remembered widget is passed over too.
+    auto& l4 = f.left.add<wb::Button>("l4");
+    f.ctx.update(0);
+    l4.focus(); f.r1.focus();
+    l4.setVisible(false); f.ctx.update(0);
     CHECK(f.left.enterFocus());
     CHECK(f.l1.hasFocus());
+}
+
+namespace {
+// A button that runs `onKey` from its key-down handler, inside the event's dispatch, so a
+// remove() there stays pending while the built-in navigation that follows runs.
+struct KeyHook : wb::Button {
+    std::function<void()> onKey;
+    using wb::Button::Button;
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* k = std::get_if<wb::KeyEvent>(&e); k && k->down && onKey) onKey();
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("a neighbour and a remembered widget that are pending removal are never focused") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 300}});
+    auto& g = w.root().add<wb::Grid>(); g.setColumns({1, 1});
+    auto& tl = g.add<KeyHook>("tl"); tl.layout().gridColumn = 0; tl.layout().gridRow = 0;
+    auto& tr = cell(g, "tr", 1, 0);
+    auto& bl = cell(g, "bl", 0, 1);
+    auto& br = g.add<KeyHook>("br"); br.layout().gridColumn = 1; br.layout().gridRow = 1;
+    tl.setFocusNeighbor(NavDirection::Right, &br);
+    ctx.update(0);
+    // The neighbour waits for removal while Right is navigated: ignored, the spatial guess wins.
+    bool pending = false;
+    tl.onKey = [&] {
+        br.remove();
+        pending = wb::TestAccess::removalPending(ctx, br);
+    };
+    tl.focus();
+    key(ctx, w, Key::Right);
+    CHECK(pending);
+    CHECK(tr.hasFocus());
+
+    // Memory: a remembering column whose remembered widget is removed from inside the dispatch.
+    wb::Context ctx2; auto& w2 = ctx2.createWindow({.size{400, 400}});
+    auto& row = w2.root().add<wb::Row>();
+    auto& left = row.add<wb::Column>();
+    auto& l1 = left.add<wb::Button>("l1"); auto& l2 = left.add<wb::Button>("l2"); auto& l3 = left.add<wb::Button>("l3");
+    auto& right = row.add<wb::Column>();
+    right.add<wb::Button>("r1"); auto& r2 = right.add<KeyHook>("r2"); right.add<wb::Button>("r3");
+    left.setFocusGroup(FocusGroup{});
+    ctx2.update(0);
+    l2.focus(); r2.focus();
+    r2.onKey = [&] { l2.remove(); };
+    key(ctx2, w2, Key::Left);
+    CHECK((l1.hasFocus() || l3.hasFocus()));       // never l2, now gone
+    CHECK(left.children().size() == 2);
+    // enterFocus from inside the dispatch: the pending memory is passed over.
+    l3.focus(); r2.focus();
+    bool entered = false;
+    r2.onKey = [&] {
+        l3.remove();
+        // Read before the built-in Down that follows moves focus on.
+        entered = left.enterFocus() && l1.hasFocus();
+    };
+    key(ctx2, w2, Key::Down);
+    CHECK(entered);
+    CHECK(left.children().size() == 1);
+    (void)bl;
 }
 
 TEST_CASE("a modal dialog confines neighbours and memory to its region") {

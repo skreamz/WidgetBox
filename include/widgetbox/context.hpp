@@ -390,9 +390,9 @@ private:
     // from's neighbour (or block) for d: true when it consumed the move (blocked, or focus went to
     // the target or into it), false when there is none or it was ignored.
     bool followNeighbor(Widget& from, NavDirection d);
-    // Focuses `to`, a navigation winner found while searching `group` (null: the window): through
-    // the outermost remembering group strictly inside `group` that holds `to` but not the focused
-    // widget, when there is one (Widget::enterFocus), else directly. Reveals what took focus.
+    // Focuses `to`, a navigation winner found while searching `group` (null: the window), or,
+    // when `to` lies in a remembering group strictly inside `group` that focus is not in and that
+    // holds an eligible remembered widget, that widget (the outermost such group's). Reveals it.
     void focusNavWinner(Widget& to, const Widget* group);
     // Records w in each remembering focus group among its ancestors (setFocus).
     void rememberFocus(Widget& w);
