@@ -365,6 +365,10 @@ private:
     // destroyed (a disabled popup stays on the stack, so it can still be dismissed), and, when
     // silent, the subtree's afterLayout entries.
     void onSubtreeUnavailable(Widget& w, bool silent = false);
+    // Drops every pointer capture held inside w's subtree (the rest of each gesture is ignored
+    // until its next Down; the widget gets captureDropped unless silent). Runs no user code.
+    // (onSubtreeUnavailable, and Widget::setInputExcluded(true).)
+    void dropCapturesIn(Widget& w, bool silent = false);
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);

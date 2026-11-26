@@ -257,6 +257,15 @@ void ScreenStack::childDetached(Widget& child) {
     invalidateLayout();
 }
 
+void ScreenStack::focusWithinChanged(bool inside) {
+    // Runs no user code. Focus left the stack's subtree (the top screen's focused widget hidden,
+    // disabled or removed, or clearFocus): when it went nowhere, afterLayout refocuses the top
+    // (or the stack itself), so back input keeps reaching the stack.
+    if (inside) return;
+    refocusPending_ = true;
+    requestAfterLayout();
+}
+
 void ScreenStack::afterLayout() {
     if (endPending_) finishTransition();
     if (!std::exchange(refocusPending_, false)) return;

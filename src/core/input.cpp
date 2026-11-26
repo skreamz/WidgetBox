@@ -450,14 +450,7 @@ void Window::refreshPressed(Widget& w) {
     w.setStateFlag(Pressed, pressed);
 }
 
-void Window::onSubtreeUnavailable(Widget& w, bool silent) {
-    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
-    // A tooltip source going away hides the tooltip and cancels its timer.
-    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
-    if (within(tooltipSource_, w)) hideTooltip();
-    if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
-    // Toasts that stop showing pause their timers (after the hover above, which resumes them).
-    if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
+void Window::dropCapturesIn(Widget& w, bool silent) {
     std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
     bool droppedCursor = false;
     for (auto& c : captures_) {
@@ -477,6 +470,17 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
     // A dropped mouse or pen capture hands the cursor back to the hover (or another capturer).
     if (droppedCursor) applyCursor();
+}
+
+void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
+    // A tooltip source going away hides the tooltip and cancels its timer.
+    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
+    if (within(tooltipSource_, w)) hideTooltip();
+    if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
+    // Toasts that stop showing pause their timers (after the hover above, which resumes them).
+    if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
+    dropCapturesIn(w, silent);
     // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
     // disabled open popup can still be dismissed.
     auto gone = [&](const Widget* p) {

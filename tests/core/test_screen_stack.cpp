@@ -287,6 +287,35 @@ TEST_CASE("a screen with nothing focusable still pops on B") {
     CHECK(main.items[1]->hasFocus());
 }
 
+TEST_CASE("focused widget hidden on the top screen, then Back pops") {
+    Fixture f;
+    auto& main = f.stack.push<Menu>(2);
+    f.ctx.update(0);
+    main.items[1]->focus();
+    auto& top = f.stack.push<Menu>(1);
+    f.ctx.update(0);
+    REQUIRE(top.items[0]->hasFocus());
+    int backs = 0;
+    f.win.backRequested.connect([&] { ++backs; });
+    top.items[0]->setVisible(false, wb::Transition::Immediate);  // focus goes nowhere
+    f.ctx.update(0);
+    CHECK(f.stack.hasFocus());  // the stack took it back: the top has nothing focusable left
+    key(f.ctx, f.win, Key::Back);
+    CHECK(f.stack.depth() == 1);
+    CHECK(backs == 0);
+    CHECK(main.items[1]->hasFocus());
+
+    // The same after clearFocus() with something focusable left on the top: it is refocused.
+    auto& next = f.stack.push<Menu>(2);
+    f.ctx.update(0);
+    f.win.clearFocus();
+    f.ctx.update(0);
+    CHECK(next.items[0]->hasFocus());
+    tap(f.ctx, f.win, GamepadButton::B);
+    CHECK(f.stack.depth() == 1);
+    CHECK(backs == 0);
+}
+
 TEST_CASE("a focused screen stack whose top has nothing focusable draws no focus ring") {
     // Ruling R10: the stack takes focus only so back input reaches it; the built-in themes give
     // ScreenStack no ring, so nothing outlines the whole screen.
@@ -309,19 +338,59 @@ TEST_CASE("a focused screen stack whose top has nothing focusable draws no focus
     };
     const std::size_t focusedVertices = f.ctx.paintWindow(f.win).vertices.size();
     CHECK(ringVertices() == 0);
+    // Painted before the next update: afterwards the stack takes focus back (back must reach it).
     f.win.clearFocus();
-    f.ctx.update(0);
+    REQUIRE_FALSE(f.stack.hasFocus());
     CHECK(f.ctx.paintWindow(f.win).vertices.size() == focusedVertices);  // focus adds nothing
+    f.ctx.update(0);
+    CHECK(f.stack.hasFocus());
 }
 
+namespace {
+
+// Layout passes that reach a container's own measure and arrange: a cached pass (the rect
+// unchanged, nothing stale) never gets here, so any count during an animation means something
+// invalidated the layout of the stack (or the row) on that frame.
+struct LayoutCounts {
+    int measures = 0, arranges = 0;
+    friend bool operator==(const LayoutCounts&, const LayoutCounts&) = default;
+};
+struct CountingStack : ScreenStack {
+    LayoutCounts counts;
+    wb::Size measure(wb::Size available) override {
+        ++counts.measures;
+        return ScreenStack::measure(available);
+    }
+    void arrange(wb::Rect r) override {
+        ++counts.arranges;
+        ScreenStack::arrange(r);
+    }
+};
+struct CountingRow : wb::Row {
+    LayoutCounts counts;
+    wb::Size measure(wb::Size available) override {
+        ++counts.measures;
+        return wb::Row::measure(available);
+    }
+    void arrange(wb::Rect r) override {
+        ++counts.arranges;
+        wb::Row::arrange(r);
+    }
+};
+
+}  // namespace
+
 TEST_CASE("Slide and Fade animate without relayout and hide the exiting screen at the end") {
+    // Section 8: a push or pop with an animated transition relayouts nothing per frame. The
+    // stack, its row and the incoming screen are counted directly (their own measure and
+    // arrange), so a layout invalidated on any mid-transition frame shows up.
     for (const auto kind : {ScreenTransition::Kind::Slide, ScreenTransition::Kind::Fade}) {
         CAPTURE(static_cast<int>(kind));
         wb::Context ctx;
         auto& win = ctx.createWindow({.size{300, 200}});
-        auto& row = win.root().add<wb::Row>();
+        auto& row = win.root().add<CountingRow>();
         auto& sibling = row.add<CountingLeaf>(wb::Size{50, 10});
-        auto& stack = row.add<ScreenStack>();
+        auto& stack = row.add<CountingStack>();
         stack.layout().stretch = 1;
         stack.setTransition({kind, 0.5f, wb::Ease::Linear});
         auto& bottom = stack.push<CountingLeaf>();
@@ -337,7 +406,10 @@ TEST_CASE("Slide and Fade animate without relayout and hide the exiting screen a
         a.reset();
 
         auto& b = stack.push<CountingLeaf>();
-        ctx.update(0.1f);
+        ctx.update(0.1f);  // the push's own layout pass (b is new) runs here
+        REQUIRE(b.arranges > 0);
+        const LayoutCounts stackAfterPush = stack.counts, rowAfterPush = row.counts;
+        const int bArranges = b.arranges, bMeasures = b.measures;
         CHECK(a.visible());  // exiting, still drawn
         CHECK(b.visible());
         CHECK_FALSE(bottom.visible());
@@ -350,6 +422,11 @@ TEST_CASE("Slide and Fade animate without relayout and hide the exiting screen a
         ctx.update(0.1f);
         ctx.update(0.1f);
         CHECK(a.visible());
+        CHECK(b.opacity() < 1.f);  // still mid-transition
+        CHECK(stack.counts == stackAfterPush);
+        CHECK(row.counts == rowAfterPush);
+        CHECK(b.arranges == bArranges);
+        CHECK(b.measures == bMeasures);
         CHECK(sibling.arranges == 0);
         CHECK(bottom.arranges == 0);
         CHECK(sibling.measures == 0);
@@ -363,17 +440,29 @@ TEST_CASE("Slide and Fade animate without relayout and hide the exiting screen a
         CHECK(sibling.arranges == 0);
         CHECK(bottom.arranges == 0);
         CHECK(a.arranges == 0);  // the exiting screen kept its rect: never arranged again
+        CHECK(b.arranges == bArranges);
+        CHECK(b.measures == bMeasures);
 
         // Pop mirrors it; the created screen is destroyed at the end.
         bool gone = false;
         watch(b, gone);
         sibling.reset();
+        a.reset();
         CHECK(stack.pop());
-        ctx.update(0.1f);
+        ctx.update(0.1f);  // the pop's own layout pass
+        const LayoutCounts stackAfterPop = stack.counts, rowAfterPop = row.counts;
+        const int aArranges = a.arranges, aMeasures = a.measures;
         CHECK_FALSE(gone);
         CHECK(a.visible());
         if (kind == ScreenTransition::Kind::Slide) CHECK(b.renderTransform().translate.x > 0.f);
         CHECK(b.opacity() < 1.f);
+        ctx.update(0.1f);
+        ctx.update(0.1f);
+        CHECK_FALSE(gone);  // still mid-transition
+        CHECK(stack.counts == stackAfterPop);
+        CHECK(row.counts == rowAfterPop);
+        CHECK(a.arranges == aArranges);
+        CHECK(a.measures == aMeasures);
         ctx.update(0.5f);
         ctx.update(0);
         CHECK(gone);
@@ -483,6 +572,29 @@ TEST_CASE("the exiting screen takes no pointer input") {
     const int before = a.clicks;
     click(f.ctx, f.win, spot);
     CHECK(a.clicks == before);
+}
+
+TEST_CASE("a finger held on a popped screen's button cannot click it during the exit") {
+    Fixture f;
+    f.stack.setTransition({ScreenTransition::Kind::Fade, 1.f, wb::Ease::Linear});
+    f.stack.push<Menu>(3);
+    f.ctx.update(0);
+    auto& b = f.stack.push<Menu>(3);
+    f.ctx.update(2);
+    f.ctx.update(0);
+    const wb::Vec2 spot = b.items[1]->bounds().center();
+    using A = wb::PointerAction;
+    constexpr auto T = wb::PointerType::Touch;
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, T, spot, 0, 7});
+    f.ctx.update(0);
+    REQUIRE((b.items[1]->state() & wb::Pressed) != 0);
+    CHECK(f.stack.pop());  // b exits while the finger is still down on its button
+    f.ctx.update(0.1f);
+    REQUIRE(b.visible());
+    CHECK((b.items[1]->state() & wb::Pressed) == 0);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, T, spot, 0, 7});
+    f.ctx.update(0);
+    CHECK(b.clicks == 0);
 }
 
 TEST_CASE("popTo pops every screen above the target") {

@@ -41,7 +41,9 @@ struct ScreenTransition {
 // memory lives on the screen. Push and pop focus the new top through Widget::enterFocus(): a
 // popped-to screen returns to the widget it last focused (else its first Tab stop). While the
 // top screen has no focusable descendant the stack itself is focusable (and skips Tab), and push
-// and pop focus it, so back input still reaches it.
+// and pop focus it, so back input still reaches it. When focus leaves the stack for nowhere (the
+// top's focused widget hidden, disabled or removed, or Window::clearFocus), the next layout
+// focuses the top again (enterFocus), else the stack.
 //
 // Back: with backPops() and a depth above 1, a back input bubbled to the stack is consumed and
 // pops: a gamepad B down that is not a repeat, Escape with no modifiers that is not a repeat,
@@ -120,6 +122,7 @@ protected:
     bool skipsTab() const override { return true; }
     void childDetached(Widget& child) override;
     void afterLayout() override;
+    void focusWithinChanged(bool inside) override;
 
 private:
     struct Entry {

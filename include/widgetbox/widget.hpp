@@ -822,8 +822,10 @@ private:
     bool shownInWindow() const;
     // While on, the widget and its subtree are drawn as usual but never hit-tested (pointer input
     // passes to what lies below) and never focused (focus(), Tab and spatial navigation skip
-    // them). Focus already inside stays: the caller moves it first. Re-hit-tests the hover after
-    // the next update. Runs no user code. (ScreenStack's exiting screen.)
+    // them). Focus already inside stays: the caller moves it first. Turning it on drops the
+    // pointer captures held inside (Window::dropCapturesIn: the rest of each gesture is ignored,
+    // so a held press never clicks). Re-hit-tests the hover after the next update. Runs no user
+    // code. (ScreenStack's exiting screen.)
     void setInputExcluded(bool on);
     // Whether something of this widget is drawn: in a window, with this widget and every
     // ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
