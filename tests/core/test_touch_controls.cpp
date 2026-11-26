@@ -547,3 +547,69 @@ TEST_CASE("the mouse is ignored unless setAcceptsMouse is on") {
     CHECK(blog.pressed == 1);
     CHECK(blog.released == 1);
 }
+
+TEST_CASE("destroying the window of held touch controls releases nothing and reaches no other window") {
+    int moves = 0, releases = 0, buttonReleases = 0, triggered = 0;
+    wb::Context ctx;
+    auto& win1 = ctx.createWindow({.size{800, 600}});
+    auto& win2 = ctx.createWindow({.size{800, 600}});
+    auto& canvas = win1.root().add<wb::Canvas>();
+    auto& stick = place(canvas.add<wb::VirtualStick>(), 0, 300, 300, 600);
+    auto& button = place(canvas.add<wb::TouchButton>("A"), 500, 500, 600, 600);
+    stick.setGamepadStick(wb::GamepadStick::Left);
+    button.setGamepadButton(GamepadButton::Start);
+    auto& col = win2.root().add<wb::Column>();
+    auto& b1 = col.add<wb::Button>("one");
+    auto& b2 = col.add<wb::Button>("two");
+    auto& cmd = ctx.commands().add("pause", "Pause");
+    cmd.setGamepadButton(GamepadButton::Start);
+    cmd.triggered.connect([&] { ++triggered; });
+    ctx.setInputFamily(wb::InputFamily::Touch);
+    ctx.update(0);
+    b1.focus();
+    stick.moved.connect([&](Vec2) { ++moves; });
+    stick.released.connect([&] { ++releases; });
+    button.released.connect([&] { ++buttonReleases; });
+    touch(ctx, win1, A::Down, {100, 400}, 1);
+    touch(ctx, win1, A::Move, {100, 464}, 1);  // held straight down
+    touch(ctx, win1, A::Down, {550, 550}, 2);
+    REQUIRE(stick.active());
+    REQUIRE(button.down());
+    REQUIRE(triggered == 1);
+    const int movesBefore = moves;
+    ctx.destroyWindow(win1);
+    for (int i = 0; i < 5; ++i) ctx.update(0.25);  // past the D-pad repeat delay
+    CHECK(moves == movesBefore);
+    CHECK(releases == 0);
+    CHECK(buttonReleases == 0);
+    CHECK(triggered == 1);
+    CHECK(b1.hasFocus());  // no virtual D-pad press or repeat reached win2
+    CHECK_FALSE(b2.hasFocus());
+}
+
+TEST_CASE("destroying the Context while touch controls are held runs no handler") {
+    int moves = 0, releases = 0, buttonReleases = 0;
+    {
+        wb::Context ctx;
+        auto& win = ctx.createWindow({.size{800, 600}});
+        auto& canvas = win.root().add<wb::Canvas>();
+        auto& stick = place(canvas.add<wb::VirtualStick>(), 0, 300, 300, 600);
+        auto& button = place(canvas.add<wb::TouchButton>("A"), 500, 500, 600, 600);
+        stick.setGamepadStick(wb::GamepadStick::Left);
+        button.setGamepadButton(GamepadButton::Start);
+        ctx.setInputFamily(wb::InputFamily::Touch);
+        ctx.update(0);
+        touch(ctx, win, A::Down, {100, 400}, 1);
+        touch(ctx, win, A::Move, {132, 432}, 1);
+        touch(ctx, win, A::Down, {550, 550}, 2);
+        REQUIRE(stick.active());
+        REQUIRE(button.down());
+        moves = 0;
+        stick.moved.connect([&](Vec2) { ++moves; });
+        stick.released.connect([&] { ++releases; });
+        button.released.connect([&] { ++buttonReleases; });
+    }
+    CHECK(moves == 0);
+    CHECK(releases == 0);
+    CHECK(buttonReleases == 0);
+}

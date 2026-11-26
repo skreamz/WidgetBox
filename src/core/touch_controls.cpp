@@ -25,6 +25,11 @@ void detail::TouchHook::remove(Context& c, TouchHeld& h) { std::erase(c.touchHel
 
 bool detail::TouchHook::tearingDown(const Context& c) { return c.tearingDown_; }
 
+bool detail::TouchHook::dyingSilently(const Widget& w) {
+    const Window* win = w.window();
+    return !win || win->tearingDown_ || win->ctx_->tearingDown_;
+}
+
 bool Context::pollTouch() {
     if (touchHeld_.empty()) return false;
     // A handler may press, release or destroy controls: walk a copy, and skip what left the list.
@@ -165,6 +170,14 @@ struct VirtualStick::Impl final : detail::TouchHeld {
         self.released.emit();
     }
 
+    // Drops the press with no signal and no event (the window or Context is going).
+    void forget() {
+        active = owed = false;
+        value = reported = knob = {};
+        if (ctx) detail::TouchHook::remove(*ctx, *this);
+        ctx = nullptr;
+    }
+
     void touchPoll(double /*now*/) override {
         if (owed) {
             finish();
@@ -188,9 +201,10 @@ struct VirtualStick::Impl final : detail::TouchHeld {
 
 VirtualStick::VirtualStick() : impl_(std::make_unique<Impl>(*this)) {
     // The removal drops the capture (captureDropped: no user code) and then fires destroyed,
-    // where the owed release runs.
+    // where the owed release runs; when the window or the Context is going, it is dropped.
     gone_ = destroyed.connect([this] {
-        if (impl_->owed) impl_->finish();
+        if (detail::TouchHook::dyingSilently(*this)) impl_->forget();
+        else if (impl_->owed) impl_->finish();
     });
 }
 
@@ -347,6 +361,13 @@ struct TouchButton::Impl final : detail::TouchHeld {
         self.released.emit();
     }
 
+    void forget() {
+        down = owed = false;
+        padDown.reset();
+        if (ctx) detail::TouchHook::remove(*ctx, *this);
+        ctx = nullptr;
+    }
+
     void touchPoll(double now) override {
         if (owed) {
             finish();
@@ -377,7 +398,8 @@ struct TouchButton::Impl final : detail::TouchHeld {
 
 TouchButton::TouchButton(std::string label) : impl_(std::make_unique<Impl>(*this, std::move(label))) {
     gone_ = destroyed.connect([this] {
-        if (impl_->owed) impl_->finish();
+        if (detail::TouchHook::dyingSilently(*this)) impl_->forget();
+        else if (impl_->owed) impl_->finish();
     });
 }
 

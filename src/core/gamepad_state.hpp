@@ -30,6 +30,10 @@ public:
     // One up for each held direction and trigger, then the pad is forgotten.
     void release(int gamepadId, Router& r);
     void setRepeat(double delaySeconds, double intervalSeconds);
+    // A window is going: the virtual pad (kVirtualGamepadId) held for it forgets its stick,
+    // triggers and directions silently, so no synthesised press, release or repeat reaches
+    // another window. Real pads keep their state.
+    void forgetVirtual(WindowId window);
 
 private:
     struct Pad {

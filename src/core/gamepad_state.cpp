@@ -152,3 +152,17 @@ void GamepadState::release(int gamepadId, Router& r) {
 }
 
 }  // namespace wb::detail
+
+namespace wb::detail {
+
+void GamepadState::forgetVirtual(WindowId window) {
+    for (Pad& p : pads_) {
+        if (p.id != kVirtualGamepadId || p.window != window) continue;
+        const int id = p.id;
+        p = Pad{};
+        p.id = id;
+        p.window = window;
+    }
+}
+
+}  // namespace wb::detail

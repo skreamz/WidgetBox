@@ -3,6 +3,7 @@
 
 namespace wb {
 class Context;
+class Widget;
 }
 
 namespace wb::detail {
@@ -28,6 +29,9 @@ struct TouchHook {
     static void remove(Context& c, TouchHeld& h);
     // Whether the Context is being destroyed (nothing is queued then).
     static bool tearingDown(const Context& c);
+    // Whether w dies with its window or Context (destroyWindow, ~Context) rather than by a
+    // removal inside a live window: its release is then dropped, not paid.
+    static bool dyingSilently(const Widget& w);
 };
 
 }  // namespace wb::detail

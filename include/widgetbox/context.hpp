@@ -215,6 +215,7 @@ private:
     friend class Dialog;
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
+    friend struct detail::TouchHook;    // a held touch control stays silent in teardown
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.

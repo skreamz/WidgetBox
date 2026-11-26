@@ -31,7 +31,9 @@
 // inputFamilyChanged is emitted). Up, Cancel and a family switch release at once; the other
 // causes run no user code where they happen, so the release follows at the next poll, or at
 // once from the removal of the control (inside its destroyed signal, before the slots
-// connected after construction). A window or Context being destroyed releases nothing.
+// connected after construction). A window or Context being destroyed releases nothing: its
+// controls drop their presses with no signal and no virtual pad event, and the virtual pad's
+// stick and directions held for that window are forgotten, so nothing reaches another window.
 namespace wb {
 
 enum class GamepadStick : std::uint8_t { Left, Right };

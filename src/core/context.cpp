@@ -267,6 +267,9 @@ void Context::destroyWindowNow(Window& w) {
     std::erase(windowPtrs_, &w);
     std::erase(pendingWindows_, &w);
     if (cursorWindow_ == &w) cursorWindow_ = nullptr;
+    // The touch controls of the window drop their presses silently (touch_controls.hpp): the
+    // virtual pad they held for it must not go on pressing in another window.
+    gamepadState_->forgetVirtual(w.id());
     discardPreparedFrame();  // its outputs point at this window's DrawList
     requestRedraw();
     DispatchGuard guard(*this);
