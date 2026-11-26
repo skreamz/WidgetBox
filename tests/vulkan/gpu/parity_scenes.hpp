@@ -5,6 +5,8 @@
 // effect scenes, clipped and nested layers and the reference effect screen, which
 // test_vk_effect_parity.cpp compares the same way. 3d adds the skin scenes, which
 // test_vk_skin_parity.cpp compares (with the reference skin screen of tests/alloc/skin_screen.hpp).
+// 3e adds the game input window (button prompts of every family, a held stick and a pressed touch
+// button), which test_vk_game_input_parity.cpp compares.
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -14,6 +16,7 @@
 #include <string_view>
 #include <vector>
 
+#include "game_input_window.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/widgetbox.hpp"
 #if defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT
@@ -691,6 +694,20 @@ inline std::span<const ParityScene> skinParityScenes() {
         {"a cross-fade at 0.5", &parity_detail::crossFade},
     };
     return kScenes;
+}
+
+// ---- 3e: button prompts and touch controls (Task 10) ----
+
+// The game input window of tests/common/game_input_window.hpp at dpi scale `scale` (240 x 160
+// layout units): a prompt for each family (Xbox, PlayStation, Nintendo and the generic pad's
+// built-in glyphs, and a keycap) and a TouchControls layer with a held VirtualStick (knob off
+// centre) and a pressed TouchButton. Installs wb::text on `ctx` when WB_VK_HAS_TEXT. The window
+// is ctx.windows().back().
+inline ::wb::test::GameInputWindow buildParityGameInputWindow(Context& ctx, float scale) {
+#if defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT
+    text::install(ctx);
+#endif
+    return ::wb::test::buildGameInputWindow(ctx, scale);
 }
 
 }  // namespace wb::vulkan::test

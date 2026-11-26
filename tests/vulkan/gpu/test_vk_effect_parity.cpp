@@ -72,49 +72,6 @@ TEST_CASE("every parity scene wrapped in an isolate layer matches its plain draw
     }
 }
 
-namespace {
-
-// Builds a Context window on both renderers at each scale (`build` returns the widget to isolate),
-// renders it plain and with that widget isolated, and compares each renderer's layer with its
-// plain drawing within `tolerance` and the two renderers' layers within 1. `checkPlain(plain,
-// extent, scale)`, when given, checks the plain frame first.
-template <class Build>
-void checkWindowIdentity(const FormatPair& format, Mode mode, const char* name, int tolerance, Build build,
-                         const std::function<void(const Images&, VkExtent2D, float)>& checkPlain = {}) {
-    const vt::ParitySession session;
-    if (!session.run()) return;
-    for (const float scale : {1.f, 1.5f, 2.f, 3.f}) {
-        CAPTURE(scale);
-        Pair r(session);
-        if (!r.vf.supports(mode)) {
-            MESSAGE("the device has no dynamic rendering: this mode was not exercised");
-            return;
-        }
-        Tee tee(*r.sf.renderer, *r.vf.renderer);
-        wb::Context ctx;
-        ctx.setRenderer(&tee);
-        wb::Widget& isolated = build(ctx, scale);
-        const wb::Window& w = *ctx.windows().back();
-        const VkExtent2D extent{static_cast<std::uint32_t>(240 * scale), static_cast<std::uint32_t>(160 * scale)};
-        ctx.update(0);
-        const Images plain = renderContext(r, ctx, w, format, mode, extent);
-        if (checkPlain) checkPlain(plain, extent, scale);
-        isolated.setEffects(wb::Effects{.isolate = true});
-        ctx.update(0);
-        const wb::vulkan::Renderer::Stats before = r.vf.renderer->stats();
-        const Images layered = renderContext(r, ctx, w, format, mode, extent);
-        CHECK(r.vf.renderer->stats().layerPasses == before.layerPasses + 1);  // it went through a layer
-        const std::string at = std::string(name) + " " + where(format, mode, scale);
-        const char* category = tolerance == kIdentity ? "identity-text" : "identity-window";
-        expectWithin(category, "SDL3 layer vs plain, " + at, plain.sdl, layered.sdl, extent, format, tolerance);
-        expectWithin(category, "wb::vulkan layer vs plain, " + at, plain.vk, layered.vk, extent, format, tolerance);
-        expectWithin("identity-cross", "layers, SDL3 vs wb::vulkan, " + at, layered.sdl, layered.vk, extent, format,
-                     kIdentity);
-        ctx.setRenderer(nullptr);
-    }
-}
-
-}  // namespace
 
 TEST_CASE("real-font text wrapped in an isolate layer matches its plain drawing on both renderers") {
     // Labels and a Counter over an opaque fill at 1x, 1.5x, 2x and 3x: the crispness bar for text
@@ -149,7 +106,7 @@ TEST_CASE("real-font text wrapped in an isolate layer matches its plain drawing 
         }
     };
     checkWindowIdentity(
-        format, mode, "the text window", kIdentity,
+        format, mode, "the text window", "identity-text", kIdentity,
         [](wb::Context& ctx, float scale) -> wb::Widget& { return vt::buildParityTextWindow(ctx, scale); },
         glyphsDrawn);
 #endif
@@ -160,7 +117,7 @@ TEST_CASE("the parity window wrapped in an isolate layer matches its plain drawi
     // border strokes overlap along their anti-aliased edges. Measured 1 on RADV and 2 on the
     // NVIDIA proprietary driver. Its text is held to 1 by the case above.
     WB_EACH_FORMAT_AND_MODE(format, mode)
-    checkWindowIdentity(format, mode, "the parity window", kIdentityOverlapping,
+    checkWindowIdentity(format, mode, "the parity window", "identity-window", kIdentityOverlapping,
                         [](wb::Context& ctx, float scale) -> wb::Widget& { return vt::buildParityWindow(ctx, scale); });
 }
 

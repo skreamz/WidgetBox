@@ -173,6 +173,37 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
 endif()
 
+# Game menu (Layer 3e): a ScreenStack of menus driven by a pad, the keyboard or touch, with
+# button prompts and touch controls. Its smoke tests drive it headlessly after the frames (D-pad,
+# A, LB/RB, a preset, B, the touch demo and the virtual stick) through wb::App, and on a Vulkan
+# device under the offscreen video driver (label gpu, 77 without one).
+add_executable(widgetbox_game_menu game_menu/main.cpp)
+target_link_libraries(widgetbox_game_menu PRIVATE widgetbox::sdl3)
+if(TARGET widgetbox_vulkan)
+  target_link_libraries(widgetbox_game_menu PRIVATE widgetbox::vulkan)
+  target_compile_definitions(widgetbox_game_menu PRIVATE WB_GAME_MENU_VULKAN=1)
+else()
+  target_compile_definitions(widgetbox_game_menu PRIVATE WB_GAME_MENU_VULKAN=0)
+endif()
+wb_set_warnings(widgetbox_game_menu)
+if(WIDGETBOX_BUILD_TESTS)
+  add_test(NAME example_game_menu_smoke COMMAND widgetbox_game_menu --frames 120 --exit)
+  set_tests_properties(example_game_menu_smoke PROPERTIES ENVIRONMENT
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1" TIMEOUT 120
+    FAIL_REGULAR_EXPRESSION "game-menu-check-failed" ${_wb_sdl3_tsan_env})
+  if(TARGET widgetbox_vulkan)
+    add_test(NAME example_game_menu_vulkan_smoke COMMAND widgetbox_game_menu --vulkan --frames 120 --exit)
+    set_tests_properties(example_game_menu_vulkan_smoke PROPERTIES
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
+      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+    # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
+    if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
+      set_tests_properties(example_game_menu_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
+        "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+    endif()
+  endif()
+endif()
+
 # A host that owns its SDL window, its SDL_GPUDevice and its loop, and embeds WidgetBox with the
 # borrowing renderer. Its smoke test draws real frames on a real GPU device: under offscreen the
 # windows cannot be claimed, so it draws each one into an offscreen texture instead.
