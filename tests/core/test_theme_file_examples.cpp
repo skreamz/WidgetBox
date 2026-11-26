@@ -122,6 +122,7 @@ std::string describe(const Triple& t) {
 // is added here, and to widgets.wbtheme, on purpose.
 const Triples kBuiltinTriples = {
     {"Button", "", ""}, {"Button", "primary", ""}, {"Button", "danger", ""},
+    {"TouchButton", "", ""},
     {"Panel", "", ""}, {"Panel", "frame", ""},
     {"Label", "", ""}, {"DragLabel", "", ""}, {"Label", "file-error", ""},
     {"Checkbox", "", ""}, {"Checkbox", "", "indicator"}, {"Checkbox", "", "mixed"},

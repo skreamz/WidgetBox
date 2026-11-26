@@ -61,6 +61,9 @@ void Context::routePadEvent(WindowId window, const GamepadEvent& e) {
 }
 
 void Context::pollGamepads() {
+    // The touch controls first, so the virtual pad events they queue (a stick's axes) reach the
+    // stick synthesis below in this update.
+    if (pollTouch()) routeEvents();
     PadRouter router{*this};
     gamepadState_->poll(time_, router);
     routeEvents();  // what the synthesised events' handlers queued
@@ -96,6 +99,8 @@ void Context::setInputFamily(InputFamily f) {
     mouseTravel_ = 0;  // travel counts from the last time the family left KeyboardMouse
     if (f == inputFamily_) return;
     inputFamily_ = f;
+    // Held touch controls let go before anyone hears of the switch (TouchControls hides).
+    if (f != InputFamily::Touch) releaseTouch();
     requestRedraw();  // every window: redraw is context-wide
     inputFamilyChanged.emit(f);
 }

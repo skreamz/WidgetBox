@@ -57,6 +57,7 @@
 #include "widgetbox/theme_file.hpp"
 #include "widgetbox/toast.hpp"
 #include "widgetbox/toolbar.hpp"
+#include "widgetbox/touch_controls.hpp"
 #include "widgetbox/transform.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/undo.hpp"

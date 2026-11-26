@@ -91,7 +91,10 @@ void Window::setSafeInsets(Insets platformLogical) {
         s.bottom == safeInsets_.bottom)
         return;
     safeInsets_ = s;
-    rootPtr_->invalidateLayout();
+    // Without respectSafeArea the root's rect stays: every widget lays out again, so the ones
+    // that place by safeRect() (TouchControls) follow.
+    if (respectSafeArea_) rootPtr_->invalidateLayout();
+    else bumpLayoutEpoch();
     ctx_->requestRedraw();
 }
 

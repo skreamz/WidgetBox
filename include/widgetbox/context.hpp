@@ -41,6 +41,8 @@ struct PlatformChangeHook;
 struct WindowGoingHook;
 struct DockHitTest;
 class GamepadState;
+class TouchHeld;
+struct TouchHook;
 }
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
@@ -85,7 +87,8 @@ public:
     Size layoutSize() const;
     // The area the window must keep content out of (notches, status and navigation bars), in
     // platform logical units. NaN and negative components become 0. A no-op when unchanged;
-    // otherwise it invalidates layout and requests a redraw.
+    // otherwise it invalidates layout (with respectSafeArea() false, every widget's, as
+    // safeRect() changed under a root that did not move) and requests a redraw.
     void setSafeInsets(Insets platformLogical);
     Insets safeInsets() const { return safeInsets_; }
     // Whether the root is laid out inside the safe insets (default true). A change invalidates
@@ -552,8 +555,9 @@ public:
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
     // Order inside update(): route events, posted jobs, timers, the pending texture names and
-    // windowScalesChanged (see "Texture names"), the gamepad poll (stick and trigger synthesis,
-    // D-pad repeat; then the events its handlers queued are routed), animations (Animator: widget
+    // windowScalesChanged (see "Texture names"), the touch controls' poll (touch_controls.hpp:
+    // only while one is held; then the events it queued are routed), the gamepad poll (stick and
+    // trigger synthesis, D-pad repeat; then the events its handlers queued are routed), animations (Animator: widget
     // ticks, then animation instances, then due onFinish callbacks; time there is dt *
     // animator().timeScale(); exits that ended let their ghosts go and their removals happen),
     // styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
@@ -650,7 +654,8 @@ public:
     // family last left KeyboardMouse, or a key down (not a repeat), to KeyboardMouse. Key::Back,
     // text and composition events and the virtual pad never switch; while the family is Touch
     // and a text-input widget is focused, keys are the soft keyboard's and do not switch. A pad
-    // disconnecting does not switch. A real change emits inputFamilyChanged and requests a
+    // disconnecting does not switch. A real change releases every held touch control when the
+    // new family is not Touch (touch_controls.hpp), then emits inputFamilyChanged and requests a
     // redraw (of every window); the same family again is silent. wb::App starts mobile apps in
     // Touch; embedded hosts set the family themselves.
     InputFamily inputFamily() const { return inputFamily_; }
@@ -890,6 +895,7 @@ private:
     friend struct detail::PlatformChangeHook;
     friend struct detail::WindowGoingHook;
     friend struct detail::AnimatorCore;
+    friend struct detail::TouchHook;
 
     struct Texture {
         TextureDesc desc;
@@ -1020,6 +1026,16 @@ private:
     CommandRegistry commands_;
     // Before windows_ too: ~Widget tells it (Context::forget).
     Animator animator_{*this};
+    // The touch controls (touch_controls.hpp) held down or owing a release, in press order; and
+    // the copy pollTouch walks (a handler may press or release controls). Both keep their
+    // capacity. Before windows_: a control leaves the list in its destructor.
+    std::vector<detail::TouchHeld*> touchHeld_;
+    std::vector<detail::TouchHeld*> touchPolling_;
+    // Polls every listed control against time_ (moved, held, repeated, owed releases) inside a
+    // DispatchGuard. Returns whether any was listed. User code.
+    bool pollTouch();
+    // Releases every listed control (a family switch away from Touch). User code.
+    void releaseTouch();
     std::vector<Widget*> pendingWidgets_;
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;

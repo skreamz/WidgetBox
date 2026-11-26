@@ -46,6 +46,18 @@ void addRules(Theme& t) {
     // Tagged buttons keep their colour in every state: the state mixes tint it.
     for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
+    // A touch control's button (touch_controls.hpp) looks like a Button.
+    t.rule({"TouchButton"}, {.background = p.surfaceRaised,
+                             .foreground = p.text,
+                             .border = p.border,
+                             .borderWidth = 1.f,
+                             .radius = k.radiusSm,
+                             .padding = Insets{k.controlPadX, k.controlPadY, k.controlPadX, k.controlPadY},
+                             .shadow = k.elevation1,
+                             .transitionSeconds = k.transitionSeconds});
+    t.rule({"TouchButton", "", Hovered}, {.backgroundMix = hoverMix});
+    t.rule({"TouchButton", "", Pressed}, {.backgroundMix = pressMix});
+    t.rule({"TouchButton", "", Disabled}, {.foreground = p.textMuted, .clearShadow = true});
     for (const char* type : {"Checkbox", "Radio"}) {
         // The radius only rounds the focus ring (no fill, no border).
         t.rule({type}, {.background = Color{0, 0, 0, 0},

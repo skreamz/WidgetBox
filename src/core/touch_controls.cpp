@@ -1,0 +1,515 @@
+#include "widgetbox/touch_controls.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+#include "layout_detail.hpp"
+#include "skin_paint.hpp"
+#include "touch_detail.hpp"
+#include "widget_text.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+
+namespace wb {
+
+// The Context's list (touch_detail.hpp).
+
+void detail::TouchHook::add(Context& c, TouchHeld& h) {
+    if (std::find(c.touchHeld_.begin(), c.touchHeld_.end(), &h) == c.touchHeld_.end()) c.touchHeld_.push_back(&h);
+}
+
+void detail::TouchHook::remove(Context& c, TouchHeld& h) { std::erase(c.touchHeld_, &h); }
+
+bool detail::TouchHook::tearingDown(const Context& c) { return c.tearingDown_; }
+
+bool Context::pollTouch() {
+    if (touchHeld_.empty()) return false;
+    // A handler may press, release or destroy controls: walk a copy, and skip what left the list.
+    touchPolling_.assign(touchHeld_.begin(), touchHeld_.end());
+    struct Clear {
+        std::vector<detail::TouchHeld*>& v;
+        ~Clear() { v.clear(); }
+    } clear{touchPolling_};
+    DispatchGuard guard(*this);
+    for (detail::TouchHeld* h : touchPolling_)
+        if (std::find(touchHeld_.begin(), touchHeld_.end(), h) != touchHeld_.end()) h->touchPoll(time_);
+    return true;
+}
+
+void Context::releaseTouch() {
+    if (touchHeld_.empty()) return;
+    DispatchGuard guard(*this);
+    // Each release delists its control; the bound stops a handler that keeps pressing others.
+    for (std::size_t n = touchHeld_.size(); n > 0 && !touchHeld_.empty(); --n) touchHeld_.back()->touchRelease();
+}
+
+namespace {
+
+constexpr float kKnobScale = 0.4f;  // the knob's radius over the stick's
+constexpr double kMinRepeatInterval = 1.0 / 240.0;
+
+bool accepts(const PointerEvent& e, bool mouse) {
+    if (e.type == PointerType::Mouse && !mouse) return false;
+    return e.button == 0;
+}
+
+const std::array<std::string_view, 2> kStickParts{"base", "knob"};
+
+// A part's circle: its skin over the circle's square, else a circle in the part's background
+// when the theme gives it one, else `fallback`.
+void paintCircle(Painter& p, const Widget& w, detail::PartSlot slot, const Style& s, Vec2 centre, float radius,
+                 Color fallback) {
+    const Rect box{centre.x - radius, centre.y - radius, radius * 2, radius * 2};
+    const Color c = s.background.a > 0 ? s.background : fallback;
+    detail::PartEffects fx(p, w, slot, box, s);
+    detail::paintSkinOr(p, w, slot, box, s, c.a > 0, [&] { p.fillRoundedRect(box, radius, c); });
+}
+
+}  // namespace
+
+// ---- VirtualStick ----------------------------------------------------------------------------
+
+struct VirtualStick::Impl final : detail::TouchHeld {
+    explicit Impl(VirtualStick& s) : self(s) {}
+    ~Impl() {
+        if (ctx) detail::TouchHook::remove(*ctx, *this);
+    }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+
+    VirtualStick& self;
+    Mode mode = Mode::Floating;
+    float radius = 64;
+    float dead = 0.15f;
+    std::optional<GamepadStick> stick;
+    bool mouse = false;
+
+    bool active = false;
+    bool owed = false;  // a release the capture's drop owes (paid by the poll or the removal)
+    PointerType type = PointerType::Touch;
+    std::uint64_t id = 0;
+    Context* ctx = nullptr;  // where this stick is listed (null: not listed)
+    WindowId window{};       // where its virtual axes go
+    Vec2 base{};             // the base's centre while active
+    Vec2 knob{};             // the finger's offset over the radius, inside the unit disc
+    Vec2 value{};
+    Vec2 reported{};  // the value moved last reported (and the virtual axes carry)
+
+    bool owns(const PointerEvent& e) const { return active && e.type == type && e.pointerId == id; }
+
+    // The base for a press at p: under it (Floating, clamped inside the bounds), else centred.
+    Vec2 baseFor(Vec2 p) const {
+        const Rect b = self.bounds();
+        const Vec2 c = b.center();
+        if (mode == Mode::Fixed) return c;
+        auto axis = [this](float v, float lo, float len, float mid) {
+            if (len < radius * 2) return mid;
+            return std::clamp(v, lo + radius, lo + len - radius);
+        };
+        return {axis(p.x, b.x, b.w, c.x), axis(p.y, b.y, b.h, c.y)};
+    }
+
+    void follow(Vec2 p) {
+        Vec2 off = (p - base) * (1.0f / radius);
+        float m = std::sqrt(off.x * off.x + off.y * off.y);
+        if (!std::isfinite(m)) {
+            off = {};
+            m = 0;
+        }
+        if (m > 1) {
+            off = off * (1.0f / m);
+            m = 1;
+        }
+        knob = off;
+        value = m > dead ? off * ((m - dead) / (1 - dead) / m) : Vec2{};
+        self.invalidatePaint();
+    }
+
+    void queueAxes(Vec2 v) {
+        if (!stick || !ctx || detail::TouchHook::tearingDown(*ctx)) return;
+        const bool left = *stick == GamepadStick::Left;
+        ctx->queueEvent(window, GamepadAxisEvent{left ? GamepadAxis::LeftX : GamepadAxis::RightX, v.x, kVirtualGamepadId});
+        ctx->queueEvent(window, GamepadAxisEvent{left ? GamepadAxis::LeftY : GamepadAxis::RightY, v.y, kVirtualGamepadId});
+    }
+
+    void press(const PointerEvent& e) {
+        if (owed) finish();  // a release still owed comes first
+        Context* c = self.context();
+        if (!c) return;
+        if (ctx && ctx != c) detail::TouchHook::remove(*ctx, *this);
+        ctx = c;
+        detail::TouchHook::add(*c, *this);
+        active = true;
+        owed = false;
+        type = e.type;
+        id = e.pointerId;
+        window = self.window()->id();
+        base = baseFor(e.pos);
+        follow(e.pos);
+    }
+
+    // Lets go: 0, moved(0), released. User code.
+    void finish() {
+        if (!active && !owed) return;
+        active = false;
+        owed = false;
+        value = reported = knob = {};
+        queueAxes({});
+        if (ctx) detail::TouchHook::remove(*ctx, *this);
+        ctx = nullptr;
+        self.invalidatePaint();
+        self.moved.emit(Vec2{});
+        self.released.emit();
+    }
+
+    void touchPoll(double /*now*/) override {
+        if (owed) {
+            finish();
+            return;
+        }
+        if (!active || value == reported) return;
+        reported = value;
+        queueAxes(value);
+        self.moved.emit(value);
+    }
+
+    void touchRelease() override {
+        if (active || owed) {
+            finish();
+        } else if (ctx) {
+            detail::TouchHook::remove(*ctx, *this);
+            ctx = nullptr;
+        }
+    }
+};
+
+VirtualStick::VirtualStick() : impl_(std::make_unique<Impl>(*this)) {
+    // The removal drops the capture (captureDropped: no user code) and then fires destroyed,
+    // where the owed release runs.
+    gone_ = destroyed.connect([this] {
+        if (impl_->owed) impl_->finish();
+    });
+}
+
+VirtualStick::~VirtualStick() = default;
+
+VirtualStick& VirtualStick::setMode(Mode m) {
+    impl_->mode = m;
+    invalidatePaint();
+    return *this;
+}
+VirtualStick::Mode VirtualStick::mode() const { return impl_->mode; }
+
+VirtualStick& VirtualStick::setRadius(float r) {
+    if (std::isnan(r)) return *this;
+    impl_->radius = std::clamp(r, 8.f, 512.f);
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+float VirtualStick::radius() const { return impl_->radius; }
+
+VirtualStick& VirtualStick::setDeadZone(float d) {
+    if (std::isnan(d)) return *this;
+    impl_->dead = std::clamp(d, 0.f, 0.9f);
+    return *this;
+}
+float VirtualStick::deadZone() const { return impl_->dead; }
+
+VirtualStick& VirtualStick::setGamepadStick(std::optional<GamepadStick> s) {
+    impl_->stick = s;
+    return *this;
+}
+std::optional<GamepadStick> VirtualStick::gamepadStick() const { return impl_->stick; }
+
+VirtualStick& VirtualStick::setAcceptsMouse(bool on) {
+    impl_->mouse = on;
+    return *this;
+}
+bool VirtualStick::acceptsMouse() const { return impl_->mouse; }
+
+Vec2 VirtualStick::value() const { return impl_->value; }
+bool VirtualStick::active() const { return impl_->active; }
+Vec2 VirtualStick::baseCentre() const { return impl_->active ? impl_->base : bounds().center(); }
+
+Size VirtualStick::measure(Size /*available*/) { return {impl_->radius * 2, impl_->radius * 2}; }
+
+bool VirtualStick::handleEvent(const Event& e) {
+    const auto* pe = std::get_if<PointerEvent>(&e);
+    if (!pe) return false;
+    Impl& s = *impl_;
+    switch (pe->action) {
+    case PointerAction::Down:
+        if (!accepts(*pe, s.mouse)) return false;
+        if (s.active) return true;  // a second pointer is ignored
+        s.press(*pe);
+        return true;
+    case PointerAction::Move:
+        if (!s.owns(*pe)) return s.active;
+        s.follow(pe->pos);
+        return true;
+    case PointerAction::Up:
+    case PointerAction::Cancel:
+        if (!s.owns(*pe)) return s.active;
+        s.finish();
+        return true;
+    case PointerAction::Leave:
+        break;
+    }
+    return false;
+}
+
+void VirtualStick::captureDropped(PointerType type, std::uint64_t pointerId) {
+    Impl& s = *impl_;
+    if (!s.active || s.type != type || s.id != pointerId) return;
+    // No user code here: the release follows at the next poll (or in destroyed, on removal).
+    s.active = false;
+    s.owed = true;
+    s.value = s.knob = {};
+    invalidatePaint();
+}
+
+std::span<const std::string_view> VirtualStick::styleParts() const { return kStickParts; }
+
+void VirtualStick::paintContent(Painter& p) {
+    const auto& pal = theme().tokens().palette;
+    Color baseColor = pal.surface;
+    baseColor.a = static_cast<std::uint8_t>(std::lround(static_cast<float>(baseColor.a) * 0.6f));
+    const float r = impl_->radius;
+    const Vec2 c = baseCentre();
+    paintCircle(p, *this, 1, slotStyle(1), c, r, baseColor);
+    paintCircle(p, *this, 2, slotStyle(2), c + impl_->knob * r, r * kKnobScale, pal.primary);
+}
+
+// ---- TouchButton -----------------------------------------------------------------------------
+
+struct TouchButton::Impl final : detail::TouchHeld {
+    explicit Impl(TouchButton& b, std::string l) : self(b), label(std::move(l)) {}
+    ~Impl() {
+        if (ctx) detail::TouchHook::remove(*ctx, *this);
+    }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+
+    TouchButton& self;
+    std::string label;
+    std::optional<GamepadButton> pad;
+    double hold = 0.5;
+    double repeatDelay = 0;  // <= 0: no repeat
+    double repeatInterval = 0.1;
+    bool mouse = false;
+
+    bool down = false;
+    bool owed = false;
+    bool heldFired = false;
+    PointerType type = PointerType::Touch;
+    std::uint64_t id = 0;
+    Context* ctx = nullptr;
+    WindowId window{};
+    std::optional<GamepadButton> padDown;  // the virtual button the press queued down
+    double downAt = 0;
+    double nextRepeat = 0;
+
+    bool owns(const PointerEvent& e) const { return down && e.type == type && e.pointerId == id; }
+
+    void press(const PointerEvent& e) {
+        if (owed) finish();  // a release still owed comes first
+        Context* c = self.context();
+        if (!c) return;
+        if (ctx && ctx != c) detail::TouchHook::remove(*ctx, *this);
+        ctx = c;
+        detail::TouchHook::add(*c, *this);
+        down = true;
+        owed = false;
+        heldFired = false;
+        type = e.type;
+        id = e.pointerId;
+        window = self.window()->id();
+        downAt = c->time();
+        nextRepeat = repeatDelay > 0 ? downAt + repeatDelay : std::numeric_limits<double>::infinity();
+        padDown = pad;
+        if (padDown) c->queueEvent(window, GamepadEvent{*padDown, true, kVirtualGamepadId});
+        self.pressed.emit();
+    }
+
+    void finish() {
+        if (!down && !owed) return;
+        down = false;
+        owed = false;
+        if (padDown && ctx && !detail::TouchHook::tearingDown(*ctx))
+            ctx->queueEvent(window, GamepadEvent{*padDown, false, kVirtualGamepadId});
+        padDown.reset();
+        if (ctx) detail::TouchHook::remove(*ctx, *this);
+        ctx = nullptr;
+        self.released.emit();
+    }
+
+    void touchPoll(double now) override {
+        if (owed) {
+            finish();
+            return;
+        }
+        if (!down) return;
+        if (hold > 0 && !heldFired && now >= downAt + hold) {
+            heldFired = true;
+            self.held.emit();
+            if (!down) return;  // a handler let it go
+        }
+        if (now >= nextRepeat) {
+            nextRepeat += repeatInterval;
+            if (nextRepeat <= now) nextRepeat = now + repeatInterval;  // at most once per update
+            self.repeated.emit();
+        }
+    }
+
+    void touchRelease() override {
+        if (down || owed) {
+            finish();
+        } else if (ctx) {
+            detail::TouchHook::remove(*ctx, *this);
+            ctx = nullptr;
+        }
+    }
+};
+
+TouchButton::TouchButton(std::string label) : impl_(std::make_unique<Impl>(*this, std::move(label))) {
+    gone_ = destroyed.connect([this] {
+        if (impl_->owed) impl_->finish();
+    });
+}
+
+TouchButton::~TouchButton() = default;
+
+TouchButton& TouchButton::setLabel(std::string label) {
+    impl_->label = std::move(label);
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+const std::string& TouchButton::label() const { return impl_->label; }
+
+TouchButton& TouchButton::setGamepadButton(std::optional<GamepadButton> b) {
+    impl_->pad = b;  // a press already down releases the button it pressed
+    return *this;
+}
+std::optional<GamepadButton> TouchButton::gamepadButton() const { return impl_->pad; }
+
+TouchButton& TouchButton::setHold(double seconds) {
+    impl_->hold = std::isfinite(seconds) && seconds > 0 ? seconds : 0.0;
+    return *this;
+}
+double TouchButton::hold() const { return impl_->hold; }
+
+TouchButton& TouchButton::setRepeat(double delaySeconds, double intervalSeconds) {
+    impl_->repeatDelay = std::isfinite(delaySeconds) && delaySeconds > 0 ? delaySeconds : 0.0;
+    // NaN (and anything below the floor) counts as the floor.
+    impl_->repeatInterval = intervalSeconds >= kMinRepeatInterval ? intervalSeconds : kMinRepeatInterval;
+    return *this;
+}
+
+TouchButton& TouchButton::setAcceptsMouse(bool on) {
+    impl_->mouse = on;
+    return *this;
+}
+bool TouchButton::acceptsMouse() const { return impl_->mouse; }
+
+bool TouchButton::down() const { return impl_->down; }
+
+Size TouchButton::measure(Size /*available*/) {
+    const Insets pad = style().padding;
+    const Size t = context() ? detail::measureText(*this, impl_->label, {}) : Size{};
+    return {t.w + pad.left + pad.right, t.h + pad.top + pad.bottom};
+}
+
+bool TouchButton::handleEvent(const Event& e) {
+    const auto* pe = std::get_if<PointerEvent>(&e);
+    if (!pe) return false;
+    Impl& b = *impl_;
+    switch (pe->action) {
+    case PointerAction::Down:
+        if (!accepts(*pe, b.mouse)) return false;
+        if (b.down) return true;  // a second pointer is ignored
+        b.press(*pe);
+        return true;
+    case PointerAction::Move:
+        return b.owns(*pe) || b.down;
+    case PointerAction::Up:
+    case PointerAction::Cancel:
+        if (!b.owns(*pe)) return b.down;
+        b.finish();
+        return true;
+    case PointerAction::Leave:
+        break;
+    }
+    return false;
+}
+
+void TouchButton::captureDropped(PointerType type, std::uint64_t pointerId) {
+    Impl& b = *impl_;
+    if (!b.down || b.type != type || b.id != pointerId) return;
+    // No user code here: the release follows at the next poll (or in destroyed, on removal).
+    b.down = false;
+    b.owed = true;
+}
+
+void TouchButton::paintContent(Painter& p) {
+    const Rect content = bounds().inset(style().padding);
+    detail::paintText(p, *this, impl_->label, content, style().foreground, {}, Align::Center, bounds());
+}
+
+// ---- TouchControls ---------------------------------------------------------------------------
+
+TouchControls::TouchControls() = default;
+TouchControls::~TouchControls() = default;
+
+TouchControls& TouchControls::setAlwaysVisible(bool on) {
+    alwaysVisible_ = on;
+    sync();
+    return *this;
+}
+
+bool TouchControls::shouldShow() const {
+    const Context* c = context();
+    return alwaysVisible_ || !c || c->inputFamily() == InputFamily::Touch;
+}
+
+void TouchControls::sync() {
+    if (!context()) return;
+    const bool show = shouldShow();
+    if (visible() != show) setVisible(show, Transition::Immediate);
+}
+
+// A widget added to a window gets no hook, so the first layout connects it (a TouchControls is
+// visible until then, so it is laid out).
+void TouchControls::follow() {
+    Context* c = context();
+    if (!c) {
+        familyConn_ = {};
+        followed_ = nullptr;
+    } else if (followed_ != c) {
+        followed_ = c;
+        familyConn_ = c->inputFamilyChanged.connect([this](InputFamily) { sync(); });
+    }
+}
+
+void TouchControls::arrange(Rect r) {
+    Widget::arrange(r);
+    Rect area = bounds();
+    if (const Window* w = window()) area = area.intersect(w->safeRect());
+    for (auto& c : children())
+        if (c->visible()) detail::arrangeCanvasChild(*c, area);
+    follow();
+    if (visible() != shouldShow()) requestAfterLayout();  // arrange may not hide it
+}
+
+void TouchControls::afterLayout() { sync(); }
+
+void TouchControls::windowChanged(Window* /*old*/) {
+    follow();
+    sync();
+}
+
+}  // namespace wb
