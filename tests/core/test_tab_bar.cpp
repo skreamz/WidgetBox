@@ -901,3 +901,126 @@ TEST_CASE("a TabView's moved bar no longer drives the view, also after the view 
     bar.tabMoved.emit(0, 1);
     CHECK(bar.count() == 2);
 }
+
+// ---- Shoulder buttons (Layer 3e Task 5) ----
+
+namespace {
+void shoulder(wb::Context& c, wb::Window& w, wb::GamepadButton b) {
+    c.queueEvent(w.id(), wb::GamepadEvent{b, true});
+    c.queueEvent(w.id(), wb::GamepadEvent{b, false});
+    c.update(0);
+}
+}  // namespace
+
+TEST_CASE("shoulder buttons switch a TabView's pages and wrap") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    auto& view = win.root().add<wb::Column>().add<wb::TabView>();
+    auto& a = view.addPage<wb::Button>({.text = "A"}, "a");
+    auto& b = view.addPage<wb::Button>({.text = "B"}, "b");
+    view.addPage<wb::Button>({.text = "C"}, "c");
+    std::vector<std::optional<std::size_t>> fired;
+    view.onCurrentChanged([&](std::optional<std::size_t> i) { fired.push_back(i); });
+    ctx.update(0);
+    a.focus();
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(view.current() == std::optional<std::size_t>{1});
+    CHECK(b.hasFocus());
+    shoulder(ctx, win, wb::GamepadButton::LeftShoulder);
+    shoulder(ctx, win, wb::GamepadButton::LeftShoulder);
+    CHECK(view.current() == std::optional<std::size_t>{2});  // wraps
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(view.current() == std::optional<std::size_t>{0});
+    CHECK(fired == std::vector<std::optional<std::size_t>>{1, 0, 2, 0});
+}
+
+TEST_CASE("the new page's remembered widget takes focus") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 300}});
+    auto& view = win.root().add<wb::Column>().add<wb::TabView>();
+    view.addPage<wb::Button>({.text = "A"}, "a");
+    auto& page = view.addPage<wb::Column>({.text = "B"});
+    auto& first = page.add<wb::Button>("first");
+    auto& second = page.add<wb::Button>("second");
+    page.setFocusGroup(wb::FocusGroup{});
+    ctx.update(0);
+    view.setCurrent(1);
+    ctx.update(0);
+    second.focus();
+    view.setCurrent(0);
+    ctx.update(0);
+    REQUIRE(view.current() == std::optional<std::size_t>{0});
+    view.page(0)->focus();
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(second.hasFocus());
+    CHECK_FALSE(first.hasFocus());
+    // Ctrl+Tab goes back through the same path.
+    key(ctx, win, wb::Key::Tab, {.ctrl = true});
+    key(ctx, win, wb::Key::Tab, {.ctrl = true});
+    CHECK(second.hasFocus());
+}
+
+TEST_CASE("nested TabViews: the innermost switches") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 300}});
+    auto& outer = win.root().add<wb::Column>().add<wb::TabView>();
+    outer.addPage<wb::Column>({.text = "O1"});
+    auto& o2 = outer.addPage<wb::TabView>({.text = "O2"});
+    auto& i1 = o2.addPage<wb::Button>({.text = "I1"}, "i1");
+    o2.addPage<wb::Button>({.text = "I2"}, "i2");
+    ctx.update(0);
+    outer.setCurrent(1);
+    ctx.update(0);
+    i1.focus();
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(o2.current() == std::optional<std::size_t>{1});
+    CHECK(outer.current() == std::optional<std::size_t>{1});
+}
+
+TEST_CASE("setShoulderSwitching(false) lets shoulders bubble") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    auto& col = win.root().add<wb::Column>();
+    auto& view = col.add<wb::TabView>();
+    auto& a = view.addPage<wb::Button>({.text = "A"}, "a");
+    view.addPage<wb::Button>({.text = "B"}, "b");
+    auto& cmd = ctx.commands().add("next", "Next");
+    cmd.setGamepadButton(wb::GamepadButton::RightShoulder);
+    int n = 0;
+    cmd.onTriggered([&] { ++n; });
+    ctx.update(0);
+    CHECK(view.shoulderSwitching());
+    view.setShoulderSwitching(false);
+    CHECK_FALSE(view.shoulderSwitching());
+    a.focus();
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(view.current() == std::optional<std::size_t>{0});
+    CHECK(n == 1);
+    view.bar().focus();
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(view.current() == std::optional<std::size_t>{0});
+    CHECK(n == 2);
+    view.setShoulderSwitching(true);
+    a.focus();
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(view.current() == std::optional<std::size_t>{1});
+    CHECK(n == 2);  // the view used it
+}
+
+TEST_CASE("a focused bare TabBar takes shoulders like arrows") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {400, 200}});
+    auto& bar = win.root().add<wb::TabBar>();
+    bar.addTab({.text = "A"});
+    bar.addTab({.text = "B"});
+    bar.addTab({.text = "C"});
+    std::vector<std::optional<std::size_t>> fired;
+    bar.onCurrentChanged([&](std::optional<std::size_t> i) { fired.push_back(i); });
+    ctx.update(0);
+    bar.focus();
+    shoulder(ctx, win, wb::GamepadButton::LeftShoulder);
+    CHECK(bar.current() == std::optional<std::size_t>{2});
+    shoulder(ctx, win, wb::GamepadButton::RightShoulder);
+    CHECK(bar.current() == std::optional<std::size_t>{0});
+    CHECK(fired == std::vector<std::optional<std::size_t>>{2, 0});
+}

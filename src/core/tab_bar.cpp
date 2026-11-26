@@ -650,6 +650,16 @@ bool TabBar::handleKey(const KeyEvent& k) {
 bool TabBar::handleEvent(const Event& e) {
     if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
     if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
+    if (auto* g = std::get_if<GamepadEvent>(&e)) {
+        // A bare bar takes the shoulders like Left and Right; inside a TabView the view takes
+        // them (it moves focus into the page and may have switching off).
+        const bool left = g->button == GamepadButton::LeftShoulder, right = g->button == GamepadButton::RightShoulder;
+        if (!g->down || !(left || right) || tabs_.empty() || dynamic_cast<const TabView*>(parent())) return false;
+        const std::size_t n = tabs_.size();
+        const std::size_t cur = current_.value_or(0);
+        userSelect(current_ ? (left ? (cur + n - 1) % n : (cur + 1) % n) : 0);
+        return true;
+    }
     if (auto* s = std::get_if<ScrollEvent>(&e)) {
         if (!overflowing_ || !std::isfinite(s->delta.x) || !std::isfinite(s->delta.y)) return false;
         const float before = scroll_;

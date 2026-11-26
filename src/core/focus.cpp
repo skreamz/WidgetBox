@@ -476,9 +476,20 @@ void Window::routeKeyboard(const Event& e) {
     case GamepadButton::A: activate = true; break;
     default: break;
     }
-    if (dir) navigateSpatial(*dir);
-    else if (activate && !g->repeat && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
-        focused_->activate();
+    if (dir || activate) {
+        // Built-in navigation and activation first; a binding gets the button when they did
+        // nothing.
+        bool used = false;
+        if (dir) used = navigateSpatial(*dir);
+        else if (!g->repeat && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_)) {
+            focused_->activate();
+            used = true;
+        }
+        if (!used) routeButton(*g);
+        return;
+    }
+    // Every other button: bindings first, then the built-ins (none today).
+    routeButton(*g);
 }
 
 bool Window::builtInKey(const KeyEvent& k) {
@@ -503,7 +514,7 @@ bool Window::builtInKey(const KeyEvent& k) {
     }
 }
 
-bool Window::routeShortcut(const KeyEvent& k) {
+bool Window::bindingChain(std::vector<const Widget*>& chain) const {
     // No binding fires while focus is inside an open Menu (the menu owns the keyboard).
     for (const Widget* w = focused_; w; w = w->parent())
         if (auto* m = dynamic_cast<const Menu*>(w); m && m->isOpen()) return false;
@@ -511,9 +522,7 @@ bool Window::routeShortcut(const KeyEvent& k) {
     // through a popup's anchor (as theme() does).
     // A focused widget awaiting a deferred removal (or inside one) feeds no widget scope, as
     // it gets no activation.
-    // While a modal is set, the chain stops at the first widget outside the modal region, and
-    // window and application bindings are skipped.
-    std::vector<const Widget*> chain;
+    // While a modal is set, the chain stops at the first widget outside the modal region.
     const Widget* start = focused_ && !ctx_->removalPending(*focused_) ? focused_ : nullptr;
     const bool modal = !modals_.empty();
     // With nothing focused, the chain starts at the topmost modal, so its scoped bindings fire.
@@ -524,8 +533,21 @@ bool Window::routeShortcut(const KeyEvent& k) {
         const Widget* source = w->themeSource();
         w = source ? source : w->parent();
     }
+    return true;
+}
+
+bool Window::routeShortcut(const KeyEvent& k) {
+    std::vector<const Widget*> chain;
+    if (!bindingChain(chain)) return false;
     const bool textInput = focused_ && focused_->acceptsTextInput();
-    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers(), modal);
+    // While a modal is set, window and application bindings are skipped.
+    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers(), !modals_.empty());
+}
+
+bool Window::routeButton(const GamepadEvent& g) {
+    std::vector<const Widget*> chain;
+    if (!bindingChain(chain)) return false;
+    return ctx_->commands().routeButton(*this, chain, g, !modals_.empty());
 }
 
 }  // namespace wb

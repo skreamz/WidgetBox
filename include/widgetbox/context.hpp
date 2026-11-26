@@ -366,6 +366,12 @@ private:
     // Offers a key-down that nothing consumed to Context::commands() (see CommandRegistry for the
     // order). Returns whether a binding consumed it.
     bool routeShortcut(const KeyEvent& k);
+    // Offers a gamepad button-down that nothing consumed to the button bindings (the same
+    // scopes as routeShortcut). Returns whether a binding consumed it.
+    bool routeButton(const GamepadEvent& g);
+    // The widgets whose scoped bindings apply, innermost first (empty with nothing focused and no
+    // modal). False while focus is inside an open Menu: no binding fires then.
+    bool bindingChain(std::vector<const Widget*>& chain) const;
     // Built-in key-down handling: Tab, arrows, Enter/Space activation and Back. Returns whether
     // it used the key (see CommandRegistry for when plain keys come here before bindings).
     bool builtInKey(const KeyEvent& k);

@@ -9,19 +9,6 @@ namespace wb {
 
 namespace {
 
-// Focuses the first focusable, visible, enabled widget of w's subtree (pre-order). Runs user code
-// (focus handlers) only on the widget it focuses, then stops.
-bool focusFirstIn(Widget& w) {
-    if (!w.visible()) return false;
-    if (w.focusable() && w.enabled()) {
-        w.focus();
-        if (w.hasFocus()) return true;
-    }
-    for (const auto& c : w.children())
-        if (focusFirstIn(*c)) return true;
-    return false;
-}
-
 }  // namespace
 
 TabView::TabView() {
@@ -126,7 +113,7 @@ void TabView::syncPages(bool focusBar) {
         for (const Widget* w = win->focusedWidget(); w && !inside; w = w->parent())
             inside = w != cur && indexOfPage(*w) != npos;
         if (inside) {
-            if (focusBar || !cur || !focusFirstIn(*cur)) {
+            if (focusBar || !cur || !cur->enterFocus()) {
                 if (bar_) bar_->focus();
             }
         }
@@ -181,6 +168,17 @@ void TabView::afterLayout() {
 }
 
 bool TabView::handleEvent(const Event& e) {
+    if (auto* g = std::get_if<GamepadEvent>(&e)) {
+        // A shoulder bubbled from inside (the innermost TabView gets it first). Repeats never
+        // occur for shoulders.
+        if (!shoulders_ || !g->down || pages_.empty()) return false;
+        if (g->button != GamepadButton::LeftShoulder && g->button != GamepadButton::RightShoulder) return false;
+        const std::size_t n = pages_.size();
+        const std::size_t cur = current().value_or(0);
+        const std::size_t next = g->button == GamepadButton::RightShoulder ? (cur + 1) % n : (cur + n - 1) % n;
+        if (current() != next) userSwitch(next, false);
+        return true;
+    }
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down || pages_.empty()) return false;
     const Modifiers& m = k->mods;
