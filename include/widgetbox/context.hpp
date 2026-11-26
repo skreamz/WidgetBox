@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "widgetbox/animation.hpp"
@@ -354,6 +355,10 @@ private:
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
+    // A GamepadAxisEvent (value already clamped): the focused widget, bubbling; with nothing
+    // focused, the modal. Returns whether a widget consumed it. Layer 3e Task 3 feeds the stick
+    // and trigger synthesis from the unconsumed case.
+    bool routeGamepadAxis(const GamepadAxisEvent& e);
     // Offers a key-down that nothing consumed to Context::commands() (see CommandRegistry for the
     // order). Returns whether a binding consumed it.
     bool routeShortcut(const KeyEvent& k);
@@ -582,6 +587,19 @@ public:
     // start of the next update(), before posted jobs; events queued while routing wait for the
     // update after. Events for an unknown or destroyed window are dropped.
     void queueEvent(WindowId window, Event e);
+    // A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
+    // first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
+    // and name silently; a "removed" for an unknown id is ignored.
+    void queueGamepadDevice(GamepadDeviceEvent e);
+
+    using GamepadInfo = wb::GamepadInfo;
+    // The connected pads in connection order (kVirtualGamepadId is never listed). The span is
+    // valid until the next update().
+    std::span<const GamepadInfo> gamepads() const { return gamepads_; }
+    // Emitted while routing: gamepadConnected for a new id only, gamepadDisconnected after the
+    // pad is forgotten.
+    Signal<const GamepadInfo&> gamepadConnected;
+    Signal<int> gamepadDisconnected;
 
     // Default themes::dark(). A null theme restores the default. Re-resolves every widget
     // without animating and invalidates layout and paint.
@@ -970,7 +988,13 @@ private:
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
     double doubleClickInterval_ = 0.5;
-    std::vector<std::pair<WindowId, Event>> eventQueue_;
+    struct QueuedEvent {
+        WindowId window;
+        std::variant<Event, GamepadDeviceEvent> event;
+    };
+    std::vector<QueuedEvent> eventQueue_;
+    std::vector<GamepadInfo> gamepads_;
+    void routeGamepadDevice(GamepadDeviceEvent& e);
     int dispatchDepth_ = 0;
     bool flushing_ = false;
     bool tearingDown_ = false;

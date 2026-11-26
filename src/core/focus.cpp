@@ -375,6 +375,14 @@ bool isPopupDismissInput(const Event& e) {
 
 const KeyEvent* detail::routedKey() { return gRoutedKey; }
 
+bool Window::routeGamepadAxis(const GamepadAxisEvent& a) {
+    const Event e{a};
+    if (focused_) return dispatch(focused_, e);
+    // With nothing focused, a modal still hears it.
+    if (Widget* m = modal(); m && !ctx_->removalPending(*m)) return dispatch(m, e);
+    return false;
+}
+
 void Window::routeKeyboard(const Event& e) {
     struct RoutedKey {
         const KeyEvent* prev;

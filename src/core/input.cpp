@@ -1,5 +1,6 @@
 // Input routing: the context's event queue, hit-testing, hover, pointer capture and bubbling.
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <optional>
@@ -31,21 +32,54 @@ std::uint32_t buttonBit(int button) {
 
 }  // namespace
 
-void Context::queueEvent(WindowId window, Event e) { eventQueue_.emplace_back(window, std::move(e)); }
+void Context::queueEvent(WindowId window, Event e) {
+    // The value is clamped here, once, so no widget sees NaN or an out-of-range axis.
+    if (auto* a = std::get_if<GamepadAxisEvent>(&e)) {
+        const bool trigger = a->axis == GamepadAxis::LeftTrigger || a->axis == GamepadAxis::RightTrigger;
+        if (std::isnan(a->value)) a->value = 0;
+        else a->value = std::clamp(a->value, trigger ? 0.0f : -1.0f, 1.0f);
+    }
+    eventQueue_.push_back({window, std::move(e)});
+}
+
+void Context::queueGamepadDevice(GamepadDeviceEvent e) { eventQueue_.push_back({WindowId{}, std::move(e)}); }
+
+void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
+    if (e.gamepadId == kVirtualGamepadId) return;
+    auto it = std::find_if(gamepads_.begin(), gamepads_.end(), [&](const GamepadInfo& g) { return g.id == e.gamepadId; });
+    if (e.connected) {
+        if (it != gamepads_.end()) {
+            it->type = e.type;
+            it->name = std::move(e.name);
+            return;
+        }
+        gamepads_.push_back({e.gamepadId, e.type, std::move(e.name)});
+        const GamepadInfo info = gamepads_.back();  // a handler may queue and change the vector
+        gamepadConnected.emit(info);
+    } else if (it != gamepads_.end()) {
+        gamepads_.erase(it);
+        gamepadDisconnected.emit(e.gamepadId);
+    }
+}
 
 void Context::routeEvents() {
-    std::vector<std::pair<WindowId, Event>> events;
+    std::vector<QueuedEvent> events;
     events.swap(eventQueue_);
     std::size_t i = 0;
     try {
         for (; i < events.size(); ++i) {
+            if (auto* d = std::get_if<GamepadDeviceEvent>(&events[i].event)) {
+                DispatchGuard guard(*this);
+                routeGamepadDevice(*d);
+                continue;
+            }
             auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
-                                   [&](Window* w) { return w->id() == events[i].first; });
+                                   [&](Window* w) { return w->id() == events[i].window; });
             if (it == windowPtrs_.end()) continue;
             // Removals and window destruction requested by handlers apply after each event,
             // so the next event never sees a widget that is waiting to be removed.
             DispatchGuard guard(*this);
-            (*it)->routeEvent(events[i].second);
+            (*it)->routeEvent(std::get<Event>(events[i].event));
         }
     } catch (...) {
         eventQueue_.insert(eventQueue_.begin(),
@@ -75,6 +109,8 @@ void Window::routeEvent(const Event& e) {
             OsDropEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
             ctx_->dragOs(*this, scaled);
+        } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
+            routeGamepadAxis(ev);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }

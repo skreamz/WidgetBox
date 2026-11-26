@@ -68,12 +68,51 @@ struct TextEditingEvent {
 };
 
 enum class GamepadButton { A, B, X, Y, DPadUp, DPadDown, DPadLeft, DPadRight, Start, Back,
-                           LeftShoulder, RightShoulder };
+                           LeftShoulder, RightShoulder,
+                           // Appended so earlier values do not change. LeftTrigger and RightTrigger
+                           // are synthesised from the trigger axes, or queued directly by a host
+                           // with digital triggers (never both for one pad).
+                           LeftStick, RightStick, Guide, Misc, Touchpad, LeftTrigger, RightTrigger };
+
+// Sticks run from -1 to 1 with +Y down (SDL's convention); triggers run from 0 to 1.
+enum class GamepadAxis : std::uint8_t { LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger };
+
+// The virtual pad of on-screen touch controls: it navigates, activates and triggers bindings like
+// any pad, never switches the input family and is never listed in Context::gamepads().
+inline constexpr int kVirtualGamepadId = -1;
 
 struct GamepadEvent {
     GamepadButton button;
     bool down;
     int gamepadId = 0;
+    bool repeat = false;
+};
+
+// An analog axis. Context::queueEvent clamps the value on routing (a stick to [-1, 1], a trigger
+// to [0, 1]); NaN becomes 0. It routes like a GamepadEvent: the focused widget, bubbling; with
+// nothing focused, the modal.
+struct GamepadAxisEvent {
+    GamepadAxis axis;
+    float value = 0;
+    int gamepadId = 0;
+};
+
+enum class GamepadType : std::uint8_t { Generic, Xbox, PlayStation, Nintendo };
+
+// A connected pad, as Context::gamepads() lists it.
+struct GamepadInfo {
+    int id;
+    GamepadType type;
+    std::string name;
+};
+
+// A pad connecting (connected) or leaving. Queued with Context::queueGamepadDevice, which routes
+// it in order with the events around it; it is Context-wide, never a widget's.
+struct GamepadDeviceEvent {
+    int gamepadId = 0;
+    bool connected = true;
+    GamepadType type = GamepadType::Generic;
+    std::string name;
 };
 
 struct ScrollEvent { Vec2 pos; Vec2 delta; };
@@ -94,8 +133,8 @@ struct OsDropEvent {
 };
 
 // Code that std::visits an Event exhaustively must handle every alternative (OsDropEvent came
-// in Layer 2b-2).
+// in Layer 2b-2, GamepadAxisEvent in Layer 3e).
 using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent, TextEditingEvent,
-                           OsDropEvent>;
+                           OsDropEvent, GamepadAxisEvent>;
 
 }  // namespace wb

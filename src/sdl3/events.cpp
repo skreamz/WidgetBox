@@ -1,5 +1,6 @@
 #include <widgetbox/sdl3.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -128,7 +129,27 @@ std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 b) {
     case SDL_GAMEPAD_BUTTON_BACK: return GamepadButton::Back;
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return GamepadButton::LeftShoulder;
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return GamepadButton::RightShoulder;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return GamepadButton::LeftStick;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return GamepadButton::RightStick;
+    case SDL_GAMEPAD_BUTTON_GUIDE: return GamepadButton::Guide;
+    case SDL_GAMEPAD_BUTTON_MISC1: return GamepadButton::Misc;
+    case SDL_GAMEPAD_BUTTON_TOUCHPAD: return GamepadButton::Touchpad;
     default: return std::nullopt;
+  }
+}
+
+GamepadType gamepadTypeFromSdl(SDL_GamepadType t) {
+  switch (t) {
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE: return GamepadType::Xbox;
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return GamepadType::PlayStation;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return GamepadType::Nintendo;
+    default: return GamepadType::Generic;
   }
 }
 
@@ -251,6 +272,23 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
       if (!b) return std::nullopt;
       return make(0, [&](const WindowInfo&) {
         return Event{GamepadEvent{*b, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, static_cast<int>(e.gbutton.which)}};
+      });
+    }
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+      GamepadAxis axis;
+      bool trigger = false;
+      switch (e.gaxis.axis) {
+        case SDL_GAMEPAD_AXIS_LEFTX: axis = GamepadAxis::LeftX; break;
+        case SDL_GAMEPAD_AXIS_LEFTY: axis = GamepadAxis::LeftY; break;
+        case SDL_GAMEPAD_AXIS_RIGHTX: axis = GamepadAxis::RightX; break;
+        case SDL_GAMEPAD_AXIS_RIGHTY: axis = GamepadAxis::RightY; break;
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: axis = GamepadAxis::LeftTrigger; trigger = true; break;
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: axis = GamepadAxis::RightTrigger; trigger = true; break;
+        default: return std::nullopt;
+      }
+      const float v = std::clamp(static_cast<float>(e.gaxis.value) / 32767.f, trigger ? 0.f : -1.f, 1.f);
+      return make(0, [&](const WindowInfo&) {
+        return Event{GamepadAxisEvent{axis, v, static_cast<int>(e.gaxis.which)}};
       });
     }
     default: return std::nullopt;
