@@ -267,9 +267,10 @@ void Context::destroyWindowNow(Window& w) {
     std::erase(windowPtrs_, &w);
     std::erase(pendingWindows_, &w);
     if (cursorWindow_ == &w) cursorWindow_ = nullptr;
-    // The touch controls of the window drop their presses silently (touch_controls.hpp): the
-    // virtual pad they held for it must not go on pressing in another window.
-    gamepadState_->forgetVirtual(w.id());
+    // The touch controls of the window drop their presses silently (touch_controls.hpp), and
+    // the pads whose events went to it drop their holds: neither the virtual pad nor a real
+    // one goes on pressing or repeating in another window.
+    gamepadState_->forgetWindow(w.id());
     discardPreparedFrame();  // its outputs point at this window's DrawList
     requestRedraw();
     DispatchGuard guard(*this);
@@ -528,7 +529,7 @@ float Context::userScale() const {
 }
 
 void Context::setScalePreset(ScalePreset p) {
-    p = sanitized(std::move(p));
+    p = sanitizedPreset(std::move(p));
     const ScalePreset& o = preset_;
     if (p.name == o.name && p.scale == o.scale && p.fontScale == o.fontScale &&
         p.minTargetSize == o.minTargetSize && p.overscan == o.overscan && p.safeMargin == o.safeMargin)

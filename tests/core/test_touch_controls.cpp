@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -105,16 +106,16 @@ TEST_CASE("a floating stick centres under the finger and reports the offset over
     CHECK(f.stick.mode() == wb::VirtualStick::Mode::Floating);
     CHECK(f.stick.radius() == 64.f);
     CHECK(f.stick.deadZone() == doctest::Approx(0.15));
-    CHECK(f.stick.baseCentre() == Vec2{150, 450});
+    CHECK(f.stick.baseCenter() == Vec2{150, 450});
     touch(f.ctx, f.win, A::Down, {100, 400}, 1);
     CHECK(f.stick.active());
-    CHECK(f.stick.baseCentre() == Vec2{100, 400});
+    CHECK(f.stick.baseCenter() == Vec2{100, 400});
     touch(f.ctx, f.win, A::Move, {132, 400}, 1);
     CHECK(near(f.stick.value(), {rescaled(0.5f), 0}));
     // Near an edge the base is clamped so its circle stays inside the bounds.
     touch(f.ctx, f.win, A::Up, {132, 400}, 1);
     touch(f.ctx, f.win, A::Down, {10, 590}, 1);
-    CHECK(f.stick.baseCentre() == Vec2{64, 536});
+    CHECK(f.stick.baseCenter() == Vec2{64, 536});
     // The finger is off the clamped base: the stick reads down-left at once.
     CHECK(f.stick.value().x < -0.5f);
     CHECK(f.stick.value().y > 0.5f);
@@ -124,10 +125,10 @@ TEST_CASE("a fixed stick keeps its base at the centre") {
     Fixture f;
     f.stick.setMode(wb::VirtualStick::Mode::Fixed);
     touch(f.ctx, f.win, A::Down, {150 + 32, 450}, 1);
-    CHECK(f.stick.baseCentre() == Vec2{150, 450});
+    CHECK(f.stick.baseCenter() == Vec2{150, 450});
     CHECK(near(f.stick.value(), {rescaled(0.5f), 0}));
     touch(f.ctx, f.win, A::Move, {150, 450 - 64}, 1);
-    CHECK(f.stick.baseCentre() == Vec2{150, 450});
+    CHECK(f.stick.baseCenter() == Vec2{150, 450});
     CHECK(near(f.stick.value(), {0, -1}));
 }
 
@@ -261,7 +262,7 @@ TEST_CASE("a second finger cannot steal an active stick but presses a button at 
     touch(f.ctx, f.win, A::Move, {132, 400}, 1);
     const Vec2 v = f.stick.value();
     touch(f.ctx, f.win, A::Down, {200, 500}, 2);
-    CHECK(f.stick.baseCentre() == Vec2{100, 400});
+    CHECK(f.stick.baseCenter() == Vec2{100, 400});
     touch(f.ctx, f.win, A::Move, {250, 550}, 2);
     CHECK(f.stick.value() == v);
     queue(f.ctx, f.win, A::Down, {550, 550}, 3);
@@ -411,6 +412,26 @@ TEST_CASE("hold fires once after 0.5 s and repeat fires on its interval") {
     f.ctx.update(1);
     CHECK(log.repeated == 7);
     touch(f.ctx, f.win, A::Up, {550, 550}, 1);
+}
+
+TEST_CASE("a touch button counts a non-finite repeat interval as the 1/240 s minimum") {
+    for (const double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        CAPTURE(bad);
+        Fixture f;
+        f.button.setHold(0);
+        f.button.setRepeat(0.25, bad);
+        ButtonLog log(f.button);
+        touch(f.ctx, f.win, A::Down, {550, 550}, 1);
+        f.ctx.update(0.26);
+        CHECK(log.repeated == 1);
+        f.ctx.update(0.001);  // under 1/240: not yet
+        CHECK(log.repeated == 1);
+        f.ctx.update(0.01);
+        CHECK(log.repeated == 2);
+        f.ctx.update(0.01);
+        CHECK(log.repeated == 3);
+        touch(f.ctx, f.win, A::Up, {550, 550}, 1);
+    }
 }
 
 TEST_CASE("a touch button with a gamepad button triggers a binding in the same update") {

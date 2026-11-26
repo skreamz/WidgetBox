@@ -58,8 +58,9 @@ enum class TimerId : std::uint64_t { Invalid = 0 };
 //   dispatch, so widgets always see layout units.
 // - Window::safeInsets() are platform logical units, like size(). Layout divides them by
 //   userScale: with respectSafeArea() the root is arranged in contentRect(), which is
-//   {0, 0, layoutSize()} inset by safeInsets / userScale. The background clear still covers
-//   the whole window.
+//   {0, 0, layoutSize()} with each edge inset by max(safe inset / userScale, overscan x that
+//   dimension) plus the scale preset's safeMargin (see ScalePreset). The background clear
+//   still covers the whole window.
 // - Painting multiplies layout units by dpiScale * userScale (FrameOutput::scale), and
 //   FrameOutput::pixelSize = size * dpiScale (userScale does not change the window's pixels).
 // - Scales (user and dpi) must be finite and within [1/64, 64]; other values are ignored.
@@ -634,10 +635,14 @@ public:
     }
 
     // Not thread-safe (use post() from other threads). Events are routed in queue order at the
-    // start of the next update(), before posted jobs; events queued while routing (and, after
-    // the gamepad poll, those queued by the synthesised events) are routed in the same update,
-    // in up to 8 passes, and anything left waits for the next one. Events for an unknown or
-    // destroyed window are dropped.
+    // start of the next update(), before posted jobs; events queued while routing are routed in
+    // the same update, in up to 8 passes, and anything left waits for the next one. After the
+    // gamepad poll the queue is routed again, so what the synthesised events' handlers, posted
+    // jobs and timers of that update queued is routed in it too. Events for an unknown or
+    // destroyed window are dropped. A gamepad D-pad down for a direction already held (without
+    // repeat) is ignored until its up; host repeats must set GamepadEvent::repeat. A D-pad
+    // direction or A that the built-in navigation or activation did not use goes on to the
+    // button bindings.
     void queueEvent(WindowId window, Event e);
     // A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     // first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
@@ -657,7 +662,8 @@ public:
     // (same levels), for axis events no widget consumed. A held D-pad direction, real or from the
     // stick, repeats as GamepadEvent{..., repeat = true} to the pad's window after delaySeconds
     // (default 0.4) and then every intervalSeconds (default 0.1), at most once per update. A
-    // delay that is <= 0 or not finite disables repeat; the interval is at least 1/240 s. Both
+    // delay that is <= 0 or not finite disables repeat; the interval is at least 1/240 s, and a
+    // non-finite one (NaN or infinite) counts as 1/240 s (as TouchButton::setRepeat). Both
     // follow time(), so they stop with it.
     void setNavRepeat(double delaySeconds, double intervalSeconds);
 
@@ -666,7 +672,8 @@ public:
     // or more, to the pad's family (Gamepad when its id is not in gamepads()); a touch or pen
     // Down, to Touch; a mouse button Down, a wheel, 8 layout units of mouse travel since the
     // family last left KeyboardMouse, or a key down (not a repeat), to KeyboardMouse. Key::Back,
-    // text and composition events and the virtual pad never switch; while the family is Touch
+    // Key::Unknown (headset, media and OEM keys), text and composition events and the virtual
+    // pad never switch; while the family is Touch
     // and a text-input widget is focused, keys are the soft keyboard's and do not switch. A pad
     // disconnecting does not switch. A real change releases every held touch control when the
     // new family is not Touch (touch_controls.hpp), then emits inputFamilyChanged and requests a
@@ -706,7 +713,7 @@ public:
     // The effective scale: the host value from setUserScale times scalePreset().scale.
     float userScale() const;
     // The scaling preset (default presets::desktop(), the identity). The value is sanitised
-    // (see sanitized() in scale_preset.hpp). A preset equal to the current one is a no-op;
+    // (see sanitizedPreset() in scale_preset.hpp). A preset equal to the current one is a no-op;
     // otherwise every window's layoutEpoch() changes, styles re-resolve without animating
     // (fontScale), layout runs once in the next update, and scalePresetChanged fires once.
     void setScalePreset(ScalePreset p);

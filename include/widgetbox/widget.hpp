@@ -473,8 +473,10 @@ public:
     // take focus gets it, a container is entered through its enterFocus(), and a target that
     // can do neither (hidden, disabled, destroyed, awaiting removal, in another window, outside
     // the modal region, or this widget) is ignored. On a focus group it applies when the group's
-    // own search in `d` finds nothing. Null clears the direction (also a blockFocus). The target
-    // is watched: its destruction clears it. Returns *this.
+    // own search in `d` finds nothing. Null clears the direction (also a blockFocus). A target
+    // that is an ancestor container of the focused widget acts as a block (its enterFocus()
+    // finds focus already inside and keeps it on the same widget). The target is watched: its
+    // destruction clears it. Returns *this.
     Widget& setFocusNeighbor(NavDirection d, Widget* target);
     // Navigation in `d` from this widget (or, on a group, out of its edge in `d`) stays put and is
     // consumed. setFocusNeighbor for `d` replaces it.

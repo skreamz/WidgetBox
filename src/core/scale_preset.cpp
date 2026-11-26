@@ -12,7 +12,7 @@ float fix(float v, float def, float lo, float hi) { return std::isfinite(v) ? st
 float fixMargin(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
 }  // namespace
 
-ScalePreset sanitized(ScalePreset p) {
+ScalePreset sanitizedPreset(ScalePreset p) {
     p.scale = fix(p.scale, 1.f, 0.25f, 8.f);
     p.fontScale = fix(p.fontScale, 1.f, 0.5f, 4.f);
     p.minTargetSize = fix(p.minTargetSize, 0.f, 0.f, 256.f);

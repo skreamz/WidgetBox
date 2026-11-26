@@ -84,7 +84,7 @@ public:
     bool active() const;
     // Where the base is drawn, in the bounds' frame: under the press while active (Floating),
     // else the bounds' centre.
-    Vec2 baseCentre() const;
+    Vec2 baseCenter() const;
 
     Signal<Vec2> moved;
     Signal<> released;
@@ -133,7 +133,8 @@ public:
     TouchButton& setHold(double seconds);
     double hold() const;
     // Off by default. A delay that is <= 0 or not finite turns repeat off; the interval is at
-    // least 1/240 s (a NaN interval counts as that).
+    // least 1/240 s, and a non-finite one (NaN or infinite) counts as 1/240 s (as
+    // Context::setNavRepeat).
     TouchButton& setRepeat(double delaySeconds, double intervalSeconds);
     // Whether the mouse presses it too (default false).
     TouchButton& setAcceptsMouse(bool on);

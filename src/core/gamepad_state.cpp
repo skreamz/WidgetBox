@@ -79,7 +79,8 @@ void GamepadState::noteAxis(const GamepadAxisEvent& e, WindowId window) {
 
 void GamepadState::setRepeat(double delaySeconds, double intervalSeconds) {
     delay_ = std::isfinite(delaySeconds) && delaySeconds > 0 ? delaySeconds : 0;
-    interval_ = std::isfinite(intervalSeconds) ? std::max(intervalSeconds, kMinInterval) : 0.1;
+    // A non-finite interval (NaN or infinite) counts as the minimum, as TouchButton::setRepeat.
+    interval_ = std::isfinite(intervalSeconds) ? std::max(intervalSeconds, kMinInterval) : kMinInterval;
 }
 
 void GamepadState::poll(double now, Router& r) {
@@ -155,9 +156,9 @@ void GamepadState::release(int gamepadId, Router& r) {
 
 namespace wb::detail {
 
-void GamepadState::forgetVirtual(WindowId window) {
+void GamepadState::forgetWindow(WindowId window) {
     for (Pad& p : pads_) {
-        if (p.id != kVirtualGamepadId || p.window != window) continue;
+        if (p.window != window) continue;
         const int id = p.id;
         p = Pad{};
         p.id = id;

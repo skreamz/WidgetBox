@@ -158,7 +158,8 @@ void Window::noteInputFamily(const Event& e, float toLayout) {
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             c.setInputFamily(InputFamily::KeyboardMouse);
         } else if constexpr (std::is_same_v<T, KeyEvent>) {
-            if (!ev.down || ev.repeat || ev.key == Key::Back) return;
+            // Back and unmapped keys (headset and media buttons, OEM keys) never switch.
+            if (!ev.down || ev.repeat || ev.key == Key::Back || ev.key == Key::Unknown) return;
             // From the soft keyboard: the user is still touching.
             if (c.inputFamily() == InputFamily::Touch && focused_ && focused_->acceptsTextInput()) return;
             c.setInputFamily(InputFamily::KeyboardMouse);

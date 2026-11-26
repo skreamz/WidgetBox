@@ -9,7 +9,9 @@ namespace wb {
 // A device-class scaling preset (Layer 3e). Context::setScalePreset applies one; the default
 // is presets::desktop(), the identity.
 // - scale multiplies the host's setUserScale value (Context::userScale() is the product).
-// - fontScale multiplies every resolved Style::fontSize.
+// - fontScale multiplies the fontSize of every resolved widget and part style (Widget::style(),
+//   partStyle(); ItemView rows are such widgets) and the font ItemView sizes its rows by.
+//   Direct theme lookups such as TextEdit's span and decoration styles keep the theme's size.
 // - minTargetSize, in layout units, is the least size on both axes of a focusable() widget,
 //   and the least height of an ItemView row and a TabBar tab. 0 turns it off.
 // - overscan is the fraction of each window dimension reserved on every edge.
@@ -26,7 +28,7 @@ struct ScalePreset {
 // p with its values made valid: a non-finite value becomes its default; scale is clamped to
 // [0.25, 8], fontScale to [0.5, 4], minTargetSize to [0, 256] and overscan to [0, 0.2];
 // negative margins become 0. The name is kept.
-ScalePreset sanitized(ScalePreset p);
+ScalePreset sanitizedPreset(ScalePreset p);
 
 namespace presets {
 ScalePreset desktop();   // scale 1, fontScale 1, no minimum, no overscan, no margin

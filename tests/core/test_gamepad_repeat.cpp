@@ -271,6 +271,32 @@ TEST_CASE("removing the focused widget during a repeat stops nothing else and cr
     CHECK(other.count(GamepadButton::DPadRight, true, true) == before + 1);  // the hold goes on
 }
 
+TEST_CASE("a real pad's hold stops when its window is destroyed") {
+    Fixture f;
+    auto& keep = f.win->root().add<Recorder>();
+    auto& gone = f.ctx.createWindow({.size{200, 200}});
+    gone.root().add<Recorder>();
+    f.ctx.update(0);
+    keep.focus();
+    // A held D-pad direction, the stick pushed down and a trigger pulled, all to `gone`.
+    f.ctx.queueEvent(gone.id(), wb::GamepadEvent{GamepadButton::DPadRight, true, 0});
+    f.ctx.queueEvent(gone.id(), wb::GamepadAxisEvent{GamepadAxis::LeftY, 1.f, 0});
+    f.ctx.queueEvent(gone.id(), wb::GamepadAxisEvent{GamepadAxis::LeftTrigger, 1.f, 0});
+    f.ctx.update(0);
+    f.ctx.update(0.45);  // repeating in `gone`
+    f.ctx.destroyWindow(gone);
+    for (int i = 0; i < 10; ++i) f.ctx.update(0.1);
+    // Nothing of the hold reached the remaining window: no repeat, and no release either.
+    CHECK(keep.events.empty());
+    // The pad's next event starts afresh in the window it is queued to.
+    f.button(GamepadButton::DPadRight, false);  // the stale release: there is no hold to end
+    f.button(GamepadButton::DPadLeft, true);
+    f.ctx.update(0.45);
+    CHECK(keep.count(GamepadButton::DPadLeft, true, false) == 1);
+    CHECK(keep.count(GamepadButton::DPadLeft, true, true) == 1);
+    CHECK(keep.count(GamepadButton::DPadDown, true, true) == 0);
+}
+
 TEST_CASE("setNavRepeat with a zero delay disables repeat") {
     Fixture f;
     auto& r = f.win->root().add<Recorder>();
@@ -302,6 +328,26 @@ TEST_CASE("setNavRepeat changes the timing and clamps the interval") {
     CHECK(r.count(GamepadButton::DPadLeft, true, true) == 1);
     f.ctx.update(0.01);
     CHECK(r.count(GamepadButton::DPadLeft, true, true) == 2);
+}
+
+TEST_CASE("setNavRepeat counts a non-finite interval as the 1/240 s minimum") {
+    for (const double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        CAPTURE(bad);
+        Fixture f;
+        auto& r = f.win->root().add<Recorder>();
+        f.ctx.update(0);
+        r.focus();
+        f.ctx.setNavRepeat(0.2, bad);
+        f.button(GamepadButton::DPadLeft, true);
+        f.ctx.update(0.21);
+        CHECK(r.count(GamepadButton::DPadLeft, true, true) == 1);
+        f.ctx.update(0.001);  // under 1/240: not yet
+        CHECK(r.count(GamepadButton::DPadLeft, true, true) == 1);
+        f.ctx.update(0.01);
+        CHECK(r.count(GamepadButton::DPadLeft, true, true) == 2);
+        f.ctx.update(0.01);
+        CHECK(r.count(GamepadButton::DPadLeft, true, true) == 3);
+    }
 }
 
 TEST_CASE("A and B repeats never activate, reject or dismiss") {

@@ -146,6 +146,20 @@ TEST_CASE("Back and text input never switch the family") {
     CHECK(f.ctx.inputFamily() == InputFamily::Xbox);
 }
 
+TEST_CASE("an unmapped key down never switches the family") {
+    // Headset and media buttons and OEM keys arrive as Key::Unknown: a phone stays in Touch.
+    Fixture f;
+    f.ctx.setInputFamily(InputFamily::Touch);
+    f.send(wb::KeyEvent{wb::Key::Unknown, true});
+    f.send(wb::KeyEvent{wb::Key::Unknown, false});
+    CHECK(f.ctx.inputFamily() == InputFamily::Touch);
+    f.ctx.setInputFamily(InputFamily::PlayStation);
+    f.send(wb::KeyEvent{wb::Key::Unknown, true});
+    CHECK(f.ctx.inputFamily() == InputFamily::PlayStation);
+    f.send(wb::KeyEvent{wb::Key::A, true});  // a mapped key still switches
+    CHECK(f.ctx.inputFamily() == InputFamily::KeyboardMouse);
+}
+
 TEST_CASE("virtual pad events never switch the family") {
     Fixture f;
     f.ctx.setInputFamily(InputFamily::Touch);

@@ -247,7 +247,7 @@ bool VirtualStick::acceptsMouse() const { return impl_->mouse; }
 
 Vec2 VirtualStick::value() const { return impl_->value; }
 bool VirtualStick::active() const { return impl_->active; }
-Vec2 VirtualStick::baseCentre() const { return impl_->active ? impl_->base : bounds().center(); }
+Vec2 VirtualStick::baseCenter() const { return impl_->active ? impl_->base : bounds().center(); }
 
 Size VirtualStick::measure(Size /*available*/) { return {impl_->radius * 2, impl_->radius * 2}; }
 
@@ -293,7 +293,7 @@ void VirtualStick::paintContent(Painter& p) {
     Color baseColor = pal.surface;
     baseColor.a = static_cast<std::uint8_t>(std::lround(static_cast<float>(baseColor.a) * 0.6f));
     const float r = impl_->radius;
-    const Vec2 c = baseCentre();
+    const Vec2 c = baseCenter();
     paintCircle(p, *this, 1, slotStyle(1), c, r, baseColor);
     paintCircle(p, *this, 2, slotStyle(2), c + impl_->knob * r, r * kKnobScale, pal.primary);
 }
@@ -427,8 +427,10 @@ double TouchButton::hold() const { return impl_->hold; }
 
 TouchButton& TouchButton::setRepeat(double delaySeconds, double intervalSeconds) {
     impl_->repeatDelay = std::isfinite(delaySeconds) && delaySeconds > 0 ? delaySeconds : 0.0;
-    // NaN (and anything below the floor) counts as the floor.
-    impl_->repeatInterval = intervalSeconds >= kMinRepeatInterval ? intervalSeconds : kMinRepeatInterval;
+    // A non-finite interval (NaN or infinite) and anything below the floor count as the floor,
+    // as Context::setNavRepeat.
+    impl_->repeatInterval = std::isfinite(intervalSeconds) ? std::max(intervalSeconds, kMinRepeatInterval)
+                                                           : kMinRepeatInterval;
     return *this;
 }
 
