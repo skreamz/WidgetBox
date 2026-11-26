@@ -414,6 +414,8 @@ private:
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
     // The root's focusable widgets, then the overlay's.
     std::vector<Widget*> focusOrder() const;
+    // focusOrder() into `out` (cleared first; its capacity is kept).
+    void focusOrderInto(std::vector<Widget*>& out) const;
     // Starts or stops the platform's text input when the focused widget's acceptsTextInput()
     // differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
     void syncTextInput(bool silent);
@@ -507,6 +509,10 @@ private:
     int pointerRouting_ = 0;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
+    // The candidate list navigation reuses (navigateSpatial, navigateTab, focusFirstIn), so a held
+    // D-pad's moves allocate nothing once it has grown (detail::NavScratch leases it; a nested
+    // navigation from a focus handler finds it leased and uses a list of its own).
+    std::vector<Widget*> navScratch_;
     // focused_'s ancestors already got focusWithinChanged(false) (a removal detaching the
     // subtree that holds focus); the next focusWithinMoved skips the old chain.
     bool focusWithinGone_ = false;

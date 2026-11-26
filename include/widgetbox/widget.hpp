@@ -811,6 +811,7 @@ private:
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
+    friend struct detail::FocusNav;      // links itself into rememberedBy_
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
@@ -932,6 +933,9 @@ private:
     std::unique_ptr<detail::WidgetVisual, detail::WidgetVisualDeleter> visual_;
     // Focus neighbours, the focus group and its memory (allocated on first use; focus_nav.cpp).
     std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
+    // The focus groups that remember this widget (an intrusive list through their FocusNavs, so
+    // remembering allocates nothing): ~Widget clears each one's memory (focus_nav.cpp).
+    detail::FocusNav* rememberedBy_ = nullptr;
 
     // Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
     struct MeasureEntry {

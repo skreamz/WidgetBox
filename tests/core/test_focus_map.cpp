@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <functional>
+#include <optional>
 #include <string_view>
 #include <variant>
 
@@ -267,6 +268,50 @@ TEST_CASE("a remembered widget that was destroyed is forgotten and entering the 
     l4.setVisible(false); f.ctx.update(0);
     CHECK(f.left.enterFocus());
     CHECK(f.l1.hasFocus());
+}
+
+TEST_CASE("focus memory is forgotten in every teardown order and shared by nested groups") {
+    // Memory is an intrusive list on the remembered widget (no allocation per focus change):
+    // nested groups that remember the same widget, a widget removed with or before its group, and
+    // a window destroyed with memories set (its groups die before their children) all leave
+    // nothing dangling (ASan builds check the reads).
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& outer = win.root().add<wb::Column>();
+    outer.setFocusGroup(FocusGroup{});
+    auto& first = outer.add<wb::Button>("first");
+    auto& inner = outer.add<wb::Column>();
+    inner.setFocusGroup(FocusGroup{});
+    auto& a = inner.add<wb::Button>("a");
+    auto& b = inner.add<wb::Button>("b");
+    auto& outside = win.root().add<wb::Button>("outside");
+    ctx.update(0);
+    b.focus();  // both groups remember b
+    outside.focus();
+    b.remove();
+    ctx.update(0);
+    CHECK(outer.enterFocus());
+    CHECK(first.hasFocus());  // b forgotten by both
+    a.focus();
+    outside.focus();
+    inner.setFocusGroup(std::nullopt);  // inner forgets a; outer still remembers it
+    CHECK(outer.enterFocus());
+    CHECK(a.hasFocus());
+    outside.focus();
+    inner.remove();  // a goes with its former group
+    ctx.update(0);
+    CHECK(outer.enterFocus());
+    CHECK(first.hasFocus());
+    // The window goes with a memory set: the group's memory is dropped before its child dies.
+    auto& w2 = ctx.createWindow({.size{100, 100}});
+    auto& g = w2.root().add<wb::Column>();
+    g.setFocusGroup(FocusGroup{});
+    auto& c = g.add<wb::Button>("c");
+    ctx.update(0);
+    c.focus();
+    ctx.destroyWindow(w2);
+    ctx.update(0);
+    CHECK(win.focusedWidget() == &first);
 }
 
 namespace {

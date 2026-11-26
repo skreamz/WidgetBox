@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "animation_detail.hpp"
+#include "focus_nav.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -23,6 +24,7 @@ namespace wb {
 
 // Runs no user code: all teardown (and the destroyed signal) happens in teardown().
 Widget::~Widget() {
+    detail::FocusNav::forgetRemembered(*this);  // no focus group keeps a dangling memory
     if (auto* c = context()) c->forget(*this);
 }
 

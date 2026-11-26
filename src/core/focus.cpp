@@ -23,6 +23,21 @@ namespace {
 // See detail::routedKey. Per thread: Contexts on different threads route keys independently.
 thread_local const KeyEvent* gRoutedKey = nullptr;
 
+// Leases a window's navigation list (Window::navScratch_) for one navigation: `list` holds it,
+// cleared, and goes back when the lease ends, so its capacity is reused. A navigation nested in
+// a focus handler finds the member empty (moved out) and grows a list of its own, which goes
+// back only if it is the larger.
+struct NavScratch {
+    std::vector<Widget*>& home;
+    std::vector<Widget*> list;
+    explicit NavScratch(std::vector<Widget*>& h) : home(h), list(std::move(h)) { list.clear(); }
+    NavScratch(const NavScratch&) = delete;
+    NavScratch& operator=(const NavScratch&) = delete;
+    ~NavScratch() {
+        if (list.capacity() >= home.capacity()) home = std::move(list);
+    }
+};
+
 bool effectivelyVisible(const Widget* w) {
     for (; w; w = w->parent())
         if (!w->visible()) return false;
@@ -55,7 +70,7 @@ void Window::setFocus(Widget* w) {
     if (old) old->focusChanged(false);
     if (w) w->focusChanged(true);
     focusWithinMoved(old, w);
-    // Focus groups' memory: no user code (the watch on w's destroyed may allocate).
+    // Focus groups' memory: no user code, no allocation.
     if (w) rememberFocus(*w);
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
@@ -167,7 +182,13 @@ void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
 
 std::vector<Widget*> Window::focusOrder() const {
     std::vector<Widget*> list;
-    if (kind_ == WindowKind::Preview) return list;  // nothing in a drag's ghost is navigable
+    focusOrderInto(list);
+    return list;
+}
+
+void Window::focusOrderInto(std::vector<Widget*>& list) const {
+    list.clear();
+    if (kind_ == WindowKind::Preview) return;  // nothing in a drag's ghost is navigable
     if (Widget* m = modal()) {
         // The modal region only: the modal's subtree (when it shows), then the overlay children
         // stacked above it.
@@ -177,14 +198,13 @@ std::vector<Widget*> Window::focusOrder() const {
             collectFocusable(*m, list);
             std::erase(list, m);
         }
-        if (!overlayPtr_->visible_) return list;
+        if (!overlayPtr_->visible_) return;
         for (auto& c : overlayPtr_->children_)
             if (!detail::within(m, *c) && inModalRegion(*c)) collectFocusable(*c, list);
-        return list;
+        return;
     }
     collectFocusable(*rootPtr_, list);
     collectFocusable(*overlayPtr_, list);
-    return list;
 }
 
 // The overlay child that holds w (w itself when it is one), or null outside the overlay.
@@ -218,7 +238,8 @@ bool Window::onModalStack(const Widget& w) const {
 
 bool Window::focusFirstIn(Widget& w) {
     Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
-    std::vector<Widget*> list;
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
     for (auto& c : w.children_) collectFocusable(*c, list);
     for (Widget* x : list) {
         if (x->skipsTab()) continue;
@@ -270,7 +291,9 @@ void Window::popModal(Widget& w) {
 bool Window::navigateTab(bool backwards) {
     // Tab passes over widgets that skip it (Widget::skipsTab), except the focused one, so Tab
     // moves on from where focus is. Spatial navigation still uses the whole focusOrder().
-    std::vector<Widget*> list = focusOrder();
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
+    focusOrderInto(list);
     std::erase_if(list, [this](const Widget* w) { return w != focused_ && w->skipsTab(); });
     if (list.empty()) return false;
     auto it = std::find(list.begin(), list.end(), focused_);
@@ -295,7 +318,9 @@ void Window::focusAndReveal(Widget* w) {
 // focus group outwards, the group's search, its neighbour and its wrap rule for the axis.
 bool Window::navigateSpatial(Vec2 dir) {
     Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
-    std::vector<Widget*> list = focusOrder();
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
+    focusOrderInto(list);
     if (list.empty()) return false;
     if (!focused_) {
         focusAndReveal(list.front());

@@ -16,6 +16,26 @@ namespace detail {
 
 void FocusNavDeleter::operator()(FocusNav* n) const noexcept { delete n; }
 
+void FocusNav::remember(Widget* w) noexcept {
+    if (memory == w) return;
+    if (memory) {
+        if (memPrev) memPrev->memNext = memNext;
+        else memory->rememberedBy_ = memNext;
+        if (memNext) memNext->memPrev = memPrev;
+        memPrev = memNext = nullptr;
+    }
+    memory = w;
+    if (w) {
+        memNext = w->rememberedBy_;
+        if (memNext) memNext->memPrev = this;
+        w->rememberedBy_ = this;
+    }
+}
+
+void FocusNav::forgetRemembered(Widget& w) noexcept {
+    while (FocusNav* n = w.rememberedBy_) n->remember(nullptr);
+}
+
 NavDirection navDirectionOf(Vec2 dir) {
     if (dir.x < 0) return NavDirection::Left;
     if (dir.x > 0) return NavDirection::Right;
@@ -133,10 +153,7 @@ Widget& Widget::setFocusGroup(std::optional<FocusGroup> g) {
     if (!focusNav_) focusNav_.reset(new detail::FocusNav);
     detail::FocusNav& nav = *focusNav_;
     nav.group = g;
-    if (!g || !g->remember) {
-        nav.memory = nullptr;
-        nav.memoryGone.disconnect();
-    }
+    if (!g || !g->remember) nav.remember(nullptr);
     return *this;
 }
 
@@ -208,12 +225,7 @@ void Window::focusNavWinner(Widget& to, const Widget* group) {
 void Window::rememberFocus(Widget& w) {
     for (Widget* a = w.parent_; a; a = a->parent_) {
         detail::FocusNav* nav = a->focusNav_.get();
-        if (!nav || !nav->group || !nav->group->remember || nav->memory == &w) continue;
-        nav->memory = &w;
-        nav->memoryGone = w.destroyed.connect([nav] {
-            nav->memory = nullptr;
-            nav->memoryGone.disconnect();
-        });
+        if (nav && nav->group && nav->group->remember) nav->remember(&w);
     }
 }
 

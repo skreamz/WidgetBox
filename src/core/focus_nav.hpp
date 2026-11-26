@@ -21,8 +21,21 @@ struct FocusNav {
     };
     std::array<Link, 4> links;  // indexed by NavDirection
     std::optional<FocusGroup> group;
-    Widget* memory = nullptr;   // the widget last focused inside a remembering group
-    ScopedConnection memoryGone;  // memory->destroyed: forget it
+    // The widget last focused inside a remembering group. This FocusNav is linked into that
+    // widget's rememberedBy_ list (memPrev, memNext), so ~Widget forgets it; nothing allocates.
+    Widget* memory = nullptr;
+    FocusNav* memPrev = nullptr;
+    FocusNav* memNext = nullptr;
+
+    FocusNav() = default;
+    FocusNav(const FocusNav&) = delete;
+    FocusNav& operator=(const FocusNav&) = delete;
+    ~FocusNav() { remember(nullptr); }
+
+    // Makes w (null: none) the memory, moving this FocusNav to w's list.
+    void remember(Widget* w) noexcept;
+    // ~Widget: clears the memory of every focus group that remembers w.
+    static void forgetRemembered(Widget& w) noexcept;
 };
 
 // The direction of a unit axis vector (arrows, D-pad): the one place Vec2 maps to NavDirection.
