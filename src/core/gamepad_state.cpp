@@ -50,18 +50,20 @@ void GamepadState::press(Pad& p, int dir, double now) {
     p.due[dir] = now + delay_;
 }
 
-void GamepadState::noteButton(const GamepadEvent& e, WindowId window, double now) {
+bool GamepadState::noteButton(const GamepadEvent& e, WindowId window, double now) {
     const int d = buttonDir(e.button);
-    if (d < 0 || e.repeat) return;
+    if (d < 0 || e.repeat) return true;
     Pad& p = pad(e.gamepadId, window);
     const unsigned bit = 1u << d;
+    const bool held = (p.hold & bit) != 0;
     if (e.down) {
         p.real |= bit;
-        if (!(p.hold & bit)) press(p, d, now);
-    } else {
-        p.real &= ~bit;
-        p.hold = p.real | p.synth;
+        if (!held) press(p, d, now);
+        return !held;
     }
+    p.real &= ~bit;
+    p.hold = p.real | p.synth;
+    return (p.hold & bit) == 0;
 }
 
 void GamepadState::noteAxis(const GamepadAxisEvent& e, WindowId window) {

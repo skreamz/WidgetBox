@@ -382,3 +382,61 @@ TEST_CASE("draining stops after 8 passes and the rest waits for the next update"
     f.ctx.update(0);
     CHECK(r.events.size() > n);
 }
+
+TEST_CASE("a stick press then a D-pad press of one direction is one down and one up") {
+    Fixture f;
+    auto& r = f.win->root().add<Recorder>();
+    f.ctx.update(0);
+    r.focus();
+    f.axis(GamepadAxis::LeftX, 0.9f);
+    f.button(GamepadButton::DPadRight, true);
+    f.button(GamepadButton::DPadRight, false);  // the stick still holds it
+    CHECK(r.count(GamepadButton::DPadRight, true, false) == 1);
+    CHECK(r.count(GamepadButton::DPadRight, false, false) == 0);
+    f.axis(GamepadAxis::LeftX, 0.0f);
+    CHECK(r.count(GamepadButton::DPadRight, true, false) == 1);
+    CHECK(r.count(GamepadButton::DPadRight, false, false) == 1);
+}
+
+TEST_CASE("a D-pad press then a stick press, the D-pad released first, is one down and one up") {
+    Fixture f;
+    auto& r = f.win->root().add<Recorder>();
+    f.ctx.update(0);
+    r.focus();
+    f.button(GamepadButton::DPadRight, true);
+    f.axis(GamepadAxis::LeftX, 0.9f);
+    f.button(GamepadButton::DPadRight, false);  // the stick still holds it
+    CHECK(r.count(GamepadButton::DPadRight, false, false) == 0);
+    f.ctx.update(0.45);
+    CHECK(r.count(GamepadButton::DPadRight, true, true) == 1);  // the hold goes on
+    f.axis(GamepadAxis::LeftX, 0.0f);
+    CHECK(r.count(GamepadButton::DPadRight, true, false) == 1);
+    CHECK(r.count(GamepadButton::DPadRight, false, false) == 1);
+    const std::size_t n = r.events.size();
+    f.ctx.update(2.0);
+    CHECK(r.events.size() == n);
+}
+
+TEST_CASE("a widget that starts consuming the stick lets a held direction release") {
+    Fixture f;
+    struct Eater : Recorder {
+        bool eat = false;
+        bool handleEvent(const wb::Event& e) override {
+            Recorder::handleEvent(e);
+            return eat && std::holds_alternative<wb::GamepadAxisEvent>(e);
+        }
+    };
+    auto& r = f.win->root().add<Eater>();
+    f.ctx.update(0);
+    r.focus();
+    f.axis(GamepadAxis::LeftX, 0.9f);
+    CHECK(r.count(GamepadButton::DPadRight, true, false) == 1);
+    r.eat = true;
+    f.axis(GamepadAxis::LeftX, 0.0f);  // consumed, but it counts as centred
+    CHECK(r.count(GamepadButton::DPadRight, false, false) == 1);
+    const std::size_t n = r.events.size();
+    f.ctx.update(2.0);
+    CHECK(r.events.size() == n);
+    f.axis(GamepadAxis::LeftX, 0.9f);  // a consumed axis never presses
+    CHECK(r.count(GamepadButton::DPadRight, true, false) == 1);
+}

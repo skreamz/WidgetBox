@@ -217,10 +217,16 @@ void Window::routeEvent(const Event& e) {
             ctx_->dragOs(*this, scaled);
         } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
             // An axis nobody consumed drives the stick and trigger synthesis.
-            if (!routeGamepadAxis(ev)) ctx_->gamepadState_->noteAxis(ev, id_);
+            // A consumed one counts as centred, so a held direction can release but never press.
+            if (!routeGamepadAxis(ev)) {
+                ctx_->gamepadState_->noteAxis(ev, id_);
+            } else {
+                GamepadAxisEvent centred = ev;
+                centred.value = 0;
+                ctx_->gamepadState_->noteAxis(centred, id_);
+            }
         } else if constexpr (std::is_same_v<T, GamepadEvent>) {
-            ctx_->gamepadState_->noteButton(ev, id_, ctx_->time_);
-            routeKeyboard(ev);
+            if (ctx_->gamepadState_->noteButton(ev, id_, ctx_->time_)) routeKeyboard(ev);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }

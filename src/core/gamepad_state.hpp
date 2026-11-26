@@ -19,8 +19,10 @@ public:
         ~Router() = default;
     };
 
-    // A real D-pad button as it is routed (a host repeat is ignored).
-    void noteButton(const GamepadEvent& e, WindowId window, double now);
+    // A real D-pad button about to be routed (a host repeat is ignored). Returns whether to route
+    // it: only a new edge of the direction's hold (the first source to press, the last to
+    // release), so a real and a stick press of one direction are one down and one up.
+    bool noteButton(const GamepadEvent& e, WindowId window, double now);
     // An axis no widget consumed.
     void noteAxis(const GamepadAxisEvent& e, WindowId window);
     // Presses and releases of the stick and triggers, then at most one repeat per held direction.
