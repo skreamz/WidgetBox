@@ -122,7 +122,7 @@ Theme::Theme(ThemeTokens tokens) : tokens_(std::move(tokens)), generation_(nextG
 
 Theme::Theme(const Theme& other)
     : tokens_(other.tokens_), rules_(other.rules_), animations_(other.animations_),
-      generation_(nextGeneration()) {}
+      buttonIcons_(other.buttonIcons_), keyIcons_(other.keyIcons_), generation_(nextGeneration()) {}
 
 Theme& Theme::operator=(const Theme& other) {
     assign(other);
@@ -134,6 +134,8 @@ void Theme::assign(const Theme& other) {
         tokens_ = other.tokens_;
         rules_ = other.rules_;
         animations_ = other.animations_;
+        buttonIcons_ = other.buttonIcons_;
+        keyIcons_ = other.keyIcons_;
     }
     generation_ = nextGeneration();
 }
@@ -174,6 +176,36 @@ std::vector<std::string> Theme::animationNames() const {
     out.reserve(animations_.size());
     for (const auto& [name, a] : animations_) out.push_back(name);
     return out;
+}
+
+namespace {
+std::uint32_t iconKey(InputFamily f, GamepadButton b) {
+    return static_cast<std::uint32_t>(f) * 256u + static_cast<std::uint32_t>(b);
+}
+}  // namespace
+
+Theme& Theme::setPromptIcon(InputFamily f, GamepadButton b, NineSlice icon) {
+    detail::sanitize(icon);
+    buttonIcons_.insert_or_assign(iconKey(f, b), std::move(icon));
+    generation_ = nextGeneration();
+    return *this;
+}
+
+Theme& Theme::setPromptIcon(Key k, NineSlice icon) {
+    detail::sanitize(icon);
+    keyIcons_.insert_or_assign(k, std::move(icon));
+    generation_ = nextGeneration();
+    return *this;
+}
+
+const NineSlice* Theme::promptIcon(InputFamily f, GamepadButton b) const {
+    const auto it = buttonIcons_.find(iconKey(f, b));
+    return it == buttonIcons_.end() ? nullptr : &it->second;
+}
+
+const NineSlice* Theme::promptIcon(Key k) const {
+    const auto it = keyIcons_.find(k);
+    return it == keyIcons_.end() ? nullptr : &it->second;
 }
 
 void Theme::clearRules() {
