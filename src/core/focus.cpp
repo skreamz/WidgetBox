@@ -35,7 +35,7 @@ void Widget::focus() {
     if (!window_ || !focusable() || !enabled() || !effectivelyVisible(this)) return;
     // Not in a subtree that is being destroyed or waits for a deferred removal.
     for (const Widget* w = this; w; w = w->parent_)
-        if (w->dying_) return;
+        if (w->dying_ || w->inputExcluded_) return;
     if (context()->removalPending(*this)) return;
     if (!window_->inModalRegion(*this)) return;  // refused while a modal holds the window
     window_->setFocus(this);
@@ -160,7 +160,7 @@ void Window::sendTextInputArea() {
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
     // A hidden, disabled or doomed widget hides its whole subtree, so reaching w means no
     // ancestor is any of those: w's own flags decide (O(1) per node).
-    if (!w.visible_ || !w.enabled_ || w.dying_ || w.pendingRemoval_) return;
+    if (!w.visible_ || !w.enabled_ || w.dying_ || w.pendingRemoval_ || w.inputExcluded_) return;
     if (w.focusable()) out.push_back(&w);
     for (auto& c : w.children_) collectFocusable(*c, out);
 }

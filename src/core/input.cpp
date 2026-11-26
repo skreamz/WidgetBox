@@ -246,7 +246,8 @@ Widget* Window::hitTest(Vec2 p, PointerType type, const Widget* skip) const {
 // the frame of w's parent and is mapped into w's own frame by w's inverse transform (one
 // inversion per visited transformed widget) before the clip, claimsPointerAt and bounds tests.
 Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip) {
-    if (!w.visible_ || &w == skip) return nullptr;  // nothing under a hidden widget is hit
+    // Nothing under a hidden (or input-excluded) widget is hit.
+    if (!w.visible_ || w.inputExcluded_ || &w == skip) return nullptr;
     if (w.visual_ && !w.visual_->transform.isIdentity()) {
         const std::optional<Affine2> inv = detail::invertCounted(w.visual_->transform.matrix(w.bounds_));
         if (!inv) return nullptr;  // a singular transform is never hit, nor is its subtree

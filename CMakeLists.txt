@@ -98,6 +98,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/toolbar.cpp
   src/core/tab_bar.cpp
   src/core/tab_view.cpp
+  src/core/screen_stack.cpp
   src/core/dock_layout.cpp
   src/core/dock_drag.cpp
   src/core/dock_frame.cpp

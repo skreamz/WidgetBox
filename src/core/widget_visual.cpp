@@ -84,6 +84,12 @@ bool Widget::drawn(bool ownTransform) const {
     return true;
 }
 
+void Widget::setInputExcluded(bool on) {
+    if (inputExcluded_ == on) return;
+    inputExcluded_ = on;
+    if (window_) window_->hoverDirty_ = true;  // what is under a resting pointer may change
+}
+
 bool Widget::layoutAwaited() const { return window_ && window_->layoutDirty_; }
 
 void Widget::setRenderTransform(const RenderTransform& t) {

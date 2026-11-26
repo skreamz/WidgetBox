@@ -170,7 +170,7 @@ bool Window::navEligible(const Widget& w) const {
     if (w.window_ != this || kind_ == WindowKind::Preview) return false;
     if (!w.focusable() || !w.drawn()) return false;
     for (const Widget* x = &w; x; x = x->parent_)
-        if (!x->visible_ || !x->enabled_ || x->dying_) return false;
+        if (!x->visible_ || !x->enabled_ || x->dying_ || x->inputExcluded_) return false;
     if (ctx_->removalPending(w)) return false;
     // As focusOrder(): the modal itself is never a navigation target.
     return &w != modal() && inModalRegion(w);

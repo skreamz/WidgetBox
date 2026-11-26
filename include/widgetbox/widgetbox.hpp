@@ -37,6 +37,7 @@
 #include "widgetbox/property.hpp"
 #include "widgetbox/property_class.hpp"
 #include "widgetbox/property_grid.hpp"
+#include "widgetbox/screen_stack.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/signal.hpp"

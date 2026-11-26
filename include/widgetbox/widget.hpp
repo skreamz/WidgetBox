@@ -810,6 +810,7 @@ private:
     friend struct TestAccess;
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
+    friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
@@ -818,6 +819,11 @@ private:
     void attach(std::unique_ptr<Widget> child, std::size_t index, bool appear = true);
     // Whether this widget and every ancestor are visible, in a window, with none dying.
     bool shownInWindow() const;
+    // While on, the widget and its subtree are drawn as usual but never hit-tested (pointer input
+    // passes to what lies below) and never focused (focus(), Tab and spatial navigation skip
+    // them). Focus already inside stays: the caller moves it first. Re-hit-tests the hover after
+    // the next update. Runs no user code. (ScreenStack's exiting screen.)
+    void setInputExcluded(bool on);
     // Whether something of this widget is drawn: in a window, with this widget and every
     // ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
     // Changes to a widget that is not drawn request no redraw. O(depth). ownTransform false
@@ -911,6 +917,7 @@ private:
     bool appearQueued_ = false;    // in AnimatorCore::appears
     bool moving_ = false;          // inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
+    bool inputExcluded_ = false;   // setInputExcluded
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
     std::string label_;
