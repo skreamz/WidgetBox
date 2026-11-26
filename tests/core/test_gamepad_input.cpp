@@ -108,11 +108,12 @@ TEST_CASE("axis events reach the focused widget and bubble while unhandled") {
     auto& inner = outer.add<PadProbe>();
     ctx.update(0);
     inner.focus();
-    ctx.queueEvent(w.id(), wb::GamepadAxisEvent{wb::GamepadAxis::LeftX, 0.5f, 3});
+    // The right stick: the left one would now also navigate (Task 3's synthesis) and move focus.
+    ctx.queueEvent(w.id(), wb::GamepadAxisEvent{wb::GamepadAxis::RightX, 0.5f, 3});
     ctx.update(0);
     REQUIRE(inner.axes.size() == 1);
     REQUIRE(outer.axes.size() == 1);
-    CHECK(inner.axes[0].axis == wb::GamepadAxis::LeftX);
+    CHECK(inner.axes[0].axis == wb::GamepadAxis::RightX);
     CHECK(inner.axes[0].value == 0.5f);
     CHECK(inner.axes[0].gamepadId == 3);
     inner.consume = true;

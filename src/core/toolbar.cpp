@@ -190,7 +190,7 @@ bool ToolbarOverflow::handleEvent(const Event& e) {
     Toolbar* t = toolbar();
     if (!t) return false;
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
-        if (!g->down || g->button != GamepadButton::A) return false;
+        if (!g->down || g->repeat || g->button != GamepadButton::A) return false;
         t->openOverflowMenu(true);
         return true;
     }

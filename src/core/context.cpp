@@ -1,5 +1,7 @@
 #include "widgetbox/context.hpp"
 
+#include "gamepad_state.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -142,6 +144,7 @@ void Window::setDpiScale(float s) {
 }
 
 Context::Context() : layoutFonts_(fonts_.get()), layoutFontsGeneration_(fonts_->fontsGeneration()) {
+    gamepadState_ = std::make_unique<detail::GamepadState>();
     registerBuiltinTextures();
 }
 
@@ -373,6 +376,7 @@ void Context::update(double dtSeconds) {
         // before styles, so a re-resolved skin or a re-parsed theme paints in this update.
         resolvePendingTextureNames();
     }
+    pollGamepads();
     // Animations (with their own DispatchGuard): widget ticks, instances, then due callbacks.
     animator_.core().step(dtSeconds);
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);

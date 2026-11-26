@@ -39,6 +39,7 @@ struct DragEndHook;
 struct PlatformChangeHook;
 struct WindowGoingHook;
 struct DockHitTest;
+class GamepadState;
 }
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
@@ -524,7 +525,8 @@ public:
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
     // Order inside update(): route events, posted jobs, timers, the pending texture names and
-    // windowScalesChanged (see "Texture names"), animations (Animator: widget
+    // windowScalesChanged (see "Texture names"), the gamepad poll (stick and trigger synthesis,
+    // D-pad repeat; then the events its handlers queued are routed), animations (Animator: widget
     // ticks, then animation instances, then due onFinish callbacks; time there is dt *
     // animator().timeScale(); exits that ended let their ghosts go and their removals happen),
     // styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
@@ -587,8 +589,10 @@ public:
     }
 
     // Not thread-safe (use post() from other threads). Events are routed in queue order at the
-    // start of the next update(), before posted jobs; events queued while routing wait for the
-    // update after. Events for an unknown or destroyed window are dropped.
+    // start of the next update(), before posted jobs; events queued while routing (and, after
+    // the gamepad poll, those queued by the synthesised events) are routed in the same update,
+    // in up to 8 passes, and anything left waits for the next one. Events for an unknown or
+    // destroyed window are dropped.
     void queueEvent(WindowId window, Event e);
     // A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     // first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
@@ -603,6 +607,14 @@ public:
     // pad is forgotten.
     Signal<const GamepadInfo&> gamepadConnected;
     Signal<int> gamepadDisconnected;
+    // The left stick navigates like the D-pad (a direction presses at 0.5 and releases below
+    // 0.35; the dominant axis wins) and the triggers become LeftTrigger and RightTrigger buttons
+    // (same levels), for axis events no widget consumed. A held D-pad direction, real or from the
+    // stick, repeats as GamepadEvent{..., repeat = true} to the pad's window after delaySeconds
+    // (default 0.4) and then every intervalSeconds (default 0.1), at most once per update. A
+    // delay that is <= 0 or not finite disables repeat; the interval is at least 1/240 s. Both
+    // follow time(), so they stop with it.
+    void setNavRepeat(double delaySeconds, double intervalSeconds);
 
     // The last-used input family (default KeyboardMouse). Each event, as it is routed and before
     // dispatch, may switch it: a pad button down (not a repeat) or a stick or trigger axis at 0.5
@@ -1010,6 +1022,11 @@ private:
         std::variant<Event, GamepadDeviceEvent> event;
     };
     std::vector<QueuedEvent> eventQueue_;
+    std::vector<QueuedEvent> routing_;  // the pass being routed; both keep their capacity
+    std::unique_ptr<detail::GamepadState> gamepadState_;
+    void pollGamepads();
+    struct PadRouter;
+    void routePadEvent(WindowId window, const GamepadEvent& e);
     std::vector<GamepadInfo> gamepads_;
     InputFamily inputFamily_ = InputFamily::KeyboardMouse;
     float mouseTravel_ = 0;  // layout units since the family left KeyboardMouse

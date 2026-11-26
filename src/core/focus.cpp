@@ -368,7 +368,7 @@ bool isContextMenuKey(const KeyEvent& k) {
 bool isPopupDismissInput(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e))
         return k->down && !k->repeat && (k->key == Key::Escape || k->key == Key::Back);
-    if (auto* g = std::get_if<GamepadEvent>(&e)) return g->down && g->button == GamepadButton::B;
+    if (auto* g = std::get_if<GamepadEvent>(&e)) return g->down && !g->repeat && g->button == GamepadButton::B;
     return false;
 }
 }  // namespace
@@ -467,7 +467,7 @@ void Window::routeKeyboard(const Event& e) {
     default: break;
     }
     if (dir) navigateSpatial(*dir);
-    else if (activate && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
+    else if (activate && !g->repeat && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
         focused_->activate();
 }
 

@@ -12,6 +12,7 @@
 #include "animation_detail.hpp"
 #include "tree_detail.hpp"
 #include "dock_detail.hpp"
+#include "gamepad_state.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -43,6 +44,32 @@ void Context::queueEvent(WindowId window, Event e) {
     eventQueue_.push_back({window, std::move(e)});
 }
 
+struct Context::PadRouter final : detail::GamepadState::Router {
+    Context& ctx;
+    explicit PadRouter(Context& c) : ctx(c) {}
+    void route(WindowId window, const GamepadEvent& e) override { ctx.routePadEvent(window, e); }
+};
+
+// A synthesised or repeated event: the pad's window (the one its last event went to), else the
+// first. It is not a real event, so it skips the family check and the held-state notes.
+void Context::routePadEvent(WindowId window, const GamepadEvent& e) {
+    auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [&](Window* w) { return w->id() == window; });
+    if (it == windowPtrs_.end()) it = windowPtrs_.begin();
+    if (it == windowPtrs_.end()) return;
+    DispatchGuard guard(*this);
+    (*it)->routeKeyboard(Event{e});
+}
+
+void Context::pollGamepads() {
+    PadRouter router{*this};
+    gamepadState_->poll(time_, router);
+    routeEvents();  // what the synthesised events' handlers queued
+}
+
+void Context::setNavRepeat(double delaySeconds, double intervalSeconds) {
+    gamepadState_->setRepeat(delaySeconds, intervalSeconds);
+}
+
 void Context::queueGamepadDevice(GamepadDeviceEvent e) { eventQueue_.push_back({WindowId{}, std::move(e)}); }
 
 void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
@@ -59,6 +86,8 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
         gamepadConnected.emit(info);
     } else if (it != gamepads_.end()) {
         gamepads_.erase(it);
+        PadRouter router{*this};
+        gamepadState_->release(e.gamepadId, router);  // held directions and triggers go up first
         gamepadDisconnected.emit(e.gamepadId);
     }
 }
@@ -133,29 +162,35 @@ void Window::noteInputFamily(const Event& e, float toLayout) {
 }
 
 void Context::routeEvents() {
-    std::vector<QueuedEvent> events;
-    events.swap(eventQueue_);
-    std::size_t i = 0;
-    try {
-        for (; i < events.size(); ++i) {
-            if (auto* d = std::get_if<GamepadDeviceEvent>(&events[i].event)) {
+    // Up to 8 passes: events queued while routing are routed in this same update. Both vectors
+    // keep their capacity.
+    for (int pass = 0; pass < 8 && !eventQueue_.empty(); ++pass) {
+        routing_.clear();
+        routing_.swap(eventQueue_);
+        std::size_t i = 0;
+        try {
+            for (; i < routing_.size(); ++i) {
+                if (auto* d = std::get_if<GamepadDeviceEvent>(&routing_[i].event)) {
+                    DispatchGuard guard(*this);
+                    routeGamepadDevice(*d);
+                    continue;
+                }
+                auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
+                                       [&](Window* w) { return w->id() == routing_[i].window; });
+                if (it == windowPtrs_.end()) continue;
+                // Removals and window destruction requested by handlers apply after each event,
+                // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
-                routeGamepadDevice(*d);
-                continue;
+                (*it)->routeEvent(std::get<Event>(routing_[i].event));
             }
-            auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
-                                   [&](Window* w) { return w->id() == events[i].window; });
-            if (it == windowPtrs_.end()) continue;
-            // Removals and window destruction requested by handlers apply after each event,
-            // so the next event never sees a widget that is waiting to be removed.
-            DispatchGuard guard(*this);
-            (*it)->routeEvent(std::get<Event>(events[i].event));
+        } catch (...) {
+            eventQueue_.insert(eventQueue_.begin(),
+                               std::make_move_iterator(routing_.begin() + static_cast<std::ptrdiff_t>(i) + 1),
+                               std::make_move_iterator(routing_.end()));
+            routing_.clear();
+            throw;
         }
-    } catch (...) {
-        eventQueue_.insert(eventQueue_.begin(),
-                           std::make_move_iterator(events.begin() + static_cast<std::ptrdiff_t>(i) + 1),
-                           std::make_move_iterator(events.end()));
-        throw;
+        routing_.clear();
     }
 }
 
@@ -181,7 +216,11 @@ void Window::routeEvent(const Event& e) {
             scaled.pos = ev.pos * toLayout;
             ctx_->dragOs(*this, scaled);
         } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
-            routeGamepadAxis(ev);
+            // An axis nobody consumed drives the stick and trigger synthesis.
+            if (!routeGamepadAxis(ev)) ctx_->gamepadState_->noteAxis(ev, id_);
+        } else if constexpr (std::is_same_v<T, GamepadEvent>) {
+            ctx_->gamepadState_->noteButton(ev, id_, ctx_->time_);
+            routeKeyboard(ev);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }

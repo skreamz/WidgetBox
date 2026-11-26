@@ -1230,7 +1230,7 @@ bool ItemView::handleEvent(const Event& e) {
         switch (g->button) {
         case GamepadButton::A:
             if (!has) break;
-            activateCurrent();
+            if (!g->repeat) activateCurrent();
             return true;
         case GamepadButton::DPadUp:
             moveCurrent(has && cur_ > 0 ? cur_ - 1 : 0, false, false);

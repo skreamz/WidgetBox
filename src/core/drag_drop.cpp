@@ -870,7 +870,7 @@ bool Context::dragKey(const Event& e) {
     // The OS owns an OS drag: its keys are not the app's to read.
     if (!s || s->ending || s->fromOs) return false;
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
-        if (!g->down || g->button != GamepadButton::B) return false;
+        if (!g->down || g->repeat || g->button != GamepadButton::B) return false;
         cancelDrag();
         return true;
     }
