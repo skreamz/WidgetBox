@@ -269,6 +269,9 @@ private:
         bool primaryInside = false;  // button 0 was released inside the capturer
     };
     void routeEvent(const Event& e);
+    // Switches the context's input family for e, before it is dispatched (toLayout: platform
+    // units to layout units).
+    void noteInputFamily(const Event& e, float toLayout);
     void routePointer(const PointerEvent& e);
     // The Down's click count: the platform's, else this window's (continuing the last Down of the
     // same pointer and button inside the interval and slop).
@@ -600,6 +603,20 @@ public:
     // pad is forgotten.
     Signal<const GamepadInfo&> gamepadConnected;
     Signal<int> gamepadDisconnected;
+
+    // The last-used input family (default KeyboardMouse). Each event, as it is routed and before
+    // dispatch, may switch it: a pad button down (not a repeat) or a stick or trigger axis at 0.5
+    // or more, to the pad's family (Gamepad when its id is not in gamepads()); a touch or pen
+    // Down, to Touch; a mouse button Down, a wheel, 8 layout units of mouse travel since the
+    // family last left KeyboardMouse, or a key down (not a repeat), to KeyboardMouse. Key::Back,
+    // text and composition events and the virtual pad never switch; while the family is Touch
+    // and a text-input widget is focused, keys are the soft keyboard's and do not switch. A pad
+    // disconnecting does not switch. A real change emits inputFamilyChanged and requests a
+    // redraw (of every window); the same family again is silent. wb::App starts mobile apps in
+    // Touch; embedded hosts set the family themselves.
+    InputFamily inputFamily() const { return inputFamily_; }
+    void setInputFamily(InputFamily f);
+    Signal<InputFamily> inputFamilyChanged;
 
     // Default themes::dark(). A null theme restores the default. Re-resolves every widget
     // without animating and invalidates layout and paint.
@@ -994,6 +1011,10 @@ private:
     };
     std::vector<QueuedEvent> eventQueue_;
     std::vector<GamepadInfo> gamepads_;
+    InputFamily inputFamily_ = InputFamily::KeyboardMouse;
+    float mouseTravel_ = 0;  // layout units since the family left KeyboardMouse
+    Vec2 lastMouse_;
+    bool haveLastMouse_ = false;
     void routeGamepadDevice(GamepadDeviceEvent& e);
     int dispatchDepth_ = 0;
     bool flushing_ = false;

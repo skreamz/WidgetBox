@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -62,6 +63,75 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
     }
 }
 
+void Context::setInputFamily(InputFamily f) {
+    mouseTravel_ = 0;  // travel counts from the last time the family left KeyboardMouse
+    if (f == inputFamily_) return;
+    inputFamily_ = f;
+    requestRedraw();  // every window: redraw is context-wide
+    inputFamilyChanged.emit(f);
+}
+
+namespace {
+
+// The family a pad's buttons and axes stand for.
+InputFamily padFamily(std::span<const GamepadInfo> pads, int id) {
+    for (const GamepadInfo& g : pads) {
+        if (g.id != id) continue;
+        switch (g.type) {
+            case GamepadType::Xbox: return InputFamily::Xbox;
+            case GamepadType::PlayStation: return InputFamily::PlayStation;
+            case GamepadType::Nintendo: return InputFamily::Nintendo;
+            case GamepadType::Generic: break;
+        }
+        break;
+    }
+    return InputFamily::Gamepad;
+}
+
+constexpr float kStickSwitch = 0.5f;
+constexpr float kMouseSwitchTravel = 8.0f;  // layout units
+
+}  // namespace
+
+void Window::noteInputFamily(const Event& e, float toLayout) {
+    Context& c = *ctx_;
+    std::visit([&](const auto& ev) {
+        using T = std::decay_t<decltype(ev)>;
+        if constexpr (std::is_same_v<T, GamepadEvent>) {
+            if (ev.down && !ev.repeat && ev.gamepadId != kVirtualGamepadId)
+                c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+        } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
+            if (ev.gamepadId != kVirtualGamepadId && std::fabs(ev.value) >= kStickSwitch)
+                c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+        } else if constexpr (std::is_same_v<T, PointerEvent>) {
+            if (ev.type == PointerType::Mouse) {
+                if (ev.action == PointerAction::Down) {
+                    c.setInputFamily(InputFamily::KeyboardMouse);
+                } else if (ev.action == PointerAction::Move) {
+                    const Vec2 p = ev.pos * toLayout;
+                    const bool counts = c.inputFamily() != InputFamily::KeyboardMouse && c.haveLastMouse_;
+                    const Vec2 d = p - c.lastMouse_;
+                    c.lastMouse_ = p;
+                    c.haveLastMouse_ = true;
+                    if (counts) {
+                        c.mouseTravel_ += std::sqrt(d.x * d.x + d.y * d.y);
+                        if (c.mouseTravel_ >= kMouseSwitchTravel) c.setInputFamily(InputFamily::KeyboardMouse);
+                    }
+                }
+            } else if (ev.action == PointerAction::Down) {
+                c.setInputFamily(InputFamily::Touch);
+            }
+        } else if constexpr (std::is_same_v<T, ScrollEvent>) {
+            c.setInputFamily(InputFamily::KeyboardMouse);
+        } else if constexpr (std::is_same_v<T, KeyEvent>) {
+            if (!ev.down || ev.repeat || ev.key == Key::Back) return;
+            // From the soft keyboard: the user is still touching.
+            if (c.inputFamily() == InputFamily::Touch && focused_ && focused_->acceptsTextInput()) return;
+            c.setInputFamily(InputFamily::KeyboardMouse);
+        }
+    }, e);
+}
+
 void Context::routeEvents() {
     std::vector<QueuedEvent> events;
     events.swap(eventQueue_);
@@ -93,6 +163,7 @@ void Context::routeEvents() {
 // units (divided by userScale) before hit-testing and dispatch.
 void Window::routeEvent(const Event& e) {
     const float toLayout = 1.0f / ctx_->userScale();
+    noteInputFamily(e, toLayout);
     std::visit([this, toLayout](const auto& ev) {
         using T = std::decay_t<decltype(ev)>;
         if constexpr (std::is_same_v<T, PointerEvent>) {

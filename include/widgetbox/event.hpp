@@ -99,6 +99,10 @@ struct GamepadAxisEvent {
 
 enum class GamepadType : std::uint8_t { Generic, Xbox, PlayStation, Nintendo };
 
+// The kind of input the user used last; button prompts and touch controls follow it. Gamepad is
+// a generic pad.
+enum class InputFamily : std::uint8_t { KeyboardMouse, Touch, Xbox, PlayStation, Nintendo, Gamepad };
+
 // A connected pad, as Context::gamepads() lists it.
 struct GamepadInfo {
     int id;
