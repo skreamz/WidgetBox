@@ -354,15 +354,18 @@ ItemView& ItemView::setRowHeight(float h) {
 float ItemView::rowHeight() const {
     if (fixedRowHeight_ > 0) return fixedRowHeight_;
     const Theme& th = theme();
-    const Style s = th.resolve(itemType_, "", 0);
+    Style s = th.resolve(itemType_, "", 0);
     float line = 0;
+    float minRow = 0;
     if (Context* ctx = context()) {
+        s.fontSize *= ctx->scalePreset().fontScale;
+        minRow = ctx->scalePreset().minTargetSize;
         const std::string_view family =
             s.fontFamily.empty() ? std::string_view{th.tokens().fontFamily} : std::string_view{s.fontFamily};
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
         line = positiveOr0(ctx->fonts().metrics(family, s.fontSize, scale).lineHeight);
     }
-    return std::max(line, kIconSize) + positiveOr0(s.padding.top) + positiveOr0(s.padding.bottom);
+    return std::max(std::max(line, kIconSize) + positiveOr0(s.padding.top) + positiveOr0(s.padding.bottom), minRow);
 }
 
 ItemView& ItemView::setDelegate(ItemDelegate d) {

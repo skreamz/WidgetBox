@@ -186,13 +186,15 @@ std::optional<TooltipSpot> TabBar::tooltipAt(Vec2 p) const {
 float TabBar::tabHeight() const {
     const Style& s = tabPartStyle(0, 0);
     float line = 0;
+    float minTab = 0;
     if (Context* ctx = context()) {
+        minTab = ctx->scalePreset().minTargetSize;
         const std::string_view family =
             s.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{s.fontFamily};
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
         line = positiveOr0(ctx->fonts().metrics(family, s.fontSize, scale).lineHeight);
     }
-    return line + positiveOr0(s.padding.top) + positiveOr0(s.padding.bottom);
+    return std::max(line + positiveOr0(s.padding.top) + positiveOr0(s.padding.bottom), minTab);
 }
 
 float TabBar::naturalWidth(const Tab& t) const {

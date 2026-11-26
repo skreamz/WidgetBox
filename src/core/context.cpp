@@ -64,13 +64,24 @@ Size Window::layoutSize() const {
     return {size_.w / us, size_.h / us};
 }
 
-Rect Window::contentRect() const {
+Rect Window::safeRect() const {
     const Size l = layoutSize();
-    const Rect all{0, 0, l.w, l.h};
-    if (!respectSafeArea_) return all;
     const float us = ctx_->userScale();
-    return all.inset({safeInsets_.left / us, safeInsets_.top / us, safeInsets_.right / us,
-                      safeInsets_.bottom / us});
+    const ScalePreset& p = ctx_->scalePreset();
+    const float ox = p.overscan * l.w;
+    const float oy = p.overscan * l.h;
+    return Rect{0, 0, l.w, l.h}.inset({std::max(safeInsets_.left / us, ox) + p.safeMargin.left,
+                                       std::max(safeInsets_.top / us, oy) + p.safeMargin.top,
+                                       std::max(safeInsets_.right / us, ox) + p.safeMargin.right,
+                                       std::max(safeInsets_.bottom / us, oy) + p.safeMargin.bottom});
+}
+
+Rect Window::contentRect() const {
+    if (!respectSafeArea_) {
+        const Size l = layoutSize();
+        return {0, 0, l.w, l.h};
+    }
+    return safeRect();
 }
 
 void Window::setSafeInsets(Insets platformLogical) {
@@ -506,14 +517,41 @@ void Context::layoutWindows() {
     if (!again.empty()) round(again, false);
 }
 
+float Context::userScale() const {
+    return preset_.scale == 1.0f ? userScale_ : std::clamp(userScale_ * preset_.scale, 1.0f / 64, 64.0f);
+}
+
+void Context::setScalePreset(ScalePreset p) {
+    p = sanitized(std::move(p));
+    const ScalePreset& o = preset_;
+    if (p.name == o.name && p.scale == o.scale && p.fontScale == o.fontScale &&
+        p.minTargetSize == o.minTargetSize && p.overscan == o.overscan && p.safeMargin == o.safeMargin)
+        return;
+    discardPreparedFrame();
+    const float before = userScale();
+    preset_ = std::move(p);
+    const float after = userScale();
+    for (Window* w : windowPtrs_)
+        if (w->hoverPos_) w->hoverPos_->pos = w->hoverPos_->pos * (before / after);
+    for (Window* w : windowPtrs_) {
+        Widget::snapStyleTree(*w->rootPtr_);
+        Widget::snapStyleTree(*w->overlayPtr_);
+        w->bumpLayoutEpoch();
+    }
+    requestRedraw();
+    scalePresetChanged.emit();
+}
+
 void Context::setUserScale(float s) {
     if (!validScale(s)) return;
+    const float before = userScale();
     if (s != userScale_) discardPreparedFrame();
-    // The resting mouse stays at the same platform point, which is a different layout point.
-    for (Window* w : windowPtrs_)
-        if (w->hoverPos_) w->hoverPos_->pos = w->hoverPos_->pos * (userScale_ / s);
     const bool changed = s != userScale_;
     userScale_ = s;
+    // The resting mouse stays at the same platform point, which is a different layout point.
+    const float after = userScale();
+    for (Window* w : windowPtrs_)
+        if (w->hoverPos_) w->hoverPos_->pos = w->hoverPos_->pos * (before / after);
     for (Window* w : windowPtrs_) {
         if (changed) w->bumpLayoutEpoch();
         else w->rootPtr_->invalidateLayout();

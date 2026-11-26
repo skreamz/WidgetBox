@@ -150,7 +150,7 @@ void Context::resolvePendingTextureNames() {
 float Context::largestWindowScale() const {
     if (windowPtrs_.empty()) return 1;
     float s = 0;
-    for (const Window* w : windowPtrs_) s = std::max(s, w->dpiScale() * userScale_);
+    for (const Window* w : windowPtrs_) s = std::max(s, w->dpiScale() * userScale());
     return s;
 }
 

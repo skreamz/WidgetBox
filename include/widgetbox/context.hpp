@@ -24,6 +24,7 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/skin.hpp"
 #include "widgetbox/text_cache.hpp"
@@ -91,9 +92,13 @@ public:
     // layout and requests a redraw.
     void setRespectSafeArea(bool b);
     bool respectSafeArea() const { return respectSafeArea_; }
-    // The rect the root is arranged in, in layout units: {0, 0, layoutSize()}, inset by
-    // safeInsets / userScale when respectSafeArea().
+    // The rect the root is arranged in, in layout units: safeRect() when respectSafeArea(),
+    // otherwise {0, 0, layoutSize()}.
     Rect contentRect() const;
+    // {0, 0, layoutSize()} with each edge inset by max(the platform safe inset / userScale,
+    // scalePreset().overscan * the layout width or height) + the preset's safeMargin, whether
+    // or not respectSafeArea().
+    Rect safeRect() const;
     // A no-op when the cleaned size is unchanged.
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
@@ -676,8 +681,18 @@ public:
     const DrawList& paintWindow(Window& w);
 
     bool needsRedraw() const { return needsRedraw_; }
+    // Sets the host's scale. userScale() is this value times scalePreset().scale (clamped to the
+    // valid range), so the preset's scale survives later calls.
     void setUserScale(float s);
-    float userScale() const { return userScale_; }
+    // The effective scale: the host value from setUserScale times scalePreset().scale.
+    float userScale() const;
+    // The scaling preset (default presets::desktop(), the identity). The value is sanitised
+    // (see sanitized() in scale_preset.hpp). A preset equal to the current one is a no-op;
+    // otherwise every window's layoutEpoch() changes, styles re-resolve without animating
+    // (fontScale), layout runs once in the next update, and scalePresetChanged fires once.
+    void setScalePreset(ScalePreset p);
+    const ScalePreset& scalePreset() const { return preset_; }
+    Signal<> scalePresetChanged;
     // The largest dpiScale() * userScale() over the windows, or 1 without windows.
     float largestWindowScale() const;
     // Emitted in update() (after timers, before styles) when largestWindowScale() differs from
@@ -1092,7 +1107,8 @@ private:
     bool draining_ = false;
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();
-    float userScale_ = 1.0f;
+    float userScale_ = 1.0f;  // the host's value; userScale() multiplies in the preset
+    ScalePreset preset_ = presets::desktop();
     static constexpr bool kBuildIsApple =
 #ifdef __APPLE__
         true;
