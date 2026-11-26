@@ -1263,6 +1263,8 @@ TEST_CASE("gamepadTypeFromSdl maps the families") {
   CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) == GamepadType::Nintendo);
   CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_STANDARD) == GamepadType::Generic);
   CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_GAMECUBE) == GamepadType::Generic);
+#if SDL_VERSION_ATLEAST(3, 4, 0)  // distro SDL 3.2 packages have no Steam type
   CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_STEAM) == GamepadType::Generic);
+#endif
   CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_UNKNOWN) == GamepadType::Generic);
 }
