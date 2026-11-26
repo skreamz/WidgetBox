@@ -73,7 +73,7 @@ struct TabInfo {
 // the first Move past the slop) starts that drag-out at once (or a reorder when drag-out is off
 // or declined); a quicker swipe scrolls the strip and selects nothing; a tap selects.
 //
-// Keys while focused: Left/Right (wrapping), Home and End select; Delete or Primary+W (Cmd+W with
+// Keys while focused: Left/Right (wrapping) and, on a bar outside a TabView, LeftShoulder/RightShoulder, Home and End select; Delete or Primary+W (Cmd+W with
 // Context::appleModifiers()) emits closeRequested for a closable current tab; the Menu key opens
 // the bar's context menu (Widget::setContextMenu) at the current tab (showContextMenuAt).
 //
@@ -285,7 +285,8 @@ private:
 // Programmatic changes emit nothing. currentChanged fires for the bar's user gestures, for
 // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp bubbled from inside (physical Ctrl on
 // every platform, Apple included: they cycle the pages, wrapping, and move focus into the new
-// page, else to the bar), and when the current page leaves (moveTo elsewhere or removal): its tab
+// page through Widget::enterFocus, else to the bar), and for LeftShoulder and RightShoulder
+// bubbled from inside (the same, see setShoulderSwitching; the bar passes them up to the view), and when the current page leaves (moveTo elsewhere or removal): its tab
 // goes, the next tab (else the previous) becomes current, and currentChanged follows from
 // afterLayout(); a page moved out is made visible again. A user reorder on the bar reorders the
 // pages.
@@ -331,6 +332,14 @@ public:
     // Emits nothing (TabBar::moveTab's counterpart).
     void movePage(std::size_t from, std::size_t to);
     // The bar (see above for a view whose bar was removed or moved).
+    // Whether LeftShoulder and RightShoulder bubbled from inside (the bar included) select the
+    // previous or next page, wrapping (default true). Off, they bubble on. A nested TabView's
+    // innermost view takes them.
+    TabView& setShoulderSwitching(bool on) {
+        shoulders_ = on;
+        return *this;
+    }
+    bool shoulderSwitching() const { return shoulders_; }
     TabBar& bar() { return bar_ ? *bar_ : spareBar(); }
     const TabBar& bar() const { return bar_ ? *bar_ : spareBar(); }
 
@@ -378,6 +387,7 @@ private:
     mutable std::unique_ptr<TabBar> spare_;
     std::vector<Widget*> pages_;
     bool emitPending_ = false;
+    bool shoulders_ = true;
 };
 
 }  // namespace wb

@@ -122,6 +122,7 @@ std::string describe(const Triple& t) {
 // is added here, and to widgets.wbtheme, on purpose.
 const Triples kBuiltinTriples = {
     {"Button", "", ""}, {"Button", "primary", ""}, {"Button", "danger", ""},
+    {"TouchButton", "", ""},
     {"Panel", "", ""}, {"Panel", "frame", ""},
     {"Label", "", ""}, {"DragLabel", "", ""}, {"Label", "file-error", ""},
     {"Checkbox", "", ""}, {"Checkbox", "", "indicator"}, {"Checkbox", "", "mixed"},
@@ -129,7 +130,7 @@ const Triples kBuiltinTriples = {
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
     {"ProgressBar", "", ""}, {"ProgressBar", "", "fill"},
     {"ValueBar", "", ""}, {"ValueBar", "", "fill"}, {"ValueBar", "", "lag"}, {"ValueBar", "", "gain"},
-    {"ScrollArea", "", "thumb"}, {"ScrollArea", "", ""},
+    {"ScrollArea", "", "thumb"}, {"ScrollArea", "", ""}, {"ScreenStack", "", ""},
     {"Dropdown", "", ""}, {"Dropdown", "", "arrow"}, {"Dropdown", "", "placeholder"},
     {"TextField", "", ""}, {"TextField", "", "selection"}, {"TextField", "", "placeholder"},
     {"NumberField", "", ""}, {"NumberField", "", "selection"}, {"NumberField", "", "placeholder"},

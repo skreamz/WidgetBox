@@ -88,6 +88,8 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/effect_plan.cpp
   src/core/input.cpp
   src/core/focus.cpp
+  src/core/focus_nav.cpp
+  src/core/gamepad_state.cpp
   src/core/popup.cpp
   src/core/dropdown.cpp
   src/core/menu.cpp
@@ -96,6 +98,11 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/toolbar.cpp
   src/core/tab_bar.cpp
   src/core/tab_view.cpp
+  src/core/screen_stack.cpp
+  src/core/button_prompt.cpp
+  src/core/touch_controls.cpp
+  src/core/prompt_glyphs.cpp
+  src/core/scale_preset.cpp
   src/core/dock_layout.cpp
   src/core/dock_drag.cpp
   src/core/dock_frame.cpp

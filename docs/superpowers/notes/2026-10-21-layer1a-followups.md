@@ -645,3 +645,32 @@ Open (3d):
 - Review minors deferred during execution (the full list is in the local SDD progress log for the final review), among them: `tests/core/test_skin_parts.cpp` is about 1280 lines (split it); `describe(exception_ptr)` is duplicated in `theme_parse.cpp` and `theme_file.cpp`; a `frames()` fps out of range gets no diagnostic (it is clamped); the gap scaling in `theme_parse.cpp` keys "is an image" on `name == Invalid`; an external rebind erases and reinserts its generation node (a host call); `setExternal`'s parameter `external` shares a member function's name; the parity scenes hand-copy the paint helpers' semantics; the shared parity pair creates textures 1 to 4 that the skin screen's ids then overwrite through the tee. → final review
 - The SDL3 Android skin probe, like the glow probe, draws the window again offscreen with a borrowing renderer (given the two probe textures under their ids): it does not cover the owning renderer's skin paths or the presented image. → follow-up
 - Metal at runtime (skins on iOS) is still the manual per-release check (`mobile.md` section 10). The MSVC, mingw, macOS and iOS CI jobs run only after the stage merge is pushed. → open (first push)
+
+## From Layer 3e
+
+Done (plan `docs/superpowers/plans/2026-11-26-layer3e-game-input.md`; guide `docs/guides/game-input.md`): gamepad axes, devices and types in the events and the SDL3 platform (Task 1); input families (Task 2); stick and trigger synthesis and D-pad repeat (Task 3); focus neighbours, groups, wrap and memory with `enterFocus()` (Task 4); gamepad bindings and shoulder tab switching (Task 5); `ScreenStack` (Task 6); scaling presets, minimum targets and the safe rect (Task 7); `ButtonPrompt`, prompt icons and `@prompts` (Task 8); `VirtualStick`, `TouchButton` and `TouchControls` (Task 9); the allocation budget, crispness and parity tests and the `game_menu` example (Task 10); the Android and desktop smoke probes (`input-family`, `touch-stick`, `prompt`), the guides and full local verification (Task 11).
+
+Rulings in force (3e; there was no R7):
+- R1: no `sizeof` static_assert for the focus storage; a fresh widget has no `FocusNav` (checked through a TestAccess hook); size growth is judged by review.
+- R2: events queued while routing are routed in the same `update()` (up to 8 passes), which changes when handler-queued events arrive.
+- R3: the smoke app's family names (`keyboard-mouse`, `touch`, `xbox`, `playstation`, `nintendo`, `gamepad`) are local to it; there is no public `toString`.
+- R4: spatial entry into a remembering group with no eligible memory keeps the spatial winner; memory redirects only when an eligible remembered widget exists.
+- R5: screens are tracked through `childDetached`, not `destroyed` connections.
+- R6: an unknown `@prompts` family or control is an Error (the theme does not load); parsing continues so later diagnostics are reported.
+- R8: window or Context teardown releases held touch controls silently; removal inside a live window releases them.
+- R9: focus moves driven by a held D-pad or stick repeat allocate nothing; focus memory is an intrusive list cleared by `~Widget`, replacing the plan's watch through `destroyed`.
+- R10: a `ScreenStack` that holds focus only so back reaches it draws no focus ring (the built-in themes give it a zero-width ring).
+
+Open (3e):
+- Not in 3e (Decisions "Staging and scope"), each a follow-up:
+  - right-stick scrolling; → follow-up
+  - per-preset rules inside theme files; → follow-up
+  - gestures and long press; → Layer 4
+  - a second focus cursor; → non-goal
+  - world-UI focus entry and HUD anchoring helpers beyond `Window::safeRect()`. → Layer 3f
+- `lastMouse_` is one Context-wide reference point, so cross-window mouse moves add a spurious jump to the 8-unit travel outside `KeyboardMouse`. → follow-up
+- `menu_bar.cpp` acts on a repeated A or DPadDown (reopen). → follow-up
+- A pad entry created for a never-connected id (including the virtual id) lives until a removal; repeats for a destroyed window go to the first window. → follow-up
+- A neighbour that is an ancestor of the focused widget acts as a silent block; nested remembering groups ("outermost with memory wins") are untested and unspecified. → follow-up
+- `ScreenStack` Fade and Slide reset the screens' transform and opacity (undocumented in the header); the Theme-transition ghost path and pointer capture inside an exiting screen are untested. → follow-up
+- Review minors deferred during execution (the full list is in the local SDD progress log for the final review). The MSVC, MinGW, macOS and iOS CI jobs run only after the stage merge is pushed. → open (first push)

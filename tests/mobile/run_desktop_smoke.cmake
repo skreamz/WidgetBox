@@ -19,10 +19,15 @@ if(NOT _wb_rc STREQUAL "0")
 endif()
 # Whole lines: the first frame, the geometry it logs, the TextEdit laid out and painted, the
 # highlighted TextEdit painted with its keyword (at once without widgetbox::code), the skinned
-# checkbox's tick mark in the draw data (headless: no pixel readback), and the final marker.
+# checkbox's tick mark in the draw data (headless: no pixel readback), the input family (desktop:
+# keyboard-mouse), the virtual stick's value after an injected touch drag, a button prompt's glyph
+# in the draw data, and the final marker.
 foreach(_wb_marker IN ITEMS
     "WB_SMOKE frames=1"
     "WB_SMOKE skin-mark skipped \\(headless, drawn\\)"
+    "WB_SMOKE input-family=keyboard-mouse"
+    "WB_SMOKE touch-stick ok value=0\\.[0-9][0-9],0\\.00"
+    "WB_SMOKE prompt ok"
     "WB_SMOKE size=[0-9]+x[0-9]+ dpi=[0-9.]+ safe=[0-9]+,[0-9]+,[0-9]+,[0-9]+"
     "WB_SMOKE textedit-ready"
     "WB_SMOKE code-ready"

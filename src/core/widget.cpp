@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "animation_detail.hpp"
+#include "focus_nav.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -23,6 +24,7 @@ namespace wb {
 
 // Runs no user code: all teardown (and the destroyed signal) happens in teardown().
 Widget::~Widget() {
+    detail::FocusNav::forgetRemembered(*this);  // no focus group keeps a dangling memory
     if (auto* c = context()) c->forget(*this);
 }
 
@@ -733,7 +735,13 @@ Style Widget::resolveSlot(const Theme& th, std::uint8_t st, std::size_t slot) co
     const auto names = styleParts();
     const std::string_view part = slot == 0 || slot > names.size() ? std::string_view{} : names[slot - 1];
     Style s = th.resolve(typeName(), tag_, st, part);
-    if (!visual_ || visual_->skins.empty()) return s;
+    // The preset's fontScale, once per resolved style (after the code skins, which may set a size).
+    const Context* ctx = context();
+    const float fontScale = ctx ? ctx->scalePreset().fontScale : 1.0f;
+    if (!visual_ || visual_->skins.empty()) {
+        if (fontScale != 1.0f) s.fontSize *= fontScale;
+        return s;
+    }
     // By state count, ties in first-set order.
     bool applied = false;
     for (int count = 0; count <= 8; ++count)
@@ -749,6 +757,7 @@ Style Widget::resolveSlot(const Theme& th, std::uint8_t st, std::size_t slot) co
         sanitizeImage(s.focusRingSkin);
         detail::sanitize(s.effects);
     }
+    if (fontScale != 1.0f) s.fontSize *= fontScale;
     return s;
 }
 
@@ -983,7 +992,13 @@ Size Widget::measureCached(Size available) {
         }
         return e.result;
     }
-    const Size result = measure(key);
+    Size result = measure(key);
+    // The preset's minimum target: every focusable widget, on both axes.
+    if (const Context* ctx = context(); ctx && ctx->scalePreset().minTargetSize > 0 && focusable()) {
+        const float m = ctx->scalePreset().minTargetSize;
+        if (!(result.w >= m)) result.w = m;
+        if (!(result.h >= m)) result.h = m;
+    }
     if (measureStale_) return result;  // invalidated while measuring: do not keep it
     measureCache_[1] = measureCache_[0];
     measureCache_[0] = {key, result};

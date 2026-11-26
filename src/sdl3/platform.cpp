@@ -358,12 +358,18 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
       return true;
     case SDL_EVENT_GAMEPAD_ADDED:
       if (!gamepads_.count(e.gdevice.which))
-        if (SDL_Gamepad* g = SDL_OpenGamepad(e.gdevice.which)) gamepads_[e.gdevice.which] = g;
+        if (SDL_Gamepad* g = SDL_OpenGamepad(e.gdevice.which)) {
+          gamepads_[e.gdevice.which] = g;
+          const char* name = SDL_GetGamepadName(g);
+          ctx.queueGamepadDevice({static_cast<int>(e.gdevice.which), true, gamepadTypeFromSdl(SDL_GetGamepadType(g)),
+                                  name ? name : ""});
+        }
       return true;
     case SDL_EVENT_GAMEPAD_REMOVED:
       if (auto it = gamepads_.find(e.gdevice.which); it != gamepads_.end()) {
         SDL_CloseGamepad(it->second);
         gamepads_.erase(it);
+        ctx.queueGamepadDevice({static_cast<int>(e.gdevice.which), false, GamepadType::Generic, {}});
       }
       return true;
     default: break;

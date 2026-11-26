@@ -286,15 +286,66 @@ TEST_CASE("gamepad buttons go to lookup(0) and unmapped buttons are dropped") {
   REQUIRE(g != nullptr);
   CHECK(g->button == GamepadButton::DPadLeft);
   CHECK(!g->down);
-  e.gbutton.button = SDL_GAMEPAD_BUTTON_GUIDE;
+  e.gbutton.button = SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1;
   CHECK(!sdl3::translateEvent(e, lookup));
   CHECK(sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_WEST) == GamepadButton::X);
   CHECK(sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_NORTH) == GamepadButton::Y);
-  CHECK(!sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_LEFT_STICK));
+  CHECK(!sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1));
   // No window at all: dropped.
   auto none = [](SDL_WindowID) -> std::optional<sdl3::WindowInfo> { return std::nullopt; };
   e.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
   CHECK(!sdl3::translateEvent(e, none));
+}
+
+TEST_CASE("stick and trigger axes are normalised for lookup(0)") {
+  SDL_Event e = ev(SDL_EVENT_GAMEPAD_AXIS_MOTION);
+  e.gaxis.which = 6;
+  e.gaxis.axis = SDL_GAMEPAD_AXIS_LEFTX;
+  e.gaxis.value = 32767;
+  auto t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  CHECK(t->window == WindowId{7});
+  const auto* a = std::get_if<GamepadAxisEvent>(&t->event);
+  REQUIRE(a != nullptr);
+  CHECK(a->axis == GamepadAxis::LeftX);
+  CHECK(a->value == doctest::Approx(1.0f));
+  CHECK(a->gamepadId == 6);
+  e.gaxis.axis = SDL_GAMEPAD_AXIS_RIGHTY;
+  e.gaxis.value = -32768;
+  t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  a = std::get_if<GamepadAxisEvent>(&t->event);
+  REQUIRE(a != nullptr);
+  CHECK(a->axis == GamepadAxis::RightY);
+  CHECK(a->value == -1.0f);
+  e.gaxis.axis = SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+  e.gaxis.value = 16384;
+  t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  a = std::get_if<GamepadAxisEvent>(&t->event);
+  REQUIRE(a != nullptr);
+  CHECK(a->axis == GamepadAxis::LeftTrigger);
+  CHECK(a->value == doctest::Approx(0.5f).epsilon(0.001));
+  e.gaxis.axis = SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+  e.gaxis.value = -100;
+  t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  a = std::get_if<GamepadAxisEvent>(&t->event);
+  REQUIRE(a != nullptr);
+  CHECK(a->axis == GamepadAxis::RightTrigger);
+  CHECK(a->value == 0.0f);
+  e.gaxis.axis = 99;
+  CHECK(!sdl3::translateEvent(e, lookup));
+}
+
+TEST_CASE("stick clicks, guide, misc and touchpad buttons are mapped") {
+  CHECK(sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_LEFT_STICK) == GamepadButton::LeftStick);
+  CHECK(sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_RIGHT_STICK) == GamepadButton::RightStick);
+  CHECK(sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_GUIDE) == GamepadButton::Guide);
+  CHECK(sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_MISC1) == GamepadButton::Misc);
+  CHECK(sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_TOUCHPAD) == GamepadButton::Touchpad);
+  CHECK(!sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1));
+  CHECK(!sdl3::gamepadButtonFromSdl(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2));
 }
 
 TEST_CASE("wheel delta undoes the flipped direction") {

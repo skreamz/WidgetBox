@@ -1250,3 +1250,19 @@ TEST_CASE("losing focus to another app cancels a sticky drag") {
   }
   ctx.setPlatform(nullptr);
 }
+
+TEST_CASE("gamepadTypeFromSdl maps the families") {
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_XBOX360) == GamepadType::Xbox);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_XBOXONE) == GamepadType::Xbox);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_PS3) == GamepadType::PlayStation);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_PS4) == GamepadType::PlayStation);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_PS5) == GamepadType::PlayStation);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO) == GamepadType::Nintendo);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) == GamepadType::Nintendo);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT) == GamepadType::Nintendo);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) == GamepadType::Nintendo);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_STANDARD) == GamepadType::Generic);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_GAMECUBE) == GamepadType::Generic);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_STEAM) == GamepadType::Generic);
+  CHECK(sdl3::gamepadTypeFromSdl(SDL_GAMEPAD_TYPE_UNKNOWN) == GamepadType::Generic);
+}

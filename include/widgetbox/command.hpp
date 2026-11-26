@@ -116,6 +116,11 @@ public:
 
     const std::optional<Shortcut>& shortcut() const { return shortcut_; }
     Command& setShortcut(std::optional<Shortcut> s);
+    // A gamepad button that triggers the command, in scope() like the shortcut (see
+    // CommandRegistry for the routing). A trigger counts as a button (LeftTrigger,
+    // RightTrigger).
+    const std::optional<GamepadButton>& gamepadButton() const { return button_; }
+    Command& setGamepadButton(std::optional<GamepadButton> b);
     const ShortcutScope& scope() const { return scope_; }
     // Throws std::logic_error for a Widget scope whose widget is not in a window or is being
     // destroyed (the command is unchanged then).
@@ -164,6 +169,7 @@ private:
 
     std::string id_, label_;
     std::optional<Shortcut> shortcut_;
+    std::optional<GamepadButton> button_;
     ShortcutScope scope_;
     bool enabled_ = true, checkable_ = false, checked_ = false, autoRepeat_ = false;
     std::string group_;
@@ -171,6 +177,7 @@ private:
     std::function<void(Command&)> updater_;
     CommandRegistry* registry_;  // null once removed or the registry is gone
     KeyBinding binding_;         // the shortcut's binding, when there is one
+    KeyBinding buttonBinding_;   // the gamepad button's binding, when there is one
     ScopedConnection scopeGone_; // the scope widget's (or window root's) destroyed
     std::weak_ptr<void> undoOwner_;  // the UndoBinding that drives it (bindUndoCommands)
 };
@@ -188,6 +195,15 @@ private:
 // raw handler returning true consumes the key; returning false tries the next binding, then
 // built-in navigation. A key repeat that reaches an enabled command is consumed, and triggers
 // it only when autoRepeat() is set. Raw handlers are also called for repeats.
+//
+// Gamepad buttons (Window::routeKeyboard, for a button-down the focused widget and its ancestors
+// declined, or with nothing focused) search the same scopes in the same order: widget scopes from
+// the focused widget outward, window, application, then Fallback. Up events never trigger. A
+// command binds its button through Command::setGamepadButton (updater, disabled and repeat rules
+// as for keys: a repeat that reaches an enabled command is consumed and triggers it only with
+// autoRepeat(); bindButton handlers see repeats). The D-pad and A go to the built-in navigation
+// and activation first and reach bindings only when it did nothing; every other button reaches
+// bindings first, then the built-ins (B and Back).
 //
 // Built-in keys first: Space, Enter, Tab, Shift+Tab, the arrows and Escape with no other
 // modifier go to the built-in focus handling before any binding, and reach bindings only when
@@ -226,6 +242,12 @@ public:
                                      KeyBinding::Priority p = KeyBinding::Normal);
     // The commands whose shortcut() equals s, in add order.
     std::vector<Command*> commandsFor(const Shortcut& s) const;
+    // A raw handler for a gamepad button-down (see the routing above). Same scope rules as
+    // bindKey.
+    [[nodiscard]] KeyBinding bindButton(GamepadButton b, ShortcutScope scope, std::function<bool()> handler,
+                                        KeyBinding::Priority p = KeyBinding::Normal);
+    // The commands whose gamepadButton() is b, in add order.
+    std::vector<Command*> commandsForButton(GamepadButton b) const;
 
 private:
     friend class Command;
@@ -241,6 +263,8 @@ private:
     // The scope must already be validated.
     std::shared_ptr<detail::BindingEntry> addEntry(const Shortcut& s, const ShortcutScope& scope,
                                                    KeyBinding::Priority p);
+    std::shared_ptr<detail::BindingEntry> addButtonEntry(GamepadButton b, const ShortcutScope& scope,
+                                                         KeyBinding::Priority p);
     void erase(const detail::BindingEntry* e);
     void groupChecked(Command& c);
     // Window::routeShortcut: `chain` is the focused widget and its scope ancestors, innermost
@@ -248,6 +272,13 @@ private:
     // application bindings.
     bool route(const Window& win, std::span<const Widget* const> chain, bool textInput,
                const KeyEvent& k, bool apple, bool widgetScopesOnly = false);
+    // The same for a gamepad button-down.
+    bool routeButton(const Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
+                     bool widgetScopesOnly = false);
+    // Shared search: `matches` says whether an entry applies to the event.
+    template <class Match>
+    bool routeWith(const Window& win, std::span<const Widget* const> chain, bool repeat,
+                   bool widgetScopesOnly, Match&& matches);
 
     std::vector<std::shared_ptr<Command>> commands_;
     std::vector<std::shared_ptr<detail::BindingEntry>> entries_;

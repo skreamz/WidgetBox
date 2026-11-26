@@ -1,8 +1,10 @@
 // Input routing: the context's event queue, hit-testing, hover, pointer capture and bubbling.
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -10,6 +12,7 @@
 #include "animation_detail.hpp"
 #include "tree_detail.hpp"
 #include "dock_detail.hpp"
+#include "gamepad_state.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -31,27 +34,169 @@ std::uint32_t buttonBit(int button) {
 
 }  // namespace
 
-void Context::queueEvent(WindowId window, Event e) { eventQueue_.emplace_back(window, std::move(e)); }
+void Context::queueEvent(WindowId window, Event e) {
+    // The value is clamped here, once, so no widget sees NaN or an out-of-range axis.
+    if (auto* a = std::get_if<GamepadAxisEvent>(&e)) {
+        const bool trigger = a->axis == GamepadAxis::LeftTrigger || a->axis == GamepadAxis::RightTrigger;
+        if (std::isnan(a->value)) a->value = 0;
+        else a->value = std::clamp(a->value, trigger ? 0.0f : -1.0f, 1.0f);
+    }
+    eventQueue_.push_back({window, std::move(e)});
+}
+
+struct Context::PadRouter final : detail::GamepadState::Router {
+    Context& ctx;
+    explicit PadRouter(Context& c) : ctx(c) {}
+    void route(WindowId window, const GamepadEvent& e) override { ctx.routePadEvent(window, e); }
+};
+
+// A synthesised or repeated event: the pad's window (the one its last event went to), else the
+// first. It is not a real event, so it skips the family check and the held-state notes.
+void Context::routePadEvent(WindowId window, const GamepadEvent& e) {
+    auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [&](Window* w) { return w->id() == window; });
+    if (it == windowPtrs_.end()) it = windowPtrs_.begin();
+    if (it == windowPtrs_.end()) return;
+    DispatchGuard guard(*this);
+    (*it)->routeKeyboard(Event{e});
+}
+
+void Context::pollGamepads() {
+    // The touch controls first, so the virtual pad events they queue (a stick's axes) reach the
+    // stick synthesis below in this update.
+    if (pollTouch()) routeEvents();
+    PadRouter router{*this};
+    gamepadState_->poll(time_, router);
+    routeEvents();  // what the synthesised events' handlers queued
+}
+
+void Context::setNavRepeat(double delaySeconds, double intervalSeconds) {
+    gamepadState_->setRepeat(delaySeconds, intervalSeconds);
+}
+
+void Context::queueGamepadDevice(GamepadDeviceEvent e) { eventQueue_.push_back({WindowId{}, std::move(e)}); }
+
+void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
+    if (e.gamepadId == kVirtualGamepadId) return;
+    auto it = std::find_if(gamepads_.begin(), gamepads_.end(), [&](const GamepadInfo& g) { return g.id == e.gamepadId; });
+    if (e.connected) {
+        if (it != gamepads_.end()) {
+            it->type = e.type;
+            it->name = std::move(e.name);
+            return;
+        }
+        gamepads_.push_back({e.gamepadId, e.type, std::move(e.name)});
+        const GamepadInfo info = gamepads_.back();  // a handler may queue and change the vector
+        gamepadConnected.emit(info);
+    } else if (it != gamepads_.end()) {
+        gamepads_.erase(it);
+        PadRouter router{*this};
+        gamepadState_->release(e.gamepadId, router);  // held directions and triggers go up first
+        gamepadDisconnected.emit(e.gamepadId);
+    }
+}
+
+void Context::setInputFamily(InputFamily f) {
+    mouseTravel_ = 0;  // travel counts from the last time the family left KeyboardMouse
+    if (f == inputFamily_) return;
+    inputFamily_ = f;
+    // Held touch controls let go before anyone hears of the switch (TouchControls hides).
+    if (f != InputFamily::Touch) releaseTouch();
+    requestRedraw();  // every window: redraw is context-wide
+    inputFamilyChanged.emit(f);
+}
+
+namespace {
+
+// The family a pad's buttons and axes stand for.
+InputFamily padFamily(std::span<const GamepadInfo> pads, int id) {
+    for (const GamepadInfo& g : pads) {
+        if (g.id != id) continue;
+        switch (g.type) {
+            case GamepadType::Xbox: return InputFamily::Xbox;
+            case GamepadType::PlayStation: return InputFamily::PlayStation;
+            case GamepadType::Nintendo: return InputFamily::Nintendo;
+            case GamepadType::Generic: break;
+        }
+        break;
+    }
+    return InputFamily::Gamepad;
+}
+
+constexpr float kStickSwitch = 0.5f;
+constexpr float kMouseSwitchTravel = 8.0f;  // layout units
+
+}  // namespace
+
+void Window::noteInputFamily(const Event& e, float toLayout) {
+    Context& c = *ctx_;
+    std::visit([&](const auto& ev) {
+        using T = std::decay_t<decltype(ev)>;
+        if constexpr (std::is_same_v<T, GamepadEvent>) {
+            if (ev.down && !ev.repeat && ev.gamepadId != kVirtualGamepadId)
+                c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+        } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
+            if (ev.gamepadId != kVirtualGamepadId && std::fabs(ev.value) >= kStickSwitch)
+                c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+        } else if constexpr (std::is_same_v<T, PointerEvent>) {
+            if (ev.type == PointerType::Mouse) {
+                if (ev.action == PointerAction::Down) {
+                    c.setInputFamily(InputFamily::KeyboardMouse);
+                } else if (ev.action == PointerAction::Move) {
+                    const Vec2 p = ev.pos * toLayout;
+                    const bool counts = c.inputFamily() != InputFamily::KeyboardMouse && c.haveLastMouse_;
+                    const Vec2 d = p - c.lastMouse_;
+                    c.lastMouse_ = p;
+                    c.haveLastMouse_ = true;
+                    if (counts) {
+                        c.mouseTravel_ += std::sqrt(d.x * d.x + d.y * d.y);
+                        if (c.mouseTravel_ >= kMouseSwitchTravel) c.setInputFamily(InputFamily::KeyboardMouse);
+                    }
+                }
+            } else if (ev.action == PointerAction::Down) {
+                c.setInputFamily(InputFamily::Touch);
+            }
+        } else if constexpr (std::is_same_v<T, ScrollEvent>) {
+            c.setInputFamily(InputFamily::KeyboardMouse);
+        } else if constexpr (std::is_same_v<T, KeyEvent>) {
+            // Back and unmapped keys (headset and media buttons, OEM keys) never switch.
+            if (!ev.down || ev.repeat || ev.key == Key::Back || ev.key == Key::Unknown) return;
+            // From the soft keyboard: the user is still touching.
+            if (c.inputFamily() == InputFamily::Touch && focused_ && focused_->acceptsTextInput()) return;
+            c.setInputFamily(InputFamily::KeyboardMouse);
+        }
+    }, e);
+}
 
 void Context::routeEvents() {
-    std::vector<std::pair<WindowId, Event>> events;
-    events.swap(eventQueue_);
-    std::size_t i = 0;
-    try {
-        for (; i < events.size(); ++i) {
-            auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
-                                   [&](Window* w) { return w->id() == events[i].first; });
-            if (it == windowPtrs_.end()) continue;
-            // Removals and window destruction requested by handlers apply after each event,
-            // so the next event never sees a widget that is waiting to be removed.
-            DispatchGuard guard(*this);
-            (*it)->routeEvent(events[i].second);
+    // Up to 8 passes: events queued while routing are routed in this same update. Both vectors
+    // keep their capacity.
+    for (int pass = 0; pass < 8 && !eventQueue_.empty(); ++pass) {
+        routing_.clear();
+        routing_.swap(eventQueue_);
+        std::size_t i = 0;
+        try {
+            for (; i < routing_.size(); ++i) {
+                if (auto* d = std::get_if<GamepadDeviceEvent>(&routing_[i].event)) {
+                    DispatchGuard guard(*this);
+                    routeGamepadDevice(*d);
+                    continue;
+                }
+                auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
+                                       [&](Window* w) { return w->id() == routing_[i].window; });
+                if (it == windowPtrs_.end()) continue;
+                // Removals and window destruction requested by handlers apply after each event,
+                // so the next event never sees a widget that is waiting to be removed.
+                DispatchGuard guard(*this);
+                (*it)->routeEvent(std::get<Event>(routing_[i].event));
+            }
+        } catch (...) {
+            eventQueue_.insert(eventQueue_.begin(),
+                               std::make_move_iterator(routing_.begin() + static_cast<std::ptrdiff_t>(i) + 1),
+                               std::make_move_iterator(routing_.end()));
+            routing_.clear();
+            throw;
         }
-    } catch (...) {
-        eventQueue_.insert(eventQueue_.begin(),
-                           std::make_move_iterator(events.begin() + static_cast<std::ptrdiff_t>(i) + 1),
-                           std::make_move_iterator(events.end()));
-        throw;
+        routing_.clear();
     }
 }
 
@@ -59,6 +204,7 @@ void Context::routeEvents() {
 // units (divided by userScale) before hit-testing and dispatch.
 void Window::routeEvent(const Event& e) {
     const float toLayout = 1.0f / ctx_->userScale();
+    noteInputFamily(e, toLayout);
     std::visit([this, toLayout](const auto& ev) {
         using T = std::decay_t<decltype(ev)>;
         if constexpr (std::is_same_v<T, PointerEvent>) {
@@ -75,6 +221,18 @@ void Window::routeEvent(const Event& e) {
             OsDropEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
             ctx_->dragOs(*this, scaled);
+        } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
+            // An axis nobody consumed drives the stick and trigger synthesis.
+            // A consumed one counts as centred, so a held direction can release but never press.
+            if (!routeGamepadAxis(ev)) {
+                ctx_->gamepadState_->noteAxis(ev, id_);
+            } else {
+                GamepadAxisEvent centred = ev;
+                centred.value = 0;
+                ctx_->gamepadState_->noteAxis(centred, id_);
+            }
+        } else if constexpr (std::is_same_v<T, GamepadEvent>) {
+            if (ctx_->gamepadState_->noteButton(ev, id_, ctx_->time_)) routeKeyboard(ev);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }
@@ -94,7 +252,8 @@ Widget* Window::hitTest(Vec2 p, PointerType type, const Widget* skip) const {
 // the frame of w's parent and is mapped into w's own frame by w's inverse transform (one
 // inversion per visited transformed widget) before the clip, claimsPointerAt and bounds tests.
 Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip) {
-    if (!w.visible_ || &w == skip) return nullptr;  // nothing under a hidden widget is hit
+    // Nothing under a hidden (or input-excluded) widget is hit.
+    if (!w.visible_ || w.inputExcluded_ || &w == skip) return nullptr;
     if (w.visual_ && !w.visual_->transform.isIdentity()) {
         const std::optional<Affine2> inv = detail::invertCounted(w.visual_->transform.matrix(w.bounds_));
         if (!inv) return nullptr;  // a singular transform is never hit, nor is its subtree
@@ -292,14 +451,7 @@ void Window::refreshPressed(Widget& w) {
     w.setStateFlag(Pressed, pressed);
 }
 
-void Window::onSubtreeUnavailable(Widget& w, bool silent) {
-    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
-    // A tooltip source going away hides the tooltip and cancels its timer.
-    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
-    if (within(tooltipSource_, w)) hideTooltip();
-    if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
-    // Toasts that stop showing pause their timers (after the hover above, which resumes them).
-    if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
+void Window::dropCapturesIn(Widget& w, bool silent) {
     std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
     bool droppedCursor = false;
     for (auto& c : captures_) {
@@ -319,6 +471,17 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
     // A dropped mouse or pen capture hands the cursor back to the hover (or another capturer).
     if (droppedCursor) applyCursor();
+}
+
+void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
+    // A tooltip source going away hides the tooltip and cancels its timer.
+    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
+    if (within(tooltipSource_, w)) hideTooltip();
+    if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
+    // Toasts that stop showing pause their timers (after the hover above, which resumes them).
+    if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
+    dropCapturesIn(w, silent);
     // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
     // disabled open popup can still be dismissed.
     auto gone = [&](const Widget* p) {

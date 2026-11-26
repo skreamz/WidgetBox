@@ -16,7 +16,8 @@ namespace detail {
 // One registered binding: a raw handler or a command's shortcut. Owned by the registry's
 // entries_; routing holds extra references while it runs, so a handler may disconnect it.
 struct BindingEntry {
-    Shortcut shortcut;
+    Shortcut shortcut;                  // key bindings
+    std::optional<GamepadButton> button;  // gamepad bindings (then `shortcut` is unused)
     ShortcutScope scope;
     bool fallback = false;
     bool dead = false;          // disconnected, erased, or its scope died
@@ -160,10 +161,26 @@ void Command::watchScope() {
 
 void Command::rebind() {
     binding_.disconnect();
-    if (!registry_ || !shortcut_ || scopeDead(scope_)) return;
-    auto e = registry_->addEntry(*shortcut_, scope_, KeyBinding::Normal);
-    e->command = weak_from_this();
-    binding_ = KeyBinding(e);
+    buttonBinding_.disconnect();
+    if (!registry_ || scopeDead(scope_)) return;
+    if (shortcut_) {
+        auto e = registry_->addEntry(*shortcut_, scope_, KeyBinding::Normal);
+        e->command = weak_from_this();
+        binding_ = KeyBinding(e);
+    }
+    if (button_) {
+        auto e = registry_->addButtonEntry(*button_, scope_, KeyBinding::Normal);
+        e->command = weak_from_this();
+        buttonBinding_ = KeyBinding(e);
+    }
+}
+
+Command& Command::setGamepadButton(std::optional<GamepadButton> b) {
+    if (b == button_) return *this;
+    button_ = b;
+    rebind();
+    changed.emit();
+    return *this;
 }
 
 Command& Command::setEnabled(bool on) {
@@ -272,6 +289,7 @@ bool CommandRegistry::remove(std::string_view id) {
     std::shared_ptr<Command> c = std::move(*it);
     commands_.erase(it);
     c->binding_.disconnect();
+    c->buttonBinding_.disconnect();
     c->registry_ = nullptr;
     c->removed.emit();
     return true;
@@ -289,6 +307,22 @@ std::vector<Command*> CommandRegistry::commandsFor(const Shortcut& s) const {
     for (const auto& c : commands_)
         if (c->shortcut_ == s) out.push_back(c.get());
     return out;
+}
+
+std::vector<Command*> CommandRegistry::commandsForButton(GamepadButton b) const {
+    std::vector<Command*> out;
+    for (const auto& c : commands_)
+        if (c->button_ == b) out.push_back(c.get());
+    return out;
+}
+
+KeyBinding CommandRegistry::bindButton(GamepadButton b, ShortcutScope scope, std::function<bool()> handler,
+                                       KeyBinding::Priority p) {
+    validate(scope, "wb::CommandRegistry::bindButton");
+    if (!handler || scopeDead(scope)) return {};
+    auto e = addButtonEntry(b, scope, p);
+    e->handler = std::move(handler);
+    return KeyBinding(e);
 }
 
 KeyBinding CommandRegistry::bindKey(Shortcut s, ShortcutScope scope, std::function<bool()> handler,
@@ -324,6 +358,13 @@ std::shared_ptr<detail::BindingEntry> CommandRegistry::addEntry(const Shortcut& 
     return e;
 }
 
+std::shared_ptr<detail::BindingEntry> CommandRegistry::addButtonEntry(GamepadButton b, const ShortcutScope& scope,
+                                                                      KeyBinding::Priority p) {
+    auto e = addEntry(Shortcut{}, scope, p);
+    e->button = b;
+    return e;
+}
+
 void CommandRegistry::erase(const detail::BindingEntry* e) {
     auto it = std::find_if(entries_.begin(), entries_.end(),
                            [e](const std::shared_ptr<detail::BindingEntry>& p) { return p.get() == e; });
@@ -346,16 +387,31 @@ void CommandRegistry::groupChecked(Command& c) {
 
 bool CommandRegistry::route(const Window& win, std::span<const Widget* const> chain, bool textInput,
                             const KeyEvent& k, bool apple, bool widgetScopesOnly) {
+    return routeWith(win, chain, k.repeat, widgetScopesOnly, [&](const detail::BindingEntry& e) {
+        if (e.button || !e.shortcut.matches(k, apple)) return false;
+        return !textInput || matchesInText(e.shortcut, apple);
+    });
+}
+
+bool CommandRegistry::routeButton(const Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
+                                  bool widgetScopesOnly) {
+    return routeWith(win, chain, g.repeat, widgetScopesOnly,
+                     [&](const detail::BindingEntry& e) { return e.button == g.button; });
+}
+
+template <class Match>
+bool CommandRegistry::routeWith(const Window& win, std::span<const Widget* const> chain, bool repeat,
+                                bool widgetScopesOnly, Match&& matches) {
     struct Candidate {
         std::shared_ptr<detail::BindingEntry> entry;
         int pass;   // 0 Normal, 1 Fallback
         std::size_t level;  // chain index, then window, then application
     };
+    // Empty until an entry matches, so an input no binding wants allocates nothing.
     std::vector<Candidate> found;
     for (const auto& e : entries_) {
-        if (e->dead || !e->shortcut.matches(k, apple)) continue;
+        if (e->dead || !matches(*e)) continue;
         if (widgetScopesOnly && e->scope.kind != ShortcutScope::Kind::Widget) continue;
-        if (textInput && !matchesInText(e->shortcut, apple)) continue;
         std::size_t level = 0;
         switch (e->scope.kind) {
         case ShortcutScope::Kind::Widget: {
@@ -387,7 +443,7 @@ bool CommandRegistry::route(const Window& win, std::span<const Widget* const> ch
         if (!cmd) continue;
         cmd->update();
         if (c.entry->dead || !cmd->enabled()) continue;
-        if (k.repeat && !cmd->autoRepeat()) return true;
+        if (repeat && !cmd->autoRepeat()) return true;
         cmd->trigger();
         return true;
     }

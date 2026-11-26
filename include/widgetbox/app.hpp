@@ -191,7 +191,8 @@ public:
     // state synchronously, or hand the work off without waiting for it. An exception from it
     // never unwinds through SDL: the next iterate() rethrows it (or ~App logs it).
     void onLifecycle(std::function<void(Lifecycle)> handler);
-    // Whether SDL_GetPlatform() is "Android" or "iOS".
+    // Whether SDL_GetPlatform() is "Android" or "iOS". On a phone the App starts with the Touch
+    // input family (Context::inputFamily); elsewhere it starts as KeyboardMouse.
     bool mobile() const;
     // Whether detached windows get OS windows of their own (false on phones: they float inside
     // the main window).

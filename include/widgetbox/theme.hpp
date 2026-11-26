@@ -15,6 +15,7 @@
 #include "widgetbox/easing.hpp"
 #include "widgetbox/effects.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/event.hpp"
 #include "widgetbox/skin.hpp"
 
 namespace wb {
@@ -232,7 +233,15 @@ public:
     std::shared_ptr<const Animation> animation(std::string_view name) const;
     // Sorted.
     std::vector<std::string> animationNames() const;
-    // Replaces the tokens, rules and animations with `other`'s, keeping this object's identity, so every
+    // Button prompt icons (ButtonPrompt; a theme file's @prompts blocks): the image shown for a
+    // gamepad button in an input family, or for a key in KeyboardMouse. The same (family, button)
+    // or key replaces. Renews the generation. promptIcon(Key) is the KeyboardMouse table. Null
+    // when there is none (the prompt draws its built-in glyph).
+    Theme& setPromptIcon(InputFamily f, GamepadButton b, NineSlice icon);
+    Theme& setPromptIcon(Key k, NineSlice icon);
+    const NineSlice* promptIcon(InputFamily f, GamepadButton b) const;
+    const NineSlice* promptIcon(Key k) const;
+    // Replaces the tokens, rules, animations and prompt icons with `other`'s, keeping this object's identity, so every
     // widget that uses this theme re-resolves (hot reload).
     void assign(const Theme& other);
 
@@ -247,6 +256,9 @@ private:
     ThemeTokens tokens_;
     std::vector<Rule> rules_;
     std::map<std::string, std::shared_ptr<const Animation>, std::less<>> animations_;
+    // Keyed by (family, button) packed as family * 256 + button, and by key.
+    std::map<std::uint32_t, NineSlice> buttonIcons_;
+    std::map<Key, NineSlice> keyIcons_;
     std::uint64_t generation_;
 };
 

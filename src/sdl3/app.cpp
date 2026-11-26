@@ -121,6 +121,15 @@ private:
 
 }  // namespace
 
+namespace {
+
+bool isMobilePlatform() {
+  const char* p = SDL_GetPlatform();
+  return p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0);
+}
+
+}  // namespace
+
 struct App::Impl {
   bool sdlUp = false;
   std::unique_ptr<sdl3::Platform> platform;
@@ -217,6 +226,7 @@ struct App::Impl {
     // Before another thread can push: the App's watch applies the lifecycle events itself.
     platform->manageLifecycle = false;
     ctx = std::make_unique<Context>();
+    if (isMobilePlatform()) ctx->setInputFamily(InputFamily::Touch);  // phones start with touch
     main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
     mainId = main->id();
     connectBack(*main);
@@ -561,10 +571,7 @@ void App::onBack(std::function<bool()> handler) { impl_->backHandler = std::move
 
 void App::onLifecycle(std::function<void(Lifecycle)> handler) { impl_->lifecycleHandler = std::move(handler); }
 
-bool App::mobile() const {
-  const char* p = SDL_GetPlatform();
-  return p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0);
-}
+bool App::mobile() const { return isMobilePlatform(); }
 
 bool App::supportsMultipleWindows() const { return impl_->platform->supportsMultipleWindows(); }
 

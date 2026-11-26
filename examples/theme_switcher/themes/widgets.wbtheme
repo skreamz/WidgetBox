@@ -32,6 +32,14 @@ Button:disabled { color: $text-muted; shadow: none }
 // Tagged buttons keep their colour in every state: the state mixes tint it.
 Button.primary { background: $primary; color: $on-primary; border-color: $primary }
 Button.danger { background: $danger; color: $on-primary; border-color: $danger }
+// A touch control's button looks like a Button.
+TouchButton {
+  background: $surface-raised; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $control-pad-y $control-pad-x; shadow: $elevation-1; transition: $transition;
+}
+TouchButton:hover { background: mix($hover-tint, $hover-amount) }
+TouchButton:pressed { background: mix($press-tint, $press-amount) }
+TouchButton:disabled { color: $text-muted; shadow: none }
 
 // The radius only rounds the focus ring (no fill, no border).
 Checkbox { background: transparent; color: $text; radius: $radius-sm; padding: 2 0 }
@@ -83,6 +91,8 @@ ScrollArea::thumb { background: alpha($text-muted, 50%); radius: 3 }
 ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
 // Inset, so a ScrollArea filling the window still shows its focus ring.
 ScrollArea { focus-ring: 2 -2 $focus-ring }
+// A ScreenStack takes focus only so back input reaches it: no ring around the whole screen.
+ScreenStack { focus-ring: none }
 Label { background: transparent; color: $text }
 // A Label that scrubs a NumberField: the primary colour while it is dragged.
 DragLabel { background: transparent; color: $text }

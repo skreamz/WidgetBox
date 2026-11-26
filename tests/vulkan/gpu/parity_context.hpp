@@ -1,19 +1,22 @@
 #pragma once
-// The cross-renderer parity harness shared by test_vk_effect_parity.cpp and
-// test_vk_skin_parity.cpp: both renderers on one vt::ParitySession, the target formats, a Tee
-// that feeds one Context frame to both renderers, and the within-tolerance comparison with its
-// failure dump. A RendererBackend virtual added later is forwarded in Tee, here, once.
+// The cross-renderer parity harness shared by test_vk_effect_parity.cpp,
+// test_vk_skin_parity.cpp and test_vk_game_input_parity.cpp: both renderers on one
+// vt::ParitySession, the target formats, a Tee that feeds one Context frame to both renderers,
+// the within-tolerance comparison with its failure dump, and the isolate-layer identity check of
+// a Context window. A RendererBackend virtual added later is forwarded in Tee, here, once.
 #include <doctest/doctest.h>
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "parity_scenes.hpp"
 #include "vk_support.hpp"
+#include "widgetbox/effects.hpp"
 
 namespace wb::vulkan::test::parity {
 
@@ -134,6 +137,48 @@ inline Images renderContext(Pair& r, Context& ctx, const Window& w, const Format
     r.vf.submitAndWait(cmd);
     out.vk = r.vf.read(t);
     return out;
+}
+
+// Builds a Context window (240 x 160 layout units) on both renderers at scales 1, 1.5, 2 and 3
+// (`build(ctx, scale)` returns the widget to isolate), renders it plain and with that widget
+// isolated, and compares each renderer's layer with its plain drawing within `tolerance` and the
+// two renderers' layers within 1 (WB_PARITY_MEASURE prints them as `category`). `checkPlain(plain,
+// extent, scale)`, when given, checks the plain frame first. Shared by test_vk_effect_parity.cpp
+// and test_vk_game_input_parity.cpp.
+template <class Build>
+void checkWindowIdentity(const FormatPair& format, Mode mode, const char* name, const char* category,
+                         int tolerance, Build build,
+                         const std::function<void(const Images&, VkExtent2D, float)>& checkPlain = {}) {
+    const ParitySession session;
+    if (!session.run()) return;
+    for (const float scale : {1.f, 1.5f, 2.f, 3.f}) {
+        CAPTURE(scale);
+        Pair r(session);
+        if (!r.vf.supports(mode)) {
+            MESSAGE("the device has no dynamic rendering: this mode was not exercised");
+            return;
+        }
+        Tee tee(*r.sf.renderer, *r.vf.renderer);
+        wb::Context ctx;
+        ctx.setRenderer(&tee);
+        wb::Widget& isolated = build(ctx, scale);
+        const wb::Window& w = *ctx.windows().back();
+        const VkExtent2D extent{static_cast<std::uint32_t>(240 * scale), static_cast<std::uint32_t>(160 * scale)};
+        ctx.update(0);
+        const Images plain = renderContext(r, ctx, w, format, mode, extent);
+        if (checkPlain) checkPlain(plain, extent, scale);
+        isolated.setEffects(wb::Effects{.isolate = true});
+        ctx.update(0);
+        const wb::vulkan::Renderer::Stats before = r.vf.renderer->stats();
+        const Images layered = renderContext(r, ctx, w, format, mode, extent);
+        CHECK(r.vf.renderer->stats().layerPasses == before.layerPasses + 1);  // it went through a layer
+        const std::string at = std::string(name) + " " + where(format, mode, scale);
+        expectWithin(category, "SDL3 layer vs plain, " + at, plain.sdl, layered.sdl, extent, format, tolerance);
+        expectWithin(category, "wb::vulkan layer vs plain, " + at, plain.vk, layered.vk, extent, format, tolerance);
+        expectWithin("identity-cross", "layers, SDL3 vs wb::vulkan, " + at, layered.sdl, layered.vk, extent, format,
+                     1);
+        ctx.setRenderer(nullptr);
+    }
 }
 
 }  // namespace wb::vulkan::test::parity

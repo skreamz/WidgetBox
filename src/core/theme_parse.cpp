@@ -38,6 +38,7 @@
 #include "widgetbox/animation.hpp"
 #include "widgetbox/easing.hpp"
 #include "widgetbox/path.hpp"
+#include "widgetbox/shortcut.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -582,6 +583,15 @@ struct State {
     // The @animation blocks parsed so far, by name (rules may name them), and in parse order.
     std::map<std::string, AnimationDefinition, std::less<>> animations;
     std::vector<std::shared_ptr<const Animation>> animationOrder;
+    // The @prompts entries, in file order (a later one for the same control wins).
+    struct PromptDef {
+        bool isKey = false;
+        InputFamily family = InputFamily::Gamepad;
+        GamepadButton button = GamepadButton::A;
+        Key key = Key::Unknown;
+        NineSlice icon;
+    };
+    std::vector<PromptDef> prompts;
     int animationCount = 0;
     std::size_t animationKeys = 0;  // keys created so far, against kMaxAnimationKeys
     bool keysCapped = false;
@@ -744,6 +754,8 @@ private:
                 if (!fontStatement()) skipStatement();
             } else if (t.text == "animation") {
                 animationStatement();
+            } else if (t.text == "prompts") {
+                promptsStatement();
             } else {
                 error(t, "unknown at-rule '@" + clip(t.text) + "'");
                 skipStatement();
@@ -1859,6 +1871,122 @@ private:
         return it->second.animation;
     }
 
+    // @prompts <family> { <control>: <skin value>; ... }
+    // An unknown family skips the block; an unknown control skips its declaration and the rest
+    // of the block still applies. In `keyboard` the controls are Shortcut key names.
+    void promptsStatement() {
+        next();
+        const Token& fam = peek();
+        if (fam.kind != Tok::Ident) {
+            error(fam, "expected a prompt family after @prompts");
+            skipStatement();
+            return;
+        }
+        next();
+        static constexpr std::pair<std::string_view, InputFamily> kFamilies[] = {
+            {"keyboard", InputFamily::KeyboardMouse}, {"touch", InputFamily::Touch},
+            {"xbox", InputFamily::Xbox},              {"playstation", InputFamily::PlayStation},
+            {"nintendo", InputFamily::Nintendo},      {"gamepad", InputFamily::Gamepad}};
+        std::optional<InputFamily> family;
+        for (const auto& [name, f] : kFamilies)
+            if (fam.text == name) family = f;
+        if (!family) error(fam, "unknown prompt family '" + clip(fam.text) + "'");
+        if (!expect(Tok::LBrace, "'{' after the prompt family")) {
+            skipStatement();
+            return;
+        }
+        if (!family) {
+            skipBlock();
+            return;
+        }
+        static constexpr std::pair<std::string_view, GamepadButton> kControls[] = {
+            {"a", GamepadButton::A},
+            {"b", GamepadButton::B},
+            {"x", GamepadButton::X},
+            {"y", GamepadButton::Y},
+            {"dpad-up", GamepadButton::DPadUp},
+            {"dpad-down", GamepadButton::DPadDown},
+            {"dpad-left", GamepadButton::DPadLeft},
+            {"dpad-right", GamepadButton::DPadRight},
+            {"start", GamepadButton::Start},
+            {"back", GamepadButton::Back},
+            {"left-shoulder", GamepadButton::LeftShoulder},
+            {"right-shoulder", GamepadButton::RightShoulder},
+            {"left-stick", GamepadButton::LeftStick},
+            {"right-stick", GamepadButton::RightStick},
+            {"guide", GamepadButton::Guide},
+            {"misc", GamepadButton::Misc},
+            {"touchpad", GamepadButton::Touchpad},
+            {"left-trigger", GamepadButton::LeftTrigger},
+            {"right-trigger", GamepadButton::RightTrigger}};
+        while (!st_.stop) {
+            const Token& t = peek();
+            if (t.kind == Tok::RBrace) {
+                next();
+                return;
+            }
+            if (t.kind == Tok::Semicolon) {
+                next();
+                continue;
+            }
+            if (t.kind == Tok::End) {
+                error(t, "expected '}'");
+                return;
+            }
+            if (t.kind != Tok::Ident && t.kind != Tok::String) {
+                error(t, "expected a prompt control");
+                skipBlock();
+                return;
+            }
+            next();
+            if (!expect(Tok::Colon, "':' after the prompt control")) {
+                skipBlock();
+                return;
+            }
+            State::PromptDef def;
+            def.family = *family;
+            bool known = false;
+            if (*family == InputFamily::KeyboardMouse) {
+                const auto sc = Shortcut::parse(t.text);
+                if (sc && *sc == Shortcut{.key = sc->key}) {
+                    def.isKey = true;
+                    def.key = sc->key;
+                    known = true;
+                }
+            } else {
+                std::string lower = t.text;
+                for (char& c : lower)
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                for (const auto& [name, b] : kControls) {
+                    if (lower == name) {
+                        def.button = b;
+                        known = true;
+                    }
+                }
+            }
+            if (!known) {
+                error(t, "unknown prompt control '" + clip(t.text) + "'");
+                skipDeclaration();
+                if (at(Tok::Semicolon)) next();
+                continue;
+            }
+            std::optional<NineSlice> image;
+            bool clear = false;
+            if (!imageProperty(image, clear)) {
+                skipBlock();
+                return;
+            }
+            if (!endOfDeclaration()) {
+                skipBlock();
+                return;
+            }
+            if (image) {
+                def.icon = std::move(*image);
+                st_.prompts.push_back(std::move(def));
+            }
+        }
+    }
+
     // @animation name { settings and keyframes }
     void animationStatement() {
         const Token& atTok = next();
@@ -2510,6 +2638,10 @@ ThemeParseResult parseTheme(std::string_view source, const ThemeParseOptions& op
         result.theme = st.base == Base::None ? std::make_shared<Theme>(st.tokens) : themes::fromTokens(st.tokens);
         for (auto& [sel, patch] : st.rules) result.theme->rule(std::move(sel), std::move(patch));
         for (auto& a : st.animationOrder) result.theme->setAnimation(std::move(a));
+        for (auto& d : st.prompts) {
+            if (d.isKey) result.theme->setPromptIcon(d.key, std::move(d.icon));
+            else result.theme->setPromptIcon(d.family, d.button, std::move(d.icon));
+        }
     }
     return result;
 }

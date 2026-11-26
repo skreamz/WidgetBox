@@ -196,7 +196,7 @@ void Context::paintFrame(std::vector<FrameOutput>& outputs) {
     std::vector<Window*>& wins = paintFrameDepth_ == 0 ? paintWindows_ : nested;
     const DepthScope depth(paintFrameDepth_);
     wins.assign(windowPtrs_.begin(), windowPtrs_.end());
-    const float scaleFactor = userScale_;
+    const float scaleFactor = userScale();
     for (Window* w : wins) {
         const DrawList& dl = paintWindow(*w);
         const float dpi = w->dpiScale();

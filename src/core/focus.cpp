@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "focus_nav.hpp"
 #include "menu_detail.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
@@ -22,6 +23,25 @@ namespace {
 // See detail::routedKey. Per thread: Contexts on different threads route keys independently.
 thread_local const KeyEvent* gRoutedKey = nullptr;
 
+// Leases one of a window's reused lists (Window::navScratch_ for a navigation, bindingScratch_
+// for a binding chain): `list` holds it, cleared, and goes back when the lease ends, so its
+// capacity is reused. A use nested in a handler (a navigation from a focus handler, a binding
+// routed from a command) finds the member empty (moved out) and grows a list of its own, which
+// goes back only if it is the larger.
+template <class T>
+struct ScratchLease {
+    std::vector<T>& home;
+    std::vector<T> list;
+    explicit ScratchLease(std::vector<T>& h) : home(h), list(std::move(h)) { list.clear(); }
+    ScratchLease(const ScratchLease&) = delete;
+    ScratchLease& operator=(const ScratchLease&) = delete;
+    ~ScratchLease() {
+        if (list.capacity() >= home.capacity()) home = std::move(list);
+    }
+};
+using NavScratch = ScratchLease<Widget*>;
+using ChainScratch = ScratchLease<const Widget*>;
+
 bool effectivelyVisible(const Widget* w) {
     for (; w; w = w->parent())
         if (!w->visible()) return false;
@@ -34,7 +54,7 @@ void Widget::focus() {
     if (!window_ || !focusable() || !enabled() || !effectivelyVisible(this)) return;
     // Not in a subtree that is being destroyed or waits for a deferred removal.
     for (const Widget* w = this; w; w = w->parent_)
-        if (w->dying_) return;
+        if (w->dying_ || w->inputExcluded_) return;
     if (context()->removalPending(*this)) return;
     if (!window_->inModalRegion(*this)) return;  // refused while a modal holds the window
     window_->setFocus(this);
@@ -54,6 +74,8 @@ void Window::setFocus(Widget* w) {
     if (old) old->focusChanged(false);
     if (w) w->focusChanged(true);
     focusWithinMoved(old, w);
+    // Focus groups' memory: no user code, no allocation.
+    if (w) rememberFocus(*w);
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.
@@ -157,14 +179,20 @@ void Window::sendTextInputArea() {
 void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
     // A hidden, disabled or doomed widget hides its whole subtree, so reaching w means no
     // ancestor is any of those: w's own flags decide (O(1) per node).
-    if (!w.visible_ || !w.enabled_ || w.dying_ || w.pendingRemoval_) return;
+    if (!w.visible_ || !w.enabled_ || w.dying_ || w.pendingRemoval_ || w.inputExcluded_) return;
     if (w.focusable()) out.push_back(&w);
     for (auto& c : w.children_) collectFocusable(*c, out);
 }
 
 std::vector<Widget*> Window::focusOrder() const {
     std::vector<Widget*> list;
-    if (kind_ == WindowKind::Preview) return list;  // nothing in a drag's ghost is navigable
+    focusOrderInto(list);
+    return list;
+}
+
+void Window::focusOrderInto(std::vector<Widget*>& list) const {
+    list.clear();
+    if (kind_ == WindowKind::Preview) return;  // nothing in a drag's ghost is navigable
     if (Widget* m = modal()) {
         // The modal region only: the modal's subtree (when it shows), then the overlay children
         // stacked above it.
@@ -174,14 +202,13 @@ std::vector<Widget*> Window::focusOrder() const {
             collectFocusable(*m, list);
             std::erase(list, m);
         }
-        if (!overlayPtr_->visible_) return list;
+        if (!overlayPtr_->visible_) return;
         for (auto& c : overlayPtr_->children_)
             if (!detail::within(m, *c) && inModalRegion(*c)) collectFocusable(*c, list);
-        return list;
+        return;
     }
     collectFocusable(*rootPtr_, list);
     collectFocusable(*overlayPtr_, list);
-    return list;
 }
 
 // The overlay child that holds w (w itself when it is one), or null outside the overlay.
@@ -215,7 +242,8 @@ bool Window::onModalStack(const Widget& w) const {
 
 bool Window::focusFirstIn(Widget& w) {
     Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
-    std::vector<Widget*> list;
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
     for (auto& c : w.children_) collectFocusable(*c, list);
     for (Widget* x : list) {
         if (x->skipsTab()) continue;
@@ -267,7 +295,9 @@ void Window::popModal(Widget& w) {
 bool Window::navigateTab(bool backwards) {
     // Tab passes over widgets that skip it (Widget::skipsTab), except the focused one, so Tab
     // moves on from where focus is. Spatial navigation still uses the whole focusOrder().
-    std::vector<Widget*> list = focusOrder();
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
+    focusOrderInto(list);
     std::erase_if(list, [this](const Widget* w) { return w != focused_ && w->skipsTab(); });
     if (list.empty()) return false;
     auto it = std::find(list.begin(), list.end(), focused_);
@@ -288,8 +318,13 @@ void Window::focusAndReveal(Widget* w) {
 }
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
+// The order (Decisions "Navigation"): the focused widget's neighbour; then, from its innermost
+// focus group outwards, the group's search, its neighbour and its wrap rule for the axis.
 bool Window::navigateSpatial(Vec2 dir) {
-    std::vector<Widget*> list = focusOrder();
+    Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
+    focusOrderInto(list);
     if (list.empty()) return false;
     if (!focused_) {
         focusAndReveal(list.front());
@@ -297,23 +332,27 @@ bool Window::navigateSpatial(Vec2 dir) {
     }
     // Where each widget is drawn (render transforms included), so focus moves the way the
     // player sees; a widget whose transform chain draws nothing is not a candidate.
-    const Vec2 from = focused_->mapRectToWindow(focused_->bounds()).center();
-    Widget* best = nullptr;
-    float bestScore = 0;
-    for (Widget* c : list) {
-        if (c == focused_) continue;
-        if (!c->drawn()) continue;
-        Vec2 to = c->mapRectToWindow(c->bounds()).center();
-        float dx = to.x - from.x, dy = to.y - from.y;
-        float primary = dx * dir.x + dy * dir.y;
-        float perp = std::abs(dx * dir.y - dy * dir.x);
-        if (!(primary > 0) || perp > primary) continue;
-        float score = primary + 2 * perp;
-        if (!best || score < bestScore) { best = c; bestScore = score; }
+    std::erase_if(list, [](const Widget* c) { return !c->drawn(); });
+    Widget& from = *focused_;
+    const NavDirection d = detail::navDirectionOf(dir);
+    if (followNeighbor(from, d)) return true;
+    const bool horizontal = dir.x != 0;
+    for (Widget* g = detail::innermostFocusGroup(from.parent());; g = detail::innermostFocusGroup(g->parent())) {
+        if (Widget* best = detail::coneWinner(list, from, g, dir)) {
+            focusNavWinner(*best, g);
+            return true;
+        }
+        if (!g) return false;  // the window: nothing used the move
+        if (followNeighbor(*g, d)) return true;
+        const FocusGroup& rules = *g->focusGroup();
+        const FocusWrap wrap = horizontal ? rules.horizontal : rules.vertical;
+        if (wrap == FocusWrap::Stop) return true;
+        if (wrap == FocusWrap::Wrap) {
+            if (Widget* w = detail::wrapWinner(list, from, *g, dir)) focusNavWinner(*w, g);
+            return true;
+        }
+        // Escape: the next group out searches next.
     }
-    if (!best) return false;
-    focusAndReveal(best);
-    return true;
 }
 
 void Window::setFocusVisible(bool v) {
@@ -368,12 +407,20 @@ bool isContextMenuKey(const KeyEvent& k) {
 bool isPopupDismissInput(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e))
         return k->down && !k->repeat && (k->key == Key::Escape || k->key == Key::Back);
-    if (auto* g = std::get_if<GamepadEvent>(&e)) return g->down && g->button == GamepadButton::B;
+    if (auto* g = std::get_if<GamepadEvent>(&e)) return g->down && !g->repeat && g->button == GamepadButton::B;
     return false;
 }
 }  // namespace
 
 const KeyEvent* detail::routedKey() { return gRoutedKey; }
+
+bool Window::routeGamepadAxis(const GamepadAxisEvent& a) {
+    const Event e{a};
+    if (focused_) return dispatch(focused_, e);
+    // With nothing focused, a modal still hears it.
+    if (Widget* m = modal(); m && !ctx_->removalPending(*m)) return dispatch(m, e);
+    return false;
+}
 
 void Window::routeKeyboard(const Event& e) {
     struct RoutedKey {
@@ -458,9 +505,20 @@ void Window::routeKeyboard(const Event& e) {
     case GamepadButton::A: activate = true; break;
     default: break;
     }
-    if (dir) navigateSpatial(*dir);
-    else if (activate && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_))
-        focused_->activate();
+    if (dir || activate) {
+        // Built-in navigation and activation first; a binding gets the button when they did
+        // nothing.
+        bool used = false;
+        if (dir) used = navigateSpatial(*dir);
+        else if (!g->repeat && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_)) {
+            focused_->activate();
+            used = true;
+        }
+        if (!used) routeButton(*g);
+        return;
+    }
+    // Every other button: bindings first, then the built-ins (none today).
+    routeButton(*g);
 }
 
 bool Window::builtInKey(const KeyEvent& k) {
@@ -485,7 +543,7 @@ bool Window::builtInKey(const KeyEvent& k) {
     }
 }
 
-bool Window::routeShortcut(const KeyEvent& k) {
+bool Window::bindingChain(std::vector<const Widget*>& chain) const {
     // No binding fires while focus is inside an open Menu (the menu owns the keyboard).
     for (const Widget* w = focused_; w; w = w->parent())
         if (auto* m = dynamic_cast<const Menu*>(w); m && m->isOpen()) return false;
@@ -493,9 +551,7 @@ bool Window::routeShortcut(const KeyEvent& k) {
     // through a popup's anchor (as theme() does).
     // A focused widget awaiting a deferred removal (or inside one) feeds no widget scope, as
     // it gets no activation.
-    // While a modal is set, the chain stops at the first widget outside the modal region, and
-    // window and application bindings are skipped.
-    std::vector<const Widget*> chain;
+    // While a modal is set, the chain stops at the first widget outside the modal region.
     const Widget* start = focused_ && !ctx_->removalPending(*focused_) ? focused_ : nullptr;
     const bool modal = !modals_.empty();
     // With nothing focused, the chain starts at the topmost modal, so its scoped bindings fire.
@@ -506,8 +562,23 @@ bool Window::routeShortcut(const KeyEvent& k) {
         const Widget* source = w->themeSource();
         w = source ? source : w->parent();
     }
+    return true;
+}
+
+bool Window::routeShortcut(const KeyEvent& k) {
+    ChainScratch scratch(bindingScratch_);
+    std::vector<const Widget*>& chain = scratch.list;
+    if (!bindingChain(chain)) return false;
     const bool textInput = focused_ && focused_->acceptsTextInput();
-    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers(), modal);
+    // While a modal is set, window and application bindings are skipped.
+    return ctx_->commands().route(*this, chain, textInput, k, ctx_->appleModifiers(), !modals_.empty());
+}
+
+bool Window::routeButton(const GamepadEvent& g) {
+    ChainScratch scratch(bindingScratch_);
+    std::vector<const Widget*>& chain = scratch.list;
+    if (!bindingChain(chain)) return false;
+    return ctx_->commands().routeButton(*this, chain, g, !modals_.empty());
 }
 
 }  // namespace wb

@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "widgetbox/animation.hpp"
@@ -23,6 +24,7 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/skin.hpp"
 #include "widgetbox/text_cache.hpp"
@@ -38,6 +40,9 @@ struct DragEndHook;
 struct PlatformChangeHook;
 struct WindowGoingHook;
 struct DockHitTest;
+class GamepadState;
+class TouchHeld;
+struct TouchHook;
 }
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
@@ -53,8 +58,9 @@ enum class TimerId : std::uint64_t { Invalid = 0 };
 //   dispatch, so widgets always see layout units.
 // - Window::safeInsets() are platform logical units, like size(). Layout divides them by
 //   userScale: with respectSafeArea() the root is arranged in contentRect(), which is
-//   {0, 0, layoutSize()} inset by safeInsets / userScale. The background clear still covers
-//   the whole window.
+//   {0, 0, layoutSize()} with each edge inset by max(safe inset / userScale, overscan x that
+//   dimension) plus the scale preset's safeMargin (see ScalePreset). The background clear
+//   still covers the whole window.
 // - Painting multiplies layout units by dpiScale * userScale (FrameOutput::scale), and
 //   FrameOutput::pixelSize = size * dpiScale (userScale does not change the window's pixels).
 // - Scales (user and dpi) must be finite and within [1/64, 64]; other values are ignored.
@@ -82,16 +88,21 @@ public:
     Size layoutSize() const;
     // The area the window must keep content out of (notches, status and navigation bars), in
     // platform logical units. NaN and negative components become 0. A no-op when unchanged;
-    // otherwise it invalidates layout and requests a redraw.
+    // otherwise it invalidates layout (with respectSafeArea() false, every widget's, as
+    // safeRect() changed under a root that did not move) and requests a redraw.
     void setSafeInsets(Insets platformLogical);
     Insets safeInsets() const { return safeInsets_; }
     // Whether the root is laid out inside the safe insets (default true). A change invalidates
     // layout and requests a redraw.
     void setRespectSafeArea(bool b);
     bool respectSafeArea() const { return respectSafeArea_; }
-    // The rect the root is arranged in, in layout units: {0, 0, layoutSize()}, inset by
-    // safeInsets / userScale when respectSafeArea().
+    // The rect the root is arranged in, in layout units: safeRect() when respectSafeArea(),
+    // otherwise {0, 0, layoutSize()}.
     Rect contentRect() const;
+    // {0, 0, layoutSize()} with each edge inset by max(the platform safe inset / userScale,
+    // scalePreset().overscan * the layout width or height) + the preset's safeMargin, whether
+    // or not respectSafeArea().
+    Rect safeRect() const;
     // A no-op when the cleaned size is unchanged.
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
@@ -205,6 +216,7 @@ private:
     friend class Dialog;
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
+    friend struct detail::TouchHook;    // a held touch control stays silent in teardown
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -268,6 +280,9 @@ private:
         bool primaryInside = false;  // button 0 was released inside the capturer
     };
     void routeEvent(const Event& e);
+    // Switches the context's input family for e, before it is dispatched (toLayout: platform
+    // units to layout units).
+    void noteInputFamily(const Event& e, float toLayout);
     void routePointer(const PointerEvent& e);
     // The Down's click count: the platform's, else this window's (continuing the last Down of the
     // same pointer and button inside the interval and slop).
@@ -351,12 +366,26 @@ private:
     // destroyed (a disabled popup stays on the stack, so it can still be dismissed), and, when
     // silent, the subtree's afterLayout entries.
     void onSubtreeUnavailable(Widget& w, bool silent = false);
+    // Drops every pointer capture held inside w's subtree (the rest of each gesture is ignored
+    // until its next Down; the widget gets captureDropped unless silent). Runs no user code.
+    // (onSubtreeUnavailable, and Widget::setInputExcluded(true).)
+    void dropCapturesIn(Widget& w, bool silent = false);
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
+    // A GamepadAxisEvent (value already clamped): the focused widget, bubbling; with nothing
+    // focused, the modal. Returns whether a widget consumed it. Layer 3e Task 3 feeds the stick
+    // and trigger synthesis from the unconsumed case.
+    bool routeGamepadAxis(const GamepadAxisEvent& e);
     // Offers a key-down that nothing consumed to Context::commands() (see CommandRegistry for the
     // order). Returns whether a binding consumed it.
     bool routeShortcut(const KeyEvent& k);
+    // Offers a gamepad button-down that nothing consumed to the button bindings (the same
+    // scopes as routeShortcut). Returns whether a binding consumed it.
+    bool routeButton(const GamepadEvent& g);
+    // The widgets whose scoped bindings apply, innermost first (empty with nothing focused and no
+    // modal). False while focus is inside an open Menu: no binding fires then.
+    bool bindingChain(std::vector<const Widget*>& chain) const;
     // Built-in key-down handling: Tab, arrows, Enter/Space activation and Back. Returns whether
     // it used the key (see CommandRegistry for when plain keys come here before bindings).
     bool builtInKey(const KeyEvent& k);
@@ -370,10 +399,28 @@ private:
     bool navigateTab(bool backwards);
     // setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
     void focusAndReveal(Widget* w);
+    // Arrows, the D-pad and the stick (direction is a unit axis vector): the focused widget's
+    // neighbour, then its focus groups' searches and edge rules, innermost first (focus_nav.cpp
+    // has the helpers). Returns false when nothing used the move.
     bool navigateSpatial(Vec2 direction);
+    // Focus neighbours, groups and memory (focus_nav.cpp).
+    // Whether w could take focus from navigation now: in this window, drawn, focusable, enabled,
+    // visible, not dying or awaiting removal, and in the modal region.
+    bool navEligible(const Widget& w) const;
+    // from's neighbour (or block) for d: true when it consumed the move (blocked, or focus went to
+    // the target or into it), false when there is none or it was ignored.
+    bool followNeighbor(Widget& from, NavDirection d);
+    // Focuses `to`, a navigation winner found while searching `group` (null: the window), or,
+    // when `to` lies in a remembering group strictly inside `group` that focus is not in and that
+    // holds an eligible remembered widget, that widget (the outermost such group's). Reveals it.
+    void focusNavWinner(Widget& to, const Widget* group);
+    // Records w in each remembering focus group among its ancestors (setFocus).
+    void rememberFocus(Widget& w);
     void collectFocusable(Widget& w, std::vector<Widget*>& out) const;
     // The root's focusable widgets, then the overlay's.
     std::vector<Widget*> focusOrder() const;
+    // focusOrder() into `out` (cleared first; its capacity is kept).
+    void focusOrderInto(std::vector<Widget*>& out) const;
     // Starts or stops the platform's text input when the focused widget's acceptsTextInput()
     // differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
     void syncTextInput(bool silent);
@@ -467,6 +514,13 @@ private:
     int pointerRouting_ = 0;
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
+    // The candidate list navigation reuses (navigateSpatial, navigateTab, focusFirstIn), so a held
+    // D-pad's moves allocate nothing once it has grown (detail::NavScratch leases it; a nested
+    // navigation from a focus handler finds it leased and uses a list of its own).
+    std::vector<Widget*> navScratch_;
+    // The binding chain routeShortcut and routeButton reuse (leased the same way), so a held
+    // D-pad at the end of a list, whose repeats fall through to the bindings, allocates nothing.
+    std::vector<const Widget*> bindingScratch_;
     // focused_'s ancestors already got focusWithinChanged(false) (a removal detaching the
     // subtree that holds focus); the next focusWithinMoved skips the old chain.
     bool focusWithinGone_ = false;
@@ -516,7 +570,9 @@ public:
     // the callable (for example by capturing a shared_ptr, as sdl3::Platform::wakeHook() does).
     void setWakeHook(std::function<void()> hook);
     // Order inside update(): route events, posted jobs, timers, the pending texture names and
-    // windowScalesChanged (see "Texture names"), animations (Animator: widget
+    // windowScalesChanged (see "Texture names"), the touch controls' poll (touch_controls.hpp:
+    // only while one is held; then the events it queued are routed), the gamepad poll (stick and
+    // trigger synthesis, D-pad repeat; then the events its handlers queued are routed), animations (Animator: widget
     // ticks, then animation instances, then due onFinish callbacks; time there is dt *
     // animator().timeScale(); exits that ended let their ghosts go and their removals happen),
     // styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
@@ -579,9 +635,53 @@ public:
     }
 
     // Not thread-safe (use post() from other threads). Events are routed in queue order at the
-    // start of the next update(), before posted jobs; events queued while routing wait for the
-    // update after. Events for an unknown or destroyed window are dropped.
+    // start of the next update(), before posted jobs; events queued while routing are routed in
+    // the same update, in up to 8 passes, and anything left waits for the next one. After the
+    // gamepad poll the queue is routed again, so what the synthesised events' handlers, posted
+    // jobs and timers of that update queued is routed in it too. Events for an unknown or
+    // destroyed window are dropped. A gamepad D-pad down for a direction already held (without
+    // repeat) is ignored until its up; host repeats must set GamepadEvent::repeat. A D-pad
+    // direction or A that the built-in navigation or activation did not use goes on to the
+    // button bindings.
     void queueEvent(WindowId window, Event e);
+    // A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
+    // first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
+    // and name silently; a "removed" for an unknown id is ignored.
+    void queueGamepadDevice(GamepadDeviceEvent e);
+
+    using GamepadInfo = wb::GamepadInfo;
+    // The connected pads in connection order (kVirtualGamepadId is never listed). The span is
+    // valid until the next update().
+    std::span<const GamepadInfo> gamepads() const { return gamepads_; }
+    // Emitted while routing: gamepadConnected for a new id only, gamepadDisconnected after the
+    // pad is forgotten.
+    Signal<const GamepadInfo&> gamepadConnected;
+    Signal<int> gamepadDisconnected;
+    // The left stick navigates like the D-pad (a direction presses at 0.5 and releases below
+    // 0.35; the dominant axis wins) and the triggers become LeftTrigger and RightTrigger buttons
+    // (same levels), for axis events no widget consumed. A held D-pad direction, real or from the
+    // stick, repeats as GamepadEvent{..., repeat = true} to the pad's window after delaySeconds
+    // (default 0.4) and then every intervalSeconds (default 0.1), at most once per update. A
+    // delay that is <= 0 or not finite disables repeat; the interval is at least 1/240 s, and a
+    // non-finite one (NaN or infinite) counts as 1/240 s (as TouchButton::setRepeat). Both
+    // follow time(), so they stop with it.
+    void setNavRepeat(double delaySeconds, double intervalSeconds);
+
+    // The last-used input family (default KeyboardMouse). Each event, as it is routed and before
+    // dispatch, may switch it: a pad button down (not a repeat) or a stick or trigger axis at 0.5
+    // or more, to the pad's family (Gamepad when its id is not in gamepads()); a touch or pen
+    // Down, to Touch; a mouse button Down, a wheel, 8 layout units of mouse travel since the
+    // family last left KeyboardMouse, or a key down (not a repeat), to KeyboardMouse. Key::Back,
+    // Key::Unknown (headset, media and OEM keys), text and composition events and the virtual
+    // pad never switch; while the family is Touch
+    // and a text-input widget is focused, keys are the soft keyboard's and do not switch. A pad
+    // disconnecting does not switch. A real change releases every held touch control when the
+    // new family is not Touch (touch_controls.hpp), then emits inputFamilyChanged and requests a
+    // redraw (of every window); the same family again is silent. wb::App starts mobile apps in
+    // Touch; embedded hosts set the family themselves.
+    InputFamily inputFamily() const { return inputFamily_; }
+    void setInputFamily(InputFamily f);
+    Signal<InputFamily> inputFamilyChanged;
 
     // Default themes::dark(). A null theme restores the default. Re-resolves every widget
     // without animating and invalidates layout and paint.
@@ -607,8 +707,18 @@ public:
     const DrawList& paintWindow(Window& w);
 
     bool needsRedraw() const { return needsRedraw_; }
+    // Sets the host's scale. userScale() is this value times scalePreset().scale (clamped to the
+    // valid range), so the preset's scale survives later calls.
     void setUserScale(float s);
-    float userScale() const { return userScale_; }
+    // The effective scale: the host value from setUserScale times scalePreset().scale.
+    float userScale() const;
+    // The scaling preset (default presets::desktop(), the identity). The value is sanitised
+    // (see sanitizedPreset() in scale_preset.hpp). A preset equal to the current one is a no-op;
+    // otherwise every window's layoutEpoch() changes, styles re-resolve without animating
+    // (fontScale), layout runs once in the next update, and scalePresetChanged fires once.
+    void setScalePreset(ScalePreset p);
+    const ScalePreset& scalePreset() const { return preset_; }
+    Signal<> scalePresetChanged;
     // The largest dpiScale() * userScale() over the windows, or 1 without windows.
     float largestWindowScale() const;
     // Emitted in update() (after timers, before styles) when largestWindowScale() differs from
@@ -806,6 +916,7 @@ private:
     friend struct detail::PlatformChangeHook;
     friend struct detail::WindowGoingHook;
     friend struct detail::AnimatorCore;
+    friend struct detail::TouchHook;
 
     struct Texture {
         TextureDesc desc;
@@ -936,6 +1047,16 @@ private:
     CommandRegistry commands_;
     // Before windows_ too: ~Widget tells it (Context::forget).
     Animator animator_{*this};
+    // The touch controls (touch_controls.hpp) held down or owing a release, in press order; and
+    // the copy pollTouch walks (a handler may press or release controls). Both keep their
+    // capacity. Before windows_: a control leaves the list in its destructor.
+    std::vector<detail::TouchHeld*> touchHeld_;
+    std::vector<detail::TouchHeld*> touchPolling_;
+    // Polls every listed control against time_ (moved, held, repeated, owed releases) inside a
+    // DispatchGuard. Returns whether any was listed. User code.
+    bool pollTouch();
+    // Releases every listed control (a family switch away from Touch). User code.
+    void releaseTouch();
     std::vector<Widget*> pendingWidgets_;
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;
@@ -970,7 +1091,22 @@ private:
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
     double doubleClickInterval_ = 0.5;
-    std::vector<std::pair<WindowId, Event>> eventQueue_;
+    struct QueuedEvent {
+        WindowId window;
+        std::variant<Event, GamepadDeviceEvent> event;
+    };
+    std::vector<QueuedEvent> eventQueue_;
+    std::vector<QueuedEvent> routing_;  // the pass being routed; both keep their capacity
+    std::unique_ptr<detail::GamepadState> gamepadState_;
+    void pollGamepads();
+    struct PadRouter;
+    void routePadEvent(WindowId window, const GamepadEvent& e);
+    std::vector<GamepadInfo> gamepads_;
+    InputFamily inputFamily_ = InputFamily::KeyboardMouse;
+    float mouseTravel_ = 0;  // layout units since the family left KeyboardMouse
+    Vec2 lastMouse_;
+    bool haveLastMouse_ = false;
+    void routeGamepadDevice(GamepadDeviceEvent& e);
     int dispatchDepth_ = 0;
     bool flushing_ = false;
     bool tearingDown_ = false;
@@ -1008,7 +1144,8 @@ private:
     bool draining_ = false;
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();
-    float userScale_ = 1.0f;
+    float userScale_ = 1.0f;  // the host's value; userScale() multiplies in the preset
+    ScalePreset preset_ = presets::desktop();
     static constexpr bool kBuildIsApple =
 #ifdef __APPLE__
         true;

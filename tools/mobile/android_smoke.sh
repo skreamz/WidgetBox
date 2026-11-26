@@ -15,7 +15,8 @@
 #           alive 5 s later. With WB_SMOKE_SCREENSHOT=<path> it saves a screenshot there.
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): its glow probe (a pixel
 #           read back inside a glowing widget's halo, "effect-glow ok") and its skin probe (the
-#           centre of a checkbox's texture("probe/tick") mark, "skin-mark ok"), then tap, a swipe over
+#           centre of a checkbox's texture("probe/tick") mark, "skin-mark ok"), its game input
+#           probes ("input-family=touch", "touch-stick ok", "prompt ok"), then tap, a swipe over
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
@@ -479,6 +480,17 @@ grep -qE 'WB_SMOKE effect-glow ok' <<<"$line" || { dump_app_log; die "the glow p
 wait_for 'WB_SMOKE skin-mark (ok|fail)' "$MARKER_TIMEOUT"
 line=$(logs | grep -E 'WB_SMOKE skin-mark (ok|fail)' | tail -n 1)
 grep -qE 'WB_SMOKE skin-mark ok' <<<"$line" || { dump_app_log; die "the skin probe failed: $line"; }
+# 1c. Game input (3e): wb::App starts a mobile app in the Touch family ("input-family=touch"), an
+#     injected touch drag on a VirtualStick gives a value ("touch-stick ok value=<x>,<y>") and a
+#     ButtonPrompt's glyph is in the draw data ("prompt ok"). A failed probe logs "... fail ...".
+wait_for 'WB_SMOKE input-family=' "$MARKER_TIMEOUT"
+logs | grep -qE 'WB_SMOKE input-family=touch' || { dump_app_log; die "the input family is not touch"; }
+wait_for 'WB_SMOKE touch-stick (ok|fail)' "$MARKER_TIMEOUT"
+line=$(logs | grep -E 'WB_SMOKE touch-stick (ok|fail)' | tail -n 1)
+grep -qE 'WB_SMOKE touch-stick ok value=[-0-9.]+,[-0-9.]+' <<<"$line" || { dump_app_log; die "the touch stick probe failed: $line"; }
+wait_for 'WB_SMOKE prompt (ok|fail)' "$MARKER_TIMEOUT"
+line=$(logs | grep -E 'WB_SMOKE prompt (ok|fail)' | tail -n 1)
+grep -qE 'WB_SMOKE prompt ok' <<<"$line" || { dump_app_log; die "the prompt probe failed: $line"; }
 # Taps and keys go to the focused window: make sure that is the app.
 wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 

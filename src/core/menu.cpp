@@ -733,7 +733,7 @@ bool Menu::handleEvent(const Event& e) {
         switch (g->button) {
         case GamepadButton::DPadLeft: return left();
         case GamepadButton::DPadRight: return right();
-        case GamepadButton::A: return enter(false);
+        case GamepadButton::A: return enter(g->repeat);
         // The Menu itself has focus (an item handles these itself).
         case GamepadButton::DPadDown: navigate(nullptr, 1, 0, 0); return true;
         case GamepadButton::DPadUp: navigate(nullptr, -1, 0, 0); return true;

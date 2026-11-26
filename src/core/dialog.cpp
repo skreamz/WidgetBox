@@ -261,7 +261,7 @@ bool Dialog::handleEvent(const Event& e) {
         }
         return false;
     }
-    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && g->button == GamepadButton::B) {
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && !g->repeat && g->button == GamepadButton::B) {
         if (!escapeRejects_) return false;
         reject();
         return true;

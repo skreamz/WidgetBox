@@ -1,0 +1,32 @@
+// Scaling presets: sanitising and the built-in set (Layer 3e).
+#include "widgetbox/scale_preset.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace wb {
+
+namespace {
+float fix(float v, float def, float lo, float hi) { return std::isfinite(v) ? std::clamp(v, lo, hi) : def; }
+float fixMargin(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+}  // namespace
+
+ScalePreset sanitizedPreset(ScalePreset p) {
+    p.scale = fix(p.scale, 1.f, 0.25f, 8.f);
+    p.fontScale = fix(p.fontScale, 1.f, 0.5f, 4.f);
+    p.minTargetSize = fix(p.minTargetSize, 0.f, 0.f, 256.f);
+    p.overscan = fix(p.overscan, 0.f, 0.f, 0.2f);
+    p.safeMargin = {fixMargin(p.safeMargin.left), fixMargin(p.safeMargin.top), fixMargin(p.safeMargin.right),
+                    fixMargin(p.safeMargin.bottom)};
+    return p;
+}
+
+namespace presets {
+ScalePreset desktop() { return {"desktop", 1.f, 1.f, 0.f, 0.f, {}}; }
+ScalePreset tv() { return {"tv", 1.5f, 1.25f, 48.f, 0.05f, {}}; }
+ScalePreset handheld() { return {"handheld", 1.25f, 1.1f, 40.f, 0.f, Insets::all(8.f)}; }
+ScalePreset phone() { return {"phone", 1.f, 1.f, 48.f, 0.f, Insets::all(8.f)}; }
+}  // namespace presets
+
+}  // namespace wb

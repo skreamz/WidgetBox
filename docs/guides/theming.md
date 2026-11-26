@@ -212,6 +212,7 @@ Button.primary { color: $on-primary }
 @import "relative/or/absolute.wbtheme";     inlined at this position
 @font "Family Name" "path.ttf";             registered through ThemeFileOptions::loadFont
 @animation name { settings and keyframes }  a named animation (Animations, below)
+@prompts family { control: skin; ... }      button-prompt icons (Button prompts, below)
 selector-list { property: value; ... }      the ';' before '}' is optional
 ```
 
@@ -239,6 +240,20 @@ A `$name` must be defined **earlier**. Tokens form one scope in the inlined text
 **`@import`.** The named file's text is inlined at that position. A relative path is resolved against the **importing** file's directory (`/` and `\` both separate; `X:` or a leading separator mark an absolute path), and `.` and `..` segments are normalised lexically, so `../common.wbtheme` from `t/a/one.wbtheme` is `t/common.wbtheme`. An import cycle, imports nested deeper than 16 files, more than 256 inlined files, an unreadable file and an `@import` with no file reader are errors.
 
 **`@font`.** Records the family and the font path (resolved like an import). The parser only records it; `ThemeFile` loads it.
+
+### Button prompts (`@prompts`)
+
+`@prompts <family> { <control>: <value>; ... }` sets the icons `ButtonPrompt` draws, instead of its built-in glyphs (`Theme::setPromptIcon` in code).
+
+- **Families:** `keyboard`, `touch`, `xbox`, `playstation`, `nintendo`, `gamepad` (a generic pad).
+- **Controls:** `a b x y dpad-up dpad-down dpad-left dpad-right start back left-shoulder right-shoulder left-stick right-stick guide misc touchpad left-trigger right-trigger`, case-insensitive. `a` and the others name positions, so `a` is the south button on every pad. In `keyboard` the controls are `Shortcut` key names (`escape`, `enter`, `f5`), also case-insensitive. A key name that lexes as a number or punctuation (`"1"`, `"-"`, `"="`) must be written as a quoted string.
+- **Values:** anything a `mark` accepts: `image()`, `image-set()`, an SVG, `texture()`, `frames()`. They are tinted by `mark-tint`. `none` is ignored (there is nothing to remove: the built-in glyph stays). A later entry for the same control wins.
+- **Errors:** an unknown family is the Error `unknown prompt family '<x>'` (its block is skipped) and an unknown control the Error `unknown prompt control '<x>'`, each at its line. Like every theme-file Error they stop the theme from loading, but parsing continues, so later diagnostics are reported in the same pass.
+
+```wbtheme
+@prompts xbox { a: image("xbox-a.png", 2x); left-trigger: texture("ui/lt"); }
+@prompts keyboard { escape: image("esc.png"); "1": image("one.png"); }
+```
 
 ### Selectors
 

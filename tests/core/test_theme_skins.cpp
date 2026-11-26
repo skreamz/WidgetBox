@@ -477,3 +477,85 @@ TEST_CASE("skin-tint and skin-frame keyframes parse into SkinTint and SkinFrame 
     CHECK(anim->tracks[1].keys.front().value == 0);
     CHECK(anim->tracks[1].keys.back().value == 7);
 }
+
+TEST_CASE("@prompts fills the theme's icon table for every family") {
+    Images images;
+    const wb::ThemeParseOptions opts{.resolveImage = images.resolver()};
+    auto r = parseOk(R"(
+        @prompts xbox { a: image("1.png"); left-trigger: image("2.png"); dpad-up: image("3.png") }
+        @prompts playstation { a: image("4.png") }
+        @prompts nintendo { a: image("5.png") }
+        @prompts gamepad { start: image("6.png"); guide: nine-slice(image("7.png"), 4) }
+        @prompts touch { b: frames(image("2.png", 0, 0, 16, 16), 4, 10) }
+        @prompts keyboard { enter: image("8.png") }
+    )",
+                     opts);
+    const wb::Theme& t = *r.theme;
+    using F = wb::InputFamily;
+    using B = wb::GamepadButton;
+    REQUIRE(t.promptIcon(F::Xbox, B::A));
+    CHECK(t.promptIcon(F::Xbox, B::A)->texture == tex(1));
+    CHECK(t.promptIcon(F::Xbox, B::LeftTrigger)->texture == tex(2));
+    CHECK(t.promptIcon(F::Xbox, B::DPadUp)->texture == tex(3));
+    CHECK(t.promptIcon(F::PlayStation, B::A)->texture == tex(4));
+    CHECK(t.promptIcon(F::Nintendo, B::A)->texture == tex(5));
+    CHECK(t.promptIcon(F::Gamepad, B::Start)->texture == tex(6));
+    REQUIRE(t.promptIcon(F::Gamepad, B::Guide));
+    CHECK(t.promptIcon(F::Gamepad, B::Guide)->slice == wb::Insets::all(4));
+    REQUIRE(t.promptIcon(F::Touch, B::B));
+    CHECK(t.promptIcon(F::Touch, B::B)->frames.count == 4);
+    REQUIRE(t.promptIcon(wb::Key::Enter));
+    CHECK(t.promptIcon(wb::Key::Enter)->texture == tex(8));
+    // Nothing else is set, and families do not leak into each other.
+    CHECK_FALSE(t.promptIcon(F::Xbox, B::B));
+    CHECK_FALSE(t.promptIcon(F::PlayStation, B::Start));
+    CHECK_FALSE(t.promptIcon(wb::Key::Escape));
+}
+
+TEST_CASE("an unknown prompt family or control is an error at its line and the rest still applies") {
+    Images images;
+    const wb::ThemeParseOptions opts{.resolveImage = images.resolver()};
+    // Parsing carries on after each one: every later mistake is reported too.
+    auto r = parse("@prompts atari {\n a: image(\"1.png\");\n}\n"
+                   "@prompts xbox {\n a: image(\"1.png\");\n turbo: image(\"2.png\");\n b: image(\"3.png\");\n"
+                   " bogus2: image(\"4.png\")\n}\n"
+                   "@prompts keyboard {\n nokey: image(\"1.png\");\n}\n",
+                   opts);
+    CHECK_FALSE(r.ok());
+    CHECK_FALSE(r.theme);
+    std::vector<std::pair<int, std::string>> errors;
+    for (const auto& d : r.diagnostics)
+        if (d.severity == Severity::Error) errors.emplace_back(d.line, d.message);
+    REQUIRE(errors.size() == 4);
+    CHECK(errors[0] == std::pair<int, std::string>{1, "unknown prompt family 'atari'"});
+    CHECK(errors[1] == std::pair<int, std::string>{6, "unknown prompt control 'turbo'"});
+    CHECK(errors[2] == std::pair<int, std::string>{8, "unknown prompt control 'bogus2'"});
+    CHECK(errors[3] == std::pair<int, std::string>{11, "unknown prompt control 'nokey'"});
+}
+
+TEST_CASE("keyboard prompt names match case-insensitively") {
+    Images images;
+    const wb::ThemeParseOptions opts{.resolveImage = images.resolver()};
+    auto r = parseOk(R"(@prompts keyboard { ENTER: image("1.png"); Esc: image("2.png"); f5: image("3.png"); s: image("4.png") })",
+                     opts);
+    CHECK(r.theme->promptIcon(wb::Key::Enter)->texture == tex(1));
+    CHECK(r.theme->promptIcon(wb::Key::Escape)->texture == tex(2));
+    CHECK(r.theme->promptIcon(wb::Key::F5)->texture == tex(3));
+    CHECK(r.theme->promptIcon(wb::Key::S)->texture == tex(4));
+}
+
+TEST_CASE("hot reload replaces the prompt icons") {
+    Images images;
+    const wb::ThemeParseOptions opts{.resolveImage = images.resolver()};
+    auto first = parseOk(R"(@prompts xbox { a: image("1.png") } @prompts keyboard { enter: image("1.png") })", opts);
+    auto second = parseOk(R"(@prompts xbox { b: image("2.png") })", opts);
+    wb::Theme live(*first.theme);
+    REQUIRE(live.promptIcon(wb::InputFamily::Xbox, wb::GamepadButton::A));
+    const auto generation = live.generation();
+    live.assign(*second.theme);
+    CHECK(live.generation() != generation);
+    CHECK_FALSE(live.promptIcon(wb::InputFamily::Xbox, wb::GamepadButton::A));
+    CHECK_FALSE(live.promptIcon(wb::Key::Enter));
+    REQUIRE(live.promptIcon(wb::InputFamily::Xbox, wb::GamepadButton::B));
+    CHECK(live.promptIcon(wb::InputFamily::Xbox, wb::GamepadButton::B)->texture == tex(2));
+}

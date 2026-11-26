@@ -507,12 +507,12 @@ bool Context::dragOwns(const Window& w, const PointerEvent& e) const {
     // A platform that does not capture the pointer may report it to the window under it: with
     // window positions every event, without them its end (dragPointer cancels the drag there).
     if (e.action == PointerAction::Up || e.action == PointerAction::Cancel) return true;
-    return platform_ && placementOf(*platform_, w.id(), userScale_).has_value();
+    return platform_ && placementOf(*platform_, w.id(), userScale()).has_value();
 }
 
 std::optional<Vec2> Context::dragDesktop(const Window& w, Vec2 pos) const {
     if (!platform_) return std::nullopt;
-    const std::optional<Placement> a = placementOf(*platform_, w.id(), userScale_);
+    const std::optional<Placement> a = placementOf(*platform_, w.id(), userScale());
     if (!a) return std::nullopt;
     return a->toDesktop(pos);
 }
@@ -533,7 +533,7 @@ Context::DragSpot Context::dragLocate(Window& from, Vec2 pos) const {
     // A Preview window (a drag's ghost) is never a target, even from a platform that answers it:
     // the pointer stays in the origin window (its targets below, or none outside it).
     if (it == windowPtrs_.end() || (*it)->tearingDown_ || (*it)->kind_ == WindowKind::Preview) return here;
-    const std::optional<Placement> b = placementOf(*platform_, *id, userScale_);
+    const std::optional<Placement> b = placementOf(*platform_, *id, userScale());
     if (!b) return here;
     return {*it, b->toLocal(*desktop)};
 }
@@ -577,7 +577,7 @@ void Context::dragPlaceGhost(DragSession& s) {
         if (!inside) {
             const PlatformCapabilities caps = capabilitiesOf(*platform_);
             if (caps.previewWindows && caps.moveWindows && multipleWindows(*platform_))
-                if (const auto pl = placementOf(*platform_, s.current->id(), userScale_)) {
+                if (const auto pl = placementOf(*platform_, s.current->id(), userScale())) {
                     const Vec2 d = pl->toDesktop(s.pos);
                     k = pl->k;
                     at = Vec2{d.x + detail::DragPreview::kOffsetX * k, d.y + detail::DragPreview::kOffsetY * k};
@@ -602,7 +602,7 @@ void Context::dragPlaceGhost(DragSession& s) {
     Size size{0, 0};
     if (s.options.previewSize) size = *s.options.previewSize;
     else if (s.preview) size = s.preview->measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()});
-    size = {size.w * userScale_, size.h * userScale_};
+    size = {size.w * userScale(), size.h * userScale()};
     if (!std::isfinite(size.w) || !std::isfinite(size.h) || !(size.w > 0) || !(size.h > 0)) return;
     Window* g = nullptr;
     try {
@@ -735,7 +735,7 @@ void Context::dragPointer(Window& from, const PointerEvent& e) {
         if (&from == s->origin) {
             s->originPos = e.pos;
         } else if (const std::optional<Vec2> d = dragDesktop(from, e.pos)) {
-            if (const auto b = placementOf(*platform_, s->origin->id(), userScale_)) s->originPos = b->toLocal(*d);
+            if (const auto b = placementOf(*platform_, s->origin->id(), userScale())) s->originPos = b->toLocal(*d);
         }
     };
     // Without window positions another window's events can only end the drag (dragOwns): an
@@ -870,7 +870,7 @@ bool Context::dragKey(const Event& e) {
     // The OS owns an OS drag: its keys are not the app's to read.
     if (!s || s->ending || s->fromOs) return false;
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
-        if (!g->down || g->button != GamepadButton::B) return false;
+        if (!g->down || g->repeat || g->button != GamepadButton::B) return false;
         cancelDrag();
         return true;
     }

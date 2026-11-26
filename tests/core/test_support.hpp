@@ -49,6 +49,10 @@ struct TestAccess {
     static std::size_t dropRowReads(const TreeView& t) { return t.dropRowReads_; }
     // Whether the widget's visual block (transform, opacity) has been allocated.
     static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
+    // Whether the widget's focus neighbours, group and memory block has been allocated.
+    static bool hasFocusNav(const Widget& w) { return w.focusNav_ != nullptr; }
+    // Context::removalPending (private).
+    static bool removalPending(const Context& c, const Widget& w) { return c.removalPending(w); }
     static Rect childClipRect(const Widget& w) { return w.childClipRect(); }
     // Widget::styleParts (protected).
     static std::span<const std::string_view> styleParts(const Widget& w) { return w.styleParts(); }

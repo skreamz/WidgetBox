@@ -46,6 +46,10 @@ struct WidgetVisual;
 struct WidgetVisualDeleter {
     void operator()(WidgetVisual* v) const noexcept;
 };
+struct FocusNav;
+struct FocusNavDeleter {
+    void operator()(FocusNav* n) const noexcept;
+};
 // A style part of a widget: 0 is the widget itself, i + 1 is styleParts()[i].
 using PartSlot = std::uint8_t;
 }  // namespace detail
@@ -139,6 +143,22 @@ struct TooltipSpot {
 // first), Immediate skips them. The toolkit's own removals, hides and re-shows of its internal
 // parts are Immediate.
 enum class Transition : std::uint8_t { Animated, Immediate };
+
+// A direction of spatial focus navigation (arrow keys, the D-pad and the stick).
+enum class NavDirection : std::uint8_t { Up, Down, Left, Right };
+
+// What spatial navigation does at a focus group's edge on one axis, when the group's own search
+// finds nothing in that direction (and the group's neighbour for it, if any, does not apply):
+// Escape searches the next group out (the window last), Stop keeps focus where it is (the move is
+// consumed), Wrap goes to the far end of the group in the focused widget's row or column.
+enum class FocusWrap : std::uint8_t { Escape, Stop, Wrap };
+
+// Widget::setFocusGroup. remember: the group records the widget last focused inside it, and
+// entering it (Widget::enterFocus, or navigation into it from outside) returns there.
+struct FocusGroup {
+    FocusWrap horizontal = FocusWrap::Escape, vertical = FocusWrap::Escape;
+    bool remember = true;
+};
 
 class Widget {
 public:
@@ -441,6 +461,33 @@ public:
     // scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
     bool hasFocus() const { return (state_ & Focused) != 0; }
+    // Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
+    // window, not awaiting removal and in the modal region); otherwise, for a remembering focus
+    // group, the remembered descendant when it can; otherwise the first descendant Tab would stop
+    // at (Window::focusFirstIn). Returns whether focus is now here or inside. It does not change
+    // Window::focusVisible() or scroll anything into view.
+    bool enterFocus();
+
+    // Focus maps for spatial navigation (Tab and Shift+Tab ignore them). While this widget has
+    // focus, navigating in `d` goes to `target` instead of the spatial guess: a target that can
+    // take focus gets it, a container is entered through its enterFocus(), and a target that
+    // can do neither (hidden, disabled, destroyed, awaiting removal, in another window, outside
+    // the modal region, or this widget) is ignored. On a focus group it applies when the group's
+    // own search in `d` finds nothing. Null clears the direction (also a blockFocus). A target
+    // that is an ancestor container of the focused widget acts as a block (its enterFocus()
+    // finds focus already inside and keeps it on the same widget). The target is watched: its
+    // destruction clears it. Returns *this.
+    Widget& setFocusNeighbor(NavDirection d, Widget* target);
+    // Navigation in `d` from this widget (or, on a group, out of its edge in `d`) stays put and is
+    // consumed. setFocusNeighbor for `d` replaces it.
+    Widget& blockFocus(NavDirection d);
+    // Makes this widget a focus group (std::nullopt: a plain widget again, its memory dropped).
+    // Spatial navigation from a widget inside searches its innermost group first; FocusGroup's
+    // wrap rules apply at the group's edges. Every focus change records the newly focused widget
+    // in each remembering group among its ancestors; memory never moves focus by itself.
+    Widget& setFocusGroup(std::optional<FocusGroup> g);
+    // Null when the widget is not a focus group.
+    const FocusGroup* focusGroup() const;
     // Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
     // gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
     // mapped through the render transforms of the widget and of the widgets between it and that
@@ -765,6 +812,8 @@ private:
     friend struct TestAccess;
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
+    friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
+    friend struct detail::FocusNav;      // links itself into rememberedBy_
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
@@ -773,6 +822,13 @@ private:
     void attach(std::unique_ptr<Widget> child, std::size_t index, bool appear = true);
     // Whether this widget and every ancestor are visible, in a window, with none dying.
     bool shownInWindow() const;
+    // While on, the widget and its subtree are drawn as usual but never hit-tested (pointer input
+    // passes to what lies below) and never focused (focus(), Tab and spatial navigation skip
+    // them). Focus already inside stays: the caller moves it first. Turning it on drops the
+    // pointer captures held inside (Window::dropCapturesIn: the rest of each gesture is ignored,
+    // so a held press never clicks). Re-hit-tests the hover after the next update. Runs no user
+    // code. (ScreenStack's exiting screen.)
+    void setInputExcluded(bool on);
     // Whether something of this widget is drawn: in a window, with this widget and every
     // ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
     // Changes to a widget that is not drawn request no redraw. O(depth). ownTransform false
@@ -866,6 +922,7 @@ private:
     bool appearQueued_ = false;    // in AnimatorCore::appears
     bool moving_ = false;          // inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
+    bool inputExcluded_ = false;   // setInputExcluded
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
     std::string label_;
@@ -878,6 +935,11 @@ private:
     std::unique_ptr<detail::DragHooks, detail::DragHooksDeleter> dragHooks_;
     // The render transform and opacity (allocated on first use; widget_visual.cpp).
     std::unique_ptr<detail::WidgetVisual, detail::WidgetVisualDeleter> visual_;
+    // Focus neighbours, the focus group and its memory (allocated on first use; focus_nav.cpp).
+    std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
+    // The focus groups that remember this widget (an intrusive list through their FocusNavs, so
+    // remembering allocates nothing): ~Widget clears each one's memory (focus_nav.cpp).
+    detail::FocusNav* rememberedBy_ = nullptr;
 
     // Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
     struct MeasureEntry {

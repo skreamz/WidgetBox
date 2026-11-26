@@ -75,7 +75,11 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
                                          const std::function<std::optional<WindowInfo>(SDL_WindowID)>& lookup);
 Key keyFromSdl(SDL_Keycode k);
 Modifiers modsFromSdl(SDL_Keymod m);
+// Stick clicks, Guide, Misc1 and Touchpad map; the paddles do not (nullopt).
 std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 sdlGamepadButton);
+// XBOX360 and XBOXONE: Xbox; PS3, PS4 and PS5: PlayStation; NINTENDO_SWITCH_PRO and the three
+// JOYCON types: Nintendo; everything else (UNKNOWN included): Generic.
+GamepadType gamepadTypeFromSdl(SDL_GamepadType t);
 
 // Where one window's frame is drawn. `width` and `height` are the texture's size in pixels; they
 // (not FrameOutput::pixelSize) set the viewport and clamp the scissor. A null texture skips the window;
