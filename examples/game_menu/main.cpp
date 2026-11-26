@@ -16,7 +16,8 @@
 // drives the menu headlessly and checks it (the smoke tests run "--frames 120 --exit" under the
 // offscreen video driver): D-pad down moves focus, A pushes the settings, RB and LB switch tabs,
 // a preset applies, B pops back to the main menu with focus on the item it left, the touch demo
-// shows the touch controls and its stick moves focus through the virtual pad. --vulkan also
+// shows the touch controls (the stack, focused for back input, draws no focus ring) and its
+// stick moves focus through the virtual pad. --vulkan also
 // checks that validation (where the layer is installed) reported nothing. A failed check prints
 // "game-menu-check-failed: <why>" and exits with 1; success prints "game-menu-ready (...)".
 // Without a Vulkan loader or a device that presents to the window, --vulkan prints why and exits
@@ -339,6 +340,8 @@ std::string drive(wb::Context& ctx, wb::Window& win, GameMenu& m, std::string& f
                 std::to_string(m.stack().style().focusRing.color.a) + ", focus adds " +
                 std::to_string(static_cast<long long>(withFocus) - static_cast<long long>(withoutFocus)) +
                 " vertices";
+    // Ruling R10: the stack holds focus only for back input and draws no ring.
+    if (withFocus != withoutFocus) return "the focused screen stack drew a focus ring";
     using A = wb::PointerAction;
     constexpr auto T = wb::PointerType::Touch;
     const wb::Vec2 c = m.stick().mapRectToWindow(m.stick().bounds()).center();

@@ -1,6 +1,7 @@
 // The screen stack: push, back, focus memory and transitions (Layer 3e Task 6).
 #include <doctest/doctest.h>
 
+#include <cstddef>
 #include <string>
 #include <variant>
 #include <vector>
@@ -284,6 +285,33 @@ TEST_CASE("a screen with nothing focusable still pops on B") {
     key(f.ctx, f.win, Key::Escape);
     CHECK(f.stack.depth() == 1);
     CHECK(main.items[1]->hasFocus());
+}
+
+TEST_CASE("a focused screen stack whose top has nothing focusable draws no focus ring") {
+    // Ruling R10: the stack takes focus only so back input reaches it; the built-in themes give
+    // ScreenStack no ring, so nothing outlines the whole screen.
+    Fixture f;
+    f.stack.push<Menu>(2);
+    f.ctx.update(0);
+    auto& empty = f.stack.push<wb::Column>();
+    empty.add<wb::Label>("Loading");
+    f.ctx.update(0);
+    REQUIRE(f.stack.hasFocus());
+    tap(f.ctx, f.win, GamepadButton::DPadDown);  // pad input: focus shows, and stays on the stack
+    REQUIRE(f.stack.hasFocus());
+    REQUIRE(f.win.focusVisible());
+    CHECK(f.stack.style().focusRing.color.a == 0);
+    const wb::Color ring = f.ctx.theme().tokens().palette.focusRing;
+    const auto ringVertices = [&] {
+        std::size_t n = 0;
+        for (const wb::Vertex& v : f.ctx.paintWindow(f.win).vertices) n += v.color == ring.packABGR();
+        return n;
+    };
+    const std::size_t focusedVertices = f.ctx.paintWindow(f.win).vertices.size();
+    CHECK(ringVertices() == 0);
+    f.win.clearFocus();
+    f.ctx.update(0);
+    CHECK(f.ctx.paintWindow(f.win).vertices.size() == focusedVertices);  // focus adds nothing
 }
 
 TEST_CASE("Slide and Fade animate without relayout and hide the exiting screen at the end") {

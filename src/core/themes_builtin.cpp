@@ -117,6 +117,9 @@ void addRules(Theme& t) {
     // No rule for "track" (3d): the bars' tracks stay transparent unless a theme skins them.
     // Inset, so a ScrollArea filling the window still shows its focus ring.
     t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
+    // A ScreenStack takes focus only so back input reaches it (its top has nothing focusable):
+    // no ring around the whole screen (ruling R10).
+    t.rule({"ScreenStack"}, {.focusRing = FocusRing{}});
     t.rule({"Label"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});
     // A Label that scrubs a NumberField: the primary colour while it is dragged.
     t.rule({"DragLabel"}, {.background = Color{0, 0, 0, 0}, .foreground = p.text});

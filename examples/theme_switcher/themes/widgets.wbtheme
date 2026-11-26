@@ -91,6 +91,8 @@ ScrollArea::thumb { background: alpha($text-muted, 50%); radius: 3 }
 ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
 // Inset, so a ScrollArea filling the window still shows its focus ring.
 ScrollArea { focus-ring: 2 -2 $focus-ring }
+// A ScreenStack takes focus only so back input reaches it: no ring around the whole screen.
+ScreenStack { focus-ring: none }
 Label { background: transparent; color: $text }
 // A Label that scrubs a NumberField: the primary colour while it is dragged.
 DragLabel { background: transparent; color: $text }
