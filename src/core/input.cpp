@@ -52,12 +52,17 @@ struct Context::PadRouter final : detail::GamepadState::Router {
 
 // A synthesised or repeated event: the pad's window (the one its last event went to), else the
 // first. It is not a real event, so it skips the family check and the held-state notes.
+// An input redirect (redirectInput) takes it wherever the pad's window is.
 void Context::routePadEvent(WindowId window, const GamepadEvent& e) {
-    auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [&](Window* w) { return w->id() == window; });
-    if (it == windowPtrs_.end()) it = windowPtrs_.begin();
-    if (it == windowPtrs_.end()) return;
+    Window* target = inputRedirect_;
+    if (!target) {
+        auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [&](Window* w) { return w->id() == window; });
+        if (it == windowPtrs_.end()) it = windowPtrs_.begin();
+        if (it == windowPtrs_.end()) return;
+        target = *it;
+    }
     DispatchGuard guard(*this);
-    (*it)->routeKeyboard(Event{e});
+    target->routeKeyboard(Event{e});
 }
 
 void Context::pollGamepads() {
@@ -122,6 +127,13 @@ InputFamily padFamily(std::span<const GamepadInfo> pads, int id) {
     return InputFamily::Gamepad;
 }
 
+// The events Context::redirectInput sends to its window: keyboard, text and gamepad input.
+bool redirectable(const Event& e) {
+    return std::holds_alternative<KeyEvent>(e) || std::holds_alternative<TextInputEvent>(e) ||
+           std::holds_alternative<TextEditingEvent>(e) || std::holds_alternative<GamepadEvent>(e) ||
+           std::holds_alternative<GamepadAxisEvent>(e);
+}
+
 constexpr float kStickSwitch = 0.5f;
 constexpr float kMouseSwitchTravel = 8.0f;  // layout units
 
@@ -184,10 +196,12 @@ void Context::routeEvents() {
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
                 if (it == windowPtrs_.end()) continue;
+                const Event& ev = std::get<Event>(routing_[i].event);
+                Window* const target = inputRedirect_ && redirectable(ev) ? inputRedirect_ : *it;
                 // Removals and window destruction requested by handlers apply after each event,
                 // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
-                (*it)->routeEvent(std::get<Event>(routing_[i].event));
+                target->routeEvent(ev);
             }
         } catch (...) {
             eventQueue_.insert(eventQueue_.begin(),

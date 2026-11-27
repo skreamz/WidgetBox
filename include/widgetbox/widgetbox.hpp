@@ -63,3 +63,4 @@
 #include "widgetbox/undo.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
+#include "widgetbox/world_screen.hpp"

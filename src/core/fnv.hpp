@@ -6,6 +6,10 @@
 #include "widgetbox/color.hpp"
 #include "widgetbox/geometry.hpp"
 
+namespace wb {
+struct LayerFx;
+}
+
 namespace wb::detail {
 
 // 64-bit FNV-1a, fed field by field (never padding bytes).
@@ -31,5 +35,9 @@ struct Fnv {
     }
     void color(Color c) { u32(c.packABGR()); }
 };
+
+// What a layer's (or backdrop's) composite looks like, its rects rebased by (ox, oy): the time
+// only for a time-driven composite (painter.cpp).
+void hashLayerFx(Fnv& f, const LayerFx& fx, float ox, float oy);
 
 }  // namespace wb::detail

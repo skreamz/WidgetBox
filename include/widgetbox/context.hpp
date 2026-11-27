@@ -116,6 +116,14 @@ public:
     // How many times Context::paintWindow has painted this window (read-only): a widget that
     // animates a skin stops asking for redraws once its window painted a frame without it.
     std::uint64_t paintCount() const { return paintCount_; }
+    // A 64-bit FNV-1a of the DrawList the last paintWindow produced: every vertex (position, uv,
+    // colour), index and command field, and each layer's key, rect, nesting, effects and
+    // contentHash. 0 before the first paint. Computed on the first call after each paint
+    // (cached against paintCount()); it allocates nothing. Equal drawing gives an equal hash,
+    // so a host may skip re-rendering an offscreen window (WorldScreen::needsRender). Caveats:
+    // an external texture's pixels are not in it, and a time-driven effect (a shader, a deform,
+    // a moving shine, a blinking caret) changes it on every frame it is drawn.
+    std::uint64_t contentHash() const;
     Context& context() { return *ctx_; }
     // True for a detached window that has no OS window of its own (no platform, or one without
     // multi-window support): the layer above should float it inside the host window.
@@ -217,6 +225,7 @@ private:
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
+    friend class WorldScreen;           // enterFocus shows the focus ring
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -440,6 +449,8 @@ private:
     bool layoutDirty_ = true;
     std::uint64_t layoutEpoch_ = 0;
     std::uint64_t paintCount_ = 0;  // Context::paintWindow
+    mutable std::uint64_t hashedPaint_ = 0;  // the paintCount_ contentHash_ was computed at
+    mutable std::uint64_t contentHash_ = 0;
     bool clearBackground_ = false;
     bool fallbackFloating_ = false;
     bool detached_ = false;
@@ -648,6 +659,19 @@ public:
     // first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
     // and name silently; a "removed" for an unknown id is ignored.
     void queueGamepadDevice(GamepadDeviceEvent e);
+    // Input redirection (a focused WorldScreen). While a window is set, every KeyEvent,
+    // TextInputEvent, TextEditingEvent, GamepadEvent and GamepadAxisEvent routed for any window
+    // goes to that window instead, and so do the gamepad state's synthesised events and repeats
+    // (the stick's D-pad, the triggers, held-direction repeats, a disconnecting pad's releases).
+    // Pointer, scroll and OS-drop events are unchanged. The input family logic runs as usual.
+    // Null clears it; a window not of this Context is ignored. A change emits
+    // inputRedirectChanged with the new value (the same value again is a no-op). Destroying the
+    // window clears it before the window's teardown (its destroyed handlers see null). The
+    // platform's text input (IME, soft keyboard) is not redirected: it follows each window's own
+    // focused widget.
+    void redirectInput(Window* w);
+    Window* inputRedirect() const { return inputRedirect_; }
+    Signal<Window*> inputRedirectChanged;
 
     using GamepadInfo = wb::GamepadInfo;
     // The connected pads in connection order (kVirtualGamepadId is never listed). The span is
@@ -1101,6 +1125,7 @@ private:
     void pollGamepads();
     struct PadRouter;
     void routePadEvent(WindowId window, const GamepadEvent& e);
+    Window* inputRedirect_ = nullptr;
     std::vector<GamepadInfo> gamepads_;
     InputFamily inputFamily_ = InputFamily::KeyboardMouse;
     float mouseTravel_ = 0;  // layout units since the family left KeyboardMouse

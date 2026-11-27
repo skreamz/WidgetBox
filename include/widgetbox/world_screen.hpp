@@ -1,0 +1,164 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "widgetbox/backend.hpp"
+#include "widgetbox/event.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/signal.hpp"
+
+namespace wb {
+
+class Context;
+class Window;
+class WorldScreen;
+
+struct WorldScreenDesc {
+    Size size{512, 320};      // logical units
+    float pixelsPerUnit = 2;  // the window's dpiScale: texture pixels per logical unit
+    bool clearBackground = true;
+    std::string title{};
+};
+
+namespace detail {
+// A WorldScreen's content root: a Canvas filling the window's root (children are placed by
+// anchors and offsets). While its screen has focus it takes the back inputs that bubble to it.
+class WorldScreenRoot final : public Canvas {
+public:
+    explicit WorldScreenRoot(WorldScreen* screen) : screen_(screen) {}
+    bool handleEvent(const Event& e) override;
+    std::string_view typeName() const override { return "WorldScreen"; }
+
+private:
+    friend class wb::WorldScreen;
+    WorldScreen* screen_;  // null once the screen is gone (its window may outlive it, deferred)
+};
+}  // namespace detail
+
+// A window the host renders into a texture and draws on a surface in its 3D world: an in-game
+// terminal, a cockpit display, a menu on a wall. The library knows nothing of the world: the
+// host casts its ray, turns a hit into uv on the screen, and feeds it here.
+//
+// The window is an ordinary (non-detached) window of the Context, `size` logical units with
+// dpiScale pixelsPerUnit, so its texture is pixelSize() pixels. It fills itself with the theme
+// background when clearBackground is set.
+//
+// Host order, each frame:
+//   1. ctx.update(dt).
+//   2. ctx.prepareFrame() (which paints every window), or ctx.paintWindow(screen.window()).
+//   3. For each screen whose needsRender() is true: render its window into the screen's texture
+//      (SDL3: Renderer::setTarget(window.id(), RenderTarget{texture, ...}); Vulkan:
+//      renderToImage), then call markRendered().
+//   4. ctx.render().
+//
+// Ray input. `uv` is in the convention of Projection::viewport over the screen: (0, 0) the
+// top-left, (1, 1) the bottom-right. Each call queues a PointerEvent (Context::queueEvent) at
+// uv * window().size(), routed at the next update():
+// - A move with a uv inside [0, 1] sends a Move and remembers the position, per pointer, for up
+//   to 4 pointers at once (a fifth pointer's input is ignored until one is forgotten). A uv
+//   outside [0, 1], or not finite, counts as a miss, except while a button is held: then a
+//   finite uv is passed through as it is, so a drag can run off the screen's edge.
+// - A miss (nullopt) while a button of that pointer is down sends nothing: the press keeps its
+//   capture and gets its release later. Otherwise a miss sends one Leave and forgets the
+//   position (another miss sends nothing).
+// - A button down with no known position is ignored. A button up goes, at the last position,
+//   whenever its down was sent, whether or not the ray still hits.
+// - cancelPointers() sends a Cancel for every held button and a Leave for every pointer with a
+//   position, then forgets them all (the ray source went away).
+// - scroll() goes at the mouse's (pointer id 0) last position, and is ignored without one.
+// Pointer input allocates nothing.
+//
+// Focus. enterFocus() redirects the Context's keyboard, text and gamepad input here
+// (Context::redirectInput), shows the focus ring and focuses the content (Widget::enterFocus,
+// so a remembering focus group returns to its last widget). The previous holder of the
+// redirect (another screen) leaves. While focused, a back input that bubbles to the content
+// root (gamepad B down, Escape without modifiers, Key::Back, none a repeat) is consumed: an
+// open popup inside takes it first (it closes); otherwise backRequested fires, then, with
+// setBackLeaves(true) (the default), the screen leaves focus. Without focus back is not taken.
+// `left` fires on every leave: leaveFocus(), a back leave, another redirect taking over
+// (another screen's enterFocus(), or redirectInput by the host), and the window being
+// destroyed. Leaving clears the window's focus; the focus groups' memory keeps the last
+// widget for the next entry. Destroying the WorldScreen clears the redirect first and fires
+// nothing.
+//
+// Change detection: needsRender() is true while Window::contentHash() differs from its value
+// at the last markRendered(), or before the first. An external image's pixels are not in the
+// hash (re-render yourself when they change), and a time-driven effect (a shader, a deform, a
+// moving shine, a blinking caret) changes it on every frame it is drawn.
+//
+// Lifetime: the screen owns its window, destroyed with it (Context::destroyWindow, deferred
+// while dispatching, so a handler inside the screen may destroy it). Destroy the screen before
+// its Context. If the window goes first (Context::destroyWindow, ~Context), the screen's calls
+// become no-ops; window() and content() must not be used then.
+class WorldScreen {
+public:
+    explicit WorldScreen(Context& ctx, WorldScreenDesc d = {});
+    ~WorldScreen();
+    WorldScreen(const WorldScreen&) = delete;
+    WorldScreen& operator=(const WorldScreen&) = delete;
+    WorldScreen(WorldScreen&&) = delete;
+    WorldScreen& operator=(WorldScreen&&) = delete;
+
+    Window& window() { return *window_; }
+    // Add the screen's widgets here.
+    Widget& content() { return *root_; }
+    // The texture size to render into: round(size * pixelsPerUnit) per axis.
+    Size pixelSize() const { return pixelSize_; }
+
+    void pointerMove(std::optional<Vec2> uv, std::uint64_t pointerId = 0, PointerType type = PointerType::Mouse);
+    void pointerButton(bool down, int button = 0, std::uint64_t pointerId = 0, PointerType type = PointerType::Mouse);
+    void scroll(Vec2 delta);
+    void cancelPointers();
+
+    void enterFocus();
+    void leaveFocus();
+    bool hasFocus() const;
+    WorldScreen& setBackLeaves(bool on) {
+        backLeaves_ = on;
+        return *this;
+    }
+    bool backLeaves() const { return backLeaves_; }
+    Signal<> backRequested;
+    Signal<> left;
+
+    bool needsRender() const;
+    void markRendered();
+
+private:
+    friend class detail::WorldScreenRoot;
+    static constexpr int kMaxPointers = 4;
+    struct Ray {
+        bool used = false;
+        bool hasPos = false;
+        std::uint64_t id = 0;
+        PointerType type = PointerType::Mouse;
+        Vec2 pos{};               // platform logical units
+        std::uint32_t buttons = 0;  // the buttons whose Down was sent
+    };
+    Ray* findRay(std::uint64_t id);
+    Ray* claimRay(std::uint64_t id);
+    void send(PointerAction a, const Ray& r, int button);
+    // A leave: the window's focus clears, then `left` fires (when the screen had focus).
+    void noteLeft();
+
+    Context* ctx_;
+    Window* window_;
+    detail::WorldScreenRoot* root_;
+    WindowId id_{};
+    Size pixelSize_{};
+    std::array<Ray, kMaxPointers> rays_{};
+    bool backLeaves_ = true;
+    bool focusHeld_ = false;  // this screen held the redirect (for `left`)
+    bool rendered_ = false;
+    std::uint64_t renderedHash_ = 0;
+    ScopedConnection redirectWatch_;
+    ScopedConnection rootWatch_;
+    ScopedConnection windowWatch_;
+};
+
+}  // namespace wb

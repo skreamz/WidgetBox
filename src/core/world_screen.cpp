@@ -1,0 +1,202 @@
+#include "widgetbox/world_screen.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <utility>
+
+#include "widgetbox/context.hpp"
+
+namespace wb {
+
+namespace {
+
+std::uint32_t buttonBit(int button) {
+    return std::uint32_t{1} << (button < 0 ? 0 : button > 31 ? 31 : button);
+}
+
+// Gamepad B down, Escape without modifiers, or Key::Back; never a repeat.
+bool isBack(const Event& e) {
+    if (auto* g = std::get_if<GamepadEvent>(&e)) return g->down && !g->repeat && g->button == GamepadButton::B;
+    if (auto* k = std::get_if<KeyEvent>(&e)) {
+        if (!k->down || k->repeat) return false;
+        if (k->key == Key::Back) return true;
+        const Modifiers& m = k->mods;
+        return k->key == Key::Escape && !m.shift && !m.ctrl && !m.alt && !m.super;
+    }
+    return false;
+}
+
+bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
+
+bool inUnit(Vec2 v) { return v.x >= 0.f && v.x <= 1.f && v.y >= 0.f && v.y <= 1.f; }
+
+}  // namespace
+
+bool detail::WorldScreenRoot::handleEvent(const Event& e) {
+    if (!screen_ || !screen_->hasFocus() || !isBack(e)) return false;
+    screen_->backRequested.emit();
+    // A handler may have destroyed the screen (its window goes after this dispatch).
+    if (screen_ && screen_->backLeaves_) screen_->leaveFocus();
+    return true;
+}
+
+WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx) {
+    WindowDesc wd{.title = std::move(d.title), .size = d.size, .dpiScale = d.pixelsPerUnit,
+                  .clearBackground = d.clearBackground};
+    window_ = &ctx.createWindow(std::move(wd));
+    id_ = window_->id();
+    try {
+        root_ = &window_->root().add<detail::WorldScreenRoot>(this);
+        // The window torn down without the screen (Context::destroyWindow, ~Context): the
+        // screen's calls become no-ops.
+        windowWatch_ = window_->root().destroyed.connect([this] {
+            window_ = nullptr;
+            root_ = nullptr;
+            focusHeld_ = false;
+        });
+        rootWatch_ = root_->destroyed.connect([this] { root_ = nullptr; });
+        redirectWatch_ = ctx.inputRedirectChanged.connect([this](Window* w) {
+            if (focusHeld_ && w != window_) noteLeft();
+        });
+    } catch (...) {
+        ctx.destroyWindow(*window_);
+        throw;
+    }
+    const float s = window_->dpiScale();  // the window's cleaned value
+    pixelSize_ = {std::round(window_->size().w * s), std::round(window_->size().h * s)};
+}
+
+WorldScreen::~WorldScreen() {
+    redirectWatch_.disconnect();
+    rootWatch_.disconnect();
+    windowWatch_.disconnect();
+    if (!window_) return;
+    if (root_) root_->screen_ = nullptr;
+    // The redirect goes first, so the window's teardown (now or after the running dispatch)
+    // sees input routed where it is addressed. Nothing fires: the screen is going.
+    if (ctx_->inputRedirect() == window_) ctx_->redirectInput(nullptr);
+    try {
+        ctx_->destroyWindow(*window_);  // deferred while dispatching
+    } catch (...) {
+        // A destructor cannot throw. The window (never a platform one) is gone either way; the
+        // error is a stored deferred-flush error of earlier, unrelated work.
+    }
+}
+
+WorldScreen::Ray* WorldScreen::findRay(std::uint64_t pointerId) {
+    for (Ray& r : rays_)
+        if (r.used && r.id == pointerId) return &r;
+    return nullptr;
+}
+
+WorldScreen::Ray* WorldScreen::claimRay(std::uint64_t pointerId) {
+    if (Ray* r = findRay(pointerId)) return r;
+    for (Ray& r : rays_) {
+        if (r.used) continue;
+        r = Ray{};
+        r.used = true;
+        r.id = pointerId;
+        return &r;
+    }
+    return nullptr;  // a fifth pointer
+}
+
+void WorldScreen::send(PointerAction a, const Ray& r, int button) {
+    ctx_->queueEvent(id_, PointerEvent{.action = a, .type = r.type, .pos = r.pos, .button = button, .pointerId = r.id});
+}
+
+void WorldScreen::pointerMove(std::optional<Vec2> uv, std::uint64_t pointerId, PointerType type) {
+    if (!window_) return;
+    Ray* r = findRay(pointerId);
+    const Size sz = window_->size();
+    if (r && r->buttons != 0) {
+        // Held: the press keeps its capture through a miss, and a drag may leave the screen.
+        if (!uv || !finite(*uv)) return;
+        r->pos = {uv->x * sz.w, uv->y * sz.h};
+        send(PointerAction::Move, *r, 0);
+        return;
+    }
+    if (!uv || !finite(*uv) || !inUnit(*uv)) {
+        if (r && r->hasPos) send(PointerAction::Leave, *r, 0);
+        if (r) *r = Ray{};
+        return;
+    }
+    r = claimRay(pointerId);
+    if (!r) return;
+    r->type = type;
+    r->hasPos = true;
+    r->pos = {uv->x * sz.w, uv->y * sz.h};
+    send(PointerAction::Move, *r, 0);
+}
+
+void WorldScreen::pointerButton(bool down, int button, std::uint64_t pointerId, PointerType type) {
+    (void)type;  // the pointer's type is the one its moves gave it
+    if (!window_) return;
+    Ray* r = findRay(pointerId);
+    const std::uint32_t bit = buttonBit(button);
+    if (down) {
+        if (!r || !r->hasPos || (r->buttons & bit)) return;
+        r->buttons |= bit;
+        send(PointerAction::Down, *r, button);
+    } else {
+        if (!r || !(r->buttons & bit)) return;
+        r->buttons &= ~bit;
+        send(PointerAction::Up, *r, button);
+    }
+}
+
+void WorldScreen::scroll(Vec2 delta) {
+    if (!window_ || !finite(delta)) return;
+    const Ray* r = findRay(0);
+    if (!r || !r->hasPos) return;
+    ctx_->queueEvent(id_, ScrollEvent{r->pos, delta});
+}
+
+void WorldScreen::cancelPointers() {
+    if (!window_) return;
+    for (Ray& r : rays_) {
+        if (!r.used) continue;
+        for (int b = 0; b < 32; ++b)
+            if (r.buttons & (std::uint32_t{1} << b)) send(PointerAction::Cancel, r, b);
+        if (r.hasPos) send(PointerAction::Leave, r, 0);
+        r = Ray{};
+    }
+}
+
+void WorldScreen::enterFocus() {
+    if (!window_) return;
+    ctx_->redirectInput(window_);  // the previous holder leaves
+    if (!window_ || ctx_->inputRedirect() != window_) return;  // a leave handler took it back
+    focusHeld_ = true;
+    window_->setFocusVisible(true);
+    if (root_) root_->enterFocus();
+}
+
+void WorldScreen::leaveFocus() {
+    if (!window_) return;
+    const bool had = std::exchange(focusHeld_, false);
+    if (ctx_->inputRedirect() == window_) ctx_->redirectInput(nullptr);
+    window_->clearFocus();
+    if (had) left.emit();
+}
+
+void WorldScreen::noteLeft() {
+    focusHeld_ = false;
+    if (window_) window_->clearFocus();
+    left.emit();
+}
+
+bool WorldScreen::hasFocus() const { return window_ && ctx_->inputRedirect() == window_; }
+
+bool WorldScreen::needsRender() const {
+    if (!window_) return false;
+    return !rendered_ || window_->contentHash() != renderedHash_;
+}
+
+void WorldScreen::markRendered() {
+    if (!window_) return;
+    rendered_ = true;
+    renderedHash_ = window_->contentHash();
+}
+
+}  // namespace wb

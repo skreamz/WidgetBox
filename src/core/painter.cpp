@@ -688,8 +688,10 @@ bool timeDriven(const LayerFx& fx) {
            (fx.color == static_cast<std::uint8_t>(ColorEffectKind::Shine) && fx.colorFx.speed != 0);
 }
 
+}  // namespace
+
 // What a nested layer's (or backdrop's) composite looks like, for the enclosing layer's hash.
-void hashFx(Fnv& f, const LayerFx& fx, float ox, float oy) {
+void detail::hashLayerFx(Fnv& f, const LayerFx& fx, float ox, float oy) {
     f.byte(fx.spread);
     f.byte(fx.color);
     f.byte(fx.deform);
@@ -725,8 +727,6 @@ void hashFx(Fnv& f, const LayerFx& fx, float ox, float oy) {
     f.f32(fx.backdropRadiusPx);
     f.rect({fx.frame.x - ox, fx.frame.y - oy, fx.frame.w, fx.frame.h});
 }
-
-}  // namespace
 
 void Painter::beginLayer(const Effects& fx, Rect logicalBounds, std::uint64_t key) {
     auto& stack = scratch_->layers;
@@ -842,7 +842,7 @@ void Painter::endLayer() {
         if ((c.effect == Effect::Layer || c.effect == Effect::Backdrop) && c.ref >= 1 && c.ref <= dl.layers.size()) {
             const DrawLayer& sub = dl.layers[c.ref - 1u];
             h.u64(sub.contentHash);
-            hashFx(h, sub.fx, ox, oy);
+            detail::hashLayerFx(h, sub.fx, ox, oy);
         }
     }
 

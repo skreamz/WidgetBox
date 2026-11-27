@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "animation_detail.hpp"
+#include "fnv.hpp"
 #include "overlay.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -247,6 +248,59 @@ Window& Context::createWindow(WindowDesc desc) {
     return *w;
 }
 
+std::uint64_t Window::contentHash() const {
+    if (paintCount_ == 0) return 0;
+    if (hashedPaint_ == paintCount_) return contentHash_;
+    const DrawList& dl = drawList_;
+    detail::Fnv h;
+    h.u64(dl.vertices.size());
+    for (const Vertex& v : dl.vertices) {
+        h.f32(v.pos.x);
+        h.f32(v.pos.y);
+        h.f32(v.uv.x);
+        h.f32(v.uv.y);
+        h.u32(v.color);
+    }
+    h.u64(dl.indices.size());
+    for (std::uint32_t i : dl.indices) h.u32(i);
+    h.u64(dl.commands.size());
+    for (const DrawCmd& c : dl.commands) {
+        h.u32(static_cast<std::uint32_t>(c.texture));
+        h.byte(static_cast<std::uint8_t>(c.effect));
+        h.rect(c.clip);
+        h.u32(c.indexOffset);
+        h.u32(c.indexCount);
+        h.f32(c.shadowParams.x);
+        h.f32(c.shadowParams.y);
+        h.rect(c.shadowRect);
+        h.u32(c.layer);
+        h.u32(c.ref);
+        h.byte(static_cast<std::uint8_t>(c.filter));
+    }
+    h.u64(dl.layers.size());
+    for (const DrawLayer& l : dl.layers) {
+        h.u64(l.key);
+        h.u64(l.contentHash);
+        h.u32(static_cast<std::uint32_t>(l.rect.x));
+        h.u32(static_cast<std::uint32_t>(l.rect.y));
+        h.u32(static_cast<std::uint32_t>(l.rect.w));
+        h.u32(static_cast<std::uint32_t>(l.rect.h));
+        h.u32(l.parent);
+        h.u32(l.depth);
+        detail::hashLayerFx(h, l.fx, 0, 0);
+    }
+    contentHash_ = h.h;
+    hashedPaint_ = paintCount_;
+    return contentHash_;
+}
+
+void Context::redirectInput(Window* w) {
+    if (w && std::find(windowPtrs_.begin(), windowPtrs_.end(), w) == windowPtrs_.end()) return;
+    if (w == inputRedirect_) return;
+    inputRedirect_ = w;
+    inputRedirectChanged.emit(w);
+}
+
 void Context::destroyWindow(Window& w) {
     if (std::find(windowPtrs_.begin(), windowPtrs_.end(), &w) == windowPtrs_.end()) return;
     if (dispatching()) {
@@ -267,6 +321,9 @@ void Context::destroyWindowNow(Window& w) {
     std::erase(windowPtrs_, &w);
     std::erase(pendingWindows_, &w);
     if (cursorWindow_ == &w) cursorWindow_ = nullptr;
+    // Input addressed anywhere goes where it is addressed again, before any hook runs.
+    const bool redirected = inputRedirect_ == &w;
+    if (redirected) inputRedirect_ = nullptr;
     // The touch controls of the window drop their presses silently (touch_controls.hpp), and
     // the pads whose events went to it drop their holds: neither the virtual pad nor a real
     // one goes on pressing or repeating in another window.
@@ -292,6 +349,14 @@ void Context::destroyWindowNow(Window& w) {
         }
     }
     --windowsGoing_;
+    // The redirect's watchers (a WorldScreen's `left`) hear of it while the window is whole.
+    if (redirected && !tearingDown_ && inputRedirect_ == nullptr) {
+        try {
+            inputRedirectChanged.emit(nullptr);
+        } catch (...) {
+            deferError(std::current_exception());  // rethrown by the next update()
+        }
+    }
     if (owned->platformWindow_ && platform_) {
         try {
             platform_->destroyWindow(owned->id());
