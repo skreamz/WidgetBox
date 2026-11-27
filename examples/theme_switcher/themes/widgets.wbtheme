@@ -401,9 +401,9 @@ Label.property-note { color: $text-muted }
 WorldAnchorLayer::arrow { background: $primary }
 // HUD (3f): transient numbers and pop-ups.
 TransientLayer { color: $text; font-size: 16 }
-// HUD (3f): the minimap, round in its Circle shape; its player arrow and marker dots.
-Minimap { background: $surface; border-color: $border; border-width: 1; radius: 999; padding: 4 }
-Minimap.rect { radius: $radius-md }
+// HUD (3f): the minimap (its Circle shape paints the background and border round, ignoring
+// the radius); its player arrow and marker dots.
+Minimap { background: $surface; border-color: $border; border-width: 1; radius: $radius-md; padding: 4 }
 Minimap::player { background: $primary }
 Minimap::marker { background: $warning }
 // HUD (3f): the compass strip, a translucent surface; its ticks, labels, marker dots and centre

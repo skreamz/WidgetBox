@@ -46,8 +46,10 @@ struct MinimapMarker {
 // edge (half the smaller side). Invalid values are ignored and the last good value stays: a
 // range that is not finite or not positive, a heading or a centre that is not finite.
 //
-// Paint (after the widget's own background and border, as every widget; the built-in radius of
-// 999 makes that background round, and Minimap.rect's ordinary radius squares it):
+// Paint, after the widget's own background and border. In Rect shape those are the ordinary
+// box with the style radius. In Circle shape the minimap paints them (and a shadow) as a
+// disc centred in its bounds, as wide as their smaller side: the style radius is ignored.
+// Neither shape touches the widget's tag.
 //   1. The shape: a circle inscribed in the content box, as a polygon of
 //      clamp(ceil(2 pi r_px / 6), 24, 128) segments (r_px the radius in raster pixels), or the
 //      content box itself (Rect).
@@ -87,10 +89,7 @@ public:
     // finite or not positive.
     Minimap& setRange(float worldRadius);
     Minimap& setRotateWithHeading(bool on);
-    // Default Circle. Rect also gives the widget the tag "rect" when it has no tag (and Circle
-    // removes that tag again), so the theme can square its background: the built-in rule
-    // Minimap.rect has the ordinary corner radius ($radius-md) instead of 999. A widget with a
-    // tag of its own keeps it, and its theme picks the look.
+    // Default Circle: a round background and border (see Paint above). Rect: the style's box.
     Minimap& setShape(MinimapShape s);
 
     TextureId map() const { return mapTex_; }
@@ -120,6 +119,7 @@ public:
     Role role() const override { return Role::Image; }
 
 protected:
+    void paint(Painter& p) override;
     void paintContent(Painter& p) override;
     // {"player", "marker"}.
     std::span<const std::string_view> styleParts() const override;

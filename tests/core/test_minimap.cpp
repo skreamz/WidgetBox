@@ -368,35 +368,98 @@ TEST_CASE("the minimap measures 160 square plus the padding and names its parts"
     REQUIRE(parts.size() == 2);
     CHECK(parts[0] == "player");
     CHECK(parts[1] == "marker");
-    // The built-in theme: a round $surface disc with a $border ring.
-    CHECK(map.style().radius == 999);
+    // The built-in theme: a $surface disc with a $border ring (round in Circle shape).
     CHECK(map.style().borderWidth == 1);
     CHECK(map.style().padding.left == 4);
 }
 
-TEST_CASE("a Rect minimap takes the theme's square look and Circle gives it back") {
+namespace {
+constexpr wb::Color kBackground{30, 200, 40, 255};
+constexpr wb::Color kBorder{200, 40, 190, 255};
+
+// A 100x100 minimap (no map) whose background and border have distinct colours and the given
+// style radius.
+struct LookFixture {
+    wb::Context ctx;
+    wb::Window* win = nullptr;
+    wb::Minimap* map = nullptr;
+    explicit LookFixture(float radius) {
+        auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+        t->rule({"Minimap"}, {.background = kBackground, .border = kBorder, .borderWidth = 2.f,
+                              .radius = radius, .padding = wb::Insets::all(0)});
+        ctx.setTheme(t);
+        win = &ctx.createWindow({.size{100, 100}});
+        map = &win->root().add<wb::Canvas>().add<wb::Minimap>();
+        map->layout().anchors = {0, 0, 1, 1};
+        ctx.update(0);
+    }
+    // The least distance from a box corner to a vertex in `c`, and whether any vertex is in it.
+    float cornerGap(wb::Color c) {
+        ctx.update(0);
+        const wb::DrawList& dl = ctx.paintWindow(*win);
+        float gap = 1e9f;
+        for (const wb::Vertex& v : dl.vertices) {
+            if (v.color != c.packABGR()) continue;
+            for (const wb::Vec2 k : {wb::Vec2{0, 0}, wb::Vec2{100, 0}, wb::Vec2{100, 100}, wb::Vec2{0, 100}})
+                gap = std::min(gap, std::hypot(v.pos.x - k.x, v.pos.y - k.y));
+        }
+        return gap;
+    }
+};
+}  // namespace
+
+TEST_CASE("a Circle minimap paints a round background and border whatever its tag and radius") {
+    for (const char* tag : {"", "mine", "rect"}) {
+        CAPTURE(tag);
+        LookFixture f(0);  // a square style radius is ignored in Circle shape
+        f.map->setTag(tag);
+        // The disc of radius 50 comes no closer to a corner than 50 * (sqrt 2 - 1), about 20.7.
+        CHECK(f.cornerGap(kBackground) > 19);
+        CHECK(f.cornerGap(kBackground) < 1e8f);
+        CHECK(f.cornerGap(kBorder) > 19);
+        CHECK(f.cornerGap(kBorder) < 1e8f);
+    }
+}
+
+TEST_CASE("a Rect minimap paints its box with the style radius") {
+    for (const char* tag : {"", "mine"}) {
+        CAPTURE(tag);
+        LookFixture f(6);
+        f.map->setTag(tag);
+        f.map->setShape(wb::MinimapShape::Rect);
+        // Corners of radius 6 come within 6 * (sqrt 2 - 1) + a fringe of the box corner.
+        const float gap = f.cornerGap(kBackground);
+        CHECK(gap > 1.5f);
+        CHECK(gap < 4);
+        LookFixture sharp(0);
+        sharp.map->setShape(wb::MinimapShape::Rect);
+        CHECK(sharp.cornerGap(kBackground) < 1.f);
+    }
+}
+
+TEST_CASE("setShape never touches the widget's tag") {
     wb::Context ctx;
     auto& win = ctx.createWindow({.size{400, 300}});
-    auto& row = win.root().add<wb::Row>();
-    auto& map = row.add<wb::Minimap>();
+    auto& map = win.root().add<wb::Row>().add<wb::Minimap>();
     ctx.update(0);
-    CHECK(map.style().radius == 999);
     map.setShape(wb::MinimapShape::Rect);
-    ctx.update(0);
-    CHECK(map.tag() == "rect");
-    CHECK(map.style().radius == ctx.theme().tokens().radiusMd);
-    CHECK(map.style().radius < 999);
-    CHECK(map.style().padding.left == 4);  // the rest of the Minimap rule still applies
-    map.setShape(wb::MinimapShape::Circle);
-    ctx.update(0);
     CHECK(map.tag().empty());
-    CHECK(map.style().radius == 999);
-    // A tag of the user's own is kept either way.
-    map.setTag("mine");
-    map.setShape(wb::MinimapShape::Rect);
-    CHECK(map.tag() == "mine");
     map.setShape(wb::MinimapShape::Circle);
-    CHECK(map.tag() == "mine");
+    CHECK(map.tag().empty());
+    for (const char* tag : {"mine", "rect"}) {
+        map.setTag(tag);
+        map.setShape(wb::MinimapShape::Rect);
+        CHECK(map.tag() == tag);
+        map.setShape(wb::MinimapShape::Circle);
+        CHECK(map.tag() == tag);
+    }
+    // The built-in Minimap rule has the ordinary corner radius in either shape.
+    map.setTag("");
+    ctx.update(0);
+    CHECK(map.style().radius == ctx.theme().tokens().radiusMd);
+    map.setShape(wb::MinimapShape::Rect);
+    ctx.update(0);
+    CHECK(map.style().radius == ctx.theme().tokens().radiusMd);
 }
 
 TEST_CASE("worldToLocal matches the painted marker with an offset and padding") {

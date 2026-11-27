@@ -20,8 +20,6 @@ constexpr std::string_view kMinimapParts[] = {"player", "marker"};
 constexpr detail::PartSlot kPlayerSlot = 1, kMarkerSlot = 2;
 // The default player arrow, in layout units.
 constexpr float kPlayerW = 12, kPlayerH = 14;
-// The tag setShape(Rect) gives a minimap with no tag of its own.
-constexpr std::string_view kRectTag = "rect";
 
 bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
 
@@ -80,9 +78,6 @@ Minimap& Minimap::setRotateWithHeading(bool on) {
 Minimap& Minimap::setShape(MinimapShape s) {
     if (s == shape_) return *this;
     shape_ = s;
-    // The tag selects the theme's square look; a tag of the user's own is left alone.
-    if (s == MinimapShape::Rect && tag().empty()) setTag(std::string(kRectTag));
-    else if (s == MinimapShape::Circle && tag() == kRectTag) setTag({});
     invalidatePaint();
     return *this;
 }
@@ -182,6 +177,23 @@ Size Minimap::measure(Size) {
 }
 
 std::span<const std::string_view> Minimap::styleParts() const { return kMinimapParts; }
+
+void Minimap::paint(Painter& p) {
+    if (shape_ == MinimapShape::Rect) return Widget::paint(p);  // the box, with the style radius
+    // Circle: the background, border and shadow are a disc centred in the bounds, as wide as
+    // their smaller side, whatever the style radius. (A minimap is not focusable: no ring.)
+    const Style& s = style();
+    const Rect b = bounds();
+    const float d = std::max(std::min(b.w, b.h), 0.f);
+    const Rect r{b.x + (b.w - d) * 0.5f, b.y + (b.h - d) * 0.5f, d, d};
+    const float radius = d * 0.5f;
+    if (s.shadow && s.shadow->color.a > 0 && std::isfinite(s.shadow->blur) && std::isfinite(s.shadow->offset.x) &&
+        std::isfinite(s.shadow->offset.y))
+        p.shadow(r, radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
+    detail::paintSkinOrFill(p, *this, 0, r, s, radius);
+    if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, radius, s.borderWidth, s.border);
+    paintContent(p);
+}
 
 void Minimap::paintContent(Painter& p) {
     const Frame f = frame();

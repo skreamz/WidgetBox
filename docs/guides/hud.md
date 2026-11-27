@@ -101,7 +101,7 @@ map.moveMarker(bossMarker, boss.xy);                    // every frame: a repain
 - **Conventions**: x is right and y is down (south) on the map image; heading 0 is north (-y) and turns clockwise. With `setRotateWithHeading(true)` (the default) the map turns so the heading points up and the player arrow points up; without it north stays up and the arrow turns.
 - Invalid values (a range not finite or not positive, a NaN heading or centre) are ignored and the last good value stays. With no map only the background and markers draw.
 - A marker without an icon is a dot in part `"marker"`; with `icon` it is drawn tinted, rotated by its `heading`. `clampToEdge` (default true) keeps a marker that left the shape on its boundary; without it a marker outside is not drawn. A marker at exactly the centre sits under the player arrow.
-- `setShape(MinimapShape::Rect)` gives the widget the tag `"rect"` (when it has no tag), so the built-in rule `Minimap.rect` swaps the circle's radius for `$radius-md`. A widget with a tag of its own keeps it and its theme picks the look.
+- `setShape(MinimapShape::Circle)` (the default) paints the widget's background and border as a disc centred in its bounds, ignoring the style radius; `setShape(MinimapShape::Rect)` paints the ordinary box with the style radius (built-in `$radius-md`). The shape never touches the widget's tag.
 - The map is drawn with `Painter::imagePolygon` (a convex polygon with uv, anti-aliased like the other shapes), so it stays exact under any rotation. A huge map stays in float range.
 
 **Compass**: a horizontal heading strip.

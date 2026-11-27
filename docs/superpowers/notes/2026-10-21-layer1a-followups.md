@@ -682,7 +682,7 @@ Done (plan `docs/superpowers/plans/2026-11-27-layer3f-hud-world-ui.md`; guide `d
 Rulings in force (3f):
 - The arrow of `WorldAnchorLayer` is a fixed 12-unit triangle; there is no min-size style property (a shared theme change outside 3f), and a part skin replaces it. The guide does not claim a min-size rule.
 - The plan's theme tokens `$foreground` and `$muted` are `$text` and `$text-muted`.
-- A Rect-shaped minimap takes the tag `rect` and the rule `Minimap.rect { radius: $radius-md }`; the circle's built-in radius is 999.
+- A Circle minimap paints its background and border round itself (the style radius is ignored); a Rect one paints the ordinary box with the style radius (built-in `$radius-md`). The shape never touches the tag.
 - A compass major tick under a drawn label is capped at `min(0.7 h, h - label height)`: the spec's 70 % ticks, an 11-point label and a 28-unit height conflict.
 - The reference-HUD allocation case warms up a full 360-frame orbit plus 30 frames: the 316 first-shape allocations of the first 30 frames are bounded text-cache growth, which the constraints count as growth.
 - The desktop smoke prints `WB_SMOKE minimap ok (headless, drawn)`; Android requires the pixel form.
@@ -696,7 +696,7 @@ Open (3f):
 - An `App` hook to render world screens into textures (the owning renderer ignores `setTarget`). → follow-up
 - Circular masks for live widget subtrees without a texture (a minimap of live UI needs the render-to-texture path). → follow-up
 - Occlusion of anchors by scene depth is the host's job through `nullopt`. → non-goal
-- `Minimap.rect` uses a shared tag, so a user tag set after `setShape` drops the square look and a user `rect` tag is wiped by Circle; a pseudo-state would be cleaner. → follow-up
+- ~~`Minimap.rect` uses a shared tag~~ → fixed in the 3f final review: the tag mechanism and the `Minimap.rect` rule are gone.
 - Minimap markers with `clampToEdge = false` can poke past the shape; `Compass::setMarkerBearing` stores non-finite bearings (skipped at paint). → follow-up
 - Edge anchors: with an inset of 0 half the arrow is outside the bounds; a layer smaller than twice the inset stacks edge anchors at the centre (undocumented in the header); NaN in Edge mode has no test of its own; an exit ghost stays at its pre-hide position while the target moves (intended). → follow-up
 - A hidden `TransientLayer` resumes only on its next paint, so a culled layer stays frozen (documented). Transient scale, opacity and draw order are not checked in paint output. → follow-up

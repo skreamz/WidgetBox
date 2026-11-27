@@ -489,15 +489,14 @@ void addRules(Theme& t) {
     t.rule({"WorldAnchorLayer", "", 0, "arrow"}, {.background = p.primary});
     // HUD (3f): transient numbers and pop-ups (transients.hpp).
     t.rule({"TransientLayer"}, {.foreground = p.text, .fontSize = 16.f});
-    // HUD (3f): the minimap (minimap.hpp), round in its Circle shape; its player arrow and
-    // marker dots.
+    // HUD (3f): the minimap (minimap.hpp): its Circle shape paints the background and border
+    // round itself (ignoring the radius), Rect uses the ordinary corner radius; its player arrow
+    // and marker dots.
     t.rule({"Minimap"}, {.background = p.surface,
                          .border = p.border,
                          .borderWidth = 1.f,
-                         .radius = 999.f,
+                         .radius = k.radiusMd,
                          .padding = Insets::all(4)});
-    // setShape(Rect) tags it "rect": square, with the ordinary corner radius.
-    t.rule({"Minimap", "rect"}, {.radius = k.radiusMd});
     t.rule({"Minimap", "", 0, "player"}, {.background = p.primary});
     t.rule({"Minimap", "", 0, "marker"}, {.background = p.warning});
     // HUD (3f): the compass strip (minimap.hpp): a translucent surface; its ticks, labels,

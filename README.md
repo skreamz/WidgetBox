@@ -605,7 +605,7 @@ Release notes (source changes for code written against Layer 3e):
 - `Window::contentHash()` is new: a 64-bit hash of the last painted draw data (0 before the first paint), cached per paint.
 - `Context::redirectInput(Window*)`, `inputRedirect()` and the `inputRedirectChanged` signal are new: while a redirect is set, keyboard, text-input events and gamepad events go to that window instead of the one the platform addressed (pointer events are unchanged, and the platform's own text input still follows each window's focus). The redirect is a routing overlay: a release whose press was routed before a redirect change goes to the newly addressed window, and a gamepad's held directions stay with the window their events were addressed to. Nothing changes until something sets it (a focused `WorldScreen`).
 - `Canvas::setSafeArea(bool)` is new (default off); `Vec3` joined `<widgetbox/geometry.hpp>`; `Painter::imagePolygon` is new.
-- New built-in theme rules for `WorldAnchorLayer::arrow`, `TransientLayer`, `Minimap` (with the tag `rect`), and `Compass`, mirrored in `examples/theme_switcher/themes/widgets.wbtheme`. A theme that restyles those types by name sees them; others see no change.
+- New built-in theme rules for `WorldAnchorLayer::arrow`, `TransientLayer`, `Minimap` (whose Circle shape paints its background and border round itself), and `Compass`, mirrored in `examples/theme_switcher/themes/widgets.wbtheme`. A theme that restyles those types by name sees them; others see no change.
 
 ## Theming
 
