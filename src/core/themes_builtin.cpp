@@ -496,6 +496,8 @@ void addRules(Theme& t) {
                          .borderWidth = 1.f,
                          .radius = 999.f,
                          .padding = Insets::all(4)});
+    // setShape(Rect) tags it "rect": square, with the ordinary corner radius.
+    t.rule({"Minimap", "rect"}, {.radius = k.radiusMd});
     t.rule({"Minimap", "", 0, "player"}, {.background = p.primary});
     t.rule({"Minimap", "", 0, "marker"}, {.background = p.warning});
     // Code (widgetbox::code, 2f): the syntax classes' colours (TextSpan.<class>, the custom

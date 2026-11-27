@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <string>
 
 #include "convex.hpp"
 #include "skin_paint.hpp"
@@ -19,6 +20,8 @@ constexpr std::string_view kMinimapParts[] = {"player", "marker"};
 constexpr detail::PartSlot kPlayerSlot = 1, kMarkerSlot = 2;
 // The default player arrow, in layout units.
 constexpr float kPlayerW = 12, kPlayerH = 14;
+// The tag setShape(Rect) gives a minimap with no tag of its own.
+constexpr std::string_view kRectTag = "rect";
 
 bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
 
@@ -77,6 +80,9 @@ Minimap& Minimap::setRotateWithHeading(bool on) {
 Minimap& Minimap::setShape(MinimapShape s) {
     if (s == shape_) return *this;
     shape_ = s;
+    // The tag selects the theme's square look; a tag of the user's own is left alone.
+    if (s == MinimapShape::Rect && tag().empty()) setTag(std::string(kRectTag));
+    else if (s == MinimapShape::Circle && tag() == kRectTag) setTag({});
     invalidatePaint();
     return *this;
 }
@@ -200,9 +206,19 @@ void Minimap::paintContent(Painter& p) {
     // 2. The map: the shape clipped to the map's world rect in this frame.
     if (mapTex_ != TextureId::Invalid) {
         const Rect b = mapBounds_;
-        const Vec2 corners[] = {{b.x, b.y}, {b.x + b.w, b.y}, {b.x + b.w, b.y + b.h}, {b.x, b.y + b.h}};
+        // The map's world rect cut to a box around the view twice the distance to the content's
+        // corners, so a huge map stays in float range (and its quad keeps a finite area).
+        const double reach = std::hypot(static_cast<double>(f.content.w), static_cast<double>(f.content.h)) / f.k;
+        const double cx = centre_.x, cy = centre_.y;
+        const double x0 = std::max(static_cast<double>(b.x), cx - reach);
+        const double y0 = std::max(static_cast<double>(b.y), cy - reach);
+        const double x1 = std::min(static_cast<double>(b.x) + static_cast<double>(b.w), cx + reach);
+        const double y1 = std::min(static_cast<double>(b.y) + static_cast<double>(b.h), cy + reach);
+        const auto fx0 = static_cast<float>(x0), fy0 = static_cast<float>(y0);
+        const auto fx1 = static_cast<float>(x1), fy1 = static_cast<float>(y1);
+        const Vec2 corners[] = {{fx0, fy0}, {fx1, fy0}, {fx1, fy1}, {fx0, fy1}};
         Vec2 quad[4];
-        bool ok = true;
+        bool ok = x1 > x0 && y1 > y0;
         for (int i = 0; i < 4; ++i) {
             const DVec d = toLocal(f, corners[i]);
             quad[i] = {static_cast<float>(d.x), static_cast<float>(d.y)};
@@ -214,7 +230,8 @@ void Minimap::paintContent(Painter& p) {
             uvs_.clear();
             for (const Vec2 v : clipped_) {
                 const Vec2 w = toWorld(f, v);
-                uvs_.push_back({(w.x - b.x) / b.w, (w.y - b.y) / b.h});
+                uvs_.push_back({static_cast<float>((static_cast<double>(w.x) - b.x) / b.w),
+                                static_cast<float>((static_cast<double>(w.y) - b.y) / b.h)});
             }
             p.imagePolygon(mapTex_, clipped_, uvs_);
         }

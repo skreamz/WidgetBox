@@ -45,11 +45,12 @@ struct MinimapMarker {
 // range that is not finite or not positive, a heading or a centre that is not finite.
 //
 // Paint (after the widget's own background and border, as every widget; the built-in radius of
-// 999 makes that background round):
+// 999 makes that background round, and Minimap.rect's ordinary radius squares it):
 //   1. The shape: a circle inscribed in the content box, as a polygon of
 //      clamp(ceil(2 pi r_px / 6), 24, 128) segments (r_px the radius in raster pixels), or the
 //      content box itself (Rect).
-//   2. With a map, its world rect mapped to this frame (a convex quad) clipped against the
+//   2. With a map, its world rect (cut to a box around the view, so a huge map stays in float
+//      range) mapped to this frame (a convex quad) clipped against the
 //      shape, drawn with Painter::imagePolygon; each vertex's uv is the inverse mapping of its
 //      point, so the texture stays exact under any rotation.
 //   3. The markers in insertion order, centred on their mapped points. A marker outside the
@@ -84,6 +85,10 @@ public:
     // finite or not positive.
     Minimap& setRange(float worldRadius);
     Minimap& setRotateWithHeading(bool on);
+    // Default Circle. Rect also gives the widget the tag "rect" when it has no tag (and Circle
+    // removes that tag again), so the theme can square its background: the built-in rule
+    // Minimap.rect has the ordinary corner radius ($radius-md) instead of 999. A widget with a
+    // tag of its own keeps it, and its theme picks the look.
     Minimap& setShape(MinimapShape s);
 
     TextureId map() const { return mapTex_; }

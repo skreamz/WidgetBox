@@ -373,3 +373,108 @@ TEST_CASE("the minimap measures 160 square plus the padding and names its parts"
     CHECK(map.style().borderWidth == 1);
     CHECK(map.style().padding.left == 4);
 }
+
+TEST_CASE("a Rect minimap takes the theme's square look and Circle gives it back") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& row = win.root().add<wb::Row>();
+    auto& map = row.add<wb::Minimap>();
+    ctx.update(0);
+    CHECK(map.style().radius == 999);
+    map.setShape(wb::MinimapShape::Rect);
+    ctx.update(0);
+    CHECK(map.tag() == "rect");
+    CHECK(map.style().radius == ctx.theme().tokens().radiusMd);
+    CHECK(map.style().radius < 999);
+    CHECK(map.style().padding.left == 4);  // the rest of the Minimap rule still applies
+    map.setShape(wb::MinimapShape::Circle);
+    ctx.update(0);
+    CHECK(map.tag().empty());
+    CHECK(map.style().radius == 999);
+    // A tag of the user's own is kept either way.
+    map.setTag("mine");
+    map.setShape(wb::MinimapShape::Rect);
+    CHECK(map.tag() == "mine");
+    map.setShape(wb::MinimapShape::Circle);
+    CHECK(map.tag() == "mine");
+}
+
+TEST_CASE("worldToLocal matches the painted marker with an offset and padding") {
+    Fixture f({300, 200}, 6);
+    // At (70, 40), 112 x 112: the content box is (76, 46, 100, 100), centred on (126, 96).
+    f.map.layout().anchors = {0, 0, 0, 0};
+    f.map.layout().offsets = {70, 40, 70 + 112, 40 + 112};
+    f.map.setView({500, 500}, 25);
+    f.map.addMarker({.world{530, 470}, .icon = kIconTex});
+    const wb::DrawList& dl = f.paint();
+    REQUIRE(f.map.bounds().x == 70);
+    REQUIRE(f.map.bounds().y == 40);
+    REQUIRE(f.map.bounds().w == 112);
+    checkAt(f.map.worldToLocal({500, 500}), {126, 96});
+    // The window is the map's parent frame here (the canvas fills it at the origin).
+    REQUIRE(f.canvas.bounds().x == 0);
+    checkAt(centreOf(dl, kIconTex), f.map.worldToLocal({530, 470}));
+    for (const PolyPoint& v : polygons(dl, kMapTex).at(0)) {
+        CHECK(std::hypot(v.pos.x - 126, v.pos.y - 96) <= 50.5f);
+        const wb::Vec2 back = f.map.worldToLocal({v.uv.x * 1000, v.uv.y * 1000});
+        CHECK(std::fabs(back.x - v.pos.x) < 1e-3f);
+        CHECK(std::fabs(back.y - v.pos.y) < 1e-3f);
+    }
+}
+
+TEST_CASE("the circle's segment count is clamped to 24 and 128") {
+    {
+        Fixture f({30, 30});  // radius 15: ceil(2 pi 15 / 6) = 16, raised to 24
+        const auto polys = polygons(f.paint(), kMapTex);
+        REQUIRE(polys.size() == 1);
+        CHECK(polys[0].size() == 24);
+    }
+    {
+        Fixture f({600, 600});  // radius 300: 315, lowered to 128
+        const auto polys = polygons(f.paint(), kMapTex);
+        REQUIRE(polys.size() == 1);
+        CHECK(polys[0].size() == 128);
+    }
+}
+
+TEST_CASE("a Rect minimap near the map edge is clipped") {
+    Fixture f;
+    f.map.setShape(wb::MinimapShape::Rect).setView({20, 500}, 0);
+    const auto polys = polygons(f.paint(), kMapTex);
+    REQUIRE(polys.size() == 1);
+    CHECK(polys[0].size() == 4);
+    float minX = 1e9f;
+    for (const PolyPoint& v : polys[0]) {
+        CHECK(v.uv.x >= -1e-6f);
+        CHECK(v.pos.x >= 40 - 1e-3f);
+        minX = std::min(minX, v.pos.x);
+    }
+    CHECK(minX == Approx(40).epsilon(1e-4));
+    f.map.setView({20, 500}, 37);
+    for (const PolyPoint& v : polygons(f.paint(), kMapTex).at(0)) {
+        CHECK(v.uv.x >= -1e-6f);
+        CHECK(v.pos.x >= -1e-3f);
+        CHECK(v.pos.x <= 100 + 1e-3f);
+    }
+}
+
+TEST_CASE("a huge map is still drawn") {
+    Fixture f;
+    f.map.setMap(kMapTex, {-1e20f, -1e20f, 2e20f, 2e20f}).setView({500, 500}, 30);
+    const wb::DrawList& dl = f.paint();
+    CHECK(allFinite(dl));
+    const auto polys = polygons(dl, kMapTex);
+    REQUIRE(polys.size() == 1);
+    CHECK(polys[0].size() == 53);  // the whole circle
+    for (const PolyPoint& v : polys[0]) {
+        CHECK(v.uv.x == Approx(0.5).epsilon(1e-6));
+        CHECK(v.uv.y == Approx(0.5).epsilon(1e-6));
+    }
+    // A big but not absurd map keeps exact uvs.
+    f.map.setMap(kMapTex, {-1e6f, -1e6f, 2e6f, 2e6f});
+    for (const PolyPoint& v : polygons(f.paint(), kMapTex).at(0)) {
+        const wb::Vec2 back = f.map.worldToLocal({-1e6f + v.uv.x * 2e6f, -1e6f + v.uv.y * 2e6f});
+        CHECK(std::fabs(back.x - v.pos.x) < 0.05f);
+        CHECK(std::fabs(back.y - v.pos.y) < 0.05f);
+    }
+}
