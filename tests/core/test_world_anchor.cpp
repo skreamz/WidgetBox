@@ -520,3 +520,29 @@ TEST_CASE("a layer inside an offset parent puts the pivot on the projected windo
         }
     }
 }
+
+TEST_CASE("re-shown content reappears from the cached projection at the next layout") {
+    for (const auto mode : {wb::Offscreen::Hide, wb::Offscreen::Edge}) {
+        CAPTURE(static_cast<int>(mode));
+        Fixture f;
+        int calls = 0;
+        f.layer.setProjector([&](wb::Vec3 p) {
+            ++calls;
+            return project(p);
+        });
+        auto& leaf = f.layer.addAnchored<CountingLeaf>({.position{100, 80, 5}, .offscreen = mode}, wb::Size{40, 20});
+        f.frame();
+        REQUIRE(shown(leaf));
+        leaf.setVisible(false, wb::Transition::Immediate);
+        f.ctx.update(0);
+        CHECK_FALSE(shown(leaf));
+        CHECK_FALSE(f.layer.onScreen(leaf));
+        calls = 0;
+        leaf.setVisible(true, wb::Transition::Immediate);
+        f.ctx.update(0);  // no reproject()
+        CHECK(calls == 0);
+        CHECK(shown(leaf));
+        CHECK(f.layer.onScreen(leaf));
+        checkRect(drawn(leaf), {80, 60, 40, 20});
+    }
+}

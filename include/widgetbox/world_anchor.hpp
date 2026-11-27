@@ -106,7 +106,8 @@ protected:
 //
 // An anchor hides (setVisible(false, Immediate) on its slot) when there is no projection (no
 // projector, nullopt, or not projected yet), when any field is NaN, when distance >
-// maxDistance, when the anchored widget itself is hidden (it then draws no edge arrow either),
+// maxDistance, when the anchored widget itself is hidden (it then draws no edge arrow either;
+// an animated hide keeps the slot where it was until the widget's exit ghost has finished),
 // and in Hide mode when the point is behind the camera or outside the layer's
 // bounds. Removing or destroying the anchored widget removes its slot. The anchored widget's own
 // transform and opacity are kept (the slot's apply around them).

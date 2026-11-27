@@ -1,17 +1,23 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/render_plan.hpp"
 #include "widgetbox/draw.hpp"
+#include "widgetbox/animation.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/skin.hpp"
 #include "widgetbox/world_anchor.hpp"
 
@@ -346,4 +352,77 @@ TEST_CASE("a NaN projection hides an edge anchor and its arrow") {
     CHECK_FALSE(f.layer.atEdge(leaf));
     CHECK(std::isnan(f.layer.edgeAngle(leaf)));
     CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).empty());
+}
+
+namespace {
+
+constexpr wb::Color kGhostRed{255, 0, 0, 255};
+
+// A 20x20 red square whose style fades it out over 0.5 s when hidden (theme rule on its type).
+struct Ghost : wb::Widget {
+    wb::Size measure(wb::Size) override { return {20, 20}; }
+    void paint(wb::Painter& p) override { p.fillRect(bounds(), kGhostRed); }
+    std::string_view typeName() const override { return "Ghost"; }
+};
+
+std::shared_ptr<wb::Theme> ghostTheme() {
+    auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+    auto out = std::make_shared<wb::Animation>();
+    out->name = "out";
+    out->tracks = {{.property = wb::AnimProperty::Opacity, .duration = 0.5f,
+                    .keys = {wb::AnimationKey{.at = 0, .value = 1}, wb::AnimationKey{.at = 1, .value = 0}}}};
+    t->rule({"Ghost"}, {.onDisappear = out});
+    return t;
+}
+
+// The highest alpha painted in kGhostRed, -1 when none.
+int redAlpha(wb::Context& ctx, wb::Window& win) {
+    int best = -1;
+    for (const wb::Vertex& v : ctx.paintWindow(win).vertices)
+        if ((v.color & 0xFFFFFFu) == (kGhostRed.packABGR() & 0xFFFFFFu))
+            best = std::max(best, static_cast<int>(v.color >> 24));
+    return best;
+}
+
+}  // namespace
+
+TEST_CASE("an animated hide of anchored content plays its exit, and an edge arrow goes at once") {
+    for (const bool atEdge : {false, true}) {
+        CAPTURE(atEdge);
+        Fixture f;
+        f.ctx.setTheme(ghostTheme());
+        auto& g = f.layer.addAnchored<Ghost>(
+            {.position = atEdge ? wb::Vec3{800, 150, 5} : wb::Vec3{100, 80, 5}, .offscreen = wb::Offscreen::Edge});
+        f.frame();
+        f.frame();
+        REQUIRE(f.layer.atEdge(g) == atEdge);
+        REQUIRE(redAlpha(f.ctx, f.win) == 255);
+        g.setVisible(false);  // Animated: a 0.5 s fade-out ghost
+        REQUIRE(g.exiting());
+        CHECK_FALSE(f.layer.atEdge(g));
+        CHECK_FALSE(f.layer.onScreen(g));
+        CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).empty());
+        f.ctx.update(0);
+        CHECK(redAlpha(f.ctx, f.win) == 255);
+        f.frame();  // reproject() and layout keep the ghost
+        CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).empty());
+        f.ctx.update(0.25f);
+        CHECK(g.exiting());
+        const int mid = redAlpha(f.ctx, f.win);
+        CHECK(mid > 100);
+        CHECK(mid < 160);
+        f.layer.reproject();
+        f.ctx.update(0.3f);
+        CHECK_FALSE(g.exiting());
+        CHECK(redAlpha(f.ctx, f.win) == -1);
+        CHECK_FALSE(f.layer.atEdge(g));
+        f.frame();
+        CHECK_FALSE(g.parent()->visible());  // the slot hides once the exit has ended
+        // Shown again: placed (and the arrow back) at once from the cached projection.
+        g.setVisible(true, wb::Transition::Immediate);
+        f.frame();
+        CHECK(f.layer.atEdge(g) == atEdge);
+        CHECK(f.layer.onScreen(g) == !atEdge);
+        CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).size() == (atEdge ? 3u : 0u));
+    }
 }

@@ -47,6 +47,8 @@ AnchorSlot::~AnchorSlot() {
 
 Size AnchorSlot::measure(Size available) {
     Widget* c = content();
+    // While the content's exit ghost plays it keeps its last size, so the slot is not culled.
+    if (c && !c->visible() && c->exiting()) return {c->bounds().w, c->bounds().h};
     if (!c || !c->visible()) return {0, 0};
     return detail::preferredSize(*c, available);
 }
@@ -148,7 +150,12 @@ void WorldAnchorLayer::reproject() {
         detail::AnchorSlot* s = scratch_[i];
         if (!s) continue;
         const Widget* c = s->content();
-        if (!c || !c->visible()) continue;
+        if (!c) continue;
+        if (!c->visible()) {  // not projected; its slot hides (once any exit has ended)
+            place(*s, true);  // hiding may run blurred handlers
+            if (!*alive) return;
+            continue;
+        }
         if (projector) {
             const Vec3 at = s->anchor.position;
             std::optional<Projection> p = (*projector)(at);  // user code
@@ -248,6 +255,16 @@ void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
     std::optional<EdgePlace> edge;   // at the edge
     Rect edgeClamp{};                // the clamp rect, computed once for an Edge anchor
     float d = 0;
+    if (content && !content->visible() && content->exiting()) {
+        // The user's animated hide: the slot stays where it is so the exit ghost paints there
+        // through its animation, but the anchor is neither on screen nor at the edge (its arrow
+        // goes now). The slot hides once the exit has ended, at the next placement.
+        if (s.placedAtEdge) invalidatePaint();
+        s.placedOnScreen = false;
+        s.placedAtEdge = false;
+        s.edgeAngle = std::numeric_limits<float>::quiet_NaN();
+        return;
+    }
     // A hidden anchored widget is not placed: no edge arrow stays behind it.
     if (s.projection && win && content && content->visible()) {
         const Projection& p = *s.projection;
@@ -347,7 +364,7 @@ WorldAnchorLayer& WorldAnchorLayer::setEdgeInset(float units) {
 
 bool WorldAnchorLayer::onScreen(const Widget& w) const {
     const detail::AnchorSlot* s = slotOf(w);
-    return s && s->visible() && s->placedOnScreen;
+    return s && s->visible() && s->placedOnScreen && s->content()->visible();
 }
 
 bool WorldAnchorLayer::atEdge(const Widget& w) const {
