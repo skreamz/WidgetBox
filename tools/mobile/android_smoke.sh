@@ -16,7 +16,9 @@
 #   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): its glow probe (a pixel
 #           read back inside a glowing widget's halo, "effect-glow ok") and its skin probe (the
 #           centre of a checkbox's texture("probe/tick") mark, "skin-mark ok"), its game input
-#           probes ("input-family=touch", "touch-stick ok", "prompt ok"), then tap, a swipe over
+#           probes ("input-family=touch", "touch-stick ok", "prompt ok"), its HUD probes (a
+#           world anchor placed at the window's centre with a transient live, "hud ok", and the
+#           centre pixel of a minimap over a green map read back, "minimap ok"), then tap, a swipe over
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
@@ -491,6 +493,16 @@ grep -qE 'WB_SMOKE touch-stick ok value=[-0-9.]+,[-0-9.]+' <<<"$line" || { dump_
 wait_for 'WB_SMOKE prompt (ok|fail)' "$MARKER_TIMEOUT"
 line=$(logs | grep -E 'WB_SMOKE prompt (ok|fail)' | tail -n 1)
 grep -qE 'WB_SMOKE prompt ok' <<<"$line" || { dump_app_log; die "the prompt probe failed: $line"; }
+# 1d. HUD (3f): a world anchor placed at the window's centre with one transient live
+#     ("hud ok anchor=<x>,<y> transients=1"), and the minimap's centre read back in the glow
+#     probe's offscreen draw, its map's green within 2 ("minimap ok pixel=..."). A failed probe
+#     logs "... fail ...".
+wait_for 'WB_SMOKE hud (ok|fail)' "$MARKER_TIMEOUT"
+line=$(logs | grep -E 'WB_SMOKE hud (ok|fail)' | tail -n 1)
+grep -qE 'WB_SMOKE hud ok anchor=[0-9]+,[0-9]+ transients=1' <<<"$line" || { dump_app_log; die "the HUD probe failed: $line"; }
+wait_for 'WB_SMOKE minimap (ok|fail)' "$MARKER_TIMEOUT"
+line=$(logs | grep -E 'WB_SMOKE minimap (ok|fail)' | tail -n 1)
+grep -qE 'WB_SMOKE minimap ok pixel=' <<<"$line" || { dump_app_log; die "the minimap probe failed: $line"; }
 # Taps and keys go to the focused window: make sure that is the app.
 wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 

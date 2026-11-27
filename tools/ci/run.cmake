@@ -274,6 +274,12 @@ else()
   wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
 endif()
 
+if(JOB STREQUAL "default")
+  # The reference HUD's frame time against the 1 ms budget, for the log only: it fails the job if
+  # it cannot run, never on time (bounds in tests are counted).
+  wb_ci_run("${BUILD_DIR}/tests/widgetbox_hud_bench")
+endif()
+
 if(JOB STREQUAL "macos")
   # Compile the committed Metal shaders, as SDL_GPU would at runtime. Xcode 26 ships the Metal
   # toolchain as a separate component.

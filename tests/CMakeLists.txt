@@ -107,6 +107,14 @@ doctest_discover_tests(widgetbox_alloc_tests TEST_PREFIX "alloc: ")
 add_test(NAME widgetbox_alloc_all COMMAND widgetbox_alloc_tests)
 endif()
 
+# The reference HUD's per-frame time against the 1 ms budget (bench/hud_bench.cpp). Built with the
+# tests but not a ctest: the default CI job (tools/ci/run.cmake) runs it and echoes its line.
+add_executable(widgetbox_hud_bench bench/hud_bench.cpp)
+target_link_libraries(widgetbox_hud_bench PRIVATE widgetbox::core)
+target_include_directories(widgetbox_hud_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+  "${CMAKE_CURRENT_SOURCE_DIR}/core")
+wb_set_warnings(widgetbox_hud_bench)
+
 if(TARGET widgetbox_code)
   file(GLOB WB_CODE_TEST_SOURCES CONFIGURE_DEPENDS code/*.cpp)
   # Without the LSP client, its tests and the fake server (fake_lsp_server.cpp) go too.

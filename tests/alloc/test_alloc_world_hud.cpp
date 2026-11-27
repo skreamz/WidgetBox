@@ -5,6 +5,8 @@
 #include <doctest/doctest.h>
 
 #include "alloc_counter.hpp"
+#include "reference_hud.hpp"
+#include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/widgets.hpp"
@@ -49,4 +51,34 @@ TEST_CASE("world screen pointer input allocates nothing") {
     CHECK(clicks - clicksBefore == 12);
     CHECK(renders > 0);
     CHECK(screen.window().contentHash() != 0);
+}
+
+// The spec's reference HUD (section 8): bars, a counter, a minimap and a compass turning, 20
+// world anchors under an orbiting camera, about 100 live transients and the touch controls. Each
+// frame is the host's step, update, prepareFrame and render on a RecordingRenderer that keeps
+// nothing (so only the library's own work is counted). The scene repeats every orbit (360
+// frames): before 3a's 30 warm-up and 120 measured frames it runs one, so that each string and
+// glyph size it shows has had its first shape (growth the constraints allow: a compass label
+// first entering the view, a name plate first reaching a raster step, a counter's new digit).
+TEST_CASE("the reference HUD allocates nothing per frame") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer renderer;
+    renderer.recordFrames = false;
+    ctx.setRenderer(&renderer);
+    wb::test::ReferenceHud hud = wb::test::buildReferenceHud(ctx);
+    auto frame = [&] {
+        hud.step(1.f / 60);
+        ctx.update(1.0 / 60);
+        ctx.prepareFrame();
+        ctx.render();
+    };
+    for (int i = 0; i < wb::test::ReferenceHud::kCycleFrames + wb::test::ReferenceHud::kWarmUpFrames; ++i) frame();
+    const int renders = renderer.renderCount;
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < wb::test::ReferenceHud::kMeasuredFrames; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(renderer.renderCount - renders == wb::test::ReferenceHud::kMeasuredFrames);
+    CHECK(renderer.lastVertices > 0);
+    CHECK(hud.transients->liveCount() >= 100);
 }

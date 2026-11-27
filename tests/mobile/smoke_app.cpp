@@ -51,6 +51,18 @@
 // "prompt fail ...". The desktop ctest requires all three (family keyboard-mouse), the Android
 // script too (family touch).
 //
+// HUD (3f): over the page in a Canvas, not hit-tested (so no tap point of the scripts moves), a
+// WorldAnchorLayer whose projector maps a world (x, y) straight to the viewport, holding one
+// Label anchored at viewport (0.5, 0.5) by its centre; a TransientLayer with one number spawned
+// (living 10 s); and a 32 x 32 Minimap at the top right over a solid green map, its player arrow
+// made invisible by a theme scoped to it. The app reprojects the anchors every frame. Once the
+// label is placed (and the next frame painted it) it logs "hud ok anchor=<x>,<y> transients=1"
+// (the label's drawn centre, layout units, within 1 of the window's centre, and the live count),
+// else "hud fail ...". The glow probe's readback also reads the pixel at the minimap's centre and
+// logs "minimap ok pixel=<r>,<g>,<b>,<a>" when it is the map's green within 2 per channel, else
+// "minimap fail ..."; headless it checks that the draw data draws the map texture: "minimap ok
+// (headless, drawn)". The desktop ctest and the Android script require both lines.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <array>
@@ -80,6 +92,7 @@
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/main.hpp>
+#include <widgetbox/minimap.hpp>
 #include <widgetbox/number_field.hpp>
 #include <widgetbox/painter.hpp>
 #include <widgetbox/sdl3.hpp>
@@ -87,9 +100,12 @@
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
+#include <widgetbox/theme.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/touch_controls.hpp>
+#include <widgetbox/transients.hpp>
 #include <widgetbox/widgets.hpp>
+#include <widgetbox/world_anchor.hpp>
 #if WB_HAVE_CODE
 #include <widgetbox/code.hpp>
 #endif
@@ -200,7 +216,7 @@ struct ProbeTexture {
 struct ProbePoint {
     Uint32 x = 0, y = 0;
 };
-constexpr std::size_t kMaxProbePoints = 2;
+constexpr std::size_t kMaxProbePoints = 3;
 
 // Draws `frame` into a cleared (opaque black) R8G8B8A8 texture on `device` with a borrowing
 // renderer of its own and reads back the pixels at `points` (at most kMaxProbePoints). The
@@ -332,6 +348,21 @@ struct SkinProbe {
     }
 };
 
+// The HUD probe's map (3f): 8 x 8 opaque green texels, so the minimap's centre samples green.
+constexpr std::array<std::uint8_t, 4> kMapTexel{0, 255, 0, 255};
+struct HudProbe {
+    std::vector<std::byte> mapPixels;
+    wb::TextureId map{wb::TextureId::Invalid};
+    static constexpr wb::TextureDesc kMapDesc{8, 8, wb::PixelFormat::RGBA8};
+
+    explicit HudProbe(wb::Context& ctx) {
+        mapPixels.resize(8 * 8 * 4);
+        for (std::size_t i = 0; i < mapPixels.size(); ++i) mapPixels[i] = std::byte{kMapTexel[i % 4]};
+        map = ctx.createTexture(kMapDesc, mapPixels);
+    }
+    ProbeTexture texture() const { return {map, kMapDesc, mapPixels}; }
+};
+
 // The probe checkbox's theme: the dark theme plus the indicator's flipbook skin and tick mark.
 constexpr std::string_view kSkinTheme = R"(@base dark;
 Checkbox::indicator:checked {
@@ -438,6 +469,29 @@ int runSmoke(const Flags& flags) {
     probePrompt.setFamily(wb::InputFamily::Xbox);
     probePrompt.layout().anchors = {0, 1, 0, 1};
     probePrompt.layout().offsets = {8, -40, 40, -8};
+    // The HUD probes (3f; see the top of the file), over the page and not hit-tested.
+    const HudProbe hudProbe(app.context());
+    // A Canvas of its own: the window's root stretches its children, so offsets need one.
+    auto& hudLayer = app.window().root().add<wb::Canvas>();
+    hudLayer.layout().anchors = {0, 0, 1, 1};
+    auto& hudAnchors = hudLayer.add<wb::WorldAnchorLayer>();
+    hudAnchors.layout().anchors = {0, 0, 1, 1};
+    hudAnchors.setProjector([](wb::Vec3 p) { return std::optional<wb::Projection>(wb::Projection{{p.x, p.y}, false, 1}); });
+    auto& hudPlate = hudAnchors.addAnchored<wb::Label>({.position{0.5f, 0.5f, 0}, .pivot{0.5f, 0.5f}}, "HUD");
+    hudPlate.setHitTestVisible(false);
+    auto& hudTransients = hudLayer.add<wb::TransientLayer>();
+    hudTransients.layout().anchors = {0, 0, 1, 1};
+    const wb::TransientKindId hudKind = hudTransients.addKind({.seconds = 10});
+    auto& hudMap = hudLayer.add<wb::Minimap>();
+    hudMap.setHitTestVisible(false);
+    hudMap.layout().anchors = {1, 0, 1, 0};
+    hudMap.layout().offsets = {-40, 8, -8, 40};
+    hudMap.setMap(hudProbe.map, {0, 0, 100, 100}).setView({50, 50}, 0).setRange(50);
+    {
+        auto mapTheme = std::make_shared<wb::Theme>(app.context().theme());
+        mapTheme->rule({"Minimap", "", 0, "player"}, {.background = wb::Color{0, 0, 0, 0}});
+        hudMap.setTheme(mapTheme);
+    }
     // The dock space, the button, the list and the probe share the spare height 1:2:1:2, so the
     // scripts' tap at 35% of the screen hits the button, their swipe between 55% and 45% the list
     // (it starts there), and their tap at 80% the probe.
@@ -546,6 +600,8 @@ int runSmoke(const Flags& flags) {
     bool loggedCode = false;
     std::string lastGeometry, lastDock;
     bool loggedFamily = false, probedPrompt = false;
+    bool spawnedHud = false, loggedHud = false;
+    std::optional<std::uint64_t> hudPlacedAt;  // the frame count when the HUD label was first placed
     int stickStage = 0;  // 0 not yet, 1 injected (waiting a frame), 2 done
     std::uint64_t stickInjectedAt = 0;
     constexpr std::uint64_t kStickPointer = 9001;
@@ -560,6 +616,27 @@ int runSmoke(const Flags& flags) {
         if (frames >= 10 && !loggedFrame10) {
             loggedFrame10 = true;
             WB_SMOKE_LOG("frames=10");
+        }
+        // The HUD (3f): the host reprojects every frame; one number, once the layer is laid out.
+        hudAnchors.reproject();
+        if (!spawnedHud && !hudTransients.bounds().empty()) {
+            spawnedHud = true;
+            hudTransients.spawnNumber(hudTransients.bounds().center(), 42, hudKind);
+        }
+        if (!hudPlacedAt && hudAnchors.onScreen(hudPlate)) hudPlacedAt = frames;
+        if (!loggedHud && hudPlacedAt && frames > *hudPlacedAt) {
+            loggedHud = true;
+            const wb::Vec2 at = hudPlate.mapRectToWindow(hudPlate.bounds()).center();
+            const wb::Size ws = app.window().size();
+            const auto live = static_cast<unsigned long long>(hudTransients.liveCount());
+            if (std::abs(at.x - ws.w / 2) <= 1 && std::abs(at.y - ws.h / 2) <= 1 && live == 1) {
+                WB_SMOKE_LOG("hud ok anchor=%.0f,%.0f transients=%llu", static_cast<double>(at.x),
+                             static_cast<double>(at.y), live);
+            } else {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE hud fail anchor=%.1f,%.1f window=%.1fx%.1f transients=%llu",
+                             static_cast<double>(at.x), static_cast<double>(at.y), static_cast<double>(ws.w),
+                             static_cast<double>(ws.h), live);
+            }
         }
         // The family before any injected touch (that Down switches to Touch).
         if (frames >= 1 && !loggedFamily) {
@@ -622,6 +699,7 @@ int runSmoke(const Flags& flags) {
             probedGlow = true;
             wb::Window& w = app.window();
             const wb::Vec2 tickAt = indicatorCentre(skinBox);
+            const wb::Vec2 mapAt = hudMap.mapToWindow(hudMap.bounds().inset(hudMap.style().padding).center());
             if (wb::sdl3::Renderer* renderer = app.renderer()) {
                 const float dpi = w.dpiScale();
                 const float k = dpi * app.context().userScale();  // layout units -> pixels
@@ -633,8 +711,9 @@ int runSmoke(const Flags& flags) {
                                       static_cast<Uint32>(std::floor(v.y * k))};
                 };
                 const std::array<ProbePoint, kMaxProbePoints> points{toPixel({g.x + g.w + 2, g.y + g.h / 2}),
-                                                                     toPixel(tickAt)};
-                const std::array<ProbeTexture, 2> textures = skinProbe.textures();
+                                                                     toPixel(tickAt), toPixel(mapAt)};
+                const std::array<ProbeTexture, 2> skinTextures = skinProbe.textures();
+                const std::array<ProbeTexture, 3> textures{skinTextures[0], skinTextures[1], hudProbe.texture()};
                 const std::vector<std::array<std::uint8_t, 4>> px =
                     readBack(renderer->device(), frame, textures, points);
                 if (haloLit(px[0])) {
@@ -649,6 +728,12 @@ int runSmoke(const Flags& flags) {
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE skin-mark fail pixel=%d,%d,%d,%d at %u,%u",
                                  px[1][0], px[1][1], px[1][2], px[1][3], points[1].x, points[1].y);
                 }
+                if (nearTexel(px[2], kMapTexel)) {
+                    WB_SMOKE_LOG("minimap ok pixel=%d,%d,%d,%d", px[2][0], px[2][1], px[2][2], px[2][3]);
+                } else {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE minimap fail pixel=%d,%d,%d,%d at %u,%u",
+                                 px[2][0], px[2][1], px[2][2], px[2][3], points[2].x, points[2].y);
+                }
             } else {
                 WB_SMOKE_LOG("effect-glow skipped (headless)");
                 // No pixels headless: the draw data draws the tick texture.
@@ -657,6 +742,11 @@ int runSmoke(const Flags& flags) {
                     drawn = drawn || (c.texture == skinProbe.tick && c.indexCount > 0);
                 if (drawn) WB_SMOKE_LOG("skin-mark skipped (headless, drawn)");
                 else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE skin-mark fail (headless, not drawn)");
+                bool mapDrawn = false;
+                for (const wb::DrawCmd& c : app.context().paintWindow(w).commands)
+                    mapDrawn = mapDrawn || (c.texture == hudProbe.map && c.indexCount > 0);
+                if (mapDrawn) WB_SMOKE_LOG("minimap ok (headless, drawn)");
+                else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE minimap fail (headless, not drawn)");
             }
         }
         if (awaitResumeFrame && frames > framesAtResume) {
