@@ -485,6 +485,8 @@ void addRules(Theme& t) {
     // A property's read error, and its notes ("No editor for ...").
     t.rule({"Label", "property-error"}, {.foreground = p.danger});
     t.rule({"Label", "property-note"}, {.foreground = p.textMuted});
+    // HUD (3f): an edge indicator's arrow (world_anchor.hpp).
+    t.rule({"WorldAnchorLayer", "", 0, "arrow"}, {.background = p.primary});
     // Code (widgetbox::code, 2f): the syntax classes' colours (TextSpan.<class>, the custom
     // syntax-* tokens in the theme files), and the embedded JetBrains Mono for code TextEdits
     // (tag "code") and code-only hover cards.

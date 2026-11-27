@@ -3,10 +3,17 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
+#include <optional>
 #include <utility>
 
 #include "layout_detail.hpp"
+#include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/render_plan.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/theme.hpp"
+#include "widgetbox/transform.hpp"
 
 namespace wb {
 
@@ -157,27 +164,119 @@ void WorldAnchorLayer::reproject() {
     }
 }
 
+namespace {
+
+// Coordinates beyond this are clamped (they then clamp to the edge): it keeps the ray math
+// finite in double and in float.
+constexpr float kHuge = 1e30f;
+float clampHuge(float v) { return std::clamp(v, -kHuge, kHuge); }
+
+bool contains(Rect r, Vec2 p) { return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
+
+// Where an edge indicator goes: the slot's centre on the clamp rect's boundary, the arrow's
+// centre on the boundary inflated by `arrowOut`, and the direction (Decisions "Edge indicators").
+struct EdgePlace {
+    Vec2 centre, arrow;
+    float angle = 0;
+};
+
+EdgePlace edgePlace(Vec2 target, bool behind, Rect clamp, float arrowOut) {
+    const double cx = static_cast<double>(clamp.x) + static_cast<double>(clamp.w) * 0.5;
+    const double cy = static_cast<double>(clamp.y) + static_cast<double>(clamp.h) * 0.5;
+    const double hw = static_cast<double>(clamp.w) * 0.5, hh = static_cast<double>(clamp.h) * 0.5;
+    double dx = static_cast<double>(target.x) - cx, dy = static_cast<double>(target.y) - cy;
+    // Behind the camera: turn around, so the ray points down, keeping its side.
+    if (behind) dy = std::fabs(dy) + static_cast<double>(clamp.h);
+    if (std::hypot(dx, dy) < 1e-4) {
+        dx = 0;
+        dy = 1;
+    }
+    auto along = [&](double ex, double ey) {
+        double t = std::numeric_limits<double>::infinity();
+        if (dx != 0) t = std::min(t, ex / std::fabs(dx));
+        if (dy != 0) t = std::min(t, ey / std::fabs(dy));
+        return Vec2{static_cast<float>(cx + dx * t), static_cast<float>(cy + dy * t)};
+    };
+    const double out = static_cast<double>(arrowOut);
+    return {along(hw, hh), along(hw + out, hh + out),
+            static_cast<float>(std::atan2(dy, dx) * 180.0 / std::numbers::pi)};
+}
+
+// `c` moved so [c - half, c + half] lies in [lo, hi]; the middle when it cannot.
+float fitInside(float c, float half, float lo, float hi) {
+    if (hi - lo < 2.f * half) return (lo + hi) * 0.5f;
+    return std::clamp(c, lo + half, hi - half);
+}
+
+}  // namespace
+
+Rect WorldAnchorLayer::clampRect() const {
+    const Rect r = bounds();
+    Rect area = r;
+    if (const Window* win = window()) {
+        // The safe rect is in window layout units; the slots are placed in this frame.
+        const Rect safe = win->safeRect();
+        const auto tl = mapFromWindow({safe.x, safe.y});
+        const auto br = mapFromWindow({safe.x + safe.w, safe.y + safe.h});
+        if (tl && br && finite(*tl) && finite(*br)) {
+            const Rect cut = r.intersect({std::min(tl->x, br->x), std::min(tl->y, br->y), std::fabs(br->x - tl->x),
+                                          std::fabs(br->y - tl->y)});
+            area = cut.empty() ? Rect{r.x, r.y, 0.f, 0.f} : cut;
+        }
+    }
+    // Inset, keeping the centre when the inset is larger than the area.
+    const float e = edgeInset_;
+    auto axis = [e](float& pos, float& len) {
+        if (len >= 2.f * e) {
+            pos += e;
+            len -= 2.f * e;
+        } else {
+            pos += len * 0.5f;
+            len = 0.f;
+        }
+    };
+    axis(area.x, area.w);
+    axis(area.y, area.h);
+    return area;
+}
+
 void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
     const WorldAnchor& a = s.anchor;
     const Window* win = window();
     const Widget* content = s.content();
-    std::optional<Vec2> target;
+    std::optional<Vec2> target;      // on screen: the target point in this frame
+    std::optional<EdgePlace> edge;   // at the edge
     float d = 0;
     if (s.projection && win && content) {
         const Projection& p = *s.projection;
         d = p.distance;
         const bool valid = !std::isnan(p.viewport.x) && !std::isnan(p.viewport.y) && !std::isnan(d);
-        if (valid && !(d > a.maxDistance) && !p.behind) {
-            // Edge mode behaves as Hide until edge indicators exist.
+        if (valid && !(d > a.maxDistance)) {
             const Size ls = win->layoutSize();
-            const std::optional<Vec2> t = mapFromWindow({p.viewport.x * ls.w, p.viewport.y * ls.h});
-            const Rect b = bounds();
-            if (t && finite(*t) && t->x >= b.x && t->x <= b.x + b.w && t->y >= b.y && t->y <= b.y + b.h)
+            const Vec2 wp{clampHuge(p.viewport.x * ls.w), clampHuge(p.viewport.y * ls.h)};
+            const std::optional<Vec2> t = mapFromWindow(wp);
+            if (a.offscreen == Offscreen::Edge) {
+                if (t && !std::isnan(t->x) && !std::isnan(t->y)) {
+                    const Vec2 tc{clampHuge(t->x), clampHuge(t->y)};
+                    const Rect clamp = clampRect();
+                    if (!p.behind && contains(clamp, tc))
+                        target = tc;
+                    else
+                        edge = edgePlace(tc, p.behind, clamp, edgeInset_ * 0.5f);
+                }
+            } else if (!p.behind && t && finite(*t) && contains(bounds(), *t)) {
                 target = t;
+            }
         }
     }
-    if (!target) {
+    const bool wasAtEdge = s.placedAtEdge;
+    const Vec2 oldArrow = s.arrowAt;
+    const float oldAngle = s.edgeAngle;
+    auto hide = [&] {
         s.placedOnScreen = false;
+        s.placedAtEdge = false;
+        s.edgeAngle = std::numeric_limits<float>::quiet_NaN();
+        if (wasAtEdge) invalidatePaint();  // the arrow goes
         if (!s.visible()) return;
         if (mayToggle) {
             s.setVisible(false, Transition::Immediate);  // may run blurred handlers
@@ -185,6 +284,9 @@ void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
             togglePending_ = true;
             requestAfterLayout();
         }
+    };
+    if (!target && !edge) {
+        hide();
         return;
     }
     if (!s.visible()) {
@@ -201,22 +303,36 @@ void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
     const float minScale = std::isfinite(a.minScale) && a.minScale >= 0 ? a.minScale : 1.f;
     const float scale = 1.f + (minScale - 1.f) * ramp(d, a.scaleNear, a.scaleFar);
     const float alpha = 1.f - ramp(d, a.fadeNear, a.fadeFar);
-    const Vec2 pivot{finiteOr(a.pivot.x, 0.f), finiteOr(a.pivot.y, 0.f)};
-    const Vec2 offset{finiteOr(a.offset.x, 0.f), finiteOr(a.offset.y, 0.f)};
     const Rect b = s.bounds();
-    const Vec2 translate = *target + offset - Vec2{pivot.x * b.w, pivot.y * b.h} - Vec2{b.x, b.y};
+    Vec2 translate, origin;
+    if (edge) {
+        // Centred on the edge point (pivot and offset ignored), the scaled box kept inside.
+        const Rect clamp = clampRect();
+        const Vec2 c{fitInside(edge->centre.x, b.w * scale * 0.5f, clamp.x, clamp.x + clamp.w),
+                     fitInside(edge->centre.y, b.h * scale * 0.5f, clamp.y, clamp.y + clamp.h)};
+        origin = {0.5f, 0.5f};
+        translate = c - Vec2{b.w * 0.5f, b.h * 0.5f} - Vec2{b.x, b.y};
+    } else {
+        origin = {finiteOr(a.pivot.x, 0.f), finiteOr(a.pivot.y, 0.f)};
+        const Vec2 offset{finiteOr(a.offset.x, 0.f), finiteOr(a.offset.y, 0.f)};
+        translate = *target + offset - Vec2{origin.x * b.w, origin.y * b.h} - Vec2{b.x, b.y};
+    }
     if (!finite(translate)) {  // a huge offset: nothing sensible to draw
-        s.placedOnScreen = false;
-        if (mayToggle) {
-            s.setVisible(false, Transition::Immediate);
-        } else {
-            togglePending_ = true;
-            requestAfterLayout();
-        }
+        hide();
         return;
     }
-    s.placedOnScreen = true;
-    s.setRenderTransform({.translate = translate, .scale{scale, scale}, .rotate = 0, .origin = pivot});
+    s.placedOnScreen = !edge;
+    s.placedAtEdge = edge.has_value();
+    if (edge) {
+        s.edgeAngle = edge->angle;
+        s.arrowAt = edge->arrow;
+        // The arrow is this layer's paint: a move the slot's transform does not show repaints.
+        if (!wasAtEdge || !(oldArrow == s.arrowAt) || !(oldAngle == s.edgeAngle)) invalidatePaint();
+    } else {
+        s.edgeAngle = std::numeric_limits<float>::quiet_NaN();
+        if (wasAtEdge) invalidatePaint();
+    }
+    s.setRenderTransform({.translate = translate, .scale{scale, scale}, .rotate = 0, .origin = origin});
     s.setOpacity(alpha);
 }
 
@@ -232,12 +348,13 @@ bool WorldAnchorLayer::onScreen(const Widget& w) const {
     return s && s->visible() && s->placedOnScreen;
 }
 
-bool WorldAnchorLayer::atEdge(const Widget&) const {
-    return false;  // edge indicators: Task 3
+bool WorldAnchorLayer::atEdge(const Widget& w) const {
+    const detail::AnchorSlot* s = slotOf(w);
+    return s && s->visible() && s->placedAtEdge;
 }
 
-float WorldAnchorLayer::edgeAngle(const Widget&) const {
-    return std::numeric_limits<float>::quiet_NaN();  // edge indicators: Task 3
+float WorldAnchorLayer::edgeAngle(const Widget& w) const {
+    return atEdge(w) ? slotOf(w)->edgeAngle : std::numeric_limits<float>::quiet_NaN();
 }
 
 Size WorldAnchorLayer::measure(Size available) {
@@ -275,8 +392,31 @@ std::span<const std::string_view> WorldAnchorLayer::styleParts() const {
     return kParts;
 }
 
-void WorldAnchorLayer::paintContent(Painter&) {
-    // The edge arrows (part "arrow") are drawn here once edge indicators exist (Task 3).
+void WorldAnchorLayer::paintContent(Painter& p) {
+    // Under the slots: paintContent runs before the children.
+    const Style* arrowStyle = nullptr;
+    for (const auto& c : children()) {
+        const auto* s = dynamic_cast<const detail::AnchorSlot*>(c.get());
+        if (!s || !s->visible() || !s->placedAtEdge) continue;
+        const float alpha = s->opacity();
+        if (!(alpha > 0.f)) continue;
+        if (!arrowStyle) arrowStyle = &partStyle(0);
+        const Vec2 at = s->arrowAt;
+        const Rect box{at.x - kArrowSize * 0.5f, at.y - kArrowSize * 0.5f, kArrowSize, kArrowSize};
+        p.pushTransform(Affine2::translation(at) * Affine2::rotation(s->edgeAngle) *
+                        Affine2::translation({-at.x, -at.y}));
+        if (alpha < 1.f) p.pushOpacity(alpha);
+        // The default look: a triangle pointing along +x, its centroid on the arrow's centre.
+        auto triangle = [&p, at, arrowStyle] {
+            const float h = kArrowSize * 0.5f;
+            const Vec2 pts[] = {{at.x + h, at.y}, {at.x - h * 0.5f, at.y + h}, {at.x - h * 0.5f, at.y - h}};
+            const Vec2 uvs[] = {{0.5f, 0.5f}, {0.5f, 0.5f}, {0.5f, 0.5f}};
+            p.imagePolygon(detail::kWhiteTexture, pts, uvs, arrowStyle->background);
+        };
+        detail::paintSkinOr(p, *this, 1, box, *arrowStyle, arrowStyle->background.a > 0, triangle);
+        if (alpha < 1.f) p.popOpacity();
+        p.popTransform();
+    }
 }
 
 }  // namespace wb

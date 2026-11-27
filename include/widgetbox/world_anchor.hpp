@@ -34,8 +34,8 @@ struct Projection {
 using WorldProjector = std::function<std::optional<Projection>(Vec3)>;
 
 // What an anchor does when its target is behind the camera or outside the layer: hide, or
-// (Edge) stay at the layer's edge pointing toward the target. Edge behaves as Hide until edge
-// indicators are implemented.
+// (Edge) stay at the layer's edge pointing toward the target (WorldAnchorLayer, "Edge
+// indicators").
 enum class Offscreen : std::uint8_t { Hide, Edge };
 
 // How a widget follows a world position. A fade or scale pair whose near is not below its far,
@@ -79,6 +79,11 @@ public:
     std::optional<Projection> projection;  // the last reproject()'s answer
     WorldAnchorLayer* layer;               // null once the layer is gone
     bool placedOnScreen = false;           // shown with its target inside the layer
+    bool placedAtEdge = false;             // shown as an edge indicator
+    // While placedAtEdge: the direction toward the target (degrees, 0 = right, clockwise) and
+    // the arrow's centre in the layer's frame.
+    float edgeAngle = std::numeric_limits<float>::quiet_NaN();
+    Vec2 arrowAt{};
 
 protected:
     // Removes this slot (deferred to afterLayout: removal runs no user code here).
@@ -104,9 +109,22 @@ protected:
 // maxDistance, and in Hide mode when the point is behind the camera or outside the layer's
 // bounds. Removing or destroying the anchored widget removes its slot. The anchored widget's own
 // transform and opacity are kept (the slot's apply around them).
+//
+// Edge indicators: an Offscreen::Edge anchor whose point is behind the camera, or outside the
+// clamp rect (the layer's bounds intersected with the window's safeRect(), inset by
+// edgeInset()), is placed on the clamp rect's boundary, on the ray from its centre toward the
+// target, with its centre there (pivot and offset are ignored) and then shifted to lie fully
+// inside. A point behind the camera turns around: the ray points down, keeping its side, so a
+// target behind is never drawn mid-screen. Coordinates too large to use clamp to the edge.
+// Distance fade and scale still apply. The layer draws an arrow (part "arrow") under the slots
+// on the boundary of the clamp rect inflated by edgeInset() / 2, turned to edgeAngle(): by
+// default a filled triangle pointing along +x in the part's background, 12 x 12 units, at the
+// anchor's fade opacity; a part skin replaces the triangle and turns with it.
 class WorldAnchorLayer : public Widget {
 public:
     static constexpr float kDefaultEdgeInset = 24;
+    // The arrow's size (layout units).
+    static constexpr float kArrowSize = 12;
 
     WorldAnchorLayer();
     ~WorldAnchorLayer() override;
@@ -145,7 +163,7 @@ public:
     // layer's bounds; negative and non-finite values are ignored.
     WorldAnchorLayer& setEdgeInset(float units);
     float edgeInset() const { return edgeInset_; }
-    // Whether w is placed with its target inside the layer.
+    // Whether w is placed with its target inside the layer (not at the edge).
     bool onScreen(const Widget& w) const;
     // Whether w is an edge indicator now.
     bool atEdge(const Widget& w) const;
@@ -174,6 +192,8 @@ private:
     // Places s from its cached projection. With mayToggle false (inside arrange) a needed
     // visibility change is left for afterLayout().
     void place(detail::AnchorSlot& s, bool mayToggle);
+    // The bounds intersected with the window's safeRect() (in this frame), inset by edgeInset_.
+    Rect clampRect() const;
     void forget(detail::AnchorSlot& s);
 
     std::shared_ptr<const WorldProjector> projector_;

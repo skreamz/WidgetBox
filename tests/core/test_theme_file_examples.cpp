@@ -175,7 +175,7 @@ const Triples kBuiltinTriples = {
     {"PropertyGrid", "", ""}, {"PropertyCategory", "", ""}, {"PropertyCategory", "", "arrow"},
     {"PropertyRow", "", ""}, {"PropertyRow", "", "arrow"}, {"PropertyRow", "", "grip"},
     {"PropertyRow", "", "insert"}, {"PropertyRow", "drop", ""}, {"Label", "property-error", ""},
-    {"Label", "property-note", ""},
+    {"Label", "property-note", ""}, {"WorldAnchorLayer", "", "arrow"},
     {"TextSpan", "keyword", ""}, {"TextSpan", "type", ""}, {"TextSpan", "builtin", ""},
     {"TextSpan", "constant", ""}, {"TextSpan", "function", ""}, {"TextSpan", "number", ""},
     {"TextSpan", "string", ""}, {"TextSpan", "escape", ""}, {"TextSpan", "comment", ""},

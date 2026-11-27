@@ -457,3 +457,66 @@ TEST_CASE("the user's own transform and opacity are kept") {
     }
     CHECK(n > 0);
 }
+
+TEST_CASE("an anchor at exactly the fade's far distance is transparent but shown") {
+    Fixture f;
+    wb::WorldAnchor a{.position{100, 80, 20}};
+    a.fadeNear = 10;
+    a.fadeFar = 20;
+    auto& leaf = f.layer.addAnchored<CountingLeaf>(a, wb::Size{40, 20});
+    f.frame();
+    CHECK(shown(leaf));
+    CHECK(f.layer.onScreen(leaf));
+    CHECK(leaf.effectiveOpacity() == 0.f);
+}
+
+// Projections are fractions of the window (Decisions "World anchors"), not of the layer: a layer
+// whose frame starts at (50, 50) still puts the pivot on the window point.
+TEST_CASE("a layer inside an offset parent puts the pivot on the projected window point") {
+    for (const auto mode : {wb::Offscreen::Hide, wb::Offscreen::Edge}) {
+        CAPTURE(static_cast<int>(mode));
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{400, 300}});
+        auto& outer = win.root().add<wb::Canvas>();
+        auto& panel = outer.add<wb::Canvas>();
+        panel.layout().anchors = {0, 0, 1, 1};
+        panel.layout().offsets = {50, 50, -50, -50};
+        auto& layer = panel.add<wb::WorldAnchorLayer>();
+        layer.layout().anchors = {0, 0, 1, 1};
+        layer.setProjector(project);
+        ctx.update(0);
+        REQUIRE(drawn(layer).x == Approx(50));
+        REQUIRE(drawn(layer).y == Approx(50));
+        auto& leaf = layer.addAnchored<CountingLeaf>({.position{100, 80, 5}, .offscreen = mode}, wb::Size{40, 20});
+        layer.reproject();
+        ctx.update(0);
+        REQUIRE(shown(leaf));
+        CHECK(layer.onScreen(leaf));
+        checkRect(drawn(leaf), {80, 60, 40, 20});
+        // The pivot (20, 20) of the leaf lands exactly on (100, 80).
+        CHECK(leaf.windowTransform().map({leaf.bounds().x + 20, leaf.bounds().y + 20}).x == Approx(100));
+        CHECK(leaf.windowTransform().map({leaf.bounds().x + 20, leaf.bounds().y + 20}).y == Approx(80));
+        // Outside the layer (but inside the window): (30, 80) is left of x = 50.
+        layer.setAnchorPosition(leaf, {30, 80, 5});
+        layer.reproject();
+        ctx.update(0);
+        CHECK_FALSE(layer.onScreen(leaf));
+        if (mode == wb::Offscreen::Hide) {
+            CHECK_FALSE(shown(leaf));
+        } else {
+            // The clamp rect is the layer's {50, 50, 300, 200} inset by 24.
+            REQUIRE(shown(leaf));
+            CHECK(layer.atEdge(leaf));
+            CHECK(drawn(leaf).x == Approx(74));
+        }
+        // An off-screen target: the edge of the layer's clamp rect, right side x = 326.
+        layer.setAnchorPosition(leaf, {800, 150, 5});
+        layer.reproject();
+        ctx.update(0);
+        if (mode == wb::Offscreen::Edge) {
+            CHECK(layer.edgeAngle(leaf) == Approx(0));
+            CHECK(drawn(leaf).x + drawn(leaf).w == Approx(326));
+            CHECK(drawn(leaf).y + drawn(leaf).h / 2 == Approx(150));
+        }
+    }
+}
