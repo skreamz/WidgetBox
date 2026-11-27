@@ -495,7 +495,41 @@ void Painter::imagePolygon(TextureId tex, std::span<const Vec2> points, std::spa
     const std::uint32_t solid = tint.packABGR(), clear = transparent(solid);
     ensureCmd(tex, Effect::Textured);
     const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
-    for (std::size_t i = 0; i < n; ++i) addVertex(px[i] - scratch_->normals[i] * (inset * side), uvs[i], solid);
+    // A solid vertex moves inwards by `inset` pixels: its uv is the uv of where it lands, from the
+    // affine map of the triangle it forms with its neighbours (exact when the uvs are one affine
+    // map of the points, as a texture drawn 1:1), so the fringe does not squeeze the texture. A
+    // vertex in line with its neighbours uses the largest triangle of the fan instead.
+    const auto cross = [](Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; };
+    std::size_t fanK = 0;  // the fan triangle (0, fanK, fanK + 1) of largest area, found once
+    const auto uvAt = [&](std::size_t o, std::size_t a, std::size_t b, Vec2 q) {
+        const Vec2 e1 = px[a] - px[o], e2 = px[b] - px[o], d = q - px[o];
+        const float det = cross(e1, e2);
+        const float s = cross(d, e2) / det, t = cross(e1, d) / det;
+        return uvs[o] + (uvs[a] - uvs[o]) * s + (uvs[b] - uvs[o]) * t;
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec2 q = px[i] - scratch_->normals[i] * (inset * side);
+        const std::size_t prev = (i + n - 1) % n, next = (i + 1) % n;
+        const Vec2 e1 = px[prev] - px[i], e2 = px[next] - px[i];
+        Vec2 uv = uvs[i];
+        if (std::fabs(cross(e1, e2)) > 1e-4f * std::sqrt((e1.x * e1.x + e1.y * e1.y) * (e2.x * e2.x + e2.y * e2.y))) {
+            uv = uvAt(i, prev, next, q);
+        } else {
+            if (fanK == 0) {
+                float best = -1.f;
+                for (std::size_t k = 1; k + 1 < n; ++k) {
+                    const float a = std::fabs(cross(px[k] - px[0], px[k + 1] - px[0]));
+                    if (a > best) {
+                        best = a;
+                        fanK = k;
+                    }
+                }
+            }
+            uv = uvAt(0, fanK, fanK + 1, q);
+        }
+        if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) uv = uvs[i];
+        addVertex(q, uv, solid);
+    }
     for (std::size_t i = 0; i < n; ++i) addVertex(px[i] + scratch_->normals[i] * (kFringe * side), uvs[i], clear);
     const std::uint32_t cnt = static_cast<std::uint32_t>(n);
     for (std::uint32_t i = 1; i + 1 < cnt; ++i) addTri(base, base + i, base + i + 1);

@@ -60,7 +60,7 @@ struct Fixture {
 
 // The polygon points of the imagePolygon calls drawing `tex`: each call emits n inset solid
 // vertices, then n fringe vertices pushed out by the same half pixel, so a point is the midpoint
-// of its pair. One entry per command (each test draws one polygon per texture).
+// of its pair, and its uv is the fringe vertex's (the edge point's own). One entry per command (each test draws one polygon per texture).
 struct PolyPoint {
     wb::Vec2 pos, uv;
 };
@@ -78,7 +78,7 @@ std::vector<std::vector<PolyPoint>> polygons(const wb::DrawList& dl, wb::Texture
         for (std::uint32_t i = 0; i < n; ++i) {
             const wb::Vertex& a = dl.vertices[lo + i];
             const wb::Vertex& b = dl.vertices[lo + n + i];
-            poly.push_back({{(a.pos.x + b.pos.x) * 0.5f, (a.pos.y + b.pos.y) * 0.5f}, a.uv});
+            poly.push_back({{(a.pos.x + b.pos.x) * 0.5f, (a.pos.y + b.pos.y) * 0.5f}, b.uv});
         }
     }
     return out;

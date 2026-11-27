@@ -100,7 +100,9 @@ public:
     // Draws the convex polygon `points` (layout units, under the current transform, either
     // winding) with `uvs` (one per point) in `tex`, tinted, as a fan with the same one-pixel
     // anti-aliased fringe as the painter's filled shapes (a fringe vertex takes its edge
-    // vertex's uv and alpha 0). Mismatched sizes, fewer than 3 or more than 256 points, a
+    // vertex's uv and alpha 0; a solid vertex, inset half a pixel, takes the uv of its own
+    // position from the affine map of its corner, so uvs that map the points affinely, as a
+    // texture drawn 1:1, sample exactly in the interior). Mismatched sizes, fewer than 3 or more than 256 points, a
     // non-finite point and TextureId::Invalid draw nothing. Does not allocate in steady state.
     void imagePolygon(TextureId tex, std::span<const Vec2> points, std::span<const Vec2> uvs,
                       Color tint = {255, 255, 255, 255});

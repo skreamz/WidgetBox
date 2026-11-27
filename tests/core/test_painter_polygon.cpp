@@ -52,13 +52,55 @@ TEST_CASE("imagePolygon of a square draws its texture with uvs at the corners") 
     CHECK(dl.commands[0].effect == wb::Effect::Textured);
     REQUIRE(dl.vertices.size() == 8);
     for (std::size_t i = 0; i < 4; ++i) {
-        CHECK(dl.vertices[i].uv.x == Approx(uvs[i].x));
-        CHECK(dl.vertices[i].uv.y == Approx(uvs[i].y));
+        // The solid vertex is inset half a pixel: its uv is the uv of its own position (the
+        // square maps 10 units to 1), so the texture is not squeezed by the fringe.
+        const wb::Vec2 at = dl.vertices[i].pos;
+        CHECK(dl.vertices[i].uv.x == Approx((at.x - 5) / 10));
+        CHECK(dl.vertices[i].uv.y == Approx((at.y - 5) / 10));
         CHECK((dl.vertices[i].color >> 24) == 255);
         // The fringe vertex takes its edge vertex's uv and alpha 0.
         CHECK(dl.vertices[i + 4].uv.x == Approx(uvs[i].x));
         CHECK(dl.vertices[i + 4].uv.y == Approx(uvs[i].y));
         CHECK((dl.vertices[i + 4].color >> 24) == 0);
+    }
+}
+
+// Task 8's crispness case found it: the solid vertices are inset half a pixel for the fringe, and
+// keeping their edge uv squeezed the texture by one pixel across the polygon, so a map drawn 1:1
+// sampled between texels away from the centre.
+TEST_CASE("imagePolygon samples 1:1: every solid vertex takes the uv of its own position") {
+    // A turned square (a diamond) at scale 2 and an irregular clipped hexagon, both with uvs
+    // from one affine map: uv = (x / 64 + y / 128, y / 32 - x / 256) in layout units.
+    const auto uvAt = [](wb::Vec2 layout) {
+        return wb::Vec2{layout.x / 64 + layout.y / 128, layout.y / 32 - layout.x / 256};
+    };
+    const std::vector<std::vector<wb::Vec2>> shapes{
+        {{20, 4}, {36, 20}, {20, 36}, {4, 20}},
+        {{10.25f, 8}, {30, 6.5f}, {41, 18}, {38.5f, 33}, {22, 40.75f}, {9, 28}},
+    };
+    for (const auto& pts : shapes) {
+        CAPTURE(pts.size());
+        for (const bool reversed : {false, true}) {
+            CAPTURE(reversed);
+            std::vector<wb::Vec2> ring = pts;
+            if (reversed) std::reverse(ring.begin(), ring.end());
+            std::vector<wb::Vec2> uvs;
+            for (const wb::Vec2 v : ring) uvs.push_back(uvAt(v));
+            wb::DrawList dl;
+            wb::Painter p(dl, 2, {0, 0, 100, 100});
+            p.imagePolygon(kTex, ring, uvs);
+            REQUIRE(dl.vertices.size() == 2 * ring.size());
+            for (std::size_t i = 0; i < ring.size(); ++i) {
+                const wb::Vertex& v = dl.vertices[i];  // solid, pixels
+                const wb::Vec2 want = uvAt(v.pos * 0.5f);
+                CHECK(v.uv.x == Approx(want.x).epsilon(1e-5));
+                CHECK(v.uv.y == Approx(want.y).epsilon(1e-5));
+                // The fringe vertex keeps its edge point's uv.
+                const wb::Vertex& f = dl.vertices[i + ring.size()];
+                CHECK(f.uv.x == Approx(uvs[i].x));
+                CHECK(f.uv.y == Approx(uvs[i].y));
+            }
+        }
     }
 }
 
