@@ -11,6 +11,7 @@
 #include "widgetbox/animation.hpp"
 #include "widgetbox/easing.hpp"
 #include "widgetbox/widget.hpp"
+#include "widgetbox/world_anchor.hpp"
 
 namespace wb {
 
