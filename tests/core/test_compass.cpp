@@ -433,3 +433,39 @@ TEST_CASE("the compass measures 240 by 28 plus the padding and names its parts")
     CHECK(compass.fieldOfView() == 180);
     CHECK(compass.tickStep() == 15);
 }
+
+namespace {
+// MonoTestFont that records the family of every shape call.
+struct ShapeFamilies : wb::MonoTestFont {
+    std::vector<std::string>* shapes = nullptr;
+    wb::GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
+                       const wb::TextOptions& opts) override {
+        shapes->emplace_back(family);
+        return MonoTestFont::shape(utf8, family, size, scale, opts);
+    }
+};
+}  // namespace
+
+TEST_CASE("compass labels use the label part's font family, else the widget's") {
+    for (const bool partFamily : {false, true}) {
+        CAPTURE(partFamily);
+        std::vector<std::string> shapes;
+        wb::Context ctx;
+        auto font = std::make_unique<ShapeFamilies>();
+        font->shapes = &shapes;
+        ctx.setFontProvider(std::move(font));
+        auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+        t->rule({"Compass"}, {.fontFamily = std::string("WidgetFamily")});
+        // A part resolves the token family unless a rule sets one; an empty family falls back to
+        // the widget's (its style's, else the theme's).
+        t->rule({"Compass", "", 0, "label"}, {.fontFamily = std::string(partFamily ? "PartFamily" : "")});
+        ctx.setTheme(t);
+        auto& win = ctx.createWindow({.size{240, 28}});
+        auto& compass = win.root().add<wb::Canvas>().add<wb::Compass>();
+        compass.layout().anchors = {0, 0, 1, 1};
+        ctx.update(0);
+        (void)ctx.paintWindow(win);
+        REQUIRE_FALSE(shapes.empty());
+        for (const std::string& f : shapes) CHECK(f == (partFamily ? "PartFamily" : "WidgetFamily"));
+    }
+}

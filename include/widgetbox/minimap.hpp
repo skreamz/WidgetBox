@@ -190,7 +190,8 @@ struct CompassMarker {
 //      view, whatever the tick step, in part "label"'s font and foreground (built-in $text,
 //      size 11): centred on the bearing, the run's bottom on its (capped) major tick's top,
 //      kept inside the content box at the top. Each is shaped once and then cached
-//      (Context::textCache). An empty label is not drawn.
+//      (Context::textCache). An empty label is not drawn. A label part whose font family is
+//      empty uses the widget's (its style's, else the theme's).
 //   3. The markers in insertion order, centred on their bearing and on the content box
 //      vertically. With clampToEdge the centre is kept within the content box inset by half the
 //      marker's width, so a marker outside the field of view sits at its nearest end; without

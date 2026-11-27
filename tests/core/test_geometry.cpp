@@ -68,3 +68,8 @@ TEST_CASE("OptionalFloat takes an int and behaves as an std::optional<float>") {
     wb::OptionalFloat c = plain;
     CHECK(c == a);
 }
+
+// Vec3 compares in constant expressions, like Vec2.
+static_assert(wb::Vec3{1, 2, 3} == wb::Vec3{1, 2, 3});
+static_assert(!(wb::Vec3{1, 2, 3} == wb::Vec3{1, 2, 4}));
+TEST_CASE("Vec3 equality is constexpr") { CHECK(wb::Vec3{1, 2, 3} != wb::Vec3{1, 2, 4}); }

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "skin_paint.hpp"
+#include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/text_cache.hpp"
@@ -173,8 +174,9 @@ void Compass::paintContent(Painter& p) {
     Context* ctx = context();
     std::array<std::shared_ptr<const GlyphRun>, 8> runs;
     if (ctx && ls.foreground.a > 0 && ls.fontSize > 0) {
-        const std::string_view family = ls.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily}
-                                                              : std::string_view{ls.fontFamily};
+        // The label part's family, else the widget's (its style's, else the theme's).
+        const std::string_view family =
+            ls.fontFamily.empty() ? detail::fontFamilyOf(*this) : std::string_view{ls.fontFamily};
         const TextOptions o;
         TextCache& cache = ctx->textCache();
         FontProvider& fonts = ctx->fonts();
