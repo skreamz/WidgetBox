@@ -5,12 +5,15 @@
 // build it. The caller installs wb::text when it has it.
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace wb::test {
@@ -112,6 +115,71 @@ inline HudWindow buildHudWindow(Context& ctx, float scale) {
     h.transients->spawnNumber(Vec2{120, 130}, 7);
     ctx.update(0.25f);
     return h;
+}
+
+// ---- The crispness case ----
+// At scale 2 a Rect Minimap at heading 0 must sample its map 1:1: it is compared with
+// Painter::image of the same texture region, clipped to the same rect (MapReference), kCrispShift
+// pixels to its right. Both are kCrispSize units square (48 pixels) with their tops at kCrispAt;
+// range kCrispRange over half the size gives 0.5 units (one pixel) per world unit, and the map's
+// 64 world units are its 64 texels. The view centre keeps the map over the whole content box.
+inline constexpr float kCrispScale = 2;
+inline constexpr Size kCrispWindow{72, 40};      // layout units: 144 x 80 pixels
+inline constexpr int kCrispPixelW = 144, kCrispPixelH = 80;
+inline constexpr float kCrispAt = 8, kCrispSize = 24, kCrispRefX = 40;  // units
+inline constexpr int kCrispShift = 64;           // pixels from the minimap to the reference
+inline constexpr float kCrispRange = 24;
+inline constexpr Vec2 kCrispCentre{30, 34};
+inline constexpr float kCrispK = 0.5f;           // layout units per world unit
+// The interior compared, in pixels of the minimap: 2 px inside its 48 px rect at (16, 16).
+inline constexpr int kCrispInteriorLo = 18, kCrispInteriorHi = 62;
+
+// Draws `map` over the world rect a Minimap at heading 0 maps it to, clipped to its bounds. The
+// map spans `mapBounds` of the world, viewed at `centre` with `k` layout units per world unit.
+struct MapReference : Widget {
+    TextureId map = TextureId::Invalid;
+    Rect mapBounds{};
+    Vec2 centre{};
+    float k = 1;
+    void paintContent(Painter& p) override {
+        const Rect b = bounds();
+        const Vec2 c = b.center();
+        p.pushClip(b);
+        p.image(map,
+                {c.x + k * (mapBounds.x - centre.x), c.y + k * (mapBounds.y - centre.y), k * mapBounds.w,
+                 k * mapBounds.h},
+                {0, 0, 1, 1});
+        p.popClip();
+    }
+};
+
+// The crispness window on `ctx` (kCrispWindow at kCrispScale, cleared): sets a theme whose
+// Minimap has no padding, border or background and an invisible player arrow, so only the map
+// draws inside its content box (its bounds); then the Rect minimap and its MapReference over the
+// checkerboard map. Laid out (ctx.update(0)).
+inline Window& buildCrispnessWindow(Context& ctx) {
+    auto theme = std::make_shared<Theme>(ctx.theme());
+    theme->rule({"Minimap"}, {.background = Color{0, 0, 0, 0},
+                              .border = Color{0, 0, 0, 0},
+                              .borderWidth = 0.f,
+                              .padding = Insets::all(0)});
+    theme->rule({"Minimap", "", 0, "player"}, {.background = Color{0, 0, 0, 0}});
+    ctx.setTheme(theme);
+    Window& w = ctx.createWindow({.size = kCrispWindow, .dpiScale = kCrispScale, .clearBackground = true});
+    auto& canvas = w.root().add<Canvas>();
+    const TextureId map = createHudMap(ctx);
+    const Rect world{0, 0, kHudMapSize, kHudMapSize};
+    auto& mini = canvas.add<Minimap>();
+    mini.layout().offsets = {kCrispAt, kCrispAt, kCrispAt + kCrispSize, kCrispAt + kCrispSize};
+    mini.setShape(MinimapShape::Rect).setMap(map, world).setView(kCrispCentre, 0).setRange(kCrispRange);
+    auto& ref = canvas.add<MapReference>();
+    ref.layout().offsets = {kCrispRefX, kCrispAt, kCrispRefX + kCrispSize, kCrispAt + kCrispSize};
+    ref.map = map;
+    ref.mapBounds = world;
+    ref.centre = kCrispCentre;
+    ref.k = kCrispK;
+    ctx.update(0);
+    return w;
 }
 
 }  // namespace wb::test

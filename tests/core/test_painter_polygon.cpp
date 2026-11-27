@@ -77,6 +77,12 @@ TEST_CASE("imagePolygon samples 1:1: every solid vertex takes the uv of its own 
     const std::vector<std::vector<wb::Vec2>> shapes{
         {{20, 4}, {36, 20}, {20, 36}, {4, 20}},
         {{10.25f, 8}, {30, 6.5f}, {41, 18}, {38.5f, 33}, {22, 40.75f}, {9, 28}},
+        // A vertex on an edge's midpoint (clipConvex emits one where a clip edge crosses): in
+        // line with its neighbours, so its uv comes from the largest triangle of the fan.
+        {{4, 4}, {20, 4}, {36, 4}, {36, 36}, {4, 36}},
+        // A near-duplicate point (a clip edge passing a corner): the triangles at both are
+        // too thin to map from.
+        {{4, 4}, {36, 4}, {36.00001f, 4.00001f}, {36, 36}, {4, 36}},
     };
     for (const auto& pts : shapes) {
         CAPTURE(pts.size());

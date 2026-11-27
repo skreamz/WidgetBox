@@ -498,7 +498,9 @@ void Painter::imagePolygon(TextureId tex, std::span<const Vec2> points, std::spa
     // A solid vertex moves inwards by `inset` pixels: its uv is the uv of where it lands, from the
     // affine map of the triangle it forms with its neighbours (exact when the uvs are one affine
     // map of the points, as a texture drawn 1:1), so the fringe does not squeeze the texture. A
-    // vertex in line with its neighbours uses the largest triangle of the fan instead.
+    // corner too thin to map from (a vertex in line with its neighbours, a near-duplicate point,
+    // or the many shallow corners of a fine circle: its triangle under 1/1000 of the polygon's
+    // doubled area) uses the largest triangle of the fan instead.
     const auto cross = [](Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; };
     std::size_t fanK = 0;  // the fan triangle (0, fanK, fanK + 1) of largest area, found once
     const auto uvAt = [&](std::size_t o, std::size_t a, std::size_t b, Vec2 q) {
@@ -512,7 +514,7 @@ void Painter::imagePolygon(TextureId tex, std::span<const Vec2> points, std::spa
         const std::size_t prev = (i + n - 1) % n, next = (i + 1) % n;
         const Vec2 e1 = px[prev] - px[i], e2 = px[next] - px[i];
         Vec2 uv = uvs[i];
-        if (std::fabs(cross(e1, e2)) > 1e-4f * std::sqrt((e1.x * e1.x + e1.y * e1.y) * (e2.x * e2.x + e2.y * e2.y))) {
+        if (std::fabs(cross(e1, e2)) > 1e-3f * std::fabs(area)) {
             uv = uvAt(i, prev, next, q);
         } else {
             if (fanK == 0) {

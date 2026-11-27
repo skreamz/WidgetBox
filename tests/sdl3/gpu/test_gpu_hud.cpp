@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <memory>
 #include <vector>
 
 #include <SDL3/SDL_stdinc.h>
@@ -13,7 +12,6 @@
 #include "gpu_support.hpp"
 #include "hud_window.hpp"
 #include "widgetbox/effects.hpp"
-#include "widgetbox/theme.hpp"
 #if defined(WB_SDL3_HAS_TEXT) && WB_SDL3_HAS_TEXT
 #include "widgetbox/text.hpp"
 #endif
@@ -79,26 +77,6 @@ std::size_t inked(const Image& img) {
   return n;
 }
 
-// Draws `map` over the world rect a Minimap at heading 0 maps it to, clipped to its bounds: the
-// reference for the crispness case. The map spans `mapBounds` of the world, viewed at `centre`
-// with `k` layout units per world unit.
-struct MapReference : wb::Widget {
-  wb::TextureId map = wb::TextureId::Invalid;
-  wb::Rect mapBounds{};
-  wb::Vec2 centre{};
-  float k = 1;
-  void paintContent(wb::Painter& p) override {
-    const wb::Rect b = bounds();
-    const wb::Vec2 c = b.center();
-    p.pushClip(b);
-    p.image(map,
-            {c.x + k * (mapBounds.x - centre.x), c.y + k * (mapBounds.y - centre.y), k * mapBounds.w,
-             k * mapBounds.h},
-            {0, 0, 1, 1});
-    p.popClip();
-  }
-};
-
 }  // namespace
 
 TEST_CASE("the HUD window matches across renderers at 1, 1.5, 2 and 3") {
@@ -137,42 +115,16 @@ TEST_CASE("the HUD window matches across renderers at 1, 1.5, 2 and 3") {
 TEST_CASE("the minimap samples its map 1:1 at scale 2") {
   GpuFixture f;
   wb::Context ctx;
-  // No padding, border or background, and an invisible player arrow: the content box is the
-  // widget's bounds and only the map draws inside it.
-  auto theme = std::make_shared<wb::Theme>(ctx.theme());
-  theme->rule({"Minimap"}, {.background = wb::Color{0, 0, 0, 0},
-                            .border = wb::Color{0, 0, 0, 0},
-                            .borderWidth = 0.f,
-                            .padding = wb::Insets::all(0)});
-  theme->rule({"Minimap", "", 0, "player"}, {.background = wb::Color{0, 0, 0, 0}});
-  ctx.setTheme(theme);
   ctx.setRenderer(f.renderer.get());
-  constexpr float kScale = 2;
-  wb::Window& w = ctx.createWindow({.size{72, 40}, .dpiScale = kScale, .clearBackground = true});
-  auto& canvas = w.root().add<wb::Canvas>();
-  const wb::TextureId map = wb::test::createHudMap(ctx);
-  REQUIRE(map != wb::TextureId::Invalid);
-  // 24 x 24 units (48 x 48 pixels) at (8, 8): radius 12 units for range 24, so 0.5 units (one
-  // pixel) per world unit; the map's 64 world units are its 64 texels.
-  const wb::Rect mapWorld{0, 0, wb::test::kHudMapSize, wb::test::kHudMapSize};
-  auto& mini = canvas.add<wb::Minimap>();
-  mini.layout().offsets = {8, 8, 32, 32};
-  mini.setShape(wb::MinimapShape::Rect).setMap(map, mapWorld).setView({30, 34}, 0).setRange(24);
-  auto& ref = canvas.add<MapReference>();
-  ref.layout().offsets = {40, 8, 64, 32};
-  ref.map = map;
-  ref.mapBounds = mapWorld;
-  ref.centre = {30, 34};
-  ref.k = 0.5f;
-  ctx.update(0);
-  const int pw = 144, ph = 80;
-  const Image img = renderCtx(f, ctx, w, pw, ph);
-  // Interior pixels, 2 px inside the 48 x 48 pixel rect at (16, 16), and at (80, 16).
+  namespace hud = wb::test;
+  wb::Window& w = hud::buildCrispnessWindow(ctx);
+  const Image img = renderCtx(f, ctx, w, hud::kCrispPixelW, hud::kCrispPixelH);
+  // The interior pixels against the reference's.
   int worst = 0, worstX = 0, worstY = 0;
   int distinct = 0;
-  for (int y = 18; y < 62; ++y) {
-    for (int x = 18; x < 62; ++x) {
-      const wb::sdl3::test::Px a = f.px(img, x, y), b = f.px(img, x + 64, y);
+  for (int y = hud::kCrispInteriorLo; y < hud::kCrispInteriorHi; ++y) {
+    for (int x = hud::kCrispInteriorLo; x < hud::kCrispInteriorHi; ++x) {
+      const wb::sdl3::test::Px a = f.px(img, x, y), b = f.px(img, x + hud::kCrispShift, y);
       for (std::size_t c = 0; c < 4; ++c) {
         const int d = std::abs(a[c] - b[c]);
         if (d > worst) {
@@ -181,16 +133,16 @@ TEST_CASE("the minimap samples its map 1:1 at scale 2") {
           worstY = y;
         }
       }
-      if (x > 18 && f.px(img, x - 1, y) != a) ++distinct;
+      if (x > hud::kCrispInteriorLo && f.px(img, x - 1, y) != a) ++distinct;
     }
   }
   if (const char* m = SDL_getenv("WB_PARITY_MEASURE"); m != nullptr && *m != '\0' && *m != '0')
     MESSAGE("measure: minimap-crispness | SDL3 2x | " << worst);
   CHECK_MESSAGE(worst <= 1, "max difference " << worst << " at " << worstX << ", " << worstY << ": "
                                               << f.px(img, worstX, worstY) << " vs "
-                                              << f.px(img, worstX + 64, worstY));
+                                              << f.px(img, worstX + hud::kCrispShift, worstY));
   // The map drew there: its cells change colour along every row.
-  CHECK(distinct > 44 * 40);
+  CHECK(distinct > 44 * 40);  // of 44 x 43 neighbour pairs
   ctx.setRenderer(nullptr);
   CHECK(f.gpuWarnings == 0);
 }
