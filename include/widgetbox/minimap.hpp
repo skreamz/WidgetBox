@@ -183,12 +183,14 @@ struct CompassMarker {
 // Paint (after the widget's own background and border), clipped to the content box:
 //   1. Ticks, in part "tick"'s foreground (built-in $text-muted): one at every multiple of the
 //      tick step in [0, 360) within the field of view (its ends included), 1 unit wide, rising
-//      from the content box's bottom edge 40% of its height; 70% at multiples of 45.
+//      from the content box's bottom edge 40% of its height; 70% at multiples of 45, but a
+//      major tick under a drawn label is capped at the height minus the label's run height, so
+//      it never runs into the glyphs.
 //   2. The labels (setLabels: N, NE, E, ... NW) at the multiples of 45 within the field of
 //      view, whatever the tick step, in part "label"'s font and foreground (built-in $text,
-//      size 11): centred on the bearing, the run's bottom on the major tick's top (kept inside
-//      the content box at the top). Each is shaped once and then cached (Context::textCache).
-//      An empty label is not drawn.
+//      size 11): centred on the bearing, the run's bottom on its (capped) major tick's top,
+//      kept inside the content box at the top. Each is shaped once and then cached
+//      (Context::textCache). An empty label is not drawn.
 //   3. The markers in insertion order, centred on their bearing and on the content box
 //      vertically. With clampToEdge the centre is kept within the content box inset by half the
 //      marker's width, so a marker outside the field of view sits at its nearest end; without

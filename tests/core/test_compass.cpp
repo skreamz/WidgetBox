@@ -170,15 +170,17 @@ TEST_CASE("labels move continuously across north") {
         const float h = static_cast<float>((355 + i) % 360);
         f.compass.setHeading(h);
         const wb::DrawList& dl = f.paint();
-        // North's major tick: the only tick 70% of the height with step 15 near north.
+        // Heading 355 puts north 5 degrees right of centre.
+        const float want = 120 + static_cast<float>(5 - i) * kPerDegree;
+        // North's tick: the nearest to where it should be (the others are 15 degrees away).
         float tick = kNaN;
-        for (const wb::Rect& r : quads(dl, kTick))
-            if (r.h > 15 && std::fabs(r.x + r.w * 0.5f - 120) < 20) tick = r.x + r.w * 0.5f;
+        for (const wb::Rect& r : quads(dl, kTick)) {
+            const float x = r.x + r.w * 0.5f;
+            if (std::fabs(x - want) < 5) tick = x;
+        }
         REQUIRE(std::isfinite(tick));
         const float label = labelCentre(dl);
         REQUIRE(std::isfinite(label));
-        // Heading 355 puts north 5 degrees right of centre.
-        const float want = 120 + static_cast<float>(5 - i) * kPerDegree;
         CHECK(tick == Approx(want).epsilon(1e-5));
         CHECK(std::fabs(label - tick) <= 1.f);  // the glyphs snap to pixels
         if (i > 0) {
@@ -192,6 +194,8 @@ TEST_CASE("labels move continuously across north") {
 
 TEST_CASE("ticks at the step with longer majors") {
     Fixture f;
+    // No labels: every major is 70% of the height (a label caps its own; see below).
+    f.compass.setLabels({});
     const std::vector<wb::Rect> ticks = quads(f.paint(), kTick);
     REQUIRE(ticks.size() == 13);
     for (const wb::Rect& r : ticks) {
@@ -212,6 +216,47 @@ TEST_CASE("ticks at the step with longer majors") {
     CHECK(centre[0].x == Approx(119));
     CHECK(centre[0].w == Approx(2));
     CHECK(centre[0].h == Approx(28));
+}
+
+TEST_CASE("a label sits above its major tick, which is capped under it") {
+    Fixture f;
+    f.compass.setLabels(only(0, "N"));
+    const wb::DrawList& dl = f.paint();
+    float inkTop = 1e9f, inkBottom = -1e9f;
+    for (const wb::Rect& r : quads(dl, kLabel)) {
+        inkTop = std::min(inkTop, r.y);
+        inkBottom = std::max(inkBottom, r.y + r.h);
+    }
+    REQUIRE(inkBottom > inkTop);
+    float northTop = kNaN, northEastH = kNaN;
+    for (const wb::Rect& r : quads(dl, kTick)) {
+        const float x = r.x + r.w * 0.5f;
+        if (std::fabs(x - 120) < 1e-3f) northTop = r.y;
+        if (std::fabs(x - 180) < 1e-3f) northEastH = r.h;
+    }
+    REQUIRE(std::isfinite(northTop));
+    CHECK(inkTop >= 0);              // inside the content box
+    CHECK(inkBottom <= northTop + 1e-3f);  // never into the tick
+    CHECK(28 - northTop <= 28 * 0.7f + 1e-3f);
+    // An unlabelled major (NE here) keeps 70%.
+    CHECK(northEastH == Approx(28 * 0.7f));
+    // Without the label the tick is 70% again.
+    f.compass.setLabels({});
+    for (const wb::Rect& r : quads(f.paint(), kTick))
+        if (std::fabs(r.x + r.w * 0.5f - 120) < 1e-3f) CHECK(r.h == Approx(28 * 0.7f));
+}
+
+TEST_CASE("a part skin on marker draws a dot marker") {
+    constexpr auto kSkinTex = static_cast<wb::TextureId>(7);
+    Fixture f;
+    f.compass.setSkin("marker", 0, wb::PartSkin{.skin = wb::NineSlice{.texture = kSkinTex, .textureSize{6, 6}}});
+    f.compass.addMarker({.bearing = 30});
+    const wb::DrawList& dl = f.paint();
+    CHECK(drawsTexture(dl, kSkinTex));
+    CHECK(quads(dl, kMarker).empty());
+    const wb::Vec2 at = centreOf(dl, kSkinTex);
+    CHECK(at.x == Approx(120 + 30 * kPerDegree));
+    CHECK(at.y == Approx(14));
 }
 
 TEST_CASE("markers clamp to the ends or are skipped") {

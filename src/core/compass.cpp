@@ -1,6 +1,7 @@
 #include "widgetbox/minimap.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -167,6 +168,24 @@ void Compass::paintContent(Painter& p) {
         return std::fabs(d) <= half ? d : std::numeric_limits<double>::quiet_NaN();
     };
     p.pushClip(content);
+    // The labels drawn (at the multiples of 45 within the field of view), each a cached run.
+    const Style& ls = partStyle(kLabelSlot - 1);
+    Context* ctx = context();
+    std::array<std::shared_ptr<const GlyphRun>, 8> runs;
+    if (ctx && ls.foreground.a > 0 && ls.fontSize > 0) {
+        const std::string_view family = ls.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily}
+                                                              : std::string_view{ls.fontFamily};
+        const TextOptions o;
+        TextCache& cache = ctx->textCache();
+        FontProvider& fonts = ctx->fonts();
+        for (std::size_t i = 0; i < labels_.size(); ++i)
+            if (!labels_[i].empty() && !std::isnan(offsetOf(45.0 * static_cast<double>(i))))
+                runs[i] = cache.shape(fonts, labels_[i], family, ls.fontSize, p.scale(), o);
+    }
+    // A major tick's height: 70%, capped under its label so it never runs into the glyphs.
+    auto majorHeight = [&runs, &content, majorH](std::size_t i) {
+        return runs[i] ? std::clamp(content.h - runs[i]->size.h, 0.f, majorH) : majorH;
+    };
     // 1. Ticks: the multiples of the step in [0, 360).
     const Style& ts = partStyle(kTickSlot - 1);
     if (ts.foreground.a > 0) {
@@ -176,31 +195,23 @@ void Compass::paintContent(Painter& p) {
             if (b >= 360.0) break;
             const double d = offsetOf(b);
             if (std::isnan(d)) continue;
-            const double r45 = std::remainder(b, 45.0);
-            const float h = content.h * (std::fabs(r45) < 1e-6 ? kMajorTick : kMinorTick);
+            const double q = b / 45.0;
+            const bool major = std::fabs(q - std::round(q)) < 1e-8;
+            const float h =
+                major ? majorHeight(static_cast<std::size_t>(std::lround(q)) % runs.size()) : content.h * kMinorTick;
+            if (!(h > 0)) continue;
             const auto x = static_cast<float>(cx + d * perDegree);
             p.fillRect({x - kTickW * 0.5f, bottom - h, kTickW, h}, ts.foreground);
         }
     }
-    // 2. Labels at the multiples of 45, each a cached run.
-    const Style& ls = partStyle(kLabelSlot - 1);
-    Context* ctx = context();
-    if (ctx && ls.foreground.a > 0 && ls.fontSize > 0) {
-        const std::string_view family = ls.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily}
-                                                              : std::string_view{ls.fontFamily};
-        const TextOptions o;
-        TextCache& cache = ctx->textCache();
-        FontProvider& fonts = ctx->fonts();
-        for (std::size_t i = 0; i < labels_.size(); ++i) {
-            if (labels_[i].empty()) continue;
-            const double d = offsetOf(45.0 * static_cast<double>(i));
-            if (std::isnan(d)) continue;
-            const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, labels_[i], family, ls.fontSize, p.scale(), o);
-            const auto x = static_cast<float>(cx + d * perDegree);
-            // Its bottom on the major tick's top, kept inside the box at the top.
-            const float y = std::max(content.y, bottom - majorH - run->size.h);
-            p.glyphRun(*run, {x - run->size.w * 0.5f, y}, ls.foreground);
-        }
+    // 2. Labels: centred on the bearing, the run's bottom on its (capped) major tick's top, kept
+    // inside the box at the top.
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        if (!runs[i]) continue;
+        const GlyphRun& run = *runs[i];
+        const auto x = static_cast<float>(cx + offsetOf(45.0 * static_cast<double>(i)) * perDegree);
+        const float y = std::max(content.y, bottom - majorHeight(i) - run.size.h);
+        p.glyphRun(run, {x - run.size.w * 0.5f, y}, ls.foreground);
     }
     // 3. Markers, in insertion order.
     const float cy = content.y + content.h * 0.5f;
