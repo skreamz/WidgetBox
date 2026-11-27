@@ -26,7 +26,8 @@
 // It also checks the world: 6 anchors, a spawned damage number alive, a compass marker on the
 // same side of the centre as its target in the 3D view, and a pointer click queued on the main
 // window over the plate (so TerminalPlate's uv mapping runs) that reached the terminal screen's
-// first button; then it logs hud-world-ready.
+// first button; then it logs hud-world-ready, and hud-demo-exit once the screen and the app
+// have been destroyed.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -298,9 +299,8 @@ std::string themeDir() {
     return WB_HUD_THEME_DIR;
 }
 
-}  // namespace
-
-int main() try {
+// The demo; its WorldScreen, then its App, are destroyed on return.
+int runDemo() {
     wb::App app{"HUD demo", {720, 480}};
     wb::Context& ctx = app.context();
     wb::ThemeFile& file = app.loadTheme(themeDir() + "/hud.wbtheme");
@@ -508,6 +508,17 @@ int main() try {
     }
     ctx.destroyTexture(mapTex);
     ctx.destroyTexture(plateTex);
+    return code;
+}
+
+}  // namespace
+
+int main() try {
+    const int code = runDemo();
+    // The smoke test requires this after hud-world-ready: the screen and the app went cleanly.
+    if (code == 0 && SDL_getenv("WIDGETBOX_APP_HEADLESS") != nullptr &&
+        SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS") != nullptr)
+        SDL_Log("hud-demo-exit");
     return code;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "hud_demo: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",

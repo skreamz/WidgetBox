@@ -84,7 +84,9 @@ public:
     TransientLayer& setProjector(WorldProjector p);
     TransientLayer& setSeed(std::uint32_t s);
 
-    // Spawning. Empty text is dropped (false).
+    // Spawning. Empty text is dropped (false). A braced point such as spawnNumber({x, y}, 5) is
+    // ambiguous between the Vec2 and Vec3 overloads (Vec3's z has a default): name the type,
+    // spawnNumber(wb::Vec2{x, y}, 5) for a point in the layer, wb::Vec3{x, y, z} for the world.
     bool spawnNumber(Vec2 pos, std::int64_t value, TransientKindId k = {});
     bool spawnText(Vec2 pos, std::string_view text, TransientKindId k = {});
     bool spawnIcon(Vec2 pos, TextureId tex, Rect uv, Size size, TransientKindId k = {});

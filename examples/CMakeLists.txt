@@ -76,11 +76,13 @@ if(WIDGETBOX_BUILD_TESTS)
   set_tests_properties(example_theme_switcher_smoke PROPERTIES
     FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
   # hud-ready (the HUD animated) then hud-world-ready (the World tab: 6 anchors, a live damage
-  # number, a plate click that reached the terminal screen) on the next line. A pass regex makes
-  # ctest ignore the exit code, so sanitizer reports fail through the fail regex.
+  # number, a plate click that reached the terminal screen) on the next line, then, later,
+  # hud-demo-exit (the screen and the app destroyed). One pattern: CTest passes when ANY listed
+  # pass regex matches, so the order is required by a single regex. A pass regex makes ctest
+  # ignore the exit code, so sanitizer reports fail through the fail regex.
   set_tests_properties(example_hud_demo_smoke PROPERTIES
     FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error"
-    PASS_REGULAR_EXPRESSION "hud-ready[^\n]*\n[^\n]*hud-world-ready")
+    PASS_REGULAR_EXPRESSION "hud-ready[^\n]*\n[^\n]*hud-world-ready(.|\n)*hud-demo-exit")
   # The editor shell's Script panel with the fake language server (tests/tools/fake_lsp_main.cpp):
   # a server squiggle, its completion, Restart Language Server, and a clean shutdown at close.
   if(TARGET widgetbox_fake_lsp)

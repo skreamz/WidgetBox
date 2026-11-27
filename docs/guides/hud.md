@@ -46,7 +46,7 @@ auto& name = layer.addAnchored<wb::Label>({.position = enemy.pos, .pivot{0.5f, 1
 `addAnchored<T>(anchor, args...)` creates a `T` in an internal slot and returns it. Anchors are plain data (`WorldAnchor`):
 
 - **Pivot** is the point of the widget placed on the target, as fractions of its size: `{0.5, 1}` (the default) puts the bottom centre on the point, `{0.5, 0.5}` centres it. **Offset** is added after, in layout units.
-- **Fade**: opacity is 1 at distance `<= fadeNear` and 0 at `>= fadeFar`, linear between. **Scale**: 1 at `<= scaleNear`, `minScale` at `>= scaleFar`. A pair whose near is not below its far, or that is not finite, is off (the default, infinity). **maxDistance**: beyond it the anchor hides.
+- **Fade**: opacity is 1 at distance `<= fadeNear` and 0 at `>= fadeFar`, linear between. Faded to 0 the anchor stays shown, but takes no pointer hits and is no focus or navigation target until it fades back in. **Scale**: 1 at `<= scaleNear`, `minScale` at `>= scaleFar`. A pair whose near is not below its far, or that is not finite, is off (the default, infinity). **maxDistance**: beyond it the anchor hides.
 - The anchor hides when there is no projection, any field is NaN, the anchored widget itself is hidden, or (in `Offscreen::Hide`, the default) the point is behind the camera or outside the layer.
 
 Each frame, after moving your camera and targets, call `layer.reproject()` (and `setAnchorPosition(widget, pos)` to move one: the hot path, no allocation). Nothing calls it for you, so a paused game keeps tracking and an idle editor costs nothing. The slot is placed by render transform and opacity only, so moving, fading and scaling anchors never relayout. A window resize re-places every anchor from its cached projection at the next layout, without calling the projector.
@@ -80,6 +80,7 @@ numbers.spawnText(enemy.pos, "Miss");
 
 A `TransientKind` gives life, velocity, gravity, a random x spread, a pop (scale easing from `popScale` to 1), the fraction of life where fading starts, a colour (alpha 0: the style foreground) and a font scale. Kinds are sanitised when added.
 
+- **Overloads**: each `spawn*` takes a `Vec2` (a point in the layer) or a `Vec3` (a world point). A bare braced point, `spawnNumber({x, y}, 5)`, is ambiguous between them and does not compile: write `wb::Vec2{x, y}` or `wb::Vec3{x, y, z}`.
 - **Capacity**: spawning into a full pool replaces the oldest entry, with no allocation. Text lives in an inline buffer of 23 bytes (`kMaxText`), cut at a UTF-8 boundary.
 - **Dropped spawns** return false: a non-finite position, empty text, an unknown kind, no projector or window, a `nullopt`, NaN or behind projection.
 - A world entry follows its target at each `layer.reproject()`; while behind or unprojected it is skipped but keeps ageing.
@@ -99,8 +100,22 @@ map.moveMarker(bossMarker, boss.xy);                    // every frame: a repain
 ```
 
 - **Conventions**: x is right and y is down (south) on the map image; heading 0 is north (-y) and turns clockwise. With `setRotateWithHeading(true)` (the default) the map turns so the heading points up and the player arrow points up; without it north stays up and the arrow turns.
+- **From your world to the map plane**: the plane is x right and y down (south): north is -y and bearings turn clockwise. A world whose ground is x/y with +y north (z up, as in the `hud_demo`, or a y-up 2D world) feeds every point as (x, -y):
+
+  ```cpp
+  auto onPlane = [](wb::Vec3 w) { return wb::Vec2{w.x, -w.y}; };  // ground x/y, +y north
+  // A y-up 3D world whose ground is x/z with -z north: wb::Vec2{w.x, w.z}.
+  const wb::Vec2 at = onPlane(player.pos);
+  const float heading = wb::Compass::bearing(at, onPlane(player.pointAhead));  // where it faces
+  map.setView(at, heading);
+  compass.setHeading(heading);
+  map.moveMarker(bossMarker, onPlane(boss.pos));
+  compass.setMarkerBearing(bossBearing, wb::Compass::bearing(at, onPlane(boss.pos)));
+  ```
+
+  Feeding (x, y) of such a world unchanged mirrors the map: east and west swap, and the map turns the wrong way.
 - Invalid values (a range not finite or not positive, a NaN heading or centre) are ignored and the last good value stays. With no map only the background and markers draw.
-- A marker without an icon is a dot in part `"marker"`; with `icon` it is drawn tinted, rotated by its `heading`. `clampToEdge` (default true) keeps a marker that left the shape on its boundary; without it a marker outside is not drawn. A marker at exactly the centre sits under the player arrow.
+- A marker without an icon is a dot in part `"marker"`; with `icon` it is drawn tinted, rotated by its `heading`. `clampToEdge` (default true) keeps a marker that left the shape on its boundary; without it a marker whose centre is outside the shape is skipped, and one whose centre is inside is drawn whole, so it may poke past the shape's edge. A marker at exactly the centre sits under the player arrow.
 - `setShape(MinimapShape::Circle)` (the default) paints the widget's background and border as a disc centred in its bounds, ignoring the style radius; `setShape(MinimapShape::Rect)` paints the ordinary box with the style radius (built-in `$radius-md`). The shape never touches the widget's tag.
 - The map is drawn with `Painter::imagePolygon` (a convex polygon with uv, anti-aliased like the other shapes), so it stays exact under any rotation. A huge map stays in float range.
 
