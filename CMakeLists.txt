@@ -37,6 +37,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/animation_builder.cpp
   src/core/hud.cpp
   src/core/world_anchor.cpp
+  src/core/transients.cpp
   src/core/context.cpp
   src/core/layout.cpp
   src/core/theme.cpp

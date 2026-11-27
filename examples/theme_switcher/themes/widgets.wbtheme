@@ -399,6 +399,8 @@ Label.property-error { color: $danger }
 Label.property-note { color: $text-muted }
 // HUD (3f): an edge indicator's arrow.
 WorldAnchorLayer::arrow { background: $primary }
+// HUD (3f): transient numbers and pop-ups.
+TransientLayer { color: $text; font-size: 16 }
 // Code (widgetbox::code, 2f): the syntax classes' colours (the token files set the syntax-*
 // tokens), and the embedded JetBrains Mono for code TextEdits (tag "code") and code-only hover
 // cards.

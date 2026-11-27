@@ -487,6 +487,8 @@ void addRules(Theme& t) {
     t.rule({"Label", "property-note"}, {.foreground = p.textMuted});
     // HUD (3f): an edge indicator's arrow (world_anchor.hpp).
     t.rule({"WorldAnchorLayer", "", 0, "arrow"}, {.background = p.primary});
+    // HUD (3f): transient numbers and pop-ups (transients.hpp).
+    t.rule({"TransientLayer"}, {.foreground = p.text, .fontSize = 16.f});
     // Code (widgetbox::code, 2f): the syntax classes' colours (TextSpan.<class>, the custom
     // syntax-* tokens in the theme files), and the embedded JetBrains Mono for code TextEdits
     // (tag "code") and code-only hover cards.

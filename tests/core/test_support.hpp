@@ -15,6 +15,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
+#include "widgetbox/transients.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -58,6 +59,8 @@ struct TestAccess {
     static Rect childClipRect(const Widget& w) { return w.childClipRect(); }
     // Widget::styleParts (protected).
     static std::span<const std::string_view> styleParts(const Widget& w) { return w.styleParts(); }
+    // Where TransientLayer draws its i-th live entry (oldest first), as paintContent does.
+    static TransientLayer::Placement transientAt(const TransientLayer& l, std::size_t i) { return l.placement(i); }
 };
 namespace test {
 inline std::uint64_t transformInversions() { return ::wb::detail::transformInversions(); }
@@ -66,6 +69,9 @@ inline std::uint64_t animatorSlotVisits() { return ::wb::detail::animatorSlotVis
 inline std::uint64_t measureCalls() { return ::wb::detail::measureCalls(); }
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
+inline TransientLayer::Placement transientAt(const TransientLayer& l, std::size_t i) {
+    return TestAccess::transientAt(l, i);
+}
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }
 inline std::size_t ownedWindows(const Context& c) { return TestAccess::ownedWindows(c); }
 inline std::size_t registeredTextures(const Context& c) { return TestAccess::textureCount(c); }
