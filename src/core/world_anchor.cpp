@@ -246,8 +246,10 @@ void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
     const Widget* content = s.content();
     std::optional<Vec2> target;      // on screen: the target point in this frame
     std::optional<EdgePlace> edge;   // at the edge
+    Rect edgeClamp{};                // the clamp rect, computed once for an Edge anchor
     float d = 0;
-    if (s.projection && win && content) {
+    // A hidden anchored widget is not placed: no edge arrow stays behind it.
+    if (s.projection && win && content && content->visible()) {
         const Projection& p = *s.projection;
         d = p.distance;
         const bool valid = !std::isnan(p.viewport.x) && !std::isnan(p.viewport.y) && !std::isnan(d);
@@ -258,11 +260,11 @@ void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
             if (a.offscreen == Offscreen::Edge) {
                 if (t && !std::isnan(t->x) && !std::isnan(t->y)) {
                     const Vec2 tc{clampHuge(t->x), clampHuge(t->y)};
-                    const Rect clamp = clampRect();
-                    if (!p.behind && contains(clamp, tc))
+                    edgeClamp = clampRect();
+                    if (!p.behind && contains(edgeClamp, tc))
                         target = tc;
                     else
-                        edge = edgePlace(tc, p.behind, clamp, edgeInset_ * 0.5f);
+                        edge = edgePlace(tc, p.behind, edgeClamp, edgeInset_ * 0.5f);
                 }
             } else if (!p.behind && t && finite(*t) && contains(bounds(), *t)) {
                 target = t;
@@ -307,7 +309,7 @@ void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
     Vec2 translate, origin;
     if (edge) {
         // Centred on the edge point (pivot and offset ignored), the scaled box kept inside.
-        const Rect clamp = clampRect();
+        const Rect clamp = edgeClamp;
         const Vec2 c{fitInside(edge->centre.x, b.w * scale * 0.5f, clamp.x, clamp.x + clamp.w),
                      fitInside(edge->centre.y, b.h * scale * 0.5f, clamp.y, clamp.y + clamp.h)};
         origin = {0.5f, 0.5f};
@@ -350,7 +352,7 @@ bool WorldAnchorLayer::onScreen(const Widget& w) const {
 
 bool WorldAnchorLayer::atEdge(const Widget& w) const {
     const detail::AnchorSlot* s = slotOf(w);
-    return s && s->visible() && s->placedAtEdge;
+    return s && s->visible() && s->placedAtEdge && s->content()->visible();
 }
 
 float WorldAnchorLayer::edgeAngle(const Widget& w) const {
@@ -398,6 +400,7 @@ void WorldAnchorLayer::paintContent(Painter& p) {
     for (const auto& c : children()) {
         const auto* s = dynamic_cast<const detail::AnchorSlot*>(c.get());
         if (!s || !s->visible() || !s->placedAtEdge) continue;
+        if (const Widget* w = s->content(); !w || !w->visible()) continue;
         const float alpha = s->opacity();
         if (!(alpha > 0.f)) continue;
         if (!arrowStyle) arrowStyle = &partStyle(0);

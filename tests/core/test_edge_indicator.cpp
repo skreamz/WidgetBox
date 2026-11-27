@@ -312,3 +312,38 @@ TEST_CASE("the edge inset setter ignores bad values") {
     f.ctx.update(0);  // re-places from the cached projection
     CHECK(drawn(leaf).x + drawn(leaf).w == Approx(400));
 }
+
+TEST_CASE("hiding the anchored widget at the edge removes its arrow") {
+    Fixture f;
+    auto& leaf = f.edgeLeaf({800, 150, 5});
+    f.frame();
+    REQUIRE(f.layer.atEdge(leaf));
+    REQUIRE(arrowTriangle(f.ctx.paintWindow(f.win)).size() == 3);
+    leaf.setVisible(false, wb::Transition::Immediate);
+    f.ctx.update(0);
+    CHECK_FALSE(f.layer.atEdge(leaf));
+    CHECK(std::isnan(f.layer.edgeAngle(leaf)));
+    CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).empty());
+    f.frame();  // reproject() skips it while hidden
+    CHECK_FALSE(f.layer.atEdge(leaf));
+    CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).empty());
+    leaf.setVisible(true, wb::Transition::Immediate);
+    f.frame();
+    CHECK(f.layer.atEdge(leaf));
+    CHECK(f.layer.edgeAngle(leaf) == Approx(0));
+    CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).size() == 3);
+}
+
+TEST_CASE("a NaN projection hides an edge anchor and its arrow") {
+    Fixture f;
+    auto& leaf = f.edgeLeaf({800, 150, 5});
+    f.frame();
+    REQUIRE(f.layer.atEdge(leaf));
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    f.layer.setProjector([](wb::Vec3) { return std::optional<wb::Projection>({{nan, 0.5f}, false, 5}); });
+    f.frame();
+    CHECK_FALSE(leaf.parent()->visible());
+    CHECK_FALSE(f.layer.atEdge(leaf));
+    CHECK(std::isnan(f.layer.edgeAngle(leaf)));
+    CHECK(arrowTriangle(f.ctx.paintWindow(f.win)).empty());
+}
