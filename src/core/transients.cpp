@@ -24,6 +24,7 @@ constexpr std::uint32_t kDefaultSeed = 0x9E3779B9u;
 constexpr std::size_t kMaxKinds = 65536;
 
 bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
+bool finite(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
 TransientKind sanitized(TransientKind k) {
     const TransientKind d{};
@@ -182,7 +183,7 @@ bool TransientLayer::spawnNumber(Vec2 pos, std::int64_t value, TransientKindId k
 }
 
 bool TransientLayer::spawnText(Vec2 pos, std::string_view text, TransientKindId k) {
-    if (!finite(pos) || !validKind(k)) return false;
+    if (!finite(pos) || !validKind(k) || text.empty()) return false;
     const std::size_t n = utf8Prefix(text, kMaxText);
     Entry& e = push(pos, static_cast<std::uint16_t>(k));
     e.type = Type::Text;
@@ -208,7 +209,7 @@ bool TransientLayer::spawnIcon(Vec2 pos, TextureId tex, Rect uv, Size size, Tran
 // projector spawns nothing.
 bool TransientLayer::spawnNumber(Vec3 world, std::int64_t value, TransientKindId k) {
     Vec2 at{};
-    if (!validKind(k) || !project(world, at)) return false;
+    if (!finite(world) || !validKind(k) || !project(world, at)) return false;
     if (!spawnNumber(at, value, k)) return false;
     Entry& e = entries_[(head_ + count_ - 1) % entries_.size()];
     e.isWorld = true;
@@ -218,7 +219,7 @@ bool TransientLayer::spawnNumber(Vec3 world, std::int64_t value, TransientKindId
 
 bool TransientLayer::spawnText(Vec3 world, std::string_view text, TransientKindId k) {
     Vec2 at{};
-    if (!validKind(k) || !project(world, at)) return false;
+    if (!finite(world) || !validKind(k) || text.empty() || !project(world, at)) return false;
     if (!spawnText(at, text, k)) return false;
     Entry& e = entries_[(head_ + count_ - 1) % entries_.size()];
     e.isWorld = true;
@@ -227,7 +228,7 @@ bool TransientLayer::spawnText(Vec3 world, std::string_view text, TransientKindI
 }
 
 bool TransientLayer::spawnIcon(Vec3 world, TextureId tex, Rect uv, Size size, TransientKindId k) {
-    if (!validKind(k) || tex == TextureId::Invalid) return false;
+    if (!finite(world) || !validKind(k) || tex == TextureId::Invalid) return false;
     if (!(std::isfinite(size.w) && std::isfinite(size.h) && size.w > 0 && size.h > 0)) return false;
     Vec2 at{};
     if (!project(world, at)) return false;

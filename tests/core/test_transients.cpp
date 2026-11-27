@@ -45,7 +45,7 @@ struct Fixture {
     void run(int n, double dt = 0.1) {
         for (int i = 0; i < n; ++i) ctx.update(dt);
     }
-    wb::TransientLayer::Placement at(std::size_t i) const { return wb::test::transientAt(layer, i); }
+    auto at(std::size_t i) const { return wb::test::transientAt(layer, i); }
     // Shape lookups one paint of the window makes (the layer is the only text in it).
     std::uint64_t lookups() {
         auto& c = ctx.textCache();
@@ -406,4 +406,67 @@ TEST_CASE("the layer fills its parent and takes no input") {
     CHECK(f.layer.style().fontSize == Approx(16));
     CHECK(f.layer.measure({kNaN, 50}).w == 0);
     CHECK(f.layer.measure({kNaN, 50}).h == 50);
+}
+
+TEST_CASE("a non-finite world point or empty text is dropped before the projector runs") {
+    Fixture f;
+    int calls = 0;
+    f.layer.setProjector([&](wb::Vec3 w) {
+        ++calls;
+        return project(w);
+    });
+    const auto tex = static_cast<wb::TextureId>(1);
+    CHECK_FALSE(f.layer.spawnNumber(wb::Vec3{kNaN, 50, 5}, 1));
+    CHECK_FALSE(f.layer.spawnText(wb::Vec3{50, std::numeric_limits<float>::infinity(), 5}, "x"));
+    CHECK_FALSE(f.layer.spawnIcon(wb::Vec3{50, 50, kNaN}, tex, {0, 0, 1, 1}, {8, 8}));
+    CHECK_FALSE(f.layer.spawnText(wb::Vec3{50, 50, 5}, ""));
+    CHECK(calls == 0);
+    CHECK_FALSE(f.layer.spawnText(wb::Vec2{50, 50}, ""));
+    CHECK(f.layer.liveCount() == 0);
+}
+
+TEST_CASE("world text and icons follow their point") {
+    Fixture f;
+    f.layer.setProjector(project);
+    const auto tex = static_cast<wb::TextureId>(7);
+    REQUIRE(f.layer.spawnText(wb::Vec3{80, 60, 5}, "CRIT"));
+    REQUIRE(f.layer.spawnIcon(wb::Vec3{120, 90, 5}, tex, {0, 0, 1, 1}, {16, 16}));
+    f.run(1);  // rose 4.8
+    CHECK(f.at(0).shown);
+    CHECK(f.at(0).centre.x == Approx(80));
+    CHECK(f.at(0).centre.y == Approx(60 - 4.8));
+    CHECK(f.at(1).centre.x == Approx(120));
+    CHECK(f.at(1).centre.y == Approx(90 - 4.8));
+    f.layer.setProjector([](wb::Vec3 w) { return project({w.x - 30, w.y, w.z}); });
+    f.layer.reproject();
+    CHECK(f.at(0).centre.x == Approx(50));
+    CHECK(f.at(1).centre.x == Approx(90));
+}
+
+TEST_CASE("an icon entry draws an image of its texture") {
+    Fixture f;
+    const auto tex = static_cast<wb::TextureId>(42);
+    REQUIRE(f.layer.spawnIcon(wb::Vec2{200, 150}, tex, {0, 0, 1, 1}, {20, 10}));
+    f.run(3);  // scale 1, opacity 1
+    const wb::DrawList dl = f.ctx.paintWindow(f.win);
+    const wb::DrawCmd* cmd = nullptr;
+    for (const auto& c : dl.commands)
+        if (c.texture == tex) cmd = &c;
+    REQUIRE(cmd != nullptr);
+    CHECK(cmd->effect == wb::Effect::Textured);
+    REQUIRE(cmd->indexCount >= 6);
+    float lo = 1e9f, hi = -1e9f, top = 1e9f, bottom = -1e9f;
+    for (std::uint32_t i = cmd->indexOffset; i < cmd->indexOffset + cmd->indexCount; ++i) {
+        const wb::Vec2 v = dl.vertices[dl.indices[i]].pos;
+        lo = std::min(lo, v.x);
+        hi = std::max(hi, v.x);
+        top = std::min(top, v.y);
+        bottom = std::max(bottom, v.y);
+    }
+    // 20 x 10 centred on (200, 150 - 14.4), in pixels at the window's scale.
+    const float k = f.win.dpiScale() * f.ctx.userScale();
+    CHECK(lo == Approx(190 * k).epsilon(0.01));
+    CHECK(hi == Approx(210 * k).epsilon(0.01));
+    CHECK(top == Approx((150 - 14.4 - 5) * k).epsilon(0.01));
+    CHECK(bottom == Approx((150 - 14.4 + 5) * k).epsilon(0.01));
 }

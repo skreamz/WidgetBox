@@ -41,7 +41,7 @@ enum class TransientKindId : std::uint16_t {};
 // shaped (at each raster scale the pop passes through).
 //
 // Spawning (pos is in the layer's frame, the frame of bounds()). A spawn fails (returns false)
-// for a non-finite position, an unknown kind, an Invalid texture, a non-positive or non-finite
+// for a non-finite position (or world point, checked before the projector runs), empty text, an unknown kind, an Invalid texture, a non-positive or non-finite
 // size, and (world) no projector, no window, or a projection that is nullopt, NaN or behind.
 // At capacity the oldest live entry is replaced. Text is copied into an inline buffer of kMaxText
 // bytes, truncated at a UTF-8 boundary; a number is formatted into one: '-', or '+' with
@@ -84,7 +84,7 @@ public:
     TransientLayer& setProjector(WorldProjector p);
     TransientLayer& setSeed(std::uint32_t s);
 
-    // Spawning.
+    // Spawning. Empty text is dropped (false).
     bool spawnNumber(Vec2 pos, std::int64_t value, TransientKindId k = {});
     bool spawnText(Vec2 pos, std::string_view text, TransientKindId k = {});
     bool spawnIcon(Vec2 pos, TextureId tex, Rect uv, Size size, TransientKindId k = {});
@@ -109,20 +109,20 @@ public:
     std::string_view typeName() const override { return "TransientLayer"; }
     Role role() const override { return Role::Generic; }
 
-    // Where the i-th live entry (oldest first) is drawn; for tests (TestAccess).
-    struct Placement {
-        Vec2 centre{};
-        float scale = 1, opacity = 0;
-        bool shown = false;  // false: skipped (a world entry behind or unprojected, or out of range)
-        double age = 0;
-    };
-
 protected:
     bool tick(float dt) override;
     void paintContent(Painter& p) override;
 
 private:
     friend struct TestAccess;
+
+    // Where an entry is drawn (paintContent, and tests through TestAccess).
+    struct Placement {
+        Vec2 centre{};
+        float scale = 1, opacity = 0;
+        bool shown = false;  // false: skipped (a world entry behind or unprojected, or out of range)
+        double age = 0;
+    };
 
     enum class Type : std::uint8_t { Number, Text, Icon };
     struct Entry {
