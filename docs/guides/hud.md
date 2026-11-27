@@ -94,8 +94,8 @@ auto& map = hud.add<wb::Minimap>();
 map.setMap(mapTexture, {-500, -500, 1000, 1000})   // uv 0..1 spans these world bounds
    .setView(player.xy, player.headingDegrees)
    .setRange(120);                                  // world units from the centre to the nearest edge
-const wb::MarkerId boss = map.addMarker({.world = boss.xy, .size{10, 10}});
-map.moveMarker(boss, boss.xy);                      // every frame: a repaint, no layout
+const wb::MarkerId bossMarker = map.addMarker({.world = boss.xy, .size{10, 10}});
+map.moveMarker(bossMarker, boss.xy);                    // every frame: a repaint, no layout
 ```
 
 - **Conventions**: x is right and y is down (south) on the map image; heading 0 is north (-y) and turns clockwise. With `setRotateWithHeading(true)` (the default) the map turns so the heading points up and the player arrow points up; without it north stays up and the arrow turns.
@@ -120,7 +120,7 @@ Both widgets repaint on any change without relayout, and paint allocates nothing
 
 ### A widget view as the map
 
-The minimap only draws textures, so a map that is itself UI (a strategic view, a radar made of widgets) goes through a window: render a `Window` (a `WorldScreen`, say) into a host texture, register it as an external texture, and pass its id to `setMap`. Re-render when `needsRender()` says so (section 6), and the minimap follows. The circle crops the square UI.
+The minimap only draws textures, so a map that is itself UI (a strategic view, a radar made of widgets) goes through a window: render a `Window` (a `WorldScreen`, say) into a host texture, register it as an external texture, and pass its id to `setMap`. Rendering a window into a texture needs a borrowing SDL3 renderer (`Renderer::createBorrowing`) or the Vulkan renderer: `wb::App`'s owning renderer ignores `setTarget`, so the texture stays blank (and `markRendered()` still clears `needsRender()`). See the [embedding guide](embedding-sdl3.md), `examples/embedded` and `examples/vulkan_embedded`. Re-render when `needsRender()` says so (section 6), and the minimap follows. The circle crops the square UI.
 
 ## 6. World screens
 
@@ -135,12 +135,14 @@ The screen owns an ordinary window of the context, `size` logical units at `dpiS
 
 **Host order, each frame**: (1) `ctx.update(dt)`; (2) `ctx.prepareFrame()` (it paints every window) or `ctx.paintWindow(screen.window())`; (3) for each screen with `needsRender()`, render its window into the screen's texture (SDL3: `Renderer::setTarget(window.id(), RenderTarget{texture, ...})`; Vulkan: `renderToImage`), then `markRendered()`; (4) `ctx.render()`. The screen's texture must be drawn by your scene after step 3. See `tests/sdl3/gpu/test_gpu_world_screen.cpp` and `tests/vulkan/gpu/test_vk_world_screen.cpp`.
 
+Rendering a window into a texture needs a borrowing SDL3 renderer or the Vulkan renderer: `wb::App`'s owning renderer ignores `setTarget` (the texture stays blank, and `markRendered()` still clears `needsRender()`), so a `wb::App` host cannot show a live screen yet. See the [embedding guide](embedding-sdl3.md), `examples/embedded` and `examples/vulkan_embedded`; the `hud_demo` terminal is a host-drawn plate that only demonstrates the ray input.
+
 **Ray input**: `pointerMove(uv)`, `pointerButton(down, button)`, `scroll(delta)`, with `uv` in `Projection::viewport`'s convention over the screen. Each call queues an event at `uv * window().size()`, routed at the next `update()`.
 
 - A move inside [0, 1] sends a Move; a miss (`nullopt`, or uv outside [0, 1]) sends one `Leave`. While a button is held a finite uv is passed through, so a drag can run off the screen's edge; a miss while a button is down sends nothing and the press still gets its release, at the last position.
 - Up to 4 pointers at once (give each a pointer id); `cancelPointers()` when the ray source goes away sends a Cancel for each held button and a Leave for each position. `scroll()` goes at the mouse's last position. Pointer input allocates nothing.
 
-**Focus and back**: `enterFocus()` redirects the context's keyboard, text and gamepad input to the screen (`Context::redirectInput`), shows the focus ring and focuses the content; the last `enterFocus()` wins and the other screen's `hasFocus()` becomes false. While it has focus, a back input (gamepad B, Escape, Back; not a repeat) is taken: an open popup inside closes first; otherwise `backRequested` fires and, with `setBackLeaves(true)` (the default), the screen leaves focus (`left` fires on every leave). `Context::redirectInput(Window*)` is the general mechanism; it routes events, not the platform's text input (see the limits below). Destroying a focused screen clears the redirect and input returns to the window you address.
+**Focus and back**: `enterFocus()` redirects the context's keyboard, text and gamepad input to the screen (`Context::redirectInput`), shows the focus ring and focuses the content; the last `enterFocus()` wins and the other screen's `hasFocus()` becomes false. While it has focus, a back input (gamepad B, Escape, Back; not a repeat) is taken: an open popup inside closes first; otherwise `backRequested` fires and, with `setBackLeaves(true)` (the default), the screen leaves focus (`left` fires on every leave). `Context::redirectInput(Window*)` is the general mechanism; it routes events, not the platform's text input (see the limits below). Destroying a focused screen clears the redirect and input returns to the window you address. The redirect is a routing overlay: each event goes where the redirect is when it is routed, so a release whose press was routed before a redirect change goes to the newly addressed window, and a gamepad's held directions stay with the window their events were addressed to (their repeats and releases go there after the redirect ends).
 
 **`needsRender()`** is true while `Window::contentHash()` differs from its value at the last `markRendered()` (or before the first). The hash covers the whole draw data and costs one pass with no allocation. Caveats: an external texture's pixels are not in it (re-render yourself when they change), and a time-driven effect (a shader, a deform, a moving shine, a blinking caret) changes it every frame it is drawn, so a focused text field with a blinking caret re-renders each blink.
 
@@ -154,7 +156,7 @@ Measured with `widgetbox_hud_bench` (600 frames after warm-up, on a renderer tha
 
 What allocates, and when:
 
-- **Nothing per steady-state frame** (30 warm-up frames, then 120 measured): `reproject()` of an unchanged anchor set, transient spawns and expiry within capacity, minimap and compass paint and marker moves, world-screen pointer input, `contentHash()`, and the reference HUD as a whole. The first shaping of each new string or glyph size (the text cache) is growth: a HUD whose numbers pass through new sizes allocates until each is cached, so warm up in your own measurements for an orbit or a few seconds.
+- **Nothing per steady-state frame** (after warm-up: the reference HUD case runs one full 360-frame orbit and 30 more frames, then measures 120): `reproject()` of an unchanged anchor set, transient spawns and expiry within capacity, minimap and compass paint and marker moves, world-screen pointer input, `contentHash()`, and the reference HUD as a whole. The first shaping of each new string or glyph size (the text cache) is growth: a HUD whose numbers pass through new sizes allocates until each is cached, so warm up in your own measurements for an orbit or a few seconds.
 - **Growth allocates**: adding anchors, kinds or markers; `setCapacity`; creating widgets.
 - A `reproject()` call hides and shows an anchor only when its on-screen state changes, which re-arranges only the anchor layer; a stable cluster costs no layout. Keep fast-moving anchors from toggling on and off each frame.
 - Prefer `setAnchorPosition` and `moveMarker` over `setAnchor` and `setMarker` in a loop.

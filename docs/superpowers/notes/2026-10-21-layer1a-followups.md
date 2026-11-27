@@ -686,13 +686,14 @@ Rulings in force (3f):
 - A compass major tick under a drawn label is capped at `min(0.7 h, h - label height)`: the spec's 70 % ticks, an 11-point label and a 28-unit height conflict.
 - The reference-HUD allocation case warms up a full 360-frame orbit plus 30 frames: the 316 first-shape allocations of the first 30 frames are bounded text-cache growth, which the constraints count as growth.
 - The desktop smoke prints `WB_SMOKE minimap ok (headless, drawn)`; Android requires the pixel form.
-- `hud_demo`'s terminal is a host-drawn plate texture, not the screen's own window: `wb::App` owns its renderer, so the demo forwards clicks as uv but does not render the screen's window into a texture (`examples/embedded` and the GPU tests show that path).
+- `hud_demo`'s terminal is a host-drawn plate texture, not the screen's own window: `App::renderer()` exists but the owning renderer ignores `setTarget` and there is no render-to-texture hook, so the demo forwards clicks as uv but does not render the screen's window into a texture (`examples/embedded`, `examples/vulkan_embedded` and the GPU tests show that path).
 - Commit trailers say Claude Opus 5.5 (the user's rule overrides the harness).
 
 Spec §8 disposition (reference HUD, 1 ms CPU budget): counted work and the allocation tests run on desktop; `widgetbox_hud_bench` reports time and never asserts it. Local, default job: mean 75.4 us over 600 frames (p99 93.9, max 121.7). CI: pending the next CI run. The allocation tests are skipped under TSan, as in 3b and 3c.
 
 Open (3f):
 - Text input and IME for world screens: the input redirect carries keys and gamepad events, but the platform's text input (IME, soft keyboard) follows each window's own focused widget. → follow-up
+- An `App` hook to render world screens into textures (the owning renderer ignores `setTarget`). → follow-up
 - Circular masks for live widget subtrees without a texture (a minimap of live UI needs the render-to-texture path). → follow-up
 - Occlusion of anchors by scene depth is the host's job through `nullopt`. → non-goal
 - `Minimap.rect` uses a shared tag, so a user tag set after `setShape` drops the square look and a user `rect` tag is wiped by Circle; a pseudo-state would be cleaner. → follow-up

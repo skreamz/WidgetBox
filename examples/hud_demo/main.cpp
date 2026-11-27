@@ -12,17 +12,21 @@
 // WorldAnchorLayer names the targets (two of the names turn into edge arrows when their target
 // leaves the view), Space (or the Spawn button) throws a damage number at a random target, a
 // Minimap with a generated 128 x 128 grid texture and a Compass follow the camera, and a
-// WorldScreen "terminal" with two Buttons is shown as a plate. The App owns the renderer, so
-// the plate is a texture drawn by the host (a grid of the screen's two buttons) and not the
-// screen's own window: examples/embedded shows a real window rendered to a texture. The plate
+// WorldScreen "terminal" with two Buttons is shown as a plate. wb::App's owning renderer ignores
+// setTarget and has no render-to-texture hook, so the plate is a texture drawn by the host (a
+// grid of the screen's two buttons) and not the screen's own window: a borrowing SDL3 renderer
+// or the Vulkan renderer can render a window into a texture (examples/embedded,
+// examples/vulkan_embedded). The plate
 // forwards clicks as uv to the screen (WorldScreen::pointerMove and pointerButton), which is the
 // host's own hit test for ray input.
 //
 // The smoke test (WIDGETBOX_APP_HEADLESS) presses Damage once and, after its frames, checks that
 // the HUD animated: it returns 1 (hud-check-failed) unless the value is 83, the fill has moved
 // off 100 towards it, the lagging bar has not fallen behind the fill, and the icon has turned.
-// It also checks the world: 6 anchors, a spawned damage number alive, and a click on the plate
-// that reached the screen's first button; then it logs hud-world-ready.
+// It also checks the world: 6 anchors, a spawned damage number alive, a compass marker on the
+// same side of the centre as its target in the 3D view, and a pointer click queued on the main
+// window over the plate (so TerminalPlate's uv mapping runs) that reached the terminal screen's
+// first button; then it logs hud-world-ready.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -200,7 +204,12 @@ public:
         numbers_->setProjector(projector);
     }
 
-    void start() { startTicking(); }
+    // The world ticks (and redraws every frame) only while its tab shows.
+    void setActive(bool on) {
+        active_ = on;
+        if (on) startTicking();
+    }
+    std::optional<wb::Projection> projectPoint(wb::Vec3 p) const { return projectNow(p); }
     bool focusable() const override { return true; }
     bool handleEvent(const wb::Event& e) override {
         const auto* k = std::get_if<wb::KeyEvent>(&e);
@@ -232,7 +241,7 @@ public:
     bool tick(float dt) override {
         advance(dt);
         if (onMoved) onMoved();
-        return true;
+        return active_;
     }
 
     const Camera& camera() const { return cam_; }
@@ -280,6 +289,7 @@ private:
     std::array<wb::Label*, kTargets> labels_{};
     Camera cam_;
     float time_ = 0;
+    bool active_ = false;
     std::uint32_t rng_ = 0x2545F491u;
 };
 
@@ -409,21 +419,22 @@ int main() try {
     }
     auto plateBytes = platePixels();
     const wb::TextureId plateTex = ctx.createTexture({160, 100, wb::PixelFormat::RGBA8}, plateBytes);
-    side.add<TerminalPlate>(plateTex, screen);
+    auto& plate = side.add<TerminalPlate>(plateTex, screen);
 
-    // The minimap and the compass follow the camera each frame.
+    // The minimap and the compass follow the camera each frame. The 3D world has y up on the
+    // ground; the minimap's plane has y down (south) and bearings turn clockwise, so every
+    // world point is fed as (x, -y).
+    auto onPlane = [](wb::Vec3 w) { return wb::Vec2{w.x, -w.y}; };
     world.onMoved = [&] {
-        const wb::Vec3 eye = world.camera().eye();
-        const wb::Vec2 at{eye.x, eye.y};
+        const wb::Vec2 at = onPlane(world.camera().eye());
         const float heading = wb::Compass::bearing(at, {0, 0});
         minimap.setView(at, heading);
         compass.setHeading(heading);
-        for (std::size_t i = 0; i < kTargets; ++i) {
-            const wb::Vec3 t = targetAt(i, world.time());
-            minimap.moveMarker(mapMarkers[i], {t.x, t.y});
-        }
-        compass.setMarkerBearing(bearingMarker, wb::Compass::bearing(at, {targetAt(0, world.time()).x, targetAt(0, world.time()).y}));
-        compass.setMarkerBearing(bearingMarker2, wb::Compass::bearing(at, {targetAt(1, world.time()).x, targetAt(1, world.time()).y}));
+        for (std::size_t i = 0; i < kTargets; ++i)
+            minimap.moveMarker(mapMarkers[i], onPlane(targetAt(i, world.time())));
+        const wb::Vec2 t0 = onPlane(targetAt(0, world.time())), t1 = onPlane(targetAt(1, world.time()));
+        compass.setMarkerBearing(bearingMarker, wb::Compass::bearing(at, t0));
+        compass.setMarkerBearing(bearingMarker2, wb::Compass::bearing(at, t1));
     };
 
     // The tabs switch the pages; the world ticks only while it shows.
@@ -431,21 +442,13 @@ int main() try {
         const bool onWorld = index && *index == 1;
         page.setVisible(!onWorld, wb::Transition::Immediate);
         worldPage.setVisible(onWorld, wb::Transition::Immediate);
+        world.setActive(onWorld);
     });
-    world.start();
 
     const bool smoke = SDL_getenv("WIDGETBOX_APP_HEADLESS") != nullptr &&
                        SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS") != nullptr;
     if (smoke) {
         damage.clicked.emit();
-        // A click on the plate's first button (the centre of its rect), after the screen's first
-        // layout: input is routed before layout in an update.
-        ctx.update(0);
-        const wb::Rect b0 = kScreenButtons[0];
-        const wb::Vec2 uv{(b0.x + b0.w / 2) / kScreen.w, (b0.y + b0.h / 2) / kScreen.h};
-        screen.pointerMove(uv);
-        screen.pointerButton(true);
-        screen.pointerButton(false);
     }
     const int code = app.run();
     if (smoke && code == 0) {
@@ -463,14 +466,42 @@ int main() try {
         worldPage.setVisible(true, wb::Transition::Immediate);
         ctx.update(0);
         world.advance(0);
+        world.onMoved();
         world.spawnDamage();
+        // The target farthest to the side of the 3D view: its compass marker is on that side.
+        bool sideOk = false;
+        {
+            std::size_t farthest = 0;
+            float farX = 0;
+            for (std::size_t i = 0; i < kTargets; ++i) {
+                const auto pr = world.projectPoint(targetAt(i, world.time()));
+                if (pr && !pr->behind && std::fabs(pr->viewport.x - 0.5f) > std::fabs(farX)) {
+                    farthest = i;
+                    farX = pr->viewport.x - 0.5f;
+                }
+            }
+            const wb::Vec2 at = onPlane(world.camera().eye());
+            const float rel = std::fmod(wb::Compass::bearing(at, onPlane(targetAt(farthest, world.time()))) -
+                                            compass.heading() + 540.f, 360.f) - 180.f;
+            sideOk = farX != 0 && (rel > 0) == (farX > 0);
+        }
+        // A real click on the main window over the plate's first button: TerminalPlate maps it to
+        // uv and forwards it to the screen (laid out by the updates above).
+        {
+            const wb::Rect pb = plate.bounds(), b0 = kScreenButtons[0];
+            const wb::Vec2 at{pb.x + (b0.x + b0.w / 2) / kScreen.w * pb.w,
+                              pb.y + (b0.y + b0.h / 2) / kScreen.h * pb.h};
+            for (wb::PointerAction a : {wb::PointerAction::Move, wb::PointerAction::Down, wb::PointerAction::Up})
+                ctx.queueEvent(app.window().id(), wb::PointerEvent{a, wb::PointerType::Mouse, at, 0});
+            ctx.update(0);
+        }
         const bool worldOk = world.names().anchorCount() == kTargets && world.numbers().liveCount() > 0 &&
-                             terminalClicks[0] == 1 && terminalClicks[1] == 0;
+                             terminalClicks[0] == 1 && terminalClicks[1] == 0 && sideOk;
         if (!worldOk) {
-            SDL_Log("hud-check-failed (world) anchors=%llu live=%llu clicks=%d/%d",
+            SDL_Log("hud-check-failed (world) anchors=%llu live=%llu clicks=%d/%d side=%d",
                     static_cast<unsigned long long>(world.names().anchorCount()),
                     static_cast<unsigned long long>(world.numbers().liveCount()), terminalClicks[0],
-                    terminalClicks[1]);
+                    terminalClicks[1], sideOk ? 1 : 0);
             return 1;
         }
         SDL_Log("hud-world-ready");
