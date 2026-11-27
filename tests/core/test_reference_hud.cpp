@@ -1,5 +1,6 @@
 // The spec's reference HUD (Layer 3f, section 8) in steady state: what it holds, and that a frame
 // of its host work (ReferenceHud::step), update, prepareFrame and render lays nothing out again.
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -10,6 +11,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/touch_controls.hpp"
+#include "widgetbox/widgets.hpp"
 
 namespace {
 
@@ -36,6 +38,23 @@ TEST_CASE("the reference HUD holds the spec's widgets") {
     CHECK(hud.minimap->markerCount() == 12);
     CHECK(hud.compass->markerCount() == 6);
     CHECK(hud.anchors->anchorCount() == 20);
+    // 14 Label name plates (4 of them Edge) and 6 small ValueBars, each bar a spawn point.
+    int labels = 0, bars = 0;
+    for (const wb::Widget* w : hud.hideAnchors) {
+        labels += dynamic_cast<const wb::Label*>(w) ? 1 : 0;
+        bars += dynamic_cast<const wb::ValueBar*>(w) ? 1 : 0;
+    }
+    for (const wb::Widget* w : hud.edgeAnchors) labels += dynamic_cast<const wb::Label*>(w) ? 1 : 0;
+    CHECK(labels == 14);
+    CHECK(bars == 6);
+    for (const wb::Vec3 p : hud.barPositions) {
+        const bool atBar = std::any_of(hud.hideAnchors.begin(), hud.hideAnchors.end(), [&](const wb::Widget* w) {
+            const wb::WorldAnchor* a = hud.anchors->anchorOf(*w);
+            return dynamic_cast<const wb::ValueBar*>(w) && a && a->position.x == p.x && a->position.y == p.y &&
+                   a->position.z == p.z;
+        });
+        CHECK(atBar);
+    }
     CHECK(hud.transients->capacity() == 128);
     CHECK(ctx.inputFamily() == wb::InputFamily::Touch);
     CHECK(hud.touch->visible());

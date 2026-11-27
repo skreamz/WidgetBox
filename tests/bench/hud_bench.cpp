@@ -1,5 +1,5 @@
 // widgetbox_hud_bench: the reference HUD's per-frame cost against the 1 ms budget (Layer 3f).
-// Runs tests/common/reference_hud.hpp for 600 frames after 60 warm-up frames on a
+// Runs tests/common/reference_hud.hpp for 600 frames, after one orbit and 60 warm-up frames, on a
 // RecordingRenderer that keeps nothing, timing each frame's step + update + prepareFrame +
 // render on the calling thread's CPU clock (steady_clock on Windows), and prints
 //   hud-bench frames=600 mean_us=<n> p99_us=<n> max_us=<n>
@@ -49,7 +49,9 @@ int main() {
         ctx.prepareFrame();
         ctx.render();
     };
-    for (int i = 0; i < kWarmUp; ++i) frame();
+    // One orbit first (the scene's period: every string and glyph size it shows gets its first
+    // shape), then the warm-up, so the timed frames, max_us included, are steady state.
+    for (int i = 0; i < wb::test::ReferenceHud::kCycleFrames + kWarmUp; ++i) frame();
     std::vector<double> times(static_cast<std::size_t>(kFrames));
     for (double& t : times) {
         const double start = nowMicros();
@@ -64,7 +66,7 @@ int main() {
     // The 99th percentile: the smallest time at or above 99% of the frames.
     const auto p99At = static_cast<std::size_t>((kFrames * 99 + 99) / 100) - 1;
     const double p99 = sorted[p99At], worst = sorted.back();
-    if (renderer.renderCount < kWarmUp + kFrames || renderer.lastVertices == 0) {
+    if (renderer.renderCount < wb::test::ReferenceHud::kCycleFrames + kWarmUp + kFrames || renderer.lastVertices == 0) {
         std::fprintf(stderr, "hud-bench: the HUD did not render every frame (renders=%d)\n", renderer.renderCount);
         return 1;
     }

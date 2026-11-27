@@ -175,7 +175,8 @@ inline ReferenceHud buildReferenceHud(Context& ctx) {
                               .clampToEdge = i % 2 == 0});
 
     // The world anchors: 10 name plates and 6 small bars in a cluster of radius 5 about the
-    // camera's look-at point, then 4 Edge plates 60 out, beyond the orbit.
+    // camera's look-at point, then 4 Edge plates 60 out, beyond the orbit (14 Labels and 6
+    // ValueBars in all).
     h.anchors = &h.canvas->add<WorldAnchorLayer>();
     h.anchors->layout().anchors = {0, 0, 1, 1};
     h.anchors->setProjector(project);
@@ -190,7 +191,8 @@ inline ReferenceHud buildReferenceHud(Context& ctx) {
                                  .scaleNear = 26,
                                  .scaleFar = 36,
                                  .minScale = 0.7f};
-        if (i % 3 == 1 && bars < ReferenceHud::kAnchorBars) {
+        // Bars at 1, 4, 6, 9, 12 and 14: 6 of the 16, spread round the ring.
+        if (const std::size_t k = i % 8; (k == 1 || k == 4 || k == 6) && bars < ReferenceHud::kAnchorBars) {
             auto& bar = h.anchors->addAnchored<ValueBar>(anchor);
             bar.layout().preferred = Size{48, 6};
             bar.setRange(0, 100).setValueImmediate(static_cast<float>(30 + 10 * bars));
@@ -200,13 +202,13 @@ inline ReferenceHud buildReferenceHud(Context& ctx) {
             h.hideAnchors[i] = &h.anchors->addAnchored<Label>(anchor, "Enemy " + std::to_string(i + 1));
         }
     }
-    const std::array<Vec3, ReferenceHud::kEdgePlates> far{Vec3{0, 1, -60}, Vec3{60, 1, 0}, Vec3{0, 1, 60},
+    const std::array<Vec3, ReferenceHud::kEdgePlates> edgeAt{Vec3{0, 1, -60}, Vec3{60, 1, 0}, Vec3{0, 1, 60},
                                                          Vec3{-60, 1, 0}};
-    const std::array<const char*, ReferenceHud::kEdgePlates> farNames{"North gate", "East tower", "South camp",
+    const std::array<const char*, ReferenceHud::kEdgePlates> edgeNames{"North gate", "East tower", "South camp",
                                                                       "West bridge"};
     for (std::size_t i = 0; i < ReferenceHud::kEdgePlates; ++i)
         h.edgeAnchors[i] =
-            &h.anchors->addAnchored<Label>({.position = far[i], .offscreen = Offscreen::Edge}, farNames[i]);
+            &h.anchors->addAnchored<Label>({.position = edgeAt[i], .offscreen = Offscreen::Edge}, edgeNames[i]);
 
     // The damage numbers, spawned at the bars.
     h.transients = &h.canvas->add<TransientLayer>();
