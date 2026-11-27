@@ -10,6 +10,7 @@
 
 #include "widgetbox/animation.hpp"
 #include "widgetbox/easing.hpp"
+#include "widgetbox/minimap.hpp"
 #include "widgetbox/transients.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/world_anchor.hpp"
