@@ -6,7 +6,9 @@
 // test_vk_effect_parity.cpp compares the same way. 3d adds the skin scenes, which
 // test_vk_skin_parity.cpp compares (with the reference skin screen of tests/alloc/skin_screen.hpp).
 // 3e adds the game input window (button prompts of every family, a held stick and a pressed touch
-// button), which test_vk_game_input_parity.cpp compares.
+// button), which test_vk_game_input_parity.cpp compares. 3f adds the HUD window (a minimap, a
+// compass, world anchors with an edge indicator and transients), which test_vk_hud_parity.cpp
+// compares.
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -17,6 +19,7 @@
 #include <vector>
 
 #include "game_input_window.hpp"
+#include "hud_window.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/widgetbox.hpp"
 #if defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT
@@ -708,6 +711,20 @@ inline ::wb::test::GameInputWindow buildParityGameInputWindow(Context& ctx, floa
     text::install(ctx);
 #endif
     return ::wb::test::buildGameInputWindow(ctx, scale);
+}
+
+// ---- 3f: the HUD (Task 8) ----
+
+// The HUD window of tests/common/hud_window.hpp at dpi scale `scale` (320 x 200 layout units): a
+// Circle minimap over a checkerboard map with 3 markers (one clamped), a compass with 2 markers,
+// a WorldAnchorLayer with 2 Labels on screen and an Edge Label at the right edge, and a
+// TransientLayer with 3 numbers and 1 text at fixed ages. Installs wb::text on `ctx` when
+// WB_VK_HAS_TEXT. The window is ctx.windows().back().
+inline ::wb::test::HudWindow buildParityHudWindow(Context& ctx, float scale) {
+#if defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT
+    text::install(ctx);
+#endif
+    return ::wb::test::buildHudWindow(ctx, scale);
 }
 
 }  // namespace wb::vulkan::test
