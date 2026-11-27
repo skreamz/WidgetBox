@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -179,11 +180,14 @@ TEST_CASE("a press keeps its release when the ray leaves") {
     CHECK(f.clicks == 1);
     CHECK(f.ok->actions == std::vector{wb::PointerAction::Move, wb::PointerAction::Down, wb::PointerAction::Up});
     CHECK(hovered(*f.ok));  // no Leave came in between
+    const wb::WindowId sid = f.screen->window().id();
     f.screen->pointerMove(std::nullopt);  // one Leave now
+    f.screen->pointerMove(std::nullopt);  // and nothing more
+    CHECK(wb::test::queuedPointers(f.ctx, sid, wb::PointerAction::Leave) == 1);
     f.ctx.update(0);
     CHECK_FALSE(hovered(*f.ok));
-    f.screen->pointerMove(std::nullopt);  // and nothing more
     f.screen->pointerButton(true);  // the position is forgotten
+    CHECK(wb::test::queuedPointers(f.ctx, sid, wb::PointerAction::Down) == 0);
     f.ctx.update(0);
     CHECK(f.ok->actions.size() == 3);
 }
@@ -516,4 +520,128 @@ TEST_CASE("redirectInput ignores a window of another context") {
     wb::Window& wa = a.createWindow({.size{10, 10}});
     b.redirectInput(&wa);
     CHECK(b.inputRedirect() == nullptr);
+}
+
+TEST_CASE("a held direction stays with the main window once the screen leaves") {
+    for (const bool stick : {false, true}) {
+        CAPTURE(stick);
+        wb::Context ctx;
+        wb::Window& main = ctx.createWindow({.size{400, 300}});
+        auto& mainRec = place(main.root().add<wb::Canvas>().add<Recorder>(), 10, 10, 50, 50);
+        wb::WorldScreen s(ctx, {.size{200, 100}});
+        auto& a = place(s.content().add<Recorder>(), 10, 10, 50, 50);
+        auto& b = place(s.content().add<Recorder>(), 10, 60, 50, 90);
+        ctx.update(0);
+        mainRec.focus();
+        s.enterFocus();
+        REQUIRE(a.hasFocus());
+        if (stick) ctx.queueEvent(main.id(), wb::GamepadAxisEvent{wb::GamepadAxis::LeftY, 1.0f});
+        else ctx.queueEvent(main.id(), wb::GamepadEvent{GamepadButton::DPadDown, true});
+        ctx.update(0);
+        CHECK(a.count(GamepadButton::DPadDown, true, false) == 1);
+        CHECK(b.hasFocus());  // the press moved focus inside the screen
+        ctx.queueEvent(main.id(), wb::GamepadEvent{GamepadButton::B, true});
+        ctx.update(0);
+        REQUIRE_FALSE(s.hasFocus());
+        REQUIRE(s.window().focusedWidget() == nullptr);
+        const std::size_t screenPads = a.pads.size() + b.pads.size();
+        ctx.update(0.5);
+        ctx.update(0.1);
+        // The repeats reach the main window; the screen gets nothing and no focus.
+        CHECK(mainRec.count(GamepadButton::DPadDown, true, true) == 2);
+        CHECK(a.pads.size() + b.pads.size() == screenPads);
+        CHECK(s.window().focusedWidget() == nullptr);
+        // The release reaches the main window too.
+        if (stick) ctx.queueEvent(main.id(), wb::GamepadAxisEvent{wb::GamepadAxis::LeftY, 0.0f});
+        else ctx.queueEvent(main.id(), wb::GamepadEvent{GamepadButton::DPadDown, false});
+        ctx.update(0);
+        CHECK(mainRec.count(GamepadButton::DPadDown, false, false) == 1);
+        CHECK(s.window().focusedWidget() == nullptr);
+    }
+}
+
+TEST_CASE("a focused screen with nothing focusable still takes back") {
+    wb::Context ctx;
+    wb::Window& main = ctx.createWindow({.size{400, 300}});
+    auto& mainRec = place(main.root().add<wb::Canvas>().add<Recorder>(), 10, 10, 50, 50);
+    wb::WorldScreen s(ctx, {.size{200, 100}});
+    auto& label = place(s.content().add<wb::Label>("info"), 10, 10, 100, 30);
+    ctx.update(0);
+    mainRec.focus();
+    int backs = 0, leaves = 0;
+    s.backRequested.connect([&] { ++backs; });
+    s.left.connect([&] { ++leaves; });
+    auto back = [&](const wb::Event& e) {
+        ctx.queueEvent(main.id(), e);
+        ctx.update(0);
+    };
+
+    const wb::Event downs[] = {wb::GamepadEvent{GamepadButton::B, true}, wb::KeyEvent{wb::Key::Escape, true},
+                               wb::KeyEvent{wb::Key::Back, true}};
+    int n = 0;
+    for (const wb::Event& down : downs) {
+        CAPTURE(down.index());
+        s.enterFocus();
+        REQUIRE(s.hasFocus());
+        REQUIRE(s.window().focusedWidget() == nullptr);
+        // An open popup closes first.
+        auto& popup = s.window().overlay().add<wb::Popup>();
+        popup.add<wb::Label>("tip");
+        popup.open(label);
+        ctx.update(0);
+        back(down);
+        CHECK_FALSE(popup.isOpen());
+        CHECK(s.hasFocus());
+        CHECK(backs == n);
+        back(down);
+        ++n;
+        CHECK(backs == n);
+        CHECK(leaves == n);
+        CHECK_FALSE(s.hasFocus());
+        popup.remove();
+        ctx.update(0);
+    }
+    CHECK(mainRec.pads.empty());
+    CHECK(mainRec.keys == 0);
+
+    // With backLeaves off only backRequested fires, and other keys are not taken.
+    s.setBackLeaves(false);
+    s.enterFocus();
+    back(wb::GamepadEvent{GamepadButton::B, true});
+    CHECK(backs == 4);
+    CHECK(s.hasFocus());
+    CHECK(leaves == 3);
+}
+
+TEST_CASE("a leave handler that destroys the entering screen is safe") {
+    wb::Context ctx;
+    wb::WorldScreen first(ctx, {.size{100, 100}});
+    auto second = std::make_unique<wb::WorldScreen>(ctx, wb::WorldScreenDesc{.size{100, 100}});
+    place(second->content().add<Recorder>(), 0, 0, 50, 50);
+    ctx.update(0);
+    first.enterFocus();
+    first.left.connect([&] { second.reset(); });
+    second->enterFocus();  // first leaves, and its handler destroys second mid-call
+    CHECK_FALSE(second);
+    CHECK(ctx.inputRedirect() == nullptr);
+    CHECK_FALSE(first.hasFocus());
+    CHECK(ctx.windows().size() == 1);
+}
+
+TEST_CASE("an error while a screen is destroyed reaches the next update") {
+    // The screen's teardown destroys an OS window whose platform destroy throws: the error is
+    // stored by the flush and must reach the host, not vanish in ~WorldScreen.
+    wb::Context ctx;
+    wb::test::FakePlatform p;
+    ctx.setPlatform(&p);
+    wb::Window& os = ctx.createWindow({.detached = true});
+    auto s = std::make_unique<wb::WorldScreen>(ctx, wb::WorldScreenDesc{.size{100, 100}});
+    s->content().destroyed.connect([&] { ctx.destroyWindow(os); });
+    ctx.update(0);
+    p.throwOnDestroy = true;
+    s.reset();
+    CHECK(ctx.windows().empty());
+    CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+    CHECK_NOTHROW(ctx.update(0));
+    ctx.setPlatform(nullptr);
 }

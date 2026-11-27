@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <utility>
 
 #include "widgetbox/context.hpp"
@@ -40,7 +41,7 @@ bool detail::WorldScreenRoot::handleEvent(const Event& e) {
     return true;
 }
 
-WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx) {
+WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx), alive_(std::make_shared<bool>(true)) {
     WindowDesc wd{.title = std::move(d.title), .size = d.size, .dpiScale = d.pixelsPerUnit,
                   .clearBackground = d.clearBackground};
     window_ = &ctx.createWindow(std::move(wd));
@@ -54,7 +55,11 @@ WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx) {
             root_ = nullptr;
             focusHeld_ = false;
         });
-        rootWatch_ = root_->destroyed.connect([this] { root_ = nullptr; });
+        rootWatch_ = root_->destroyed.connect([this] {
+            root_ = nullptr;
+            if (window_) window_->unfocusedKeyTarget_ = nullptr;
+        });
+        window_->unfocusedKeyTarget_ = root_;
         redirectWatch_ = ctx.inputRedirectChanged.connect([this](Window* w) {
             if (focusHeld_ && w != window_) noteLeft();
         });
@@ -67,20 +72,21 @@ WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx) {
 }
 
 WorldScreen::~WorldScreen() {
+    alive_.reset();
     redirectWatch_.disconnect();
     rootWatch_.disconnect();
     windowWatch_.disconnect();
     if (!window_) return;
     if (root_) root_->screen_ = nullptr;
+    window_->unfocusedKeyTarget_ = nullptr;
     // The redirect goes first, so the window's teardown (now or after the running dispatch)
     // sees input routed where it is addressed. Nothing fires: the screen is going.
     if (ctx_->inputRedirect() == window_) ctx_->redirectInput(nullptr);
-    try {
-        ctx_->destroyWindow(*window_);  // deferred while dispatching
-    } catch (...) {
-        // A destructor cannot throw. The window (never a platform one) is gone either way; the
-        // error is a stored deferred-flush error of earlier, unrelated work.
-    }
+    // Inside a dispatch scope the destruction is deferred to the scope's end, whose flush
+    // stores any error (from a destroyed handler, or one already stored) for the next update()
+    // instead of throwing out of this destructor.
+    Context::DispatchGuard guard(*ctx_);
+    ctx_->destroyWindow(*window_);
 }
 
 WorldScreen::Ray* WorldScreen::findRay(std::uint64_t pointerId) {
@@ -165,7 +171,9 @@ void WorldScreen::cancelPointers() {
 
 void WorldScreen::enterFocus() {
     if (!window_) return;
-    ctx_->redirectInput(window_);  // the previous holder leaves
+    const std::weak_ptr<bool> alive = alive_;
+    ctx_->redirectInput(window_);  // the previous holder leaves: its handlers may destroy this
+    if (alive.expired()) return;
     if (!window_ || ctx_->inputRedirect() != window_) return;  // a leave handler took it back
     focusHeld_ = true;
     window_->setFocusVisible(true);
@@ -175,15 +183,19 @@ void WorldScreen::enterFocus() {
 void WorldScreen::leaveFocus() {
     if (!window_) return;
     const bool had = std::exchange(focusHeld_, false);
+    const std::weak_ptr<bool> alive = alive_;
+    // Host slots of inputRedirectChanged and blurred handlers may destroy this screen.
     if (ctx_->inputRedirect() == window_) ctx_->redirectInput(nullptr);
+    if (alive.expired() || !window_) return;
     window_->clearFocus();
-    if (had) left.emit();
+    if (had && !alive.expired()) left.emit();
 }
 
 void WorldScreen::noteLeft() {
     focusHeld_ = false;
-    if (window_) window_->clearFocus();
-    left.emit();
+    const std::weak_ptr<bool> alive = alive_;
+    if (window_) window_->clearFocus();  // blurred handlers may destroy this screen
+    if (!alive.expired()) left.emit();
 }
 
 bool WorldScreen::hasFocus() const { return window_ && ctx_->inputRedirect() == window_; }

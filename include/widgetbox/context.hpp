@@ -288,7 +288,10 @@ private:
         bool primary;           // button 0 was part of the press: the release may be a click
         bool primaryInside = false;  // button 0 was released inside the capturer
     };
-    void routeEvent(const Event& e);
+    // padWindow: the window the event was addressed to. The gamepad state records it as the
+    // pad's window, so an input redirect only overlays routing: when it ends, a held direction
+    // repeats where the host sends the pad's input.
+    void routeEvent(const Event& e, WindowId padWindow);
     // Switches the context's input family for e, before it is dispatched (toLayout: platform
     // units to layout units).
     void noteInputFamily(const Event& e, float toLayout);
@@ -544,6 +547,10 @@ private:
     std::optional<TextInputArea> sentArea_;
     Insets safeInsets_{};
     bool respectSafeArea_ = true;
+    // A WorldScreen's content root: while the window holds the input redirect and nothing in it
+    // is focused, key and gamepad events are dispatched here (after a modal), so back still
+    // reaches the screen. Set and cleared by WorldScreen.
+    Widget* unfocusedKeyTarget_ = nullptr;
     void setFocusVisible(bool v);
 };
 
@@ -668,7 +675,11 @@ public:
     // inputRedirectChanged with the new value (the same value again is a no-op). Destroying the
     // window clears it before the window's teardown (its destroyed handlers see null). The
     // platform's text input (IME, soft keyboard) is not redirected: it follows each window's own
-    // focused widget.
+    // focused widget. The redirect is a routing overlay: each event goes where the redirect is
+    // when it is routed, so a release whose press was routed before a redirect change goes to
+    // the newly addressed window (the built-in navigation and activation act on downs only),
+    // and the gamepad state keeps each pad's held directions with the window its events were
+    // addressed to, so once the redirect ends their repeats and releases go there.
     void redirectInput(Window* w);
     Window* inputRedirect() const { return inputRedirect_; }
     Signal<Window*> inputRedirectChanged;

@@ -474,6 +474,11 @@ void Window::routeKeyboard(const Event& e) {
     // With nothing focused, a modal still hears the keys and buttons (a Dialog's Escape, B).
     if (!focused_ && (std::holds_alternative<KeyEvent>(e) || std::holds_alternative<GamepadEvent>(e)))
         if (Widget* m = modal(); m && !ctx_->removalPending(*m) && dispatch(m, e)) return;
+    // A focused WorldScreen with nothing focused in it: its content root still hears them (back).
+    if (!focused_ && unfocusedKeyTarget_ && ctx_->inputRedirect() == this &&
+        (std::holds_alternative<KeyEvent>(e) || std::holds_alternative<GamepadEvent>(e)) &&
+        !ctx_->removalPending(*unfocusedKeyTarget_) && dispatch(unfocusedKeyTarget_, e))
+        return;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return;
         // The context-menu keys, declined by the focused widget, open its nearest context menu

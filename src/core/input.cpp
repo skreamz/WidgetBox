@@ -50,8 +50,8 @@ struct Context::PadRouter final : detail::GamepadState::Router {
     void route(WindowId window, const GamepadEvent& e) override { ctx.routePadEvent(window, e); }
 };
 
-// A synthesised or repeated event: the pad's window (the one its last event went to), else the
-// first. It is not a real event, so it skips the family check and the held-state notes.
+// A synthesised or repeated event: the pad's window (the one its last event was addressed to),
+// else the first. It is not a real event, so it skips the family check and the held-state notes.
 // An input redirect (redirectInput) takes it wherever the pad's window is.
 void Context::routePadEvent(WindowId window, const GamepadEvent& e) {
     Window* target = inputRedirect_;
@@ -201,7 +201,7 @@ void Context::routeEvents() {
                 // Removals and window destruction requested by handlers apply after each event,
                 // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
-                target->routeEvent(ev);
+                target->routeEvent(ev, (*it)->id());
             }
         } catch (...) {
             eventQueue_.insert(eventQueue_.begin(),
@@ -216,10 +216,10 @@ void Context::routeEvents() {
 
 // Pointer and scroll positions arrive in platform logical units; they are converted to layout
 // units (divided by userScale) before hit-testing and dispatch.
-void Window::routeEvent(const Event& e) {
+void Window::routeEvent(const Event& e, WindowId padWindow) {
     const float toLayout = 1.0f / ctx_->userScale();
     noteInputFamily(e, toLayout);
-    std::visit([this, toLayout](const auto& ev) {
+    std::visit([this, toLayout, padWindow](const auto& ev) {
         using T = std::decay_t<decltype(ev)>;
         if constexpr (std::is_same_v<T, PointerEvent>) {
             PointerEvent scaled = ev;
@@ -239,14 +239,14 @@ void Window::routeEvent(const Event& e) {
             // An axis nobody consumed drives the stick and trigger synthesis.
             // A consumed one counts as centred, so a held direction can release but never press.
             if (!routeGamepadAxis(ev)) {
-                ctx_->gamepadState_->noteAxis(ev, id_);
+                ctx_->gamepadState_->noteAxis(ev, padWindow);
             } else {
                 GamepadAxisEvent centred = ev;
                 centred.value = 0;
-                ctx_->gamepadState_->noteAxis(centred, id_);
+                ctx_->gamepadState_->noteAxis(centred, padWindow);
             }
         } else if constexpr (std::is_same_v<T, GamepadEvent>) {
-            if (ctx_->gamepadState_->noteButton(ev, id_, ctx_->time_)) routeKeyboard(ev);
+            if (ctx_->gamepadState_->noteButton(ev, padWindow, ctx_->time_)) routeKeyboard(ev);
         } else {
             routeKeyboard(ev);  // key, text and gamepad events go to the focused widget
         }

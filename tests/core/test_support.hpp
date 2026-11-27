@@ -47,6 +47,17 @@ struct TestAccess {
     template <class... A>
     static std::size_t compactions(const Signal<A...>& s) { return s.block_->compactions; }
     static bool skipsTab(const Widget& w) { return w.skipsTab(); }
+    // How many queued, not yet routed, pointer events for `window` have action `a`.
+    static int queuedPointers(const Context& c, WindowId window, PointerAction a) {
+        int n = 0;
+        for (const auto& q : c.eventQueue_) {
+            if (q.window != window) continue;
+            const auto* e = std::get_if<Event>(&q.event);
+            const auto* p = e ? std::get_if<PointerEvent>(e) : nullptr;
+            if (p && p->action == a) ++n;
+        }
+        return n;
+    }
     static std::size_t renumbered(const TreeStore& t) { return t.renumbered_; }
     // The rows TreeView's drop lookups have read (dropPlaceAt, refusesDrop).
     static std::size_t dropRowReads(const TreeView& t) { return t.dropRowReads_; }
@@ -73,6 +84,9 @@ inline auto transientAt(const TransientLayer& l, std::size_t i) {
     return TestAccess::transientAt(l, i);
 }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }
+inline int queuedPointers(const Context& c, WindowId window, PointerAction a) {
+    return TestAccess::queuedPointers(c, window, a);
+}
 inline std::size_t ownedWindows(const Context& c) { return TestAccess::ownedWindows(c); }
 inline std::size_t registeredTextures(const Context& c) { return TestAccess::textureCount(c); }
 // Widget::skipsTab (protected).

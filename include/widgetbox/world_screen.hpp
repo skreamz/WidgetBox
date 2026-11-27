@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -66,6 +67,8 @@ private:
 // - A miss (nullopt) while a button of that pointer is down sends nothing: the press keeps its
 //   capture and gets its release later. Otherwise a miss sends one Leave and forgets the
 //   position (another miss sends nothing).
+// - A pointer's type is the one given by the move that started tracking it (a later move
+//   without a held button may change it); pointerButton's `type` is not used.
 // - A button down with no known position is ignored. A button up goes, at the last position,
 //   whenever its down was sent, whether or not the ray still hits.
 // - cancelPointers() sends a Cancel for every held button and a Leave for every pointer with a
@@ -82,9 +85,11 @@ private:
 // setBackLeaves(true) (the default), the screen leaves focus. Without focus back is not taken.
 // `left` fires on every leave: leaveFocus(), a back leave, another redirect taking over
 // (another screen's enterFocus(), or redirectInput by the host), and the window being
-// destroyed. Leaving clears the window's focus; the focus groups' memory keeps the last
-// widget for the next entry. Destroying the WorldScreen clears the redirect first and fires
-// nothing.
+// destroyed. A back input reaches the screen also when nothing in it is focused (a screen of
+// labels only). A held direction stays with the window its input is addressed to: once the
+// screen leaves, its repeats go there. Leaving clears the window's focus; the focus groups'
+// memory keeps the last widget for the next entry. Destroying the WorldScreen clears the
+// redirect first and fires nothing.
 //
 // Change detection: needsRender() is true while Window::contentHash() differs from its value
 // at the last markRendered(), or before the first. An external image's pixels are not in the
@@ -159,6 +164,7 @@ private:
     ScopedConnection redirectWatch_;
     ScopedConnection rootWatch_;
     ScopedConnection windowWatch_;
+    std::shared_ptr<bool> alive_;  // expires with the screen: calls that run user code check it
 };
 
 }  // namespace wb
