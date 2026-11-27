@@ -353,6 +353,8 @@ void WorldAnchorLayer::place(detail::AnchorSlot& s, bool mayToggle) {
     }
     s.setRenderTransform({.translate = translate, .scale{scale, scale}, .rotate = 0, .origin = origin});
     s.setOpacity(alpha);
+    // Faded out it stays shown, but takes no pointer and no focus (runs no user code).
+    s.setInputExcluded(!(alpha > 0.f));
 }
 
 WorldAnchorLayer& WorldAnchorLayer::setEdgeInset(float units) {

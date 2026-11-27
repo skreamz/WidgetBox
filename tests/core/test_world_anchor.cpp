@@ -13,6 +13,7 @@
 #include "widgetbox/hud.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/widgets.hpp"
 #include "widgetbox/world_anchor.hpp"
 
 using doctest::Approx;
@@ -545,4 +546,37 @@ TEST_CASE("re-shown content reappears from the cached projection at the next lay
         CHECK(f.layer.onScreen(leaf));
         checkRect(drawn(leaf), {80, 60, 40, 20});
     }
+}
+
+TEST_CASE("an anchor faded to opacity 0 takes no pointer and no focus") {
+    Fixture f;
+    wb::WorldAnchor a{.position{100, 80, 25}, .pivot{0.5f, 0.5f}};
+    a.fadeNear = 10;
+    a.fadeFar = 20;
+    auto& button = f.layer.addAnchored<wb::Button>(a, "Go");
+    int clicks = 0;
+    button.clicked.connect([&] { ++clicks; });
+    auto click = [&] {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{.action = wb::PointerAction::Down, .pos{100, 80}});
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{.action = wb::PointerAction::Up, .pos{100, 80}});
+        f.ctx.update(0);
+    };
+    f.frame();
+    REQUIRE(shown(button));
+    REQUIRE(button.effectiveOpacity() == 0.f);
+    click();
+    CHECK(clicks == 0);
+    button.focus();
+    CHECK_FALSE(button.hasFocus());
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Tab, true});
+    f.ctx.update(0);
+    CHECK_FALSE(button.hasFocus());
+    // Faded back in, it is a target again.
+    f.layer.setAnchorPosition(button, {100, 80, 15});
+    f.frame();
+    REQUIRE(button.effectiveOpacity() > 0.f);
+    click();
+    CHECK(clicks == 1);
+    button.focus();
+    CHECK(button.hasFocus());
 }

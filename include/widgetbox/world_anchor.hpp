@@ -47,7 +47,9 @@ struct WorldAnchor {
     // Layout units, added after the pivot.
     Vec2 offset{};
     Offscreen offscreen = Offscreen::Hide;
-    // Opacity 1 at <= fadeNear, 0 at >= fadeFar (linear between).
+    // Opacity 1 at <= fadeNear, 0 at >= fadeFar (linear between). Faded to 0 the anchor stays
+    // shown (onScreen() or atEdge()), but takes no pointer hits and is no focus or navigation
+    // target (focus already inside stays) until its opacity rises again.
     float fadeNear = std::numeric_limits<float>::infinity();
     float fadeFar = std::numeric_limits<float>::infinity();
     // Scale 1 at <= scaleNear, minScale at >= scaleFar (linear between).
@@ -121,7 +123,9 @@ protected:
 // Distance fade and scale still apply. The layer draws an arrow (part "arrow") under the slots
 // on the boundary of the clamp rect inflated by edgeInset() / 2, turned to edgeAngle(): by
 // default a filled triangle pointing along +x in the part's background, 12 x 12 units, at the
-// anchor's fade opacity; a part skin replaces the triangle and turns with it.
+// anchor's fade opacity; a part skin replaces the triangle and turns with it. A degenerate
+// layer (smaller than twice the inset, or whose safe rect misses the layer) collapses the clamp
+// rect to a point or a line, so its edge anchors stack there.
 class WorldAnchorLayer : public Widget {
 public:
     static constexpr float kDefaultEdgeInset = 24;

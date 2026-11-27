@@ -813,6 +813,7 @@ private:
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
+    friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
     friend struct detail::FocusNav;      // links itself into rememberedBy_
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
@@ -827,7 +828,7 @@ private:
     // them). Focus already inside stays: the caller moves it first. Turning it on drops the
     // pointer captures held inside (Window::dropCapturesIn: the rest of each gesture is ignored,
     // so a held press never clicks). Re-hit-tests the hover after the next update. Runs no user
-    // code. (ScreenStack's exiting screen.)
+    // code. (ScreenStack's exiting screen; a WorldAnchorLayer slot faded to opacity 0.)
     void setInputExcluded(bool on);
     // Whether something of this widget is drawn: in a window, with this widget and every
     // ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
