@@ -67,6 +67,7 @@ Size Window::layoutSize() const {
 
 Rect Window::safeRect() const {
     const Size l = layoutSize();
+    if (worldSurface_) return {0, 0, l.w, l.h};  // a WorldScreen: a surface, not a display
     const float us = ctx_->userScale();
     const ScalePreset& p = ctx_->scalePreset();
     const float ox = p.overscan * l.w;
@@ -298,7 +299,15 @@ void Context::redirectInput(Window* w) {
     if (w && std::find(windowPtrs_.begin(), windowPtrs_.end(), w) == windowPtrs_.end()) return;
     if (w == inputRedirect_) return;
     inputRedirect_ = w;
-    inputRedirectChanged.emit(w);
+    // A throwing slot cannot leave the redirect half-announced, nor escape a WorldScreen's
+    // destructor: the error is stored and rethrown here outside a dispatch, otherwise by the
+    // next update() (as destroyWindowNow does).
+    try {
+        inputRedirectChanged.emit(w);
+    } catch (...) {
+        deferError(std::current_exception());
+    }
+    rethrowDeferred();
 }
 
 void Context::destroyWindow(Window& w) {

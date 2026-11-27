@@ -11,6 +11,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 #include "widgetbox/world_screen.hpp"
@@ -611,6 +612,15 @@ TEST_CASE("a focused screen with nothing focusable still takes back") {
     CHECK(backs == 4);
     CHECK(s.hasFocus());
     CHECK(leaves == 3);
+    back(wb::GamepadEvent{GamepadButton::DPadDown, true});
+    back(wb::GamepadEvent{GamepadButton::DPadDown, false});
+    back(wb::KeyEvent{wb::Key::Tab, true});
+    CHECK(backs == 4);
+    CHECK(s.hasFocus());
+    CHECK(s.window().focusedWidget() == nullptr);
+    CHECK(mainRec.pads.empty());
+    CHECK(mainRec.keys == 0);
+    CHECK(mainRec.hasFocus());
 }
 
 TEST_CASE("a leave handler that destroys the entering screen is safe") {
@@ -644,4 +654,92 @@ TEST_CASE("an error while a screen is destroyed reaches the next update") {
     CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
     CHECK_NOTHROW(ctx.update(0));
     ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a world screen ignores the preset's safe area, overscan and margin") {
+    for (const bool tv : {false, true}) {
+        CAPTURE(tv);
+        wb::Context ctx;
+        ctx.setScalePreset(tv ? wb::presets::tv() : wb::presets::phone());
+        wb::Window& main = ctx.createWindow({.size{320, 200}});
+        main.setSafeInsets({4, 4, 4, 4});
+        wb::WorldScreen s(ctx, {.size{320, 200}});
+        s.window().setSafeInsets({4, 4, 4, 4});
+        ctx.update(0);
+        const float us = ctx.userScale();
+        const wb::Rect full{0, 0, 320 / us, 200 / us};
+        // userScale keeps applying: the layout is size / userScale.
+        CHECK(s.window().layoutSize() == wb::Size{320 / us, 200 / us});
+        CHECK(s.window().contentRect() == full);
+        CHECK(s.window().safeRect() == full);
+        CHECK(s.content().bounds() == full);
+        CHECK_FALSE(s.window().respectSafeArea());
+        // An ordinary window under the same preset is unchanged.
+        CHECK(main.contentRect() == main.safeRect());
+        CHECK(main.contentRect() != full);
+        CHECK(main.root().bounds() == main.contentRect());
+        // The pixels follow size * pixelsPerUnit, not userScale.
+        CHECK(s.pixelSize() == wb::Size{640, 400});
+    }
+}
+
+TEST_CASE("pixelSize follows a resize and a dpi change") {
+    wb::Context ctx;
+    wb::WorldScreen s(ctx, {.size{200, 100}, .pixelsPerUnit = 2});
+    CHECK(s.pixelSize() == wb::Size{400, 200});
+    s.window().resize({300, 150});
+    CHECK(s.pixelSize() == wb::Size{600, 300});
+    s.window().setDpiScale(1.5f);
+    CHECK(s.pixelSize() == wb::Size{450, 225});
+}
+
+TEST_CASE("invalidateRender forces needsRender until markRendered") {
+    Fixture f;
+    (void)f.ctx.paintWindow(f.screen->window());
+    f.screen->markRendered();
+    REQUIRE_FALSE(f.screen->needsRender());
+    f.screen->invalidateRender();  // e.g. a texture it draws was updated in place
+    CHECK(f.screen->needsRender());
+    (void)f.ctx.paintWindow(f.screen->window());
+    CHECK(f.screen->needsRender());
+    f.screen->markRendered();
+    CHECK_FALSE(f.screen->needsRender());
+}
+
+TEST_CASE("a throwing redirect slot while a screen is destroyed reaches the next update") {
+    wb::Context ctx;
+    auto s = std::make_unique<wb::WorldScreen>(ctx, wb::WorldScreenDesc{.size{100, 100}});
+    ctx.update(0);
+    s->enterFocus();
+    REQUIRE(s->hasFocus());
+    ctx.inputRedirectChanged.connect([](wb::Window* w) {
+        if (!w) throw std::runtime_error("slot");
+    });
+    s.reset();  // must not terminate
+    CHECK(ctx.inputRedirect() == nullptr);
+    CHECK(ctx.windows().empty());
+    CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+    CHECK_NOTHROW(ctx.update(0));
+}
+
+TEST_CASE("a throwing redirect slot in enterFocus leaves the screen focused") {
+    wb::Context ctx;
+    wb::WorldScreen a(ctx, {.size{100, 100}});
+    wb::WorldScreen b(ctx, {.size{100, 100}});
+    ctx.update(0);
+    int leaves = 0;
+    a.left.connect([&] { ++leaves; });
+    {
+        wb::ScopedConnection c = ctx.inputRedirectChanged.connect([](wb::Window* w) {
+            if (w) throw std::runtime_error("slot");
+        });
+        CHECK_THROWS_AS(a.enterFocus(), std::runtime_error);
+    }
+    // The redirect is set and the screen knows it holds it: its leave is heard.
+    CHECK(a.hasFocus());
+    b.enterFocus();
+    CHECK(leaves == 1);
+    CHECK_FALSE(a.hasFocus());
+    CHECK(b.hasFocus());
+    b.leaveFocus();
 }

@@ -89,12 +89,27 @@ private:
 // labels only). A held direction stays with the window its input is addressed to: once the
 // screen leaves, its repeats go there. Leaving clears the window's focus; the focus groups'
 // memory keeps the last widget for the next entry. Destroying the WorldScreen clears the
-// redirect first and fires nothing.
+// redirect first: the screen's `left` does not fire, but Context::inputRedirectChanged(nullptr)
+// does; an exception from one of its slots is stored and rethrown by the next update(), never
+// out of the destructor. A slot that throws while enterFocus() redirects leaves the redirect
+// set and the screen focused (hasFocus(), and `left` fires when it leaves), and the exception
+// propagates (inside a dispatch, the next update() rethrows it). The redirect is unconditional:
+// a modal opened in the main window while a screen has focus gets no keys or pad input until
+// leaveFocus(), so leave focus before opening one.
+//
+// Scale. The window is a surface in the world, not a display: its safeRect() and
+// contentRect() are the whole window, whatever its safe insets and the scale preset's
+// overscan and safeMargin (respectSafeArea() is false). The Context's userScale and the
+// preset's minTargetSize still apply (they are the player's accessibility settings): the
+// content lays out in size / userScale, and pixelSize() stays size * pixelsPerUnit, so a
+// larger userScale draws bigger content into the same texture.
 //
 // Change detection: needsRender() is true while Window::contentHash() differs from its value
-// at the last markRendered(), or before the first. An external image's pixels are not in the
-// hash (re-render yourself when they change), and a time-driven effect (a shader, a deform, a
-// moving shine, a blinking caret) changes it on every frame it is drawn.
+// at the last markRendered(), before the first, and after invalidateRender(). Texture pixels
+// are not in the hash: an external image's new content, or a texture updated in place by
+// Context::updateTexture (same id and uv), leaves it unchanged, so call invalidateRender()
+// when one the screen draws changes. A time-driven effect (a shader, a deform, a moving shine,
+// a blinking caret) changes it on every frame it is drawn.
 //
 // Lifetime: the screen owns its window, destroyed with it (Context::destroyWindow, deferred
 // while dispatching, so a handler inside the screen may destroy it). Destroy the screen before
@@ -112,8 +127,10 @@ public:
     Window& window() { return *window_; }
     // Add the screen's widgets here.
     Widget& content() { return *root_; }
-    // The texture size to render into: round(size * pixelsPerUnit) per axis.
-    Size pixelSize() const { return pixelSize_; }
+    // The texture size to render into: round(window().size() * window().dpiScale()) per axis,
+    // computed on each call, so it follows window().resize() and setDpiScale(). userScale does
+    // not change it. {0, 0} once the window is gone.
+    Size pixelSize() const;
 
     void pointerMove(std::optional<Vec2> uv, std::uint64_t pointerId = 0, PointerType type = PointerType::Mouse);
     void pointerButton(bool down, int button = 0, std::uint64_t pointerId = 0, PointerType type = PointerType::Mouse);
@@ -133,6 +150,9 @@ public:
 
     bool needsRender() const;
     void markRendered();
+    // Makes needsRender() true until the next markRendered(): for a change the hash cannot see
+    // (a texture it draws updated in place, an external image's new frame).
+    void invalidateRender();
 
 private:
     friend class detail::WorldScreenRoot;
@@ -155,7 +175,6 @@ private:
     Window* window_;
     detail::WorldScreenRoot* root_;
     WindowId id_{};
-    Size pixelSize_{};
     std::array<Ray, kMaxPointers> rays_{};
     bool backLeaves_ = true;
     bool focusHeld_ = false;  // this screen held the redirect (for `left`)

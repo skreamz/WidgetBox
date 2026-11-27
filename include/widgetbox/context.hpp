@@ -101,7 +101,7 @@ public:
     Rect contentRect() const;
     // {0, 0, layoutSize()} with each edge inset by max(the platform safe inset / userScale,
     // scalePreset().overscan * the layout width or height) + the preset's safeMargin, whether
-    // or not respectSafeArea().
+    // or not respectSafeArea(). A WorldScreen's window has none of these: {0, 0, layoutSize()}.
     Rect safeRect() const;
     // A no-op when the cleaned size is unchanged.
     void resize(Size logical);
@@ -121,8 +121,11 @@ public:
     // contentHash. 0 before the first paint. Computed on the first call after each paint
     // (cached against paintCount()); it allocates nothing. Equal drawing gives an equal hash,
     // so a host may skip re-rendering an offscreen window (WorldScreen::needsRender). Caveats:
-    // an external texture's pixels are not in it, and a time-driven effect (a shader, a deform,
-    // a moving shine, a blinking caret) changes it on every frame it is drawn.
+    // texture pixels are not in it (only the id and uv are), so an external texture's new
+    // content, or an ordinary texture updated in place by Context::updateTexture under the same
+    // id and uv, leaves it unchanged (WorldScreen::invalidateRender); and a time-driven effect
+    // (a shader, a deform, a moving shine, a blinking caret) changes it on every frame it is
+    // drawn.
     std::uint64_t contentHash() const;
     Context& context() { return *ctx_; }
     // True for a detached window that has no OS window of its own (no platform, or one without
@@ -547,6 +550,10 @@ private:
     std::optional<TextInputArea> sentArea_;
     Insets safeInsets_{};
     bool respectSafeArea_ = true;
+    // A WorldScreen's window (set by WorldScreen): a surface in the world, not a display, so
+    // safeRect() and contentRect() are {0, 0, layoutSize()} whatever the safe insets and the
+    // scale preset's overscan and safeMargin.
+    bool worldSurface_ = false;
     // A WorldScreen's content root: while the window holds the input redirect and nothing in it
     // is focused, key and gamepad events are dispatched here (after a modal), so back still
     // reaches the screen. Set and cleared by WorldScreen.
@@ -680,6 +687,11 @@ public:
     // the newly addressed window (the built-in navigation and activation act on downs only),
     // and the gamepad state keeps each pad's held directions with the window its events were
     // addressed to, so once the redirect ends their repeats and releases go there.
+    // The redirect is unconditional: a modal opened in another window (the main window) while
+    // it is set gets none of the keyboard, text or gamepad input until it is cleared (for a
+    // WorldScreen, leaveFocus() before opening the modal). A slot of inputRedirectChanged that
+    // throws does not undo the change: the error is stored and rethrown before redirectInput
+    // returns, or, inside a dispatch, by the next update() (like a deferred-flush error).
     void redirectInput(Window* w);
     Window* inputRedirect() const { return inputRedirect_; }
     Signal<Window*> inputRedirectChanged;

@@ -46,6 +46,9 @@ WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx), alive_(s
                   .clearBackground = d.clearBackground};
     window_ = &ctx.createWindow(std::move(wd));
     id_ = window_->id();
+    // A surface in the world, not a display: no safe insets, overscan or safeMargin.
+    window_->worldSurface_ = true;
+    window_->setRespectSafeArea(false);
     try {
         root_ = &window_->root().add<detail::WorldScreenRoot>(this);
         // The window torn down without the screen (Context::destroyWindow, ~Context): the
@@ -67,8 +70,12 @@ WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx), alive_(s
         ctx.destroyWindow(*window_);
         throw;
     }
+}
+
+Size WorldScreen::pixelSize() const {
+    if (!window_) return {};
     const float s = window_->dpiScale();  // the window's cleaned value
-    pixelSize_ = {std::round(window_->size().w * s), std::round(window_->size().h * s)};
+    return {std::round(window_->size().w * s), std::round(window_->size().h * s)};
 }
 
 WorldScreen::~WorldScreen() {
@@ -79,13 +86,14 @@ WorldScreen::~WorldScreen() {
     if (!window_) return;
     if (root_) root_->screen_ = nullptr;
     window_->unfocusedKeyTarget_ = nullptr;
-    // The redirect goes first, so the window's teardown (now or after the running dispatch)
-    // sees input routed where it is addressed. Nothing fires: the screen is going.
-    if (ctx_->inputRedirect() == window_) ctx_->redirectInput(nullptr);
-    // Inside a dispatch scope the destruction is deferred to the scope's end, whose flush
-    // stores any error (from a destroyed handler, or one already stored) for the next update()
-    // instead of throwing out of this destructor.
+    // Inside a dispatch scope a throwing redirect slot's error is stored (redirectInput), and the
+    // window's destruction is deferred to the scope's end, whose flush stores any error (from a
+    // destroyed handler, or one already stored): both reach the next update() instead of
+    // throwing out of this destructor.
     Context::DispatchGuard guard(*ctx_);
+    // The redirect goes first, so the window's teardown (after this scope) sees input routed
+    // where it is addressed. inputRedirectChanged(nullptr) fires; this screen's `left` does not.
+    if (ctx_->inputRedirect() == window_) ctx_->redirectInput(nullptr);
     ctx_->destroyWindow(*window_);
 }
 
@@ -172,7 +180,13 @@ void WorldScreen::cancelPointers() {
 void WorldScreen::enterFocus() {
     if (!window_) return;
     const std::weak_ptr<bool> alive = alive_;
-    ctx_->redirectInput(window_);  // the previous holder leaves: its handlers may destroy this
+    try {
+        ctx_->redirectInput(window_);  // the previous holder leaves: its handlers may destroy this
+    } catch (...) {
+        // A throwing slot: the redirect stands, so the screen holds it and will hear it leave.
+        if (!alive.expired() && window_ && ctx_->inputRedirect() == window_) focusHeld_ = true;
+        throw;
+    }
     if (alive.expired()) return;
     if (!window_ || ctx_->inputRedirect() != window_) return;  // a leave handler took it back
     focusHeld_ = true;
@@ -204,6 +218,8 @@ bool WorldScreen::needsRender() const {
     if (!window_) return false;
     return !rendered_ || window_->contentHash() != renderedHash_;
 }
+
+void WorldScreen::invalidateRender() { rendered_ = false; }
 
 void WorldScreen::markRendered() {
     if (!window_) return;
