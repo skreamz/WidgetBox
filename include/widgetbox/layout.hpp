@@ -65,9 +65,18 @@ private:
 class Canvas : public Widget {
 public:
     Canvas() { setHitTestVisible(false); }
+    // With it on, children are placed by their anchors and offsets against this canvas's
+    // bounds intersected with window()->safeRect(), not its whole bounds: a HUD whose window
+    // does not respect the safe area keeps corner widgets clear of notches and overscan.
+    // Default off.
+    Canvas& setSafeArea(bool on);
+    bool safeArea() const { return safeArea_; }
     Size measure(Size available) override;
     void arrange(Rect r) override;
     std::string_view typeName() const override { return "Canvas"; }
+
+private:
+    bool safeArea_ = false;
 };
 
 }  // namespace wb

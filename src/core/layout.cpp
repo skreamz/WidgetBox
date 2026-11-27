@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "layout_detail.hpp"
+#include "widgetbox/context.hpp"
 
 namespace wb {
 
@@ -344,11 +345,30 @@ Size Canvas::measure(Size available) {
     return {w, h};
 }
 
+Canvas& Canvas::setSafeArea(bool on) {
+    if (on == safeArea_) return *this;
+    safeArea_ = on;
+    invalidateLayout();
+    return *this;
+}
+
 void Canvas::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
+    Rect area = r;
+    if (safeArea_ && window()) {
+        // The safe rect is in window layout units; the children are placed in this frame.
+        const Rect safe = window()->safeRect();
+        const auto tl = mapFromWindow({safe.x, safe.y});
+        const auto br = mapFromWindow({safe.x + safe.w, safe.y + safe.h});
+        if (tl && br) {
+            const Rect s = cleanRect({tl->x, tl->y, br->x - tl->x, br->y - tl->y});
+            const Rect cut = r.intersect(s);
+            area = cut.w > 0.f && cut.h > 0.f ? cut : Rect{r.x, r.y, 0.f, 0.f};
+        }
+    }
     for (auto& c : children())
-        if (c->visible()) detail::arrangeCanvasChild(*c, r);
+        if (c->visible()) detail::arrangeCanvasChild(*c, area);
 }
 
 namespace detail {

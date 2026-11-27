@@ -14,6 +14,11 @@ struct Vec2 {
     friend constexpr bool operator==(Vec2, Vec2) = default;
 };
 
+struct Vec3 {
+    float x = 0, y = 0, z = 0;
+    friend bool operator==(const Vec3&, const Vec3&) = default;
+};
+
 struct Size {
     float w{}, h{};
     friend constexpr bool operator==(Size, Size) = default;

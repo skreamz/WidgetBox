@@ -28,6 +28,8 @@ std::size_t hostPropertyEntries(const Widget& w);
 // How many instance slots the animator has inspected while finding a widget's instances
 // (teardown, theme restarts, stopAll), process-wide (animator.cpp).
 std::uint64_t animatorSlotVisits();
+// How many measure() calls Widget::measureCached misses have made, process-wide (widget.cpp).
+std::uint64_t measureCalls();
 }  // namespace detail
 struct TestAccess {
     static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
@@ -61,6 +63,7 @@ namespace test {
 inline std::uint64_t transformInversions() { return ::wb::detail::transformInversions(); }
 inline std::size_t hostPropertyCount(const Widget& w) { return ::wb::detail::hostPropertyEntries(w); }
 inline std::uint64_t animatorSlotVisits() { return ::wb::detail::animatorSlotVisits(); }
+inline std::uint64_t measureCalls() { return ::wb::detail::measureCalls(); }
 // Reaches Widget's private state setter via `friend struct TestAccess`.
 inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
 inline void clearRedraw(Context& c) { TestAccess::clearRedraw(c); }

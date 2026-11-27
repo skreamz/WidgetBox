@@ -1,6 +1,7 @@
 #include "widgetbox/widget.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -976,6 +977,13 @@ namespace {
 float keyOf(float v) { return std::isnan(v) ? std::numeric_limits<float>::infinity() : v; }
 }  // namespace
 
+namespace detail {
+namespace {
+std::atomic<std::uint64_t> measureCallCount{0};
+}  // namespace
+std::uint64_t measureCalls() { return measureCallCount.load(std::memory_order_relaxed); }
+}  // namespace detail
+
 Size Widget::measureCached(Size available) {
     const Size key{keyOf(available.w), keyOf(available.h)};
     syncLayoutEpoch();
@@ -992,6 +1000,7 @@ Size Widget::measureCached(Size available) {
         }
         return e.result;
     }
+    detail::measureCallCount.fetch_add(1, std::memory_order_relaxed);
     Size result = measure(key);
     // The preset's minimum target: every focusable widget, on both axes.
     if (const Context* ctx = context(); ctx && ctx->scalePreset().minTargetSize > 0 && focusable()) {

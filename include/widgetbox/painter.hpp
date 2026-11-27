@@ -97,6 +97,13 @@ public:
     // `uv` is used as given (no inset). `filter` selects the sampler (DrawCmd::filter).
     void image(TextureId tex, Rect dst, Rect uv, Color tint = {255, 255, 255, 255},
                TextureFilter filter = TextureFilter::Linear);
+    // Draws the convex polygon `points` (layout units, under the current transform, either
+    // winding) with `uvs` (one per point) in `tex`, tinted, as a fan with the same one-pixel
+    // anti-aliased fringe as the painter's filled shapes (a fringe vertex takes its edge
+    // vertex's uv and alpha 0). Mismatched sizes, fewer than 3 or more than 256 points, a
+    // non-finite point and TextureId::Invalid draw nothing. Does not allocate in steady state.
+    void imagePolygon(TextureId tex, std::span<const Vec2> points, std::span<const Vec2> uvs,
+                      Color tint = {255, 255, 255, 255});
     // Nine cells: the corners measure d.slicePx / d.density layout units on dst (shrunk
     // proportionally if dst is smaller than the borders; slices larger than the region are
     // scaled down to fit it). Grid lines snap to whole pixels, so each border may differ from its

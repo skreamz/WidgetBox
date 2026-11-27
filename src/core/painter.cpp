@@ -11,9 +11,12 @@
 #include <vector>
 
 #include "animation_detail.hpp"
+#include "fnv.hpp"
 #include "widgetbox/font.hpp"
 
 namespace wb {
+
+using detail::Fnv;
 
 namespace {
 
@@ -464,6 +467,45 @@ void Painter::image(TextureId tex, Rect dst, Rect uv, Color tint, TextureFilter 
     }
 }
 
+void Painter::imagePolygon(TextureId tex, std::span<const Vec2> points, std::span<const Vec2> uvs, Color tint) {
+    const std::size_t n = points.size();
+    if (degenerate_ || tex == TextureId::Invalid || n < 3 || n > 256 || uvs.size() != n) return;
+    auto& px = scratch_->outline;
+    px.clear();
+    float area = 0.f;
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec2 p = points[i] * scale_;
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(uvs[i].x) || !std::isfinite(uvs[i].y)) return;
+        px.push_back(p);
+    }
+    float minX = px[0].x, maxX = minX, minY = px[0].y, maxY = minY;
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec2 a = px[i], b = px[(i + 1) % n];
+        area += a.x * b.y - b.x * a.y;
+        minX = std::min(minX, a.x);
+        maxX = std::max(maxX, a.x);
+        minY = std::min(minY, a.y);
+        maxY = std::max(maxY, a.y);
+    }
+    if (!(std::fabs(area) > 1e-6f)) return;  // a line or a point (or overflow)
+    // outwardNormals expects a clockwise (y-down) outline; the other winding flips them.
+    outwardNormals(px, scratch_->edges, scratch_->normals);
+    const float side = area > 0.f ? 1.f : -1.f;
+    const float inset = std::min(kFringe, std::min(maxX - minX, maxY - minY) * 0.5f);
+    const std::uint32_t solid = tint.packABGR(), clear = transparent(solid);
+    ensureCmd(tex, Effect::Textured);
+    const std::uint32_t base = static_cast<std::uint32_t>(list_->vertices.size());
+    for (std::size_t i = 0; i < n; ++i) addVertex(px[i] - scratch_->normals[i] * (inset * side), uvs[i], solid);
+    for (std::size_t i = 0; i < n; ++i) addVertex(px[i] + scratch_->normals[i] * (kFringe * side), uvs[i], clear);
+    const std::uint32_t cnt = static_cast<std::uint32_t>(n);
+    for (std::uint32_t i = 1; i + 1 < cnt; ++i) addTri(base, base + i, base + i + 1);
+    for (std::uint32_t i = 0; i < cnt; ++i) {
+        const std::uint32_t j = (i + 1) % cnt;
+        addTri(base + i, base + j, base + cnt + j);
+        addTri(base + i, base + cnt + j, base + cnt + i);
+    }
+}
+
 void Painter::nineSlice(TextureId tex, Rect dst, Insets s, Size ts, Color tint) {
     nineSlice(dst, NineSliceDraw{tex, ts, {0.f, 0.f, ts.w, ts.h}, s, 1.f, tint});
 }
@@ -639,30 +681,6 @@ std::uint32_t whiteTimes(float opacity) {
     const auto a = static_cast<std::uint32_t>(std::lround(255.f * std::clamp(opacity, 0.f, 1.f)));
     return 0x00FFFFFFu | (a << 24);
 }
-
-// 64-bit FNV-1a, fed field by field (never padding bytes).
-struct Fnv {
-    std::uint64_t h = 14695981039346656037ull;
-    void byte(std::uint8_t b) {
-        h ^= b;
-        h *= 1099511628211ull;
-    }
-    void u32(std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) byte(static_cast<std::uint8_t>(v >> (8 * i)));
-    }
-    void u64(std::uint64_t v) {
-        u32(static_cast<std::uint32_t>(v));
-        u32(static_cast<std::uint32_t>(v >> 32));
-    }
-    void f32(float v) { u32(std::bit_cast<std::uint32_t>(v == 0.f ? 0.f : v)); }
-    void rect(Rect r) {
-        f32(r.x);
-        f32(r.y);
-        f32(r.w);
-        f32(r.h);
-    }
-    void color(Color c) { u32(c.packABGR()); }
-};
 
 // Whether a composite's look changes with time on its own.
 bool timeDriven(const LayerFx& fx) {

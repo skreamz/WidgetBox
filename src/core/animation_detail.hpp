@@ -412,6 +412,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
 std::optional<Affine2> invertCounted(const Affine2& m);
 // How many inversions invertCounted has run, process-wide (tests read differences).
 std::uint64_t transformInversions();
+// How many measure() calls Widget::measureCached misses have made, process-wide (widget.cpp).
+std::uint64_t measureCalls();
 // How many host property entries w's visual block holds, removed ones included (tests).
 std::size_t hostPropertyEntries(const Widget& w);
 // How many instance slots the animator has inspected while finding a widget's instances

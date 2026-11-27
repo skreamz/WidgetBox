@@ -1,0 +1,169 @@
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+#include "convex.hpp"
+#include "test_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/draw.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/widget.hpp"
+#include "widgetbox/widgets.hpp"
+#include "widgetbox/world_anchor.hpp"
+
+using doctest::Approx;
+
+namespace {
+
+constexpr auto kTex = static_cast<wb::TextureId>(7);
+
+std::vector<wb::Vec2> squareAt(float x, float y, float s) { return {{x, y}, {x + s, y}, {x + s, y + s}, {x, y + s}}; }
+
+// Whether `got` is `want` up to rotation of the start.
+bool sameRing(const std::vector<wb::Vec2>& got, const std::vector<wb::Vec2>& want) {
+    if (got.size() != want.size()) return false;
+    for (std::size_t s = 0; s < got.size(); ++s) {
+        bool ok = true;
+        for (std::size_t i = 0; i < got.size() && ok; ++i) {
+            const wb::Vec2 a = got[(s + i) % got.size()], b = want[i];
+            ok = std::fabs(a.x - b.x) < 1e-4f && std::fabs(a.y - b.y) < 1e-4f;
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("imagePolygon of a square draws its texture with uvs at the corners") {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, {0, 0, 100, 100});
+    const auto pts = squareAt(5, 5, 10);
+    const std::vector<wb::Vec2> uvs{{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    p.imagePolygon(kTex, pts, uvs);
+    REQUIRE(dl.commands.size() == 1);
+    CHECK(dl.commands[0].texture == kTex);
+    CHECK(dl.commands[0].effect == wb::Effect::Textured);
+    REQUIRE(dl.vertices.size() == 8);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(dl.vertices[i].uv.x == Approx(uvs[i].x));
+        CHECK(dl.vertices[i].uv.y == Approx(uvs[i].y));
+        CHECK((dl.vertices[i].color >> 24) == 255);
+        // The fringe vertex takes its edge vertex's uv and alpha 0.
+        CHECK(dl.vertices[i + 4].uv.x == Approx(uvs[i].x));
+        CHECK(dl.vertices[i + 4].uv.y == Approx(uvs[i].y));
+        CHECK((dl.vertices[i + 4].color >> 24) == 0);
+    }
+}
+
+TEST_CASE("imagePolygon rejects bad input") {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, {0, 0, 1000, 1000});
+    const auto pts = squareAt(5, 5, 10);
+    const std::vector<wb::Vec2> uvs{{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    const std::vector<wb::Vec2> three{{0, 0}, {1, 0}, {1, 1}};
+    p.imagePolygon(kTex, pts, three);  // mismatched
+    CHECK(dl.vertices.empty());
+    p.imagePolygon(kTex, std::span<const wb::Vec2>(pts).first(2), std::span<const wb::Vec2>(uvs).first(2));
+    CHECK(dl.vertices.empty());
+    std::vector<wb::Vec2> big(257), bigUv(257);
+    for (std::size_t i = 0; i < big.size(); ++i) {
+        const float a = static_cast<float>(i) * 6.2831853f / 257.f;
+        big[i] = {500 + 100 * std::cos(a), 500 + 100 * std::sin(a)};
+    }
+    p.imagePolygon(kTex, big, bigUv);
+    CHECK(dl.vertices.empty());
+    auto nan = pts;
+    nan[2].x = std::numeric_limits<float>::quiet_NaN();
+    p.imagePolygon(kTex, nan, uvs);
+    CHECK(dl.vertices.empty());
+    p.imagePolygon(wb::TextureId::Invalid, pts, uvs);
+    CHECK(dl.vertices.empty());
+    p.imagePolygon(kTex, pts, uvs);  // control: the same input, valid
+    CHECK(dl.vertices.size() == 8);
+}
+
+TEST_CASE("clipConvex of overlapping squares is their intersection") {
+    std::vector<wb::Vec2> out;
+    wb::detail::clipConvex(squareAt(0, 0, 10), squareAt(5, 5, 10), out);
+    CHECK(sameRing(out, squareAt(5, 5, 5)));
+    wb::detail::clipConvex(squareAt(0, 0, 10), squareAt(20, 20, 5), out);
+    CHECK(out.empty());
+    wb::detail::clipConvex(squareAt(2, 2, 3), squareAt(0, 0, 10), out);
+    CHECK(sameRing(out, squareAt(2, 2, 3)));
+    // The clip's winding does not matter.
+    auto rev = squareAt(5, 5, 10);
+    std::reverse(rev.begin(), rev.end());
+    wb::detail::clipConvex(squareAt(0, 0, 10), rev, out);
+    CHECK(sameRing(out, squareAt(5, 5, 5)));
+}
+
+TEST_CASE("clipConvex keeps capacity") {
+    std::vector<wb::Vec2> out;
+    wb::detail::clipConvex(squareAt(0, 0, 10), squareAt(5, 5, 10), out);
+    const std::size_t cap = out.capacity();
+    const wb::Vec2* data = out.data();
+    wb::detail::clipConvex(squareAt(0, 0, 10), squareAt(5, 5, 10), out);
+    CHECK(out.capacity() == cap);
+    CHECK(out.data() == data);
+    wb::detail::clipConvex(squareAt(0, 0, 10), squareAt(50, 5, 10), out);
+    CHECK(out.empty());
+    CHECK(out.capacity() == cap);
+}
+
+TEST_CASE("measureCalls counts measure misses only") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& leaf = win.root().add<wb::test::CountingLeaf>();
+    const std::uint64_t before = wb::test::measureCalls();
+    leaf.measureCached({100, 100});
+    CHECK(wb::test::measureCalls() == before + 1);
+    leaf.measureCached({100, 100});
+    CHECK(wb::test::measureCalls() == before + 1);
+    leaf.measureCached({120, 100});
+    CHECK(wb::test::measureCalls() == before + 2);
+}
+
+TEST_CASE("a safe-area canvas anchors inside the safe rect") {
+    auto run = [](bool safe) {
+        wb::Context ctx;
+        auto& win = ctx.createWindow({.size = {400, 300}});
+        win.setRespectSafeArea(false);
+        win.setSafeInsets({40, 0, 0, 30});
+        auto& canvas = win.root().add<wb::Canvas>();
+        CHECK(canvas.safeArea() == false);
+        canvas.setSafeArea(safe);
+        CHECK(canvas.safeArea() == safe);
+        canvas.layout().anchors = {0, 0, 1, 1};
+        auto& child = canvas.add<wb::test::CountingLeaf>();
+        child.layout().anchors = {1, 1, 1, 1};
+        child.layout().offsets = {-50, -20, 0, 0};
+        ctx.update(0);
+        return child.bounds();
+    };
+    const wb::Rect on = run(true), off = run(false);
+    CHECK(on.x == Approx(350));
+    CHECK(on.y == Approx(250));
+    CHECK(on.w == Approx(50));
+    CHECK(on.h == Approx(20));
+    CHECK(off.x == Approx(350));
+    CHECK(off.y == Approx(280));
+    CHECK(off.w == Approx(50));
+    CHECK(off.h == Approx(20));
+}
+
+TEST_CASE("layer content hashes are unchanged by the Fnv move") {
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, {0, 0, 200, 200});
+    p.beginLayer(wb::Effects{.isolate = true}, {20, 20, 80, 60}, 1);
+    p.fillRoundedRect({20, 20, 80, 60}, 8, {200, 120, 40, 255});
+    p.image(kTex, {30, 30, 20, 20}, {0, 0, 1, 1}, {255, 255, 255, 200});
+    p.endLayer();
+    REQUIRE(dl.layers.size() == 1);
+    CHECK(dl.layers[0].contentHash == 14419934923071910937ull);
+}
