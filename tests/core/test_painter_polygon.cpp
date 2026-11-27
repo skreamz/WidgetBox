@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -101,6 +102,49 @@ TEST_CASE("clipConvex of overlapping squares is their intersection") {
     std::reverse(rev.begin(), rev.end());
     wb::detail::clipConvex(squareAt(0, 0, 10), rev, out);
     CHECK(sameRing(out, squareAt(5, 5, 5)));
+}
+
+TEST_CASE("clipConvex of touching shapes, a triangle clip and bad clips") {
+    std::vector<wb::Vec2> out;
+    wb::detail::clipConvex(squareAt(0, 0, 10), squareAt(10, 0, 10), out);  // share an edge
+    CHECK(out.empty());
+    wb::detail::clipConvex(squareAt(0, 0, 10), squareAt(10, 10, 5), out);  // share a corner
+    CHECK(out.empty());
+    const std::vector<wb::Vec2> tri{{0, 0}, {10, 0}, {0, 10}};
+    wb::detail::clipConvex(squareAt(0, 0, 10), tri, out);
+    CHECK(sameRing(out, tri));
+    const std::vector<wb::Vec2> line{{0, 0}, {5, 5}, {10, 10}};
+    wb::detail::clipConvex(squareAt(0, 0, 10), line, out);
+    CHECK(out.empty());
+    auto nan = squareAt(5, 5, 10);
+    nan[1].y = std::numeric_limits<float>::quiet_NaN();
+    wb::detail::clipConvex(squareAt(0, 0, 10), nan, out);
+    CHECK(out.empty());
+}
+
+TEST_CASE("imagePolygon fringes lie outside in both windings and collinear points draw nothing") {
+    const std::vector<wb::Vec2> uvs{{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    auto ccw = squareAt(5, 5, 10);
+    std::reverse(ccw.begin(), ccw.end());
+    auto ccwUv = uvs;
+    std::reverse(ccwUv.begin(), ccwUv.end());
+    for (int rev = 0; rev < 2; ++rev) {
+        wb::DrawList dl;
+        wb::Painter p(dl, 1, {0, 0, 100, 100});
+        p.imagePolygon(kTex, rev ? ccw : squareAt(5, 5, 10), rev ? ccwUv : uvs);
+        REQUIRE(dl.vertices.size() == 8);
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto dist = [](wb::Vec2 v) { return std::hypot(v.x - 10.f, v.y - 10.f); };
+            CHECK(dist(dl.vertices[i + 4].pos) > dist(dl.vertices[i].pos));
+            CHECK(dist(dl.vertices[i].pos) < std::hypot(5.f, 5.f));  // inset
+            CHECK(dist(dl.vertices[i + 4].pos) > std::hypot(5.f, 5.f));
+        }
+    }
+    wb::DrawList dl;
+    wb::Painter p(dl, 1, {0, 0, 100, 100});
+    const std::vector<wb::Vec2> line{{0, 0}, {5, 5}, {10, 10}}, luv{{0, 0}, {0, 0}, {1, 1}};
+    p.imagePolygon(kTex, line, luv);
+    CHECK(dl.vertices.empty());
 }
 
 TEST_CASE("clipConvex keeps capacity") {
