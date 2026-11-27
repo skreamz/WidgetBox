@@ -500,6 +500,15 @@ void addRules(Theme& t) {
     t.rule({"Minimap", "rect"}, {.radius = k.radiusMd});
     t.rule({"Minimap", "", 0, "player"}, {.background = p.primary});
     t.rule({"Minimap", "", 0, "marker"}, {.background = p.warning});
+    // HUD (3f): the compass strip (minimap.hpp): a translucent surface; its ticks, labels,
+    // marker dots and centre mark.
+    Color compassBg = p.surface;
+    compassBg.a = 0xCC;  // 80%
+    t.rule({"Compass"}, {.background = compassBg, .padding = Insets{8, 4, 8, 4}});
+    t.rule({"Compass", "", 0, "tick"}, {.foreground = p.textMuted});
+    t.rule({"Compass", "", 0, "label"}, {.foreground = p.text, .fontSize = 11.f});
+    t.rule({"Compass", "", 0, "centre"}, {.foreground = p.primary});
+    t.rule({"Compass", "", 0, "marker"}, {.background = p.warning});
     // Code (widgetbox::code, 2f): the syntax classes' colours (TextSpan.<class>, the custom
     // syntax-* tokens in the theme files), and the embedded JetBrains Mono for code TextEdits
     // (tag "code") and code-only hover cards.
