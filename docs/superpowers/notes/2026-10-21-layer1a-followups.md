@@ -674,3 +674,32 @@ Open (3e):
 - A neighbour that is an ancestor of the focused widget acts as a silent block; nested remembering groups ("outermost with memory wins") are untested and unspecified. → follow-up
 - `ScreenStack` Fade and Slide reset the screens' transform and opacity (undocumented in the header); the Theme-transition ghost path and pointer capture inside an exiting screen are untested. → follow-up
 - Review minors deferred during execution (the full list is in the local SDD progress log for the final review). The MSVC, MinGW, macOS and iOS CI jobs run only after the stage merge is pushed. → open (first push)
+
+## From Layer 3f
+
+Done (plan `docs/superpowers/plans/2026-11-27-layer3f-hud-world-ui.md`; guide `docs/guides/hud.md`): `Vec3`, `Painter::imagePolygon` with its clipped fan and the shared `Fnv`, `Canvas::setSafeArea` and `detail::measureCalls` (Task 1); `WorldAnchorLayer` and its projection callback (Task 2); edge indicators and their built-in rule (Task 3); `TransientLayer` (Task 4); `Minimap` and its markers (Task 5); `Compass` (Task 6); `WorldScreen`, `Window::contentHash()` and `Context::redirectInput` (Task 7); renderer parity, crispness and world-screen tests on both renderers (Task 8); the reference HUD budget, the bench and the mobile probes (Task 9); the World tab of `hud_demo`, the theme mirror and the guide (Task 10).
+
+Rulings in force (3f):
+- The arrow of `WorldAnchorLayer` is a fixed 12-unit triangle; there is no min-size style property (a shared theme change outside 3f), and a part skin replaces it. The guide does not claim a min-size rule.
+- The plan's theme tokens `$foreground` and `$muted` are `$text` and `$text-muted`.
+- A Rect-shaped minimap takes the tag `rect` and the rule `Minimap.rect { radius: $radius-md }`; the circle's built-in radius is 999.
+- A compass major tick under a drawn label is capped at `min(0.7 h, h - label height)`: the spec's 70 % ticks, an 11-point label and a 28-unit height conflict.
+- The reference-HUD allocation case warms up a full 360-frame orbit plus 30 frames: the 316 first-shape allocations of the first 30 frames are bounded text-cache growth, which the constraints count as growth.
+- The desktop smoke prints `WB_SMOKE minimap ok (headless, drawn)`; Android requires the pixel form.
+- `hud_demo`'s terminal is a host-drawn plate texture, not the screen's own window: `wb::App` owns its renderer, so the demo forwards clicks as uv but does not render the screen's window into a texture (`examples/embedded` and the GPU tests show that path).
+- Commit trailers say Claude Opus 5.5 (the user's rule overrides the harness).
+
+Spec §8 disposition (reference HUD, 1 ms CPU budget): counted work and the allocation tests run on desktop; `widgetbox_hud_bench` reports time and never asserts it. Local, default job: mean 75.4 us over 600 frames (p99 93.9, max 121.7). CI: pending the next CI run. The allocation tests are skipped under TSan, as in 3b and 3c.
+
+Open (3f):
+- Text input and IME for world screens: the input redirect carries keys and gamepad events, but the platform's text input (IME, soft keyboard) follows each window's own focused widget. → follow-up
+- Circular masks for live widget subtrees without a texture (a minimap of live UI needs the render-to-texture path). → follow-up
+- Occlusion of anchors by scene depth is the host's job through `nullopt`. → non-goal
+- `Minimap.rect` uses a shared tag, so a user tag set after `setShape` drops the square look and a user `rect` tag is wiped by Circle; a pseudo-state would be cleaner. → follow-up
+- Minimap markers with `clampToEdge = false` can poke past the shape; `Compass::setMarkerBearing` stores non-finite bearings (skipped at paint). → follow-up
+- Edge anchors: with an inset of 0 half the arrow is outside the bounds; a layer smaller than twice the inset stacks edge anchors at the centre (undocumented in the header); NaN in Edge mode has no test of its own; an exit ghost stays at its pre-hide position while the target moves (intended). → follow-up
+- A hidden `TransientLayer` resumes only on its next paint, so a culled layer stays frozen (documented). Transient scale, opacity and draw order are not checked in paint output. → follow-up
+- `inputRedirectChanged` is emitted outside a `DispatchGuard`; `flushDeferred`'s `removeNow` is not in a try and a throwing destroyed handler in `~DispatchGuard` terminates (pre-existing). → follow-up
+- Test nits: a comment in `test_world_screen.cpp` claims "other keys are not taken" untested; the Vulkan crispness test uses `std::getenv` (precedent in the vk tests). → follow-up
+- `WB_REQUIRE_GPU=1` on the local NVIDIA driver fails 35 pre-existing Presenter and lifecycle cases (headless present), unrelated to 3f; RADV and lavapipe are the GPU gate. → open
+- Review minors deferred during execution (the full list is in the local SDD progress log for the final review). The MSVC, MinGW, macOS and iOS CI jobs run only after the stage merge is pushed. → open (first push)

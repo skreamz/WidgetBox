@@ -582,6 +582,31 @@ WidgetBox is now usable with a gamepad, a D-pad and a touch screen as well as a 
 
 The `widgetbox_game_menu` example (`examples/game_menu`) is a game menu with a screen stack, tabs, prompts and a touch layer, run with a keyboard, a pad or a touch screen.
 
+### Layer 3f: HUD and world UI
+
+WidgetBox can now place UI on 3D points and in the 3D world. The [HUD and world UI guide](docs/guides/hud.md) covers it all; the library knows nothing of your camera or scene, you give it a projection callback and, for world screens, a texture and a ray hit.
+
+- **`WorldAnchorLayer`** (`<widgetbox/hud.hpp>`): `addAnchored<Label>({.position = p, .fadeNear = 20, .fadeFar = 40}, "Goblin")` follows a 3D point through your `WorldProjector`, with pivot, offset, distance fade and scale, and `Offscreen::Edge` indicators (an arrow at the layer's edge, correct for targets behind the camera). Call `reproject()` each frame; moving anchors never relayout.
+- **`TransientLayer`**: damage numbers, short texts and icons that rise, pop and fade, from a fixed pool painted from cached glyph runs, in layout or world coordinates.
+- **`Minimap`**: a round or rectangular view of a host map texture, rotating with the heading, with markers and a player arrow. **`Compass`**: a heading strip with ticks, labels and markers. `Painter::imagePolygon` draws the clipped map.
+- **`WorldScreen`** (`<widgetbox/world_screen.hpp>`): a window the host renders into a texture and draws on a surface in the world. The host feeds ray hits as uv (`pointerMove`, `pointerButton`, `scroll`); `enterFocus()` redirects keyboard and gamepad input to it, `needsRender()` skips re-rendering an unchanged screen.
+- **Allocation-free in a steady frame**: reprojecting anchors, transient spawns, minimap and compass paint, world-screen pointer input and `contentHash()`. The reference HUD (1280 x 720, 20 anchors, a minimap, a compass and about 100 live numbers) takes 75 us a frame on the CPU in the local benchmark, against a 1 ms budget.
+
+```cpp
+layer.setProjector([&](wb::Vec3 p) { return camera.project(p); });   // -> optional<Projection>
+auto& name = layer.addAnchored<wb::Label>({.position = enemy.pos, .offscreen = wb::Offscreen::Edge}, "Goblin");
+numbers.spawnNumber(enemy.pos, 42);                                  // floats up from the enemy
+```
+
+The World tab of the `widgetbox_hud_demo` example shows it all: six targets under an orbiting camera with named anchors and two edge indicators, Space for damage numbers, a minimap, a compass and a terminal `WorldScreen` clicked through uv. `example_hud_demo_smoke` also checks the world (`hud-world-ready`).
+
+Release notes (source changes for code written against Layer 3e):
+
+- `Window::contentHash()` is new: a 64-bit hash of the last painted draw data (0 before the first paint), cached per paint.
+- `Context::redirectInput(Window*)`, `inputRedirect()` and the `inputRedirectChanged` signal are new: while a redirect is set, keyboard, text-input events and gamepad events go to that window instead of the one the platform addressed (pointer events are unchanged, and the platform's own text input still follows each window's focus). Nothing changes until something sets it (a focused `WorldScreen`).
+- `Canvas::setSafeArea(bool)` is new (default off); `Vec3` joined `<widgetbox/geometry.hpp>`; `Painter::imagePolygon` is new.
+- New built-in theme rules for `WorldAnchorLayer::arrow`, `TransientLayer`, `Minimap` (with the tag `rect`), and `Compass`, mirrored in `examples/theme_switcher/themes/widgets.wbtheme`. A theme that restyles those types by name sees them; others see no change.
+
 ## Theming
 
 Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:

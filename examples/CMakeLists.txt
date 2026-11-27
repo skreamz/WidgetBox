@@ -75,8 +75,11 @@ if(WIDGETBOX_BUILD_TESTS)
   # test. A font diagnostic names the font file, not the .wbtheme, so this does not catch it.
   set_tests_properties(example_theme_switcher_smoke PROPERTIES
     FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
+  # hud-ready (the HUD animated) then hud-world-ready (the World tab: 6 anchors, a live damage
+  # number, a plate click that reached the terminal screen) on the next line.
   set_tests_properties(example_hud_demo_smoke PROPERTIES
-    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
+    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):"
+    PASS_REGULAR_EXPRESSION "hud-ready[^\n]*\n[^\n]*hud-world-ready")
   # The editor shell's Script panel with the fake language server (tests/tools/fake_lsp_main.cpp):
   # a server squiggle, its completion, Restart Language Server, and a clean shutdown at close.
   if(TARGET widgetbox_fake_lsp)

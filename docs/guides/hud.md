@@ -1,0 +1,167 @@
+# HUD and world UI
+
+Layer 3f adds what a game HUD needs on top of 3a's animation: widgets that follow 3D points, floating damage numbers, a minimap and a compass, and windows that live in the 3D world. WidgetBox stays backend-agnostic and knows nothing of your camera, scene or engine: you give it a projection callback and, for world screens, a texture and a ray hit. The runnable `widgetbox_hud_demo` example (`examples/hud_demo`, the World tab) uses most of it.
+
+Everything here is opt-in. Existing windows lay out and paint as before. A world screen redirects input only after `enterFocus()`.
+
+Headers: `<widgetbox/hud.hpp>` has the world anchor layer, the transient layer, the minimap and the compass; `<widgetbox/world_screen.hpp>` (also in `<widgetbox/widgetbox.hpp>`) has `WorldScreen`.
+
+## 1. The projection recipe
+
+A `WorldProjector` turns a `wb::Vec3` into a `wb::Projection`, or `nullopt` when the point cannot be projected (the anchored widget then hides):
+
+```cpp
+struct Projection {
+    Vec2 viewport;        // a fraction of the WidgetBox window: (0, 0) top-left, (1, 1) bottom-right
+    bool behind = false;  // the point is behind the camera (clip.w <= 0)
+    float distance = 0;   // from the camera, in your world units; used for fade, scale, maxDistance
+};
+```
+
+From clip coordinates (your view-projection times the point):
+
+```cpp
+wb::WorldProjector projector = [&](wb::Vec3 p) -> std::optional<wb::Projection> {
+    const Vec4 clip = viewProj * Vec4{p.x, p.y, p.z, 1};
+    if (!std::isfinite(clip.w) || clip.w == 0) return std::nullopt;
+    const float w = std::fabs(clip.w);                 // |w|: a point behind keeps its side
+    return wb::Projection{{clip.x / w * 0.5f + 0.5f, 0.5f - clip.y / w * 0.5f},
+                          clip.w <= 0, distanceFromCamera(p)};
+};
+```
+
+Dividing by `|w|` keeps left as left for points behind the camera, so an edge indicator for a target behind you points to the correct side. `viewport` is a fraction of the **window**, not of the layer: if the 3D view fills only part of the window, map your fraction into the window's. (The demo does: it maps its view rect into window fractions.) The same projector type serves `WorldAnchorLayer` and `TransientLayer`.
+
+## 2. Anchors: pivot, offset, fade and scale
+
+```cpp
+auto& layer = hudRoot.add<wb::WorldAnchorLayer>();   // fills its parent like a stretched child
+layer.setProjector(projector);
+auto& name = layer.addAnchored<wb::Label>({.position = enemy.pos, .pivot{0.5f, 1.0f},
+                                           .offset{0, -4}, .fadeNear = 20, .fadeFar = 40,
+                                           .scaleNear = 15, .scaleFar = 40, .minScale = 0.6f,
+                                           .maxDistance = 60}, "Goblin");
+```
+
+`addAnchored<T>(anchor, args...)` creates a `T` in an internal slot and returns it. Anchors are plain data (`WorldAnchor`):
+
+- **Pivot** is the point of the widget placed on the target, as fractions of its size: `{0.5, 1}` (the default) puts the bottom centre on the point, `{0.5, 0.5}` centres it. **Offset** is added after, in layout units.
+- **Fade**: opacity is 1 at distance `<= fadeNear` and 0 at `>= fadeFar`, linear between. **Scale**: 1 at `<= scaleNear`, `minScale` at `>= scaleFar`. A pair whose near is not below its far, or that is not finite, is off (the default, infinity). **maxDistance**: beyond it the anchor hides.
+- The anchor hides when there is no projection, any field is NaN, the anchored widget itself is hidden, or (in `Offscreen::Hide`, the default) the point is behind the camera or outside the layer.
+
+Each frame, after moving your camera and targets, call `layer.reproject()` (and `setAnchorPosition(widget, pos)` to move one: the hot path, no allocation). Nothing calls it for you, so a paused game keeps tracking and an idle editor costs nothing. The slot is placed by render transform and opacity only, so moving, fading and scaling anchors never relayout. A window resize re-places every anchor from its cached projection at the next layout, without calling the projector.
+
+The projector is user code: it may throw (anchors not yet projected keep their placement and the exception propagates), remove the anchored widget or the layer, or add an anchor (placed at the next `reproject()`). Removing or destroying the anchored widget removes its slot.
+
+## 3. Edge indicators and the behind rule
+
+Set `.offscreen = wb::Offscreen::Edge` and an anchor whose target is outside the layer, or behind the camera, stays at the layer's edge pointing toward the target, instead of hiding. The layer draws an arrow (part `"arrow"`) on the boundary, turned toward the target; `layer.atEdge(w)`, `onScreen(w)` and `edgeAngle(w)` (degrees, 0 = right, clockwise) tell you the state.
+
+- The clamp rect is the layer's bounds intersected with `Window::safeRect()`, inset by `setEdgeInset()` (default 24), so an indicator stays clear of notches and the layer's edge.
+- **The behind rule**: a point behind the camera turns around, so its ray points down (keeping its side) and it is never drawn mid-screen. Huge coordinates clamp to the edge; NaN and `nullopt` hide the anchor, in Edge mode too.
+- The anchored widget sits at the edge with its centre there (pivot and offset are ignored), shifted to lie fully inside. Distance fade and scale still apply.
+- The arrow is a filled triangle, 12 x 12 units (`WorldAnchorLayer::kArrowSize`), in the part's background (built-in `$primary`). There is no min-size style property: the size is fixed. A part skin (`WorldAnchorLayer::arrow { skin: ... }`) replaces the triangle and turns with it.
+
+Limits: with the inset at 0, half the arrow sits outside the bounds; a layer smaller than twice the inset stacks its edge anchors at the centre.
+
+## 4. Transients: damage numbers, short texts, icons
+
+`TransientLayer` is a fixed pool of short-lived elements (default capacity 256, `setCapacity` clamps to [1, 4096]) painted from cached glyph runs: one widget holds them all, and spawning, ticking and expiring call no `measure()` and allocate nothing once every glyph has been shaped.
+
+```cpp
+auto& numbers = hudRoot.add<wb::TransientLayer>();
+numbers.setProjector(projector);
+const auto crit = numbers.addKind({.seconds = 1.1f, .velocity{0, -60}, .spread = 25,
+                                   .color{255, 90, 70, 255}, .plusSign = false});
+numbers.spawnNumber(enemy.pos, 42, crit);        // a world point: follows the target
+numbers.spawnNumber(wb::Vec2{100, 80}, 7);       // a point in the layer's frame
+numbers.spawnText(enemy.pos, "Miss");
+```
+
+A `TransientKind` gives life, velocity, gravity, a random x spread, a pop (scale easing from `popScale` to 1), the fraction of life where fading starts, a colour (alpha 0: the style foreground) and a font scale. Kinds are sanitised when added.
+
+- **Capacity**: spawning into a full pool replaces the oldest entry, with no allocation. Text lives in an inline buffer of 23 bytes (`kMaxText`), cut at a UTF-8 boundary.
+- **Dropped spawns** return false: a non-finite position, empty text, an unknown kind, no projector or window, a `nullopt`, NaN or behind projection.
+- A world entry follows its target at each `layer.reproject()`; while behind or unprojected it is skipped but keeps ageing.
+- **Time** is animation time (`dt * timeScale`): time scale 0 freezes entries, a dt spike expires them instead of flinging them. A hidden layer neither ticks nor paints and resumes where it was at its next paint. Transients are never hit-tested.
+
+## 5. Minimap and compass
+
+**Minimap**: a round (default) or rectangular view of a host map texture around a point of the world plane, with markers and a player arrow.
+
+```cpp
+auto& map = hud.add<wb::Minimap>();
+map.setMap(mapTexture, {-500, -500, 1000, 1000})   // uv 0..1 spans these world bounds
+   .setView(player.xy, player.headingDegrees)
+   .setRange(120);                                  // world units from the centre to the nearest edge
+const wb::MarkerId boss = map.addMarker({.world = boss.xy, .size{10, 10}});
+map.moveMarker(boss, boss.xy);                      // every frame: a repaint, no layout
+```
+
+- **Conventions**: x is right and y is down (south) on the map image; heading 0 is north (-y) and turns clockwise. With `setRotateWithHeading(true)` (the default) the map turns so the heading points up and the player arrow points up; without it north stays up and the arrow turns.
+- Invalid values (a range not finite or not positive, a NaN heading or centre) are ignored and the last good value stays. With no map only the background and markers draw.
+- A marker without an icon is a dot in part `"marker"`; with `icon` it is drawn tinted, rotated by its `heading`. `clampToEdge` (default true) keeps a marker that left the shape on its boundary; without it a marker outside is not drawn. A marker at exactly the centre sits under the player arrow.
+- `setShape(MinimapShape::Rect)` gives the widget the tag `"rect"` (when it has no tag), so the built-in rule `Minimap.rect` swaps the circle's radius for `$radius-md`. A widget with a tag of its own keeps it and its theme picks the look.
+- The map is drawn with `Painter::imagePolygon` (a convex polygon with uv, anti-aliased like the other shapes), so it stays exact under any rotation. A huge map stays in float range.
+
+**Compass**: a horizontal heading strip.
+
+```cpp
+auto& compass = hud.add<wb::Compass>();
+compass.setHeading(player.headingDegrees).setFieldOfView(180);
+compass.addMarker({.bearing = wb::Compass::bearing(player.xy, quest.xy)});
+```
+
+- Bearings are degrees clockwise from north. A bearing is drawn at `centre + wrap180(bearing - heading) / fieldOfView * width`, so labels move continuously across north, and with a 360 field of view each label shows once. `Compass::bearing(from, to)` computes a bearing between two world points.
+- Ticks (part `"tick"`, every `tickStep` degrees, 15 by default) and the eight labels N to NW (`setLabels` replaces them; part `"label"`). A labelled major tick is capped under its label so it never runs into the glyphs.
+- Markers are icons or 6-unit dots (part `"marker"`); `clampToEdge` pins one that left the field of view to its nearest end. Part `"centre"` draws the centre line.
+
+Both widgets repaint on any change without relayout, and paint allocates nothing once their scratch has grown (adding markers may allocate).
+
+### A widget view as the map
+
+The minimap only draws textures, so a map that is itself UI (a strategic view, a radar made of widgets) goes through a window: render a `Window` (a `WorldScreen`, say) into a host texture, register it as an external texture, and pass its id to `setMap`. Re-render when `needsRender()` says so (section 6), and the minimap follows. The circle crops the square UI.
+
+## 6. World screens
+
+A `WorldScreen` is a window you render into a texture and draw on a surface in your 3D world: a terminal, a cockpit display, a menu on a wall. The library does not know the world: you cast the ray, turn a hit into uv on the screen, and feed it in.
+
+```cpp
+wb::WorldScreen terminal(ctx, {.size{320, 200}, .pixelsPerUnit = 2, .title = "terminal"});
+terminal.content().add<wb::Button>("Open door");   // content() is a Canvas: place by anchors/offsets
+```
+
+The screen owns an ordinary window of the context, `size` logical units at `dpiScale` = `pixelsPerUnit`, so its texture is `pixelSize()` pixels. Destroy the screen before its Context.
+
+**Host order, each frame**: (1) `ctx.update(dt)`; (2) `ctx.prepareFrame()` (it paints every window) or `ctx.paintWindow(screen.window())`; (3) for each screen with `needsRender()`, render its window into the screen's texture (SDL3: `Renderer::setTarget(window.id(), RenderTarget{texture, ...})`; Vulkan: `renderToImage`), then `markRendered()`; (4) `ctx.render()`. The screen's texture must be drawn by your scene after step 3. See `tests/sdl3/gpu/test_gpu_world_screen.cpp` and `tests/vulkan/gpu/test_vk_world_screen.cpp`.
+
+**Ray input**: `pointerMove(uv)`, `pointerButton(down, button)`, `scroll(delta)`, with `uv` in `Projection::viewport`'s convention over the screen. Each call queues an event at `uv * window().size()`, routed at the next `update()`.
+
+- A move inside [0, 1] sends a Move; a miss (`nullopt`, or uv outside [0, 1]) sends one `Leave`. While a button is held a finite uv is passed through, so a drag can run off the screen's edge; a miss while a button is down sends nothing and the press still gets its release, at the last position.
+- Up to 4 pointers at once (give each a pointer id); `cancelPointers()` when the ray source goes away sends a Cancel for each held button and a Leave for each position. `scroll()` goes at the mouse's last position. Pointer input allocates nothing.
+
+**Focus and back**: `enterFocus()` redirects the context's keyboard, text and gamepad input to the screen (`Context::redirectInput`), shows the focus ring and focuses the content; the last `enterFocus()` wins and the other screen's `hasFocus()` becomes false. While it has focus, a back input (gamepad B, Escape, Back; not a repeat) is taken: an open popup inside closes first; otherwise `backRequested` fires and, with `setBackLeaves(true)` (the default), the screen leaves focus (`left` fires on every leave). `Context::redirectInput(Window*)` is the general mechanism; it routes events, not the platform's text input (see the limits below). Destroying a focused screen clears the redirect and input returns to the window you address.
+
+**`needsRender()`** is true while `Window::contentHash()` differs from its value at the last `markRendered()` (or before the first). The hash covers the whole draw data and costs one pass with no allocation. Caveats: an external texture's pixels are not in it (re-render yourself when they change), and a time-driven effect (a shader, a deform, a moving shine, a blinking caret) changes it every frame it is drawn, so a focused text field with a blinking caret re-renders each blink.
+
+**External-texture caveats**: the texture you render into is yours: create it with colour-target and sampler usage on the renderer's device, register it (`registerExternal`), re-create and re-bind it after a device reset, and keep it alive until the frames that sample it have finished. A screen created before the main window renders first within `Context::render`.
+
+## 7. Performance
+
+The budget is the spec's reference HUD (1280 x 720): 2 `ValueBar`s and a `Counter`, a circle minimap with 12 markers (4 moving each frame), a compass with 6 markers, a `WorldAnchorLayer` with 20 anchors (14 name plates, 4 of them edge indicators, 6 small bars), a transient layer spawning 2 numbers a frame (about 100 live), and touch controls, under an orbiting camera. The budget is **1 ms per frame** for the host's work plus update, prepare and render on the CPU.
+
+Measured with `widgetbox_hud_bench` (600 frames after warm-up, on a renderer that keeps nothing): local mean 75.4 us (p99 93.9, max 121.7). Time is reported, never asserted in a test; tests count work instead.
+
+What allocates, and when:
+
+- **Nothing per steady-state frame** (30 warm-up frames, then 120 measured): `reproject()` of an unchanged anchor set, transient spawns and expiry within capacity, minimap and compass paint and marker moves, world-screen pointer input, `contentHash()`, and the reference HUD as a whole. The first shaping of each new string or glyph size (the text cache) is growth: a HUD whose numbers pass through new sizes allocates until each is cached, so warm up in your own measurements for an orbit or a few seconds.
+- **Growth allocates**: adding anchors, kinds or markers; `setCapacity`; creating widgets.
+- A `reproject()` call hides and shows an anchor only when its on-screen state changes, which re-arranges only the anchor layer; a stable cluster costs no layout. Keep fast-moving anchors from toggling on and off each frame.
+- Prefer `setAnchorPosition` and `moveMarker` over `setAnchor` and `setMarker` in a loop.
+
+## 8. Limits and follow-ups
+
+- Text input and IME for world screens are not routed: the redirect carries keys and gamepad events, but the platform's text input (IME, the soft keyboard) follows each window's own focused widget, so text typed into a world screen's TextField needs host support.
+- A live widget subtree has no circular mask without a texture: crop a minimap's map by texture, or use the minimap's circle shape.
+- Occlusion of anchors by scene depth is the host's job: return `nullopt` from the projector for an occluded point.
+- The reference-HUD bench numbers on CI are pending the next CI run.
