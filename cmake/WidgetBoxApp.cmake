@@ -145,8 +145,6 @@ function(wb_add_app target)
   if(DEFINED _wb_ASSETS)
     get_filename_component(_wb_ASSETS "${_wb_ASSETS}" ABSOLUTE)
     _wb_app_check_assets("${target}" "${_wb_ASSETS}")
-    file(GLOB_RECURSE _wb_asset_files LIST_DIRECTORIES false RELATIVE "${_wb_ASSETS}"
-      CONFIGURE_DEPENDS "${_wb_ASSETS}/*")
   endif()
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
   _wb_app_plist_template(_wb_plist)
@@ -162,10 +160,20 @@ function(wb_add_app target)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_executable(${target} MACOSX_BUNDLE ${_wb_SOURCES})
     # Each asset keeps its relative directory inside the bundle's Resources.
+    set(_wb_asset_files "")
+    if(DEFINED _wb_ASSETS)
+      file(GLOB_RECURSE _wb_asset_files LIST_DIRECTORIES false RELATIVE "${_wb_ASSETS}"
+        CONFIGURE_DEPENDS "${_wb_ASSETS}/*")
+    endif()
     foreach(_wb_rel IN LISTS _wb_asset_files)
       get_filename_component(_wb_rel_dir "${_wb_rel}" DIRECTORY)
+      # No trailing slash: a top-level asset's location is exactly "Resources".
+      set(_wb_location Resources)
+      if(NOT _wb_rel_dir STREQUAL "")
+        string(APPEND _wb_location "/${_wb_rel_dir}")
+      endif()
       set_source_files_properties("${_wb_ASSETS}/${_wb_rel}" PROPERTIES
-        MACOSX_PACKAGE_LOCATION "Resources/${_wb_rel_dir}")
+        MACOSX_PACKAGE_LOCATION "${_wb_location}")
       target_sources(${target} PRIVATE "${_wb_ASSETS}/${_wb_rel}")
     endforeach()
     set_target_properties(${target} PROPERTIES
