@@ -10,7 +10,7 @@ endif()
 # The game example's GPU-free core (camera math, the deterministic world, scene geometry, the fake
 # lobby), with its own doctest targets. Desktop only for now (the return above).
 add_library(widgetbox_game_ui_core STATIC
-  game_ui/core/math.cpp game_ui/core/world.cpp game_ui/core/scene.cpp game_ui/core/lobby.cpp)
+  game_ui/core/math.cpp game_ui/core/world.cpp game_ui/core/scene.cpp game_ui/core/lobby.cpp game_ui/core/textures.cpp)
 target_include_directories(widgetbox_game_ui_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/game_ui")
 target_link_libraries(widgetbox_game_ui_core PUBLIC widgetbox::core)
 wb_set_warnings(widgetbox_game_ui_core)
