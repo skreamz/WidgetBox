@@ -1,10 +1,13 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "core/lobby.hpp"
+#include "core/screens/inventory_screen.hpp"
 #include "core/screens/settings_screen.hpp"
 #include "core/textures.hpp"
 #include "core/world.hpp"
@@ -21,6 +24,7 @@ class LobbyScreen;
 class LoadingScreen;
 class HudScreen;
 class PauseMenu;
+class ChatPanel;
 
 enum class ScreenId { MainMenu, Lobby, Settings, Loading, Hud, Pause, Inventory };
 
@@ -37,8 +41,19 @@ struct GameUiOptions {
 //   Main -> Lobby -> Join -> Loading -> HUD
 //   HUD -> Start or Escape -> Pause -> Resume (pops), Settings (pushes), Quit to menu
 //   (popTo(main) and world.reset()).   Main -> Quit sets finished().
+//   HUD or Pause -> Back (View) or I -> Inventory (B pops).
 //
-// The world is ticked only while gameInputActive().
+// Input ownership: the game reads input only while gameInputActive(): the HUD is the top screen,
+// the chat is closed and the terminal does not have the focus. Then the HUD is the main window's
+// modal (so nothing is focused and the D-pad moves no invisible focus) and its key handler holds
+// WASD, Space, the left mouse button and the sticks; these commands are bound to the HUD
+// (CommandRegistry::bindButton and bindKey):
+//   Start or Escape   pause          Back or I     inventory     (from the HUD, chat open or not)
+//   Y or T            chat           RT or A       fire          (only while gameInputActive())
+//   X or E            the terminal, within HudScreen::kTerminalReach (only while gameInputActive())
+// Otherwise the UI navigates as usual. The world is ticked while the HUD is the top screen (with
+// no input while the chat is open or the terminal is focused); the chat's bots post every
+// kBotSeconds of that time.
 class GameUi {
 public:
     GameUi(wb::Context& ctx, wb::Window& main, GameWorld& world, const GameUiOptions& opts);
@@ -47,12 +62,21 @@ public:
     GameUi& operator=(const GameUi&) = delete;
 
     // dt is clamped to GameWorld::kMaxDt (a resume after the app was in the background cannot
-    // jump the clock). Ticks the loading bar, and the world while gameInputActive().
+    // jump the clock). Ticks the loading bar; while the HUD is the top screen, builds the input
+    // (empty unless gameInputActive()), ticks the world, syncs the HUD and runs the chat's fade
+    // and bots.
     void update(float dt);
     ScreenId top() const;
-    // The game reads input only while the HUD is the top screen.
+    // The game reads input only while the HUD is the top screen, the chat is closed and the
+    // terminal is not focused.
     bool gameInputActive() const;
-    wb::Window* terminalWindow() { return nullptr; }  // Task 8
+    // The terminal's window while the HUD exists (the host renders it onto the terminal quad).
+    wb::Window* terminalWindow();
+    // The host's ray input on the terminal: `uv` where the ray meets it (nullopt: a miss), and
+    // whether the primary button went down or up with this event. A press on the terminal
+    // focuses it. True when the terminal took the event (the host does not pass it on to the
+    // main window): any event whose ray hits, and the release of a press it took. Only while the
+    // HUD is the top screen.
     bool routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up);
 
     void play();
@@ -60,6 +84,7 @@ public:
     void openPause();
     void openSettings();
     void openLobby();
+    void openInventory();
 
     int exitCode() const { return exitCode_; }
     bool finished() const { return finished_; }
@@ -74,11 +99,19 @@ public:
     LoadingScreen* loading() { return loading_; }
     HudScreen* hud() { return hud_; }
     PauseMenu* pause() { return pause_; }
+    InventoryScreen* inventory() { return inventory_; }
+    ChatPanel* chat();
+    Inventory& items() { return items_; }
+    // The input the last update() gave the world.
+    const PlayerInput& input() const { return input_; }
     const UiSettings& settings() const { return uiSettings_; }
     GameWorld& world() { return world_; }
     const GameTextures& textures() const { return textures_; }
 
     static constexpr float kLoadingSeconds = 1.f;
+    static constexpr float kBotSeconds = 4.f;
+    // A pad's fire command holds the trigger this long (one shot: the weapon's interval is 0.15 s).
+    static constexpr float kFirePulseSeconds = 0.1f;
 
 private:
     void onPushed(wb::Widget& screen);
@@ -87,6 +120,13 @@ private:
     void syncStack();
     void startLoading(std::string_view subject);
     void resume();
+    void bindHud(HudScreen& screen);
+    // The HUD is the window's modal exactly while it is the top screen.
+    void syncModal();
+    // Before a screen goes over the HUD: the chat closes, the terminal leaves, the held input is
+    // dropped and the modal goes, so the new screen can take the focus.
+    void leaveHud();
+    void postBots(float dt);
 
     wb::Context& ctx_;
     wb::Window& window_;
@@ -97,6 +137,7 @@ private:
     LobbyModel lobbyModel_;
     UiSettings uiSettings_;
     PlayerInput input_{};
+    Inventory items_;
 
     wb::Widget* page_ = nullptr;
     wb::ScreenStack* stack_ = nullptr;
@@ -106,13 +147,18 @@ private:
     LoadingScreen* loading_ = nullptr;
     HudScreen* hud_ = nullptr;
     PauseMenu* pause_ = nullptr;
+    InventoryScreen* inventory_ = nullptr;
 
     ScreenId lastTop_ = ScreenId::MainMenu;
     float loadSeconds_ = 0;
     bool finished_ = false;
     int exitCode_ = 0;
+    float firePulse_ = 0;
+    float botClock_ = 0;
+    std::size_t botLine_ = 0;
+    bool terminalPress_ = false;
     wb::ScopedConnection pushedConn_, poppedConn_, pageGone_;
-    wb::KeyBinding escapeBinding_, startBinding_;
+    std::vector<wb::KeyBinding> hudBindings_;
 };
 
 }  // namespace game

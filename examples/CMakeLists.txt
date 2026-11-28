@@ -13,7 +13,8 @@ add_library(widgetbox_game_ui_core STATIC
   game_ui/core/math.cpp game_ui/core/world.cpp game_ui/core/scene.cpp game_ui/core/lobby.cpp game_ui/core/textures.cpp
   game_ui/core/game_ui.cpp game_ui/core/screens/main_menu.cpp game_ui/core/screens/lobby_screen.cpp
   game_ui/core/screens/settings_screen.cpp game_ui/core/screens/pause_menu.cpp
-  game_ui/core/screens/loading_screen.cpp game_ui/core/screens/hud_screen.cpp)
+  game_ui/core/screens/loading_screen.cpp game_ui/core/screens/hud_screen.cpp
+  game_ui/core/screens/chat_panel.cpp game_ui/core/screens/inventory_screen.cpp)
 target_include_directories(widgetbox_game_ui_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/game_ui")
 target_link_libraries(widgetbox_game_ui_core PUBLIC widgetbox::core)
 wb_set_warnings(widgetbox_game_ui_core)
@@ -42,6 +43,7 @@ if(WIDGETBOX_BUILD_TESTS)
     target_link_libraries(widgetbox_game_ui_alloc_tests PRIVATE widgetbox_game_ui_core doctest::doctest)
     target_include_directories(widgetbox_game_ui_alloc_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests/common"
       "${PROJECT_SOURCE_DIR}/tests/alloc")
+    target_compile_definitions(widgetbox_game_ui_alloc_tests PRIVATE WB_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     wb_set_warnings(widgetbox_game_ui_alloc_tests)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
       target_compile_options(widgetbox_game_ui_alloc_tests PRIVATE "-Wno-#warnings")

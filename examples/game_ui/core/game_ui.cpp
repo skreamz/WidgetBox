@@ -1,8 +1,10 @@
 #include "core/game_ui.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 
+#include "core/screens/chat_panel.hpp"
 #include "core/screens/hud_screen.hpp"
 #include "core/screens/loading_screen.hpp"
 #include "core/screens/lobby_screen.hpp"
@@ -16,6 +18,17 @@ namespace {
 
 const wb::ScreenTransition kSlide{.kind = wb::ScreenTransition::Kind::Slide, .seconds = 0.3f};
 const wb::ScreenTransition kFade{.kind = wb::ScreenTransition::Kind::Fade, .seconds = 0.25f};
+
+// The bots' lines, in turn.
+struct BotLine {
+    const char* who;
+    const char* text;
+};
+constexpr BotLine kBotLines[] = {
+    {"Raven", "anyone seen the quest marker?"}, {"Mole", "north east, past the crates"},
+    {"Raven", "terminal by the west pillar opens the gate"}, {"Kestrel", "reloading, cover me"},
+    {"Mole", "two raiders circling the middle"}, {"Kestrel", "gg"},
+};
 
 }  // namespace
 
@@ -42,22 +55,10 @@ GameUi::GameUi(wb::Context& ctx, wb::Window& main, GameWorld& world, const GameU
     pushedConn_ = stack_->pushed.connect([this](wb::Widget& w) { onPushed(w); });
     poppedConn_ = stack_->popped.connect([this](wb::Widget& w) { onPopped(w); });
     stack_->push<MainMenu>();
-
-    // HUD -> Pause by Start or Escape. The stack does not take back input while the HUD is up
-    // (syncStack), so Escape reaches the binding.
-    startBinding_ = ctx.commands().bindButton(wb::GamepadButton::Start, wb::ShortcutScope::of(main), [this] {
-        if (top() != ScreenId::Hud) return false;
-        openPause();
-        return true;
-    });
-    escapeBinding_ = ctx.commands().bindKey(wb::Shortcut{wb::Key::Escape}, wb::ShortcutScope::of(main), [this] {
-        if (top() != ScreenId::Hud) return false;
-        openPause();
-        return true;
-    });
 }
 
 GameUi::~GameUi() {
+    hudBindings_.clear();
     pushedConn_.disconnect();
     poppedConn_.disconnect();
     if (page_) page_->remove(wb::Transition::Immediate);
@@ -83,16 +84,84 @@ void GameUi::onPushed(wb::Widget& screen) {
         loading_ = g;
     } else if (auto* h = dynamic_cast<HudScreen*>(&screen)) {
         hud_ = h;
+        bindHud(*h);
     } else if (auto* p = dynamic_cast<PauseMenu*>(&screen)) {
         pause_ = p;
         p->resume().onClick([this] { resume(); });
+        p->inventory().onClick([this] { openInventory(); });
         p->settings().onClick([this] { openSettings(); });
         p->quitToMenu().onClick([this] { quitToMenu(); });
-        // The inventory is Task 8's; its button waits.
-        p->inventory().setEnabled(false);
+    } else if (auto* inv = dynamic_cast<InventoryScreen*>(&screen)) {
+        inventory_ = inv;
     }
     syncStack();
+    syncModal();
     noteTop();
+}
+
+// The HUD's commands, scoped to it: they fire while it is the modal with nothing focused, or
+// while the focus is inside it (the chat's field).
+void GameUi::bindHud(HudScreen& screen) {
+    screen.setInputGate([this] { return gameInputActive(); });
+    wb::CommandRegistry& commands = ctx_.commands();
+    const wb::ShortcutScope scope = wb::ShortcutScope::of(screen);
+    auto onPause = [this] {
+        if (top() != ScreenId::Hud) return false;
+        openPause();
+        return true;
+    };
+    auto onInventory = [this] {
+        if (top() != ScreenId::Hud) return false;
+        openInventory();
+        return true;
+    };
+    auto onChat = [this] {
+        if (!gameInputActive()) return false;
+        hud_->releaseInput();
+        hud_->chat().open();
+        return true;
+    };
+    auto onFire = [this] {
+        if (!gameInputActive()) return false;
+        firePulse_ = kFirePulseSeconds;
+        return true;
+    };
+    auto onUse = [this] {
+        if (!gameInputActive() || !hud_->nearTerminal()) return false;
+        hud_->releaseInput();
+        hud_->terminal().enterFocus();
+        return true;
+    };
+    hudBindings_.clear();
+    hudBindings_.push_back(commands.bindButton(wb::GamepadButton::Start, scope, onPause));
+    hudBindings_.push_back(commands.bindKey(wb::Shortcut{wb::Key::Escape}, scope, onPause));
+    hudBindings_.push_back(commands.bindButton(wb::GamepadButton::Back, scope, onInventory));
+    hudBindings_.push_back(commands.bindKey(wb::Shortcut{wb::Key::I}, scope, onInventory));
+    hudBindings_.push_back(commands.bindButton(wb::GamepadButton::Y, scope, onChat));
+    hudBindings_.push_back(commands.bindKey(wb::Shortcut{wb::Key::T}, scope, onChat));
+    hudBindings_.push_back(commands.bindButton(wb::GamepadButton::RightTrigger, scope, onFire));
+    hudBindings_.push_back(commands.bindButton(wb::GamepadButton::A, scope, onFire));
+    hudBindings_.push_back(commands.bindButton(wb::GamepadButton::X, scope, onUse));
+    hudBindings_.push_back(commands.bindKey(wb::Shortcut{wb::Key::E}, scope, onUse));
+}
+
+void GameUi::syncModal() {
+    if (!hud_) return;
+    const bool want = top() == ScreenId::Hud;
+    const bool on = window_.modal() == hud_;
+    if (want && !on && hud_->window() == &window_) window_.pushModal(*hud_);
+    else if (!want && on) window_.popModal(*hud_);
+}
+
+void GameUi::leaveHud() {
+    if (!hud_) return;
+    hud_->chat().close();
+    if (hud_->terminal().hasFocus()) hud_->terminal().leaveFocus();
+    hud_->terminal().cancelPointers();
+    terminalPress_ = false;
+    hud_->releaseInput();
+    firePulse_ = 0;
+    if (window_.modal() == hud_) window_.popModal(*hud_);
 }
 
 void GameUi::onPopped(wb::Widget& screen) {
@@ -100,12 +169,18 @@ void GameUi::onPopped(wb::Widget& screen) {
     if (gone == static_cast<wb::Widget*>(lobby_)) lobby_ = nullptr;
     if (gone == static_cast<wb::Widget*>(settings_)) settings_ = nullptr;
     if (gone == static_cast<wb::Widget*>(loading_)) loading_ = nullptr;
-    if (gone == static_cast<wb::Widget*>(hud_)) hud_ = nullptr;
+    if (gone == static_cast<wb::Widget*>(hud_)) {
+        hudBindings_.clear();
+        if (window_.modal() == hud_) window_.popModal(*hud_);
+        hud_ = nullptr;
+    }
     if (gone == static_cast<wb::Widget*>(pause_)) pause_ = nullptr;
+    if (gone == static_cast<wb::Widget*>(inventory_)) inventory_ = nullptr;
     if (gone == static_cast<wb::Widget*>(main_)) main_ = nullptr;
     // The transition is left alone: the pop that is starting uses the one set for the screen it
     // leaves (update and onPushed keep it so).
     stack_->setBackPops(top() != ScreenId::Hud && top() != ScreenId::Loading);
+    syncModal();
     noteTop();
 }
 
@@ -131,25 +206,87 @@ ScreenId GameUi::top() const {
     if (t == static_cast<wb::Widget*>(loading_)) return ScreenId::Loading;
     if (t == static_cast<wb::Widget*>(hud_)) return ScreenId::Hud;
     if (t == static_cast<wb::Widget*>(pause_)) return ScreenId::Pause;
+    if (t == static_cast<wb::Widget*>(inventory_)) return ScreenId::Inventory;
     return ScreenId::MainMenu;
 }
 
-bool GameUi::gameInputActive() const { return top() == ScreenId::Hud; }
+bool GameUi::gameInputActive() const {
+    return top() == ScreenId::Hud && hud_ && !hud_->chat().isOpen() && !hud_->terminal().hasFocus();
+}
 
-bool GameUi::routeTerminalPointer(std::optional<wb::Vec2>, bool, bool) { return false; }
+ChatPanel* GameUi::chat() { return hud_ ? &hud_->chat() : nullptr; }
+
+wb::Window* GameUi::terminalWindow() { return hud_ ? &hud_->terminal().window() : nullptr; }
+
+bool GameUi::routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up) {
+    if (!hud_ || top() != ScreenId::Hud) return false;
+    wb::WorldScreen& term = hud_->terminal();
+    if (!uv) {
+        term.pointerMove(std::nullopt);
+        if (!terminalPress_) return false;
+        // A release off the terminal still ends the press it took.
+        if (up) {
+            term.pointerButton(false);
+            terminalPress_ = false;
+        }
+        return true;
+    }
+    term.pointerMove(uv);
+    if (down) {
+        term.pointerButton(true);
+        terminalPress_ = true;
+        if (!term.hasFocus()) {
+            hud_->chat().close();
+            hud_->releaseInput();
+            term.enterFocus();
+        }
+    } else if (up && terminalPress_) {
+        term.pointerButton(false);
+        terminalPress_ = false;
+    }
+    return true;
+}
 
 void GameUi::update(float dt) {
     dt = std::clamp(dt, 0.f, GameWorld::kMaxDt);
     syncStack();
+    syncModal();
     if (top() == ScreenId::Loading && loading_) {
         loadSeconds_ += dt;
         loading_->setProgress(loadSeconds_ / kLoadingSeconds);
         if (loadSeconds_ >= kLoadingSeconds) {
             stack_->setTransition(kSlide);
-            stack_->push<HudScreen>();
+            stack_->push<HudScreen>(ctx_, world_, textures_);
         }
     }
-    if (gameInputActive()) world_.update(dt, input_);
+    if (top() != ScreenId::Hud || !hud_) {
+        input_ = {};
+        return;
+    }
+    // In game: the world runs; it reads the input only while the HUD owns it.
+    PlayerInput in{};
+    if (gameInputActive()) {
+        in = hud_->heldInput();
+        if (firePulse_ > 0) in.fire = true;
+    } else {
+        hud_->releaseInput();
+    }
+    firePulse_ = std::max(0.f, firePulse_ - dt);
+    input_ = in;
+    world_.update(dt, input_);
+    hud_->sync(dt);
+    hud_->chat().update(dt);
+    postBots(dt);
+}
+
+void GameUi::postBots(float dt) {
+    botClock_ += dt;
+    while (botClock_ >= kBotSeconds) {
+        botClock_ -= kBotSeconds;
+        const BotLine& line = kBotLines[botLine_];
+        botLine_ = (botLine_ + 1) % std::size(kBotLines);
+        hud_->chat().post(line.who, line.text);
+    }
 }
 
 void GameUi::startLoading(std::string_view subject) {
@@ -178,8 +315,16 @@ void GameUi::openSettings() {
 
 void GameUi::openPause() {
     if (top() != ScreenId::Hud) return;
+    leaveHud();
     stack_->setTransition(kFade);
     stack_->push<PauseMenu>();
+}
+
+void GameUi::openInventory() {
+    if (top() != ScreenId::Hud && top() != ScreenId::Pause) return;
+    leaveHud();
+    stack_->setTransition(kSlide);
+    stack_->push<InventoryScreen>(items_, textures_);
 }
 
 void GameUi::resume() {
@@ -190,8 +335,13 @@ void GameUi::resume() {
 
 void GameUi::quitToMenu() {
     if (top() == ScreenId::MainMenu || !main_) return;
+    leaveHud();
     world_.reset();
+    items_.reset();
     loadSeconds_ = 0;
+    botClock_ = 0;
+    botLine_ = 0;
+    input_ = {};
     stack_->setTransition(top() == ScreenId::Pause ? kFade : kSlide);
     stack_->popTo(*main_);
 }

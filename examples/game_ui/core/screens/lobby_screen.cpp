@@ -95,6 +95,9 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
     body.layout().stretch = 1;
     table_ = &body.add<wb::TableView>();
     table_->layout().stretch = 1;
+    // Measured short and stretched to fill: a table measured at its rows' height would squeeze
+    // the filter row under the phone preset's minimum target size.
+    table_->layout().preferred.h = 120;
     table_->body().setTag("rows-fade");
     table_->setModel(model_);
     ServerListModel* const m = model_.get();

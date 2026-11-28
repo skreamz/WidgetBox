@@ -1,14 +1,152 @@
 #pragma once
 
-#include "widgetbox/widget.hpp"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <utility>
+
+#include "core/textures.hpp"
+#include "core/world.hpp"
+#include "widgetbox/crosshair.hpp"
+#include "widgetbox/hud.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/minimap.hpp"
+#include "widgetbox/touch_controls.hpp"
+#include "widgetbox/transients.hpp"
+#include "widgetbox/widgets.hpp"
+#include "widgetbox/world_anchor.hpp"
+#include "widgetbox/world_screen.hpp"
 
 namespace game {
 
-// The in-game screen. Task 8 fills it (bars, minimap, anchors, terminal); for now it is empty.
-class HudScreen : public wb::Widget {
+class ChatPanel;
+
+// The in-game screen, over the 3D scene: health (lagging), shield and stamina bars, ammo and score
+// counters, a rotating Circle minimap of game/map with the enemies and the quest, a compass with
+// the quest's bearing, the crosshair, a name plate with a health bar over each living enemy
+// (Hide mode) and the quest marker (Edge mode) in a WorldAnchorLayer, damage numbers in a
+// TransientLayer, the touch controls (stick, Fire, Jump), a prompt bar, the chat, and the in-world
+// terminal (a WorldScreen the host renders onto the terminal quad).
+//
+// No widget of the HUD takes focus (the input ownership rule): it hears the game's keys as the
+// window's modal (GameUi pushes it while it is the top screen), so nothing is focused and the
+// D-pad moves no invisible focus. The key handler keeps WASD, Space and the left mouse button;
+// the sticks of any pad (the touch stick is the virtual pad, kVirtualGamepadId) arrive as axis
+// events. heldInput() is what they hold now; the input gate (GameUi::gameInputActive) decides
+// whether the HUD takes them at all.
+//
+// The world is mirrored by sync(dt), once per frame after the world's update: it reads every
+// value, reprojects the anchors and the transients and turns the world's damage events into
+// numbers. Steady-state frames allocate nothing.
+class HudScreen : public wb::Canvas {
 public:
-    HudScreen() = default;
+    static constexpr std::size_t kPlates = 6;
+    // The name plate's point: the enemy's feet plus this much up (metres).
+    static constexpr float kPlateHeight = 1.2f;
+    static constexpr float kQuestMarkerHeight = 2.f;
+    // Pad X takes the terminal within this distance on the ground plane (metres).
+    static constexpr float kTerminalReach = 3.f;
+    static constexpr wb::Size kTerminalUnits{320, 200};
+    static constexpr float kHealthLow = 25.f;
+    static constexpr int kAmmoLow = 6;
+    static constexpr std::size_t kTransientCapacity = 64;
+
+    HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& textures);
+    ~HudScreen() override;
+
+    // world -> bars, counters, minimap, compass, anchors (reprojected), transients.
+    void sync(float dt);
+
+    wb::WorldScreen& terminal() { return terminal_; }
+    // Whether the player stands within kTerminalReach of the terminal.
+    bool nearTerminal() const;
+    std::size_t anchorCount() const { return anchors_->anchorCount(); }
+    std::size_t liveTransients() const { return transients_->liveCount(); }
+    std::size_t transientCapacity() const { return transients_->capacity(); }
+
+    // The input the key handler and the sticks hold now (fire: the mouse button; jump: Space or
+    // the touch Jump). A pad's fire is a GameUi command.
+    PlayerInput heldInput() const;
+    // Forgets every held key, button and stick (the HUD stopped owning the input).
+    void releaseInput();
+    // The HUD takes game input only while the gate says so (unset: always).
+    void setInputGate(std::function<bool()> gate) { gate_ = std::move(gate); }
+
+    wb::ValueBar& health() { return *health_; }
+    wb::ValueBar& shield() { return *shield_; }
+    wb::ValueBar& stamina() { return *stamina_; }
+    wb::Counter& ammo() { return *ammo_; }
+    wb::Counter& score() { return *score_; }
+    wb::Minimap& minimap() { return *minimap_; }
+    wb::Compass& compass() { return *compass_; }
+    wb::MarkerId questBearing() const { return questBearing_; }
+    wb::Crosshair& crosshair() { return *crosshair_; }
+    wb::WorldAnchorLayer& anchors() { return *anchors_; }
+    wb::TransientLayer& transients() { return *transients_; }
+    // Enemy i's name plate, or null once the enemy died.
+    wb::Widget* plate(std::size_t i) const { return i < kPlates ? plates_[i].panel : nullptr; }
+    wb::Widget& questMarker() { return *quest_; }
+    wb::TouchControls& touchControls() { return *touch_; }
+    wb::Row& prompts() { return *prompts_; }
+    ChatPanel& chat() { return *chat_; }
+    wb::Button& terminalButton() { return *terminalButton_; }
+    int terminalClicks() const { return terminalClicks_; }
+
+    // Layout passes the HUD's own root has run (measure plus arrange): a relayout of any part of
+    // the HUD runs one. For tests that check a screen pushed over it relayouts nothing here.
+    std::uint64_t layoutPasses() const { return layoutPasses_; }
+
+    bool handleEvent(const wb::Event& e) override;
+    wb::Size measure(wb::Size available) override;
+    void arrange(wb::Rect r) override;
     std::string_view typeName() const override { return "HudScreen"; }
+
+private:
+    struct Plate {
+        wb::Panel* panel = nullptr;
+        wb::ValueBar* bar = nullptr;
+        wb::MarkerId marker{};
+    };
+    bool takesInput() const { return !gate_ || gate_(); }
+    void buildTerminal();
+
+    GameWorld& world_;
+    wb::WorldScreen terminal_;
+    std::function<bool()> gate_;
+
+    wb::WorldAnchorLayer* anchors_ = nullptr;
+    wb::TransientLayer* transients_ = nullptr;
+    wb::TransientKindId damageKind_{};
+    wb::Crosshair* crosshair_ = nullptr;
+    wb::ValueBar* health_ = nullptr;
+    wb::ValueBar* shield_ = nullptr;
+    wb::ValueBar* stamina_ = nullptr;
+    wb::Counter* ammo_ = nullptr;
+    wb::Counter* score_ = nullptr;
+    wb::Minimap* minimap_ = nullptr;
+    wb::Compass* compass_ = nullptr;
+    wb::MarkerId questOnMap_{}, questBearing_{};
+    wb::Label* quest_ = nullptr;
+    std::array<Plate, kPlates> plates_{};
+    wb::TouchControls* touch_ = nullptr;
+    wb::Row* prompts_ = nullptr;
+    ChatPanel* chat_ = nullptr;
+    wb::Button* terminalButton_ = nullptr;
+    wb::Label* terminalStatus_ = nullptr;
+    int terminalClicks_ = 0;
+
+    // Held input.
+    bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyJump_ = false;
+    bool mouseFire_ = false, touchJump_ = false;
+    wb::Vec2 stick_{};
+    float turn_ = 0;
+
+    // sync's memory: the last position and ammo (the crosshair's spread).
+    wb::Vec3 lastPos_{};
+    int lastAmmo_ = 0;
+    bool synced_ = false;
+    std::uint64_t layoutPasses_ = 0;
 };
 
 }  // namespace game

@@ -173,9 +173,14 @@ TEST_CASE("a pause push relayouts only the pause screen") {
     Fixture f;
     f.toHud();
     f.run(1.0);
+    REQUIRE(f.ui.hud());
+    const std::uint64_t hudBase = f.ui.hud()->layoutPasses();
+    CHECK(hudBase > 0);  // the counter counts
     const std::uint64_t base = wb::detail::measureCalls();
     f.ui.openPause();
     f.step(0);
+    // The HUD below (now full of widgets) is neither measured nor arranged by the push.
+    CHECK(f.ui.hud()->layoutPasses() - hudBase == 0);
     const std::size_t pauseWidgets = subtreeSize(*f.ui.pause());
     std::size_t ancestors = 0;
     for (const wb::Widget* w = f.ui.pause()->parent(); w; w = w->parent()) ++ancestors;

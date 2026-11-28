@@ -1,1 +1,331 @@
 #include "core/screens/hud_screen.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <variant>
+
+#include "core/math.hpp"
+#include "core/screens/chat_panel.hpp"
+#include "widgetbox/button_prompt.hpp"
+#include "widgetbox/context.hpp"
+
+namespace game {
+
+namespace {
+
+constexpr float kPi = 3.14159265f;
+constexpr int kQuestIcon = 3;  // the gem of game/items
+
+wb::Vec2 onPlane(wb::Vec3 p) { return {p.x, p.z}; }  // the minimap's plane: x right, y south (+z)
+
+float degrees(float radians) {
+    float d = std::fmod(radians * 180.f / kPi, 360.f);
+    if (d < 0) d += 360.f;
+    return d;
+}
+
+// Places w inside a Canvas: a box from (l, t) to (r, b) relative to the anchor fractions.
+void place(wb::Widget& w, wb::Anchors a, wb::Insets box) {
+    w.layout().anchors = a;
+    w.layout().offsets = box;
+}
+
+wb::ValueBar& bar(wb::Widget& parent, const char* tag, float height) {
+    auto& b = parent.add<wb::ValueBar>();
+    b.setTag(tag);
+    b.setRange(0, 100).setValueImmediate(100);
+    b.layout().preferred.h = height;
+    return b;
+}
+
+wb::ButtonPrompt& prompt(wb::Widget& parent, wb::GamepadButton b, const char* label, wb::Key key) {
+    auto& p = parent.add<wb::ButtonPrompt>(b, label);
+    p.setKey(wb::Shortcut{key});
+    return p;
+}
+
+}  // namespace
+
+HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& textures)
+    : world_(world),
+      terminal_(ctx, {.size = kTerminalUnits, .pixelsPerUnit = 2, .clearBackground = true, .title = "terminal"}) {
+    // The HUD itself takes the pointer (the left button fires), so empty space is not a pass-through.
+    setHitTestVisible(true);
+    const wb::WorldProjector project = makeProjector(world.camera(), [this] {
+        const wb::Window* w = window();
+        return w ? w->layoutSize() : wb::Size{};
+    });
+
+    // Under everything: the name plates and the quest marker, then the damage numbers.
+    anchors_ = &add<wb::WorldAnchorLayer>();
+    place(*anchors_, {0, 0, 1, 1}, {});
+    anchors_->setProjector(project);
+    const auto enemies = world.enemies();
+    for (std::size_t i = 0; i < kPlates && i < enemies.size(); ++i) {
+        const Enemy& e = enemies[i];
+        // Faded with distance, never scaled: a scaled plate's text would be shaped again at each
+        // raster step its scale passes through.
+        const wb::WorldAnchor a{.position{e.pos.x, e.pos.y + kPlateHeight, e.pos.z},
+                                .pivot{0.5f, 1.f},
+                                .offscreen = wb::Offscreen::Hide,
+                                .fadeNear = 25, .fadeFar = 45,
+                                .maxDistance = 60};
+        auto& panel = anchors_->addAnchored<wb::Panel>(a);
+        panel.setTag("nameplate");
+        panel.setSpacing(2);
+        panel.setHitTestVisible(false);
+        auto& name = panel.add<wb::Label>(e.name);
+        name.layout().crossAlign = wb::Align::Center;
+        auto& hp = panel.add<wb::ValueBar>();
+        hp.setTag("nameplate-bar");
+        hp.setRange(0, 100).setValueImmediate(e.health);
+        hp.layout().preferred = wb::Size{64, 5};
+        plates_[i].panel = &panel;
+        plates_[i].bar = &hp;
+    }
+    const wb::Vec3 q = world.questPos();
+    quest_ = &anchors_->addAnchored<wb::Label>(
+        {.position{q.x, q.y + kQuestMarkerHeight, q.z}, .pivot{0.5f, 1.f}, .offscreen = wb::Offscreen::Edge}, "Quest");
+    quest_->setHitTestVisible(false);
+
+    transients_ = &add<wb::TransientLayer>();
+    place(*transients_, {0, 0, 1, 1}, {});
+    transients_->setTag("damage");
+    transients_->setCapacity(kTransientCapacity);
+    transients_->setProjector(project);
+    damageKind_ = transients_->addKind({.seconds = 1.f, .velocity{0, -56}, .spread = 24});
+
+    crosshair_ = &add<wb::Crosshair>();
+    crosshair_->setShape(wb::Crosshair::Shape::CrossDot);
+    place(*crosshair_, {0.5f, 0.5f, 0.5f, 0.5f}, {-25, -25, 25, 25});
+
+    // Top left: the bars.
+    auto& bars = add<wb::Column>();
+    bars.setSpacing(6);
+    place(bars, {0, 0, 0, 0}, {16, 16, 276, 76});
+    health_ = &bar(bars, "hud-health", 16);
+    health_->setTiming(0.15f, 0.4f, 0.6f);
+    shield_ = &bar(bars, "hud-shield", 10);
+    stamina_ = &bar(bars, "hud-stamina", 8);
+
+    // Top centre: the compass and the quest's bearing.
+    compass_ = &add<wb::Compass>();
+    compass_->setTag("hud-compass");
+    place(*compass_, {0.5f, 0, 0.5f, 0}, {-150, 12, 150, 44});
+    questBearing_ = compass_->addMarker({.icon = textures.items(), .uv = textures.itemUv(kQuestIcon), .size{14, 14}});
+
+    // Top right: the minimap, the score under it.
+    minimap_ = &add<wb::Minimap>();
+    minimap_->setTag("hud-minimap");
+    place(*minimap_, {1, 0, 1, 0}, {-176, 16, -16, 176});
+    minimap_->setMap(textures.map(), textures.mapWorldRect()).setRange(18);
+    for (std::size_t i = 0; i < kPlates && i < enemies.size(); ++i)
+        plates_[i].marker = minimap_->addMarker({.world = onPlane(enemies[i].pos), .size{7, 7}});
+    questOnMap_ = minimap_->addMarker({.world = onPlane(q), .icon = textures.items(), .uv = textures.itemUv(kQuestIcon), .size{14, 14}});
+    score_ = &add<wb::Counter>();
+    score_->setTag("hud-score");
+    score_->setGrouping(true).setReserveDigits(6).setPrefix("Score ");
+    place(*score_, {1, 0, 1, 0}, {-176, 184, -16, 220});
+
+    // Bottom right: the ammo.
+    ammo_ = &add<wb::Counter>(world.ammo());
+    ammo_->setTag("hud-ammo");
+    ammo_->setReserveDigits(2).setSuffix(" / 30");
+    place(*ammo_, {1, 1, 1, 1}, {-176, -104, -16, -64});
+
+    // Left, under the bars: the chat.
+    chat_ = &add<ChatPanel>();
+    place(*chat_, {0, 0, 0, 0}, {16, 92, 376, 300});
+
+    // Bottom: the prompts.
+    prompts_ = &add<wb::Row>();
+    prompts_->setTag("prompt-bar");
+    prompts_->setSpacing(24);
+    place(*prompts_, {0, 1, 1, 1}, {0, -48, 0, 0});
+    prompt(*prompts_, wb::GamepadButton::Start, "Pause", wb::Key::Escape);
+    prompt(*prompts_, wb::GamepadButton::Back, "Inventory", wb::Key::I);
+    prompt(*prompts_, wb::GamepadButton::Y, "Chat", wb::Key::T);
+    prompt(*prompts_, wb::GamepadButton::X, "Use", wb::Key::E);
+
+    // On top: the touch controls (shown only while touch is the input family). The stick drives
+    // the virtual pad's left stick; Fire is the virtual pad's A (GameUi's fire command).
+    touch_ = &add<wb::TouchControls>();
+    place(*touch_, {0, 0, 1, 1}, {});
+    auto& pad = touch_->add<wb::Panel>();
+    pad.setTag("touch-pad");
+    pad.setHitTestVisible(false);
+    place(pad, {0, 1, 0, 1}, {24, -240, 200, -64});
+    auto& stick = touch_->add<wb::VirtualStick>();
+    stick.setGamepadStick(wb::GamepadStick::Left);
+    place(stick, {0, 1, 0, 1}, {24, -240, 200, -64});
+    auto& fire = touch_->add<wb::TouchButton>("Fire");
+    fire.setGamepadButton(wb::GamepadButton::A);
+    place(fire, {1, 1, 1, 1}, {-136, -220, -24, -124});
+    auto& jump = touch_->add<wb::TouchButton>("Jump");
+    jump.pressed.connect([this] { touchJump_ = true; });
+    jump.released.connect([this] { touchJump_ = false; });
+    place(jump, {1, 1, 1, 1}, {-248, -160, -152, -84});
+
+    buildTerminal();
+    lastPos_ = world.camera().position;
+    lastAmmo_ = world.ammo();
+}
+
+HudScreen::~HudScreen() = default;
+
+void HudScreen::buildTerminal() {
+    auto& panel = terminal_.content().add<wb::Panel>();
+    panel.setTag("panel");
+    panel.setSpacing(10);
+    panel.layout().anchors = {0, 0, 1, 1};
+    auto& title = panel.add<wb::Label>("ARENA TERMINAL");
+    title.layout().crossAlign = wb::Align::Center;
+    terminalStatus_ = &panel.add<wb::Label>("Gate: closed");
+    terminalStatus_->layout().crossAlign = wb::Align::Center;
+    terminalButton_ = &panel.add<wb::Button>("Open gate");
+    terminalButton_->setTag("menu-button");
+    terminalButton_->layout().crossAlign = wb::Align::Center;
+    terminalButton_->onClick([this] {
+        ++terminalClicks_;
+        terminalStatus_->setText(terminalClicks_ % 2 ? "Gate: open" : "Gate: closed");
+    });
+    panel.add<wb::Label>("B: back").layout().crossAlign = wb::Align::Center;
+}
+
+bool HudScreen::nearTerminal() const {
+    const wb::Vec3 p = world_.camera().position, t = world_.terminalPos();
+    const float dx = p.x - t.x, dz = p.z - t.z;
+    return dx * dx + dz * dz <= kTerminalReach * kTerminalReach;
+}
+
+void HudScreen::sync(float dt) {
+    const Camera& cam = world_.camera();
+
+    // Bars and counters (a tag changes only when the band does).
+    const float hp = world_.health();
+    health_->setValue(hp);
+    const char* healthTag = hp < kHealthLow ? "hud-health-low" : "hud-health";
+    if (health_->tag() != healthTag) health_->setTag(healthTag);
+    shield_->setValue(world_.shield());
+    stamina_->setValue(world_.stamina());
+    const int rounds = world_.ammo();
+    ammo_->setValue(rounds);
+    const char* ammoTag = rounds <= kAmmoLow ? "hud-ammo-low" : "hud-ammo";
+    if (ammo_->tag() != ammoTag) ammo_->setTag(ammoTag);
+    score_->setValue(world_.score());
+
+    // The map and the compass follow the player.
+    const wb::Vec2 at = onPlane(cam.position);
+    const float heading = degrees(world_.playerHeading());
+    minimap_->setView(at, heading);
+    compass_->setHeading(heading);
+    compass_->setMarkerBearing(questBearing_, wb::Compass::bearing(at, onPlane(world_.questPos())));
+
+    // The plates follow their enemies; a dead enemy's plate and map marker go.
+    const auto enemies = world_.enemies();
+    for (std::size_t i = 0; i < kPlates && i < enemies.size(); ++i) {
+        Plate& p = plates_[i];
+        if (!p.panel) continue;
+        const Enemy& e = enemies[i];
+        if (!e.alive) {
+            minimap_->removeMarker(p.marker);
+            p.panel->remove(wb::Transition::Immediate);
+            p = {};
+            continue;
+        }
+        anchors_->setAnchorPosition(*p.panel, {e.pos.x, e.pos.y + kPlateHeight, e.pos.z});
+        p.bar->setValue(e.health);
+        minimap_->moveMarker(p.marker, onPlane(e.pos));
+    }
+    anchors_->reproject();
+
+    // Damage numbers at the hit enemies; each hit flashes the crosshair's marker.
+    bool hit = false;
+    for (const DamageEvent& d : world_.drainDamage()) {
+        transients_->spawnNumber(d.pos, d.amount, damageKind_);
+        hit = true;
+    }
+    if (hit) crosshair_->hitMarker();
+    transients_->reproject();
+
+    // The spread opens with ground speed and with each shot.
+    float spread = 0;
+    if (synced_ && dt > 0) {
+        const float dx = cam.position.x - lastPos_.x, dz = cam.position.z - lastPos_.z;
+        spread = std::min(1.f, std::sqrt(dx * dx + dz * dz) / dt / 5.f) * 0.6f;
+        if (rounds < lastAmmo_) spread += 0.4f;
+    }
+    crosshair_->setSpread(std::min(spread, 1.f));
+    lastPos_ = cam.position;
+    lastAmmo_ = rounds;
+    synced_ = true;
+}
+
+PlayerInput HudScreen::heldInput() const {
+    PlayerInput in;
+    const float kx = (keyD_ ? 1.f : 0.f) - (keyA_ ? 1.f : 0.f);
+    const float ky = (keyW_ ? 1.f : 0.f) - (keyS_ ? 1.f : 0.f);
+    // A pad's stick y grows downward: forward is -y.
+    in.move = {std::clamp(kx + stick_.x, -1.f, 1.f), std::clamp(ky - stick_.y, -1.f, 1.f)};
+    in.turn = turn_;
+    in.fire = mouseFire_;
+    in.jump = keyJump_ || touchJump_;
+    return in;
+}
+
+void HudScreen::releaseInput() {
+    keyW_ = keyA_ = keyS_ = keyD_ = keyJump_ = false;
+    mouseFire_ = touchJump_ = false;
+    stick_ = {};
+    turn_ = 0;
+}
+
+// The game's keys, the left mouse button and the sticks, while the HUD owns the input. Nothing
+// else is consumed: Escape, T, I, E and the pad buttons reach GameUi's bindings.
+bool HudScreen::handleEvent(const wb::Event& e) {
+    if (!takesInput()) return wb::Canvas::handleEvent(e);
+    if (const auto* k = std::get_if<wb::KeyEvent>(&e)) {
+        bool* flag = nullptr;
+        switch (k->key) {
+            case wb::Key::W: flag = &keyW_; break;
+            case wb::Key::A: flag = &keyA_; break;
+            case wb::Key::S: flag = &keyS_; break;
+            case wb::Key::D: flag = &keyD_; break;
+            case wb::Key::Space: flag = &keyJump_; break;
+            default: break;
+        }
+        if (!flag) return wb::Canvas::handleEvent(e);
+        *flag = k->down;
+        return true;
+    }
+    if (const auto* p = std::get_if<wb::PointerEvent>(&e); p && p->type == wb::PointerType::Mouse && p->button == 0) {
+        switch (p->action) {
+            case wb::PointerAction::Down: mouseFire_ = true; return true;
+            case wb::PointerAction::Up:
+            case wb::PointerAction::Cancel: mouseFire_ = false; return true;
+            default: break;
+        }
+    }
+    if (const auto* a = std::get_if<wb::GamepadAxisEvent>(&e)) {
+        switch (a->axis) {
+            case wb::GamepadAxis::LeftX: stick_.x = a->value; return true;
+            case wb::GamepadAxis::LeftY: stick_.y = a->value; return true;
+            case wb::GamepadAxis::RightX: turn_ = a->value; return true;
+            default: break;  // the triggers become buttons (RT fires)
+        }
+    }
+    return wb::Canvas::handleEvent(e);
+}
+
+wb::Size HudScreen::measure(wb::Size available) {
+    ++layoutPasses_;
+    return wb::Canvas::measure(available);
+}
+
+void HudScreen::arrange(wb::Rect r) {
+    ++layoutPasses_;
+    wb::Canvas::arrange(r);
+}
+
+}  // namespace game

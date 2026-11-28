@@ -18,7 +18,7 @@
 //   HUD          ValueBar.hud-health, ValueBar.hud-health-low (Wobble below 25 %),
 //                ValueBar.hud-shield, ValueBar.hud-stamina; Counter.hud-ammo,
 //                Counter.hud-ammo-low (ScalePulse), Counter.hud-score; Minimap.hud-minimap;
-//                Compass.hud-compass; Panel.nameplate, ValueBar.nameplate-bar; Label.damage;
+//                Compass.hud-compass; Panel.nameplate, ValueBar.nameplate-bar; TransientLayer.damage;
 //                Panel.touch-pad
 // Animations: menu-in, pop-in, rows-in, dissolve-out, chat-fade (the last two are played by name
 // from code: theme.animation("dissolve-out")).
@@ -175,5 +175,5 @@ Panel.nameplate { background: alpha(black, 45%); radius: 4; padding: 2 6 }
 ValueBar.nameplate-bar { background: alpha(black, 60%); radius: 2 }
 ValueBar.nameplate-bar::fill { background: #E24A4A; radius: 2 }
 ValueBar.nameplate-bar::lag { background: #FFC8A0; radius: 2 }
-Label.damage { font-size: 22; color: #FFD27A; glow: alpha(black, 80%) 4 }
+TransientLayer.damage { font-size: 22; color: #FFD27A; glow: alpha(black, 80%) 4 }
 Panel.touch-pad { background: alpha(white, 12%); border-color: alpha(white, 40%); border-width: 2; radius: 999 }
