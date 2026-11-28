@@ -1,14 +1,12 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
-# The hello world is mobile-ready: wb_add_app builds it for the desktop, Android and iOS. The
-# others (theme switcher, editor shell, data views, embedded, vulkan embedded) are desktop-only.
+# The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
+# and iOS. The others (theme switcher, editor shell, data views, embedded, vulkan embedded) are
+# desktop-only.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   _WB_INTERNAL_WARNINGS)
-if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  return()
-endif()
 
 # The game example's GPU-free core (camera math, the deterministic world, scene geometry, the fake
-# lobby), with its own doctest targets. Desktop only for now (the return above).
+# lobby, the screens), on every platform, with its own doctest targets (desktop only, below).
 add_library(widgetbox_game_ui_core STATIC
   game_ui/core/math.cpp game_ui/core/world.cpp game_ui/core/scene.cpp game_ui/core/lobby.cpp game_ui/core/textures.cpp
   game_ui/core/game_ui.cpp game_ui/core/screens/main_menu.cpp game_ui/core/screens/lobby_screen.cpp
@@ -18,9 +16,37 @@ add_library(widgetbox_game_ui_core STATIC
 target_include_directories(widgetbox_game_ui_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/game_ui")
 target_link_libraries(widgetbox_game_ui_core PUBLIC widgetbox::core)
 wb_set_warnings(widgetbox_game_ui_core)
+
+# The game UI (Layer 3g): a 3D arena (the example's own scene shaders) with menus, a lobby, the
+# HUD, the chat, the inventory and an in-world terminal over it. The core library above holds
+# everything GPU-free; host/ is the program: an SDL3 host (an SDL_GPU device drawing the scene,
+# a borrowing wb::sdl3::Renderer drawing the UI over it in the same frame), a headless host, and
+# --tour, a scripted walkthrough the smoke tests run (docs: decisions "The tour").
+wb_add_app(widgetbox_game_ui
+  SOURCES game_ui/host/main.cpp game_ui/host/host_sdl3.cpp game_ui/host/scene_sdl3.cpp
+    game_ui/host/host_headless.cpp game_ui/host/tour.cpp
+  BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets)
+target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
+# The Vulkan host (--vulkan): the example's own swapchain, render pass and scene, with an embedded
+# wb::vulkan::Renderer. Without the module --vulkan answers 77. Not on iOS (the user's ruling: the
+# ios job only compiles widgetbox_vulkan, and the simulator runs the headless tour).
+if(TARGET widgetbox_vulkan AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  target_sources(widgetbox_game_ui PRIVATE game_ui/host/host_vulkan.cpp game_ui/host/scene_vulkan.cpp)
+  target_link_libraries(widgetbox_game_ui PRIVATE widgetbox::vulkan)
+  target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=1)
+else()
+  target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=0)
+endif()
+wb_set_warnings(widgetbox_game_ui)
+
+if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  return()
+endif()
+
+# The game example's doctest targets (desktop only, after the return above): behaviour tests,
+# then (second target, as for the core and alloc suites) the allocation cases with the counting
+# operator new from tests/alloc.
 if(WIDGETBOX_BUILD_TESTS)
-  # Behaviour tests, then (second target, as for the core and alloc suites) the allocation cases
-  # with the counting operator new from tests/alloc.
   set(_wb_gu_tests "${PROJECT_SOURCE_DIR}/tests/examples/game_ui")
   file(GLOB _wb_gu_test_sources CONFIGURE_DEPENDS "${_wb_gu_tests}/test_*.cpp")
   add_executable(widgetbox_game_ui_tests ${_wb_gu_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
@@ -256,26 +282,7 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
 endif()
 
-# The game UI (Layer 3g): a 3D arena (the example's own scene shaders) with menus, a lobby, the
-# HUD, the chat, the inventory and an in-world terminal over it. The core library above holds
-# everything GPU-free; host/ is the program: an SDL3 host (an SDL_GPU device drawing the scene,
-# a borrowing wb::sdl3::Renderer drawing the UI over it in the same frame), a headless host, and
-# --tour, a scripted walkthrough the smoke tests run (docs: decisions "The tour").
-wb_add_app(widgetbox_game_ui
-  SOURCES game_ui/host/main.cpp game_ui/host/host_sdl3.cpp game_ui/host/scene_sdl3.cpp
-    game_ui/host/host_headless.cpp game_ui/host/tour.cpp
-  BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets)
-target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
-# The Vulkan host (--vulkan): the example's own swapchain, render pass and scene, with an embedded
-# wb::vulkan::Renderer. Without the module --vulkan answers 77.
-if(TARGET widgetbox_vulkan)
-  target_sources(widgetbox_game_ui PRIVATE game_ui/host/host_vulkan.cpp game_ui/host/scene_vulkan.cpp)
-  target_link_libraries(widgetbox_game_ui PRIVATE widgetbox::vulkan)
-  target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=1)
-else()
-  target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=0)
-endif()
-wb_set_warnings(widgetbox_game_ui)
+# The game UI's smoke tests (the target is declared above the mobile return).
 if(WIDGETBOX_BUILD_TESTS)
   # One ordered pattern over the tour's markers (a pass regex matches anywhere, so the order needs
   # a single regex); a pass regex makes ctest ignore the exit code, so failures and sanitizer

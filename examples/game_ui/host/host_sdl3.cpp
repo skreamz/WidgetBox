@@ -55,9 +55,18 @@ constexpr SDL_GPUShaderFormat kShaderFormats =
 
 // SDL_GPU messages at WARN or above (the renderer's "texture created while the host's command
 // buffer is open" among them), counted for --exit runs and forwarded to SDL's default output.
+// SDL's Vulkan backend also warns about what the driver lacks, at device and swapchain creation
+// (the Android emulator's SwiftShader logs all three): those describe the device, not a misuse,
+// and are not counted.
 std::atomic<int> g_gpuWarnings{0};
+bool isDriverNotice(std::string_view m) {
+    return m.starts_with("VK_EXT_debug_utils is not supported") || m.starts_with("Out of BAR memory") ||
+           m.starts_with("Opaque presentation unsupported");
+}
 void SDLCALL countGpuWarnings(void*, int category, SDL_LogPriority priority, const char* message) {
-    if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_WARN) ++g_gpuWarnings;
+    if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_WARN &&
+        !(message && isDriverNotice(message)))
+        ++g_gpuWarnings;
     SDL_GetDefaultLogOutputFunction()(nullptr, category, priority, message);
 }
 
@@ -256,7 +265,7 @@ int runSdl3(const Options& o) {
     bool running = true;
     platform.onCloseRequested = [&running](wb::WindowId) { running = false; };
 
-    // The GPU counters of the last frame, for the tour's lines and the pause check.
+    // The GPU counters of the last frame drawn, for the tour's lines and the pause check.
     wb::sdl3::Renderer::Stats statsBefore = renderer->stats(), lastFrame{};
     const auto rayAt = [&](wb::Vec2 p, wb::Size viewport, bool down, bool up) {
         return routeTerminalRay(ui, world, p, viewport, main.layoutSize(), down, up);
@@ -307,13 +316,14 @@ int runSdl3(const Options& o) {
                     return wb::Size{static_cast<float>(host.scene->width()), static_cast<float>(host.scene->height())};
                 },
             .sceneRecreations = [&host] { return host.scene->recreations(); },
-            .lifecycleRoundTrip =
-                [&] {
-                    // Through SDL's queue, so the host's own watch sees the pair, as from a phone's
-                    // HOME and return (both before the loop applies them).
+            .lifecycleBegin =
+                [&](bool inject) {
                     expectResumed = std::string("screen=") + screenName(ui.top()) + " focus=" + focusName(main);
                     suspendsBefore = suspends;
                     resumesBefore = resumes;
+                    if (!inject) return;  // Android: the device's HOME and return
+                    // Through SDL's queue, so the host's own watch sees the pair, as from a phone's
+                    // HOME and return (both before the loop applies them).
                     SDL_Event ev{};
                     ev.type = SDL_EVENT_DID_ENTER_BACKGROUND;
                     SDL_PushEvent(&ev);
@@ -331,6 +341,7 @@ int runSdl3(const Options& o) {
                         return "resumed '" + lastResumed + "', want '" + expectResumed + "'";
                     return "";
                 },
+            .resumes = [&resumes] { return resumes; },
             .onStep =
                 [&](const char* step) -> std::string {
                     SDL_Log("game-ui gpu step=%s layer-passes=%llu blur-passes=%llu backdrop-captures=%llu "
@@ -485,9 +496,13 @@ int runSdl3(const Options& o) {
         cmd.submit();
         if (terminalPass) hud->terminal().markRendered();
         const wb::sdl3::Renderer::Stats now2 = renderer->stats();
-        lastFrame.layerPasses = now2.layerPasses - statsBefore.layerPasses;
-        lastFrame.blurPasses = now2.blurPasses - statsBefore.blurPasses;
-        lastFrame.backdropCaptures = now2.backdropCaptures - statsBefore.backdropCaptures;
+        // The counters of the last frame that drew the main window: on the Android emulator SDL's
+        // swapchain is out of date after a rotation and many frames get no swapchain texture.
+        if (target) {
+            lastFrame.layerPasses = now2.layerPasses - statsBefore.layerPasses;
+            lastFrame.blurPasses = now2.blurPasses - statsBefore.blurPasses;
+            lastFrame.backdropCaptures = now2.backdropCaptures - statsBefore.backdropCaptures;
+        }
         statsBefore = now2;
         ++n;
         if (!target) SDL_WaitEventTimeout(nullptr, 16);  // nothing visible: do not spin

@@ -1,6 +1,6 @@
 // One APK per run, chosen by Gradle properties:
-//   -Pwb.app=<target>      the wb_add_app target: widgetbox_hello_world (default), widgetbox_mobile_smoke
-//                          or widgetbox_vulkan_smoke (any other value fails the build)
+//   -Pwb.app=<target>      the wb_add_app target: widgetbox_hello_world (default), widgetbox_mobile_smoke,
+//                          widgetbox_vulkan_smoke or widgetbox_game_ui (any other value fails the build)
 //   -Pwb.abis=<a,b>        ABIs to build (default arm64-v8a,x86_64)
 //   -Pwb.cmakeVersion=<v>  the CMake that local.properties' cmake.dir points at (default 4.4.4)
 // SDL's C code and its Java glue come from one tarball, fetched by tools/mobile/fetch_sdl.cmake with
@@ -19,6 +19,8 @@ def wbApps = [
     widgetbox_mobile_smoke: [id: 'org.widgetbox.mobilesmoke', name: 'WidgetBox Smoke',
                               assets: 'tests/mobile/assets'],
     widgetbox_vulkan_smoke: [id: 'org.widgetbox.vulkansmoke', name: 'WidgetBox Vulkan Smoke'],
+    widgetbox_game_ui     : [id: 'org.widgetbox.gameui', name: 'WidgetBox Game UI',
+                              assets: 'examples/game_ui/assets'],
 ]
 if (!wbApps.containsKey(wbApp)) {
     throw new GradleException("wb.app must be one of ${wbApps.keySet()}, got '${wbApp}'")

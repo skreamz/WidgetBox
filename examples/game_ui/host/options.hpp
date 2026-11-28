@@ -42,6 +42,21 @@ int runVulkan(const Options& o);
 // The window size every host starts with, and the one the tour resizes to (Review Focus 2).
 inline constexpr int kWindowW = 1280, kWindowH = 720;
 inline constexpr int kResizeW = 1100, kResizeH = 700;
+// Android: HOME and the return, and the rotation, come from the device (tools/mobile/
+// android_smoke.sh, mode game), never from the tour. The tour then holds at the HUD right after
+// "game-tour hud" until one real background and foreground (its lifecycle step, which the script
+// starts with HOME), and then until the window's next size change (its resized step: it logs
+// "game-ui waiting-for-rotation pixels=<w>x<h>", and the script rotates away from that size), and
+// goes on from there.
+// While the app is in the background the hosts do not run the tour's frames, so its script waits.
+#if defined(__ANDROID__)
+inline constexpr bool kDeviceLifecycle = true;
+#else
+inline constexpr bool kDeviceLifecycle = false;
+#endif
+// The most frames the tour waits at the HUD for the device's HOME and return, or for its rotation
+// (about a minute at 60 frames a second; the smoke script's own marker timeout ends a run first).
+inline constexpr int kDevicePatience = 3600;
 // A fixed step for --exit runs, so a smoke run is the same on every machine.
 inline constexpr float kFixedDt = 1.f / 60;
 

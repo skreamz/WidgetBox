@@ -29,18 +29,23 @@ struct TourHost {
     std::function<void(wb::Vec2 point, bool down, bool up)> rayPointer{};
     // Hosts with a window: resize it (SDL_SetWindowSize), and report the window's size in pixels,
     // the scene image's size and how often the scene's size-dependent images were re-created.
-    // Unset on the headless host: the tour then skips the resize step.
+    // Unset on the headless host: the tour then skips the resize step. On Android
+    // (kDeviceLifecycle) the tour never calls resizeWindow: it waits for the rotation's size change.
     std::function<void(int w, int h)> resizeWindow{};
     std::function<wb::Size()> windowPixels{};
     std::function<wb::Size()> sceneImage{};
     std::function<std::uint64_t()> sceneRecreations{};
-    // Hosts with a lifecycle: send a background then a foreground event through the host's own
-    // lifecycle path, as a phone's HOME and return do in one event pump, and then check that the
-    // loop suspended and resumed once each, logged "game-ui resumed screen=<s> focus=<w>" with the
-    // screen and focus of before, and left nothing paused (returns why not, or ""). Unset: the
-    // tour skips the lifecycle step.
-    std::function<void()> lifecycleRoundTrip{};
+    // Hosts with a lifecycle. lifecycleBegin records the screen, the focus and the counts that
+    // lifecycleCheck compares against; with `inject` it also sends a background then a foreground
+    // event through the host's own lifecycle path, as a phone's HOME and return do in one event
+    // pump (the desktop). Without it (Android, kDeviceLifecycle) the device's own HOME and return
+    // come later; `resumes` counts the loop's resumes so the tour can wait for one.
+    // lifecycleCheck then checks that the loop suspended and resumed once each, logged
+    // "game-ui resumed screen=<s> focus=<w>" with the screen and focus of before, and left nothing
+    // paused (returns why not, or ""). Unset: the tour skips the lifecycle step.
+    std::function<void(bool inject)> lifecycleBegin{};
     std::function<std::string()> lifecycleCheck{};
+    std::function<std::uint64_t()> resumes{};
     // Called after each step's line: the host's own checks for that step (the SDL3 host checks
     // that the pause menu's backdrop was captured, and logs its GPU counters). Returns why a check
     // failed, or "".

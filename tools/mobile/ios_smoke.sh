@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # iOS simulator smoke run (macOS with Xcode only).
 #
-#   tools/mobile/ios_smoke.sh <app> <bundle-id> <mode>      mode: hello | smoke
+#   tools/mobile/ios_smoke.sh <app> <bundle-id> <mode>      mode: hello | smoke | game
 #
 # Creates its own simulator device "widgetbox-test" (newest available iOS runtime, newest iPhone
 # device type), boots it, installs <app> (a .app directory built for iphonesimulator), launches it
@@ -18,6 +18,14 @@
 #           the code module's highlighting), then
 #           launches Settings (the app is suspended: "lifecycle=DidEnterBackground suspended=1"),
 #           then relaunches the app ("frame-after-resume"), then terminates it.
+#   game    runs widgetbox_game_ui (examples/game_ui) with WB_GAME_UI_ARGS="--headless --tour
+#           --exit" (SIMCTL_CHILD_ passes it into the simulator; iOS launches apps without
+#           arguments, so the app reads its flags from there): its headless tour, the context
+#           painting into draw data with no GPU (the iOS CI is headless; there is no Vulkan host on
+#           iOS), "game-ui-ready renderer=headless", each "game-tour <step>" line of the headless
+#           tour (no lifecycle or resize step: no window) and "game-ui-exit code=0".
+#           "game-ui-check-failed", "game-ui-exit code=<n != 0>" or a .wbtheme diagnostic fails the
+#           run at once.
 #
 # WB_IOS_SMOKE_HEADLESS=1 launches the apps with WIDGETBOX_APP_HEADLESS=1 (SIMCTL_CHILD_ passes it
 # into the simulator): the App's headless mode, which runs the UIKit window, layout, painting into
@@ -31,12 +39,12 @@
 # directory; holds app.log, stream.log and bootstatus.log).
 set -euo pipefail
 
-usage() { echo "usage: $0 <app> <bundle-id> hello|smoke" >&2; exit 2; }
+usage() { echo "usage: $0 <app> <bundle-id> hello|smoke|game" >&2; exit 2; }
 [[ $# -eq 3 ]] || usage
 APP=$1
 BUNDLE=$2
 MODE=$3
-[[ $MODE == hello || $MODE == smoke ]] || usage
+[[ $MODE == hello || $MODE == smoke || $MODE == game ]] || usage
 [[ -d $APP ]] || { echo "ios smoke: no such app bundle: $APP" >&2; exit 2; }
 
 NAME=widgetbox-test
@@ -206,11 +214,47 @@ else
     say "GPU mode (set WB_IOS_SMOKE_HEADLESS=1 for a simulator without SDL_GPU Metal)"
 fi
 [[ $MODE == smoke ]] && args+=(--wb-smoke-continuous)
+# The game UI's flags (host/main.cpp reads WB_GAME_UI_ARGS on iOS).
+[[ $MODE == game ]] && launch_env+=("SIMCTL_CHILD_WB_GAME_UI_ARGS=--headless --tour --exit")
 env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" ${args[@]+"${args[@]}"} >"$LOG" 2>&1 &
 LAUNCH_PID=$!
 
 if [[ $MODE == hello ]]; then
     wait_for 'wb::App: first frame' "$MARKER_TIMEOUT"
+    say PASS
+    exit 0
+fi
+
+# --- game (the marker texts are those of examples/game_ui: host/main.cpp, host/tour.cpp) --------
+if [[ $MODE == game ]]; then
+    GAME_FAIL='game-ui-check-failed|game-ui-exit code=[1-9]|\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):'
+    # game_wait <regex>: wait_for, but a failure line from the app ends the run at once.
+    game_wait() {
+        local re=$1 end=$((SECONDS + MARKER_TIMEOUT)) bad
+        while ((SECONDS < end)); do
+            bad=$(markers | grep -E -- "$GAME_FAIL" | tail -n 1 || true)
+            if [[ -n $bad ]]; then
+                dump_log
+                die "the app reported: $bad"
+            fi
+            markers | grep -E -- "$re" >/dev/null && break
+            launcher_alive || break  # gone without the marker: wait_for reports it
+            sleep 1
+        done
+        wait_for "$re" 1
+    }
+    for marker in 'game-ui-ready renderer=headless' 'game-tour menu' 'game-tour lobby sorted=ping' \
+        'game-tour joined' 'game-tour hud anchors=7 live=[0-9]+' 'game-tour fired hits=[1-9][0-9]*' \
+        'game-tour chat sent' 'game-tour pause blur' 'game-tour inventory moved' \
+        'game-tour settings preset=phone' 'game-tour terminal clicked' 'game-tour quit-to-menu' \
+        'game-ui-exit code=0'; do
+        game_wait "$marker"
+    done
+    # In the tour's order, each step once (both logs may hold a line: the console's is used).
+    steps=$(tr -d '\r' <"$LOG" | sed -n 's/.*game-tour \([a-z-]*\).*/\1/p' | tr '\n' ' ')
+    want='menu lobby joined hud fired chat pause inventory settings terminal quit-to-menu '
+    [[ $steps == "$want" ]] || die "the tour's steps were '$steps' in $LOG, want '$want'"
+    say "tour steps in order: $steps"
     say PASS
     exit 0
 fi

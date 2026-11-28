@@ -18,16 +18,19 @@
 # -DWIDGETBOX_TEXT=OFF with widgetbox::code on (the module without its embedded font), into
 # BUILD_DIR-notext, whose tests include the consumer-install check of that configuration.
 #
-# The phone jobs build both mobile apps (the hello world and widgetbox_mobile_smoke) and then run
-# them on a device the job starts and stops itself; -DSKIP_DEVICE=ON builds only.
+# The phone jobs build both mobile apps (the hello world and widgetbox_mobile_smoke) and the game
+# UI example, and then run them on a device the job starts and stops itself; -DSKIP_DEVICE=ON
+# builds only.
 #   android  NDK r30 library build (arm64-v8a, widgetbox_vulkan included), then the APKs (x86_64)
-#            of both apps and of widgetbox_vulkan_smoke with the Gradle wrapper, copied to
-#            BUILD_DIR/<app>.apk, then tools/mobile/android_smoke.sh on its own emulator (AVD
-#            widgetbox-test, emulator-5580; see the script), the Vulkan app in mode vulkan. Needs
+#            of both apps, of widgetbox_vulkan_smoke and of widgetbox_game_ui with the Gradle
+#            wrapper, copied to BUILD_DIR/<app>.apk, then tools/mobile/android_smoke.sh on its own
+#            emulator (AVD widgetbox-test, emulator-5580; see the script), the Vulkan app in mode
+#            vulkan, the game UI in mode game twice (its SDL3 host, then its Vulkan host). Needs
 #            ANDROID_SDK_ROOT (default $HOME/Android/Sdk) with NDK 30.0.16248370, JAVA_HOME
 #            (JDK 17), Ninja, and ANDROID_NDK_ROOT if the NDK lives elsewhere.
 #   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator (widgetbox_vulkan is
-#            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device.
+#            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device,
+#            the game UI in mode game (its headless tour; no Vulkan host on iOS).
 
 cmake_minimum_required(VERSION 3.30)
 
@@ -187,6 +190,11 @@ if(JOB STREQUAL "android")
     -Pwb.app=widgetbox_vulkan_smoke -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
   file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
     "${BUILD_DIR}/widgetbox_vulkan_smoke.apk")
+  # The game UI example's APK (its SDL3 and Vulkan hosts, its theme and shaders as APK assets).
+  wb_ci_run("${_repo}/platform/android/gradlew" -p platform/android --no-daemon assembleDebug
+    -Pwb.app=widgetbox_game_ui -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
+  file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
+    "${BUILD_DIR}/widgetbox_game_ui.apk")
 
   # 4. Each app on the script's own emulator, which it starts and kills again.
   if(NOT SKIP_DEVICE)
@@ -196,6 +204,12 @@ if(JOB STREQUAL "android")
       org.widgetbox.mobilesmoke smoke)
     wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_vulkan_smoke.apk"
       org.widgetbox.vulkansmoke vulkan)
+    # The game UI's tour on each host (the script's 4th argument is the app's wb_args; --exit
+    # ends the app with the tour, so the run ends in "game-ui-exit code=0").
+    wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_game_ui.apk"
+      org.widgetbox.gameui game "--tour --exit")
+    wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_game_ui.apk"
+      org.widgetbox.gameui game "--tour --vulkan --exit")
   endif()
 
   message(STATUS "[ci:${JOB}] passed")
@@ -203,18 +217,19 @@ if(JOB STREQUAL "android")
 endif()
 
 if(JOB STREQUAL "ios")
-  # 1. The Xcode project for the simulator (arm64), and both app bundles. widgetbox_vulkan is only
-  #    compiled (a target to build, not an app: the bundle loop below never looks for it).
+  # 1. The Xcode project for the simulator (arm64), and the app bundles (both mobile apps and the
+  #    game UI). widgetbox_vulkan is only compiled (a target to build, not an app: the bundle loop
+  #    below never looks for it).
   wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}" -G Xcode -DCMAKE_SYSTEM_NAME=iOS
     -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64
     -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DWIDGETBOX_BUILD_TESTS=OFF
     -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON -DWIDGETBOX_INSTALL=OFF)
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Debug
-    --target ${_mobile_apps} widgetbox_vulkan -- -sdk iphonesimulator)
+    --target ${_mobile_apps} widgetbox_game_ui widgetbox_vulkan -- -sdk iphonesimulator)
 
   # The bundles land at BUILD_DIR/**/Debug-iphonesimulator/<app>.app.
   file(GLOB_RECURSE _bundles LIST_DIRECTORIES true "${BUILD_DIR}/*.app")
-  foreach(_app IN LISTS _mobile_apps)
+  foreach(_app IN LISTS _mobile_apps ITEMS widgetbox_game_ui)
     set(_app_${_app} "")
     foreach(_b IN LISTS _bundles)
       if(IS_DIRECTORY "${_b}" AND _b MATCHES "/Debug-iphonesimulator/${_app}\\.app$")
@@ -234,6 +249,8 @@ if(JOB STREQUAL "ios")
     wb_ci_run(tools/mobile/ios_smoke.sh "${_app_widgetbox_hello_world}" org.widgetbox.hello hello)
     wb_ci_run(tools/mobile/ios_smoke.sh "${_app_widgetbox_mobile_smoke}"
       org.widgetbox.mobilesmoke smoke)
+    # The game UI's headless tour (the script passes WB_GAME_UI_ARGS="--headless --tour --exit").
+    wb_ci_run(tools/mobile/ios_smoke.sh "${_app_widgetbox_game_ui}" org.widgetbox.gameui game)
   endif()
 
   message(STATUS "[ci:${JOB}] passed")

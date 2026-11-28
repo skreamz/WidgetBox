@@ -31,7 +31,7 @@
 // scene's images and the device survive. VK_ERROR_SURFACE_LOST_KHR (an acquire, present or
 // swapchain creation racing Android's surface destruction) is expected: the host lets go of the
 // swapchain and the surface and skips frames until the background event; a loss with no background
-// within kSurfaceLostFrames frames is a failure. The tour's lifecycle step injects one.
+// within kSurfaceLostFrames frames is a failure. The tour's lifecycle step injects one on the desktop.
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -842,6 +842,7 @@ int run(const Options& o) {
     std::uint64_t suspendsBefore = 0, resumesBefore = 0, imagesBefore = 0, lossesBefore = 0;
     // The round trip's background and foreground, pushed once the injected surface loss happened.
     bool pushLifecyclePair = false;
+    bool injectedLoss = false;  // the round trip is the tour's own (the desktop), not the device's
     const auto pushPair = [] {
         SDL_Event ev{};
         ev.type = SDL_EVENT_DID_ENTER_BACKGROUND;
@@ -868,17 +869,19 @@ int run(const Options& o) {
             .windowPixels = [sdlWindow] { return sizeOf(pixelSizeOf(sdlWindow)); },
             .sceneImage = [&host] { return sizeOf(host.scene->extent()); },
             .sceneRecreations = [&host] { return host.scene->recreations(); },
-            .lifecycleRoundTrip =
-                [&] {
-                    // Android's HOME as the host meets it: the surface dies first (the next
-                    // acquire reports VK_ERROR_SURFACE_LOST_KHR), then the background and the
-                    // foreground arrive through SDL's queue, so the host's own watch sees the pair
-                    // (both before the loop applies them).
+            .lifecycleBegin =
+                [&](bool inject) {
                     expectResumed = std::string("screen=") + screenName(ui.top()) + " focus=" + focusName(main);
                     suspendsBefore = suspends;
                     resumesBefore = resumes;
                     imagesBefore = renderer->stats().imagesCreated;
                     lossesBefore = host.surfaceLosses();
+                    injectedLoss = inject;
+                    if (!inject) return;  // Android: the device's HOME and return
+                    // Android's HOME as the host meets it: the surface dies first (the next
+                    // acquire reports VK_ERROR_SURFACE_LOST_KHR), then the background and the
+                    // foreground arrive through SDL's queue, so the host's own watch sees the pair
+                    // (both before the loop applies them).
                     host.injectSurfaceLost();
                     pushLifecyclePair = true;
                 },
@@ -889,7 +892,8 @@ int run(const Options& o) {
                                std::to_string(resumes - resumesBefore) + " times (want 1 and 1)";
                     if (suspended || ctx.suspended()) return "still suspended";
                     if (life.paused) return "the host is still paused";
-                    if (pushLifecyclePair || host.surfaceLosses() != lossesBefore + 1)
+                    // A real HOME may or may not race a present into VK_ERROR_SURFACE_LOST_KHR.
+                    if (injectedLoss && (pushLifecyclePair || host.surfaceLosses() != lossesBefore + 1))
                         return "the injected surface loss did not happen once";
                     if (lastResumed != expectResumed)
                         return "resumed '" + lastResumed + "', want '" + expectResumed + "'";
@@ -897,6 +901,7 @@ int run(const Options& o) {
                         return "the resume re-created " + std::to_string(made) + " WidgetBox textures";
                     return "";
                 },
+            .resumes = [&resumes] { return resumes; },
             .onStep =
                 [&](const char* step) -> std::string {
                     SDL_Log("game-ui gpu step=%s layer-passes=%llu blur-passes=%llu backdrop-captures=%llu "

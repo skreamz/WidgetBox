@@ -72,6 +72,7 @@ struct Tour::State {
     wb::ScopedConnection sentConn;
     wb::Size pixelsBefore{};
     std::uint64_t recreationsBefore = 0;
+    std::uint64_t resumesBefore = 0;
 
     explicit State(TourHost host) : h(std::move(host)) { build(); }
 
@@ -129,6 +130,91 @@ struct Tour::State {
             SDL_Log("%s", text().c_str());
             return std::string();
         }));
+    }
+
+    // Review Focus 1, mid game, at the HUD. The desktop sends a background and a foreground in
+    // one event pump itself; on Android the step holds the tour here until the device's own HOME
+    // and return (the smoke script's). The same screen and focus come back and nothing stays
+    // paused.
+    void addLifecycle() {
+        if (!h.lifecycleBegin) return;
+        GameUi& ui = h.ui;
+        Step s{"lifecycle", {}};
+        if (kDeviceLifecycle) {
+            s.ops.push_back(act0([this] {
+                h.lifecycleBegin(false);
+                resumesBefore = h.resumes();
+            }));
+            s.ops.push_back(until([this] { return h.resumes() > resumesBefore; },
+                                  "no background and foreground came from the device", kDevicePatience));
+        } else {
+            s.ops.push_back(act0([this] { h.lifecycleBegin(true); }));
+        }
+        s.ops.push_back(wait(3));
+        s.ops.push_back(act([this] { return h.lifecycleCheck(); }));
+        s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Hud && ui.gameInputActive(); },
+                                "the game did not come back to the hud"));
+        log(s.ops, [] { return std::string("game-tour lifecycle ok"); });
+        steps.push_back(std::move(s));
+    }
+
+    // Review Focus 2: the scene's images follow the window's new pixel size (re-created once,
+    // never stretched) and the name plates stay on their enemies. The desktop resizes the window;
+    // on Android the step logs "game-ui waiting-for-rotation pixels=<w>x<h>" and waits for the
+    // rotation's size change instead. That runs in the frame that logs "game-tour lifecycle ok"
+    // (operations run until one waits), so a rotation the script starts after the line is the one
+    // it measures.
+    void addResized() {
+        if (!h.windowPixels) return;
+        GameUi& ui = h.ui;
+        GameWorld& world = h.world;
+        Step s{"resized", {}};
+        s.ops.push_back(act0([this, &world] {
+            const wb::Vec3 t = world.terminalPos();
+            world.camera().position = {t.x + 4.f, 6.f, t.z + 12.f};
+            aimAt(world, 0);
+            pixelsBefore = h.windowPixels();
+            recreationsBefore = h.sceneRecreations();
+            if (!kDeviceLifecycle && h.resizeWindow) h.resizeWindow(kResizeW, kResizeH);
+            // The smoke script rotates the other way from this (the return from HOME may already
+            // have rotated the display to the launcher's portrait).
+            if (kDeviceLifecycle)
+                SDL_Log("game-ui waiting-for-rotation pixels=%dx%d", static_cast<int>(pixelsBefore.w),
+                        static_cast<int>(pixelsBefore.h));
+        }));
+        s.ops.push_back(until([this, &world] {
+            aimAt(world, 0);
+            const wb::Size px = h.windowPixels();
+            return (px.w != pixelsBefore.w || px.h != pixelsBefore.h) && px.w == h.sceneImage().w &&
+                   px.h == h.sceneImage().h;
+        }, kDeviceLifecycle ? "the scene image did not follow the rotation's new size"
+                            : "the scene image did not follow the window's new size",
+                              kDeviceLifecycle ? kDevicePatience : 120));
+        s.ops.push_back(wait(4));
+        s.ops.push_back(act([this, &ui, &world] {
+            const wb::Size px = h.windowPixels(), scene = h.sceneImage();
+            if (scene.w != px.w || scene.h != px.h)
+                return "scene image " + std::to_string(scene.w) + "x" + std::to_string(scene.h) +
+                       " != window " + std::to_string(px.w) + "x" + std::to_string(px.h);
+            const std::uint64_t made = h.sceneRecreations() - recreationsBefore;
+            if (made != 1) return "the scene's images were re-created " + std::to_string(made) + " times";
+            HudScreen* hud = ui.hud();
+            const wb::Widget* plate = hud ? hud->plate(0) : nullptr;
+            if (!plate || !hud->anchors().onScreen(*plate)) return std::string("enemy 0's plate is not on screen");
+            const wb::Size view = h.main.layoutSize();
+            const Enemy& e = world.enemies()[0];
+            const auto pr = projectPoint(world.camera().viewProj(view),
+                                         {e.pos.x, e.pos.y + HudScreen::kPlateHeight, e.pos.z}, view);
+            if (!pr) return std::string("enemy 0 does not project");
+            const wb::Rect r = plate->windowTransform().mapBounds(plate->bounds());
+            const float dx = r.x + r.w * 0.5f - pr->viewport.x * view.w;
+            const float dy = r.y + r.h - pr->viewport.y * view.h;
+            if (std::fabs(dx) > 1.f || std::fabs(dy) > 1.f)
+                return "enemy 0's plate is " + std::to_string(dx) + ", " + std::to_string(dy) + " off its anchor";
+            return std::string();
+        }));
+        log(s.ops, [] { return std::string("game-tour resized ok"); });
+        steps.push_back(std::move(s));
     }
 
     // ---- The script ----
@@ -196,6 +282,10 @@ struct Tour::State {
                        " live=" + std::to_string(ui.hud()->liveTransients());
             });
             steps.push_back(std::move(s));
+        }
+        if (kDeviceLifecycle) {
+            addLifecycle();
+            addResized();
         }
         {
             // The left mouse button held on the HUD, aimed at enemy 0, until it is hit.
@@ -347,61 +437,10 @@ struct Tour::State {
             log(s.ops, [] { return std::string("game-tour terminal clicked"); });
             steps.push_back(std::move(s));
         }
-        if (h.lifecycleRoundTrip) {
-            // Review Focus 1 on the desktop: a background and a foreground in one event pump, mid
-            // game. The same screen and focus come back and nothing stays paused.
-            Step s{"lifecycle", {}};
-            s.ops.push_back(act0([this] { h.lifecycleRoundTrip(); }));
-            s.ops.push_back(wait(3));
-            s.ops.push_back(act([this] { return h.lifecycleCheck(); }));
-            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Hud && ui.gameInputActive(); },
-                                    "the game did not come back to the hud"));
-            log(s.ops, [] { return std::string("game-tour lifecycle ok"); });
-            steps.push_back(std::move(s));
-        }
-        if (h.resizeWindow) {
-            // Review Focus 2: the scene's images follow the window's new pixel size (re-created
-            // once, never stretched) and the name plates stay on their enemies.
-            Step s{"resized", {}};
-            s.ops.push_back(act0([this, &world] {
-                const wb::Vec3 t = world.terminalPos();
-                world.camera().position = {t.x + 4.f, 6.f, t.z + 12.f};
-                aimAt(world, 0);
-                pixelsBefore = h.windowPixels();
-                recreationsBefore = h.sceneRecreations();
-                h.resizeWindow(kResizeW, kResizeH);
-            }));
-            s.ops.push_back(until([this, &world] {
-                aimAt(world, 0);
-                const wb::Size px = h.windowPixels();
-                return (px.w != pixelsBefore.w || px.h != pixelsBefore.h) && px.w == h.sceneImage().w &&
-                       px.h == h.sceneImage().h;
-            }, "the scene image did not follow the window's new size", 120));
-            s.ops.push_back(wait(4));
-            s.ops.push_back(act([this, &ui, &world] {
-                const wb::Size px = h.windowPixels(), scene = h.sceneImage();
-                if (scene.w != px.w || scene.h != px.h)
-                    return "scene image " + std::to_string(scene.w) + "x" + std::to_string(scene.h) +
-                           " != window " + std::to_string(px.w) + "x" + std::to_string(px.h);
-                const std::uint64_t made = h.sceneRecreations() - recreationsBefore;
-                if (made != 1) return "the scene's images were re-created " + std::to_string(made) + " times";
-                HudScreen* hud = ui.hud();
-                const wb::Widget* plate = hud ? hud->plate(0) : nullptr;
-                if (!plate || !hud->anchors().onScreen(*plate)) return std::string("enemy 0's plate is not on screen");
-                const wb::Size view = h.main.layoutSize();
-                const Enemy& e = world.enemies()[0];
-                const auto pr = projectPoint(world.camera().viewProj(view),
-                                             {e.pos.x, e.pos.y + HudScreen::kPlateHeight, e.pos.z}, view);
-                if (!pr) return std::string("enemy 0 does not project");
-                const wb::Rect r = plate->windowTransform().mapBounds(plate->bounds());
-                const float dx = r.x + r.w * 0.5f - pr->viewport.x * view.w;
-                const float dy = r.y + r.h - pr->viewport.y * view.h;
-                if (std::fabs(dx) > 1.f || std::fabs(dy) > 1.f)
-                    return "enemy 0's plate is " + std::to_string(dx) + ", " + std::to_string(dy) + " off its anchor";
-                return std::string();
-            }));
-            log(s.ops, [] { return std::string("game-tour resized ok"); });
-            steps.push_back(std::move(s));
+        // The desktop: after the terminal. Android: right after the hud step (see addLifecycle).
+        if (!kDeviceLifecycle) {
+            addLifecycle();
+            addResized();
         }
         {
             Step s{"quit-to-menu", {}};

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Android smoke run on an isolated emulator.
 #
-#   tools/mobile/android_smoke.sh <apk> <package> <mode>      mode: hello | smoke | vulkan
+#   tools/mobile/android_smoke.sh <apk> <package> <mode> [<wb_args>]
+#                                                 mode: hello | smoke | vulkan | game
 #
 # Starts its own headless emulator (AVD widgetbox-test, port 5580), installs <apk>, runs it and
 # waits for its log markers, then kills that emulator again. It addresses the device only as
@@ -33,6 +34,18 @@
 #           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
 #           "WB_VK effect-glow fail", "WB_VK skin-mark fail", "WB_VK error" or "WB_VK validation"
 #           fails the run at once.
+#   game    drives widgetbox_game_ui (examples/game_ui) with the intent extra wb_args=<wb_args>
+#           (game mode only; default "--tour --exit"; with --vulkan its Vulkan host): its tour,
+#           started in landscape ("game-ui-ready renderer=<sdl3|vulkan>", then "game-tour <step>"
+#           lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
+#           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
+#           lifecycle ok"), a rotation away from the size it logs ("game-ui waiting-for-rotation
+#           pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
+#           resized ok"), then the rest of the tour through "game-ui-exit code=0", in the tour's
+#           order; then main returns and the activity finishes. "game-ui-check-failed",
+#           "game-ui-exit code=<n != 0>", "game-ui no-gpu", "game-ui no-vulkan", "WB_VK
+#           unavailable", a validation message ("game-ui validation:") or a .wbtheme diagnostic
+#           fails the run at once.
 #
 # The system Back (the second Back in smoke mode, which the app does not handle; the only one in
 # vulkan mode) either finishes the activity
@@ -45,12 +58,15 @@
 # directory as the lock and the .ini check below, whatever the runner image exports.
 set -euo pipefail
 
-usage() { echo "usage: $0 <apk> <package> hello|smoke|vulkan" >&2; exit 2; }
-[[ $# -eq 3 ]] || usage
+usage() { echo "usage: $0 <apk> <package> hello|smoke|vulkan|game [<wb_args> (game only)]" >&2; exit 2; }
+[[ $# -eq 3 || ($# -eq 4 && $3 == game) ]] || usage
 APK=$1
 PACKAGE=$2
 MODE=$3
-[[ $MODE == hello || $MODE == smoke || $MODE == vulkan ]] || usage
+GAME_ARGS=${4:---tour --exit}
+[[ $MODE == hello || $MODE == smoke || $MODE == vulkan || $MODE == game ]] || usage
+# wb_args crosses the device's shell inside single quotes (see the game mode's am start).
+[[ $GAME_ARGS != *"'"* ]] || { echo "android smoke: wb_args must not contain a single quote" >&2; exit 2; }
 [[ -f $APK ]] || { echo "android smoke: no such APK: $APK" >&2; exit 2; }
 
 export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
@@ -461,6 +477,108 @@ if [[ $MODE == vulkan ]]; then
         die "the system Back neither finished the activity nor moved it to the background"
         ;;
     esac
+    say PASS
+    exit 0
+fi
+
+# --- game ------------------------------------------------------------------------------------------
+if [[ $MODE == game ]]; then
+    # The marker texts are those of examples/game_ui (host/main.cpp, host/tour.cpp, the hosts).
+    GAME_FAIL='game-ui-check-failed|game-ui-exit code=[1-9]|game-ui no-gpu|game-ui no-vulkan|WB_VK unavailable|game-ui validation:|\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):'
+    # Per marker: the tour runs on the emulator's software GPU, so a step can take a while.
+    GAME_TIMEOUT=${GAME_TIMEOUT:-180}
+    renderer=sdl3
+    [[ " $GAME_ARGS " == *" --vulkan "* ]] && renderer=vulkan
+
+    # game_wait <regex> <seconds>: waits until the log holds a matching line; a failure line from
+    # the app ends the run at once.
+    game_wait() {
+        local re=$1 end=$((SECONDS + $2)) out bad
+        while ((SECONDS < end)); do
+            require_alive
+            out=$(logs)
+            bad=$(grep -E -- "$GAME_FAIL" <<<"$out" | tail -n 1 || true)
+            if [[ -n $bad ]]; then
+                echo "android smoke: the last 200 log lines:" >&2
+                tail -n 200 <<<"$out" >&2
+                dump_app_log
+                die "the app reported: $bad"
+            fi
+            if grep -E -- "$re" <<<"$out" >/dev/null; then
+                say "saw /$re/: $(grep -E -- "$re" <<<"$out" | tail -n 1)"
+                return 0
+            fi
+            sleep 1
+        done
+        echo "android smoke: timed out after $2 s waiting for /$re/; the last 200 log lines:" >&2
+        logs | tail -n 200 >&2
+        dump_app_log
+        die "marker /$re/ not seen"
+    }
+
+    # 1. The game starts in landscape, as a game does (in portrait the lobby's Ping column is
+    #    off screen, so its header click would miss). The tour starts and reaches the HUD, where it
+    #    holds for the lifecycle step. Single quotes keep wb_args one word through the device's
+    #    shell (adb joins its arguments with spaces).
+    adbx shell settings put system accelerometer_rotation 0
+    adbx shell settings put system user_rotation 1
+    sleep 3
+    say "wb_args: $GAME_ARGS (renderer $renderer)"
+    adbx shell am start -n "$ACTIVITY" --es wb_args "'$GAME_ARGS'"
+    game_wait "game-ui-ready renderer=$renderer" "$GAME_TIMEOUT"
+    game_wait 'game-tour hud anchors=7 live=[0-9]+' "$GAME_TIMEOUT"
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+
+    # 2. HOME, 2 s in the background (the hosts run no tour frames there), then back to the front.
+    #    SDL blocks the app's event pump while it is paused, so it logs its "suspended" line and
+    #    its "resumed" line together, after the return.
+    adbx shell input keyevent KEYCODE_HOME
+    wait_focus '*[Ll]auncher*' "$MARKER_TIMEOUT" || die "HOME did not bring the launcher to the front"
+    sleep 2
+    adbx shell am start -n "$ACTIVITY"
+    game_wait 'game-ui suspended screen=hud' "$GAME_TIMEOUT"
+    game_wait 'game-ui resumed screen=hud focus=' "$GAME_TIMEOUT"
+    game_wait 'game-tour lifecycle ok' "$GAME_TIMEOUT"
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after the return"
+
+    # 3. Rotate. The tour's resized step began in the frame that logged "lifecycle ok" and logged
+    #    the window's size, so this size change is the one it measures. The return from HOME may
+    #    already have turned the app to the launcher's portrait (the emulator's launcher is
+    #    portrait-only), whatever user_rotation says: rotate away from the size the app logged,
+    #    to portrait from landscape, else to landscape (through portrait, which is then a no-op,
+    #    so user_rotation really changes). The rest of the tour runs in the new orientation.
+    game_wait 'game-ui waiting-for-rotation pixels=[0-9]+x[0-9]+' "$GAME_TIMEOUT"
+    read -r PW PH <<<"$(logs | tr -d '\r' | sed -n 's/.*game-ui waiting-for-rotation pixels=\([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -n 1)"
+    [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-rotation line"
+    if ((PW > PH)); then
+        say "the app is ${PW}x${PH} px: rotating to portrait"
+        adbx shell settings put system user_rotation 0
+    else
+        say "the app is ${PW}x${PH} px: rotating to landscape"
+        adbx shell settings put system user_rotation 0
+        sleep 1
+        adbx shell settings put system user_rotation 1
+    fi
+    game_wait 'game-tour resized ok' "$GAME_TIMEOUT"
+
+    # 4. The rest of the tour, then the exit.
+    for marker in 'game-tour fired hits=[1-9][0-9]*' 'game-tour chat sent' 'game-tour pause blur' \
+        'game-tour inventory moved' 'game-tour settings preset=phone' 'game-tour terminal clicked' \
+        'game-tour quit-to-menu' 'game-ui-exit code=0'; do
+        game_wait "$marker" "$GAME_TIMEOUT"
+    done
+    # In the tour's order, each step once.
+    steps=$(logs | tr -d '\r' | sed -n 's/.*game-tour \([a-z-]*\).*/\1/p' | tr '\n' ' ')
+    want='menu lobby joined hud lifecycle resized fired chat pause inventory settings terminal quit-to-menu '
+    [[ $steps == "$want" ]] || die "the tour's steps were '$steps', want '$want'"
+    say "tour steps in order: $steps"
+    # main returned: SDL finishes the activity (Android may keep the process cached), so the
+    # activity leaves the front.
+    game_wait 'SDL *: Finished main function' "$MARKER_TIMEOUT"
+    end=$((SECONDS + MARKER_TIMEOUT))
+    while ((SECONDS < end)) && [[ $(focus) == "$ACTIVITY" ]]; do require_alive; sleep 1; done
+    [[ $(focus) != "$ACTIVITY" ]] || die "$ACTIVITY still has focus $MARKER_TIMEOUT s after main returned"
+    say "main returned and the activity finished (focus '$(focus)')"
     say PASS
     exit 0
 fi
