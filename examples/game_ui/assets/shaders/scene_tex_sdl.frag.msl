@@ -1,0 +1,50 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct main0_out
+{
+    float4 outColor [[color(0)]];
+};
+
+struct main0_in
+{
+    float4 vColor [[user(locn0)]];
+    float2 vUv [[user(locn1)]];
+    float vLight [[user(locn2)]];
+};
+
+static inline __attribute__((always_inline))
+float3 srgbToLinear(thread const float3& c)
+{
+    return select(c / float3(12.9200000762939453125), powr((c + float3(0.054999999701976776123046875)) / float3(1.05499994754791259765625), float3(2.400000095367431640625)), c > float3(0.040449999272823333740234375));
+}
+
+static inline __attribute__((always_inline))
+float3 linearToSrgb(thread float3& c)
+{
+    c = fast::clamp(c, float3(0.0), float3(1.0));
+    return select(c * 12.9200000762939453125, (powr(c, float3(0.4166666567325592041015625)) * 1.05499994754791259765625) - float3(0.054999999701976776123046875), c > float3(0.003130800090730190277099609375));
+}
+
+static inline __attribute__((always_inline))
+float4 sceneShade(thread const float4& albedoSrgb, thread const float& light)
+{
+    float3 param = albedoSrgb.xyz;
+    float3 param_1 = srgbToLinear(param) * light;
+    float3 _76 = linearToSrgb(param_1);
+    return float4(_76, albedoSrgb.w);
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> terminal [[texture(0)]], sampler terminalSmplr [[sampler(0)]])
+{
+    main0_out out = {};
+    float4 param = in.vColor * terminal.sample(terminalSmplr, in.vUv);
+    float param_1 = in.vLight;
+    out.outColor = sceneShade(param, param_1);
+    return out;
+}
+

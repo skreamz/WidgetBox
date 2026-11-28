@@ -19,8 +19,9 @@
 #     Windows x64   dxc_2026_09_29.zip
 #                   SHA256 ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1
 #
-# Stages: WB_SHADERS (src/shaders -> src/shaders/compiled) and WB_TEST_SHADERS (tests/shaders ->
-# tests/shaders/compiled), both from cmake/WidgetBoxShaderList.cmake. Every stage may
+# Stages: WB_SHADERS (src/shaders -> src/shaders/compiled), WB_TEST_SHADERS (tests/shaders ->
+# tests/shaders/compiled) and WB_EXAMPLE_SHADERS (examples/game_ui/shaders ->
+# examples/game_ui/assets/shaders), all from cmake/WidgetBoxShaderList.cmake. Every stage may
 # #include "<file>" (GL_GOOGLE_include_directive) relative to itself or to include/, as an
 # application's custom shader includes <widgetbox/shaders/custom_effect.glsl>.
 #
@@ -144,14 +145,21 @@ endif()
 
 # _outputs: "<committed dir>|<written dir>|<file>" per output.
 set(_outputs "")
-foreach(_group IN ITEMS src tests)
+foreach(_group IN ITEMS src tests examples)
   if(_group STREQUAL "src")
     set(_stages ${WB_SHADERS})
-  else()
+  elseif(_group STREQUAL "tests")
     set(_stages ${WB_TEST_SHADERS})
+  else()
+    set(_stages ${WB_EXAMPLE_SHADERS})
   endif()
-  set(_src_dir "${_repo}/${_group}/shaders")
-  set(_out_dir "${_src_dir}/compiled")
+  if(_group STREQUAL "examples")
+    set(_src_dir "${_repo}/examples/game_ui/shaders")
+    set(_out_dir "${_repo}/examples/game_ui/assets/shaders")
+  else()
+    set(_src_dir "${_repo}/${_group}/shaders")
+    set(_out_dir "${_src_dir}/compiled")
+  endif()
   if(CHECK)
     set(_dest "${TOOLS_DIR}/check/${_group}")
   else()
@@ -164,7 +172,7 @@ foreach(_group IN ITEMS src tests)
     else()
       set(_profile ps_6_0)
     endif()
-    message(STATUS "Compiling ${_group}/shaders/${_s}")
+    message(STATUS "Compiling ${_group} shader ${_s}")
     _wb_run("${GLSLANG}" -V --target-env vulkan1.0 "-I${_repo}/include" "${_src_dir}/${_s}"
       -o "${_dest}/${_s}.spv")
     _wb_run("${SPIRV_CROSS}" "${_dest}/${_s}.spv" --msl --msl-decoration-binding --output "${_dest}/${_s}.msl")
@@ -207,5 +215,5 @@ if(CHECK)
   message(STATUS "All ${_n} compiled shaders are up to date.")
 else()
   list(LENGTH _outputs _n)
-  message(STATUS "Wrote ${_n} compiled shaders to src/shaders/compiled and tests/shaders/compiled")
+  message(STATUS "Wrote ${_n} compiled shaders to src/shaders/compiled, tests/shaders/compiled and examples/game_ui/assets/shaders")
 endif()
