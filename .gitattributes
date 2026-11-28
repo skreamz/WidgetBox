@@ -8,3 +8,5 @@ gradlew text eol=lf
 *.png binary
 # Image decoder fixtures: byte-exact.
 tests/assets/** -text
+# The mobile smoke asset: the smoke checks its byte count (a CRLF checkout adds one).
+tests/mobile/assets/** -text
