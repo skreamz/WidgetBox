@@ -91,9 +91,10 @@ private:
 // memory keeps the last widget for the next entry. Destroying the WorldScreen clears the
 // redirect first: the screen's `left` does not fire, but Context::inputRedirectChanged(nullptr)
 // does; an exception from one of its slots is stored and rethrown by the next update(), never
-// out of the destructor. A slot that throws while enterFocus() redirects leaves the redirect
-// set and the screen focused (hasFocus(), and `left` fires when it leaves), and the exception
-// propagates (inside a dispatch, the next update() rethrows it). The redirect is unconditional:
+// out of the destructor. A slot that throws while enterFocus() or leaveFocus() redirects
+// does so after the screen's state is consistent (enterFocus: held, focus ring on, content
+// focused; leaveFocus: window focus cleared, `left` fired), and then the exception propagates
+// (inside a dispatch, the next update() rethrows it). The redirect is unconditional:
 // a modal opened in the main window while a screen has focus gets no keys or pad input until
 // leaveFocus(), so leave focus before opening one.
 //

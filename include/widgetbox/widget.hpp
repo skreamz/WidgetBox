@@ -813,6 +813,7 @@ private:
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
+    friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
     friend struct detail::FocusNav;      // links itself into rememberedBy_
 

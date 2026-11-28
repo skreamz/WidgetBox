@@ -57,8 +57,9 @@ struct MinimapMarker {
 //      range) mapped to this frame (a convex quad) clipped against the
 //      shape, drawn with Painter::imagePolygon; each vertex's uv is the inverse mapping of its
 //      point, so the texture stays exact under any rotation.
-//   3. The markers in insertion order, centred on their mapped points. A marker outside the
-//      shape is skipped unless clampToEdge. A clampToEdge marker's centre is kept, along the ray
+//   3. The markers in insertion order, centred on their mapped points. A marker whose centre is
+//      outside the shape is skipped unless clampToEdge; one whose centre is inside may poke past
+//      the edge. A clampToEdge marker's centre is kept, along the ray
 //      from the centre, within the shape's boundary inset by half its size (Circle: radially,
 //      by half its larger side; Rect: the content box inset by half its width and height), so
 //      it never pokes out and slides continuously onto the edge. A marker whose world point is

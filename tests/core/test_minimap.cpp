@@ -545,3 +545,40 @@ TEST_CASE("a huge map is still drawn") {
         CHECK(std::fabs(back.y - v.pos.y) < 0.05f);
     }
 }
+
+namespace {
+struct FocusableMinimap : wb::Minimap {
+    bool focusable() const override { return true; }
+};
+}  // namespace
+
+TEST_CASE("a focusable Circle minimap paints a focus ring") {
+    // The commands of one paint as (effect, clip) pairs; focused paints show the ring.
+    using Cmds = std::vector<std::pair<wb::Effect, wb::Rect>>;
+    const auto paintWith = [](wb::MinimapShape shape, bool focused) {
+        wb::Context ctx;
+        wb::Window& win = Fixture::makeWindow(ctx, {100, 100}, 0);
+        auto& map = win.root().add<wb::Canvas>().add<FocusableMinimap>();
+        map.layout().anchors = {0, 0, 1, 1};
+        map.setMap(kMapTex, {0, 0, 1000, 1000}).setView({500, 500}, 0).setRange(100).setShape(shape);
+        ctx.update(0);
+        if (focused) {
+            map.focus();
+            ctx.queueEvent(win.id(), wb::GamepadEvent{wb::GamepadButton::DPadDown, true});
+            ctx.update(0);
+            REQUIRE(map.hasFocus());
+            REQUIRE(win.focusVisible());
+        }
+        Cmds out;
+        for (const wb::DrawCmd& c : ctx.paintWindow(win).commands) out.emplace_back(c.effect, c.clip);
+        return out;
+    };
+    const Cmds plain = paintWith(wb::MinimapShape::Circle, false);
+    const Cmds circle = paintWith(wb::MinimapShape::Circle, true);
+    const Cmds rect = paintWith(wb::MinimapShape::Rect, true);
+    REQUIRE(!circle.empty());
+    REQUIRE(!rect.empty());
+    CHECK(circle.size() > plain.size());  // the ring adds a command
+    CHECK(circle.back().first == rect.back().first);
+    CHECK(circle.back().second == rect.back().second);
+}

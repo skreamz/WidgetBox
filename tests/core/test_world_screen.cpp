@@ -743,3 +743,31 @@ TEST_CASE("a throwing redirect slot in enterFocus leaves the screen focused") {
     CHECK(b.hasFocus());
     b.leaveFocus();
 }
+
+TEST_CASE("a throwing redirect slot during enterFocus still focuses the content") {
+    Fixture f;
+    wb::ScopedConnection c = f.ctx.inputRedirectChanged.connect([](wb::Window* w) {
+        if (w) throw std::runtime_error("slot");
+    });
+    CHECK_THROWS(f.screen->enterFocus());
+    CHECK(f.screen->hasFocus());
+    CHECK(f.ctx.inputRedirect() == &f.screen->window());
+    CHECK(f.screen->window().focusedWidget() == f.ok);
+    CHECK(f.screen->window().focusVisible());
+    c.disconnect();
+    f.screen->leaveFocus();
+}
+
+TEST_CASE("a throwing redirect slot during leaveFocus still leaves") {
+    Fixture f;
+    int lefts = 0;
+    f.screen->left.connect([&] { ++lefts; });
+    f.screen->enterFocus();
+    REQUIRE(f.screen->hasFocus());
+    wb::ScopedConnection c = f.ctx.inputRedirectChanged.connect([](wb::Window*) { throw std::runtime_error("slot"); });
+    CHECK_THROWS(f.screen->leaveFocus());
+    CHECK_FALSE(f.screen->hasFocus());
+    CHECK(f.ctx.inputRedirect() == nullptr);
+    CHECK(lefts == 1);
+    CHECK(f.screen->window().focusedWidget() == nullptr);
+}

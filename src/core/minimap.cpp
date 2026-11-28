@@ -181,7 +181,7 @@ std::span<const std::string_view> Minimap::styleParts() const { return kMinimapP
 void Minimap::paint(Painter& p) {
     if (shape_ == MinimapShape::Rect) return Widget::paint(p);  // the box, with the style radius
     // Circle: the background, border and shadow are a disc centred in the bounds, as wide as
-    // their smaller side, whatever the style radius. (A minimap is not focusable: no ring.)
+    // their smaller side, whatever the style radius. A focus ring, when shown, follows the disc.
     const Style& s = style();
     const Rect b = bounds();
     const float d = std::max(std::min(b.w, b.h), 0.f);
@@ -193,6 +193,7 @@ void Minimap::paint(Painter& p) {
     detail::paintSkinOrFill(p, *this, 0, r, s, radius);
     if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, radius, s.borderWidth, s.border);
     paintContent(p);
+    if (focusRingShows()) detail::paintFocusRing(p, *this, 0, r, radius, s);
 }
 
 void Minimap::paintContent(Painter& p) {

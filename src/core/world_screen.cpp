@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <utility>
 
@@ -180,18 +181,23 @@ void WorldScreen::cancelPointers() {
 void WorldScreen::enterFocus() {
     if (!window_) return;
     const std::weak_ptr<bool> alive = alive_;
+    std::exception_ptr err;
     try {
         ctx_->redirectInput(window_);  // the previous holder leaves: its handlers may destroy this
     } catch (...) {
-        // A throwing slot: the redirect stands, so the screen holds it and will hear it leave.
-        if (!alive.expired() && window_ && ctx_->inputRedirect() == window_) focusHeld_ = true;
-        throw;
+        err = std::current_exception();  // rethrown once the focus state is consistent
     }
-    if (alive.expired()) return;
-    if (!window_ || ctx_->inputRedirect() != window_) return;  // a leave handler took it back
-    focusHeld_ = true;
-    window_->setFocusVisible(true);
-    if (root_) root_->enterFocus();
+    if (alive.expired()) {
+        if (err) std::rethrow_exception(err);
+        return;
+    }
+    // A throwing slot: the redirect may stand, so the screen holds it and will hear it leave.
+    if (window_ && ctx_->inputRedirect() == window_) {  // else a leave handler took it back
+        focusHeld_ = true;
+        window_->setFocusVisible(true);
+        if (root_) root_->enterFocus();
+    }
+    if (err) std::rethrow_exception(err);
 }
 
 void WorldScreen::leaveFocus() {
@@ -199,10 +205,19 @@ void WorldScreen::leaveFocus() {
     const bool had = std::exchange(focusHeld_, false);
     const std::weak_ptr<bool> alive = alive_;
     // Host slots of inputRedirectChanged and blurred handlers may destroy this screen.
-    if (ctx_->inputRedirect() == window_) ctx_->redirectInput(nullptr);
-    if (alive.expired() || !window_) return;
-    window_->clearFocus();
-    if (had && !alive.expired()) left.emit();
+    std::exception_ptr err;
+    if (ctx_->inputRedirect() == window_) {
+        try {
+            ctx_->redirectInput(nullptr);
+        } catch (...) {
+            err = std::current_exception();  // rethrown once the screen has left
+        }
+    }
+    if (!alive.expired() && window_) {
+        window_->clearFocus();
+        if (had) left.emit();
+    }
+    if (err) std::rethrow_exception(err);
 }
 
 void WorldScreen::noteLeft() {
