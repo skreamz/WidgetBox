@@ -7,6 +7,47 @@ if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   return()
 endif()
 
+# The game example's GPU-free core (camera math, the deterministic world, scene geometry, the fake
+# lobby), with its own doctest targets. Desktop only for now (the return above).
+add_library(widgetbox_game_ui_core STATIC
+  game_ui/core/math.cpp game_ui/core/world.cpp game_ui/core/scene.cpp game_ui/core/lobby.cpp)
+target_include_directories(widgetbox_game_ui_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/game_ui")
+target_link_libraries(widgetbox_game_ui_core PUBLIC widgetbox::core)
+wb_set_warnings(widgetbox_game_ui_core)
+if(WIDGETBOX_BUILD_TESTS)
+  # Behaviour tests, then (second target, as for the core and alloc suites) the allocation cases
+  # with the counting operator new from tests/alloc.
+  set(_wb_gu_tests "${PROJECT_SOURCE_DIR}/tests/examples/game_ui")
+  file(GLOB _wb_gu_test_sources CONFIGURE_DEPENDS "${_wb_gu_tests}/test_*.cpp")
+  add_executable(widgetbox_game_ui_tests ${_wb_gu_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
+  target_link_libraries(widgetbox_game_ui_tests PRIVATE widgetbox_game_ui_core doctest::doctest)
+  target_include_directories(widgetbox_game_ui_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests/common")
+  target_compile_definitions(widgetbox_game_ui_tests PRIVATE WB_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  wb_set_warnings(widgetbox_game_ui_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_game_ui_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_game_ui_tests TEST_PREFIX "game_ui: ")
+  add_test(NAME widgetbox_game_ui_all COMMAND widgetbox_game_ui_tests)
+
+  # Not under ThreadSanitizer (see tests/CMakeLists.txt: the runtime's operator new cannot be replaced).
+  if(NOT "${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    file(GLOB _wb_gu_alloc_sources CONFIGURE_DEPENDS "${_wb_gu_tests}/alloc_*.cpp")
+    add_executable(widgetbox_game_ui_alloc_tests ${_wb_gu_alloc_sources}
+      "${PROJECT_SOURCE_DIR}/tests/alloc/alloc_counter.cpp" "${PROJECT_SOURCE_DIR}/tests/alloc/test_main.cpp")
+    target_link_libraries(widgetbox_game_ui_alloc_tests PRIVATE widgetbox_game_ui_core doctest::doctest)
+    target_include_directories(widgetbox_game_ui_alloc_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests/common"
+      "${PROJECT_SOURCE_DIR}/tests/alloc")
+    wb_set_warnings(widgetbox_game_ui_alloc_tests)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      target_compile_options(widgetbox_game_ui_alloc_tests PRIVATE "-Wno-#warnings")
+    endif()
+    doctest_discover_tests(widgetbox_game_ui_alloc_tests TEST_PREFIX "game_ui alloc: ")
+    add_test(NAME widgetbox_game_ui_alloc_all COMMAND widgetbox_game_ui_alloc_tests)
+  endif()
+endif()
+
 # Every Layer 1 widget and one of each Layer 2d-1 editing widget, styled by hot-reloaded
 # .wbtheme files.
 add_executable(widgetbox_theme_switcher theme_switcher/main.cpp)
