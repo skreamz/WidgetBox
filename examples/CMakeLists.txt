@@ -266,8 +266,15 @@ wb_add_app(widgetbox_game_ui
     game_ui/host/host_headless.cpp game_ui/host/tour.cpp
   BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets)
 target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
-# The Vulkan host (--vulkan) comes with Task 10; until then it answers 77.
-target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=0)
+# The Vulkan host (--vulkan): the example's own swapchain, render pass and scene, with an embedded
+# wb::vulkan::Renderer. Without the module --vulkan answers 77.
+if(TARGET widgetbox_vulkan)
+  target_sources(widgetbox_game_ui PRIVATE game_ui/host/host_vulkan.cpp game_ui/host/scene_vulkan.cpp)
+  target_link_libraries(widgetbox_game_ui PRIVATE widgetbox::vulkan)
+  target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=1)
+else()
+  target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=0)
+endif()
 wb_set_warnings(widgetbox_game_ui)
 if(WIDGETBOX_BUILD_TESTS)
   # One ordered pattern over the tour's markers (a pass regex matches anywhere, so the order needs
@@ -281,7 +288,7 @@ if(WIDGETBOX_BUILD_TESTS)
     "game-tour hud anchors=7 live=[0-9]+" "game-tour fired hits=[1-9][0-9]*" "game-tour chat sent"
     "game-tour pause blur" "game-tour inventory moved" "game-tour settings preset=phone"
     "game-tour terminal clicked")
-  foreach(_wb_gu_kind IN ITEMS headless sdl3)
+  foreach(_wb_gu_kind IN ITEMS headless sdl3 vulkan)
     set(_wb_gu_pass "game-ui-ready renderer=${_wb_gu_kind}")
     set(_wb_gu_kind_steps ${_wb_gu_steps})
     if(NOT _wb_gu_kind STREQUAL "headless")
@@ -305,6 +312,16 @@ if(WIDGETBOX_BUILD_TESTS)
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
     set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT_MODIFICATION
       "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+  endif()
+  if(TARGET widgetbox_vulkan)
+    add_test(NAME example_game_ui_vulkan_smoke COMMAND widgetbox_game_ui --vulkan --tour --exit)
+    set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
+      FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_vulkan}"
+      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+    if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
+      set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
+        "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+    endif()
   endif()
 endif()
 
