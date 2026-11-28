@@ -185,11 +185,12 @@ TEST_CASE("a pause push relayouts only the pause screen") {
     std::size_t ancestors = 0;
     for (const wb::Widget* w = f.ui.pause()->parent(); w; w = w->parent()) ++ancestors;
     const std::uint64_t afterPush = wb::detail::measureCalls() - base;
-    // The layout the push causes measures the pause subtree (a Column's stretch pass measures some
-    // children twice) and the chain that holds it, and nothing else: not the HUD or the menus
-    // below it, and not the lobby or the settings.
+    // The layout the push causes measures the pause subtree (a stretch pass measures some children
+    // twice, and the card nested in the scrim again) and the chain that holds it, and nothing
+    // else: not the HUD or the menus below it, and not the lobby or the settings.
     CHECK(afterPush >= pauseWidgets);
-    CHECK(afterPush <= 2 * pauseWidgets + ancestors);
+    CHECK(afterPush <= 3 * pauseWidgets + ancestors);
+    CHECK(afterPush < subtreeSize(*f.ui.hud()));
     // The fade is render-transform and opacity only: it measures nothing, except once when the
     // screen below is hidden at its end.
     f.run(0.5);
@@ -354,6 +355,62 @@ TEST_CASE("settings apply the preset live and keep the ui scale") {
     f.press(GamepadButton::LeftShoulder);
     CHECK(tabs.current() == std::optional<std::size_t>{0});
     CHECK_FALSE(f.ui.settingsScreen()->fullscreenAvailable());
+}
+
+TEST_CASE("the pause menu blurs the scene around a translucent card") {
+    Fixture f;
+    f.toHud();
+    f.press(GamepadButton::Start);
+    REQUIRE(f.ui.pause());
+    PauseMenu& pause = *f.ui.pause();
+    f.run(0.5);  // the card's pop-in has finished
+    // The card is a smaller panel centred over the scrim, and lets the scene through.
+    const wb::Rect card = pause.card().windowTransform().mapBounds(pause.card().bounds());
+    const wb::Size win = f.win.layoutSize();
+    CHECK(card.w < win.w * 0.6f);
+    CHECK(card.h < win.h * 0.8f);
+    CHECK(std::fabs(card.x + card.w * 0.5f - win.w * 0.5f) < 1.f);
+    CHECK(pause.card().style().skinTint.a < 255);
+
+    // The paint output: the scrim's backdrop covers the window, and nothing opaque is drawn over
+    // it outside the card (a point left of the card, at its vertical centre).
+    const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+    const float dpi = f.win.dpiScale();
+    const wb::Vec2 probe{(card.x * 0.5f) * dpi, (card.y + card.h * 0.5f) * dpi};
+    REQUIRE(probe.x > 4.f);
+    std::size_t backdropAt = dl.commands.size();
+    for (std::size_t i = 0; i < dl.commands.size(); ++i) {
+        if (dl.commands[i].effect != wb::Effect::Backdrop) continue;
+        const wb::Rect r = dl.layers[dl.commands[i].ref - 1].fx.backdropRect;
+        if (r.w >= win.w * dpi - 1.f && r.h >= win.h * dpi - 1.f) {
+            backdropAt = i;
+            break;
+        }
+    }
+    REQUIRE(backdropAt < dl.commands.size());
+    const auto covers = [&](const wb::Vertex& a, const wb::Vertex& b, const wb::Vertex& c) {
+        const auto side = [&](const wb::Vertex& p, const wb::Vertex& q) {
+            return (q.pos.x - p.pos.x) * (probe.y - p.pos.y) - (q.pos.y - p.pos.y) * (probe.x - p.pos.x);
+        };
+        const float d0 = side(a, b), d1 = side(b, c), d2 = side(c, a);
+        return (d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0);
+    };
+    int opaqueOver = 0;
+    for (std::size_t i = backdropAt + 1; i < dl.commands.size(); ++i) {
+        const wb::DrawCmd& cmd = dl.commands[i];
+        if (cmd.layer != 0 || cmd.effect == wb::Effect::Backdrop) continue;
+        if (probe.x < cmd.clip.x || probe.y < cmd.clip.y || probe.x > cmd.clip.x + cmd.clip.w ||
+            probe.y > cmd.clip.y + cmd.clip.h)
+            continue;
+        for (std::uint32_t k = cmd.indexOffset; k + 2 < cmd.indexOffset + cmd.indexCount; k += 3) {
+            const wb::Vertex& a = dl.vertices[dl.indices[k]];
+            const wb::Vertex& b = dl.vertices[dl.indices[k + 1]];
+            const wb::Vertex& c = dl.vertices[dl.indices[k + 2]];
+            const std::uint32_t alpha = a.color >> 24;
+            if (alpha >= 128 && covers(a, b, c)) ++opaqueOver;
+        }
+    }
+    CHECK(opaqueOver == 0);
 }
 
 TEST_CASE("the menu screens get their theme panels") {

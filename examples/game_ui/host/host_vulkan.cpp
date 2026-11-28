@@ -28,7 +28,10 @@
 // loop applies them in order: background waits for the device, destroys the swapchain and the
 // surface, then Context::suspend(); foreground creates the surface and the swapchain, then
 // Context::resume(), and logs "game-ui resumed screen=<s> focus=<w>". Textures, pipelines, the
-// scene's images and the device survive.
+// scene's images and the device survive. VK_ERROR_SURFACE_LOST_KHR (an acquire, present or
+// swapchain creation racing Android's surface destruction) is expected: the host lets go of the
+// swapchain and the surface and skips frames until the background event; a loss with no background
+// within kSurfaceLostFrames frames is a failure. The tour's lifecycle step injects one.
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -72,6 +75,22 @@ constexpr wb::vulkan::TargetId kTerminalTarget{0};  // renderToImage: a null ren
 struct Unavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+
+// VK_ERROR_SURFACE_LOST_KHR from a surface or swapchain call. Expected on Android, where the
+// surface is destroyed before the app sees the background event (vulkan.md section 11): the host
+// lets go of the swapchain and the surface and waits for that event.
+struct SurfaceGone : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// vkCheck, with VK_ERROR_SURFACE_LOST_KHR thrown as SurfaceGone.
+void surfaceCheck(VkResult r, const char* what) {
+    if (r == VK_ERROR_SURFACE_LOST_KHR) throw SurfaceGone(std::string(what) + ": the surface was lost");
+    vkCheck(r, what);
+}
+
+// Frames a lost surface may wait for its background event before it counts as a failure.
+constexpr int kSurfaceLostFrames = 120;
 
 // The lifecycle seen by the event watch (any thread), applied by the loop: counted, never
 // coalesced (as the SDL3 host's).
@@ -158,7 +177,7 @@ public:
 
     // The swapchain format and the slots; the renderer's targets come after (initialTargets()).
     void init() {
-        format_ = chooseSurfaceFormat();
+        format_ = chooseSurfaceFormat(true);
         slots_.resize(kFramesInFlight);
         for (Slot& s : slots_) {
             VkCommandPoolCreateInfo pi{};
@@ -196,11 +215,13 @@ public:
 
     // The background (vulkan.md section 11, the host's own swapchain): wait for the device, then
     // destroy the swapchain and the surface. The scene's images and the terminal survive.
+    // Harmless after a lost surface (both are already gone).
     void surfaceLost() {
         if (!dev_.waitIdle()) throw std::runtime_error("vkDeviceWaitIdle failed");
         for (Slot& s : slots_) s.submitted = false;  // idle: every fence's work is done
         destroySwapchain();
         if (dev_.surface()) dev_.destroySurface(dev_.surface());
+        lostFrames_ = -1;
     }
     // The foreground: a new surface, then its swapchain at the next frame (a new swapchain format
     // gets its own renderer target there).
@@ -209,7 +230,14 @@ public:
         if (dev_.createSurface() == VK_NULL_HANDLE)
             throw std::runtime_error(std::string("no surface on resume: ") + SDL_GetError());
         outOfDate_ = true;
+        lostFrames_ = -1;
     }
+
+    // Test hook: the next acquire reports VK_ERROR_SURFACE_LOST_KHR (as a present racing Android's
+    // surface destruction does).
+    void injectSurfaceLost() { injectLost_ = true; }
+    // How many times a surface or swapchain call reported the surface lost.
+    std::uint64_t surfaceLosses() const { return surfaceLosses_; }
 
     // The terminal image, at the terminal's pixel size: made when first needed, and made again only
     // if that size changes. True when it was (re)made now (nothing rendered into it yet).
@@ -246,7 +274,23 @@ public:
         // The renderer's slot promise: the work recorded with this slot before has completed.
         if (cur.submitted) vkCheck(vk_.vkWaitForFences(d_, 1, &cur.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         cur.submitted = false;
-        if (!dev_.surface()) return false;
+        if (!dev_.surface()) {
+            // Lost, not backgrounded: the background event is on its way; without one, a failure.
+            if (lostFrames_ >= 0 && ++lostFrames_ > kSurfaceLostFrames)
+                throw std::runtime_error("the surface was lost and no background followed");
+            return false;
+        }
+        try {
+            return acquire(renderer, windowPixels);
+        } catch (const SurfaceGone& e) {
+            onSurfaceLost(e.what());
+            return false;
+        }
+    }
+
+private:
+    bool acquire(wb::vulkan::Renderer& renderer, VkExtent2D windowPixels) {
+        Slot& cur = slots_[slotIndex_];
         if (windowPixels.width != lastWindowPixels_.width || windowPixels.height != lastWindowPixels_.height) {
             lastWindowPixels_ = windowPixels;
             outOfDate_ = true;
@@ -254,14 +298,16 @@ public:
         if (checkExtent_) checkExtent(windowPixels);
         if (outOfDate_ && !recreateSwapchain(renderer, windowPixels)) return false;
 
-        const VkResult r =
-            vk_.vkAcquireNextImageKHR(d_, swapchain_, UINT64_MAX, cur.acquired, VK_NULL_HANDLE, &image_);
+        const VkResult r = std::exchange(injectLost_, false)
+                               ? VK_ERROR_SURFACE_LOST_KHR
+                               : vk_.vkAcquireNextImageKHR(d_, swapchain_, UINT64_MAX, cur.acquired, VK_NULL_HANDLE,
+                                                           &image_);
         if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             outOfDate_ = true;
             return false;
         }
         if (r == VK_SUBOPTIMAL_KHR) checkExtent_ = true;
-        else vkCheck(r, "vkAcquireNextImageKHR");
+        else surfaceCheck(r, "vkAcquireNextImageKHR");
 
         vkCheck(vk_.vkResetCommandPool(d_, cur.pool, 0), "vkResetCommandPool");
         VkCommandBufferBeginInfo bi{};
@@ -271,6 +317,8 @@ public:
         return true;
     }
 
+
+public:
     std::uint32_t slot() const { return slotIndex_; }
     VkCommandBuffer cmd() const { return slots_[slotIndex_].cmd; }
     VkImageView terminalView() const { return terminal_.view; }
@@ -389,6 +437,7 @@ public:
         const VkResult r = vk_.vkQueuePresentKHR(dev_.queue(), &pi);
         if (r == VK_ERROR_OUT_OF_DATE_KHR) outOfDate_ = true;
         else if (r == VK_SUBOPTIMAL_KHR) checkExtent_ = true;
+        else if (r == VK_ERROR_SURFACE_LOST_KHR) onSurfaceLost("vkQueuePresentKHR: the surface was lost");
         else vkCheck(r, "vkQueuePresentKHR");
         return ok;
     }
@@ -462,18 +511,21 @@ private:
 
     // UNORM, so WidgetBox's sRGB-encoded colours reach the display as they are (as wb::vulkan's
     // Presenter and the SDL3 renderer do), and a blit target.
-    VkFormat chooseSurfaceFormat() {
+    // At startup a surface without one means no usable Vulkan here (77); later, a failure.
+    VkFormat chooseSurfaceFormat(bool startup) {
         std::uint32_t count = 0;
-        vkCheck(vk_.vkGetPhysicalDeviceSurfaceFormatsKHR(dev_.physicalDevice(), dev_.surface(), &count, nullptr),
+        surfaceCheck(vk_.vkGetPhysicalDeviceSurfaceFormatsKHR(dev_.physicalDevice(), dev_.surface(), &count, nullptr),
                 "vkGetPhysicalDeviceSurfaceFormatsKHR");
         std::vector<VkSurfaceFormatKHR> formats(count);
-        vkCheck(vk_.vkGetPhysicalDeviceSurfaceFormatsKHR(dev_.physicalDevice(), dev_.surface(), &count, formats.data()),
+        surfaceCheck(vk_.vkGetPhysicalDeviceSurfaceFormatsKHR(dev_.physicalDevice(), dev_.surface(), &count,
+                                                              formats.data()),
                 "vkGetPhysicalDeviceSurfaceFormatsKHR");
         for (const VkSurfaceFormatKHR& f : formats)
             if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
                 f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
                 return f.format;
-        throw Unavailable("the surface offers no 8-bit UNORM format");
+        if (startup) throw Unavailable("the surface offers no 8-bit UNORM format");
+        throw std::runtime_error("the new surface offers no 8-bit UNORM format");
     }
 
     // The renderer's target for the swapchain's format: the one declared for it, or a new one.
@@ -493,7 +545,7 @@ private:
 
     void createSwapchain(wb::vulkan::Renderer& renderer, VkExtent2D windowPixels) {
         VkSurfaceCapabilitiesKHR caps{};
-        vkCheck(vk_.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(dev_.physicalDevice(), dev_.surface(), &caps),
+        surfaceCheck(vk_.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(dev_.physicalDevice(), dev_.surface(), &caps),
                 "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
         // A surface that leaves the extent to the application (Wayland, headless) reports 0xFFFFFFFF.
         extent_ = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : windowPixels;
@@ -501,7 +553,7 @@ private:
         if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
             throw std::runtime_error("the swapchain cannot be a blit destination");
         // A surface made on resume may offer another format: a renderer target for it.
-        format_ = chooseSurfaceFormat();
+        format_ = chooseSurfaceFormat(false);
         selectTarget(renderer, format_);
         std::uint32_t count = caps.minImageCount + 1;
         if (caps.maxImageCount != 0 && count > caps.maxImageCount) count = caps.maxImageCount;
@@ -529,7 +581,7 @@ private:
         }
         ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
         ci.clipped = VK_TRUE;
-        vkCheck(vk_.vkCreateSwapchainKHR(d_, &ci, nullptr, &swapchain_), "vkCreateSwapchainKHR");
+        surfaceCheck(vk_.vkCreateSwapchainKHR(d_, &ci, nullptr, &swapchain_), "vkCreateSwapchainKHR");
         std::uint32_t n = 0;
         vkCheck(vk_.vkGetSwapchainImagesKHR(d_, swapchain_, &n, nullptr), "vkGetSwapchainImagesKHR");
         images_.resize(n);
@@ -562,6 +614,20 @@ private:
         outOfDate_ = false;
     }
 
+    // The surface was lost: let go of the swapchain and the surface (as the Presenter does), then
+    // skip frames until the background event (surfaceLost() is then harmless) and the foreground
+    // (surfaceBack() makes a new surface).
+    void onSurfaceLost(const char* why) {
+        SDL_Log("game-ui surface lost (%s); waiting for the background", why);
+        ++surfaceLosses_;
+        if (!dev_.waitIdle()) throw std::runtime_error("vkDeviceWaitIdle failed");
+        for (Slot& s : slots_) s.submitted = false;
+        destroySwapchain();
+        if (dev_.surface()) dev_.destroySurface(dev_.surface());
+        outOfDate_ = true;
+        lostFrames_ = 0;
+    }
+
     void destroySwapchain() {
         for (VkFramebuffer fb : framebuffers_) vk_.vkDestroyFramebuffer(d_, fb, nullptr);
         for (VkImageView v : views_) vk_.vkDestroyImageView(d_, v, nullptr);
@@ -581,7 +647,7 @@ private:
         checkExtent_ = false;
         if (outOfDate_) return;
         VkSurfaceCapabilitiesKHR caps{};
-        vkCheck(vk_.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(dev_.physicalDevice(), dev_.surface(), &caps),
+        surfaceCheck(vk_.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(dev_.physicalDevice(), dev_.surface(), &caps),
                 "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
         const VkExtent2D e = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : windowPixels;
         if (e.width != extent_.width || e.height != extent_.height) outOfDate_ = true;
@@ -623,6 +689,9 @@ private:
     wb::TextureId terminalId_ = wb::TextureId::Invalid;
     bool sceneDrawn_ = false;
     std::uint64_t sceneReadyAt_ = 0;
+    bool injectLost_ = false;
+    std::uint64_t surfaceLosses_ = 0;
+    int lostFrames_ = -1;  // frames skipped since the surface was lost; -1: not lost
 };
 
 std::string focusName(const wb::Window& w) {
@@ -770,7 +839,16 @@ int run(const Options& o) {
     // The tour's lifecycle check: what it expects the resume to log, the counts before, and the
     // renderer's texture images (a resume re-creates none).
     std::string expectResumed;
-    std::uint64_t suspendsBefore = 0, resumesBefore = 0, imagesBefore = 0;
+    std::uint64_t suspendsBefore = 0, resumesBefore = 0, imagesBefore = 0, lossesBefore = 0;
+    // The round trip's background and foreground, pushed once the injected surface loss happened.
+    bool pushLifecyclePair = false;
+    const auto pushPair = [] {
+        SDL_Event ev{};
+        ev.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+        SDL_PushEvent(&ev);
+        ev.type = SDL_EVENT_WILL_ENTER_FOREGROUND;
+        SDL_PushEvent(&ev);
+    };
 
     std::optional<Tour> tour;
     if (o.tour) {
@@ -792,17 +870,17 @@ int run(const Options& o) {
             .sceneRecreations = [&host] { return host.scene->recreations(); },
             .lifecycleRoundTrip =
                 [&] {
-                    // Through SDL's queue, so the host's own watch sees the pair, as from a phone's
-                    // HOME and return (both before the loop applies them).
+                    // Android's HOME as the host meets it: the surface dies first (the next
+                    // acquire reports VK_ERROR_SURFACE_LOST_KHR), then the background and the
+                    // foreground arrive through SDL's queue, so the host's own watch sees the pair
+                    // (both before the loop applies them).
                     expectResumed = std::string("screen=") + screenName(ui.top()) + " focus=" + focusName(main);
                     suspendsBefore = suspends;
                     resumesBefore = resumes;
                     imagesBefore = renderer->stats().imagesCreated;
-                    SDL_Event ev{};
-                    ev.type = SDL_EVENT_DID_ENTER_BACKGROUND;
-                    SDL_PushEvent(&ev);
-                    ev.type = SDL_EVENT_WILL_ENTER_FOREGROUND;
-                    SDL_PushEvent(&ev);
+                    lossesBefore = host.surfaceLosses();
+                    host.injectSurfaceLost();
+                    pushLifecyclePair = true;
                 },
             .lifecycleCheck =
                 [&]() -> std::string {
@@ -811,6 +889,8 @@ int run(const Options& o) {
                                std::to_string(resumes - resumesBefore) + " times (want 1 and 1)";
                     if (suspended || ctx.suspended()) return "still suspended";
                     if (life.paused) return "the host is still paused";
+                    if (pushLifecyclePair || host.surfaceLosses() != lossesBefore + 1)
+                        return "the injected surface loss did not happen once";
                     if (lastResumed != expectResumed)
                         return "resumed '" + lastResumed + "', want '" + expectResumed + "'";
                     if (const std::uint64_t made = renderer->stats().imagesCreated - imagesBefore; made != 0)
@@ -911,6 +991,10 @@ int run(const Options& o) {
             if (terminalFresh) hud->terminal().invalidateRender();
         }
         if (frame.empty() || !host.begin(*renderer, pixelSizeOf(sdlWindow))) {
+            if (pushLifecyclePair && host.surfaceLosses() > lossesBefore) {
+                pushLifecyclePair = false;
+                pushPair();
+            }
             SDL_WaitEventTimeout(nullptr, 16);  // nothing shown (minimised, no surface): do not spin
             continue;
         }

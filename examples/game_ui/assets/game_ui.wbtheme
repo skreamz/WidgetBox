@@ -11,7 +11,8 @@
 //   Lobby        Label.ping-good / Label.ping-mid / Label.ping-bad (ping cells; any widget type);
 //                TableBody.rows-fade (rows fade in on refresh); Button.lobby-button
 //   Settings     Panel.setting-row (Desaturate while :disabled); Label.setting-label
-//   Pause        Panel.pause (BackdropBlur, pop-in); Button.menu-button
+//   Pause        Panel.pause (the full-window scrim: BackdropBlur); Panel.pause-card (the centred,
+//                translucent menu card: pop-in); Button.menu-button
 //   Inventory    GridCell.slot / Panel.slot (equip slots); .held (Outline on the held item);
 //                .dissolving (plays dissolve-out); Panel.detail
 //   Chat         Panel.chat; Panel.chat-faded (40 % alpha); TextEdit.chat-log
@@ -72,18 +73,26 @@
 // ---- Triggers ----
 
 Column.menu { on-appear: menu-in }
-Panel.pause { on-appear: pop-in }
+Panel.pause-card { on-appear: pop-in }
 TableBody.rows-fade { on-appear: rows-in }
 Panel.panel { on-appear: pop-in }
 
 // ---- Panels ----
 
-Panel.panel, Panel.pause, Panel.detail, Panel.chat {
+Panel.panel, Panel.pause-card, Panel.detail, Panel.chat {
     skin: nine-slice(texture("game/panel"), 12);
     border-width: 0;
     padding: 16;
 }
-Panel.pause { backdrop-blur: 14 alpha(black, 25%) }
+// The pause scrim covers the window with the blurred scene, darkened a little; it paints nothing
+// opaque, so the scene shows around the card. The card lets some of it through too.
+Panel.pause {
+    background: transparent;
+    border-width: 0;
+    padding: 16;
+    backdrop-blur: 14 alpha(black, 25%);
+}
+Panel.pause-card { padding: 24 40; skin-tint: #FFFFFFD0 }
 Panel.chat { transition: 0.6 }
 Panel.chat-faded {
     skin: nine-slice(texture("game/panel"), 12);

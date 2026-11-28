@@ -17,11 +17,14 @@ wb::Button& menuButton(wb::Widget& parent, const char* text) {
 PauseMenu::PauseMenu() {
     setTag("pause");
     add<wb::Spacer>().layout().stretch = 1;
-    auto& title = add<wb::Label>("Paused");
+    card_ = &add<wb::Panel>();
+    card_->setTag("pause-card");
+    card_->layout().crossAlign = wb::Align::Center;
+    auto& title = card_->add<wb::Label>("Paused");
     title.setTag("title");
     title.layout().crossAlign = wb::Align::Center;
-    add<wb::Spacer>(16);
-    auto& menu = add<wb::Column>();
+    card_->add<wb::Spacer>(16);
+    auto& menu = card_->add<wb::Column>();
     menu.setSpacing(10);
     menu.layout().crossAlign = wb::Align::Center;
     menu.layout().minSize = {280, 0};
