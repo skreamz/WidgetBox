@@ -152,7 +152,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 - Out of scope for 1e-2, as decided in the plan:
   - DPI-aware SVG re-rasterising (theme SVGs are rasterised at 1 px per layout unit). → Layer 3, with SDF
   - Font hot reload (a changed font file only warns; restart to apply). → Layer 3 or later
-  - Theme assets packaged into the APK or app bundle (`wb_add_app ASSETS`). → Layer 4 store packaging
+  - ~~Theme assets packaged into the APK or app bundle (`wb_add_app ASSETS`).~~ → closed in 3g (`wb_add_app ASSETS`; icon, signing and store packaging stay Layer 4)
 - Theme-file grammar has no arithmetic or `calc()`, so `Panel` padding is the literal `12` rather than `spacing-unit * 3`. → only if a theme author needs it
 
 ## From the 1e-2 final review
@@ -637,7 +637,7 @@ Open (3d):
   - mipmaps (the `image-set` and SVG-at-scale rules cover minification); → follow-up
   - a ThemeFile atlas of all theme images (it would reduce texture switches); → follow-up
   - a separate radio mark for `MenuItem::check`; → follow-up
-  - packaging theme assets into the APK or bundle; → Layer 4
+  - ~~packaging theme assets into the APK or bundle;~~ → closed in 3g (`wb_add_app ASSETS`)
   - custom vertex shaders (the 3c follow-up above). → follow-up
 - One layer key per part: repeated boxes of one part with part effects render every box after the first each frame (correct, more passes). Proposal: key each box by its index within the part. → follow-up
 - The budget's "exactly one redraw per flipbook frame change" is asserted per widget (Task 5 cases) but not on the whole reference skin screen. → follow-up
@@ -705,4 +705,37 @@ Open (3f):
 - From the final re-review: if an `inputRedirectChanged` slot throws while a world screen takes focus outside a dispatch, the screen holds focus but nothing inside it is focused (back still works); `leaveFocus` is not hardened the same way, so `left` fires late after a throwing slot; a Circle minimap paints no focus ring if a host makes it focusable. → follow-up (3g)
 - Theme parts start from the token font family, so `Compass { font-family: X }` does not reach `Compass::label` (the fallback only covers an explicitly empty family); making parts inherit the widget's family is a theme-wide change. `Signal::emit` stops at the first throwing slot, so later slots (another screen's redirect watch) miss the change. The `minimap.hpp` paint comment lacks hud.md's centre-inside marker wording. → follow-up
 - `WB_REQUIRE_GPU=1` on the local NVIDIA driver fails 35 pre-existing Presenter and lifecycle cases (headless present), unrelated to 3f; RADV and lavapipe are the GPU gate. → open
+- Review minors deferred during execution (the full list is in the local SDD progress log for the final review). The MSVC, MinGW, macOS and iOS CI jobs run only after the stage merge is pushed. → open (first push)
+
+## From Layer 3g
+
+Done (plan `docs/superpowers/plans/2026-11-28-layer3g-example-game-ui.md`; guide `docs/guides/game-ui.md`): `WorldScreen::enterFocus` and `leaveFocus` finish the focus state before rethrowing a throwing `inputRedirectChanged` slot, and a focusable circular `Minimap` draws its focus ring (Task 1); `wb::Crosshair` with spread, hit marker and four shapes (Task 2); `wb_add_app(... ASSETS <dir>)` on desktop, iOS and Android, the `sdl3::readFile` base-path fallback and the Gradle `assets` entry (Task 3); the example's core, a library that links `widgetbox::core` alone: camera, `projectPoint` and `makeProjector`, the world, the scene draw list and the lobby model (Task 4); the scene shaders and their compiled bytecode (Task 5); the game theme and the generated textures (Task 6); the menu screens and the `GameUi` flow (Task 7); the HUD, inventory, chat and the input ownership rule (Task 8); the SDL3 and headless hosts and the scripted tour (Task 9); the Vulkan host (Task 10); the Android emulator (SDL3 and Vulkan) and iOS simulator (headless) smoke modes (Task 11); the game UI guide, the Layer 3g README section, the mobile and HUD guides and these notes (Task 12). The spec's asset follow-up (§7, "theme assets packaged into the APK or bundle") is closed.
+
+Rulings in force (3g):
+- A: `widgetbox_game_ui_tests` and `widgetbox_game_ui_alloc_tests` are both created in Task 4 (the allocation case needs the allocation target).
+- B: `GameWorld` exposes `struct Obstacle { wb::Vec3 centre, halfExtents; bool pillar; }` and `obstacles()` (10 crates and 4 pillars); the textures and the scene mesh need them.
+- C: compiled shader names are `<source>.<spv|msl|dxil>` (for example `assets/shaders/scene_sdl.vert.spv`); the hosts load `readFile("shaders/<source>.<ext>")`.
+- D: Task 7 pushed a placeholder `HudScreen` that Task 8 filled, so the flow reached the HUD before the HUD existed.
+- E: `GameUi` has accessors `hud()`, `inventory()`, `chat()` and `lobby()` (null when not built) for the tour and the tests.
+- The HUD is hidden while Pause is on top (`ScreenStack` hides lower screens); the pause backdrop blur still blurs the 3D scene, which is the visible effect. An overlay mode would be new `ScreenStack` API.
+- The world keeps ticking while the HUD is the top screen, even with the chat open or the terminal focused; only player input is gated. Pause (the HUD not on top) freezes it.
+- SDL_GPU clip space is y-up, not Vulkan's: the SDL host flips y in the scene's uniforms only and draws counter-clockwise faces front with back-face culling; `projectPoint` and the rays keep the Vulkan convention.
+- The terminal image is sized from the `WorldScreen`'s `pixelSize()` (640 x 400) on both hosts, not a fixed 512 x 320, which would clip the window.
+- The game starts in landscape on Android CI: the lobby's fixed columns exceed a portrait phone's width (the `TableView` pans, so it is degraded, not broken).
+- Game mode on Android CI runs at half size and half density: the emulator's software GPU draws a full-window backdrop blur at about a frame a second at native size, which left too little timeout margin. The layout is density-scaled, so it is unchanged.
+
+Open (3g):
+- Vulkan on iOS (MoltenVK) is not run: the ios job builds `widgetbox_vulkan` and runs the headless SDL3 tour; the Vulkan host is not built there and `--vulkan` answers `game-ui no-vulkan`. A manual check. → open
+- The compass label does not inherit a `Compass { font-family }` rule: theme parts start from the token font family (carried from 3f). Making parts inherit the widget's family is a theme-wide change. → follow-up
+- `Signal::emit` stops at the first throwing slot, so later slots (another screen's `inputRedirectChanged` watch) miss the change. → follow-up (carried from 3f)
+- An `App` hook to render world screens into textures (the owning renderer still ignores `setTarget`), so the example is an embedded host with its own loop and cannot be a `wb::App`. → follow-up (carried from 3f)
+- Android CI's game mode does not test native resolution: it runs at half size and half density. → follow-up
+- The lobby's fixed columns (630 units) exceed a portrait phone's width (about 411): the table pans. Portrait is untested on a device, and the tour assumes the header is visible. → follow-up
+- The SDL 3.4.18 workaround for a surface lost during a swapchain re-creation (the host releases and claims the window again, `host/host_sdl3.cpp:462-476`) was written from an emulator trace and has not been observed firing on a device. → open
+- `wb_add_app`'s desktop asset copy runs only when the target is relinked, so editing an asset and building without a relink leaves the old copy beside the executable. → follow-up
+- `sdl3::readFile`'s base-path fallback also fires when the working directory holds the file but it was rejected (too large). → follow-up
+- Hosts: the Vulkan device loss stops the example (it does not recover); the minimised path waits for the device idle every frame. → follow-up
+- A screen that overrides `typeName()` gets no `Panel.<tag>` theme rules; the example's menu screens keep the type `Panel` for that reason (found in Task 8's review, when the pause menu's blur and pop-in rules did not match). → note
+- The `TransientLayer.damage` glow costs one full-window offscreen pass and two blur passes while numbers are live; a phone that struggles should shrink or drop it. → note
+- `example_hud_demo_smoke`'s PASS regex uses `(.|\n)*`, which can backtrack exponentially on non-matching output (the game UI smokes use `.*`). → follow-up
 - Review minors deferred during execution (the full list is in the local SDD progress log for the final review). The MSVC, MinGW, macOS and iOS CI jobs run only after the stage merge is pushed. → open (first push)

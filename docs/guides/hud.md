@@ -2,6 +2,8 @@
 
 Layer 3f adds what a game HUD needs on top of 3a's animation: widgets that follow 3D points, floating damage numbers, a minimap and a compass, and windows that live in the 3D world. WidgetBox stays backend-agnostic and knows nothing of your camera, scene or engine: you give it a projection callback and, for world screens, a texture and a ray hit. The runnable `widgetbox_hud_demo` example (`examples/hud_demo`, the World tab) uses most of it.
 
+The full game built on all of it, a menu, a HUD over a 3D scene and a terminal clicked through a camera ray, is `widgetbox_game_ui` (`examples/game_ui`), explained in the [game UI guide](game-ui.md).
+
 Everything here is opt-in. Existing windows lay out and paint as before. A world screen redirects input only after `enterFocus()`.
 
 Headers: `<widgetbox/hud.hpp>` has the world anchor layer, the transient layer, the minimap and the compass; `<widgetbox/world_screen.hpp>` (also in `<widgetbox/widgetbox.hpp>`) has `WorldScreen`.
@@ -164,6 +166,26 @@ Rendering a window into a texture needs a borrowing SDL3 renderer or the Vulkan 
 **`needsRender()`** is true while `Window::contentHash()` differs from its value at the last `markRendered()` (or before the first), and after `invalidateRender()` until the next `markRendered()`. The hash covers the whole draw data and costs one pass with no allocation. Caveats: texture pixels are not in it, only ids and uv, so an external texture's new content or a texture updated in place with `Context::updateTexture` (same id and uv) leaves it unchanged: call `invalidateRender()` when one the screen draws changes. And a time-driven effect (a shader, a deform, a moving shine, a blinking caret) changes it every frame it is drawn, so a focused text field with a blinking caret re-renders each blink.
 
 **External-texture caveats**: the texture you render into is yours: create it with colour-target and sampler usage on the renderer's device, register it (`registerExternal`), re-create and re-bind it after a device reset, and keep it alive until the frames that sample it have finished. A screen created before the main window renders first within `Context::render`.
+
+## 6a. The crosshair
+
+`wb::Crosshair` (`<widgetbox/crosshair.hpp>`, Layer 3g) is the centred, screen-anchored piece every shooter HUD has. It is a plain widget, not an anchor: place it at the middle of the view and it needs no projector.
+
+```cpp
+auto& cross = hud.add<wb::Crosshair>();
+cross.setShape(wb::Crosshair::Shape::CrossDot);      // Cross (default), Dot, CrossDot or Circle
+cross.setArm(8, 2).setGap(4).setMaxSpreadGap(16);    // layout units
+// each frame:
+cross.setSpread(std::min(1.f, speed / topSpeed));    // 0..1: the gap eases open over 0.08 s
+if (hit) cross.hitMarker();                          // an X for 0.25 s
+```
+
+- **Spread** widens the gap from `setGap()` to `setMaxSpreadGap()`, as a weapon's bloom. `setSpreadImmediate` jumps there.
+- **Hit marker**: four diagonal strokes in the part `"hit"` (built-in `$danger`), shown for `kHitMarkerSeconds` and restarted by each call.
+- **Paint**: the arms, dot and ring in the foreground (built-in `$text`), each with a one-physical-pixel outline in the part `"outline"` (black at 50 %) so it reads on any backdrop. Sizes snap to whole physical pixels and the arms are symmetric about the widget's centre.
+- It measures a square of `2 * (maxSpreadGap + arm) + thickness`, so give it a fixed-size slot at the view's centre (the example uses a 50-unit box on the centre anchor). It takes no pointer input, never relayouts for spread or marker changes, repaints only while it eases or shows the marker, and allocates nothing.
+
+The game example drives it from the HUD's per-frame sync: spread from ground speed and each shot, the marker on every damage event (`examples/game_ui/core/screens/hud_screen.cpp:99-101` and `:250-269`).
 
 ## 7. Performance
 

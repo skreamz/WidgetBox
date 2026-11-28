@@ -48,13 +48,13 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 - **Desktop:** an executable.
 - **Android:** a shared library `libmy_app.so`, linked with `-Wl,--no-undefined`, with SDL3 linked statically into it (the app has one `.so`).
 - **iOS:** an app bundle with an `Info.plist` generated from `platform/ios/Info.plist.in` (all orientations, `UILaunchScreen`, Metal required). It is unsigned for the simulator. For a device, configure with `-DWIDGETBOX_IOS_TEAM=<team id>`.
-- `ASSETS <dir>`: the files under `<dir>` are reachable by relative path through `wb::sdl3::readFile` and `App::loadTheme`. On the desktop they are copied next to the executable whenever it is relinked (a POST_BUILD step) (`readFile` tries the working directory first, then that directory). On iOS they are bundle resources keeping their relative paths. On Android they are APK assets, declared in Gradle, not CMake (see below). A missing `<dir>` is a configure error.
+- `ASSETS <dir>`: the files under `<dir>` are reachable by relative path through `wb::sdl3::readFile` and `App::loadTheme`. On the desktop a POST_BUILD step copies the whole directory next to the executable, and it runs only when the target is relinked: editing an asset and building without a relink leaves the old copy beside the executable, so touch a source file or rebuild the target from scratch to refresh it. `readFile` tries the working directory first and, for a relative path it does not find there, then the executable's directory (`SDL_GetBasePath`). On Android and iOS a relative path that SDL does not know as a file is tried as an APK asset or a bundle resource, so one `readFile("game_ui.wbtheme")` works on every platform. On iOS they are bundle resources keeping their relative paths. On Android they are APK assets, declared in Gradle, not CMake (see below). A missing `<dir>` is a configure error.
 - `BUNDLE_ID` must be valid both as an iOS bundle id and as an Android package (dot-separated parts, each a letter followed by letters and digits, no Java keywords). It defaults to `org.widgetbox.<name>`. See `cmake/WidgetBoxApp.cmake` for every rule.
 
 **Android (Gradle).** `platform/android` is the Gradle project for the in-tree apps. It uses the Android Gradle Plugin 9.4.1 and the pinned Gradle 9.8.1 wrapper.
 
 - `app/build.gradle` builds the repository's `CMakeLists.txt` through `externalNativeBuild`.
-- One APK is built per run, chosen with `-Pwb.app=widgetbox_hello_world` (the default) or `-Pwb.app=widgetbox_mobile_smoke`.
+- One APK is built per run, chosen with `-Pwb.app=widgetbox_hello_world` (the default), `-Pwb.app=widgetbox_mobile_smoke` or `-Pwb.app=widgetbox_game_ui`.
 - `-Pwb.abis=` sets the ABIs (default `arm64-v8a,x86_64`).
 - `-Pwb.cmakeVersion=` must equal the version of the CMake that `cmake.dir` points at (default `4.4.4`).
 - The activity is `org.widgetbox.app.WidgetBoxActivity`, a small subclass of SDL's `SDLActivity` that loads the library named by the `wb_main_library` string resource.
@@ -63,7 +63,7 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 
 **Your own Android app.** On Android, WidgetBox must be added to your build as source (`add_subdirectory`, or FetchContent of the WidgetBox repository), not through `find_package`: the app's SDL C code must be built from the same fetched tree as SDL's Java glue, which only the source build can be pointed at. Then copy `platform/android` (including `app/src/main/java/org/widgetbox/app/WidgetBoxActivity.java`, the manifest and the resources) and edit `app/build.gradle`:
 
-1. `wbApps`: your target, application id and label, and the `wb.app` default. For an app with `ASSETS`, add the same directory as `assets: '<dir>'` (relative to `repoRoot`, or absolute): Gradle merges assets before the native build runs, so CMake cannot feed it. The `wbApps` map is the source of truth on Android; CMake only records the directory in the target property `WB_APP_ASSETS`.
+1. `wbApps`: your target, application id and label, and the `wb.app` default. For an app with `ASSETS`, add the same directory as `assets: '<dir>'` (relative to `repoRoot`, or absolute): Gradle merges assets before the native build runs, so CMake cannot feed it. The entry's `assets` directory becomes `sourceSets.main.assets.srcDirs` (`platform/android/app/build.gradle`), which puts its files at the APK's asset root, where `readFile` finds them by relative path. The `wbApps` map is the source of truth on Android; CMake only records the directory in the target property `WB_APP_ASSETS`. The game UI example is the model: its entry is `widgetbox_game_ui: [id: 'org.widgetbox.gameui', ..., assets: 'examples/game_ui/assets']`, and its `ASSETS` directory holds the theme and the compiled scene shaders.
 2. `repoRoot`: the WidgetBox source tree (for example a submodule at `third_party/WidgetBox`), not `../..`. `fetchSdl` runs `<repoRoot>/tools/mobile/fetch_sdl.cmake`, which reads the SDL pin from `<repoRoot>/cmake/WidgetBoxSDL3Pin.cmake`; neither file exists in your repository.
 3. `externalNativeBuild.cmake.path`: your `CMakeLists.txt`, which adds WidgetBox as source and calls `wb_add_app`.
 4. The CMake arguments: keep `-DANDROID_STL=c++_static`, `-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON` and `-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=${sdlDir}`. Drop WidgetBox's own build options (`WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_MOBILE_SMOKE`, `WIDGETBOX_INSTALL`); they default to OFF when WidgetBox is not the top-level project.
@@ -76,7 +76,7 @@ platform/android/gradlew -p platform/android assembleDebug \
   -Pwb.app=widgetbox_hello_world -Pwb.abis=x86_64 -Pwb.cmakeVersion=4.4.4
 ```
 
-The APK is `platform/android/app/build/outputs/apk/debug/app-debug.apk`. `cmake -DJOB=android -DSKIP_DEVICE=ON -P tools/ci/run.cmake` does all of this for the hello world, the smoke app and the Vulkan smoke app, as CI does. It writes `local.properties` when it is missing and copies the APKs to `build-ci-android/<app>.apk`.
+The APK is `platform/android/app/build/outputs/apk/debug/app-debug.apk`. `cmake -DJOB=android -DSKIP_DEVICE=ON -P tools/ci/run.cmake` does all of this for the hello world, the smoke app, the Vulkan smoke app and the game UI example, as CI does. It writes `local.properties` when it is missing and copies the APKs to `build-ci-android/<app>.apk`.
 
 **iOS (Xcode).** CMake's Xcode generator produces the project:
 
@@ -223,16 +223,20 @@ Two scripts run the apps on a device the script owns and stop it afterwards. CI 
 **Android:**
 
 ```sh
-cmake -DJOB=android -P tools/ci/run.cmake   # builds the three APKs, then runs the script on each; ends in "[ci:android] passed"
+cmake -DJOB=android -P tools/ci/run.cmake   # builds the four APKs, then runs the script on each; ends in "[ci:android] passed"
 # or one APK at a time:
 tools/mobile/android_smoke.sh build-ci-android/widgetbox_hello_world.apk org.widgetbox.hello hello
 tools/mobile/android_smoke.sh build-ci-android/widgetbox_mobile_smoke.apk org.widgetbox.mobilesmoke smoke
 tools/mobile/android_smoke.sh build-ci-android/widgetbox_vulkan_smoke.apk org.widgetbox.vulkansmoke vulkan
+tools/mobile/android_smoke.sh build-ci-android/widgetbox_game_ui.apk org.widgetbox.gameui game "--tour --exit"          # its SDL3 host
+tools/mobile/android_smoke.sh build-ci-android/widgetbox_game_ui.apk org.widgetbox.gameui game "--tour --vulkan --exit"  # its Vulkan host
 ```
 
 - `hello` checks the first frame and that the process is still alive 5 s later. `WB_SMOKE_SCREENSHOT=<path>` also saves a screenshot.
 - `smoke` first waits for the glow probe (Layer 3c): from its third frame the app paints its window again, draws it offscreen on its own GPU device with a borrowing renderer and reads back a pixel inside the halo of a glowing box beside its title, logging `effect-glow ok pixel=...` when green is lit there but below full (`effect-glow fail ...` fails the run). A wobbling box sits beside it. The same readback (Layer 3d) reads the centre of a checked checkbox whose in-memory theme gives its indicator a `texture("probe/tick")` mark over a looping 4-frame `frames(...)` skin, named through an app-side resolver over generated textures, and logs `skin-mark ok pixel=...` when it is the tick's texel within 2 (`skin-mark fail ...` fails the run). Then it drives the smoke app through tap, a swipe over its 10 000-row list (`list-scrolled` once it passes one row), a long-press dock drag, keyboard (including Back to close it and a tap to bring it back), text, HOME and resume, rotation, and both Backs. For the dock drag the app logs `dock-ready <tabX> <tabY> <dropX> <dropY>` (tab B's centre and the right side zone of its stack, in screen pixels: on Android the app's surface starts below the status bar, so the app adds the surface's position on the screen); the script injects a long-press drag between them through its `adbx` helper with `input motionevent` (the press, a 1 s hold, the moves and the release) and waits for `dock=split`. Neither `input swipe` nor `input draganddrop` can do it: a swipe moves at once, so the tab strip scrolls instead, and `input draganddrop` holds only the system long-press timeout (400 ms by default, shorter than `kLongPressSeconds`), so it never docks on the API 33 image. After `dock-ready` it also waits for `textedit-ready`: the read-only `TextEdit` beside the dock space was laid out and painted (no input goes to it; it sits in the dock row, so no tap target moves). Then `code-ready`: a one-line read-only `TextEdit` of Lua under the editing widgets was painted with a `keyword` span from `widgetbox::code`'s highlighter (the [code module guide](code.md); an app built without the module logs it at its first frame).
 - `vulkan` drives `widgetbox_vulkan_smoke` (`tests/mobile/vulkan_smoke_app.cpp`, `wb::vulkan` with a `Presenter`): the first frame with a pixel probe, a glow probe (`effect-glow ok`, read in the same `renderToImage`: a glowing and a wobbling box sit under the panel) and a skin probe (`skin-mark ok`: the tick mark of a skinned checkbox beside them, as in the SDL3 app; `skin-mark fail` fails the run at once), HOME and resume with no texture re-created, rotation with no swapchain recreation storm, and Back.
+- `game` (Layer 3g) drives `widgetbox_game_ui` (`examples/game_ui`, the [game UI guide](game-ui.md)) with the intent extra `wb_args` as its flags: `--tour --exit` for the SDL3 host and `--tour --vulkan --exit` for the Vulkan host (the script's optional 4th argument; the default is `--tour --exit`). The script sets the emulator's display to half its size and half its density (restored on exit) and the rotation to landscape, then waits, in the tour's order, for these app markers: `game-ui-ready renderer=<sdl3|vulkan>`, `game-tour hud anchors=7 live=<n>`; HOME at the HUD, then the app back (`game-ui suspended screen=hud`, `game-ui resumed screen=hud focus=...`, `game-tour lifecycle ok`); a rotation away from the size the app logs as `game-ui waiting-for-rotation pixels=<w>x<h>` (`game-tour resized ok`); then the rest of the tour (lobby sorted by ping, joined, fired, chat, pause blur, inventory, settings preset, terminal click, quit to menu) to `game-ui-exit code=0`. The run fails at once on `game-ui-check-failed`, a non-zero `game-ui-exit`, `game-ui no-gpu`, `game-ui no-vulkan`, a Vulkan validation message or a `.wbtheme` diagnostic, and a step after the rotation that draws fewer than half its frames fails it too, as does one that re-creates the Vulkan host's swapchain. Waits are progress-based: a wait fails after `GAME_IDLE` seconds (default 120) with no new `game-tour` or `game-ui` line, or after `GAME_CAP` seconds (default 900) in all. The app logs a heartbeat every 30 frames and each step's time and frame count, because the emulator's software GPU draws a full-window backdrop blur (the pause menu) at about a frame a second.
+  - Two simplifications keep the run inside CI's budget, and they are costs: the display is half size and half density, so **native-resolution behaviour is not tested on CI** (the layout is density-scaled, so it is the same layout in units), and the app starts in landscape, because the lobby's fixed columns are wider than a portrait phone (the table pans, so portrait is degraded, not broken, and it is **untested on a device**).
 - `ANDROID_SDK_ROOT` defaults to `$HOME/Android/Sdk` and must contain `platform-tools`, `emulator`, `cmdline-tools/latest` and the image `system-images;android-33;google_apis;x86_64`.
 
 **Emulator isolation (a hard rule for anything you add here).** Developers usually have their own emulators and phones attached. The smoke runs must never touch them:
@@ -252,10 +256,12 @@ cmake -DJOB=ios -P tools/ci/run.cmake
 # or one app at a time:
 tools/mobile/ios_smoke.sh <path>/widgetbox_hello_world.app org.widgetbox.hello hello
 tools/mobile/ios_smoke.sh <path>/widgetbox_mobile_smoke.app org.widgetbox.mobilesmoke smoke
+tools/mobile/ios_smoke.sh <path>/widgetbox_game_ui.app org.widgetbox.gameui game
 ```
 
 - The script creates its own simulator device `widgetbox-test` (the newest iOS runtime and the newest iPhone) and deletes that device, by UDID, on exit. It never shuts down, erases or deletes another simulator.
 - `WB_IOS_SMOKE_HEADLESS=1` launches the apps with `WIDGETBOX_APP_HEADLESS=1` (the App's headless mode: window, layout, painting into draw data and the lifecycle, no renderer). The `ios` CI job sets it, because the runner's simulator fails with "Device does not meet the hardware requirements for SDL_GPU Metal". Without it the script runs the apps with GPU rendering. CI therefore proves the iOS build, bundle, install, launch, layout, the code module's painting, suspend and resume; Metal rendering on iOS is not verified by CI; the manual checklist (section 10) has not been run yet.
+- `game` runs `widgetbox_game_ui` with `WB_GAME_UI_ARGS="--headless --tour --exit"` (`SIMCTL_CHILD_` passes it into the simulator; iOS launches apps without arguments, so `main` reads its flags from that variable). The headless tour has no window, so it has no lifecycle or resize step; the script requires `game-ui-ready renderer=headless`, each `game-tour <step>` marker in order and `game-ui-exit code=0`. **Only the SDL3 headless host runs on iOS**: the Vulkan host is not built there (`--vulkan` answers `game-ui no-vulkan`), so Vulkan on iOS (MoltenVK) is compile-only in CI (the `ios` job builds `widgetbox_vulkan`) and a manual check.
 - `smoke` checks frames, `dock-ready`, `textedit-ready` and `code-ready`, then backgrounds the app by launching Settings (`lifecycle=DidEnterBackground suspended=1`), then relaunches it and checks the first frame after resume.
 
 ## 10. Manual iOS checklist
@@ -283,7 +289,11 @@ Layer 3e adds what a touch game needs on top of the phone basics (the [game inpu
 - **Presets.** `ctx.setScalePreset(wb::presets::phone())` gives 48-unit minimum targets and an 8-unit safe margin; `handheld()` and `tv()` (with overscan) are there too. `Window::safeRect()` is the platform safe area plus overscan and margin, even when `setRespectSafeArea(false)` is set.
 - **The smoke probes.** The smoke app logs `input-family=touch` on Android, injects a touch drag on a `VirtualStick` (`touch-stick ok value=<x>,<y>`) and checks a `ButtonPrompt`'s glyph is in the draw data (`prompt ok`); `android_smoke.sh` requires all three.
 
-## 13. What Layer 4 adds
+## 13. A game UI on phones
+
+Layer 3g's `widgetbox_game_ui` is the worked example of a phone game built on all of the above: its own loop and lifecycle watch, its own swapchain on the Vulkan host, touch controls and the phone preset, and its theme and shaders shipped through `ASSETS`. The [game UI guide](game-ui.md), section 8, explains how it handles the lifecycle, rotation and surface loss, and section 7 how its assets reach each platform.
+
+## 14. What Layer 4 adds
 
 Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 

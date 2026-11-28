@@ -607,6 +607,29 @@ Release notes (source changes for code written against Layer 3e):
 - `Canvas::setSafeArea(bool)` is new (default off); `Vec3` joined `<widgetbox/geometry.hpp>`; `Painter::imagePolygon` is new.
 - New built-in theme rules for `WorldAnchorLayer::arrow`, `TransientLayer`, `Minimap` (whose Circle shape paints its background and border round itself), and `Compass`, mirrored in `examples/theme_switcher/themes/widgets.wbtheme`. A theme that restyles those types by name sees them; others see no change.
 
+### Layer 3g: an example game UI
+
+Layer 3g puts Layers 3a to 3f together in `widgetbox_game_ui` (`examples/game_ui`), and adds the two pieces a game needed that the library lacked. The [game UI guide](docs/guides/game-ui.md) explains the choices.
+
+- **The example**: a main menu, a lobby table, settings with scale presets, a loading screen, an in-game HUD over a 3D scene (name plates, edge indicator, minimap, compass, damage numbers, bars, chat, prompts and touch controls), an inventory with drag and drop, and a pause menu whose card floats over the blurred scene. A terminal in the world is a `WorldScreen` rendered to a texture and clicked through a camera ray. The look is one theme file, `examples/game_ui/assets/game_ui.wbtheme` (skins, animations, triggers and effects), and it reloads when saved.
+- **Run it**: `build/examples/widgetbox_game_ui` (SDL_GPU), `--vulkan` (the same game on `wb::vulkan`), `--tour` (a scripted walkthrough that logs `game-tour <step>`), `--exit` (stop when the tour ends), `--headless`. Its core links `widgetbox::core` alone; only `host/` touches SDL, SDL_GPU or Vulkan. It runs on Android (SDL_GPU and Vulkan) and iOS (SDL_GPU; Vulkan on iOS is compile-only), and CI plays the tour on the Android emulator and the iOS simulator.
+- **`wb::Crosshair`** (`<widgetbox/crosshair.hpp>`): a centred HUD crosshair with four shapes (`Cross`, `Dot`, `CrossDot`, `Circle`), a spread that eases open like a weapon's bloom, a hit marker, and an outline so it reads on any backdrop. It repaints without relayout and allocates nothing.
+- **`wb_add_app(... ASSETS <dir>)`**: the files under `<dir>` are reachable by relative path through `wb::sdl3::readFile` and `App::loadTheme` on every platform: copied next to the executable on the desktop, bundle resources on iOS, APK assets on Android (declared in Gradle's `wbApps`). See [WidgetBox on phones](docs/guides/mobile.md), section 2.
+
+```cmake
+wb_add_app(my_game SOURCES main.cpp ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/assets)
+```
+
+### Layer 3 at a glance
+
+- [Animation](docs/guides/animation.md) (3a): render transforms, tweens, animations as data and triggers in theme files.
+- [The Vulkan renderer](docs/guides/vulkan.md) (3b): a renderer for engines that own a Vulkan device.
+- [Effects](docs/guides/effects.md) (3c): glow, blur, shine, dissolve and the layer cache.
+- [Skinning](docs/guides/skinning.md) (3d): nine-slices, flipbooks and a skin for every part.
+- [Game input and navigation](docs/guides/game-input.md) (3e): gamepads, input families, focus maps, screens, prompts, presets and touch controls.
+- [HUD and world UI](docs/guides/hud.md) (3f): anchors, damage numbers, the minimap, the compass and world screens.
+- [Building a game UI](docs/guides/game-ui.md) (3g): all of it in one example, plus the crosshair and shipped assets.
+
 ## Theming
 
 Every widget's look comes from a `wb::Theme`: design tokens plus rules per type, tag, part and state. `wb::themes::dark()` and `wb::themes::light()` are built in, and a theme can be a text file in a CSS-like `.wbtheme` syntax that updates the running app when you save it:
