@@ -186,7 +186,8 @@ TEST_CASE("near the map edge the polygon is clipped") {
     CHECK(minU == Approx(0).epsilon(1e-6));
     // Rotated, the edge is still respected.
     f.map.setView({20, 500}, 37);
-    for (const PolyPoint& v : polygons(f.paint(), kMapTex).at(0)) CHECK(v.uv.x >= -1e-6f);
+    const auto mapPolys1 = polygons(f.paint(), kMapTex);
+    for (const PolyPoint& v : mapPolys1.at(0)) CHECK(v.uv.x >= -1e-6f);
 }
 
 TEST_CASE("markers clamp to the edge or are skipped") {
@@ -477,7 +478,8 @@ TEST_CASE("worldToLocal matches the painted marker with an offset and padding") 
     // The window is the map's parent frame here (the canvas fills it at the origin).
     REQUIRE(f.canvas.bounds().x == 0);
     checkAt(centreOf(dl, kIconTex), f.map.worldToLocal({530, 470}));
-    for (const PolyPoint& v : polygons(dl, kMapTex).at(0)) {
+    const auto mapPolys2 = polygons(dl, kMapTex);
+    for (const PolyPoint& v : mapPolys2.at(0)) {
         CHECK(std::hypot(v.pos.x - 126, v.pos.y - 96) <= 50.5f);
         const wb::Vec2 back = f.map.worldToLocal({v.uv.x * 1000, v.uv.y * 1000});
         CHECK(std::fabs(back.x - v.pos.x) < 1e-3f);
@@ -514,7 +516,8 @@ TEST_CASE("a Rect minimap near the map edge is clipped") {
     }
     CHECK(minX == Approx(40).epsilon(1e-4));
     f.map.setView({20, 500}, 37);
-    for (const PolyPoint& v : polygons(f.paint(), kMapTex).at(0)) {
+    const auto mapPolys3 = polygons(f.paint(), kMapTex);
+    for (const PolyPoint& v : mapPolys3.at(0)) {
         CHECK(v.uv.x >= -1e-6f);
         CHECK(v.pos.x >= -1e-3f);
         CHECK(v.pos.x <= 100 + 1e-3f);
@@ -535,7 +538,8 @@ TEST_CASE("a huge map is still drawn") {
     }
     // A big but not absurd map keeps exact uvs.
     f.map.setMap(kMapTex, {-1e6f, -1e6f, 2e6f, 2e6f});
-    for (const PolyPoint& v : polygons(f.paint(), kMapTex).at(0)) {
+    const auto mapPolys4 = polygons(f.paint(), kMapTex);
+    for (const PolyPoint& v : mapPolys4.at(0)) {
         const wb::Vec2 back = f.map.worldToLocal({-1e6f + v.uv.x * 2e6f, -1e6f + v.uv.y * 2e6f});
         CHECK(std::fabs(back.x - v.pos.x) < 0.05f);
         CHECK(std::fabs(back.y - v.pos.y) < 0.05f);
