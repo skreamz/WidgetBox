@@ -35,9 +35,13 @@ constexpr BotLine kBotLines[] = {
 GameUi::GameUi(wb::Context& ctx, wb::Window& main, GameWorld& world, const GameUiOptions& opts)
     : ctx_(ctx), window_(main), world_(world), tour_(opts.tour), textures_(GameTextures::create(ctx, world)) {
     ctx.setTextureResolver(textures_.resolver());
-    if (!opts.themeText.empty()) {
+    if (!opts.themePath.empty()) {
+        theme_ = std::make_unique<wb::ThemeFile>(ctx, opts.themePath, opts.themeFile);
+        ctx.setTheme(theme_->theme());
+    } else if (!opts.themeText.empty()) {
         wb::ThemeFileOptions fileOptions;
         fileOptions.watch = false;
+        fileOptions.onDiagnostics = opts.themeFile.onDiagnostics;
         fileOptions.read = [text = std::string(opts.themeText)](const std::string& path) -> std::optional<std::string> {
             if (path == "game_ui.wbtheme") return text;
             return std::nullopt;
@@ -159,7 +163,7 @@ void GameUi::leaveHud() {
     hud_->chat().close();
     if (hud_->terminal().hasFocus()) hud_->terminal().leaveFocus();
     hud_->terminal().cancelPointers();
-    terminalPress_ = false;
+    terminalPress_.reset();
     hud_->releaseInput();
     firePulse_ = 0;
     if (window_.modal() == hud_) window_.popModal(*hud_);
@@ -225,34 +229,42 @@ ChatPanel* GameUi::chat() { return hud_ ? &hud_->chat() : nullptr; }
 wb::Window* GameUi::terminalWindow() { return hud_ ? &hud_->terminal().window() : nullptr; }
 
 bool GameUi::routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up,
-                                  std::optional<wb::Vec2> windowPoint) {
+                                  std::optional<wb::Vec2> windowPoint, TerminalPointer pointer) {
     if (!hud_ || top() != ScreenId::Hud) return false;
     if (windowPoint && hud_->controlAt(*windowPoint)) uv = std::nullopt;
     wb::WorldScreen& term = hud_->terminal();
-    if (!uv) {
-        term.pointerMove(std::nullopt);
-        if (!terminalPress_) return false;
+    const bool holder = terminalPress_ == pointer;
+    // While the terminal holds one pointer's press, every other pointer is the main window's.
+    if (terminalPress_ && !holder) return false;
+    if (up) {
+        // A release of a press the terminal did not take is the main window's, over the quad or not.
+        if (!holder) return false;
         // A release off the terminal still ends the press it took.
-        if (up) {
-            term.pointerButton(false);
-            terminalPress_ = false;
-        }
+        term.pointerMove(uv);
+        term.pointerButton(false);
+        terminalPress_.reset();
         return true;
     }
-    term.pointerMove(uv);
     if (down) {
+        term.pointerMove(uv);
+        if (!uv) return false;
         term.pointerButton(true);
-        terminalPress_ = true;
+        terminalPress_ = pointer;
         if (!term.hasFocus()) {
             hud_->chat().close();
             hud_->releaseInput();
             term.enterFocus();
         }
-    } else if (up && terminalPress_) {
-        term.pointerButton(false);
-        terminalPress_ = false;
+        return true;
     }
-    return true;
+    // A motion: the held press's drag is the terminal's; otherwise the mouse hovers the terminal
+    // (a finger has no hover) and the main window still sees the motion.
+    if (holder) {
+        term.pointerMove(uv);
+        return true;
+    }
+    if (!pointer.finger) term.pointerMove(uv);
+    return false;
 }
 
 void GameUi::update(float dt) {

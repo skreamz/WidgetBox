@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/button_prompt.hpp"
 #include "widgetbox/scale_preset.hpp"
+#include "widgetbox/touch_controls.hpp"
 
 using namespace game;
 using game::test::GameFixture;
@@ -320,7 +322,8 @@ TEST_CASE("the terminal takes focus and back leaves it") {
     // presses the button.
     const wb::Rect r = hud.terminalButton().bounds();
     const wb::Vec2 uv{(r.x + r.w / 2) / HudScreen::kTerminalUnits.w, (r.y + r.h / 2) / HudScreen::kTerminalUnits.h};
-    CHECK(f.ui.routeTerminalPointer(uv, false, false));
+    // The hover moves the terminal's pointer, and the main window still sees the motion.
+    CHECK_FALSE(f.ui.routeTerminalPointer(uv, false, false));
     f.step(0);
     CHECK(f.ui.routeTerminalPointer(uv, true, false));
     f.step(0);
@@ -382,6 +385,117 @@ TEST_CASE("a touch control over the terminal takes the press, not the terminal")
     f.step(0);
     CHECK(hud.terminal().hasFocus());
     CHECK(f.ui.routeTerminalPointer(uvAt(q), false, true, q));
+}
+
+namespace {
+
+// The HUD with the touch controls shown and the camera right in front of the terminal, so every
+// ray meets it.
+struct TerminalInFront {
+    GameFixture f;
+    wb::Size view;
+    const wb::VirtualStick* stick = nullptr;
+    wb::Vec2 stickAt{};
+    wb::Vec2 off{};  // a point over the terminal and off every control
+
+    TerminalInFront() {
+        f.toHud();
+        f.mouse(PointerAction::Down, {480, 200}, wb::PointerType::Touch, 1);
+        f.mouse(PointerAction::Up, {480, 200}, wb::PointerType::Touch, 1);
+        f.run(0.1);
+        REQUIRE(f.hud().touchControls().visible());
+        for (const auto& c : f.hud().touchControls().children())
+            if (auto* s = dynamic_cast<const wb::VirtualStick*>(c.get())) stick = s;
+        REQUIRE(stick);
+        stickAt = stick->mapRectToWindow(stick->bounds()).center();
+        const wb::Vec3 t = f.world.terminalPos();
+        f.world.camera().position = {t.x, t.y, t.z + 0.5f};
+        f.world.camera().yaw = 0;
+        f.world.camera().pitch = 0;
+        f.step(0);
+        view = f.win.layoutSize();
+        off = {view.w / 2, view.h / 3};
+        REQUIRE(uvAt(stickAt));
+        REQUIRE(uvAt(off));
+        REQUIRE_FALSE(f.hud().controlAt(off));
+    }
+    std::optional<wb::Vec2> uvAt(wb::Vec2 q) { return f.world.hitTerminal(f.world.camera().rayThrough(q, view)); }
+    // The host's step for one pointer event: the terminal first, else the main window.
+    bool route(PointerAction a, wb::Vec2 q, game::TerminalPointer who) {
+        const bool took = f.ui.routeTerminalPointer(uvAt(q), a == PointerAction::Down, a == PointerAction::Up, q, who);
+        if (!took)
+            f.mouse(a, q, who.finger ? wb::PointerType::Touch : wb::PointerType::Mouse, who.finger ? who.id : 0);
+        else
+            f.step(0);
+        return took;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a mouse press that starts off the terminal and is released over it is the HUD's") {
+    GameFixture f;
+    f.toHud();
+    HudScreen& hud = f.hud();
+    const wb::Rect r = hud.terminalButton().bounds();
+    const wb::Vec2 uv{(r.x + r.w / 2) / HudScreen::kTerminalUnits.w, (r.y + r.h / 2) / HudScreen::kTerminalUnits.h};
+    const wb::Vec2 p{480, 300};
+    // The press misses the terminal: the HUD fires.
+    CHECK_FALSE(f.ui.routeTerminalPointer(std::nullopt, true, false, p));
+    f.mouse(PointerAction::Down, p);
+    CHECK(hud.heldInput().fire);
+    // Dragged onto the terminal and released there: the motion and the release are the HUD's.
+    CHECK_FALSE(f.ui.routeTerminalPointer(uv, false, false, p));
+    f.mouse(PointerAction::Move, p);
+    CHECK_FALSE(f.ui.routeTerminalPointer(uv, false, true, p));
+    f.mouse(PointerAction::Up, p);
+    f.run(0.1);
+    CHECK_FALSE(hud.heldInput().fire);
+    CHECK_FALSE(hud.terminal().hasFocus());
+    CHECK(hud.terminalClicks() == 0);
+    // The next press on the terminal is still the terminal's.
+    CHECK(f.ui.routeTerminalPointer(uv, true, false, p));
+    CHECK(f.ui.routeTerminalPointer(uv, false, true, p));
+    f.run(0.1);
+    CHECK(hud.terminalClicks() == 1);
+}
+
+TEST_CASE("the touch stick dragged over the terminal and lifted there is released") {
+    TerminalInFront t;
+    const game::TerminalPointer finger{.finger = true, .id = 3};
+    CHECK_FALSE(t.route(PointerAction::Down, t.stickAt, finger));  // over the stick: the UI's
+    CHECK_FALSE(t.route(PointerAction::Move, t.off, finger));
+    CHECK(t.stick->value().x * t.stick->value().x + t.stick->value().y * t.stick->value().y > 0.25f);
+    CHECK_FALSE(t.route(PointerAction::Up, t.off, finger));  // over the terminal, but not its press
+    t.f.run(0.1);
+    CHECK(t.stick->value().x == 0);
+    CHECK(t.stick->value().y == 0);
+    CHECK(t.f.hud().heldInput().move.x == 0);
+    CHECK(t.f.hud().heldInput().move.y == 0);
+    CHECK_FALSE(t.f.hud().terminal().hasFocus());
+}
+
+TEST_CASE("while the terminal holds one finger's press another finger's events are the window's") {
+    TerminalInFront t;
+    const game::TerminalPointer a{.finger = true, .id = 1}, b{.finger = true, .id = 2};
+    CHECK_FALSE(t.route(PointerAction::Down, t.stickAt, a));
+    CHECK(t.route(PointerAction::Down, t.off, b));  // the terminal takes b's press
+    CHECK(t.f.hud().terminal().hasFocus());
+    // a's drag and lift, over the terminal, are the window's (the stick's), and do not end b's
+    // press.
+    CHECK_FALSE(t.route(PointerAction::Move, t.off, a));
+    CHECK_FALSE(t.route(PointerAction::Up, t.off, a));
+    t.f.run(0.1);
+    CHECK(t.stick->value().x == 0);
+    CHECK(t.stick->value().y == 0);
+    // The mouse's motion and a press by the mouse are not the terminal's while b holds it.
+    CHECK_FALSE(t.f.ui.routeTerminalPointer(t.uvAt(t.off), false, false, t.off));
+    // b's own drag and release still are, the release even off the quad.
+    CHECK(t.route(PointerAction::Move, t.off, b));
+    CHECK(t.f.ui.routeTerminalPointer(std::nullopt, false, true, std::nullopt, b));
+    // Then a new press is the terminal's again.
+    CHECK(t.route(PointerAction::Down, t.off, a));
+    CHECK(t.route(PointerAction::Up, t.off, a));
 }
 
 TEST_CASE("fifty play sessions leave no growth") {

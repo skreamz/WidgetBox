@@ -6,19 +6,19 @@ Run it from the build directory:
 
 ```sh
 build/examples/widgetbox_game_ui                   # SDL_GPU, in a window
-build/examples/widgetbox_game_ui --vulkan          # the same game on wb::vulkan (exit code 77 without a device)
+build/examples/widgetbox_game_ui --vulkan          # the same game on wb::vulkan (exit code 77 without a device, or in a build without widgetbox::vulkan)
 build/examples/widgetbox_game_ui --tour            # a scripted walkthrough that logs one "game-tour <step>" line per step
 build/examples/widgetbox_game_ui --tour --exit     # the same, stopping when the tour ends (the smoke tests)
 build/examples/widgetbox_game_ui --headless        # no GPU: the Context paints, nothing is drawn
 ```
 
-The flags are in `examples/game_ui/host/options.hpp:4-12`; `--frames <n>` stops after n frames. Keys: WASD move, Space jump, the left mouse button fires, T or Y chat, E or X the terminal, I or Back the inventory, Escape or Start pauses. Edit `examples/game_ui/assets/game_ui.wbtheme` while it runs and the look reloads.
+The flags are in `examples/game_ui/host/options.hpp:4-12`; `--frames <n>` stops after n frames. Keys: WASD move, Space jump, the left mouse button fires, T or Y chat, E or X the terminal, I or Back the inventory, Escape or Start pauses. `--vulkan` exists only in a build that has `widgetbox::vulkan`; otherwise it logs `game-ui no-vulkan` and exits with 77. On the desktop the theme hot-reloads: save the `game_ui.wbtheme` the app loaded (the working directory's if it has one, else the copy beside the executable, `build/examples/game_ui.wbtheme`) and the look changes within half a second. The source tree's `examples/game_ui/assets/game_ui.wbtheme` reaches that copy only when the target relinks (section 7).
 
 The example is split so the library-facing half carries no graphics API. `core/` (the `widgetbox_game_ui_core` library) links `widgetbox::core` only and holds the world, the screens and the flow; its tests run headless. `host/` holds everything that touches SDL, SDL_GPU or Vulkan: three hosts (`host_sdl3.cpp`, `host_vulkan.cpp`, `host_headless.cpp`), the scene renderers and the tour. A game of your own keeps the same line: the UI half knows no renderer.
 
 ## 1. The shape of a game UI
 
-One `ScreenStack` holds the screens, and the game is a handful of pushes and pops on it (`examples/game_ui/core/game_ui.hpp:41-45`):
+One `ScreenStack` holds the screens, and the game is a handful of pushes and pops on it (`examples/game_ui/core/game_ui.hpp:56-60`):
 
 ```
 Main -> Play -> Loading (1 s of game time) -> HUD
@@ -27,16 +27,16 @@ HUD -> Start or Escape -> Pause -> Resume (pops), Settings (pushes), Quit to men
 HUD or Pause -> Inventory
 ```
 
-- **The HUD is a screen like the others.** `HudScreen` (`core/screens/hud_screen.cpp:52-173`) is a `Canvas` that places its parts by anchors: the world anchor layer and the transient layer under everything, then the crosshair, the bars, the compass, the minimap, the ammo, the chat, the prompt bar and, on top, the touch controls. It is pushed when loading finishes (`GameUi::update`, `core/game_ui.cpp:262-269`).
+- **The HUD is a screen like the others.** `HudScreen` (`core/screens/hud_screen.cpp:52-173`) is a `Canvas` that places its parts by anchors: the world anchor layer and the transient layer under everything, then the crosshair, the bars, the compass, the minimap, the ammo, the chat, the prompt bar and, on top, the touch controls. It is pushed when loading finishes (`GameUi::update`, `core/game_ui.cpp:274-281`).
 - **Overlays are screens too.** The pause menu, the inventory and the settings screen are pushed over it. `ScreenStack` hides the screens under the top one, so the HUD is not drawn behind the pause menu; what the pause menu shows through its translucent card is the blurred 3D scene (section 3).
-- **`GameUi` owns the flow.** It builds the textures once, applies the theme, owns the stack and moves between screens (`core/game_ui.hpp:59-121`). The hosts talk to it through a few calls: `update(dt)`, `top()`, `terminalWindow()` and `routeTerminalPointer()`.
+- **`GameUi` owns the flow.** It builds the textures once, applies the theme, owns the stack and moves between screens (`core/game_ui.hpp:74-141`). The hosts talk to it through a few calls: `update(dt)`, `top()`, `terminalWindow()` and `routeTerminalPointer()`.
 - **Screens set no colours.** They create widgets and give them tags; the theme file does the rest (section 6).
 
 The screens are ordinary widgets from the earlier layers: `TableView` for the lobby, `GridCell` slots with drag and drop for the inventory, `ButtonPrompt` rows for the prompts, `ValueBar`, `Counter`, `Minimap`, `Compass`, `TransientLayer` and `WorldAnchorLayer` from the [HUD guide](hud.md), and `ScreenStack`, `TouchControls` and the presets from the [game input guide](game-input.md).
 
 ## 2. Who owns input: the game or the UI
 
-A game has two consumers for one keyboard: the player and the widgets. The example gives it to exactly one of them at a time, with one rule (`core/game_ui.cpp:214-216`):
+A game has two consumers for one keyboard: the player and the widgets. The example gives it to exactly one of them at a time, with one rule (`core/game_ui.cpp:218-220`):
 
 ```cpp
 bool GameUi::gameInputActive() const {
@@ -46,11 +46,11 @@ bool GameUi::gameInputActive() const {
 
 The game reads input only while the HUD is the top screen, the chat is closed and the in-world terminal does not have focus. In every other state the UI navigates as usual: the chat's text field gets the keys, the terminal's focused button gets the pad's A, a menu moves its focus. The rest of the ownership follows from that rule:
 
-- **The HUD is the window's modal while it is the top screen** (`syncModal`, `core/game_ui.cpp:149-155`), so nothing else is focused and a D-pad press does not move an invisible focus ring. It leaves the modal stack when another screen goes over it, so the new screen can take focus. `leaveHud()` (`core/game_ui.cpp:157-166`) closes the chat, takes focus out of the terminal, cancels its pointers and drops held keys first.
-- **The commands are bound to the HUD's scope** (`bindHud`, `core/game_ui.cpp:104-147`): `bindButton` and `bindKey` with `ShortcutScope::of(screen)`, so they fire while the HUD is the modal with nothing focused, or while focus is inside it (the chat's field). Pause is Start, Escape or `Key::Back`; the inventory is the pad's Back button or I; chat is Y or T; fire is the right trigger or A; use is X or E. Fire, chat and use check `gameInputActive()` in their own handler, so pressing T inside the chat field types a "t" and does not reopen it.
-- **The HUD turns keys and sticks into a `PlayerInput`** (`HudScreen::heldInput`, `core/screens/hud_screen.cpp:271-281`): WASD and the left stick give `move`, the mouse gives `fire`, Space or the touch Jump button gives `jump`. `GameUi::update` reads it only while `gameInputActive()` is true and calls `releaseInput()` otherwise (`core/game_ui.cpp:274-283`), so a key held while the chat opens cannot stay "down".
-- **The world keeps ticking while the HUD is the top screen**, even with the chat open or the terminal focused; only the player's input is gated. An online game does not stop for chat. Pausing (the HUD no longer being the top screen) freezes it, because `update` returns before `world_.update` (`core/game_ui.cpp:270-273`). `dt` is clamped to `GameWorld::kMaxDt`, so a resume from the background cannot jump the clock.
-- **Android's system Back is bound to pause** (`Key::Back`, `core/game_ui.cpp:138`), and the HUD does not pop, so a Back on the HUD opens the pause menu instead of falling through to the system action ([mobile guide](mobile.md), section 6).
+- **The HUD is the window's modal while it is the top screen** (`syncModal`, `core/game_ui.cpp:153-159`), so nothing else is focused and a D-pad press does not move an invisible focus ring. It leaves the modal stack when another screen goes over it, so the new screen can take focus. `leaveHud()` (`core/game_ui.cpp:161-170`) closes the chat, takes focus out of the terminal, cancels its pointers and drops held keys first.
+- **The commands are bound to the HUD's scope** (`bindHud`, `core/game_ui.cpp:108-151`): `bindButton` and `bindKey` with `ShortcutScope::of(screen)`, so they fire while the HUD is the modal with nothing focused, or while focus is inside it (the chat's field). Pause is Start, Escape or `Key::Back`; the inventory is the pad's Back button or I; chat is Y or T; fire is the right trigger or A; use is X or E. Fire, chat and use check `gameInputActive()` in their own handler, so pressing T inside the chat field types a "t" and does not reopen it.
+- **The HUD turns keys and sticks into a `PlayerInput`** (`HudScreen::heldInput`, `core/screens/hud_screen.cpp:271-281`): WASD and the left stick give `move`, the mouse gives `fire`, Space or the touch Jump button gives `jump`. `GameUi::update` reads it only while `gameInputActive()` is true and calls `releaseInput()` otherwise (`core/game_ui.cpp:286-295`), so a key held while the chat opens cannot stay "down".
+- **The world keeps ticking while the HUD is the top screen**, even with the chat open or the terminal focused; only the player's input is gated. An online game does not stop for chat. Pausing (the HUD no longer being the top screen) freezes it, because `update` returns before `world_.update` (`core/game_ui.cpp:282-285`). `dt` is clamped to `GameWorld::kMaxDt`, so a resume from the background cannot jump the clock.
+- **Android's system Back is bound to pause** (`Key::Back`, `core/game_ui.cpp:142`), and the HUD does not pop, so a Back on the HUD opens the pause menu instead of falling through to the system action ([mobile guide](mobile.md), section 6).
 
 Tests: `tests/examples/game_ui/test_input.cpp` drives each state with queued events.
 
@@ -58,7 +58,7 @@ Tests: `tests/examples/game_ui/test_input.cpp` drives each state with queued eve
 
 The example draws its own 3D scene and puts WidgetBox over it, in the same command buffer, as an embedded host. The two hosts have the same shape but not the same order. In both, the first step is the same: `GameUi::update(dt)`, then `Context::update(dt)`, so the world, the HUD's sync and the animations have run before anything is recorded.
 
-**SDL_GPU host** (`host/host_sdl3.cpp:1-21`, the frame at `428-530`). A borrowing `wb::sdl3::Renderer` draws the UI ([embedding guide](embedding-sdl3.md), section 2):
+**SDL_GPU host** (`host/host_sdl3.cpp:1-21`, the frame at `405-507`). A borrowing `wb::sdl3::Renderer` draws the UI ([embedding guide](embedding-sdl3.md), section 2):
 
 1. `GameUi::update`, `Context::update`, `Context::prepareFrame()`. Every texture the frame needs exists before the command buffer does: the scene's images and the terminal's texture are resized here, because a texture created while the host's command buffer is open is a renderer warning.
 2. Acquire the command buffer.
@@ -68,7 +68,7 @@ The example draws its own 3D scene and puts WidgetBox over it, in the same comma
 6. `setTarget(main window, {swapchain, clear = false, sceneTexture = sceneColor})`. The pause menu's backdrop blur samples `sceneTexture`, so it blurs this frame's scene.
 7. `Context::render()`, then submit, then `markRendered()` on the terminal.
 
-**Vulkan host** (`host/host_vulkan.cpp:1-20`, the frame at `989-1030`). The embedded `wb::vulkan::Renderer` records into the host's own command buffer ([Vulkan guide](vulkan.md), sections 3, 7 and 8):
+**Vulkan host** (`host/host_vulkan.cpp:1-20`, the frame at `968-1009`). The embedded `wb::vulkan::Renderer` records into the host's own command buffer ([Vulkan guide](vulkan.md), sections 3, 7 and 8):
 
 1. `GameUi::update`, `Context::update`, `Context::render()`, `Renderer::takeFrame()`.
 2. Wait on the slot's fence, acquire a swapchain image, record: `prepare(frame, cmd, slot, PrepareInfo{.scenes = {{main window, scene view, extent}}})`, then `renderToImage` for the terminal when its content changed, then the scene pass, a blit to the swapchain image, and the main pass `draw(frame, main window)`, loaded and not cleared.
@@ -76,7 +76,7 @@ The example draws its own 3D scene and puts WidgetBox over it, in the same comma
 
 **The one-frame lags, and why they are fine.** Each host has one:
 
-- On SDL_GPU the terminal is rendered by `Context::render()` after the scene pass, so the quad shows last frame's terminal. On Vulkan the terminal is rendered before the scene pass, but the image made this frame is not sampled until the next (the first frame of a new image would read uninitialised texels): `terminalFresh` in both hosts (`host_sdl3.cpp:447-459`, `host_vulkan.cpp:994-1002`).
+- On SDL_GPU the terminal is rendered by `Context::render()` after the scene pass, so the quad shows last frame's terminal. On Vulkan the terminal is rendered before the scene pass, but the image made this frame is not sampled until the next (the first frame of a new image would read uninitialised texels): `terminalFresh` in both hosts (`host_sdl3.cpp:424-436`, `host_vulkan.cpp:973-981`).
 - On Vulkan, `prepare` runs before this frame's scene pass, so the pause menu's backdrop blur sees frame N-1's scene (`host_vulkan.cpp:7-10`). Nothing about a blurred, darkened backdrop shows a one-frame difference, and a second scene pass would cost far more.
 
 An in-world screen is a surface the player looks at from a distance, so its content trailing by 16 ms is invisible, and it keeps the host's order simple: no pass needs another pass's output from the same frame. If you need the content to be current, render the terminal first and accept an extra pass ordering constraint.
@@ -97,7 +97,7 @@ Because the projection is a fraction of the window, the 3D view must fill the wi
 
 `HudScreen::sync` (`core/screens/hud_screen.cpp:208-269`) is the per-frame order: set the bars and counters, move the minimap and compass to the player, move each plate with `setAnchorPosition`, `reproject()`, spawn damage numbers and flash the crosshair's hit marker, `reproject()` the transients, then set the crosshair's spread from ground speed. The world's coordinates are x/z on the ground with y up, so the minimap and compass get `(x, z)`; see the [HUD guide](hud.md), section 5, for the plane convention.
 
-The **crosshair** is `wb::Crosshair` (`include/widgetbox/crosshair.hpp:11-24`), a centred, screen-anchored widget with four shapes, a spread for weapon bloom and a hit marker. The HUD places it on the middle of the window (`core/screens/hud_screen.cpp:99-101`) and drives it from `sync`.
+The **crosshair** is `wb::Crosshair` (`include/widgetbox/crosshair.hpp:11-31`), a centred, screen-anchored widget with four shapes, a spread for weapon bloom and a hit marker. The HUD places it on the middle of the window (`core/screens/hud_screen.cpp:99-101`) and drives it from `sync`.
 
 ## 5. The in-world terminal: render to texture and ray input
 
@@ -105,21 +105,22 @@ The terminal is a `wb::WorldScreen` (`core/screens/hud_screen.cpp:183-200`): a 3
 
 **Render.** The host draws the screen's window into a texture it owns whenever `needsRender()` says its content changed, and calls `markRendered()` after (section 3 shows where in each frame). The scene then samples that texture on a quad. The texture belongs to the host: it is created with the renderer's colour-target and sampler usage, re-created when the screen's pixel size changes (`invalidateRender()` forces the first draw), and kept alive until the frames that sample it have finished.
 
-**Ray input.** The host turns a mouse or finger event into a camera ray (`Camera::rayThrough`), the world turns the ray into the terminal's uv (`GameWorld::hitTerminal`, `core/world.cpp:151-163`: a ray-quad intersection, with u across and v down in `Projection::viewport`'s convention), and `GameUi::routeTerminalPointer` feeds the uv to the screen. `routeTerminalRay` (`host/main.cpp:55-61`) is those three steps, shared by all hosts. `routeTerminalPointer` (`core/game_ui.cpp:227-256`):
+**Ray input.** The host turns a mouse or finger event into a camera ray (`Camera::rayThrough`), the world turns the ray into the terminal's uv (`GameWorld::hitTerminal`, `core/world.cpp:151-163`: a ray-quad intersection, with u across and v down in `Projection::viewport`'s convention), and `GameUi::routeTerminalPointer` feeds the uv to the screen. `routeTerminalRay` (`host/main.cpp:57-63`) is those three steps, shared by all hosts, and `routeTerminalEvent` (`host/main.cpp:65-90`) is the SDL hosts' whole share: it turns the mouse's motion and left button, and each finger's down, motion, up and cancel, into that call, naming the pointer (`TerminalPointer`: the mouse, or a finger by its SDL id). `routeTerminalPointer` (`core/game_ui.cpp:231-268`) holds at most one press and remembers whose it is:
 
-- A hit sends `pointerMove(uv)`; a press sends `pointerButton(true)` and, if the screen does not have focus yet, closes the chat, releases the held input and calls `enterFocus()`. From then on `gameInputActive()` is false and the game gives up the keyboard, so Escape or B leaves the terminal and the game has input again.
-- A miss sends `pointerMove(nullopt)`, which is a Leave. A release off the quad still ends a press the terminal took, so a button is never stuck.
+- A press whose ray hits sends `pointerMove(uv)` and `pointerButton(true)` and, if the screen does not have focus yet, closes the chat, releases the held input and calls `enterFocus()`. From then on `gameInputActive()` is false and the game gives up the keyboard, so Escape or B leaves the terminal and the game has input again.
+- That pointer's motion and release are the terminal's wherever they land. A release off the quad still ends the press, so a button is never stuck.
+- Everything else is the main window's, even over the quad: a press that misses, the motion and release of a press the terminal did not take (so letting go of the fire button over the terminal stops firing, and the touch stick dragged across it lets go), and every other pointer's events while the terminal holds a press (so a second finger's lift is never taken for the terminal's). The mouse's motion with no press held moves the terminal's hover (a miss is `pointerMove(nullopt)`, a Leave) and still reaches the main window.
 - It returns true when the terminal took the event; the host then does not pass it on to the main window. Presses over a HUD control (the touch controls, the open chat) are a miss for the terminal (`HudScreen::controlAt`, `core/screens/hud_screen.cpp:177-181`), so the Fire button over the terminal still fires.
 
 `enterFocus()` redirects the keyboard and gamepad input to the screen (`Context::redirectInput`), which is why E or X with the player near the terminal (`HudScreen::kTerminalReach`) is "use". Text input and IME for a world screen are not routed; the example's terminal has none.
 
 ## 6. Skins, animation and effects as theme data
 
-The look is `assets/game_ui.wbtheme` (188 lines), loaded through `sdl3::readFile("game_ui.wbtheme")` (`host/main.cpp:63-70`) so one path works on every platform (section 7). Its header documents the tags the screens apply (`assets/game_ui.wbtheme:1-26`). The code names a widget; the theme decides what it looks like:
+The look is `assets/game_ui.wbtheme` (188 lines), found where `sdl3::readFile("game_ui.wbtheme")` finds it, so one name works on every platform (`setTheme`, `host/main.cpp:92-129`; section 7). Its header documents the tags the screens apply (`assets/game_ui.wbtheme:1-26`). The code names a widget; the theme decides what it looks like:
 
 | Idea | Where in the theme |
 |---|---|
-| A nine-slice skin | `Panel.panel, Panel.pause-card, Panel.detail, Panel.chat` use `game/panel`; `Button.menu-button` uses `game/button` and `game/button-focus` (`:82-86`, `:115-129`) |
+| A nine-slice skin | `Panel.panel, Panel.pause-card, Panel.detail, Panel.chat` use `game/panel`; `Button.menu-button` uses `game/button` and `game/button-focus` (`:82-86`, `:115-128`) |
 | A staggered entrance | `@animation menu-in` and `Column.menu { on-appear: menu-in }` (`:35-42`, `:75`) |
 | A pop-in | `Panel.pause-card { on-appear: pop-in }` (`:44-49`, `:76`) |
 | A flipbook | `Panel.coin`, 8 frames of 32 x 32 at 12 fps (`:130-135`) |
@@ -155,18 +156,20 @@ wb_add_app(widgetbox_game_ui SOURCES ... BUNDLE_ID org.widgetbox.gameui
 
 On Android and iOS a relative path that SDL does not know as a file is tried as an APK asset or a bundle resource, which is what lets one `readFile("game_ui.wbtheme")` work everywhere. The [mobile guide](mobile.md), section 2, has the details and the steps for your own Gradle project. An `ASSETS` directory that does not exist is a configure error that names the target.
 
-Hot reload is a desktop convenience: the example's theme is a file next to the executable there, so save-and-see works from the build directory. On a phone the theme is read from the package and does not change.
+**Hot reload is desktop only.** The desktop hosts look for `game_ui.wbtheme` in `readFile`'s order (the working directory, then beside the executable) and give `GameUi` the path they found, with `ThemeFileOptions::watch` on and the default reader (`GameUiOptions::themePath`, `core/game_ui.hpp:34-44`), so saving *that* file reloads the theme, and each reload's diagnostics are logged. The copy beside the executable is refreshed from `examples/game_ui/assets/` only when the target relinks, so to see edits live, edit that copy (or run from a directory holding your own `game_ui.wbtheme`) and carry the changes back to the source tree. On a phone the theme is read once from the package (`GameUiOptions::themeText`) and does not change.
+
+**Limits of the desktop copy.** `ASSETS` copies into the executable's directory, and apps built into one output directory share it: two apps with a same-named asset overwrite each other's copy (the last to relink wins), so give each app's assets distinct names or a subdirectory of their own. There is no install rule: an installed app does not get its assets, so install them beside the executable yourself.
 
 ## 8. Mobile: lifecycle, rotation, touch controls and presets
 
 The same program runs on phones, with these pieces ([mobile guide](mobile.md), sections 3, 5 and 12):
 
-- **Lifecycle.** The hosts own their loop, so they handle the lifecycle themselves with an `SDL_AddEventWatch` (`host/host_sdl3.cpp:90-117`): on `DID_ENTER_BACKGROUND` the watch pauses the renderer and, on the thread that owns the device, waits for the GPU before returning (iOS kills an app that submits work after that). The loop applies `Context::suspend()` and `resume()` in order (`host_sdl3.cpp:283-298`) and logs `game-ui resumed screen=<s> focus=<w>`, so a resume can be checked to land back on the HUD. Events are counted, not coalesced: on Android one event pump can deliver a background and a foreground together. The Vulkan host additionally destroys and re-creates its swapchain and surface (`host_vulkan.cpp:26-34`), and treats `VK_ERROR_SURFACE_LOST_KHR` as expected (`:79-93`): it lets go of the swapchain, skips frames until the background event, and fails only if none comes within `kSurfaceLostFrames`.
-- **SDL 3.4.18's surface-lost-during-recreate case.** SDL re-creates its `VkSurfaceKHR` only after an acquire or present reports the surface lost, not when the swapchain's re-creation does. So after Android destroys the surface around a return from HOME, every later acquire can fail on the dead surface. The SDL host releases and claims the window again before the frame's command buffer (`host_sdl3.cpp:462-476`), which gives SDL a new surface. This path was added from an emulator trace; it has not been seen firing on a device.
-- **Rotation.** A rotation is a new pixel size and new safe insets, and the UI lays out again with no code. Both hosts resize their scene images from the window's pixel size before recording, and the SDL host draws the UI alone, never a stretched scene, when its swapchain is a frame behind a resize (`host_sdl3.cpp:436-439`, `:508-512`). The tour's `resized` step checks it.
+- **Lifecycle.** The hosts own their loop, so they handle the lifecycle themselves with an `SDL_AddEventWatch` (`host/host_sdl3.cpp:90-117`): on `DID_ENTER_BACKGROUND` the watch pauses the renderer and, on the thread that owns the device, waits for the GPU before returning (iOS kills an app that submits work after that). The loop applies `Context::suspend()` and `resume()` in order (`host_sdl3.cpp:284-299`) and logs `game-ui resumed screen=<s> focus=<w>`, so a resume can be checked to land back on the HUD. Events are counted, not coalesced: on Android one event pump can deliver a background and a foreground together. The Vulkan host additionally destroys and re-creates its swapchain and surface (`host_vulkan.cpp:26-34`), and treats `VK_ERROR_SURFACE_LOST_KHR` as expected (`:79-93`): it lets go of the swapchain, skips frames until the background event, and fails only if none comes within `kSurfaceLostFrames`.
+- **SDL 3.4.18's surface-lost-during-recreate case.** SDL re-creates its `VkSurfaceKHR` only after an acquire or present reports the surface lost, not when the swapchain's re-creation does. So after Android destroys the surface around a return from HOME, every later acquire can fail on the dead surface. The SDL host releases and claims the window again before the frame's command buffer (`host_sdl3.cpp:439-453`), which gives SDL a new surface. This path was added from an emulator trace; it has not been seen firing on a device.
+- **Rotation.** A rotation is a new pixel size and new safe insets, and the UI lays out again with no code. Both hosts resize their scene images from the window's pixel size before recording, and the SDL host draws the UI alone, never a stretched scene, when its swapchain is a frame behind a resize (`host_sdl3.cpp:413-416`, `:485-489`). The tour's `resized` step checks it.
 - **Touch controls.** `TouchControls` holds a `VirtualStick` (driving the virtual pad's left stick, so it also moves focus in menus), a Fire `TouchButton` (the virtual pad's A, so the same fire command as a real pad) and a Jump `TouchButton` (`core/screens/hud_screen.cpp:153-169`). They show only in the Touch input family. `wb::App` starts mobile apps in it, but this example owns its loop and does not set it, so the controls appear with the first touch (a touch Down switches the family); a real gamepad button or a hardware key switches it away again and they hide.
 - **Presets.** The settings screen's "Scale preset" row calls `ctx.setScalePreset` with `desktop()`, `tv()`, `handheld()` or `phone()` (`core/screens/settings_screen.cpp:70-81`), and the UI scale slider multiplies `userScale`. The phone preset gives 48-unit minimum targets, and every screen is checked against it: the lobby's table has a fixed preferred height so the filter row does not get squeezed below the minimum.
-- **Landscape.** An action game starts in landscape. The lobby has fixed columns that are wider than a portrait phone, so in portrait the table pans: degraded, not broken, and not tested on a device.
+- **Landscape.** The app requests no orientation; the Android CI smoke turns the emulator to landscape before it starts the tour. The lobby has fixed columns that are wider than a portrait phone, so in portrait the table pans: degraded, not broken, and not tested on a device.
 
 ## 9. Performance: what allocates and what is measured
 

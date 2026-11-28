@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
 #include <regex>
 #include <set>
@@ -11,6 +13,8 @@
 
 #include <doctest/doctest.h>
 
+#include "core/game_ui.hpp"
+#include "core/screens/main_menu.hpp"
 #include "core/textures.hpp"
 #include "core/world.hpp"
 #include "widgetbox/context.hpp"
@@ -135,4 +139,35 @@ TEST_CASE("the coin and panel images have the sizes the theme expects") {
     CHECK(resolve("game/coin")->textureSize == wb::Size{256, 32});
     CHECK(resolve("game/map")->textureSize == wb::Size{256, 256});
     CHECK(f.tex.mapWorldRect() == wb::Rect{-20, -20, 40, 40});
+}
+
+TEST_CASE("a GameUi given a watched theme path reloads the theme when the file changes") {
+    // The desktop hosts' setup (host/main.cpp setTheme): a path and watch on. The file is served
+    // from memory here, so the test can edit it.
+    const auto text = wb::readFileBytes(kThemePath);
+    REQUIRE(text);
+    auto files = std::make_shared<std::map<std::string, std::string>>();
+    (*files)["game_ui.wbtheme"] = *text;
+    GameUiOptions opts;
+    opts.themePath = "game_ui.wbtheme";
+    opts.themeFile.watch = true;
+    opts.themeFile.read = [files](const std::string& path) -> std::optional<std::string> {
+        if (auto it = files->find(path); it != files->end()) return it->second;
+        return std::nullopt;
+    };
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{960, 600}});
+    GameWorld world;
+    GameUi ui(ctx, win, world, opts);
+    CHECK(ui.themeDiagnostics().empty());
+    ctx.update(0);
+    REQUIRE(ui.mainMenu());
+    wb::Button& play = ui.mainMenu()->play();
+    CHECK(play.style().radius != 13);
+
+    (*files)["game_ui.wbtheme"] = *text + "\nButton.menu-button { radius: 13; }\n";
+    ctx.update(0.25);  // the change is seen once
+    CHECK(play.style().radius != 13);
+    ctx.update(0.25);  // and applied once it is stable
+    CHECK(play.style().radius == 13);
 }

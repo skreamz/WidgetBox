@@ -6,12 +6,14 @@
 #include <cstdio>
 #include <exception>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
+#include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 
@@ -53,28 +55,77 @@ Options parseOptions(const std::vector<std::string_view>& args) {
 }
 
 bool routeTerminalRay(GameUi& ui, const GameWorld& world, wb::Vec2 point, wb::Size viewport, wb::Size layout, bool down,
-                      bool up) {
+                      bool up, TerminalPointer pointer) {
     if (!(viewport.w > 0 && viewport.h > 0)) return false;
     const Ray ray = world.camera().rayThrough(point, viewport);
     const wb::Vec2 windowPoint{point.x * layout.w / viewport.w, point.y * layout.h / viewport.h};
-    return ui.routeTerminalPointer(world.hitTerminal(ray), down, up, windowPoint);
+    return ui.routeTerminalPointer(world.hitTerminal(ray), down, up, windowPoint, pointer);
 }
 
-std::string readTheme() {
-    std::optional<std::string> text = wb::sdl3::readFile("game_ui.wbtheme");
-    if (!text) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "game_ui.wbtheme: error: cannot read the theme");
-        return {};
+bool routeTerminalEvent(GameUi& ui, const GameWorld& world, const SDL_Event& e, SDL_Window* window, wb::Size layout) {
+    int w = 0, h = 0;
+    SDL_GetWindowSize(window, &w, &h);
+    const wb::Size viewport{static_cast<float>(w), static_cast<float>(h)};
+    switch (e.type) {
+        case SDL_EVENT_MOUSE_MOTION:
+            if (e.motion.which == SDL_TOUCH_MOUSEID) return false;  // the finger's own events route it
+            return routeTerminalRay(ui, world, {e.motion.x, e.motion.y}, viewport, layout, false, false);
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.which == SDL_TOUCH_MOUSEID || e.button.button != SDL_BUTTON_LEFT) return false;
+            return routeTerminalRay(ui, world, {e.button.x, e.button.y}, viewport, layout, e.button.down,
+                                    !e.button.down);
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED: {
+            const wb::Vec2 p{e.tfinger.x * viewport.w, e.tfinger.y * viewport.h};
+            const bool down = e.type == SDL_EVENT_FINGER_DOWN;
+            const bool up = e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED;
+            return routeTerminalRay(ui, world, p, viewport, layout, down, up,
+                                    TerminalPointer{.finger = true, .id = static_cast<std::uint64_t>(e.tfinger.fingerID)});
+        }
+        default: return false;
     }
-    return *std::move(text);
 }
 
-void logThemeDiagnostics(const GameUi& ui) {
-    for (const wb::ThemeDiagnostic& d : ui.themeDiagnostics()) {
-        const std::string text = d.format();
-        if (d.severity == wb::ThemeDiagnostic::Severity::Error) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", text.c_str());
-        else SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", text.c_str());
+void setTheme(GameUiOptions& options, std::string& text) {
+    constexpr const char* kTheme = "game_ui.wbtheme";
+    options.themeFile.onDiagnostics = [](std::span<const wb::ThemeDiagnostic> diagnostics) {
+        for (const wb::ThemeDiagnostic& d : diagnostics) {
+            const std::string line = d.format();
+            if (d.severity == wb::ThemeDiagnostic::Severity::Error)
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", line.c_str());
+            else
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", line.c_str());
+        }
+    };
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+    if (std::optional<std::string> read = wb::sdl3::readFile(kTheme)) {
+        text = *std::move(read);
+        options.themeText = text;
+        options.themeFile.watch = false;
+        return;
     }
+#else
+    // sdl3::readFile's order: the working directory, then beside the executable.
+    const auto isFile = [](const std::string& path) {
+        SDL_PathInfo info{};
+        return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE;
+    };
+    std::string path = kTheme;
+    if (!isFile(path)) {
+        const char* base = SDL_GetBasePath();
+        path = base ? std::string(base) + kTheme : std::string();
+    }
+    if (!path.empty() && isFile(path)) {
+        options.themePath = std::move(path);
+        options.themeFile.watch = true;
+        return;
+    }
+    (void)text;
+#endif
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "game_ui.wbtheme: error: cannot read the theme");
 }
 
 const char* screenName(ScreenId id) {

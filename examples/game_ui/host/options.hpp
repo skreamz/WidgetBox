@@ -15,6 +15,9 @@
 #include <string_view>
 #include <vector>
 
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_video.h>
+
 #include "core/game_ui.hpp"
 #include "core/world.hpp"
 #include "widgetbox/geometry.hpp"
@@ -62,18 +65,25 @@ inline constexpr float kFixedDt = 1.f / 60;
 
 // The host's ray input (decisions, "Ray input to the terminal"): `point` on the main window's
 // viewport (same units as `viewport`, origin top-left) becomes a camera ray, the terminal's uv
-// where it meets the quad, and GameUi::routeTerminalPointer. True when the terminal took the
-// event: the host does not pass it on to the main window. `layout` is the main window's
+// where it meets the quad, and GameUi::routeTerminalPointer for `pointer`. True when the terminal
+// took the event: the host does not pass it on to the main window. `layout` is the main window's
 // layoutSize(): a point over a HUD control (the touch controls, the open chat) is the UI's, so
 // the terminal behind it does not take it.
 bool routeTerminalRay(GameUi& ui, const GameWorld& world, wb::Vec2 point, wb::Size viewport, wb::Size layout, bool down,
-                      bool up);
+                      bool up, TerminalPointer pointer = {});
+// The SDL hosts' event loop step before Platform::processEvent: the mouse's motion and left
+// button, and each finger's down, motion, up and cancel (by its SDL finger id), go through
+// routeTerminalRay with `window`'s size as the viewport. True when the terminal took the event.
+bool routeTerminalEvent(GameUi& ui, const GameWorld& world, const SDL_Event& e, SDL_Window* window, wb::Size layout);
 
-// The theme's source, read through sdl3::readFile ("game_ui.wbtheme" beside the executable on the
-// desktop, an APK asset or a bundle resource on phones); empty (logged) when it cannot be read.
-std::string readTheme();
-// Logs GameUi's theme diagnostics as "<file>:<line>:<col>: error|warning: <message>".
-void logThemeDiagnostics(const GameUi& ui);
+// The game theme for GameUiOptions, game_ui.wbtheme wherever sdl3::readFile finds it. On the
+// desktop: the path readFile would read (the working directory's game_ui.wbtheme, else the copy
+// wb_add_app's ASSETS put beside the executable), loaded by a watched ThemeFile with the default
+// reader, so saving that file reloads the theme. On phones (an APK asset or a bundle resource):
+// the text, read once into `text`, with no hot reload. Neither: the default theme (logged). Every
+// parse's diagnostics, the first and each reload's, are logged as
+// "<file>:<line>:<col>: error|warning: <message>".
+void setTheme(GameUiOptions& options, std::string& text);
 
 const char* screenName(ScreenId id);
 

@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -30,9 +32,22 @@ class ChatPanel;
 enum class ScreenId { MainMenu, Lobby, Settings, Loading, Hud, Pause, Inventory };
 
 struct GameUiOptions {
-    // The .wbtheme's source; empty keeps the default theme (the tests that do not look at styling).
-    std::string_view themeText;
+    // The .wbtheme's source, parsed once (the phones: an APK asset or a bundle resource is not
+    // watched), reporting through themeFile.onDiagnostics. Empty, with no themePath, keeps the
+    // default theme (the tests that do not look at styling).
+    std::string_view themeText{};
+    // Instead of themeText: the .wbtheme file a ThemeFile loads with themeFile's options. With
+    // themeFile.watch (the desktop hosts) saving that file reloads the theme.
+    std::string themePath{};
+    wb::ThemeFileOptions themeFile{};
     bool tour = false;
+};
+
+// Which pointer a ray event comes from: the mouse, or a finger by the host's id for it.
+struct TerminalPointer {
+    bool finger = false;
+    std::uint64_t id = 0;
+    friend bool operator==(const TerminalPointer&, const TerminalPointer&) = default;
 };
 
 // The game's whole UI: it creates the textures once, applies the theme, owns the ScreenStack and
@@ -74,15 +89,20 @@ public:
     bool gameInputActive() const;
     // The terminal's window while the HUD exists (the host renders it onto the terminal quad).
     wb::Window* terminalWindow();
-    // The host's ray input on the terminal: `uv` where the ray meets it (nullopt: a miss), and
-    // whether the primary button went down or up with this event. A press on the terminal
-    // focuses it. True when the terminal took the event (the host does not pass it on to the
-    // main window): any event whose ray hits, and the release of a press it took. Only while the
-    // HUD is the top screen. `windowPoint` (layout units), when given, is where the event is on
-    // the main window: over a HUD control (HudScreen::controlAt: the touch controls, the open
-    // chat) the event is a miss for the terminal, so the control gets it.
+    // The host's ray input on the terminal: `uv` where the ray meets it (nullopt: a miss),
+    // whether the primary button (or `pointer`'s finger) went down or up with this event, or
+    // neither (a motion). A press on the terminal focuses it. The terminal holds one press at a
+    // time, by the pointer that made it. True when the terminal took the event (the host does not
+    // pass it on to the main window): a press whose ray hits, and that press's motion and release
+    // (wherever they are). Everything else is the main window's: a press that misses, the
+    // release and motion of a press the terminal did not take (a held fire button, the touch
+    // stick), and any other pointer's event while the terminal holds a press. The mouse's motion
+    // with no press held still moves the terminal's hover. Only while the HUD is the top screen.
+    // `windowPoint` (layout units), when given, is where the event is on the main window: over a
+    // HUD control (HudScreen::controlAt: the touch controls, the open chat) the event is a miss
+    // for the terminal, so the control gets it.
     bool routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up,
-                              std::optional<wb::Vec2> windowPoint = std::nullopt);
+                              std::optional<wb::Vec2> windowPoint = std::nullopt, TerminalPointer pointer = {});
 
     void play();
     void quitToMenu();
@@ -163,7 +183,7 @@ private:
     float firePulse_ = 0;
     float botClock_ = 0;
     std::size_t botLine_ = 0;
-    bool terminalPress_ = false;
+    std::optional<TerminalPointer> terminalPress_;  // the pointer whose press the terminal took
     wb::ScopedConnection pushedConn_, poppedConn_, pageGone_;
     std::vector<wb::KeyBinding> hudBindings_;
 };

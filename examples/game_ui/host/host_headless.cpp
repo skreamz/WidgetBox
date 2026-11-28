@@ -27,9 +27,10 @@ int runHeadless(const Options& o) {
 #endif
     wb::Window& main = ctx.createWindow({.title = "WidgetBox game UI", .size{kWindowW, kWindowH}});
     GameWorld world;
-    const std::string theme = readTheme();
-    GameUi ui(ctx, main, world, GameUiOptions{.themeText = theme, .tour = o.tour});
-    logThemeDiagnostics(ui);
+    std::string themeText;
+    GameUiOptions uiOptions{.tour = o.tour};
+    setTheme(uiOptions, themeText);
+    GameUi ui(ctx, main, world, uiOptions);
 
     std::optional<Tour> tour;
     if (o.tour) {

@@ -141,6 +141,9 @@ public:
     // `terminalView` (in SHADER_READ_ONLY_OPTIMAL) is sampled by the terminal quad; null leaves
     // the quad out.
     void record(VkCommandBuffer cmd, std::uint32_t slot, const SceneFrame& frame, VkImageView terminalView);
+    // The terminal's image was re-created (the device is idle): every slot's set is rewritten on
+    // its next record(), even if the new view has the old view's handle.
+    void forgetTerminal() { setTerminal_.assign(setTerminal_.size(), VK_NULL_HANDLE); }
 
     VkImage sceneImage() const { return color_.image; }
     VkImageView sceneView() const { return color_.view; }

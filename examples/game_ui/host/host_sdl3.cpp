@@ -254,9 +254,10 @@ int runSdl3(const Options& o) {
     platform.syncWindows(ctx);
 
     GameWorld world;
-    const std::string theme = readTheme();
-    GameUi ui(ctx, main, world, GameUiOptions{.themeText = theme, .tour = o.tour});
-    logThemeDiagnostics(ui);
+    std::string themeText;
+    GameUiOptions uiOptions{.tour = o.tour};
+    setTheme(uiOptions, themeText);
+    GameUi ui(ctx, main, world, uiOptions);
 
     // Fullscreen is the host's: the settings screen's row is enabled and switches the window.
     wb::ScopedConnection fullscreenConn;
@@ -369,36 +370,12 @@ int runSdl3(const Options& o) {
     // Set when an acquire reported VK_ERROR_SURFACE_LOST_KHR: the next frame releases the window
     // and claims it again (a new surface and swapchain).
     bool reclaimWindow = false;
-    bool terminalPress = false;  // a mouse or finger press the terminal took
     for (std::uint64_t n = 0; running && !ui.finished();) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = false;
-            // The host's ray input: a primary press (mouse or finger) over the in-world terminal.
-            std::optional<wb::Vec2> point;
-            bool down = false, up = false;
-            if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which != SDL_TOUCH_MOUSEID) {
-                point = wb::Vec2{e.motion.x, e.motion.y};
-            } else if ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
-                       e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) {
-                point = wb::Vec2{e.button.x, e.button.y};
-                down = e.button.down;
-                up = !e.button.down;
-            } else if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_UP) {
-                int w = 0, h = 0;
-                SDL_GetWindowSize(host.window, &w, &h);
-                point = wb::Vec2{e.tfinger.x * static_cast<float>(w), e.tfinger.y * static_cast<float>(h)};
-                down = e.type == SDL_EVENT_FINGER_DOWN;
-                up = !down;
-            }
-            if (point) {
-                int w = 0, h = 0;
-                SDL_GetWindowSize(host.window, &w, &h);
-                const bool took = rayAt(*point, {static_cast<float>(w), static_cast<float>(h)}, down, up);
-                if (down) terminalPress = took;
-                const bool swallow = took || (up && std::exchange(terminalPress, false));
-                if (swallow) continue;
-            }
+            // The host's ray input on the in-world terminal, per pointer (mouse or finger).
+            if (routeTerminalEvent(ui, world, e, host.window, main.layoutSize())) continue;
             platform.processEvent(ctx, e);
         }
         // The lifecycle the watch recorded, in order: a background then a foreground seen in one

@@ -539,7 +539,10 @@ if [[ $MODE == game ]]; then
     # Half the display's pixels in each direction at half its density: the same layout in units,
     # a quarter of the pixels. SwiftShader draws a full-screen backdrop blur (pause, inventory,
     # settings) at about one frame a second at the full 2400x1080, so this keeps the run's time
-    # within the CI job's budget. The teardown resets both.
+    # within the CI job's budget. The teardown resets both; so does this, first, in case an earlier
+    # run's teardown was skipped and left its override on this emulator.
+    adbx shell wm size reset
+    adbx shell wm density reset
     size=$(adbx shell wm size | tr -d '\r' | sed -n 's/.*Physical size: *\([0-9]*x[0-9]*\).*/\1/p' | tail -n 1)
     density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
     [[ $size =~ ^[0-9]+x[0-9]+$ && $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm size' ($size) or 'wm density' ($density)"
