@@ -689,7 +689,7 @@ Rulings in force (3f):
 - `hud_demo`'s terminal is a host-drawn plate texture, not the screen's own window: `App::renderer()` exists but the owning renderer ignores `setTarget` and there is no render-to-texture hook, so the demo forwards clicks as uv but does not render the screen's window into a texture (`examples/embedded`, `examples/vulkan_embedded` and the GPU tests show that path).
 - Commit trailers say Claude Opus 5.5 (the user's rule overrides the harness).
 
-Spec §8 disposition (reference HUD, 1 ms CPU budget): counted work and the allocation tests run on desktop; `widgetbox_hud_bench` reports time and never asserts it. Local, default job: mean 75.4 us over 600 frames (p99 93.9, max 121.7). CI: pending the next CI run. The allocation tests are skipped under TSan, as in 3b and 3c.
+Spec §8 disposition (reference HUD, 1 ms CPU budget): counted work and the allocation tests run on desktop; `widgetbox_hud_bench` reports time and never asserts it. Local, default job: mean 75.4 us over 600 frames (p99 93.9, max 121.7). CI (run 46082702308, Linux default job): mean 87.8 us over 600 frames (p99 103.5, max 117.1). The allocation tests are skipped under TSan, as in 3b and 3c.
 
 Open (3f):
 - Text input and IME for world screens: the input redirect carries keys and gamepad events, but the platform's text input (IME, soft keyboard) follows each window's own focused widget. → follow-up
