@@ -413,6 +413,10 @@ Compass::tick { color: $text-muted }
 Compass::label { color: $text; font-size: 11 }
 Compass::centre { color: $primary }
 Compass::marker { background: $warning }
+// HUD (3g): the crosshair; its hit marker and the 1 px outline drawn under the arms.
+Crosshair { color: $text }
+Crosshair::hit { color: $danger }
+Crosshair::outline { background: alpha(#000, 50%) }
 // Code (widgetbox::code, 2f): the syntax classes' colours (the token files set the syntax-*
 // tokens), and the embedded JetBrains Mono for code TextEdits (tag "code") and code-only hover
 // cards.

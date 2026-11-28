@@ -9,6 +9,7 @@
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/crosshair.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/dock.hpp"
 #include "widgetbox/dock_layout.hpp"

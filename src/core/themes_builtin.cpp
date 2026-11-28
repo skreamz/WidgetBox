@@ -508,6 +508,11 @@ void addRules(Theme& t) {
     t.rule({"Compass", "", 0, "label"}, {.foreground = p.text, .fontSize = 11.f});
     t.rule({"Compass", "", 0, "centre"}, {.foreground = p.primary});
     t.rule({"Compass", "", 0, "marker"}, {.background = p.warning});
+    // HUD (3g): the crosshair (crosshair.hpp): its foreground, the X-shaped hit marker and the
+    // 1 px outline drawn under the arms.
+    t.rule({"Crosshair"}, {.foreground = p.text});
+    t.rule({"Crosshair", "", 0, "hit"}, {.foreground = p.danger});
+    t.rule({"Crosshair", "", 0, "outline"}, {.background = Color{0, 0, 0, 0x80}});
     // Code (widgetbox::code, 2f): the syntax classes' colours (TextSpan.<class>, the custom
     // syntax-* tokens in the theme files), and the embedded JetBrains Mono for code TextEdits
     // (tag "code") and code-only hover cards.

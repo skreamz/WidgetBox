@@ -40,6 +40,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/transients.cpp
   src/core/minimap.cpp
   src/core/compass.cpp
+  src/core/crosshair.cpp
   src/core/world_screen.cpp
   src/core/context.cpp
   src/core/layout.cpp
