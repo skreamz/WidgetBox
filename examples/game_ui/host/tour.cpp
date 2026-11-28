@@ -1,0 +1,463 @@
+#include "host/tour.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <SDL3/SDL_log.h>
+
+#include "core/math.hpp"
+#include "core/screens/chat_panel.hpp"
+#include "core/screens/hud_screen.hpp"
+#include "core/screens/inventory_screen.hpp"
+#include "core/screens/lobby_screen.hpp"
+#include "core/screens/pause_menu.hpp"
+#include "core/screens/settings_screen.hpp"
+#include "host/options.hpp"
+#include "widgetbox/scale_preset.hpp"
+
+namespace game::host {
+
+namespace {
+
+// Frames to let a screen transition (0.3 s slide, 0.25 s fade) and its animations finish.
+constexpr int kSettle = 40;
+// The most frames a step waits for something before it fails.
+constexpr int kPatience = 300;
+
+// One operation of the script: an action (`run` returns why it failed, or ""), a wait of `frames`
+// frames, or a wait of at most `frames` frames until `until` holds (else `why` fails the step).
+struct Op {
+    std::function<std::string()> run;
+    std::function<bool()> until;
+    int frames = 0;
+    std::string why;
+};
+
+struct Step {
+    const char* name;
+    std::vector<Op> ops;
+};
+
+wb::Vec2 centreOf(const wb::Widget& w) { return w.mapRectToWindow(w.bounds()).center(); }
+
+// Turns the camera to look at enemy i's centre of mass (where the shots go).
+void aimAt(GameWorld& world, std::size_t i) {
+    Camera& cam = world.camera();
+    const wb::Vec3 e = world.enemies()[i].pos;
+    const float dx = e.x - cam.position.x, dy = e.y + 1.f - cam.position.y, dz = e.z - cam.position.z;
+    cam.yaw = std::atan2(dx, -dz);
+    cam.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+}
+
+}  // namespace
+
+struct Tour::State {
+    TourHost h;
+    std::vector<Step> steps;
+    std::size_t step = 0, op = 0;
+    int waited = 0;
+    bool done = false, failed = false;
+
+    // Tour memory between operations.
+    int sent = 0;
+    std::string sentText;
+    wb::ScopedConnection sentConn;
+    wb::Size pixelsBefore{};
+    std::uint64_t recreationsBefore = 0;
+
+    explicit State(TourHost host) : h(std::move(host)) { build(); }
+
+    // ---- Input through the platform's queues ----
+    void queue(const wb::Event& e) { h.ctx.queueEvent(h.main.id(), e); }
+    void pad(wb::GamepadButton b, bool down) { queue(wb::GamepadEvent{b, down, 0}); }
+    void key(wb::Key k, bool down) { queue(wb::KeyEvent{k, down}); }
+    void mouse(wb::PointerAction a, wb::Vec2 p) { queue(wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0}); }
+
+    // Ops: a press is down, a frame, up, then the settle time.
+    static Op act(std::function<std::string()> f) { return Op{std::move(f), {}, 0, {}}; }
+    static Op act0(std::function<void()> f) {
+        return act([fn = std::move(f)] {
+            fn();
+            return std::string();
+        });
+    }
+    static Op wait(int frames) { return Op{{}, {}, frames, {}}; }
+    static Op until(std::function<bool()> cond, std::string why, int frames = kPatience) {
+        return Op{{}, std::move(cond), frames, std::move(why)};
+    }
+    static Op require(std::function<bool()> cond, std::string why) {
+        return act([test = std::move(cond), reason = std::move(why)] { return test() ? std::string() : reason; });
+    }
+    void padPress(std::vector<Op>& ops, wb::GamepadButton b) {
+        ops.push_back(act0([this, b] { pad(b, true); }));
+        ops.push_back(wait(1));
+        ops.push_back(act0([this, b] { pad(b, false); }));
+        ops.push_back(wait(kSettle));
+    }
+    void keyPress(std::vector<Op>& ops, wb::Key k) {
+        ops.push_back(act0([this, k] { key(k, true); }));
+        ops.push_back(wait(1));
+        ops.push_back(act0([this, k] { key(k, false); }));
+        ops.push_back(wait(kSettle));
+    }
+    // A mouse click at a window point given when the op runs.
+    void click(std::vector<Op>& ops, std::function<std::optional<wb::Vec2>()> where, std::string missing) {
+        auto at = std::make_shared<wb::Vec2>();
+        ops.push_back(act([this, find = std::move(where), reason = std::move(missing), at] {
+            const std::optional<wb::Vec2> p = find();
+            if (!p) return reason;
+            *at = *p;
+            mouse(wb::PointerAction::Move, *p);
+            return std::string();
+        }));
+        ops.push_back(wait(1));
+        ops.push_back(act0([this, at] { mouse(wb::PointerAction::Down, *at); }));
+        ops.push_back(wait(1));
+        ops.push_back(act0([this, at] { mouse(wb::PointerAction::Up, *at); }));
+        ops.push_back(wait(kSettle));
+    }
+    void log(std::vector<Op>& ops, std::function<std::string()> line) {
+        ops.push_back(act([text = std::move(line)] {
+            SDL_Log("%s", text().c_str());
+            return std::string();
+        }));
+    }
+
+    // ---- The script ----
+    void build() {
+        GameUi& ui = h.ui;
+        GameWorld& world = h.world;
+        wb::Context& ctx = h.ctx;
+
+        {
+            Step s{"menu", {}};
+            s.ops.push_back(act0([this, &ctx] {
+                SDL_Log("game-ui-ready renderer=%s", h.renderer);
+                ctx.queueGamepadDevice(
+                    {.gamepadId = 0, .connected = true, .type = wb::GamepadType::Xbox, .name = "Tour pad"});
+                ctx.setInputFamily(wb::InputFamily::Xbox);
+            }));
+            s.ops.push_back(wait(kSettle));
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::MainMenu && ui.mainMenu(); },
+                                    "the main menu is not the top screen"));
+            log(s.ops, [] { return std::string("game-tour menu"); });
+            steps.push_back(std::move(s));
+        }
+        {
+            Step s{"lobby", {}};
+            s.ops.push_back(act0([&ui] { ui.openLobby(); }));
+            s.ops.push_back(until([&ui] { return ui.top() == ScreenId::Lobby && ui.lobby(); }, "the lobby did not open"));
+            s.ops.push_back(wait(kSettle));
+            // A click on the ping column's header sorts by ping.
+            click(s.ops, [&ui]() -> std::optional<wb::Vec2> {
+                if (!ui.lobby()) return std::nullopt;
+                const wb::Rect r = ui.lobby()->table().header().sectionRect(4);
+                if (!(r.w > 0)) return std::nullopt;
+                return r.center();
+            }, "the ping header has no section");
+            s.ops.push_back(require([&ui] {
+                LobbyScreen* l = ui.lobby();
+                if (!l || l->table().sortColumn() != std::optional<std::size_t>{4}) return false;
+                for (std::size_t i = 1; i < l->shownCount(); ++i)
+                    if (l->shownRow(i - 1).ping > l->shownRow(i).ping) return false;
+                return l->shownCount() > 1;
+            }, "the header click did not sort the rows by ping"));
+            log(s.ops, [] { return std::string("game-tour lobby sorted=ping"); });
+            steps.push_back(std::move(s));
+        }
+        {
+            Step s{"joined", {}};
+            click(s.ops, [&ui]() -> std::optional<wb::Vec2> {
+                if (!ui.lobby()) return std::nullopt;
+                return centreOf(ui.lobby()->join());
+            }, "the lobby is gone");
+            s.ops.push_back(until([&ui] { return ui.top() == ScreenId::Hud && ui.hud(); },
+                                  "Join did not load into the hud"));
+            s.ops.push_back(wait(kSettle));
+            log(s.ops, [] { return std::string("game-tour joined"); });
+            steps.push_back(std::move(s));
+        }
+        {
+            Step s{"hud", {}};
+            s.ops.push_back(require([&ui] { return ui.hud() && ui.hud()->anchorCount() == 7; },
+                                    "the hud does not hold 7 anchors"));
+            s.ops.push_back(require([&ui] { return ui.gameInputActive() && ui.terminalWindow(); },
+                                    "the hud does not own the input, or has no terminal"));
+            log(s.ops, [&ui] {
+                return "game-tour hud anchors=" + std::to_string(ui.hud()->anchorCount()) +
+                       " live=" + std::to_string(ui.hud()->liveTransients());
+            });
+            steps.push_back(std::move(s));
+        }
+        {
+            // The left mouse button held on the HUD, aimed at enemy 0, until it is hit.
+            Step s{"fired", {}};
+            auto centre = [this] {
+                const wb::Size v = h.main.layoutSize();
+                return wb::Vec2{v.w * 0.5f, v.h * 0.6f};
+            };
+            s.ops.push_back(act0([this, centre] {
+                mouse(wb::PointerAction::Move, centre());
+                aimAt(h.world, 0);
+            }));
+            s.ops.push_back(wait(1));
+            s.ops.push_back(act0([this, centre] { mouse(wb::PointerAction::Down, centre()); }));
+            s.ops.push_back(until([&world] {
+                aimAt(world, 0);
+                return world.enemies()[0].health < 100;
+            }, "holding fire on enemy 0 did not hit it", 240));
+            s.ops.push_back(act0([this, centre] { mouse(wb::PointerAction::Up, centre()); }));
+            s.ops.push_back(wait(2));
+            s.ops.push_back(require([&ui] { return ui.hud() && ui.hud()->liveTransients() > 0; },
+                                    "the hit spawned no damage number"));
+            log(s.ops, [&ui] { return "game-tour fired hits=" + std::to_string(ui.hud()->liveTransients()); });
+            steps.push_back(std::move(s));
+        }
+        {
+            // Y opens the chat (its field takes the focus), the text goes to the field, Enter sends.
+            Step s{"chat", {}};
+            padPress(s.ops, wb::GamepadButton::Y);
+            s.ops.push_back(require([&ui] { return ui.chat() && ui.chat()->isOpen() && !ui.gameInputActive(); },
+                                    "Y did not open the chat"));
+            s.ops.push_back(act0([this, &ui] {
+                sentConn = ui.chat()->sent.connect([this](std::string_view t) {
+                    ++sent;
+                    sentText = std::string(t);
+                });
+                queue(wb::TextInputEvent{"gg wp"});
+            }));
+            s.ops.push_back(wait(2));
+            keyPress(s.ops, wb::Key::Enter);
+            s.ops.push_back(require([this, &ui] {
+                return sent == 1 && sentText == "gg wp" && ui.chat() && !ui.chat()->isOpen() && ui.gameInputActive();
+            }, "Enter did not send the line and close the chat"));
+            s.ops.push_back(act0([this] { sentConn.disconnect(); }));
+            log(s.ops, [] { return std::string("game-tour chat sent"); });
+            steps.push_back(std::move(s));
+        }
+        {
+            Step s{"pause", {}};
+            keyPress(s.ops, wb::Key::Escape);
+            s.ops.push_back(require([&ui] {
+                return ui.top() == ScreenId::Pause && ui.pause() && ui.pause()->style().effects.backdrop.has_value();
+            }, "Escape did not open the blurred pause menu"));
+            log(s.ops, [] { return std::string("game-tour pause blur"); });
+            steps.push_back(std::move(s));
+        }
+        {
+            // From the pause menu: the pad picks the sword up and drops it on the weapon slot.
+            Step s{"inventory", {}};
+            s.ops.push_back(act0([this] {
+                if (h.ui.pause()) h.ui.pause()->inventory().focus();
+            }));
+            s.ops.push_back(wait(1));
+            padPress(s.ops, wb::GamepadButton::A);
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Inventory && ui.inventory(); },
+                                    "A on Inventory did not open the inventory"));
+            s.ops.push_back(require([&ui] { return ui.inventory()->itemAt(0) == 0; }, "the sword is not in slot 0"));
+            s.ops.push_back(act0([&ui] { ui.inventory()->activateSlot(0); }));
+            s.ops.push_back(wait(2));
+            s.ops.push_back(act0([&ui] { ui.inventory()->activateSlot(Inventory::kBagSlots); }));
+            s.ops.push_back(wait(kSettle));
+            s.ops.push_back(require([&ui] {
+                InventoryScreen* inv = ui.inventory();
+                return inv && inv->itemAt(Inventory::kBagSlots) == 0 && inv->itemAt(0) == Inventory::kEmpty;
+            }, "the sword did not move to the weapon slot"));
+            padPress(s.ops, wb::GamepadButton::B);
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Pause; }, "B did not return to the pause menu"));
+            log(s.ops, [] { return std::string("game-tour inventory moved"); });
+            steps.push_back(std::move(s));
+        }
+        {
+            // Settings from the pause menu: the phone preset applies live; then back to the desktop
+            // preset and B, B: back to the pause menu, then the HUD.
+            Step s{"settings", {}};
+            s.ops.push_back(act0([&ui] { ui.openSettings(); }));
+            s.ops.push_back(until([&ui] { return ui.top() == ScreenId::Settings && ui.settingsScreen(); },
+                                  "the settings did not open"));
+            s.ops.push_back(wait(kSettle));
+            s.ops.push_back(act0([&ui] {
+                ui.settingsScreen()->preset().setSelected(3);
+                ui.settingsScreen()->preset().changed.emit(3);
+            }));
+            s.ops.push_back(wait(kSettle));
+            s.ops.push_back(require([&ctx] { return ctx.scalePreset().name == wb::presets::phone().name; },
+                                    "the phone preset did not apply"));
+            log(s.ops, [] { return std::string("game-tour settings preset=phone"); });
+            s.ops.push_back(act0([&ui] {
+                ui.settingsScreen()->preset().setSelected(0);
+                ui.settingsScreen()->preset().changed.emit(0);
+            }));
+            s.ops.push_back(wait(kSettle));
+            padPress(s.ops, wb::GamepadButton::B);
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Pause; }, "B did not leave the settings"));
+            padPress(s.ops, wb::GamepadButton::B);
+            s.ops.push_back(require([&ui, &ctx] {
+                return ui.top() == ScreenId::Hud && ctx.scalePreset().name == wb::presets::desktop().name;
+            }, "B on the pause menu did not resume the game"));
+            steps.push_back(std::move(s));
+        }
+        {
+            // A click on the terminal's button through the host's ray input.
+            Step s{"terminal", {}};
+            s.ops.push_back(act0([&world] {
+                const wb::Vec3 t = world.terminalPos();
+                world.camera().position = {t.x, 2.f, t.z + 2.f};
+                world.camera().yaw = 0;
+                world.camera().pitch = 0;
+            }));
+            s.ops.push_back(wait(2));
+            auto at = std::make_shared<std::optional<wb::Vec2>>();
+            s.ops.push_back(act([this, at] {
+                HudScreen* hud = h.ui.hud();
+                if (!hud) return std::string("the hud is gone");
+                const wb::Rect r = hud->terminalButton().bounds();
+                const float u = (r.x + r.w / 2) / HudScreen::kTerminalUnits.w;
+                const float v = (r.y + r.h / 2) / HudScreen::kTerminalUnits.h;
+                const wb::Vec3 c = h.world.terminalPos();
+                const wb::Vec3 p{c.x + (u - 0.5f) * GameWorld::kTerminalSize.w,
+                                 c.y + (0.5f - v) * GameWorld::kTerminalSize.h, c.z};
+                const wb::Size view = h.main.layoutSize();
+                const auto pr = projectPoint(h.world.camera().viewProj(view), p, view);
+                if (!pr || pr->behind) return std::string("the terminal's button is not in view");
+                *at = wb::Vec2{pr->viewport.x * view.w, pr->viewport.y * view.h};
+                h.rayPointer(**at, false, false);
+                return std::string();
+            }));
+            s.ops.push_back(wait(1));
+            s.ops.push_back(act0([this, at] { h.rayPointer(**at, true, false); }));
+            s.ops.push_back(wait(1));
+            s.ops.push_back(act0([this, at] { h.rayPointer(**at, false, true); }));
+            s.ops.push_back(wait(6));
+            s.ops.push_back(require([&ui] {
+                return ui.hud() && ui.hud()->terminalClicks() == 1 && ui.hud()->terminal().hasFocus();
+            }, "the ray click did not press the terminal's button"));
+            keyPress(s.ops, wb::Key::Escape);
+            s.ops.push_back(require([&ui] {
+                return ui.top() == ScreenId::Hud && ui.hud() && !ui.hud()->terminal().hasFocus() && ui.gameInputActive();
+            }, "Escape did not leave the terminal"));
+            log(s.ops, [] { return std::string("game-tour terminal clicked"); });
+            steps.push_back(std::move(s));
+        }
+        if (h.resizeWindow) {
+            // Review Focus 2: the scene's images follow the window's new pixel size (re-created
+            // once, never stretched) and the name plates stay on their enemies.
+            Step s{"resized", {}};
+            s.ops.push_back(act0([this, &world] {
+                const wb::Vec3 t = world.terminalPos();
+                world.camera().position = {t.x + 4.f, 6.f, t.z + 12.f};
+                aimAt(world, 0);
+                pixelsBefore = h.windowPixels();
+                recreationsBefore = h.sceneRecreations();
+                h.resizeWindow(kResizeW, kResizeH);
+            }));
+            s.ops.push_back(until([this, &world] {
+                aimAt(world, 0);
+                const wb::Size px = h.windowPixels();
+                return (px.w != pixelsBefore.w || px.h != pixelsBefore.h) && px.w == h.sceneImage().w &&
+                       px.h == h.sceneImage().h;
+            }, "the scene image did not follow the window's new size", 120));
+            s.ops.push_back(wait(4));
+            s.ops.push_back(act([this, &ui, &world] {
+                const wb::Size px = h.windowPixels(), scene = h.sceneImage();
+                if (scene.w != px.w || scene.h != px.h)
+                    return "scene image " + std::to_string(scene.w) + "x" + std::to_string(scene.h) +
+                           " != window " + std::to_string(px.w) + "x" + std::to_string(px.h);
+                const std::uint64_t made = h.sceneRecreations() - recreationsBefore;
+                if (made != 1) return "the scene's images were re-created " + std::to_string(made) + " times";
+                HudScreen* hud = ui.hud();
+                const wb::Widget* plate = hud ? hud->plate(0) : nullptr;
+                if (!plate || !hud->anchors().onScreen(*plate)) return std::string("enemy 0's plate is not on screen");
+                const wb::Size view = h.main.layoutSize();
+                const Enemy& e = world.enemies()[0];
+                const auto pr = projectPoint(world.camera().viewProj(view),
+                                             {e.pos.x, e.pos.y + HudScreen::kPlateHeight, e.pos.z}, view);
+                if (!pr) return std::string("enemy 0 does not project");
+                const wb::Rect r = plate->windowTransform().mapBounds(plate->bounds());
+                const float dx = r.x + r.w * 0.5f - pr->viewport.x * view.w;
+                const float dy = r.y + r.h - pr->viewport.y * view.h;
+                if (std::fabs(dx) > 1.f || std::fabs(dy) > 1.f)
+                    return "enemy 0's plate is " + std::to_string(dx) + ", " + std::to_string(dy) + " off its anchor";
+                return std::string();
+            }));
+            log(s.ops, [] { return std::string("game-tour resized ok"); });
+            steps.push_back(std::move(s));
+        }
+        {
+            Step s{"quit-to-menu", {}};
+            keyPress(s.ops, wb::Key::Escape);
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Pause && ui.pause(); },
+                                    "Escape did not pause"));
+            s.ops.push_back(act0([this] {
+                if (h.ui.pause()) h.ui.pause()->quitToMenu().focus();
+            }));
+            s.ops.push_back(wait(1));
+            padPress(s.ops, wb::GamepadButton::A);
+            s.ops.push_back(until([&ui] { return ui.top() == ScreenId::MainMenu && ui.stack().depth() == 1; },
+                                  "Quit to menu did not return to the main menu"));
+            s.ops.push_back(wait(kSettle));
+            s.ops.push_back(require([&ui] { return !ui.hud() && !ui.terminalWindow() && !ui.pause(); },
+                                    "screens of the session are still alive"));
+            log(s.ops, [] { return std::string("game-tour quit-to-menu"); });
+            steps.push_back(std::move(s));
+        }
+    }
+
+    void fail(const std::string& why) {
+        SDL_Log("game-ui-check-failed %s %s", steps[step].name, why.c_str());
+        failed = done = true;
+    }
+
+    void frame() {
+        // Runs actions until one waits (a wait or an until that does not hold yet).
+        while (!done) {
+            if (step == steps.size()) {
+                done = true;
+                return;
+            }
+            Step& st = steps[step];
+            if (op == st.ops.size()) {
+                if (h.onStep) {
+                    if (std::string why = h.onStep(st.name); !why.empty()) return fail(why);
+                }
+                ++step;
+                op = 0;
+                continue;
+            }
+            Op& o = st.ops[op];
+            if (o.run) {
+                if (std::string why = o.run(); !why.empty()) return fail(why);
+                ++op;
+                continue;
+            }
+            if (o.until) {
+                if (o.until()) {
+                    waited = 0;
+                    ++op;
+                    continue;
+                }
+                if (++waited > o.frames) return fail(o.why);
+                return;
+            }
+            if (waited++ < o.frames) return;
+            waited = 0;
+            ++op;
+        }
+    }
+};
+
+Tour::Tour(TourHost host) : s_(std::make_unique<State>(std::move(host))) {}
+Tour::~Tour() = default;
+void Tour::frame() { s_->frame(); }
+bool Tour::done() const { return s_->done; }
+bool Tour::failed() const { return s_->failed; }
+
+}  // namespace game::host

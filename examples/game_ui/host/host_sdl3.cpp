@@ -1,0 +1,457 @@
+// The SDL3 host: it owns its window, an SDL_GPUDevice and the loop. Each frame it draws the
+// example's own 3D scene, and a borrowing wb::sdl3::Renderer draws the UI over it in the same
+// command buffer (docs/guides/embedding-sdl3.md section 2; decisions, "The frame on each host"):
+//   1. GameUi::update(dt), Context::update(dt), Context::prepareFrame() (every texture the frame
+//      needs exists before the command buffer does; so do the scene's images, resized here).
+//   2. Acquire the command buffer (and the swapchain texture).
+//   3. The terminal pass: setTarget(terminal window, {terminal texture, clear = true}).
+//   4. The scene pass into sceneColor, which samples the terminal texture. WidgetBox renders the
+//      terminal in render() below, after this pass, so the quad shows last frame's terminal: a
+//      one-frame lag, the usual shape for in-world screens.
+//   5. A blit of sceneColor to the swapchain.
+//   6. setTarget(main window, {swapchain, clear = false, sceneTexture = sceneColor}): the pause
+//      menu's backdrop blur samples the scene.
+//   7. Context::render(), then submit.
+// Under the offscreen video driver (the smoke test) the window cannot be claimed, so the frame
+// goes into an offscreen texture of the window's pixel size instead, on the same real device.
+//
+// Input: SDL events go through Platform::processEvent, except a mouse or finger event whose ray
+// meets the in-world terminal (routeTerminalRay), which the terminal takes. Lifecycle: an
+// SDL_AddEventWatch records background and foreground (and pauses the renderer at once); the loop
+// applies Context::suspend() and resume() and logs "game-ui resumed screen=<s> focus=<w>".
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include <SDL3/SDL.h>
+
+#include <widgetbox/sdl3.hpp>
+#if WB_SDL3_HAS_TEXT
+#include <widgetbox/text.hpp>
+#endif
+
+#include "core/game_ui.hpp"
+#include "core/scene.hpp"
+#include "core/screens/hud_screen.hpp"
+#include "core/screens/settings_screen.hpp"
+#include "core/world.hpp"
+#include "host/options.hpp"
+#include "host/scene_sdl3.hpp"
+#include "host/tour.hpp"
+
+namespace game::host {
+
+namespace {
+
+constexpr SDL_GPUTextureFormat kRgba8 = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+constexpr SDL_GPUShaderFormat kShaderFormats =
+    SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL;
+
+// SDL_GPU messages at WARN or above (the renderer's "texture created while the host's command
+// buffer is open" among them), counted for --exit runs and forwarded to SDL's default output.
+std::atomic<int> g_gpuWarnings{0};
+void SDLCALL countGpuWarnings(void*, int category, SDL_LogPriority priority, const char* message) {
+    if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_WARN) ++g_gpuWarnings;
+    SDL_GetDefaultLogOutputFunction()(nullptr, category, priority, message);
+}
+
+SDL_GPUTexture* makeTarget(SDL_GPUDevice* device, std::uint32_t w, std::uint32_t h) {
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = kRgba8;
+    ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    ti.width = w;
+    ti.height = h;
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = 1;
+    return SDL_CreateGPUTexture(device, &ti);
+}
+
+// The lifecycle seen by the event watch (any thread), applied by the loop.
+struct Lifecycle {
+    static constexpr int kNone = 0, kBackground = 1, kForeground = 2;
+    std::atomic<int> pending{kNone};
+    std::atomic<wb::sdl3::Renderer*> renderer{nullptr};
+};
+
+bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e) {
+    auto* life = static_cast<Lifecycle*>(userdata);
+    if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+        // Before the event reaches the loop: on iOS the app may be frozen right after.
+        if (wb::sdl3::Renderer* r = life->renderer.load()) r->setPaused(true);
+        life->pending = Lifecycle::kBackground;
+    } else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
+        life->pending = Lifecycle::kForeground;
+    }
+    return true;
+}
+
+// Everything the host owns, released after every WidgetBox object (declared first), on the
+// normal path and when something throws.
+struct Host {
+    SDL_Window* window = nullptr;
+    SDL_GPUDevice* device = nullptr;
+    bool claimed = false;
+    SDL_GPUTexture* offscreen = nullptr;  // the window's target when it cannot be claimed
+    std::uint32_t offscreenW = 0, offscreenH = 0;
+    SDL_GPUTexture* terminal = nullptr;
+    std::uint32_t terminalW = 0, terminalH = 0;
+    std::unique_ptr<SceneRendererSdl3> scene;
+    Lifecycle life;
+    bool watching = false;
+
+    Host() = default;
+    Host(const Host&) = delete;
+    Host& operator=(const Host&) = delete;
+    ~Host() {
+        if (watching) SDL_RemoveEventWatch(&lifecycleWatch, &life);
+        if (device) {
+            SDL_WaitForGPUIdle(device);
+            scene.reset();
+            if (offscreen) SDL_ReleaseGPUTexture(device, offscreen);
+            if (terminal) SDL_ReleaseGPUTexture(device, terminal);
+            if (claimed) SDL_ReleaseWindowFromGPUDevice(device, window);
+            SDL_DestroyGPUDevice(device);
+        }
+        if (window) SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+};
+
+// One frame's command buffer: cancelled if the frame throws before submit(), or submitted once a
+// swapchain texture was acquired on it (SDL cannot cancel those).
+class FrameCommands {
+public:
+    explicit FrameCommands(SDL_GPUDevice* device) : cmd_(SDL_AcquireGPUCommandBuffer(device)) {
+        if (!cmd_) throw std::runtime_error(SDL_GetError());
+    }
+    ~FrameCommands() {
+        if (!cmd_) return;
+        if (swapchainAcquired_) SDL_SubmitGPUCommandBuffer(cmd_);
+        else SDL_CancelGPUCommandBuffer(cmd_);
+    }
+    FrameCommands(const FrameCommands&) = delete;
+    FrameCommands& operator=(const FrameCommands&) = delete;
+    SDL_GPUCommandBuffer* get() const { return cmd_; }
+    bool acquireSwapchain(SDL_Window* w, SDL_GPUTexture** tex, Uint32* width, Uint32* height) {
+        const bool ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd_, w, tex, width, height);
+        if (ok && *tex) swapchainAcquired_ = true;
+        return ok;
+    }
+    void submit() {
+        if (!SDL_SubmitGPUCommandBuffer(std::exchange(cmd_, nullptr))) throw std::runtime_error(SDL_GetError());
+    }
+
+private:
+    SDL_GPUCommandBuffer* cmd_;
+    bool swapchainAcquired_ = false;
+};
+
+std::string focusName(const wb::Window& w) {
+    const wb::Widget* f = w.focusedWidget();
+    if (!f) return "none";
+    std::string name(f->typeName());
+    if (!f->tag().empty()) name += "." + std::string(f->tag());
+    return name;
+}
+
+wb::Size pixelSizeOf(SDL_Window* w) {
+    int pw = 0, ph = 0;
+    if (!SDL_GetWindowSizeInPixels(w, &pw, &ph)) return {};
+    return {static_cast<float>(pw), static_cast<float>(ph)};
+}
+
+}  // namespace
+
+int runSdl3(const Options& o) {
+    std::optional<Host> hostStore;
+    hostStore.emplace();
+    Host& host = *hostStore;
+    if (o.exitAfter) SDL_SetLogOutputFunction(&countGpuWarnings, nullptr);
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) throw std::runtime_error(std::string("SDL_Init: ") + SDL_GetError());
+    if (o.exitAfter) SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_WARN);
+    host.window = SDL_CreateWindow("WidgetBox game UI", kWindowW, kWindowH,
+                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!host.window) throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
+    host.device = SDL_CreateGPUDevice(kShaderFormats, false, nullptr);
+    if (!host.device) {
+        SDL_Log("game-ui no-gpu (%s)", SDL_GetError());
+        const char* require = SDL_getenv("WB_REQUIRE_GPU");
+        if (require && *require) return 1;
+        if (o.exitAfter) return 77;
+        hostStore.reset();  // SDL_Quit before the headless run
+        return runHeadless(o);
+    }
+    host.claimed = SDL_ClaimWindowForGPUDevice(host.device, host.window);
+    if (!host.claimed) SDL_Log("game-ui: the window cannot be claimed (%s); drawing offscreen", SDL_GetError());
+    const SDL_GPUTextureFormat swapFormat =
+        host.claimed ? SDL_GetGPUSwapchainTextureFormat(host.device, host.window) : kRgba8;
+
+    const GameWorld meshWorld;
+    const SceneMesh mesh = buildSceneMesh(meshWorld);
+    host.scene = SceneRendererSdl3::create(host.device, swapFormat, mesh);
+    if (!host.scene) throw std::runtime_error("the scene renderer could not be created");
+
+    // Destroyed in reverse: the GameUi, the Context, then the renderer and the platform (whose
+    // callbacks capture nothing), then ~Host.
+    std::unique_ptr<wb::sdl3::Renderer> renderer = wb::sdl3::Renderer::createBorrowing(host.device);
+    if (!renderer) {
+        SDL_Log("game-ui no-gpu (the UI renderer: %s)", SDL_GetError());
+        return o.exitAfter ? 77 : 1;
+    }
+    host.life.renderer = renderer.get();
+    // The watch outlives the renderer (~Host removes it): it forgets the renderer first.
+    struct ForgetRenderer {
+        Lifecycle& life;
+        ~ForgetRenderer() { life.renderer = nullptr; }
+    } forgetRenderer{host.life};
+    wb::sdl3::Platform platform;
+    // The host applies the lifecycle itself (below).
+    platform.manageLifecycle = false;
+    host.watching = SDL_AddEventWatch(&lifecycleWatch, &host.life);
+
+    wb::Context ctx;
+    wb::Window& main = ctx.createWindow({.title = "WidgetBox game UI", .size{kWindowW, kWindowH}});
+    platform.attachWindow(main, host.window);
+    ctx.setPlatform(&platform);
+    ctx.setRenderer(renderer.get());
+    ctx.setWakeHook(platform.wakeHook());
+#if WB_SDL3_HAS_TEXT
+    wb::text::install(ctx);
+#endif
+    platform.syncWindows(ctx);
+
+    GameWorld world;
+    const std::string theme = readTheme();
+    GameUi ui(ctx, main, world, GameUiOptions{.themeText = theme, .tour = o.tour});
+    logThemeDiagnostics(ui);
+
+    // Fullscreen is the host's: the settings screen's row is enabled and switches the window.
+    wb::ScopedConnection fullscreenConn;
+    wb::ScopedConnection screenConn = ui.screenChanged.connect([&](ScreenId id) {
+        if (id != ScreenId::Settings || !ui.settingsScreen()) return;
+        SettingsScreen& s = *ui.settingsScreen();
+        s.setFullscreenAvailable(true);
+        fullscreenConn = s.fullscreenChanged.connect([&host](bool on) { SDL_SetWindowFullscreen(host.window, on); });
+    });
+
+    bool running = true;
+    platform.onCloseRequested = [&running](wb::WindowId) { running = false; };
+
+    // The GPU counters of the last frame, for the tour's lines and the pause check.
+    wb::sdl3::Renderer::Stats statsBefore = renderer->stats(), lastFrame{};
+    const auto rayAt = [&](wb::Vec2 p, wb::Size viewport, bool down, bool up) {
+        return routeTerminalRay(ui, world, p, viewport, down, up);
+    };
+
+    std::optional<Tour> tour;
+    if (o.tour) {
+        tour.emplace(TourHost{
+            .ctx = ctx,
+            .main = main,
+            .ui = ui,
+            .world = world,
+            .renderer = "sdl3",
+            .rayPointer =
+                [&](wb::Vec2 p, bool down, bool up) {
+                    if (rayAt(p, main.layoutSize(), down, up)) return;
+                    const auto a = down ? wb::PointerAction::Down : up ? wb::PointerAction::Up : wb::PointerAction::Move;
+                    ctx.queueEvent(main.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0});
+                },
+            .resizeWindow = [&host](int w, int h) { SDL_SetWindowSize(host.window, w, h); },
+            .windowPixels = [&host] { return pixelSizeOf(host.window); },
+            .sceneImage =
+                [&host] {
+                    return wb::Size{static_cast<float>(host.scene->width()), static_cast<float>(host.scene->height())};
+                },
+            .sceneRecreations = [&host] { return host.scene->recreations(); },
+            .onStep =
+                [&](const char* step) -> std::string {
+                    SDL_Log("game-ui gpu step=%s layer-passes=%llu blur-passes=%llu backdrop-captures=%llu "
+                            "layer-textures-live=%llu (last frame)",
+                            step, static_cast<unsigned long long>(lastFrame.layerPasses),
+                            static_cast<unsigned long long>(lastFrame.blurPasses),
+                            static_cast<unsigned long long>(lastFrame.backdropCaptures),
+                            static_cast<unsigned long long>(renderer->stats().layerTexturesLive));
+                    if (std::string_view(step) == "pause" && lastFrame.backdropCaptures == 0)
+                        return "the pause menu's backdrop captured nothing on the GPU";
+                    return "";
+                },
+        });
+    }
+
+    SceneFrame frame;
+    bool suspended = false;
+    bool loggedAcquireFailure = false;
+    bool terminalPress = false;  // a mouse or finger press the terminal took
+    Uint64 last = SDL_GetTicksNS();
+    for (std::uint64_t n = 0; running && !ui.finished();) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_QUIT) running = false;
+            // The host's ray input: a primary press (mouse or finger) over the in-world terminal.
+            std::optional<wb::Vec2> point;
+            bool down = false, up = false;
+            if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which != SDL_TOUCH_MOUSEID) {
+                point = wb::Vec2{e.motion.x, e.motion.y};
+            } else if ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+                       e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT) {
+                point = wb::Vec2{e.button.x, e.button.y};
+                down = e.button.down;
+                up = !e.button.down;
+            } else if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_UP) {
+                int w = 0, h = 0;
+                SDL_GetWindowSize(host.window, &w, &h);
+                point = wb::Vec2{e.tfinger.x * static_cast<float>(w), e.tfinger.y * static_cast<float>(h)};
+                down = e.type == SDL_EVENT_FINGER_DOWN;
+                up = !down;
+            }
+            if (point) {
+                int w = 0, h = 0;
+                SDL_GetWindowSize(host.window, &w, &h);
+                const bool took = rayAt(*point, {static_cast<float>(w), static_cast<float>(h)}, down, up);
+                if (down) terminalPress = took;
+                const bool swallow = took || (up && std::exchange(terminalPress, false));
+                if (swallow) continue;
+            }
+            platform.processEvent(ctx, e);
+        }
+        // The lifecycle the watch recorded.
+        switch (host.life.pending.exchange(Lifecycle::kNone)) {
+            case Lifecycle::kBackground:
+                if (!suspended) {
+                    renderer->setPaused(true);
+                    ctx.suspend();
+                    suspended = true;
+                    SDL_Log("game-ui suspended screen=%s", screenName(ui.top()));
+                }
+                break;
+            case Lifecycle::kForeground:
+                if (suspended) {
+                    ctx.resume();
+                    renderer->setPaused(false);
+                    suspended = false;
+                    last = SDL_GetTicksNS();  // GameUi clamps dt too (GameWorld::kMaxDt)
+                    SDL_Log("game-ui resumed screen=%s focus=%s", screenName(ui.top()), focusName(main).c_str());
+                }
+                break;
+            default: break;
+        }
+        if (suspended) {
+            SDL_WaitEventTimeout(nullptr, 100);
+            continue;
+        }
+        if (o.frames && n >= o.frames) break;
+        if (tour) {
+            tour->frame();
+            if (tour->done() && (o.exitAfter || tour->failed())) break;
+        }
+
+        platform.syncWindows(ctx);
+        const Uint64 now = SDL_GetTicksNS();
+        // Smoke runs (--exit) step a fixed 1/60 s, so they are the same on every machine.
+        const float dt = o.exitAfter ? kFixedDt : static_cast<float>(static_cast<double>(now - last) / 1e9);
+        last = now;
+        ui.update(dt);
+        ctx.update(dt);
+        ctx.prepareFrame();
+
+        // The images whose size follows the window, before the command buffer exists.
+        const wb::Size px = pixelSizeOf(host.window);
+        const auto pw = static_cast<std::uint32_t>(px.w), ph = static_cast<std::uint32_t>(px.h);
+        host.scene->resize(pw, ph);
+        if (!host.claimed && (pw != host.offscreenW || ph != host.offscreenH) && pw && ph) {
+            if (host.offscreen) SDL_ReleaseGPUTexture(host.device, host.offscreen);
+            host.offscreen = makeTarget(host.device, pw, ph);
+            host.offscreenW = host.offscreen ? pw : 0;
+            host.offscreenH = host.offscreen ? ph : 0;
+        }
+        HudScreen* hud = ui.hud();
+        if (hud) {
+            const wb::Size tp = hud->terminal().pixelSize();
+            const auto tw = static_cast<std::uint32_t>(tp.w), th = static_cast<std::uint32_t>(tp.h);
+            if ((tw != host.terminalW || th != host.terminalH) && tw && th) {
+                if (host.terminal) SDL_ReleaseGPUTexture(host.device, host.terminal);
+                host.terminal = makeTarget(host.device, tw, th);
+                host.terminalW = host.terminal ? tw : 0;
+                host.terminalH = host.terminal ? th : 0;
+                hud->terminal().invalidateRender();
+            }
+        }
+        frame.build(world, mesh, {static_cast<float>(host.scene->width()), static_cast<float>(host.scene->height())});
+
+        FrameCommands cmd(host.device);
+        renderer->beginFrame(cmd.get());
+        // 3. The terminal, when its content changed.
+        const bool terminalPass = hud && host.terminal && hud->terminal().needsRender();
+        if (terminalPass)
+            renderer->setTarget(hud->terminal().window().id(),
+                                {.texture = host.terminal, .format = kRgba8, .width = host.terminalW,
+                                 .height = host.terminalH, .clear = true});
+        // 4. The scene (it samples the terminal as last frame left it; a fresh texture is cleared
+        // by its first terminal pass, recorded in render() after this pass, so it shows from the
+        // next frame).
+        host.scene->record(cmd.get(), frame, hud && host.terminalW ? host.terminal : nullptr);
+        // 5, 6. The window's target.
+        SDL_GPUTexture* target = host.offscreen;
+        Uint32 tw = host.offscreenW, th = host.offscreenH;
+        SDL_GPUTextureFormat fmt = kRgba8;
+        if (host.claimed) {
+            target = nullptr;
+            if (!cmd.acquireSwapchain(host.window, &target, &tw, &th) && !std::exchange(loggedAcquireFailure, true))
+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "Acquiring the swapchain failed: %s", SDL_GetError());
+            fmt = swapFormat;
+        }
+        if (target) {
+            // The scene image is exactly the window's pixel size; a swapchain a frame behind a
+            // resize gets the UI alone (never a stretched scene).
+            const bool sceneFits = tw == host.scene->width() && th == host.scene->height();
+            if (sceneFits) {
+                SDL_GPUBlitInfo blit{};
+                blit.source.texture = host.scene->sceneColor();
+                blit.source.w = tw;
+                blit.source.h = th;
+                blit.destination.texture = target;
+                blit.destination.w = tw;
+                blit.destination.h = th;
+                blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+                blit.filter = SDL_GPU_FILTER_NEAREST;
+                SDL_BlitGPUTexture(cmd.get(), &blit);
+            }
+            renderer->setTarget(main.id(), {.texture = target, .format = fmt, .width = tw, .height = th,
+                                            .clear = !sceneFits,
+                                            .sceneTexture = sceneFits ? host.scene->sceneColor() : nullptr});
+        }
+        // 7.
+        ctx.render();
+        cmd.submit();
+        if (terminalPass) hud->terminal().markRendered();
+        const wb::sdl3::Renderer::Stats now2 = renderer->stats();
+        lastFrame.layerPasses = now2.layerPasses - statsBefore.layerPasses;
+        lastFrame.blurPasses = now2.blurPasses - statsBefore.blurPasses;
+        lastFrame.backdropCaptures = now2.backdropCaptures - statsBefore.backdropCaptures;
+        statsBefore = now2;
+        ++n;
+        if (!target) SDL_WaitEventTimeout(nullptr, 16);  // nothing visible: do not spin
+    }
+
+    if (tour && tour->failed()) return 1;
+    if (tour && o.exitAfter && !tour->done()) {
+        SDL_Log("game-ui-check-failed tour the frame limit came before the tour's end");
+        return 1;
+    }
+    if (o.exitAfter && g_gpuWarnings != 0) {
+        SDL_Log("game-ui-check-failed gpu %d SDL_GPU warnings", g_gpuWarnings.load());
+        return 1;
+    }
+    platform.onCloseRequested = nullptr;
+    return ui.exitCode();
+}
+
+}  // namespace game::host

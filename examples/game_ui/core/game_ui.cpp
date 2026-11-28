@@ -135,6 +135,7 @@ void GameUi::bindHud(HudScreen& screen) {
     hudBindings_.clear();
     hudBindings_.push_back(commands.bindButton(wb::GamepadButton::Start, scope, onPause));
     hudBindings_.push_back(commands.bindKey(wb::Shortcut{wb::Key::Escape}, scope, onPause));
+    hudBindings_.push_back(commands.bindKey(wb::Shortcut{wb::Key::Back}, scope, onPause));
     hudBindings_.push_back(commands.bindButton(wb::GamepadButton::Back, scope, onInventory));
     hudBindings_.push_back(commands.bindKey(wb::Shortcut{wb::Key::I}, scope, onInventory));
     hudBindings_.push_back(commands.bindButton(wb::GamepadButton::Y, scope, onChat));
@@ -212,6 +213,11 @@ ScreenId GameUi::top() const {
 
 bool GameUi::gameInputActive() const {
     return top() == ScreenId::Hud && hud_ && !hud_->chat().isOpen() && !hud_->terminal().hasFocus();
+}
+
+std::span<const wb::ThemeDiagnostic> GameUi::themeDiagnostics() const {
+    if (!theme_) return {};
+    return theme_->diagnostics();
 }
 
 ChatPanel* GameUi::chat() { return hud_ ? &hud_->chat() : nullptr; }

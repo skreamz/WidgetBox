@@ -256,6 +256,58 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
 endif()
 
+# The game UI (Layer 3g): a 3D arena (the example's own scene shaders) with menus, a lobby, the
+# HUD, the chat, the inventory and an in-world terminal over it. The core library above holds
+# everything GPU-free; host/ is the program: an SDL3 host (an SDL_GPU device drawing the scene,
+# a borrowing wb::sdl3::Renderer drawing the UI over it in the same frame), a headless host, and
+# --tour, a scripted walkthrough the smoke tests run (docs: decisions "The tour").
+wb_add_app(widgetbox_game_ui
+  SOURCES game_ui/host/main.cpp game_ui/host/host_sdl3.cpp game_ui/host/scene_sdl3.cpp
+    game_ui/host/host_headless.cpp game_ui/host/tour.cpp
+  BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets)
+target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
+# The Vulkan host (--vulkan) comes with Task 10; until then it answers 77.
+target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=0)
+wb_set_warnings(widgetbox_game_ui)
+if(WIDGETBOX_BUILD_TESTS)
+  # One ordered pattern over the tour's markers (a pass regex matches anywhere, so the order needs
+  # a single regex); a pass regex makes ctest ignore the exit code, so failures and sanitizer
+  # reports fail through the fail regex. The headless tour has no window to resize. ".*" between
+  # the markers, never "(.|\n)*": CMake's "." already matches a newline, and the ambiguous
+  # alternation backtracks exponentially over a long output that does not match (a sanitizer
+  # report), so ctest would hang instead of failing.
+  set(_wb_gu_fail "game-ui-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|Validation Error")
+  set(_wb_gu_steps "game-tour menu" "game-tour lobby sorted=ping" "game-tour joined"
+    "game-tour hud anchors=7 live=[0-9]+" "game-tour fired hits=[1-9][0-9]*" "game-tour chat sent"
+    "game-tour pause blur" "game-tour inventory moved" "game-tour settings preset=phone"
+    "game-tour terminal clicked")
+  foreach(_wb_gu_kind IN ITEMS headless sdl3)
+    set(_wb_gu_pass "game-ui-ready renderer=${_wb_gu_kind}")
+    set(_wb_gu_kind_steps ${_wb_gu_steps})
+    if(NOT _wb_gu_kind STREQUAL "headless")
+      list(APPEND _wb_gu_kind_steps "game-tour resized ok")
+    endif()
+    list(APPEND _wb_gu_kind_steps "game-tour quit-to-menu" "game-ui-exit code=0")
+    foreach(_wb_gu_step IN LISTS _wb_gu_kind_steps)
+      string(APPEND _wb_gu_pass ".*${_wb_gu_step}")
+    endforeach()
+    set(_wb_gu_pass_${_wb_gu_kind} "${_wb_gu_pass}")
+  endforeach()
+  add_test(NAME example_game_ui_smoke COMMAND widgetbox_game_ui --headless --tour --exit)
+  set_tests_properties(example_game_ui_smoke PROPERTIES TIMEOUT 120
+    FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_headless}"
+    ${_wb_sdl3_tsan_env})
+  add_test(NAME example_game_ui_sdl3_smoke COMMAND widgetbox_game_ui --tour --exit)
+  set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
+    FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_sdl3}"
+    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+  # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
+  if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
+    set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT_MODIFICATION
+      "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
+  endif()
+endif()
+
 # A host that owns its SDL window, its SDL_GPUDevice and its loop, and embeds WidgetBox with the
 # borrowing renderer. Its smoke test draws real frames on a real GPU device: under offscreen the
 # windows cannot be claimed, so it draws each one into an offscreen texture instead.

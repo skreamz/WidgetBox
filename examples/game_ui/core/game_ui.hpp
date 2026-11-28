@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -48,7 +49,8 @@ struct GameUiOptions {
 // modal (so nothing is focused and the D-pad moves no invisible focus) and its key handler holds
 // WASD, Space, the left mouse button and the sticks; these commands are bound to the HUD
 // (CommandRegistry::bindButton and bindKey):
-//   Start or Escape   pause          Back or I     inventory     (from the HUD, chat open or not)
+//   Start, Escape     pause          Back or I     inventory     (from the HUD, chat open or not)
+//   or Key::Back (Android's back button; the HUD does not pop)
 //   Y or T            chat           RT or A       fire          (only while gameInputActive())
 //   X or E            the terminal, within HudScreen::kTerminalReach (only while gameInputActive())
 // Otherwise the UI navigates as usual. The world is ticked while the HUD is the top screen (with
@@ -107,6 +109,8 @@ public:
     const UiSettings& settings() const { return uiSettings_; }
     GameWorld& world() { return world_; }
     const GameTextures& textures() const { return textures_; }
+    // The theme's last parse diagnostics (empty without a theme), for the host to log.
+    std::span<const wb::ThemeDiagnostic> themeDiagnostics() const;
 
     static constexpr float kLoadingSeconds = 1.f;
     static constexpr float kBotSeconds = 4.f;

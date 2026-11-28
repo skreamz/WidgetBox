@@ -175,6 +175,16 @@ TEST_CASE("the hud takes no ui focus") {
     CHECK(f.win.focusedWidget() == nullptr);
 }
 
+TEST_CASE("android back on the hud opens the pause menu") {
+    GameFixture f;
+    f.toHud();
+    f.key(Key::Back);
+    REQUIRE(f.ui.top() == ScreenId::Pause);
+    // On the pause menu Back pops, as everywhere else in the menus.
+    f.key(Key::Back);
+    CHECK(f.ui.top() == ScreenId::Hud);
+}
+
 TEST_CASE("touch controls follow the input family") {
     GameFixture f;
     f.toHud();
