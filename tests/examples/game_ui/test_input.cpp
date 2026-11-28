@@ -337,6 +337,53 @@ TEST_CASE("the terminal takes focus and back leaves it") {
     REQUIRE(f.ui.terminalWindow() == &hud.terminal().window());
 }
 
+TEST_CASE("a touch control over the terminal takes the press, not the terminal") {
+    GameFixture f;
+    f.toHud();
+    HudScreen& hud = f.hud();
+    // Touch, so the controls show.
+    f.mouse(PointerAction::Down, {480, 200}, wb::PointerType::Touch, 1);
+    f.mouse(PointerAction::Up, {480, 200}, wb::PointerType::Touch, 1);
+    f.run(0.1);
+    REQUIRE(hud.touchControls().visible());
+    const wb::Widget* fire = nullptr;
+    for (const auto& c : hud.touchControls().children())
+        if (auto* b = dynamic_cast<const wb::TouchButton*>(c.get()); b && b->label() == "Fire") fire = c.get();
+    REQUIRE(fire);
+    const wb::Vec2 p = fire->mapRectToWindow(fire->bounds()).center();
+
+    // Right in front of the terminal, it fills the view: every ray meets it, the Fire button's too.
+    const wb::Vec3 t = f.world.terminalPos();
+    f.world.camera().position = {t.x, t.y, t.z + 0.5f};
+    f.world.camera().yaw = 0;
+    f.world.camera().pitch = 0;
+    f.step(0);
+    const wb::Size view = f.win.layoutSize();
+    const auto uvAt = [&](wb::Vec2 q) { return f.world.hitTerminal(f.world.camera().rayThrough(q, view)); };
+    REQUIRE(uvAt(p));
+    REQUIRE(uvAt({view.w / 2, view.h / 3}));
+
+    // The press over Fire: the terminal does not take it (the host passes it to the window).
+    const int ammo = f.world.ammo();
+    CHECK_FALSE(f.ui.routeTerminalPointer(uvAt(p), true, false, p));
+    CHECK_FALSE(hud.terminal().hasFocus());
+    f.mouse(PointerAction::Down, p, wb::PointerType::Touch, 2);
+    f.run(0.2);
+    CHECK_FALSE(f.ui.routeTerminalPointer(uvAt(p), false, true, p));
+    f.mouse(PointerAction::Up, p, wb::PointerType::Touch, 2);
+    f.run(0.1);
+    CHECK(f.world.ammo() == ammo - 1);  // Fire fired
+    CHECK_FALSE(hud.terminal().hasFocus());
+    CHECK(hud.terminalClicks() == 0);
+
+    // Off the controls the same ray input is the terminal's.
+    const wb::Vec2 q{view.w / 2, view.h / 3};
+    CHECK(f.ui.routeTerminalPointer(uvAt(q), true, false, q));
+    f.step(0);
+    CHECK(hud.terminal().hasFocus());
+    CHECK(f.ui.routeTerminalPointer(uvAt(q), false, true, q));
+}
+
 TEST_CASE("fifty play sessions leave no growth") {
     GameFixture f;
     CountingRenderer renderer;

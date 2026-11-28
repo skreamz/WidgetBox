@@ -224,8 +224,10 @@ ChatPanel* GameUi::chat() { return hud_ ? &hud_->chat() : nullptr; }
 
 wb::Window* GameUi::terminalWindow() { return hud_ ? &hud_->terminal().window() : nullptr; }
 
-bool GameUi::routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up) {
+bool GameUi::routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up,
+                                  std::optional<wb::Vec2> windowPoint) {
     if (!hud_ || top() != ScreenId::Hud) return false;
+    if (windowPoint && hud_->controlAt(*windowPoint)) uv = std::nullopt;
     wb::WorldScreen& term = hud_->terminal();
     if (!uv) {
         term.pointerMove(std::nullopt);

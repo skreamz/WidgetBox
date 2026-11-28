@@ -347,6 +347,18 @@ struct Tour::State {
             log(s.ops, [] { return std::string("game-tour terminal clicked"); });
             steps.push_back(std::move(s));
         }
+        if (h.lifecycleRoundTrip) {
+            // Review Focus 1 on the desktop: a background and a foreground in one event pump, mid
+            // game. The same screen and focus come back and nothing stays paused.
+            Step s{"lifecycle", {}};
+            s.ops.push_back(act0([this] { h.lifecycleRoundTrip(); }));
+            s.ops.push_back(wait(3));
+            s.ops.push_back(act([this] { return h.lifecycleCheck(); }));
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Hud && ui.gameInputActive(); },
+                                    "the game did not come back to the hud"));
+            log(s.ops, [] { return std::string("game-tour lifecycle ok"); });
+            steps.push_back(std::move(s));
+        }
         if (h.resizeWindow) {
             // Review Focus 2: the scene's images follow the window's new pixel size (re-created
             // once, never stretched) and the name plates stay on their enemies.

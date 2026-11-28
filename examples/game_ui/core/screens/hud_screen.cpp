@@ -174,6 +174,12 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
 
 HudScreen::~HudScreen() = default;
 
+bool HudScreen::controlAt(wb::Vec2 windowPoint) const {
+    for (const auto& c : touch_->children())
+        if (c->hitTestVisible() && c->visibleAt(windowPoint)) return true;
+    return chat_->isOpen() && chat_->visibleAt(windowPoint);
+}
+
 void HudScreen::buildTerminal() {
     auto& panel = terminal_.content().add<wb::Panel>();
     panel.setTag("panel");

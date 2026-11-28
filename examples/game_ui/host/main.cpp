@@ -52,10 +52,12 @@ Options parseOptions(const std::vector<std::string_view>& args) {
     return o;
 }
 
-bool routeTerminalRay(GameUi& ui, const GameWorld& world, wb::Vec2 point, wb::Size viewport, bool down, bool up) {
+bool routeTerminalRay(GameUi& ui, const GameWorld& world, wb::Vec2 point, wb::Size viewport, wb::Size layout, bool down,
+                      bool up) {
     if (!(viewport.w > 0 && viewport.h > 0)) return false;
     const Ray ray = world.camera().rayThrough(point, viewport);
-    return ui.routeTerminalPointer(world.hitTerminal(ray), down, up);
+    const wb::Vec2 windowPoint{point.x * layout.w / viewport.w, point.y * layout.h / viewport.h};
+    return ui.routeTerminalPointer(world.hitTerminal(ray), down, up, windowPoint);
 }
 
 std::string readTheme() {

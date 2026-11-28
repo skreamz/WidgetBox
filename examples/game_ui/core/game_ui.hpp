@@ -78,8 +78,11 @@ public:
     // whether the primary button went down or up with this event. A press on the terminal
     // focuses it. True when the terminal took the event (the host does not pass it on to the
     // main window): any event whose ray hits, and the release of a press it took. Only while the
-    // HUD is the top screen.
-    bool routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up);
+    // HUD is the top screen. `windowPoint` (layout units), when given, is where the event is on
+    // the main window: over a HUD control (HudScreen::controlAt: the touch controls, the open
+    // chat) the event is a miss for the terminal, so the control gets it.
+    bool routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up,
+                              std::optional<wb::Vec2> windowPoint = std::nullopt);
 
     void play();
     void quitToMenu();

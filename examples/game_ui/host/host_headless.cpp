@@ -41,7 +41,7 @@ int runHeadless(const Options& o) {
             .renderer = "headless",
             .rayPointer =
                 [&](wb::Vec2 p, bool down, bool up) {
-                    if (routeTerminalRay(ui, world, p, main.layoutSize(), down, up)) return;
+                    if (routeTerminalRay(ui, world, p, main.layoutSize(), main.layoutSize(), down, up)) return;
                     const auto a = down ? wb::PointerAction::Down : up ? wb::PointerAction::Up : wb::PointerAction::Move;
                     ctx.queueEvent(main.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0});
                 },

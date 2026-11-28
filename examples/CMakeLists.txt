@@ -272,10 +272,10 @@ wb_set_warnings(widgetbox_game_ui)
 if(WIDGETBOX_BUILD_TESTS)
   # One ordered pattern over the tour's markers (a pass regex matches anywhere, so the order needs
   # a single regex); a pass regex makes ctest ignore the exit code, so failures and sanitizer
-  # reports fail through the fail regex. The headless tour has no window to resize. ".*" between
-  # the markers, never "(.|\n)*": CMake's "." already matches a newline, and the ambiguous
-  # alternation backtracks exponentially over a long output that does not match (a sanitizer
-  # report), so ctest would hang instead of failing.
+  # reports fail through the fail regex. The headless tour has no window to resize and no
+  # lifecycle. ".*" between the markers, never "(.|\n)*": CMake's "." already matches a newline,
+  # and the ambiguous alternation backtracks exponentially over a long output that does not
+  # match (a sanitizer report), so ctest would hang instead of failing.
   set(_wb_gu_fail "game-ui-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|Validation Error")
   set(_wb_gu_steps "game-tour menu" "game-tour lobby sorted=ping" "game-tour joined"
     "game-tour hud anchors=7 live=[0-9]+" "game-tour fired hits=[1-9][0-9]*" "game-tour chat sent"
@@ -285,7 +285,7 @@ if(WIDGETBOX_BUILD_TESTS)
     set(_wb_gu_pass "game-ui-ready renderer=${_wb_gu_kind}")
     set(_wb_gu_kind_steps ${_wb_gu_steps})
     if(NOT _wb_gu_kind STREQUAL "headless")
-      list(APPEND _wb_gu_kind_steps "game-tour resized ok")
+      list(APPEND _wb_gu_kind_steps "game-tour lifecycle ok" "game-tour resized ok")
     endif()
     list(APPEND _wb_gu_kind_steps "game-tour quit-to-menu" "game-ui-exit code=0")
     foreach(_wb_gu_step IN LISTS _wb_gu_kind_steps)

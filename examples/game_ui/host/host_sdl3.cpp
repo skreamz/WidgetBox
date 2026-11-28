@@ -73,21 +73,31 @@ SDL_GPUTexture* makeTarget(SDL_GPUDevice* device, std::uint32_t w, std::uint32_t
     return SDL_CreateGPUTexture(device, &ti);
 }
 
-// The lifecycle seen by the event watch (any thread), applied by the loop.
+// The lifecycle seen by the event watch (any thread), applied by the loop. The events are
+// counted, never coalesced: on Android (SDL_ANDROID_BLOCK_ON_PAUSE) one event pump raises
+// DID_ENTER_BACKGROUND, blocks, then raises WILL_ENTER_FOREGROUND, so both reach the watch before
+// the loop looks; it then suspends and resumes in turn.
 struct Lifecycle {
-    static constexpr int kNone = 0, kBackground = 1, kForeground = 2;
-    std::atomic<int> pending{kNone};
+    std::atomic<int> backgrounds{0}, foregrounds{0};
+    // Whether the newest event was DID_ENTER_BACKGROUND.
+    std::atomic<bool> inBackground{false};
     std::atomic<wb::sdl3::Renderer*> renderer{nullptr};
+    SDL_GPUDevice* device = nullptr;
+    SDL_ThreadID owner = 0;  // the thread that owns the device and runs the loop
 };
 
 bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e) {
     auto* life = static_cast<Lifecycle*>(userdata);
     if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) {
-        // Before the event reaches the loop: on iOS the app may be frozen right after.
+        // Before the watch returns (iOS kills an app that submits GPU work after it): no new
+        // WidgetBox frame, and on the device's thread the GPU's work so far finished.
         if (wb::sdl3::Renderer* r = life->renderer.load()) r->setPaused(true);
-        life->pending = Lifecycle::kBackground;
+        if (life->device && SDL_GetCurrentThreadID() == life->owner) SDL_WaitForGPUIdle(life->device);
+        life->inBackground = true;
+        ++life->backgrounds;
     } else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
-        life->pending = Lifecycle::kForeground;
+        life->inBackground = false;
+        ++life->foregrounds;
     }
     return true;
 }
@@ -214,6 +224,8 @@ int runSdl3(const Options& o) {
     wb::sdl3::Platform platform;
     // The host applies the lifecycle itself (below).
     platform.manageLifecycle = false;
+    host.life.device = host.device;
+    host.life.owner = SDL_GetCurrentThreadID();
     host.watching = SDL_AddEventWatch(&lifecycleWatch, &host.life);
 
     wb::Context ctx;
@@ -247,8 +259,32 @@ int runSdl3(const Options& o) {
     // The GPU counters of the last frame, for the tour's lines and the pause check.
     wb::sdl3::Renderer::Stats statsBefore = renderer->stats(), lastFrame{};
     const auto rayAt = [&](wb::Vec2 p, wb::Size viewport, bool down, bool up) {
-        return routeTerminalRay(ui, world, p, viewport, down, up);
+        return routeTerminalRay(ui, world, p, viewport, main.layoutSize(), down, up);
     };
+
+    // The lifecycle as the loop applied it.
+    bool suspended = false;
+    std::uint64_t suspends = 0, resumes = 0;
+    std::string lastResumed;  // "screen=<s> focus=<w>" of the last resume
+    Uint64 last = SDL_GetTicksNS();
+    const auto suspendNow = [&] {
+        renderer->setPaused(true);
+        ctx.suspend();
+        suspended = true;
+        ++suspends;
+        SDL_Log("game-ui suspended screen=%s", screenName(ui.top()));
+    };
+    const auto resumeNow = [&] {
+        ctx.resume();
+        suspended = false;
+        ++resumes;
+        last = SDL_GetTicksNS();  // GameUi clamps dt too (GameWorld::kMaxDt)
+        lastResumed = std::string("screen=") + screenName(ui.top()) + " focus=" + focusName(main);
+        SDL_Log("game-ui resumed %s", lastResumed.c_str());
+    };
+    // The tour's lifecycle check: what it expects the resume to log, and the counts before.
+    std::string expectResumed;
+    std::uint64_t suspendsBefore = 0, resumesBefore = 0;
 
     std::optional<Tour> tour;
     if (o.tour) {
@@ -271,6 +307,30 @@ int runSdl3(const Options& o) {
                     return wb::Size{static_cast<float>(host.scene->width()), static_cast<float>(host.scene->height())};
                 },
             .sceneRecreations = [&host] { return host.scene->recreations(); },
+            .lifecycleRoundTrip =
+                [&] {
+                    // Through SDL's queue, so the host's own watch sees the pair, as from a phone's
+                    // HOME and return (both before the loop applies them).
+                    expectResumed = std::string("screen=") + screenName(ui.top()) + " focus=" + focusName(main);
+                    suspendsBefore = suspends;
+                    resumesBefore = resumes;
+                    SDL_Event ev{};
+                    ev.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+                    SDL_PushEvent(&ev);
+                    ev.type = SDL_EVENT_WILL_ENTER_FOREGROUND;
+                    SDL_PushEvent(&ev);
+                },
+            .lifecycleCheck =
+                [&]() -> std::string {
+                    if (suspends != suspendsBefore + 1 || resumes != resumesBefore + 1)
+                        return "suspended " + std::to_string(suspends - suspendsBefore) + " and resumed " +
+                               std::to_string(resumes - resumesBefore) + " times (want 1 and 1)";
+                    if (suspended || ctx.suspended()) return "still suspended";
+                    if (renderer->paused()) return "the renderer is still paused";
+                    if (lastResumed != expectResumed)
+                        return "resumed '" + lastResumed + "', want '" + expectResumed + "'";
+                    return "";
+                },
             .onStep =
                 [&](const char* step) -> std::string {
                     SDL_Log("game-ui gpu step=%s layer-passes=%llu blur-passes=%llu backdrop-captures=%llu "
@@ -287,10 +347,8 @@ int runSdl3(const Options& o) {
     }
 
     SceneFrame frame;
-    bool suspended = false;
     bool loggedAcquireFailure = false;
     bool terminalPress = false;  // a mouse or finger press the terminal took
-    Uint64 last = SDL_GetTicksNS();
     for (std::uint64_t n = 0; running && !ui.finished();) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -322,28 +380,20 @@ int runSdl3(const Options& o) {
             }
             platform.processEvent(ctx, e);
         }
-        // The lifecycle the watch recorded.
-        switch (host.life.pending.exchange(Lifecycle::kNone)) {
-            case Lifecycle::kBackground:
-                if (!suspended) {
-                    renderer->setPaused(true);
-                    ctx.suspend();
-                    suspended = true;
-                    SDL_Log("game-ui suspended screen=%s", screenName(ui.top()));
-                }
-                break;
-            case Lifecycle::kForeground:
-                if (suspended) {
-                    ctx.resume();
-                    renderer->setPaused(false);
-                    suspended = false;
-                    last = SDL_GetTicksNS();  // GameUi clamps dt too (GameWorld::kMaxDt)
-                    SDL_Log("game-ui resumed screen=%s focus=%s", screenName(ui.top()), focusName(main).c_str());
-                }
-                break;
-            default: break;
+        // The lifecycle the watch recorded, in order: a background then a foreground seen in one
+        // drain suspends, then resumes. The newest event decides where the loop ends up.
+        const int backgrounds = host.life.backgrounds.exchange(0);
+        const int foregrounds = host.life.foregrounds.exchange(0);
+        if (backgrounds > 0 || foregrounds > 0) {
+            if (backgrounds > 0 && !suspended) suspendNow();
+            if (foregrounds > 0 && suspended) resumeNow();
+            if (host.life.inBackground) {
+                if (!suspended) suspendNow();
+            } else {
+                renderer->setPaused(false);  // the watch paused it; the foreground always unpauses
+            }
         }
-        if (suspended) {
+        if (suspended || renderer->paused()) {
             SDL_WaitEventTimeout(nullptr, 100);
             continue;
         }
@@ -373,6 +423,7 @@ int runSdl3(const Options& o) {
             host.offscreenH = host.offscreen ? ph : 0;
         }
         HudScreen* hud = ui.hud();
+        bool terminalFresh = false;  // created this frame: nothing rendered into it yet
         if (hud) {
             const wb::Size tp = hud->terminal().pixelSize();
             const auto tw = static_cast<std::uint32_t>(tp.w), th = static_cast<std::uint32_t>(tp.h);
@@ -382,6 +433,7 @@ int runSdl3(const Options& o) {
                 host.terminalW = host.terminal ? tw : 0;
                 host.terminalH = host.terminal ? th : 0;
                 hud->terminal().invalidateRender();
+                terminalFresh = true;
             }
         }
         frame.build(world, mesh, {static_cast<float>(host.scene->width()), static_cast<float>(host.scene->height())});
@@ -394,10 +446,10 @@ int runSdl3(const Options& o) {
             renderer->setTarget(hud->terminal().window().id(),
                                 {.texture = host.terminal, .format = kRgba8, .width = host.terminalW,
                                  .height = host.terminalH, .clear = true});
-        // 4. The scene (it samples the terminal as last frame left it; a fresh texture is cleared
-        // by its first terminal pass, recorded in render() after this pass, so it shows from the
-        // next frame).
-        host.scene->record(cmd.get(), frame, hud && host.terminalW ? host.terminal : nullptr);
+        // 4. The scene. It samples the terminal as last frame left it; a texture created this
+        // frame gets its first terminal pass in render(), after this pass, so the quad is left
+        // out until the next frame rather than sampling uninitialised texels.
+        host.scene->record(cmd.get(), frame, hud && host.terminalW && !terminalFresh ? host.terminal : nullptr);
         // 5, 6. The window's target.
         SDL_GPUTexture* target = host.offscreen;
         Uint32 tw = host.offscreenW, th = host.offscreenH;

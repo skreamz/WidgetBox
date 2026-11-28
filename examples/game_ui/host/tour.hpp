@@ -34,6 +34,13 @@ struct TourHost {
     std::function<wb::Size()> windowPixels{};
     std::function<wb::Size()> sceneImage{};
     std::function<std::uint64_t()> sceneRecreations{};
+    // Hosts with a lifecycle: send a background then a foreground event through the host's own
+    // lifecycle path, as a phone's HOME and return do in one event pump, and then check that the
+    // loop suspended and resumed once each, logged "game-ui resumed screen=<s> focus=<w>" with the
+    // screen and focus of before, and left nothing paused (returns why not, or ""). Unset: the
+    // tour skips the lifecycle step.
+    std::function<void()> lifecycleRoundTrip{};
+    std::function<std::string()> lifecycleCheck{};
     // Called after each step's line: the host's own checks for that step (the SDL3 host checks
     // that the pause menu's backdrop was captured, and logs its GPU counters). Returns why a check
     // failed, or "".

@@ -48,8 +48,11 @@ inline constexpr float kFixedDt = 1.f / 60;
 // The host's ray input (decisions, "Ray input to the terminal"): `point` on the main window's
 // viewport (same units as `viewport`, origin top-left) becomes a camera ray, the terminal's uv
 // where it meets the quad, and GameUi::routeTerminalPointer. True when the terminal took the
-// event: the host does not pass it on to the main window.
-bool routeTerminalRay(GameUi& ui, const GameWorld& world, wb::Vec2 point, wb::Size viewport, bool down, bool up);
+// event: the host does not pass it on to the main window. `layout` is the main window's
+// layoutSize(): a point over a HUD control (the touch controls, the open chat) is the UI's, so
+// the terminal behind it does not take it.
+bool routeTerminalRay(GameUi& ui, const GameWorld& world, wb::Vec2 point, wb::Size viewport, wb::Size layout, bool down,
+                      bool up);
 
 // The theme's source, read through sdl3::readFile ("game_ui.wbtheme" beside the executable on the
 // desktop, an APK asset or a bundle resource on phones); empty (logged) when it cannot be read.

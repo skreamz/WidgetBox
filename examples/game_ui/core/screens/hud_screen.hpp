@@ -61,6 +61,10 @@ public:
     wb::WorldScreen& terminal() { return terminal_; }
     // Whether the player stands within kTerminalReach of the terminal.
     bool nearTerminal() const;
+    // Whether a press at `windowPoint` (layout units) lands on a control of the HUD drawn over the
+    // scene: a shown touch control (the stick, Fire, Jump) or the open chat. Such a press is the
+    // UI's, never the in-world terminal's behind it.
+    bool controlAt(wb::Vec2 windowPoint) const;
     std::size_t anchorCount() const { return anchors_->anchorCount(); }
     std::size_t liveTransients() const { return transients_->liveCount(); }
     std::size_t transientCapacity() const { return transients_->capacity(); }
