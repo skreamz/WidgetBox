@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_timer.h>
 
 #include "core/math.hpp"
 #include "core/screens/chat_panel.hpp"
@@ -31,6 +32,10 @@ namespace {
 constexpr int kSettle = 40;
 // The most frames a step waits for something before it fails.
 constexpr int kPatience = 300;
+// Android: frames a rotation's final size must hold before the resized step checks it.
+constexpr int kRotationSettle = 30;
+// Android: frames between two "game-ui heartbeat" lines.
+constexpr std::uint64_t kHeartbeatFrames = 30;
 
 // One operation of the script: an action (`run` returns why it failed, or ""), a wait of `frames`
 // frames, or a wait of at most `frames` frames until `until` holds (else `why` fails the step).
@@ -70,9 +75,13 @@ struct Tour::State {
     int sent = 0;
     std::string sentText;
     wb::ScopedConnection sentConn;
-    wb::Size pixelsBefore{};
+    wb::Size pixelsBefore{}, lastPixels{};
+    int sizeChanges = 0, stableFrames = 0;  // the resized step's window sizes, and frames at the last
     std::uint64_t recreationsBefore = 0;
     std::uint64_t resumesBefore = 0;
+    // Frames the tour ran, and where the current step began.
+    std::uint64_t frames = 0, stepStartFrame = 0;
+    Uint64 stepStartTicks = SDL_GetTicks();
 
     explicit State(TourHost host) : h(std::move(host)) { build(); }
 
@@ -173,7 +182,8 @@ struct Tour::State {
             const wb::Vec3 t = world.terminalPos();
             world.camera().position = {t.x + 4.f, 6.f, t.z + 12.f};
             aimAt(world, 0);
-            pixelsBefore = h.windowPixels();
+            pixelsBefore = lastPixels = h.windowPixels();
+            sizeChanges = stableFrames = 0;
             recreationsBefore = h.sceneRecreations();
             if (!kDeviceLifecycle && h.resizeWindow) h.resizeWindow(kResizeW, kResizeH);
             // The smoke script rotates the other way from this (the return from HOME may already
@@ -182,11 +192,20 @@ struct Tour::State {
                 SDL_Log("game-ui waiting-for-rotation pixels=%dx%d", static_cast<int>(pixelsBefore.w),
                         static_cast<int>(pixelsBefore.h));
         }));
+        // A phone's rotation can pass through an intermediate size (the system bars' insets change
+        // in the same transition), so on Android the size must also hold for kRotationSettle frames.
         s.ops.push_back(until([this, &world] {
             aimAt(world, 0);
             const wb::Size px = h.windowPixels();
+            if (px.w != lastPixels.w || px.h != lastPixels.h) {
+                lastPixels = px;
+                ++sizeChanges;
+                stableFrames = 0;
+            } else {
+                ++stableFrames;
+            }
             return (px.w != pixelsBefore.w || px.h != pixelsBefore.h) && px.w == h.sceneImage().w &&
-                   px.h == h.sceneImage().h;
+                   px.h == h.sceneImage().h && (!kDeviceLifecycle || stableFrames >= kRotationSettle);
         }, kDeviceLifecycle ? "the scene image did not follow the rotation's new size"
                             : "the scene image did not follow the window's new size",
                               kDeviceLifecycle ? kDevicePatience : 120));
@@ -196,8 +215,14 @@ struct Tour::State {
             if (scene.w != px.w || scene.h != px.h)
                 return "scene image " + std::to_string(scene.w) + "x" + std::to_string(scene.h) +
                        " != window " + std::to_string(px.w) + "x" + std::to_string(px.h);
+            // Once per size the window took (the desktop's resize: exactly once), never more.
             const std::uint64_t made = h.sceneRecreations() - recreationsBefore;
-            if (made != 1) return "the scene's images were re-created " + std::to_string(made) + " times";
+            if (kDeviceLifecycle)
+                SDL_Log("game-ui rotated pixels=%dx%d size-changes=%d scene-recreations=%llu", static_cast<int>(px.w),
+                        static_cast<int>(px.h), sizeChanges, static_cast<unsigned long long>(made));
+            if (kDeviceLifecycle ? (made < 1 || made > static_cast<std::uint64_t>(sizeChanges)) : made != 1)
+                return "the scene's images were re-created " + std::to_string(made) + " times for " +
+                       std::to_string(sizeChanges) + " window sizes";
             HudScreen* hud = ui.hud();
             const wb::Widget* plate = hud ? hud->plate(0) : nullptr;
             if (!plate || !hud->anchors().onScreen(*plate)) return std::string("enemy 0's plate is not on screen");
@@ -231,6 +256,21 @@ struct Tour::State {
                     {.gamepadId = 0, .connected = true, .type = wb::GamepadType::Xbox, .name = "Tour pad"});
                 ctx.setInputFamily(wb::InputFamily::Xbox);
             }));
+            if (kDeviceLifecycle && h.windowPixels) {
+                // Android: a game is played in landscape (in portrait the lobby's Ping column is
+                // off screen). The launcher in front may have kept the display in portrait, so the
+                // tour holds here until the window is wider than tall; the smoke script rotates
+                // when this line shows a portrait size.
+                s.ops.push_back(act0([this] {
+                    const wb::Size px = h.windowPixels();
+                    SDL_Log("game-ui waiting-for-landscape pixels=%dx%d", static_cast<int>(px.w),
+                            static_cast<int>(px.h));
+                }));
+                s.ops.push_back(until([this] {
+                    const wb::Size px = h.windowPixels();
+                    return px.w > px.h && px.w == h.sceneImage().w && px.h == h.sceneImage().h;
+                }, "the window did not turn to landscape", kDevicePatience));
+            }
             s.ops.push_back(wait(kSettle));
             s.ops.push_back(require([&ui] { return ui.top() == ScreenId::MainMenu && ui.mainMenu(); },
                                     "the main menu is not the top screen"));
@@ -468,6 +508,11 @@ struct Tour::State {
     }
 
     void frame() {
+        if (done) return;
+        ++frames;
+        // Android: a sign of life for the smoke script, whose marker waits reset on every new line.
+        if (kDeviceLifecycle && frames % kHeartbeatFrames == 0 && step < steps.size())
+            SDL_Log("game-ui heartbeat frame=%llu step=%s", static_cast<unsigned long long>(frames), steps[step].name);
         // Runs actions until one waits (a wait or an until that does not hold yet).
         while (!done) {
             if (step == steps.size()) {
@@ -476,6 +521,13 @@ struct Tour::State {
             }
             Step& st = steps[step];
             if (op == st.ops.size()) {
+                // Where the time goes (logged only: the tour's bounds are frames).
+                const Uint64 now = SDL_GetTicks();
+                SDL_Log("game-ui step-time step=%s frames=%llu seconds=%.1f", st.name,
+                        static_cast<unsigned long long>(frames - stepStartFrame),
+                        static_cast<double>(now - stepStartTicks) / 1000.0);
+                stepStartFrame = frames;
+                stepStartTicks = now;
                 if (h.onStep) {
                     if (std::string why = h.onStep(st.name); !why.empty()) return fail(why);
                 }
@@ -504,6 +556,22 @@ struct Tour::State {
         }
     }
 };
+
+std::string DrawnFrames::endStep(const char* step, std::uint64_t creations, const char* what, bool exact) {
+    const std::uint64_t d = drawn_ - drawnBefore_, u = undrawn_ - undrawnBefore_, c = creations - creationsBefore_;
+    drawnBefore_ = drawn_;
+    undrawnBefore_ = undrawn_;
+    creationsBefore_ = creations;
+    SDL_Log("game-ui frames step=%s drawn=%llu undrawn=%llu %s=%llu", step, static_cast<unsigned long long>(d),
+            static_cast<unsigned long long>(u), what, static_cast<unsigned long long>(c));
+    const bool checked = settled_;
+    if (std::string_view(step) == "resized") settled_ = true;
+    if (!checked) return "";
+    if (d * 2 < d + u)
+        return "only " + std::to_string(d) + " of " + std::to_string(d + u) + " frames reached the window";
+    if (exact && c != 0) return "the swapchain was created " + std::to_string(c) + " times after the resize settled";
+    return "";
+}
 
 Tour::Tour(TourHost host) : s_(std::make_unique<State>(std::move(host))) {}
 Tour::~Tour() = default;

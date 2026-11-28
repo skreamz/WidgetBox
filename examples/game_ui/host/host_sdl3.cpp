@@ -57,16 +57,21 @@ constexpr SDL_GPUShaderFormat kShaderFormats =
 // buffer is open" among them), counted for --exit runs and forwarded to SDL's default output.
 // SDL's Vulkan backend also warns about what the driver lacks, at device and swapchain creation
 // (the Android emulator's SwiftShader logs all three): those describe the device, not a misuse,
-// and are not counted.
+// and are not counted as warnings. "Opaque presentation unsupported" is logged at every swapchain
+// creation on such a driver, so it is counted apart: the tour's per-step lines show it as SDL's
+// swapchain creations (a proxy; zero on a driver that supports opaque presentation).
 std::atomic<int> g_gpuWarnings{0};
+std::atomic<std::uint64_t> g_swapchainNotices{0};
 bool isDriverNotice(std::string_view m) {
     return m.starts_with("VK_EXT_debug_utils is not supported") || m.starts_with("Out of BAR memory") ||
            m.starts_with("Opaque presentation unsupported");
 }
 void SDLCALL countGpuWarnings(void*, int category, SDL_LogPriority priority, const char* message) {
-    if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_WARN &&
-        !(message && isDriverNotice(message)))
-        ++g_gpuWarnings;
+    if (category == SDL_LOG_CATEGORY_GPU && priority >= SDL_LOG_PRIORITY_WARN) {
+        const std::string_view m = message ? message : "";
+        if (m.starts_with("Opaque presentation unsupported")) ++g_swapchainNotices;
+        if (!isDriverNotice(m)) ++g_gpuWarnings;
+    }
     SDL_GetDefaultLogOutputFunction()(nullptr, category, priority, message);
 }
 
@@ -295,6 +300,7 @@ int runSdl3(const Options& o) {
     std::string expectResumed;
     std::uint64_t suspendsBefore = 0, resumesBefore = 0;
 
+    DrawnFrames drawn;
     std::optional<Tour> tour;
     if (o.tour) {
         tour.emplace(TourHost{
@@ -352,13 +358,17 @@ int runSdl3(const Options& o) {
                             static_cast<unsigned long long>(renderer->stats().layerTexturesLive));
                     if (std::string_view(step) == "pause" && lastFrame.backdropCaptures == 0)
                         return "the pause menu's backdrop captured nothing on the GPU";
-                    return "";
+                    // The swapchain-creation count is SDL's notice, a proxy: logged, not checked.
+                    return drawn.endStep(step, g_swapchainNotices.load(), "sdl-swapchain-notices", false);
                 },
         });
     }
 
     SceneFrame frame;
     bool loggedAcquireFailure = false;
+    // Set when an acquire reported VK_ERROR_SURFACE_LOST_KHR: the next frame releases the window
+    // and claims it again (a new surface and swapchain).
+    bool reclaimWindow = false;
     bool terminalPress = false;  // a mouse or finger press the terminal took
     for (std::uint64_t n = 0; running && !ui.finished();) {
         SDL_Event e;
@@ -449,6 +459,21 @@ int runSdl3(const Options& o) {
         }
         frame.build(world, mesh, {static_cast<float>(host.scene->width()), static_cast<float>(host.scene->height())});
 
+        // SDL 3.4 re-creates its VkSurfaceKHR only after an acquire or a present reports the
+        // surface lost, not when the swapchain's re-creation does (its present-mode query): after
+        // Android destroys the surface around a return from HOME, every later acquire then fails
+        // on the dead surface and nothing is drawn again (seen on the emulator). Releasing and
+        // claiming the window again, before this frame's command buffer, gives SDL a new surface.
+        if (std::exchange(reclaimWindow, false) && host.claimed) {
+            SDL_WaitForGPUIdle(host.device);
+            SDL_ReleaseWindowFromGPUDevice(host.device, host.window);
+            host.claimed = SDL_ClaimWindowForGPUDevice(host.device, host.window);
+            if (!host.claimed)
+                throw std::runtime_error(std::string("claiming the window again failed: ") + SDL_GetError());
+            if (SDL_GetGPUSwapchainTextureFormat(host.device, host.window) != swapFormat)
+                throw std::runtime_error("the window's swapchain format changed when it was claimed again");
+            SDL_Log("game-ui window claimed again (a new surface)");
+        }
         FrameCommands cmd(host.device);
         renderer->beginFrame(cmd.get());
         // 3. The terminal, when its content changed.
@@ -467,8 +492,18 @@ int runSdl3(const Options& o) {
         SDL_GPUTextureFormat fmt = kRgba8;
         if (host.claimed) {
             target = nullptr;
-            if (!cmd.acquireSwapchain(host.window, &target, &tw, &th) && !std::exchange(loggedAcquireFailure, true))
-                SDL_LogError(SDL_LOG_CATEGORY_GPU, "Acquiring the swapchain failed: %s", SDL_GetError());
+            if (!cmd.acquireSwapchain(host.window, &target, &tw, &th)) {
+                // Android may destroy the surface under an acquire around a background or a return
+                // (VK_ERROR_SURFACE_LOST_KHR): a note, and the next frame claims the window again
+                // (above). Any other failure is a GPU error (counted under --exit).
+                const std::string_view why = SDL_GetError();
+                if (why.find("VK_ERROR_SURFACE_LOST_KHR") != std::string_view::npos) {
+                    SDL_Log("game-ui swapchain acquire: surface lost (%s); claiming the window again", SDL_GetError());
+                    reclaimWindow = true;
+                }
+                else if (!std::exchange(loggedAcquireFailure, true))
+                    SDL_LogError(SDL_LOG_CATEGORY_GPU, "Acquiring the swapchain failed: %s", SDL_GetError());
+            }
             fmt = swapFormat;
         }
         if (target) {
@@ -505,6 +540,7 @@ int runSdl3(const Options& o) {
         }
         statsBefore = now2;
         ++n;
+        drawn.frame(target != nullptr);
         if (!target) SDL_WaitEventTimeout(nullptr, 16);  // nothing visible: do not spin
     }
 

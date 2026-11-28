@@ -238,6 +238,8 @@ public:
     void injectSurfaceLost() { injectLost_ = true; }
     // How many times a surface or swapchain call reported the surface lost.
     std::uint64_t surfaceLosses() const { return surfaceLosses_; }
+    // How many times the swapchain was (re)created (the tour's steady-after-rotation check).
+    std::uint64_t swapchainCreations() const { return swapchainCreations_; }
 
     // The terminal image, at the terminal's pixel size: made when first needed, and made again only
     // if that size changes. True when it was (re)made now (nothing rendered into it yet).
@@ -656,6 +658,7 @@ private:
     // The swapchain at the window's size, and the scene's images at the swapchain's (re-created
     // only when that size changed). False while the window has no size.
     bool recreateSwapchain(wb::vulkan::Renderer& renderer, VkExtent2D windowPixels) {
+        ++swapchainCreations_;
         if (!dev_.waitIdle()) throw std::runtime_error("vkDeviceWaitIdle failed");
         for (Slot& s : slots_) s.submitted = false;
         destroySwapchain();
@@ -691,6 +694,7 @@ private:
     std::uint64_t sceneReadyAt_ = 0;
     bool injectLost_ = false;
     std::uint64_t surfaceLosses_ = 0;
+    std::uint64_t swapchainCreations_ = 0;
     int lostFrames_ = -1;  // frames skipped since the surface was lost; -1: not lost
 };
 
@@ -851,6 +855,7 @@ int run(const Options& o) {
         SDL_PushEvent(&ev);
     };
 
+    DrawnFrames drawn;
     std::optional<Tour> tour;
     if (o.tour) {
         tour.emplace(TourHost{
@@ -912,7 +917,7 @@ int run(const Options& o) {
                             static_cast<unsigned long long>(renderer->stats().layerTexturesLive));
                     if (std::string_view(step) == "pause" && lastFrame.backdropCaptures == 0)
                         return "the pause menu's backdrop captured nothing on the GPU";
-                    return "";
+                    return drawn.endStep(step, host.swapchainCreations(), "swapchain-creations");
                 },
         });
     }
@@ -996,6 +1001,7 @@ int run(const Options& o) {
             if (terminalFresh) hud->terminal().invalidateRender();
         }
         if (frame.empty() || !host.begin(*renderer, pixelSizeOf(sdlWindow))) {
+            drawn.frame(false);
             if (pushLifecyclePair && host.surfaceLosses() > lossesBefore) {
                 pushLifecyclePair = false;
                 pushPair();
@@ -1027,6 +1033,7 @@ int run(const Options& o) {
         lastFrame.blurPasses = now2.blurPasses - statsBefore.blurPasses;
         lastFrame.backdropCaptures = now2.backdropCaptures - statsBefore.backdropCaptures;
         statsBefore = now2;
+        drawn.frame(true);
         ++n;
     }
     device->waitIdle();

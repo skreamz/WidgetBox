@@ -36,7 +36,7 @@
 #           fails the run at once.
 #   game    drives widgetbox_game_ui (examples/game_ui) with the intent extra wb_args=<wb_args>
 #           (game mode only; default "--tour --exit"; with --vulkan its Vulkan host): its tour,
-#           started in landscape ("game-ui-ready renderer=<sdl3|vulkan>", then "game-tour <step>"
+#           at half the display's resolution and density, started in landscape ("game-ui-ready renderer=<sdl3|vulkan>", then "game-tour <step>"
 #           lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
 #           lifecycle ok"), a rotation away from the size it logs ("game-ui waiting-for-rotation
@@ -45,7 +45,9 @@
 #           order; then main returns and the activity finishes. "game-ui-check-failed",
 #           "game-ui-exit code=<n != 0>", "game-ui no-gpu", "game-ui no-vulkan", "WB_VK
 #           unavailable", a validation message ("game-ui validation:") or a .wbtheme diagnostic
-#           fails the run at once.
+#           fails the run at once; so does a step after the rotation that drew under half its
+#           frames, or one that re-created the Vulkan host's swapchain (the app's "game-ui frames"
+#           lines). Waits are progress-based (GAME_IDLE, GAME_CAP: see the mode).
 #
 # The system Back (the second Back in smoke mode, which the app does not handle; the only one in
 # vulkan mode) either finishes the activity
@@ -129,6 +131,7 @@ fi
 
 # --- Identity ----------------------------------------------------------------------------------------
 EMU_PID=
+GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the teardown resets them)
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -160,9 +163,13 @@ teardown() {
         # Only ever touch emulator-5580 when it is provably ours; otherwise kill only our PID.
         if is_ours; then
             if [[ $MODE != hello && $(adbx get-state 2>/dev/null) == device ]]; then
-                # The next run starts in portrait.
+                # The next run starts in portrait, at the display's own size.
                 adbx shell settings put system user_rotation 0
                 adbx shell settings put system accelerometer_rotation 1
+                if [[ -n $GAME_DISPLAY_SET ]]; then
+                    adbx shell wm size reset
+                    adbx shell wm density reset
+                fi
             fi
             adbx emu kill >/dev/null 2>&1
         elif ! emulator_gone; then
@@ -485,16 +492,22 @@ fi
 if [[ $MODE == game ]]; then
     # The marker texts are those of examples/game_ui (host/main.cpp, host/tour.cpp, the hosts).
     GAME_FAIL='game-ui-check-failed|game-ui-exit code=[1-9]|game-ui no-gpu|game-ui no-vulkan|WB_VK unavailable|game-ui validation:|\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):'
-    # Per marker: the tour runs on the emulator's software GPU, so a step can take a while.
-    GAME_TIMEOUT=${GAME_TIMEOUT:-180}
+    # Waits are progress-based: the tour runs on the emulator's software GPU, where a screen with a
+    # backdrop blur (pause, inventory, settings) draws about one frame a second, so a step can
+    # take a minute. A wait fails after GAME_IDLE s without a new line from the app ("game-tour",
+    # or "game-ui", which includes the tour's heartbeat every 30 frames and its per-step
+    # "step-time" and "frames" lines), or after GAME_CAP s in all.
+    GAME_IDLE=${GAME_IDLE:-120}
+    GAME_CAP=${GAME_CAP:-900}
+    PROGRESS='SDL/APP *: game-(tour|ui)'
     renderer=sdl3
     [[ " $GAME_ARGS " == *" --vulkan "* ]] && renderer=vulkan
 
-    # game_wait <regex> <seconds>: waits until the log holds a matching line; a failure line from
-    # the app ends the run at once.
+    # game_wait <regex>: waits until the log holds a matching line; a failure line from the app
+    # ends the run at once.
     game_wait() {
-        local re=$1 end=$((SECONDS + $2)) out bad
-        while ((SECONDS < end)); do
+        local re=$1 cap=$((SECONDS + GAME_CAP)) idle=$((SECONDS + GAME_IDLE)) out bad n seen=-1
+        while ((SECONDS < cap && SECONDS < idle)); do
             require_alive
             out=$(logs)
             bad=$(grep -E -- "$GAME_FAIL" <<<"$out" | tail -n 1 || true)
@@ -508,9 +521,12 @@ if [[ $MODE == game ]]; then
                 say "saw /$re/: $(grep -E -- "$re" <<<"$out" | tail -n 1)"
                 return 0
             fi
+            n=$(grep -cE -- "$PROGRESS" <<<"$out" || true)
+            ((n > seen)) && idle=$((SECONDS + GAME_IDLE))
+            seen=$n
             sleep 1
         done
-        echo "android smoke: timed out after $2 s waiting for /$re/; the last 200 log lines:" >&2
+        echo "android smoke: no /$re/ (idle ${GAME_IDLE} s, cap ${GAME_CAP} s); the last 200 log lines:" >&2
         logs | tail -n 200 >&2
         dump_app_log
         die "marker /$re/ not seen"
@@ -520,13 +536,49 @@ if [[ $MODE == game ]]; then
     #    off screen, so its header click would miss). The tour starts and reaches the HUD, where it
     #    holds for the lifecycle step. Single quotes keep wb_args one word through the device's
     #    shell (adb joins its arguments with spaces).
+    # Half the display's pixels in each direction at half its density: the same layout in units,
+    # a quarter of the pixels. SwiftShader draws a full-screen backdrop blur (pause, inventory,
+    # settings) at about one frame a second at the full 2400x1080, so this keeps the run's time
+    # within the CI job's budget. The teardown resets both.
+    size=$(adbx shell wm size | tr -d '\r' | sed -n 's/.*Physical size: *\([0-9]*x[0-9]*\).*/\1/p' | tail -n 1)
+    density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
+    [[ $size =~ ^[0-9]+x[0-9]+$ && $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm size' ($size) or 'wm density' ($density)"
+    GAME_DISPLAY_SET=1
+    adbx shell wm size "$((${size%x*} / 2))x$((${size#*x} / 2))"
+    adbx shell wm density "$((density / 2))"
+    say "display $size at $density dpi, overridden to $((${size%x*} / 2))x$((${size#*x} / 2)) at $((density / 2)) dpi"
+    # Then landscape. With the portrait-only launcher in front the display may stay in portrait:
+    # the tour then holds at its start ("game-ui waiting-for-landscape pixels=<w>x<h>") and the
+    # script rotates the app itself (rotate_to below).
     adbx shell settings put system accelerometer_rotation 0
     adbx shell settings put system user_rotation 1
     sleep 3
     say "wb_args: $GAME_ARGS (renderer $renderer)"
     adbx shell am start -n "$ACTIVITY" --es wb_args "'$GAME_ARGS'"
-    game_wait "game-ui-ready renderer=$renderer" "$GAME_TIMEOUT"
-    game_wait 'game-tour hud anchors=7 live=[0-9]+' "$GAME_TIMEOUT"
+    game_wait "game-ui-ready renderer=$renderer"
+    # rotate_to landscape|portrait: sets user_rotation with the app in front; for landscape
+    #   through portrait first, so the setting really changes even if it already said landscape.
+    rotate_to() {
+        if [[ $1 == portrait ]]; then
+            adbx shell settings put system user_rotation 0
+        else
+            adbx shell settings put system user_rotation 0
+            sleep 1
+            adbx shell settings put system user_rotation 1
+        fi
+    }
+    # app_pixels <marker>: the "<w> <h>" of the newest "<marker> pixels=<w>x<h>" line.
+    app_pixels() {
+        logs | tr -d '\r' | sed -n "s/.*$1 pixels=\([0-9]*\)x\([0-9]*\).*/\1 \2/p" | tail -n 1
+    }
+    game_wait 'game-ui waiting-for-landscape pixels=[0-9]+x[0-9]+'
+    read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-landscape)"
+    [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-landscape line"
+    if ((PW <= PH)); then
+        say "the app started at ${PW}x${PH} px: rotating to landscape"
+        rotate_to landscape
+    fi
+    game_wait 'game-tour hud anchors=7 live=[0-9]+'
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
     # 2. HOME, 2 s in the background (the hosts run no tour frames there), then back to the front.
@@ -536,9 +588,9 @@ if [[ $MODE == game ]]; then
     wait_focus '*[Ll]auncher*' "$MARKER_TIMEOUT" || die "HOME did not bring the launcher to the front"
     sleep 2
     adbx shell am start -n "$ACTIVITY"
-    game_wait 'game-ui suspended screen=hud' "$GAME_TIMEOUT"
-    game_wait 'game-ui resumed screen=hud focus=' "$GAME_TIMEOUT"
-    game_wait 'game-tour lifecycle ok' "$GAME_TIMEOUT"
+    game_wait 'game-ui suspended screen=hud'
+    game_wait 'game-ui resumed screen=hud focus='
+    game_wait 'game-tour lifecycle ok'
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after the return"
 
     # 3. Rotate. The tour's resized step began in the frame that logged "lifecycle ok" and logged
@@ -547,34 +599,34 @@ if [[ $MODE == game ]]; then
     #    portrait-only), whatever user_rotation says: rotate away from the size the app logged,
     #    to portrait from landscape, else to landscape (through portrait, which is then a no-op,
     #    so user_rotation really changes). The rest of the tour runs in the new orientation.
-    game_wait 'game-ui waiting-for-rotation pixels=[0-9]+x[0-9]+' "$GAME_TIMEOUT"
-    read -r PW PH <<<"$(logs | tr -d '\r' | sed -n 's/.*game-ui waiting-for-rotation pixels=\([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -n 1)"
+    game_wait 'game-ui waiting-for-rotation pixels=[0-9]+x[0-9]+'
+    read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-rotation)"
     [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-rotation line"
     if ((PW > PH)); then
         say "the app is ${PW}x${PH} px: rotating to portrait"
-        adbx shell settings put system user_rotation 0
+        rotate_to portrait
     else
         say "the app is ${PW}x${PH} px: rotating to landscape"
-        adbx shell settings put system user_rotation 0
-        sleep 1
-        adbx shell settings put system user_rotation 1
+        rotate_to landscape
     fi
-    game_wait 'game-tour resized ok' "$GAME_TIMEOUT"
+    game_wait 'game-tour resized ok'
 
     # 4. The rest of the tour, then the exit.
     for marker in 'game-tour fired hits=[1-9][0-9]*' 'game-tour chat sent' 'game-tour pause blur' \
         'game-tour inventory moved' 'game-tour settings preset=phone' 'game-tour terminal clicked' \
         'game-tour quit-to-menu' 'game-ui-exit code=0'; do
-        game_wait "$marker" "$GAME_TIMEOUT"
+        game_wait "$marker"
     done
     # In the tour's order, each step once.
     steps=$(logs | tr -d '\r' | sed -n 's/.*game-tour \([a-z-]*\).*/\1/p' | tr '\n' ' ')
     want='menu lobby joined hud lifecycle resized fired chat pause inventory settings terminal quit-to-menu '
     [[ $steps == "$want" ]] || die "the tour's steps were '$steps', want '$want'"
     say "tour steps in order: $steps"
+    # Where the time went, and what reached the window, per step.
+    logs | tr -d '\r' | grep -E 'game-ui (step-time|frames) step=' | sed 's/.*SDL\/APP *: /android smoke: /' || true
     # main returned: SDL finishes the activity (Android may keep the process cached), so the
     # activity leaves the front.
-    game_wait 'SDL *: Finished main function' "$MARKER_TIMEOUT"
+    game_wait 'SDL *: Finished main function'
     end=$((SECONDS + MARKER_TIMEOUT))
     while ((SECONDS < end)) && [[ $(focus) == "$ACTIVITY" ]]; do require_alive; sleep 1; done
     [[ $(focus) != "$ACTIVITY" ]] || die "$ACTIVITY still has focus $MARKER_TIMEOUT s after main returned"
