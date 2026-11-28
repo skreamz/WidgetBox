@@ -376,9 +376,40 @@ fi
 adbx install -r "$APK"
 adbx logcat -c
 
+# start_app <marker> <am start args...>: starts the activity, then watches its start for up to
+# MARKER_TIMEOUT s, until the marker or any app line shows. On a freshly booted emulator the system can recreate
+# the activity right after its start, before the app's main() ran (onResume, onTrimMemory, onPause,
+# onStop, onDestroy within milliseconds, then a second onCreate that SDL refuses with "activity
+# finished", and the process exits). Then it clears the log and starts the app once more, saying
+# so. The caller's own wait for the marker reports a timeout.
+start_app() {
+    local re=$1 end out finished
+    shift
+    finished=$(count 'SDL *: activity finished')
+    adbx shell am start "$@"
+    end=$((SECONDS + MARKER_TIMEOUT))
+    while ((SECONDS < end)); do
+        require_alive
+        out=$(logs)
+        # The marker, or any line of the app's own (its main ran).
+        grep -qE -- "$re|SDL/APP *:" <<<"$out" && return 0
+        if (($(grep -cE 'SDL *: activity finished' <<<"$out" || true) > finished)); then
+            say "the system recreated the activity at its start and SDL finished it before main ran:"
+            grep -E ' SDL *: (on[A-Z][A-Za-z]*\(\)|activity finished)' <<<"$out" | tail -n 12 |
+                sed 's/^/android smoke:   /'
+            say "force-stopping $PACKAGE, clearing the log and starting it once more"
+            adbx shell am force-stop "$PACKAGE"
+            adbx logcat -c
+            adbx shell am start "$@"
+            return 0
+        fi
+        sleep 1
+    done
+}
+
 # --- hello -----------------------------------------------------------------------------------------
 if [[ $MODE == hello ]]; then
-    adbx shell am start -n "$ACTIVITY"
+    start_app 'wb::App: first frame' -n "$ACTIVITY"
     wait_for 'wb::App: first frame' "$MARKER_TIMEOUT"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
     sleep 5
@@ -425,7 +456,7 @@ if [[ $MODE == vulkan ]]; then
     }
 
     # 1. The first frame, presented and probed.
-    adbx shell am start -n "$ACTIVITY"
+    start_app 'WB_VK first-frame' -n "$ACTIVITY"
     vk_wait 'WB_VK first-frame probe=ok' 1 "$MARKER_TIMEOUT"
     # The glow widget's halo, read back from the same first frame (3c effects on the device).
     vk_wait 'WB_VK effect-glow ok' 1 "$MARKER_TIMEOUT"
@@ -516,6 +547,32 @@ if [[ $MODE == game ]]; then
     renderer=sdl3
     [[ " $GAME_ARGS " == *" --vulkan "* ]] && renderer=vulkan
 
+    # home_until_stopped: HOME, then waits HOME_WAIT s for a new "onStop()" line from SDLActivity
+    # (the activity really in the background); without one it says what has focus and presses
+    # HOME again, up to 3 times.
+    HOME_WAIT=${HOME_WAIT:-30}
+    LIFECYCLE_CAP=${LIFECYCLE_CAP:-180}
+    home_until_stopped() {
+        local stops try end t0
+        stops=$(count ' SDL *: onStop\(\)')
+        for try in 1 2 3; do
+            say "HOME (try $try; onStop lines so far: $stops)"
+            t0=$SECONDS
+            adbx shell input keyevent KEYCODE_HOME
+            end=$((SECONDS + HOME_WAIT))
+            while ((SECONDS < end)); do
+                require_alive
+                if (($(count ' SDL *: onStop\(\)') > stops)); then
+                    say "the activity stopped $((SECONDS - t0)) s after HOME (focus '$(focus)')"
+                    return 0
+                fi
+                sleep 1
+            done
+            say "no onStop $HOME_WAIT s after HOME (focus '$(focus)'); the app's last lifecycle lines:"
+            logs | tr -d '\r' | grep -E ' SDL *: on[A-Z][A-Za-z]*\(' | tail -n 6 | sed 's/^/android smoke:   /'
+        done
+        die "three HOMEs did not stop $ACTIVITY"
+    }
     # rotation_state: the rotation settings and the window manager's rotation state (for a failure).
     rotation_state() {
         echo "android smoke: user_rotation=$(adbx shell settings get system user_rotation | tr -d '\r')" \
@@ -523,11 +580,12 @@ if [[ $MODE == game ]]; then
         adbx shell dumpsys window displays 2>/dev/null | tr -d '\r' |
             grep -E 'mRotation=|mUserRotation|mCurrentAppOrientation|mLastOrientation' | sed 's/^ */android smoke:   /' >&2 || true
     }
-    # game_wait <regex> [on_poll]: waits until the log holds a matching line; a failure line from
-    # the app ends the run at once. on_poll, when given, is a function run with each poll's log
-    # (before the match test).
+    # game_wait <regex> [on_poll] [cap]: waits until the log holds a matching line; a failure line
+    # from the app ends the run at once. on_poll, when given (or ""), is a function run with each
+    # poll's log (before the match test). cap, when given, bounds the wait to that many seconds
+    # whatever the progress (for a marker that heartbeats alone must not keep waiting for).
     game_wait() {
-        local re=$1 poll=${2:-} cap=$((SECONDS + GAME_CAP)) idle=$((SECONDS + GAME_IDLE)) out bad n seen=-1
+        local re=$1 poll=${2:-} cap=$((SECONDS + ${3:-$GAME_CAP})) idle=$((SECONDS + GAME_IDLE)) out bad n seen=-1
         while ((SECONDS < cap && SECONDS < idle)); do
             require_alive
             out=$(logs)
@@ -579,7 +637,7 @@ if [[ $MODE == game ]]; then
     adbx shell settings put system user_rotation 1
     sleep 3
     say "wb_args: $GAME_ARGS (renderer $renderer)"
-    adbx shell am start -n "$ACTIVITY" --es wb_args "'$GAME_ARGS'"
+    start_app "game-ui-ready renderer=$renderer" -n "$ACTIVITY" --es wb_args "'$GAME_ARGS'"
     game_wait "game-ui-ready renderer=$renderer"
     # rotate_to landscape|portrait: sets user_rotation with the app in front; for landscape
     #   through reverse landscape first (3, then 1), so the setting really changes even if it
@@ -625,14 +683,21 @@ if [[ $MODE == game ]]; then
 
     # 2. HOME, 2 s in the background (the hosts run no tour frames there), then back to the front.
     #    SDL blocks the app's event pump while it is paused, so it logs its "suspended" line and
-    #    its "resumed" line together, after the return.
-    adbx shell input keyevent KEYCODE_HOME
-    wait_focus '*[Ll]auncher*' "$MARKER_TIMEOUT" || die "HOME did not bring the launcher to the front"
+    #    its "resumed" line together, after the return. On Android 7+ SDL pauses the app in
+    #    onStop, not onPause (SDLActivity.mHasMultiWindow), and its background and foreground
+    #    events come from onStop and onStart: an onPause and onResume alone (the launcher's focus
+    #    before its window is up) are no background. So the return waits until the activity is
+    #    really stopped (SDLActivity's "onStop()" line), pressing HOME again if it is not
+    #    (home_until_stopped), and each wait after it has a cap of its own.
+    home_until_stopped
     sleep 2
+    starts=$(count ' SDL *: onStart\(\)')
+    say "back to the front: am start (onStart lines so far: $starts)"
     adbx shell am start -n "$ACTIVITY"
-    game_wait 'game-ui suspended screen=hud'
-    game_wait 'game-ui resumed screen=hud focus='
-    game_wait 'game-tour lifecycle ok'
+    wait_count ' SDL *: onStart\(\)' $((starts + 1)) "$MARKER_TIMEOUT"
+    game_wait 'game-ui suspended screen=hud' '' "$LIFECYCLE_CAP"
+    game_wait 'game-ui resumed screen=hud focus=' '' "$LIFECYCLE_CAP"
+    game_wait 'game-tour lifecycle ok' '' "$LIFECYCLE_CAP"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after the return"
 
     # 3. Rotate. The tour's resized step began in the frame that logged "lifecycle ok" and logged
@@ -679,7 +744,7 @@ fi
 
 # --- smoke -----------------------------------------------------------------------------------------
 # The marker texts are those of tests/mobile/smoke_app.cpp.
-adbx shell am start -n "$ACTIVITY" --es wb_args "--wb-smoke-continuous"
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-continuous"
 
 # 1. Frames.
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"

@@ -34,6 +34,8 @@ constexpr int kSettle = 40;
 constexpr int kPatience = 300;
 // Android: frames a rotation's final size must hold before the resized step checks it.
 constexpr int kRotationSettle = 30;
+// Android: seconds the lifecycle step waits for the device's background and return.
+constexpr Uint64 kLifecycleSeconds = 300;
 // Android: frames between two "game-ui heartbeat" lines.
 constexpr std::uint64_t kHeartbeatFrames = 30;
 
@@ -99,6 +101,7 @@ struct Tour::State {
     wb::Size seenPixels{};                    // Android: the window size the tour last logged
     std::uint64_t recreationsBefore = 0;
     std::uint64_t resumesBefore = 0;
+    Uint64 lifecycleStart = 0;  // Android: when the lifecycle step began to wait for the device
     // Frames the tour ran, and where the current step began.
     std::uint64_t frames = 0, stepStartFrame = 0;
     Uint64 stepStartTicks = SDL_GetTicks();
@@ -170,12 +173,22 @@ struct Tour::State {
         GameUi& ui = h.ui;
         Step s{"lifecycle", {}};
         if (kDeviceLifecycle) {
+            // The wait ends on the device's return, or after kLifecycleSeconds of the tour's own
+            // clock (the heartbeats go on meanwhile, so a frame bound alone would let a lost HOME
+            // hold the tour for many minutes).
             s.ops.push_back(act0([this] {
                 h.lifecycleBegin(false);
                 resumesBefore = h.resumes();
+                lifecycleStart = SDL_GetTicks();
             }));
-            s.ops.push_back(until([this] { return h.resumes() > resumesBefore; },
-                                  "no background and foreground came from the device", kDevicePatience));
+            s.ops.push_back(until([this] {
+                return h.resumes() > resumesBefore || SDL_GetTicks() - lifecycleStart > kLifecycleSeconds * 1000;
+            }, "no background and foreground came from the device", kDevicePatience));
+            s.ops.push_back(act([this] {
+                if (h.resumes() > resumesBefore) return std::string();
+                return "no background and foreground came from the device in " +
+                       std::to_string((SDL_GetTicks() - lifecycleStart) / 1000) + " s";
+            }));
         } else {
             s.ops.push_back(act0([this] { h.lifecycleBegin(true); }));
         }
