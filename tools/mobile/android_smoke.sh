@@ -36,8 +36,11 @@
 #           fails the run at once.
 #   game    drives widgetbox_game_ui (examples/game_ui) with the intent extra wb_args=<wb_args>
 #           (game mode only; default "--tour --exit"; with --vulkan its Vulkan host): its tour,
-#           at half the display's resolution and density, started in landscape ("game-ui-ready renderer=<sdl3|vulkan>", then "game-tour <step>"
-#           lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
+#           at half the display's resolution and density, started in landscape ("game-ui-ready
+#           renderer=<sdl3|vulkan>"; the tour holds until its window has kept a landscape size for
+#           30 frames, "game-ui landscape-held", and the script rotates while the newest
+#           "game-ui waiting-for-landscape pixels=<w>x<h>" line shows a portrait size; then
+#           "game-tour <step>" lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
 #           lifecycle ok"), a rotation away from the size it logs ("game-ui waiting-for-rotation
 #           pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
@@ -267,17 +270,26 @@ app_running() { adbx shell pidof "$PACKAGE" >/dev/null 2>&1; }
 # where closing the keyboard then took 11 s, still passed Back to the app), so the settle covers
 # the rest.
 IME_SETTLE=${IME_SETTLE:-3}
+# The input method's own dump (in dumpsys input_method) says when its window is up: it takes Back
+# only once mDecorViewVisible is true (InputMethodService.handleBack), so where the dump has the
+# field the wait also needs it (and mWindowVisible), before the settle.
 wait_ime_shown() {
-    local end=$((SECONDS + $1))
+    local end=$((SECONDS + $1)) dump
     while ((SECONDS < end)); do
         require_alive
-        if adbx shell dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true'; then
+        dump=$(adbx shell dumpsys input_method 2>/dev/null | tr -d '\r')
+        if grep -q 'mInputShown=true' <<<"$dump" &&
+            { ! grep -q 'mDecorViewVisible=' <<<"$dump" || grep -q 'mDecorViewVisible=true' <<<"$dump"; } &&
+            { ! grep -q 'mWindowVisible=' <<<"$dump" || grep -q 'mWindowVisible=true' <<<"$dump"; }; then
+            say "keyboard shown: $(grep -oE '(mInputShown|mDecorViewVisible|mWindowVisible)=[a-z]+' <<<"$dump" |
+                sort -u | tr '\n' ' ')"
             sleep "$IME_SETTLE"
             return 0
         fi
         sleep 1
     done
-    adbx shell dumpsys input_method 2>/dev/null | tr -d '\r' | grep -E 'mInputShown|mCurMethodId' >&2 || true
+    adbx shell dumpsys input_method 2>/dev/null | tr -d '\r' |
+        grep -E 'mInputShown|mCurMethodId|mDecorViewVisible|mWindowVisible' >&2 || true
     die "the keyboard was requested but the input method never showed it"
 }
 
@@ -397,6 +409,7 @@ if [[ $MODE == vulkan ]]; then
                 echo "android smoke: the last 200 log lines:" >&2
                 tail -n 200 <<<"$out" >&2
                 dump_app_log
+                rotation_state
                 die "the app reported: $bad"
             fi
             if (($(grep -cE -- "$re" <<<"$out" || true) >= n)); then
@@ -503,10 +516,18 @@ if [[ $MODE == game ]]; then
     renderer=sdl3
     [[ " $GAME_ARGS " == *" --vulkan "* ]] && renderer=vulkan
 
-    # game_wait <regex>: waits until the log holds a matching line; a failure line from the app
-    # ends the run at once.
+    # rotation_state: the rotation settings and the window manager's rotation state (for a failure).
+    rotation_state() {
+        echo "android smoke: user_rotation=$(adbx shell settings get system user_rotation | tr -d '\r')" \
+            "accelerometer_rotation=$(adbx shell settings get system accelerometer_rotation | tr -d '\r')" >&2
+        adbx shell dumpsys window displays 2>/dev/null | tr -d '\r' |
+            grep -E 'mRotation=|mUserRotation|mCurrentAppOrientation|mLastOrientation' | sed 's/^ */android smoke:   /' >&2 || true
+    }
+    # game_wait <regex> [on_poll]: waits until the log holds a matching line; a failure line from
+    # the app ends the run at once. on_poll, when given, is a function run with each poll's log
+    # (before the match test).
     game_wait() {
-        local re=$1 cap=$((SECONDS + GAME_CAP)) idle=$((SECONDS + GAME_IDLE)) out bad n seen=-1
+        local re=$1 poll=${2:-} cap=$((SECONDS + GAME_CAP)) idle=$((SECONDS + GAME_IDLE)) out bad n seen=-1
         while ((SECONDS < cap && SECONDS < idle)); do
             require_alive
             out=$(logs)
@@ -517,6 +538,7 @@ if [[ $MODE == game ]]; then
                 dump_app_log
                 die "the app reported: $bad"
             fi
+            [[ -z $poll ]] || "$poll" "$out"
             if grep -E -- "$re" <<<"$out" >/dev/null; then
                 say "saw /$re/: $(grep -E -- "$re" <<<"$out" | tail -n 1)"
                 return 0
@@ -560,12 +582,14 @@ if [[ $MODE == game ]]; then
     adbx shell am start -n "$ACTIVITY" --es wb_args "'$GAME_ARGS'"
     game_wait "game-ui-ready renderer=$renderer"
     # rotate_to landscape|portrait: sets user_rotation with the app in front; for landscape
-    #   through portrait first, so the setting really changes even if it already said landscape.
+    #   through reverse landscape first (3, then 1), so the setting really changes even if it
+    #   already said 1, and never through portrait: a rotation the device applies late is then a
+    #   landscape too, never one that undoes the landscape the app reached.
     rotate_to() {
         if [[ $1 == portrait ]]; then
             adbx shell settings put system user_rotation 0
         else
-            adbx shell settings put system user_rotation 0
+            adbx shell settings put system user_rotation 3
             sleep 1
             adbx shell settings put system user_rotation 1
         fi
@@ -574,13 +598,28 @@ if [[ $MODE == game ]]; then
     app_pixels() {
         logs | tr -d '\r' | sed -n "s/.*$1 pixels=\([0-9]*\)x\([0-9]*\).*/\1 \2/p" | tail -n 1
     }
-    game_wait 'game-ui waiting-for-landscape pixels=[0-9]+x[0-9]+'
-    read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-landscape)"
-    [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-landscape line"
-    if ((PW <= PH)); then
-        say "the app started at ${PW}x${PH} px: rotating to landscape"
+    # The tour holds until its window has been landscape for 30 frames ("game-ui landscape-held").
+    # It logs "waiting-for-landscape pixels=<w>x<h>" at the start and at every size change while it
+    # waits, so the newest such line is its size now. landscape_poll rotates only while that shows a
+    # portrait size: once per new line, or again after 20 s without one (a rotation the device
+    # dropped). A landscape the app already reached is never touched.
+    LAND_LINES=0
+    LAND_RETRY=0
+    landscape_poll() {
+        local lines n pw ph
+        lines=$(tr -d '\r' <<<"$1" | sed -n 's/.*game-ui waiting-for-landscape pixels=\([0-9]*\)x\([0-9]*\).*/\1 \2/p')
+        [[ -n $lines ]] || return 0
+        n=$(wc -l <<<"$lines")
+        read -r pw ph <<<"$(tail -n 1 <<<"$lines")"
+        [[ -n ${ph:-} ]] || return 0
+        ((pw <= ph)) || return 0
+        ((n > LAND_LINES || SECONDS >= LAND_RETRY)) || return 0
+        say "the app is at ${pw}x${ph} px (size line $n): rotating to landscape"
         rotate_to landscape
-    fi
+        LAND_LINES=$n
+        LAND_RETRY=$((SECONDS + 20))
+    }
+    game_wait 'game-ui landscape-held pixels=[0-9]+x[0-9]+' landscape_poll
     game_wait 'game-tour hud anchors=7 live=[0-9]+'
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
@@ -600,8 +639,8 @@ if [[ $MODE == game ]]; then
     #    the window's size, so this size change is the one it measures. The return from HOME may
     #    already have turned the app to the launcher's portrait (the emulator's launcher is
     #    portrait-only), whatever user_rotation says: rotate away from the size the app logged,
-    #    to portrait from landscape, else to landscape (through portrait, which is then a no-op,
-    #    so user_rotation really changes). The rest of the tour runs in the new orientation.
+    #    to portrait from landscape, else to landscape (through reverse landscape, so
+    #    user_rotation really changes). The rest of the tour runs in the new orientation.
     game_wait 'game-ui waiting-for-rotation pixels=[0-9]+x[0-9]+'
     read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-rotation)"
     [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-rotation line"
@@ -625,8 +664,8 @@ if [[ $MODE == game ]]; then
     want='menu lobby joined hud lifecycle resized fired chat pause inventory settings terminal quit-to-menu '
     [[ $steps == "$want" ]] || die "the tour's steps were '$steps', want '$want'"
     say "tour steps in order: $steps"
-    # Where the time went, and what reached the window, per step.
-    logs | tr -d '\r' | grep -E 'game-ui (step-time|frames) step=' | sed 's/.*SDL\/APP *: /android smoke: /' || true
+    # Where the time went, what reached the window, per step, and every window size.
+    logs | tr -d '\r' | grep -E 'game-ui (step-time|frames|window-size) ' | sed 's/.*SDL\/APP *: /android smoke: /' || true
     # main returned: SDL finishes the activity (Android may keep the process cached), so the
     # activity leaves the front.
     game_wait 'SDL *: Finished main function'

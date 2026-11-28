@@ -53,6 +53,24 @@ struct Step {
 
 wb::Vec2 centreOf(const wb::Widget& w) { return w.mapRectToWindow(w.bounds()).center(); }
 
+// "<w>x<h>", "<x>,<y> <w>x<h>" and "<x>,<y>" for the failure lines.
+std::string sizeText(wb::Size s) {
+    char b[48];
+    std::snprintf(b, sizeof b, "%.0fx%.0f", static_cast<double>(s.w), static_cast<double>(s.h));
+    return b;
+}
+std::string rectText(wb::Rect r) {
+    char b[96];
+    std::snprintf(b, sizeof b, "%.0f,%.0f %.0fx%.0f", static_cast<double>(r.x), static_cast<double>(r.y),
+                  static_cast<double>(r.w), static_cast<double>(r.h));
+    return b;
+}
+std::string pointText(wb::Vec2 p) {
+    char b[48];
+    std::snprintf(b, sizeof b, "%.0f,%.0f", static_cast<double>(p.x), static_cast<double>(p.y));
+    return b;
+}
+
 // Turns the camera to look at enemy i's centre of mass (where the shots go).
 void aimAt(GameWorld& world, std::size_t i) {
     Camera& cam = world.camera();
@@ -77,6 +95,8 @@ struct Tour::State {
     wb::ScopedConnection sentConn;
     wb::Size pixelsBefore{}, lastPixels{};
     int sizeChanges = 0, stableFrames = 0;  // the resized step's window sizes, and frames at the last
+    wb::Vec2 lobbyClick{};                    // where the lobby step clicked the Ping header
+    wb::Size seenPixels{};                    // Android: the window size the tour last logged
     std::uint64_t recreationsBefore = 0;
     std::uint64_t resumesBefore = 0;
     // Frames the tour ran, and where the current step began.
@@ -259,17 +279,34 @@ struct Tour::State {
             if (kDeviceLifecycle && h.windowPixels) {
                 // Android: a game is played in landscape (in portrait the lobby's Ping column is
                 // off screen). The launcher in front may have kept the display in portrait, so the
-                // tour holds here until the window is wider than tall; the smoke script rotates
-                // when this line shows a portrait size.
+                // tour holds here until the window is wider than tall and has kept that size for
+                // kRotationSettle frames (a rotation can pass through intermediate sizes, and a
+                // late one can follow). It logs "game-ui waiting-for-landscape pixels=<w>x<h>" at
+                // the start and again at every size change while it waits, so the newest line is
+                // the window's size now; the smoke script rotates while that shows a portrait size.
+                // Then "game-ui landscape-held pixels=<w>x<h>".
                 s.ops.push_back(act0([this] {
-                    const wb::Size px = h.windowPixels();
-                    SDL_Log("game-ui waiting-for-landscape pixels=%dx%d", static_cast<int>(px.w),
-                            static_cast<int>(px.h));
+                    lastPixels = h.windowPixels();
+                    stableFrames = 0;
+                    SDL_Log("game-ui waiting-for-landscape pixels=%dx%d", static_cast<int>(lastPixels.w),
+                            static_cast<int>(lastPixels.h));
                 }));
                 s.ops.push_back(until([this] {
                     const wb::Size px = h.windowPixels();
-                    return px.w > px.h && px.w == h.sceneImage().w && px.h == h.sceneImage().h;
-                }, "the window did not turn to landscape", kDevicePatience));
+                    if (px.w != lastPixels.w || px.h != lastPixels.h) {
+                        lastPixels = px;
+                        stableFrames = 0;
+                        SDL_Log("game-ui waiting-for-landscape pixels=%dx%d", static_cast<int>(px.w),
+                                static_cast<int>(px.h));
+                    }
+                    const bool landscape = px.w > px.h && px.w == h.sceneImage().w && px.h == h.sceneImage().h;
+                    stableFrames = landscape ? stableFrames + 1 : 0;
+                    return stableFrames >= kRotationSettle;
+                }, "the window did not turn to landscape and hold it", kDevicePatience));
+                s.ops.push_back(act0([this] {
+                    SDL_Log("game-ui landscape-held pixels=%dx%d frames=%d", static_cast<int>(lastPixels.w),
+                            static_cast<int>(lastPixels.h), stableFrames);
+                }));
             }
             s.ops.push_back(wait(kSettle));
             s.ops.push_back(require([&ui] { return ui.top() == ScreenId::MainMenu && ui.mainMenu(); },
@@ -282,20 +319,38 @@ struct Tour::State {
             s.ops.push_back(act0([&ui] { ui.openLobby(); }));
             s.ops.push_back(until([&ui] { return ui.top() == ScreenId::Lobby && ui.lobby(); }, "the lobby did not open"));
             s.ops.push_back(wait(kSettle));
-            // A click on the ping column's header sorts by ping.
-            click(s.ops, [&ui]() -> std::optional<wb::Vec2> {
+            // A click on the ping column's header sorts by ping. The point comes from the layout
+            // at click time (the header's own frame mapped to the window's).
+            click(s.ops, [this, &ui]() -> std::optional<wb::Vec2> {
                 if (!ui.lobby()) return std::nullopt;
-                const wb::Rect r = ui.lobby()->table().header().sectionRect(4);
+                const wb::TableHeader& header = ui.lobby()->table().header();
+                const wb::Rect r = header.sectionRect(4);
                 if (!(r.w > 0)) return std::nullopt;
-                return r.center();
+                lobbyClick = header.mapRectToWindow(r).center();
+                return lobbyClick;
             }, "the ping header has no section");
-            s.ops.push_back(require([&ui] {
+            s.ops.push_back(act([this, &ui] {
                 LobbyScreen* l = ui.lobby();
-                if (!l || l->table().sortColumn() != std::optional<std::size_t>{4}) return false;
-                for (std::size_t i = 1; i < l->shownCount(); ++i)
-                    if (l->shownRow(i - 1).ping > l->shownRow(i).ping) return false;
-                return l->shownCount() > 1;
-            }, "the header click did not sort the rows by ping"));
+                if (!l) return std::string("the lobby is gone");
+                bool sorted = l->table().sortColumn() == std::optional<std::size_t>{4} && l->shownCount() > 1;
+                for (std::size_t i = 1; sorted && i < l->shownCount(); ++i)
+                    if (l->shownRow(i - 1).ping > l->shownRow(i).ping) sorted = false;
+                if (sorted) return std::string();
+                // Why: the window and the geometry the click was aimed with, as laid out now.
+                const wb::TableView& t = l->table();
+                const wb::TableHeader& header = t.header();
+                const std::optional<std::size_t> col = t.sortColumn();
+                std::string why = "the header click did not sort the rows by ping:";
+                if (h.windowPixels) why += " window pixels=" + sizeText(h.windowPixels());
+                why += " layout=" + sizeText(h.main.layoutSize());
+                why += " table=" + rectText(t.mapRectToWindow(t.bounds()));
+                why += " header=" + rectText(header.mapRectToWindow(header.bounds()));
+                why += " ping=" + rectText(header.mapRectToWindow(header.sectionRect(4)));
+                why += " click=" + pointText(lobbyClick);
+                why += " sort=" + (col ? std::to_string(*col) : std::string("none"));
+                why += " rows=" + std::to_string(l->shownCount());
+                return why;
+            }));
             log(s.ops, [] { return std::string("game-tour lobby sorted=ping"); });
             steps.push_back(std::move(s));
         }
@@ -513,6 +568,15 @@ struct Tour::State {
         // Android: a sign of life for the smoke script, whose marker waits reset on every new line.
         if (kDeviceLifecycle && frames % kHeartbeatFrames == 0 && step < steps.size())
             SDL_Log("game-ui heartbeat frame=%llu step=%s", static_cast<unsigned long long>(frames), steps[step].name);
+        // Android: every window size, with the step it came in, so a failure's log shows them.
+        if (kDeviceLifecycle && h.windowPixels && step < steps.size()) {
+            const wb::Size px = h.windowPixels();
+            if (px.w != seenPixels.w || px.h != seenPixels.h) {
+                seenPixels = px;
+                SDL_Log("game-ui window-size pixels=%dx%d step=%s frame=%llu", static_cast<int>(px.w),
+                        static_cast<int>(px.h), steps[step].name, static_cast<unsigned long long>(frames));
+            }
+        }
         // Runs actions until one waits (a wait or an until that does not hold yet).
         while (!done) {
             if (step == steps.size()) {
