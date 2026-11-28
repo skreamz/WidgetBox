@@ -48,6 +48,7 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 - **Desktop:** an executable.
 - **Android:** a shared library `libmy_app.so`, linked with `-Wl,--no-undefined`, with SDL3 linked statically into it (the app has one `.so`).
 - **iOS:** an app bundle with an `Info.plist` generated from `platform/ios/Info.plist.in` (all orientations, `UILaunchScreen`, Metal required). It is unsigned for the simulator. For a device, configure with `-DWIDGETBOX_IOS_TEAM=<team id>`.
+- `ASSETS <dir>`: the files under `<dir>` are reachable by relative path through `wb::sdl3::readFile` and `App::loadTheme`. On the desktop they are copied next to the executable after each build (`readFile` tries the working directory first, then that directory). On iOS they are bundle resources keeping their relative paths. On Android they are APK assets, declared in Gradle, not CMake (see below). A missing `<dir>` is a configure error.
 - `BUNDLE_ID` must be valid both as an iOS bundle id and as an Android package (dot-separated parts, each a letter followed by letters and digits, no Java keywords). It defaults to `org.widgetbox.<name>`. See `cmake/WidgetBoxApp.cmake` for every rule.
 
 **Android (Gradle).** `platform/android` is the Gradle project for the in-tree apps. It uses the Android Gradle Plugin 9.4.1 and the pinned Gradle 9.8.1 wrapper.
@@ -62,7 +63,7 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 
 **Your own Android app.** On Android, WidgetBox must be added to your build as source (`add_subdirectory`, or FetchContent of the WidgetBox repository), not through `find_package`: the app's SDL C code must be built from the same fetched tree as SDL's Java glue, which only the source build can be pointed at. Then copy `platform/android` (including `app/src/main/java/org/widgetbox/app/WidgetBoxActivity.java`, the manifest and the resources) and edit `app/build.gradle`:
 
-1. `wbApps`: your target, application id and label, and the `wb.app` default.
+1. `wbApps`: your target, application id and label, and the `wb.app` default. For an app with `ASSETS`, add the same directory as `assets: '<dir>'` (relative to `repoRoot`, or absolute): Gradle merges assets before the native build runs, so CMake cannot feed it. The `wbApps` map is the source of truth on Android; CMake only records the directory in the target property `WB_APP_ASSETS`.
 2. `repoRoot`: the WidgetBox source tree (for example a submodule at `third_party/WidgetBox`), not `../..`. `fetchSdl` runs `<repoRoot>/tools/mobile/fetch_sdl.cmake`, which reads the SDL pin from `<repoRoot>/cmake/WidgetBoxSDL3Pin.cmake`; neither file exists in your repository.
 3. `externalNativeBuild.cmake.path`: your `CMakeLists.txt`, which adds WidgetBox as source and calls `wb_add_app`.
 4. The CMake arguments: keep `-DANDROID_STL=c++_static`, `-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON` and `-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=${sdlDir}`. Drop WidgetBox's own build options (`WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_MOBILE_SMOKE`, `WIDGETBOX_INSTALL`); they default to OFF when WidgetBox is not the top-level project.

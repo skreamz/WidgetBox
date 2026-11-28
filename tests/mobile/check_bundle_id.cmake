@@ -7,6 +7,11 @@ if(NOT MODULE)
 endif()
 include("${MODULE}")
 
+if(DEFINED CHILD_ASSETS)
+  _wb_app_check_assets(child_app "${CHILD_ASSETS}")
+  return()
+endif()
+
 if(DEFINED CHILD_ID)
   _wb_app_check_bundle_id(child "${CHILD_ID}")
   return()
@@ -83,6 +88,18 @@ if(NOT _wb_version STREQUAL "0.1.0")
   list(APPEND _wb_errors "default version with PROJECT_VERSION 0.1.0 is '${_wb_version}', expected '0.1.0'")
 endif()
 unset(PROJECT_VERSION)
+
+# ASSETS: an existing directory passes; a missing one is a configure error naming the target.
+_wb_app_check_assets(valid "${CMAKE_CURRENT_LIST_DIR}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -DMODULE=${MODULE}
+  "-DCHILD_ASSETS=${CMAKE_CURRENT_LIST_DIR}/no_such_assets_dir" -P "${CMAKE_CURRENT_LIST_FILE}"
+  RESULT_VARIABLE _wb_rc OUTPUT_VARIABLE _wb_out ERROR_VARIABLE _wb_out)
+string(REGEX REPLACE "[ \t\r\n]+" " " _wb_out "${_wb_out}")
+if(_wb_rc EQUAL 0)
+  list(APPEND _wb_errors "a missing ASSETS directory was accepted")
+elseif(NOT _wb_out MATCHES "wb_add_app\\(child_app\\): ASSETS '[^']*no_such_assets_dir' is not an existing directory")
+  list(APPEND _wb_errors "a missing ASSETS directory failed without the message:\n${_wb_out}")
+endif()
 
 if(_wb_errors)
   list(JOIN _wb_errors "\n  " _wb_text)

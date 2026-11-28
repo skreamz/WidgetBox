@@ -23,7 +23,7 @@
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
 #           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
-#           "WB_SMOKE ..." markers.
+#           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok").
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -471,6 +471,9 @@ adbx shell am start -n "$ACTIVITY" --es wb_args "--wb-smoke-continuous"
 
 # 1. Frames.
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+# 1-asset. The APK asset (wb_add_app ASSETS, the Gradle wbApps map) read by relative path.
+wait_for 'WB_SMOKE asset (ok|missing)' "$MARKER_TIMEOUT"
+logs | grep -qE 'WB_SMOKE asset ok bytes=[0-9]+' || { dump_app_log; die "the APK asset is missing"; }
 # 1a. The glow widget's halo, drawn again offscreen on the app's GPU device and read back (3c
 #     effects on the device). A failed probe logs "WB_SMOKE effect-glow fail ...".
 wait_for 'WB_SMOKE effect-glow (ok|fail)' "$MARKER_TIMEOUT"

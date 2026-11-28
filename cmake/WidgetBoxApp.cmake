@@ -113,9 +113,17 @@ function(_wb_app_default_version out)
   endif()
 endfunction()
 
+# An ASSETS directory must exist: a typo is a configure error naming the target, not an app that
+# silently ships without its files.
+function(_wb_app_check_assets target dir)
+  if(NOT IS_DIRECTORY "${dir}")
+    message(FATAL_ERROR "wb_add_app(${target}): ASSETS '${dir}' is not an existing directory")
+  endif()
+endfunction()
+
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
-  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION"
+  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS"
     "SOURCES")
   if(_wb_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "wb_add_app(${target}): unexpected arguments: ${_wb_UNPARSED_ARGUMENTS}")
@@ -134,14 +142,32 @@ function(wb_add_app target)
     _wb_app_default_version(_wb_VERSION)
   endif()
   _wb_app_short_version(_wb_short_version "${target}" "${_wb_VERSION}")
+  if(DEFINED _wb_ASSETS)
+    get_filename_component(_wb_ASSETS "${_wb_ASSETS}" ABSOLUTE)
+    _wb_app_check_assets("${target}" "${_wb_ASSETS}")
+    file(GLOB_RECURSE _wb_asset_files LIST_DIRECTORIES false RELATIVE "${_wb_ASSETS}"
+      CONFIGURE_DEPENDS "${_wb_ASSETS}/*")
+  endif()
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
   _wb_app_plist_template(_wb_plist)
 
   if(ANDROID)
     add_library(${target} SHARED ${_wb_SOURCES})
+    # Informational: Gradle merges assets before the native build runs, so the app's directory is
+    # declared in platform/android/app/build.gradle's wbApps map (see docs/mobile.md).
+    if(DEFINED _wb_ASSETS)
+      set_target_properties(${target} PROPERTIES WB_APP_ASSETS "${_wb_ASSETS}")
+    endif()
     target_link_options(${target} PRIVATE -Wl,--no-undefined)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_executable(${target} MACOSX_BUNDLE ${_wb_SOURCES})
+    # Each asset keeps its relative directory inside the bundle's Resources.
+    foreach(_wb_rel IN LISTS _wb_asset_files)
+      get_filename_component(_wb_rel_dir "${_wb_rel}" DIRECTORY)
+      set_source_files_properties("${_wb_ASSETS}/${_wb_rel}" PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources/${_wb_rel_dir}")
+      target_sources(${target} PRIVATE "${_wb_ASSETS}/${_wb_rel}")
+    endforeach()
     set_target_properties(${target} PROPERTIES
       MACOSX_BUNDLE_INFO_PLIST "${_wb_plist}"
       MACOSX_BUNDLE_GUI_IDENTIFIER "${_wb_BUNDLE_ID}"
@@ -161,6 +187,12 @@ function(wb_add_app target)
     endif()
   else()
     add_executable(${target} ${_wb_SOURCES})
+    # Next to the executable, where sdl3::readFile's base-path fallback looks.
+    if(DEFINED _wb_ASSETS)
+      add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_wb_ASSETS}" "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+    endif()
   endif()
 
   target_link_libraries(${target} PRIVATE widgetbox::sdl3)

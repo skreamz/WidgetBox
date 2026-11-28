@@ -16,7 +16,8 @@ def wbCmakeVersion = providers.gradleProperty('wb.cmakeVersion').getOrElse('4.4.
 
 def wbApps = [
     widgetbox_hello_world : [id: 'org.widgetbox.hello', name: 'WidgetBox Hello'],
-    widgetbox_mobile_smoke: [id: 'org.widgetbox.mobilesmoke', name: 'WidgetBox Smoke'],
+    widgetbox_mobile_smoke: [id: 'org.widgetbox.mobilesmoke', name: 'WidgetBox Smoke',
+                              assets: 'tests/mobile/assets'],
     widgetbox_vulkan_smoke: [id: 'org.widgetbox.vulkansmoke', name: 'WidgetBox Vulkan Smoke'],
 ]
 if (!wbApps.containsKey(wbApp)) {
@@ -84,6 +85,11 @@ android {
     sourceSets {
         main {
             java.srcDirs += "${sdlDir}/android-project/app/src/main/java"
+            // The app's wbApps `assets` directory (relative to repoRoot, or absolute), the Android side of
+            // wb_add_app's ASSETS: Gradle merges assets before the native build, so it is declared here.
+            if (wbApps[wbApp].assets) {
+                assets.srcDirs += repoRoot.toPath().resolve(wbApps[wbApp].assets).toFile()
+            }
         }
     }
 }

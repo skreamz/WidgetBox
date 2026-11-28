@@ -54,7 +54,32 @@ Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float 
   return {side(safe.x), side(safe.y), side(windowW - (safe.x + safe.w)), side(windowH - (safe.y + safe.h))};
 }
 
+namespace {
+
+std::optional<std::string> readFileAt(const std::string& path, std::size_t maxBytes);
+
+// A rooted path ("/x", "\\x") or one with a drive ("C:x"): never retried under the base path.
+[[maybe_unused]] bool isAbsolutePath(const std::string& p) {
+  return p[0] == '/' || p[0] == '\\' || (p.size() > 1 && p[1] == ':');
+}
+
+}  // namespace
+
 std::optional<std::string> readFile(const std::string& path, std::size_t maxBytes) {
+  auto out = readFileAt(path, maxBytes);
+#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS)
+  // A relative path that the working directory does not hold: next to the executable, where
+  // wb_add_app's ASSETS are copied.
+  if (!out && !path.empty() && !isAbsolutePath(path)) {
+    if (const char* base = SDL_GetBasePath()) out = readFileAt(std::string(base) + path, maxBytes);
+  }
+#endif
+  return out;
+}
+
+namespace {
+
+std::optional<std::string> readFileAt(const std::string& path, std::size_t maxBytes) {
   // Only regular files: a FIFO's open blocks until a writer comes, and a device such as
   // /dev/zero never ends. Checked before opening.
   SDL_PathInfo info{};
@@ -89,6 +114,8 @@ std::optional<std::string> readFile(const std::string& path, std::size_t maxByte
   SDL_CloseIO(io);
   return out;
 }
+
+}  // namespace
 
 Platform::Platform() : wake_(std::make_shared<WakeState>()) {
   wake_->type = SDL_RegisterEvents(1);

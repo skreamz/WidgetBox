@@ -223,6 +223,9 @@ wait_for 'WB_SMOKE dock-ready' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE textedit-ready' "$MARKER_TIMEOUT"
 # The one-line Lua TextEdit was painted with a keyword span from widgetbox::code's highlighter.
 wait_for 'WB_SMOKE code-ready' "$MARKER_TIMEOUT"
+# The bundled asset (wb_add_app ASSETS) was read by relative path.
+wait_for 'WB_SMOKE asset (ok|missing)' "$MARKER_TIMEOUT"
+grep -qE 'WB_SMOKE asset ok bytes=[0-9]+' "$LOG" || die "the bundled asset is missing"
 
 # Another app to the front: the app is backgrounded and suspended. From here on the launcher's
 # console is not required to stay attached.

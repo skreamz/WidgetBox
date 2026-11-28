@@ -1,6 +1,7 @@
 # The mobile smoke app: one app for the Android (Task 7) and iOS (Task 8) smoke scripts, which wait
 # for its "WB_SMOKE ..." log lines. On the desktop it runs headless as a ctest. Needs no doctest.
-wb_add_app(widgetbox_mobile_smoke SOURCES smoke_app.cpp _WB_INTERNAL_WARNINGS)
+wb_add_app(widgetbox_mobile_smoke SOURCES smoke_app.cpp ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/assets
+  _WB_INTERNAL_WARNINGS)
 # Its highlighted TextEdit uses widgetbox::code when it is built (WB_HAVE_CODE=1); without it the
 # app logs "code-ready" at once (0).
 if(TARGET widgetbox_code)
@@ -34,7 +35,10 @@ if(WIDGETBOX_BUILD_TESTS)
   if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_test(NAME mobile_smoke_desktop
       COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:widgetbox_mobile_smoke>
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/run_desktop_smoke.cmake)
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/run_desktop_smoke.cmake
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cwd)
+    # A fresh empty working directory: only the base-path fallback can find the app's asset.
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cwd)
     set_tests_properties(mobile_smoke_desktop PROPERTIES TIMEOUT 60 ${_wb_sdl3_tsan_env})
 
     # The whole Vulkan sequence (first frame, background, foreground, a swapped window size) on

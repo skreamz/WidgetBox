@@ -597,6 +597,12 @@ int runSmoke(const Flags& flags) {
     bool loggedTextEdit = false;
     // The same for the highlighted TextEdit, once it also holds its keyword span.
     std::optional<std::uint64_t> codeColouredAt;
+    // The app's own asset (wb_add_app ASSETS): read by relative path, found through the base path on
+    // the desktop, the APK on Android and the bundle on iOS.
+    if (const auto asset = wb::sdl3::readFile("smoke_asset.txt"))
+        WB_SMOKE_LOG("asset ok bytes=%zu", asset->size());
+    else
+        WB_SMOKE_LOG("asset missing");
     bool loggedCode = false;
     std::string lastGeometry, lastDock;
     bool loggedFamily = false, probedPrompt = false;

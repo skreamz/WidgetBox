@@ -41,6 +41,9 @@ Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float 
 // when SDL_GetIOSize does not know its size or it is larger than maxBytes, or when it is not a
 // regular file (SDL_GetPathInfo, checked before opening, so a FIFO never blocks; on Android and
 // iOS a path SDL_GetPathInfo does not know is still tried, as an asset or bundle resource).
+// On the desktop a relative path the working directory does not hold is tried again under
+// SDL_GetBasePath() (the executable's directory, where wb_add_app copies its ASSETS); absolute
+// paths, Android and iOS are unchanged.
 // App::loadTheme's default ThemeFileOptions::read, capped at ThemeFileOptions::maxFileBytes.
 std::optional<std::string> readFile(const std::string& path, std::size_t maxBytes = kDefaultMaxFileBytes);
 
