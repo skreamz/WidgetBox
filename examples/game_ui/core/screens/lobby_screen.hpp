@@ -18,6 +18,7 @@ class ServerListModel;
 // the LobbyModel's servers (name, map, mode, players, ping; the ping cells tinted by value),
 // Refresh, Join and Back. Join takes the current row, else the first one shown.
 class LobbyScreen : public wb::Panel {
+    // No typeName override: the type stays "Panel", so the theme's Panel.<tag> rules style it.
 public:
     explicit LobbyScreen(LobbyModel& lobby);
     ~LobbyScreen() override;
@@ -39,7 +40,6 @@ public:
 
     // Fires with the chosen server.
     wb::Signal<const ServerRow&> joined;
-    std::string_view typeName() const override { return "LobbyScreen"; }
 
 private:
     void applyFilter();

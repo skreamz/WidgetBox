@@ -8,6 +8,7 @@ namespace game {
 // Resume, Inventory, Settings and Quit to menu, centred on a full-screen panel that blurs the
 // scene behind it (the theme's Panel.pause). GameUi connects the buttons.
 class PauseMenu : public wb::Panel {
+    // No typeName override: the type stays "Panel", so the theme's Panel.<tag> rules style it.
 public:
     PauseMenu();
 
@@ -15,7 +16,6 @@ public:
     wb::Button& inventory() { return *inventory_; }
     wb::Button& settings() { return *settings_; }
     wb::Button& quitToMenu() { return *quit_; }
-    std::string_view typeName() const override { return "PauseMenu"; }
 
 private:
     wb::Button* resume_ = nullptr;

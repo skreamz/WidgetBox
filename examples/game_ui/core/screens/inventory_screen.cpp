@@ -238,7 +238,10 @@ InventoryScreen::InventoryScreen(Inventory& items, const GameTextures& textures)
     showDetail(0);
 }
 
-InventoryScreen::~InventoryScreen() = default;
+// A dissolve still running when the screen goes completes: the item was binned.
+InventoryScreen::~InventoryScreen() {
+    if (dissolving_ >= 0) items_.discard(std::exchange(dissolving_, -1));
+}
 
 wb::Widget& InventoryScreen::equipSlot(int i) { return *equip_[static_cast<std::size_t>(std::clamp(i, 0, Inventory::kEquipSlots - 1))]; }
 
@@ -292,15 +295,25 @@ bool InventoryScreen::discardHeld() {
         refreshSlot(slot);
         return true;
     }
+    // One dissolve at a time: a running one ends now (its item goes), so the stopped instance's
+    // late callback finds nothing to do.
+    finishDissolve();
     dissolving_ = slot;
     tile->setIconTag("dissolving");
     dissolve_ = ctx->animator().start(*icon, std::move(anim), {.onFinish = [this, slot](wb::AnimationEnd) {
-        dissolving_ = -1;
-        items_.discard(slot);
-        if (SlotTile* t = tileOf(slot)) t->setIconTag("");
-        refreshSlot(slot);
+        // A Stopped instance (another dissolve displaced it, or the screen is going) calls back
+        // in a later update: only the dissolve still pending for this slot may discard.
+        if (dissolving_ == slot) finishDissolve();
     }});
     return true;
+}
+
+void InventoryScreen::finishDissolve() {
+    if (dissolving_ < 0) return;
+    const int slot = std::exchange(dissolving_, -1);
+    items_.discard(slot);
+    if (SlotTile* t = tileOf(slot)) t->setIconTag("");
+    refreshSlot(slot);
 }
 
 void InventoryScreen::setHeld(int slot) {

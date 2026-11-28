@@ -355,3 +355,31 @@ TEST_CASE("settings apply the preset live and keep the ui scale") {
     CHECK(tabs.current() == std::optional<std::size_t>{0});
     CHECK_FALSE(f.ui.settingsScreen()->fullscreenAvailable());
 }
+
+TEST_CASE("the menu screens get their theme panels") {
+    Fixture f;
+    // The pause menu: Panel.pause's BackdropBlur.
+    f.toHud();
+    f.press(GamepadButton::Start);
+    REQUIRE(f.ui.pause());
+    CHECK(f.ui.pause()->typeName() == "Panel");
+    CHECK(f.ui.pause()->style().effects.backdrop.has_value());
+    // Settings (from the pause menu) and, back on the main menu, the lobby: Panel.panel's skin.
+    f.ui.openSettings();
+    f.run(0.5);
+    REQUIRE(f.ui.settingsScreen());
+    CHECK(f.ui.settingsScreen()->style().skin.has_value());
+    f.press(GamepadButton::B);
+    f.ui.quitToMenu();
+    f.run(0.6);
+    f.ui.openLobby();
+    f.run(0.5);
+    REQUIRE(f.ui.lobby());
+    CHECK(f.ui.lobby()->style().skin.has_value());
+    // The loading screen too.
+    f.press(GamepadButton::B);
+    f.ui.play();
+    f.step(1.0 / 60);
+    REQUIRE(f.ui.loading());
+    CHECK(f.ui.loading()->style().skin.has_value());
+}

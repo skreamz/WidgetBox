@@ -115,3 +115,28 @@ TEST_CASE("pause opens the inventory") {
     f.press(GamepadButton::B);
     CHECK(f.ui.top() == ScreenId::Pause);
 }
+
+TEST_CASE("two items binned back to back discard only those two") {
+    GameFixture f;
+    InventoryScreen& inv = openInventory(f);
+    REQUIRE(inv.itemAt(5) == 4);   // the key
+    REQUIRE(inv.itemAt(7) == 5);   // the scroll
+    REQUIRE(inv.itemAt(10) == 7);  // the coin
+    inv.activateSlot(5);
+    REQUIRE(inv.discardHeld());
+    f.step(1.0 / 60);  // the key's dissolve is running
+    inv.activateSlot(7);
+    REQUIRE(inv.discardHeld());  // ends the key's dissolve at once, starts the scroll's
+    CHECK(inv.itemAt(5) == Inventory::kEmpty);
+    f.step(1.0 / 60);  // the key's stopped instance calls back now: it must not touch the scroll
+    CHECK(inv.itemAt(7) == 5);
+    CHECK_FALSE(inv.move(10, 7));  // the scroll's slot is still dissolving
+    // The coin into the key's slot, just binned: it must survive the rest.
+    CHECK(inv.move(10, 5));
+    f.run(1.0);
+    CHECK(inv.itemAt(7) == Inventory::kEmpty);
+    CHECK(inv.itemAt(5) == 7);
+    int items = 0;
+    for (int s = 0; s < Inventory::kSlots; ++s) items += inv.itemAt(s) != Inventory::kEmpty ? 1 : 0;
+    CHECK(items == 9 - 2);
+}

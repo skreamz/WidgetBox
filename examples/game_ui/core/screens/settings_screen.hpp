@@ -21,6 +21,7 @@ struct UiSettings {
 // A TabView (Video, Audio, Controls; LB and RB switch). The scale preset and the UI scale apply
 // live through the Context, and a preset change keeps the slider's value.
 class SettingsScreen : public wb::Panel {
+    // No typeName override: the type stays "Panel", so the theme's Panel.<tag> rules style it.
 public:
     SettingsScreen(wb::Context& ctx, UiSettings& settings);
 
@@ -36,7 +37,6 @@ public:
     bool fullscreenAvailable() const { return fullscreenRow_->enabled(); }
 
     wb::Signal<bool> fullscreenChanged;
-    std::string_view typeName() const override { return "SettingsScreen"; }
 
 private:
     wb::TabView* tabs_ = nullptr;

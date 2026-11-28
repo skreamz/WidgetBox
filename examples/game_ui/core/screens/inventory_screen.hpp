@@ -72,6 +72,8 @@ public:
 private:
     friend class SlotTile;
     void setHeld(int slot);
+    // Ends the pending dissolve at once: its item is discarded.
+    void finishDissolve();
     void refreshSlot(int slot);
     void showDetail(int slot);
     SlotTile* tileOf(int slot) const;
