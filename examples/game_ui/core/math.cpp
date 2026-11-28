@@ -124,8 +124,8 @@ std::optional<wb::Projection> projectPoint(const Mat4& vp, wb::Vec3 p, wb::Size 
     return wb::Projection{{x, y}, cw <= 0, static_cast<float>(aw)};
 }
 
-wb::WorldProjector makeProjector(const Camera& cam, std::function<wb::Size()> viewport) {
-    return [&cam, viewport = std::move(viewport)](wb::Vec3 p) -> std::optional<wb::Projection> {
+wb::WorldProjector makeProjector(const Camera& cam, std::function<wb::Size()> viewportFn) {
+    return [&cam, viewport = std::move(viewportFn)](wb::Vec3 p) -> std::optional<wb::Projection> {
         const wb::Size vp = viewport();
         return projectPoint(cam.viewProj(vp), p, vp);
     };
