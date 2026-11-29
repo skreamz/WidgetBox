@@ -1,5 +1,5 @@
 #pragma once
-// Internal: a pointer's velocity from its recent samples (pan, swipe, pinch; ScrollArea's fling).
+// Internal: a pointer's velocity from its recent samples (pan, swipe, pinch, rotate; ScrollArea's fling).
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -20,6 +20,12 @@ struct VelocityTracker {
         samples_[(head_ + size_) % kCapacity] = {t, p};
         if (size_ < kCapacity) ++size_;
         else head_ = (head_ + 1) % kCapacity;
+    }
+    // As add, but a sample at the newest one's time replaces it: several pointers moving in one
+    // frame (a pinch's two fingers) give one sample, their latest.
+    void set(double t, Vec2 p) {
+        if (size_ > 0 && at(size_ - 1).t == t) samples_[(head_ + size_ - 1) % kCapacity] = {t, p};
+        else add(t, p);
     }
     Vec2 velocity(double now) const {
         std::size_t first = size_;

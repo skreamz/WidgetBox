@@ -81,6 +81,8 @@ private:
     void removeMember(GestureRecognizer& r);
     void leave(GestureRecognizer& r);
     void join(GestureRecognizer& r, const PointerEvent& e, Widget& target, bool& joined);
+    // Rule 6: every ScrollArea from r's widget up to the root forgets r's pointers.
+    static void forgetInScrollAreas(const GestureRecognizer& r);
     bool reaches(const GestureRecognizer& r, const PointerEvent& e, const Widget& target,
                  const Widget* consumer) const;
     // Offers a Move or Up of a tracked pointer to its live recognisers, in order.

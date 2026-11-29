@@ -59,11 +59,17 @@ struct VelocityTracker;
 //    link is the app's to make.
 // 5. Tap and double tap fail at the Down when the hit target is a focusable, enabled widget
 //    strictly inside their widget: a Button in a tappable card clicks and the card does not
-//    tap. Long press, pan and swipe do not yield: a long press on a card wins over a button in
-//    it.
+//    tap. Long press, pan, swipe, pinch and rotate do not yield: a long press on a card wins
+//    over a button in it.
 // 6. A pointer joining a Possible recogniser that already has maxPointers() pointers fails it
 //    (a second finger cancels a one-finger gesture). A begun recogniser at its maximum ignores
-//    extra pointers: they are neither tracked nor routed to it.
+//    extra pointers: they are neither tracked nor routed to it. A pointer that gives a Possible
+//    recogniser with minPointers() >= 2 enough pointers makes every ScrollArea from its widget
+//    up to the root forget them: two fingers on a pinchable widget never scroll it or its
+//    ancestors. A PanRecognizer and a PinchRecognizer or RotateRecognizer attached to the same
+//    widget are linked with recognizeWith, whichever was added first: a second finger landing
+//    during a begun one-finger pan starts the pinch, and the pan goes on. Across widgets, and
+//    for a ScrollArea's own pan, the link is the app's to make.
 // 7. A widget's capturePointer of a tracked pointer (a ScrollArea's pan, whether the capture
 //    moves to it from a descendant or it re-captures its own press), and a drag starting from
 //    it, claim the pointer: every recogniser tracking it fails (a begun one is Cancelled). A
@@ -326,6 +332,79 @@ private:
     std::unique_ptr<detail::VelocityTracker> tracker_;
     SwipeGesture result_{};
     bool horizontal_ = true, vertical_ = true;
+};
+
+// Two fingers spreading or closing. Began when the fingers' distance (the span) differs from
+// span0, the span when the second finger landed, by more than settings().touchSlop; Changed per
+// Move; Ended when either finger lifts; Cancelled on a Cancel. scale = span / span0, continuous
+// from 1 (the slop is not subtracted); focus is the fingers' centroid. A third finger fails a
+// Possible pinch and is ignored by a begun one (rule 6). Two pointers exactly. A PanRecognizer on
+// the same widget is linked with it (rule 6).
+struct PinchGesture {
+    GestureState state;
+    Vec2 focus;      // the centroid now, widget frame
+    float scale;     // span / span0
+    float velocity;  // scale per second
+};
+class PinchRecognizer final : public GestureRecognizer {
+public:
+    PinchRecognizer();
+    ~PinchRecognizer() override;
+    Signal<const PinchGesture&> pinched;
+
+protected:
+    void pointerDown(const Pointer& p) override;
+    void pointerMoved(const Pointer& p) override;
+    void pointerUp(const Pointer& p) override;
+    void sequenceReset() override;
+    int minPointers() const override { return 2; }
+    int maxPointers() const override { return 2; }
+    void notify(GestureState s) override;
+
+private:
+    void sample();
+
+    std::unique_ptr<detail::VelocityTracker> tracker_;
+    float span0_ = 0;  // 0 until the second finger lands (or while the fingers coincide)
+    Vec2 focus_{};
+    float scale_ = 1, velocity_ = 0;
+};
+
+// Two fingers turning. radians is the turn of the vector from the first finger to the second
+// since the second finger landed (atan2, unwrapped across +-pi), clockwise positive on screen
+// (y down). Began when |radians| passes kSlopRadians; Changed per Move; Ended when either finger
+// lifts; Cancelled on a Cancel. focus is the fingers' centroid. Two pointers exactly, as the
+// pinch. A PanRecognizer on the same widget is linked with it (rule 6).
+struct RotateGesture {
+    GestureState state;
+    Vec2 focus;      // the centroid now, widget frame
+    float radians;   // clockwise positive
+    float velocity;  // radians per second
+};
+class RotateRecognizer final : public GestureRecognizer {
+public:
+    static constexpr float kSlopRadians = 0.1f;
+    RotateRecognizer();
+    ~RotateRecognizer() override;
+    Signal<const RotateGesture&> rotated;
+
+protected:
+    void pointerDown(const Pointer& p) override;
+    void pointerMoved(const Pointer& p) override;
+    void pointerUp(const Pointer& p) override;
+    void sequenceReset() override;
+    int minPointers() const override { return 2; }
+    int maxPointers() const override { return 2; }
+    void notify(GestureState s) override;
+
+private:
+    void sample();
+
+    std::unique_ptr<detail::VelocityTracker> tracker_;
+    bool measuring_ = false;  // the angle is known (two fingers apart)
+    float last_ = 0;          // the raw atan2 at the last sample
+    Vec2 focus_{};
+    float radians_ = 0, velocity_ = 0;
 };
 
 }  // namespace wb

@@ -19,6 +19,9 @@ namespace wb {
 
 class Context;
 enum class TimerId : std::uint64_t;
+namespace detail {
+class GestureArena;
+}
 
 // When a ScrollArea is a keyboard-focusable viewport.
 enum class KeyboardScroll { Auto, Always, Never };
@@ -210,6 +213,8 @@ protected:
     bool userScroll(Vec2 v);
 
 private:
+    // The gesture arena: rule 6's forgetTouch (gesture.hpp) and the built-in pan's turn.
+    friend class detail::GestureArena;
     struct Bar {
         Rect track, thumb;
         float range = 0;  // content - viewport

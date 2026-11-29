@@ -1,10 +1,12 @@
 // Gesture recognisers (gesture.hpp): the base class, tap, long press, double tap, pan, swipe,
-// and Widget's storage.
+// pinch, rotate, and Widget's storage.
 #include "widgetbox/gesture.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <numbers>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -25,6 +27,11 @@ float distance(Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
 bool listed(const std::vector<GestureRecognizer*>& v, const GestureRecognizer* r) {
     return std::find(v.begin(), v.end(), r) != v.end();
+}
+
+bool isPan(const GestureRecognizer* g) { return dynamic_cast<const PanRecognizer*>(g) != nullptr; }
+bool isTwoFinger(const GestureRecognizer* g) {
+    return dynamic_cast<const PinchRecognizer*>(g) || dynamic_cast<const RotateRecognizer*>(g);
 }
 
 }  // namespace
@@ -398,6 +405,124 @@ void SwipeRecognizer::notify(GestureState s) {
     if (s == GestureState::Ended) swiped.emit(result_);
 }
 
+// ---- PinchRecognizer ----
+
+PinchRecognizer::PinchRecognizer() : tracker_(std::make_unique<detail::VelocityTracker>()) {}
+PinchRecognizer::~PinchRecognizer() = default;
+
+void PinchRecognizer::sample() {
+    const std::span<const Pointer> ps = pointers();
+    focus_ = centroid();
+    const float span = distance(ps[0].pos, ps[1].pos);
+    // Fingers that landed on one point measure from where they first part.
+    if (!(span0_ > 0)) span0_ = span;
+    scale_ = span0_ > 0 ? span / span0_ : 1.f;
+    tracker_->set(now(), Vec2{scale_, 0});
+    velocity_ = tracker_->velocity(now()).x;
+}
+
+void PinchRecognizer::pointerDown(const Pointer&) {
+    // pointerCount() > 2 never reaches here: rule 6 fails a Possible pinch and a begun one
+    // ignores the pointer.
+    if (pointerCount() != 2) return;
+    const std::span<const Pointer> ps = pointers();
+    span0_ = distance(ps[0].pos, ps[1].pos);
+    tracker_->reset();
+    sample();
+}
+
+void PinchRecognizer::pointerMoved(const Pointer&) {
+    if (pointerCount() != 2) return;
+    sample();
+    if (state() != GestureState::Possible) {
+        change();
+        return;
+    }
+    const std::span<const Pointer> ps = pointers();
+    if (std::abs(distance(ps[0].pos, ps[1].pos) - span0_) > settings().touchSlop) begin();
+}
+
+void PinchRecognizer::pointerUp(const Pointer&) {
+    if (state() == GestureState::Possible) {
+        fail();
+        return;
+    }
+    if (pointerCount() == 2) sample();
+    end();
+}
+
+void PinchRecognizer::sequenceReset() {
+    tracker_->reset();
+    span0_ = 0;
+    focus_ = Vec2{};
+    scale_ = 1;
+    velocity_ = 0;
+}
+
+void PinchRecognizer::notify(GestureState s) { pinched.emit(PinchGesture{s, focus_, scale_, velocity_}); }
+
+// ---- RotateRecognizer ----
+
+RotateRecognizer::RotateRecognizer() : tracker_(std::make_unique<detail::VelocityTracker>()) {}
+RotateRecognizer::~RotateRecognizer() = default;
+
+void RotateRecognizer::sample() {
+    const std::span<const Pointer> ps = pointers();
+    focus_ = centroid();
+    const Vec2 d = ps[1].pos - ps[0].pos;
+    // Coincident fingers have no angle: the turn holds until they part.
+    if (d.x != 0 || d.y != 0) {
+        const float raw = std::atan2(d.y, d.x);  // y down: clockwise on screen increases it
+        if (measuring_) {
+            float step = raw - last_;
+            constexpr float pi = std::numbers::pi_v<float>;
+            if (step > pi) step -= 2 * pi;
+            else if (step < -pi) step += 2 * pi;
+            radians_ += step;
+        }
+        measuring_ = true;
+        last_ = raw;
+    }
+    tracker_->set(now(), Vec2{radians_, 0});
+    velocity_ = tracker_->velocity(now()).x;
+}
+
+void RotateRecognizer::pointerDown(const Pointer&) {
+    if (pointerCount() != 2) return;
+    measuring_ = false;
+    radians_ = 0;
+    tracker_->reset();
+    sample();
+}
+
+void RotateRecognizer::pointerMoved(const Pointer&) {
+    if (pointerCount() != 2) return;
+    sample();
+    if (state() != GestureState::Possible) {
+        change();
+        return;
+    }
+    if (std::abs(radians_) > kSlopRadians) begin();
+}
+
+void RotateRecognizer::pointerUp(const Pointer&) {
+    if (state() == GestureState::Possible) {
+        fail();
+        return;
+    }
+    if (pointerCount() == 2) sample();
+    end();
+}
+
+void RotateRecognizer::sequenceReset() {
+    tracker_->reset();
+    measuring_ = false;
+    last_ = radians_ = velocity_ = 0;
+    focus_ = Vec2{};
+}
+
+void RotateRecognizer::notify(GestureState s) { rotated.emit(RotateGesture{s, focus_, radians_, velocity_}); }
+
 // ---- Widget's recognisers ----
 
 GestureRecognizer& Widget::addGesture(std::unique_ptr<GestureRecognizer> r) {
@@ -415,6 +540,9 @@ GestureRecognizer& Widget::addGesture(std::unique_ptr<GestureRecognizer> r) {
         } else if (dynamic_cast<DoubleTapRecognizer*>(&ref)) {
             if (auto* t2 = dynamic_cast<TapRecognizer*>(u.get())) t2->requireToFail(ref);
         }
+        // Rule 6: a pan and a pinch or a rotate on one widget are linked, whichever comes first.
+        if ((isPan(&ref) && isTwoFinger(u.get())) || (isTwoFinger(&ref) && isPan(u.get())))
+            ref.recognizeWith(*u);
     }
     return ref;
 }

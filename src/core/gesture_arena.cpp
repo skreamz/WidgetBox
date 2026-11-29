@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "tree_detail.hpp"
+#include "widgetbox/scroll_area.hpp"
 
 namespace wb::detail {
 
@@ -218,7 +219,19 @@ void GestureArena::join(GestureRecognizer& r, const PointerEvent& e, Widget& tar
             return;
         }
     }
+    // Rule 6: a multi-finger recogniser with enough fingers makes every ScrollArea from its
+    // widget up to the root forget them, so they never scroll it.
+    if (const int least = std::clamp(r.minPointers(), 1, kMaxGesturePointers); least >= 2 && r.count_ >= least)
+        forgetInScrollAreas(r);
     r.pointerDown(p);
+}
+
+void GestureArena::forgetInScrollAreas(const GestureRecognizer& r) {
+    for (Widget* w = r.widget_; w; w = w->parent()) {
+        auto* area = dynamic_cast<ScrollArea*>(w);
+        if (!area) continue;
+        for (const GestureRecognizer::Pointer& q : r.pointers()) area->forgetTouch(q.type, q.id);
+    }
 }
 
 GestureArena::Fed GestureArena::pointerEvent(const PointerEvent& e) {
