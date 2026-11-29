@@ -534,7 +534,7 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             if (!(d > kLongPressSlop)) return true;
             press_->decided = true;
             const double held = (context() ? context()->time() : 0.0) - press_->time;
-            if (!(held >= kLongPressSeconds)) {
+            if (!(held >= (context() ? context()->gestureSettings().longPressSeconds : kLongPressSeconds))) {
                 press_->swiped = true;
                 press_->scroll0 = scroll_;
                 scroll_ = scroll_ + (press_->start.x - p.pos.x);

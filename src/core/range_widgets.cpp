@@ -101,6 +101,14 @@ void Slider::setFromPoint(Vec2 pos) {
     userSet(min_ + t * (max_ - min_));
 }
 
+// A touch drag of a stepped slider ticks Selection each time it lands on another step.
+void Slider::setFromPointTick(const PointerEvent& p) {
+    const float before = value_;
+    setFromPoint(p.pos);
+    if (p.type == PointerType::Touch && step_ > 0 && value_ != before)
+        if (Context* c = context()) c->haptic(HapticFeedback::Selection);
+}
+
 Size Slider::measure(Size) {
     const Insets pad = style().padding;
     const Size content = vertical() ? Size{kSliderBreadth, kSliderLength} : Size{kSliderLength, kSliderBreadth};
@@ -124,13 +132,13 @@ bool Slider::handleEvent(const Event& e) {
             dragging_ = true;
             dragType_ = p->type;
             dragId_ = p->pointerId;
-            setFromPoint(p->pos);
+            setFromPointTick(*p);
             return true;
         case PointerAction::Move:
             if (!dragging_) return false;
             if (dragType_ != p->type || dragId_ != p->pointerId) return false;
             if (!holdsCapture(*p)) { dragging_ = false; return false; }
-            setFromPoint(p->pos);
+            setFromPointTick(*p);
             return true;
         case PointerAction::Up:
         case PointerAction::Cancel:

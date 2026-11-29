@@ -1374,7 +1374,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             if (dist > kLongPressSlop) {
                 const TouchDrag td = *std::exchange(touchDrag_, std::nullopt);
                 const Context* c = context();
-                if (dragEnabled_ && c && c->time() - td.time >= kLongPressSeconds && touch_ &&
+                if (dragEnabled_ && c && c->time() - td.time >= c->gestureSettings().longPressSeconds && touch_ &&
                     touch_->id == p.pointerId && touch_->index < count_ && captureWithin(p)) {
                     const std::size_t index = touch_->index;
                     const std::uint64_t gen = gen_;

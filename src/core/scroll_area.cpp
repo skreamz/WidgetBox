@@ -484,8 +484,9 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             // A Move that bubbled here: start panning once it leaves the slop along an axis
             // that can scroll.
             const Vec2 d = p.pos - track->start;
-            const bool alongX = horizontal_ && content_.w > bounds().w && std::abs(d.x) > kTouchSlop;
-            const bool alongY = vertical_ && content_.h > bounds().h && std::abs(d.y) > kTouchSlop;
+            const float slop = context() ? context()->gestureSettings().touchSlop : kTouchSlop;
+            const bool alongX = horizontal_ && content_.w > bounds().w && std::abs(d.x) > slop;
+            const bool alongY = vertical_ && content_.h > bounds().h && std::abs(d.y) > slop;
             if (!alongX && !alongY) return false;
             if (!capturePointer(p)) return false;
             panning_ = true;

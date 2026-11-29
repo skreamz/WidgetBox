@@ -23,6 +23,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scale_preset.hpp"
 #include "widgetbox/signal.hpp"
@@ -636,6 +637,17 @@ public:
     void setDoubleClickInterval(double seconds) {
         if (seconds >= 0) doubleClickInterval_ = seconds;  // false for NaN
     }
+    // Gesture tuning (gesture_settings.hpp). The defaults equal the Layer 3 constants. setPlatform
+    // copies PlatformBackend::gestureDefaults() in while setGestureSettings has never been called:
+    // code always wins. Sanitised: a non-finite or non-positive longPressSeconds, and a non-finite
+    // or negative doubleTapSeconds, touchSlop or doubleTapSlop, take the default value.
+    const GestureSettings& gestureSettings() const { return gestureSettings_; }
+    void setGestureSettings(GestureSettings s);
+    // Haptic feedback. Not owned; null clears. haptic does nothing without a backend or with
+    // GestureSettings::haptics off, and swallows a throw from the backend.
+    void setHaptics(HapticsBackend* h) { haptics_ = h; }
+    HapticsBackend* haptics() const { return haptics_; }
+    void haptic(HapticFeedback f);
     // Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
     // dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     // Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
@@ -1139,6 +1151,9 @@ private:
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
     double doubleClickInterval_ = 0.5;
+    GestureSettings gestureSettings_{};
+    bool gestureSettingsSet_ = false;
+    HapticsBackend* haptics_ = nullptr;
     struct QueuedEvent {
         WindowId window;
         std::variant<Event, GamepadDeviceEvent> event;

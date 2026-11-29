@@ -330,6 +330,8 @@ private:
     void userSet(float v);
     // Sets the value from a window point: its x when horizontal, its y when vertical.
     void setFromPoint(Vec2 pos);
+    // setFromPoint for a pointer event; a touch drag of a stepped slider ticks Selection per new step.
+    void setFromPointTick(const PointerEvent& p);
     float keyStep() const;
     bool vertical() const { return orientation_ == Orientation::Vertical; }
 

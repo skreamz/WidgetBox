@@ -13,7 +13,9 @@
 #include "animation_detail.hpp"
 #include "fnv.hpp"
 #include "overlay.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/scroll_area.hpp"
 
 namespace wb {
 
@@ -399,6 +401,30 @@ void Context::setWakeHook(std::function<void()> hook) {
         wakeHook_.swap(next);
     }
     // The old hook (now in next) is released here, outside the lock.
+}
+
+// The settings' defaults are the Layer 3 constants the touch paths used before the settings existed.
+static_assert(GestureSettings{}.longPressSeconds == kLongPressSeconds);
+static_assert(GestureSettings{}.touchSlop == ScrollArea::kTouchSlop);
+static_assert(GestureSettings{}.doubleTapSlop == Window::kDoubleClickTouchSlop);
+
+void Context::setGestureSettings(GestureSettings s) {
+    constexpr GestureSettings d{};
+    if (!(std::isfinite(s.longPressSeconds) && s.longPressSeconds > 0)) s.longPressSeconds = d.longPressSeconds;
+    if (!(std::isfinite(s.doubleTapSeconds) && s.doubleTapSeconds >= 0)) s.doubleTapSeconds = d.doubleTapSeconds;
+    if (!(std::isfinite(s.touchSlop) && s.touchSlop >= 0)) s.touchSlop = d.touchSlop;
+    if (!(std::isfinite(s.doubleTapSlop) && s.doubleTapSlop >= 0)) s.doubleTapSlop = d.doubleTapSlop;
+    gestureSettings_ = s;
+    gestureSettingsSet_ = true;
+}
+
+void Context::haptic(HapticFeedback f) {
+    if (!haptics_ || !gestureSettings_.haptics) return;
+    try {
+        haptics_->perform(f);
+    } catch (...) {
+        // Feedback is optional.
+    }
 }
 
 TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {

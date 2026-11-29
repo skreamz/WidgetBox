@@ -10,6 +10,7 @@
 
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/gesture_settings.hpp"
 
 namespace wb {
 
@@ -129,6 +130,15 @@ public:
 // OS services. Never owned by the Context. setWindowRect and setWindowTitle may be called with
 // ids this platform did not create (for example a floating window, or one created before a
 // platform swap); ignore unknown ids.
+// Haptic feedback, set with Context::setHaptics (a separate interface so a host that brings its own
+// PlatformBackend can still attach one). Devices without haptics do nothing. A throw from
+// perform is swallowed by Context::haptic.
+class HapticsBackend {
+public:
+    virtual ~HapticsBackend() = default;
+    virtual void perform(HapticFeedback f) = 0;
+};
+
 class PlatformBackend {
 public:
     // NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW (the diagonal
@@ -207,6 +217,10 @@ public:
     // Each display's usable bounds (without task bars and menu bars) in the global desktop
     // space. The default returns none.
     virtual std::vector<Rect> displays() { return {}; }
+    // The platform's gesture defaults (long press, slop, double tap, overscroll). Context::setPlatform
+    // copies them into Context::gestureSettings unless code has set its own. The default answers
+    // nothing, so custom backends keep the Context's settings.
+    virtual std::optional<GestureSettings> gestureDefaults() const { return std::nullopt; }
 };
 
 }  // namespace wb

@@ -360,7 +360,7 @@ bool Context::dragPressMoved(Window& w, const PointerEvent& e) {
     if (!std::isfinite(dist)) return false;
     if (e.type == PointerType::Touch) {
         if (!(dist > kLongPressSlop)) return false;
-        if (time_ - p->time < kLongPressSeconds) {  // a quick swipe: left to the widgets (a pan)
+        if (time_ - p->time < gestureSettings_.longPressSeconds) {  // a quick swipe: left to the widgets (a pan)
             dragPress_.reset();
             return false;
         }
@@ -410,6 +410,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     cap->primary = false;
     w.refreshPressed(*old);
     drag_ = s;
+    if (e.type == PointerType::Touch) haptic(HapticFeedback::Medium);
     // The platform keeps reporting the pointer to the origin outside it (released at the end).
     if (platform_ && e.type != PointerType::Touch && capabilitiesOf(*platform_).pointerCapture) {
         try {

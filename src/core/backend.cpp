@@ -52,6 +52,20 @@ void Context::setPlatform(PlatformBackend* p) {
         }
     }
     platform_ = p;
+    // The platform's gesture defaults, until code sets its own (a platform without any, or one that
+    // throws, leaves the settings as they are).
+    if (p && !gestureSettingsSet_) {
+        std::optional<GestureSettings> g;
+        try {
+            g = p->gestureDefaults();
+        } catch (...) {
+            // Unsupported.
+        }
+        if (g) {
+            setGestureSettings(*g);
+            gestureSettingsSet_ = false;
+        }
+    }
     // The new platform has no caret rectangle yet: the next update() sends it.
     for (Window* w : windowPtrs_) w->sentArea_.reset();
     // Re-home every detached window as createWindow would have under p, with its kind (no

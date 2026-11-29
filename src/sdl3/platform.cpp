@@ -12,6 +12,10 @@
 
 #include "platform_math.hpp"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace wb::sdl3 {
 
 namespace {
@@ -424,6 +428,19 @@ bool positionsKnown() {
 bool onScreen(SDL_Window* w) { return (SDL_GetWindowFlags(w) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0; }
 
 }  // namespace
+
+std::optional<GestureSettings> Platform::gestureDefaults() const {
+#if defined(__ANDROID__)
+  return GestureSettings{.longPressSeconds = 0.4, .doubleTapSeconds = 0.3, .touchSlop = 8, .doubleTapSlop = 100,
+                         .overscroll = Overscroll::Stretch, .haptics = true};
+#elif defined(__APPLE__) && TARGET_OS_IOS
+  return GestureSettings{.longPressSeconds = 0.5, .doubleTapSeconds = 0.35, .touchSlop = 10, .doubleTapSlop = 32,
+                         .overscroll = Overscroll::Bounce, .haptics = true};
+#else
+  return GestureSettings{.longPressSeconds = 0.5, .doubleTapSeconds = 0.5, .touchSlop = 8, .doubleTapSlop = 16,
+                         .overscroll = Overscroll::Bounce, .haptics = true};
+#endif
+}
 
 PlatformCapabilities Platform::capabilities() const {
   if (!supportsMultipleWindows()) return {};  // phones

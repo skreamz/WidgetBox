@@ -301,7 +301,7 @@ bool TableHeader::handleEvent(const Event& e) {
                     const float d = std::hypot(p->pos.x - pr.start.x, p->pos.y - pr.start.y);
                     if (!(d > kLongPressSlop)) return true;
                     const double held = (context() ? context()->time() : 0.0) - pr.time;
-                    if (held >= kLongPressSeconds) {
+                    if (held >= (context() ? context()->gestureSettings().longPressSeconds : kLongPressSeconds)) {
                         pr.dragging = true;
                     } else {
                         pr.swiped = true;
