@@ -28,16 +28,18 @@ A discrete recogniser (tap, double tap, swipe) goes Possible to Ended or Failed.
 **Positions are in the frame `handleEvent` receives.** For an untransformed widget that is window-relative layout units, not relative to the widget's top-left. Under render transforms (rotation, scale) the position is mapped through `Widget::mapFromWindow`, as `handleEvent` positions are. A tap on a card at (100, 50) with the card placed at (40, 30) reports `pos` `{100, 50}`. Subtract `widget->bounds()` yourself for a local point.
 
 **Details worth knowing.**
-- `PanGesture::translation` is the centroid's travel since the Down, 1:1 (the slop is not subtracted), and stays continuous when a finger joins or leaves. `velocity` uses ScrollArea's fling formula. It is set on every state.
+- `PanGesture::translation` is the centroid's travel since the Down, 1:1 (the slop is not subtracted), and stays continuous when a finger joins or leaves; `Ended`'s includes the Up's position. `velocity` uses ScrollArea's fling formula. It is set on every state.
 - `PinchGesture::scale` is cumulative from 1 since the pinch began (span now over span when the second finger landed), not a per-notification factor. Zoom by `scale / lastScale`, and reset `lastScale` at Began:
 
   ```cpp
-  float last = 1;
-  map.addGesture<wb::PinchRecognizer>().pinched.connect([&](const wb::PinchGesture& g) {
-      if (g.state == wb::GestureState::Began) last = 1;
+  // map is a MapView, the app's own widget type (zoomBy is its own). The recogniser lives as
+  // long as map, so the handler may hold map by reference; the last scale is held by value.
+  auto last = std::make_shared<float>(1.f);
+  map.addGesture<wb::PinchRecognizer>().pinched.connect([&map, last](const wb::PinchGesture& g) {
+      if (g.state == wb::GestureState::Began) *last = 1;
       if (g.state == wb::GestureState::Cancelled || !(g.scale > 0)) return;
-      map.zoomBy(g.scale / last);
-      last = g.scale;
+      map.zoomBy(g.scale / *last);
+      *last = g.scale;
   });
   ```
 - `RotateGesture::radians` is clockwise-positive on screen (y down).
@@ -61,13 +63,14 @@ Each window has one arena, created at the first Down that reaches a recogniser. 
    - A pointer that gives a Possible recogniser with `minPointers() >= 2` enough pointers makes every `ScrollArea` from its widget up to the root forget those pointers. *Example:* a pinch in a scroll view: two fingers on the pinchable widget never scroll it or its ancestors. Only recognisers with `minPointers() >= 2` do this: a second finger on a plain one-finger recogniser fails it, but a `ScrollArea` still pans its own finger past its slop, exactly as before.
    - A `PanRecognizer` and a `PinchRecognizer` (or `RotateRecognizer`) on the same widget are linked with `recognizeWith` automatically, whichever was added first: a second finger landing during a begun pan starts the pinch and the pan goes on, as in a map app. Across widgets, and for a `ScrollArea`'s own pan, the link is yours to make.
 7. **The built-ins.**
-   - A `ScrollArea` whose touch pan would start at this Move (`panWouldStart`) takes its turn at its depth: recognisers outside it are not offered that Move, and its capture claims the pointer, which fails every recogniser tracking it. So an inner pan beats its ScrollArea, a ScrollArea beats an outer pan along its axis, and an outer pan along an axis the ScrollArea cannot scroll beats it (a horizontal pager over vertical lists).
+   - A `ScrollArea` whose touch pan would start at this Move takes its turn at its depth: recognisers outside it are not offered that Move, and its capture claims the pointer, which fails every recogniser tracking it. So an inner pan beats its ScrollArea, a ScrollArea beats an outer pan along its axis, and an outer pan along an axis the ScrollArea cannot scroll beats it (a horizontal pager over vertical lists).
    - A **capture move** (a widget's `capturePointer` of a tracked pointer, including a capturer re-capturing its own press) or a **drag start** claims the pointer the same way. A capture during the Down's own dispatch claims nothing: the recognisers join after it.
    - A Down on a flinging ScrollArea hits the ScrollArea itself, so only recognisers on it and above join: the tap that stops a fling clicks nothing, for child recognisers too.
-   - A drag source's long press takes its turn through `Context::dragPressWouldStart`. A long press whose widget strictly contains the source of a pending drag press (a drag source, or a drag-enabled item view's row drag) fails at its deadline: the inner drag wins. A long press on the source itself, or inside it, wins and drops the press.
+   - A drag source whose press would start its drag at this Move, and a drag-enabled item view whose touch row drag would start at it (a finger held for the long-press delay, then moved past the slop), take their turn the same way. *Example:* a drag-enabled list inside a horizontal pager keeps its row drag sideways; a quick sideways drag still pages. A turn can pass with no action when the built-in then declines the Move: the recognisers lose that one Move's timing, not its travel, which is measured from the Down.
+   - A long press whose widget strictly contains the source of a pending drag press (a drag source, or a drag-enabled item view's row drag) fails at its deadline: the inner drag wins. A long press on the source itself, or inside it, wins and drops the press.
    - `VirtualStick` and `TouchButton` consume their Down, so no recogniser above sees that finger; `TouchControls`' empty space passes the pointer through. *Example (game UI):* the stick and the look camera work at once with two fingers.
    - A `WorldScreen`'s window has its own arena; its injected pointers are ordinary events.
-8. **Stopping.** A platform Cancel, a Down for a pointer id that is still tracked, and `Context::suspend()` notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled, moved to another window, removed or left outside a new modal stops its recognisers silently, and a pointer they had won is ignored until its Up.
+8. **Stopping.** A platform Cancel, a Down for a pointer id that is still tracked, and `Context::suspend()` notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled, moved to another window, removed or left outside a new modal stops its recognisers silently, and a pointer they had won is ignored until its Up. When that widget is a finger's hit target, the recognisers tracking the finger on its ancestors stop too. `suspend()` also forgets every pointer, won ones included (a platform may never deliver their Up), so nothing stays tracked across a background trip.
 
 ## 3. Waiting: `requireToFail`
 

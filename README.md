@@ -625,12 +625,14 @@ wb_add_app(my_game SOURCES main.cpp ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/assets)
 Recognisers for tap, long press, double tap, pan, swipe, pinch and rotate attach to any widget and compete under fixed rules: the innermost wins, a control keeps its click, a scroll view beats an outer pan along its axis, and a pinch never scrolls. The [gestures guide](docs/guides/gestures.md) has the rules, the platform defaults (`GestureSettings`, from `PlatformBackend::gestureDefaults()`), a haptics hook and how to test with an injected clock.
 
 ```cpp
-float last = 1;  // PinchGesture::scale is cumulative from 1 since the pinch began
-map.addGesture<wb::PinchRecognizer>().pinched.connect([&](const wb::PinchGesture& g) {
-    if (g.state == wb::GestureState::Began) last = 1;
+// map is a MapView, the app's own widget type. PinchGesture::scale is cumulative from 1 since
+// the pinch began; the last scale is held by value (the recogniser lives as long as map).
+auto last = std::make_shared<float>(1.f);
+map.addGesture<wb::PinchRecognizer>().pinched.connect([&map, last](const wb::PinchGesture& g) {
+    if (g.state == wb::GestureState::Began) *last = 1;
     if (g.state == wb::GestureState::Cancelled || !(g.scale > 0)) return;
-    map.zoomBy(g.scale / last);
-    last = g.scale;
+    map.zoomBy(g.scale / *last);
+    *last = g.scale;
 });
 ```
 
