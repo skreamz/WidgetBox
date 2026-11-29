@@ -102,16 +102,24 @@ public:
 protected:
     int minPointers() const override { return 2; }
     int maxPointers() const override { return 2; }
+    void pointerMoved(const Pointer& p) override {
+        const wb::Vec2 d = p.pos - p.start;
+        const float slop = settings().touchSlop;
+        if (d.x * d.x + d.y * d.y > slop * slop) fail();
+    }
+    // The lifting pointer is still in pointers() here, so the first Up of two fingers sees 2.
     void pointerUp(const Pointer&) override {
-        if (pointerCount() == 1 && state() == wb::GestureState::Possible && now() - pointers()[0].downTime < 0.3)
+        if (state() != wb::GestureState::Possible) return;
+        if (pointerCount() == 2 && now() - std::min(pointers()[0].downTime, pointers()[1].downTime) < 0.3)
             recognize();
-        else fail();
+        else
+            fail();
     }
     void notify(wb::GestureState s) override { if (s == wb::GestureState::Ended) tapped.emit(); }
 };
 ```
 
-- `pointerDown`, `pointerMoved` and `pointerUp` see a `Pointer{id, type, start, pos, downTime}` that is in `pointers()` during the call.
+- `pointerDown`, `pointerMoved` and `pointerUp` see a `Pointer{id, type, start, pos, downTime}` that is in `pointers()` during the call, including in `pointerUp`: `pointerCount()` still counts the lifting finger, so the first Up of two fingers sees 2.
 - `recognize()` (discrete) and `begin()` (continuous) win, or wait if a `requireToFail` recogniser is Possible. Then `change()`, `end()` and `fail()` (a begun recogniser is Cancelled instead).
 - `setDeadline(seconds)` and `clearDeadline()` use `Context::addTimer`; `deadlinePassed()` runs when due. `settings()` and `now()` read the Context's settings and clock.
 - `sequenceReset()` clears per-sequence state when the recogniser returns to Possible. `yieldsToControls()` opts into rule 5.
