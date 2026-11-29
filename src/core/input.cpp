@@ -13,6 +13,7 @@
 #include "tree_detail.hpp"
 #include "dock_detail.hpp"
 #include "gamepad_state.hpp"
+#include "gesture_arena.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -424,6 +425,8 @@ bool Window::moveCapture(Widget& to, const PointerEvent& e) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
         detail::handleInFrame(*old, cancel);  // the old capturer only: no bubbling
+        // A capture taken from another widget claims the pointer: its recognisers fail.
+        if (gestureArena_ && !gestureMuted_) gestureArena_->claimed(key.id, key.type);
     }
     return true;
 }
@@ -488,6 +491,8 @@ void Window::dropCapturesIn(Widget& w, bool silent) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    // Its recognisers stop silently (no user code).
+    if (gestureArena_) gestureArena_->dropIn(w, silent);
     // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
     // A tooltip source going away hides the tooltip and cancels its timer.
     if (silent && within(tooltip_, w)) tooltip_ = nullptr;
@@ -648,6 +653,29 @@ int Window::countClick(const PointerEvent& e) {
     return count;
 }
 
+void Window::gestureDown(const PointerEvent& e, Widget& target, Widget* consumer) {
+    // Without a recogniser on the path, one null read per widget and no arena.
+    bool any = gestureArena_ && gestureArena_->tracking();
+    for (const Widget* w = &target; w && !any; w = w->parent_) {
+        any = w->gestures_ != nullptr && !w->gestures().empty();
+        if (w == consumer) break;
+    }
+    if (!any) return;
+    if (!gestureArena_) gestureArena_ = std::make_unique<detail::GestureArena>(*this);
+    gestureArena_->pointerDown(e, target, consumer);
+}
+
+void Window::cancelForGesture(PointerKey k, Vec2 pos) {
+    if (findCapture(k) == captures_.end()) return;
+    struct Mute {
+        bool& muted;
+        bool was;
+        explicit Mute(bool& m) : muted(m), was(std::exchange(m, true)) {}
+        ~Mute() { muted = was; }
+    } mute{gestureMuted_};
+    routePointer(PointerEvent{PointerAction::Cancel, k.type, pos, 0, k.id});
+}
+
 void Window::routePointer(const PointerEvent& in) {
     PointerEvent e = in;
     if (e.action == PointerAction::Down) e.clicks = countClick(e);
@@ -680,6 +708,20 @@ void Window::routePointer(const PointerEvent& in) {
     if (ctx_->dragOwns(*this, e)) {
         ctx_->dragPointer(*this, e);
         return;
+    }
+    // Gestures (gesture.hpp): a Down for a pointer still tracked cancels its stale sequence; a
+    // Move, Up or Cancel of a tracked pointer is offered to its recognisers before dispatch.
+    if (gestureArena_ && !gestureMuted_) {
+        if (e.action == PointerAction::Down) {
+            if (e.button == 0 && gestureArena_->tracks(e.type, e.pointerId)) {
+                PointerEvent stale = e;
+                stale.action = PointerAction::Cancel;
+                gestureArena_->pointerEvent(stale);
+            }
+        } else if (e.action != PointerAction::Leave) {
+            if (gestureArena_->pointerEvent(e) == detail::GestureArena::Fed::Taken) return;
+        }
+        cap = findCapture(key);  // recognisers' handlers may have changed the captures
     }
     // A capturer whose chain became singular (a scale of 0) can no longer be reached: it loses
     // the capture at its pointer's next event, which it never sees (captureDropped, as for a
@@ -757,6 +799,7 @@ void Window::routePointer(const PointerEvent& in) {
             if ((*it)->isOpen()) topBefore = *it;
         const std::uint64_t generationBefore = topBefore ? topBefore->openGeneration_ : 0;
         Widget* const consumer = dispatchConsumer(target, e);
+        if (e.button == 0 && !gestureMuted_) gestureDown(e, *target, consumer);
         // A press that may start a drag (a drag source's): judged at its Moves.
         if (e.button == 0) {
             cap = findCapture(key);

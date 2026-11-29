@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "gesture_arena.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -264,6 +265,12 @@ void Context::render() {
 
 void Context::suspend() {
     discardPreparedFrame();
+    {
+        // Tracked gestures stop (a begun recogniser's Cancelled handler is user code).
+        DispatchGuard guard(*this);
+        for (Window* w : windowPtrs_)
+            if (w->gestureArena_) w->gestureArena_->cancelAll();
+    }
     if (suspended_) return;
     suspended_ = true;
     firstSuspendedTexture_ = nextTexture_;

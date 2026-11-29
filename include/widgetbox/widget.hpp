@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "widgetbox/effects.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/gesture.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/transform.hpp"
@@ -49,6 +51,10 @@ struct WidgetVisualDeleter {
 struct FocusNav;
 struct FocusNavDeleter {
     void operator()(FocusNav* n) const noexcept;
+};
+struct GestureList;
+struct GestureListDeleter {
+    void operator()(GestureList* l) const noexcept;
 };
 // A style part of a widget: 0 is the widget itself, i + 1 is styleParts()[i].
 using PartSlot = std::uint8_t;
@@ -247,6 +253,25 @@ public:
     // removed as if the exit had finished and the error comes out of the next Context::update().
     // Transition::Immediate never plays the exit.
     void remove(Transition mode = Transition::Animated);
+
+    // Gesture recognisers (gesture.hpp), in attach order: the order they are offered a pointer
+    // within this widget. addGesture<R>(args...) creates an R owned by this widget; the
+    // unique_ptr overload takes one (std::invalid_argument for null). removeGesture ignores a
+    // recogniser that is not this widget's; it stops it silently at once and destroys it when the
+    // outermost dispatch ends (at once outside one). A widget without recognisers stores one null
+    // pointer for them.
+    template <class R, class... A>
+    R& addGesture(A&&... args) {
+        static_assert(std::is_base_of_v<GestureRecognizer, R>, "R must derive from wb::GestureRecognizer");
+        auto r = std::make_unique<R>(std::forward<A>(args)...);
+        R& ref = *r;
+        addGesture(std::unique_ptr<GestureRecognizer>(std::move(r)));
+        return ref;
+    }
+    GestureRecognizer& addGesture(std::unique_ptr<GestureRecognizer> r);
+    void removeGesture(GestureRecognizer& r);
+    // Empty without any.
+    std::span<const std::unique_ptr<GestureRecognizer>> gestures() const;
 
     Widget* parent() const { return parent_; }
     std::span<const std::unique_ptr<Widget>> children() const { return children_; }
@@ -939,6 +964,8 @@ private:
     std::unique_ptr<detail::WidgetVisual, detail::WidgetVisualDeleter> visual_;
     // Focus neighbours, the focus group and its memory (allocated on first use; focus_nav.cpp).
     std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
+    // The gesture recognisers (allocated on first use; gesture.cpp).
+    std::unique_ptr<detail::GestureList, detail::GestureListDeleter> gestures_;
     // The focus groups that remember this widget (an intrusive list through their FocusNavs, so
     // remembering allocates nothing): ~Widget clears each one's memory (focus_nav.cpp).
     detail::FocusNav* rememberedBy_ = nullptr;

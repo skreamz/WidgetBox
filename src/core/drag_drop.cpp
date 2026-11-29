@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "animation_detail.hpp"
+#include "gesture_arena.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
@@ -422,6 +423,11 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     w.hideTooltip();
     if (!w.hoverOwner_ || *w.hoverOwner_ == key) w.setHover(nullptr, key);
     dragShowPreview(*s);
+    // The drag claims the pointer: its recognisers fail (a begun one is Cancelled).
+    if (w.gestureArena_ && !w.gestureMuted_) {
+        w.gestureArena_->claimed(e.pointerId, e.type);
+        if (drag_ != s) return true;
+    }
     if (old != caller) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;

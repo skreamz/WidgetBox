@@ -65,6 +65,8 @@ struct TestAccess {
     static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
     // Whether the widget's focus neighbours, group and memory block has been allocated.
     static bool hasFocusNav(const Widget& w) { return w.focusNav_ != nullptr; }
+    // Whether the window has created its gesture arena (the first Down reaching a recogniser).
+    static bool hasGestureArena(const Window& w) { return w.gestureArena_ != nullptr; }
     // Context::removalPending (private).
     static bool removalPending(const Context& c, const Widget& w) { return c.removalPending(w); }
     static Rect childClipRect(const Widget& w) { return w.childClipRect(); }

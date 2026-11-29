@@ -44,6 +44,7 @@ struct DockHitTest;
 class GamepadState;
 class TouchHeld;
 struct TouchHook;
+class GestureArena;
 }
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
@@ -230,6 +231,8 @@ private:
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
     friend class WorldScreen;           // enterFocus shows the focus ring
+    friend class detail::GestureArena;  // the muted Cancel, hit targets and the modal region
+    friend struct TestAccess;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
     // Three steps: the overlay's children (every popup), the root, then the overlay itself.
@@ -531,6 +534,18 @@ private:
     std::vector<LastDown> lastDowns_;
     // Nesting depth of routePointer (Widget::capturePointer works only inside it).
     int pointerRouting_ = 0;
+    // The gesture arena (gesture.hpp), created at the first Down whose path holds a recogniser.
+    std::unique_ptr<detail::GestureArena> gestureArena_;
+    // While the arena's own Cancel of a won pointer runs (cancelForGesture): the arena hooks in
+    // routePointer, moveCapture and beginDrag stay out of it.
+    bool gestureMuted_ = false;
+    // Runs routePointer's Cancel branch for k at pos (window layout units) with the arena muted:
+    // the capturer and its ancestors get PointerAction::Cancel, the drag press is forgotten. A
+    // recogniser that won k calls it (gesture arbitration rule 2). Nothing without a capture.
+    void cancelForGesture(PointerKey k, Vec2 pos);
+    // After a button-0 Down's dispatch (routePointer): the arena joins the recognisers from
+    // target up to consumer (the root when null), when any of them has one or the arena is busy.
+    void gestureDown(const PointerEvent& e, Widget& target, Widget* consumer);
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
     // The candidate list navigation reuses (navigateSpatial, navigateTab, focusFirstIn), so a held
@@ -912,7 +927,9 @@ public:
     void prepareFrame();
     bool framePrepared() const { return framePrepared_; }
 
-    // suspend(): no renderer calls; texture changes update the registry only.
+    // suspend(): no renderer calls; texture changes update the registry only. Every window's
+    // tracked gestures stop (gesture.hpp rule 8: a begun recogniser's Cancelled runs, inside a
+    // dispatch scope) and their deadlines go, also when already suspended.
     // deviceLost(): the renderer's textures are gone (no renderer calls until resume()).
     // resume(): requests a redraw and brings the renderer up to date. After deviceLost() (or
     // when the renderer was attached while suspended) it re-creates every registry texture;
@@ -1118,6 +1135,9 @@ private:
     // Releases every listed control (a family switch away from Touch). User code.
     void releaseTouch();
     std::vector<Widget*> pendingWidgets_;
+    // Recognisers removed (Widget::removeGesture) inside a dispatch: destroyed by flushDeferred.
+    // ~Widget (forget) destroys its own ones first.
+    std::vector<std::unique_ptr<GestureRecognizer>> retiredGestures_;
     std::vector<Window*> pendingWindows_;
     std::vector<std::unique_ptr<Window>> windows_;
     std::vector<Window*> windowPtrs_;

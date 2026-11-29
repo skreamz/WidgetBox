@@ -25,6 +25,7 @@ namespace wb {
 
 // Runs no user code: all teardown (and the destroyed signal) happens in teardown().
 Widget::~Widget() {
+    gestures_.reset();  // first: each recogniser leaves its arena and cancels its deadline
     detail::FocusNav::forgetRemembered(*this);  // no focus group keeps a dangling memory
     if (auto* c = context()) c->forget(*this);
 }

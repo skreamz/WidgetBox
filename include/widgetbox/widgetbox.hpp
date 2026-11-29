@@ -22,6 +22,7 @@
 #include "widgetbox/file_system.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/gesture.hpp"
 #include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/grid_view.hpp"
 #include "widgetbox/hud.hpp"

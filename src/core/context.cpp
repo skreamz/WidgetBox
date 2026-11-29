@@ -12,6 +12,7 @@
 
 #include "animation_detail.hpp"
 #include "fnv.hpp"
+#include "gesture_arena.hpp"
 #include "overlay.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/popup.hpp"
@@ -676,6 +677,7 @@ void Context::deferRemove(Widget& w) {
 // dangling pointer.
 void Context::forget(Widget& w) {
     if (w.pendingRemoval_) std::erase(pendingWidgets_, &w);
+    std::erase_if(retiredGestures_, [&](const std::unique_ptr<GestureRecognizer>& r) { return r->widget() == &w; });
     dragForget(w);
     animator_.core().widgetGone(w);
     if (w.window_) w.window_->onSubtreeUnavailable(w, true);
@@ -694,8 +696,12 @@ void Context::flushDeferred() {
     flushing_ = true;
     // Destroyed callbacks may remove more widgets (immediately, as depth is 0) or
     // destroy windows, so loop until both lists are empty.
-    while (!pendingWidgets_.empty() || !pendingWindows_.empty()) {
-        if (!pendingWidgets_.empty()) {
+    while (!pendingWidgets_.empty() || !pendingWindows_.empty() || !retiredGestures_.empty()) {
+        if (!retiredGestures_.empty()) {
+            // Removed recognisers: their destructors run no user code.
+            std::vector<std::unique_ptr<GestureRecognizer>> retired;
+            retired.swap(retiredGestures_);
+        } else if (!pendingWidgets_.empty()) {
             Widget* w = pendingWidgets_.front();
             pendingWidgets_.erase(pendingWidgets_.begin());
             // Cleared also on a widget already dying in an ancestor's teardown, whose own
