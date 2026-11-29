@@ -525,6 +525,7 @@ private:
         Vec2 pos;
         int button;
         int count;
+        bool released = false;  // touch: the finger has been released (Up or Cancel)
     };
     std::vector<LastDown> lastDowns_;
     // Nesting depth of routePointer (Widget::capturePointer works only inside it).

@@ -618,7 +618,8 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fro
 }
 
 int Window::countClick(const PointerEvent& e) {
-    // Touch ids are per finger (each tap is a new id), so all touch Downs share one record.
+    // Touch ids are per finger (each tap is a new id), so all touch Downs share one record; a
+    // touch Down continues it only once its finger is released and no other finger is down.
     const PointerKey key{e.type, e.type == PointerType::Touch ? 0 : e.pointerId};
     const double now = ctx_->time();
     const double interval = ctx_->doubleClickInterval();
@@ -634,7 +635,12 @@ int Window::countClick(const PointerEvent& e) {
     } else if (it != lastDowns_.end() && it->button == e.button) {
         const float slop = e.type == PointerType::Touch ? kDoubleClickTouchSlop : kDoubleClickSlop;
         const Vec2 d = e.pos - it->pos;
-        if (d.x * d.x + d.y * d.y <= slop * slop) count = it->count + 1;
+        const bool touchBusy =
+            e.type == PointerType::Touch &&
+            (!it->released || std::any_of(captures_.begin(), captures_.end(), [](const PointerCapture& c) {
+                return c.pointer.type == PointerType::Touch;
+            }));
+        if (!touchBusy && d.x * d.x + d.y * d.y <= slop * slop) count = it->count + 1;
     }
     const LastDown rec{key, now, e.pos, e.button, count};
     if (it != lastDowns_.end()) *it = rec;
@@ -652,6 +658,10 @@ void Window::routePointer(const PointerEvent& in) {
     } routing{pointerRouting_};
     const bool touch = e.type == PointerType::Touch;
     const PointerKey key{e.type, e.pointerId};
+    if (touch && (e.action == PointerAction::Up || e.action == PointerAction::Cancel)) {
+        for (LastDown& d : lastDowns_)
+            if (d.key.type == PointerType::Touch) d.released = true;
+    }
     auto cap = findCapture(key);
     // The mouse or pen position that hover refresh re-hit-tests after a layout change.
     if (!touch && (e.action == PointerAction::Down || e.action == PointerAction::Move ||

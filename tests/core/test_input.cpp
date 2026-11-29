@@ -1062,6 +1062,70 @@ TEST_CASE("after the interval the count restarts") {
     CHECK(p.clicks == std::vector{1, 2});
 }
 
+namespace {
+void touchEv(wb::Context& c, wb::Window& w, wb::PointerAction a, std::uint64_t id, wb::Vec2 p) {
+    c.queueEvent(w.id(), wb::PointerEvent{a, wb::PointerType::Touch, p, 0, id});
+}
+}  // namespace
+
+TEST_CASE("two fingers landing together are not a double tap") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    touchEv(ctx, w, wb::PointerAction::Down, 1, {10, 10});
+    touchEv(ctx, w, wb::PointerAction::Down, 2, {14, 10});
+    ctx.update(0);
+    CHECK(p.clicks == std::vector{1, 1});
+}
+
+TEST_CASE("a tap then a tap by a new finger id is a double tap") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    touchEv(ctx, w, wb::PointerAction::Down, 1, {10, 10});
+    ctx.update(0);
+    touchEv(ctx, w, wb::PointerAction::Up, 1, {10, 10});
+    ctx.update(0.1);
+    touchEv(ctx, w, wb::PointerAction::Down, 2, {14, 10});
+    ctx.update(0);
+    CHECK(p.clicks == std::vector{1, 2});
+}
+
+TEST_CASE("a second finger during a held double tap counts 1") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    touchEv(ctx, w, wb::PointerAction::Down, 1, {10, 10});
+    ctx.update(0);
+    touchEv(ctx, w, wb::PointerAction::Up, 1, {10, 10});
+    ctx.update(0.1);
+    touchEv(ctx, w, wb::PointerAction::Down, 2, {12, 10});
+    ctx.update(0);
+    touchEv(ctx, w, wb::PointerAction::Down, 3, {14, 10});
+    ctx.update(0);
+    CHECK(p.clicks == std::vector{1, 2, 1});
+}
+
+TEST_CASE("a reused finger id still double taps") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    tap(ctx, w, 0, {10, 10}, 0, wb::PointerType::Touch, 0, 0);
+    tap(ctx, w, 0.1, {10, 10}, 0, wb::PointerType::Touch, 0, 0);
+    CHECK(p.clicks == std::vector{1, 2});
+}
+
+TEST_CASE("mouse double clicks are unchanged") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
+    auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
+    ctx.update(0);
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, {10, 10}, 0, 0});
+    ctx.update(0);
+    ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, {12, 10}, 0, 0});
+    ctx.update(0.1);
+    CHECK(p.clicks == std::vector{1, 2});
+}
+
 TEST_CASE("a zero double-click interval turns counting off") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& p = place(w.root().add<wb::Canvas>().add<ClickProbe>(), 0, 0, 100, 100);
