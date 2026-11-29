@@ -87,6 +87,8 @@
 #include <widgetbox/color.hpp>
 #include <widgetbox/color_picker.hpp>
 #include <widgetbox/dock.hpp>
+#include <widgetbox/gesture.hpp>
+#include <widgetbox/gesture_settings.hpp>
 #include <widgetbox/effects.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/list_view.hpp>
@@ -425,8 +427,35 @@ unsigned long long totalIndices(const wb::DrawList& dl) {
     return n;
 }
 
+// Logs what the app performs: "haptic=<selection|light|medium|heavy>".
+class LogHaptics final : public wb::HapticsBackend {
+public:
+    void perform(wb::HapticFeedback f) override {
+        const char* name = "heavy";
+        switch (f) {
+            case wb::HapticFeedback::Selection: name = "selection"; break;
+            case wb::HapticFeedback::Light: name = "light"; break;
+            case wb::HapticFeedback::Medium: name = "medium"; break;
+            case wb::HapticFeedback::Heavy: name = "heavy"; break;
+        }
+        WB_SMOKE_LOG("haptic=%s", name);
+    }
+};
+
+const char* overscrollName(wb::Overscroll o) {
+    switch (o) {
+        case wb::Overscroll::Platform: return "platform";
+        case wb::Overscroll::Off: return "off";
+        case wb::Overscroll::Bounce: return "bounce";
+        case wb::Overscroll::Stretch: return "stretch";
+    }
+    return "unknown";
+}
+
 int runSmoke(const Flags& flags) {
     wb::App app{"WidgetBox smoke", {480, 800}};
+    LogHaptics logHaptics;
+    app.context().setHaptics(&logHaptics);
 
     auto& page = app.window().root().add<wb::Column>();
     page.setSpacing(8).setPadding(wb::Insets::all(16));
@@ -546,6 +575,10 @@ int runSmoke(const Flags& flags) {
     auto& tap = page.add<wb::Button>("Tap");
     tap.layout().stretch = 2;
     tap.onClick([] { WB_SMOKE_LOG("tap"); });
+    // A held Tap button: "long-press" at Began (its haptic follows), and no click after it.
+    tap.addGesture<wb::LongPressRecognizer>().longPressed.connect([](const wb::LongPressGesture& g) {
+        if (g.state == wb::GestureState::Began) WB_SMOKE_LOG("long-press");
+    });
     // A 10 000-row list the scripts swipe: "list-scrolled" once its offset passes one row.
     std::vector<std::string> rows;
     rows.reserve(10000);
@@ -648,6 +681,10 @@ int runSmoke(const Flags& flags) {
         if (frames >= 1 && !loggedFamily) {
             loggedFamily = true;
             WB_SMOKE_LOG("input-family=%s", familyName(app.context().inputFamily()));
+            const wb::GestureSettings& gs = app.context().gestureSettings();
+            WB_SMOKE_LOG("gesture-defaults long-press=%.2f double-tap=%.2f slop=%.0f overscroll=%s haptics=%d",
+                         gs.longPressSeconds, gs.doubleTapSeconds, static_cast<double>(gs.touchSlop),
+                         overscrollName(gs.overscroll), gs.haptics ? 1 : 0);
         }
         if (loggedFamily && stickStage == 0 && frames >= 4 && !probeStick.bounds().empty()) {
             const wb::Rect sb = probeStick.bounds();

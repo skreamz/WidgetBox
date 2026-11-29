@@ -28,6 +28,7 @@ foreach(_wb_marker IN ITEMS
     "WB_SMOKE frames=1"
     "WB_SMOKE skin-mark skipped \\(headless, drawn\\)"
     "WB_SMOKE input-family=keyboard-mouse"
+    "WB_SMOKE gesture-defaults long-press=0\\.50 double-tap=0\\.50 slop=8 overscroll=bounce haptics=1"
     "WB_SMOKE touch-stick ok value=0\\.[0-9][0-9],0\\.00"
     "WB_SMOKE prompt ok"
     "WB_SMOKE hud ok anchor=[0-9]+,[0-9]+ transients=1"

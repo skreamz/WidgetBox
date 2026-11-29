@@ -767,6 +767,9 @@ grep -qE 'WB_SMOKE skin-mark ok' <<<"$line" || { dump_app_log; die "the skin pro
 #     ButtonPrompt's glyph is in the draw data ("prompt ok"). A failed probe logs "... fail ...".
 wait_for 'WB_SMOKE input-family=' "$MARKER_TIMEOUT"
 logs | grep -qE 'WB_SMOKE input-family=touch' || { dump_app_log; die "the input family is not touch"; }
+# 1c'. The platform's gesture defaults (Android: long press 0.40 s, double tap 0.30 s, slop 8,
+#      stretch overscroll, haptics on), logged with the family.
+wait_for 'WB_SMOKE gesture-defaults long-press=0\.40 double-tap=0\.30 slop=8 overscroll=stretch haptics=1$' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE touch-stick (ok|fail)' "$MARKER_TIMEOUT"
 line=$(logs | grep -E 'WB_SMOKE touch-stick (ok|fail)' | tail -n 1)
 grep -qE 'WB_SMOKE touch-stick ok value=[-0-9.]+,[-0-9.]+' <<<"$line" || { dump_app_log; die "the touch stick probe failed: $line"; }
@@ -797,9 +800,21 @@ say "display ${W}x${H} px"
 adbx shell input tap $((W / 2)) $((H * 35 / 100))
 wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 
+# 2'. Hold the button for 1 s (a motionevent DOWN and UP at the tap's point; API 33 has it): the
+#     LongPressRecognizer logs "long-press" and its Medium haptic "haptic=medium", and the held
+#     press is cancelled, so no new "tap" follows (checked after the swipe below).
+taps=$(count 'WB_SMOKE tap$')
+adbx shell input motionevent DOWN $((W / 2)) $((H * 35 / 100))
+sleep 1
+adbx shell input motionevent UP $((W / 2)) $((H * 35 / 100))
+wait_for 'WB_SMOKE long-press$' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE haptic=medium$' "$MARKER_TIMEOUT"
+
 # 2a. Swipe up over the list (between the button and the probe): it scrolls past one row.
 adbx shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 45 / 100)) 300
 wait_for 'WB_SMOKE list-scrolled' "$MARKER_TIMEOUT"
+# The long press's UP was handled long before this swipe finished: it made no click.
+(($(count 'WB_SMOKE tap$') == taps)) || die "the long press was followed by a tap"
 
 # 2b. Dock: long-press tab B and drag it into the right side zone of its stack, at the physical
 #     pixel points the app logs ("dock-ready <tabX> <tabY> <dropX> <dropY>", the newest line); the
