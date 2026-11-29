@@ -620,6 +620,24 @@ Layer 3g puts Layers 3a to 3f together in `widgetbox_game_ui` (`examples/game_ui
 wb_add_app(my_game SOURCES main.cpp ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/assets)
 ```
 
+### Layer 4a: gestures
+
+Recognisers for tap, long press, double tap, pan, swipe, pinch and rotate attach to any widget and compete under fixed rules: the innermost wins, a control keeps its click, a scroll view beats an outer pan along its axis, and a pinch never scrolls. The [gestures guide](docs/guides/gestures.md) has the rules, the platform defaults (`GestureSettings`, from `PlatformBackend::gestureDefaults()`), a haptics hook and how to test with an injected clock.
+
+```cpp
+float last = 1;  // PinchGesture::scale is cumulative from 1 since the pinch began
+map.addGesture<wb::PinchRecognizer>().pinched.connect([&](const wb::PinchGesture& g) {
+    if (g.state == wb::GestureState::Began) last = 1;
+    if (g.state == wb::GestureState::Cancelled || !(g.scale > 0)) return;
+    map.zoomBy(g.scale / last);
+    last = g.scale;
+});
+```
+
+- **Overscroll**: a `ScrollArea` bounces (iOS) or stretches (Android) past its content's end under a touch pan or a fling, per platform and per theme (`overscroll: platform | none | bounce | stretch`). The mouse wheel never does.
+- Positions in recogniser signals are in the frame `handleEvent` receives (window-relative layout units for an untransformed widget).
+- Touch double taps are counted per finger, and the game UI example has a look-and-zoom camera built on a pan and a pinch.
+
 ### Layer 3 at a glance
 
 - [Animation](docs/guides/animation.md) (3a): render transforms, tweens, animations as data and triggers in theme files.

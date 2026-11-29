@@ -1,0 +1,164 @@
+# Gestures
+
+Layer 4a adds gesture recognisers, the rules that decide who gets a touch when several things want it, platform gesture defaults, overscroll for scroll views and a haptics hook. Everything is opt-in: a widget with no recogniser routes, lays out and paints exactly as before, with the three differences in section 6 and section 7 (touch settings and overscroll on a `wb::App`).
+
+Include `<widgetbox/gesture.hpp>` (the recognisers; `<widgetbox/widgets.hpp>` has it) and `<widgetbox/gesture_settings.hpp>` (the settings types).
+
+## 1. Attaching recognisers
+
+```cpp
+auto& tap = card.addGesture<wb::TapRecognizer>();
+tap.tapped.connect([](const wb::TapGesture& g) { /* g.pos */ });
+```
+
+`Widget::addGesture<R>()` constructs a recogniser, owns it and returns it. It lives exactly as long as the widget, or until `Widget::removeGesture`. A recogniser removed from its own signal is destroyed after the dispatch. Each has a `setEnabled`, and `setAcceptsMouse(true)` lets the mouse (button 0) reach it; by default only touch and pen do.
+
+| Class | Signal and payload | Recognised when |
+|---|---|---|
+| `TapRecognizer` | `tapped(TapGesture{pos})` | the pointer goes up within `touchSlop` of its Down |
+| `LongPressRecognizer` | `longPressed(LongPressGesture{state, pos})` | held `longPressSeconds` within `touchSlop`: Began, then Changed per Move, Ended at the Up. `setHaptic` (default Medium) |
+| `DoubleTapRecognizer` | `doubleTapped(TapGesture{pos})` | a second Down within `doubleTapSeconds` of the first Up and `doubleTapSlop` of the first Down, no touch past `touchSlop`; Ended at the second Up |
+| `PanRecognizer` | `panned(PanGesture{state, pos, translation, velocity, pointers})` | the centroid moves past `touchSlop` along an allowed axis. `setDirections(h, v)`, `setPointers(min, max)` |
+| `SwipeRecognizer` | `swiped(SwipeGesture{direction, pos, velocity})` | a fast flick: at least `kMinSpeed` (500 units/s) and `kMinDistance` (30) along its dominant axis |
+| `PinchRecognizer` | `pinched(PinchGesture{state, focus, scale, velocity})` | two fingers whose span changes past `touchSlop` |
+| `RotateRecognizer` | `rotated(RotateGesture{state, focus, radians, velocity})` | two fingers turning past `kSlopRadians` (0.1) |
+
+A discrete recogniser (tap, double tap, swipe) goes Possible to Ended or Failed. A continuous one (long press, pan, pinch, rotate) goes Possible, Began, Changed (many times), then Ended or Cancelled. Failing, and losing to another recogniser, is silent. A recogniser goes back to Possible when its last pointer ends.
+
+**Positions are in the frame `handleEvent` receives.** For an untransformed widget that is window-relative layout units, not relative to the widget's top-left. Under render transforms (rotation, scale) the position is mapped through `Widget::mapFromWindow`, as `handleEvent` positions are. A tap on a card at (100, 50) with the card placed at (40, 30) reports `pos` `{100, 50}`. Subtract `widget->bounds()` yourself for a local point.
+
+**Details worth knowing.**
+- `PanGesture::translation` is the centroid's travel since the Down, 1:1 (the slop is not subtracted), and stays continuous when a finger joins or leaves. `velocity` uses ScrollArea's fling formula. It is set on every state.
+- `PinchGesture::scale` is cumulative from 1 since the pinch began (span now over span when the second finger landed), not a per-notification factor. Zoom by `scale / lastScale`, and reset `lastScale` at Began:
+
+  ```cpp
+  float last = 1;
+  map.addGesture<wb::PinchRecognizer>().pinched.connect([&](const wb::PinchGesture& g) {
+      if (g.state == wb::GestureState::Began) last = 1;
+      if (g.state == wb::GestureState::Cancelled || !(g.scale > 0)) return;
+      map.zoomBy(g.scale / last);
+      last = g.scale;
+  });
+  ```
+- `RotateGesture::radians` is clockwise-positive on screen (y down).
+- Up to `kMaxGesturePointers` (5) pointers are tracked per recogniser.
+
+## 2. Who wins: the arbitration rules
+
+Each window has one arena, created at the first Down that reaches a recogniser. Eight rules decide every conflict. Each has an example.
+
+1. **Order.** A Down is dispatched to widgets first, then the recognisers join. A Move, Up or Cancel of a tracked pointer is offered to its recognisers before it is dispatched, innermost first (path order from the hit target up, attach order within a widget). The built-ins (rule 7) take their place in that order.
+   *Example:* a `PanRecognizer` on a map inside a page with its own pan: the map's sees each Move first.
+2. **Winning.** A recogniser wins its pointers when it begins (continuous) or recognises (discrete). Every other recogniser tracking any of those pointers fails, unless the two are linked with `recognizeWith`. Widgets holding a won pointer (the capturer, bubbling widgets, a drag press, ScrollArea tracks) get one Cancel, so a button pressed under a long press does not click. From then on the pointer's events go to the winners only, until its Up or Cancel.
+   *Example:* a long press on a card that holds a pressed `Button` cancels the button's press.
+3. **Waiting.** `a.requireToFail(b)`: when `a` would win while `b` is still Possible, `a` waits. It wins when `b` fails and fails when `b` wins.
+4. **Tap and double tap.** A tap beside a double tap on one widget waits (section 3).
+5. **Controls keep their clicks.** Tap and double tap fail at the Down when the hit target is a focusable, enabled widget strictly inside their widget. Long press, pan, swipe, pinch and rotate do not yield.
+   *Example:* a `Button` in a tappable card clicks and the card does not tap; a long press on the card still wins over the button, as on iOS and Android. A widget that consumes its Down in `handleEvent` (a `Slider`, a `TextField`) keeps its gesture entirely: no recogniser above it sees that pointer.
+6. **Fingers.**
+   - A pointer joining a Possible recogniser that already has `maxPointers()` pointers fails it. With the default of 1, a second finger fails a one-finger gesture that has not begun.
+   - A begun recogniser at its maximum ignores extra pointers.
+   - A pointer that gives a Possible recogniser with `minPointers() >= 2` enough pointers makes every `ScrollArea` from its widget up to the root forget those pointers. *Example:* a pinch in a scroll view: two fingers on the pinchable widget never scroll it or its ancestors. Only recognisers with `minPointers() >= 2` do this: a second finger on a plain one-finger recogniser fails it, but a `ScrollArea` still pans its own finger past its slop, exactly as before.
+   - A `PanRecognizer` and a `PinchRecognizer` (or `RotateRecognizer`) on the same widget are linked with `recognizeWith` automatically, whichever was added first: a second finger landing during a begun pan starts the pinch and the pan goes on, as in a map app. Across widgets, and for a `ScrollArea`'s own pan, the link is yours to make.
+7. **The built-ins.**
+   - A `ScrollArea` whose touch pan would start at this Move (`panWouldStart`) takes its turn at its depth: recognisers outside it are not offered that Move, and its capture claims the pointer, which fails every recogniser tracking it. So an inner pan beats its ScrollArea, a ScrollArea beats an outer pan along its axis, and an outer pan along an axis the ScrollArea cannot scroll beats it (a horizontal pager over vertical lists).
+   - A **capture move** (a widget's `capturePointer` of a tracked pointer, including a capturer re-capturing its own press) or a **drag start** claims the pointer the same way. A capture during the Down's own dispatch claims nothing: the recognisers join after it.
+   - A Down on a flinging ScrollArea hits the ScrollArea itself, so only recognisers on it and above join: the tap that stops a fling clicks nothing, for child recognisers too.
+   - A drag source's long press takes its turn through `Context::dragPressWouldStart`. A long press whose widget strictly contains the source of a pending drag press (a drag source, or a drag-enabled item view's row drag) fails at its deadline: the inner drag wins. A long press on the source itself, or inside it, wins and drops the press.
+   - `VirtualStick` and `TouchButton` consume their Down, so no recogniser above sees that finger; `TouchControls`' empty space passes the pointer through. *Example (game UI):* the stick and the look camera work at once with two fingers.
+   - A `WorldScreen`'s window has its own arena; its injected pointers are ordinary events.
+8. **Stopping.** A platform Cancel, a Down for a pointer id that is still tracked, and `Context::suspend()` notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled, moved to another window, removed or left outside a new modal stops its recognisers silently, and a pointer they had won is ignored until its Up.
+
+## 3. Waiting: `requireToFail`
+
+```cpp
+auto& single = page.addGesture<wb::TapRecognizer>();
+auto& pair = otherWidget.addGesture<wb::DoubleTapRecognizer>();
+single.requireToFail(pair);   // across widgets the link is yours
+```
+
+A tap and a double tap attached to the same widget are linked automatically, whichever was added first: the tap waits. A lone tap fires at once, at its Up. A tap beside a double tap fires at the double-tap deadline (`doubleTapSeconds` after its Up) or at the next Down in the window that does not join that double tap (before that Down is dispatched, when it lands outside the widget), whichever comes first. **A waiting tap is never lost**: it is resolved by the deadline, by the double tap's failure, or by the next Down. A waiting recogniser with no pointers left keeps no pointer, and an idle window with recognisers has nothing scheduled (`Context::timeUntilNextTimer()` is `nullopt`).
+
+## 4. Simultaneous recognition: `recognizeWith`
+
+`a.recognizeWith(b)` is symmetric: both may win one pointer, so neither fails the other when it begins. A map with pinch and rotate:
+
+```cpp
+auto& pinch = map.addGesture<wb::PinchRecognizer>();
+auto& rotate = map.addGesture<wb::RotateRecognizer>();
+pinch.recognizeWith(rotate);
+```
+
+Pan with pinch (or rotate) on one widget needs no call; section 2, rule 6.
+
+## 5. Custom recognisers
+
+Derive from `GestureRecognizer` and override the protected hooks. A recogniser is created by `Widget::addGesture<R>()`, so it needs a default constructor.
+
+```cpp
+class TwoFingerTap final : public wb::GestureRecognizer {
+public:
+    wb::Signal<> tapped;
+protected:
+    int minPointers() const override { return 2; }
+    int maxPointers() const override { return 2; }
+    void pointerUp(const Pointer&) override {
+        if (pointerCount() == 1 && state() == wb::GestureState::Possible && now() - pointers()[0].downTime < 0.3)
+            recognize();
+        else fail();
+    }
+    void notify(wb::GestureState s) override { if (s == wb::GestureState::Ended) tapped.emit(); }
+};
+```
+
+- `pointerDown`, `pointerMoved` and `pointerUp` see a `Pointer{id, type, start, pos, downTime}` that is in `pointers()` during the call.
+- `recognize()` (discrete) and `begin()` (continuous) win, or wait if a `requireToFail` recogniser is Possible. Then `change()`, `end()` and `fail()` (a begun recogniser is Cancelled instead).
+- `setDeadline(seconds)` and `clearDeadline()` use `Context::addTimer`; `deadlinePassed()` runs when due. `settings()` and `now()` read the Context's settings and clock.
+- `sequenceReset()` clears per-sequence state when the recogniser returns to Possible. `yieldsToControls()` opts into rule 5.
+- `notify(state)` is where you emit your signal; `state()` is already the new state.
+
+## 6. Platform defaults
+
+`GestureSettings` is Context state (`Context::gestureSettings()`, `setGestureSettings()`). Its defaults equal the Layer 3 constants, so a bare `Context` behaves as before. `Context::setPlatform` copies `PlatformBackend::gestureDefaults()` in when the platform answers and `setGestureSettings` was never called: code always wins. `wb::sdl3::Platform` answers with these constants (they are not OS queries; reading the OS belongs to Layer 4d):
+
+| Platform | longPressSeconds | doubleTapSeconds | touchSlop | doubleTapSlop | overscroll |
+|---|---|---|---|---|---|
+| Bare Context | 0.5 | 0.3 | 8 | 16 | Off |
+| Android | 0.4 | 0.3 | 8 | 100 | Stretch |
+| iOS | 0.5 | 0.35 | 10 | 32 | Bounce |
+| Windows, macOS, Linux | 0.5 | 0.5 | 8 | 16 | Bounce |
+
+`haptics` is true everywhere. The recognisers read these. So do the existing touch long-press paths (a drag source, a tab bar drag, a table header, an item view's row drag) and `ScrollArea`'s pan slop, so on a `wb::App` they follow the platform. A bare `Context` keeps 0.5 s and 8. `Context::doubleClickInterval` (`PointerEvent::clicks`, the click counter) is separate and unchanged.
+
+## 7. Overscroll
+
+`Style::overscroll` is `Platform` (the default: `GestureSettings::overscroll`, where `Platform` inside the settings means Off), `Off`, `Bounce` or `Stretch`. In a theme file: `overscroll: platform | none | bounce | stretch`. An unknown word is an Error, as for every keyword property: the file is rejected and the last good theme stays. No built-in rule sets it.
+
+Only a touch pan, and a fling that reaches an edge, overscroll, and only along an axis that scrolls and overflows. The wheel, keys, thumb drags, reveals, `scrollToChild` and `setScrollOffset` never do, and they snap a live overscroll to 0. Desktop mouse behaviour does not change. `scrollOffset()` stays inside `[0, content - viewport]`; the excess is `overscroll()` in signed layout units (negative past the start). The scrollbar thumb does not move during overscroll. An overscroll alone emits no `scrolled`.
+
+- **Pull** is UIKit's rubber band: for a finger excess `x` on an axis of extent `d`, `o = (1 - 1 / (x * kOverscrollResistance / d + 1)) * d`, with `kOverscrollResistance = 0.55`, and `|o|` at most `kOverscrollMaxFraction = 0.5` of the extent.
+- **Release.** Lifting on an overscrolled axis springs back from rest: no fling. The spring is critically damped on the fling's timer, `o(t) = (o0 + (v0 + w * o0) * t) * e^(-w * t)` with `w = kOverscrollSpring = 12` per second. A fling that reaches an edge hands its remaining velocity to the spring (from `o0 = 0`), so the bounce does not fight the fling. It ends when `|o| < kOverscrollRest` (0.5) and the speed is below the fling stop speed.
+- **A touch during the bounce catches it.** `flinging()` is true while the spring runs, so a Down stops it and the tap clicks nothing, like a tap on a fling. A new pan continues from the current offset with no jump. `stopFling()` snaps the overscroll to 0.
+- **Bounce** moves the children by the overscroll (so hit-testing follows). **Stretch** is paint only: it scales the children along the axis about the pulled edge by `1 + kStretchRatio * |o| / d` (`kStretchRatio = 0.25`), through the protected `Widget::childrenPaintTransform()`. **Hit-testing ignores the stretch**; the finger that pulls is captured anyway.
+- Subclasses that place their content (`ItemView`, `GridView`, `TextEdit`) use `placementOffset()`, which includes the bounce.
+
+## 8. Haptics
+
+`HapticsBackend` (`<widgetbox/backend.hpp>`) has one method, `perform(HapticFeedback)`, with `Selection`, `Light`, `Medium` and `Heavy`. Attach one with `Context::setHaptics`; it is separate from `PlatformBackend` so a host with its own platform backend can still add one. `Context::haptic(f)` does nothing without a backend or with `GestureSettings::haptics` false, and swallows a throw.
+
+Built-in uses: a recognised long press (Medium, per recogniser through `setHaptic`, `nullopt` for none), a touch drag start (Medium) and a stepped `Slider` dragged by touch across a step (Selection). The mouse never ticks. **No platform implements `HapticsBackend` in 4a**: only the smoke app's logger and test doubles. Real haptics (`UIFeedbackGenerator`, `Vibrator`) arrive with Layer 4d's platform module.
+
+## 9. Testing gestures
+
+Time is `Context::update(dt)`, never the wall clock, so a test counts frames and seconds. The recogniser tests (`tests/core/test_gestures.cpp`) use two small helpers:
+
+```cpp
+void touch(wb::Context& ctx, wb::Window& win, wb::PointerAction a, wb::Vec2 p, std::uint64_t id = 1,
+           wb::PointerType t = wb::PointerType::Touch, int button = 0) {
+    ctx.queueEvent(win.id(), wb::PointerEvent{a, t, p, button, id});
+    ctx.update(0);
+}
+void hold(wb::Context& ctx, double seconds) { ctx.update(seconds); }
+```
+
+A long press is `touch(Down)`, `hold(0.49)` (nothing yet), `hold(0.02)` (Began). A double tap is Down, Up, `hold(0.1)`, Down, Up. Two fingers use ids 1 and 2. Set the settings with `ctx.setGestureSettings` to pin thresholds, and attach a `HapticsBackend` double to count feedback. Positions in the events are window-relative, as in section 1.

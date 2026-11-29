@@ -275,6 +275,7 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 5. **Docking:** long-press the "Panel B" tab at the top, then drag it into the right part of its stack and release. A drop preview shows the right half, and `WB_SMOKE dock=split` appears.
 6. **Effects (Layer 3c):** with GPU rendering, `WB_SMOKE effect-glow ok` appears after the first frames (the glow and wobble boxes beside the title run through Metal's effect passes); the box beside the title has a green halo and its neighbour wobbles. **Skins (Layer 3d):** `WB_SMOKE skin-mark ok` follows; the checkbox after them shows a magenta diamond mark over an orange box that cycles through four shades.
 7. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
+8. **Long press (Layer 4a):** press and hold the "Tap" button for about half a second. `WB_SMOKE long-press` and `haptic=medium` appear (the smoke app's logging `HapticsBackend`; iOS has no real haptics until Layer 4d) and releasing logs no `WB_SMOKE tap`. A quick tap on it still logs `WB_SMOKE tap`. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
 
 ## 11. The code module on phones
 
@@ -282,7 +283,7 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 
 ## 12. Touch controls, presets and the Touch family
 
-Layer 3e adds what a touch game needs on top of the phone basics (the [game input guide](game-input.md) has the details):
+Layer 3e adds what a touch game needs on top of the phone basics (the [game input guide](game-input.md) has the details), and Layer 4a adds gestures, overscroll and platform gesture defaults (the [gestures guide](gestures.md)):
 
 - **The Touch start family.** `wb::App` calls `setInputFamily(InputFamily::Touch)` on mobile, so button prompts and `TouchControls` start in their touch look. A real gamepad button or a hardware key switches the family; a touch Down switches back.
 - **Touch controls** (`<widgetbox/touch_controls.hpp>`): `VirtualStick` (Floating or Fixed, dead zone, optionally driving the virtual pad's left or right stick so it moves focus), `TouchButton` (several at once, hold and repeat, optionally a virtual gamepad button) and `TouchControls`, a canvas that places them by anchors inside `Window::safeRect()` and shows only in the Touch family.
@@ -297,7 +298,7 @@ Layer 3g's `widgetbox_game_ui` is the worked example of a phone game built on al
 
 Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 
-- gestures (momentum scrolling, the kinetic fling after a touch pan, is already in Layer 2b-1; overscroll bounce and touch long-press context menus are Layer 4)
+- ~~gestures~~ **done in 4a** ([gestures guide](gestures.md)): tap, long press, double tap, pan, swipe, pinch and rotate recognisers with arbitration, platform gesture defaults, overscroll bounce and stretch, a haptics hook, and the per-finger double-tap count. Momentum scrolling (the kinetic fling) was already in Layer 2b-1. Touch long-press context menus and selection handles stay listed for 4b
 - per-widget safe-area insets and backgrounds that bleed under the notch
 - keyboard avoidance (scrolling the focused field above the keyboard) and IME polish (the caret rectangle and inline composition are already in Layer 1)
 - a launcher icon, store signing and store-ready packaging

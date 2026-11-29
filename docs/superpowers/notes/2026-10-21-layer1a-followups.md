@@ -115,6 +115,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 ## From Layer 1d (mobile)
 
 ### Later (Layer 4, or a 1d follow-up once a device shows the need)
+- Gestures (the 1d pointers to "Layer 4"): done in Layer 4a. Touch long-press menus and selection stay with Layer 4b.
 - Android activity re-creation ends the app. A configuration change that `configChanges` cannot cover (an overlay or theme-colour change, a display-size change, a SIM swap) re-creates the activity, and SDL 3.4.18 then ends `main` and calls `System.exit(0)` (documented in `docs/guides/mobile.md`, section 3). Evaluate `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` with a re-attach that does not quit (the App keeps running and re-binds the new activity's surface), and adding `density` to `configChanges`. → out of scope for 1e-1: Layer 4
 
 ## From the 1e-1 plan (spec items)
@@ -206,7 +207,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | Press-drag-release menus (2a-2 out of scope) | Done in 2c-1 Task 3 (a press on a MenuBar title or a context-menu press hands its capture to the opened Menu; releasing over an enabled item activates it) |
 | Toolbar overflow menu; until then a fully clipped ToolButton cannot be reached from the keyboard (2a-2 Task 4 ruling) | Done in 2c-1 Task 3 (`ToolbarOverflow`: the items that do not fit are hidden, the chevron's menu lists their commands; reached with the arrow keys, opened with Enter, Space, Down or a click) |
 | Splitter keyboard resizing (2a-2 out of scope) | Done in 2c-1 Task 2 (`focusHandle`, `setTabStop`, arrows by `kKeyStep`, PageUp/PageDown by `kKeyPageStep`, Home/End; the focused handle's `Splitter::handle:focus`) |
-| Touch long-press context menus (2a-2 out of scope) | Layer 4 |
+| Touch long-press context menus (2a-2 out of scope) | Layer 4b (4a ships the long-press recogniser; the menus need selection handles and the popup placement) |
 | Toast enter and exit animations (2a-2 out of scope) | Layer 3 |
 | Dialog dragging and resizing (2a-2 out of scope) | Done in 2d-1 Task 7 (`Dialog::setMovable`, `setResizable`, `setCardSize`, `resetPlacement`; the grip part; Escape restores the card); the file dialog is movable and resizable |
 | A per-command "works under a modal" opt-in: while a modal is open, application- and window-scoped bindings (F10 and the Alt mnemonics too) do not fire (2a-2 Task 6 ruling) | Only if an application needs one; none planned |
@@ -252,7 +253,7 @@ Accepted behaviours (documented, not defects):
 - Rows have no style transition: a recycled row must not fade from another row's look (P13; theming.md section 2).
 - A tree `reset` keeps the remembered expansion (ids are stable across a reset); `setModel` forgets it. A host that resets to unrelated data collapses explicitly.
 - Offsets and row boxes are floats in layout units: past about 4 x 10^5 rows of 20 units (2^23 units) rows lose sub-unit placement, and past about 8 x 10^5 they jitter by whole units. The 100 000-row target is exact. → out of scope (a float-unit layout system)
-- Touch double-tap counting is keyed by pointer type, not finger id, so two fingers landing near-simultaneously within 16 units and the interval count as a double tap. Rare. → revisit with Layer 4 multi-touch gestures
+- ~~Touch double-tap counting is keyed by pointer type, not finger id, so two fingers landing near-simultaneously within 16 units and the interval count as a double tap. Rare.~~ → done in 4a Task 1 (`clicks` is counted per touch finger id; mouse and pen as before)
 - Enumerators avoid X11's `None` macro: `SelectionMode::NoSelection`, `ViewItem::Branch::Leaf` (2b-2 uses `SortOrder::Unsorted`, `DropAction::Ignore`).
 - `currentChanged` is `Signal<std::optional<ItemKey>>`: `nullopt` when the current row goes from some to none (a reset, the last row removed, the model cleared).
 - Only unmodified arrow keys scroll a focused ScrollArea, so shortcuts with modifiers bubble; a press on a focusable ScrollArea's scrollbar focuses it, as desktop toolkits do.
@@ -665,7 +666,7 @@ Open (3e):
 - Not in 3e (Decisions "Staging and scope"), each a follow-up:
   - right-stick scrolling; → follow-up
   - per-preset rules inside theme files; → follow-up
-  - gestures and long press; → Layer 4
+  - gestures and long press; → gestures done in Layer 4a (the [gestures guide](../../guides/gestures.md)); long-press menus and selection → Layer 4b
   - a second focus cursor; → non-goal
   - world-UI focus entry and HUD anchoring helpers beyond `Window::safeRect()`. → Layer 3f
 - `lastMouse_` is one Context-wide reference point, so cross-window mouse moves add a spurious jump to the 8-unit travel outside `KeyboardMouse`. → follow-up
@@ -739,3 +740,30 @@ Open (3g):
 - The `TransientLayer.damage` glow costs one full-window offscreen pass and two blur passes while numbers are live; a phone that struggles should shrink or drop it. → note
 - `example_hud_demo_smoke`'s PASS regex uses `(.|\n)*`, which can backtrack exponentially on non-matching output (the game UI smokes use `.*`). → follow-up
 - Review minors deferred during execution (the full list is in the local SDD progress log for the final review). The MSVC, MinGW, macOS and iOS CI jobs run only after the stage merge is pushed. → open (first push)
+
+## From Layer 4a
+
+Done (plan `docs/superpowers/plans/2026-11-29-layer4a-gestures.md`; guide `docs/guides/gestures.md`): `clicks` counted per touch finger (Task 1); `GestureSettings`, `PlatformBackend::gestureDefaults()` for the SDL3 platform, `HapticsBackend` and `Context::haptic`, with the touch long-press drags and ScrollArea's slop reading them (Task 2); `GestureRecognizer`, `Widget::addGesture` and the per-window arena with the eight arbitration rules, `requireToFail` and `recognizeWith` (Task 3); `TapRecognizer`, `LongPressRecognizer`, `DoubleTapRecognizer`, `PanRecognizer`, `SwipeRecognizer` and `detail::VelocityTracker` (Task 4); `PinchRecognizer` and `RotateRecognizer` (Task 5); the built-ins' turns in the arena: ScrollArea pan, fling, drag press and long press (Task 6); overscroll bounce and stretch with the `overscroll` theme property and `Widget::childrenPaintTransform` (Task 7); the allocation tests (Task 8); the smoke app's tap, long press and haptic checks (Task 9); the game UI's look and zoom camera (Task 10); the guide, notes and README (Task 11).
+
+Rulings in force (4a):
+- Recogniser positions are in the frame `handleEvent` receives: window-relative layout units for an untransformed widget, mapped through `Widget::mapFromWindow` under render transforms. They are not relative to the widget's top-left.
+- A second finger fails a Possible one-finger recogniser, but a `ScrollArea` still pans its own finger past its slop (unchanged behaviour); only recognisers with `minPointers() >= 2` make enclosing ScrollAreas forget their pointers.
+- A capture move (including a capturer re-capturing its own press) or a drag start claims the pointer: every recogniser tracking it fails.
+- A pan and a pinch or rotate on one widget auto-link (`recognizeWith`); a tap and a double tap on one widget auto-link (the tap waits and is never lost). Across widgets the link is the app's.
+- Built-in turn: inner recognisers are offered a Move first; when a ScrollArea's pan or a drag press would start at it, the area or source and the recognisers outside are not offered it, and its capture claims the pointer. A long press yields at its deadline to an inner pending drag (a drag source, or a drag-enabled item view's row drag).
+- `PanGesture.pointers` is the tracked count, `pos` the current centroid, translation counts from the Down and stays continuous across a finger joining or leaving. `PinchGesture::scale` is cumulative from 1, so a consumer zooms by `scale / last`. Rotation is clockwise-positive with y down.
+- Overscroll: lifting on an overscrolled axis springs back from rest (no fling); `flinging()` is true during the spring, so a tap during a bounce catches it and clicks nothing; `stopFling()`, `setScrollOffset`, reveals, the wheel, keys and thumb drags snap it to 0. `Overscroll::Platform` inside `GestureSettings` is treated as Off. Stretch is paint-only (hit-testing ignores it) and the scrollbar thumb does not move during overscroll. An unknown `overscroll:` word in a theme is an Error, like every keyword property (the file is rejected and the last good theme stays).
+- `detail::VelocityTracker` holds 64 samples (ScrollArea's fling results are unchanged) and is allocated once, at recogniser creation.
+- `wb::App` touch overscroll and the touch slop and long-press values follow the platform defaults; a bare `Context` keeps `Overscroll::Off`, 0.5 s and 8.
+- The game UI's camera is a transparent `Panel.camera` under the HUD with a one-finger `PanRecognizer` and a `PinchRecognizer`; the mouse stays on WASD. Tour order: desktop and iOS `hud camera ...`, Android `hud lifecycle resized camera fired`.
+
+Open (4a):
+- Trackpad pinch and Ctrl+wheel zoom are not recognisers: they arrive as wheel events. An app maps them itself. → follow-up
+- Stretch is paint-only: hit-testing and the scrollbar ignore it. By design. → note
+- The platform gesture values (long-press time, slop, double-tap time and slop, overscroll style) are constants per platform until Layer 4d queries the OS. → 4d
+- The iOS long press is a manual check (`mobile.md` section 10, item 8): simctl cannot hold a touch. → open
+- Reduced motion for the overscroll spring (and a `GestureSettings` field for it). → 4c
+- Real haptics: no platform implements `HapticsBackend` yet (the smoke app logs). → 4d
+- Long-press context menus and selection handles for TextField and TextEdit; a selection-handle placement field in `GestureSettings`. → 4b
+- MSVC, MinGW, macOS and iOS were not run for 4a; they run in CI after the first push. → open (first push)
+- Review minors deferred during execution (the full list is in the local SDD progress log for the final review), notably: `cancelAll` leaves the settle timer scheduled after `suspend` (so `timeUntilNextTimer()` is not `nullopt` then); `setEnabled` on a destroyed recogniser outside a dispatch; pan `Ended` carries the last Move's translation while `pos` includes the Up; a sub-pixel pinch span adopted after coincident fingers gives a large scale jump and rotate has no epsilon on a near-zero vector; an `ItemView` row drag gets no cross-axis Move turn, so a pager around a drag-enabled list can steal cross-axis row drags; an inward flick from an overscroll is dropped (UIKit and Android carry it); a second finger's lift releases a bounce that finger 1 holds; `TableView`'s header ignores horizontal bounce; `placementOffset` reads the live style (stale until arrange on a style change mid-overscroll); the theme-parse test name says "warns" but asserts Error; several untested corners (moveCapture and beginDrag claims, the settle-timer path, a throwing `gestureDefaults`, `TableHeader` long press, TextEdit overscroll, the far-edge stretch cull). → follow-up (the final review may fix some)
