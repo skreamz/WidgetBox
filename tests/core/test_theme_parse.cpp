@@ -904,3 +904,18 @@ TEST_CASE("an unknown @base editor is an error") {
     CHECK_FALSE(r.ok());
     CHECK(hasErrorContaining(r, "editor-dark, editor-light or none after @base"));
 }
+
+TEST_CASE("overscroll parses platform, none, bounce and stretch and warns on other words") {
+    auto r = parseOk(
+        "ScrollArea { overscroll: bounce } ScrollArea.s { overscroll: stretch } "
+        "ScrollArea.n { overscroll: none } ScrollArea.p { overscroll: platform }");
+    const wb::Theme& t = *r.theme;
+    CHECK(t.resolve("ScrollArea", "", 0).overscroll == wb::Overscroll::Bounce);
+    CHECK(t.resolve("ScrollArea", "s", 0).overscroll == wb::Overscroll::Stretch);
+    CHECK(t.resolve("ScrollArea", "n", 0).overscroll == wb::Overscroll::Off);
+    CHECK(t.resolve("ScrollArea", "p", 0).overscroll == wb::Overscroll::Platform);
+    CHECK(t.resolve("Button", "", 0).overscroll == wb::Overscroll::Platform);  // no rule sets it
+    auto bad = wb::parseTheme("ScrollArea { overscroll: wobble }");
+    CHECK_FALSE(bad.ok());
+    CHECK(hasErrorContaining(bad, "expected platform, none, bounce or stretch"));
+}

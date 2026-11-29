@@ -61,6 +61,7 @@ void StylePatch::applyTo(Style& s) const {
     if (markTint) s.markTint = *markTint;
     if (imageFilter) s.imageFilter = *imageFilter;
     if (skinFit) s.skinFit = *skinFit;
+    if (overscroll) s.overscroll = *overscroll;
     if (fontSize) s.fontSize = *fontSize;
     if (transitionSeconds) s.transitionSeconds = *transitionSeconds;
     if (transitionEase) s.transitionEase = *transitionEase;
@@ -107,6 +108,7 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.markTint = lerp(a.markTint, b.markTint, t);
     r.imageFilter = snap.imageFilter;
     r.skinFit = snap.skinFit;
+    r.overscroll = snap.overscroll;
     r.fontSize = mix(a.fontSize, b.fontSize, t);
     r.transitionSeconds = mix(a.transitionSeconds, b.transitionSeconds, t);
     r.transitionEase = snap.transitionEase;

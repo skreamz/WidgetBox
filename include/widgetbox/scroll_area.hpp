@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -11,6 +12,7 @@
 
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
@@ -21,6 +23,7 @@ class Context;
 enum class TimerId : std::uint64_t;
 namespace detail {
 class GestureArena;
+struct VelocityTracker;
 }
 
 // When a ScrollArea is a keyboard-focusable viewport.
@@ -64,6 +67,23 @@ enum class KeyboardScroll { Auto, Always, Never };
 //   arrows and the gamepad D-pad scroll by kLineStep along the scrolling axes, consumed only when
 //   the offset changed. Arrows bubbling from a focused descendant are left to spatial
 //   navigation. Only unmodified keys scroll. A ScrollArea that stops qualifying keeps focus until focus moves elsewhere.
+// - Overscroll (overscrollStyle(): the style's overscroll, Platform reading
+//   GestureSettings::overscroll; a bare Context's is Off): only a touch pan, and a fling reaching
+//   an edge, go past the content's end, and only along an axis that scrolls and overflows. The
+//   offset stays clamped; the excess is overscroll(), in signed layout units (negative past the
+//   start, positive past the end). A finger excess x past the edge on an axis of viewport extent
+//   d gives o = (1 - 1 / (x * kOverscrollResistance / d + 1)) * d (UIKit's rubber band), |o| at
+//   most kOverscrollMaxFraction * d. Released, o springs back to 0 on the fling's timer, critically
+//   damped: o(t) = (o0 + (v0 + w * o0) * t) * e^(-w * t), w = kOverscrollSpring; a release
+//   starts it from rest (v0 = 0: an overscrolled axis does not fling), a fling reaching the edge
+//   hands it its velocity (from o0 = 0). It ends (o = 0) once |o| < kOverscrollRest and the
+//   speed is below kFlingStopSpeed. A touch Down that reaches the area catches it where it is,
+//   and a pan then continues from the excess that gives it. Bounce places the content shifted by
+//   overscroll() (so hit-testing follows); Stretch leaves the bounds alone and scales the
+//   children's paint along the axis about the pulled edge by 1 + kStretchRatio * |o| / d
+//   (childrenPaintTransform; hit-testing ignores it). Wheel, keys, thumb drags, autoScroll,
+//   reveals, scrollToChild, setScrollOffset and stopFling never overscroll and snap a live
+//   overscroll to 0. An overscroll alone never emits scrolled (the offset did not change).
 // - Kinetic scrolling: a touch pan released faster than kFlingMinSpeed keeps scrolling, its
 //   velocity (units/s) taken from the pan's Moves in the last kFlingSampleWindow seconds and
 //   clamped to kFlingMaxSpeed, decaying as v0 * e^(-t / kFlingTimeConstant) (so it travels about
@@ -100,13 +120,27 @@ public:
     static constexpr float kAutoScrollMargin = 24, kAutoScrollMaxSpeed = 1200;
     // The auto-scroll steps' timer period, and the most time one step integrates (seconds).
     static constexpr double kAutoScrollFrame = 1.0 / 60, kAutoScrollMaxStep = 0.1;
+    // Overscroll (see above): the rubber band's resistance, the stretch's scale per extent, the
+    // rest threshold (layout units) and the largest |overscroll| per extent.
+    static constexpr float kOverscrollResistance = 0.55f, kStretchRatio = 0.25f, kOverscrollRest = 0.5f,
+                           kOverscrollMaxFraction = 0.5f;
+    // The spring's rate (per second, critically damped).
+    static constexpr double kOverscrollSpring = 12;
 
-    ScrollArea() : BoxLayout(true) {}
+    ScrollArea();
     ~ScrollArea() override;
 
-    // Whether a kinetic fling is running. stopFling ends it, keeping the offset.
+    // Whether a kinetic fling, or an overscroll springing back, is running. stopFling ends it,
+    // keeping the offset (an overscroll snaps to 0).
     bool flinging() const { return flingActive_; }
     void stopFling();
+
+    // The overscroll past the content's ends, in signed layout units per axis: negative past the
+    // start, positive past the end; {0, 0} at rest. Never part of scrollOffset().
+    Vec2 overscroll() const { return overscroll_; }
+    // The overscroll this area shows: style().overscroll, Platform resolved through the
+    // Context's GestureSettings (Off outside a Context, or when the settings say Platform).
+    Overscroll overscrollStyle() const;
 
     // Scrolls toward a window point near the viewport's edge, for a drag held there (a marquee,
     // drag and drop), called once per frame with the elapsed time. Along each scrolling axis,
@@ -174,11 +208,18 @@ public:
 
 protected:
     bool clipsChildren() const override { return true; }
+    // The overscroll stretch (Overscroll::Stretch while overscroll() is not {0, 0}).
+    std::optional<Affine2> childrenPaintTransform() const override;
+    // The offset the content is placed at: scrollOffset(), plus overscroll() under
+    // Overscroll::Bounce. A subclass that places its content (translatesOnScroll() false) and
+    // maps points through the offset reads this.
+    Vec2 placementOffset() const;
     std::span<const std::string_view> styleParts() const override;
     void paintOverChildren(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     bool reveal(Rect windowRect) override;
     void afterLayout() override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
     // The content's size for `available` (infinite along the scrolling axes). measure and
     // arrange use it; the content box is at least the viewport. Default: the Column's measure.
     // It runs inside measure and arrange, so it must run no user code.
@@ -223,15 +264,27 @@ private:
         PointerType type;
         std::uint64_t id;
         Vec2 start;        // the Down position
-        Vec2 startOffset;  // the offset at the Down
+        Vec2 startOffset;  // the offset at the Down, plus the finger excess of a caught overscroll
     };
     // The bar of one axis (0 horizontal, 1 vertical); false when that axis does not overflow.
     bool bar(int axis, Bar& out) const;
     Vec2 clampOffset(Vec2 v) const;
-    // Sets the offset (clamped), moves the children when laid out (translating them, or placing
-    // them again and asking for layout), and asks for the scrolled signal. Returns whether it
-    // changed.
+    // Sets the offset (clamped), snapping a live overscroll to 0, moves the children when laid
+    // out (translating them, or placing them again and asking for layout), and asks for the
+    // scrolled signal. Returns whether the offset changed.
     bool applyOffset(Vec2 v);
+    // As applyOffset, with the overscroll set to `over` (sanitised: 0 on an axis that cannot
+    // overscroll, capped). The children move by the change of placementOffset(); a change of the
+    // overscroll alone asks for a redraw, not for scrolled.
+    bool moveOffset(Vec2 v, Vec2 over);
+    // Whether this axis (0 horizontal, 1 vertical) scrolls and overflows, laid out.
+    bool overscrolls(int axis) const;
+    // An overscroll made valid for the current content: finite, 0 where the axis cannot
+    // overscroll or the style is Off, capped at kOverscrollMaxFraction of the extent.
+    Vec2 sanitizeOverscroll(Vec2 o) const;
+    // Releases a held overscroll: the spring starts from rest, unless a fling or spring runs or
+    // a pan holds it.
+    void releaseOverscroll();
     // Lays the children out in the content box at the current offset; bounds stay the viewport.
     void placeChildren();
     // The offset that reveals r (window layout units) in the viewport.
@@ -254,6 +307,8 @@ private:
     void startFling(Vec2 velocity);
     void flingStep();
     void armFling();
+    // Cancels the fling's timer and its velocities, keeping the offset and the overscroll.
+    void stopMotion();
 
     bool horizontal_ = false, vertical_ = true;
     Vec2 offset_{};
@@ -275,17 +330,16 @@ private:
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
     float dragStart_ = 0, dragStartOffset_ = 0;
-    // Kinetic scrolling: finger samples of the current touch, the fling's state.
-    struct Sample {
-        double t;
-        Vec2 pos;
-    };
-    std::vector<Sample> samples_;
+    // Kinetic scrolling: finger samples of the current touch, the fling's state (the timer
+    // steps the fling and the overscroll's spring alike).
+    std::unique_ptr<detail::VelocityTracker> samples_;
     TimerId flingTimer_{};
     bool flingActive_ = false;
     Context* flingCtx_ = nullptr;
     Vec2 flingVelocity_{};
     double flingLast_ = 0;
+    Vec2 overscroll_{};
+    Vec2 springVelocity_{};  // d overscroll / dt, layout units per second
 };
 
 }  // namespace wb

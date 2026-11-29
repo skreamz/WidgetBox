@@ -359,7 +359,7 @@ Rect TextEdit::Impl::textBox() const {
 
 Vec2 TextEdit::Impl::origin() const {
     const Rect b = textBox();
-    const Vec2 off = self.scrollOffset();
+    const Vec2 off = self.placementOffset();  // a bounce's overscroll included
     return {b.x - off.x, b.y - off.y};
 }
 

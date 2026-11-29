@@ -161,7 +161,20 @@ void Widget::paintChildren(Widget& w, Painter& p, Rect clip) {
         p.pushClip(c);
         clip = clip.intersect(c);
     }
+    // The children's paint transform: the cull clip is mapped into their frame, as paintTree
+    // does for a transformed widget.
+    const std::optional<Affine2> m = w.childrenPaintTransform();
+    if (m) {
+        const std::optional<Affine2> inverse = m->inverted();
+        if (!inverse) {
+            if (clipped) p.popClip();
+            return;
+        }
+        clip = inverse->mapBounds(clip);
+        p.pushTransform(*m);
+    }
     for (auto& c : w.children_) paintTree(*c, p, clip);
+    if (m) p.popTransform();
     if (clipped) p.popClip();
 }
 

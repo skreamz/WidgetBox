@@ -9,7 +9,7 @@
 
 namespace wb::detail {
 
-// The last 32 (time, position) samples, oldest overwritten. velocity() is ScrollArea's 2b-1 fling
+// The last 64 (time, position) samples, oldest overwritten. velocity() is ScrollArea's 2b-1 fling
 // formula: from the first sample in the last ScrollArea::kFlingSampleWindow seconds to the
 // newest, over their time span plus the rest before lifting (now - newest) less one
 // ScrollArea::kFlingFrame (the lift's own delivery delay). Fewer than two samples in the window,
@@ -43,7 +43,9 @@ struct VelocityTracker {
     }
 
 private:
-    static constexpr std::size_t kCapacity = 32;
+    // ScrollArea's fling kept 64 before it used this: as many, so a high input rate truncates
+    // the sample window no sooner than it did.
+    static constexpr std::size_t kCapacity = 64;
     struct Sample {
         double t;
         Vec2 pos;

@@ -1174,6 +1174,13 @@ private:
             auto v = keyword({"stretch", "reveal", "none"}, "expected stretch, reveal or none");
             if (!v) return false;
             patch.skinFit = *v == "reveal" ? SkinFit::Reveal : SkinFit::Stretch;
+        } else if (n == "overscroll") {
+            auto v = keyword({"platform", "none", "bounce", "stretch"}, "expected platform, none, bounce or stretch");
+            if (!v) return false;
+            patch.overscroll = *v == "bounce"    ? Overscroll::Bounce
+                               : *v == "stretch" ? Overscroll::Stretch
+                               : *v == "none"    ? Overscroll::Off
+                                                 : Overscroll::Platform;
         } else if (n == "image-rendering") {
             auto v = keyword({"smooth", "pixelated", "none"}, "expected smooth, pixelated or none");
             if (!v) return false;

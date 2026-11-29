@@ -10,6 +10,7 @@
 #include "widgetbox/painter.hpp"
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
+#include "velocity.hpp"
 
 namespace wb {
 
@@ -23,6 +24,11 @@ constexpr std::size_t kMaxTouches = 16;
 float finiteOr0(float v) { return std::isfinite(v) ? v : 0.f; }
 float axisOf(Vec2 v, int axis) { return axis ? v.y : v.x; }
 void setAxis(Vec2& v, int axis, float x) { (axis ? v.y : v.x) = x; }
+
+// The rubber band (UIKit's): the displacement for a finger excess x >= 0 past the edge of an
+// axis of extent d > 0, and its inverse for 0 <= o < d.
+float rubberBand(float x, float d) { return (1 - 1 / (x * ScrollArea::kOverscrollResistance / d + 1)) * d; }
+float rubberBandInverse(float o, float d) { return o / (ScrollArea::kOverscrollResistance * (1 - o / d)); }
 
 // A requested offset: NaN, infinite and negative values count as 0.
 Vec2 cleanOffset(Vec2 v) {
@@ -40,23 +46,86 @@ ScrollArea& ScrollArea::setDirections(bool horizontal, bool vertical) {
     return *this;
 }
 
-ScrollArea::~ScrollArea() { stopFling(); }
+ScrollArea::ScrollArea() : BoxLayout(true), samples_(std::make_unique<detail::VelocityTracker>()) {}
 
-void ScrollArea::stopFling() {
+ScrollArea::~ScrollArea() { stopMotion(); }
+
+void ScrollArea::stopMotion() {
     if (flingCtx_ && flingActive_) flingCtx_->cancelTimer(flingTimer_);
     flingTimer_ = TimerId{};
     flingActive_ = false;
     flingVelocity_ = {};
+    springVelocity_ = {};
+}
+
+void ScrollArea::stopFling() {
+    stopMotion();
+    if (overscroll_ != Vec2{}) moveOffset(offset_, {});
+}
+
+Overscroll ScrollArea::overscrollStyle() const {
+    Overscroll s = style().overscroll;
+    if (s == Overscroll::Platform) s = context() ? context()->gestureSettings().overscroll : Overscroll::Off;
+    return s == Overscroll::Platform ? Overscroll::Off : s;
+}
+
+bool ScrollArea::overscrolls(int axis) const {
+    const Rect b = bounds();
+    const float view = axis ? b.h : b.w;
+    const float content = axis ? content_.h : content_.w;
+    return arranged_ && (axis ? vertical_ : horizontal_) && view > 0 && content > view;
+}
+
+Vec2 ScrollArea::sanitizeOverscroll(Vec2 o) const {
+    if (o == Vec2{}) return o;
+    if (overscrollStyle() == Overscroll::Off) return {};
+    for (int axis : {0, 1}) {
+        const float x = axisOf(o, axis);
+        const float cap = kOverscrollMaxFraction * (axis ? bounds().h : bounds().w);
+        setAxis(o, axis, !std::isfinite(x) || !overscrolls(axis) ? 0.f : std::clamp(x, -cap, cap));
+    }
+    return o;
+}
+
+Vec2 ScrollArea::placementOffset() const {
+    if (overscroll_ == Vec2{} || overscrollStyle() != Overscroll::Bounce) return offset_;
+    return offset_ + overscroll_;
+}
+
+std::optional<Affine2> ScrollArea::childrenPaintTransform() const {
+    if (overscroll_ == Vec2{} || overscrollStyle() != Overscroll::Stretch) return std::nullopt;
+    const Rect b = bounds();
+    Affine2 m{};
+    // A scale about the pulled edge: x' = edge + s * (x - edge).
+    if (overscroll_.x != 0 && b.w > 0) {
+        m.a = 1 + kStretchRatio * std::abs(overscroll_.x) / b.w;
+        m.tx = (overscroll_.x < 0 ? b.x : b.x + b.w) * (1 - m.a);
+    }
+    if (overscroll_.y != 0 && b.h > 0) {
+        m.d = 1 + kStretchRatio * std::abs(overscroll_.y) / b.h;
+        m.ty = (overscroll_.y < 0 ? b.y : b.y + b.h) * (1 - m.d);
+    }
+    if (m.isIdentity()) return std::nullopt;
+    return m;
+}
+
+void ScrollArea::releaseOverscroll() {
+    if (overscroll_ == Vec2{} || flingActive_ || panning_) return;
+    startFling({});
 }
 
 void ScrollArea::armFling() {
     flingTimer_ = flingCtx_->addTimer(kFlingFrame, [this] { flingStep(); });
 }
 
+// Also the spring of a held overscroll (v may be {} then).
 void ScrollArea::startFling(Vec2 v) {
     Context* ctx = context();
-    if (!ctx) return;
-    stopFling();
+    if (!ctx) {
+        stopFling();
+        return;
+    }
+    stopMotion();
     flingCtx_ = ctx;
     flingVelocity_ = v;
     flingLast_ = ctx->time();
@@ -79,16 +148,47 @@ void ScrollArea::flingStep() {
     const float travel = static_cast<float>(kFlingTimeConstant * (1.0 - decay));
     const Vec2 target = offset_ + Vec2{flingVelocity_.x * travel, flingVelocity_.y * travel};
     const Vec2 clamped = clampOffset(target);
-    // An axis that hit the content edge stops there.
-    if (clamped.x != target.x) flingVelocity_.x = 0;
-    if (clamped.y != target.y) flingVelocity_.y = 0;
     const float keep = static_cast<float>(decay);
+    const bool bounces = overscrollStyle() != Overscroll::Off;
+    // The spring, per axis: the closed form over dt from (o0, v0), so any dt is exact.
+    const double w = kOverscrollSpring;
+    const double damp = std::exp(-w * dt);
+    Vec2 over = overscroll_;
+    for (int axis : {0, 1}) {
+        const float o0 = axisOf(over, axis), v0 = axisOf(springVelocity_, axis);
+        if (o0 != 0 || v0 != 0) {
+            const double a = static_cast<double>(v0) + w * o0;
+            float o1 = static_cast<float>((o0 + a * dt) * damp);
+            float v1 = static_cast<float>((v0 - w * a * dt) * damp);
+            const float cap = kOverscrollMaxFraction * (axis ? bounds().h : bounds().w);
+            if (std::abs(o1) > cap) {
+                o1 = std::copysign(cap, o1);
+                v1 = 0;
+            }
+            const float sign = o0 != 0 ? o0 : v0;
+            if (!bounces || !overscrolls(axis) || !std::isfinite(o1) || !std::isfinite(v1) || o1 * sign < 0 ||
+                (std::abs(o1) < kOverscrollRest && std::abs(v1) < kFlingStopSpeed)) {
+                o1 = 0;
+                v1 = 0;
+            }
+            setAxis(over, axis, o1);
+            setAxis(springVelocity_, axis, v1);
+        }
+        // An axis that hit the content edge stops there; with overscroll on, its velocity goes
+        // on as the spring's (from o = 0).
+        if (axisOf(clamped, axis) != axisOf(target, axis)) {
+            const float v = axisOf(flingVelocity_, axis) * keep;
+            if (bounces && overscrolls(axis) && axisOf(over, axis) == 0 && std::isfinite(v)) setAxis(springVelocity_, axis, v);
+            setAxis(flingVelocity_, axis, 0);
+        }
+    }
     flingVelocity_ = {flingVelocity_.x * keep, flingVelocity_.y * keep};
-    applyOffset(clamped);
+    if (std::hypot(flingVelocity_.x, flingVelocity_.y) < kFlingStopSpeed) flingVelocity_ = {};
+    moveOffset(clamped, over);
     // A handler of an earlier signal may have stopped (or restarted) the fling meanwhile.
     if (!flingActive_ || static_cast<std::uint64_t>(flingTimer_) != 0) return;
-    if (std::hypot(flingVelocity_.x, flingVelocity_.y) < kFlingStopSpeed) {
-        stopFling();
+    if (flingVelocity_ == Vec2{} && overscroll_ == Vec2{} && springVelocity_ == Vec2{}) {
+        stopMotion();
         return;
     }
     armFling();
@@ -143,23 +243,36 @@ Vec2 ScrollArea::clampOffset(Vec2 v) const {
     return {one(horizontal_, v.x, content_.w, b.w), one(vertical_, v.y, content_.h, b.h)};
 }
 
-bool ScrollArea::applyOffset(Vec2 v) {
+bool ScrollArea::applyOffset(Vec2 v) { return moveOffset(v, {}); }
+
+bool ScrollArea::moveOffset(Vec2 v, Vec2 over) {
     const Vec2 next = clampOffset(v);
-    if (next == offset_) return false;
-    const Vec2 delta = offset_ - next;
+    over = sanitizeOverscroll(over);
+    if (next == offset_ && over == overscroll_) return false;
+    const Vec2 before = placementOffset();
+    const bool offsetMoved = next != offset_;
     offset_ = next;
-    requestAfterLayout();  // the scrolled signal
+    overscroll_ = over;
+    if (offsetMoved) requestAfterLayout();  // the scrolled signal
+    const Vec2 delta = before - placementOffset();
+    if (delta == Vec2{}) {
+        // The content stays where it is (a stretch's overscroll changed, or a bounce traded
+        // offset for overscroll): only the paint changes.
+        if (Context* ctx = context()) ctx->requestRedraw();
+        if (!offsetMoved) return false;
+        if (arranged_ && translatesOnScroll()) return true;
+    }
     // Laid out: the children move at once (an outer reveal() sees them where they now are),
     // shifted by the delta without measuring anything, and hover follows after the update.
     // An open popup anchored inside needs the layout pass to follow its anchor.
-    if (arranged_ && translatesOnScroll() && translateChildren(delta)) return true;
+    if (arranged_ && translatesOnScroll() && translateChildren(delta)) return offsetMoved;
     if (arranged_) placeChildren();
     // Content that does not translate is placed again at once; a zero translation then marks
     // the hover and the redraw, and reports an open popup anchored inside (false), which still
     // needs the layout pass.
-    if (arranged_ && !translatesOnScroll() && translateChildren({})) return true;
+    if (arranged_ && !translatesOnScroll() && translateChildren({})) return offsetMoved;
     invalidateLayout();  // the next layout settles it, and hover follows the content
-    return true;
+    return offsetMoved;
 }
 
 bool ScrollArea::autoScroll(Vec2 p, float dt) {
@@ -216,7 +329,8 @@ Size ScrollArea::measure(Size available) {
 
 void ScrollArea::placeChildren() {
     const Rect v = bounds();
-    placeContent({v.x - offset_.x, v.y - offset_.y, content_.w, content_.h});
+    const Vec2 at = placementOffset();
+    placeContent({v.x - at.x, v.y - at.y, content_.w, content_.h});
     Widget::arrange(v);  // BoxLayout::arrange (the default placeContent) set the bounds to the content box
 }
 
@@ -228,6 +342,10 @@ void ScrollArea::arrange(Rect r) {
     arranged_ = true;
     offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
     pendingOffset_.reset();
+    // An overscroll left where the content no longer overflows (or capped by a smaller viewport).
+    overscroll_ = sanitizeOverscroll(overscroll_);
+    if (overscroll_.x == 0) springVelocity_.x = 0;
+    if (overscroll_.y == 0) springVelocity_.y = 0;
     placeChildren();
     overflows_ = (horizontal_ && content_.w > r.w) || (vertical_ && content_.h > r.h);
     // A scrollToChild request: revealed with the children already placed, then placed again,
@@ -237,8 +355,10 @@ void ScrollArea::arrange(Rect r) {
         clearRequest();
         if (contains(*target)) {
             const Vec2 next = revealOffset(target->bounds());
-            if (next != offset_) {
+            if (next != offset_ || overscroll_ != Vec2{}) {
                 offset_ = next;
+                overscroll_ = {};  // a reveal snaps a live overscroll
+                springVelocity_ = {};
                 placeChildren();
             }
         }
@@ -398,6 +518,15 @@ float ScrollArea::pageAmount(int axis) const {
 
 void ScrollArea::forgetTouch(PointerType type, std::uint64_t id) {
     std::erase_if(touches_, [&](const Touch& t) { return t.type == type && t.id == id; });
+    releaseOverscroll();
+}
+
+void ScrollArea::captureDropped(PointerType type, std::uint64_t pointerId) {
+    // A pan that held an overscroll lets it spring back (without one, the pan's next event
+    // finds the capture gone, as before).
+    if (overscroll_ == Vec2{} || !panning_ || panType_ != type || panId_ != pointerId) return;
+    panning_ = false;
+    releaseOverscroll();
 }
 
 bool ScrollArea::panWouldStart(const PointerEvent& p) const {
@@ -425,14 +554,20 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
     switch (p.action) {
     case PointerAction::Down: {
         if (touch) {
-            stopFling();
-            if (!panning_) samples_.clear();
-            if (!panning_ && context()) samples_.push_back({context()->time(), p.pos});
+            stopMotion();  // a live overscroll is caught where it is
+            if (!panning_) samples_->reset();
+            if (!panning_ && context()) samples_->add(context()->time(), p.pos);
             if (track != touches_.end()) touches_.erase(track);
             if (samePan()) panning_ = false;  // a stale pan whose capture was dropped
             // Bounded: a track whose Up never bubbled here goes when 16 newer ones exist.
             if (touches_.size() >= kMaxTouches) touches_.erase(touches_.begin());
-            touches_.push_back({p.type, p.pointerId, p.pos, offset_});
+            // A pan from here continues from the finger excess that gives the overscroll.
+            Vec2 start = offset_;
+            for (int axis : {0, 1}) {
+                const float o = axisOf(overscroll_, axis), d = axis ? bounds().h : bounds().w;
+                if (o != 0 && d > 0) setAxis(start, axis, axisOf(start, axis) + std::copysign(rubberBandInverse(std::abs(o), d), o));
+            }
+            touches_.push_back({p.type, p.pointerId, p.pos, start});
             return false;  // the bars do not take touch
         }
         stopFling();  // delivered all the same
@@ -491,6 +626,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         if (samePan()) {
             if (!holdsCapture(p)) {
                 panning_ = false;
+                releaseOverscroll();
                 return false;
             }
         } else {
@@ -503,11 +639,23 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             panType_ = p.type;
             panId_ = p.pointerId;
         }
-        if (context()) {
-            samples_.push_back({context()->time(), p.pos});
-            if (samples_.size() > 64) samples_.erase(samples_.begin());
+        if (context()) samples_->add(context()->time(), p.pos);
+        // The offset follows the finger, clamped; past an edge the excess feeds the rubber band.
+        const Vec2 wanted = track->startOffset + (track->start - p.pos);
+        const Vec2 next = clampOffset(wanted);
+        Vec2 over{};
+        if (overscrollStyle() != Overscroll::Off) {
+            for (int axis : {0, 1}) {
+                const float x = axisOf(wanted, axis) - axisOf(next, axis), d = axis ? bounds().h : bounds().w;
+                if (x != 0 && std::isfinite(x) && d > 0 && overscrolls(axis))
+                    setAxis(over, axis, std::copysign(rubberBand(std::abs(x), d), x));
+            }
         }
-        userScroll(track->startOffset + (track->start - p.pos));
+        stopMotion();
+        clearRequest();
+        pendingOffset_.reset();
+        userScrolled();
+        moveOffset(next, over);
         return true;
     }
     case PointerAction::Up:
@@ -520,34 +668,26 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         if (samePan()) {
             panning_ = false;
             if (p.action == PointerAction::Up && context()) {
-                // Velocity of the content: opposite to the finger's, over the last window.
-                const double now = context()->time();
-                std::size_t first = samples_.size();
-                for (std::size_t i = 0; i < samples_.size(); ++i)
-                    if (samples_[i].t >= now - kFlingSampleWindow - 1e-9) { first = i; break; }
-                if (samples_.size() - first >= 2) {
-                    const Sample& a = samples_[first];
-                    const Sample& z = samples_.back();
-                    // A rest before lifting slows the fling; the first frame of it is the
-                    // Up's own delivery delay, so it does not count.
-                    const double span = z.t - a.t + std::max(0.0, now - z.t - kFlingFrame);
-                    if (span > 0) {
-                        Vec2 v{horizontal_ ? static_cast<float>((a.pos.x - z.pos.x) / span) : 0.f,
-                               vertical_ ? static_cast<float>((a.pos.y - z.pos.y) / span) : 0.f};
-                        const float speed = std::hypot(v.x, v.y);
-                        if (speed >= kFlingMinSpeed) {
-                            const float k = std::min(1.f, kFlingMaxSpeed / speed);
-                            startFling({v.x * k, v.y * k});
-                        }
-                    }
+                // Velocity of the content: opposite to the finger's, over the last window (a rest
+                // before lifting slows it; see VelocityTracker). An overscrolled axis springs back
+                // from rest instead.
+                const Vec2 finger = samples_->velocity(context()->time());
+                Vec2 v{horizontal_ && overscroll_.x == 0 ? -finger.x : 0.f,
+                       vertical_ && overscroll_.y == 0 ? -finger.y : 0.f};
+                const float speed = std::hypot(v.x, v.y);
+                if (speed >= kFlingMinSpeed) {
+                    const float k = std::min(1.f, kFlingMaxSpeed / speed);
+                    startFling({v.x * k, v.y * k});
                 }
             }
-            samples_.clear();
+            samples_->reset();
+            releaseOverscroll();
             // The Up stops here, so the enclosing ScrollAreas would keep this finger's track.
             for (Widget* a = parent(); a; a = a->parent())
                 if (auto* outer = dynamic_cast<ScrollArea*>(a)) outer->forgetTouch(p.type, p.pointerId);
             return true;
         }
+        if (touch) releaseOverscroll();  // a tap that caught a bounce
         return false;
     }
     case PointerAction::Leave: return false;

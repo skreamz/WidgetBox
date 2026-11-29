@@ -284,6 +284,7 @@ An unknown state (`Button:hovered`) is an error. Specificity and ties are sectio
 | `skin-tint`, `mark-tint` | a colour, or `none` (white: no tint) | skinTint / markTint |
 | `skin-fit` | `stretch`, `reveal`, or `none` (stretch) | skinFit |
 | `image-rendering` | `smooth`, `pixelated` (nearest sampling), or `none` (smooth) | imageFilter |
+| `overscroll` | `platform` (the default: `GestureSettings::overscroll`), `none`, `bounce` or `stretch`: a ScrollArea's look past its content's end under a touch pan or a fling. Snaps at the middle of a transition | overscroll (`Overscroll::Platform`, `Off`, `Bounce`, `Stretch`) |
 | `font-family` | string | fontFamily |
 | `focus-ring` | `none`, or `width offset colour` | focusRing (`none` is a transparent colour) |
 | `glow`, `outline`, `shadow-shape`, `tint`, `desaturate`, `dissolve`, `shine`, `wobble`, `ripple`, `pulse`, `backdrop-blur`, `shader`, `isolate`, `effects` | Layer 3c effects: see the [effects guide](effects.md), section 2, for each one's values. Every slot property also takes `none`; `effects: none` clears them all | effects (`StylePatch::spread`, `colorEffect`, `deform`, `backdrop`, `shader`, `isolate`; `clearSpread` .. `clearShader`, `clearEffects`) |

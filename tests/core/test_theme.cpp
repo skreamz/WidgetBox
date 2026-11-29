@@ -818,3 +818,19 @@ TEST_CASE("a token change through a theme swap re-measures a Button") {
     CHECK(b.measureCached({}).h == doctest::Approx(before - 10));
     CHECK(b.style().padding.top == 1);
 }
+
+TEST_CASE("lerp snaps overscroll at 0.5") {
+    wb::Style a, b;
+    a.overscroll = wb::Overscroll::Bounce;
+    b.overscroll = wb::Overscroll::Stretch;
+    CHECK(wb::Style{}.overscroll == wb::Overscroll::Platform);
+    CHECK(lerp(a, b, 0.f).overscroll == wb::Overscroll::Bounce);
+    CHECK(lerp(a, b, 0.49f).overscroll == wb::Overscroll::Bounce);
+    CHECK(lerp(a, b, 0.5f).overscroll == wb::Overscroll::Stretch);
+    CHECK(lerp(a, b, 1.f).overscroll == wb::Overscroll::Stretch);
+    wb::Style s;
+    wb::StylePatch{.overscroll = wb::Overscroll::Off}.applyTo(s);
+    CHECK(s.overscroll == wb::Overscroll::Off);
+    wb::StylePatch{}.applyTo(s);
+    CHECK(s.overscroll == wb::Overscroll::Off);
+}

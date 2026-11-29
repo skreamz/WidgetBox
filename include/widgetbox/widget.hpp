@@ -639,6 +639,10 @@ protected:
     virtual void paintContent(Painter&) {}
     // Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
     virtual void paintOverChildren(Painter&) {}
+    // A transform pushed around the children's paint, inside their clip (a ScrollArea's
+    // overscroll stretch). Paint only: hit-testing, bounds() and windowTransform() ignore it.
+    // nullopt (default) pushes nothing; a singular one paints no children. Runs no user code.
+    virtual std::optional<Affine2> childrenPaintTransform() const { return std::nullopt; }
     // Whether a point inside bounds() belongs to this widget even where a child lies there (a
     // mouse scrollbar drawn over the content). Hit-testing then stops at this widget. `type` is
     // the pointer's; wheel events and hover refresh test as Mouse (or the hovering pen).

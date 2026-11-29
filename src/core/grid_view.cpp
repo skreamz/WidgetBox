@@ -203,7 +203,7 @@ void GridView::arrange(Rect r) {
 
 Vec2 GridView::contentOrigin() const {
     const Rect b = bounds();
-    const Vec2 off = scrollOffset();
+    const Vec2 off = placementOffset();  // a bounce's overscroll included
     return {b.x - off.x, b.y - off.y};
 }
 

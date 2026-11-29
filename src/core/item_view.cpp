@@ -399,7 +399,7 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
 
 Rect ItemView::contentBoxNow() const {
     const Rect b = bounds();
-    const Vec2 off = scrollOffset();
+    const Vec2 off = placementOffset();  // a bounce's overscroll included
     const Size c = contentSize();
     return {b.x - off.x, b.y - off.y, c.w, c.h};
 }
