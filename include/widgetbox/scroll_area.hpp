@@ -246,6 +246,10 @@ private:
     float pageAmount(int axis) const;
     // Drops a touch track (a pan by a nested ScrollArea ended).
     void forgetTouch(PointerType type, std::uint64_t id);
+    // Whether this Move (p in this widget's frame) starts a touch pan: a tracked touch, no pan
+    // or thumb drag running, past touchSlop along an axis that can scroll. No side effect: the
+    // pan's own test (handlePointer), and the gesture arena's turn for it (gesture.hpp, rule 7).
+    bool panWouldStart(const PointerEvent& p) const;
     void clearRequest();
     void startFling(Vec2 velocity);
     void flingStep();

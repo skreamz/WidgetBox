@@ -350,29 +350,48 @@ void Context::dragPressEnded(const Window& w, const PointerEvent& e) {
         dragPress_.reset();
 }
 
+Context::DragPressStep Context::dragPressStep(const Window& w, const PointerEvent& e) const {
+    const DragPress* p = dragPress_.get();
+    if (!p || p->window != &w || p->type != e.type || p->id != e.pointerId) return DragPressStep::Ignore;
+    if (drag_) return DragPressStep::Drop;
+    const float dist = std::hypot(e.pos.x - p->pos.x, e.pos.y - p->pos.y);
+    if (!std::isfinite(dist)) return DragPressStep::Wait;
+    if (e.type == PointerType::Touch) {
+        if (!(dist > kLongPressSlop)) return DragPressStep::Wait;
+        // A quick swipe: left to the widgets (a pan).
+        if (time_ - p->time < gestureSettings_.longPressSeconds) return DragPressStep::Drop;
+    } else if (!(dist > kDragThreshold)) {
+        return DragPressStep::Wait;
+    }
+    return DragPressStep::Start;
+}
+
+bool Context::dragPressReady(const Window& w, const Widget* src, const PointerEvent& e) const {
+    return src && !src->dying_ && src->window_ == &w && src->isDragSource() && src->enabled() &&
+           !removalPending(*src) && src->captureWithin(e);
+}
+
+bool Context::dragPressWouldStart(const Window& w, const PointerEvent& e) const {
+    return dragPressStep(w, e) == DragPressStep::Start && dragPressReady(w, dragPress_->source, e);
+}
+
+const Widget* Context::dragPressSource(const Window& w, PointerType type, std::uint64_t id) const {
+    const DragPress* p = dragPress_.get();
+    if (!p || drag_ || p->window != &w || p->type != type || p->id != id) return nullptr;
+    return p->source;
+}
+
 bool Context::dragPressMoved(Window& w, const PointerEvent& e) {
     const std::shared_ptr<DragPress> p = dragPress_;
-    if (!p || p->window != &w || p->type != e.type || p->id != e.pointerId) return false;
-    if (drag_) {
-        dragPress_.reset();
-        return false;
-    }
-    const float dist = std::hypot(e.pos.x - p->pos.x, e.pos.y - p->pos.y);
-    if (!std::isfinite(dist)) return false;
-    if (e.type == PointerType::Touch) {
-        if (!(dist > kLongPressSlop)) return false;
-        if (time_ - p->time < gestureSettings_.longPressSeconds) {  // a quick swipe: left to the widgets (a pan)
-            dragPress_.reset();
-            return false;
-        }
-    } else if (!(dist > kDragThreshold)) {
-        return false;
+    switch (dragPressStep(w, e)) {
+    case DragPressStep::Ignore:
+    case DragPressStep::Wait: return false;
+    case DragPressStep::Drop: dragPress_.reset(); return false;
+    case DragPressStep::Start: break;
     }
     dragPress_.reset();
     Widget* src = p->source;
-    if (!src || src->dying_ || src->window_ != &w || !src->isDragSource() || !src->enabled() || removalPending(*src) ||
-        !src->captureWithin(e))
-        return false;
+    if (!dragPressReady(w, src, e)) return false;
     DispatchGuard guard(*this);
     auto prepare = src->dragHooks_->prepare;  // a copy: prepare may replace it
     DragData data;

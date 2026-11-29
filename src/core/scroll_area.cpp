@@ -400,6 +400,20 @@ void ScrollArea::forgetTouch(PointerType type, std::uint64_t id) {
     std::erase_if(touches_, [&](const Touch& t) { return t.type == type && t.id == id; });
 }
 
+bool ScrollArea::panWouldStart(const PointerEvent& p) const {
+    if (p.action != PointerAction::Move || panning_) return false;
+    if (dragAxis_ >= 0 && dragType_ == p.type && dragId_ == p.pointerId) return false;  // a thumb drag
+    const auto track = std::find_if(touches_.begin(), touches_.end(), [&](const Touch& t) {
+        return t.type == p.type && t.id == p.pointerId;
+    });
+    if (track == touches_.end()) return false;
+    const Vec2 d = p.pos - track->start;
+    const float slop = context() ? context()->gestureSettings().touchSlop : kTouchSlop;
+    const bool alongX = horizontal_ && content_.w > bounds().w && std::abs(d.x) > slop;
+    const bool alongY = vertical_ && content_.h > bounds().h && std::abs(d.y) > slop;
+    return alongX || alongY;
+}
+
 bool ScrollArea::handlePointer(const PointerEvent& p) {
     const bool touch = p.type == PointerType::Touch;
     auto sameDrag = [&] { return dragAxis_ >= 0 && dragType_ == p.type && dragId_ == p.pointerId; };
@@ -483,11 +497,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             if (panning_) return false;  // one finger pans at a time
             // A Move that bubbled here: start panning once it leaves the slop along an axis
             // that can scroll.
-            const Vec2 d = p.pos - track->start;
-            const float slop = context() ? context()->gestureSettings().touchSlop : kTouchSlop;
-            const bool alongX = horizontal_ && content_.w > bounds().w && std::abs(d.x) > slop;
-            const bool alongY = vertical_ && content_.h > bounds().h && std::abs(d.y) > slop;
-            if (!alongX && !alongY) return false;
+            if (!panWouldStart(p)) return false;
             if (!capturePointer(p)) return false;
             panning_ = true;
             panType_ = p.type;

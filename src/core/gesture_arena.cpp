@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "tree_detail.hpp"
+#include "widgetbox/item_view.hpp"
 #include "widgetbox/scroll_area.hpp"
 
 namespace wb::detail {
@@ -282,8 +283,8 @@ void GestureArena::offer(const PointerEvent& e) {
         if (!r || !live(r->state_)) continue;
         const int k = r->indexOf(e.type, e.pointerId);
         if (k < 0) continue;
-        // (Task 6: a built-in at this recogniser's depth, a ScrollArea pan or a drag press, takes
-        // its turn here.)
+        // Rule 7: a built-in at or inside this recogniser's widget takes the Move first.
+        if (e.action == PointerAction::Move && builtInTakes(e, *r)) continue;
         const std::optional<Vec2> local = r->widget_->mapFromWindow(e.pos);
         if (!local || !finite(*local)) {
             if (begun(r->state_)) cancelBegun(*r);
@@ -297,6 +298,51 @@ void GestureArena::offer(const PointerEvent& e) {
         else r->pointerUp(p);
         settle();
     }
+}
+
+Widget* GestureArena::capturer(PointerType pt, std::uint64_t pid) {
+    const auto cap = win_.findCapture({pt, pid});
+    return cap != win_.captures_.end() ? cap->widget : nullptr;
+}
+
+bool GestureArena::builtInTakes(const PointerEvent& e, const GestureRecognizer& r) {
+    // A pointer won meanwhile goes to its winners only: no built-in sees this Move.
+    if (const Track* t = find(e.type, e.pointerId); !t || t->won) return false;
+    Widget* const from = capturer(e.type, e.pointerId);
+    if (!from) return false;
+    const Widget* const source = ctx().dragPressSource(win_, e.type, e.pointerId);
+    bool takes = false;
+    // The Move is dispatched to the capturer and bubbles: the built-ins on that path, innermost
+    // first, up to r's widget, whose own recognisers come after the built-ins on it.
+    for (Widget* w = from; w; w = w->parent()) {
+        if (!takes && w == source) takes = ctx().dragPressWouldStart(win_, e);
+        if (!takes)
+            if (const auto* area = dynamic_cast<const ScrollArea*>(w)) {
+                const std::optional<Vec2> local = area->mapFromWindow(e.pos);
+                if (local && finite(*local)) {
+                    PointerEvent here = e;
+                    here.pos = *local;
+                    takes = area->panWouldStart(here);
+                }
+            }
+        if (w == r.widget_) return takes;
+    }
+    return false;  // r's widget is not on the path: nothing on it lies inside r
+}
+
+bool GestureArena::innerDragPending(const GestureRecognizer& r) {
+    for (const GestureRecognizer::Pointer& q : r.pointers()) {
+        const Widget* source = ctx().dragPressSource(win_, q.type, q.id);
+        if (source && source != r.widget_ && within(source, *r.widget_)) return true;
+        // An item view on the path below r's widget (none when r's widget is not on it).
+        const Widget* w = capturer(q.type, q.id);
+        const ItemView* view = nullptr;
+        for (; w && w != r.widget_; w = w->parent())
+            if (const auto* v = dynamic_cast<const ItemView*>(w); v && !view && v->rowDragPending(q.type, q.id))
+                view = v;
+        if (view && w) return true;
+    }
+    return false;
 }
 
 void GestureArena::cancelPointer(PointerType pt, std::uint64_t pid) {
@@ -419,7 +465,12 @@ void GestureArena::requestFail(GestureRecognizer& r) {
 void GestureArena::deadline(GestureRecognizer& r) {
     if (r.arena_ != this || !live(r.state_)) return;
     Busy busy(*this, true);
-    r.deadlinePassed();
+    // Rule 7: the inner drag source wins over a long press around it.
+    if (r.state_ == GestureState::Possible && dynamic_cast<const LongPressRecognizer*>(&r) &&
+        innerDragPending(r))
+        markFailed(r);
+    else
+        r.deadlinePassed();
     settle();
     tidy();
 }

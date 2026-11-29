@@ -1701,6 +1701,10 @@ void ItemView::paintOverChildren(Painter& p) {
     p.popClip();
 }
 
+bool ItemView::rowDragPending(PointerType type, std::uint64_t id) const {
+    return dragEnabled_ && type == PointerType::Touch && touchDrag_ && touchDrag_->id == id;
+}
+
 void ItemView::captureDropped(PointerType type, std::uint64_t pointerId) {
     ScrollArea::captureDropped(type, pointerId);
     if (dragPress_ && dragPress_->type == type && dragPress_->id == pointerId) dragPress_.reset();

@@ -994,6 +994,7 @@ private:
     friend struct detail::WindowGoingHook;
     friend struct detail::AnimatorCore;
     friend struct detail::TouchHook;
+    friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
 
     struct Texture {
         TextureDesc desc;
@@ -1048,6 +1049,18 @@ private:
     bool dragPressMoved(Window& w, const PointerEvent& e);
     // Up or Cancel of a pointer: forgets its press.
     void dragPressEnded(const Window& w, const PointerEvent& e);
+    // What a Move does to the remembered press: not its pointer (Ignore), not yet past its
+    // threshold (Wait), forgets it (Drop: a quick touch swipe, or a session already running), or
+    // starts its drag (Start). No side effect.
+    enum class DragPressStep : std::uint8_t { Ignore, Wait, Drop, Start };
+    DragPressStep dragPressStep(const Window& w, const PointerEvent& e) const;
+    // Whether the press's source may still start its drag for e. No side effect.
+    bool dragPressReady(const Window& w, const Widget* source, const PointerEvent& e) const;
+    // Whether this Move starts the remembered press's drag (dragPressMoved's test, no side
+    // effect): the gesture arena's turn for the drag source (gesture.hpp, rule 7).
+    bool dragPressWouldStart(const Window& w, const PointerEvent& e) const;
+    // The source of a press of window w's pointer that may still start a drag, or null.
+    const Widget* dragPressSource(const Window& w, PointerType type, std::uint64_t id) const;
     // Where the session's pointer is: a window and a position in it (layout units).
     struct DragSpot {
         Window* window;

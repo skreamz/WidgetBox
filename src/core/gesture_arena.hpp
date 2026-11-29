@@ -85,8 +85,20 @@ private:
     static void forgetInScrollAreas(const GestureRecognizer& r);
     bool reaches(const GestureRecognizer& r, const PointerEvent& e, const Widget& target,
                  const Widget* consumer) const;
-    // Offers a Move or Up of a tracked pointer to its live recognisers, in order.
+    // Offers a Move or Up of a tracked pointer to its live recognisers, in order. Rule 7: the
+    // built-ins take their turns among them (builtInTakes).
     void offer(const PointerEvent& e);
+    // The widget holding the pointer's capture, or null. No user code.
+    Widget* capturer(PointerType t, std::uint64_t id);
+    // Rule 7: a built-in on the Move's dispatch path from the capturer up to r's widget
+    // (inclusive) takes this Move: a ScrollArea whose panWouldStart, or the drag press's source
+    // whose dragPressWouldStart. r and the recognisers further out are then not offered it; the
+    // dispatch lets the built-in claim the pointer. No user code.
+    bool builtInTakes(const PointerEvent& e, const GestureRecognizer& r);
+    // Rule 7: a long press yields at its deadline to a drag press (the Context's, or an item
+    // view's touch row drag) of one of its pointers whose source is strictly inside its widget.
+    // No user code.
+    bool innerDragPending(const GestureRecognizer& r);
     // A pointer that ends other than by its Up (a Cancel, a claim): begun recognisers are
     // Cancelled, the others fail, and every recogniser lets it go.
     void cancelPointer(PointerType t, std::uint64_t id);

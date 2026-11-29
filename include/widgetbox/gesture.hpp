@@ -74,6 +74,16 @@ struct VelocityTracker;
 //    moves to it from a descendant or it re-captures its own press), and a drag starting from
 //    it, claim the pointer: every recogniser tracking it fails (a begun one is Cancelled). A
 //    capturePointer during the Down's own dispatch claims nothing: the recognisers join after it.
+//    The built-ins take their turns in rule 1's order, at their depth: a ScrollArea whose touch
+//    pan would start at this Move, and a drag source whose press would start its drag, take
+//    the Move ahead of the recognisers on themselves and further out (those inside go first),
+//    then claim the pointer as they capture it. So an inner pan beats its ScrollArea, a
+//    ScrollArea beats an outer pan along its axis, and an outer pan along an axis the
+//    ScrollArea cannot scroll beats it. A Down on a flinging ScrollArea hits the ScrollArea
+//    itself, so the tap that stops a fling reaches only recognisers on it and above. A long
+//    press whose widget strictly contains the source of a pending drag press of its pointer (a
+//    drag source's, or a drag-enabled item view's touch row drag) fails at its deadline: the
+//    inner drag wins. A long press on the source itself, or inside it, wins and drops the press.
 // 8. A platform Cancel, a Down for a pointer id that is still tracked, and Context::suspend()
 //    notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled,
 //    moved to another window, removed, or left outside a new modal stops its recognisers
