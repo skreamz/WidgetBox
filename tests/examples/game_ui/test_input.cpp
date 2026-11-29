@@ -560,6 +560,24 @@ TEST_CASE("a one-finger drag on the hud turns the camera") {
     CHECK(f.world.camera().yaw - yaw == doctest::Approx(0.5f).epsilon(1e-4));
 }
 
+TEST_CASE("the camera surface stays clear at rest, hovered and pressed") {
+    GameFixture f;
+    f.toHud();
+    const wb::Widget* cam = f.hud().children().front().get();
+    REQUIRE(cam->tag() == "camera");
+    CHECK(cam->style().background.a == 0);
+    CHECK((cam->style().border.a == 0 || cam->style().borderWidth == 0));
+    finger(f, PointerAction::Down, {300, 300}, 1);
+    f.run(0.1);
+    CHECK(cam->style().background.a == 0);
+    CHECK((cam->style().border.a == 0 || cam->style().borderWidth == 0));
+    finger(f, PointerAction::Up, {300, 300}, 1);
+    f.mouse(PointerAction::Move, {300, 300});
+    f.run(0.1);
+    CHECK(cam->style().background.a == 0);
+    CHECK((cam->style().border.a == 0 || cam->style().borderWidth == 0));
+}
+
 TEST_CASE("a drag down clamps the pitch") {
     GameFixture f;
     f.toHud();

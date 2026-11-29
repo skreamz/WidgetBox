@@ -20,7 +20,7 @@
 //                ValueBar.hud-shield, ValueBar.hud-stamina; Counter.hud-ammo,
 //                Counter.hud-ammo-low (ScalePulse), Counter.hud-score; Minimap.hud-minimap;
 //                Compass.hud-compass; Panel.nameplate, ValueBar.nameplate-bar; TransientLayer.damage;
-//                Panel.touch-pad
+//                Panel.touch-pad; Panel.camera (the clear camera surface under the HUD)
 // Animations: menu-in, pop-in, rows-in, dissolve-out, chat-fade (the last two are played by name
 // from code: theme.animation("dissolve-out")).
 @base dark;
@@ -185,4 +185,5 @@ ValueBar.nameplate-bar { background: alpha(black, 60%); radius: 2 }
 ValueBar.nameplate-bar::fill { background: #E24A4A; radius: 2 }
 ValueBar.nameplate-bar::lag { background: #FFC8A0; radius: 2 }
 TransientLayer.damage { font-size: 22; color: #FFD27A; glow: alpha(black, 80%) 4 }
+Panel.camera { background: transparent; border-width: 0; padding: 0; radius: 0 }
 Panel.touch-pad { background: alpha(white, 12%); border-color: alpha(white, 40%); border-width: 2; radius: 999 }
