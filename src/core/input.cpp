@@ -425,9 +425,11 @@ bool Window::moveCapture(Widget& to, const PointerEvent& e) {
         PointerEvent cancel = e;
         cancel.action = PointerAction::Cancel;
         detail::handleInFrame(*old, cancel);  // the old capturer only: no bubbling
-        // A capture taken from another widget claims the pointer: its recognisers fail.
-        if (gestureArena_ && !gestureMuted_) gestureArena_->claimed(key.id, key.type);
     }
+    // Any capture of a tracked pointer claims it, also the capturer's own re-capture (a pan on a
+    // ScrollArea that was itself the hit target): its recognisers fail. At a widget's own Down
+    // nothing is tracked yet (recognisers join after the Down's dispatch).
+    if (gestureArena_ && !gestureMuted_) gestureArena_->claimed(key.id, key.type);
     return true;
 }
 

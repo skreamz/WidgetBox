@@ -7,13 +7,16 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/gesture.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/scroll_area.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -80,6 +83,33 @@ struct PressLog {
         });
     }
 };
+
+// A custom recogniser with no slop and no deadline: it recognises at the Up, and records what
+// it notifies.
+struct Holder final : wb::GestureRecognizer {
+    std::vector<GestureState> notified;
+
+protected:
+    void pointerUp(const Pointer&) override { recognize(); }
+    void notify(GestureState s) override { notified.push_back(s); }
+};
+
+// Bubbles its Down (so the recognisers above join) and captures its own press again at every
+// Move (old capturer == new capturer).
+struct Grabber : wb::Widget {
+    int captured = 0;
+    Grabber() { setHitTestVisible(true); }
+    bool handleEvent(const wb::Event& e) override {
+        const auto* p = std::get_if<wb::PointerEvent>(&e);
+        if (p && p->action == A::Move && capturePointer(*p)) ++captured;
+        return false;
+    }
+};
+
+bool dragSource(wb::DragData& d, wb::DragOptions&) {
+    d.setText(std::string(wb::kTextFormat), "x");
+    return true;
+}
 
 struct RecordingHaptics : wb::HapticsBackend {
     std::vector<HapticFeedback> performed;
@@ -712,4 +742,68 @@ TEST_CASE("an idle recogniser schedules nothing") {
     f.up({110, 60});
     hold(f.ctx, 5);
     CHECK(f.ctx.timeUntilNextTimer() == std::nullopt);
+}
+
+TEST_CASE("a capturer re-capturing a tracked pointer claims it") {
+    Rig f;
+    auto& p = f.panel({100, 50, 150, 150});
+    auto& holder = p.addGesture<Holder>();
+    PressLog press(p.addGesture<wb::LongPressRecognizer>());
+    auto& g = p.add<Grabber>();
+    g.layout().preferred = wb::Size{50, 50};
+    f.ctx.update(0);
+    const wb::Vec2 c = g.bounds().center();
+    f.down(c);
+    REQUIRE(holder.pointerCount() == 1);
+    f.move({c.x + 3, c.y});  // within the slop: only the claim fails them
+    CHECK(g.captured == 1);
+    CHECK(holder.pointerCount() == 0);
+    hold(f.ctx, 0.6);
+    f.up({c.x + 3, c.y});
+    CHECK(press.states.empty());
+    CHECK(holder.notified.empty());
+    f.down(c);  // a fresh sequence joins again
+    CHECK(holder.pointerCount() == 1);
+    f.up(c);
+    CHECK(holder.notified == std::vector{GestureState::Ended});
+}
+
+TEST_CASE("a ScrollArea taking the pan from a child claims the pointer") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& holder = p.addGesture<Holder>();
+    auto& area = p.add<wb::ScrollArea>();
+    area.layout().stretch = 1;
+    area.add<wb::Panel>().layout().preferred = wb::Size{100, 2000};
+    f.ctx.update(0);
+    const wb::Vec2 c{50, 150};
+    f.down(c);
+    REQUIRE(holder.pointerCount() == 1);
+    f.move({c.x, c.y - 20});
+    f.move({c.x, c.y - 40});
+    CHECK(area.scrollOffset().y > 0);
+    CHECK(holder.pointerCount() == 0);
+    f.up({c.x, c.y - 40});
+    CHECK(holder.notified.empty());
+}
+
+TEST_CASE("a touch drag start claims the pointer") {
+    Rig f;
+    auto& p = f.panel({100, 50, 150, 150});
+    auto& holder = p.addGesture<Holder>();
+    auto& src = p.add<wb::Panel>();
+    src.layout().preferred = wb::Size{60, 60};
+    src.setDragSource(dragSource);
+    f.ctx.update(0);
+    const wb::Vec2 c = src.bounds().center();
+    f.down(c);
+    REQUIRE(holder.pointerCount() == 1);
+    hold(f.ctx, 0.6);
+    f.move({c.x + 20, c.y});
+    REQUIRE(f.ctx.dragActive());
+    CHECK(holder.pointerCount() == 0);
+    CHECK(holder.state() == GestureState::Possible);
+    f.ctx.cancelDrag();
+    f.up({c.x + 20, c.y});
+    CHECK(holder.notified.empty());
 }

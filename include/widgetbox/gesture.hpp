@@ -55,9 +55,10 @@ class GestureArena;
 // 6. A pointer joining a Possible recogniser that already has maxPointers() pointers fails it
 //    (a second finger cancels a one-finger gesture). A begun recogniser at its maximum ignores
 //    extra pointers: they are neither tracked nor routed to it.
-// 7. A widget's capturePointer moving a pointer's capture to it from another widget (a
-//    ScrollArea's pan), and a drag starting from it, claim the pointer: every recogniser
-//    tracking it fails (a begun one is Cancelled).
+// 7. A widget's capturePointer of a tracked pointer (a ScrollArea's pan, whether the capture
+//    moves to it from a descendant or it re-captures its own press), and a drag starting from
+//    it, claim the pointer: every recogniser tracking it fails (a begun one is Cancelled). A
+//    capturePointer during the Down's own dispatch claims nothing: the recognisers join after it.
 // 8. A platform Cancel, a Down for a pointer id that is still tracked, and Context::suspend()
 //    notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled,
 //    moved to another window, removed, or left outside a new modal stops its recognisers
