@@ -22,6 +22,13 @@ public:
     GestureArena(const GestureArena&) = delete;
     GestureArena& operator=(const GestureArena&) = delete;
 
+    // A recogniser with no pointer left and a deadline (a double tap between its taps): the
+    // next Down resolves it (rule 3).
+    bool pending() const;
+    // A button-0 Down, before its dispatch, at its hit target (null for none): what is pending
+    // and that the Down cannot reach fails, so what waits for it wins before the Down is
+    // dispatched. User code.
+    void beforeDown(const PointerEvent& e, Widget* target);
     // A button-0 Down, after its dispatch: resolves what waits with no pointer (rule 3), then
     // joins the enabled recognisers from target up to consumer (the root when null).
     void pointerDown(const PointerEvent& e, Widget& target, Widget* consumer);
@@ -107,6 +114,7 @@ private:
     std::vector<GestureRecognizer*> members_;
     std::vector<Track> tracks_;
     int busy_ = 0;
+    bool skippedWaiter_ = false;  // pointerDown: join passed over a waiter from an earlier Down
     TimerId settleTimer_{};
 };
 

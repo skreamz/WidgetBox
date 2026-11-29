@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -18,6 +19,7 @@ class Widget;
 enum class TimerId : std::uint64_t;
 namespace detail {
 class GestureArena;
+struct VelocityTracker;
 }
 
 // Gesture recognisers (Layer 4a). A recogniser is attached to a widget (Widget::addGesture) and
@@ -49,9 +51,16 @@ class GestureArena;
 //    fails and fails when b wins. A waiting recogniser with no pointers left (a tap after its Up)
 //    is resolved by b's deadline, b's failure, or the next Down in the window. A recogniser that
 //    is not taking part in the sequence, or is destroyed, counts as failed.
-// 5. Tap fails at the Down when the hit target is a focusable, enabled widget strictly inside its
-//    widget: a Button in a tappable card clicks and the card does not tap. Long press does not
-//    yield: a long press on a card wins over a button in it.
+// 4. A TapRecognizer and a DoubleTapRecognizer attached to the same widget are linked: the tap
+//    requireToFail the double tap, whichever was added first. A lone tap fires at its Up; a tap
+//    beside a double tap fires at the double-tap deadline (doubleTapSeconds after its Up) or at
+//    the next Down in the window that does not join the double tap (before that Down is
+//    dispatched when it lands outside the widget), whichever comes first. Across widgets the
+//    link is the app's to make.
+// 5. Tap and double tap fail at the Down when the hit target is a focusable, enabled widget
+//    strictly inside their widget: a Button in a tappable card clicks and the card does not
+//    tap. Long press, pan and swipe do not yield: a long press on a card wins over a button in
+//    it.
 // 6. A pointer joining a Possible recogniser that already has maxPointers() pointers fails it
 //    (a second finger cancels a one-finger gesture). A begun recogniser at its maximum ignores
 //    extra pointers: they are neither tracked nor routed to it.
@@ -212,6 +221,111 @@ protected:
 private:
     std::optional<HapticFeedback> haptic_ = HapticFeedback::Medium;
     Vec2 pos_{};
+};
+
+// Two quick touches: Ended at the second Up, when the second Down lands within
+// settings().doubleTapSeconds of the first Up and within settings().doubleTapSlop of the first
+// Down, and neither touch moves past touchSlop. A second finger, a late or far second Down, or a
+// movement fails it. Yields to controls (rule 5). A TapRecognizer on the same widget waits for it
+// (rule 4).
+class DoubleTapRecognizer final : public GestureRecognizer {
+public:
+    DoubleTapRecognizer() = default;
+    Signal<const TapGesture&> doubleTapped;  // pos: the first Down, widget frame
+
+protected:
+    void pointerDown(const Pointer& p) override;
+    void pointerMoved(const Pointer& p) override;
+    void pointerUp(const Pointer& p) override;
+    void deadlinePassed() override;
+    void sequenceReset() override;
+    bool yieldsToControls() const override { return true; }
+    void notify(GestureState s) override;
+
+private:
+    enum class Phase : std::uint8_t { First, Between, Second };
+    Phase phase_ = Phase::First;
+    Vec2 firstDown_{};
+    double firstUp_ = 0;  // now() at the first Up
+};
+
+// A drag. Began when the centroid of its pointers moves past touchSlop along an allowed axis
+// with at least minPointers down; Changed per Move; Ended at the Up that leaves fewer than
+// minPointers (or none). A one-axis pan fails when the centroid leaves the slop along the other
+// axis only. translation is the centroid's travel since the Down (1:1, as ScrollArea's pan: the
+// slop is not subtracted); a pointer joining or leaving keeps it continuous. velocity (units/s,
+// ScrollArea's fling formula over the centroid) is set on every state.
+struct PanGesture {
+    GestureState state;
+    Vec2 pos;          // the centroid now, widget frame
+    Vec2 translation;  // widget frame units
+    Vec2 velocity;     // units per second
+    int pointers;      // tracked at this notification
+};
+class PanRecognizer final : public GestureRecognizer {
+public:
+    PanRecognizer();
+    ~PanRecognizer() override;
+    Signal<const PanGesture&> panned;
+    // The axes it pans along. Default both.
+    PanRecognizer& setDirections(bool horizontal, bool vertical);
+    // Clamped to [1, kMaxGesturePointers], max >= min. Default 1, 1. Takes effect at the next
+    // sequence's pointers.
+    PanRecognizer& setPointers(int minPointers, int maxPointers);
+
+protected:
+    void pointerDown(const Pointer& p) override;
+    void pointerMoved(const Pointer& p) override;
+    void pointerUp(const Pointer& p) override;
+    void sequenceReset() override;
+    int minPointers() const override { return min_; }
+    int maxPointers() const override { return max_; }
+    void notify(GestureState s) override;
+
+private:
+    // The centroid of the tracked pointers, without `skip` (a lifting one) when given.
+    Vec2 centroidOf(const Pointer* skip) const;
+    // The pointer set changed: translation stays continuous from here.
+    void rebase(Vec2 c);
+    void sample(Vec2 c);
+
+    std::unique_ptr<detail::VelocityTracker> tracker_;
+    Vec2 base_{};  // the centroid that translation is measured from
+    Vec2 pos_{}, translation_{}, velocity_{};
+    int min_ = 1, max_ = 1;
+    bool horizontal_ = true, vertical_ = true;
+};
+
+// A fast flick. Ended at the Up when the speed over the last ScrollArea::kFlingSampleWindow
+// (the fling formula) is at least kMinSpeed and the travel from the Down at least kMinDistance,
+// both along the dominant axis of the travel and in the same direction, if that axis is allowed;
+// else it fails. One pointer.
+enum class SwipeDirection : std::uint8_t { Left, Right, Up, Down };
+struct SwipeGesture {
+    SwipeDirection direction;
+    Vec2 pos;       // the Down, widget frame
+    Vec2 velocity;  // units per second
+};
+class SwipeRecognizer final : public GestureRecognizer {
+public:
+    static constexpr float kMinSpeed = 500, kMinDistance = 30;
+    SwipeRecognizer();
+    ~SwipeRecognizer() override;
+    Signal<const SwipeGesture&> swiped;
+    // The axes it swipes along. Default both.
+    SwipeRecognizer& setDirections(bool horizontal, bool vertical);
+
+protected:
+    void pointerDown(const Pointer& p) override;
+    void pointerMoved(const Pointer& p) override;
+    void pointerUp(const Pointer& p) override;
+    void sequenceReset() override;
+    void notify(GestureState s) override;
+
+private:
+    std::unique_ptr<detail::VelocityTracker> tracker_;
+    SwipeGesture result_{};
+    bool horizontal_ = true, vertical_ = true;
 };
 
 }  // namespace wb

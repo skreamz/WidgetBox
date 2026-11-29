@@ -774,6 +774,10 @@ void Window::routePointer(const PointerEvent& in) {
             }
             d.root->close();  // then routed as usual (closed handlers may have changed the tree)
         }
+        // Gestures (rule 3): a Down the pending recognisers cannot reach resolves them (a tap
+        // waiting for its double tap fires) before this Down is dispatched.
+        if (e.button == 0 && gestureArena_ && !gestureMuted_ && gestureArena_->pending())
+            gestureArena_->beforeDown(e, enabledOrNull(hitTest(e.pos, e.type)));
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if ((target || !touch) && mayHover(key)) setHover(target, key);
         if (!target) return;

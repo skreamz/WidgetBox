@@ -99,6 +99,25 @@ bool GestureArena::reaches(const GestureRecognizer& r, const PointerEvent& e, co
     return false;
 }
 
+bool GestureArena::pending() const {
+    return std::any_of(members_.begin(), members_.end(), [](const GestureRecognizer* r) {
+        return r && r->count_ == 0 && !r->waiting_ && r->state_ == GestureState::Possible;
+    });
+}
+
+void GestureArena::beforeDown(const PointerEvent& e, Widget* target) {
+    Busy busy(*this, true);
+    // Before dispatch the consumer is unknown: the Down reaches the recognisers up to the root.
+    // pointerDown judges again with the consumer.
+    for (std::size_t i = 0; i < members_.size(); ++i) {
+        GestureRecognizer* r = members_[i];
+        if (!r || r->count_ != 0 || r->waiting_ || r->state_ != GestureState::Possible) continue;
+        if (!target || target->window() != &win_ || !reaches(*r, e, *target, nullptr)) markFailed(*r);
+    }
+    settle();
+    tidy();
+}
+
 void GestureArena::pointerDown(const PointerEvent& e, Widget& target, Widget* consumer) {
     Busy busy(*this, true);
     if (target.window() != &win_) return;
@@ -110,19 +129,36 @@ void GestureArena::pointerDown(const PointerEvent& e, Widget& target, Widget* co
         if (!reaches(*r, e, target, consumer)) markFailed(*r);
     }
     settle();
+    tidy();  // what that resolved leaves, so it can join this Down afresh
     // A Down handler may have hidden the target, or taken or dropped its capture: nothing joins.
     const auto cap = win_.findCapture({e.type, e.pointerId});
     if (cap != win_.captures_.end() && cap->widget && target.window() == &win_) {
         bool joined = false;
-        for (Widget* w = &target; w; w = w->parent()) {
-            if (w->window() != &win_) break;
-            // By index: a handler may add or remove recognisers.
-            for (std::size_t i = 0;; ++i) {
-                const std::span<const std::unique_ptr<GestureRecognizer>> list = w->gestures();
-                if (i >= list.size()) break;
-                join(*list[i], e, target, joined);
+        skippedWaiter_ = false;
+        const auto each = [&](auto&& fn) {
+            for (Widget* w = &target; w; w = w->parent()) {
+                if (w->window() != &win_) break;
+                // By index: a handler may add or remove recognisers.
+                for (std::size_t i = 0;; ++i) {
+                    const std::span<const std::unique_ptr<GestureRecognizer>> list = w->gestures();
+                    if (i >= list.size()) break;
+                    fn(*list[i]);
+                }
+                if (w == consumer) break;
             }
-            if (w == consumer) break;
+        };
+        each([&](GestureRecognizer& r) { join(r, e, target, joined); });
+        // A waiter from an earlier Down that this Down resolved (a tap whose double tap failed
+        // at this Down) joins it afresh: a tap is never lost to waiting.
+        if (skippedWaiter_) {
+            settle();  // user code: the target or its capture may have gone meanwhile
+            const auto still = win_.findCapture({e.type, e.pointerId});
+            if (still != win_.captures_.end() && still->widget && target.window() == &win_)
+                each([&](GestureRecognizer& r) {
+                    if (r.arena_ != this || r.count_ != 0 || r.waiting_ || live(r.state_)) return;
+                    leave(r);
+                    join(r, e, target, joined);
+                });
         }
     }
     settle();
@@ -134,7 +170,10 @@ void GestureArena::join(GestureRecognizer& r, const PointerEvent& e, Widget& tar
     if (r.arena_ == this) {
         if (r.indexOf(e.type, e.pointerId) >= 0) return;
         // Waiting, with no pointer, from an earlier sequence: it is not in this one.
-        if (r.waiting_ && r.count_ == 0) return;
+        if (r.waiting_ && r.count_ == 0) {
+            skippedWaiter_ = true;
+            return;
+        }
     }
     const std::optional<Vec2> local = r.widget_->mapFromWindow(e.pos);
     if (!local || !finite(*local)) return;
