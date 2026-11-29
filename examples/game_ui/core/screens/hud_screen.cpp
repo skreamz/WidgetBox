@@ -9,6 +9,7 @@
 #include "core/screens/chat_panel.hpp"
 #include "widgetbox/button_prompt.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/gesture.hpp"
 
 namespace game {
 
@@ -57,7 +58,37 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
         return w ? w->layoutSize() : wb::Size{};
     });
 
-    // Under everything: the name plates and the quest marker, then the damage numbers.
+    // Under everything: the camera's surface. A finger on empty HUD space pans the view (a drag
+    // down looks down) and two spread or pinch the field of view; the mouse stays on WASD.
+    camera_ = &add<wb::Panel>();
+    camera_->setTag("camera");
+    place(*camera_, {0, 0, 1, 1}, {});
+    auto& pan = camera_->addGesture<wb::PanRecognizer>();
+    pan.setAcceptsMouse(false);
+    pan.panned.connect([this](const wb::PanGesture& g) {
+        if (g.state == wb::GestureState::Began) lastPan_ = {};
+        const bool live = g.state == wb::GestureState::Began || g.state == wb::GestureState::Changed ||
+                          g.state == wb::GestureState::Ended;
+        if (!live) return;
+        const wb::Vec2 d{g.translation.x - lastPan_.x, g.translation.y - lastPan_.y};
+        lastPan_ = g.translation;
+        if (!takesInput()) return;
+        look_.x += d.x * kLookRadiansPerUnit;
+        look_.y -= d.y * kLookRadiansPerUnit;
+    });
+    auto& pinch = camera_->addGesture<wb::PinchRecognizer>();
+    pinch.setAcceptsMouse(false);
+    pinch.pinched.connect([this](const wb::PinchGesture& g) {
+        if (g.state == wb::GestureState::Began) lastScale_ = 1;
+        const bool live = g.state == wb::GestureState::Began || g.state == wb::GestureState::Changed ||
+                          g.state == wb::GestureState::Ended;
+        if (!live || !(g.scale > 0)) return;
+        const float ratio = g.scale / lastScale_;
+        lastScale_ = g.scale;
+        if (takesInput()) zoom_ *= ratio;
+    });
+
+    // Then: the name plates and the quest marker, then the damage numbers.
     anchors_ = &add<wb::WorldAnchorLayer>();
     place(*anchors_, {0, 0, 1, 1}, {});
     anchors_->setProjector(project);
@@ -268,7 +299,7 @@ void HudScreen::sync(float dt) {
     synced_ = true;
 }
 
-PlayerInput HudScreen::heldInput() const {
+PlayerInput HudScreen::heldInput() {
     PlayerInput in;
     const float kx = (keyD_ ? 1.f : 0.f) - (keyA_ ? 1.f : 0.f);
     const float ky = (keyW_ ? 1.f : 0.f) - (keyS_ ? 1.f : 0.f);
@@ -277,6 +308,10 @@ PlayerInput HudScreen::heldInput() const {
     in.turn = turn_;
     in.fire = mouseFire_;
     in.jump = keyJump_ || touchJump_;
+    in.look = look_;
+    in.zoom = zoom_;
+    look_ = {};
+    zoom_ = 1;
     return in;
 }
 
@@ -285,6 +320,8 @@ void HudScreen::releaseInput() {
     mouseFire_ = touchJump_ = false;
     stick_ = {};
     turn_ = 0;
+    look_ = {};
+    zoom_ = 1;
 }
 
 // The game's keys, the left mouse button and the sticks, while the HUD owns the input. Nothing

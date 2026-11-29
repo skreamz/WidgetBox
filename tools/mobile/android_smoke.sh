@@ -719,14 +719,14 @@ if [[ $MODE == game ]]; then
     game_wait 'game-tour resized ok'
 
     # 4. The rest of the tour, then the exit.
-    for marker in 'game-tour fired hits=[1-9][0-9]*' 'game-tour chat sent' 'game-tour pause blur' \
+    for marker in 'game-tour camera yaw=-?[0-9.]+ fov=[0-9.]+' 'game-tour fired hits=[1-9][0-9]*' 'game-tour chat sent' 'game-tour pause blur' \
         'game-tour inventory moved' 'game-tour settings preset=phone' 'game-tour terminal clicked' \
         'game-tour quit-to-menu' 'game-ui-exit code=0'; do
         game_wait "$marker"
     done
     # In the tour's order, each step once.
     steps=$(logs | tr -d '\r' | sed -n 's/.*game-tour \([a-z-]*\).*/\1/p' | tr '\n' ' ')
-    want='menu lobby joined hud lifecycle resized fired chat pause inventory settings terminal quit-to-menu '
+    want='menu lobby joined hud lifecycle resized camera fired chat pause inventory settings terminal quit-to-menu '
     [[ $steps == "$want" ]] || die "the tour's steps were '$steps', want '$want'"
     say "tour steps in order: $steps"
     # Where the time went, what reached the window, per step, and every window size.

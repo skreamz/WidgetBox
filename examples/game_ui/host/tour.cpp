@@ -99,6 +99,7 @@ struct Tour::State {
     int sizeChanges = 0, stableFrames = 0;  // the resized step's window sizes, and frames at the last
     wb::Vec2 lobbyClick{};                    // where the lobby step clicked the Ping header
     wb::Size seenPixels{};                    // Android: the window size the tour last logged
+    float cameraYaw = 0, cameraFov = 0;  // the camera step's start
     std::uint64_t recreationsBefore = 0;
     std::uint64_t resumesBefore = 0;
     Uint64 lifecycleStart = 0;  // Android: when the lifecycle step began to wait for the device
@@ -394,6 +395,72 @@ struct Tour::State {
         if (kDeviceLifecycle) {
             addLifecycle();
             addResized();
+        }
+        {
+            // A one-finger drag of 100 units turns the camera by 0.5 rad (100 x 0.005); a spread
+            // from span 100 to 150 narrows the field of view 1.5 times. Bounded by frames, not
+            // time: one move per frame, so a slow device runs the same script.
+            Step s{"camera", {}};
+            auto where = [this] {
+                const wb::Size v = h.main.layoutSize();
+                return wb::Vec2{v.w * 0.6f, v.h * 0.3f};
+            };
+            auto touch = [this](wb::PointerAction a, wb::Vec2 p, std::uint64_t id) {
+                queue(wb::PointerEvent{a, wb::PointerType::Touch, p, 0, id});
+            };
+            constexpr int kMoves = 10;
+            s.ops.push_back(act0([this, where, touch, &world] {
+                cameraYaw = world.camera().yaw;
+                cameraFov = world.camera().fovY;
+                touch(wb::PointerAction::Down, where(), 101);
+            }));
+            s.ops.push_back(wait(1));
+            for (int i = 1; i <= kMoves; ++i) {
+                s.ops.push_back(act0([where, touch, i] {
+                    const wb::Vec2 c = where();
+                    touch(wb::PointerAction::Move, {c.x + 10.f * static_cast<float>(i), c.y}, 101);
+                }));
+                s.ops.push_back(wait(1));
+            }
+            s.ops.push_back(act0([where, touch] {
+                const wb::Vec2 c = where();
+                touch(wb::PointerAction::Up, {c.x + 100.f, c.y}, 101);
+            }));
+            s.ops.push_back(wait(3));
+            s.ops.push_back(require([this, &world] {
+                return std::fabs(world.camera().yaw - cameraYaw - 0.5f) <= 0.01f;
+            }, "a 100 unit drag did not turn the camera by 0.5 rad"));
+            s.ops.push_back(act0([where, touch] {
+                const wb::Vec2 c = where();
+                touch(wb::PointerAction::Down, {c.x - 50, c.y}, 102);
+                touch(wb::PointerAction::Down, {c.x + 50, c.y}, 103);
+            }));
+            s.ops.push_back(wait(1));
+            for (int i = 1; i <= kMoves; ++i) {
+                s.ops.push_back(act0([where, touch, i] {
+                    const wb::Vec2 c = where();
+                    const float half = 50.f + 2.5f * static_cast<float>(i);
+                    touch(wb::PointerAction::Move, {c.x - half, c.y}, 102);
+                    touch(wb::PointerAction::Move, {c.x + half, c.y}, 103);
+                }));
+                s.ops.push_back(wait(1));
+            }
+            s.ops.push_back(act0([where, touch] {
+                const wb::Vec2 c = where();
+                touch(wb::PointerAction::Up, {c.x - 75, c.y}, 102);
+                touch(wb::PointerAction::Up, {c.x + 75, c.y}, 103);
+            }));
+            s.ops.push_back(wait(3));
+            s.ops.push_back(require([this, &world] {
+                return std::fabs(cameraFov / world.camera().fovY - 1.5f) <= 0.01f;
+            }, "a spread from 100 to 150 did not narrow the field of view 1.5 times"));
+            log(s.ops, [&world] {
+                char b[64];
+                std::snprintf(b, sizeof b, "game-tour camera yaw=%.2f fov=%.2f", static_cast<double>(world.camera().yaw),
+                              static_cast<double>(world.camera().fovY));
+                return std::string(b);
+            });
+            steps.push_back(std::move(s));
         }
         {
             // The left mouse button held on the HUD, aimed at enemy 0, until it is hit.

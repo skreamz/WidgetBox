@@ -66,7 +66,9 @@ void GameWorld::update(float dt, const PlayerInput& in) {
     dt = std::min(dt, kMaxDt);
 
     // The player.
-    camera_.yaw += in.turn * kTurnSpeed * dt;
+    camera_.yaw += in.turn * kTurnSpeed * dt + in.look.x;
+    camera_.pitch = std::clamp(camera_.pitch + in.look.y, kMinPitch, kMaxPitch);
+    if (in.zoom > 0) camera_.fovY = std::clamp(camera_.fovY / in.zoom, kMinFov, kMaxFov);
     if (in.move.x != 0 || in.move.y != 0) {
         const float s = std::sin(camera_.yaw), c = std::cos(camera_.yaw);
         const wb::Vec3 fwd{s, 0, -c}, right{c, 0, s};

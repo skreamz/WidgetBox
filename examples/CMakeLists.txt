@@ -292,7 +292,7 @@ if(WIDGETBOX_BUILD_TESTS)
   # match (a sanitizer report), so ctest would hang instead of failing.
   set(_wb_gu_fail "game-ui-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|Validation Error")
   set(_wb_gu_steps "game-tour menu" "game-tour lobby sorted=ping" "game-tour joined"
-    "game-tour hud anchors=7 live=[0-9]+" "game-tour fired hits=[1-9][0-9]*" "game-tour chat sent"
+    "game-tour hud anchors=7 live=[0-9]+" "game-tour camera yaw=" "game-tour fired hits=[1-9][0-9]*" "game-tour chat sent"
     "game-tour pause blur" "game-tour inventory moved" "game-tour settings preset=phone"
     "game-tour terminal clicked")
   foreach(_wb_gu_kind IN ITEMS headless sdl3 vulkan)

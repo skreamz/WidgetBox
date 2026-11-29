@@ -498,6 +498,152 @@ TEST_CASE("while the terminal holds one finger's press another finger's events a
     CHECK(t.route(PointerAction::Up, t.off, a));
 }
 
+namespace {
+
+// A finger: touch pointer `id`.
+void finger(GameFixture& f, PointerAction a, wb::Vec2 p, std::uint64_t id) {
+    f.mouse(a, p, wb::PointerType::Touch, id);
+}
+
+// One finger down at `from`, dragged by `d` in ten moves with a frame between each, then lifted.
+void drag(GameFixture& f, wb::Vec2 from, wb::Vec2 d, std::uint64_t id = 1) {
+    finger(f, PointerAction::Down, from, id);
+    for (int i = 1; i <= 10; ++i) {
+        finger(f, PointerAction::Move, {from.x + d.x * static_cast<float>(i) / 10, from.y + d.y * static_cast<float>(i) / 10}, id);
+        f.run(1.0 / 60);
+    }
+    finger(f, PointerAction::Up, {from.x + d.x, from.y + d.y}, id);
+    f.run(0.1);
+}
+
+// A tap on empty space: the input family becomes touch (the stick shows).
+void becomeTouch(GameFixture& f) {
+    finger(f, PointerAction::Down, {480, 200}, 9);
+    finger(f, PointerAction::Up, {480, 200}, 9);
+    f.run(0.1);
+}
+
+// Two fingers about `c`, `span` apart horizontally, spread to `to` apart.
+void spread(GameFixture& f, wb::Vec2 c, float from, float to) {
+    finger(f, PointerAction::Down, {c.x - from / 2, c.y}, 1);
+    finger(f, PointerAction::Down, {c.x + from / 2, c.y}, 2);
+    f.run(1.0 / 60);
+    for (int i = 1; i <= 10; ++i) {
+        const float s = from + (to - from) * static_cast<float>(i) / 10;
+        finger(f, PointerAction::Move, {c.x - s / 2, c.y}, 1);
+        finger(f, PointerAction::Move, {c.x + s / 2, c.y}, 2);
+        f.run(1.0 / 60);
+    }
+    finger(f, PointerAction::Up, {c.x - to / 2, c.y}, 1);
+    finger(f, PointerAction::Up, {c.x + to / 2, c.y}, 2);
+    f.run(0.1);
+}
+
+const wb::Widget* stickOf(HudScreen& hud) {
+    for (const auto& c : hud.touchControls().children())
+        if (c->typeName() == "VirtualStick") return c.get();
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("a one-finger drag on the hud turns the camera") {
+    GameFixture f;
+    f.toHud();
+    const float yaw = f.world.camera().yaw, pitch = f.world.camera().pitch;
+    drag(f, {400, 200}, {100, 0});
+    CHECK(f.world.camera().yaw - yaw == doctest::Approx(0.5f).epsilon(1e-4));
+    CHECK(f.world.camera().pitch == pitch);
+    // A drag down looks down: the pitch falls by the same measure.
+    drag(f, {300, 300}, {0, 40});
+    CHECK(f.world.camera().pitch - pitch == doctest::Approx(-0.2f).epsilon(1e-3));
+    CHECK(f.world.camera().yaw - yaw == doctest::Approx(0.5f).epsilon(1e-4));
+}
+
+TEST_CASE("a drag down clamps the pitch") {
+    GameFixture f;
+    f.toHud();
+    for (int i = 0; i < 4; ++i) drag(f, {400, 100}, {0, 400});
+    CHECK(f.world.camera().pitch == GameWorld::kMinPitch);
+    for (int i = 0; i < 6; ++i) drag(f, {400, 500}, {0, -400});
+    CHECK(f.world.camera().pitch == GameWorld::kMaxPitch);
+}
+
+TEST_CASE("a pinch on the hud zooms within its limits") {
+    GameFixture f;
+    f.toHud();
+    const float fov = f.world.camera().fovY;
+    spread(f, {480, 200}, 100, 150);
+    CHECK(f.world.camera().fovY == doctest::Approx(fov / 1.5f).epsilon(1e-3));
+    for (int i = 0; i < 6; ++i) spread(f, {480, 200}, 100, 150);
+    CHECK(f.world.camera().fovY == GameWorld::kMinFov);
+    // The reverse widens the view back to its limit.
+    for (int i = 0; i < 8; ++i) spread(f, {480, 200}, 150, 100);
+    CHECK(f.world.camera().fovY == GameWorld::kMaxFov);
+}
+
+TEST_CASE("the stick and a camera drag work at once with two fingers") {
+    GameFixture f;
+    f.toHud();
+    becomeTouch(f);
+    const wb::Widget* stick = stickOf(f.hud());
+    REQUIRE(stick);
+    const wb::Vec2 s = stick->mapRectToWindow(stick->bounds()).center();
+    const wb::Vec3 pos = f.world.camera().position;
+    const float yaw = f.world.camera().yaw;
+    finger(f, PointerAction::Down, s, 2);
+    finger(f, PointerAction::Move, {s.x, s.y - 60}, 2);
+    finger(f, PointerAction::Down, {480, 200}, 3);
+    for (int i = 1; i <= 10; ++i) {
+        finger(f, PointerAction::Move, {480 + 10.f * static_cast<float>(i), 200}, 3);
+        f.run(1.0 / 60);
+        if (i == 5) {
+            CHECK(f.world.camera().yaw != yaw);
+            CHECK(f.world.camera().position.z != pos.z);
+        }
+    }
+    finger(f, PointerAction::Up, {580, 200}, 3);
+    finger(f, PointerAction::Up, {s.x, s.y - 60}, 2);
+    f.run(0.1);
+    CHECK(f.world.camera().yaw - yaw == doctest::Approx(0.5f).epsilon(1e-4));
+    CHECK(f.world.camera().position.z < pos.z);
+}
+
+TEST_CASE("a drag that starts on the stick never turns the camera") {
+    GameFixture f;
+    f.toHud();
+    becomeTouch(f);
+    const wb::Widget* stick = stickOf(f.hud());
+    REQUIRE(stick);
+    const wb::Vec2 s = stick->mapRectToWindow(stick->bounds()).center();
+    const float yaw = f.world.camera().yaw, pitch = f.world.camera().pitch;
+    // Out across the empty space and back: the stick keeps the finger throughout.
+    drag(f, s, {300, -150});
+    CHECK(f.world.camera().yaw == yaw);
+    CHECK(f.world.camera().pitch == pitch);
+}
+
+TEST_CASE("menus and chat swallow camera gestures") {
+    GameFixture f;
+    f.toHud();
+    SUBCASE("pause") {
+        f.press(GamepadButton::Start);
+        REQUIRE(f.ui.top() == ScreenId::Pause);
+        const float yaw = f.world.camera().yaw;
+        drag(f, {400, 200}, {100, 0});
+        CHECK(f.world.camera().yaw == yaw);
+    }
+    SUBCASE("chat") {
+        f.press(GamepadButton::Y);
+        REQUIRE(f.ui.chat()->isOpen());
+        const float yaw = f.world.camera().yaw, fov = f.world.camera().fovY;
+        drag(f, {400, 100}, {100, 0});
+        spread(f, {480, 100}, 100, 150);
+        CHECK(f.world.camera().yaw == yaw);
+        CHECK(f.world.camera().fovY == fov);
+    }
+}
+
 TEST_CASE("fifty play sessions leave no growth") {
     GameFixture f;
     CountingRenderer renderer;

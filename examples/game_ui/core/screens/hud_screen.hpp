@@ -51,6 +51,8 @@ public:
     static constexpr float kHealthLow = 25.f;
     static constexpr int kAmmoLow = 6;
     static constexpr std::size_t kTransientCapacity = 64;
+    // Radians of look per unit of a one-finger drag; a drag down looks down.
+    static constexpr float kLookRadiansPerUnit = 0.005f;
 
     HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& textures);
     ~HudScreen() override;
@@ -71,7 +73,8 @@ public:
 
     // The input the key handler and the sticks hold now (fire: the mouse button; jump: Space or
     // the touch Jump). A pad's fire is a GameUi command.
-    PlayerInput heldInput() const;
+    // It also hands out the look and the zoom the camera's fingers gathered, and resets them.
+    PlayerInput heldInput();
     // Forgets every held key, button and stick (the HUD stopped owning the input).
     void releaseInput();
     // The HUD takes game input only while the gate says so (unset: always).
@@ -134,6 +137,9 @@ private:
     wb::Label* quest_ = nullptr;
     std::array<Plate, kPlates> plates_{};
     wb::TouchControls* touch_ = nullptr;
+    wb::Panel* camera_ = nullptr;
+    wb::Vec2 look_{}, lastPan_{};
+    float zoom_ = 1, lastScale_ = 1;
     wb::Row* prompts_ = nullptr;
     ChatPanel* chat_ = nullptr;
     wb::Button* terminalButton_ = nullptr;

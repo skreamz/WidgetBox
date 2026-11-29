@@ -108,3 +108,65 @@ TEST_CASE("the live hud allocates nothing per frame") {
     CHECK(hud.anchorCount() == 7);
     CHECK(hud.liveTransients() > 0);
 }
+
+TEST_CASE("a held camera pan allocates nothing per frame") {
+    wb::Context ctx;
+    GameWorld world;
+    GameTextures textures = GameTextures::create(ctx, world);
+    ctx.setTextureResolver(textures.resolver());
+    wb::ThemeFile theme(ctx, WB_EXAMPLES_DIR "/game_ui/assets/game_ui.wbtheme", {.watch = false});
+    REQUIRE(theme.ok());
+    ctx.setTheme(theme.theme());
+    wb::Window& win = ctx.createWindow({.size{960, 600}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& hud = canvas.add<HudScreen>(ctx, world, textures);
+    hud.layout().anchors = {0, 0, 1, 1};
+    const SceneMesh mesh = buildSceneMesh(world);
+    SceneFrame frame;
+    constexpr float dt = 1.f / 60;
+    const wb::Size view{960, 600};
+    auto touch = [&](wb::PointerAction a, wb::Vec2 p, std::uint64_t id) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Touch, p, 0, id});
+    };
+    auto frameOf = [&] {
+        world.update(dt, hud.heldInput());
+        frame.build(world, mesh, view);
+        hud.sync(dt);
+        ctx.update(dt);
+        ctx.prepareFrame();
+    };
+    // The run: a finger goes down on the camera surface, pans back and forth for 120 frames, a
+    // second finger lands and spreads and closes the pinch, and both lift.
+    auto run = [&] {
+        world.reset();
+        frameOf();
+        touch(wb::PointerAction::Down, {300, 300}, 1);
+        frameOf();
+        for (int i = 0; i < 120; ++i) {
+            const float x = 300 + 40.f * std::sin(static_cast<float>(i) * 0.1f);
+            touch(wb::PointerAction::Move, {x, 300 + 30.f * std::cos(static_cast<float>(i) * 0.1f)}, 1);
+            frameOf();
+        }
+        touch(wb::PointerAction::Down, {500, 300}, 2);
+        frameOf();
+        for (int i = 1; i <= 30; ++i) {
+            touch(wb::PointerAction::Move, {500 + 2.f * static_cast<float>(i), 300}, 2);
+            frameOf();
+        }
+        touch(wb::PointerAction::Up, {560, 300}, 2);
+        touch(wb::PointerAction::Up, {300, 300}, 1);
+        frameOf();
+    };
+    // Warm-up as above: the whole script once, the world starts again, the script again.
+    run();
+    world.reset();
+    run();
+
+    const std::size_t before = wb::test::allocations();
+    run();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    // The pan did look: the pitch and the zoom moved from a fresh world's.
+    CHECK(world.camera().pitch != Camera{}.pitch);
+    CHECK(world.camera().fovY != Camera{}.fovY);
+}

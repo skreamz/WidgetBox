@@ -244,7 +244,7 @@ if [[ $MODE == game ]]; then
         wait_for "$re" 1
     }
     for marker in 'game-ui-ready renderer=headless' 'game-tour menu' 'game-tour lobby sorted=ping' \
-        'game-tour joined' 'game-tour hud anchors=7 live=[0-9]+' 'game-tour fired hits=[1-9][0-9]*' \
+        'game-tour joined' 'game-tour hud anchors=7 live=[0-9]+' 'game-tour camera yaw=-?[0-9.]+ fov=[0-9.]+' 'game-tour fired hits=[1-9][0-9]*' \
         'game-tour chat sent' 'game-tour pause blur' 'game-tour inventory moved' \
         'game-tour settings preset=phone' 'game-tour terminal clicked' 'game-tour quit-to-menu' \
         'game-ui-exit code=0'; do
@@ -252,7 +252,7 @@ if [[ $MODE == game ]]; then
     done
     # In the tour's order, each step once (both logs may hold a line: the console's is used).
     steps=$(tr -d '\r' <"$LOG" | sed -n 's/.*game-tour \([a-z-]*\).*/\1/p' | tr '\n' ' ')
-    want='menu lobby joined hud fired chat pause inventory settings terminal quit-to-menu '
+    want='menu lobby joined hud camera fired chat pause inventory settings terminal quit-to-menu '
     [[ $steps == "$want" ]] || die "the tour's steps were '$steps' in $LOG, want '$want'"
     say "tour steps in order: $steps"
     say PASS

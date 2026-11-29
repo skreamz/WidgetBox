@@ -286,7 +286,8 @@ void GameUi::update(float dt) {
     // In game: the world runs; it reads the input only while the HUD owns it.
     PlayerInput in{};
     if (gameInputActive()) {
-        in = hud_->heldInput();
+        // A zero-length frame runs nothing in the world: it must not take the camera's look.
+        if (dt > 0) in = hud_->heldInput();
         if (firePulse_ > 0) in.fire = true;
     } else {
         hud_->releaseInput();
