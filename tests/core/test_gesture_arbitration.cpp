@@ -480,6 +480,40 @@ TEST_CASE("item views keep their touch row drags with a long press on an ancesto
     CHECK(log.states.empty());
 }
 
+TEST_CASE("a drag-enabled list inside a horizontal pager keeps its cross-axis row drag") {
+    Rig f;
+    auto& pager = f.panel({0, 0, 400, 300});
+    PanLog log(pager.addGesture<wb::PanRecognizer>().setDirections(true, false));
+    auto& list = pager.add<wb::ListView>();
+    list.layout().stretch = 1;
+    std::vector<std::string> text;
+    for (int i = 0; i < 40; ++i) text.push_back("Row " + std::to_string(i));
+    list.setModel(std::make_shared<wb::StringListModel>(std::move(text)))
+        .setRowHeight(20)
+        .setSelectionMode(wb::SelectionMode::Single)
+        .setDragEnabled(true);
+    f.ctx.update(0);
+    const wb::Rect r = list.itemRect(3);
+    const wb::Vec2 c{r.x + 50, r.y + r.h / 2};
+    f.down(c);
+    hold(f.ctx, 0.6);
+    f.move({c.x + 20, c.y});  // sideways past both slops: the pager's axis
+    CHECK(f.ctx.dragActive());
+    CHECK(log.states.empty());
+    f.move({c.x + 60, c.y});
+    f.up({c.x + 60, c.y});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(log.states.empty());
+    SUBCASE("a quick sideways drag still pages") {
+        f.down(c);
+        f.move({c.x + 20, c.y});
+        CHECK_FALSE(f.ctx.dragActive());
+        CHECK(log.began());
+        f.up({c.x + 20, c.y});
+        CHECK(log.states.back() == GestureState::Ended);
+    }
+}
+
 // ---- World UI (RF3) ----
 
 TEST_CASE("a world screen's injected pointers drive a pinch and cancelPointers cancels it") {

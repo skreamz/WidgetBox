@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <utility>
 
 #include "tree_detail.hpp"
 #include "widgetbox/item_view.hpp"
@@ -322,7 +323,10 @@ bool GestureArena::builtInTakes(const PointerEvent& e, const GestureRecognizer& 
                 if (local && finite(*local)) {
                     PointerEvent here = e;
                     here.pos = *local;
-                    takes = area->panWouldStart(here);
+                    // An item view's touch row drag is judged before its pan (handleEvent).
+                    if (const auto* view = dynamic_cast<const ItemView*>(area))
+                        takes = view->rowDragWouldStart(here);
+                    if (!takes) takes = area->panWouldStart(here);
                 }
             }
         if (w == r.widget_) return takes;
@@ -587,17 +591,22 @@ void GestureArena::disable(GestureRecognizer& r) {
 }
 
 void GestureArena::cancelAll() {
-    if (members_.empty() && tracks_.empty()) return;
-    Busy busy(*this, true);
-    for (std::size_t i = 0; i < members_.size(); ++i) {
-        GestureRecognizer* r = members_[i];
-        if (r && r->arena_ == this) cancelBegun(*r);
+    if (members_.empty() && tracks_.empty() && settleTimer_ == TimerId::Invalid) return;
+    {
+        Busy busy(*this, true);
+        for (std::size_t i = 0; i < members_.size(); ++i) {
+            GestureRecognizer* r = members_[i];
+            if (r && r->arena_ == this) cancelBegun(*r);
+        }
+        // Every pointer is forgotten, a won one too: a platform may never send its Up (iOS gives
+        // each touch a fresh id), and its later events find no track and route as usual (its
+        // winners' capture went with the win's Cancel).
+        tracks_.clear();
+        for (std::size_t i = 0; i < members_.size(); ++i)
+            if (GestureRecognizer* r = members_[i]) leave(*r);
     }
-    for (Track& t : tracks_)
-        if (t.won) t.ignored = true;
-    std::erase_if(tracks_, [](const Track& t) { return !t.won; });
-    for (std::size_t i = 0; i < members_.size(); ++i)
-        if (GestureRecognizer* r = members_[i]) leave(*r);
+    // A Cancelled handler may have scheduled a settle meanwhile: it goes too, after them.
+    if (settleTimer_ != TimerId::Invalid) ctx().cancelTimer(std::exchange(settleTimer_, TimerId::Invalid));
 }
 
 void GestureArena::scheduleSettle() {

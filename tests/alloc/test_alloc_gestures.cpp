@@ -155,6 +155,7 @@ TEST_CASE("touch sequences through every recogniser allocate nothing in steady s
     const int taps = rig.taps, doubles = rig.doubles, longs = rig.longs, pans = rig.pans,
               swipes = rig.swipes, pinches = rig.pinches, rotates = rig.rotates;
     CHECK(rig.maxOver > 5);  // the pull really overscrolled
+    rig.maxOver = 0;  // re-measured in the counted cycle
     const std::size_t hapticsBefore = rig.haptics.count;
     const std::size_t before = wb::test::allocations();
     rig.cycle();
@@ -168,9 +169,11 @@ TEST_CASE("touch sequences through every recogniser allocate nothing in steady s
     CHECK(rig.swipes > swipes);
     CHECK(rig.pinches > pinches);
     CHECK(rig.rotates > rotates);
-    CHECK(rig.haptics.count >= hapticsBefore);
+    CHECK(rig.haptics.count > hapticsBefore);  // the long press ticks at its Began each cycle
+    CHECK(rig.maxOver > 5);
     CHECK(rig.sa->overscroll().x == 0);
     CHECK(rig.sa->overscroll().y == 0);
+    CHECK_FALSE(rig.ctx.timeUntilNextTimer());  // the spring and every deadline came to rest
 }
 
 TEST_CASE("an idle window with recognisers allocates nothing and schedules nothing") {

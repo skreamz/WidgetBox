@@ -25,6 +25,10 @@ namespace {
 
 float distance(Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
+// The least finger span a pinch measures its scale from, and a rotate its angle from (layout
+// units).
+constexpr float kMinSpan = 1;
+
 bool listed(const std::vector<GestureRecognizer*>& v, const GestureRecognizer* r) {
     return std::find(v.begin(), v.end(), r) != v.end();
 }
@@ -304,7 +308,9 @@ void PanRecognizer::rebase(Vec2 c) {
         sample(c);
         return;
     }
+    // Begun: the translation goes on from where it is, at the new centroid.
     base_ = c - translation_;
+    pos_ = c;
 }
 
 void PanRecognizer::sample(Vec2 c) {
@@ -343,13 +349,15 @@ void PanRecognizer::pointerUp(const Pointer& p) {
         return;
     }
     if (left < min_) {
+        // Ended carries the Up's position (the pointer is still in pointers()); the velocity is
+        // the Moves' (no sample: as ScrollArea's fling).
         pos_ = centroidOf(nullptr);
+        translation_ = pos_ - base_;
         velocity_ = tracker_->velocity(now());
         end();
         return;
     }
     rebase(centroidOf(&p));
-    pos_ = base_ + translation_;
 }
 
 void PanRecognizer::sequenceReset() {
@@ -414,9 +422,10 @@ void PinchRecognizer::sample() {
     const std::span<const Pointer> ps = pointers();
     focus_ = centroid();
     const float span = distance(ps[0].pos, ps[1].pos);
-    // Fingers that landed on one point measure from where they first part.
-    if (!(span0_ > 0)) span0_ = span;
-    scale_ = span0_ > 0 ? span / span0_ : 1.f;
+    // Fingers that landed (all but) on one point measure from where they first part a layout
+    // unit: a smaller span would scale the next Move by hundreds.
+    if (!(span0_ >= kMinSpan) && span >= kMinSpan) span0_ = span;
+    scale_ = span0_ >= kMinSpan ? span / span0_ : 1.f;
     tracker_->set(now(), Vec2{scale_, 0});
     velocity_ = tracker_->velocity(now()).x;
 }
@@ -425,8 +434,7 @@ void PinchRecognizer::pointerDown(const Pointer&) {
     // pointerCount() > 2 never reaches here: rule 6 fails a Possible pinch and a begun one
     // ignores the pointer.
     if (pointerCount() != 2) return;
-    const std::span<const Pointer> ps = pointers();
-    span0_ = distance(ps[0].pos, ps[1].pos);
+    span0_ = 0;  // sample adopts the span once the fingers are kMinSpan apart
     tracker_->reset();
     sample();
 }
@@ -439,7 +447,7 @@ void PinchRecognizer::pointerMoved(const Pointer&) {
         return;
     }
     const std::span<const Pointer> ps = pointers();
-    if (std::abs(distance(ps[0].pos, ps[1].pos) - span0_) > settings().touchSlop) begin();
+    if (span0_ >= kMinSpan && std::abs(distance(ps[0].pos, ps[1].pos) - span0_) > settings().touchSlop) begin();
 }
 
 void PinchRecognizer::pointerUp(const Pointer&) {
@@ -470,8 +478,9 @@ void RotateRecognizer::sample() {
     const std::span<const Pointer> ps = pointers();
     focus_ = centroid();
     const Vec2 d = ps[1].pos - ps[0].pos;
-    // Coincident fingers have no angle: the turn holds until they part.
-    if (d.x != 0 || d.y != 0) {
+    // Fingers (all but) together have no angle to trust: the turn holds until they are a layout
+    // unit apart.
+    if (d.x * d.x + d.y * d.y >= kMinSpan * kMinSpan) {
         const float raw = std::atan2(d.y, d.x);  // y down: clockwise on screen increases it
         if (measuring_) {
             float step = raw - last_;

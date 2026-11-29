@@ -119,6 +119,26 @@ TEST_CASE("a pinch begins when the span changes past the slop and scales from th
     CHECK(pinch.state() == GestureState::Possible);
 }
 
+TEST_CASE("fingers landing all but together pinch from where they first part a layout unit") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& pinch = p.addGesture<wb::PinchRecognizer>();
+    PinchLog log(pinch);
+    f.ctx.update(0);
+    f.down({200, 150}, 1);
+    f.down({200.01f, 150}, 2);
+    f.move({199.8f, 150}, 1);  // span 0.21: too close to measure from
+    f.move({190, 150}, 1);     // span 10.01: the scale is measured from here
+    CHECK(log.got.empty());
+    f.move({210, 150}, 2);  // span 20
+    REQUIRE(log.got.size() == 1);
+    CHECK(log.got[0].state == GestureState::Began);
+    CHECK(log.got[0].scale == doctest::Approx(20 / 10.01f));
+    f.up({190, 150}, 1);
+    f.up({210, 150}, 2);
+    CHECK(pinch.state() == GestureState::Possible);
+}
+
 TEST_CASE("the pinch focus is the centroid in the widget's frame") {
     Rig f;
     auto& p = f.panel({100, 50, 200, 200});
@@ -248,6 +268,26 @@ TEST_CASE("a rotate begins past kSlopRadians and reports radians since the secon
     CHECK(log.got.back().radians == doctest::Approx(0.3).epsilon(0.01));
     CHECK(log.got.back().focus.x == doctest::Approx(200));
     CHECK(log.got.back().focus.y == doctest::Approx(150));
+}
+
+TEST_CASE("fingers landing all but together turn only once they are a layout unit apart") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& rot = p.addGesture<wb::RotateRecognizer>();
+    RotateLog log(rot);
+    f.ctx.update(0);
+    f.down({200, 150}, 1);
+    f.down({200.01f, 150}, 2);
+    f.move({200, 150.01f}, 2);  // a quarter turn of a vector too short to have an angle
+    f.move({200, 110}, 1);      // apart now, pointing down (+y)
+    f.move({200, 190}, 2);
+    CHECK(log.got.empty());
+    turnTo(f, {200, 150}, 40, std::numbers::pi_v<float> / 2 + 0.3f);
+    REQUIRE(!log.got.empty());
+    CHECK(log.got.back().radians == doctest::Approx(0.3).epsilon(0.01));
+    f.up({0, 0}, 1);
+    f.up({0, 0}, 2);
+    CHECK(rot.state() == GestureState::Possible);
 }
 
 TEST_CASE("a rotate is clockwise positive and unwraps across pi") {

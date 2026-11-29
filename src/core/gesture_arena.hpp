@@ -48,8 +48,8 @@ public:
     void detach(GestureRecognizer& r);
     // setEnabled(false): a begun recogniser is Cancelled, then it stops.
     void disable(GestureRecognizer& r);
-    // suspend: begun recognisers are Cancelled, the others fail; every deadline goes. A won
-    // pointer is ignored until its Up; the others are forgotten.
+    // suspend: begun recognisers are Cancelled, the others fail; every deadline goes, a
+    // scheduled settle too. Every pointer is forgotten, a won one too (tracking() is false).
     void cancelAll();
     // Any pointer or recogniser in play.
     bool tracking() const { return !tracks_.empty() || !members_.empty(); }

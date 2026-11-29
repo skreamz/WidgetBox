@@ -358,6 +358,36 @@ TEST_CASE("a pan begins past the slop and reports translation from the Down and 
     CHECK(pan.state() == GestureState::Possible);
 }
 
+TEST_CASE("a pan's Ended carries the Up's position in its translation") {
+    Rig f;
+    auto& p = f.panel({100, 50, 250, 200});
+    auto& pan = p.addGesture<wb::PanRecognizer>();
+    PanLog log(pan);
+    f.ctx.update(0);
+    f.down({110, 100});
+    f.move({130, 100});
+    REQUIRE(log.states() == std::vector{GestureState::Began});
+    f.up({150, 110});  // the Up lands away from the last Move
+    REQUIRE(log.got.back().state == GestureState::Ended);
+    CHECK(log.got.back().translation == wb::Vec2{40, 10});
+    CHECK(log.got.back().pos == wb::Vec2{150, 110});
+    SUBCASE("and with a second finger that joined the begun pan") {
+        pan.setPointers(1, 2);
+        f.down({110, 100}, 1);
+        f.move({130, 100}, 1);
+        REQUIRE(log.got.back().state == GestureState::Began);
+        f.down({130, 160}, 2);  // the centroid is {130, 130}: the translation stays {20, 0}
+        f.move({134, 100}, 1);  // {132, 130}
+        CHECK(log.got.back().translation == wb::Vec2{22, 0});
+        CHECK(log.got.back().pos == wb::Vec2{132, 130});
+        f.up({134, 100}, 1);
+        f.up({140, 160}, 2);  // lifted 10 to the right of where it was
+        CHECK(log.got.back().state == GestureState::Ended);
+        CHECK(log.got.back().translation == wb::Vec2{32, 0});
+        CHECK(log.got.back().pos == wb::Vec2{140, 160});
+    }
+}
+
 TEST_CASE("setDirections(true, false) ignores a vertical drag") {
     Rig f;
     auto& p = f.panel({100, 50, 250, 200});

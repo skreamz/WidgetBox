@@ -562,11 +562,15 @@ protected:
 
 private:
     friend class ViewItem;
-    friend class detail::GestureArena;  // rowDragPending (gesture.hpp, rule 7)
+    friend class detail::GestureArena;  // rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
     // Whether a touch press of this pointer on a row may still start a row drag
     // (setDragEnabled): before its first Move past the slop. No side effect. (A mouse or pen
     // press on a row is consumed, so no recogniser above the view tracks it.)
     bool rowDragPending(PointerType type, std::uint64_t id) const;
+    // Whether this Move (view frame) of a pending touch row drag starts the drag: past
+    // kLongPressSlop after the long-press delay, on the pressed row. The test handleEvent's
+    // start makes; no side effect (gesture.hpp rule 7: the row drag takes the Move's turn).
+    bool rowDragWouldStart(const PointerEvent& p) const;
     // The item bound to `index` (stale or not), or null.
     ViewItem* boundAt(std::size_t index) const;
     // Whether the window's focus is the item or inside it.

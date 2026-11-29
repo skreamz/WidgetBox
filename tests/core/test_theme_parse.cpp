@@ -905,7 +905,7 @@ TEST_CASE("an unknown @base editor is an error") {
     CHECK(hasErrorContaining(r, "editor-dark, editor-light or none after @base"));
 }
 
-TEST_CASE("overscroll parses platform, none, bounce and stretch and warns on other words") {
+TEST_CASE("overscroll parses platform, none, bounce and stretch and rejects other words") {
     auto r = parseOk(
         "ScrollArea { overscroll: bounce } ScrollArea.s { overscroll: stretch } "
         "ScrollArea.n { overscroll: none } ScrollArea.p { overscroll: platform }");

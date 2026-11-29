@@ -31,7 +31,9 @@ struct VelocityTracker;
 // did). So a control that consumes its Down (a Slider, a TextField) keeps its gesture and no
 // recogniser above it sees that pointer. Recognisers are per pointer: each tracks the pointers
 // whose Downs reached it. Positions are in the recogniser's widget's own frame, as handleEvent
-// receives them; a non-finite position, or a widget under a singular transform, fails it.
+// receives them: window-relative layout units for an untransformed widget (not relative to its
+// bounds() x/y), mapped through any render transforms on its chain. A non-finite position, or a
+// widget under a singular transform, fails it.
 //
 // States. Discrete recognisers (tap) go Possible -> Ended or Failed; continuous ones (long press)
 // go Possible -> Began -> Changed* -> Ended or Cancelled. Failing, and losing to another
@@ -84,11 +86,18 @@ struct VelocityTracker;
 //    press whose widget strictly contains the source of a pending drag press of its pointer (a
 //    drag source's, or a drag-enabled item view's touch row drag) fails at its deadline: the
 //    inner drag wins. A long press on the source itself, or inside it, wins and drops the press.
+//    A built-in's turn may pass with no action, when its own handling then declines the Move
+//    (a capture it cannot take): the recognisers lose that one Move's timing, not its travel,
+//    which is measured from the Down.
 // 8. A platform Cancel, a Down for a pointer id that is still tracked, and Context::suspend()
 //    notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled,
 //    moved to another window, removed, or left outside a new modal stops its recognisers
-//    silently, and a pointer they had won is ignored until its Up. removeGesture stops one
-//    recogniser silently and destroys it when the outermost dispatch ends.
+//    silently, and a pointer they had won is ignored until its Up. When it is a finger's hit
+//    target, the recognisers tracking that finger on its ancestors stop too (the rest of the
+//    finger's events are ignored anyway). removeGesture stops one recogniser silently and
+//    destroys it when the outermost dispatch ends. Context::suspend() also forgets every
+//    pointer, a won one too: its later events, if any come, route as for a pointer no recogniser
+//    tracks.
 //
 // Signals run inside a Context dispatch scope (the routing's or the timer's), so a widget or a
 // recogniser removed from its own handler goes after the dispatch. Deadlines run on the Context's
@@ -106,7 +115,9 @@ public:
     GestureState state() const { return state_; }
     // The owner (never null once added).
     Widget* widget() const { return widget_; }
-    // Off: fails now (a begun one is Cancelled) and joins nothing. Default on.
+    // Off: fails now (a begun one is Cancelled) and joins nothing. Default on. Outside a
+    // dispatch the Cancelled handler runs inside this call: a handler that removes the
+    // recogniser or its widget leaves the returned reference dangling.
     GestureRecognizer& setEnabled(bool on);
     bool enabled() const { return enabled_; }
     // Whether the mouse (button 0) reaches it. Default false: touch and pen only.
@@ -269,8 +280,9 @@ private:
 // with at least minPointers down; Changed per Move; Ended at the Up that leaves fewer than
 // minPointers (or none). A one-axis pan fails when the centroid leaves the slop along the other
 // axis only. translation is the centroid's travel since the Down (1:1, as ScrollArea's pan: the
-// slop is not subtracted); a pointer joining or leaving keeps it continuous. velocity (units/s,
-// ScrollArea's fling formula over the centroid) is set on every state.
+// slop is not subtracted); a pointer joining or leaving keeps it continuous. Ended's pos and
+// translation include the Up's position. velocity (units/s, ScrollArea's fling formula over the
+// centroid at the Moves) is set on every state.
 struct PanGesture {
     GestureState state;
     Vec2 pos;          // the centroid now, widget frame
@@ -285,8 +297,8 @@ public:
     Signal<const PanGesture&> panned;
     // The axes it pans along. Default both.
     PanRecognizer& setDirections(bool horizontal, bool vertical);
-    // Clamped to [1, kMaxGesturePointers], max >= min. Default 1, 1. Takes effect at the next
-    // sequence's pointers.
+    // Clamped to [1, kMaxGesturePointers], max >= min. Default 1, 1. Takes effect at once: the
+    // next joining pointer meets the new maximum, and the next Move or Up the new minimum.
     PanRecognizer& setPointers(int minPointers, int maxPointers);
 
 protected:
@@ -345,7 +357,8 @@ private:
 };
 
 // Two fingers spreading or closing. Began when the fingers' distance (the span) differs from
-// span0, the span when the second finger landed, by more than settings().touchSlop; Changed per
+// span0, the span when the second finger landed, by more than settings().touchSlop (fingers
+// landing less than a layout unit apart: span0 is the span when they first are); Changed per
 // Move; Ended when either finger lifts; Cancelled on a Cancel. scale = span / span0, continuous
 // from 1 (the slop is not subtracted); focus is the fingers' centroid. A third finger fails a
 // Possible pinch and is ignored by a begun one (rule 6). Two pointers exactly. A PanRecognizer on
@@ -375,13 +388,14 @@ private:
     void sample();
 
     std::unique_ptr<detail::VelocityTracker> tracker_;
-    float span0_ = 0;  // 0 until the second finger lands (or while the fingers coincide)
+    float span0_ = 0;  // 0 until the second finger lands (or while the fingers are < 1 apart)
     Vec2 focus_{};
     float scale_ = 1, velocity_ = 0;
 };
 
 // Two fingers turning. radians is the turn of the vector from the first finger to the second
-// since the second finger landed (atan2, unwrapped across +-pi), clockwise positive on screen
+// since the second finger landed (atan2, unwrapped across +-pi; while the fingers are less than
+// a layout unit apart the turn holds), clockwise positive on screen
 // (y down). Began when |radians| passes kSlopRadians; Changed per Move; Ended when either finger
 // lifts; Cancelled on a Cancel. focus is the fingers' centroid. Two pointers exactly, as the
 // pinch. A PanRecognizer on the same widget is linked with it (rule 6).
@@ -411,7 +425,7 @@ private:
     void sample();
 
     std::unique_ptr<detail::VelocityTracker> tracker_;
-    bool measuring_ = false;  // the angle is known (two fingers apart)
+    bool measuring_ = false;  // the angle is known (two fingers a layout unit apart)
     float last_ = 0;          // the raw atan2 at the last sample
     Vec2 focus_{};
     float radians_ = 0, velocity_ = 0;

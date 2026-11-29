@@ -142,9 +142,11 @@ TEST_CASE("a held camera pan allocates nothing per frame") {
         frameOf();
         touch(wb::PointerAction::Down, {300, 300}, 1);
         frameOf();
+        wb::Vec2 at{300, 300};
         for (int i = 0; i < 120; ++i) {
-            const float x = 300 + 40.f * std::sin(static_cast<float>(i) * 0.1f);
-            touch(wb::PointerAction::Move, {x, 300 + 30.f * std::cos(static_cast<float>(i) * 0.1f)}, 1);
+            const float t = static_cast<float>(i) * 0.1f;
+            at = {300 + 40.f * std::sin(t), 300 + 30.f * std::cos(t)};
+            touch(wb::PointerAction::Move, at, 1);
             frameOf();
         }
         touch(wb::PointerAction::Down, {500, 300}, 2);
@@ -154,7 +156,9 @@ TEST_CASE("a held camera pan allocates nothing per frame") {
             frameOf();
         }
         touch(wb::PointerAction::Up, {560, 300}, 2);
-        touch(wb::PointerAction::Up, {300, 300}, 1);
+        // Lifted where it last moved: an Up back at the Down would undo the look (Ended carries
+        // the Up's position).
+        touch(wb::PointerAction::Up, at, 1);
         frameOf();
     };
     // Warm-up as above: the whole script once, the world starts again, the script again.

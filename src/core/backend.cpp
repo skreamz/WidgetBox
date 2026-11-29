@@ -266,10 +266,11 @@ void Context::render() {
 void Context::suspend() {
     discardPreparedFrame();
     {
-        // Tracked gestures stop (a begun recogniser's Cancelled handler is user code).
+        // Tracked gestures stop (a begun recogniser's Cancelled handler is user code: by index,
+        // as it may create or close a window).
         DispatchGuard guard(*this);
-        for (Window* w : windowPtrs_)
-            if (w->gestureArena_) w->gestureArena_->cancelAll();
+        for (std::size_t i = 0; i < windowPtrs_.size(); ++i)
+            if (Window* w = windowPtrs_[i]; w && w->gestureArena_) w->gestureArena_->cancelAll();
     }
     if (suspended_) return;
     suspended_ = true;

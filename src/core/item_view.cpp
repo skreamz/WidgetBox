@@ -1372,10 +1372,9 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             // Judged at the first Move past the slop (no timer), before ScrollArea may pan.
             const float dist = std::hypot(p.pos.x - touchDrag_->pos.x, p.pos.y - touchDrag_->pos.y);
             if (dist > kLongPressSlop) {
-                const TouchDrag td = *std::exchange(touchDrag_, std::nullopt);
-                const Context* c = context();
-                if (dragEnabled_ && c && c->time() - td.time >= c->gestureSettings().longPressSeconds && touch_ &&
-                    touch_->id == p.pointerId && touch_->index < count_ && captureWithin(p)) {
+                const bool starts = rowDragWouldStart(p);
+                touchDrag_.reset();
+                if (starts) {
                     const std::size_t index = touch_->index;
                     const std::uint64_t gen = gen_;
                     if (mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index))) {
@@ -1703,6 +1702,14 @@ void ItemView::paintOverChildren(Painter& p) {
 
 bool ItemView::rowDragPending(PointerType type, std::uint64_t id) const {
     return dragEnabled_ && type == PointerType::Touch && touchDrag_ && touchDrag_->id == id;
+}
+
+bool ItemView::rowDragWouldStart(const PointerEvent& p) const {
+    if (p.action != PointerAction::Move || !rowDragPending(p.type, p.pointerId)) return false;
+    const float dist = std::hypot(p.pos.x - touchDrag_->pos.x, p.pos.y - touchDrag_->pos.y);
+    const Context* c = context();
+    return dist > kLongPressSlop && c && c->time() - touchDrag_->time >= c->gestureSettings().longPressSeconds &&
+           touch_ && touch_->id == p.pointerId && touch_->index < count_ && captureWithin(p);
 }
 
 void ItemView::captureDropped(PointerType type, std::uint64_t pointerId) {

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "gesture_arena.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -625,6 +626,60 @@ TEST_CASE("suspend cancels tracked gestures and pending deadlines") {
         CHECK(press.states.size() == 2);
         CHECK(lp.state() == GestureState::Possible);
     }
+}
+
+TEST_CASE("suspend cancels a settle scheduled for a waiter whose blocker was hidden") {
+    Rig f;
+    auto& parent = f.panel({100, 50, 150, 150});
+    auto& child = parent.add<wb::Panel>();
+    child.layout().preferred = wb::Size{50, 50};
+    auto& tap = parent.addGesture<wb::TapRecognizer>();
+    auto& dbl = child.addGesture<wb::DoubleTapRecognizer>();
+    tap.requireToFail(dbl);
+    TapLog taps(tap);
+    f.ctx.update(0);
+    const wb::Vec2 c = child.bounds().center();
+    f.tap(c);  // the double tap waits for a second tap, the tap waits for the double tap
+    REQUIRE(taps.count() == 0);
+    child.setVisible(false);  // the double tap stops silently: the tap settles in the next update
+    REQUIRE(f.ctx.timeUntilNextTimer() == std::optional<double>{0.0});
+    f.ctx.suspend();
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    f.ctx.update(0);
+    CHECK(taps.count() == 0);
+    f.ctx.resume();
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("suspend forgets every tracked pointer, won ones too") {
+    Rig f;
+    auto& p = f.panel({100, 50, 150, 150});
+    auto& lp = p.addGesture<wb::LongPressRecognizer>();
+    PressLog press(lp);
+    auto& other = f.panel({300, 50, 80, 80});
+    auto& otherLp = other.addGesture<wb::LongPressRecognizer>();
+    PressLog otherPress(otherLp);
+    f.ctx.update(0);
+    f.down({110, 60}, 1);
+    hold(f.ctx, 0.6);
+    REQUIRE(press.states == std::vector{GestureState::Began});
+    f.down({310, 60}, 2);  // not yet won
+    f.ctx.suspend();
+    const wb::detail::GestureArena* arena = wb::TestAccess::gestureArena(f.win);
+    REQUIRE(arena);
+    CHECK_FALSE(arena->tracking());
+    f.ctx.resume();
+    // The old fingers' later events reach no recogniser.
+    f.move({140, 60}, 1);
+    f.up({140, 60}, 1);
+    hold(f.ctx, 0.6);
+    f.up({310, 60}, 2);
+    CHECK(press.states == std::vector{GestureState::Began, GestureState::Cancelled});
+    CHECK(otherPress.states.empty());
+    CHECK(lp.state() == GestureState::Possible);
+    CHECK(otherLp.state() == GestureState::Possible);
+    CHECK_FALSE(arena->tracking());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
 }
 
 TEST_CASE("a modal pushed mid long press stops it silently") {

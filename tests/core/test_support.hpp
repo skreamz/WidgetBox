@@ -67,6 +67,8 @@ struct TestAccess {
     static bool hasFocusNav(const Widget& w) { return w.focusNav_ != nullptr; }
     // Whether the window has created its gesture arena (the first Down reaching a recogniser).
     static bool hasGestureArena(const Window& w) { return w.gestureArena_ != nullptr; }
+    // The window's gesture arena, or null (gesture_arena.hpp for its type).
+    static const detail::GestureArena* gestureArena(const Window& w) { return w.gestureArena_.get(); }
     // Context::removalPending (private).
     static bool removalPending(const Context& c, const Widget& w) { return c.removalPending(w); }
     static Rect childClipRect(const Widget& w) { return w.childClipRect(); }

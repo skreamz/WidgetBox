@@ -66,7 +66,8 @@ Rect TableHeader::sectionRect(std::size_t displayIndex) const {
     const auto v = static_cast<std::size_t>(it - t.visible_.begin());
     if (v >= t.xs_.size()) return {};
     const Rect b = bounds();
-    return {b.x + t.xs_[v] - t.body_->scrollOffset().x, b.y, t.ws_[v], b.h};
+    // The body's placement (its overscroll bounce included), so the header follows the rows.
+    return {b.x + t.xs_[v] - t.body_->placementOffset().x, b.y, t.ws_[v], b.h};
 }
 
 std::size_t TableHeader::sectionAt(Vec2 p) const {
@@ -155,7 +156,7 @@ std::size_t TableHeader::dropIndex(std::size_t from, float dx) const {
 
 float TableHeader::dragTravel(float pointerX) const {
     if (!press_) return 0;
-    return pointerX - press_->start.x + (table_->body_->scrollOffset().x - press_->scrollX0);
+    return pointerX - press_->start.x + (table_->body_->placementOffset().x - press_->scrollX0);
 }
 
 void TableHeader::cancelGesture() {
@@ -282,7 +283,7 @@ bool TableHeader::handleEvent(const Event& e) {
         // A press on a section (sorting and column dragging start here).
         capturePointer(*p);
         press_ = Press{table_->ids_[section], p->type, p->pointerId, p->pos, context() ? context()->time() : 0.0};
-        press_->scrollX0 = table_->body_->scrollOffset().x;
+        press_->scrollX0 = table_->body_->placementOffset().x;
         press_->lastX = p->pos.x;
         invalidatePaint();
         return true;

@@ -578,9 +578,9 @@ public:
     // moveWindows is reported on every non-Wayland desktop driver, offscreen included, whose
     // shown windows ignore moves. On Wayland only raiseWindows; on phones none.
     PlatformCapabilities capabilities() const override;
-    // Constants per build platform, not OS queries: Android 0.4 s long press, 0.3 s and 100 double
-    // tap, 8 slop, Stretch; iOS 0.5, 0.35, 32, 10, Bounce; the desktop 0.5, 0.5, 16, 8, Bounce.
-    // haptics is true everywhere.
+    // Constants per build platform, not OS queries (longPressSeconds, doubleTapSeconds,
+    // touchSlop, doubleTapSlop, overscroll): Android 0.4, 0.3, 8, 100, Stretch; iOS 0.5, 0.35,
+    // 10, 32, Bounce; the desktop 0.5, 0.5, 8, 16, Bounce. haptics is true everywhere.
     std::optional<GestureSettings> gestureDefaults() const override;
     // Creates an owned window (shown, or hidden when createHidden is set) with
     // SDL_CreateWindowWithProperties and fires onWindowCreated. The size is desc.size converted
