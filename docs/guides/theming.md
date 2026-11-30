@@ -64,6 +64,8 @@ The widgets and their parts. Since Layer 3d every part that draws a box or a sha
 | `TextEdit` (the multi-line editor, a ScrollArea of its own type: TextField's look, its padding around the text inside the scrolled content; a `ScrollArea` rule does not reach it) | `thumb` and `track` (the scrollbars, as ScrollArea's; `track` is 3d), `selection` (behind selected text, and one space advance past a line whose line break is selected: its background), `placeholder` (the text shown while the document is empty: its foreground), `current-line` (across the row of each caret with an empty selection while the editor has focus: its background), `find-match` (behind every find match in view: its background), `find-current` (behind the current match, instead of `find-match`: its background). Painted in that order under the glyphs: current line, Highlight decorations, span backgrounds, find matches, selection (then the glyphs and the other decoration kinds; the [TextEdit guide](text-edit.md), section 10). The gutter's parts: `gutter` (the strip left of the text: its background, and its left and right padding around the line numbers), `line-number` (each line's number: its foreground), `line-number-current` (the number of a line holding a caret, instead of `line-number`: its foreground), `fold-marker` (the folding column's arrows: its foreground), `fold` (the box after a folded line, showing an ellipsis: its background, radius, horizontal padding and foreground) | hover, focus, disabled; `thumb`: hover |
 | `TextFindBar` (a TextEdit's find and replace bar, over the viewport's top-right corner: background, border, radius, padding, shadow; its fields are `TextField`s, its Previous, Next, close, Replace and Replace All are `Button`s, its status a `Label`) | none | |
 | `FindToggle` (the bar's "Aa", "W" and ".*" option toggles, buttons of their own type: a `Button` rule does not reach them) | none | hover, checked (the option is on) |
+| `SelectionHandle` (the touch selection handles, Layer 4b: overlay widgets shown at the ends of a touch selection and under a caret. A teardrop knob with its stem, or a lollipop stem and knob, by `GestureSettings::selectionHandles`) | none | |
+| `EditBar` (the touch edit bar of Cut, Copy, Paste, Select All and More, on its own card in the overlay: `background`, `border`, `border-width`, `radius`, `padding`, `shadow`) | `item` (each action: `foreground`, `padding`, `radius`, `background` and the transition; its label is drawn in the widget's font), `separator` (the 1-unit line between items: `background`) | `item`: hover, pressed |
 | `Dropdown` | `arrow`, `placeholder` | hover, pressed, disabled |
 | `DropdownItem` (the rows of the open list) | none | hover, focus, checked |
 | `ScrollArea` | `thumb`, `track` (3d: under the thumb, drawn only while its bar shows; transparent in the built-in rules) | `thumb`: hover. Its focus ring (`focus-ring: 2 -2 $focus-ring` in the built-in rules) is inset and shows while a keyboard-scrollable area has focus (section 4) |
@@ -123,6 +125,17 @@ The data view rows are pooled: a view rebinds the same row widget to other rows 
 - The view owns a row's tag (`inactive`, or none): a tag set on a row by other code is overwritten at the next focus change.
 - Rows have one height per view, derived from the row style's font and padding unless `setRowHeight` fixes it.
 - Rows take no `transition`: the built-in rules give them none, so a recycled row never fades from another row's look. Give `ListRow`, `TreeRow`, `TableRow` or `GridCell` a transition only if you accept that fade.
+
+### Touch selection handles and the edit bar
+
+`SelectionHandle`'s `background` is the knob and stem colour and its `radius` the knob radius (the hit area is at least 22 units around the knob, whatever the radius); `skin` and `mark` restyle it as for any widget. The bar reads its own fields, and each `item` its own foreground, padding and per-state background. The built-in rules (in this file's syntax, as in `examples/theme_switcher/themes/widgets.wbtheme`):
+
+```
+SelectionHandle { background: $primary; radius: 11 }
+EditBar::item:hover { background: alpha($primary, 20%) }
+```
+
+A theme that rounds the bar into a pill overrides one rule: `EditBar { radius: 24; padding: 6 }`. The [gestures guide](gestures.md) section 9 and the [phones guide](mobile.md) section 14 say when each shows.
 
 ## 3. Relative mixes, and why state rules tint tagged widgets
 

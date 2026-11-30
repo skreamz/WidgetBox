@@ -711,6 +711,12 @@ cmake --build build-ios --config Debug --target widgetbox_hello_world -- -sdk ip
 
 See [WidgetBox on phones](docs/guides/mobile.md) for the Gradle and Xcode projects, the app lifecycle (save state on `Lifecycle::DidEnterBackground`), GPU device loss, safe areas, Back, the on-screen keyboard, docking on phones and the device smoke tests.
 
+## Layer 4b: long press and touch selection
+
+A touch long press opens the context menu of the widget under the finger, or hands the finger to a widget that overrides `Widget::acceptsTouchHold`/`touchHeld`. On `TextField`, `TextEdit` and `CodeEditor` it selects the word under the finger, with drag handles (teardrop on Android and desktop, lollipop on iOS, from `GestureSettings::selectionHandles`) and an edit bar of Cut, Copy, Paste, Select All and More.
+`SelectionHandle` and `EditBar` are themeable types; `PlatformBackend::hasClipboardText()` lets the bar check Paste without reading the clipboard.
+See [Gestures, section 9](docs/guides/gestures.md#9-long-press-context-menus-and-text) and [WidgetBox on phones, section 14](docs/guides/mobile.md#14-touch-selection-layer-4b).
+
 ## SDL3 backend
 
 `widgetbox::sdl3` has an SDL_GPU renderer and an SDL3 platform. The renderer targets Vulkan, Metal and Direct3D 12; so far only Vulkan has been run. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
@@ -720,6 +726,8 @@ See [WidgetBox on phones](docs/guides/mobile.md) for the Gradle and Xcode projec
 **Borrowing mode** (`sdl3::Renderer::createBorrowing(device)`): the host owns the device, the command buffer and the frame. Per frame the host calls `Context::update`, then `Context::prepareFrame` (which paints and creates every texture the frame needs before the command buffer exists), then acquires `cmd` and records its own passes, then calls `beginFrame(cmd)`, `setTarget` for each window and `Context::render`, which records into `cmd` and never submits; the host submits. See [Embedding WidgetBox in an SDL3 host](docs/guides/embedding-sdl3.md) and the `widgetbox_embedded` example, which also shows an external (host-rendered) texture and a detached window on the host's device.
 
 **Alpha and colour:** vertex colours and RGBA8 texture data are straight (non-premultiplied) alpha and sRGB-encoded, as in CSS. The backend premultiplies RGBA8 on upload and blends with `ONE, ONE_MINUS_SRC_ALPHA`, which is source-over in sRGB-encoded space. R8 textures are coverage or SDF distance. A borrowed target with an `_SRGB` format is supported, but it blends in linear space: opaque colours match, translucent ones do not (50 % white over black reads 188, not 128).
+
+**Clipboard:** `PlatformBackend::hasClipboardText()` (new in 4b; default `!clipboardText().empty()`) answers whether there is text to paste without copying it; the SDL3 platform uses `SDL_HasClipboardText`.
 
 **Threading:** the UI is single-threaded. Only `Context::post` may be called from other threads. It queues the job and calls the wake hook, which pushes one coalesced SDL event, so a blocked loop wakes within milliseconds. From a worker thread, stop the app with `app.context().post([&] { app.quit(); })`.
 

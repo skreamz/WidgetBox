@@ -115,7 +115,7 @@ These items came out of the Layer 1a reviews. Each one is assigned to the plan t
 ## From Layer 1d (mobile)
 
 ### Later (Layer 4, or a 1d follow-up once a device shows the need)
-- Gestures (the 1d pointers to "Layer 4"): done in Layer 4a. Touch long-press menus and selection stay with Layer 4b.
+- Gestures (the 1d pointers to "Layer 4"): done in Layer 4a. Touch long-press menus and selection: done in Layer 4b.
 - Android activity re-creation ends the app. A configuration change that `configChanges` cannot cover (an overlay or theme-colour change, a display-size change, a SIM swap) re-creates the activity, and SDL 3.4.18 then ends `main` and calls `System.exit(0)` (documented in `docs/guides/mobile.md`, section 3). Evaluate `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` with a re-attach that does not quit (the App keeps running and re-binds the new activity's surface), and adding `density` to `configChanges`. → out of scope for 1e-1: Layer 4
 
 ## From the 1e-1 plan (spec items)
@@ -207,7 +207,7 @@ Every "Layer 2" item above, and the Layer 2 deferrals of the 1e-1 plan, with the
 | Press-drag-release menus (2a-2 out of scope) | Done in 2c-1 Task 3 (a press on a MenuBar title or a context-menu press hands its capture to the opened Menu; releasing over an enabled item activates it) |
 | Toolbar overflow menu; until then a fully clipped ToolButton cannot be reached from the keyboard (2a-2 Task 4 ruling) | Done in 2c-1 Task 3 (`ToolbarOverflow`: the items that do not fit are hidden, the chevron's menu lists their commands; reached with the arrow keys, opened with Enter, Space, Down or a click) |
 | Splitter keyboard resizing (2a-2 out of scope) | Done in 2c-1 Task 2 (`focusHandle`, `setTabStop`, arrows by `kKeyStep`, PageUp/PageDown by `kKeyPageStep`, Home/End; the focused handle's `Splitter::handle:focus`) |
-| Touch long-press context menus (2a-2 out of scope) | Layer 4b (4a ships the long-press recogniser; the menus need selection handles and the popup placement) |
+| Touch long-press context menus (2a-2 out of scope) | Done in Layer 4b (a touch hold arms on the target or an ancestor with a context menu, opens it at the deadline or at the lift when a drag source is pressed; [gestures guide](../../guides/gestures.md) section 9) |
 | Toast enter and exit animations (2a-2 out of scope) | Layer 3 |
 | Dialog dragging and resizing (2a-2 out of scope) | Done in 2d-1 Task 7 (`Dialog::setMovable`, `setResizable`, `setCardSize`, `resetPlacement`; the grip part; Escape restores the card); the file dialog is movable and resizable |
 | A per-command "works under a modal" opt-in: while a modal is open, application- and window-scoped bindings (F10 and the Alt mnemonics too) do not fire (2a-2 Task 6 ruling) | Only if an application needs one; none planned |
@@ -394,7 +394,7 @@ Done (plan `docs/superpowers/plans/2026-10-26-layer2e-text-edit.md`): `TextDocum
 - Known costs, documented in the guide (section 5): an edit in a long line without spaces re-measures chunks in proportion to the edit's size (1-2 for a keystroke; about 230 for a 1000-byte paste into a 1 MB base64 line); an edit re-reads and hashes its line from the edit to the end (O(bytes)); opening a wrapped document reads every line length once; multi-change edits made by code or by another view sharing the document update this view's selections change by change. Open only if a host needs better.
 - `ScrollArea::reveal` goes through `userScroll`, so a reveal drops the pending requests a scroll by input would (2e-1 Task 5, noted for the final review).
 - A find state (`SearchState`) is reused after edits elsewhere when its line's length and hash still match (2e-1 Task 8). → rechecked in the 2e-1 final review: sound (a state depends only on the line's text); the final fix wave carries the hash across slices instead of re-hashing the line each slice, charges hashing to the step budget, and documents the rule in `text_search.hpp`
-- Touch never selects in TextEdit (a pan scrolls, a tap places the caret), as in TextField: a read-only log on a phone cannot be selected or copied by touch. → Layer 4 (long-press selection with handles, for TextField and TextEdit together)
+- Touch never selects in TextEdit (a pan scrolls, a tap places the caret), as in TextField: a read-only log on a phone cannot be selected or copied by touch. → done in Layer 4b (long-press selection with handles, for TextField and TextEdit together)
 - 2e-1 final review fixes: a capped log (`setLineLimit`) cost O(lines) per `appendText` (every per-line table's gap moved to the front and back) → the gap buffers keep a dead head for front erases and the row map extends and trims its prefix sums in place (counted test: the same cost at 10k and 100k lines); `EditMerge::Join` lets an input plug-in's edit join the newest undo group without ending a typing run (2e-2 Task 6 uses it); `-Wshadow-uncaptured-local` in the Clang warnings catches the shadowing only NDK clang reported
 - One GPU test in `build-asan-sdl3` failed once under `ctest -j16` load only and passes alone (2e-1 Task 8); watch for it.
 
@@ -420,7 +420,7 @@ Done (plan `docs/superpowers/plans/2026-10-26-layer2e2-text-edit-hooks.md`): sty
 - `viewChanged` may fire more often than strictly needed (a wrap refinement that changes a row count, an edit below the view); it never misses a scroll, edit, fold, wrap, resize or font change (2e-2 Task 5, accepted). Hosts treat it as "check the placements".
 - Every TextEdit in a window keeps a hidden Menu in the overlay, built after its first layout there (2e-2 Task 5, accepted).
 - A gutter right click opens no menu (`gutterPressed` reports it with button 2), so a breakpoint menu is the host's; a gutter-aware `contextMenuOpening` is not provided (2e-2 Task 5 review, accepted).
-- A touch tap on the line numbers emits `gutterPressed` without selecting (2e-1's "touch never selects"; Layer 4 with long-press selection). The `gutter` part's padding pads only the line-numbers column (2e-2 Task 3, accepted).
+- A touch tap on the line numbers emits `gutterPressed` without selecting (2e-1's "touch never selects"; done in Layer 4b: a hold on the line numbers selects the line, a hold on another gutter column emits `gutterPressed` with button 2). The `gutter` part's padding pads only the line-numbers column (2e-2 Task 3, accepted).
 - Joining a fold region's start line onto the line above (Backspace at its column 0) drops the region; Enter then Backspace round-trips. Primary+Shift+`[` folds only the innermost region holding the caret, never an outer one when it is already folded. The folding column is one line height wide (2e-2 Task 4, accepted; in the guide).
 - A consumed `pointerDown` still focuses the TextEdit (the window focuses on press before dispatch). `detached` is not called when the TextEdit is destroyed: plug-ins clean up on `TextEdit::destroyed` (2e-2 Task 6, documented).
 - Span storage per line: a span layer keeps a `std::vector<TextSpan>` per line in a GapVector (a 24 B slot plus a separate heap block), measured at 104 B/line for 5 spans and 56 B/line for 1, more than the document and view together (68 B/line). Storing a layer's spans in one flat per-layer array with a per-line offset/count (or a small inline buffer per line) would cut it; the mapping touches only a change's first and last lines either way (2e-2 final review M6). → 2f follow-up (2f pushes a lexer layer on every line) → done in 2f-1 Task 1: one span pool per layer with 8-byte per-line slots, capacity classes and compaction (at most 90 B/line for 5 spans, 26 for 1), `TextEdit::spanMemoryBytes()`
@@ -666,7 +666,7 @@ Open (3e):
 - Not in 3e (Decisions "Staging and scope"), each a follow-up:
   - right-stick scrolling; → follow-up
   - per-preset rules inside theme files; → follow-up
-  - gestures and long press; → gestures done in Layer 4a (the [gestures guide](../../guides/gestures.md)); long-press menus and selection → Layer 4b
+  - gestures and long press; → gestures done in Layer 4a (the [gestures guide](../../guides/gestures.md)); long-press menus and selection → done in Layer 4b
   - a second focus cursor; → non-goal
   - world-UI focus entry and HUD anchoring helpers beyond `Window::safeRect()`. → Layer 3f
 - `lastMouse_` is one Context-wide reference point, so cross-window mouse moves add a spurious jump to the 8-unit travel outside `KeyboardMouse`. → follow-up
@@ -761,10 +761,10 @@ Open (4a):
 - Trackpad pinch and Ctrl+wheel zoom are not recognisers: they arrive as wheel events. An app maps them itself. → follow-up
 - Stretch is paint-only: hit-testing and the scrollbar ignore it. By design. → note
 - The platform gesture values (long-press time, slop, double-tap time and slop, overscroll style) are constants per platform until Layer 4d queries the OS. → 4d
-- The iOS long press is a manual check (`mobile.md` section 10, item 8): simctl cannot hold a touch. → open
+- The iOS long press is a manual check (`mobile.md` section 10, item 8): simctl cannot hold a touch. → open (4b adds item 9 for touch selection)
 - Reduced motion for the overscroll spring (and a `GestureSettings` field for it). → 4c
 - Real haptics: no platform implements `HapticsBackend` yet (the smoke app logs). → 4d
-- Long-press context menus and selection handles for TextField and TextEdit; a selection-handle placement field in `GestureSettings`. → 4b
+- Long-press context menus and selection handles for TextField and TextEdit; a selection-handle placement field in `GestureSettings`. → done in 4b (`GestureSettings::selectionHandles`)
 - MSVC, MinGW, macOS and iOS were not run for 4a; they run in CI after the first push. → open (first push)
 - Fixed in the final review: `suspend` cancels a scheduled settle and forgets every pointer, won ones too (Important 1); a pan's `Ended` carries the Up's position (2); a pinch measures its span, and a rotate its angle, only once the fingers are a layout unit apart (3); a drag-enabled item view's touch row drag takes its rule-7 turn, so a pager keeps out of cross-axis row drags (4). Also `TableHeader` follows a horizontal bounce, and the theme-parse test name says "rejects". → done
 - Shipped minors, open → follow-up:
@@ -776,3 +776,44 @@ Open (4a):
   - Smoke app: its script header, include order, and a permissive no-tap check.
   - Game UI: the tour logs the absolute yaw; the tour's press point is not checked against the controls; the menus/chat test does not resume.
   - API: `setEnabled` and `setAcceptsMouse` return the base type; auto-links have no unlink; rule 5 checks only the hit target (a composite focusable container with a hit-testable, non-focusable child inside a tappable card lets both act).
+
+## From Layer 4b
+
+Done (plan `docs/superpowers/plans/2026-11-29-layer4b-touch-selection.md`; guides `docs/guides/gestures.md` section 9, `docs/guides/mobile.md` section 14, `docs/guides/theming.md`):
+- Task 1: the touch hold in the window: `Widget::acceptsTouchHold`, `touchHeld`, `touchContextPress`; menu and handler holds, the at-Up rule for drag sources.
+- Task 2: `GestureSettings::selectionHandles` (`Teardrop` / `Lollipop`) and the SDL3 platform defaults.
+- Task 3: `SelectionHandle`, `EditBar` and the `TouchSelection` controller (internal), with their theme rules.
+- Task 4: touch selection in `TextField`: word hold, drag by words, handles, caret handle, edit bar.
+- Task 5: the same in `TextEdit`, plus the bar hiding while a touch scroll or fling moves the field or an enclosing `ScrollArea`.
+- Task 6: `CodeEditor` and its gutter (line-number hold selects the line; other columns emit `gutterPressed` with button 2).
+- Task 7: steady-state allocation tests for holds, selection and the bar; `PlatformBackend::hasClipboardText()` (default `!clipboardText().empty()`; SDL3 uses `SDL_HasClipboardText`).
+- Task 8: the device test on Android (hold, drag handles, edit bar) in the mobile smoke app.
+- Task 9: the guides, these notes and the README.
+
+Rulings in force (4b):
+- A Down while another finger is held arms no hold; a hold arms only when the finger's capture is still the target or an ancestor, so a menu-bar dropdown opened by touch is never replaced.
+- `TabBar` and `TableHeader` touch long-press drags count as drag sources for the hold-then-lift menu rule; a handler hold drops every pending touch drag on the path.
+- The edit bar hides while a touch pan or fling scrolls the field or an enclosing `ScrollArea` and returns when it ends; wheel scrolling moves it instead. A touch Down outside the field whose pan scrolls an enclosing `ScrollArea` brings the selection back after; a tap elsewhere hides it for good.
+- Empty text shows only Paste; whitespace in non-empty text shows Paste and Select All. A read-only `TextEdit`'s bar is Copy, Select All, More.
+- An unfocused `NumberField` arms no hold (a touch drag still scrubs).
+- A mouse or pen press on a handle or the bar hides everything and is consumed.
+- A hold on the code gutter's line numbers selects the line and emits no `gutterPressed`; other gutter columns emit it with button 2.
+- The overlay widgets are created once per host and shown or hidden, so steady state allocates nothing.
+- `PlatformBackend::hasClipboardText()` is public API (additive; the default keeps existing backends working).
+
+Open (4b):
+- No magnifier, by design. → note
+- No edit-bar customisation API beyond More (no app-supplied items). → follow-up
+- Selection-change haptics per stop while dragging a handle or the hold's drag are not done (only the grab and the hold tick). → 4d with real haptics
+- The iOS hold and touch selection are manual checks (`mobile.md` section 10, items 8 and 9). → open
+- MSVC, MinGW, macOS and iOS were not run for 4b; they run in CI after the first push. → open (first push)
+- Review minors, open → follow-up:
+  - No test for the `TableHeader` branch of the pending-drag check; the menu walk does not skip removal-pending widgets (the deadline re-check covers it); a handler path `moveCapture` to a removal-pending handler sends a needless Cancel; a redundant `|| none` in the handler branch; drag presses are dropped before a `moveCapture` that can fail (rare).
+  - `sdl3.hpp`'s `gestureDefaults` comment lists the constants then appends `selectionHandles` after the haptics sentence.
+  - A scoped theme's radius on first placement uses the window theme until the next layout; the `ensureWidgets` and `barItemTapped` comments are inaccurate; `~TouchSelection` drops an owed drag-end without telling the host; `placeHandle`'s y clamp uses an untested `end.h * 0.5f`; `windowChanged` runs `dropFinished` placement against the old window before `hideAll` (harmless).
+  - The press hook runs a hit test on every Down once any field has shown touch selection; the `focusedByThisDown_` clear is untested; `input.cpp`'s press loop has a redundant `wanted &&` and calls `wantsPresses` twice per observer.
+  - The ancestor-area "bar returns at rest" case is not pinned independently; `fillBar` calls the user-overridable `contextMenuFor` inside `ScrollArea::noteMotion`.
+  - The code gutter tests probe columns with 1-pixel mouse clicks (fragile); the Go to Definition test does not assert the menu closed before the More tap and assumes More is rightmost; a redundant `setSelection` in the folding test and an unused `positionAt` in the line-number hold path.
+  - `collectCopy` is an insertion sort, O(k^2) per line, for pathological multi-cursor input and leaves `copied` half-built on a throw (benign); the caret handle's timeout is not counted in the alloc cycle.
+  - The smoke app includes `src/core/touch_selection.hpp` inside the sorted `<widgetbox/...>` block; the Android `hold_points` read right after the keyboard closes could be stale.
+  - gcc-15 `-Wshadow` on `items` and `caretEnd` params: checked by the gcc-15 proxy run in Task 9.

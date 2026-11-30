@@ -157,9 +157,47 @@ Only a touch pan, and a fling that reaches an edge, overscroll, and only along a
 
 `HapticsBackend` (`<widgetbox/backend.hpp>`) has one method, `perform(HapticFeedback)`, with `Selection`, `Light`, `Medium` and `Heavy`. Attach one with `Context::setHaptics`; it is separate from `PlatformBackend` so a host with its own platform backend can still add one. `Context::haptic(f)` does nothing without a backend or with `GestureSettings::haptics` false, and swallows a throw.
 
-Built-in uses: a recognised long press (Medium, per recogniser through `setHaptic`, `nullopt` for none), a touch drag start (Medium) and a stepped `Slider` dragged by touch across a step (Selection). The mouse never ticks. **No platform implements `HapticsBackend` in 4a**: only the smoke app's logger and test doubles. Real haptics (`UIFeedbackGenerator`, `Vibrator`) arrive with Layer 4d's platform module.
+Built-in uses: a long press that opens a menu or selects text (Medium, section 9), a recognised long press (Medium, per recogniser through `setHaptic`, `nullopt` for none), a touch drag start (Medium) and a stepped `Slider` dragged by touch across a step (Selection). The mouse never ticks. **No platform implements `HapticsBackend` in 4a**: only the smoke app's logger and test doubles. Real haptics (`UIFeedbackGenerator`, `Vibrator`) arrive with Layer 4d's platform module.
 
-## 9. Testing gestures
+## 9. Long press: context menus and text
+
+A touch long press opens a widget's context menu and starts text selection. This is not a recogniser: the window arms one hold per finger, using the `GestureSettings` long-press time and touch slop.
+
+**What arms a hold.** A touch (never mouse or pen) button-0 Down that is not swallowed by a popup's light dismiss. After the Down is dispatched, the window walks from the hit target up to the root, stopping at the modal region's edge. At each widget, in order: if `acceptsTouchHold(point)` is true, a **handler** hold arms on it and the walk stops; otherwise if `contextMenuFor(target, point)` returns a menu that would open, a **menu** hold arms; a null menu stops the walk with no hold. Two more conditions: a Down while another finger is held arms nothing, and a hold arms only while the finger's capture is still the target or one of its ancestors, so a menu-bar dropdown that a touch opened is never replaced. The two hooks are called only at the Down and at the deadline.
+
+**What disarms it** (silently): the finger's Up or Cancel before the deadline; a Move more than `touchSlop` from the Down; any other pointer's Down in the window; the arena claiming the finger or a recogniser winning it (a `ScrollArea` pan, a drag start); the target or handler being hidden, disabled, removed, moved to another window or left outside a new modal; `Context::suspend()`.
+
+**At the deadline**, in this order:
+
+1. A `LongPressRecognizer` tracking the finger (Possible or Began): the hold disarms. The app's long press wins.
+2. **Handler hold:** every pending touch drag on the path is dropped; the finger is claimed (the arena and each enclosing `ScrollArea` forget it); its capture moves to the handler (the old capturer gets a Cancel, so the release is no click); a Medium haptic; then `touchHeld(e)`. The handler gets the finger's later Moves, its Up or its Cancel.
+3. **Menu hold, with a drag source pressed by the finger** (an item view's row drag, a `TabBar` or `TableHeader` touch long-press drag, any pending drag press): no menu yet. A drag source with a menu drags on hold-then-move and opens the menu on hold-then-lift: if the finger moves past the slop the drag starts as usual; if it lifts first, the menu opens at the Up's position.
+4. **Menu hold:** the menu is resolved again; if none would open now, nothing happens and the Up clicks as usual. Otherwise the finger is claimed and its capture dropped (its remaining events are ignored until its Up), a Medium haptic plays, `touchContextPress(point)` runs on every widget from the target up to the menu's owner, and the menu opens. Lifting activates no item; the menu is used by a new tap.
+
+**Recognisers and the hold share a finger** by the first rule above: a `LongPressRecognizer` that is still tracking the finger always wins the deadline, and the hold never fires on a finger a recogniser or a pan has already won.
+
+### The three virtuals
+
+`Widget` has three protected virtuals, all with do-nothing defaults:
+
+- `bool acceptsTouchHold(Vec2 point) const`: `point` is in this widget's frame. Return true to take the hold. No user code and no side effects: it is asked at every touch Down.
+- `void touchHeld(const PointerEvent& e)`: called at the deadline on the innermost widget that accepted. `e` is the finger's last event in this widget's frame. The widget owns the finger from here.
+- `void touchContextPress(Vec2 point)`: called on the menu path, before the menu opens, on every widget from the target up to the menu's owner. Do here what a secondary press does in `handleEvent` (`ItemView` selects the pressed row, `TextEdit` puts its caret). User code may run.
+
+A custom widget that wants its own hold:
+
+```cpp
+class Pad : public wb::Widget {
+protected:
+    bool acceptsTouchHold(wb::Vec2 p) const override { return knobRect_.contains(p); }
+    void touchHeld(const wb::PointerEvent& e) override { grabbed_ = true; moveKnob(e.pos); }
+    bool handleEvent(const wb::Event&) override { return grabbed_; }  // its later Moves, Up or Cancel end up here
+};
+```
+
+`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection-layer-4b). An unfocused `NumberField` arms no hold (a touch drag still scrubs it).
+
+## 10. Testing gestures
 
 Time is `Context::update(dt)`, never the wall clock, so a test counts frames and seconds. The recogniser tests (`tests/core/test_gestures.cpp`) use two small helpers:
 

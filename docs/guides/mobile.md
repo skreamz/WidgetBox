@@ -276,6 +276,7 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 6. **Effects (Layer 3c):** with GPU rendering, `WB_SMOKE effect-glow ok` appears after the first frames (the glow and wobble boxes beside the title run through Metal's effect passes); the box beside the title has a green halo and its neighbour wobbles. **Skins (Layer 3d):** `WB_SMOKE skin-mark ok` follows; the checkbox after them shows a magenta diamond mark over an orange box that cycles through four shades.
 7. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
 8. **Long press (Layer 4a):** press and hold the "Tap" button for about half a second. `WB_SMOKE long-press` and `haptic=medium` appear (the smoke app's logging `HapticsBackend`; iOS has no real haptics until Layer 4d) and releasing logs no `WB_SMOKE tap`. A quick tap on it still logs `WB_SMOKE tap`. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
+9. **Touch selection (Layer 4b):** in the smoke app's text field or editor, type a few words, then press and hold a word for about half a second. The word is selected, with a lollipop handle at each end (a stem with the knob above the start and below the end) and the edit bar over it. Drag both handles, check they never cross and the bar hides while you drag, then tap Copy, tap in the field to place the caret and tap Paste. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
 
 ## 11. The code module on phones
 
@@ -294,11 +295,25 @@ Layer 3e adds what a touch game needs on top of the phone basics (the [game inpu
 
 Layer 3g's `widgetbox_game_ui` is the worked example of a phone game built on all of the above: its own loop and lifecycle watch, its own swapchain on the Vulkan host, touch controls and the phone preset, and its theme and shaders shipped through `ASSETS`. The [game UI guide](game-ui.md), section 8, explains how it handles the lifecycle, rotation and surface loss, and section 7 how its assets reach each platform.
 
-## 14. What Layer 4 adds
+## 14. Touch selection (Layer 4b)
+
+A long press on text selects it. `TextField`, `TextEdit` and `CodeEditor` take the hold ([gestures guide](gestures.md), section 9): the field takes focus, selects the word under the finger (a `TextEdit` with several selections keeps only that one) and shows two handles and the edit bar. On whitespace, past a line's end or in empty text the caret goes there instead, with no handles, and the bar shows Paste (editable fields only) and Select All; empty text shows only Paste. A password `TextField` selects everything and offers no Cut or Copy.
+
+- **Drag after the hold** (same finger) extends the selection by words from the held word. A `TextEdit` auto-scrolls near its edge, a `TextField` scrolls to keep the moving end visible. The bar hides while dragging and returns at the lift.
+- **Handles** follow the platform's `GestureSettings::selectionHandles`: **Teardrop** on Android and desktop (and a bare `Context`), a knob hanging below each end, plus a caret handle after a touch tap in a focused editable field (drag it to move the caret, tap it for Paste and Select All; it hides after a few seconds); **Lollipop** on iOS, a thin stem with the start knob above and the end knob below, and no caret handle (a hold on the caret drags it). Each handle is dragged by its own finger, snaps to caret stops and never crosses the other end. A handle whose end is scrolled out of view hides.
+- **The edit bar** shows Cut, Copy, Paste, Select All and More, each only when it applies (Paste uses `PlatformBackend::hasClipboardText()`). It never takes focus. More opens the field's context menu. It sits above the first selected row, or below the selection when there is no room, and hides on typing, blur, Escape or Back, a tap elsewhere, and while a touch pan or fling scrolls the field or an enclosing `ScrollArea` (it returns when the scroll ends; wheel scrolling moves it instead). A touch Down outside the field whose pan scrolls an enclosing `ScrollArea` brings the selection back afterwards.
+- **A mouse or pen press** anywhere hides the handles, the bar and the caret handle, and a press on a handle or the bar is consumed. Mouse selection is unchanged.
+- **The code gutter:** a hold on the line numbers selects that line and does not emit `gutterPressed`; a hold on another gutter column emits `gutterPressed` with `button == 2`, so a host's gutter menu opens on touch.
+- There is **no magnifier** by design. The handles and bar are themed as `SelectionHandle` and `EditBar` ([theming guide](theming.md), section 3a... see the types table).
+
+`PlatformBackend::hasClipboardText()` is new: it defaults to `!clipboardText().empty()`, and the SDL3 platform answers with `SDL_HasClipboardText`, so the bar's Paste check allocates nothing. A custom backend should override it when reading the clipboard is costly.
+
+## 15. What Layer 4 adds
 
 Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 
-- ~~gestures~~ **done in 4a** ([gestures guide](gestures.md)): tap, long press, double tap, pan, swipe, pinch and rotate recognisers with arbitration, platform gesture defaults, overscroll bounce and stretch, a haptics hook, and the per-finger double-tap count. Momentum scrolling (the kinetic fling) was already in Layer 2b-1. Touch long-press context menus and selection handles stay listed for 4b
+- ~~long-press context menus and touch text selection~~ **done in 4b** (section 14)
+- ~~gestures~~ **done in 4a** ([gestures guide](gestures.md)): tap, long press, double tap, pan, swipe, pinch and rotate recognisers with arbitration, platform gesture defaults, overscroll bounce and stretch, a haptics hook, and the per-finger double-tap count. Momentum scrolling (the kinetic fling) was already in Layer 2b-1.
 - per-widget safe-area insets and backgrounds that bleed under the notch
 - keyboard avoidance (scrolling the focused field above the keyboard) and IME polish (the caret rectangle and inline composition are already in Layer 1)
 - a launcher icon, store signing and store-ready packaging
