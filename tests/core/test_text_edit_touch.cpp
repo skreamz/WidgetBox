@@ -819,3 +819,45 @@ TEST_CASE("a hold on the line numbers selects the line with its break") {
     CHECK(f.te.selections()[0] == TextSelection{{2, 0}, {3, 0}});
     CHECK(handlesShown(f.win));
 }
+
+namespace {
+// Counts clipboard reads: the context menu's Paste check must not read the text (on iOS 16 and
+// later a read shows the system paste prompt).
+struct CountingClipboard : wb::test::FakePlatform {
+    int reads = 0;
+    std::string clipboardText() override {
+        ++reads;
+        return FakePlatform::clipboardText();
+    }
+};
+const wb::MenuItem* findItem(const wb::Widget& w, std::string_view text) {
+    if (const auto* item = dynamic_cast<const wb::MenuItem*>(&w); item && item->text() == text) return item;
+    const auto kids = w.children();
+    for (const auto& c : kids)
+        if (const wb::MenuItem* found = findItem(*c, text)) return found;
+    return nullptr;
+}
+}  // namespace
+
+TEST_CASE("the text edit's context menu enables paste without reading the clipboard") {
+    CountingClipboard platform;
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 300}});
+    wb::TextEdit& te = win.root().add<wb::TextEdit>();
+    ctx.setPlatform(&platform);
+    platform.clipboard = "x";
+    te.setText("hello world");
+    ctx.update(0);
+    const wb::Vec2 p = te.bounds().center();
+    ctx.queueEvent(win.id(), wb::PointerEvent{A::Down, PointerType::Mouse, p, 2, 0});
+    ctx.update(0);
+    ctx.queueEvent(win.id(), wb::PointerEvent{A::Up, PointerType::Mouse, p, 2, 0});
+    ctx.update(0);
+    REQUIRE(te.contextMenu());
+    REQUIRE(te.contextMenu()->isOpen());
+    const wb::MenuItem* paste = findItem(*te.contextMenu(), "Paste");
+    REQUIRE(paste);
+    CHECK(paste->enabled());
+    CHECK(platform.reads == 0);
+    ctx.setPlatform(nullptr);
+}

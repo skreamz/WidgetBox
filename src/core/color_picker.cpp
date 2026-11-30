@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "hold_hook.hpp"
 #include "number_detail.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
@@ -261,6 +262,7 @@ private:
             picker_->flushEntries();
             // Handlers may have hidden, disabled or removed this control (the capture is gone).
             if (removalPendingFor(*this) || !capturePointer(p)) return true;
+            detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps dragging
             dragging_ = true;
             dragType_ = p.type;
             dragId_ = p.pointerId;

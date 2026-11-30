@@ -202,8 +202,8 @@ private:
     friend class EditBar;
     enum class Mode : std::uint8_t { Off, Selection, Caret, BarOnly };
 
-    // Builds the overlay widgets in the host's window when they are missing. False outside a
-    // window (or while the host is being removed).
+    // Builds the overlay widgets in the host's window when they are missing. False when the host
+    // is in no window.
     bool ensureWidgets();
     void forget(int slot);  // a widget was destroyed: drop it
     void place();

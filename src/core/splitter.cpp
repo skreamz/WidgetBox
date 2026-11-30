@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "hold_hook.hpp"
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
 #include "skin_paint.hpp"
@@ -502,6 +503,7 @@ bool Splitter::handleEvent(const Event& e) {
             if (handleAt(p->pos, p->type) != h) return true;
         }
         capturePointer(*p);
+        detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps dragging
         Drag d;
         d.handle = h;
         d.a = panes_[h];

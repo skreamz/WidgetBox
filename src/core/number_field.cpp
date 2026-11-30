@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "hold_hook.hpp"
 #include "number_detail.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -311,6 +312,7 @@ bool NumberField::handleEvent(const Event& e) {
         if (scrubbing_ && p->action == PointerAction::Down) return p->type != PointerType::Touch;
         if (p->action == PointerAction::Down && p->button == 0 && !hasFocus()) {
             press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
+            detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
             return p->type != PointerType::Touch;  // a touch Down is never consumed
         }
         return TextField::handleEvent(e);
@@ -509,6 +511,7 @@ bool DragLabel::handleEvent(const Event& e) {
     if (!press_) {
         if (p->action != PointerAction::Down || p->button != 0 || !target_ || !target_->enabled()) return false;
         press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
+        detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
         return !touch;  // a touch Down is never consumed
     }
     switch (p->action) {

@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 
+#include "hold_hook.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -129,6 +130,7 @@ bool Slider::handleEvent(const Event& e) {
                 if (holdsCapture(first)) return true;
             }
             capturePointer(*p);
+            detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps dragging
             dragging_ = true;
             dragType_ = p->type;
             dragId_ = p->pointerId;

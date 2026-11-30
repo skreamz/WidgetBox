@@ -958,12 +958,15 @@ protected:
     void hoverWithinChanged(bool inside) override;
     // The TextEdit's own menu for the text itself; nothing for a click in the gutter (that press
     // is gutterPressed's, whatever the menu); a target inside it (the find bar) is passed on to
-    // the ancestors. A host menu set with setContextMenu is opened as Widget's default does.
+    // the ancestors, and so is a touch hold's question while this editor is not focusable() (it
+    // cannot select by touch, and its finger stays a pan). A host menu set with setContextMenu
+    // is opened as Widget's default does.
     std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
     // A touch hold opening the context menu: the caret goes where a secondary press puts it.
     void touchContextPress(Vec2 point) override;
-    // The touch hold (Widget): accepted while enabled over the text box or the gutter, not over
-    // the find bar, nor while flinging. touchHeld selects (see "Pointer" and "Gutters").
+    // The touch hold (Widget): accepted while enabled and focusable() over the text box or the
+    // gutter, not over the find bar, nor while flinging (an editor that cannot take focus does
+    // not select by touch: its finger stays a pan). touchHeld selects (see "Pointer" and "Gutters").
     bool acceptsTouchHold(Vec2 point) const override;
     void touchHeld(const PointerEvent& e) override;
     Size measureContent(Size available) override;

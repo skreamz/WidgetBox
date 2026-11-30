@@ -2334,7 +2334,8 @@ void TextEdit::Impl::stopHoldDrag() {
 
 bool TextEdit::acceptsTouchHold(Vec2 point) const {
     const Impl& d = *impl_;
-    if (!enabled() || ScrollArea::claimsPointerAt(point, PointerType::Touch)) return false;
+    // A widget that cannot take focus cannot select: its finger stays a pan (ruling F-I2).
+    if (!enabled() || !focusable() || ScrollArea::claimsPointerAt(point, PointerType::Touch)) return false;
     // The find bar is not the document; the gutter's hold is touchHeld's (a line, or a host's).
     if (d.find.bar && d.find.bar->visible() && d.find.bar->bounds().contains(point)) return false;
     return d.textBox().contains(point) || d.gutterBox().contains(point);

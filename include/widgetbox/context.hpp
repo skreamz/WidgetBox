@@ -45,6 +45,7 @@ class GamepadState;
 class TouchHeld;
 struct TouchHook;
 struct ContextMenuHook;
+struct HoldHook;
 class PressObserver;
 struct PressHook;
 class ScrollMotionObserver;
@@ -236,6 +237,7 @@ private:
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
+    friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
     friend class WorldScreen;           // enterFocus shows the focus ring
     friend class detail::GestureArena;  // the muted Cancel, hit targets and the modal region
     friend struct TestAccess;
@@ -572,6 +574,10 @@ private:
         bool atUp = false;     // a menu hold past its deadline over a pending drag press
     };
     std::vector<TouchHold> touchHolds_;
+    // The widget that marked the Down being dispatched as a continuous drag (detail::HoldHook),
+    // or null. Reset at every Down; compared, never dereferenced.
+    const Widget* continuousDown_ = nullptr;
+    bool touchHoldWalk_ = false;  // inside touchHoldOwner (detail::HoldHook::touchHoldAsks)
     // After a touch button-0 Down's dispatch: arms a hold when the path wants one.
     void armTouchHold(const PointerEvent& e, Widget& target);
     // The hold's deadline (its timer).

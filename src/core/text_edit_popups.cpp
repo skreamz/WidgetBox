@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "hold_hook.hpp"
 #include "text_edit_detail.hpp"
 #include "touch_selection.hpp"
 #include "widgetbox/menu.hpp"
@@ -280,7 +281,7 @@ void TextEdit::Impl::menuOpening(Widget& target) {
     m.addAction("&Copy", [this] { menuAction([this] { self.copy(); }); }, primaryKey(Key::C)).setEnabled(any);
     if (!readOnly) {
         bool clip = false;
-        if (PlatformBackend* pl = c->platform()) clip = !pl->clipboardText().empty();
+        if (PlatformBackend* pl = c->platform()) clip = pl->hasClipboardText();  // no iOS paste prompt
         m.addAction("&Paste", [this] { menuAction([this] { paste(); }); }, primaryKey(Key::V)).setEnabled(clip);
     }
     m.addSeparator();
@@ -337,8 +338,10 @@ std::optional<Menu*> TextEdit::contextMenuFor(Widget& target, std::optional<Vec2
     if (press && !ScrollArea::claimsPointerAt(*windowPoint, PointerType::Mouse) && d.gutterBox().contains(*windowPoint))
         return nullptr;
     if (!d.menu || contextMenu() != d.menu) return ScrollArea::contextMenuFor(target, windowPoint);
-    // The find bar's fields are not the document: the question goes to the ancestors.
-    if (&target != this) return std::nullopt;
+    // The find bar's fields are not the document: the question goes to the ancestors. So does a
+    // touch hold's on an editor that cannot take focus (it cannot select either): its finger
+    // stays a pan unless an ancestor's menu applies (ruling F-I2).
+    if (&target != this || (!focusable() && detail::HoldHook::touchHoldAsks(*this))) return std::nullopt;
     return d.menu;
 }
 

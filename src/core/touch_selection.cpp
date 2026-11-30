@@ -777,7 +777,8 @@ void TouchSelection::barItemTapped(EditBar::Item item) {
     else if (item == EditBar::Item::Paste) a = EditAction::Paste;
     else if (item == EditBar::Item::SelectAll) a = EditAction::SelectAll;
     host_.runAction(a);
-    // Removed or moved away by a handler: nothing more shows.
+    // Removed (removal pending) or taken out of every window by a handler: nothing more shows.
+    // A move to another window is not seen here: the host's windowChanged hides the selection.
     if (!w.window() || bar.removalPending(w)) {
         hideAll();
         return;

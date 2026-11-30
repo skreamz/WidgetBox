@@ -6,6 +6,7 @@
 #include <limits>
 #include <utility>
 
+#include "hold_hook.hpp"
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
 #include "touch_detail.hpp"
@@ -260,6 +261,7 @@ bool VirtualStick::handleEvent(const Event& e) {
         if (!accepts(*pe, s.mouse)) return false;
         if (s.active) return true;  // a second pointer is ignored
         s.press(*pe);
+        detail::HoldHook::continuousDrag(*this);  // a held control is never a context-menu hold
         return true;
     case PointerAction::Move:
         if (!s.owns(*pe)) return s.active;
@@ -457,6 +459,7 @@ bool TouchButton::handleEvent(const Event& e) {
         if (!accepts(*pe, b.mouse)) return false;
         if (b.down) return true;  // a second pointer is ignored
         b.press(*pe);
+        detail::HoldHook::continuousDrag(*this);  // a held control is never a context-menu hold
         return true;
     case PointerAction::Move:
         return b.owns(*pe) || b.down;

@@ -187,8 +187,8 @@ protected:
     Rect contentBox() const;
     // Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const { return !preedit_.empty(); }
-    // The touch hold (Widget): accepted while enabled anywhere on the field but the room
-    // reservedInsets() keeps.
+    // The touch hold (Widget): accepted while enabled and focusable() anywhere on the field but
+    // the room reservedInsets() keeps (a field that cannot take focus does not select by touch).
     bool acceptsTouchHold(Vec2 point) const override;
     // Hides the touch selection (handles, caret handle, edit bar) at once, with no signal. A
     // subclass that handles a press before the field calls it first.
@@ -197,6 +197,10 @@ protected:
     // is Escape or Back and the edit bar was shown (the key is then consumed: return true).
     bool dismissTouchSelection(const KeyEvent& k);
     void touchHeld(const PointerEvent& e) override;
+    // Touch selection follows the field: windowChanged hides it (its overlay widgets move along)
+    // and afterLayout re-places the handles and the edit bar. A subclass that overrides either
+    // calls TextField::windowChanged(old) or TextField::afterLayout() (not Widget's), or loses
+    // touch selection.
     void windowChanged(Window* old) override;
     void afterLayout() override;
 

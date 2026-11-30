@@ -829,9 +829,12 @@ protected:
     // opens, asked by the window on target and then its ancestors in turn (see setContextMenu):
     // nullopt passes the question to the parent, a Menu opens (when it is in this window), and
     // null opens nothing (the walk stops). `point` is the click's point in this widget's own
-    // frame (window layout units when nothing is transformed), nullopt from the keys. Default:
-    // contextMenu() when set, else nullopt. It runs no user code; it may only change this
-    // widget's own setContextMenu.
+    // frame (window layout units when nothing is transformed), nullopt from the keys. Besides a
+    // context click or key, it is asked at every touch Down that reaches this widget and at the
+    // touch hold's deadline (the touch hold, docs/guides/gestures.md section 9), and by the
+    // touch-selection edit bar to decide on and open More (also while a scroll moves the bar).
+    // Default: contextMenu() when set, else nullopt. It runs no user code; it may only change
+    // this widget's own setContextMenu.
     virtual std::optional<Menu*> contextMenuFor(Widget& /*target*/, std::optional<Vec2> /*point*/) {
         return contextMenu_ ? std::optional<Menu*>(contextMenu_) : std::nullopt;
     }

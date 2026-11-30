@@ -14,10 +14,12 @@
 #include "dock_detail.hpp"
 #include "gamepad_state.hpp"
 #include "gesture_arena.hpp"
+#include "hold_hook.hpp"
 #include "press_hook.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -637,6 +639,15 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fro
 
 // ---- the touch hold (Layer 4b D2) ---------------------------------------------------------------
 
+void detail::HoldHook::continuousDrag(Widget& w) {
+    if (Window* win = w.window()) win->continuousDown_ = &w;
+}
+
+bool detail::HoldHook::touchHoldAsks(const Widget& w) {
+    const Window* win = w.window();
+    return win && win->touchHoldWalk_;
+}
+
 void Window::disarmTouchHold(std::uint64_t id) {
     for (auto it = touchHolds_.begin(); it != touchHolds_.end(); ++it) {
         if (it->id != id) continue;
@@ -671,6 +682,12 @@ void Window::disarmTouchHoldsOutsideModal() {
 Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu) {
     menu = nullptr;
     if (target.window_ != this || ctx_->removalPending(target)) return nullptr;
+    struct WalkScope {  // contextMenuFor runs no user code: nothing re-enters this walk
+        bool& flag;
+        bool before;
+        explicit WalkScope(bool& f) : flag(f), before(std::exchange(f, true)) {}
+        ~WalkScope() { flag = before; }
+    } scope(touchHoldWalk_);
     for (Widget* w = &target; w; w = w->parent_) {
         if (!modals_.empty() && !inModalRegion(*w)) break;  // as openContextMenu
         const std::optional<Vec2> local = w->mapFromWindow(point);
@@ -699,6 +716,10 @@ void Window::armTouchHold(const PointerEvent& e, Widget& target) {
     // A second finger cancels a one-finger gesture: none arms while another finger is held.
     for (const PointerCapture& c : captures_)
         if (c.pointer.type == PointerType::Touch && c.pointer.id != e.pointerId && c.widget) return;
+    // A continuous drag control on the path took this Down (a Slider, a Splitter handle, a scrub
+    // press): held still and then dragged, it keeps dragging, so no hold arms (ruling F-I1).
+    for (const Widget* w = &target; w && continuousDown_; w = w->parent_)
+        if (w == continuousDown_) return;
     Menu* menu = nullptr;
     Widget* const owner = touchHoldOwner(target, e.pos, true, menu);
     if (!owner) return;  // nothing on the path wants a hold: no timer
@@ -884,7 +905,10 @@ void Window::routePointer(const PointerEvent& in) {
                                     [&](const TouchHold& x) { return x.id == e.pointerId; });
         if (h != touchHolds_.end()) {
             const Vec2 d = e.pos - h->down;
-            const float slop = ctx_->gestureSettings().touchSlop;
+            // An at-Up menu hold waits for its drag press, which starts past kLongPressSlop: a
+            // Move inside that keeps the menu (it neither disarms it nor starts the drag).
+            float slop = ctx_->gestureSettings().touchSlop;
+            if (h->atUp) slop = std::max(slop, kLongPressSlop);
             if (e.action == PointerAction::Move && !(d.x * d.x + d.y * d.y > slop * slop)) {
                 h->last = e;
             } else if (e.action == PointerAction::Up && h->atUp && e.button == 0) {
@@ -998,6 +1022,7 @@ void Window::routePointer(const PointerEvent& in) {
         for (auto it = popups_.rbegin(); it != popups_.rend() && !topBefore; ++it)
             if ((*it)->isOpen()) topBefore = *it;
         const std::uint64_t generationBefore = topBefore ? topBefore->openGeneration_ : 0;
+        continuousDown_ = nullptr;  // a continuous drag control marks the Down (HoldHook)
         Widget* const consumer = dispatchConsumer(target, e);
         if (e.button == 0 && !gestureMuted_) gestureDown(e, *target, consumer);
         // A press that may start a drag (a drag source's): judged at its Moves.
@@ -1013,6 +1038,7 @@ void Window::routePointer(const PointerEvent& in) {
         // A touch held still from here opens a context menu or goes to a widget that wants it.
         if (touch && e.button == 0 && target->window_ == this && !ctx_->removalPending(*target))
             armTouchHold(e, *target);
+        continuousDown_ = nullptr;
         return;
     }
     case PointerAction::Move: {

@@ -17,7 +17,10 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/number_field.hpp"
+#include "widgetbox/property_grid.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/splitter.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
@@ -594,5 +597,159 @@ TEST_CASE("a handler hold inside a drag-enabled list row drops the row drag") {
     CHECK_FALSE(f.ctx.dragActive());
     CHECK(w->got == std::vector{A::Move, A::Move});
     f.up({c.x, c.y + 60});
+    CHECK_FALSE(f.ctx.dragActive());
+}
+
+// ---- continuous drag controls under an ancestor menu (ruling F-I1) -----------------------------
+
+TEST_CASE("a slider in a PropertyGrid held still then dragged keeps dragging") {
+    Rig f;
+    RecordingHaptics h;
+    f.ctx.setHaptics(&h);
+    auto& grid = f.canvas.add<wb::PropertyGrid>();
+    place(grid, {0, 0, 400, 300});
+    double value = 0;
+    grid.setEditor("float", {.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
+                                 auto& s = parent.add<wb::Slider>(0.f, 10.f);
+                                 s.onChange([&ctx](float v) { ctx.apply(wb::PropertyValue(static_cast<double>(v))); });
+                                 return s;
+                             },
+                             .refresh = {}});
+    wb::PropertyDesc d;
+    d.id = "speed";
+    d.type = wb::PropertyType::Float;
+    d.get = [&](std::size_t) { return wb::PropertyValue(value); };
+    d.set = [&](std::size_t, const wb::PropertyValue& v) { value = std::get<double>(v); };
+    wb::PropertySet set;
+    set.objects = 1;
+    set.properties.push_back(std::move(d));
+    grid.setProperties(std::move(set));
+    f.ctx.update(0);
+    wb::PropertyRow* row = grid.rowFor({"speed"});
+    REQUIRE(row);
+    auto* slider = dynamic_cast<wb::Slider*>(row->editor());
+    REQUIRE(slider);
+    REQUIRE(grid.contextMenu());  // the grid always has one
+    const wb::Rect b = slider->bounds();
+    const wb::Vec2 start{b.x + b.w * 0.25f, b.y + b.h * 0.5f};
+    f.down(start);
+    const float first = slider->value();
+    // No hold is armed for the slider's Down: nothing waits.
+    CHECK(f.ctx.timeUntilNextTimer() == std::nullopt);
+    hold(f.ctx, 0.6);
+    CHECK_FALSE(grid.contextMenu()->isOpen());
+    f.move({b.x + b.w * 0.75f, start.y});
+    CHECK_FALSE(grid.contextMenu()->isOpen());
+    CHECK(slider->value() > first);
+    CHECK(value == doctest::Approx(slider->value()));
+    f.up({b.x + b.w * 0.75f, start.y});
+    CHECK_FALSE(grid.contextMenu()->isOpen());
+    CHECK(h.performed.empty());
+}
+
+TEST_CASE("an unfocused NumberField in a panel with a menu held still then dragged keeps scrubbing") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& nf = p.add<wb::NumberField>(50);
+    nf.setRange(0, 100);
+    nf.layout().crossAlign = wb::Align::Start;
+    MenuRig m(f.win);
+    p.setContextMenu(&m.menu);
+    f.ctx.update(0);
+    REQUIRE_FALSE(nf.hasFocus());
+    const wb::Vec2 c{nf.bounds().x + 20, nf.bounds().center().y};
+    f.down(c);
+    hold(f.ctx, 0.6);
+    CHECK_FALSE(m.menu.isOpen());
+    f.move({c.x + 40, c.y + 2});
+    CHECK_FALSE(m.menu.isOpen());
+    CHECK(nf.value() > 50);
+    f.up({c.x + 40, c.y + 2});
+    CHECK_FALSE(m.menu.isOpen());
+    // The panel's own area still opens its menu on a hold.
+    hold(f.ctx, 1);
+    f.down({200, 250}, 2);
+    hold(f.ctx, 0.6);
+    CHECK(m.menu.isOpen());
+    f.up({200, 250}, 2);
+}
+
+TEST_CASE("a splitter handle under a panel menu held still then dragged keeps dragging") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& sp = p.add<wb::Splitter>();
+    sp.layout().stretch = 1;
+    sp.add<wb::Panel>();
+    sp.add<wb::Panel>();
+    sp.setSizes({100, 200});
+    MenuRig m(f.win);
+    p.setContextMenu(&m.menu);
+    f.ctx.update(0);
+    const float first = sp.sizes()[0];
+    const wb::Vec2 c{sp.bounds().x + first + 3, sp.bounds().center().y};  // the 6-unit handle
+    f.down(c);
+    hold(f.ctx, 0.6);
+    CHECK_FALSE(m.menu.isOpen());
+    f.move({c.x + 50, c.y});
+    CHECK_FALSE(m.menu.isOpen());
+    f.up({c.x + 50, c.y});
+    CHECK(sp.sizes()[0] == doctest::Approx(first + 50));
+}
+
+// ---- text that cannot take focus (ruling F-I2) --------------------------------------------------
+
+namespace {
+struct NoFocusEdit : wb::TextEdit {
+    bool focusable() const override { return false; }
+};
+}  // namespace
+
+TEST_CASE("a hold on a non-focusable read-only TextEdit arms nothing and a later pan still scrolls") {
+    Rig f;
+    RecordingHaptics h;
+    f.ctx.setHaptics(&h);
+    auto& te = f.canvas.add<NoFocusEdit>();
+    place(te, {0, 0, 400, 200});
+    std::string text;
+    for (int i = 0; i < 60; ++i) text += "line " + std::to_string(i) + " word\n";
+    te.setText(text);
+    te.setReadOnly(true);
+    f.ctx.update(0);
+    f.down({100, 100});
+    CHECK(f.ctx.timeUntilNextTimer() == std::nullopt);  // nothing armed
+    hold(f.ctx, 0.6);
+    CHECK(h.performed.empty());
+    CHECK_FALSE(te.hasFocus());
+    CHECK(te.selectedText().empty());
+    f.up({100, 100});
+    hold(f.ctx, 1);
+    // A pan scrolls the log.
+    f.down({100, 150}, 2);
+    f.move({100, 140}, 2);
+    f.move({100, 100}, 2);
+    f.move({100, 60}, 2);
+    CHECK(te.scrollOffset().y > 40);
+    f.up({100, 60}, 2);
+}
+
+// ---- the at-Up menu hold's slop (a drag source below a menu) ------------------------------------
+
+TEST_CASE("an at-Up menu hold survives a move between the touch slop and the long-press slop") {
+    Rig f;
+    wb::GestureSettings g = f.ctx.gestureSettings();
+    g.touchSlop = 4;
+    f.ctx.setGestureSettings(g);
+    auto& p = f.panel({0, 0, 200, 200});
+    p.setDragSource(dragSource);
+    MenuRig m(f.win);
+    p.setContextMenu(&m.menu);
+    f.ctx.update(0);
+    f.down({50, 50});
+    hold(f.ctx, 0.6);
+    CHECK_FALSE(m.menu.isOpen());
+    f.move({56, 50});  // past touchSlop 4, inside kLongPressSlop 8
+    CHECK_FALSE(f.ctx.dragActive());
+    f.up({56, 50});
+    CHECK(m.menu.isOpen());
     CHECK_FALSE(f.ctx.dragActive());
 }
