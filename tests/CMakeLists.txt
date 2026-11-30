@@ -87,8 +87,10 @@ wb_reject_semicolon_test_names(${WB_ALLOC_TEST_SOURCES})
 
 add_executable(widgetbox_alloc_tests ${WB_ALLOC_TEST_SOURCES})
 target_link_libraries(widgetbox_alloc_tests PRIVATE widgetbox::core doctest::doctest)
+# src/core: the touch-selection case finds the overlay widgets (touch_selection.hpp), as the core
+# tests do.
 target_include_directories(widgetbox_alloc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
-  "${CMAKE_CURRENT_SOURCE_DIR}/core")
+  "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/core")
 wb_set_warnings(widgetbox_alloc_tests)
 if(TARGET widgetbox_sdl3)
   # The SDL3 half of test_alloc_effects.cpp: a renderer on a device of its own (skipped without one).
