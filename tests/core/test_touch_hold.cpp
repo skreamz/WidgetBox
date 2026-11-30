@@ -508,9 +508,17 @@ TEST_CASE("a movable tab with a menu reorders on hold then move and opens the me
     }
 }
 
+namespace {
+// Since Task 5 a hold on a TextEdit's text selects (D3: the edit bar, More opens the menu). A
+// TextEdit that declines the hold keeps the menu path, which this test pins (touchContextPress).
+struct NoHoldTextEdit : wb::TextEdit {
+    bool acceptsTouchHold(wb::Vec2) const override { return false; }
+};
+}  // namespace
+
 TEST_CASE("a touch held on a TextEdit puts the caret there and opens its own menu") {
     Rig f;
-    auto& edit = f.canvas.add<wb::TextEdit>();
+    auto& edit = f.canvas.add<NoHoldTextEdit>();
     place(edit, {0, 0, 400, 300});
     edit.setText("hello world\nsecond line");
     int selectionChanges = 0;

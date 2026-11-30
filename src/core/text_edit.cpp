@@ -2306,10 +2306,10 @@ void TextEdit::touchHeld(const PointerEvent& e) {
     const bool lollipop = c && c->gestureSettings().selectionHandles == SelectionHandles::Lollipop;
     bool trail = false;
     const TextPosition at = d.positionAt(e.pos, &trail);
-    const TextSelection held = d.sels[d.primary];
+    const TextSelection current = d.sels[d.primary];
     const bool empty = d.doc->length() == 0;
     // iOS: a hold on the caret (no selection) drags it (no caret handle in this mode).
-    const bool onCaret = lollipop && d.sels.size() == 1 && held.empty() && held.caret == at && !empty;
+    const bool onCaret = lollipop && d.sels.size() == 1 && current.empty() && current.caret == at && !empty;
     // The word under the finger (the double-click word); none on whitespace, past a line's end,
     // below the last row or in empty text: the caret goes to the nearest stop there.
     std::optional<TextSelection> word;
