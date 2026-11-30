@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -19,6 +20,10 @@
 #include "widgetbox/widget.hpp"
 
 namespace wb {
+
+namespace detail {
+class TouchSelection;
+}  // namespace detail
 
 // A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
 // wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
@@ -51,12 +56,26 @@ namespace wb {
 // Pointer:
 // - Mouse and pen: a press puts the caret at the nearest stop and a drag selects. A second press
 //   within kDoubleClickSeconds and kDoubleClickDistance of the first selects the word under it.
-// - Touch never selects (long-press selection is Layer 4). A touch Down is never consumed, so an
-//   enclosing ScrollArea always sees it. When this Down gave the field its focus, the Moves are
-//   not consumed either (an enclosing ScrollArea pans) and the caret goes where the finger lifts,
-//   unless the gesture became a pan. When the field already had focus, the drag moves the caret
-//   and the Moves are consumed. Focus given while focus is not visible (a pointer Down, or
-//   Widget::focus() then) counts as given by the next Down.
+// - Touch: a touch Down is never consumed, so an enclosing ScrollArea always sees it. When this
+//   Down gave the field its focus, the Moves are not consumed either (an enclosing ScrollArea
+//   pans) and the caret goes where the finger lifts, unless the gesture became a pan. When the
+//   field already had focus, the drag moves the caret and the Moves are consumed. Focus given
+//   while focus is not visible (a pointer Down, or Widget::focus() then) counts as given by the
+//   next Down. A tap that places the caret in the focused, enabled field shows a caret handle
+//   below it (Teardrop handles only, GestureSettings::selectionHandles): dragging it moves the
+//   caret, tapping it toggles the edit bar, and it hides a few seconds later.
+// - Touch hold (a finger held still for GestureSettings::longPressSeconds while enabled): the
+//   field takes focus and selects the word under the finger (the double-click word; all of a
+//   password field), then shows two selection handles and the edit bar (Cut, Copy, Paste,
+//   Select All and More, those that apply; a password field offers no Cut or Copy, More opens
+//   the context menu of the field or an ancestor). On whitespace, past the text or in empty
+//   text the caret goes to the nearest stop and the bar alone shows (Paste; Select All when
+//   there is text). The same finger's drag then extends the selection by words; the handles
+//   drag the ends. In Lollipop mode a hold on the caret (no selection) drags the caret instead.
+//   The bar's items run as the shortcut keys do (changed follows Cut and Paste). Escape and
+//   Back while the bar shows are consumed and hide it. Typing, any key, a mouse or pen press on
+//   the field, blur, hiding, disabling, removal, setText and setSelection hide the handles, the
+//   caret handle and the bar at once, with no signal.
 // - Focus by keyboard or gamepad (focus visible) selects all; a click does not.
 //
 // IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
@@ -168,8 +187,15 @@ protected:
     Rect contentBox() const;
     // Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const { return !preedit_.empty(); }
+    // The touch hold (Widget): accepted while enabled anywhere on the field but the room
+    // reservedInsets() keeps.
+    bool acceptsTouchHold(Vec2 point) const override;
+    void touchHeld(const PointerEvent& e) override;
+    void windowChanged(Window* old) override;
+    void afterLayout() override;
 
 private:
+    struct TouchHost;  // the touch selection's host (detail::TouchSelectionHost), text_field.cpp
     struct Snapshot {
         std::string text;
         std::size_t anchor, caret;
@@ -206,6 +232,11 @@ private:
     std::size_t wordLeft(std::size_t byte) const;
     std::size_t wordRight(std::size_t byte) const;
     void selectWordAt(std::size_t byte);
+    // The run of one class around the cluster after `byte` (the one before it at the end), as
+    // stops [lo, hi] (selectWordAt's word).
+    std::pair<std::size_t, std::size_t> wordAt(std::size_t byte) const;
+    // Sets the selection without hiding the touch selection (setSelection's body).
+    void select(std::size_t anchor, std::size_t caret);
     float scale() const;
     float lineHeight() const;
 
@@ -220,6 +251,22 @@ private:
     void undo();
     void redo();
     void copy();
+    // Shortcut+X and Shortcut+V (also the edit bar's Cut and Paste).
+    void cut();
+    void paste();
+    // Scrolls to keep display x visible (ensureCaretVisible for the caret's x).
+    void ensureVisible(float x);
+    // The touch selection, created at its first use.
+    detail::TouchSelection& touchSelection();
+    // Hides the handles, the caret handle and the bar (no signal; a no-op before the first use).
+    void hideTouchSelection();
+    // Whether the touch selection shows anything (a handle, the caret handle or the bar).
+    bool touchSelectionShown() const;
+    // A tap placed the caret: the caret handle shows (Teardrop mode, focused and enabled).
+    void showCaretHandle();
+    // The drag after a hold: extends by words from the held word (or moves the caret).
+    void holdDragTo(float x);
+    void endHoldDrag();
     void emitChanged();
     void ensureCaretVisible();
     void restartBlink();
@@ -283,6 +330,21 @@ private:
     bool tapPending_ = false;
     PointerType tapType_ = PointerType::Touch;
     std::uint64_t tapId_ = 0;
+    // The caret and whether there was a selection before the last touch Down moved the caret
+    // (a Lollipop hold on the caret drags it).
+    std::size_t touchDownCaret_ = 0;
+    bool touchDownSelection_ = false;
+    // The finger a touch hold gave the field (touchHeld) until its Up or Cancel: its drag extends
+    // the selection by words from the held word [holdLo_, holdHi_], or moves the caret
+    // (holdCaret_). holdMoved_: it has moved past the touch slop from holdPos_.
+    bool holdDrag_ = false, holdMoved_ = false, holdCaret_ = false;
+    std::uint64_t holdId_ = 0;
+    Vec2 holdPos_{};
+    std::size_t holdLo_ = 0, holdHi_ = 0;
+    // The touch selection's host and controller, created at the first use. The controller is
+    // declared last, so it is destroyed first, while the host and the state it reads are alive.
+    std::unique_ptr<TouchHost> touchHost_;
+    std::unique_ptr<detail::TouchSelection> touchSel_;
 };
 
 }  // namespace wb

@@ -17,6 +17,16 @@ namespace wb::detail {
 
 enum class EditAction : std::uint8_t { Cut, Copy, Paste, SelectAll };
 
+// The context menu a text widget's edit bar reaches through More, resolved as the touch hold
+// resolves it (D2: contextMenuFor from `target` up, within the modal region).
+struct ContextMenuHook {
+    // Whether a context menu would open for target at windowPoint. Runs no user code.
+    static bool applies(Widget& target, Vec2 windowPoint);
+    // Opens it with its top-left at windowPoint, as a context click does (user code runs).
+    // Returns whether one opened.
+    static bool open(Widget& target, Vec2 windowPoint);
+};
+
 // What the controller asks of its text widget. Rects and points are in window layout units.
 struct TouchSelectionHost {
     virtual ~TouchSelectionHost() = default;

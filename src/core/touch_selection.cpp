@@ -60,6 +60,20 @@ std::string_view labelOf(EditBar::Item i) {
 
 }  // namespace
 
+// ---- ContextMenuHook ----------------------------------------------------------------------------
+
+bool ContextMenuHook::applies(Widget& target, Vec2 windowPoint) {
+    Window* win = target.window();
+    if (!win) return false;
+    Menu* menu = nullptr;
+    return win->touchHoldOwner(target, windowPoint, false, menu) && menu;
+}
+
+bool ContextMenuHook::open(Widget& target, Vec2 windowPoint) {
+    Window* win = target.window();
+    return win && win->openContextMenu(target, windowPoint, false);
+}
+
 // ---- SelectionHandle ----------------------------------------------------------------------------
 
 SelectionHandle::SelectionHandle(TouchSelection& owner, bool caretEnd) : owner_(&owner), caretEnd_(caretEnd) {

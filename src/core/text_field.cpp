@@ -10,6 +10,7 @@
 
 #include "skin_paint.hpp"
 #include "text_segment.hpp"
+#include "touch_selection.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/painter.hpp"
@@ -56,17 +57,85 @@ float xAtOrBefore(const std::vector<CaretStop>& stops, std::size_t byte) {
     return it == stops.begin() ? stops.front().x : std::prev(it)->x;
 }
 
+// r (w's frame) in window layout units: the box of its mapped corners.
+Rect toWindow(const Widget& w, Rect r) {
+    const Vec2 a = w.mapToWindow({r.x, r.y}), b = w.mapToWindow({r.x + r.w, r.y + r.h});
+    return {std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y)};
+}
+
 }  // namespace
+
+// The touch selection's view of the field (D3). Rects and points are in window layout units.
+struct TextField::TouchHost final : detail::TouchSelectionHost {
+    TextField& f;
+    explicit TouchHost(TextField& field) : f(field) {}
+
+    Widget& hostWidget() override { return f; }
+    Rect endRect(bool caretEnd) const override {
+        const Rect c = f.contentBox();
+        const float lh = f.lineHeight();
+        const float x = c.x - f.scrollX_ + f.stopX(caretEnd ? f.caret_ : f.anchor_);
+        return toWindow(f, {x, c.y + (c.h - lh) * 0.5f, kCaretWidth, lh});
+    }
+    Rect visibleTextBox() const override { return toWindow(f, f.contentBox().intersect(f.visibleBounds())); }
+    bool hasSelection() const override { return f.anchor_ != f.caret_; }
+    bool selectionIsAll() const override {
+        // Empty text has nothing more to select.
+        return std::min(f.anchor_, f.caret_) == 0 && std::max(f.anchor_, f.caret_) == f.text_.size();
+    }
+    bool editable() const override { return f.enabled(); }
+    bool password() const override { return f.password_; }
+    void dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override {
+        const std::optional<Vec2> local = f.mapFromWindow(windowPoint);
+        if (!local) return;
+        std::size_t to = f.stopAtX(local->x);
+        if (caretOnly || f.anchor_ == f.caret_) {
+            if (to != f.caret_ || f.anchor_ != f.caret_) f.moveCaret(to, false);
+            return;
+        }
+        // The ends never cross: the moving end keeps at least one stop from the other.
+        std::size_t& end = caretEnd ? f.caret_ : f.anchor_;
+        const std::size_t other = caretEnd ? f.anchor_ : f.caret_;
+        const auto& s = f.stops();
+        const std::size_t oi = f.stopIndex(other);
+        if (end > other) to = std::max<std::size_t>(to, s[std::min(oi + 1, s.size() - 1)].byte);
+        else to = std::min<std::size_t>(to, s[oi > 0 ? oi - 1 : 0].byte);
+        if (to == end) return;
+        end = to;
+        f.lastEdit_ = EditKind::Idle;
+        f.ensureVisible(f.stopX(end));  // the moving end stays in view
+        f.restartBlink();
+        f.invalidatePaint();
+    }
+    // The ends follow the finger (dragEndTo keeps the moving end visible): nothing scrolls on
+    // its own, so nothing is left to stop in handleDragEnded.
+    void autoScrollToward(Vec2) override {}
+    void runAction(detail::EditAction a) override {
+        switch (a) {
+        case detail::EditAction::Cut: f.cut(); break;
+        case detail::EditAction::Copy: f.copy(); break;
+        case detail::EditAction::Paste: f.paste(); break;
+        case detail::EditAction::SelectAll: f.select(0, f.text_.size()); break;
+        }
+    }
+    bool openMoreMenu(Vec2 windowPoint) override { return detail::ContextMenuHook::open(f, windowPoint); }
+    bool moreApplies() override { return detail::ContextMenuHook::applies(f, f.mapToWindow(f.bounds().center())); }
+    void handleDragEnded() override {}
+};
 
 TextField::TextField(std::string text) { setText(std::move(text)); }
 
-// teardown blurs a focused field first (focusChanged cancels the timer); this covers every other
-// way a pending timer could outlive the field.
+// teardown blurs a focused field first (focusChanged cancels the timer and hides the touch
+// selection); this covers every other way a pending timer or an overlay widget could outlive
+// the field.
 TextField::~TextField() {
     if (Context* c = context()) c->cancelTimer(std::exchange(blinkTimer_, TimerId::Invalid));
+    hideTouchSelection();
+    touchSel_.reset();  // before the host it calls
 }
 
 TextField& TextField::setText(std::string text) {
+    hideTouchSelection();
     text_ = clean(text);
     ++textRevision_;
     caret_ = anchor_ = text_.size();
@@ -96,13 +165,18 @@ TextField& TextField::setPlaceholder(std::string text) {
 }
 
 TextField& TextField::setSelection(std::size_t anchor, std::size_t caret) {
+    hideTouchSelection();
+    select(anchor, caret);
+    return *this;
+}
+
+void TextField::select(std::size_t anchor, std::size_t caret) {
     anchor_ = snapBack(anchor);
     caret_ = snapBack(caret);
     lastEdit_ = EditKind::Idle;
     ensureCaretVisible();
     restartBlink();
     invalidatePaint();
-    return *this;
 }
 
 TextField& TextField::selectAll() { return setSelection(0, text_.size()); }
@@ -298,11 +372,13 @@ void TextField::selectWordAt(std::size_t byte) {
         selectAll();
         return;
     }
+    const auto [lo, hi] = wordAt(byte);
+    setSelection(lo, hi);
+}
+
+std::pair<std::size_t, std::size_t> TextField::wordAt(std::size_t byte) const {
     const auto& s = stops();
-    if (s.size() < 2) {
-        setSelection(0, 0);
-        return;
-    }
+    if (s.size() < 2) return {0, 0};
     auto cls = [&](std::size_t i) {
         std::size_t at = s[i].byte;
         return detail::charClass(detail::decodeUtf8(text_, at));
@@ -314,10 +390,14 @@ void TextField::selectWordAt(std::size_t byte) {
     std::size_t lo = k, hi = k + 1;
     while (lo > 0 && cls(lo - 1) == c) --lo;
     while (hi < last && cls(hi) == c) ++hi;
-    setSelection(s[lo].byte, s[hi].byte);
+    return {s[lo].byte, s[hi].byte};
 }
 
-void TextField::ensureCaretVisible() {
+void TextField::ensureCaretVisible() { ensureVisible(caretDisplayX()); }
+
+void TextField::ensureVisible(float x) {
+    // The handles and the bar follow the caret, the anchor and the scroll at the next layout.
+    if (touchSelectionShown()) requestAfterLayout();
     const Rect c = contentBox();
     if (!(c.w > 0)) {
         scrollX_ = 0;
@@ -325,7 +405,6 @@ void TextField::ensureCaretVisible() {
     }
     float widest = 0;
     for (const CaretStop& s : displayStops()) widest = std::max(widest, s.x);
-    const float x = caretDisplayX();
     if (x - scrollX_ > c.w - kCaretWidth) scrollX_ = x - (c.w - kCaretWidth);
     if (x - scrollX_ < 0) scrollX_ = x;
     scrollX_ = std::clamp(scrollX_, 0.f, std::max(0.f, widest + kCaretWidth - c.w));
@@ -343,7 +422,7 @@ Size TextField::measure(Size) {
 
 void TextField::arrange(Rect r) {
     Widget::arrange(r);
-    ensureCaretVisible();
+    ensureCaretVisible();  // the touch selection follows (afterLayout)
 }
 
 // --- Editing ----------------------------------------------------------------------------------
@@ -414,6 +493,24 @@ void TextField::copy() {
     if (Context* c = context(); c && c->platform()) c->platform()->setClipboardText(selectedText());
 }
 
+void TextField::cut() {
+    // Without a platform there is no clipboard: cutting would only delete. A password field
+    // copies nothing, so it cuts nothing.
+    if (anchor_ == caret_ || password_ || !context() || !context()->platform()) return;
+    copy();
+    replaceSelection({}, EditKind::Other);
+}
+
+void TextField::paste() {
+    Context* c = context();
+    if (!c || !c->platform()) return;
+    const std::string in = clean(c->platform()->clipboardText());
+    // Nothing to paste, or the selection itself: no edit (the caret goes after it).
+    if (in.empty()) return;
+    if (in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
+    else replaceSelection(in, EditKind::Other);
+}
+
 // A copy: a handler that calls setText must not change what later handlers receive.
 void TextField::emitChanged() {
     const std::string now = text_;
@@ -451,8 +548,11 @@ void TextField::stopBlink() {
 void TextField::focusChanged(bool gained) {
     dragging_ = false;
     tapPending_ = false;
+    holdDrag_ = false;
     lastEdit_ = EditKind::Idle;
     if (!gained) {
+        // Blur, hide, disable, removal and a move to another window all blur first.
+        hideTouchSelection();
         focusedByThisDown_ = false;
         abandonComposition();
         stopBlink();
@@ -477,9 +577,18 @@ bool TextField::handleEvent(const Event& e) {
     imeJustEnded_ = std::exchange(imeEnded_, false);
     if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
     focusedByThisDown_ = false;
-    if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
+    if (auto* k = std::get_if<KeyEvent>(&e)) {
+        if (k->down && touchSelectionShown()) {
+            // Escape and Back close the edit bar (consumed); any key hides the rest.
+            const bool bar = touchSel_->barShown();
+            hideTouchSelection();
+            if (bar && (k->key == Key::Escape || k->key == Key::Back)) return true;
+        }
+        return handleKey(*k);
+    }
     if (auto* t = std::get_if<TextInputEvent>(&e)) {
         if (!hasFocus()) return false;
+        hideTouchSelection();
         // A commit may follow the composition's end (an empty TextEditingEvent) in the event
         // before. It is an undo step of its own: typing after it starts another run.
         const bool commit = !preedit_.empty() || imeJustEnded_;
@@ -490,6 +599,7 @@ bool TextField::handleEvent(const Event& e) {
     }
     if (auto* t = std::get_if<TextEditingEvent>(&e)) {
         if (!hasFocus()) return false;
+        if (!t->utf8.empty()) hideTouchSelection();
         if (preedit_.empty() && t->utf8.empty()) return true;  // no composition to end
         // A new composition ends the typing run, so its commit is an undo step of its own.
         if (preedit_.empty()) lastEdit_ = EditKind::Idle;
@@ -592,23 +702,10 @@ bool TextField::handleKey(const KeyEvent& k) {
         if (shortcut) copy();
         return true;
     case Key::X:
-        // Without a platform there is no clipboard: cutting would only delete. A password field
-        // copies nothing, so it cuts nothing.
-        if (shortcut && selection && !password_ && context() && context()->platform()) {
-            copy();
-            replaceSelection({}, EditKind::Other);
-        }
+        if (shortcut) cut();
         return true;
     case Key::V:
-        if (shortcut) {
-            Context* c = context();
-            if (!c || !c->platform()) return true;
-            const std::string in = clean(c->platform()->clipboardText());
-            // Nothing to paste, or the selection itself: no edit (the caret goes after it).
-            if (in.empty()) return true;
-            if (in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
-            else replaceSelection(in, EditKind::Other);
-        }
+        if (shortcut) paste();
         return true;
     case Key::Z:
         if (shortcut) {
@@ -623,6 +720,29 @@ bool TextField::handleKey(const KeyEvent& k) {
 
 bool TextField::handlePointer(const PointerEvent& p) {
     const bool touch = p.type == PointerType::Touch;
+    // The finger a touch hold gave the field: its drag selects by words (or moves the caret).
+    if (holdDrag_ && touch && p.pointerId == holdId_ && p.action != PointerAction::Down) {
+        switch (p.action) {
+        case PointerAction::Move:
+            if (!holdsCapture(p)) {
+                endHoldDrag();
+                return false;
+            }
+            if (!holdMoved_) {
+                const Vec2 d = p.pos - holdPos_;
+                const Context* c = context();
+                const float slop = c ? c->gestureSettings().touchSlop : 0.f;
+                if (d.x * d.x + d.y * d.y <= slop * slop) return true;
+                holdMoved_ = true;
+                if (!holdCaret_) touchSelection().setDragging(true);  // the bar hides while it drags
+            }
+            holdDragTo(p.pos.x);
+            return true;
+        case PointerAction::Up:
+        case PointerAction::Cancel: endHoldDrag(); return true;
+        default: return false;
+        }
+    }
     const bool sameDrag = dragging_ && dragType_ == p.type && dragId_ == p.pointerId;
     const bool sameTap = tapPending_ && tapType_ == p.type && tapId_ == p.pointerId;
     switch (p.action) {
@@ -630,7 +750,12 @@ bool TextField::handlePointer(const PointerEvent& p) {
         const bool focusedNow = std::exchange(focusedByThisDown_, false);
         if (p.button != 0 || !hasFocus()) return false;
         abandonComposition();  // a press in the field drops the composition first
+        // A press in the field hides the touch selection (a touch tap here then places the
+        // caret, as before).
+        hideTouchSelection();
         if (touch) {
+            touchDownCaret_ = caret_;
+            touchDownSelection_ = anchor_ != caret_;
             // Never consumed: an enclosing ScrollArea measures its slop from this Down.
             tapPending_ = focusedNow;
             dragging_ = !focusedNow;
@@ -674,11 +799,15 @@ bool TextField::handlePointer(const PointerEvent& p) {
         focusedByThisDown_ = false;
         if (sameTap) {
             tapPending_ = false;
-            if (holdsCapture(p) && visibleBounds().contains(p.pos)) moveCaret(stopAtX(p.pos.x), false);
+            if (holdsCapture(p) && visibleBounds().contains(p.pos)) {
+                moveCaret(stopAtX(p.pos.x), false);
+                showCaretHandle();
+            }
             return false;
         }
         if (!sameDrag) return false;
         dragging_ = false;
+        if (touch && holdsCapture(p)) showCaretHandle();
         return !touch;  // a touch Up bubbles, so a ScrollArea forgets the finger
     case PointerAction::Cancel:
         focusedByThisDown_ = false;
@@ -690,6 +819,135 @@ bool TextField::handlePointer(const PointerEvent& p) {
         return false;
     }
     return false;
+}
+
+// --- Touch selection --------------------------------------------------------------------------
+
+detail::TouchSelection& TextField::touchSelection() {
+    if (!touchSel_) {
+        touchHost_ = std::make_unique<TouchHost>(*this);
+        touchSel_ = std::make_unique<detail::TouchSelection>(*touchHost_);
+    }
+    return *touchSel_;
+}
+
+void TextField::hideTouchSelection() {
+    if (touchSel_) touchSel_->hideAll();
+}
+
+bool TextField::touchSelectionShown() const {
+    return touchSel_ && (touchSel_->handlesShown() || touchSel_->caretHandleShown() || touchSel_->barShown());
+}
+
+void TextField::showCaretHandle() {
+    if (!hasFocus() || !enabled()) return;
+    const Context* c = context();
+    if (!c || c->gestureSettings().selectionHandles != SelectionHandles::Teardrop) return;
+    touchSelection().showCaretHandle();
+}
+
+// Anywhere on the field but a subclass's reserved room (a ComboBox's arrow, a prefix).
+bool TextField::acceptsTouchHold(Vec2 point) const {
+    if (!enabled()) return false;
+    const Rect b = bounds();
+    const Insets r = reservedInsets();
+    const Insets pad = style().padding;
+    const float x0 = r.left > 0 ? b.x + pad.left + r.left : b.x;
+    const float x1 = r.right > 0 ? b.x + b.w - pad.right - r.right : b.x + b.w;
+    return point.x >= x0 && point.x < x1;
+}
+
+void TextField::touchHeld(const PointerEvent& e) {
+    if (!enabled()) return;
+    if (!hasFocus()) focus();
+    // focus() ran the focus handlers: they may have moved focus on, or hidden or removed this.
+    if (!hasFocus() || !window()) return;
+    abandonComposition();
+    tapPending_ = false;  // the Up is no tap
+    dragging_ = false;
+    hideTouchSelection();
+    holdDrag_ = true;
+    holdMoved_ = false;
+    holdId_ = e.pointerId;
+    holdPos_ = e.pos;
+    const Context* c = context();
+    const bool lollipop = c && c->gestureSettings().selectionHandles == SelectionHandles::Lollipop;
+    const std::size_t at = stopAtX(e.pos.x);
+    // The caret before this finger's Down moved it (a Down on the focused field moves it).
+    const std::size_t caretBefore = touchDownCaret_;
+    holdCaret_ = lollipop && !touchDownSelection_ && at == caretBefore && !text_.empty();
+    if (holdCaret_) {  // iOS: a hold on the caret drags it (no caret handle in this mode)
+        if (caret_ != at || anchor_ != at) moveCaret(at, false);
+        return;
+    }
+    // The cluster under the finger: none before the text, past it, or in empty text.
+    const auto& s = stops();
+    const float rel = e.pos.x - (contentBox().x - scrollX_);
+    std::size_t k = s.size();
+    for (std::size_t i = 0; i + 1 < s.size(); ++i)
+        if (rel >= s[i].x && rel < s[i + 1].x) {
+            k = i;
+            break;
+        }
+    bool word = false;
+    if (password_ && !text_.empty()) {
+        select(0, text_.size());  // the words stay hidden
+        word = true;
+    } else if (k < s.size()) {
+        std::size_t b = s[k].byte;
+        if (detail::charClass(detail::decodeUtf8(text_, b)) != 0) {
+            const auto [lo, hi] = wordAt(s[k].byte);
+            select(lo, hi);
+            word = true;
+        }
+    }
+    if (!word) moveCaret(at, false);  // whitespace, past the text or empty: the caret goes there
+    holdLo_ = std::min(anchor_, caret_);
+    holdHi_ = std::max(anchor_, caret_);
+    if (word) touchSelection().showSelection();
+    else touchSelection().showBarOnly();
+}
+
+void TextField::holdDragTo(float x) {
+    const std::size_t at = stopAtX(x);
+    if (holdCaret_) {
+        if (at != caret_) moveCaret(at, false);
+        return;
+    }
+    if (password_) return;  // everything stays selected
+    std::size_t a = holdLo_, c = holdHi_;
+    if (at > holdHi_) {
+        // To the end of the run the stop before `at` is in.
+        const std::size_t i = stopIndex(at);
+        c = wordAt(stops()[i > 0 ? i - 1 : 0].byte).second;
+    } else if (at < holdLo_) {
+        a = holdHi_;
+        c = wordAt(at).first;
+    }
+    if (a == anchor_ && c == caret_) return;
+    select(a, c);
+    // A drag out of whitespace grows a selection: the handles show (the bar waits for the Up).
+    if (anchor_ != caret_ && touchSel_ && !touchSel_->handlesShown()) touchSel_->showSelection();
+}
+
+void TextField::endHoldDrag() {
+    holdDrag_ = false;
+    if (holdCaret_ || !touchSel_) return;
+    if (!holdMoved_) return;  // nothing changed since the hold showed it
+    // Shown for what the drag left, then the bar comes back.
+    if (anchor_ != caret_) touchSel_->showSelection();
+    else touchSel_->showBarOnly();
+    touchSel_->setDragging(false);
+}
+
+void TextField::windowChanged(Window* old) {
+    Widget::windowChanged(old);
+    if (touchSel_) touchSel_->windowChanged();
+}
+
+void TextField::afterLayout() {
+    Widget::afterLayout();
+    if (touchSel_) touchSel_->relayout();
 }
 
 // --- Painting ---------------------------------------------------------------------------------

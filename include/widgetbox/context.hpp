@@ -44,6 +44,7 @@ struct DockHitTest;
 class GamepadState;
 class TouchHeld;
 struct TouchHook;
+struct ContextMenuHook;
 class GestureArena;
 }
 
@@ -230,6 +231,7 @@ private:
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
+    friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend class WorldScreen;           // enterFocus shows the focus ring
     friend class detail::GestureArena;  // the muted Cancel, hit targets and the modal region
     friend struct TestAccess;
