@@ -41,7 +41,10 @@ public:
     std::function<bool(const KeyEvent&)> keys;
 
     bool handleEvent(const Event& e) override {
-        if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && !composing() && keys && keys(*k)) return true;
+        if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && !composing() && keys) {
+            if (dismissTouchSelection(*k)) return true;  // also for a key handled here
+            if (keys(*k)) return true;
+        }
         return TextField::handleEvent(e);
     }
 };

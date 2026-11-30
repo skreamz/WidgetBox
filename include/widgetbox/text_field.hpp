@@ -190,6 +190,12 @@ protected:
     // The touch hold (Widget): accepted while enabled anywhere on the field but the room
     // reservedInsets() keeps.
     bool acceptsTouchHold(Vec2 point) const override;
+    // Hides the touch selection (handles, caret handle, edit bar) at once, with no signal. A
+    // subclass that handles a press before the field calls it first.
+    void dismissTouchSelection();
+    // The same for a key-down a subclass handles before the field: returns true when the key
+    // is Escape or Back and the edit bar was shown (the key is then consumed: return true).
+    bool dismissTouchSelection(const KeyEvent& k);
     void touchHeld(const PointerEvent& e) override;
     void windowChanged(Window* old) override;
     void afterLayout() override;
@@ -266,7 +272,10 @@ private:
     void showCaretHandle();
     // The drag after a hold: extends by words from the held word (or moves the caret).
     void holdDragTo(float x);
+    // The hold's finger lifted or left: what the drag left shows, then stopHoldDrag().
     void endHoldDrag();
+    // Ends the hold's drag where it is (no show); the one place holdDrag_ is cleared.
+    void stopHoldDrag();
     void emitChanged();
     void ensureCaretVisible();
     void restartBlink();
@@ -330,9 +339,10 @@ private:
     bool tapPending_ = false;
     PointerType tapType_ = PointerType::Touch;
     std::uint64_t tapId_ = 0;
-    // The caret and whether there was a selection before the last touch Down moved the caret
-    // (a Lollipop hold on the caret drags it).
-    std::size_t touchDownCaret_ = 0;
+    // The caret, and whether there was a selection, before the last touch Down on the already
+    // focused field moved the caret (a Lollipop hold on the caret drags it); unset (-1) after a
+    // Down that focused the field, a hold and a blur.
+    std::size_t touchDownCaret_ = static_cast<std::size_t>(-1);
     bool touchDownSelection_ = false;
     // The finger a touch hold gave the field (touchHeld) until its Up or Cancel: its drag extends
     // the selection by words from the held word [holdLo_, holdHi_], or moves the caret

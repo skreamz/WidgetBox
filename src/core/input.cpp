@@ -14,6 +14,7 @@
 #include "dock_detail.hpp"
 #include "gamepad_state.hpp"
 #include "gesture_arena.hpp"
+#include "press_hook.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -923,6 +924,12 @@ void Window::routePointer(const PointerEvent& in) {
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();
         hideTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
+        if (!ctx_->pressObservers_.empty()) {
+            // An observer may not change the list (press_hook.hpp); the bound is only a guard.
+            Widget* const under = hitTest(e.pos, e.type);
+            auto& list = ctx_->pressObservers_;
+            for (std::size_t i = 0; i < list.size(); ++i) list[i]->pointerPressed(*this, e, under);
+        }
         const std::uint32_t bit = buttonBit(e.button);
         if (cap != captures_.end()) {
             if (!(cap->buttons & bit)) {
@@ -1079,5 +1086,12 @@ void Window::routePointer(const PointerEvent& in) {
         return;
     }
 }
+
+void detail::PressHook::add(Context& c, PressObserver& o) {
+    if (std::find(c.pressObservers_.begin(), c.pressObservers_.end(), &o) == c.pressObservers_.end())
+        c.pressObservers_.push_back(&o);
+}
+
+void detail::PressHook::remove(Context& c, PressObserver& o) { std::erase(c.pressObservers_, &o); }
 
 }  // namespace wb

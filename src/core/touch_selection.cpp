@@ -330,6 +330,7 @@ void EditBar::captureDropped(PointerType type, std::uint64_t pointerId) {
 TouchSelection::TouchSelection(TouchSelectionHost& host) : host_(host) {}
 
 TouchSelection::~TouchSelection() {
+    if (pressCtx_) PressHook::remove(*pressCtx_, *this);
     cancelCaretTimer();
     for (SelectionHandle* h : handles_)
         if (h) {
@@ -355,6 +356,10 @@ void TouchSelection::forget(int slot) {
 bool TouchSelection::ensureWidgets() {
     Window* win = host_.hostWidget().window();
     if (!win) return false;
+    if (!pressCtx_) {  // once: the host stays in this Context
+        pressCtx_ = host_.hostWidget().context();
+        if (pressCtx_) PressHook::add(*pressCtx_, *this);
+    }
     Widget& overlay = win->overlay();
     for (int slot = 0; slot < 2; ++slot) {
         auto& h = handles_[static_cast<std::size_t>(slot)];
@@ -666,6 +671,26 @@ void TouchSelection::dragEnded(SelectionHandle& h, bool tap) {
 }
 
 void TouchSelection::mousePressed() { hideAll(); }
+
+bool TouchSelection::owns(const Widget* w) const {
+    for (; w; w = w->parent())
+        if (w == handles_[0] || w == handles_[1] || w == bar_) return true;
+    return false;
+}
+
+void TouchSelection::pointerPressed(Window& window, const PointerEvent& e, Widget* target) {
+    if (mode_ == Mode::Off && !barShown()) return;
+    Widget& host = host_.hostWidget();
+    if (host.window() != &window) return;
+    if (e.type == PointerType::Touch) {
+        // The host's own presses are its to judge (a tap there places the caret); the handles'
+        // and the bar's are theirs.
+        for (const Widget* w = target; w; w = w->parent())
+            if (w == &host) return;
+        if (owns(target)) return;
+    }
+    hideAll();  // D3: a tap outside the host; a mouse or pen press anywhere
+}
 
 void TouchSelection::barItemTapped(EditBar::Item item) {
     Widget& w = host_.hostWidget();

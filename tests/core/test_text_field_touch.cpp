@@ -3,15 +3,19 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "test_support.hpp"
 #include "touch_selection.hpp"
+#include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/number_field.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
@@ -598,4 +602,257 @@ TEST_CASE("a changed handler that removes the field on a cut from the bar leaves
     CHECK(left == 0);
     CHECK(f.platform.clipboard == "beta");
     CHECK_FALSE(f.ctx.timeUntilNextTimer());
+}
+
+// ---- Review fix round 1 -------------------------------------------------------------------------
+
+TEST_CASE("a blur during the hold's drag leaves the next hold's bar showing") {
+    Fix f;
+    f.hold(midCell(7));
+    f.move(midCell(13));
+    REQUIRE_FALSE(openBar(f.win));  // hidden while it drags
+    f.other.focus();
+    f.ctx.update(0);
+    CHECK(nothingShown(f.win));
+    f.up(midCell(13));
+    f.tf.focus();
+    f.ctx.update(1);
+    f.touch(A::Down, {midCell(1), f.y()}, 2);
+    f.ctx.update(0.6);
+    CHECK(f.tf.selectedText() == "alpha");
+    CHECK(handlesShown(f.win));
+    CHECK(openBar(f.win));
+    f.touch(A::Up, {midCell(1), f.y()}, 2);
+    CHECK(openBar(f.win));
+}
+
+TEST_CASE("a combo box hides the touch selection on its keys and its arrow") {
+    struct ComboFix {
+        wb::test::FakePlatform platform;
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{400, 300}});
+        wb::Canvas& canvas = win.root().add<wb::Canvas>();
+        wb::ComboBox& cb = canvas.add<wb::ComboBox>(std::vector<std::string>{"one", "two"}, "alpha beta");
+        ComboFix() {
+            ctx.setPlatform(&platform);
+            platform.clipboard = "x";
+            place(cb, {0, 100, 300, 28.8f});
+            ctx.update(0);
+        }
+        void touch(A a, wb::Vec2 p) {
+            ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, p, 0, 1});
+            ctx.update(0);
+        }
+        void holdBeta() {
+            touch(A::Down, {midCell(7), 109});
+            ctx.update(0.6);
+            touch(A::Up, {midCell(7), 109});
+            REQUIRE(cb.selectedText() == "beta");
+            REQUIRE(handlesShown(win));
+        }
+    };
+    SUBCASE("Down") {
+        ComboFix f;
+        f.holdBeta();
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Down, true});
+        f.ctx.update(0);
+        CHECK(f.cb.isOpen());
+        CHECK(nothingShown(f.win));
+    }
+    SUBCASE("Escape while the bar shows is consumed") {
+        ComboFix f;
+        f.holdBeta();
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Escape, true});
+        f.ctx.update(0);
+        CHECK(nothingShown(f.win));
+        CHECK(f.cb.selectedText() == "beta");
+    }
+    SUBCASE("a tap on the arrow") {
+        ComboFix f;
+        f.holdBeta();
+        const wb::Vec2 arrow{f.cb.bounds().x + f.cb.bounds().w - 10, 109};
+        f.touch(A::Down, arrow);
+        CHECK(nothingShown(f.win));
+        f.touch(A::Up, arrow);
+        CHECK(f.cb.isOpen());
+        CHECK(nothingShown(f.win));
+    }
+}
+
+TEST_CASE("a press outside the field hides the touch selection and keeps focus") {
+    SUBCASE("a touch tap on a panel") {
+        Fix f;
+        auto& panel = f.canvas.add<wb::Panel>();
+        place(panel, {200, 200, 100, 40});
+        f.ctx.update(0);
+        f.hold(midCell(7));
+        f.up(midCell(7));
+        REQUIRE(handlesShown(f.win));
+        f.tapAt({250, 220});
+        CHECK(nothingShown(f.win));
+        CHECK(f.tf.hasFocus());
+        CHECK(f.tf.selectedText() == "beta");
+    }
+    SUBCASE("a mouse press on a panel") {
+        Fix f;
+        auto& panel = f.canvas.add<wb::Panel>();
+        place(panel, {200, 200, 100, 40});
+        f.ctx.update(0);
+        f.tap(nearStop(3));
+        REQUIRE(caretHandleShown(f.win));
+        f.mouse(A::Down, {250, 220});
+        CHECK(nothingShown(f.win));
+        f.mouse(A::Up, {250, 220});
+        CHECK(f.tf.hasFocus());
+    }
+    SUBCASE("a touch on a handle keeps it") {
+        Fix f;
+        f.hold(midCell(7));
+        f.up(midCell(7));
+        SelectionHandle* h = openHandle(f.win, SelectionHandle::Kind::End);
+        REQUIRE(h);
+        const wb::Vec2 k = h->knobRect().center();
+        f.touch(A::Down, k, 3);
+        CHECK(handlesShown(f.win));
+        f.touch(A::Up, k, 3);
+        CHECK(handlesShown(f.win));
+    }
+}
+
+TEST_CASE("a secondary mouse press on the field hides the touch selection") {
+    Fix f;
+    f.hold(midCell(7));
+    f.up(midCell(7));
+    REQUIRE(handlesShown(f.win));
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, PointerType::Mouse, {nearStop(2), f.y()}, 2, 0});
+    f.ctx.update(0);
+    CHECK(nothingShown(f.win));
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, PointerType::Mouse, {nearStop(2), f.y()}, 2, 0});
+    f.ctx.update(0);
+}
+
+TEST_CASE("a hold on an unfocused number field arms nothing and a focused one selects") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    platform.clipboard = "x";
+    wb::Window& win = ctx.createWindow({.size{400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& nf = canvas.add<wb::NumberField>(12345);
+    place(nf, {0, 100, 200, 28.8f});
+    ctx.update(0);
+    const double start = nf.value();
+    auto touch = [&](A a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, p, 0, 1});
+        ctx.update(0);
+    };
+    const float y = 109;
+    touch(A::Down, {midCell(1), y});
+    ctx.update(0.6);
+    CHECK_FALSE(nf.hasFocus());
+    CHECK(nothingShown(win));
+    // The drag after it scrubs, as any unfocused touch drag does.
+    touch(A::Move, {midCell(1) + 40, y});
+    CHECK(nf.value() != start);
+    touch(A::Up, {midCell(1) + 40, y});
+    CHECK(nothingShown(win));
+    // Focused: the hold selects.
+    nf.focus();
+    ctx.update(1);
+    touch(A::Down, {midCell(1), y});
+    ctx.update(0.6);
+    CHECK_FALSE(nf.selectedText().empty());
+    CHECK(handlesShown(win));
+    touch(A::Up, {midCell(1), y});
+}
+
+TEST_CASE("in lollipop mode a hold that focuses the field selects instead of dragging a stale caret") {
+    Fix f;
+    wb::GestureSettings s = f.ctx.gestureSettings();
+    s.selectionHandles = wb::SelectionHandles::Lollipop;
+    f.ctx.setGestureSettings(s);
+    REQUIRE(f.tf.caret() == 16);
+    // Unfocused: the stop under the finger is the caret's, but this Down focused the field.
+    f.hold(nearStop(16) + 20);
+    CHECK(f.tf.hasFocus());
+    CHECK(f.tf.caret() == 16);
+    CHECK(openBar(f.win));
+    CHECK(hasLabel(f.win, "Paste"));
+    f.up(nearStop(16) + 20);
+}
+
+namespace {
+// MonoTestFont with every stop mirrored: x runs right to left, as in right-to-left text.
+struct MirroredFont : wb::MonoTestFont {
+    std::vector<wb::CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
+                                          float scale) override {
+        std::vector<wb::CaretStop> out = wb::MonoTestFont::caretStops(utf8, family, size, scale);
+        const float w = out.empty() ? 0.f : out.back().x;
+        for (wb::CaretStop& st : out) st.x = w - st.x;
+        return out;
+    }
+};
+}  // namespace
+
+TEST_CASE("a hold on right-to-left stops selects the word under the finger") {
+    Fix f;
+    f.ctx.setFontProvider(std::make_unique<MirroredFont>());
+    f.ctx.update(0);
+    // Cluster 7 ("beta") spans x 16 * 8.4 - 8 * 8.4 to 16 * 8.4 - 7 * 8.4 of the content box.
+    const float x = kContentX + kCell * 16 - kCell * 7.5f;
+    f.hold(x);
+    CHECK(f.tf.selectedText() == "beta");
+    CHECK(handlesShown(f.win));
+    f.up(x);
+}
+
+TEST_CASE("a second finger or a key during the hold's drag ends it where it is") {
+    SUBCASE("a second finger on the field") {
+        Fix f;
+        f.hold(midCell(7));
+        f.move(midCell(13));
+        REQUIRE(f.tf.selectedText() == "beta gamma");
+        f.touch(A::Down, {nearStop(2), f.y()}, 2);
+        CHECK(f.tf.selectedText() == "beta gamma");
+        CHECK(handlesShown(f.win));
+        CHECK(openBar(f.win));
+        f.move(midCell(1));
+        CHECK(f.tf.selectedText() == "beta gamma");
+        f.touch(A::Up, {nearStop(2), f.y()}, 2);
+        f.up(midCell(1));
+        CHECK(f.tf.selectedText() == "beta gamma");
+        CHECK(handlesShown(f.win));
+    }
+    SUBCASE("a key") {
+        Fix f;
+        f.hold(midCell(7));
+        f.move(midCell(13));
+        f.key(Key::Escape);
+        CHECK(nothingShown(f.win));
+        f.move(midCell(1));
+        CHECK(f.tf.selectedText() == "beta gamma");
+        CHECK(nothingShown(f.win));
+        f.up(midCell(1));
+        CHECK(nothingShown(f.win));
+        // The next hold shows its bar (the drag flag was cleared).
+        f.ctx.update(1);
+        f.touch(A::Down, {midCell(1), f.y()}, 2);
+        f.ctx.update(0.6);
+        CHECK(openBar(f.win));
+        f.touch(A::Up, {midCell(1), f.y()}, 2);
+    }
+}
+
+TEST_CASE("a touch caret drag on the focused field shows the caret handle at its Up") {
+    Fix f;
+    f.tap(nearStop(3));
+    f.ctx.update(5);
+    REQUIRE_FALSE(caretHandleShown(f.win));
+    f.down(nearStop(2));
+    f.move(nearStop(6));
+    CHECK(f.tf.caret() == 6);
+    f.up(nearStop(6));
+    CHECK(f.tf.caret() == 6);
+    CHECK(f.tf.selectedText().empty());
+    CHECK(caretHandleShown(f.win));
 }

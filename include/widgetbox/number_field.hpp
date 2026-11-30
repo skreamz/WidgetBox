@@ -68,7 +68,8 @@ namespace wb {
 // - Touch: a Down is never consumed. A Move whose horizontal travel passes kDragThreshold while
 //   exceeding its vertical travel scrubs, and the Moves are consumed from then on; otherwise
 //   they are not, so an enclosing ScrollArea pans (and takes the pointer). A tap focuses the
-//   field for typing.
+//   field for typing. A touch hold selects text (TextField) only while the field is focused;
+//   unfocused, a hold arms nothing, so a hold then a drag scrubs as any touch drag does.
 // - The pointer is captured, so leaving the window keeps working; it is never warped (no
 //   endless scrubbing). A capture the window drops (the field hidden, disabled, moved to another
 //   window) keeps the value reached and owes editEnded(true), emitted from afterLayout() (nothing
@@ -197,6 +198,7 @@ protected:
     bool focusOnPress() const override { return false; }
     bool cancelPointerGesture() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    bool acceptsTouchHold(Vec2 point) const override { return hasFocus() && TextField::acceptsTouchHold(point); }
 
 private:
     friend class DragLabel;

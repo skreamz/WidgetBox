@@ -45,6 +45,8 @@ class GamepadState;
 class TouchHeld;
 struct TouchHook;
 struct ContextMenuHook;
+class PressObserver;
+struct PressHook;
 class GestureArena;
 }
 
@@ -1033,6 +1035,7 @@ private:
     friend struct detail::WindowGoingHook;
     friend struct detail::AnimatorCore;
     friend struct detail::TouchHook;
+    friend struct detail::PressHook;
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
 
     struct Texture {
@@ -1181,6 +1184,9 @@ private:
     // capacity. Before windows_: a control leaves the list in its destructor.
     std::vector<detail::TouchHeld*> touchHeld_;
     std::vector<detail::TouchHeld*> touchPolling_;
+    // Told of every pointer Down a window routes (press_hook.hpp), in registration order. Before
+    // windows_: an observer leaves the list in its destructor. It keeps its capacity.
+    std::vector<detail::PressObserver*> pressObservers_;
     // Polls every listed control against time_ (moved, held, repeated, owed releases) inside a
     // DispatchGuard. Returns whether any was listed. User code.
     bool pollTouch();

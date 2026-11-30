@@ -321,6 +321,7 @@ bool ComboBox::handleEvent(const Event& e) {
             }
         }
         if (p->action == PointerAction::Down && p->button == 0 && enabled() && onArrow(p->pos)) {
+            dismissTouchSelection();  // a press on the field hides the touch selection
             arrowPress_ = ArrowPress{p->type, p->pointerId};
             if (touch) return false;  // a touch Down is never consumed: the tap toggles at its release
             toggle();
@@ -328,8 +329,10 @@ bool ComboBox::handleEvent(const Event& e) {
         }
         return TextField::handleEvent(e);
     }
-    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && hasFocus() && !composing())
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && hasFocus() && !composing()) {
+        if (dismissTouchSelection(*k)) return true;  // also for a key handled here
         if (handleKey(*k)) return true;
+    }
     const bool edits = std::holds_alternative<TextInputEvent>(e) || std::holds_alternative<KeyEvent>(e);
     if (!edits) return TextField::handleEvent(e);
     const std::string before = text();

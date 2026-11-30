@@ -20,6 +20,7 @@ namespace wb {
 namespace {
 
 constexpr float kCaretWidth = 1;  // layout units (at least 1 px when painted)
+constexpr std::size_t kNoCaret = static_cast<std::size_t>(-1);  // touchDownCaret_ unset
 constexpr std::string_view kBullet = "\u2022";  // a password field's mask, one per caret stop
 constexpr std::array<std::string_view, 2> kParts{"selection", "placeholder"};
 
@@ -548,11 +549,13 @@ void TextField::stopBlink() {
 void TextField::focusChanged(bool gained) {
     dragging_ = false;
     tapPending_ = false;
-    holdDrag_ = false;
     lastEdit_ = EditKind::Idle;
+    // Blur, hide, disable, removal and a move to another window all blur first. Hidden before
+    // the hold's drag stops, so that stopping it shows nothing.
+    if (!gained) hideTouchSelection();
+    stopHoldDrag();
+    touchDownCaret_ = kNoCaret;
     if (!gained) {
-        // Blur, hide, disable, removal and a move to another window all blur first.
-        hideTouchSelection();
         focusedByThisDown_ = false;
         abandonComposition();
         stopBlink();
@@ -578,12 +581,7 @@ bool TextField::handleEvent(const Event& e) {
     if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
     focusedByThisDown_ = false;
     if (auto* k = std::get_if<KeyEvent>(&e)) {
-        if (k->down && touchSelectionShown()) {
-            // Escape and Back close the edit bar (consumed); any key hides the rest.
-            const bool bar = touchSel_->barShown();
-            hideTouchSelection();
-            if (bar && (k->key == Key::Escape || k->key == Key::Back)) return true;
-        }
+        if (dismissTouchSelection(*k)) return true;
         return handleKey(*k);
     }
     if (auto* t = std::get_if<TextInputEvent>(&e)) {
@@ -728,6 +726,11 @@ bool TextField::handlePointer(const PointerEvent& p) {
                 endHoldDrag();
                 return false;
             }
+            // Hidden meanwhile (a key, a press elsewhere): the drag ends where it is.
+            if (!holdCaret_ && (!touchSel_ || !touchSel_->active())) {
+                stopHoldDrag();
+                return true;
+            }
             if (!holdMoved_) {
                 const Vec2 d = p.pos - holdPos_;
                 const Context* c = context();
@@ -748,13 +751,21 @@ bool TextField::handlePointer(const PointerEvent& p) {
     switch (p.action) {
     case PointerAction::Down: {
         const bool focusedNow = std::exchange(focusedByThisDown_, false);
+        if (holdDrag_) {
+            // Another pointer: the hold's drag ends where it is. A second finger does nothing
+            // more here (the selection stays); a mouse or pen press goes on (and hides).
+            endHoldDrag();
+            if (touch) return false;
+        }
+        if (!touch) hideTouchSelection();  // any mouse or pen press, any button
         if (p.button != 0 || !hasFocus()) return false;
         abandonComposition();  // a press in the field drops the composition first
         // A press in the field hides the touch selection (a touch tap here then places the
         // caret, as before).
         hideTouchSelection();
         if (touch) {
-            touchDownCaret_ = caret_;
+            // Only a Down on a field focused before it knows where the caret was.
+            touchDownCaret_ = focusedNow ? kNoCaret : caret_;
             touchDownSelection_ = anchor_ != caret_;
             // Never consumed: an enclosing ScrollArea measures its slop from this Down.
             tapPending_ = focusedNow;
@@ -835,6 +846,16 @@ void TextField::hideTouchSelection() {
     if (touchSel_) touchSel_->hideAll();
 }
 
+void TextField::dismissTouchSelection() { hideTouchSelection(); }
+
+bool TextField::dismissTouchSelection(const KeyEvent& k) {
+    if (!k.down || !touchSelectionShown()) return false;
+    // Escape and Back close the edit bar (consumed); any key hides the rest.
+    const bool bar = touchSel_->barShown();
+    hideTouchSelection();
+    return bar && (k.key == Key::Escape || k.key == Key::Back);
+}
+
 bool TextField::touchSelectionShown() const {
     return touchSel_ && (touchSel_->handlesShown() || touchSel_->caretHandleShown() || touchSel_->barShown());
 }
@@ -862,10 +883,12 @@ void TextField::touchHeld(const PointerEvent& e) {
     if (!hasFocus()) focus();
     // focus() ran the focus handlers: they may have moved focus on, or hidden or removed this.
     if (!hasFocus() || !window()) return;
+    focusedByThisDown_ = false;  // that focus belongs to this hold, not to a later Down
     abandonComposition();
     tapPending_ = false;  // the Up is no tap
     dragging_ = false;
     hideTouchSelection();
+    stopHoldDrag();
     holdDrag_ = true;
     holdMoved_ = false;
     holdId_ = e.pointerId;
@@ -874,7 +897,7 @@ void TextField::touchHeld(const PointerEvent& e) {
     const bool lollipop = c && c->gestureSettings().selectionHandles == SelectionHandles::Lollipop;
     const std::size_t at = stopAtX(e.pos.x);
     // The caret before this finger's Down moved it (a Down on the focused field moves it).
-    const std::size_t caretBefore = touchDownCaret_;
+    const std::size_t caretBefore = std::exchange(touchDownCaret_, kNoCaret);
     holdCaret_ = lollipop && !touchDownSelection_ && at == caretBefore && !text_.empty();
     if (holdCaret_) {  // iOS: a hold on the caret drags it (no caret handle in this mode)
         if (caret_ != at || anchor_ != at) moveCaret(at, false);
@@ -884,8 +907,9 @@ void TextField::touchHeld(const PointerEvent& e) {
     const auto& s = stops();
     const float rel = e.pos.x - (contentBox().x - scrollX_);
     std::size_t k = s.size();
+    // Stop x need not grow with the byte (right-to-left text): each cluster spans its two stops.
     for (std::size_t i = 0; i + 1 < s.size(); ++i)
-        if (rel >= s[i].x && rel < s[i + 1].x) {
+        if (rel >= std::min(s[i].x, s[i + 1].x) && rel < std::max(s[i].x, s[i + 1].x)) {
             k = i;
             break;
         }
@@ -931,13 +955,19 @@ void TextField::holdDragTo(float x) {
 }
 
 void TextField::endHoldDrag() {
-    holdDrag_ = false;
-    if (holdCaret_ || !touchSel_) return;
-    if (!holdMoved_) return;  // nothing changed since the hold showed it
-    // Shown for what the drag left, then the bar comes back.
-    if (anchor_ != caret_) touchSel_->showSelection();
-    else touchSel_->showBarOnly();
-    touchSel_->setDragging(false);
+    if (!holdDrag_) return;
+    // Shown for what the drag left (unless hidden meanwhile), then the bar comes back.
+    if (holdMoved_ && !holdCaret_ && touchSel_ && touchSel_->active()) {
+        if (anchor_ != caret_) touchSel_->showSelection();
+        else touchSel_->showBarOnly();
+    }
+    stopHoldDrag();
+}
+
+void TextField::stopHoldDrag() {
+    if (!std::exchange(holdDrag_, false)) return;
+    // The controller's drag flag is the field's to clear, also when hidden meanwhile.
+    if (holdMoved_ && !holdCaret_ && touchSel_) touchSel_->setDragging(false);
 }
 
 void TextField::windowChanged(Window* old) {

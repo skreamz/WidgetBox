@@ -11,6 +11,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/popup.hpp"
+#include "press_hook.hpp"
 #include "widgetbox/signal.hpp"
 
 namespace wb::detail {
@@ -156,8 +157,10 @@ private:
 
 // The touch selection of one text widget: two end handles (or a caret handle) and the edit bar,
 // all overlay widgets of the host's window created at the first show and kept (shown and hidden,
-// never recreated). Placed from the host's afterLayout (relayout()).
-class TouchSelection {
+// never recreated). Placed from the host's afterLayout (relayout()). A press observer of the
+// host's Context from the first show: a mouse or pen Down anywhere in the host's window, or a
+// touch Down outside the host and the overlay widgets, hides everything (hideAll).
+class TouchSelection final : private PressObserver {
 public:
     explicit TouchSelection(TouchSelectionHost& host);
     ~TouchSelection();  // removes its overlay widgets (deferred while dispatching)
@@ -176,6 +179,8 @@ public:
     // mode asked for (showSelection, showCaretHandle until its timer), even while a handle is
     // hidden because its end is outside the text box.
     bool barShown() const;
+    // Whether anything is asked for (a show not yet hidden), the bar-only mode included.
+    bool active() const { return mode_ != Mode::Off; }
     bool handlesShown() const;
     bool caretHandleShown() const;
     static constexpr float kHandleHitRadius = 22, kBarGap = 8;
@@ -217,6 +222,8 @@ private:
     // The release tail shared by an Up and a drop: the host is told, the caret timer re-armed.
     void dragEnded(SelectionHandle& h, bool tap);
     void mousePressed();  // a mouse or pen Down on a handle or the bar
+    void pointerPressed(Window& window, const PointerEvent& e, Widget* target) override;
+    bool owns(const Widget* w) const;  // w is one of the overlay widgets or inside one
     void barItemTapped(EditBar::Item item);
 
     TouchSelectionHost& host_;
@@ -231,6 +238,7 @@ private:
     int handleDrags_ = 0;
     Context* timerCtx_ = nullptr;
     TimerId caretTimer_ = TimerId::Invalid;
+    Context* pressCtx_ = nullptr;  // registered as a press observer there
 };
 
 }  // namespace wb::detail

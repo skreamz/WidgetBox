@@ -315,8 +315,10 @@ bool NumberField::handleEvent(const Event& e) {
         }
         return TextField::handleEvent(e);
     }
-    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && hasFocus() && !composing())
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && hasFocus() && !composing()) {
+        if (dismissTouchSelection(*k)) return true;  // also for a key handled here
         if (handleKey(*k)) return true;
+    }
     return TextField::handleEvent(e);
 }
 
