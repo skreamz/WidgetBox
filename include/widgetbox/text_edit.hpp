@@ -281,9 +281,27 @@ private:
 // caret at the nearest stop of the row under it (Shift extends), a drag selects (by words after
 // a double click, by lines after a triple click), auto-scrolling (ScrollArea::autoScroll, on a
 // kAutoScrollFrame Context timer) while the pointer is near or past the viewport's edge; a
-// double click selects the word, a triple click the line with its line break. Touch never
-// selects (long-press selection is Layer 4): a Down is not consumed, a pan scrolls, and a tap
-// that did not pan puts the caret where it lifts. The cursor is IBeam except over the scrollbars.
+// double click selects the word, a triple click the line with its line break. The cursor is
+// IBeam except over the scrollbars.
+// - Touch: a Down is not consumed, a pan scrolls, and a tap that did not pan puts the caret where
+//   it lifts. In a focused, enabled, editable editor that tap shows a caret handle below the
+//   caret (Teardrop handles only, GestureSettings::selectionHandles): dragging it moves the
+//   caret, tapping it toggles the edit bar, and it hides a few seconds later.
+// - Touch hold (a finger held still for GestureSettings::longPressSeconds on the text box, not
+//   on the gutter or the find bar, nor while flinging): the editor takes focus and selects the
+//   word under the finger (the double-click word; several selections collapse to it), then
+//   shows two selection handles and the edit bar (Cut, Copy, Paste, Select All and More, those
+//   that apply; More opens the context menu, see "Context menu"). On whitespace, past a line's end,
+//   below the last row or in empty text the caret goes to the nearest stop and the bar alone
+//   shows (Paste; Select All when there is text; read-only empty text shows nothing). The same
+//   finger's drag then extends the selection by words as a double-click drag does,
+//   auto-scrolling near the viewport's edge; the handles drag the ends (auto-scrolling too). In
+//   Lollipop mode a hold on the caret drags it instead. The bar's items run as input
+//   (selectionChanged and edited follow). The bar hides while the editor or an enclosing
+//   ScrollArea pans or flings, and shows again when it comes to rest. Escape and Back while the
+//   bar shows are consumed and hide it. A tap, typing, any key, a mouse or pen press, blur,
+//   hiding, disabling, removal, setText, setDocument, setSelection(s), selectAll and setReadOnly
+//   hide the handles, the caret handle and the bar at once, with no signal.
 //
 // Find and replace (TextFindBar above): Primary+F opens the bar (openFind), Primary+H opens it with
 // the replace row (find only in read-only mode), F3 and Shift+F3 find the next and previous match.
@@ -483,7 +501,10 @@ private:
 // Find... (each enabled per state; read-only leaves out Undo, Redo, Cut, Paste and the first
 // separator), then contextMenuOpening(menu, primary caret) lets the host add items (2f's "Go to
 // Definition"). The items run as input: selectionChanged and edited follow their changes. A
-// host that sets its own menu with setContextMenu gets neither the refill nor the signal.
+// host that sets its own menu with setContextMenu gets neither the refill nor the signal. A touch
+// hold on the text opens the edit bar instead of the menu (see "Pointer"); its More opens this
+// menu, refilled and with contextMenuOpening as a context click opens it (with setEditMenu(false),
+// the host's or an ancestor's menu, and no More when there is none).
 //
 // Input plug-ins (TextEditPlugin, added with addPlugin): their keyDown, textInput and pointerDown
 // hooks see keys, typed text and presses before the TextEdit does and may consume them; edited
@@ -936,6 +957,10 @@ protected:
     std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
     // A touch hold opening the context menu: the caret goes where a secondary press puts it.
     void touchContextPress(Vec2 point) override;
+    // The touch hold (Widget): accepted while enabled over the text box, not over the gutter
+    // or the find bar, nor while flinging. touchHeld selects (see "Pointer").
+    bool acceptsTouchHold(Vec2 point) const override;
+    void touchHeld(const PointerEvent& e) override;
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }

@@ -23,6 +23,7 @@ class Context;
 enum class TimerId : std::uint64_t;
 namespace detail {
 class GestureArena;
+struct ScrollMotionHook;
 struct VelocityTracker;
 }
 
@@ -256,6 +257,7 @@ protected:
 private:
     // The gesture arena: rule 6's forgetTouch (gesture.hpp) and the built-in pan's turn.
     friend class detail::GestureArena;
+    friend struct detail::ScrollMotionHook;  // whether it moves, and the pan's finger
     struct Bar {
         Rect track, thumb;
         float range = 0;  // content - viewport
@@ -309,6 +311,10 @@ private:
     void armFling();
     // Cancels the fling's timer and its velocities, keeping the offset and the overscroll.
     void stopMotion();
+    // Tells the scroll-motion observers (scroll_motion_hook.hpp) when moving() changed since it
+    // was last told. Called after each step that can start or end a pan or a fling (never in
+    // the middle of one, so a pan handing over to its fling is no stop). No user code.
+    void noteMotion();
 
     bool horizontal_ = false, vertical_ = true;
     Vec2 offset_{};
@@ -323,6 +329,10 @@ private:
     std::vector<Touch> touches_;
     // The touch pointer panning, if any.
     bool panning_ = false;
+    // The pan's capture was dropped (it ends at the finger's next event): no longer moving.
+    bool panDropped_ = false;
+    // What the scroll-motion observers were last told (noteMotion).
+    bool motionNoted_ = false;
     PointerType panType_ = PointerType::Touch;
     std::uint64_t panId_ = 0;
     // The pointer dragging a thumb, if any.

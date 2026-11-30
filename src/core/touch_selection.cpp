@@ -12,6 +12,7 @@
 #include "widget_text.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/scroll_area.hpp"
 #include "widgetbox/transform.hpp"
 
 namespace wb::detail {
@@ -330,7 +331,10 @@ void EditBar::captureDropped(PointerType type, std::uint64_t pointerId) {
 TouchSelection::TouchSelection(TouchSelectionHost& host) : host_(host) {}
 
 TouchSelection::~TouchSelection() {
-    if (pressCtx_) PressHook::remove(*pressCtx_, *this);
+    if (pressCtx_) {
+        PressHook::remove(*pressCtx_, *this);
+        ScrollMotionHook::remove(*pressCtx_, *this);
+    }
     cancelCaretTimer();
     for (SelectionHandle* h : handles_)
         if (h) {
@@ -358,7 +362,10 @@ bool TouchSelection::ensureWidgets() {
     if (!win) return false;
     if (!pressCtx_) {  // once: the host stays in this Context
         pressCtx_ = host_.hostWidget().context();
-        if (pressCtx_) PressHook::add(*pressCtx_, *this);
+        if (pressCtx_) {
+            PressHook::add(*pressCtx_, *this);
+            ScrollMotionHook::add(*pressCtx_, *this);
+        }
     }
     Widget& overlay = win->overlay();
     for (int slot = 0; slot < 2; ++slot) {
@@ -471,7 +478,7 @@ void TouchSelection::fillBar() {
 void TouchSelection::placeBar() {
     if (!bar_) return;
     Window* win = host_.hostWidget().window();
-    if (!barWanted_ || dragging() || mode_ == Mode::Off || !win || bar_->itemLabels().empty()) {
+    if (!barWanted_ || dragging() || mode_ == Mode::Off || !win || bar_->itemLabels().empty() || scrollMoving()) {
         if (bar_->isOpen()) bar_->close();
         return;
     }
@@ -509,6 +516,7 @@ void TouchSelection::placeBar() {
 
 void TouchSelection::showSelection() {
     if (!ensureWidgets()) return;
+    resume_.reset();
     cancelCaretTimer();
     mode_ = Mode::Selection;
     caretHandleOn_ = false;
@@ -524,6 +532,7 @@ void TouchSelection::showCaretHandle() {
         return;
     }
     if (!ensureWidgets()) return;
+    resume_.reset();
     mode_ = Mode::Caret;
     caretHandleOn_ = true;
     barWanted_ = false;
@@ -533,6 +542,7 @@ void TouchSelection::showCaretHandle() {
 
 void TouchSelection::showBarOnly() {
     if (!ensureWidgets()) return;
+    resume_.reset();
     cancelCaretTimer();
     mode_ = Mode::BarOnly;
     caretHandleOn_ = false;
@@ -545,6 +555,7 @@ void TouchSelection::hideAll() {
     for (SelectionHandle* h : handles_)
         if (h && h->dragging()) cancelDrag(*h);
     cancelCaretTimer();
+    resume_.reset();
     mode_ = Mode::Off;
     barWanted_ = false;
     caretHandleOn_ = false;
@@ -678,9 +689,11 @@ bool TouchSelection::owns(const Widget* w) const {
     return false;
 }
 
-bool TouchSelection::wantsPresses() const { return mode_ != Mode::Off || barShown(); }
+// A pending resume wants the next Down too: any Down ends it.
+bool TouchSelection::wantsPresses() const { return mode_ != Mode::Off || barShown() || resume_; }
 
 void TouchSelection::pointerPressed(Window& window, const PointerEvent& e, Widget* target) {
+    resume_.reset();
     if (mode_ == Mode::Off && !barShown()) return;
     Widget& host = host_.hostWidget();
     if (host.window() != &window) return;
@@ -692,7 +705,59 @@ void TouchSelection::pointerPressed(Window& window, const PointerEvent& e, Widge
         for (const Widget* w = target; w; w = w->parent())
             if (w == &host) return;
     }
+    if (e.type == PointerType::Touch) {
+        // Inside a ScrollArea that holds the host: the finger may pan it (D3: the selection
+        // stays through a scroll). Hidden for now; its pan brings it back (scrollMotionChanged).
+        for (const Widget* w = target; w; w = w->parent())
+            if (dynamic_cast<const ScrollArea*>(w) && holdsHost(*w)) {
+                const Resume r{mode_, barWanted_, caretHandleOn_, e.pointerId};
+                hideAll();
+                resume_ = r;
+                return;
+            }
+    }
     hideAll();  // D3: a tap outside the host; a mouse or pen press anywhere
+}
+
+bool TouchSelection::holdsHost(const Widget& area) const {
+    for (const Widget* w = &host_.hostWidget(); w; w = w->parent())
+        if (w == &area) return true;
+    return false;
+}
+
+bool TouchSelection::scrollMoving() const {
+    for (const Widget* w = &host_.hostWidget(); w; w = w->parent())
+        if (const auto* a = dynamic_cast<const ScrollArea*>(w); a && ScrollMotionHook::moving(*a)) return true;
+    return false;
+}
+
+void TouchSelection::scrollMoved(ScrollArea& area) {
+    if (mode_ == Mode::Off || &area == &host_.hostWidget() || !holdsHost(area)) return;
+    place();
+}
+
+void TouchSelection::scrollMotionChanged(ScrollArea& area, bool moving) {
+    if (!holdsHost(area)) return;
+    if (moving) {
+        // The finger whose outside Down hid the selection pans: what it hid comes back.
+        if (resume_ && mode_ == Mode::Off && host_.hostWidget().window() &&
+            ScrollMotionHook::panningWith(area, PointerType::Touch, resume_->pointerId)) {
+            const Resume r = *resume_;
+            resume_.reset();
+            if (r.mode == Mode::Selection) showSelection();
+            else if (r.mode == Mode::BarOnly) showBarOnly();
+            else if (r.mode == Mode::Caret && r.caretHandleOn) showCaretHandle();
+            if (mode_ != Mode::Off) {
+                barWanted_ = r.barWanted;
+                if (barWanted_) fillBar();
+            }
+        }
+        placeBar();  // hidden while it moves
+        return;
+    }
+    if (mode_ == Mode::Off || !barWanted_ || scrollMoving()) return;
+    fillBar();
+    placeBar();
 }
 
 void TouchSelection::barItemTapped(EditBar::Item item) {

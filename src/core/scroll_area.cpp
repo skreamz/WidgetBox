@@ -9,6 +9,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "layout_detail.hpp"
+#include "scroll_motion_hook.hpp"
 #include "skin_paint.hpp"
 #include "velocity.hpp"
 
@@ -61,6 +62,38 @@ void ScrollArea::stopMotion() {
 void ScrollArea::stopFling() {
     stopMotion();
     if (overscroll_ != Vec2{}) moveOffset(offset_, {});
+    noteMotion();
+}
+
+void ScrollArea::noteMotion() {
+    const bool now = detail::ScrollMotionHook::moving(*this);
+    if (now == motionNoted_) return;
+    motionNoted_ = now;
+    if (Context* c = context()) detail::ScrollMotionHook::notify(*c, *this, now);
+}
+
+void detail::ScrollMotionHook::notifyScrolled(Context& c, ScrollArea& area) {
+    auto& list = c.scrollObservers_;
+    for (std::size_t i = 0; i < list.size(); ++i) list[i]->scrollMoved(area);
+}
+
+void detail::ScrollMotionHook::notify(Context& c, ScrollArea& area, bool moving) {
+    // An observer may not change the list (scroll_motion_hook.hpp); the bound is only a guard.
+    auto& list = c.scrollObservers_;
+    for (std::size_t i = 0; i < list.size(); ++i) list[i]->scrollMotionChanged(area, moving);
+}
+
+void detail::ScrollMotionHook::add(Context& c, ScrollMotionObserver& o) {
+    if (std::find(c.scrollObservers_.begin(), c.scrollObservers_.end(), &o) == c.scrollObservers_.end())
+        c.scrollObservers_.push_back(&o);
+}
+
+void detail::ScrollMotionHook::remove(Context& c, ScrollMotionObserver& o) { std::erase(c.scrollObservers_, &o); }
+
+bool detail::ScrollMotionHook::moving(const ScrollArea& a) { return (a.panning_ && !a.panDropped_) || a.flingActive_; }
+
+bool detail::ScrollMotionHook::panningWith(const ScrollArea& a, PointerType type, std::uint64_t id) {
+    return a.panning_ && !a.panDropped_ && a.panType_ == type && a.panId_ == id;
 }
 
 Overscroll ScrollArea::overscrollStyle() const {
@@ -115,7 +148,10 @@ void ScrollArea::releaseOverscroll() {
 }
 
 void ScrollArea::armFling() {
-    flingTimer_ = flingCtx_->addTimer(kFlingFrame, [this] { flingStep(); });
+    flingTimer_ = flingCtx_->addTimer(kFlingFrame, [this] {
+        flingStep();
+        noteMotion();  // the fling ended (or a handler stopped it)
+    });
 }
 
 // Also the spring of a held overscroll (v may be {} then).
@@ -132,6 +168,7 @@ void ScrollArea::startFling(Vec2 v) {
     flingActive_ = true;
     armFling();
     if (static_cast<std::uint64_t>(flingTimer_) == 0) stopFling();
+    noteMotion();
 }
 
 void ScrollArea::flingStep() {
@@ -370,6 +407,8 @@ void ScrollArea::arrange(Rect r) {
 void ScrollArea::afterLayout() {
     if (offset_ == emitted_) return;
     emitted_ = offset_;
+    // The overlays that follow content inside (scroll_motion_hook.hpp) first: no user code.
+    if (Context* c = context()) detail::ScrollMotionHook::notifyScrolled(*c, *this);
     scrolled.emit(offset_);
 }
 
@@ -457,7 +496,11 @@ void ScrollArea::paintOverChildren(Painter& p) {
 }
 
 bool ScrollArea::handleEvent(const Event& e) {
-    if (auto* p = std::get_if<PointerEvent>(&e)) return handlePointer(*p);
+    if (auto* p = std::get_if<PointerEvent>(&e)) {
+        const bool consumed = handlePointer(*p);
+        noteMotion();  // a pan started or ended (into a fling or to rest)
+        return consumed;
+    }
     if (auto* k = std::get_if<KeyEvent>(&e)) return handleKey(*k);
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
         if (!g->down) return false;
@@ -519,14 +562,21 @@ float ScrollArea::pageAmount(int axis) const {
 void ScrollArea::forgetTouch(PointerType type, std::uint64_t id) {
     std::erase_if(touches_, [&](const Touch& t) { return t.type == type && t.id == id; });
     releaseOverscroll();
+    noteMotion();
 }
 
 void ScrollArea::captureDropped(PointerType type, std::uint64_t pointerId) {
     // A pan that held an overscroll lets it spring back (without one, the pan's next event
-    // finds the capture gone, as before).
-    if (overscroll_ == Vec2{} || !panning_ || panType_ != type || panId_ != pointerId) return;
+    // finds the capture gone, as before; it no longer moves meanwhile).
+    if (!panning_ || panType_ != type || panId_ != pointerId) return;
+    if (overscroll_ == Vec2{}) {
+        panDropped_ = true;
+        noteMotion();
+        return;
+    }
     panning_ = false;
     releaseOverscroll();
+    noteMotion();
 }
 
 bool ScrollArea::panWouldStart(const PointerEvent& p) const {
@@ -636,6 +686,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             if (!panWouldStart(p)) return false;
             if (!capturePointer(p)) return false;
             panning_ = true;
+            panDropped_ = false;
             panType_ = p.type;
             panId_ = p.pointerId;
         }

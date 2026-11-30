@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "touch_selection.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/signal.hpp"
@@ -1253,6 +1254,67 @@ struct TextEdit::Impl {
     // Before ScrollArea::arrange: lays out the rows the viewport will show and applies a reveal.
     void prepareArrange(Rect r);
     void paint(Painter& p);
+
+    // ---- touch selection (text_edit.cpp, text_edit_popups.cpp; Layer 4b D3) ----
+    // The touch selection's view of the editor: the primary selection. Rects and points are in
+    // window layout units.
+    struct TouchHost final : detail::TouchSelectionHost {
+        Impl& d;
+        explicit TouchHost(Impl& impl) : d(impl) {}
+        Widget& hostWidget() override { return d.self; }
+        Rect endRect(bool caretEnd) const override;
+        Rect visibleTextBox() const override;
+        bool hasSelection() const override;
+        bool selectionIsAll() const override;
+        bool editable() const override { return !d.readOnly && d.self.enabled(); }
+        bool password() const override { return false; }
+        void dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override;
+        void autoScrollToward(Vec2 windowPoint) override;
+        void runAction(detail::EditAction a) override;
+        bool openMoreMenu(Vec2 windowPoint) override;
+        bool moreApplies() override;
+        void handleDragEnded() override;
+    };
+    TouchHost touchHost{*this};
+    // The finger a touch hold gave the editor (touchHeld) until its Up or Cancel: through
+    // `dragging` (dragUnit 1 from the held word) its drag extends the selection by words, or it
+    // moves the caret (holdCaret: a Lollipop hold on the caret). holdMoved: it has left the
+    // touch slop around holdPos.
+    bool holdDrag = false, holdMoved = false, holdCaret = false;
+    std::uint64_t holdId = 0;
+    Vec2 holdPos{};
+    // A handle held near or past the viewport's edge: the point it was last dragged to (own
+    // frame) and the end it moves; autoTimer scrolls toward it and the end follows.
+    struct HandleScroll {
+        Vec2 point;
+        bool caretEnd = false, caretOnly = false;
+    };
+    std::optional<HandleScroll> handleScroll;
+    bool lastCaretEnd = false, lastCaretOnly = false;  // the last handle drag's end
+    // contextMenuFor answers for the edit bar's More (and whether it applies): the point is the
+    // bar's, so the gutter test and a plug-in's taken press do not apply.
+    bool barMenu = false;
+    detail::TouchSelection& touchSelection();
+    // Hides the handles, the caret handle and the bar at once (no signal; a no-op before the
+    // first use).
+    void hideTouch();
+    bool touchShown() const;
+    // A tap placed the caret: the caret handle (Teardrop, focused, enabled and editable).
+    void showCaretHandle();
+    // The caret line of a position (own frame): on its row when the row is in view, else at its
+    // line's row outside the text box's visible rows (no line laid out for it).
+    Rect caretLine(TextPosition p, bool trail);
+    // A handle drag to a point (own frame), as input (selectionChanged follows).
+    void handleDragTo(bool caretEnd, Vec2 local, bool caretOnly);
+    // The hold's drag at a point (own frame): by words, or the caret.
+    void holdDragAt(Vec2 local);
+    // The hold's finger lifted or left: what the drag left shows, then the drag ends.
+    void endHoldDrag();
+    // Ends the hold's drag where it is (no show); the one place holdDrag is cleared.
+    void stopHoldDrag();
+    // The controller, created at the first use. Declared last: destroyed first, while the host
+    // and the state it reads are alive (the destructor also resets it first).
+    std::unique_ptr<detail::TouchSelection> touchSel;
 };
 
 template <class F>

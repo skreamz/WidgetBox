@@ -47,6 +47,8 @@ struct TouchHook;
 struct ContextMenuHook;
 class PressObserver;
 struct PressHook;
+class ScrollMotionObserver;
+struct ScrollMotionHook;
 class GestureArena;
 }
 
@@ -1036,6 +1038,7 @@ private:
     friend struct detail::AnimatorCore;
     friend struct detail::TouchHook;
     friend struct detail::PressHook;
+    friend struct detail::ScrollMotionHook;
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
 
     struct Texture {
@@ -1187,6 +1190,9 @@ private:
     // Told of every pointer Down a window routes (press_hook.hpp), in registration order. Before
     // windows_: an observer leaves the list in its destructor. It keeps its capacity.
     std::vector<detail::PressObserver*> pressObservers_;
+    // Told when a ScrollArea starts or stops moving (scroll_motion_hook.hpp). Before windows_,
+    // as pressObservers_. It keeps its capacity.
+    std::vector<detail::ScrollMotionObserver*> scrollObservers_;
     // Polls every listed control against time_ (moved, held, repeated, owed releases) inside a
     // DispatchGuard. Returns whether any was listed. User code.
     bool pollTouch();

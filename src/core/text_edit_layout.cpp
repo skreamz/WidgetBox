@@ -1674,7 +1674,9 @@ void TextEdit::placeContent(Rect contentBox) {
     // viewChanged and the tracked popups' re-placement are owed when the text may have moved; the
     // context menu is built after the first layout in a window.
     d.checkView();
-    if (d.viewOwed || !d.menu || !contextMenu() || d.hoverDue || d.hoverEndOwed) requestAfterLayout();
+    // The touch selection follows the text (its handles and bar are placed from afterLayout).
+    if (d.viewOwed || !d.menu || !contextMenu() || d.hoverDue || d.hoverEndOwed || (d.touchSel && d.touchSel->active()))
+        requestAfterLayout();
 }
 
 void TextEdit::afterLayout() {
@@ -1703,6 +1705,13 @@ void TextEdit::afterLayout() {
     if (foldsOwed && !token.expired()) foldsChanged.emit();
     // The tracked popups, the hover and viewChanged (text_edit_popups.cpp).
     if (!token.expired()) d.popupsAfterLayout(token);
+    // The touch selection follows the text; a selection the handles no longer fit (collapsed or
+    // split by an edit from elsewhere, a host's public cut) hides them.
+    if (token.expired() || !d.touchSel) return;
+    d.flushSels();
+    if (d.touchSel->handlesShown() && !d.holdDrag && (d.sels.size() != 1 || d.sels[d.primary].empty()))
+        d.hideTouch();
+    d.touchSel->relayout();
 }
 
 void TextEdit::paintContent(Painter& p) { impl_->paint(p); }

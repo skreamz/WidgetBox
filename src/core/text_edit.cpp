@@ -135,6 +135,10 @@ TextEdit::TextEdit(std::string_view text) : impl_(std::make_unique<Impl>(*this))
 // Teardown blurs a focused editor first (focusChanged cancels the timers); this covers every
 // other way a pending timer could outlive it.
 TextEdit::~TextEdit() {
+    // The touch selection first (its overlay widgets go; a held handle's end is told while the
+    // state it reads is alive).
+    impl_->hideTouch();
+    impl_->touchSel.reset();
     if (Context* c = context()) {
         c->cancelTimer(std::exchange(impl_->blinkTimer, TimerId::Invalid));
         c->cancelTimer(std::exchange(impl_->autoTimer, TimerId::Invalid));
@@ -160,6 +164,10 @@ void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
 }
 
 void TextEdit::Impl::resetView() {
+    // Every position moved: the touch selection hides (before the drags end, so ending them
+    // shows nothing); a held handle's drag is ended without user code.
+    hideTouch();
+    handleScroll.reset();
     abandonComposition();
     window.line = static_cast<std::size_t>(-1);
     selQueue.clear();
@@ -440,6 +448,7 @@ TextEdit& TextEdit::setDocument(std::shared_ptr<TextDocument> doc) {
 }
 
 TextEdit& TextEdit::setReadOnly(bool on) {
+    if (on != impl_->readOnly) impl_->hideTouch();  // its edit bar's items change
     if (on) impl_->abandonComposition();
     impl_->readOnly = on;
     if (on && impl_->find.bar) impl_->find.bar->showReplace(false);  // never in read-only mode
@@ -698,6 +707,7 @@ TextEdit& TextEdit::setSelections(std::vector<TextSelection> s, std::size_t prim
     // edit; TextDocument::setUndoSelectionsAfter), so redo restores these selections. Otherwise a
     // caret move ends the run, as everywhere.
     const bool inStep = impl_->eventDepth > 0 && impl_->eventRecorded;
+    impl_->hideTouch();  // a selection made by code: the touch selection's handles are stale
     impl_->setAll(std::move(s), primary, {}, inStep);
     if (inStep) impl_->doc->setUndoSelectionsAfter(impl_->sels);
     impl_->refreshStatus();  // the find bar's "3 of 120" follows the primary selection
@@ -715,6 +725,7 @@ std::string TextEdit::selectedText() const {
 }
 
 TextEdit& TextEdit::selectAll() {
+    impl_->hideTouch();
     impl_->setAll({{{0, 0}, impl_->doc->endPosition()}}, 0);
     return *this;
 }
@@ -1106,6 +1117,7 @@ bool TextEdit::Impl::handleText(const TextInputEvent& t) {
 }
 
 void TextEdit::Impl::typed(const std::string& text, bool commit) {
+    hideTouch();  // typing hides the handles, the caret handle and the bar
     // An IME commit is an undo step of its own, before and after; typed text runs.
     if (commit) doc->breakUndoMerge();
     bool consumed = false;
@@ -1128,6 +1140,7 @@ bool TextEdit::Impl::handleEditing(const TextEditingEvent& t) {
     // A new composition ends the typing run, so its commit is an undo step of its own.
     if (preedit.empty()) doc->breakUndoMerge();
     const std::string shown = cleanPreedit(t.utf8);
+    if (!shown.empty()) hideTouch();
     if (shown.empty()) {
         clearPreedit();
         imeEnded = true;  // a commit in the next event is still the composition's
@@ -1352,6 +1365,9 @@ void TextEdit::focusChanged(bool gained) {
     d.flushSels();
     if (!gained) d.abandonComposition();
     d.doc->breakUndoMerge();
+    // Blur, hide, disable, removal and a move to another window all blur first. Hidden before
+    // the drags end, so that ending them shows nothing.
+    if (!gained) d.hideTouch();
     d.endDrag();
     d.tapPending = false;
     if (gained) d.restartBlink();
@@ -1365,6 +1381,7 @@ void TextEdit::Impl::endDrag() {
     dragging = false;
     if (Context* c = self.context()) c->cancelTimer(autoTimer);
     autoTimer = TimerId::Invalid;
+    stopHoldDrag();  // a touch hold's drag is a drag too
 }
 
 void TextEdit::Impl::dragTo(TextPosition at, bool trail) {
@@ -1593,14 +1610,26 @@ void TextEdit::Impl::armAutoScroll() {
 
 void TextEdit::Impl::autoScrollStep() {
     Context* ctx = self.context();
-    if (!dragging || !ctx || !self.nearAutoScrollEdge(dragPos)) return;
+    if (!ctx) return;
     const double now = ctx->time();
     const double dt = std::min(now - autoLast, kAutoScrollMaxStep);
+    if (!dragging) {
+        // A touch selection handle held at the edge: its end follows the scroll.
+        if (!handleScroll || !self.nearAutoScrollEdge(handleScroll->point)) return;
+        const HandleScroll h = *handleScroll;
+        self.autoScroll(h.point, static_cast<float>(dt));
+        handleDragTo(h.caretEnd, h.point, h.caretOnly);  // an input event (a DispatchGuard holds it)
+        if (handleScroll && !dragging) armAutoScroll();
+        return;
+    }
+    if (!self.nearAutoScrollEdge(dragPos)) return;
     // An input event of its own: the selectionChanged hooks and signal when the drag moved the
     // selections (a hook's edit counts as the event's: edited follows).
     runEvent(true, [&] {
         self.autoScroll(dragPos, static_cast<float>(dt));
-        dragAt(dragPos);  // the pointer leads, not the caret
+        // The pointer leads, not the caret.
+        if (holdDrag) holdDragAt(dragPos);
+        else dragAt(dragPos);
         armAutoScroll();
     });
 }
@@ -1672,6 +1701,12 @@ bool TextEdit::handleEvent(const Event& e) {
 bool TextEdit::Impl::handleKey(const KeyEvent& k) {
     if (k.down) endHover(true);
     if (!k.down || !self.hasFocus()) return false;
+    // Any key hides the touch selection; Escape and Back while its bar shows only close it.
+    if (touchShown()) {
+        const bool bar = touchSel->barShown();
+        hideTouch();
+        if (bar && (k.key == Key::Escape || k.key == Key::Back)) return true;
+    }
     // The plug-ins first (not while composing: the input method owns the keys then).
     if (preedit.empty()) {
         bool used = false;
@@ -1853,12 +1888,49 @@ void TextEdit::touchContextPress(Vec2 point) {
 
 bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     const bool touch = p.type == PointerType::Touch;
+    // The finger a touch hold gave the editor: its drag selects by words (or moves the caret).
+    if (holdDrag && touch && p.pointerId == holdId && p.action != PointerAction::Down) {
+        switch (p.action) {
+        case PointerAction::Move:
+            if (!self.holdsCapture(p)) {
+                endHoldDrag();
+                return false;
+            }
+            // Hidden meanwhile (a key, a press elsewhere): the drag ends where it is.
+            if (!holdCaret && (!touchSel || !touchSel->active())) {
+                endDrag();
+                return true;
+            }
+            if (!holdMoved) {
+                const Vec2 d = p.pos - holdPos;
+                const Context* c = self.context();
+                const float slop = c ? c->gestureSettings().touchSlop : 0.f;
+                if (d.x * d.x + d.y * d.y <= slop * slop) return true;
+                holdMoved = true;
+                if (!holdCaret) touchSelection().setDragging(true);  // the bar hides while it drags
+            }
+            dragPos = p.pos;
+            holdDragAt(p.pos);
+            if (self.nearAutoScrollEdge(p.pos)) armAutoScroll();
+            return true;
+        case PointerAction::Up:
+        case PointerAction::Cancel: endHoldDrag(); return true;
+        default: return false;
+        }
+    }
     const bool sameDrag = dragging && dragType == p.type && dragId == p.pointerId;
     const bool sameTap = tapPending && tapType == p.type && tapId == p.pointerId;
     switch (p.action) {
     case PointerAction::Down: {
         endHover(true);
         pressTookMenu = false;
+        if (holdDrag) {
+            // Another pointer: the hold's drag ends where it is. A second finger does nothing
+            // more here (the selection stays); a mouse or pen press goes on (and hides).
+            endHoldDrag();
+            if (touch) return false;
+        }
+        if (!touch) hideTouch();  // any mouse or pen press, any button
         // A mouse or pen press in the gutter (not on a scrollbar over it) belongs to the gutter:
         // it never places the caret (the line numbers select their line).
         if (!touch && !self.ScrollArea::claimsPointerAt(p.pos, p.type) && gutterBox().contains(p.pos)) {
@@ -1990,6 +2062,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         if (sameTap) {
             tapPending = false;
             if (!tapPanned && self.holdsCapture(p) && self.visibleBounds().contains(p.pos)) {
+                hideTouch();  // a tap in the editor ends the touch selection (D3)
                 // A tap in the gutter reaches the host without moving the caret.
                 if (gutterBox().contains(p.pos)) {
                     if (const std::optional<GutterHit> hit = gutterAt(p.pos)) {
@@ -2004,6 +2077,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
                 } else {
                     const TextPosition at = positionAt(p.pos);
                     setAll({{at, at}}, 0);
+                    showCaretHandle();
                 }
             }
         }
@@ -2019,6 +2093,256 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         return self.ScrollArea::handleEvent(e);
     }
     return false;
+}
+
+}  // namespace wb
+
+namespace wb {
+
+// ---- touch selection (Layer 4b D3) ---------------------------------------------------------------
+
+namespace {
+
+// r (w's frame) in window layout units: the box of its mapped corners.
+Rect toWindow(const Widget& w, Rect r) {
+    const Vec2 a = w.mapToWindow({r.x, r.y}), b = w.mapToWindow({r.x + r.w, r.y + r.h});
+    return {std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y)};
+}
+
+}  // namespace
+
+detail::TouchSelection& TextEdit::Impl::touchSelection() {
+    if (!touchSel) touchSel = std::make_unique<detail::TouchSelection>(touchHost);
+    return *touchSel;
+}
+
+void TextEdit::Impl::hideTouch() {
+    if (touchSel) touchSel->hideAll();
+}
+
+bool TextEdit::Impl::touchShown() const {
+    return touchSel && (touchSel->handlesShown() || touchSel->caretHandleShown() || touchSel->barShown());
+}
+
+void TextEdit::Impl::showCaretHandle() {
+    if (!self.hasFocus() || !self.enabled() || readOnly) return;
+    const Context* c = self.context();
+    if (!c || c->gestureSettings().selectionHandles != SelectionHandles::Teardrop) return;
+    touchSelection().showCaretHandle();
+    self.requestAfterLayout();  // placed against the caret as laid out
+}
+
+Rect TextEdit::Impl::caretLine(TextPosition p, bool trail) {
+    syncKey();
+    const Rect box = textBox();
+    const float lh = lineHeight();
+    // Nowhere to show: above the text box.
+    const Rect away{box.x, box.y - 2 * lh - 1, kCaretWidth, lh};
+    if (layouts.empty() || layouts.size() != doc->lineCount()) return away;
+    p = doc->clamp(p);
+    const std::size_t lineRow = rows.firstRow(p.line), n = rows.rows(p.line);
+    if (n == 0) return away;  // folded away
+    const Vec2 o = origin();
+    const auto [first, last] = visibleRows();
+    // Only a line whose rows meet the viewport is laid out; another is outside the text box.
+    if (lineRow + n <= first || lineRow >= last)
+        return {box.x, o.y + static_cast<float>(static_cast<double>(lineRow) * lh), kCaretWidth, lh};
+    const detail::LineLayout& L = layout(p.line);
+    const std::size_t col = snapColumn(L, p.column);
+    trail = trail && rowBreakAt(L, col);
+    const std::size_t row = lineRow + rowIn(L, col, trail);
+    return {o.x + xOf(L, col, trail), o.y + static_cast<float>(static_cast<double>(row) * lh), kCaretWidth, lh};
+}
+
+Rect TextEdit::Impl::TouchHost::endRect(bool caretEnd) const {
+    d.flushSels();
+    const TextSelection& s = d.sels[d.primary];
+    return toWindow(d.self, d.caretLine(caretEnd ? s.caret : s.anchor, caretEnd && d.trailing[d.primary] != 0));
+}
+
+Rect TextEdit::Impl::TouchHost::visibleTextBox() const {
+    return toWindow(d.self, d.textBox().intersect(d.self.visibleBounds()));
+}
+
+bool TextEdit::Impl::TouchHost::hasSelection() const {
+    d.flushSels();
+    return !d.sels[d.primary].empty();
+}
+
+bool TextEdit::Impl::TouchHost::selectionIsAll() const {
+    d.flushSels();
+    // Empty text has nothing more to select.
+    const TextRange r = d.sels[d.primary].range();
+    return r.start == TextPosition{} && r.end == d.doc->endPosition();
+}
+
+void TextEdit::Impl::TouchHost::dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) {
+    const std::optional<Vec2> local = d.self.mapFromWindow(windowPoint);
+    if (!local) return;
+    d.lastCaretEnd = caretEnd;
+    d.lastCaretOnly = caretOnly;
+    d.handleDragTo(caretEnd, *local, caretOnly);
+}
+
+void TextEdit::Impl::handleDragTo(bool caretEnd, Vec2 local, bool caretOnly) {
+    Context* c = self.context();
+    if (!c) return;
+    Context::DispatchGuard guard(*c);  // selectionChanged handlers may remove this TextEdit
+    runEvent(true, [&] {
+        flushSels();
+        syncKey();
+        if (rows.totalRows() == 0 || layouts.empty() || layouts.size() != doc->lineCount()) return;
+        bool trail = false;
+        TextPosition to = positionAt(local, &trail);
+        const TextSelection s = sels[primary];
+        if (caretOnly || s.empty()) {
+            if (sels.size() == 1 && s.empty() && s.caret == to && trailing[0] == (trail ? 1 : 0)) return;
+            setAll({{to, to}}, 0, {static_cast<std::uint8_t>(trail ? 1 : 0)});
+        } else {
+            // The ends never cross: the moving end keeps at least one stop from the other.
+            const TextPosition other = caretEnd ? s.anchor : s.caret;
+            const TextPosition end = caretEnd ? s.caret : s.anchor;
+            if (other < end) to = std::max(to, stepRight(other));
+            else to = std::min(to, stepLeft(other));
+            if (to == end && sels.size() == 1) return;
+            setAll({caretEnd ? TextSelection{other, to} : TextSelection{to, s.caret}}, 0);
+        }
+        reveal.reset();
+        self.requestAfterLayout();  // the handles follow
+    });
+}
+
+void TextEdit::Impl::TouchHost::autoScrollToward(Vec2 windowPoint) {
+    const std::optional<Vec2> local = d.self.mapFromWindow(windowPoint);
+    if (!local || !d.self.nearAutoScrollEdge(*local)) {
+        d.handleScroll.reset();  // the timer's next step stops
+        return;
+    }
+    d.handleScroll = HandleScroll{*local, d.lastCaretEnd, d.lastCaretOnly};
+    d.armAutoScroll();
+}
+
+void TextEdit::Impl::TouchHost::handleDragEnded() {
+    // Idempotent; never calls the controller. A selection drag's timer is its own.
+    d.handleScroll.reset();
+    if (d.dragging) return;
+    if (Context* c = d.self.context()) c->cancelTimer(d.autoTimer);
+    d.autoTimer = TimerId::Invalid;
+}
+
+void TextEdit::Impl::TouchHost::runAction(detail::EditAction a) {
+    Context* c = d.self.context();
+    if (!c) return;
+    Context::DispatchGuard guard(*c);  // document handlers may remove this TextEdit
+    switch (a) {
+    case detail::EditAction::Cut: d.runEvent(true, [this] { d.cut(); }); break;
+    case detail::EditAction::Copy: d.runEvent(true, [this] { d.self.copy(); }); break;
+    case detail::EditAction::Paste: d.runEvent(true, [this] { d.paste(); }); break;
+    case detail::EditAction::SelectAll:
+        d.runEvent(true, [this] { d.setAll({{{0, 0}, d.doc->endPosition()}}, 0); });
+        break;
+    }
+}
+
+void TextEdit::Impl::holdDragAt(Vec2 local) {
+    if (holdCaret) {
+        syncKey();
+        if (rows.totalRows() == 0 || layouts.empty()) return;
+        bool trail = false;
+        const TextPosition at = positionAt(local, &trail);
+        if (sels.size() != 1 || !sels[0].empty() || sels[0].caret != at) {
+            setAll({{at, at}}, 0, {static_cast<std::uint8_t>(trail ? 1 : 0)});
+            reveal.reset();
+        }
+        return;
+    }
+    dragAt(local);
+    // A drag out of whitespace grows a selection: the handles show (the bar waits for the Up).
+    flushSels();
+    if (touchSel && !sels[primary].empty() && !touchSel->handlesShown()) touchSel->showSelection();
+    self.requestAfterLayout();  // the handles follow
+}
+
+void TextEdit::Impl::endHoldDrag() {
+    if (!holdDrag) return;
+    // Shown for what the drag left (unless hidden meanwhile), then the bar comes back.
+    if (holdMoved && !holdCaret && touchSel && touchSel->active()) {
+        flushSels();
+        if (!sels[primary].empty()) touchSel->showSelection();
+        else touchSel->showBarOnly();
+    }
+    endDrag();  // stops the hold's drag (stopHoldDrag) and its auto-scroll
+}
+
+void TextEdit::Impl::stopHoldDrag() {
+    if (!std::exchange(holdDrag, false)) return;
+    // The controller's drag flag is the editor's to clear, also when hidden meanwhile.
+    if (holdMoved && !holdCaret && touchSel) touchSel->setDragging(false);
+}
+
+bool TextEdit::acceptsTouchHold(Vec2 point) const {
+    const Impl& d = *impl_;
+    if (!enabled() || ScrollArea::claimsPointerAt(point, PointerType::Touch)) return false;
+    // The gutter's hold is Task 6's; the find bar is not the document.
+    if (d.gutterBox().contains(point)) return false;
+    if (d.find.bar && d.find.bar->visible() && d.find.bar->bounds().contains(point)) return false;
+    return d.textBox().contains(point);
+}
+
+void TextEdit::touchHeld(const PointerEvent& e) {
+    Impl& d = *impl_;
+    if (!enabled()) return;
+    if (!hasFocus()) focus();
+    // focus() ran the focus handlers: they may have moved focus on, or hidden or removed this.
+    if (!hasFocus() || !window() || removalPendingFor(*this)) return;
+    d.flushSels();
+    d.abandonComposition();
+    d.tapPending = false;  // the Up is no tap
+    d.hideTouch();
+    d.endDrag();
+    d.syncKey();
+    if (d.rows.totalRows() == 0 || d.layouts.empty() || d.layouts.size() != d.doc->lineCount()) return;
+    const Context* c = context();
+    const bool lollipop = c && c->gestureSettings().selectionHandles == SelectionHandles::Lollipop;
+    bool trail = false;
+    const TextPosition at = d.positionAt(e.pos, &trail);
+    const TextSelection held = d.sels[d.primary];
+    const bool empty = d.doc->length() == 0;
+    // iOS: a hold on the caret (no selection) drags it (no caret handle in this mode).
+    const bool onCaret = lollipop && d.sels.size() == 1 && held.empty() && held.caret == at && !empty;
+    // The word under the finger (the double-click word); none on whitespace, past a line's end,
+    // below the last row or in empty text: the caret goes to the nearest stop there.
+    std::optional<TextSelection> word;
+    if (!onCaret)
+        if (const std::optional<TextPosition> cl = d.clusterAt(e.pos))
+            if (detail::charClass(d.codePointAt(cl->line, cl->column)) != 0) word = d.wordAt(*cl);
+    d.runEvent(true, [&] {
+        if (word) d.setAll({*word}, 0);
+        else d.setAll({{at, at}}, 0, {static_cast<std::uint8_t>(trail ? 1 : 0)});
+        d.reveal.reset();
+    });
+    // A selectionChanged handler may have moved focus, or removed or moved this.
+    if (!hasFocus() || !window() || removalPendingFor(*this)) return;
+    d.flushSels();
+    d.holdDrag = true;
+    d.holdMoved = false;
+    d.holdCaret = onCaret;
+    d.holdId = e.pointerId;
+    d.holdPos = e.pos;
+    // The drag after the hold is the double-click drag (by words from the held word).
+    d.dragging = true;
+    d.dragType = e.type;
+    d.dragId = e.pointerId;
+    d.dragPos = e.pos;
+    d.dragUnit = 1;
+    d.dragOrigin = d.sels[d.primary];
+    d.dragBase.clear();
+    d.dragBaseTrailing.clear();
+    d.dragColumn = false;
+    if (onCaret) return;
+    if (word) d.touchSelection().showSelection();
+    else if (!d.readOnly || !empty) d.touchSelection().showBarOnly();  // read-only empty: nothing
+    requestAfterLayout();
 }
 
 }  // namespace wb

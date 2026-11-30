@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -12,6 +13,7 @@
 #include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/popup.hpp"
 #include "press_hook.hpp"
+#include "scroll_motion_hook.hpp"
 #include "widgetbox/signal.hpp"
 
 namespace wb::detail {
@@ -159,8 +161,13 @@ private:
 // all overlay widgets of the host's window created at the first show and kept (shown and hidden,
 // never recreated). Placed from the host's afterLayout (relayout()). A press observer of the
 // host's Context from the first show: a mouse or pen Down anywhere in the host's window, or a
-// touch Down outside the host and the overlay widgets, hides everything (hideAll).
-class TouchSelection final : private PressObserver {
+// touch Down outside the host and the overlay widgets, hides everything (hideAll). A scroll-motion
+// observer too (D3): the bar hides while a ScrollArea holding the host (the host itself included)
+// pans or flings, and shows again when it comes to rest. A touch Down outside the host but inside
+// such a ScrollArea hides everything as any outside Down does, but when that finger's pan then
+// scrolls the area, what was shown comes back (the bar once the area rests); a tap stays hidden.
+// The handles and the bar follow such an area's scroll (placed again after its layout pass).
+class TouchSelection final : private PressObserver, private ScrollMotionObserver {
 public:
     explicit TouchSelection(TouchSelectionHost& host);
     ~TouchSelection();  // removes its overlay widgets (deferred while dispatching)
@@ -225,6 +232,14 @@ private:
     bool wantsPresses() const override;
     void pointerPressed(Window& window, const PointerEvent& e, Widget* target) override;
     bool owns(const Widget* w) const;  // w is one of the overlay widgets or inside one
+    void scrollMotionChanged(ScrollArea& area, bool moving) override;
+    // An enclosing ScrollArea scrolled: re-placed (the host's own scroll re-places from its
+    // afterLayout).
+    void scrollMoved(ScrollArea& area) override;
+    // Whether a ScrollArea holding the host (or the host itself) pans or flings now.
+    bool scrollMoving() const;
+    // Whether `area` is the host or one of its ancestors.
+    bool holdsHost(const Widget& area) const;
     void barItemTapped(EditBar::Item item);
 
     TouchSelectionHost& host_;
@@ -239,7 +254,16 @@ private:
     int handleDrags_ = 0;
     Context* timerCtx_ = nullptr;
     TimerId caretTimer_ = TimerId::Invalid;
-    Context* pressCtx_ = nullptr;  // registered as a press observer there
+    Context* pressCtx_ = nullptr;  // registered as a press and scroll-motion observer there
+    // What an outside touch Down in a ScrollArea holding the host hid, until the next Down or
+    // any hide or show: shown again when that finger's pan scrolls the area.
+    struct Resume {
+        Mode mode = Mode::Off;
+        bool barWanted = false;
+        bool caretHandleOn = false;
+        std::uint64_t pointerId = 0;
+    };
+    std::optional<Resume> resume_;
 };
 
 }  // namespace wb::detail

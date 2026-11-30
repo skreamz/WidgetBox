@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "text_edit_detail.hpp"
+#include "touch_selection.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/shortcut.hpp"
@@ -292,6 +293,8 @@ void TextEdit::Impl::menuOpening(Widget& target) {
 void TextEdit::windowChanged(Window* old) {
     ScrollArea::windowChanged(old);
     Impl& d = *impl_;
+    // The touch selection hides, its overlay widgets moved along (built again at the next show).
+    if (d.touchSel) d.touchSel->windowChanged();
     // The move closed the tracked popups (anchored here) and the menu; a hover there is over.
     d.endHover(false);
     Window* win = window();
@@ -325,12 +328,13 @@ bool TextEdit::editMenu() const { return impl_->editMenuOn; }
 
 std::optional<Menu*> TextEdit::contextMenuFor(Widget& target, std::optional<Vec2> windowPoint) {
     Impl& d = *impl_;
+    // The edit bar's More asks for the text's menu: its point is the bar's, not a press.
+    const bool press = &target == this && windowPoint && !d.barMenu;
     // A plug-in took this click's secondary press: no menu opens for it.
-    if (&target == this && windowPoint && std::exchange(d.pressTookMenu, false)) return nullptr;
+    if (press && std::exchange(d.pressTookMenu, false)) return nullptr;
     if (d.editMenuOn && d.menu && !contextMenu() && d.menu->window() == window()) setContextMenu(d.menu);
     // A press in the gutter is gutterPressed's: no menu opens over a host's breakpoint menu.
-    if (&target == this && windowPoint && !ScrollArea::claimsPointerAt(*windowPoint, PointerType::Mouse) &&
-        d.gutterBox().contains(*windowPoint))
+    if (press && !ScrollArea::claimsPointerAt(*windowPoint, PointerType::Mouse) && d.gutterBox().contains(*windowPoint))
         return nullptr;
     if (!d.menu || contextMenu() != d.menu) return ScrollArea::contextMenuFor(target, windowPoint);
     // The find bar's fields are not the document: the question goes to the ancestors.
@@ -344,6 +348,35 @@ void TextEdit::hoverWithinChanged(bool inside) {
     impl_->endHover(false);  // no user code here: hoverEnded from afterLayout
     impl_->pointerAt.reset();  // reported again when the pointer comes back
     impl_->pointerMovedNow = false;
+}
+
+// ---- the edit bar's More ------------------------------------------------------------------------
+
+namespace {
+
+// barMenu for a scope (exceptions included).
+struct BarMenuScope {
+    bool& flag;
+    explicit BarMenuScope(bool& f) : flag(f) { flag = true; }
+    ~BarMenuScope() { flag = false; }
+    BarMenuScope(const BarMenuScope&) = delete;
+    BarMenuScope& operator=(const BarMenuScope&) = delete;
+};
+
+}  // namespace
+
+bool TextEdit::Impl::TouchHost::openMoreMenu(Vec2 windowPoint) {
+    d.ensureMenu();  // built now when no layout has built it yet
+    const BarMenuScope scope(d.barMenu);
+    // Refilled with contextMenuOpening, as a context click opens it.
+    return detail::ContextMenuHook::open(d.self, windowPoint);
+}
+
+bool TextEdit::Impl::TouchHost::moreApplies() {
+    d.ensureMenu();
+    const BarMenuScope scope(d.barMenu);
+    const Rect box = d.textBox();
+    return detail::ContextMenuHook::applies(d.self, d.self.mapToWindow(box.center()));
 }
 
 // ---- afterLayout --------------------------------------------------------------------------------
