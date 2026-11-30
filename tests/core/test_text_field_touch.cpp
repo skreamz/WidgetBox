@@ -856,3 +856,46 @@ TEST_CASE("a touch caret drag on the focused field shows the caret handle at its
     CHECK(f.tf.selectedText().empty());
     CHECK(caretHandleShown(f.win));
 }
+
+// ---- Review fix round 2 -------------------------------------------------------------------------
+
+TEST_CASE("a mouse press on the bar hides it and does not reach the widget under it") {
+    Fix f;
+    auto& under = f.canvas.add<wb::Button>("under");
+    int clicks = 0;
+    under.onClick([&clicks] { ++clicks; });
+    f.ctx.update(0);
+    f.hold(midCell(7));
+    f.up(midCell(7));
+    EditBar* b = openBar(f.win);
+    REQUIRE(b);
+    const wb::Vec2 at = b->itemRect(0).center();
+    place(under, {at.x - 20, at.y - 10, 40, 20});
+    f.ctx.update(0);
+    REQUIRE(openBar(f.win));
+    f.mouse(A::Down, at);
+    CHECK_FALSE(openBar(f.win));
+    f.mouse(A::Up, at);
+    CHECK(clicks == 0);
+    CHECK(nothingShown(f.win));
+}
+
+TEST_CASE("a hold that focuses the field again leaves the next Down a caret drag") {
+    Fix f;
+    f.down(nearStop(2));
+    REQUIRE(f.tf.hasFocus());
+    f.other.focus();
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.tf.hasFocus());
+    f.ctx.update(0.6);  // the hold focuses the field again and selects
+    REQUIRE(f.tf.hasFocus());
+    f.up(nearStop(2));
+    f.ctx.update(1);
+    // That focus belonged to the hold: this Down on the focused field drags the caret.
+    f.touch(A::Down, {nearStop(3), f.y()}, 2);
+    CHECK(f.tf.caret() == 3);
+    f.touch(A::Move, {nearStop(8), f.y()}, 2);
+    CHECK(f.tf.caret() == 8);
+    CHECK(f.tf.selectedText().empty());
+    f.touch(A::Up, {nearStop(8), f.y()}, 2);
+}

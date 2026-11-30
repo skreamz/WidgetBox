@@ -926,9 +926,12 @@ void Window::routePointer(const PointerEvent& in) {
         setFocusVisible(false);  // pointer interaction hides the focus ring
         if (!ctx_->pressObservers_.empty()) {
             // An observer may not change the list (press_hook.hpp); the bound is only a guard.
-            Widget* const under = hitTest(e.pos, e.type);
             auto& list = ctx_->pressObservers_;
-            for (std::size_t i = 0; i < list.size(); ++i) list[i]->pointerPressed(*this, e, under);
+            const bool wanted =
+                std::any_of(list.begin(), list.end(), [](const detail::PressObserver* o) { return o->wantsPresses(); });
+            Widget* const under = wanted ? hitTest(e.pos, e.type) : nullptr;
+            for (std::size_t i = 0; wanted && i < list.size(); ++i)
+                if (list[i]->wantsPresses()) list[i]->pointerPressed(*this, e, under);
         }
         const std::uint32_t bit = buttonBit(e.button);
         if (cap != captures_.end()) {

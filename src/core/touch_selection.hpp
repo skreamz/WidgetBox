@@ -222,6 +222,7 @@ private:
     // The release tail shared by an Up and a drop: the host is told, the caret timer re-armed.
     void dragEnded(SelectionHandle& h, bool tap);
     void mousePressed();  // a mouse or pen Down on a handle or the bar
+    bool wantsPresses() const override;
     void pointerPressed(Window& window, const PointerEvent& e, Widget* target) override;
     bool owns(const Widget* w) const;  // w is one of the overlay widgets or inside one
     void barItemTapped(EditBar::Item item);

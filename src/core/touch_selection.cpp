@@ -678,16 +678,19 @@ bool TouchSelection::owns(const Widget* w) const {
     return false;
 }
 
+bool TouchSelection::wantsPresses() const { return mode_ != Mode::Off || barShown(); }
+
 void TouchSelection::pointerPressed(Window& window, const PointerEvent& e, Widget* target) {
     if (mode_ == Mode::Off && !barShown()) return;
     Widget& host = host_.hostWidget();
     if (host.window() != &window) return;
+    // The handles' and the bar's presses are theirs: a mouse or pen press there hides and is
+    // consumed (mousePressed), a touch drags or taps.
+    if (owns(target)) return;
     if (e.type == PointerType::Touch) {
-        // The host's own presses are its to judge (a tap there places the caret); the handles'
-        // and the bar's are theirs.
+        // The host's own presses are its to judge (a tap there places the caret).
         for (const Widget* w = target; w; w = w->parent())
             if (w == &host) return;
-        if (owns(target)) return;
     }
     hideAll();  // D3: a tap outside the host; a mouse or pen press anywhere
 }
