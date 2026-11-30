@@ -271,6 +271,23 @@ void addRules(Theme& t) {
     t.rule({"MenuItem", "", 0, "check"}, {.foreground = p.text});
     t.rule({"MenuItem", "", 0, "shortcut"}, {.foreground = p.textMuted});
     t.rule({"MenuItem", "", 0, "arrow"}, {.foreground = p.textMuted});
+    // Touch selection (4b): the handles' knobs in the primary colour, and the edit bar on the
+    // menu's card with its items lit as menu items are.
+    t.rule({"SelectionHandle"}, {.background = p.primary, .radius = 11.f});
+    t.rule({"EditBar"}, {.background = p.surfaceRaised,
+                         .border = p.border,
+                         .borderWidth = 1.f,
+                         .radius = k.radiusMd,
+                         .padding = Insets::all(4),
+                         .shadow = k.elevation2});
+    t.rule({"EditBar", "", 0, "item"}, {.background = Color{0, 0, 0, 0},
+                                       .foreground = p.text,
+                                       .radius = k.radiusSm,
+                                       .padding = Insets{12, 8, 12, 8},
+                                       .transitionSeconds = k.transitionSeconds});
+    t.rule({"EditBar", "", Hovered, "item"}, {.background = highlight});
+    t.rule({"EditBar", "", Pressed, "item"}, {.background = highlight});
+    t.rule({"EditBar", "", 0, "separator"}, {.background = p.border});
     t.rule({"MenuBar"}, {.background = p.surface, .padding = Insets{4, 2, 4, 2}});
     t.rule({"MenuBarItem"}, {.background = Color{0, 0, 0, 0},
                              .foreground = p.text,

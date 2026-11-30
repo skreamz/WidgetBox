@@ -834,3 +834,26 @@ TEST_CASE("lerp snaps overscroll at 0.5") {
     wb::StylePatch{}.applyTo(s);
     CHECK(s.overscroll == wb::Overscroll::Off);
 }
+
+TEST_CASE("every built-in theme styles the selection handle and the edit bar") {
+    for (const auto& th : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(), wb::themes::editorLight()}) {
+        const auto& k = th->tokens();
+        const auto handle = th->resolve("SelectionHandle", "", 0);
+        CHECK(handle.background.a > 0);
+        CHECK(handle.background == k.palette.primary);
+        CHECK(handle.radius == doctest::Approx(11));
+        const auto bar = th->resolve("EditBar", "", 0);
+        const auto menu = th->resolve("Menu", "", 0);
+        CHECK(bar.background.a > 0);
+        CHECK(bar.background == k.palette.surfaceRaised);
+        CHECK(bar.radius == doctest::Approx(menu.radius));
+        CHECK(bar.shadow == menu.shadow);
+        const auto item = th->resolve("EditBar", "", 0, "item");
+        CHECK(item.foreground == k.palette.text);
+        CHECK(item.padding == wb::Insets{12, 8, 12, 8});
+        const auto menuHover = th->resolve("MenuItem", "", wb::Hovered);
+        CHECK(th->resolve("EditBar", "", wb::Hovered, "item").background == menuHover.background);
+        CHECK(th->resolve("EditBar", "", wb::Pressed, "item").background == menuHover.background);
+        CHECK(th->resolve("EditBar", "", 0, "separator").background.a > 0);
+    }
+}

@@ -1,0 +1,626 @@
+// Touch selection: the shared controller of a text widget's handles and edit bar (Layer 4b D3).
+#include "touch_selection.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <variant>
+
+#include "layout_detail.hpp"
+#include "skin_paint.hpp"
+#include "widget_text.hpp"
+#include "widgetbox/backend.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/transform.hpp"
+
+namespace wb::detail {
+
+namespace {
+
+constexpr float kSqrt2 = 1.41421356f;
+constexpr float kSeparatorWidth = 1;
+
+float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+
+Rect unite(Rect a, Rect b) {
+    const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
+    const float x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+// r moved (not resized) into `area`, as Popup's placement clamps it.
+Rect clampInto(Rect r, Rect area) {
+    r.x = std::clamp(r.x, area.x, std::max(area.x, area.x + area.w - r.w));
+    r.y = std::clamp(r.y, area.y, std::max(area.y, area.y + area.h - r.h));
+    return r;
+}
+
+// The end's point: its caret line's x at the middle of the line.
+Vec2 endPoint(Rect end) { return {end.x, end.y + end.h * 0.5f}; }
+
+// Whether `end` comes before `other` in reading order (an earlier row, or the same row further
+// left).
+bool before(Rect end, Rect other) {
+    const float half = std::max(std::min(end.h, other.h), 1.f) * 0.5f;
+    if (std::abs(end.y - other.y) >= half) return end.y < other.y;
+    return end.x < other.x;
+}
+
+std::string_view labelOf(EditBar::Item i) {
+    switch (i) {
+    case EditBar::Item::Cut: return "Cut";
+    case EditBar::Item::Copy: return "Copy";
+    case EditBar::Item::Paste: return "Paste";
+    case EditBar::Item::SelectAll: return "Select All";
+    case EditBar::Item::More: return "More";
+    }
+    return {};
+}
+
+}  // namespace
+
+// ---- SelectionHandle ----------------------------------------------------------------------------
+
+SelectionHandle::SelectionHandle(TouchSelection& owner, bool caretEnd) : owner_(&owner), caretEnd_(caretEnd) {
+    setDismissible(false);
+    setGap(0);
+}
+
+Rect SelectionHandle::knobRect() const {
+    const float r = clean(style().radius);
+    const Vec2 c{bounds().x + centre_.x, bounds().y + centre_.y};
+    return {c.x - r, c.y - r, 2 * r, 2 * r};
+}
+
+Rect SelectionHandle::inkBounds() const { return unite(bounds(), knobRect()); }
+
+Size SelectionHandle::measure(Size) { return size_; }
+
+void SelectionHandle::arrange(Rect r) { Popup::arrange(r); }
+
+void SelectionHandle::setShape(Kind k, SelectionHandles look, Size size, Vec2 centre, Rect stem) {
+    if (k == kind_ && look == look_ && size == size_ && centre == centre_ && stem == stem_) return;
+    const bool resized = size != size_;
+    kind_ = k;
+    look_ = look;
+    size_ = size;
+    centre_ = centre;
+    stem_ = stem;
+    if (resized) invalidateLayout();
+    invalidatePaint();
+}
+
+void SelectionHandle::paint(Painter& p) {
+    const Style& s = style();
+    const float r = clean(s.radius);
+    const Vec2 c{bounds().x + centre_.x, bounds().y + centre_.y};
+    const Rect knob{c.x - r, c.y - r, 2 * r, 2 * r};
+    const Color col = s.background;
+    if (look_ == SelectionHandles::Lollipop && col.a > 0)
+        p.fillRect({bounds().x + stem_.x, bounds().y + stem_.y, stem_.w, stem_.h}, col);
+    auto shape = [&] {
+        p.fillRoundedRect(knob, r, col);
+        if (look_ != SelectionHandles::Teardrop) return;
+        // The quarter toward the end's point is squared off: the drop's tip.
+        switch (kind_) {
+        case Kind::Start: p.fillRect({c.x, c.y - r, r, r}, col); break;
+        case Kind::End: p.fillRect({c.x - r, c.y - r, r, r}, col); break;
+        case Kind::Caret:
+            // Turned 45 degrees: the tip points straight up at the caret.
+            p.pushTransform(Affine2::translation(c) * Affine2::rotation(45) * Affine2::translation({-c.x, -c.y}));
+            p.fillRect({c.x - r, c.y - r, r, r}, col);
+            p.popTransform();
+            break;
+        }
+    };
+    detail::paintSkinOr(p, *this, 0, knob, s, col.a > 0, shape);
+}
+
+bool SelectionHandle::handleEvent(const Event& e) {
+    const auto* pe = std::get_if<PointerEvent>(&e);
+    if (!pe || !owner_) return false;
+    const bool mine = dragging_ && pe->pointerId == dragId_ && pe->type == dragType_;
+    if (pe->action == PointerAction::Down) {
+        if (dragging_ || pe->button != 0) return true;  // one finger per handle
+        dragging_ = true;
+        moved_ = false;
+        dragId_ = pe->pointerId;
+        dragType_ = pe->type;
+        downPos_ = pe->pos;
+        grab_ = pe->pos - endPoint(owner_->host_.endRect(caretEnd_));
+        owner_->handlePressed(*this);
+        return true;
+    }
+    if (pe->action == PointerAction::Move) {
+        if (!mine) return true;
+        if (!moved_) {
+            // The caret handle is also tapped: it drags only past the touch slop.
+            const Vec2 d = pe->pos - downPos_;
+            const float slop = context() ? context()->gestureSettings().touchSlop : 0.f;
+            if (kind_ == Kind::Caret && d.x * d.x + d.y * d.y <= slop * slop) return true;
+            moved_ = true;
+        }
+        owner_->handleDragged(*this, pe->pos - grab_);
+        return true;
+    }
+    if (pe->action == PointerAction::Up || pe->action == PointerAction::Cancel) {
+        if (!mine) return true;
+        dragging_ = false;
+        owner_->handleReleased(*this, pe->action == PointerAction::Up && !moved_);
+        return true;
+    }
+    return false;
+}
+
+void SelectionHandle::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!dragging_ || type != dragType_ || pointerId != dragId_) return;
+    dragging_ = false;
+    if (owner_) owner_->handleDropped();
+}
+
+// ---- EditBar ------------------------------------------------------------------------------------
+
+EditBar::EditBar(TouchSelection& owner) : owner_(&owner) {
+    setDismissible(false);
+    setGap(0);
+}
+
+std::span<const std::string_view> EditBar::styleParts() const {
+    static constexpr std::array<std::string_view, 2> kParts{"item", "separator"};
+    return kParts;
+}
+
+void EditBar::setItems(std::span<const Item> items) {
+    const std::size_t n = std::min(items.size(), kMaxItems);
+    if (n == count_ && std::equal(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(n), items_.begin()))
+        return;
+    count_ = n;
+    for (std::size_t i = 0; i < n; ++i) {
+        items_[i] = items[i];
+        labels_[i] = labelOf(items[i]);
+    }
+    hot_ = pressed_ = pressItem_ = npos;
+    invalidateLayout();
+    invalidatePaint();
+}
+
+Size EditBar::measure(Size) {
+    const Insets pad = style().padding;
+    const Style& is = partStyle(0);
+    const Insets ip = is.padding;
+    float w = pad.left + pad.right, h = 0;
+    for (std::size_t i = 0; i < count_; ++i) {
+        const Size t = measureText(*this, is, labels_[i], TextOptions{});
+        w += t.w + ip.left + ip.right;
+        h = std::max(h, t.h + ip.top + ip.bottom);
+    }
+    if (count_ > 1) w += kSeparatorWidth * static_cast<float>(count_ - 1);
+    return {w, h + pad.top + pad.bottom};
+}
+
+void EditBar::arrange(Rect r) {
+    Popup::arrange(r);
+    const Insets pad = style().padding;
+    const Style& is = partStyle(0);
+    const Insets ip = is.padding;
+    const float itemH = std::max(0.f, r.h - pad.top - pad.bottom);
+    float x = r.x + pad.left;
+    for (std::size_t i = 0; i < count_; ++i) {
+        const float w = measureText(*this, is, labels_[i], TextOptions{}).w + ip.left + ip.right;
+        rects_[i] = {x, r.y + pad.top, w, itemH};
+        x += w + kSeparatorWidth;
+    }
+}
+
+std::size_t EditBar::itemAt(Vec2 p) const {
+    for (std::size_t i = 0; i < count_; ++i)
+        if (rects_[i].contains(p)) return i;
+    return npos;
+}
+
+void EditBar::paintContent(Painter& p) {
+    const std::uint8_t restState = state() & static_cast<std::uint8_t>(~(Hovered | Pressed));
+    // The items rest in the bar's state without its hover and press: only the lit item shows them.
+    std::optional<Style> restOwned;
+    const Style* rest = &partStyle(0);
+    if (restState != state()) rest = &restOwned.emplace(resolvePartIn(theme(), restState, 0));
+    const Style& sep = partStyle(1);
+    for (std::size_t i = 0; i < count_; ++i) {
+        const bool lit = i == pressed_ || (pressed_ == npos && !pressing_ && i == hot_);
+        std::optional<Style> litOwned;
+        const Style* st = rest;
+        if (lit) st = &litOwned.emplace(resolvePartIn(theme(), restState | (i == pressed_ ? Pressed : Hovered), 0));
+        const Rect box = rects_[i];
+        detail::paintSkinOrFill(p, *this, 1, box, *st, st->radius);
+        paintText(p, *this, *st, labels_[i], box, st->foreground, TextOptions{}, Align::Center);
+        if (i + 1 < count_) {
+            const Rect line{box.x + box.w, box.y, kSeparatorWidth, box.h};
+            detail::paintSkinOrFill(p, *this, 2, line, sep, 0);
+        }
+    }
+}
+
+bool EditBar::handleEvent(const Event& e) {
+    const auto* pe = std::get_if<PointerEvent>(&e);
+    if (!pe || !owner_) return false;
+    const bool mine = pressing_ && pe->pointerId == pressId_ && pe->type == pressType_;
+    const auto setLit = [this](std::size_t& slot, std::size_t v) {
+        if (slot == v) return;
+        slot = v;
+        invalidatePaint();
+    };
+    if (pe->action == PointerAction::Down) {
+        if (pressing_ || pe->button != 0) return true;
+        pressing_ = true;
+        pressId_ = pe->pointerId;
+        pressType_ = pe->type;
+        pressItem_ = itemAt(pe->pos);
+        setLit(pressed_, pressItem_);
+        return true;
+    }
+    if (pe->action == PointerAction::Move) {
+        if (mine) setLit(pressed_, itemAt(pe->pos) == pressItem_ ? pressItem_ : npos);
+        else if (!pressing_ && pe->type != PointerType::Touch) setLit(hot_, itemAt(pe->pos));
+        return true;
+    }
+    if (pe->action == PointerAction::Up || pe->action == PointerAction::Cancel) {
+        if (!mine) return true;
+        const std::size_t item = pressItem_;
+        const bool hit = pe->action == PointerAction::Up && item != npos && itemAt(pe->pos) == item;
+        pressing_ = false;
+        pressItem_ = npos;
+        setLit(pressed_, npos);
+        if (hit) owner_->barItemTapped(items_[item]);
+        return true;
+    }
+    if (pe->action == PointerAction::Leave) {
+        setLit(hot_, npos);
+        return false;
+    }
+    return false;
+}
+
+void EditBar::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!pressing_ || type != pressType_ || pointerId != pressId_) return;
+    pressing_ = false;
+    pressItem_ = pressed_ = npos;
+}
+
+// ---- TouchSelection -----------------------------------------------------------------------------
+
+TouchSelection::TouchSelection(TouchSelectionHost& host) : host_(host) {}
+
+TouchSelection::~TouchSelection() {
+    cancelCaretTimer();
+    for (int slot = 0; slot < 3; ++slot) {
+        gone_[static_cast<std::size_t>(slot)].disconnect();
+        Popup* w = slot < 2 ? static_cast<Popup*>(handles_[static_cast<std::size_t>(slot)]) : bar_;
+        if (!w) continue;
+        if (slot < 2) handles_[static_cast<std::size_t>(slot)]->owner_ = nullptr;
+        else bar_->owner_ = nullptr;
+        w->remove(Transition::Immediate);
+    }
+}
+
+void TouchSelection::forget(int slot) {
+    gone_[static_cast<std::size_t>(slot)].disconnect();
+    if (slot < 2) handles_[static_cast<std::size_t>(slot)] = nullptr;
+    else bar_ = nullptr;
+}
+
+bool TouchSelection::ensureWidgets() {
+    Window* win = host_.hostWidget().window();
+    if (!win) return false;
+    Widget& overlay = win->overlay();
+    for (int slot = 0; slot < 2; ++slot) {
+        auto& h = handles_[static_cast<std::size_t>(slot)];
+        if (h) continue;
+        h = &overlay.add<SelectionHandle>(*this, slot == 1);
+        gone_[static_cast<std::size_t>(slot)] = h->destroyed.connect([this, slot] { forget(slot); });
+    }
+    if (!bar_) {
+        bar_ = &overlay.add<EditBar>(*this);
+        gone_[2] = bar_->destroyed.connect([this] { forget(2); });
+    }
+    return true;
+}
+
+float TouchSelection::knobRadius() const {
+    const SelectionHandle* h = handles_[0] ? handles_[0] : handles_[1];
+    return h ? clean(h->style().radius) : 0.f;
+}
+
+bool TouchSelection::inTextBox(Rect end) const {
+    const Rect box = host_.visibleTextBox();
+    const Vec2 p = endPoint(end);
+    constexpr float eps = 0.5f;
+    return p.x >= box.x - eps && p.x <= box.x + box.w + eps && p.y >= box.y && p.y <= box.y + box.h;
+}
+
+void TouchSelection::openOrMove(Popup& p, Rect r) {
+    // Placed Below a zero-height rect at r's top-left, with no gap: r is already inside the
+    // window, so the popup neither flips nor moves.
+    const Rect near{r.x, r.y, r.w, 0};
+    if (!p.isOpen()) p.openNear(host_.hostWidget(), near, Placement::Below);
+    else p.moveNear(near);
+}
+
+void TouchSelection::placeHandle(SelectionHandle& h, SelectionHandle::Kind k, Rect end, bool show) {
+    if (!show || !inTextBox(end)) {
+        if (h.isOpen()) h.close();
+        return;
+    }
+    Window* win = host_.hostWidget().window();
+    if (!win) return;
+    const Context* c = host_.hostWidget().context();
+    const SelectionHandles look = c ? c->gestureSettings().selectionHandles : SelectionHandles::Teardrop;
+    const float r = knobRadius();
+    const float hit = std::max(kHandleHitRadius, r);
+    const float bottom = end.y + end.h;
+    Vec2 centre;
+    Rect stem{};
+    if (look == SelectionHandles::Teardrop) {
+        // The tip at the bottom of the caret line; the knob leans away from the selection.
+        if (k == SelectionHandle::Kind::Start) centre = {end.x - r, bottom + r};
+        else if (k == SelectionHandle::Kind::End) centre = {end.x + r, bottom + r};
+        else centre = {end.x, bottom + r * kSqrt2};
+    } else {
+        // A 2-unit stem over the row; the start's knob above it, the end's below.
+        stem = {end.x - 1, end.y, 2, end.h};
+        centre = k == SelectionHandle::Kind::Start ? Vec2{end.x, end.y - r} : Vec2{end.x, bottom + r};
+    }
+    Rect box{centre.x - hit, centre.y - hit, 2 * hit, 2 * hit};
+    if (look == SelectionHandles::Lollipop) box = unite(box, stem);
+    box = clampInto(box, win->contentRect());
+    const Vec2 origin{box.x, box.y};
+    h.setShape(k, look, {box.w, box.h}, centre - origin, {stem.x - origin.x, stem.y - origin.y, stem.w, stem.h});
+    openOrMove(h, box);
+}
+
+void TouchSelection::place() {
+    if (!handles_[0] || !handles_[1]) return;
+    SelectionHandle& anchorHandle = *handles_[0];
+    SelectionHandle& caretHandle = *handles_[1];
+    using K = SelectionHandle::Kind;
+    if (mode_ == Mode::Selection) {
+        const Rect a = host_.endRect(false), c = host_.endRect(true);
+        const bool caretFirst = before(c, a);
+        placeHandle(anchorHandle, caretFirst ? K::End : K::Start, a, true);
+        placeHandle(caretHandle, caretFirst ? K::Start : K::End, c, true);
+    } else {
+        placeHandle(anchorHandle, K::Start, {}, false);
+        placeHandle(caretHandle, K::Caret, host_.endRect(true), mode_ == Mode::Caret && caretHandleOn_);
+    }
+    placeBar();
+}
+
+void TouchSelection::fillBar() {
+    if (!bar_) return;
+    std::array<EditBar::Item, EditBar::kMaxItems> items{};
+    std::size_t n = 0;
+    const bool sel = host_.hasSelection();
+    const bool edit = host_.editable();
+    const bool secret = host_.password();
+    if (edit && sel && !secret) items[n++] = EditBar::Item::Cut;
+    if (sel && !secret) items[n++] = EditBar::Item::Copy;
+    if (edit) {
+        PlatformBackend* pl = host_.hostWidget().context() ? host_.hostWidget().context()->platform() : nullptr;
+        if (pl && !pl->clipboardText().empty()) items[n++] = EditBar::Item::Paste;
+    }
+    if (!host_.selectionIsAll()) items[n++] = EditBar::Item::SelectAll;
+    if (host_.moreApplies()) items[n++] = EditBar::Item::More;
+    bar_->setItems({items.data(), n});
+}
+
+void TouchSelection::placeBar() {
+    if (!bar_) return;
+    Window* win = host_.hostWidget().window();
+    if (!barWanted_ || dragging() || mode_ == Mode::Off || !win || bar_->itemLabels().empty()) {
+        if (bar_->isOpen()) bar_->close();
+        return;
+    }
+    const Rect area = win->contentRect();
+    const Size size = detail::preferredSize(*bar_, {area.w, area.h});
+    const Context* ctx = host_.hostWidget().context();
+    const bool lollipop = ctx && ctx->gestureSettings().selectionHandles == SelectionHandles::Lollipop;
+    const float r = knobRadius();
+    const Rect box = host_.visibleTextBox();
+    // Above the first visible row (the start knob in Lollipop mode); below the end's knob when
+    // there is no room above.
+    float top = 0, bottom = 0, cx = 0;
+    if (mode_ == Mode::Selection) {
+        const Rect a = host_.endRect(false), c = host_.endRect(true);
+        const bool caretFirst = before(c, a);
+        const Rect s = caretFirst ? c : a, e = caretFirst ? a : c;
+        const bool sv = inTextBox(s), ev = inTextBox(e);
+        top = sv ? (lollipop ? s.y - 2 * r : s.y) : box.y;
+        bottom = ev ? e.y + e.h + 2 * r : box.y + box.h;
+        const bool sameRow = sv && ev && std::abs(s.y - e.y) < std::max(std::min(s.h, e.h), 1.f) * 0.5f;
+        if (sameRow) cx = (s.x + e.x) * 0.5f;
+        else if (sv) cx = (s.x + box.x + box.w) * 0.5f;
+        else if (ev) cx = (box.x + e.x) * 0.5f;
+        else cx = box.x + box.w * 0.5f;
+    } else {
+        const Rect c = host_.endRect(true);
+        top = c.y;
+        bottom = c.y + c.h + (mode_ == Mode::Caret && caretHandleOn_ && !lollipop ? r * (1 + kSqrt2) : 0.f);
+        cx = c.x;
+    }
+    float y = top - kBarGap - size.h;
+    if (y < area.y) y = bottom + kBarGap;
+    openOrMove(*bar_, clampInto({cx - size.w * 0.5f, y, size.w, size.h}, area));
+}
+
+void TouchSelection::showSelection() {
+    if (!ensureWidgets()) return;
+    cancelCaretTimer();
+    mode_ = Mode::Selection;
+    caretHandleOn_ = false;
+    barWanted_ = true;
+    fillBar();
+    place();
+}
+
+void TouchSelection::showCaretHandle() {
+    const Context* c = host_.hostWidget().context();
+    if (!c || c->gestureSettings().selectionHandles != SelectionHandles::Teardrop) {
+        hideAll();
+        return;
+    }
+    if (!ensureWidgets()) return;
+    mode_ = Mode::Caret;
+    caretHandleOn_ = true;
+    barWanted_ = false;
+    place();
+    armCaretTimer();
+}
+
+void TouchSelection::showBarOnly() {
+    if (!ensureWidgets()) return;
+    cancelCaretTimer();
+    mode_ = Mode::BarOnly;
+    caretHandleOn_ = false;
+    barWanted_ = true;
+    fillBar();
+    place();
+}
+
+void TouchSelection::hideAll() {
+    cancelCaretTimer();
+    mode_ = Mode::Off;
+    barWanted_ = false;
+    caretHandleOn_ = false;
+    for (SelectionHandle* h : handles_)
+        if (h && h->isOpen()) h->close();
+    if (bar_ && bar_->isOpen()) bar_->close();
+}
+
+void TouchSelection::hideBar() {
+    barWanted_ = false;
+    if (mode_ == Mode::BarOnly || (mode_ == Mode::Caret && !caretHandleOn_)) mode_ = Mode::Off;
+    if (bar_ && bar_->isOpen()) bar_->close();
+}
+
+void TouchSelection::setDragging(bool on) {
+    if (hostDragging_ == on) return;
+    hostDragging_ = on;
+    if (!on && barWanted_) fillBar();
+    placeBar();
+}
+
+void TouchSelection::relayout() {
+    if (mode_ == Mode::Off) return;
+    place();
+}
+
+void TouchSelection::windowChanged() {
+    hideAll();
+    Window* win = host_.hostWidget().window();
+    for (int slot = 0; slot < 3; ++slot) {
+        Popup* w = slot < 2 ? static_cast<Popup*>(handles_[static_cast<std::size_t>(slot)]) : bar_;
+        if (!w || w->window() == win) continue;
+        if (win && w->moveTo(win->overlay())) continue;
+        // No window, or the widget is being removed: drop it (built again at the next show).
+        gone_[static_cast<std::size_t>(slot)].disconnect();
+        if (slot < 2) {
+            handles_[static_cast<std::size_t>(slot)]->owner_ = nullptr;
+            handles_[static_cast<std::size_t>(slot)] = nullptr;
+        } else {
+            bar_->owner_ = nullptr;
+            bar_ = nullptr;
+        }
+        w->remove(Transition::Immediate);
+    }
+}
+
+bool TouchSelection::barShown() const { return bar_ && bar_->isOpen(); }
+bool TouchSelection::handlesShown() const { return mode_ == Mode::Selection; }
+bool TouchSelection::caretHandleShown() const { return mode_ == Mode::Caret && caretHandleOn_; }
+
+void TouchSelection::armCaretTimer() {
+    cancelCaretTimer();
+    Context* c = host_.hostWidget().context();
+    if (!c) return;
+    timerCtx_ = c;
+    // Cancelled by every hide, a grab of the handle and the destructor: `this` is alive.
+    caretTimer_ = c->addTimer(kCaretHandleSeconds, [this] {
+        caretTimer_ = TimerId::Invalid;
+        if (mode_ != Mode::Caret) return;
+        caretHandleOn_ = false;
+        if (handles_[1] && handles_[1]->isOpen()) handles_[1]->close();
+        if (!barWanted_) mode_ = Mode::Off;
+        else placeBar();
+    });
+}
+
+void TouchSelection::cancelCaretTimer() {
+    if (timerCtx_ && caretTimer_ != TimerId::Invalid) timerCtx_->cancelTimer(caretTimer_);
+    caretTimer_ = TimerId::Invalid;
+}
+
+void TouchSelection::handlePressed(SelectionHandle& h) {
+    ++handleDrags_;
+    if (Context* c = host_.hostWidget().context()) c->haptic(HapticFeedback::Selection);
+    if (h.kind() == SelectionHandle::Kind::Caret) {
+        cancelCaretTimer();
+        barBeforeGrab_ = barWanted_;
+    }
+    placeBar();  // hidden while a handle is held
+}
+
+void TouchSelection::handleDragged(SelectionHandle& h, Vec2 windowPoint) {
+    const bool caretOnly = h.kind() == SelectionHandle::Kind::Caret;
+    if (caretOnly) barWanted_ = false;  // a drag of the caret handle closes its bar
+    host_.dragEndTo(h.caretEnd(), windowPoint, caretOnly);
+    host_.autoScrollToward(windowPoint);
+}
+
+void TouchSelection::handleReleased(SelectionHandle& h, bool tap) {
+    if (handleDrags_ > 0) --handleDrags_;
+    if (h.kind() == SelectionHandle::Kind::Caret && mode_ == Mode::Caret) {
+        // A tap on the caret handle toggles its bar (Paste, Select All).
+        barWanted_ = tap ? !barBeforeGrab_ : false;
+        armCaretTimer();
+    }
+    if (barWanted_) fillBar();
+    placeBar();
+}
+
+void TouchSelection::handleDropped() {
+    if (handleDrags_ > 0) --handleDrags_;
+}
+
+void TouchSelection::barItemTapped(EditBar::Item item) {
+    Widget& w = host_.hostWidget();
+    Context* c = w.context();
+    if (!c || !bar_) return;
+    Context::DispatchGuard guard(*c);  // the action's handlers may remove the host: that waits
+    EditBar& bar = *bar_;
+    if (item == EditBar::Item::More) {
+        const Vec2 at{bar.bounds().x, bar.bounds().y};
+        hideBar();
+        host_.openMoreMenu(at);
+        return;
+    }
+    EditAction a = EditAction::Copy;
+    if (item == EditBar::Item::Cut) a = EditAction::Cut;
+    else if (item == EditBar::Item::Paste) a = EditAction::Paste;
+    else if (item == EditBar::Item::SelectAll) a = EditAction::SelectAll;
+    host_.runAction(a);
+    // Removed or moved away by a handler: nothing more shows.
+    if (!w.window() || bar.removalPending(w)) {
+        hideAll();
+        return;
+    }
+    switch (a) {
+    case EditAction::Copy: hideBar(); break;
+    case EditAction::Cut:
+    case EditAction::Paste:
+        hideAll();
+        showCaretHandle();
+        break;
+    case EditAction::SelectAll: showSelection(); break;
+    }
+}
+
+}  // namespace wb::detail

@@ -229,6 +229,19 @@ MenuBarItem {
 MenuBarItem:hover { background: alpha($primary, 20%) }
 MenuBarItem:checked { background: alpha($primary, 20%) }
 MenuBarItem:focus { background: alpha($primary, 20%) }
+// Touch selection: the handles' knobs, and the edit bar on the menu's card.
+SelectionHandle { background: $primary; radius: 11 }
+EditBar {
+  background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;
+  padding: 4; shadow: $elevation-2;
+}
+EditBar::item {
+  background: transparent; color: $text; radius: $radius-sm; padding: 8 12;
+  transition: $transition;
+}
+EditBar::item:hover { background: alpha($primary, 20%) }
+EditBar::item:pressed { background: alpha($primary, 20%) }
+EditBar::separator { background: $border }
 // Toolbars.
 Toolbar { background: $surface; padding: 2 }
 ToolButton {
