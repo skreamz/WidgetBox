@@ -441,4 +441,10 @@ bool TableHeader::touchDragPending(PointerType type, std::uint64_t id) const {
            !press_->dragging && !press_->swiped;
 }
 
+void TableHeader::dropTouchDrag(PointerType type, std::uint64_t id) {
+    if (!touchDragPending(type, id)) return;
+    press_.reset();
+    invalidatePaint();
+}
+
 }  // namespace wb

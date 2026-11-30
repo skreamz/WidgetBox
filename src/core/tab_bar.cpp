@@ -836,4 +836,10 @@ bool TabBar::touchDragPending(PointerType type, std::uint64_t id) const {
            press_->button == 0 && !press_->onClose && !press_->decided && (dragOut_ || movable_);
 }
 
+void TabBar::dropTouchDrag(PointerType type, std::uint64_t id) {
+    if (!touchDragPending(type, id)) return;
+    press_.reset();
+    invalidatePaint();
+}
+
 }  // namespace wb

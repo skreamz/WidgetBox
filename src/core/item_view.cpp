@@ -1721,6 +1721,10 @@ bool ItemView::rowDragPending(PointerType type, std::uint64_t id) const {
     return dragEnabled_ && type == PointerType::Touch && touchDrag_ && touchDrag_->id == id;
 }
 
+void ItemView::dropTouchDrag(PointerType type, std::uint64_t id) {
+    if (type == PointerType::Touch && touchDrag_ && touchDrag_->id == id) touchDrag_.reset();
+}
+
 bool ItemView::rowDragWouldStart(const PointerEvent& p) const {
     if (p.action != PointerAction::Move || !rowDragPending(p.type, p.pointerId)) return false;
     const float dist = std::hypot(p.pos.x - touchDrag_->pos.x, p.pos.y - touchDrag_->pos.y);

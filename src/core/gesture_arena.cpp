@@ -95,6 +95,14 @@ void GestureArena::forgetInScrollAreas(Widget& w, PointerType pt, std::uint64_t 
         if (auto* area = dynamic_cast<ScrollArea*>(x)) area->forgetTouch(pt, pid);
 }
 
+void GestureArena::dropDragPresses(Widget& w, PointerType pt, std::uint64_t pid) {
+    for (Widget* x = &w; x; x = x->parent()) {
+        if (auto* v = dynamic_cast<ItemView*>(x)) v->dropTouchDrag(pt, pid);
+        if (auto* b = dynamic_cast<TabBar*>(x)) b->dropTouchDrag(pt, pid);
+        if (auto* h = dynamic_cast<TableHeader*>(x)) h->dropTouchDrag(pt, pid);
+    }
+}
+
 void GestureArena::eraseTrack(PointerType pt, std::uint64_t pid) {
     std::erase_if(tracks_, [&](const Track& t) { return t.type == pt && t.id == pid; });
 }

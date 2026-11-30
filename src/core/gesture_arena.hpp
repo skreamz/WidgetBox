@@ -64,6 +64,10 @@ public:
     // The hold's claim (rule 6's forget): every ScrollArea from w up to the root forgets the
     // pointer. No user code.
     static void forgetInScrollAreas(Widget& w, PointerType t, std::uint64_t id);
+    // A handler hold's rule 7: the built-in touch long-press drags of the pointer from w up to
+    // the root (an item view's row drag, a tab bar's or a table header's press drag) are
+    // forgotten. No user code.
+    static void dropDragPresses(Widget& w, PointerType t, std::uint64_t id);
 
     // The recogniser's requests (GestureRecognizer's protected calls).
     void requestWin(GestureRecognizer& r, bool continuous);

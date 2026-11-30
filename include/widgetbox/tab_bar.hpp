@@ -185,6 +185,8 @@ private:
     // Whether a touch press of this pointer on a tab may still become a long-press drag (a
     // reorder or a drag out): not yet past the slop. No side effect.
     bool touchDragPending(PointerType type, std::uint64_t id) const;
+    // Forgets that pending press (a handler hold took the finger). No user code.
+    void dropTouchDrag(PointerType type, std::uint64_t id);
     struct Tab {
         TabInfo info;
         std::uint64_t id = 0;  // stable identity (overflow menu items)

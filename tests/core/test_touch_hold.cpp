@@ -13,6 +13,7 @@
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/gesture.hpp"
 #include "widgetbox/item_model.hpp"
+#include "widgetbox/item_view.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/menu.hpp"
@@ -529,4 +530,61 @@ TEST_CASE("a touch held on a TextEdit puts the caret there and opens its own men
     CHECK(caretAtOpen == std::vector{expected});
     f.up(at);
     CHECK(edit.caret() == expected);
+}
+
+TEST_CASE("a menu bar title held keeps its dropdown and opens no context menu") {
+    Rig f;
+    RecordingHaptics h;
+    f.ctx.setHaptics(&h);
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& bar = p.add<wb::MenuBar>();
+    wb::Menu& file = bar.addMenu("File");
+    file.addAction("Open", [] {});
+    MenuRig m(f.win);
+    p.setContextMenu(&m.menu);
+    f.ctx.update(0);
+    REQUIRE_FALSE(bar.children().empty());
+    const wb::Vec2 c = bar.children()[0]->bounds().center();
+    f.down(c);
+    REQUIRE(file.isOpen());
+    CHECK(f.ctx.timeUntilNextTimer() == std::nullopt);
+    hold(f.ctx, 0.6);
+    CHECK(file.isOpen());
+    CHECK_FALSE(m.menu.isOpen());
+    CHECK(h.performed.empty());
+    f.up(c);
+    CHECK_FALSE(m.menu.isOpen());
+}
+
+TEST_CASE("a handler hold inside a drag-enabled list row drops the row drag") {
+    Rig f;
+    auto& list = f.canvas.add<wb::ListView>();
+    place(list, {0, 0, 400, 300});
+    std::vector<Holdable*> made;
+    list.setDelegate({.create = [&](wb::ViewItem& item) -> wb::Widget& {
+        auto& w = item.add<Holdable>();
+        w.layout().stretch = 1;
+        made.push_back(&w);
+        return w;
+    }, .bind = {}});
+    std::vector<std::string> rows{"Row 0", "Row 1", "Row 2", "Row 3", "Row 4"};
+    list.setModel(std::make_shared<wb::StringListModel>(std::move(rows))).setRowHeight(40).setDragEnabled(true);
+    f.ctx.update(0);
+    const wb::Rect r = list.itemRect(1);
+    const wb::Vec2 c{r.x + 50, r.y + r.h * 0.5f};
+    Holdable* w = nullptr;
+    for (Holdable* x : made)
+        if (x->bounds().contains(c)) w = x;
+    REQUIRE(w);
+    f.down(c);
+    hold(f.ctx, 0.6);
+    REQUIRE(w->held.size() == 1);
+    w->got.clear();
+    f.move({c.x, c.y + 30});
+    CHECK_FALSE(f.ctx.dragActive());
+    f.move({c.x, c.y + 60});
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(w->got == std::vector{A::Move, A::Move});
+    f.up({c.x, c.y + 60});
+    CHECK_FALSE(f.ctx.dragActive());
 }

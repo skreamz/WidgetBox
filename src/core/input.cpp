@@ -685,7 +685,9 @@ Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*&
 void Window::armTouchHold(const PointerEvent& e, Widget& target) {
     if (e.type != PointerType::Touch || e.button != 0 || tearingDown_) return;
     const auto cap = findCapture({e.type, e.pointerId});
-    if (cap == captures_.end() || !cap->widget) return;
+    // The Down's handlers (a menu bar title opening its menu, handPressToMenu) may have given
+    // the finger to something off the target's chain: then it is not the target's to hold.
+    if (cap == captures_.end() || !cap->widget || !within(&target, *cap->widget)) return;
     // A second finger cancels a one-finger gesture: none arms while another finger is held.
     for (const PointerCapture& c : captures_)
         if (c.pointer.type == PointerType::Touch && c.pointer.id != e.pointerId && c.widget) return;
@@ -722,8 +724,14 @@ void Window::touchHoldDeadline(std::uint64_t id) {
     if (h.handler) {
         disarmTouchHold(id);
         Menu* none = nullptr;
-        if (touchHoldOwner(*h.target, h.last.pos, true, none) != h.handler || none) return;
-        ctx_->dragPressEnded(*this, h.last);  // as a winning long press does (rule 7)
+        // `none` set: the handler answered with its context menu, not acceptsTouchHold.
+        if (ctx_->removalPending(*h.handler) || touchHoldOwner(*h.target, h.last.pos, true, none) != h.handler ||
+            none)
+            return;
+        // Every pending drag press of the finger goes, as a winning long press's does (rule 7):
+        // the Context's, and the built-in touch long-press drags on the path.
+        ctx_->dragPressEnded(*this, h.last);
+        detail::GestureArena::dropDragPresses(*h.target, PointerType::Touch, id);
         claimHeldTouch(*h.target, id);
         if (!moveCapture(*h.handler, h.last)) return;
         // The old capturer's Cancel and the claim's handlers are user code.
@@ -760,7 +768,8 @@ bool Window::openHeldMenu(Widget& target, const PointerEvent& e, bool released) 
     ctx_->haptic(HapticFeedback::Medium);
     for (Widget* w = &target; w; w = w->parent_) {
         if (w->window_ != this) break;
-        if (const std::optional<Vec2> local = w->mapFromWindow(e.pos)) w->touchContextPress(*local);
+        if (!ctx_->removalPending(*w))
+            if (const std::optional<Vec2> local = w->mapFromWindow(e.pos)) w->touchContextPress(*local);
         if (w == owner) break;
     }
     // A handler removed the target or the menu, or moved one away: nothing opens.

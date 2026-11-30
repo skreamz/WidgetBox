@@ -571,6 +571,8 @@ private:
     // (setDragEnabled): before its first Move past the slop. No side effect. (A mouse or pen
     // press on a row is consumed, so no recogniser above the view tracks it.)
     bool rowDragPending(PointerType type, std::uint64_t id) const;
+    // Forgets that pending row drag (a handler hold took the finger). No user code.
+    void dropTouchDrag(PointerType type, std::uint64_t id);
     // Whether this Move (view frame) of a pending touch row drag starts the drag: past
     // kLongPressSlop after the long-press delay, on the pressed row. The test handleEvent's
     // start makes; no side effect (gesture.hpp rule 7: the row drag takes the Move's turn).
