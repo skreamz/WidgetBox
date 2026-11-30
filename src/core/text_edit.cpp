@@ -1929,6 +1929,9 @@ void TextEdit::Impl::contextPressAt(Vec2 pos) {
 }
 
 void TextEdit::touchContextPress(Vec2 point) {
+    // An editor that cannot take focus passes a touch hold on to its ancestors (contextMenuFor):
+    // their menu opens over it and its caret stays (ruling F-I2).
+    if (!focusable()) return;
     Impl& d = *impl_;
     // The scrollbars and the gutter open no menu of the text (contextMenuFor).
     if (ScrollArea::claimsPointerAt(point, PointerType::Touch) || d.gutterBox().contains(point)) return;

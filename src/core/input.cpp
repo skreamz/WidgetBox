@@ -603,38 +603,45 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fro
         if (!pick) continue;
         Menu* m = *pick;
         if (!m) return false;  // this widget opens nothing here
-        // Only a menu of this window's overlay that Popup::open accepts with target as anchor
-        // (target is not inside it, nor inside a popup anchored in it).
-        if (!m || m->window_ != this || m->parent_ != overlayPtr_ || ctx_->removalPending(*m) ||
-            themeChainReaches(target, *m))
-            continue;
-        // One menu at a time: every open Menu chain of this window closes first (focus returns
-        // from it, so the new menu records the right return target), except one holding target.
-        std::vector<Popup*> roots;
-        for (Popup* p : popups_) {
-            if (!p->isOpen() || !dynamic_cast<Menu*>(p)) continue;
-            Popup* root = p;
-            for (Popup* o = p->owner(); o; o = o->owner())
-                if (o->isOpen() && dynamic_cast<Menu*>(o)) root = o;
-            bool holdsTarget = false;
-            for (const Widget* x = &target; x && !holdsTarget; x = x->parent_)
-                if (auto* xp = dynamic_cast<const Popup*>(x))
-                    for (const Popup* o = xp; o && !holdsTarget; o = o->owner()) holdsTarget = o == root;
-            if (!holdsTarget && std::find(roots.begin(), roots.end(), root) == roots.end()) roots.push_back(root);
-        }
-        if (!roots.empty()) {
-            Context::DispatchGuard guard(*ctx_);  // closed handlers: removals wait
-            for (Popup* r : roots) r->close();
-            // A handler removed the target or the menu, or moved one of them away.
-            if (target.window_ != this || m->window_ != this || ctx_->removalPending(target) ||
-                ctx_->removalPending(*m))
-                return true;
-        }
-        if (point) m->showAt(target, *point, fromKeyboard);
-        else m->showBelow(target, fromKeyboard);
-        return true;
+        if (!showsContextMenu(target, *m)) continue;
+        return showContextMenu(target, *m, point, fromKeyboard);
     }
     return false;
+}
+
+bool Window::showsContextMenu(const Widget& target, const Menu& m) const {
+    // Only a menu of this window's overlay that Popup::open accepts with target as anchor
+    // (target is not inside it, nor inside a popup anchored in it).
+    return m.window_ == this && m.parent_ == overlayPtr_ && !ctx_->removalPending(m) &&
+           !themeChainReaches(target, m);
+}
+
+bool Window::showContextMenu(Widget& target, Menu& m, std::optional<Vec2> point, bool fromKeyboard) {
+    // One menu at a time: every open Menu chain of this window closes first (focus returns
+    // from it, so the new menu records the right return target), except one holding target.
+    std::vector<Popup*> roots;
+    for (Popup* p : popups_) {
+        if (!p->isOpen() || !dynamic_cast<Menu*>(p)) continue;
+        Popup* root = p;
+        for (Popup* o = p->owner(); o; o = o->owner())
+            if (o->isOpen() && dynamic_cast<Menu*>(o)) root = o;
+        bool holdsTarget = false;
+        for (const Widget* x = &target; x && !holdsTarget; x = x->parent_)
+            if (auto* xp = dynamic_cast<const Popup*>(x))
+                for (const Popup* o = xp; o && !holdsTarget; o = o->owner()) holdsTarget = o == root;
+        if (!holdsTarget && std::find(roots.begin(), roots.end(), root) == roots.end()) roots.push_back(root);
+    }
+    if (!roots.empty()) {
+        Context::DispatchGuard guard(*ctx_);  // closed handlers: removals wait
+        for (Popup* r : roots) r->close();
+        // A handler removed the target or the menu, or moved one of them away.
+        if (target.window_ != this || m.window_ != this || ctx_->removalPending(target) ||
+            ctx_->removalPending(m))
+            return true;
+    }
+    if (point) m.showAt(target, *point, fromKeyboard);
+    else m.showBelow(target, fromKeyboard);
+    return true;
 }
 
 // ---- the touch hold (Layer 4b D2) ---------------------------------------------------------------
@@ -697,10 +704,7 @@ Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*&
         if (!pick) continue;
         Menu* m = *pick;
         if (!m) return nullptr;  // this widget opens nothing here
-        // Only a menu openContextMenu would show (see there).
-        if (m->window_ != this || m->parent_ != overlayPtr_ || ctx_->removalPending(*m) ||
-            themeChainReaches(target, *m))
-            continue;
+        if (!showsContextMenu(target, *m)) continue;  // as openContextMenu
         menu = m;
         return w;
     }
@@ -802,9 +806,10 @@ bool Window::openHeldMenu(Widget& target, const PointerEvent& e, bool released) 
         if (w == owner) break;
     }
     // A handler removed the target or the menu, or moved one away: nothing opens.
-    if (target.window_ != this || ctx_->removalPending(target) || menu->window_ != this || ctx_->removalPending(*menu))
-        return true;
-    openContextMenu(target, e.pos, false);
+    if (target.window_ != this || ctx_->removalPending(target) || !showsContextMenu(target, *menu)) return true;
+    // The menu the hold resolved opens, not a new walk's: asked outside the hold, a widget that
+    // passed on a touch hold (a TextEdit that cannot take focus) would answer its own menu.
+    showContextMenu(target, *menu, e.pos, false);
     return true;
 }
 

@@ -796,7 +796,8 @@ Rulings in force (4b):
 - The edit bar hides while a touch pan or fling scrolls the field or an enclosing `ScrollArea` and returns when it ends; wheel scrolling moves it instead. A touch Down outside the field whose pan scrolls an enclosing `ScrollArea` brings the selection back after; a tap elsewhere hides it for good.
 - Empty text shows only Paste; whitespace in non-empty text shows Paste and Select All. A read-only `TextEdit`'s bar is Copy, Select All, More.
 - An unfocused `NumberField` arms no hold (a touch drag still scrubs), also under an ancestor's context menu.
-- A Down taken by a built-in continuous drag control arms no hold, so an ancestor's menu (a `PropertyGrid` row's) never takes over a slider held still then dragged; click-type targets (a `Button`) keep the menu hold (F-I1).
+- A Down taken by a built-in continuous drag control arms no hold, so an ancestor's menu (a `PropertyGrid` row's) never takes over a slider held still then dragged; click-type targets (a `Button`) keep the menu hold (F-I1). The `PropertyGrid` name divider, `TableHeader` column resize and floating `DockFrame` edge resize mark too (the fix round before merge).
+- A menu hold opens the menu its walk resolved (it does not ask `contextMenuFor` again), so a non-focusable `TextEdit` inside a panel with a menu shows the panel's menu and keeps its caret (`touchContextPress` does nothing while it is not focusable).
 - `acceptsTouchHold` is false on a `TextField` or `TextEdit` that is not `focusable()`, and such a `TextEdit` passes a touch hold's menu question to its ancestors instead of answering its own edit menu (a context click still opens it), so nothing arms unless an ancestor's menu applies (F-I2).
 - An at-Up menu hold (over a pending drag press) uses `max(touchSlop, kLongPressSlop)`, so a Move between the two neither disarms the menu nor starts the drag.
 - A mouse or pen press on a handle or the bar hides everything and is consumed.
@@ -810,8 +811,10 @@ Open (4b):
 - Selection-change haptics per stop while dragging a handle or the hold's drag are not done (only the grab and the hold tick). → 4d with real haptics
 - The iOS hold and touch selection are manual checks (`mobile.md` section 10, items 8 and 9). → open
 - MSVC, MinGW, macOS and iOS were not run for 4b; they run in CI after the first push. → open (first push)
-- No public opt-out of the touch hold for custom continuous-drag widgets under an ancestor's context menu: the built-in ones (`Slider`, `Splitter` handles, the `ColorPicker` areas and strips, `VirtualStick`, `TouchButton`, a `NumberField` or `DragLabel` scrub press) mark their Down internally (`detail::HoldHook`), so held still then dragged they keep dragging; a custom drag widget held still under a menu still opens it and gets a Cancel (ruling F-I1). → follow-up (public API)
+- No public opt-out of the touch hold for custom continuous-drag widgets under an ancestor's context menu: the built-in ones (`Slider`, `Splitter` handles, the `ColorPicker` areas and strips, `VirtualStick`, `TouchButton`, a `NumberField` or `DragLabel` scrub press, a `PropertyGrid` name divider, a `TableHeader` column edge, a floating `DockFrame` edge) mark their Down internally (`detail::HoldHook`), so held still then dragged they keep dragging; a custom drag widget held still under a menu still opens it and gets a Cancel (ruling F-I1). → follow-up (public API)
 - No touch selection in text that cannot take focus (a `TextField` or `TextEdit` whose `focusable()` is false, e.g. a read-only chat log): its hold is not accepted, so a resting finger stays a pan (ruling F-I2). → follow-up
+- A `TextEdit` that cannot take focus ignores touch holds, so its custom gutter columns no longer emit `gutterPressed` (button 2) on a hold; a focusable editor's are unchanged. → follow-up
+- The `PropertyRow` grip press (an array element's drag handle) is not a registered drag press, so under the grid's menu a grip held still then dragged opens the menu instead (out of scope for 4b). → follow-up
 - `TextEdit` has no protected `dismissTouchSelection` for subclasses (as `TextField` has). → follow-up
 - A host's press and scroll-motion observers stay registered after its selection hides (they answer `wantsPresses()` false, so a Down costs no hit test, but the lists keep them until the host goes). → follow-up
 - Review minors, open → follow-up:

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 
+#include "hold_hook.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
@@ -269,6 +270,7 @@ bool TableHeader::handleEvent(const Event& e) {
                 return true;
             }
             capturePointer(*p);
+            detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps resizing
             // From the displayed width (a stretched last column is wider than its stored one),
             // so the edge follows the pointer.
             resize_ = Resize{table_->ids_[edge], p->type, p->pointerId, p->pos.x, sectionRect(edge).w,

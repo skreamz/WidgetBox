@@ -13,9 +13,12 @@ class Widget;
 namespace wb::detail {
 
 struct HoldHook {
-    // From w's handleEvent at a touch button-0 Down that w takes as a continuous drag: the
-    // window arms no touch hold for this Down when w is the Down's target or one of its
-    // ancestors. No user code; nothing for a mouse or pen Down or outside a Down's dispatch.
+    // From w's handleEvent at a Down that w takes as a continuous drag: records w as w's
+    // window's mark for the Down being dispatched (whatever the pointer type; no user code).
+    // The window clears the mark before each routed Down's dispatch and after it; at a touch
+    // button-0 Down it arms no touch hold when the mark is the Down's target or one of its
+    // ancestors. At a mouse or pen Down the mark is set but has no effect (no hold arms for
+    // them); a mark set outside a Down's dispatch is cleared by the next Down before it is read.
     static void continuousDrag(Widget& w);
     // Whether w's window is asking contextMenuFor on behalf of a touch hold (arming it, at its
     // deadline, or at an at-Up hold's Up) rather than for a context click, a key or the edit

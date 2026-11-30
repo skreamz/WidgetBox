@@ -11,6 +11,7 @@
 #include <optional>
 #include <utility>
 
+#include "hold_hook.hpp"
 #include "property_grid_internal.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -203,6 +204,7 @@ bool PropertyRow::handleEvent(const Event& e) {
                 return true;
             }
             capturePointer(*p);
+            detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps dragging
             drag_ = Drag{p->type, p->pointerId, p->pos.x, grid_->nameFraction()};
             refreshCursor();
             return true;

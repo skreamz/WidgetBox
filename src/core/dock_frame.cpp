@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "dock_detail.hpp"
+#include "hold_hook.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/splitter.hpp"
@@ -210,6 +211,8 @@ bool DockFrame::handleEvent(const Event& e) {
             if (!bar.visible() || !bar.stripRect().contains(pe->pos) || bar.tabAt(pe->pos)) return false;
         }
         if (!capturePointer(*pe)) return false;
+        // An edge resize held still then dragged keeps resizing.
+        if (edges != 0) detail::HoldHook::continuousDrag(*this);
         gesture_ = Gesture{pe->type, pe->pointerId, edges, pe->pos, rect_};
         // A move shows its markers in its own drop overlay, for the move's whole length.
         if (edges == 0)

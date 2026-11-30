@@ -273,6 +273,12 @@ private:
     // context click, Widget::showContextMenuAt), or below `target` (no point, the Menu key).
     // fromKeyboard focuses the first item and shows the mnemonics. Returns whether one was shown.
     bool openContextMenu(Widget& target, std::optional<Vec2> point, bool fromKeyboard);
+    // Whether openContextMenu would show m for target: a menu of this window's overlay, not
+    // dying, that target is not inside (nor inside a popup anchored in it). No user code.
+    bool showsContextMenu(const Widget& target, const Menu& m) const;
+    // openContextMenu's showing step for a menu its walk (or a touch hold's) picked: closes every
+    // other open Menu chain of this window, then shows m at point or below target. Returns true.
+    bool showContextMenu(Widget& target, Menu& m, std::optional<Vec2> point, bool fromKeyboard);
     // Whether open() must be a no-op: the window is tearing down, or w or an ancestor is dying.
     bool refusesPopup(const Widget& w) const;
     // Whether w is in the topmost modal's region (true when there is no modal). With `pointer`
@@ -597,7 +603,8 @@ private:
     Widget* touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu);
     // A menu hold firing (at the deadline, or at the Up of an at-Up hold, `released`): claims the
     // finger, cancels its capture (kept dropped until its Up unless released), a Medium haptic,
-    // touchContextPress from target up to the menu's owner, then openContextMenu at e.pos.
+    // touchContextPress from target up to the menu's owner, then the menu the hold's walk
+    // resolved (not a new contextMenuFor walk) opens at e.pos.
     // False, changing nothing, when no menu would open. User code.
     bool openHeldMenu(Widget& target, const PointerEvent& e, bool released);
     // The finger's recognisers fail and every ScrollArea from target to the root forgets it.

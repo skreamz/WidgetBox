@@ -315,6 +315,23 @@ TEST_CASE("a touch drag on a frame edge resizes it") {
     CHECK(fr.frameRect() == Rect{300, 200, 370, 240});
 }
 
+TEST_CASE("a touch on a frame edge held still then dragged under a menu keeps resizing") {
+    Fixture f;
+    DockFrame& fr = f.floatAt(f.console, {300, 200, 320, 240});
+    auto& menu = f.win.overlay().add<wb::Menu>();
+    menu.addAction("Close", [] {});
+    fr.setContextMenu(&menu);
+    f.ctx.update(0);
+    const Vec2 p{300 + 320 - 10, 320};  // inside the touch resize zone
+    f.ptr(PointerAction::Down, p, PointerType::Touch, 7);
+    f.ctx.update(0.6);  // past the long-press deadline
+    CHECK_FALSE(menu.isOpen());
+    f.ptr(PointerAction::Move, {p.x + 50, p.y}, PointerType::Touch, 7);
+    f.ptr(PointerAction::Up, {p.x + 50, p.y}, PointerType::Touch, 7);
+    CHECK_FALSE(menu.isOpen());
+    CHECK(fr.frameRect() == Rect{300, 200, 370, 240});
+}
+
 TEST_CASE("a press on a frame raises it above the other frames but below popups") {
     Fixture f;
     DockFrame& a = f.floatAt(f.console, {100, 100, 300, 200});

@@ -22,6 +22,7 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/splitter.hpp"
 #include "widgetbox/tab_bar.hpp"
+#include "widgetbox/table_view.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -696,6 +697,71 @@ TEST_CASE("a splitter handle under a panel menu held still then dragged keeps dr
     CHECK(sp.sizes()[0] == doctest::Approx(first + 50));
 }
 
+TEST_CASE("a PropertyGrid's name divider held still then dragged keeps dragging") {
+    Rig f;
+    auto& grid = f.canvas.add<wb::PropertyGrid>();
+    place(grid, {0, 0, 400, 300});
+    double value = 1;
+    wb::PropertyDesc d;
+    d.id = "speed";
+    d.type = wb::PropertyType::Float;
+    d.get = [&](std::size_t) { return wb::PropertyValue(value); };
+    d.set = [&](std::size_t, const wb::PropertyValue& v) { value = std::get<double>(v); };
+    wb::PropertySet set;
+    set.objects = 1;
+    set.properties.push_back(std::move(d));
+    grid.setProperties(std::move(set));
+    f.ctx.update(0);
+    wb::PropertyRow* row = grid.rowFor({"speed"});
+    REQUIRE(row);
+    REQUIRE(grid.contextMenu());  // the grid always has one
+    const float first = grid.nameFraction();
+    const wb::Rect b = row->bounds();
+    const wb::Vec2 start{b.x + first * b.w, b.center().y};
+    f.down(start);
+    hold(f.ctx, 0.6);
+    CHECK_FALSE(grid.contextMenu()->isOpen());
+    f.move({start.x + 0.1f * b.w, start.y});
+    f.up({start.x + 0.1f * b.w, start.y});
+    CHECK_FALSE(grid.contextMenu()->isOpen());
+    CHECK(grid.nameFraction() == doctest::Approx(first + 0.1f));
+}
+
+namespace {
+struct Rows : wb::ListModel {
+    std::size_t rowCount() const override { return 20; }
+    std::string text(std::size_t row, std::size_t col) const override {
+        return "r" + std::to_string(row) + "c" + std::to_string(col);
+    }
+};
+}  // namespace
+
+TEST_CASE("a table header's column edge held still then dragged keeps resizing") {
+    Rig f;
+    auto& table = f.canvas.add<wb::TableView>();
+    place(table, {0, 0, 400, 300});
+    table.setStretchLastColumn(false);
+    wb::TableColumn a;
+    a.title = "Name";
+    a.width = 100;
+    wb::TableColumn b = a;
+    b.title = "Size";
+    table.setColumns({a, b});
+    table.setModel(std::make_shared<Rows>());
+    MenuRig m(f.win);
+    table.setContextMenu(&m.menu);
+    f.ctx.update(0);
+    const wb::Rect r = table.header().sectionRect(0);
+    const wb::Vec2 start{r.x + r.w - 1, table.header().bounds().center().y};
+    f.down(start);
+    hold(f.ctx, 0.6);
+    CHECK_FALSE(m.menu.isOpen());
+    f.move({start.x + 40, start.y});
+    f.up({start.x + 40, start.y});
+    CHECK_FALSE(m.menu.isOpen());
+    CHECK(table.column(0).width == doctest::Approx(140));
+}
+
 // ---- text that cannot take focus (ruling F-I2) --------------------------------------------------
 
 namespace {
@@ -730,6 +796,31 @@ TEST_CASE("a hold on a non-focusable read-only TextEdit arms nothing and a later
     f.move({100, 60}, 2);
     CHECK(te.scrollOffset().y > 40);
     f.up({100, 60}, 2);
+}
+
+TEST_CASE("a hold on a non-focusable TextEdit in a panel with a menu opens the panel's menu, not the edit menu") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& te = p.add<NoFocusEdit>();
+    te.layout().stretch = 1;
+    std::string text;
+    for (int i = 0; i < 10; ++i) text += "line " + std::to_string(i) + " word\n";
+    te.setText(text);
+    te.setReadOnly(true);
+    MenuRig m(f.win);
+    p.setContextMenu(&m.menu);
+    f.ctx.update(0);
+    REQUIRE(te.bounds().contains({100, 60}));
+    const auto before = te.selections();
+    f.down({100, 60});
+    hold(f.ctx, 0.6);
+    CHECK(m.menu.isOpen());
+    wb::Menu* own = te.contextMenu();
+    CHECK((own == nullptr || own == &m.menu || !own->isOpen()));
+    CHECK(te.selections() == before);  // no caret put at the finger
+    CHECK_FALSE(te.hasFocus());
+    f.up({100, 60});
+    CHECK(m.menu.isOpen());
 }
 
 // ---- the at-Up menu hold's slop (a drag source below a menu) ------------------------------------
