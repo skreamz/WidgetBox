@@ -75,6 +75,7 @@ TEST_CASE("gesture settings default to the Layer 3 constants") {
     CHECK(s.doubleTapSeconds == 0.3);
     CHECK(s.overscroll == wb::Overscroll::Off);
     CHECK(s.haptics);
+    CHECK(s.selectionHandles == wb::SelectionHandles::Teardrop);
     wb::Context ctx;
     CHECK(ctx.gestureSettings() == s);
 }
@@ -254,4 +255,9 @@ TEST_CASE("a touch-dragged Slider ticks Selection once per step") {
     CHECK(drag(PointerType::Touch, true) == std::vector<HapticFeedback>(3, HapticFeedback::Selection));
     CHECK(drag(PointerType::Touch, false).empty());
     CHECK(drag(PointerType::Mouse, true).empty());
+}
+
+TEST_CASE("a bare context uses teardrop handles") {
+    wb::Context ctx;
+    CHECK(ctx.gestureSettings().selectionHandles == wb::SelectionHandles::Teardrop);
 }

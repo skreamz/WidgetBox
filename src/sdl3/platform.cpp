@@ -432,13 +432,16 @@ bool onScreen(SDL_Window* w) { return (SDL_GetWindowFlags(w) & (SDL_WINDOW_HIDDE
 std::optional<GestureSettings> Platform::gestureDefaults() const {
 #if defined(__ANDROID__)
   return GestureSettings{.longPressSeconds = 0.4, .doubleTapSeconds = 0.3, .touchSlop = 8, .doubleTapSlop = 100,
-                         .overscroll = Overscroll::Stretch, .haptics = true};
+                         .overscroll = Overscroll::Stretch, .haptics = true,
+                         .selectionHandles = SelectionHandles::Teardrop};
 #elif defined(__APPLE__) && TARGET_OS_IOS
   return GestureSettings{.longPressSeconds = 0.5, .doubleTapSeconds = 0.35, .touchSlop = 10, .doubleTapSlop = 32,
-                         .overscroll = Overscroll::Bounce, .haptics = true};
+                         .overscroll = Overscroll::Bounce, .haptics = true,
+                         .selectionHandles = SelectionHandles::Lollipop};
 #else
   return GestureSettings{.longPressSeconds = 0.5, .doubleTapSeconds = 0.5, .touchSlop = 8, .doubleTapSlop = 16,
-                         .overscroll = Overscroll::Bounce, .haptics = true};
+                         .overscroll = Overscroll::Bounce, .haptics = true,
+                         .selectionHandles = SelectionHandles::Teardrop};
 #endif
 }
 

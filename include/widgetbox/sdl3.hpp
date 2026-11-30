@@ -580,7 +580,8 @@ public:
     PlatformCapabilities capabilities() const override;
     // Constants per build platform, not OS queries (longPressSeconds, doubleTapSeconds,
     // touchSlop, doubleTapSlop, overscroll): Android 0.4, 0.3, 8, 100, Stretch; iOS 0.5, 0.35,
-    // 10, 32, Bounce; the desktop 0.5, 0.5, 8, 16, Bounce. haptics is true everywhere.
+    // 10, 32, Bounce; the desktop 0.5, 0.5, 8, 16, Bounce. haptics is true everywhere;
+    // selectionHandles is Lollipop on iOS, Teardrop on Android and the desktop.
     std::optional<GestureSettings> gestureDefaults() const override;
     // Creates an owned window (shown, or hidden when createHidden is set) with
     // SDL_CreateWindowWithProperties and fires onWindowCreated. The size is desc.size converted

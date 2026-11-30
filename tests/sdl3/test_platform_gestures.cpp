@@ -18,12 +18,15 @@ TEST_CASE("the SDL platform's gesture defaults follow the build platform") {
   REQUIRE(g.has_value());
 #if defined(__ANDROID__)
   CHECK(*g == GestureSettings{.longPressSeconds = 0.4, .doubleTapSeconds = 0.3, .touchSlop = 8,
-                              .doubleTapSlop = 100, .overscroll = Overscroll::Stretch, .haptics = true});
+                              .doubleTapSlop = 100, .overscroll = Overscroll::Stretch, .haptics = true,
+                              .selectionHandles = SelectionHandles::Teardrop});
 #elif defined(__APPLE__) && TARGET_OS_IOS
   CHECK(*g == GestureSettings{.longPressSeconds = 0.5, .doubleTapSeconds = 0.35, .touchSlop = 10,
-                              .doubleTapSlop = 32, .overscroll = Overscroll::Bounce, .haptics = true});
+                              .doubleTapSlop = 32, .overscroll = Overscroll::Bounce, .haptics = true,
+                              .selectionHandles = SelectionHandles::Lollipop});
 #else
   CHECK(*g == GestureSettings{.longPressSeconds = 0.5, .doubleTapSeconds = 0.5, .touchSlop = 8,
-                              .doubleTapSlop = 16, .overscroll = Overscroll::Bounce, .haptics = true});
+                              .doubleTapSlop = 16, .overscroll = Overscroll::Bounce, .haptics = true,
+                              .selectionHandles = SelectionHandles::Teardrop});
 #endif
 }
