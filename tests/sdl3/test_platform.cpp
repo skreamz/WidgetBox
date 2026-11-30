@@ -176,15 +176,22 @@ TEST_CASE("syncWindows applies scale and size and drops windows the context dest
   CHECK(p.sdlWindow(id) == nullptr);
 }
 
+TEST_CASE("hasClipboardText follows the clipboard") {
+  sdl3::test::SdlVideo v;
+  sdl3::Platform p;
+  p.setClipboardText("some text");
+  CHECK(p.hasClipboardText());
+  p.setClipboardText("");
+  CHECK_FALSE(p.hasClipboardText());
+}
+
 TEST_CASE("clipboard round-trips and an unsupported cursor is a no-op") {
   sdl3::test::SdlVideo v;
   sdl3::Platform p;
   p.setClipboardText("hello \xC3\xA9 clip");
   CHECK(p.clipboardText() == "hello \xC3\xA9 clip");
-  CHECK(p.hasClipboardText());
   p.setClipboardText("");
   CHECK(p.clipboardText().empty());
-  CHECK_FALSE(p.hasClipboardText());
   for (auto c : {PlatformBackend::Cursor::Arrow, PlatformBackend::Cursor::IBeam, PlatformBackend::Cursor::Hand,
                  PlatformBackend::Cursor::ResizeH, PlatformBackend::Cursor::ResizeV, PlatformBackend::Cursor::Move,
                  PlatformBackend::Cursor::NotAllowed, PlatformBackend::Cursor::ResizeNWSE,
