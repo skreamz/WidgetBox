@@ -156,6 +156,10 @@ public:
     virtual void setWindowTitle(WindowId, std::string_view) = 0;
     virtual void setClipboardText(std::string_view) = 0;
     virtual std::string clipboardText() = 0;
+    // Whether the clipboard holds text, without reading it (no allocation: the edit bar asks at
+    // each show whether Paste applies). Non-const as clipboardText() is. The default reads
+    // clipboardText(), so custom backends still compile; override it with a cheap query.
+    virtual bool hasClipboardText() { return !clipboardText().empty(); }
     virtual void setCursor(Cursor) = 0;
     // Starts or stops text input (the on-screen keyboard on phones) for a window. Window calls it
     // when focus moves between a widget that accepts text input and one that does not (see

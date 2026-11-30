@@ -468,7 +468,7 @@ void TouchSelection::fillBar() {
     if (sel && !secret) items[n++] = EditBar::Item::Copy;
     if (edit) {
         PlatformBackend* pl = host_.hostWidget().context() ? host_.hostWidget().context()->platform() : nullptr;
-        if (pl && !pl->clipboardText().empty()) items[n++] = EditBar::Item::Paste;
+        if (pl && pl->hasClipboardText()) items[n++] = EditBar::Item::Paste;
     }
     if (!host_.selectionIsAll()) items[n++] = EditBar::Item::SelectAll;
     if (host_.moreApplies()) items[n++] = EditBar::Item::More;

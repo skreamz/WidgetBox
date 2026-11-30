@@ -597,6 +597,7 @@ public:
     void setWindowTitle(WindowId id, std::string_view title) override;
     void setClipboardText(std::string_view text) override;
     std::string clipboardText() override;
+    bool hasClipboardText() override;  // SDL_HasClipboardText
     void setCursor(Cursor c) override;
     // Window positions for drags between windows (backend.hpp), in SDL's global window
     // coordinates: windowOrigin is SDL_GetWindowPosition as it is; windowScale is SDL

@@ -250,6 +250,7 @@ struct FakePlatform : PlatformBackend {
     void setWindowTitle(WindowId id, std::string_view s) override { titles.emplace_back(id, std::string(s)); }
     void setClipboardText(std::string_view t) override { clipboard = t; }
     std::string clipboardText() override { return clipboard; }
+    bool hasClipboardText() override { return !clipboard.empty(); }
     void setCursor(Cursor c) override { cursor = c; }
     void setTextInput(WindowId id, bool active) override { textInput.emplace_back(id, active); }
     void setTextInputArea(WindowId id, Rect r, float offset) override { textAreas.push_back({id, r, offset}); }

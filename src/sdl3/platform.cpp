@@ -523,6 +523,8 @@ std::string Platform::clipboardText() {
   return s;
 }
 
+bool Platform::hasClipboardText() { return SDL_HasClipboardText(); }
+
 // The global desktop space is SDL's global window coordinates (backend.hpp): positions and
 // sizes as SDL reports them, never scaled per window.
 std::optional<Vec2> Platform::windowOrigin(WindowId id) {

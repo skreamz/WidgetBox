@@ -935,3 +935,13 @@ TEST_CASE("setPlatform re-homes a window with its kind") {
     }
     ctx.setPlatform(nullptr);
 }
+
+TEST_CASE("hasClipboardText's default and the fake platform's override agree") {
+    wb::test::FakePlatform p;
+    for (const char* text : {"", "x", "a clipboard string longer than any small buffer"}) {
+        p.clipboard = text;
+        // The default reads clipboardText(); the override answers without a copy.
+        CHECK(p.PlatformBackend::hasClipboardText() == !p.clipboard.empty());
+        CHECK(p.hasClipboardText() == p.PlatformBackend::hasClipboardText());
+    }
+}
