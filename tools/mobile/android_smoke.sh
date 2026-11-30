@@ -770,6 +770,8 @@ logs | grep -qE 'WB_SMOKE input-family=touch' || { dump_app_log; die "the input 
 # 1c'. The platform's gesture defaults (Android: long press 0.40 s, double tap 0.30 s, slop 8,
 #      stretch overscroll, haptics on), logged with the family.
 wait_for 'WB_SMOKE gesture-defaults long-press=0\.40 double-tap=0\.30 slop=8 overscroll=stretch haptics=1$' "$MARKER_TIMEOUT"
+# 1c''. The touch selection's handle look (Android: teardrop), logged with the family.
+wait_for 'WB_SMOKE selection-handles=teardrop$' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE touch-stick (ok|fail)' "$MARKER_TIMEOUT"
 line=$(logs | grep -E 'WB_SMOKE touch-stick (ok|fail)' | tail -n 1)
 grep -qE 'WB_SMOKE touch-stick ok value=[-0-9.]+,[-0-9.]+' <<<"$line" || { dump_app_log; die "the touch stick probe failed: $line"; }
@@ -868,6 +870,29 @@ wait_ime_shown "$MARKER_TIMEOUT"
 adbx shell input text hello
 wait_for 'WB_SMOKE text=.*hello[[:space:]]*$' "$MARKER_TIMEOUT"
 wait_count 'WB_SMOKE keyboard=0' 2 "$MARKER_TIMEOUT"
+
+# 4a. Touch selection (4b): a 1 s hold on a word, at the physical pixel points the app logs
+#     ("hold-points <probeX> <probeY> <editX> <editY>", the newest line). Held on the read-only
+#     TextEdit's first row, the edit bar shows Copy and Select All ("edit-bar items=Copy,Select
+#     All"). Held on the probe's "hello", the word is selected with the Medium haptic ("touch-select
+#     text=<word>", "haptic=medium"). After each the app focuses the button, so the keyboard closes
+#     and the later Back steps see the state they expect.
+hold_points() {
+    logs | tr -d '\r' | sed -n 's/.*WB_SMOKE hold-points \([0-9]* [0-9]* [0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1
+}
+read -r PX PY EX EY <<<"$(hold_points)"
+[[ -n ${EY:-} ]] || die "cannot parse the hold-points line"
+say "hold the TextEdit at $EX,$EY and the probe at $PX,$PY px"
+adbx shell input motionevent DOWN "$EX" "$EY"
+sleep 1
+adbx shell input motionevent UP "$EX" "$EY"
+wait_for 'WB_SMOKE edit-bar items=Copy,Select All(,More)?$' "$MARKER_TIMEOUT"
+mediums=$(count 'WB_SMOKE haptic=medium$')
+adbx shell input motionevent DOWN "$PX" "$PY"
+sleep 1
+adbx shell input motionevent UP "$PX" "$PY"
+wait_for 'WB_SMOKE touch-select text=[^[:space:]]+' "$MARKER_TIMEOUT"
+wait_count 'WB_SMOKE haptic=medium$' $((mediums + 1)) "$MARKER_TIMEOUT"
 
 # 5. HOME: suspended.
 adbx shell input keyevent KEYCODE_HOME

@@ -2,6 +2,8 @@
 # for its "WB_SMOKE ..." log lines. On the desktop it runs headless as a ctest. Needs no doctest.
 wb_add_app(widgetbox_mobile_smoke SOURCES smoke_app.cpp ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/assets
   _WB_INTERNAL_WARNINGS)
+# The touch-selection probe finds the edit bar in the overlay, as the core tests do.
+target_include_directories(widgetbox_mobile_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src/core")
 # Its highlighted TextEdit uses widgetbox::code when it is built (WB_HAVE_CODE=1); without it the
 # app logs "code-ready" at once (0).
 if(TARGET widgetbox_code)

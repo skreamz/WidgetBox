@@ -264,6 +264,8 @@ wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 # The platform's gesture defaults (iOS). The long press itself is on the manual checklist: simctl
 # has no touch driver.
 wait_for 'WB_SMOKE gesture-defaults long-press=0\.50 double-tap=0\.35 slop=10 overscroll=bounce haptics=1$' "$MARKER_TIMEOUT"
+# The touch selection's handle look (iOS: lollipop). The hold itself is on the manual checklist.
+wait_for 'WB_SMOKE selection-handles=lollipop$' "$MARKER_TIMEOUT"
 # The dock space is laid out (simctl has no touch driver: the long-press dock is manual on iOS).
 wait_for 'WB_SMOKE dock-ready' "$MARKER_TIMEOUT"
 # The read-only TextEdit beside it was laid out and painted.

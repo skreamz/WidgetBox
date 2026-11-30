@@ -106,6 +106,9 @@
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/touch_controls.hpp>
 #include <widgetbox/transients.hpp>
+
+// Internal: the touch selection's edit bar, found in the window's overlay (as the core tests do).
+#include "touch_selection.hpp"
 #include <widgetbox/widgets.hpp>
 #include <widgetbox/world_anchor.hpp>
 #if WB_HAVE_CODE
@@ -628,6 +631,8 @@ int runSmoke(const Flags& flags) {
     // rectangle); the marker follows on a later frame, which painted it.
     std::optional<std::uint64_t> textEditLaidOutAt;
     bool loggedTextEdit = false;
+    bool helloHandled = false;
+    std::string lastTouchSelect, lastEditBar, lastHold;
     // The same for the highlighted TextEdit, once it also holds its keyword span.
     std::optional<std::uint64_t> codeColouredAt;
     // The app's own asset (wb_add_app ASSETS): read by relative path, found through the base path on
@@ -685,6 +690,8 @@ int runSmoke(const Flags& flags) {
             WB_SMOKE_LOG("gesture-defaults long-press=%.2f double-tap=%.2f slop=%.0f overscroll=%s haptics=%d",
                          gs.longPressSeconds, gs.doubleTapSeconds, static_cast<double>(gs.touchSlop),
                          overscrollName(gs.overscroll), gs.haptics ? 1 : 0);
+            WB_SMOKE_LOG("selection-handles=%s",
+                         gs.selectionHandles == wb::SelectionHandles::Lollipop ? "lollipop" : "teardrop");
         }
         if (loggedFamily && stickStage == 0 && frames >= 4 && !probeStick.bounds().empty()) {
             const wb::Rect sb = probeStick.bounds();
@@ -817,6 +824,25 @@ int runSmoke(const Flags& flags) {
             // window starts on the screen. Logged while A and B share a stack.
             int pw = 0, ph = 0;
             SDL_GetWindowSizeInPixels(app.platform().sdlWindow(w.id()), &pw, &ph);
+
+            // Where to hold a word, in the screen's physical pixels: "hold-points <probeX> <probeY>
+            // <editX> <editY>", the probe's left end and the first row of the read-only TextEdit.
+            if (pw > 0 && !probe.bounds().empty() && !textEdit.bounds().empty()) {
+                const double k = static_cast<double>(app.context().userScale()) * pw /
+                                 static_cast<double>(w.size().w);
+                if (!screenAt) screenAt = windowOnScreen();
+                const wb::Rect pb = probe.bounds(), eb = textEdit.bounds();
+                char hold[96];
+                std::snprintf(hold, sizeof hold, "hold-points %ld %ld %ld %ld",
+                              std::lround((pb.x + 20.0) * k) + screenAt->x,
+                              std::lround((pb.y + pb.h / 2.0) * k) + screenAt->y,
+                              std::lround((eb.x + 20.0) * k) + screenAt->x,
+                              std::lround((eb.y + eb.h / 6.0) * k) + screenAt->y);
+                if (lastHold != hold) {
+                    lastHold = hold;
+                    WB_SMOKE_LOG("%s", hold);
+                }
+            }
             const wb::DockStack* sb = stackOf(panelB);
             if (!loggedSplit && sb && pw > 0 && w.size().w > 0 && stackOf(panelA) == sb) {
                 const double k = static_cast<double>(app.context().userScale()) * pw /
@@ -842,7 +868,41 @@ int runSmoke(const Flags& flags) {
 
         // Once "hello" was typed, focus the button: that stops text input and closes the
         // keyboard before the script presses Back.
-        if (probe.hasFocus() && probe.text().ends_with("hello")) tap.focus();
+        // Once only: the later touch hold on the probe's word must keep the focus.
+        if (!helloHandled && probe.hasFocus() && probe.text().ends_with("hello")) {
+            helloHandled = true;
+            tap.focus();
+        }
+
+        // Touch selection (Layer 4b): the edit bar is open in the overlay while a touch hold's
+        // selection shows. "touch-select text=<word>" once per change of the probe's selection,
+        // "edit-bar items=<labels>" once per change of the read-only TextEdit's bar. After either
+        // the focus moves to the button (closing the keyboard, as after "hello").
+        if (probe.hasFocus() || textEdit.hasFocus()) {
+            const wb::detail::EditBar* bar = nullptr;
+            const auto kids = app.window().overlay().children();
+            for (const auto& c : kids)
+                if (const auto* b = dynamic_cast<const wb::detail::EditBar*>(c.get()); b && b->isOpen()) bar = b;
+            if (bar && probe.hasFocus() && !probe.selectedText().empty()) {
+                const std::string sel(probe.selectedText());
+                if (sel != lastTouchSelect) {
+                    lastTouchSelect = sel;
+                    WB_SMOKE_LOG("touch-select text=%s", sel.c_str());
+                    tap.focus();
+                }
+            } else if (bar && textEdit.hasFocus() && bar->itemLabels().size() > 0) {
+                std::string items;
+                for (const std::string_view l : bar->itemLabels()) {
+                    if (!items.empty()) items += ',';
+                    items += l;
+                }
+                if (items != lastEditBar) {
+                    lastEditBar = items;
+                    WB_SMOKE_LOG("edit-bar items=%s", items.c_str());
+                    tap.focus();
+                }
+            }
+        }
 
         if (probe.hasFocus() || awaitHidden) {
             const bool shown = SDL_ScreenKeyboardShown(app.platform().sdlWindow(app.window().id()));
