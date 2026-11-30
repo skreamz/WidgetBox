@@ -412,7 +412,12 @@ private:
 // primary-button press on the line numbers first selects that line with its line break (Shift
 // extends from the primary selection's anchor by whole lines, and a drag extends by lines, as
 // after a triple click). Presses in the other columns leave the selections alone; a press below
-// the last row does nothing. The cursor over the gutter is Arrow.
+// the last row does nothing. A touch hold (still past the
+// long-press time) on the line numbers selects that line with its line break and shows the
+// selection handles and the edit bar (a drag after it extends by lines); a touch hold on any other
+// column emits gutterPressed with the finger's event as a secondary press (button == 2), so a host
+// menu that opens on a secondary press opens on touch, and does nothing else (no selection change,
+// no handles; the lift reports no second press). The cursor over the gutter is Arrow.
 //
 // Folding: setFoldRegions sets the regions (FoldRegion: the start line stays shown, lines
 // startLine + 1 through endLine hide while folded), sorted by start line; a region with
@@ -957,8 +962,8 @@ protected:
     std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
     // A touch hold opening the context menu: the caret goes where a secondary press puts it.
     void touchContextPress(Vec2 point) override;
-    // The touch hold (Widget): accepted while enabled over the text box, not over the gutter
-    // or the find bar, nor while flinging. touchHeld selects (see "Pointer").
+    // The touch hold (Widget): accepted while enabled over the text box or the gutter, not over
+    // the find bar, nor while flinging. touchHeld selects (see "Pointer" and "Gutters").
     bool acceptsTouchHold(Vec2 point) const override;
     void touchHeld(const PointerEvent& e) override;
     Size measureContent(Size available) override;

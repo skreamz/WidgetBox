@@ -769,3 +769,53 @@ TEST_CASE("a text field in a scroll area: the bar hides while the area pans from
         CHECK(nothingShown(win));
     }
 }
+
+TEST_CASE("a hold on a marker column reports a secondary gutter press") {
+    Fix f;
+    f.te.addGutter("marks", 20);
+    f.te.setLineNumbers(true);
+    f.ctx.update(0);
+    struct Press {
+        std::string id;
+        std::size_t line;
+        int button;
+        PointerType type;
+    };
+    std::vector<Press> presses;
+    f.te.gutterPressed.connect([&](std::string_view id, std::size_t line, const wb::PointerEvent& e) {
+        presses.push_back({std::string(id), line, e.button, e.type});
+    });
+    f.te.setSelection({{4, 2}, {4, 2}});
+    f.ctx.update(0);
+    const int before = f.selectionChanges;
+    const wb::Vec2 p{kX + 10, kY + 2.5f * kLine};  // the marker column (first by order)
+    f.hold(p);
+    REQUIRE(presses.size() == 1);
+    CHECK(presses[0].id == "marks");
+    CHECK(presses[0].line == 2);
+    CHECK(presses[0].button == 2);
+    CHECK(presses[0].type == PointerType::Touch);
+    CHECK(f.te.selections()[0] == TextSelection{{4, 2}, {4, 2}});
+    CHECK(f.selectionChanges == before);
+    CHECK(nothingShown(f.win));
+    f.touch(A::Up, p);
+    CHECK(presses.size() == 1);  // the lift is no tap
+    CHECK(nothingShown(f.win));
+}
+
+TEST_CASE("a hold on the line numbers selects the line with its break") {
+    Fix f;
+    f.te.setLineNumbers(true);
+    f.ctx.update(0);
+    int pressesSeen = 0;
+    f.te.gutterPressed.connect([&](std::string_view, std::size_t, const wb::PointerEvent&) { ++pressesSeen; });
+    const wb::Vec2 p{kX + 4, kY + 2.5f * kLine};
+    f.hold(p);
+    CHECK(f.te.selections()[0] == TextSelection{{2, 0}, {3, 0}});
+    CHECK(handlesShown(f.win));
+    CHECK(openBar(f.win));
+    CHECK(pressesSeen == 0);
+    f.touch(A::Up, p);
+    CHECK(f.te.selections()[0] == TextSelection{{2, 0}, {3, 0}});
+    CHECK(handlesShown(f.win));
+}

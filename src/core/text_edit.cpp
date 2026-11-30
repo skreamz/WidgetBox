@@ -2283,15 +2283,37 @@ void TextEdit::Impl::stopHoldDrag() {
 bool TextEdit::acceptsTouchHold(Vec2 point) const {
     const Impl& d = *impl_;
     if (!enabled() || ScrollArea::claimsPointerAt(point, PointerType::Touch)) return false;
-    // The gutter's hold is Task 6's; the find bar is not the document.
-    if (d.gutterBox().contains(point)) return false;
+    // The find bar is not the document; the gutter's hold is touchHeld's (a line, or a host's).
     if (d.find.bar && d.find.bar->visible() && d.find.bar->bounds().contains(point)) return false;
-    return d.textBox().contains(point);
+    return d.textBox().contains(point) || d.gutterBox().contains(point);
 }
 
 void TextEdit::touchHeld(const PointerEvent& e) {
     Impl& d = *impl_;
     if (!enabled()) return;
+    // A hold in the gutter: the line numbers select the line, any other column reports a
+    // secondary press (the finger's event with button 2) and nothing else happens.
+    std::optional<Impl::GutterHit> gutterHit;
+    if (d.gutterBox().contains(e.pos)) {
+        d.flushSels();
+        d.syncKey();
+        d.tapPending = false;  // the Up is no tap (it would report the press again)
+        d.endDrag();
+        if (d.rows.totalRows() == 0 || d.layouts.empty() || d.layouts.size() != d.doc->lineCount()) return;
+        gutterHit = d.gutterAt(e.pos);
+        if (!gutterHit) return;  // below the last row
+        const Impl::GutterColumn col = d.gutterColumns()[gutterHit->column];
+        if (col.gutter != Impl::GutterColumn::kLineNumbers) {
+            const std::weak_ptr<int> token = d.alive;
+            PointerEvent secondary = e;
+            secondary.button = 2;
+            const std::string id = d.columnId(col);
+            const std::size_t line = gutterHit->line;
+            d.hideTouch();
+            if (!token.expired()) gutterPressed.emit(id, line, secondary);
+            return;
+        }
+    }
     if (!hasFocus()) focus();
     // focus() ran the focus handlers: they may have moved focus on, or hidden or removed this.
     if (!hasFocus() || !window() || removalPendingFor(*this)) return;
@@ -2306,6 +2328,33 @@ void TextEdit::touchHeld(const PointerEvent& e) {
     const bool lollipop = c && c->gestureSettings().selectionHandles == SelectionHandles::Lollipop;
     bool trail = false;
     const TextPosition at = d.positionAt(e.pos, &trail);
+    if (gutterHit) {
+        // The line with its line break, as a primary press on the line numbers selects it; the
+        // drag after the hold extends by lines.
+        d.runEvent(true, [&] {
+            d.dragBase.clear();
+            d.dragBaseTrailing.clear();
+            d.dragColumn = false;
+            d.dragUnit = 2;
+            d.dragOrigin = d.lineAt(gutterHit->line);
+            d.dragTo({gutterHit->line, 0});
+            d.reveal.reset();
+        });
+        if (!hasFocus() || !window() || removalPendingFor(*this)) return;
+        d.flushSels();
+        d.holdDrag = true;
+        d.holdMoved = false;
+        d.holdCaret = false;
+        d.holdId = e.pointerId;
+        d.holdPos = e.pos;
+        d.dragging = true;
+        d.dragType = e.type;
+        d.dragId = e.pointerId;
+        d.dragPos = e.pos;
+        d.touchSelection().showSelection();
+        requestAfterLayout();
+        return;
+    }
     const TextSelection current = d.sels[d.primary];
     const bool empty = d.doc->length() == 0;
     // iOS: a hold on the caret (no selection) drags it (no caret handle in this mode).
