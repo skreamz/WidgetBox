@@ -504,6 +504,12 @@ struct TextEdit::Impl {
     // caret affinity.
     std::vector<TextSelection> dragBase;
     std::vector<std::uint8_t> dragBaseTrailing;
+    // dragTo's scratch: dragBase with the dragged selection, and their affinities.
+    std::vector<TextSelection> dragAll;
+    std::vector<std::uint8_t> dragAllTrailing;
+    // The selections before an outer event (runEvent and TextEdit::handleEvent; nested events,
+    // eventDepth > 0, never touch it), reused so an event allocates nothing.
+    std::vector<TextSelection> eventSelsBefore;
     // A column drag (Alt+Shift or the middle button): the press's line, row in it and x (from
     // the rows' origin).
     bool dragColumn = false;
@@ -535,8 +541,13 @@ struct TextEdit::Impl {
         TextRange range;
         bool caret = false, lastLine = false, whole = false;
     };
-    std::vector<CopyRange> copyRanges() const;
+    // Fills `out` (its capacity kept).
+    void copyRanges(std::vector<CopyRange>& out) const;
     Copied copied;
+    // copyRanges' and collectCopy's scratch (capacity kept: a steady-state copy allocates
+    // nothing): the unmerged ranges, the merged ones, a line's text.
+    mutable std::vector<CopyRange> copyScratch, copyList;
+    mutable std::string copyLineBuf;
     // The selections the last Primary+D left, and whether it matches whole words (it started
     // from a word); any other change of the selections ends the run.
     std::vector<TextSelection> occurrenceSels;
@@ -576,6 +587,11 @@ struct TextEdit::Impl {
     // `trail` is each one's caret affinity (empty: none).
     void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {},
                 bool keepRun = false);
+    // setAll with one selection, reusing the vectors' capacity (no allocation in steady state).
+    void setOne(TextSelection s, std::uint8_t trail = 0, bool keepRun = false);
+    // setAll from views (copied into the vectors' capacity); the views must not alias sels or
+    // trailing.
+    void setAllFrom(std::span<const TextSelection> s, std::size_t prim, std::span<const std::uint8_t> trail);
     // Applies a caret move to every selection (keeping the anchors when extending), then
     // normalizes, ends the undo run, restarts the blink and (revealCaret) reveals the primary caret.
     template <class F>
@@ -591,8 +607,8 @@ struct TextEdit::Impl {
     TextPosition home(TextPosition p);
     TextSelection wordAt(TextPosition p);
     TextSelection lineAt(std::size_t line) const;
-    // What copy and cut put on the clipboard (see Copied).
-    Copied collectCopy() const;
+    // What copy and cut put on the clipboard (see Copied), written into `out` in place.
+    void collectCopy(Copied& out) const;
     void endDrag();
     // Extends the drag's selection to `at` by the drag's unit (beside dragBase).
     void dragTo(TextPosition at, bool trailing = false);
@@ -1254,6 +1270,11 @@ struct TextEdit::Impl {
     // Before ScrollArea::arrange: lays out the rows the viewport will show and applies a reveal.
     void prepareArrange(Rect r);
     void paint(Painter& p);
+    // paint()'s scratch (cleared at each paint, capacity kept): the current-line rows, a row's
+    // rects, a segment's glyph colours.
+    std::vector<std::size_t> paintCurrent;
+    std::vector<Rect> paintRects;
+    std::vector<Color> paintGlyphColors;
 
     // ---- touch selection (text_edit.cpp, text_edit_popups.cpp; Layer 4b D3) ----
     // The touch selection's view of the editor: the primary selection. Rects and points are in
@@ -1322,8 +1343,8 @@ void TextEdit::Impl::runEvent(bool signalSelection, F&& f) {
     const std::weak_ptr<int> token = alive;
     flushSels();
     const bool outer = eventDepth == 0;
-    std::vector<TextSelection> before;
-    if (signalSelection && outer) before = sels;
+    std::vector<TextSelection>& before = eventSelsBefore;
+    if (signalSelection && outer) before.assign(sels.begin(), sels.end());
     bool selectionMoved = false;
     {
         EventScope scope(*this);

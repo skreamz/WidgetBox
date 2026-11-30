@@ -1003,9 +1003,13 @@ void TextField::paintContent(Painter& p) {
             detail::paintSkinOrFill(p, *this, 1, box, sel, 0);
         }
     }
-    const std::string display = paintedText();
+    // The text itself is painted in place; only a preedit or a password's bullets build a
+    // string (a copy of a long text each paint would allocate every frame).
+    std::string built;
+    if (password_ || composing) built = paintedText();
+    const std::string_view display = password_ || composing ? std::string_view(built) : std::string_view(text_);
     const bool empty = display.empty();
-    const std::string& shown = empty ? placeholder_ : display;
+    const std::string_view shown = empty ? std::string_view(placeholder_) : display;
     const Color col = empty ? partStyle(1).foreground : style().foreground;
     if (!shown.empty() && col.a > 0) {
         const auto run =

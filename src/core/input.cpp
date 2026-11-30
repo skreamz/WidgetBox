@@ -474,7 +474,10 @@ void Window::refreshPressed(Widget& w) {
 }
 
 void Window::dropCapturesIn(Widget& w, bool silent) {
-    std::vector<std::pair<Widget*, PointerKey>> dropped;  // non-silent only
+    // Non-silent only. The spare's buffer, given back at the end, so a steady state allocates
+    // nothing (a nested call finds no spare and allocates).
+    std::vector<std::pair<Widget*, PointerKey>> dropped = std::move(droppedSpare_);
+    dropped.clear();
     bool droppedCursor = false;
     for (auto& c : captures_) {
         if (!within(c.widget, w)) continue;
@@ -491,6 +494,7 @@ void Window::dropCapturesIn(Widget& w, bool silent) {
     // No user code: captureDropped may only record state (the silent path skips it, since the
     // widget may be partly destroyed).
     for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
+    droppedSpare_ = std::move(dropped);
     // A dropped mouse or pen capture hands the cursor back to the hover (or another capturer).
     if (droppedCursor) applyCursor();
 }
@@ -519,7 +523,9 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // A purged popup is closed (isOpen() means "on the stack") and hidden, so showing an
     // ancestor again does not bring it back. No user code runs: `closed` is not emitted. The
     // silent (destructor) path writes nothing, since the popup may be partly destroyed.
-    std::vector<Popup*> purged;  // non-silent only
+    // Non-silent only; the spare's buffer, as in dropCapturesIn.
+    std::vector<Popup*> purged = std::move(purgedSpare_);
+    purged.clear();
     std::erase_if(popups_, [&](Popup* p) {
         if (!gone(p)) return false;
         if (!silent) {
@@ -554,6 +560,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
                     break;
                 }
     }
+    purgedSpare_ = std::move(purged);
     // A destroyed widget's afterLayout() request goes with it. A hidden or disabled one keeps it.
     if (silent) std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
     if (within(focused_, w)) {

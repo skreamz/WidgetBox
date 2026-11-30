@@ -490,10 +490,17 @@ private:
     // Popups the overlay's arrange found anchorless or with an empty anchor; closed by
     // Context::layoutWindows after its arrange loop. Purged like popups_.
     std::vector<Popup*> autoClose_;
+    // Spare buffers for onSubtreeUnavailable's purged popups and dropCapturesIn's dropped
+    // captures (taken and given back, so hiding a popup allocates nothing in steady state).
+    std::vector<Popup*> purgedSpare_;
+    std::vector<std::pair<Widget*, PointerKey>> droppedSpare_;
     std::vector<Widget*> modals_;  // the modal stack, topmost last
     // Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).
     // A destroyed widget's entry is erased by onSubtreeUnavailable's silent (destructor) path.
     std::vector<Widget*> afterLayout_;
+    // The requests Context::layoutWindows is running (it swaps them with afterLayout_, so both
+    // keep their capacity).
+    std::vector<Widget*> afterLayoutDue_;
     // One hovered widget per window, set by mouse/pen moves and by touch while down. The
     // pointer that set it owns it; while the owner holds a live capture, no other pointer
     // may change it.
@@ -1209,6 +1216,8 @@ private:
     // reused so a steady-state update allocates nothing. update() is not re-entrant and runs
     // layout once.
     std::vector<Window*> layoutRound_;
+    // layoutWindows' windows in which a round-1 hook ran, and its round-2 windows (reused too).
+    std::vector<Window*> layoutHooked_, layoutAgain_;
     // Internal (detail::DragEndHook): emitted when a drag session ends by any path except the
     // Context's teardown, after its cleanup and before the source's finished. Its slots are
     // internal and run no user code.

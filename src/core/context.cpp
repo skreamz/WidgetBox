@@ -571,7 +571,8 @@ void Context::layoutWindows() {
         layoutFontsGeneration_ = fonts_->fontsGeneration();
         for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
     };
-    std::vector<Window*> hooked;  // windows in which a round-1 hook ran
+    std::vector<Window*>& hooked = layoutHooked_;  // windows in which a round-1 hook ran
+    hooked.clear();
     auto round = [&](const std::vector<Window*>& ws, bool first) {
         for (Window* w : ws) {
             if (!w->layoutDirty_) continue;
@@ -593,7 +594,9 @@ void Context::layoutWindows() {
         // guard, so every widget taken here stays alive through the loop; requests made by
         // these calls wait for round 2 (in round 2, for the next update).
         for (Window* w : ws) {
-            std::vector<Widget*> due;
+            // The two lists trade places, so both keep their capacity.
+            std::vector<Widget*>& due = w->afterLayoutDue_;
+            due.clear();
             due.swap(w->afterLayout_);
             if (first && !due.empty()) hooked.push_back(w);
             for (Widget* x : due)
@@ -620,7 +623,8 @@ void Context::layoutWindows() {
     }
     if (animating) requestRedraw();
     animator_.core().runStyleTriggers();  // what those style updates queued
-    std::vector<Window*> again;
+    std::vector<Window*>& again = layoutAgain_;
+    again.clear();
     for (Window* w : windowPtrs_)
         if (runsAgain(w)) again.push_back(w);
     if (!again.empty()) round(again, false);

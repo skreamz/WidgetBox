@@ -684,6 +684,34 @@ void TextEdit::Impl::setAll(std::vector<TextSelection> s, std::size_t prim, std:
     self.invalidatePaint();
 }
 
+void TextEdit::Impl::setOne(TextSelection s, std::uint8_t trail, bool keepRun) {
+    abandonComposition();
+    selQueue.clear();
+    sels.assign(1, s);
+    sticky.assign(1, kUnset);
+    trailing.assign(1, trail);
+    primary = 0;
+    normalize();
+    if (!keepRun) doc->breakUndoMerge();
+    restartBlink();
+    self.invalidatePaint();
+}
+
+void TextEdit::Impl::setAllFrom(std::span<const TextSelection> s, std::size_t prim,
+                                std::span<const std::uint8_t> trail) {
+    abandonComposition();
+    selQueue.clear();
+    sels.assign(s.begin(), s.end());
+    sticky.assign(sels.size(), kUnset);
+    trailing.assign(trail.begin(), trail.end());
+    trailing.resize(sels.size(), 0);
+    primary = prim;
+    normalize();
+    doc->breakUndoMerge();
+    restartBlink();
+    self.invalidatePaint();
+}
+
 const std::vector<TextSelection>& TextEdit::selections() const {
     impl_->flushSels();
     return impl_->sels;
@@ -726,7 +754,7 @@ std::string TextEdit::selectedText() const {
 
 TextEdit& TextEdit::selectAll() {
     impl_->hideTouch();
-    impl_->setAll({{{0, 0}, impl_->doc->endPosition()}}, 0);
+    impl_->setOne({{0, 0}, impl_->doc->endPosition()});
     return *this;
 }
 
@@ -741,9 +769,9 @@ TextSelection TextEdit::Impl::lineAt(std::size_t line) const {
     return {{line, 0}, {line, doc->lineLength(line)}};
 }
 
-std::vector<TextEdit::Impl::CopyRange> TextEdit::Impl::copyRanges() const {
-    std::vector<CopyRange> v;
-    v.reserve(sels.size());
+void TextEdit::Impl::copyRanges(std::vector<CopyRange>& out) const {
+    std::vector<CopyRange>& v = copyScratch;
+    v.clear();
     for (const TextSelection& s : sels) {
         if (!s.empty()) {
             v.push_back({s.range()});
@@ -754,10 +782,17 @@ std::vector<TextEdit::Impl::CopyRange> TextEdit::Impl::copyRanges() const {
         if (l + 1 < doc->lineCount()) v.push_back({{{l, 0}, {l + 1, 0}}, true});
         else v.push_back({{{l, 0}, {l, doc->lineLength(l)}}, true, true});
     }
-    std::stable_sort(v.begin(), v.end(), [](const CopyRange& a, const CopyRange& b) { return a.range.start < b.range.start; });
+    // A stable insertion sort by start (std::stable_sort takes a buffer): sels are sorted, so
+    // only a caret line's start moves back, past the selections on its own line.
+    for (std::size_t i = 1; i < v.size(); ++i) {
+        const CopyRange r = v[i];
+        std::size_t j = i;
+        for (; j > 0 && r.range.start < v[j - 1].range.start; --j) v[j] = v[j - 1];
+        v[j] = r;
+    }
     // Overlapping ranges (a caret line twice, a selection inside or across a caret's line) are
     // taken once.
-    std::vector<CopyRange> out;
+    out.clear();
     for (const CopyRange& r : v) {
         if (!out.empty() && (r.range.start < out.back().range.end || r.range == out.back().range)) {
             CopyRange& b = out.back();
@@ -773,12 +808,16 @@ std::vector<TextEdit::Impl::CopyRange> TextEdit::Impl::copyRanges() const {
         r.whole = r.caret && g.start.column == 0 &&
                   (r.lastLine ? g.end == doc->endPosition() : g.end.column == 0 && g.end.line > g.start.line);
     }
-    return out;
 }
 
-TextEdit::Impl::Copied TextEdit::Impl::collectCopy() const {
-    Copied out;
-    const std::vector<CopyRange> ranges = copyRanges();
+void TextEdit::Impl::collectCopy(Copied& out) const {
+    std::vector<CopyRange>& ranges = copyList;
+    copyRanges(ranges);
+    out.text.clear();
+    out.wholeLine.clear();
+    out.group.clear();
+    // The pieces' strings are reused in place (their capacity kept), the surplus dropped.
+    if (out.pieces.size() > ranges.size()) out.pieces.resize(ranges.size());
     std::size_t group = 0;
     for (std::size_t i = 0; i < ranges.size(); ++i) {
         const CopyRange& r = ranges[i];
@@ -787,21 +826,31 @@ TextEdit::Impl::Copied TextEdit::Impl::collectCopy() const {
             // Pieces are joined by '\n', except after a whole line (it ends with its break).
             if (!ranges[i - 1].whole) out.text += '\n';
         }
-        std::string piece = doc->text(r.range);
+        if (i == out.pieces.size()) out.pieces.emplace_back();
+        std::string& piece = out.pieces[i];
+        piece.clear();
+        // Line by line through a reused buffer (TextDocument::text(range) returns a new string).
+        const TextRange g = r.range;
+        for (std::size_t line = g.start.line; line <= g.end.line; ++line) {
+            if (line > g.start.line) piece += '\n';
+            if (line == g.end.line && g.end.column == 0 && line > g.start.line) break;
+            doc->lineText(line, copyLineBuf);
+            const std::size_t from = line == g.start.line ? std::min(g.start.column, copyLineBuf.size()) : 0;
+            const std::size_t to = line == g.end.line ? std::min(g.end.column, copyLineBuf.size()) : copyLineBuf.size();
+            if (to > from) piece.append(copyLineBuf, from, to - from);
+        }
         if (r.lastLine) piece += '\n';
         out.text += piece;
-        out.pieces.push_back(std::move(piece));
         out.wholeLine.push_back(r.whole ? 1 : 0);
         out.group.push_back(group);
     }
-    return out;
 }
 
 void TextEdit::copy() {
     impl_->flushSels();
     Context* c = context();
     if (!c || !c->platform()) return;
-    impl_->copied = impl_->collectCopy();
+    impl_->collectCopy(impl_->copied);
     c->platform()->setClipboardText(impl_->copied.text);
 }
 
@@ -983,7 +1032,8 @@ bool TextEdit::Impl::cut() {
     if (readOnly || !c || !c->platform()) return false;
     // What copy takes; a caret's last line goes with the line break before it.
     std::vector<TextReplace> per;
-    for (const CopyRange& r : copyRanges()) {
+    copyRanges(copyList);
+    for (const CopyRange& r : copyList) {
         TextRange g = r.range;
         if (r.lastLine && g.start.column == 0 && g.start.line > 0)
             g.start = {g.start.line - 1, doc->lineLength(g.start.line - 1)};
@@ -991,7 +1041,7 @@ bool TextEdit::Impl::cut() {
     }
     // An empty document has nothing to copy or remove.
     if (doc->length() == 0) return false;
-    copied = collectCopy();
+    collectCopy(copied);
     c->platform()->setClipboardText(copied.text);  // first: a throw removes nothing
     return edit(std::move(per), EditMerge::Never, true);
 }
@@ -1395,12 +1445,12 @@ void TextEdit::Impl::dragTo(TextPosition at, bool trail) {
         cur = at.line < o.start.line ? TextSelection{o.end, l.anchor} : TextSelection{o.start, std::max(l.caret, o.end)};
     }
     // The dragged selection beside the ones an Alt press kept; it is the primary.
-    std::vector<TextSelection> all = dragBase;
-    all.push_back(cur);
-    std::vector<std::uint8_t> trailAll = dragBaseTrailing;
-    trailAll.resize(dragBase.size(), 0);
-    trailAll.push_back(dragUnit == 0 && trail ? 1 : 0);
-    setAll(std::move(all), dragBase.size(), std::move(trailAll));
+    dragAll.assign(dragBase.begin(), dragBase.end());
+    dragAll.push_back(cur);
+    dragAllTrailing.assign(dragBaseTrailing.begin(), dragBaseTrailing.end());
+    dragAllTrailing.resize(dragBase.size(), 0);
+    dragAllTrailing.push_back(dragUnit == 0 && trail ? 1 : 0);
+    setAllFrom(dragAll, dragBase.size(), dragAllTrailing);
 }
 
 void TextEdit::Impl::dragAt(Vec2 w) {
@@ -1639,11 +1689,13 @@ void TextEdit::Impl::autoScrollStep() {
 bool TextEdit::handleEvent(const Event& e) {
     Impl& d = *impl_;
     d.flushSels();
-    const std::vector<TextSelection> before = d.sels;
+    const bool outer = d.eventDepth == 0;
+    // Compared only by an outer event (runEvent's scratch: nested events never touch it).
+    std::vector<TextSelection>& before = d.eventSelsBefore;
+    if (outer) before.assign(d.sels.begin(), d.sels.end());
     // The composition ended in the event before this one (only).
     d.imeJustEnded = std::exchange(d.imeEnded, false);
     const std::weak_ptr<int> token = d.alive;
-    const bool outer = d.eventDepth == 0;
     bool consumed = false;
     bool selectionMoved = false;
     try {
@@ -1849,7 +1901,7 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
             return true;
         }
         if (sels.size() < 2) return false;
-        setAll({sels[primary]}, 0, {trailing[primary]});
+        setOne(sels[primary], trailing[primary]);
         revealCaret();
         return true;
     case Key::Space:
@@ -1869,7 +1921,7 @@ void TextEdit::Impl::contextPressAt(Vec2 pos) {
             return !x.empty() && r.start <= at && at <= r.end;
         });
         if (!inside) {
-            setAll({{at, at}}, 0);
+            setOne({at, at});
             reveal.reset();
         }
     }
@@ -2076,7 +2128,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
                     foldsInput = true;
                 } else {
                     const TextPosition at = positionAt(p.pos);
-                    setAll({{at, at}}, 0);
+                    setOne({at, at});
                     showCaretHandle();
                 }
             }
@@ -2197,7 +2249,7 @@ void TextEdit::Impl::handleDragTo(bool caretEnd, Vec2 local, bool caretOnly) {
         const TextSelection s = sels[primary];
         if (caretOnly || s.empty()) {
             if (sels.size() == 1 && s.empty() && s.caret == to && trailing[0] == (trail ? 1 : 0)) return;
-            setAll({{to, to}}, 0, {static_cast<std::uint8_t>(trail ? 1 : 0)});
+            setOne({to, to}, static_cast<std::uint8_t>(trail ? 1 : 0));
         } else {
             // The ends never cross: the moving end keeps at least one stop from the other.
             const TextPosition other = caretEnd ? s.anchor : s.caret;
@@ -2205,7 +2257,7 @@ void TextEdit::Impl::handleDragTo(bool caretEnd, Vec2 local, bool caretOnly) {
             if (other < end) to = std::max(to, stepRight(other));
             else to = std::min(to, stepLeft(other));
             if (to == end && sels.size() == 1) return;
-            setAll({caretEnd ? TextSelection{other, to} : TextSelection{to, s.caret}}, 0);
+            setOne(caretEnd ? TextSelection{other, to} : TextSelection{to, s.caret});
         }
         reveal.reset();
         self.requestAfterLayout();  // the handles follow
@@ -2239,7 +2291,7 @@ void TextEdit::Impl::TouchHost::runAction(detail::EditAction a) {
     case detail::EditAction::Copy: d.runEvent(true, [this] { d.self.copy(); }); break;
     case detail::EditAction::Paste: d.runEvent(true, [this] { d.paste(); }); break;
     case detail::EditAction::SelectAll:
-        d.runEvent(true, [this] { d.setAll({{{0, 0}, d.doc->endPosition()}}, 0); });
+        d.runEvent(true, [this] { d.setOne({{0, 0}, d.doc->endPosition()}); });
         break;
     }
 }
@@ -2251,7 +2303,7 @@ void TextEdit::Impl::holdDragAt(Vec2 local) {
         bool trail = false;
         const TextPosition at = positionAt(local, &trail);
         if (sels.size() != 1 || !sels[0].empty() || sels[0].caret != at) {
-            setAll({{at, at}}, 0, {static_cast<std::uint8_t>(trail ? 1 : 0)});
+            setOne({at, at}, static_cast<std::uint8_t>(trail ? 1 : 0));
             reveal.reset();
         }
         return;
@@ -2366,8 +2418,8 @@ void TextEdit::touchHeld(const PointerEvent& e) {
         if (const std::optional<TextPosition> cl = d.clusterAt(e.pos))
             if (detail::charClass(d.codePointAt(cl->line, cl->column)) != 0) word = d.wordAt(*cl);
     d.runEvent(true, [&] {
-        if (word) d.setAll({*word}, 0);
-        else d.setAll({{at, at}}, 0, {static_cast<std::uint8_t>(trail ? 1 : 0)});
+        if (word) d.setOne(*word);
+        else d.setOne({at, at}, static_cast<std::uint8_t>(trail ? 1 : 0));
         d.reveal.reset();
     });
     // A selectionChanged handler may have moved focus, or removed or moved this.

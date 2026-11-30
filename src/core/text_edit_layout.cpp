@@ -1390,12 +1390,14 @@ void TextEdit::Impl::paint(Painter& p) {
         return n > 0 && top < last && top + n > first;
     };
     // The current line: the row of each caret with an empty selection.
-    std::vector<std::size_t> current;
+    std::vector<std::size_t>& current = paintCurrent;
+    current.clear();
     if (isFocused && detail::boxShows(curSt))
         for (std::size_t i = selLo; i < selHi; ++i)
             if (sels[i].empty() && caretLineShown(i)) current.push_back(caretRow(i));
-    std::vector<Rect> rects;
-    std::vector<Color> glyphColors;
+    std::vector<Rect>& rects = paintRects;
+    std::vector<Color>& glyphColors = paintGlyphColors;
+    rects.clear();
     // The columns [from, to) (as shown) of a row as rects, per segment from its stops.
     auto spanRects = [&](const LineLayout& L, std::size_t lo, std::size_t hi, std::size_t from, std::size_t to,
                          float y) {
