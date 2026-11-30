@@ -37,14 +37,20 @@ struct TouchSelectionHost {
     virtual void runAction(EditAction a) = 0;  // as input: signals follow
     virtual bool openMoreMenu(Vec2 windowPoint) = 0;  // false: no context menu applies
     virtual bool moreApplies() = 0;
+    // A handle drag ended: by its Up or Cancel, by the handle losing its finger (hidden, a modal,
+    // a window move; told after the next layout), or by hideAll() or the controller's destruction
+    // while it was held. Once per drag. Stop any auto-scroll the drag started.
+    virtual void handleDragEnded() = 0;
 };
 
 class TouchSelection;
 
 // One selection end's handle (or the caret handle): a knob drawn in the "SelectionHandle"
-// style's background (radius = the knob radius), over a hit area of
-// TouchSelection::kHandleHitRadius around the knob's centre (its bounds). A non-dismissible
-// popup that never takes focus. Dragged by one finger at a time.
+// style's background (radius = the knob radius). Its bounds, the hit area, are the square of
+// half-side TouchSelection::kHandleHitRadius (or the radius, when larger) around the knob's
+// centre, not a circle; the Lollipop stem is painted (inkBounds) but never hit. A
+// non-dismissible popup that never takes focus. Dragged by one touch finger at a time; a mouse
+// or pen press on it hides the whole touch selection.
 class SelectionHandle final : public Popup {
 public:
     enum class Kind : std::uint8_t { Start, End, Caret };
@@ -68,6 +74,7 @@ private:
     bool handleEvent(const Event& e) override;
     bool focusOnPress() const override { return false; }
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    void afterLayout() override;  // a drop's owed end (dropOwed_)
     // The controller's placement: the hit box's size, the knob's centre and the stem (Lollipop)
     // relative to the bounds' top-left.
     void setShape(Kind k, SelectionHandles look, Size size, Vec2 centre, Rect stem);
@@ -83,6 +90,7 @@ private:
     // and whether it has moved past the touch slop.
     bool dragging_ = false;
     bool moved_ = false;
+    bool dropOwed_ = false;  // the finger was dropped: the drag's end is told after layout
     PointerType dragType_ = PointerType::Touch;
     std::uint64_t dragId_ = 0;
     Vec2 grab_{};
@@ -91,7 +99,8 @@ private:
 
 // The edit bar: a row of actions (Cut, Copy, Paste, Select All, More: those that apply), each a
 // "item" part, divided by "separator" parts. A non-dismissible popup that never takes focus: a
-// tap on an item runs it with focus left on the text widget.
+// tap on an item runs it with focus left on the text widget. A mouse or pen press on it hides
+// the whole touch selection.
 class EditBar final : public Popup {
 public:
     enum class Item : std::uint8_t { Cut, Copy, Paste, SelectAll, More };
@@ -153,6 +162,9 @@ public:
     void setDragging(bool on);  // hides the bar while true, shows it after when a selection is shown
     void relayout();            // from the host's afterLayout: re-place or hide (out of the text box)
     void windowChanged();       // the host moved to another window: recreate the overlay widgets there
+    // barShown(): the bar's popup is open now. handlesShown() and caretHandleShown() report the
+    // mode asked for (showSelection, showCaretHandle until its timer), even while a handle is
+    // hidden because its end is outside the text box.
     bool barShown() const;
     bool handlesShown() const;
     bool caretHandleShown() const;
@@ -187,7 +199,14 @@ private:
     void handlePressed(SelectionHandle& h);
     void handleDragged(SelectionHandle& h, Vec2 windowPoint);
     void handleReleased(SelectionHandle& h, bool tap);
-    void handleDropped();  // a held handle lost its finger (hidden): no user code
+    // A held handle lost its finger (hidden): no user code; the rest waits for dropFinished.
+    void handleDropped(SelectionHandle& h);
+    void dropFinished(SelectionHandle& h);  // from the handle's afterLayout
+    // Ends h's drag at once (hideAll, a forced close, destruction): the host is told.
+    void cancelDrag(SelectionHandle& h);
+    // The release tail shared by an Up and a drop: the host is told, the caret timer re-armed.
+    void dragEnded(SelectionHandle& h, bool tap);
+    void mousePressed();  // a mouse or pen Down on a handle or the bar
     void barItemTapped(EditBar::Item item);
 
     TouchSelectionHost& host_;

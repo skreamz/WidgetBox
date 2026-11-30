@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <utility>
 #include <variant>
 
 #include "layout_detail.hpp"
@@ -72,7 +73,12 @@ Rect SelectionHandle::knobRect() const {
     return {c.x - r, c.y - r, 2 * r, 2 * r};
 }
 
-Rect SelectionHandle::inkBounds() const { return unite(bounds(), knobRect()); }
+Rect SelectionHandle::inkBounds() const {
+    Rect ink = unite(bounds(), knobRect());
+    if (look_ == SelectionHandles::Lollipop)
+        ink = unite(ink, {bounds().x + stem_.x, bounds().y + stem_.y, stem_.w, stem_.h});
+    return ink;
+}
 
 Size SelectionHandle::measure(Size) { return size_; }
 
@@ -121,6 +127,11 @@ bool SelectionHandle::handleEvent(const Event& e) {
     if (!pe || !owner_) return false;
     const bool mine = dragging_ && pe->pointerId == dragId_ && pe->type == dragType_;
     if (pe->action == PointerAction::Down) {
+        // A mouse or pen press ends the touch selection (D3); handles are touch-only.
+        if (pe->type != PointerType::Touch) {
+            if (!dragging_) owner_->mousePressed();
+            return true;
+        }
         if (dragging_ || pe->button != 0) return true;  // one finger per handle
         dragging_ = true;
         moved_ = false;
@@ -155,7 +166,17 @@ bool SelectionHandle::handleEvent(const Event& e) {
 void SelectionHandle::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (!dragging_ || type != dragType_ || pointerId != dragId_) return;
     dragging_ = false;
-    if (owner_) owner_->handleDropped();
+    if (!owner_) return;
+    owner_->handleDropped(*this);
+    // No user code here: the drag's end is told after the next layout.
+    dropOwed_ = true;
+    requestAfterLayout();
+}
+
+void SelectionHandle::afterLayout() {
+    Popup::afterLayout();
+    if (!std::exchange(dropOwed_, false) || !owner_) return;
+    owner_->dropFinished(*this);
 }
 
 // ---- EditBar ------------------------------------------------------------------------------------
@@ -250,6 +271,10 @@ bool EditBar::handleEvent(const Event& e) {
         invalidatePaint();
     };
     if (pe->action == PointerAction::Down) {
+        if (pe->type != PointerType::Touch) {
+            if (!pressing_) owner_->mousePressed();  // D3: a mouse or pen press ends it
+            return true;
+        }
         if (pressing_ || pe->button != 0) return true;
         pressing_ = true;
         pressId_ = pe->pointerId;
@@ -292,6 +317,11 @@ TouchSelection::TouchSelection(TouchSelectionHost& host) : host_(host) {}
 
 TouchSelection::~TouchSelection() {
     cancelCaretTimer();
+    for (SelectionHandle* h : handles_)
+        if (h) {
+            if (h->dragging()) cancelDrag(*h);
+            h->dropOwed_ = false;  // its owner is going: nothing is told after layout
+        }
     for (int slot = 0; slot < 3; ++slot) {
         gone_[static_cast<std::size_t>(slot)].disconnect();
         Popup* w = slot < 2 ? static_cast<Popup*>(handles_[static_cast<std::size_t>(slot)]) : bar_;
@@ -346,7 +376,14 @@ void TouchSelection::openOrMove(Popup& p, Rect r) {
 }
 
 void TouchSelection::placeHandle(SelectionHandle& h, SelectionHandle::Kind k, Rect end, bool show) {
-    if (!show || !inTextBox(end)) {
+    // A held handle stays while its end is outside the text box (auto-scroll catches up), held
+    // at the box's edge; it hides after its release if the end is still outside.
+    if (show && h.dragging() && !inTextBox(end)) {
+        const Rect tb = host_.visibleTextBox();
+        end.x = std::clamp(end.x, tb.x, std::max(tb.x, tb.x + tb.w));
+        end.y = std::clamp(end.y, tb.y - end.h * 0.5f, std::max(tb.y, tb.y + tb.h) - end.h * 0.5f);
+    } else if (!show || !inTextBox(end)) {
+        if (h.dragging()) cancelDrag(h);
         if (h.isOpen()) h.close();
         return;
     }
@@ -369,8 +406,8 @@ void TouchSelection::placeHandle(SelectionHandle& h, SelectionHandle::Kind k, Re
         stem = {end.x - 1, end.y, 2, end.h};
         centre = k == SelectionHandle::Kind::Start ? Vec2{end.x, end.y - r} : Vec2{end.x, bottom + r};
     }
+    // The hit area is the knob's square only: the stem over the row is painted, never hit.
     Rect box{centre.x - hit, centre.y - hit, 2 * hit, 2 * hit};
-    if (look == SelectionHandles::Lollipop) box = unite(box, stem);
     box = clampInto(box, win->contentRect());
     const Vec2 origin{box.x, box.y};
     h.setShape(k, look, {box.w, box.h}, centre - origin, {stem.x - origin.x, stem.y - origin.y, stem.w, stem.h});
@@ -486,6 +523,8 @@ void TouchSelection::showBarOnly() {
 }
 
 void TouchSelection::hideAll() {
+    for (SelectionHandle* h : handles_)
+        if (h && h->dragging()) cancelDrag(*h);
     cancelCaretTimer();
     mode_ = Mode::Off;
     barWanted_ = false;
@@ -514,6 +553,9 @@ void TouchSelection::relayout() {
 }
 
 void TouchSelection::windowChanged() {
+    // A drop the move caused is told now (user code may run here), not in the old window.
+    for (SelectionHandle* h : handles_)
+        if (h && std::exchange(h->dropOwed_, false)) dropFinished(*h);
     hideAll();
     Window* win = host_.hostWidget().window();
     for (int slot = 0; slot < 3; ++slot) {
@@ -577,18 +619,39 @@ void TouchSelection::handleDragged(SelectionHandle& h, Vec2 windowPoint) {
 
 void TouchSelection::handleReleased(SelectionHandle& h, bool tap) {
     if (handleDrags_ > 0) --handleDrags_;
+    dragEnded(h, tap);
+}
+
+void TouchSelection::handleDropped(SelectionHandle&) {
+    if (handleDrags_ > 0) --handleDrags_;
+}
+
+void TouchSelection::dropFinished(SelectionHandle& h) { dragEnded(h, false); }
+
+void TouchSelection::cancelDrag(SelectionHandle& h) {
+    h.dragging_ = false;
+    if (handleDrags_ > 0) --handleDrags_;
+    host_.handleDragEnded();
+}
+
+void TouchSelection::dragEnded(SelectionHandle& h, bool tap) {
+    Widget& w = host_.hostWidget();
+    Context* c = w.context();
+    std::optional<Context::DispatchGuard> guard;  // the host's handlers may remove it: that waits
+    if (c) guard.emplace(*c);
+    host_.handleDragEnded();
     if (h.kind() == SelectionHandle::Kind::Caret && mode_ == Mode::Caret) {
         // A tap on the caret handle toggles its bar (Paste, Select All).
         barWanted_ = tap ? !barBeforeGrab_ : false;
         armCaretTimer();
     }
     if (barWanted_) fillBar();
-    placeBar();
+    // Re-placed: a handle released with its end outside the text box hides now.
+    if (mode_ == Mode::Off) placeBar();
+    else place();
 }
 
-void TouchSelection::handleDropped() {
-    if (handleDrags_ > 0) --handleDrags_;
-}
+void TouchSelection::mousePressed() { hideAll(); }
 
 void TouchSelection::barItemTapped(EditBar::Item item) {
     Widget& w = host_.hostWidget();

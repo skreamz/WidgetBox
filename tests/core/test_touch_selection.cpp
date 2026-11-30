@@ -73,6 +73,8 @@ struct Host : wb::Canvas, wb::detail::TouchSelectionHost {
         return true;
     }
     bool moreApplies() override { return more; }
+    int dragEnds = 0;
+    void handleDragEnded() override { ++dragEnds; }
 
 protected:
     void windowChanged(wb::Window* old) override {
@@ -116,6 +118,10 @@ struct Fix {
     void down(wb::Vec2 p, std::uint64_t id = 1) { touch(ctx, win, A::Down, p, id); }
     void move(wb::Vec2 p, std::uint64_t id = 1) { touch(ctx, win, A::Move, p, id); }
     void up(wb::Vec2 p, std::uint64_t id = 1) { touch(ctx, win, A::Up, p, id); }
+    void mouse(A a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0});
+        ctx.update(0);
+    }
     void tap(wb::Vec2 p) {
         down(p);
         up(p);
@@ -508,4 +514,112 @@ TEST_CASE("the overlay widgets are styled by the theme") {
     f.show();
     CHECK(hasColor(f.ctx.paintWindow(f.win), red));
     CHECK(hasColor(f.ctx.paintWindow(f.win), blue));
+}
+
+TEST_CASE("a dragged handle whose end leaves the text box keeps its drag and hides after the Up") {
+    Fix f;
+    f.show();
+    SelectionHandle& end = f.handle(true);
+    const wb::Vec2 c = knobCentre(end);
+    f.down(c);
+    f.move(c + wb::Vec2{10, 0});
+    REQUIRE(f.host.drags.size() == 1);
+    // The end ran past the box's right edge before auto-scroll caught up.
+    f.host.box = {0, 0, 140, 300};
+    f.host.sel.relayout();
+    f.ctx.update(0);
+    CHECK(end.visible());
+    CHECK(end.dragging());
+    CHECK(end.knobRect().x <= doctest::Approx(140));
+    f.move(c + wb::Vec2{20, 0});
+    CHECK(f.host.drags.size() == 2);
+    CHECK(f.host.dragEnds == 0);
+    f.up(c + wb::Vec2{20, 0});
+    CHECK(f.host.dragEnds == 1);
+    CHECK_FALSE(end.dragging());
+    CHECK_FALSE(end.visible());
+    CHECK(f.handle(false).visible());
+    CHECK(f.host.sel.barShown());
+}
+
+TEST_CASE("the host is told once when a handle drag ends") {
+    Fix f;
+    f.show();
+    const wb::Vec2 c = knobCentre(f.handle(true));
+    f.down(c);
+    f.move(c + wb::Vec2{10, 0});
+    f.up(c + wb::Vec2{10, 0});
+    CHECK(f.host.dragEnds == 1);
+    // hideAll while a handle is held: told at once, and the later Up tells nothing more.
+    f.show();
+    const wb::Vec2 s = knobCentre(f.handle(false));
+    f.down(s);
+    f.host.sel.hideAll();
+    CHECK(f.host.dragEnds == 2);
+    CHECK_FALSE(f.handle(false).dragging());
+    f.up(s);
+    f.ctx.update(0);
+    CHECK(f.host.dragEnds == 2);
+    // A Cancel ends it too.
+    f.show();
+    f.down(s);
+    touch(f.ctx, f.win, A::Cancel, s);
+    CHECK(f.host.dragEnds == 3);
+}
+
+TEST_CASE("a caret handle that loses its finger re-arms its timer and tells the host") {
+    Fix f;
+    f.host.anchorStop = f.host.caretStop;
+    f.host.sel.showCaretHandle();
+    f.ctx.update(0);
+    SelectionHandle& h = f.handle(true);
+    const wb::Vec2 c = knobCentre(h);
+    f.down(c);
+    f.move(c + wb::Vec2{20, 0});
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    // A modal pushed over everything drops the finger's capture (no Cancel).
+    auto& modal = f.win.root().add<wb::Canvas>();
+    f.win.pushModal(modal);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK_FALSE(h.dragging());
+    CHECK(f.host.dragEnds == 1);
+    CHECK(f.host.sel.caretHandleShown());
+    CHECK(f.ctx.timeUntilNextTimer().has_value());
+    f.ctx.update(4.01);
+    CHECK_FALSE(f.host.sel.caretHandleShown());
+    f.win.popModal(modal);
+}
+
+TEST_CASE("a mouse press on a handle or the bar hides the touch selection") {
+    Fix f;
+    f.show();
+    const wb::Vec2 c = knobCentre(f.handle(true));
+    f.mouse(A::Down, c);
+    CHECK_FALSE(f.host.sel.handlesShown());
+    CHECK_FALSE(f.host.sel.barShown());
+    CHECK_FALSE(f.handle(true).visible());
+    f.mouse(A::Move, c + wb::Vec2{20, 0});
+    f.mouse(A::Up, c + wb::Vec2{20, 0});
+    CHECK(f.host.drags.empty());
+    CHECK(f.host.dragEnds == 0);
+    f.show();
+    f.mouse(A::Down, f.bar().itemRect(1).center());
+    f.mouse(A::Up, f.bar().itemRect(1).center());
+    CHECK(f.host.actions.empty());
+    CHECK_FALSE(f.host.sel.barShown());
+    CHECK_FALSE(f.host.sel.handlesShown());
+}
+
+TEST_CASE("a lollipop handle's hit area is its knob's square") {
+    Fix f;
+    wb::GestureSettings g = f.ctx.gestureSettings();
+    g.selectionHandles = wb::SelectionHandles::Lollipop;
+    f.ctx.setGestureSettings(g);
+    f.show();
+    const SelectionHandle& e = f.handle(true);
+    CHECK(e.bounds().h == doctest::Approx(2 * TouchSelection::kHandleHitRadius));
+    CHECK(e.bounds().center().y == doctest::Approx(knobCentre(e).y));
+    // The stem over the row is still painted.
+    CHECK(e.inkBounds().y <= doctest::Approx(100));
 }
