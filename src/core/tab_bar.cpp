@@ -831,4 +831,9 @@ void TabBar::paint(Painter& p) {
     if (lw > 0 && s.border.a > 0) p.fillRect({b.x, b.y + b.h - lw, b.w, lw}, s.border);
 }
 
+bool TabBar::touchDragPending(PointerType type, std::uint64_t id) const {
+    return press_ && press_->type == PointerType::Touch && press_->type == type && press_->id == id &&
+           press_->button == 0 && !press_->onClose && !press_->decided && (dragOut_ || movable_);
+}
+
 }  // namespace wb

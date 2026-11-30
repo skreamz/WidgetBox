@@ -369,7 +369,9 @@ public:
     // A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's
     // nearest ancestor-or-self whose context menu (contextMenuFor: a widget may pass a target or a
     // point on, or open nothing) is in the same window shows it with its
-    // top-left at the pointer (Menu::showAt, the hit widget as target). The Menu key or
+    // top-left at the pointer (Menu::showAt, the hit widget as target). A touch held
+    // GestureSettings::longPressSeconds within touchSlop opens it the same way, at the finger
+    // (lifting that finger activates no item; see docs/guides/gestures.md). The Menu key or
     // Shift+F10, when the focused widget and its ancestors decline it, shows the focused widget's
     // nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings; with
     // nothing focused those keys open nothing. A right press while another button of the same
@@ -833,6 +835,23 @@ protected:
     virtual std::optional<Menu*> contextMenuFor(Widget& /*target*/, std::optional<Vec2> /*point*/) {
         return contextMenu_ ? std::optional<Menu*>(contextMenu_) : std::nullopt;
     }
+    // The touch hold (docs/guides/gestures.md). Whether a touch held still at
+    // `point` (this widget's frame) should be given to this widget at the deadline (touchHeld)
+    // instead of opening a context menu. Asked at a touch Down, target first, then each
+    // ancestor, and again at the deadline; it runs no user code and has no side effect.
+    // Default false.
+    virtual bool acceptsTouchHold(Vec2 /*point*/) const { return false; }
+    // Called at the hold's deadline on the innermost widget whose acceptsTouchHold was true,
+    // after the window gave it the finger's capture. `e` is the finger's last event (its Down or
+    // last Move) mapped to this widget's frame, with `action` as received. handleEvent then gets
+    // the finger's later Moves, its Up or its Cancel. Runs inside a dispatch scope. Default:
+    // nothing.
+    virtual void touchHeld(const PointerEvent& /*e*/) {}
+    // On a touch hold that opens a context menu: called on every widget from the hit target up
+    // to the menu's owner, innermost first, before the menu opens, with the finger's point in
+    // this widget's frame. Do here what a secondary press does in handleEvent (ItemView selects
+    // the pressed row, TextEdit puts its caret). User code may run. Default: nothing.
+    virtual void touchContextPress(Vec2 /*point*/) {}
 
 private:
     friend class Window;

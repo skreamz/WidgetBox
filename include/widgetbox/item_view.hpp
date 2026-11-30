@@ -409,6 +409,10 @@ public:
 protected:
     explicit ItemView(std::string_view itemType);
 
+    // A touch hold opening the context menu: the row under the point is selected as a secondary
+    // press selects it (focus first).
+    void touchContextPress(Vec2 point) override;
+
     // True when a model insert or remove at view index i shifts the keys at and after i (lists,
     // grids, an unsorted table): itemsInserted and itemsRemoved shift the selection's keys and
     // the recorded current, anchor and press keys with the rows. False (default): keys are
@@ -614,6 +618,10 @@ private:
     // Mouse, pen and touch selection on `index` (the selecting event).
     void pointerSelect(std::size_t index, const PointerEvent& e);
     bool handleItemPointer(const Event& e, const PointerEvent& p);
+    // A context press on row `index` (a secondary press's Down, a touch hold's
+    // touchContextPress): an unselected row becomes the selection, a selected one keeps it; the
+    // row becomes current and the anchor.
+    void contextSelect(std::size_t index);
     bool handleKeyDown(const KeyEvent& k);
     bool typeAhead(char c);
     bool primaryHeld(const Modifiers& m) const;

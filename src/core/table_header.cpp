@@ -436,4 +436,9 @@ void TableHeader::paint(Painter& p) {
     if (lw > 0 && s.border.a > 0) p.fillRect({b.x, b.y + b.h - lw, b.w, lw}, s.border);
 }
 
+bool TableHeader::touchDragPending(PointerType type, std::uint64_t id) const {
+    return press_ && press_->type == PointerType::Touch && press_->type == type && press_->id == id &&
+           !press_->dragging && !press_->swiped;
+}
+
 }  // namespace wb

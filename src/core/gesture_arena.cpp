@@ -11,6 +11,8 @@
 #include "tree_detail.hpp"
 #include "widgetbox/item_view.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/tab_bar.hpp"
+#include "widgetbox/table_view.hpp"
 
 namespace wb::detail {
 
@@ -66,6 +68,31 @@ GestureArena::Track* GestureArena::find(PointerType pt, std::uint64_t pid) {
 bool GestureArena::tracks(PointerType pt, std::uint64_t pid) const {
     return std::any_of(tracks_.begin(), tracks_.end(),
                        [&](const Track& t) { return t.type == pt && t.id == pid; });
+}
+
+bool GestureArena::longPressTracks(PointerType pt, std::uint64_t pid) const {
+    return std::any_of(members_.begin(), members_.end(), [&](const GestureRecognizer* r) {
+        return r && live(r->state_) && r->indexOf(pt, pid) >= 0 && dynamic_cast<const LongPressRecognizer*>(r);
+    });
+}
+
+bool GestureArena::dragPressPending(Window& w, PointerType pt, std::uint64_t pid) {
+    if (w.ctx_->dragPressSource(w, pt, pid)) return true;
+    const auto cap = w.findCapture({pt, pid});
+    if (cap == w.captures_.end()) return false;
+    // The built-in touch long-press drags: an item view's row drag, a tab bar's reorder or drag
+    // out, a table header's column drag.
+    for (const Widget* x = cap->widget; x; x = x->parent()) {
+        if (const auto* v = dynamic_cast<const ItemView*>(x); v && v->rowDragPending(pt, pid)) return true;
+        if (const auto* b = dynamic_cast<const TabBar*>(x); b && b->touchDragPending(pt, pid)) return true;
+        if (const auto* h = dynamic_cast<const TableHeader*>(x); h && h->touchDragPending(pt, pid)) return true;
+    }
+    return false;
+}
+
+void GestureArena::forgetInScrollAreas(Widget& w, PointerType pt, std::uint64_t pid) {
+    for (Widget* x = &w; x; x = x->parent())
+        if (auto* area = dynamic_cast<ScrollArea*>(x)) area->forgetTouch(pt, pid);
 }
 
 void GestureArena::eraseTrack(PointerType pt, std::uint64_t pid) {

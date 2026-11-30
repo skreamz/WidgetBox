@@ -1247,6 +1247,28 @@ bool ItemView::handleEvent(const Event& e) {
     return ScrollArea::handleEvent(e);
 }
 
+void ItemView::contextSelect(std::size_t index) {
+    lastPress_.reset();
+    // A context press: an unselected row becomes the selection, a selected one keeps it.
+    const bool changed = mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index));
+    if (changed) selectOnly(index);
+    cur_ = anchor_ = index;
+    announce(changed);
+}
+
+void ItemView::touchContextPress(Vec2 point) {
+    // As a secondary press on a row: focus (user code), then the row's context selection.
+    const std::optional<std::size_t> hit = indexAt(point);
+    if (!hit || claimsPointerAt(point, PointerType::Touch)) return;
+    Window* const win = window();
+    const std::uint64_t gen = gen_;
+    if (!hasFocus() && focusOnPress()) {
+        focus();
+        if (gone(win) || gen != gen_) return;
+    }
+    if (*hit < count_) contextSelect(*hit);
+}
+
 bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
     const bool touch = p.type == PointerType::Touch;
     Window* const win = window();
@@ -1287,12 +1309,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         const std::size_t index = *hit;
         if (index >= count_) return true;
         if (p.button == 2) {
-            lastPress_.reset();
-            // A context click: an unselected row becomes the selection, a selected one keeps it.
-            const bool changed = mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index));
-            if (changed) selectOnly(index);
-            cur_ = anchor_ = index;
-            announce(changed);
+            contextSelect(index);
             return true;  // the window opens the context menu after the Down
         }
         const int clicks = countPress(index, p.clicks);

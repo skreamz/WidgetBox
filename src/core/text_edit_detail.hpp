@@ -1043,6 +1043,10 @@ struct TextEdit::Impl {
     // Builds the menu in the window's overlay when there is none, installing it as the context
     // menu unless the host set another. No-op outside a window and while the own menu is off.
     void ensureMenu();
+    // A secondary press on the text at pos (its own frame): outside every non-empty selection,
+    // one caret goes there; then the menu is built (ensureMenu). Also a touch hold's
+    // touchContextPress.
+    void contextPressAt(Vec2 pos);
     // aboutToOpen: refills the menu and emits contextMenuOpening (only while it is the TextEdit's
     // context menu, and only for the TextEdit itself as the target; otherwise it is left empty).
     void menuOpening(Widget& target);

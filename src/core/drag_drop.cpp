@@ -412,6 +412,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     if (cap == w.captures_.end() || !cap->widget) return false;
     DispatchGuard guard(*this);
     dragPress_.reset();
+    if (e.type == PointerType::Touch) w.disarmTouchHold(e.pointerId);  // the drag claims the finger
     auto s = std::make_shared<DragSession>();
     s->origin = s->current = &w;
     s->type = e.type;

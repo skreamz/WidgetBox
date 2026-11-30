@@ -1825,6 +1825,32 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
     }
 }
 
+void TextEdit::Impl::contextPressAt(Vec2 pos) {
+    syncKey();
+    if (rows.totalRows() > 0 && !layouts.empty()) {
+        const TextPosition at = positionAt(pos);
+        const bool inside = std::any_of(sels.begin(), sels.end(), [&](const TextSelection& x) {
+            const TextRange r = x.range();
+            return !x.empty() && r.start <= at && at <= r.end;
+        });
+        if (!inside) {
+            setAll({{at, at}}, 0);
+            reveal.reset();
+        }
+    }
+    ensureMenu();
+}
+
+void TextEdit::touchContextPress(Vec2 point) {
+    Impl& d = *impl_;
+    // The scrollbars and the gutter open no menu of the text (contextMenuFor).
+    if (ScrollArea::claimsPointerAt(point, PointerType::Touch) || d.gutterBox().contains(point)) return;
+    Context* c = context();
+    if (!c) return;
+    Context::DispatchGuard guard(*c);  // selectionChanged handlers may remove this TextEdit
+    d.runEvent(true, [&] { d.contextPressAt(point); });
+}
+
 bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     const bool touch = p.type == PointerType::Touch;
     const bool sameDrag = dragging && dragType == p.type && dragId == p.pointerId;
@@ -1870,19 +1896,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         // A secondary press on the text outside every non-empty selection puts one caret there
         // first; the window then opens the context menu (built now when no layout has yet).
         if (p.button == 2 && !self.ScrollArea::claimsPointerAt(p.pos, p.type)) {
-            syncKey();
-            if (rows.totalRows() > 0 && !layouts.empty()) {
-                const TextPosition at = positionAt(p.pos);
-                const bool inside = std::any_of(sels.begin(), sels.end(), [&](const TextSelection& x) {
-                    const TextRange r = x.range();
-                    return !x.empty() && r.start <= at && at <= r.end;
-                });
-                if (!inside) {
-                    setAll({{at, at}}, 0);
-                    reveal.reset();
-                }
-            }
-            ensureMenu();
+            contextPressAt(p.pos);
             return true;
         }
         // A column selection: Alt+Shift with the primary button, or the middle button.

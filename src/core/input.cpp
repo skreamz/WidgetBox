@@ -415,6 +415,8 @@ bool Window::moveCapture(Widget& to, const PointerEvent& e) {
     auto cap = findCapture(key);
     if (cap == captures_.end() || !cap->widget) return false;
     Context::DispatchGuard guard(*ctx_);  // the Cancel handler is user code
+    // Any capture move claims the pointer: its touch hold goes (D2).
+    if (key.type == PointerType::Touch) disarmTouchHold(key.id);
     Widget* old = std::exchange(cap->widget, &to);
     cap->primary = false;  // the gesture is no longer a click
     if (old != &to) refreshPressed(*old);
@@ -493,8 +495,9 @@ void Window::dropCapturesIn(Widget& w, bool silent) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
-    // Its recognisers stop silently (no user code).
+    // Its recognisers stop silently (no user code), and so do the touch holds inside it.
     if (gestureArena_) gestureArena_->dropIn(w, silent);
+    disarmTouchHoldsIn(w);
     // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
     // A tooltip source going away hides the tooltip and cancels its timer.
     if (silent && within(tooltip_, w)) tooltip_ = nullptr;
@@ -624,6 +627,149 @@ bool Window::openContextMenu(Widget& target, std::optional<Vec2> point, bool fro
     return false;
 }
 
+// ---- the touch hold (Layer 4b D2) ---------------------------------------------------------------
+
+void Window::disarmTouchHold(std::uint64_t id) {
+    for (auto it = touchHolds_.begin(); it != touchHolds_.end(); ++it) {
+        if (it->id != id) continue;
+        ctx_->cancelTimer(it->timer);
+        touchHolds_.erase(it);
+        return;
+    }
+}
+
+void Window::disarmTouchHolds() {
+    for (const TouchHold& h : touchHolds_) ctx_->cancelTimer(h.timer);
+    touchHolds_.clear();
+}
+
+void Window::disarmTouchHoldsIn(const Widget& w) {
+    std::erase_if(touchHolds_, [&](const TouchHold& h) {
+        if (!within(h.target, w) && !within(h.handler, w)) return false;
+        ctx_->cancelTimer(h.timer);
+        return true;
+    });
+}
+
+void Window::disarmTouchHoldsOutsideModal() {
+    if (modals_.empty()) return;
+    std::erase_if(touchHolds_, [&](const TouchHold& h) {
+        if (inModalRegion(*h.target, true) && (!h.handler || inModalRegion(*h.handler, true))) return false;
+        ctx_->cancelTimer(h.timer);
+        return true;
+    });
+}
+
+Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu) {
+    menu = nullptr;
+    if (target.window_ != this || ctx_->removalPending(target)) return nullptr;
+    for (Widget* w = &target; w; w = w->parent_) {
+        if (!modals_.empty() && !inModalRegion(*w)) break;  // as openContextMenu
+        const std::optional<Vec2> local = w->mapFromWindow(point);
+        if (!local) continue;
+        if (handlers && w->acceptsTouchHold(*local)) return w;
+        const std::optional<Menu*> pick = w->contextMenuFor(target, local);
+        if (!pick) continue;
+        Menu* m = *pick;
+        if (!m) return nullptr;  // this widget opens nothing here
+        // Only a menu openContextMenu would show (see there).
+        if (m->window_ != this || m->parent_ != overlayPtr_ || ctx_->removalPending(*m) ||
+            themeChainReaches(target, *m))
+            continue;
+        menu = m;
+        return w;
+    }
+    return nullptr;
+}
+
+void Window::armTouchHold(const PointerEvent& e, Widget& target) {
+    if (e.type != PointerType::Touch || e.button != 0 || tearingDown_) return;
+    const auto cap = findCapture({e.type, e.pointerId});
+    if (cap == captures_.end() || !cap->widget) return;
+    // A second finger cancels a one-finger gesture: none arms while another finger is held.
+    for (const PointerCapture& c : captures_)
+        if (c.pointer.type == PointerType::Touch && c.pointer.id != e.pointerId && c.widget) return;
+    Menu* menu = nullptr;
+    Widget* const owner = touchHoldOwner(target, e.pos, true, menu);
+    if (!owner) return;  // nothing on the path wants a hold: no timer
+    const std::uint64_t id = e.pointerId;
+    touchHolds_.push_back({id, &target, menu ? nullptr : owner, e.pos, e});
+    touchHolds_.back().timer =
+        ctx_->addTimer(ctx_->gestureSettings().longPressSeconds, [this, id] { touchHoldDeadline(id); });
+}
+
+void Window::claimHeldTouch(Widget& target, std::uint64_t id) {
+    if (gestureArena_ && !gestureMuted_) gestureArena_->claimed(id, PointerType::Touch);  // user code
+    detail::GestureArena::forgetInScrollAreas(target, PointerType::Touch, id);
+}
+
+void Window::touchHoldDeadline(std::uint64_t id) {
+    const auto it = std::find_if(touchHolds_.begin(), touchHolds_.end(), [&](const TouchHold& h) { return h.id == id; });
+    if (it == touchHolds_.end()) return;
+    it->timer = TimerId::Invalid;  // fired
+    const TouchHold h = *it;
+    const PointerKey key{PointerType::Touch, id};
+    const auto cap = findCapture(key);
+    const bool live = cap != captures_.end() && cap->widget && h.target->window_ == this &&
+                      !ctx_->removalPending(*h.target);
+    // The app's long press wins (it fires first at the same deadline, and is still tracking
+    // when its own delay is longer).
+    if (!live || (gestureArena_ && gestureArena_->longPressTracks(PointerType::Touch, id))) {
+        disarmTouchHold(id);
+        return;
+    }
+    Context::DispatchGuard guard(*ctx_);
+    if (h.handler) {
+        disarmTouchHold(id);
+        Menu* none = nullptr;
+        if (touchHoldOwner(*h.target, h.last.pos, true, none) != h.handler || none) return;
+        ctx_->dragPressEnded(*this, h.last);  // as a winning long press does (rule 7)
+        claimHeldTouch(*h.target, id);
+        if (!moveCapture(*h.handler, h.last)) return;
+        // The old capturer's Cancel and the claim's handlers are user code.
+        if (h.handler->window_ != this || ctx_->removalPending(*h.handler) || !capturedBy(*h.handler, h.last)) return;
+        ctx_->haptic(HapticFeedback::Medium);
+        PointerEvent ev = h.last;
+        const std::optional<Vec2> local = h.handler->mapFromWindow(ev.pos);
+        if (!local) return;
+        ev.pos = *local;
+        h.handler->touchHeld(ev);
+        return;
+    }
+    // A drag press of the finger may still start: the menu waits for the Up (a long press then
+    // drag drags; a long press then lift opens the menu).
+    if (detail::GestureArena::dragPressPending(*this, PointerType::Touch, id)) {
+        it->atUp = true;
+        return;
+    }
+    disarmTouchHold(id);
+    openHeldMenu(*h.target, h.last, false);
+}
+
+bool Window::openHeldMenu(Widget& target, const PointerEvent& e, bool released) {
+    Menu* menu = nullptr;
+    Widget* const owner = touchHoldOwner(target, e.pos, false, menu);
+    if (!owner) return false;  // none would open now: the finger goes on as usual
+    Context::DispatchGuard guard(*ctx_);  // removals wait for the whole step
+    const PointerKey key{PointerType::Touch, e.pointerId};
+    claimHeldTouch(target, e.pointerId);
+    // The capturer and its ancestors get one Cancel; the rest of the finger is ignored until its
+    // Up (lifting activates no item of the menu).
+    cancelForGesture(key, e.pos);
+    if (!released && findCapture(key) == captures_.end()) captures_.push_back({key, nullptr, buttonBit(0), false});
+    ctx_->haptic(HapticFeedback::Medium);
+    for (Widget* w = &target; w; w = w->parent_) {
+        if (w->window_ != this) break;
+        if (const std::optional<Vec2> local = w->mapFromWindow(e.pos)) w->touchContextPress(*local);
+        if (w == owner) break;
+    }
+    // A handler removed the target or the menu, or moved one away: nothing opens.
+    if (target.window_ != this || ctx_->removalPending(target) || menu->window_ != this || ctx_->removalPending(*menu))
+        return true;
+    openContextMenu(target, e.pos, false);
+    return true;
+}
+
 int Window::countClick(const PointerEvent& e) {
     // Touch ids are per finger (each tap is a new id), so all touch Downs share one record; a
     // touch Down continues it only once its finger is released and no other finger is down.
@@ -710,6 +856,28 @@ void Window::routePointer(const PointerEvent& in) {
     if (ctx_->dragOwns(*this, e)) {
         ctx_->dragPointer(*this, e);
         return;
+    }
+    // The touch hold (D2): any Down disarms every hold (another finger, a mouse); the finger's
+    // Move past the slop, its Up or its Cancel disarms its own. An at-Up hold's Up opens the
+    // menu instead of being delivered.
+    if (!touchHolds_.empty() && e.action == PointerAction::Down) {
+        disarmTouchHolds();
+    } else if (!touchHolds_.empty() && touch && e.action != PointerAction::Leave) {
+        const auto h = std::find_if(touchHolds_.begin(), touchHolds_.end(),
+                                    [&](const TouchHold& x) { return x.id == e.pointerId; });
+        if (h != touchHolds_.end()) {
+            const Vec2 d = e.pos - h->down;
+            const float slop = ctx_->gestureSettings().touchSlop;
+            if (e.action == PointerAction::Move && !(d.x * d.x + d.y * d.y > slop * slop)) {
+                h->last = e;
+            } else if (e.action == PointerAction::Up && h->atUp && e.button == 0) {
+                Widget* const target = h->target;
+                disarmTouchHold(e.pointerId);
+                if (cap != captures_.end() && cap->widget && openHeldMenu(*target, e, true)) return;
+            } else {
+                disarmTouchHold(e.pointerId);
+            }
+        }
     }
     // Gestures (gesture.hpp): a Down for a pointer still tracked cancels its stale sequence; a
     // Move, Up or Cancel of a tracked pointer is offered to its recognisers before dispatch.
@@ -816,6 +984,9 @@ void Window::routePointer(const PointerEvent& in) {
         if (e.button == 2 && !touch && target->window_ == this && !ctx_->removalPending(*target))
             openContextMenu(*target, e.pos, false);
         handPressToMenu(e, topBefore, generationBefore);
+        // A touch held still from here opens a context menu or goes to a widget that wants it.
+        if (touch && e.button == 0 && target->window_ == this && !ctx_->removalPending(*target))
+            armTouchHold(e, *target);
         return;
     }
     case PointerAction::Move: {

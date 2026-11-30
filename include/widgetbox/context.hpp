@@ -546,6 +546,43 @@ private:
     // After a button-0 Down's dispatch (routePointer): the arena joins the recognisers from
     // target up to consumer (the root when null), when any of them has one or the arena is busy.
     void gestureDown(const PointerEvent& e, Widget& target, Widget* consumer);
+    // The built-in touch hold (Layer 4b D2): one per touch finger whose Down's path wants it (a
+    // widget's acceptsTouchHold, or a context menu), with one Context timer at
+    // GestureSettings::longPressSeconds. The vector keeps its capacity.
+    struct TouchHold {
+        std::uint64_t id;      // the touch pointer
+        Widget* target;        // the Down's hit target
+        Widget* handler;       // a handler hold's widget (acceptsTouchHold); null: a menu hold
+        Vec2 down;             // the Down's position, window layout units
+        PointerEvent last;     // the finger's last event (its Down or last Move), window units
+        TimerId timer = TimerId::Invalid;  // Invalid once fired (an at-Up hold)
+        bool atUp = false;     // a menu hold past its deadline over a pending drag press
+    };
+    std::vector<TouchHold> touchHolds_;
+    // After a touch button-0 Down's dispatch: arms a hold when the path wants one.
+    void armTouchHold(const PointerEvent& e, Widget& target);
+    // The hold's deadline (its timer).
+    void touchHoldDeadline(std::uint64_t id);
+    // Forgets the finger's hold (cancels its timer). No user code.
+    void disarmTouchHold(std::uint64_t id);
+    // Forgets every hold whose target or handler is inside w (onSubtreeUnavailable), or outside
+    // the modal region (pushModal). No user code.
+    void disarmTouchHoldsIn(const Widget& w);
+    void disarmTouchHoldsOutsideModal();
+    // Every hold (suspend, a Down of another pointer, teardown). No user code.
+    void disarmTouchHolds();
+    // The widget a hold at point (window units) on target goes to: the innermost one whose
+    // acceptsTouchHold is true (with `handlers`; menu stays null), or the one whose contextMenuFor
+    // answers a menu openContextMenu would show (menu set). Null when none, or when a widget on
+    // the way opens nothing. Mirrors openContextMenu's walk; calls only those two virtuals.
+    Widget* touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu);
+    // A menu hold firing (at the deadline, or at the Up of an at-Up hold, `released`): claims the
+    // finger, cancels its capture (kept dropped until its Up unless released), a Medium haptic,
+    // touchContextPress from target up to the menu's owner, then openContextMenu at e.pos.
+    // False, changing nothing, when no menu would open. User code.
+    bool openHeldMenu(Widget& target, const PointerEvent& e, bool released);
+    // The finger's recognisers fail and every ScrollArea from target to the root forgets it.
+    void claimHeldTouch(Widget& target, std::uint64_t id);
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  // focused_'s `focused` signal has been emitted
     // The candidate list navigation reuses (navigateSpatial, navigateTab, focusFirstIn), so a held

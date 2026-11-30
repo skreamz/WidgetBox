@@ -934,6 +934,8 @@ protected:
     // is gutterPressed's, whatever the menu); a target inside it (the find bar) is passed on to
     // the ancestors. A host menu set with setContextMenu is opened as Widget's default does.
     std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
+    // A touch hold opening the context menu: the caret goes where a secondary press puts it.
+    void touchContextPress(Vec2 point) override;
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }

@@ -54,6 +54,16 @@ public:
     // Any pointer or recogniser in play.
     bool tracking() const { return !tracks_.empty() || !members_.empty(); }
     bool tracks(PointerType t, std::uint64_t id) const;
+    // The window's touch hold (Layer 4b D2): whether a LongPressRecognizer still Possible or
+    // begun tracks the pointer, so the app's long press wins over the hold. No user code.
+    bool longPressTracks(PointerType t, std::uint64_t id) const;
+    // Whether a drag press of the pointer is pending in w: the Context's, or a built-in touch
+    // long-press drag on the path from its capturer up (an item view's row drag, as rule 7; a
+    // tab bar's reorder or drag out; a table header's column drag). No user code.
+    static bool dragPressPending(Window& w, PointerType t, std::uint64_t id);
+    // The hold's claim (rule 6's forget): every ScrollArea from w up to the root forgets the
+    // pointer. No user code.
+    static void forgetInScrollAreas(Widget& w, PointerType t, std::uint64_t id);
 
     // The recogniser's requests (GestureRecognizer's protected calls).
     void requestWin(GestureRecognizer& r, bool continuous);

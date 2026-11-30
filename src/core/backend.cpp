@@ -269,8 +269,10 @@ void Context::suspend() {
         // Tracked gestures stop (a begun recogniser's Cancelled handler is user code: by index,
         // as it may create or close a window).
         DispatchGuard guard(*this);
-        for (std::size_t i = 0; i < windowPtrs_.size(); ++i)
+        for (std::size_t i = 0; i < windowPtrs_.size(); ++i) {
+            if (Window* w = windowPtrs_[i]) w->disarmTouchHolds();  // their timers go (no user code)
             if (Window* w = windowPtrs_[i]; w && w->gestureArena_) w->gestureArena_->cancelAll();
+        }
     }
     if (suspended_) return;
     suspended_ = true;

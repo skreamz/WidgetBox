@@ -181,6 +181,10 @@ protected:
     void windowChanged(Window* old) override;
 
 private:
+    friend class detail::GestureArena;  // touchDragPending (the window's touch hold, Layer 4b D2)
+    // Whether a touch press of this pointer on a tab may still become a long-press drag (a
+    // reorder or a drag out): not yet past the slop. No side effect.
+    bool touchDragPending(PointerType type, std::uint64_t id) const;
     struct Tab {
         TabInfo info;
         std::uint64_t id = 0;  // stable identity (overflow menu items)
