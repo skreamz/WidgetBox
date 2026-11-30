@@ -163,9 +163,11 @@ Built-in uses: a long press that opens a menu or selects text (Medium, section 9
 
 A touch long press opens a widget's context menu and starts text selection. This is not a recogniser: the window arms one hold per finger, using the `GestureSettings` long-press time and touch slop.
 
-**What arms a hold.** A touch (never mouse or pen) button-0 Down that is not swallowed by a popup's light dismiss. After the Down is dispatched, the window walks from the hit target up to the root, stopping at the modal region's edge. At each widget, in order: if `acceptsTouchHold(point)` is true, a **handler** hold arms on it and the walk stops; otherwise if `contextMenuFor(target, point)` returns a menu that would open, a **menu** hold arms; a null menu stops the walk with no hold. Two more conditions: a Down while another finger is held arms nothing, and a hold arms only while the finger's capture is still the target or one of its ancestors, so a menu-bar dropdown that a touch opened is never replaced. The two hooks are called only at the Down and at the deadline.
+**What arms a hold.** A touch (never mouse or pen) button-0 Down that is not swallowed by a popup's light dismiss. After the Down is dispatched, the window walks from the hit target up to the root, stopping at the modal region's edge. At each widget, in order: if `acceptsTouchHold(point)` is true, a **handler** hold arms on it and the walk stops; otherwise if `contextMenuFor(target, point)` returns a menu that would open, a **menu** hold arms; a null menu stops the walk with no hold. Two more conditions: a Down while another finger is held arms nothing, and a hold arms only while the finger's capture is still the target or one of its ancestors, so a menu-bar dropdown that a touch opened is never replaced. A Down taken by a built-in continuous drag control arms nothing either: a `Slider`, a `Splitter` handle, a `ColorPicker` area or strip, a `VirtualStick` or `TouchButton`, and an unfocused `NumberField` or a `DragLabel` (their scrub press). Held still and then dragged, these keep dragging instead of opening an ancestor's menu (a `PropertyGrid` row's, say). A click-type target such as a `Button` keeps the hold: the ancestor's menu opens and the button does not click. There is no public opt-out for a custom drag widget yet.
 
-**What disarms it** (silently): the finger's Up or Cancel before the deadline; a Move more than `touchSlop` from the Down; any other pointer's Down in the window; the arena claiming the finger or a recogniser winning it (a `ScrollArea` pan, a drag start); the target or handler being hidden, disabled, removed, moved to another window or left outside a new modal; `Context::suspend()`.
+The walk calls `acceptsTouchHold` and `contextMenuFor` at every touch Down that reaches them and again at the deadline (and at the Up of a hold waiting for its drag press, below). `contextMenuFor` is also asked by the touch-selection edit bar, to decide whether it shows More and to open that menu; this can happen while a scroll moves the bar. Neither hook may run user code or have side effects.
+
+**What disarms it** (silently): the finger's Up or Cancel before the deadline; a Move more than `touchSlop` from the Down (for a menu hold already past its deadline and waiting for a drag press, more than `max(touchSlop, kLongPressSlop)`, so a Move between the two neither drops the menu nor starts the drag); any other pointer's Down in the window; the arena claiming the finger or a recogniser winning it (a `ScrollArea` pan, a drag start); the target or handler being hidden, disabled, removed, moved to another window or left outside a new modal; `Context::suspend()`.
 
 **At the deadline**, in this order:
 
@@ -187,15 +189,41 @@ A touch long press opens a widget's context menu and starts text selection. This
 A custom widget that wants its own hold:
 
 ```cpp
+#include <variant>
+
+#include "widgetbox/widget.hpp"
+
+// A pad whose knob is grabbed by a touch held still on it, then dragged.
 class Pad : public wb::Widget {
+public:
+    Pad() { setHitTestVisible(true); }
+    wb::Vec2 knob() const { return knob_; }
+
 protected:
-    bool acceptsTouchHold(wb::Vec2 p) const override { return knobRect_.contains(p); }
-    void touchHeld(const wb::PointerEvent& e) override { grabbed_ = true; moveKnob(e.pos); }
-    bool handleEvent(const wb::Event&) override { return grabbed_; }  // its later Moves, Up or Cancel end up here
+    bool acceptsTouchHold(wb::Vec2 p) const override { return knobRect().contains(p); }
+    void touchHeld(const wb::PointerEvent& e) override {
+        grabbed_ = true;
+        knob_ = e.pos;
+        invalidatePaint();
+    }
+    // The finger's later Moves, its Up or its Cancel end up here.
+    bool handleEvent(const wb::Event& e) override {
+        const auto* p = std::get_if<wb::PointerEvent>(&e);
+        if (!p || !grabbed_) return false;
+        if (p->action == wb::PointerAction::Move) knob_ = p->pos;
+        if (p->action == wb::PointerAction::Up || p->action == wb::PointerAction::Cancel) grabbed_ = false;
+        invalidatePaint();
+        return true;
+    }
+
+private:
+    wb::Rect knobRect() const { return {knob_.x - 16, knob_.y - 16, 32, 32}; }
+    wb::Vec2 knob_{32, 32};
+    bool grabbed_ = false;
 };
 ```
 
-`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection-layer-4b). An unfocused `NumberField` arms no hold (a touch drag still scrubs it).
+`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection-layer-4b). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and a `TextEdit`'s own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
 
 ## 10. Testing gestures
 

@@ -304,7 +304,7 @@ A long press on text selects it. `TextField`, `TextEdit` and `CodeEditor` take t
 - **The edit bar** shows Cut, Copy, Paste, Select All and More, each only when it applies (Paste uses `PlatformBackend::hasClipboardText()`). It never takes focus. More opens the field's context menu. It sits above the first selected row, or below the selection when there is no room, and hides on typing, blur, Escape or Back, a tap elsewhere, and while a touch pan or fling scrolls the field or an enclosing `ScrollArea` (it returns when the scroll ends; wheel scrolling moves it instead). A touch Down outside the field whose pan scrolls an enclosing `ScrollArea` brings the selection back afterwards.
 - **A mouse or pen press** anywhere hides the handles, the bar and the caret handle, and a press on a handle or the bar is consumed. Mouse selection is unchanged.
 - **The code gutter:** a hold on the line numbers selects that line and does not emit `gutterPressed`; a hold on another gutter column emits `gutterPressed` with `button == 2`, so a host's gutter menu opens on touch.
-- There is **no magnifier** by design. The handles and bar are themed as `SelectionHandle` and `EditBar` ([theming guide](theming.md), section 3a... see the types table).
+- There is **no magnifier** by design. The handles and bar are themed as `SelectionHandle` and `EditBar` ([theming guide](theming.md), section 2, "Touch selection handles and the edit bar").
 
 `PlatformBackend::hasClipboardText()` is new: it defaults to `!clipboardText().empty()`, and the SDL3 platform answers with `SDL_HasClipboardText`, so the bar's Paste check allocates nothing. A custom backend should override it when reading the clipboard is costly.
 

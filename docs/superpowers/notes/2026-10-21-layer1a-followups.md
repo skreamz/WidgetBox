@@ -795,7 +795,10 @@ Rulings in force (4b):
 - `TabBar` and `TableHeader` touch long-press drags count as drag sources for the hold-then-lift menu rule; a handler hold drops every pending touch drag on the path.
 - The edit bar hides while a touch pan or fling scrolls the field or an enclosing `ScrollArea` and returns when it ends; wheel scrolling moves it instead. A touch Down outside the field whose pan scrolls an enclosing `ScrollArea` brings the selection back after; a tap elsewhere hides it for good.
 - Empty text shows only Paste; whitespace in non-empty text shows Paste and Select All. A read-only `TextEdit`'s bar is Copy, Select All, More.
-- An unfocused `NumberField` arms no hold (a touch drag still scrubs).
+- An unfocused `NumberField` arms no hold (a touch drag still scrubs), also under an ancestor's context menu.
+- A Down taken by a built-in continuous drag control arms no hold, so an ancestor's menu (a `PropertyGrid` row's) never takes over a slider held still then dragged; click-type targets (a `Button`) keep the menu hold (F-I1).
+- `acceptsTouchHold` is false on a `TextField` or `TextEdit` that is not `focusable()`, and such a `TextEdit` passes a touch hold's menu question to its ancestors instead of answering its own edit menu (a context click still opens it), so nothing arms unless an ancestor's menu applies (F-I2).
+- An at-Up menu hold (over a pending drag press) uses `max(touchSlop, kLongPressSlop)`, so a Move between the two neither disarms the menu nor starts the drag.
 - A mouse or pen press on a handle or the bar hides everything and is consumed.
 - A hold on the code gutter's line numbers selects the line and emits no `gutterPressed`; other gutter columns emit it with button 2.
 - The overlay widgets are created once per host and shown or hidden, so steady state allocates nothing.
@@ -807,10 +810,14 @@ Open (4b):
 - Selection-change haptics per stop while dragging a handle or the hold's drag are not done (only the grab and the hold tick). → 4d with real haptics
 - The iOS hold and touch selection are manual checks (`mobile.md` section 10, items 8 and 9). → open
 - MSVC, MinGW, macOS and iOS were not run for 4b; they run in CI after the first push. → open (first push)
+- No public opt-out of the touch hold for custom continuous-drag widgets under an ancestor's context menu: the built-in ones (`Slider`, `Splitter` handles, the `ColorPicker` areas and strips, `VirtualStick`, `TouchButton`, a `NumberField` or `DragLabel` scrub press) mark their Down internally (`detail::HoldHook`), so held still then dragged they keep dragging; a custom drag widget held still under a menu still opens it and gets a Cancel (ruling F-I1). → follow-up (public API)
+- No touch selection in text that cannot take focus (a `TextField` or `TextEdit` whose `focusable()` is false, e.g. a read-only chat log): its hold is not accepted, so a resting finger stays a pan (ruling F-I2). → follow-up
+- `TextEdit` has no protected `dismissTouchSelection` for subclasses (as `TextField` has). → follow-up
+- A host's press and scroll-motion observers stay registered after its selection hides (they answer `wantsPresses()` false, so a Down costs no hit test, but the lists keep them until the host goes). → follow-up
 - Review minors, open → follow-up:
   - No test for the `TableHeader` branch of the pending-drag check; the menu walk does not skip removal-pending widgets (the deadline re-check covers it); a handler path `moveCapture` to a removal-pending handler sends a needless Cancel; a redundant `|| none` in the handler branch; drag presses are dropped before a `moveCapture` that can fail (rare).
   - `sdl3.hpp`'s `gestureDefaults` comment lists the constants then appends `selectionHandles` after the haptics sentence.
-  - A scoped theme's radius on first placement uses the window theme until the next layout; the `ensureWidgets` and `barItemTapped` comments are inaccurate; `~TouchSelection` drops an owed drag-end without telling the host; `placeHandle`'s y clamp uses an untested `end.h * 0.5f`; `windowChanged` runs `dropFinished` placement against the old window before `hideAll` (harmless).
+  - A scoped theme's radius on first placement uses the window theme until the next layout; the `ensureWidgets` and `barItemTapped` comments were inaccurate (fixed in the final review wave); `~TouchSelection` drops an owed drag-end without telling the host; `placeHandle`'s y clamp uses an untested `end.h * 0.5f`; `windowChanged` runs `dropFinished` placement against the old window before `hideAll` (harmless).
   - The press hook runs a hit test on every Down once any field has shown touch selection; the `focusedByThisDown_` clear is untested; `input.cpp`'s press loop has a redundant `wanted &&` and calls `wantsPresses` twice per observer.
   - The ancestor-area "bar returns at rest" case is not pinned independently; `fillBar` calls the user-overridable `contextMenuFor` inside `ScrollArea::noteMotion`.
   - The code gutter tests probe columns with 1-pixel mouse clicks (fragile); the Go to Definition test does not assert the menu closed before the More tap and assumes More is rightmost; a redundant `setSelection` in the folding test and an unused `positionAt` in the line-number hold path.
