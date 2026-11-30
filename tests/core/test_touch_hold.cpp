@@ -10,6 +10,7 @@
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/gesture.hpp"
 #include "widgetbox/item_model.hpp"
@@ -821,6 +822,84 @@ TEST_CASE("a hold on a non-focusable TextEdit in a panel with a menu opens the p
     CHECK_FALSE(te.hasFocus());
     f.up({100, 60});
     CHECK(m.menu.isOpen());
+}
+
+TEST_CASE("an at-Up hold on a non-focusable TextEdit in a dragging panel opens the panel's menu at the Up") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    p.setDragSource(dragSource);
+    auto& te = p.add<NoFocusEdit>();
+    te.layout().stretch = 1;
+    std::string text;
+    for (int i = 0; i < 10; ++i) text += "line " + std::to_string(i) + " word\n";
+    te.setText(text);
+    te.setReadOnly(true);
+    MenuRig m(f.win);
+    p.setContextMenu(&m.menu);
+    f.ctx.update(0);
+    REQUIRE(te.bounds().contains({100, 60}));
+    const auto before = te.selections();
+    f.down({100, 60});
+    hold(f.ctx, 0.6);
+    CHECK_FALSE(m.menu.isOpen());  // waits for the Up (a drag press is pending)
+    f.up({100, 60});
+    CHECK(m.menu.isOpen());
+    wb::Menu* own = te.contextMenu();
+    CHECK((own == nullptr || own == &m.menu || !own->isOpen()));
+    CHECK(te.selections() == before);
+    CHECK_FALSE(f.ctx.dragActive());
+}
+
+TEST_CASE("a non-focusable TextEdit with a host menu owns the hold: its menu opens and the caret moves") {
+    Rig f;
+    auto& p = f.panel({0, 0, 400, 300});
+    auto& te = p.add<NoFocusEdit>();
+    te.layout().stretch = 1;
+    std::string text;
+    for (int i = 0; i < 10; ++i) text += "line " + std::to_string(i) + " word\n";
+    te.setText(text);
+    te.setReadOnly(true);
+    MenuRig panelMenu(f.win);
+    p.setContextMenu(&panelMenu.menu);
+    MenuRig host(f.win);
+    te.setContextMenu(&host.menu);
+    f.ctx.update(0);
+    REQUIRE(te.bounds().contains({100, 60}));
+    const auto before = te.selections();
+    f.down({100, 60});
+    hold(f.ctx, 0.6);
+    CHECK(host.menu.isOpen());
+    CHECK_FALSE(panelMenu.menu.isOpen());
+    CHECK(te.selections() != before);  // the caret went to the finger, as a secondary press puts it
+    f.up({100, 60});
+}
+
+namespace {
+// A panel whose touchContextPress opens a modal dialog (as a row's focus handler might).
+struct ModalOnPress : wb::Panel {
+    wb::Dialog* dialog = nullptr;
+    void touchContextPress(wb::Vec2) override {
+        if (dialog) dialog->open();
+    }
+};
+}  // namespace
+
+TEST_CASE("a held menu does not open when a touchContextPress opens a modal") {
+    Rig f;
+    auto& p = f.canvas.add<ModalOnPress>();
+    place(p, {0, 0, 400, 300});
+    MenuRig m(f.win);
+    p.setContextMenu(&m.menu);
+    auto& d = f.win.overlay().add<wb::Dialog>("Prompt");
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    p.dialog = &d;
+    f.ctx.update(0);
+    f.down({200, 150});
+    hold(f.ctx, 0.6);
+    CHECK(d.isOpen());
+    CHECK_FALSE(m.menu.isOpen());
+    f.up({200, 150});
+    CHECK_FALSE(m.menu.isOpen());
 }
 
 // ---- the at-Up menu hold's slop (a drag source below a menu) ------------------------------------

@@ -1929,10 +1929,11 @@ void TextEdit::Impl::contextPressAt(Vec2 pos) {
 }
 
 void TextEdit::touchContextPress(Vec2 point) {
-    // An editor that cannot take focus passes a touch hold on to its ancestors (contextMenuFor):
-    // their menu opens over it and its caret stays (ruling F-I2).
-    if (!focusable()) return;
     Impl& d = *impl_;
+    // An editor that cannot take focus passes a touch hold's question about its own edit menu on
+    // to its ancestors (contextMenuFor): their menu opens over it and its caret stays (ruling
+    // F-I2). A host menu (setContextMenu) is still this editor's, and the caret moves as usual.
+    if (!focusable() && (!contextMenu() || contextMenu() == d.menu)) return;
     // The scrollbars and the gutter open no menu of the text (contextMenuFor).
     if (ScrollArea::claimsPointerAt(point, PointerType::Touch) || d.gutterBox().contains(point)) return;
     Context* c = context();

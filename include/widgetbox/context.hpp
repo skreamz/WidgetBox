@@ -603,8 +603,9 @@ private:
     Widget* touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu);
     // A menu hold firing (at the deadline, or at the Up of an at-Up hold, `released`): claims the
     // finger, cancels its capture (kept dropped until its Up unless released), a Medium haptic,
-    // touchContextPress from target up to the menu's owner, then the menu the hold's walk
-    // resolved (not a new contextMenuFor walk) opens at e.pos.
+    // touchContextPress from target up to the menu's owner, then the hold's walk again
+    // (touchHoldOwner, not openContextMenu's): the menu it answers opens at e.pos only when the
+    // same owner answers (nothing opens when a handler opened a modal or changed the owner).
     // False, changing nothing, when no menu would open. User code.
     bool openHeldMenu(Widget& target, const PointerEvent& e, bool released);
     // The finger's recognisers fail and every ScrollArea from target to the root forgets it.

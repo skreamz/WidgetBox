@@ -805,11 +805,13 @@ bool Window::openHeldMenu(Widget& target, const PointerEvent& e, bool released) 
             if (const std::optional<Vec2> local = w->mapFromWindow(e.pos)) w->touchContextPress(*local);
         if (w == owner) break;
     }
-    // A handler removed the target or the menu, or moved one away: nothing opens.
-    if (target.window_ != this || ctx_->removalPending(target) || !showsContextMenu(target, *menu)) return true;
-    // The menu the hold resolved opens, not a new walk's: asked outside the hold, a widget that
-    // passed on a touch hold (a TextEdit that cannot take focus) would answer its own menu.
-    showContextMenu(target, *menu, e.pos, false);
+    // The handlers are user code: the walk runs again (still as the hold's, so a widget that
+    // passes on a touch hold, a TextEdit that cannot take focus, passes again). It stops at a
+    // modal one of them opened, and answers from their new state. Only the same owner's menu
+    // opens; a handler that removed or moved the target, or changed the owner, opens nothing.
+    Menu* now = nullptr;
+    if (touchHoldOwner(target, e.pos, false, now) != owner || !now) return true;
+    showContextMenu(target, *now, e.pos, false);
     return true;
 }
 

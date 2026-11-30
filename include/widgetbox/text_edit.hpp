@@ -962,8 +962,9 @@ protected:
     // cannot select by touch, and its finger stays a pan). A host menu set with setContextMenu
     // is opened as Widget's default does.
     std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
-    // A touch hold opening the context menu: the caret goes where a secondary press puts it
-    // (nothing while this editor is not focusable(): the menu is then an ancestor's).
+    // A touch hold opening the context menu: the caret goes where a secondary press puts it.
+    // Nothing while this editor is not focusable() and has no host menu (setContextMenu other
+    // than its own edit menu): the menu is then an ancestor's.
     void touchContextPress(Vec2 point) override;
     // The touch hold (Widget): accepted while enabled and focusable() over the text box or the
     // gutter, not over the find bar, nor while flinging (an editor that cannot take focus does
