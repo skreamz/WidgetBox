@@ -511,6 +511,13 @@ void Dialog::arrange(Rect r) {
                                kSpacing);
 }
 
+// Not Widget::inkBounds: the card's shadow is not painted past the bounds; the scrim's bleed is.
+Rect Dialog::inkBounds() const {
+    const Rect b = bounds(), g = backgroundRect();
+    const float x0 = std::min(b.x, g.x), y0 = std::min(b.y, g.y);
+    return {x0, y0, std::max(b.x + b.w, g.x + g.w) - x0, std::max(b.y + b.h, g.y + g.h) - y0};
+}
+
 void Dialog::paint(Painter& p) {
     const Style& s = style();
     detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);  // the scrim

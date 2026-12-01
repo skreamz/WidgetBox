@@ -5,6 +5,7 @@
 #include <limits>
 #include <variant>
 
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/tab_bar.hpp"
 
@@ -152,6 +153,31 @@ TEST_CASE("a TabBar at the top bleeds its background") {
     bar.setSafeAreaBleed({.top = true});
     ctx.update(0);
     CHECK(std::abs(minY()) <= 1);
+}
+
+TEST_CASE("a Dialog's scrim bleed is not culled by a clip that holds only the bleed strip") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {400, 800}});
+    w.setSafeInsets({0, 44, 0, 0});
+    auto& d = w.overlay().add<wb::Dialog>("T");
+    d.open();
+    ctx.update(0);
+    CHECK(d.bounds().y == doctest::Approx(44));
+    const wb::Rect strip{0, 0, 400, 44};
+    auto paintInto = [&](wb::DrawList& dl) {
+        wb::Painter p(dl, 1.f, strip);
+        wb::TestAccess::paintTree(d, p, strip);
+    };
+    wb::DrawList none;
+    paintInto(none);
+    CHECK(none.vertices.empty());
+    d.setSafeAreaBleed({.top = true});
+    wb::DrawList bled;
+    paintInto(bled);
+    REQUIRE_FALSE(bled.vertices.empty());
+    float y0 = 1e9f;
+    for (const auto& v : bled.vertices) y0 = std::min(y0, v.pos.y);
+    CHECK(y0 <= 0.f);
 }
 
 TEST_CASE("a transformed widget does not bleed") {

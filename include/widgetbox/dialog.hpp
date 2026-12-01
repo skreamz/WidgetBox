@@ -22,7 +22,7 @@ class Window;
 // (its own background) and draws a centred card (part "card") with a title (part "title") at
 // its top. Create it in the overlay: `win.overlay().add<Dialog>("Title")`. typeName "Dialog",
 // Role::Dialog, focusable (the dialog itself skips Tab), styleParts {"card", "title", "grip"};
-// its inkBounds() are its bounds.
+// its inkBounds() are its bounds and its scrim bleed (backgroundRect()).
 //
 // Layout: the user's children are laid out as a Column (spacing 8, through measureCached and
 // arrangeCached) inside the card's padding, below the title. addButton() adds to a trailing Row
@@ -165,7 +165,7 @@ public:
     bool handleEvent(const Event& e) override;
     PlatformBackend::Cursor cursor() const override;
     bool focusable() const override { return true; }
-    Rect inkBounds() const override { return bounds(); }
+    Rect inkBounds() const override;
     std::string_view typeName() const override { return "Dialog"; }
     Role role() const override { return Role::Dialog; }
 
