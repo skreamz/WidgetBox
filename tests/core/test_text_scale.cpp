@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "glyph_bounds.hpp"
 #include "test_support.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
@@ -186,23 +187,7 @@ void checkNoOverflow(const char* name, const std::function<wb::Widget&(wb::Widge
     REQUIRE(b.w > 0);
     REQUIRE(b.h > 0);
     std::size_t quads = 0;
-    for (const wb::DrawCmd& cmd : dl.commands) {
-        if (cmd.effect != wb::Effect::Textured && cmd.effect != wb::Effect::SdfText) continue;
-        // Contained: the command's clip (the widget's own, in pixels) lies within the bounds, or
-        // every quad does.
-        const wb::Rect& cl = cmd.clip;
-        const bool clipped = cl.x >= b.x * k - 0.5f && cl.y >= b.y * k - 0.5f &&
-                             cl.x + cl.w <= (b.x + b.w) * k + 0.5f && cl.y + cl.h <= (b.y + b.h) * k + 0.5f;
-        for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i) {
-            const wb::Vec2 v = dl.vertices[dl.indices[i]].pos;
-            ++quads;
-            if (clipped) continue;
-            CHECK(v.x >= b.x * k - 0.5f);
-            CHECK(v.x <= (b.x + b.w) * k + 0.5f);
-            CHECK(v.y >= b.y * k - 0.5f);
-            CHECK(v.y <= (b.y + b.h) * k + 0.5f);
-        }
-    }
+    CHECK(wb::test::glyphEscapes(dl, b, k, &quads) == 0);
     CHECK(quads > 0);
 }
 
