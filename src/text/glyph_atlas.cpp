@@ -1,6 +1,8 @@
 #include "glyph_atlas.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <utility>
 
 namespace wb::text::detail {
 namespace {
@@ -79,6 +81,28 @@ void GlyphAtlas::reset() {
     // Re-zero the first page in one upload, so a slot reused after reset has a zero border no
     // matter what an earlier, larger glyph left around it.
     if (!pages_.empty()) ctx_.updateTexture(pages_.front(), 0, 0, pageSize_, pageSize_, zeroPage(pageSize_));
+}
+
+std::size_t GlyphAtlas::dropUnused(std::span<const TextureId> inUse) {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < pages_.size(); ++i) {
+        if (!std::ranges::binary_search(inUse, pages_[i])) {
+            ctx_.destroyTexture(pages_[i]);
+            continue;
+        }
+        if (kept != i) {
+            pages_[kept] = pages_[i];
+            packers_[kept] = std::move(packers_[i]);
+            touched_[kept] = touched_[i];
+        }
+        ++kept;
+    }
+    const std::size_t dropped = pages_.size() - kept;
+    pages_.resize(kept);
+    packers_.erase(packers_.begin() + static_cast<std::ptrdiff_t>(kept), packers_.end());
+    touched_.resize(kept);
+    touchedCount_ = static_cast<std::size_t>(std::ranges::count(touched_, true));
+    return dropped;
 }
 
 void GlyphAtlas::touch(std::size_t pageIndex) {

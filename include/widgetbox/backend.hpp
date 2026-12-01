@@ -126,6 +126,10 @@ public:
     // layer textures, 3c) before the host acquires its command buffer. The default does nothing.
     virtual void prepareFrame(std::span<const FrameOutput>) {}
     virtual void render(std::span<const FrameOutput>) = 0;
+    // Frees what the renderer can rebuild by itself (Context::trimMemory calls it on the host
+    // thread, between frames, while the renderer is usable) and returns the bytes freed. The
+    // next frame must render the same pixels. The default frees nothing.
+    virtual std::size_t trimMemory() { return 0; }
 };
 
 // OS services. Never owned by the Context. setWindowRect and setWindowTitle may be called with

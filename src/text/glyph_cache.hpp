@@ -54,6 +54,9 @@ public:
     // The reference stays valid until clear().
     const CachedGlyph& get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket, float maxRasterPx);
     void clear() { glyphs_.clear(); }
+    // After GlyphAtlas::dropUnused: forgets the glyphs whose page is gone and renumbers the
+    // others' pageIndex. Blank glyphs (no slot) stay.
+    void forgetDroppedPages();
     std::size_t size() const { return glyphs_.size(); }
 
 private:

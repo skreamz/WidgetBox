@@ -1,4 +1,6 @@
 #include <cstddef>
+#include <optional>
+#include <vector>
 
 #include <doctest/doctest.h>
 
@@ -48,6 +50,30 @@ TEST_CASE("a moving, scaled, rotated and translucent subtree paints without allo
     const std::size_t before = wb::test::allocations();
     std::size_t vertices = 0;
     for (int i = 0; i < 100; ++i) vertices += frame(i);
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(vertices > 0);
+}
+
+// 4d: textures with reloaders (Context::setTextureReloader) cost a steady frame nothing while no
+// trim runs, and neither does a reload failure queue that stays empty.
+TEST_CASE("a steady frame with reloadable textures and no trim allocates nothing") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    const std::vector<std::byte> px(4 * 4 * 4, std::byte{200});
+    const wb::TextureId id = ctx.createTexture({4, 4, wb::PixelFormat::RGBA8}, px);
+    ctx.setTextureReloader(id, [px] { return std::optional<std::vector<std::byte>>(px); });
+    auto& panel = win.root().add<wb::Panel>();
+    panel.add<wb::Label>("Score");
+    panel.add<wb::Image>(id, wb::Size{16, 16});
+    auto frame = [&] {
+        ctx.update(1.0 / 60);
+        return ctx.paintWindow(win).vertices.size();
+    };
+    for (int i = 0; i < 100; ++i) frame();  // the whole measured script once
+    const std::size_t before = wb::test::allocations();
+    std::size_t vertices = 0;
+    for (int i = 0; i < 100; ++i) vertices += frame();
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
     CHECK(vertices > 0);

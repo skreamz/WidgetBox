@@ -5,9 +5,11 @@
 #include <exception>
 #include <fstream>
 #include <ios>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 // The one piece of OS code in core: the regular-file check (std::filesystem is not available on
 // every target, see the global constraints).
@@ -272,6 +274,18 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
                 usedSvg = usedSvg || isSvg;
                 ImageAsset asset(ctx_, *img, density);
                 if (!asset) return std::nullopt;
+                // Context::trimMemory may drop the CPU copy: the same path, read and decoded the
+                // same way, gives it back (a host loader's image through the loader).
+                ctx_.setTextureReloader(
+                    asset.texture(), [reader = options_.read, loader = options_.imageLoader, imagePath = p,
+                                      svgScale = density]() -> std::optional<std::vector<std::byte>> {
+                        std::optional<DecodedImage> again;
+                        if (loader) again = loader(imagePath);
+                        else if (const std::optional<std::string> fresh = reader(imagePath))
+                            again = decodeImage(asBytes(*fresh), svgScale);
+                        if (!again) return std::nullopt;
+                        return std::move(again->rgba);
+                    });
                 const ResolvedImage resolved{asset.texture(), asset.pixelSize(), density};
                 created.push_back(std::move(asset));
                 return resolved;
