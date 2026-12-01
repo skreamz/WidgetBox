@@ -221,9 +221,11 @@ public:
     bool unloadTheme(ThemeFile& file);
     // Follows the system dark or light appearance with two loaded theme files:
     // Context::followSystemAppearance({dark.theme(), light.theme(), transitionSeconds}). A
-    // reload keeps the files' theme objects, so a reloaded file stays followed. unloadTheme of
-    // either file stops following (Context::stopFollowingSystemAppearance), keeping the current
-    // theme unless it was the file's.
+    // reload keeps the files' theme objects, so a reloaded file stays followed. A later
+    // loadTheme or Context::setTheme stops following (it sets a theme explicitly), so load every
+    // file first, then call this. unloadTheme of a file whose theme the Context follows (by this
+    // call or Context::followSystemAppearance) stops following, keeping the current theme unless
+    // it was the file's.
     void followSystemAppearance(ThemeFile& dark, ThemeFile& light, float transitionSeconds = 0.25f);
 
     sdl3::Platform& platform();

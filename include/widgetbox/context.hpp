@@ -927,6 +927,8 @@ public:
     // Stops following; the current theme stays.
     void stopFollowingSystemAppearance();
     bool followsSystemAppearance() const { return appearanceThemes_.has_value(); }
+    // Whether following uses `t` as its dark or light theme (a null one counts as the built-in).
+    bool followsTheme(const Theme* t) const;
     // Any of the system values (text size, appearance, reduced motion) changed.
     Signal<> systemSettingsChanged;
     // The largest dpiScale() * userScale() over the windows, or 1 without windows.

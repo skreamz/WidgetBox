@@ -300,3 +300,50 @@ TEST_CASE("App::followSystemAppearance follows a ThemeFile pair across a reload 
   ctx.setSystemAppearance(Appearance::Light);
   CHECK(&ctx.theme() == dark.theme().get());
 }
+
+TEST_CASE("App::unloadTheme of a file no longer followed leaves the current following alone") {
+  OffscreenDriver offscreen;
+  const std::string pathA = test::scratchPath("stale-a.wbtheme");
+  const std::string pathB = test::scratchPath("stale-b.wbtheme");
+  const std::string pathC = test::scratchPath("stale-c.wbtheme");
+  writeFile(pathA, "@base dark; Button { radius: 3; }");
+  writeFile(pathB, "@base light; Button { radius: 5; }");
+  writeFile(pathC, "@base dark; Button { radius: 7; }");
+  App app(AppOptions{.headless = true});
+  Context& ctx = app.context();
+  ThemeFile& a = app.loadTheme(pathA);
+  ThemeFile& b = app.loadTheme(pathB);
+  app.followSystemAppearance(a, b, 0);
+  ThemeFile& c = app.loadTheme(pathC);  // an explicit theme: following stops
+  CHECK_FALSE(ctx.followsSystemAppearance());
+  CHECK(&ctx.theme() == c.theme().get());
+  ctx.setSystemAppearance(Appearance::Light);
+  ctx.followSystemAppearance({});  // the built-ins
+  CHECK(&ctx.theme() == themes::light().get());
+
+  REQUIRE(app.unloadTheme(a));
+  CHECK(ctx.followsSystemAppearance());
+  ctx.setSystemAppearance(Appearance::Dark);
+  CHECK(&ctx.theme() == themes::dark().get());
+}
+
+TEST_CASE("App::unloadTheme stops a following the Context was given directly") {
+  OffscreenDriver offscreen;
+  const std::string pathF = test::scratchPath("direct-f.wbtheme");
+  const std::string pathG = test::scratchPath("direct-g.wbtheme");
+  writeFile(pathF, "@base dark; Button { radius: 3; }");
+  writeFile(pathG, "@base light; Button { radius: 5; }");
+  App app(AppOptions{.headless = true});
+  Context& ctx = app.context();
+  ThemeFile& f = app.loadTheme(pathF);
+  ThemeFile& g = app.loadTheme(pathG);
+  ctx.setSystemAppearance(Appearance::Light);
+  ctx.followSystemAppearance({.dark = f.theme(), .light = g.theme(), .transitionSeconds = 0});
+  CHECK(&ctx.theme() == g.theme().get());
+
+  REQUIRE(app.unloadTheme(f));  // not the current theme, but followed
+  CHECK_FALSE(ctx.followsSystemAppearance());
+  CHECK(&ctx.theme() == g.theme().get());
+  ctx.setSystemAppearance(Appearance::Dark);
+  CHECK(&ctx.theme() == g.theme().get());  // never the destroyed file's theme
+}

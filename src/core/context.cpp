@@ -571,6 +571,14 @@ void Context::followSystemAppearance(AppearanceThemes t) {
 
 void Context::stopFollowingSystemAppearance() { appearanceThemes_.reset(); }
 
+bool Context::followsTheme(const Theme* t) const {
+    if (!appearanceThemes_ || !t) return false;
+    const AppearanceThemes& f = *appearanceThemes_;
+    const Theme* dark = f.dark ? f.dark.get() : themes::dark().get();
+    const Theme* light = f.light ? f.light.get() : themes::light().get();
+    return t == dark || t == light;
+}
+
 void Context::applyAppearance(bool transition) {
     if (!appearanceThemes_ || systemAppearance_ == Appearance::Unknown) return;
     const AppearanceThemes& f = *appearanceThemes_;

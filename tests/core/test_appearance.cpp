@@ -142,7 +142,12 @@ TEST_CASE("an explicit setTheme stops following") {
     CHECK(&f.ctx.theme() == mine.get());
 
     // So does the transition overload, and stopFollowingSystemAppearance keeps the current theme.
+    CHECK_FALSE(f.ctx.followsTheme(wb::themes::light().get()));
     f.ctx.followSystemAppearance();
+    CHECK(f.ctx.followsTheme(wb::themes::light().get()));  // null themes are the built-ins
+    CHECK(f.ctx.followsTheme(wb::themes::dark().get()));
+    CHECK_FALSE(f.ctx.followsTheme(mine.get()));
+    CHECK_FALSE(f.ctx.followsTheme(nullptr));
     CHECK(&f.ctx.theme() == wb::themes::light().get());
     f.ctx.setTheme(mine, 0.25f);
     CHECK_FALSE(f.ctx.followsSystemAppearance());
