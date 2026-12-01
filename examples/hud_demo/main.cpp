@@ -303,6 +303,12 @@ std::string themeDir() {
 int runDemo() {
     wb::App app{"HUD demo", {720, 480}};
     wb::Context& ctx = app.context();
+    // The smoke check is about animations running, so the host's Reduce Motion (on for some CI
+    // runners, which the App follows) must not cut them short. Set before any animation starts:
+    // turning reduced motion off affects only animations started afterwards (the icon's endless
+    // spin would stay frozen).
+    if (SDL_getenv("WIDGETBOX_APP_HEADLESS") && SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS"))
+        ctx.setReducedMotionOverride(false);
     wb::ThemeFile& file = app.loadTheme(themeDir() + "/hud.wbtheme");
     ctx.setTheme(file.theme());
 
@@ -447,12 +453,7 @@ int runDemo() {
 
     const bool smoke = SDL_getenv("WIDGETBOX_APP_HEADLESS") != nullptr &&
                        SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS") != nullptr;
-    if (smoke) {
-        // The check below is about animations running, so the host's Reduce Motion (on for some
-        // CI runners, which the App now follows) must not cut them short.
-        ctx.setReducedMotionOverride(false);
-        damage.clicked.emit();
-    }
+    if (smoke) damage.clicked.emit();
     const int code = app.run();
     if (smoke && code == 0) {
         const float shown = health.displayedValue();
