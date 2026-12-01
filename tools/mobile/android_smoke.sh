@@ -819,13 +819,13 @@ say "display ${W}x${H} px"
 adbx shell input tap $((W / 2)) $((H * 35 / 100))
 wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 
-# 2'. Hold the button for 1 s (a motionevent DOWN and UP at the tap's point; API 33 has it): the
+# 2'. Hold the button for 2 s (a motionevent DOWN and UP at the tap's point; API 33 has it): the
 #     LongPressRecognizer logs "long-press" and its Medium haptic "haptic=medium", and the held
-#     press is cancelled, so no new "tap" follows (checked after the swipe below).
+#     press is cancelled, so no new "tap" follows (checked after the swipe below). One shell on
+#     the device (as the 4a holds): with two, a starved emulator delivered the press and the
+#     release in one update, a tap.
 taps=$(count 'WB_SMOKE tap$')
-adbx shell input motionevent DOWN $((W / 2)) $((H * 35 / 100))
-sleep 1
-adbx shell input motionevent UP $((W / 2)) $((H * 35 / 100))
+adbx shell "input motionevent DOWN $((W / 2)) $((H * 35 / 100)); sleep 2; input motionevent UP $((W / 2)) $((H * 35 / 100))"
 wait_for 'WB_SMOKE long-press$' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE haptic=medium$' "$MARKER_TIMEOUT"
 
