@@ -452,7 +452,6 @@ Flags parseFlags(int argc, char* argv[]) {
     return f;
 }
 
-// The family names of the "input-family=" line (local to the smoke app).
 // The appearance names of the "settings" line.
 const char* appearanceName(wb::Appearance a) {
     switch (a) {
@@ -463,6 +462,7 @@ const char* appearanceName(wb::Appearance a) {
     return "unknown";
 }
 
+// The family names of the "input-family=" line (local to the smoke app).
 const char* familyName(wb::InputFamily f) {
     switch (f) {
         case wb::InputFamily::KeyboardMouse: return "keyboard-mouse";

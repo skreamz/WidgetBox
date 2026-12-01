@@ -18,7 +18,9 @@
         android:enableOnBackInvokedCallback="false"
         android:hardwareAccelerated="true">
 
-        <!-- windowSoftInputMode adjustResize, Android's standard: a window that is not edge to edge
+        <!-- windowSoftInputMode comes from a manifest placeholder set per app in app/build.gradle (the wbApps
+             map): adjustResize by default, adjustPan for the game UI example. adjustResize,
+             Android's standard: a window that is not edge to edge
              (API 26-34 here) is shrunk above the keyboard, so typed text is never hidden; an
              edge-to-edge one (API 35+, enforced for targetSdk 35+) keeps its size and gets the
              keyboard's insets, from which widgetbox::native reports the keyboard rectangle for
@@ -32,7 +34,7 @@
             android:launchMode="singleInstance"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true"
-            android:windowSoftInputMode="adjustResize"
+            android:windowSoftInputMode="${wbSoftInputMode}"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

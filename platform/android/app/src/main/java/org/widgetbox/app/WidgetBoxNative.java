@@ -157,7 +157,7 @@ public final class WidgetBoxNative {
     private static void reportIme() {
         Activity a = sActivity;
         if (sPtr == 0 || sView == null || a == null) return;
-        int screenBottom = Build.VERSION.SDK_INT >= 30 ? Api30.screenHeight(a) : legacyScreenHeight(a);
+        int screenBottom = Build.VERSION.SDK_INT >= 30 ? Api30.screenBottom(a) : legacyScreenBottom(a);
         int ime = Build.VERSION.SDK_INT >= 30 ? Api30.imeHeight(sView) : legacyImeHeight(sView, screenBottom);
         int[] at = new int[2];
         sView.getLocationOnScreen(at);
@@ -168,7 +168,8 @@ public final class WidgetBoxNative {
     }
 
     @SuppressWarnings("deprecation")
-    private static int legacyScreenHeight(Activity a) {
+    // The display's bottom edge on the screen: its real height (the display starts at 0).
+    private static int legacyScreenBottom(Activity a) {
         Point size = new Point();
         a.getWindowManager().getDefaultDisplay().getRealSize(size);
         return size.y;
@@ -220,8 +221,10 @@ public final class WidgetBoxNative {
             return insets == null ? 0 : insets.getInsets(WindowInsets.Type.ime()).bottom;
         }
 
-        static int screenHeight(Activity a) {
-            return a.getWindowManager().getCurrentWindowMetrics().getBounds().height();
+        // The bottom edge of the window's bounds (the whole display for a full-screen task; the
+        // task's area in split screen or freeform), in the coordinates of getLocationOnScreen.
+        static int screenBottom(Activity a) {
+            return a.getWindowManager().getCurrentWindowMetrics().getBounds().bottom;
         }
     }
 }

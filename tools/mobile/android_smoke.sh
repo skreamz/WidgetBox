@@ -183,6 +183,11 @@ teardown() {
                     adbx shell settings put system font_scale 1.0
                     adbx shell settings put global animator_duration_scale 1
                     adbx shell cmd uimode night no
+                    # The settings provider writes its files a moment later: without the wait
+                    # and the sync, the emu kill below loses the restore and the AVD keeps the
+                    # changed values for the next run.
+                    sleep 3
+                    adbx shell sync
                 fi
             fi
             adbx emu kill >/dev/null 2>&1
@@ -374,6 +379,15 @@ adbx logcat -G 16M
 # over the app and take its taps. With error dialogs hidden the system restarts a hung System UI
 # instead. (A hung app is killed too, which then fails its marker or pidof check.)
 adbx shell settings put global hide_error_dialogs 1
+# Smoke mode's step 6b changes the font scale, the animator scale and night mode: start from their
+# defaults, whatever an earlier run left on the AVD. Before the settle below, so the system has
+# applied the configuration change before the app starts (the EXIT trap restores them again).
+if [[ $MODE == smoke ]]; then
+    SETTINGS_SET=1
+    adbx shell settings put system font_scale 1.0
+    adbx shell settings put global animator_duration_scale 1
+    adbx shell cmd uimode night no
+fi
 
 # Settle. For a while after sys.boot_completed the system is still busy: it applies resource
 # overlays (a "Config changes=80000000" assets-path change, which no configChanges entry covers, so
@@ -777,8 +791,9 @@ start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-continuous"
 # 1. Frames.
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 # 1-settings. The system settings the app follows, logged at startup ("settings text-scale=<f>
-#     reduced-motion=<0|1> appearance=<unknown|light|dark>"); step 6b changes them.
-wait_for 'WB_SMOKE settings text-scale=[0-9]+\.[0-9][0-9] reduced-motion=[01] appearance=(unknown|light|dark)[[:space:]]*$' "$MARKER_TIMEOUT"
+#     reduced-motion=<0|1> appearance=<unknown|light|dark>"): the defaults, so step 6b's waits
+#     cannot pass on values an earlier run left behind.
+wait_for 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=(unknown|light|dark)[[:space:]]*$' "$MARKER_TIMEOUT"
 # 1-asset. The APK asset (wb_add_app ASSETS, the Gradle wbApps map) read by relative path.
 wait_for 'WB_SMOKE asset (ok|missing)' "$MARKER_TIMEOUT"
 logs | grep -qE 'WB_SMOKE asset ok bytes=[0-9]+' || { dump_app_log; die "the APK asset is missing"; }
@@ -952,7 +967,10 @@ wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
 #     reads), the animator duration scale (a content observer; 0 is reduced motion) and night
 #     mode (SDL's system theme). Changed only on this emulator, through adbx; the EXIT trap puts
 #     them back on every exit.
-SETTINGS_SET=1
+# The newest settings line (Java reports the device's values just after the startup line, which
+# holds the Context's defaults) must still be the defaults, so the waits below see real changes.
+line=$(logs | tr -d '\r' | grep -E 'WB_SMOKE settings ' | tail -n 1)
+grep -qE 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 ' <<<"$line" || die "the settings before step 6b are not the defaults: $line"
 adbx shell settings put system font_scale 1.3
 wait_for 'WB_SMOKE settings text-scale=1\.30 ' "$MARKER_TIMEOUT"
 adbx shell settings put global animator_duration_scale 0

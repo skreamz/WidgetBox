@@ -12,7 +12,8 @@
 //   - onSettings(ptr, fontScale, reducedMotion): the text scale and reduced motion.
 // `ptr` is a heap-held shared_ptr to a Block, shared with the Source. detach marks the Block dead
 // (callbacks then drop) and calls WidgetBoxNative.stop(); Java hands the pointer back through
-// release(ptr) once its listeners are gone.
+// release(ptr) once its listeners are gone. The Java side holds one slot per process (its state
+// is static), so a process has one native::Platform, that is one wb::App.
 //
 // Threads: the Java callbacks run on the UI thread; attach, detach, refresh and sync on the host
 // thread. Block::mutex orders them: nothing is posted once detach marked the Block dead.
@@ -46,13 +47,16 @@ struct Block {
   Size logical{};                // the window's size, platform logical units (from sync)
   float pixelsPerLogical = 0;    // its dpiScale(); 0 until sync saw the window
 
-  // Under mutex. Posts the keyboard rectangle the last report gives with the current geometry
-  // (nothing until both are known).
-  void postKeyboard() {
-    if (!alive || !ime || !(pixelsPerLogical > 0)) return;
+  // Under mutex. The keyboard rectangle the last report gives with the current geometry; nullopt
+  // (nothing to post) until both are known or once dead.
+  std::optional<std::optional<Rect>> keyboard() const {
+    if (!alive || !ime || !(pixelsPerLogical > 0)) return std::nullopt;
     const float k = 1.0f / pixelsPerLogical;
-    shared->postKeyboardRect(window, keyboardRectFromScreen(logical.w, ime->viewTop * k, ime->screenBottom * k,
-                                                            ime->height * k));
+    return keyboardRectFromScreen(logical.w, ime->viewTop * k, ime->screenBottom * k, ime->height * k);
+  }
+  // Under mutex (so nothing is posted once detach marked the Block dead).
+  void postKeyboard() {
+    if (const std::optional<std::optional<Rect>> rect = keyboard()) shared->postKeyboardRect(window, *rect);
   }
 };
 
@@ -205,10 +209,16 @@ public:
     if (size.w == known_.w && size.h == known_.h && dpi == knownDpi_) return;
     known_ = size;
     knownDpi_ = dpi;
-    std::lock_guard lock(block_->mutex);
-    block_->logical = size;
-    block_->pixelsPerLogical = dpi;
-    block_->postKeyboard();  // the last report over the new geometry (a rotation)
+    // The last report over the new geometry (a rotation), posted (and so woken) after the lock is
+    // released. Host thread, as detach: the Block cannot die in between.
+    std::optional<std::optional<Rect>> rect;
+    {
+      std::lock_guard lock(block_->mutex);
+      block_->logical = size;
+      block_->pixelsPerLogical = dpi;
+      rect = block_->keyboard();
+    }
+    if (rect) shared_->postKeyboardRect(block_->window, *rect);
   }
 
 private:

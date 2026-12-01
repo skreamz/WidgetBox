@@ -20,7 +20,7 @@ def wbApps = [
                               assets: 'tests/mobile/assets'],
     widgetbox_vulkan_smoke: [id: 'org.widgetbox.vulkansmoke', name: 'WidgetBox Vulkan Smoke'],
     widgetbox_game_ui     : [id: 'org.widgetbox.gameui', name: 'WidgetBox Game UI',
-                              assets: 'examples/game_ui/assets'],
+                              assets: 'examples/game_ui/assets', softInput: 'adjustPan'],
 ]
 if (!wbApps.containsKey(wbApp)) {
     throw new GradleException("wb.app must be one of ${wbApps.keySet()}, got '${wbApp}'")
@@ -47,6 +47,11 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = '1.0'
+
+        // The activity's windowSoftInputMode (AndroidManifest.xml): adjustResize unless the app's
+        // wbApps entry says otherwise. A game pans instead, so a keyboard opening never re-creates
+        // its swapchain. Layer 4g's wb_add_app will expose this as an option.
+        manifestPlaceholders = [wbSoftInputMode: wbApps[wbApp].softInput ?: 'adjustResize']
 
         resValue 'string', 'wb_main_library', wbApp
         resValue 'string', 'app_name', wbApps[wbApp].name
