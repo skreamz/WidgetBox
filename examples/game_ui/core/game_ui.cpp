@@ -32,8 +32,11 @@ constexpr BotLine kBotLines[] = {
 
 }  // namespace
 
+void useFixedTextSize(wb::Context& ctx) { ctx.setTextScaleSettings({.followSystem = false}); }
+
 GameUi::GameUi(wb::Context& ctx, wb::Window& main, GameWorld& world, const GameUiOptions& opts)
     : ctx_(ctx), window_(main), world_(world), tour_(opts.tour), textures_(GameTextures::create(ctx, world)) {
+    useFixedTextSize(ctx);
     ctx.setTextureResolver(textures_.resolver());
     if (!opts.themePath.empty()) {
         theme_ = std::make_unique<wb::ThemeFile>(ctx, opts.themePath, opts.themeFile);

@@ -444,14 +444,18 @@ public:
     Widget& setSafeAreaBleed(SafeAreaBleed b);
     SafeAreaBleed safeAreaBleed() const { return safeAreaBleed_; }
     // The rect paint() draws the shadow, the fill or skin and the border on: bounds(), with each
-    // bleeding side whose edge lies on the window's contentRect() edge (within 0.5 layout units,
-    // in window coordinates) moved out to the window's layout edge (0 or layoutSize()). Other
+    // bleeding side whose edge lies on the matching edge of the window's rootRect() (the
+    // contentRect() moved up by the keyboard lift; within 0.5 layout units, in window
+    // coordinates) moved out to the window's layout edge (0 or layoutSize()). A bleed only grows
+    // the box: an edge already past the window's edge stays. So a header lifted by the keyboard
+    // less than the top inset still reaches the window's top (y 0), one lifted past it keeps its
+    // own box, and a footer lifted off the bottom reaches down to the window's bottom. Other
     // edges stay. Computed from the current layout at paint time, so a safe-inset change shows
     // on the next paint. It is bounds() when nothing bleeds, the widget or an ancestor is
     // transformed, or the widget is not in a window. inkBounds() includes it. A bleed is clipped
     // by any ancestor that clips its children: bleed works for widgets whose ancestors up to the
-    // root do not clip. Built-in widgets that override paint() draw their own boxes and do not
-    // bleed; only the base paint() (Panel and the like) does.
+    // root do not clip. The base paint() (Panel), TabBar, TableHeader and a Dialog's scrim draw
+    // on it and so bleed; other built-in widgets paint their own box from bounds() and do not.
     Rect backgroundRect() const;
     // The resolved effects: the override, else style().effects, with the values animations
     // write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.

@@ -833,7 +833,7 @@ Open (4b):
 ## From Layer 4c
 
 Done (plan `docs/superpowers/plans/2026-12-01-layer4c-keyboard-safe-areas-settings.md`; guides `docs/guides/mobile.md` sections 5, 7, 16 and 17, `docs/guides/theming.md` section 4):
-- Task 1: text-size following: `TextScaleSettings`, `Context::setSystemTextScale`, `textScale()`, `fontFactor()`, `PlatformBackend::textScaleDefaults()` (on for Android and iOS), built-in widgets clipping what no longer fits.
+- Task 1: text-size following: `TextScaleSettings`, `Context::setSystemTextScale`, `textScale()`, `fontFactor()`, `PlatformBackend::textScaleDefaults()` (on for Android and iOS), built-in widgets clipping what no longer fits. A look change on every platform: `Button` and `Toggle` (`Checkbox` and `Radio`) now elide single-line text that does not fit with an ellipsis; text that fits never elides.
 - Task 2: reduced motion: `setSystemReducedMotion`, `setReducedMotionOverride`, `reducedMotion()`, `Animator::StartOptions::essential`, overscroll off.
 - Task 3: the system appearance: `setSystemAppearance`, `Context::followSystemAppearance`, `setTheme(theme, seconds)` with the blend, `App::followSystemAppearance(ThemeFile&, ThemeFile&, float)`.
 - Task 4: `SafeAreaBleed`, `Widget::setSafeAreaBleed`, `backgroundRect()`, built-ins that paint a whole-box fill on it.
@@ -843,12 +843,13 @@ Done (plan `docs/superpowers/plans/2026-12-01-layer4c-keyboard-safe-areas-settin
 - Task 8: iOS: the keyboard rectangle through the window scene's screen, a zero-height text input area so SDL's view shift is off, floating keyboards report none.
 - Task 9: the example screens under the keyboard and large text, steady-state allocation checks.
 - Task 10: the guides, these notes and the README.
+- game_ui opts out of the system text size (`game::useFixedTextSize`, called by the `GameUi` constructor, so every host), as games often do (spec §2.6); its test starts from a phone's followed text size of 2 and checks the HUD's layout equals scale 1.
 
 Rulings in force (4c):
-- Bleed follows the moved edge: "on `contentRect()`'s edge" uses the un-lifted content rect plus the current lift, so a header lifted by the keyboard does not bleed until the keyboard hides. Bleed only grows the box (min and max against `Window::rootRect()`). Built-ins that paint a whole-box fill from `bounds()` use `backgroundRect()`; part boxes stay.
+- Bleed follows the moved edge (T5-C1, superseding the first P1 ruling that a lifted header does not bleed): a side bleeds when it lies on `Window::rootRect()`'s edge (the content rect moved up by the keyboard lift), and bleed only grows the box (min and max against the window's edges). So a header lifted less than the top inset still reaches y 0 (no gap under the status bar), one lifted past the window's top keeps its own box, and a lifted footer still reaches the window's bottom behind the keyboard. Built-ins that paint a whole-box fill from `bounds()` use `backgroundRect()`; part boxes stay.
 - Avoidance is keyed on the input area relative to its widget, not its window position, so a list the user scrolls is not scrolled back; saved offsets return when the keyboard hides or no target remains, not on focus moves between fields. The focused widget itself is a scroll candidate (a `TextEdit` scrolls its own content first).
 - A paused animation is reduced when resumed. Exits always end under reduced motion, even endless ones, so a removed widget goes. `reducedMotionOverride()` is public beside its setter.
-- Both `setTheme` overloads and `unloadTheme` of a followed file stop following the appearance. State changes during a blend start from the blended values; a non-finite time snaps.
+- Both `setTheme` overloads and `unloadTheme` of a followed file stop following the appearance. `unloadTheme` of the current file when it is not followed (it stayed current under `Unknown`) keeps following and shows the followed theme (the dark one while `Unknown`) through the internal `detail::FollowedThemeHook`. State changes during a blend start from the blended values; a non-finite time snaps.
 - `native::Platform` stores OS values as pending (the latest wins) and posts one wake; the host polls. Windows drops the message hook (it could not chain) and re-reads on focus gained and foreground.
 - Android: `windowSoftInputMode` is a Gradle manifest placeholder per app (default `adjustResize`, `game_ui` `adjustPan`); the keyboard rectangle is derived from screen geometry in window coordinates.
 - iOS: a keyboard whose frame does not reach the view's bottom edge (floating, undocked, split) reports none.

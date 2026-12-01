@@ -130,18 +130,20 @@ TEST_CASE("the lobby paints no glyph outside its widget at text scale 1, 1.3 and
 }
 
 TEST_CASE("a game that opted out keeps the hud's layout at any system text scale") {
-    GameFixture base;
+    GameFixture base;  // the desktop: no system text size
     toPhone(base);
     base.toHud();
-    GameFixture off;
-    toPhone(off);
-    off.toHud();
-    REQUIRE_FALSE(off.ctx.textScaleSettings().followSystem);
-    off.ctx.setSystemTextScale(2);
-    off.run(0.5);
-    base.run(0.5);
-    CHECK(off.ctx.fontFactor() == base.ctx.fontFactor());
-    const std::vector<wb::Rect> a = boundsOf(base.win.root()), b = boundsOf(off.win.root());
+    // A phone platform follows the system text size, here 2, before the game starts; the
+    // GameUi opts out (game::useFixedTextSize), as games often do.
+    GameFixture phone(game::test::PhoneTextScale{2});
+    REQUIRE(phone.phoneText);
+    toPhone(phone);
+    phone.toHud();
+    CHECK(phone.ctx.systemTextScale() == 2);
+    CHECK_FALSE(phone.ctx.textScaleSettings().followSystem);
+    CHECK(phone.ctx.fontFactor() == 1);
+    CHECK(base.ctx.fontFactor() == 1);
+    const std::vector<wb::Rect> a = boundsOf(base.win.root()), b = boundsOf(phone.win.root());
     REQUIRE(a.size() == b.size());
     CHECK(a == b);
 }

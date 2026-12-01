@@ -1,7 +1,9 @@
 #pragma once
 // The shared fixture of the game UI's behaviour tests: a Context with one 960 x 600 window, a
 // GameWorld and the GameUi over it with the game's theme, a connected Xbox pad, and helpers that
-// inject input through the same queues the platform uses.
+// inject input through the same queues the platform uses. GameFixture(PhoneTextScale) starts the
+// Context as a phone platform would, before the GameUi exists: following the system text size
+// (textScaleDefaults() on Android and iOS) at the given scale.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,14 +21,27 @@ namespace game::test {
 
 inline const std::string kThemePath = WB_EXAMPLES_DIR "/game_ui/assets/game_ui.wbtheme";
 
+struct PhoneTextScale {
+    float scale = 1;
+};
+
 struct GameFixture {
     wb::Context ctx;
     wb::Window& win = ctx.createWindow({.size{960, 600}});
+    bool phoneText = false;  // set before the GameUi, by GameFixture(PhoneTextScale)
     GameWorld world;
     std::string themeText = wb::readFileBytes(kThemePath).value_or("");
     GameUi ui{ctx, win, world, GameUiOptions{.themeText = themeText}};
 
-    GameFixture() {
+    GameFixture() { start(); }
+    explicit GameFixture(PhoneTextScale p) : phoneText(followSystemText(ctx, p.scale)) { start(); }
+
+    static bool followSystemText(wb::Context& c, float scale) {
+        c.setTextScaleSettings({.followSystem = true});
+        c.setSystemTextScale(scale);
+        return true;
+    }
+    void start() {
         ctx.queueGamepadDevice({.gamepadId = 0, .connected = true, .type = wb::GamepadType::Xbox, .name = "Test pad"});
         ctx.setInputFamily(wb::InputFamily::Xbox);
         run(0.5);

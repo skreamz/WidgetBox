@@ -40,7 +40,7 @@ foreach(_wb_marker IN ITEMS
     "WB_SMOKE size=[0-9]+x[0-9]+ dpi=[0-9.]+ safe=[0-9]+,[0-9]+,[0-9]+,[0-9]+"
     "WB_SMOKE textedit-ready"
     "WB_SMOKE code-ready"
-    "WB_SMOKE settings text-scale=1\\.00 reduced-motion=0 appearance=[a-z]+"
+    "WB_SMOKE settings text-scale=1\\.00 reduced-motion=[01] appearance=[a-z]+"
     "WB_SMOKE quit code=0")
   if(NOT _wb_out MATCHES "${_wb_marker}(\r?\n|$)")
     list(APPEND _wb_errors "no line matching '${_wb_marker}'")

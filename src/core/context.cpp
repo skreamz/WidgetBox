@@ -597,6 +597,15 @@ void Context::applyAppearance(bool transition) {
     applyTheme(std::move(next), transition ? f.transitionSeconds : 0.f);
 }
 
+void Context::applyFollowedTheme() {
+    if (!appearanceThemes_) return;
+    const AppearanceThemes& f = *appearanceThemes_;
+    const bool light = systemAppearance_ == Appearance::Light;
+    std::shared_ptr<const Theme> next = light ? f.light : f.dark;
+    if (!next) next = light ? themes::light() : themes::dark();
+    applyTheme(std::move(next), 0.f);
+}
+
 // Two rounds. Round 1, every window: layout if dirty, then auto-close, then the afterLayout()
 // hooks. Round 2, the windows (a fresh list, so windows the hooks created count; windows whose
 // destruction they queued do not) that are layout-dirty or have pending afterLayout() requests

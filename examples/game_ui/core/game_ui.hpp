@@ -50,8 +50,15 @@ struct TerminalPointer {
     friend bool operator==(const TerminalPointer&, const TerminalPointer&) = default;
 };
 
-// The game's whole UI: it creates the textures once, applies the theme, owns the ScreenStack and
-// moves between the menus, the loading screen and the HUD.
+// The game keeps its own text size, as games often do: its HUD and menus are laid out for fixed
+// glyphs, so the system text size (Android font scale, iOS Dynamic Type) is not followed. Sets
+// TextScaleSettings{.followSystem = false}, which outlasts a later Context::setPlatform. The
+// GameUi constructor calls it, so every host (SDL3, Vulkan, headless) gets it.
+void useFixedTextSize(wb::Context& ctx);
+
+// The game's whole UI: it opts out of the system text size (useFixedTextSize), creates the
+// textures once, applies the theme, owns the ScreenStack and moves between the menus, the loading
+// screen and the HUD.
 //
 //   Main -> Play -> Loading (1 s of game time) -> HUD
 //   Main -> Lobby -> Join -> Loading -> HUD

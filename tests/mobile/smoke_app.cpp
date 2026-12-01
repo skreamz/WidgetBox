@@ -66,8 +66,11 @@
 // System settings (4c): "settings text-scale=<f> reduced-motion=<0|1> appearance=<unknown|light|
 // dark>" (two decimals; the Context's system text scale, reduced motion and system appearance) at
 // startup and whenever systemSettingsChanged leaves a different line. The desktop ctest requires
-// "text-scale=1.00 reduced-motion=0", and so does the iOS script at startup; the Android script
-// changes the font scale, the animator duration scale and night mode and waits for each.
+// "text-scale=1.00" and either reduced motion (the App reads the host's real setting on Windows
+// and macOS, which a CI runner may have on); the iOS script requires "text-scale=1.00
+// reduced-motion=0" at startup (a new simulator's defaults); the Android script resets the
+// settings, then changes the font scale, the animator duration scale and night mode and waits
+// for each.
 //
 // Keyboard (4c): "keyboard-rect=<x>,<y>,<w>,<h>" (layout units) or "keyboard-rect=none" whenever
 // the window's keyboard rectangle changes. A frame later, with the probe focused and a keyboard

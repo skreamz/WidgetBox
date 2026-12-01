@@ -214,7 +214,10 @@ public:
     // Removes a ThemeFile that loadTheme returned and destroys it: its poll timer is cancelled
     // and its textures are destroyed. If its theme is the Context's theme, the Context first
     // gets the default theme (themes::dark(), as Context::setTheme(nullptr)); set another theme
-    // first to choose. A widget scoped with Widget::setTheme(file.theme()) keeps that theme,
+    // first to choose. While the Context follows the system appearance with themes other than
+    // the file's (the file stayed current because the appearance was Unknown), it gets the
+    // followed theme for the appearance instead (the dark one while Unknown) and keeps
+    // following. A widget scoped with Widget::setTheme(file.theme()) keeps that theme,
     // whose skins then name destroyed textures (they draw nothing): replace it first. Returns
     // false, doing nothing, when `file` is not one this App owns. May be called from the file's
     // own `reloaded` slots and onDiagnostics (`file` is destroyed on return).
@@ -225,7 +228,7 @@ public:
     // loadTheme or Context::setTheme stops following (it sets a theme explicitly), so load every
     // file first, then call this. unloadTheme of a file whose theme the Context follows (by this
     // call or Context::followSystemAppearance) stops following, keeping the current theme unless
-    // it was the file's.
+    // it was the file's; unloadTheme of a current file that is not followed keeps following.
     void followSystemAppearance(ThemeFile& dark, ThemeFile& light, float transitionSeconds = 0.25f);
 
     sdl3::Platform& platform();

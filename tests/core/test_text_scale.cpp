@@ -69,6 +69,10 @@ TEST_CASE("text scale multiplies with fontScale and clamps") {
     }
     ctx.setTextScaleSettings({.followSystem = true, .maxScale = 0.2f});  // below 1: sanitised
     CHECK(ctx.textScaleSettings().maxScale == 1.0f);
+    ctx.setTextScaleSettings({.followSystem = true, .maxScale = std::numeric_limits<float>::quiet_NaN()});
+    CHECK(ctx.textScaleSettings().maxScale == 1.0f);
+    ctx.setTextScaleSettings({.followSystem = true, .maxScale = std::numeric_limits<float>::infinity()});
+    CHECK(ctx.textScaleSettings().maxScale == 8.0f);
 }
 
 TEST_CASE("a text scale change relayouts once, fires systemSettingsChanged once and does not animate") {

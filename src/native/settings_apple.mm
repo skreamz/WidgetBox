@@ -20,7 +20,7 @@
 
 #include "native_detail.hpp"
 
-static_assert(__cplusplus > 202002L, "settings_apple.mm must build as C++26");
+static_assert(__cplusplus > 202002L, "settings_apple.mm must build as C++23 or later");
 
 namespace wb::native {
 

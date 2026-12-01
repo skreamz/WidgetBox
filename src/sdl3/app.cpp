@@ -738,11 +738,19 @@ bool App::unloadTheme(ThemeFile& file) {
   auto& files = impl_->themeFiles;
   const auto it = std::find_if(files.begin(), files.end(), [&](const auto& f) { return f.get() == &file; });
   if (it == files.end()) return false;
-  // Before the textures go: setTheme re-resolves every widget at once.
-  if (&impl_->ctx->theme() == file.theme().get()) impl_->ctx->setTheme(nullptr);
+  Context& ctx = *impl_->ctx;
   // Following the file's theme (by App::followSystemAppearance or the Context's own): stop, so
   // no later flip switches to it.
-  if (impl_->ctx->followsTheme(file.theme().get())) impl_->ctx->stopFollowingSystemAppearance();
+  if (ctx.followsTheme(file.theme().get())) ctx.stopFollowingSystemAppearance();
+  // Before the textures go, the current theme is replaced (every widget re-resolves at once):
+  // by the followed theme while a following goes on (one this file is not part of, with the
+  // appearance Unknown), which keeps following; else by the default.
+  if (&ctx.theme() == file.theme().get()) {
+    if (ctx.followsSystemAppearance())
+      detail::FollowedThemeHook::apply(ctx);
+    else
+      ctx.setTheme(nullptr);
+  }
   const std::unique_ptr<ThemeFile> owned = std::move(*it);
   files.erase(it);
   return true;

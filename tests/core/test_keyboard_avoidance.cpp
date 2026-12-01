@@ -487,3 +487,26 @@ TEST_CASE("a lifted header does not bleed") {
     CHECK(bottom(footer.backgroundRect()) == doctest::Approx(800));
     CHECK(footer.backgroundRect().y == doctest::Approx(750 - lift));
 }
+
+TEST_CASE("a header lifted less than the top inset still bleeds to the window top") {
+    wb::Context ctx;
+    ctx.setTheme(unpadded());
+    auto& w = ctx.createWindow({.size = {400, 800}});
+    w.setSafeInsets({0, 40, 0, 0});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& header = place(canvas.add<wb::Widget>(), 0, 0, 400, 50);  // window y 40..90
+    header.setSafeAreaBleed({.top = true});
+    auto& field = place(canvas.add<wb::TextField>(), 0, 430, 400, 470);  // window y 470..510
+    field.focus();
+    ctx.update(0);
+    w.setKeyboardRect(kKeyboard);
+    ctx.update(0);
+    const float lift = w.keyboardLift();
+    REQUIRE(lift == doctest::Approx(510 + kMargin - kTop));
+    REQUIRE(lift > 0);
+    REQUIRE(lift < 40);
+    CHECK(header.bounds().y == doctest::Approx(40 - lift));
+    // Its top still lies on the lifted rect's top edge, below the window's: the background
+    // grows up to y 0, so no gap shows under the status bar.
+    CHECK(header.backgroundRect() == wb::Rect{0, 0, 400, 90 - lift});
+}

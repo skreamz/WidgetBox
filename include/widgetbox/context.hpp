@@ -53,6 +53,7 @@ struct PressHook;
 class ScrollMotionObserver;
 struct ScrollMotionHook;
 class GestureArena;
+struct FollowedThemeHook;
 }
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
@@ -138,11 +139,12 @@ public:
     //   widget's textInputArea() plus kKeyboardMargin, it first scrolls the nearest ScrollArea
     //   that can scroll vertically (the focused widget itself, or an ancestor) so the area lands
     //   above the keyboard, then lifts the root and the overlay (rootRect()) by what is still
-    //   covered, at most the keyboard's height. Hit testing, popups and the IME rectangle follow
-    //   the lift. It runs again only when the keyboard rectangle, the focused widget, the area
-    //   (relative to the widget: the caret moving or the widget resizing, not a scroll), the
-    //   content rect or the layout epoch changed, so a ScrollArea the user scrolls afterwards is
-    //   left alone until the caret moves.
+    //   covered, at most the keyboard's height. Hit testing, the IME rectangle, popups placed
+    //   relative to an anchor and overlay children placed in canvas coordinates follow the
+    //   lift; popups opened with openAt or openNear do not. It runs again only when the
+    //   keyboard rectangle, the focused widget, the area (relative to the widget: the caret
+    //   moving or the widget resizing, not a scroll), the content rect or the layout epoch
+    //   changed, so a ScrollArea the user scrolls afterwards is left alone until the caret moves.
     // - When the keyboard hides or no focused text-input widget remains, the lift goes to 0 and
     //   each ScrollArea avoidance scrolled gets its earlier offset back, unless it was scrolled
     //   since (its offset is no longer the one avoidance set) or removed.
@@ -917,8 +919,8 @@ public:
     // (padding, fontSize, fontFamily, borderWidth) take the new theme's at once, so layout runs
     // once, at the start; only paint values blend. A setTheme during the blend starts from the
     // blended values; a state change during it starts the state's own transition from them.
-    // A non-finite or <= 0 time is setTheme(t). The window background clear (setClearBackground) and widgets
-    // resolved for the first time use the new theme at once.
+    // A non-finite or <= 0 time is setTheme(t). The window background clear
+    // (setClearBackground) and widgets resolved for the first time use the new theme at once.
     void setTheme(std::shared_ptr<const Theme> t, float transitionSeconds);
     const Theme& theme() const { return *theme_; }
 
@@ -960,7 +962,8 @@ public:
     void setSystemTextScale(float factor);
     float systemTextScale() const { return systemTextScale_; }
     // The app's choice (default: off, or the platform's textScaleDefaults()). maxScale is
-    // sanitised to >= 1. Setting it marks it as the app's, so a later platform keeps it.
+    // sanitised: +inf becomes 8, NaN or < 1 becomes 1. Setting it marks it as the app's, so a
+    // later platform keeps it.
     void setTextScaleSettings(TextScaleSettings s);
     const TextScaleSettings& textScaleSettings() const { return textScaleSettings_; }
     // followSystem ? clamp(systemTextScale(), 0.5, maxScale) : 1.
@@ -1207,6 +1210,7 @@ private:
     friend struct detail::TouchHook;
     friend struct detail::PressHook;
     friend struct detail::ScrollMotionHook;
+    friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
 
     struct Texture {
@@ -1419,6 +1423,9 @@ private:
     // While following: the theme for systemAppearance() (applied at once, or with the
     // following's transition), or nothing when it is Unknown.
     void applyAppearance(bool transition);
+    // While following: the theme for systemAppearance(), the dark one when it is Unknown, at
+    // once. Nothing when not following.
+    void applyFollowedTheme();
     bool textScaleSettingsSet_ = false;
     HapticsBackend* haptics_ = nullptr;
     struct QueuedEvent {
@@ -1514,5 +1521,14 @@ private:
     std::set<TextureId> staleTextures_;
     std::set<TextureId> orphanedTextures_;
 };
+
+namespace detail {
+// Internal (wb::App::unloadTheme): applies the followed theme for systemAppearance() (the dark
+// one when it is Unknown) at once without stopping the following, when the current theme goes
+// but the following does not. Does nothing when the Context does not follow the appearance.
+struct FollowedThemeHook {
+    static void apply(Context& c) { c.applyFollowedTheme(); }
+};
+}  // namespace detail
 
 }  // namespace wb

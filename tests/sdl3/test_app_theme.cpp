@@ -347,3 +347,30 @@ TEST_CASE("App::unloadTheme stops a following the Context was given directly") {
   ctx.setSystemAppearance(Appearance::Dark);
   CHECK(&ctx.theme() == g.theme().get());  // never the destroyed file's theme
 }
+
+TEST_CASE("App::unloadTheme of the current file that is not followed keeps the following") {
+  OffscreenDriver offscreen;
+  const std::string pathA = test::scratchPath("keep-a.wbtheme");
+  const std::string pathB = test::scratchPath("keep-b.wbtheme");
+  const std::string pathC = test::scratchPath("keep-c.wbtheme");
+  writeFile(pathA, "@base dark; Button { radius: 3; }");
+  writeFile(pathB, "@base light; Button { radius: 5; }");
+  writeFile(pathC, "@base dark; Button { radius: 7; }");
+  App app(AppOptions{.headless = true});
+  Context& ctx = app.context();
+  ThemeFile& a = app.loadTheme(pathA);
+  ThemeFile& b = app.loadTheme(pathB);
+  ThemeFile& c = app.loadTheme(pathC);
+  REQUIRE(ctx.systemAppearance() == Appearance::Unknown);
+  app.followSystemAppearance(a, b, 0);  // Unknown: the current theme (c's) stays
+  REQUIRE(ctx.followsSystemAppearance());
+  REQUIRE(&ctx.theme() == c.theme().get());
+
+  // The current theme goes; the following is not c's business: the followed dark theme (the
+  // appearance is Unknown) replaces it, and the following goes on.
+  REQUIRE(app.unloadTheme(c));
+  CHECK(ctx.followsSystemAppearance());
+  CHECK(&ctx.theme() == a.theme().get());
+  ctx.setSystemAppearance(Appearance::Light);
+  CHECK(&ctx.theme() == b.theme().get());
+}

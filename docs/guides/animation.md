@@ -247,3 +247,15 @@ What does allocate:
 - a `Painter` made with its public constructor allocates its stacks once per Painter (`Context::paintWindow` reuses each window's).
 
 Counted work: a moving value never runs layout; transforms and animated style values only repaint. Each widget lists the instances that animate it, so closing a window, a theme reload and `stopAll` visit only those (linear in the animated widgets), never the whole pool once per widget.
+
+## 12. Reduced motion
+
+`Context::reducedMotion()` is the app's `setReducedMotionOverride` if set, else the system's setting (`setSystemReducedMotion`, reported by the native module or the App; [mobile guide](mobile.md), section 16). Under it:
+
+- **Finite animations jump to their end.** A running non-essential animation applies its final values in the next update (an `AnimFill::Revert` one restores its underlying values instead) and ends `Completed` in that update's callback phase, so `onFinish` runs once. One started under reduced motion ends in the update after its start. Theme triggers and `ScreenStack` transitions follow the same rule.
+- **Endless ones freeze.** An animation that repeats forever goes back to its first values and holds them: it stays running, requests no redraws, and ends only when stopped.
+- **Exits always end**, endless ones included, restoring their values, so a removed widget goes.
+- **Snaps.** Style state `transition`s and `Context::setTheme(theme, seconds)` blends snap; `ScrollArea::overscrollStyle()` is `Off` (a fling still runs).
+- **Essential animations run normally.** One that conveys meaning, a progress indicator or a loading spinner, is started with `Animator::StartOptions::essential = true`. `AnimationBuilder` has no `essential()` setter yet, so start such an animation through `Animator::start` with the option.
+
+Turning reduced motion on finishes or freezes the running non-essential animations in the next update; a paused one is reduced when it is resumed. Turning it off affects only animations started afterwards. Time-driven effects, animated skins, `Tween`s a custom widget runs itself, `ValueBar` and `Counter` keep moving: check `reducedMotion()` in your own ticks.
