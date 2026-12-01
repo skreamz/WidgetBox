@@ -293,6 +293,23 @@ wait_ime_shown() {
     die "the keyboard was requested but the input method never showed it"
 }
 
+# Waits (up to $1 s) until the input method reports its window hidden, then lets it settle, so
+# an injected touch is not taken while the keyboard is still closing. Gives up quietly: the
+# markers after it say what went wrong.
+wait_ime_hidden() {
+    local end=$((SECONDS + $1)) dump
+    while ((SECONDS < end)); do
+        require_alive
+        dump=$(adbx shell dumpsys input_method 2>/dev/null | tr -d '\r')
+        if ! grep -q 'mInputShown=true' <<<"$dump"; then
+            sleep "$IME_SETTLE"
+            return 0
+        fi
+        sleep 1
+    done
+    say "the keyboard still reports itself shown after $1 s"
+}
+
 # The window that has input focus, e.g. "org.example/org.example.Activity".
 focus() {
     adbx shell dumpsys window 2>/dev/null | tr -d '\r' |
@@ -871,26 +888,26 @@ adbx shell input text hello
 wait_for 'WB_SMOKE text=.*hello[[:space:]]*$' "$MARKER_TIMEOUT"
 wait_count 'WB_SMOKE keyboard=0' 2 "$MARKER_TIMEOUT"
 
-# 4a. Touch selection (4b): a 1 s hold on a word, at the physical pixel points the app logs
+# 4a. Touch selection (4b): a 2 s hold on a word, at the physical pixel points the app logs
 #     ("hold-points <probeX> <probeY> <editX> <editY>", the newest line). Held on the read-only
 #     TextEdit's first row, the edit bar shows Copy and Select All ("edit-bar items=Copy,Select
 #     All"). Held on the probe's "hello", the word is selected with the Medium haptic ("touch-select
 #     text=<word>", "haptic=medium"). After each the app focuses the button, so the keyboard closes
-#     and the later Back steps see the state they expect.
+#     and the later Back steps see the state they expect. Each hold is one shell on the device
+#     (as the dock drag), after the keyboard has finished closing: a starved emulator that stalls
+#     the app past the hold would otherwise deliver the press and the release in one update, a
+#     tap. The TextEdit logs "edit touch down|up|cancel t=<s>" and "edit touch-held" for a failure.
+wait_ime_hidden "$MARKER_TIMEOUT"
 hold_points() {
     logs | tr -d '\r' | sed -n 's/.*WB_SMOKE hold-points \([0-9]* [0-9]* [0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1
 }
 read -r PX PY EX EY <<<"$(hold_points)"
 [[ -n ${EY:-} ]] || die "cannot parse the hold-points line"
 say "hold the TextEdit at $EX,$EY and the probe at $PX,$PY px"
-adbx shell input motionevent DOWN "$EX" "$EY"
-sleep 1
-adbx shell input motionevent UP "$EX" "$EY"
+adbx shell "input motionevent DOWN $EX $EY; sleep 2; input motionevent UP $EX $EY"
 wait_for 'WB_SMOKE edit-bar items=Copy,Select All(,More)?$' "$MARKER_TIMEOUT"
 mediums=$(count 'WB_SMOKE haptic=medium$')
-adbx shell input motionevent DOWN "$PX" "$PY"
-sleep 1
-adbx shell input motionevent UP "$PX" "$PY"
+adbx shell "input motionevent DOWN $PX $PY; sleep 2; input motionevent UP $PX $PY"
 wait_for 'WB_SMOKE touch-select text=[^[:space:]]+' "$MARKER_TIMEOUT"
 wait_count 'WB_SMOKE haptic=medium$' $((mediums + 1)) "$MARKER_TIMEOUT"
 

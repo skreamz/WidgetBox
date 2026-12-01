@@ -158,6 +158,32 @@ public:
     }
 };
 
+// The read-only TextEdit the script holds (step 4a). For a failed hold the log tells a lost touch
+// from one taken as a tap: "edit touch down|up|cancel t=<seconds>" for each touch press event it
+// sees, and "edit touch-held" when the window's touch hold reaches it.
+class HoldProbeEdit : public wb::TextEdit {
+public:
+    using wb::TextEdit::TextEdit;
+
+    bool handleEvent(const wb::Event& e) override {
+        if (const auto* p = std::get_if<wb::PointerEvent>(&e); p && p->type == wb::PointerType::Touch) {
+            const char* what = p->action == wb::PointerAction::Down   ? "down"
+                               : p->action == wb::PointerAction::Up   ? "up"
+                               : p->action == wb::PointerAction::Cancel ? "cancel"
+                                                                        : nullptr;
+            if (what && context())
+                WB_SMOKE_LOG("edit touch %s t=%.3f", what, context()->time());
+        }
+        return wb::TextEdit::handleEvent(e);
+    }
+
+protected:
+    void touchHeld(const wb::PointerEvent& e) override {
+        WB_SMOKE_LOG("edit touch-held");
+        wb::TextEdit::touchHeld(e);
+    }
+};
+
 // Where the window's pixels start on the screen. On Android the SDL surface sits below the
 // status bar (SDL reports no safe insets for it), while `input` injects screen pixels, so this
 // asks the view (SDLActivity.mSurface.getLocationOnScreen). Elsewhere, and on any failure, 0, 0.
@@ -555,7 +581,7 @@ int runSmoke(const Flags& flags) {
     };
 #endif
     // Narrower than its measured width, so the dock space keeps room for its two tabs.
-    auto& textEdit = dockRow.add<wb::TextEdit>("TextEdit\nread-only\nthree lines");
+    auto& textEdit = dockRow.add<HoldProbeEdit>("TextEdit\nread-only\nthree lines");
     textEdit.setReadOnly(true).setHeightInLines(3, 3);
     textEdit.layout().preferred.w = 112;
     textEdit.layout().stretch = 0;
