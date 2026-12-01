@@ -717,6 +717,11 @@ A touch long press opens the context menu of the widget under the finger, or han
 `SelectionHandle` and `EditBar` are themeable types; `PlatformBackend::hasClipboardText()` lets the bar check Paste without reading the clipboard.
 See [Gestures, section 9](docs/guides/gestures.md#9-long-press-context-menus-and-text) and [WidgetBox on phones, section 14](docs/guides/mobile.md#14-touch-selection-layer-4b).
 
+## Layer 4c: keyboard, safe areas and system settings
+
+On Android and iOS the on-screen keyboard no longer covers the field being typed in: `Window::keyboardRect()` is reported by the new `widgetbox::native` module, and the Context scrolls the nearest `ScrollArea`, then lifts the content (`Window::keyboardLift()`), to keep the caret above it. `Widget::setSafeAreaBleed` lets one widget's background reach under the notch and the bars (`Widget::backgroundRect()`) while its content stays inside. The Context follows the system text size (`TextScaleSettings`, on by default on phones), reduced motion (`Context::reducedMotion()`: non-essential animations, state transitions and overscroll stand down; `Animator::StartOptions::essential` opts out) and the dark or light appearance (`App::followSystemAppearance`, `Context::setTheme(theme, seconds)` for the blend).
+See [WidgetBox on phones, sections 5, 7, 16 and 17](docs/guides/mobile.md#16-system-settings-layer-4c) and [Theming, section 4](docs/guides/theming.md#4-focus-ring-fonts-and-transitions).
+
 ## SDL3 backend
 
 `widgetbox::sdl3` has an SDL_GPU renderer and an SDL3 platform. The renderer targets Vulkan, Metal and Direct3D 12; so far only Vulkan has been run. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.

@@ -185,6 +185,20 @@ Button:hover { background: mix(white, 8%); transition: 0.2; transition-ease: out
 
 Keyframe animations and the triggers that play them (`on-appear`, `on-disappear`, `on-enter`, `on-leave`) are section 6's `@animation`; the runtime is the [animation guide](animation.md).
 
+**Switching themes, and following the system (Layer 4c).** `Context::setTheme(theme)` re-resolves every widget at once. `Context::setTheme(theme, seconds)` blends every widget's style and part styles from the current look to the new theme's over `seconds` (Ease::OutCubic, whatever the styles' own `transition`); the layout values (padding, font size and family, border width) switch at the start, so layout runs once and only paint values blend. A `setTheme` during a blend starts from the blended values, and the window's background clear (`setClearBackground`) and widgets resolved for the first time use the new theme at once, so the blend does not fade the window behind the widgets. Under `Context::reducedMotion()` or a time of 0 or less it is a plain `setTheme`.
+
+To follow the system's dark or light appearance, load both files and hand them over:
+
+```cpp
+auto& dark  = app.loadTheme("themes/dark.wbtheme");
+auto& light = app.loadTheme("themes/light.wbtheme");
+app.followSystemAppearance(dark, light, 0.25f);   // dark and light: wb::ThemeFile&
+```
+
+The matching theme applies at once, and every later change of `Context::systemAppearance()` switches with the given transition (0.25 s by default; reduced motion snaps). With the appearance `Unknown` (no system report, Linux without a desktop setting) the current theme stays. A hot reload of either file keeps being followed. Any explicit `loadTheme`, `Context::setTheme` (either overload) or `unloadTheme` of a followed file stops following and keeps the current theme, so load every file first. Without `wb::App`, `ctx.followSystemAppearance({dark.theme(), light.theme(), 0.25f})` does the same, with `nullptr` themes meaning `themes::dark()` and `themes::light()`, and `stopFollowingSystemAppearance()` ends it. A `Context::setTheme(theme, seconds)` is also the way to animate a switch the app makes itself, from a settings screen for instance.
+
+**Reduced motion.** Under `Context::reducedMotion()` (the system's setting, or the app's `setReducedMotionOverride`) the state `transition`s above snap and keyframe animations jump to their end, except those started with `Animator::StartOptions::essential`; the [animation guide](animation.md) and the [mobile guide](mobile.md), section 16, have the full rule. Time-driven effects and animated skins keep moving.
+
 ## 5. Scoped themes
 
 `Context::setTheme` sets the theme for every window. `Widget::setTheme` scopes a theme to that widget and its descendants, so one panel can look different from the rest. The theme switcher puts the opposite theme on its right panel:

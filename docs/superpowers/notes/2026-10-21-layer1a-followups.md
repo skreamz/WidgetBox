@@ -762,7 +762,7 @@ Open (4a):
 - Stretch is paint-only: hit-testing and the scrollbar ignore it. By design. → note
 - The platform gesture values (long-press time, slop, double-tap time and slop, overscroll style) are constants per platform until Layer 4d queries the OS. → 4d
 - The iOS long press is a manual check (`mobile.md` section 10, item 8): simctl cannot hold a touch. → open (4b adds item 9 for touch selection)
-- Reduced motion for the overscroll spring (and a `GestureSettings` field for it). → 4c
+- Reduced motion for the overscroll spring (and a `GestureSettings` field for it). → done in 4c (through the context-wide `Context::reducedMotion()`, which turns `ScrollArea::overscrollStyle()` off, instead of a `GestureSettings` field)
 - Real haptics: no platform implements `HapticsBackend` yet (the smoke app logs). → 4d
 - Long-press context menus and selection handles for TextField and TextEdit; a selection-handle placement field in `GestureSettings`. → done in 4b (`GestureSettings::selectionHandles`)
 - MSVC, MinGW, macOS and iOS were not run for 4a; they run in CI after the first push. → open (first push)
@@ -829,3 +829,46 @@ Open (4b):
   - `collectCopy` is an insertion sort, O(k^2) per line, for pathological multi-cursor input and leaves `copied` half-built on a throw (benign); the caret handle's timeout is not counted in the alloc cycle.
   - The smoke app includes `src/core/touch_selection.hpp` inside the sorted `<widgetbox/...>` block; the Android `hold_points` read right after the keyboard closes could be stale.
   - gcc-15 `-Wshadow` on `items` and `caretEnd` params: checked by the gcc-15 proxy run in Task 9.
+
+## From Layer 4c
+
+Done (plan `docs/superpowers/plans/2026-12-01-layer4c-keyboard-safe-areas-settings.md`; guides `docs/guides/mobile.md` sections 5, 7, 16 and 17, `docs/guides/theming.md` section 4):
+- Task 1: text-size following: `TextScaleSettings`, `Context::setSystemTextScale`, `textScale()`, `fontFactor()`, `PlatformBackend::textScaleDefaults()` (on for Android and iOS), built-in widgets clipping what no longer fits.
+- Task 2: reduced motion: `setSystemReducedMotion`, `setReducedMotionOverride`, `reducedMotion()`, `Animator::StartOptions::essential`, overscroll off.
+- Task 3: the system appearance: `setSystemAppearance`, `Context::followSystemAppearance`, `setTheme(theme, seconds)` with the blend, `App::followSystemAppearance(ThemeFile&, ThemeFile&, float)`.
+- Task 4: `SafeAreaBleed`, `Widget::setSafeAreaBleed`, `backgroundRect()`, built-ins that paint a whole-box fill on it.
+- Task 5: keyboard avoidance in the Context: `Window::setKeyboardRect`, `keyboardRect()`, `keyboardLift()`, `rootRect()`, `keyboardChanged`, `setKeyboardAvoidance`.
+- Task 6: `widgetbox::native` (`native::Platform`, the pure conversions) and `wb::App`'s wiring; Windows, macOS and the Android and iOS observers.
+- Task 7: Android: the Java `WidgetBoxNative`, the keyboard rectangle in window coordinates, per-app `windowSoftInputMode`, settings restore in the smoke.
+- Task 8: iOS: the keyboard rectangle through the window scene's screen, a zero-height text input area so SDL's view shift is off, floating keyboards report none.
+- Task 9: the example screens under the keyboard and large text, steady-state allocation checks.
+- Task 10: the guides, these notes and the README.
+
+Rulings in force (4c):
+- Bleed follows the moved edge: "on `contentRect()`'s edge" uses the un-lifted content rect plus the current lift, so a header lifted by the keyboard does not bleed until the keyboard hides. Bleed only grows the box (min and max against `Window::rootRect()`). Built-ins that paint a whole-box fill from `bounds()` use `backgroundRect()`; part boxes stay.
+- Avoidance is keyed on the input area relative to its widget, not its window position, so a list the user scrolls is not scrolled back; saved offsets return when the keyboard hides or no target remains, not on focus moves between fields. The focused widget itself is a scroll candidate (a `TextEdit` scrolls its own content first).
+- A paused animation is reduced when resumed. Exits always end under reduced motion, even endless ones, so a removed widget goes. `reducedMotionOverride()` is public beside its setter.
+- Both `setTheme` overloads and `unloadTheme` of a followed file stop following the appearance. State changes during a blend start from the blended values; a non-finite time snaps.
+- `native::Platform` stores OS values as pending (the latest wins) and posts one wake; the host polls. Windows drops the message hook (it could not chain) and re-reads on focus gained and foreground.
+- Android: `windowSoftInputMode` is a Gradle manifest placeholder per app (default `adjustResize`, `game_ui` `adjustPan`); the keyboard rectangle is derived from screen geometry in window coordinates.
+- iOS: a keyboard whose frame does not reach the view's bottom edge (floating, undocked, split) reports none.
+- `sdlTextInputArea` gained a defaulted zero-height flag instead of a second overload; `native::attach(WindowId)` and `detach(WindowId)` and `viewOfWindow` are public.
+- A text field's own clip satisfies "nothing paints outside its content rect", so no eliding was added to `TextField`; a `Label` keeps clipping.
+
+Open (4c):
+- Linux has no system text size or reduced motion until the runtime-loaded D-Bus settings portal. → 4f
+- macOS has no system text size (the factor stays 1). → note
+- Windows re-reads the text size and reduced motion on focus gained and on foreground only: WM_SETTINGCHANGE is a sent message SDL's hook never sees. → note
+- Time-driven effects and animated skins keep moving under reduced motion; `AnimationBuilder` has no `essential()` setter (only `Animator::StartOptions::essential`). → follow-up
+- During a theme blend the window background clear switches at once; only widget styles blend. `loadTheme` or `setTheme` after `followSystemAppearance` stops following (documented). → follow-up
+- The keyboard lift is not animated (instant). → follow-up
+- The text-scale opt-out is per `Context`, not per subtree: a game cannot keep its HUD fixed while its menus follow. → follow-up
+- Keyboard avoidance limits: a text field in an `openAt` or `openNear` popup is not moved by the lift; touch-selection handles and the edit bar can hang behind the keyboard (8-unit margin); a fixed-height `TextEdit` is the scroll candidate even when only an outer `ScrollArea` could clear it; the last field of a form can end short of the margin by the clamp to the keyboard height. → follow-up
+- Android: `windowSoftInputMode` is per app through the Gradle `wbApps` map; `wb_add_app` should expose it. → 4g
+- Android API 35 and later (edge to edge) and API 26 to 29 are not run on a device. On API 26 to 34 `adjustResize` shrinks the window and the keyboard rectangle lies at its bottom edge. On API 26 to 29 a top split-screen window may report a keyboard that is not there (harmless for avoidance). One `native::Platform` (so one `wb::App`) per process on Android. → open
+- iOS: an iPad floating, undocked or split keyboard reports none. The iOS keyboard behaviour is a manual per-release check (`mobile.md` section 10, item 3). → open
+- A keyboard change or a theme switch allocates in Row, Column and ScrollArea layouts (`resolveBox` returns a vector; `TextField` recomputes caret stops on a font change); steady-state frames allocate nothing. Pre-existing. → follow-up
+- Five core test files (dock_os, dock_space, item_view_input, property_grid, tree) abort under a local ASan build with stack-use-after-scope in test-only lambdas; CI runs no ASan core job. Pre-existing. → follow-up
+- The game-mode Android smoke teardown may lose its `wm size` and density resets before the emulator is killed (local AVD only). → follow-up
+- The Windows, macOS and iOS native code and the Android Java were not run on those systems in 4c; they run in CI after the push. → open (first push)
+- The native module has no OS query yet for the gesture constants (long-press time, slop) or real haptics; 4d adds them to it. → 4d
