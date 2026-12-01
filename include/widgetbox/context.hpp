@@ -37,6 +37,7 @@ namespace wb {
 
 class Context;
 class Popup;
+class ScrollArea;
 namespace detail {
 struct DragEndHook;
 struct PlatformChangeHook;
@@ -71,8 +72,8 @@ struct AppearanceThemes {
 //   units: physical pixels / dpiScale.
 // - Context::userScale() zooms the UI. Layout space is size / userScale: the root, and with it
 //   its children, is arranged in contentRect() (below; {0, 0, size.w / userScale,
-//   size.h / userScale} when there are no safe insets), and widget bounds are in these layout
-//   units.
+//   size.h / userScale} when there are no safe insets; moved up by Window::keyboardLift() while
+//   the keyboard lifts the content), and widget bounds are in these layout units.
 // - Input routing divides pointer and scroll positions by userScale before hit-testing and
 //   dispatch, so widgets always see layout units.
 // - Window::safeInsets() are platform logical units, like size(). Layout divides them by
@@ -94,7 +95,7 @@ public:
     WindowId id() const { return id_; }
     Widget& root() { return *rootPtr_; }
     // The overlay layer (typeName "Overlay", not hit-test visible) floats above the root. It is
-    // arranged in contentRect() after the root, painted after the root with the window rect as
+    // arranged in rootRect() after the root, painted after the root with the window rect as
     // its only clip (ScrollArea and Panel clips do not apply), hit-tested before the root, and
     // visited after the root by focus navigation. Each open Popup child is placed by its anchor;
     // other children are placed like Canvas children (anchors and offsets). An empty overlay
@@ -115,13 +116,51 @@ public:
     // layout and requests a redraw.
     void setRespectSafeArea(bool b);
     bool respectSafeArea() const { return respectSafeArea_; }
-    // The rect the root is arranged in, in layout units: safeRect() when respectSafeArea(),
-    // otherwise {0, 0, layoutSize()}.
+    // The rect the root is arranged in when the keyboard lifts nothing (rootRect()), in layout
+    // units: safeRect() when respectSafeArea(), otherwise {0, 0, layoutSize()}.
     Rect contentRect() const;
     // {0, 0, layoutSize()} with each edge inset by max(the platform safe inset / userScale,
     // scalePreset().overscan * the layout width or height) + the preset's safeMargin, whether
     // or not respectSafeArea(). A WorldScreen's window has none of these: {0, 0, layoutSize()}.
     Rect safeRect() const;
+    // The rect the root and the overlay are arranged in, in layout units: contentRect() moved up
+    // by keyboardLift().
+    Rect rootRect() const;
+
+    // The on-screen keyboard (keyboard avoidance).
+    // - setKeyboardRect is called by the platform (the native module on Android and iOS) with
+    //   the keyboard's rectangle in platform logical units, like setSafeInsets. Empty, a height
+    //   <= 0 or a non-finite component means hidden (keyboardRect() is then empty). A change
+    //   emits keyboardChanged (inside a Context::DispatchGuard) and requests a redraw; setting
+    //   the same value again does nothing. On desktop nothing sets it.
+    // - Keyboard avoidance runs in Context::update after layout, before the text-input area is
+    //   sent to the platform. While text input is active and the keyboard covers the focused
+    //   widget's textInputArea() plus kKeyboardMargin, it first scrolls the nearest ScrollArea
+    //   that can scroll vertically (the focused widget itself, or an ancestor) so the area lands
+    //   above the keyboard, then lifts the root and the overlay (rootRect()) by what is still
+    //   covered, at most the keyboard's height. Hit testing, popups and the IME rectangle follow
+    //   the lift. It runs again only when the keyboard rectangle, the focused widget, the area
+    //   (relative to the widget: the caret moving or the widget resizing, not a scroll), the
+    //   content rect or the layout epoch changed, so a ScrollArea the user scrolls afterwards is
+    //   left alone until the caret moves.
+    // - When the keyboard hides or no focused text-input widget remains, the lift goes to 0 and
+    //   each ScrollArea avoidance scrolled gets its earlier offset back, unless it was scrolled
+    //   since (its offset is no longer the one avoidance set) or removed.
+    // - Moves are instant (no animation).
+    void setKeyboardRect(std::optional<Rect> platformLogical);
+    std::optional<Rect> keyboardRect() const { return keyboardRect_; }  // platform logical units
+    // keyboardRect() divided by userScale (layout units).
+    std::optional<Rect> keyboardLayoutRect() const;
+    // Emitted when keyboardRect() changes.
+    Signal<> keyboardChanged;
+    // Default true. Off, the lift stays 0 and nothing scrolls (what avoidance scrolled goes
+    // back as when the keyboard hides); keyboardRect() is still reported.
+    void setKeyboardAvoidance(bool on);
+    bool keyboardAvoidance() const { return keyboardAvoidance_; }
+    // The content's current upward shift, in layout units (0 without a keyboard).
+    float keyboardLift() const { return keyboardLift_; }
+    // Layout units kept between the focused input area and the keyboard's top.
+    static constexpr float kKeyboardMargin = 8;
     // A no-op when the cleaned size is unchanged.
     void resize(Size logical);
     float dpiScale() const { return dpi_; }
@@ -476,6 +515,16 @@ private:
     // PlatformBackend::setTextInputArea when nothing was sent since text input started or the
     // rect or the caret moved by more than 0.5 logical units since the last send.
     void sendTextInputArea();
+    // Keyboard avoidance (keyboard_avoidance.cpp), after layout in Context::update, inside a
+    // DispatchGuard. Returns whether the window needs the one extra layout pass (a new lift, a
+    // reveal's scroll or a restored offset).
+    bool avoidKeyboard();
+    // The lift back to 0 and the saved offsets restored; returns whether layout is needed.
+    bool releaseKeyboardAvoidance();
+    // Sets keyboardLift_; a change marks layout and hover dirty and requests a redraw.
+    bool setKeyboardLift(float lift);
+    // Drops the avoidance's pointers into w's subtree (onSubtreeUnavailable). No allocation.
+    void forgetAvoidanceIn(const Widget& w) noexcept;
 
     Context* ctx_;
     WindowId id_;
@@ -642,6 +691,31 @@ private:
     std::optional<TextInputArea> sentArea_;
     Insets safeInsets_{};
     bool respectSafeArea_ = true;
+    // Keyboard avoidance. keyboardRect_ is empty while the keyboard is hidden.
+    std::optional<Rect> keyboardRect_;
+    bool keyboardAvoidance_ = true;
+    float keyboardLift_ = 0;
+    // What the last avoidance run saw; an equal key skips the run. `target` is only compared,
+    // never dereferenced, and is cleared with the key when its subtree becomes unavailable.
+    struct AvoidKey {
+        Rect keyboard;       // layout units
+        const Widget* target = nullptr;
+        Rect area;           // textInputArea().rect relative to the target's bounds() origin
+        float cursorX = 0;
+        Rect content;        // contentRect()
+        std::uint64_t epoch = 0;
+        friend bool operator==(const AvoidKey&, const AvoidKey&) = default;
+    };
+    std::optional<AvoidKey> avoidKey_;
+    // The ScrollAreas avoidance scrolled in this keyboard session: the offset before the first
+    // reveal and the one avoidance set last. Raw: forgetAvoidanceIn erases an entry whose area
+    // becomes unavailable (hidden, moved or destroyed), before it can dangle.
+    struct AvoidedScroll {
+        ScrollArea* area;
+        Vec2 prior;
+        Vec2 set;
+    };
+    std::vector<AvoidedScroll> avoidedScrolls_;
     // A WorldScreen's window (set by WorldScreen): a surface in the world, not a display, so
     // safeRect() and contentRect() are {0, 0, layoutSize()} whatever the safe insets and the
     // scale preset's overscan and safeMargin.

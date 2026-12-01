@@ -29,7 +29,7 @@ Size cleanSize(Size s) { return {cleanSize(s.w), cleanSize(s.h)}; }
 class RootWidget final : public Widget {
 public:
     RootWidget() { setHitTestVisible(false); }  // empty window space is not a pointer target
-    // Every visible child fills the root's rect: the window's contentRect().
+    // Every visible child fills the root's rect: the window's rootRect().
     void arrange(Rect r) override {
         Widget::arrange(r);
         for (auto& c : children())
@@ -50,8 +50,8 @@ Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
     overlay_->setWindow(this);
     rootPtr_ = root_.get();
     root_->setWindow(this);
-    root_->arrange(contentRect());
-    overlay_->arrange(contentRect());
+    root_->arrange(rootRect());
+    overlay_->arrange(rootRect());
 }
 
 Window::~Window() = default;
@@ -115,8 +115,8 @@ void Window::resize(Size logical) {
     if (s.w == size_.w && s.h == size_.h) return;
     size_ = s;
     ctx_->discardPreparedFrame();
-    rootPtr_->Widget::arrange(contentRect());  // bounds only; children follow in update()
-    overlayPtr_->Widget::arrange(contentRect());
+    rootPtr_->Widget::arrange(rootRect());  // bounds only; children follow in update()
+    overlayPtr_->Widget::arrange(rootRect());
     rootPtr_->invalidateLayout();
 }
 
@@ -501,6 +501,16 @@ void Context::update(double dtSeconds) {
     animator_.core().step(dtSeconds);
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     layoutWindows();
+    // Keyboard avoidance (keyboard_avoidance.cpp) reads the new layout; a new lift, a reveal or
+    // a restored offset gets one more layout pass, at most.
+    bool relayout = false;
+    {
+        // textInputArea() and the reveal's hooks run here: removals and window destruction
+        // wait, and a window they create is indexed, not iterated over.
+        DispatchGuard guard(*this);
+        for (std::size_t i = 0; i < windowPtrs_.size(); ++i) relayout |= windowPtrs_[i]->avoidKeyboard();
+    }
+    if (relayout) layoutWindows();
     // Size-relative keys evaluated before the layout read the new bounds, before any paint.
     animator_.core().runRelayouts();
     // Appear triggers of what became visible, now that it is laid out (its first paint shows
@@ -622,8 +632,8 @@ void Context::layoutWindows() {
         for (Window* w : ws) {
             if (!w->layoutDirty_) continue;
             w->layoutDirty_ = false;
-            w->rootPtr_->arrange(w->contentRect());
-            w->overlayPtr_->arrange(w->contentRect());
+            w->rootPtr_->arrange(w->rootRect());
+            w->overlayPtr_->arrange(w->rootRect());
             requestRedraw();
         }
         // Entries are taken one at a time because a handler may hide or remove another marked

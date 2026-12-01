@@ -46,9 +46,9 @@ float effectsReach(const Effects& fx, Rect ink) {
     return grow;
 }
 
-// The rect the window's root is arranged in, which a bleeding edge must lie on. Today that is
-// contentRect(); keyboard lift (Task 5) changes it here, in one place.
-Rect arrangedRect(const Window& w) { return w.contentRect(); }
+// The rect the window's root is arranged in, which a bleeding edge must lie on: contentRect()
+// moved up by the keyboard lift.
+Rect arrangedRect(const Window& w) { return w.rootRect(); }
 }  // namespace
 
 Widget& Widget::setSafeAreaBleed(SafeAreaBleed b) {
@@ -67,10 +67,11 @@ Rect Widget::backgroundRect() const {
     const Rect c = arrangedRect(*window_);
     const Size ws = window_->layoutSize();
     float x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
-    if (b.left && std::abs(x0 - c.x) <= eps) x0 = 0;
-    if (b.top && std::abs(y0 - c.y) <= eps) y0 = 0;
-    if (b.right && std::abs(x1 - (c.x + c.w)) <= eps) x1 = ws.w;
-    if (b.bottom && std::abs(y1 - (c.y + c.h)) <= eps) y1 = ws.h;
+    // A bleed only grows the box: an edge lifted past the window's (keyboard lift) stays put.
+    if (b.left && std::abs(x0 - c.x) <= eps) x0 = std::min(x0, 0.f);
+    if (b.top && std::abs(y0 - c.y) <= eps) y0 = std::min(y0, 0.f);
+    if (b.right && std::abs(x1 - (c.x + c.w)) <= eps) x1 = std::max(x1, ws.w);
+    if (b.bottom && std::abs(y1 - (c.y + c.h)) <= eps) y1 = std::max(y1, ws.h);
     return {x0, y0, x1 - x0, y1 - y0};
 }
 

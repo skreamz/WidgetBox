@@ -505,6 +505,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // Its recognisers stop silently (no user code), and so do the touch holds inside it.
     if (gestureArena_) gestureArena_->dropIn(w, silent);
     disarmTouchHoldsIn(w);
+    forgetAvoidanceIn(w);  // keyboard avoidance's saved ScrollAreas and target
     // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
     // A tooltip source going away hides the tooltip and cancels its timer.
     if (silent && within(tooltip_, w)) tooltip_ = nullptr;
