@@ -55,6 +55,9 @@ private:
 };
 
 // Test access: posts as an OS callback would.
+struct PlatformAccess {
+    static Shared& shared(Platform& p) { return *p.shared_; }
+};
 struct TextScale {
     float factor;
 };
@@ -65,9 +68,9 @@ struct KeyboardRect {
     WindowId window;
     std::optional<Rect> rect;
 };
-inline void post(Platform& p, TextScale v) { p.shared().postTextScale(v.factor); }
-inline void post(Platform& p, ReducedMotion v) { p.shared().postReducedMotion(v.on); }
-inline void post(Platform& p, KeyboardRect v) { p.shared().postKeyboardRect(v.window, v.rect); }
+inline void post(Platform& p, TextScale v) { PlatformAccess::shared(p).postTextScale(v.factor); }
+inline void post(Platform& p, ReducedMotion v) { PlatformAccess::shared(p).postReducedMotion(v.on); }
+inline void post(Platform& p, KeyboardRect v) { PlatformAccess::shared(p).postKeyboardRect(v.window, v.rect); }
 
 // One platform area (system settings, the keyboard, ...). Each is implemented in its own file
 // per platform; the Platform owns one of each. Host thread only.

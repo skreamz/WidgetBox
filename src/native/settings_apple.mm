@@ -20,6 +20,8 @@
 
 #include "native_detail.hpp"
 
+static_assert(__cplusplus > 202002L, "settings_apple.mm must build as C++26");
+
 namespace wb::native {
 
 void* viewOfWindow(HandleKind kind, void* window) {

@@ -219,6 +219,14 @@ endif()
 if(WIDGETBOX_NATIVE)
   if(APPLE)
     enable_language(OBJCXX)  # settings_apple.mm
+    # CMake's AppleClang OBJCXX module knows standard flags only up to 20, so cxx_std_26 would
+    # silently build Objective-C++ as gnu++20: borrow the C++ flags for the levels it lacks.
+    foreach(_v 23 26)
+      if(NOT DEFINED CMAKE_OBJCXX${_v}_STANDARD_COMPILE_OPTION AND DEFINED CMAKE_CXX${_v}_STANDARD_COMPILE_OPTION)
+        set(CMAKE_OBJCXX${_v}_STANDARD_COMPILE_OPTION "${CMAKE_CXX${_v}_STANDARD_COMPILE_OPTION}")
+        set(CMAKE_OBJCXX${_v}_EXTENSION_COMPILE_OPTION "${CMAKE_CXX${_v}_EXTENSION_COMPILE_OPTION}")
+      endif()
+    endforeach()
   endif()
   add_subdirectory(src/native)
 endif()

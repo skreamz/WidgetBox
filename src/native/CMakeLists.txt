@@ -20,6 +20,10 @@ if(WIN32)
   target_link_libraries(widgetbox_native PRIVATE advapi32 user32)
 elseif(APPLE)
   set_source_files_properties(settings_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  # CMake does not carry core's cxx_std_26 over to Objective-C++ sources (they build as gnu++20,
+  # also with the OBJCXX flags the root CMakeLists.txt fills in), so the standard is set here.
+  # settings_apple.mm static_asserts it.
+  set_target_properties(widgetbox_native PROPERTIES OBJCXX_STANDARD 26 OBJCXX_STANDARD_REQUIRED ON)
   if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_link_libraries(widgetbox_native PRIVATE "-framework Foundation" "-framework UIKit")
   else()

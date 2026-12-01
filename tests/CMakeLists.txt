@@ -160,6 +160,7 @@ if(TARGET widgetbox_native)
   # TIMEOUT: a deadlock in the threading case fails it instead of hanging the suite.
   doctest_discover_tests(widgetbox_native_tests TEST_PREFIX "native: " PROPERTIES TIMEOUT 120)
   add_test(NAME widgetbox_native_all COMMAND widgetbox_native_tests)
+  set_tests_properties(widgetbox_native_all PROPERTIES TIMEOUT 600)
 endif()
 
 if(TARGET widgetbox_vulkan)

@@ -1,6 +1,6 @@
 // System settings on Windows: "Make text bigger" and "Show animations in Windows". Neither has a
-// notification of its own here: the host calls refresh() on WM_SETTINGCHANGE, focus and the
-// other events wb::App lists. Host thread only, no callbacks, no threads.
+// notification the module can observe (WM_SETTINGCHANGE goes straight to the window procedure):
+// the host calls refresh() on focus gained and on returning to the foreground. Host thread only, no callbacks, no threads.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

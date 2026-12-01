@@ -5,6 +5,10 @@
 // What each platform reports (4c):
 //   - Windows: the text scale ("Make text bigger", HKCU\Software\Microsoft\Accessibility
 //     TextScaleFactor) and reduced motion (SPI_GETCLIENTAREAANIMATION off), re-read on refresh().
+//     Windows pushes no notification the module can observe (WM_SETTINGCHANGE is sent straight
+//     to the window procedure), so a change is picked up at the host's next refresh: wb::App
+//     refreshes when a window gains focus and when the app returns to the foreground, so a
+//     setting changed while the app keeps focus shows at the next focus or foreground.
 //   - macOS: reduced motion (NSWorkspace accessibilityDisplayShouldReduceMotion, observed). macOS
 //     has no system text size: the text scale stays 1.
 //   - iOS: reduced motion (UIAccessibilityIsReduceMotionEnabled) and the text scale (Dynamic
@@ -22,7 +26,8 @@
 //      loop run poll() soon (any thread may call it; it must be cheap and thread-safe);
 //   2. calls attach once per OS window (and detach before destroying the window);
 //   3. calls refresh() at startup and whenever its own toolkit reports a settings change
-//      (WM_SETTINGCHANGE, the app returning to the foreground, a window gaining focus);
+//      (the app returning to the foreground, a window gaining focus; on Windows also
+//      WM_SETTINGCHANGE if the host's window procedure sees it);
 //   4. calls poll() in its loop, after its events and before Context::update.
 #pragma once
 
@@ -55,6 +60,7 @@ struct NativeWindow {
 
 namespace detail {
 class Shared;
+struct PlatformAccess;  // test access (native_detail.hpp)
 }
 
 // Host thread only, except that OS callbacks it registered run wherever the OS calls them. The
@@ -91,10 +97,8 @@ public:
     // callable after setWake returns.
     void setWake(std::function<void()> wake);
 
-    // Test access (native_detail.hpp).
-    detail::Shared& shared() { return *shared_; }
-
 private:
+    friend struct detail::PlatformAccess;
     struct Impl;
     Context& ctx_;
     std::shared_ptr<detail::Shared> shared_;

@@ -21,15 +21,7 @@
 
 #if WB_SDL3_HAS_NATIVE
 #include <widgetbox/native.hpp>
-#if defined(SDL_PLATFORM_WINDOWS)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(SDL_PLATFORM_ANDROID)
+#if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
 #endif
 #endif
@@ -243,9 +235,6 @@ struct App::Impl {
     // No later iterate() saw it: report rather than drop it silently.
     if (watchError) logError(watchError, watchErrorSource, "");
 #if WB_SDL3_HAS_NATIVE
-#ifdef SDL_PLATFORM_WINDOWS
-    if (nativePlatform) SDL_SetWindowsMessageHook(nullptr, nullptr);
-#endif
     // Before the Context and the windows: it removes its OS registrations.
     nativePlatform.reset();
 #ifdef SDL_PLATFORM_ANDROID
@@ -347,22 +336,16 @@ struct App::Impl {
   }
 
   // The native module: created after the Context, woken through the Platform's wake event (any
-  // thread), read now and polled each iterate.
+  // thread), read now and polled each iterate. Settings the OS does not push (Windows: text
+  // size and animations) are re-read on focus gained and on foreground (refreshesSettings,
+  // applyLifecycle): one changed while the app keeps focus shows at the next focus or
+  // foreground. No Windows message hook: WM_SETTINGCHANGE is sent straight to the window
+  // procedure, so SDL's message hook never sees it.
   void initNative() {
 #if WB_SDL3_HAS_NATIVE
     nativePlatform = std::make_unique<native::Platform>(*ctx);
     nativePlatform->setWake(platform->wakeHook());
     attachNative(mainId, mainSdl);
-#ifdef SDL_PLATFORM_WINDOWS
-    // WM_SETTINGCHANGE ("Make text bigger", animations) re-reads the settings. SDL3 cannot report
-    // a hook set before this one, so there is none to chain: a host hook set later replaces it.
-    SDL_SetWindowsMessageHook(
-        [](void* self, MSG* msg) {
-          if (msg->message == WM_SETTINGCHANGE) static_cast<Impl*>(self)->refreshNative();
-          return true;
-        },
-        this);
-#endif
     nativePlatform->refresh();
     nativePlatform->poll();
 #endif
