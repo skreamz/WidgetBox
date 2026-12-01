@@ -681,6 +681,21 @@ void Context::setTextScaleSettings(TextScaleSettings s) {
     textScaleChanged(before);
 }
 
+void Context::setSystemReducedMotion(bool on) {
+    if (on == systemReducedMotion_) return;
+    const bool before = reducedMotion();
+    systemReducedMotion_ = on;
+    if (reducedMotion() != before) requestRedraw();
+    DispatchGuard guard(*this);
+    systemSettingsChanged.emit();
+}
+
+void Context::setReducedMotionOverride(std::optional<bool> v) {
+    const bool before = reducedMotion();
+    reducedMotionOverride_ = v;
+    if (reducedMotion() != before) requestRedraw();
+}
+
 // A new textScale(): styles re-resolve without animating and every window lays out again.
 void Context::textScaleChanged(float before) {
     if (textScale() == before) return;

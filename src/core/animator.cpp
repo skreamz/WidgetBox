@@ -389,7 +389,7 @@ void AnimatorCore::freeSlot(std::uint32_t slot) {
     auto anim = std::move(in.animation);  // data only: no user code
     in.state = State::Free;
     if (++in.generation == 0) in.generation = 1;
-    in.paused = in.fresh = in.orphaned = in.relayoutQueued = false;
+    in.paused = in.fresh = in.orphaned = in.relayoutQueued = in.essential = in.frozen = false;
     in.elapsed = 0;
     freeSlots.push_back(slot);  // reserved as the pool grew
 }
@@ -499,6 +499,8 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
     in.elapsed = 0;
     in.animation = std::move(animation);
     in.onFinish = std::move(options.onFinish);
+    in.essential = options.essential;
+    in.frozen = false;
     in.delay = cleanTime(static_cast<double>(a.delay));
     in.iteration = a.iterationSeconds();
     in.repeat = a.repeat == -1 ? -1 : std::max(a.repeat, 0);
@@ -638,6 +640,10 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
             bury();
             throw;
         }
+        // Reduced motion: an endless instance holds the first values it just applied (a finite
+        // one, and an exit, end in the next update's step, calling back there).
+        if (alive() && !startingExit && ctx.reducedMotion() && reducible(in) && !std::isfinite(total(in)))
+            in.frozen = true;
     }
     bury();  // displaced instances' callables, now that this one is complete
     return handle;
@@ -713,12 +719,13 @@ void AnimatorCore::step(double dt) {
                 v.ticking = false;
             }
         }
+        if (ctx.reducedMotion()) reduceMotion(animating);
         // Instances. Slots added meanwhile are fresh.
         const std::size_t nSlots = scaled > 0 ? slots.size() : 0;
         for (std::size_t i = 0; i < nSlots; ++i) {
             const auto slot = static_cast<std::uint32_t>(i);
             Instance& in = *slots[i];
-            if (in.state != State::Running || in.fresh || in.paused) continue;
+            if (in.state != State::Running || in.fresh || in.paused || in.frozen) continue;
             in.elapsed += scaled;
             if (in.elapsed >= in.delay) {  // delayed instances hold their first values
                 if (!evaluate(slot, false)) continue;
@@ -762,6 +769,33 @@ void AnimatorCore::step(double dt) {
     due.erase(due.begin(), due.begin() + static_cast<std::ptrdiff_t>(nDue));
     bury();
     settleExits();  // an exit a callback stopped (or a newer instance took) goes this update
+}
+
+bool AnimatorCore::reducible(const Instance& in) const {
+    return in.state == State::Running && !in.essential && !in.frozen && !in.paused;
+}
+
+void AnimatorCore::reduceMotion(bool& animating) {
+    // Instances started meanwhile (by a setter or a host getter) are fresh: the next step.
+    const std::size_t n = slots.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto slot = static_cast<std::uint32_t>(i);
+        Instance& in = *slots[i];
+        if (in.fresh || !reducible(in)) continue;
+        if (in.exit || std::isfinite(total(in))) {
+            // As finish(): the final values (a Revert fill, and an exit, restore instead).
+            const bool revert = in.exit || in.animation->fill == AnimFill::Revert;
+            if (!revert && !evaluate(slot, true)) continue;
+            if (!animating && drawsAny(in)) animating = true;
+            end(slot, AnimationEnd::Completed, revert);
+        } else {
+            // Endless: back to its first values (those it showed when it started), and held.
+            const bool moved = in.elapsed != 0;
+            in.elapsed = 0;
+            in.frozen = true;
+            if (moved && evaluate(slot, false) && !animating && drawsAny(in)) animating = true;
+        }
+    }
 }
 
 void AnimatorCore::bury() {
@@ -1069,6 +1103,10 @@ std::optional<double> AnimatorCore::nextWork() const {
         const double wait = std::max(0.0, w->visual_->skinNextFrame - now);
         if (!best || wait < *best) best = wait;
     }
+    // Reduced motion finishes or freezes instances whatever the time scale.
+    if (ctx.reducedMotion())
+        for (const auto& p : slots)
+            if (reducible(*p)) return 0.0;
     if (!(timeScale > 0)) return best;
     for (Widget* w : ticks) {
         if (!w) continue;
@@ -1082,7 +1120,7 @@ std::optional<double> AnimatorCore::nextWork() const {
     }
     for (const auto& p : slots) {
         const Instance& in = *p;
-        if (in.state != State::Running || in.paused) continue;
+        if (in.state != State::Running || in.paused || in.frozen) continue;
         double until;  // animation seconds until this instance next needs an update
         if (in.elapsed < in.delay) {
             until = in.delay - in.elapsed;

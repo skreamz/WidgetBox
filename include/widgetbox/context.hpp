@@ -874,6 +874,25 @@ public:
     // clamp(scalePreset().fontScale * textScale(), 0.5, 4): the one factor every font size is
     // scaled by.
     float fontFactor() const;
+    // Reduced motion. The platform's value (setSystemReducedMotion, by whoever knows it; default
+    // false) and the app's override (nullopt, the default, follows the system). Under
+    // reducedMotion():
+    // - a non-essential animation (Animator::StartOptions::essential false) that ends applies its
+    //   final values in the next update and completes in that update's callback phase; one that
+    //   repeats forever applies its first values and stays there (running, no redraws) until
+    //   stopped. Theme triggers and ScreenStack transitions follow the same rule;
+    // - style state transitions snap;
+    // - ScrollArea::overscrollStyle() is Off (a fling still runs; a showing overscroll settles in
+    //   the fling's next step).
+    // Turning it on finishes or freezes the running non-essential animations in the next update;
+    // turning it off affects only animations started afterwards. A change of the system value
+    // fires systemSettingsChanged once; any change of reducedMotion() requests a redraw.
+    void setSystemReducedMotion(bool on);
+    bool systemReducedMotion() const { return systemReducedMotion_; }
+    void setReducedMotionOverride(std::optional<bool> v);
+    std::optional<bool> reducedMotionOverride() const { return reducedMotionOverride_; }
+    // reducedMotionOverride().value_or(systemReducedMotion()).
+    bool reducedMotion() const { return reducedMotionOverride_.value_or(systemReducedMotion_); }
     // Any of the system values (text size, appearance, reduced motion) changed.
     Signal<> systemSettingsChanged;
     // The largest dpiScale() * userScale() over the windows, or 1 without windows.
@@ -1281,6 +1300,8 @@ private:
     void textScaleChanged(float before);
     float systemTextScale_ = 1.0f;
     TextScaleSettings textScaleSettings_{};
+    bool systemReducedMotion_ = false;
+    std::optional<bool> reducedMotionOverride_{};
     bool textScaleSettingsSet_ = false;
     HapticsBackend* haptics_ = nullptr;
     struct QueuedEvent {

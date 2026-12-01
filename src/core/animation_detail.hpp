@@ -261,6 +261,10 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         bool fresh = false;      // started during the step: advances from the next update
         bool orphaned = false;   // a target died: never calls back
         bool exit = false;       // an exit: always reverts, ends by kMaxExitSeconds
+        bool essential = false;  // StartOptions::essential: runs normally under reduced motion
+        // Reduced motion froze it (an endless one at its first values): never advances, never
+        // keeps the app awake. Stays frozen when reduced motion turns off.
+        bool frozen = false;
         bool relayoutQueued = false;  // in AnimatorCore::relayouts
         // The widget whose style trigger started it (theme restarts); null for code starts and
         // once that widget is destroyed.
@@ -315,6 +319,13 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
 
     // Context::update's animation step (inside its own DispatchGuard).
     void step(double dt);
+    // Whether an instance is still to be reduced (Context::reducedMotion()): running, not
+    // essential, frozen or paused.
+    bool reducible(const Instance& in) const;
+    // Under reduced motion (step, before the advance): finishes each reducible instance at its
+    // final values, or freezes an endless one at its first values. Sets `animating` when a
+    // drawn target changed.
+    void reduceMotion(bool& animating);
     // ~Widget (Context::forget): drops w's ticks and tracks; instances it was a target of are
     // orphaned. Runs no user code.
     void widgetGone(Widget& w);

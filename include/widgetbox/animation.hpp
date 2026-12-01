@@ -228,6 +228,11 @@ public:
         // Runs once when the instance ends (Completed or Stopped), in an update's callback
         // phase; never when a target is destroyed first.
         std::function<void(AnimationEnd)> onFinish{};
+        // Runs normally under Context::reducedMotion() (it conveys meaning: a progress
+        // indicator, a loading spinner). A non-essential instance under reduced motion ends at
+        // its final values in the next update (Completed), or, repeating forever, holds its
+        // first values (running, requesting no redraws) until stopped or finished.
+        bool essential = false;
     };
 
     // Starts `animation` on `target`, applying every track's first value at once. A target in no

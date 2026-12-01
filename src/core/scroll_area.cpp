@@ -97,6 +97,7 @@ bool detail::ScrollMotionHook::panningWith(const ScrollArea& a, PointerType type
 }
 
 Overscroll ScrollArea::overscrollStyle() const {
+    if (context() && context()->reducedMotion()) return Overscroll::Off;
     Overscroll s = style().overscroll;
     if (s == Overscroll::Platform) s = context() ? context()->gestureSettings().overscroll : Overscroll::Off;
     return s == Overscroll::Platform ? Overscroll::Off : s;

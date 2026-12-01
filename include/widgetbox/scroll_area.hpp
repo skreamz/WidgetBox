@@ -141,6 +141,8 @@ public:
     Vec2 overscroll() const { return overscroll_; }
     // The overscroll this area shows: style().overscroll, Platform resolved through the
     // Context's GestureSettings (Off outside a Context, or when the settings say Platform).
+    // Off under Context::reducedMotion(), whatever the style says: a showing overscroll then
+    // settles in the fling's next step.
     Overscroll overscrollStyle() const;
 
     // Scrolls toward a window point near the viewport's edge, for a drag held there (a marquee,

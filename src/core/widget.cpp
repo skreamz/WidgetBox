@@ -904,11 +904,14 @@ bool Widget::updateStyle(float dt, const Theme& th) {
     if (!s.animating) return false;
     s.elapsed += dt;
     bool relayout = false;
-    // Advances one track on its own duration. A non-positive or NaN duration snaps. The layout
-    // fields are compared before the new value replaces the old (no copy of the old style).
+    // Advances one track on its own duration. A non-positive or NaN duration snaps, and so does
+    // every track under reduced motion. The layout fields are compared before the new value
+    // replaces the old (no copy of the old style).
+    const Context* ctx = context();
+    const bool snap = ctx && ctx->reducedMotion();
     auto advance = [&](StyleTrack& t) {
         if (!t.animating) return;
-        const float duration = t.to.transitionSeconds;
+        const float duration = snap ? 0.f : t.to.transitionSeconds;
         const bool done = !(duration > 0.f) || s.elapsed >= duration;
         if (done) {
             if (!sameLayout(t.current, t.to)) relayout = true;
