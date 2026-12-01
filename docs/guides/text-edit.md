@@ -153,7 +153,7 @@ Every move by key reveals the primary caret.
 Pointer gestures:
 
 - **Mouse and pen.** A press puts the caret at the nearest stop of the row under it, and Shift+press extends. A drag selects, auto-scrolling near or past the viewport's edge. A double click selects a word and a triple click selects a line with its line break. Dragging after a double or triple click extends by words or lines.
-- **Touch** never selects (long-press selection, with handles, is Layer 4): a pan scrolls, and a tap that did not pan puts the caret where it lifts. Until then a read-only log on a phone cannot be selected or copied by touch.
+- **Touch:** a pan scrolls, and a tap that did not pan puts the caret where it lifts. A long press (a touch hold) selects the word under the finger, with drag handles and the edit bar ([gestures guide](gestures.md), section 9). A `TextEdit` that cannot take focus (`focusable()` false, such as a read-only log) ignores the hold, so it cannot be selected by touch.
 
 ### Editing
 

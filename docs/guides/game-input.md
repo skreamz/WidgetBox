@@ -178,4 +178,4 @@ These allocate nothing in a steady frame (the allocation tests count them): the 
 
 ## 13. Not in 3e
 
-Right-stick scrolling, per-preset rules in theme files, gestures and long press (Layer 4), a second focus cursor, world-UI focus entry and HUD anchoring beyond `safeRect()` (Layer 3f).
+Right-stick scrolling, per-preset rules in theme files, gestures and long press (done in Layers 4a and 4b), a second focus cursor, world-UI focus entry and HUD anchoring beyond `safeRect()` (Layer 3f).
