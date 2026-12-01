@@ -10,6 +10,8 @@
 //     a window that is not edge to edge above the keyboard, and the rectangle then starts at its
 //     bottom edge; an edge-to-edge window (API 35+) gets the strip the keyboard covers;
 //   - onSettings(ptr, fontScale, reducedMotion): the text scale and reduced motion.
+// Haptics go the other way: haptic() calls WidgetBoxNative.haptic(androidHapticConstant(f,
+// SDK_INT)) on the host thread, which hops to the UI thread.
 // `ptr` is a heap-held shared_ptr to a Block, shared with the Source. detach marks the Block dead
 // (callbacks then drop) and calls WidgetBoxNative.stop(); Java hands the pointer back through
 // release(ptr) once its listeners are gone. The Java side holds one slot per process (its state
@@ -188,6 +190,23 @@ public:
       return;
     }
     block_ = std::move(block);
+    if (!sdkInt_) sdkInt_ = readSdkInt(env);
+  }
+
+  void haptic(HapticFeedback f) override {
+    if (!block_ || !cls_) return;
+    ScopedEnv scoped(vm_);
+    JNIEnv* env = scoped.get();
+    if (!env) return;
+    if (!hapticMethod_) {
+      hapticMethod_ = env->GetStaticMethodID(cls_, "haptic", "(I)V");
+      if (failed(env) || !hapticMethod_) {
+        hapticMethod_ = nullptr;
+        return;
+      }
+    }
+    env->CallStaticVoidMethod(cls_, hapticMethod_, static_cast<jint>(androidHapticConstant(f, sdkInt_)));
+    failed(env);
   }
 
   void detach(WindowId id) override {
@@ -235,6 +254,20 @@ private:
     callStatic("stop");
   }
 
+  // android.os.Build.VERSION.SDK_INT; 0 when it cannot be read.
+  static int readSdkInt(JNIEnv* env) {
+    jclass version = env->FindClass("android/os/Build$VERSION");
+    if (failed(env) || !version) return 0;
+    jfieldID field = env->GetStaticFieldID(version, "SDK_INT", "I");
+    int sdk = 0;
+    if (!failed(env) && field) {
+      sdk = env->GetStaticIntField(version, field);
+      if (failed(env)) sdk = 0;
+    }
+    env->DeleteLocalRef(version);
+    return sdk;
+  }
+
   void callStatic(const char* name) {
     if (!cls_) return;
     ScopedEnv scoped(vm_);
@@ -253,6 +286,8 @@ private:
   std::shared_ptr<Block> block_;  // the attached window's, null when none
   Size known_{};                  // the geometry sync last gave the Block
   float knownDpi_ = 0;
+  int sdkInt_ = 0;                   // the device's API level, read at the first attach
+  jmethodID hapticMethod_ = nullptr; // WidgetBoxNative.haptic(int), looked up at the first use
 };
 
 }  // namespace

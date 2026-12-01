@@ -1668,7 +1668,10 @@ void TextEdit::Impl::autoScrollStep() {
         if (!handleScroll || !self.nearAutoScrollEdge(handleScroll->point)) return;
         const HandleScroll h = *handleScroll;
         self.autoScroll(h.point, static_cast<float>(dt));
-        handleDragTo(h.caretEnd, h.point, h.caretOnly);  // an input event (a DispatchGuard holds it)
+        // An input event (a DispatchGuard holds it). A tick per caret stop the end scrolls to, as
+        // for the finger's own moves (TouchSelection::handleDragged).
+        if (handleDragTo(h.caretEnd, h.point, h.caretOnly))
+            if (Context* c = self.context()) c->haptic(HapticFeedback::Selection);
         if (handleScroll && !dragging) armAutoScroll();
         return;
     }
@@ -2232,18 +2235,19 @@ bool TextEdit::Impl::TouchHost::selectionIsAll() const {
     return r.start == TextPosition{} && r.end == d.doc->endPosition();
 }
 
-void TextEdit::Impl::TouchHost::dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) {
+bool TextEdit::Impl::TouchHost::dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) {
     const std::optional<Vec2> local = d.self.mapFromWindow(windowPoint);
-    if (!local) return;
+    if (!local) return false;
     d.lastCaretEnd = caretEnd;
     d.lastCaretOnly = caretOnly;
-    d.handleDragTo(caretEnd, *local, caretOnly);
+    return d.handleDragTo(caretEnd, *local, caretOnly);
 }
 
-void TextEdit::Impl::handleDragTo(bool caretEnd, Vec2 local, bool caretOnly) {
+bool TextEdit::Impl::handleDragTo(bool caretEnd, Vec2 local, bool caretOnly) {
     Context* c = self.context();
-    if (!c) return;
+    if (!c) return false;
     Context::DispatchGuard guard(*c);  // selectionChanged handlers may remove this TextEdit
+    bool moved = false;
     runEvent(true, [&] {
         flushSels();
         syncKey();
@@ -2253,6 +2257,7 @@ void TextEdit::Impl::handleDragTo(bool caretEnd, Vec2 local, bool caretOnly) {
         const TextSelection s = sels[primary];
         if (caretOnly || s.empty()) {
             if (sels.size() == 1 && s.empty() && s.caret == to && trailing[0] == (trail ? 1 : 0)) return;
+            moved = s.caret != to || trailing[primary] != (trail ? 1 : 0);
             setOne({to, to}, static_cast<std::uint8_t>(trail ? 1 : 0));
         } else {
             // The ends never cross: the moving end keeps at least one stop from the other.
@@ -2261,11 +2266,13 @@ void TextEdit::Impl::handleDragTo(bool caretEnd, Vec2 local, bool caretOnly) {
             if (other < end) to = std::max(to, stepRight(other));
             else to = std::min(to, stepLeft(other));
             if (to == end && sels.size() == 1) return;
+            moved = to != end;
             setOne(caretEnd ? TextSelection{other, to} : TextSelection{to, s.caret});
         }
         reveal.reset();
         self.requestAfterLayout();  // the handles follow
     });
+    return moved;
 }
 
 void TextEdit::Impl::TouchHost::autoScrollToward(Vec2 windowPoint) {

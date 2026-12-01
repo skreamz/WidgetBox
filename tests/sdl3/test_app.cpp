@@ -171,6 +171,36 @@ TEST_CASE("App installs wb::text when it is built, unless told not to") {
   }
 }
 
+TEST_CASE("the App installs native haptics unless the app replaced them") {
+  struct Recording : HapticsBackend {
+    std::vector<HapticFeedback> performed;
+    void perform(HapticFeedback f) override { performed.push_back(f); }
+  };
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+#if WB_SDL3_HAS_NATIVE
+    REQUIRE(app.context().haptics() != nullptr);
+    // The offscreen window has no native handle: nothing is attached and the request is dropped.
+    app.context().haptic(HapticFeedback::Medium);
+    app.iterate(false);
+#else
+    CHECK(app.context().haptics() == nullptr);
+#endif
+  }
+  {
+    OffscreenDriver offscreen;
+    Recording mine;
+    App app(AppOptions{.headless = true});
+    app.context().setHaptics(&mine);
+    app.iterate(false);
+    CHECK(app.context().haptics() == &mine);
+    app.context().haptic(HapticFeedback::Light);
+    CHECK(mine.performed == std::vector<HapticFeedback>{HapticFeedback::Light});
+    // ~App leaves it installed: it is not the App's.
+  }
+}
+
 TEST_CASE("iterate renders only on demand") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});

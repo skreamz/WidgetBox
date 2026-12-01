@@ -484,9 +484,11 @@ unsigned long long totalIndices(const wb::DrawList& dl) {
     return n;
 }
 
-// Logs what the app performs: "haptic=<selection|light|medium|heavy>".
+// Logs what the app performs: "haptic=<selection|light|medium|heavy>", then forwards it to the
+// backend it wraps (the App's native haptics, which on Android log "WidgetBoxNative: haptic").
 class LogHaptics final : public wb::HapticsBackend {
 public:
+    explicit LogHaptics(wb::HapticsBackend* next) : next_(next) {}
     void perform(wb::HapticFeedback f) override {
         const char* name = "heavy";
         switch (f) {
@@ -496,7 +498,11 @@ public:
             case wb::HapticFeedback::Heavy: name = "heavy"; break;
         }
         WB_SMOKE_LOG("haptic=%s", name);
+        if (next_) next_->perform(f);
     }
+
+private:
+    wb::HapticsBackend* next_;
 };
 
 const char* overscrollName(wb::Overscroll o) {
@@ -511,7 +517,7 @@ const char* overscrollName(wb::Overscroll o) {
 
 int runSmoke(const Flags& flags) {
     wb::App app{"WidgetBox smoke", {480, 800}};
-    LogHaptics logHaptics;
+    LogHaptics logHaptics(app.context().haptics());
     app.context().setHaptics(&logHaptics);
 
     auto& page = app.window().root().add<wb::Column>();

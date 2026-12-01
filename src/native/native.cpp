@@ -164,17 +164,38 @@ void Shared::detachWindow(WindowId window) {
   windows_.erase(window);
 }
 
+bool Shared::hasWindows() {
+  std::lock_guard lock(mutex_);
+  return !windows_.empty();
+}
+
+void Shared::wakeHost() {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
 }  // namespace detail
 
 struct Platform::Impl {
-  // One per platform area (makeSettingsSource; the keyboard sources join them).
+  Impl(Context& ctx, detail::Shared& shared) : haptics(ctx, shared) {}
+  // One per platform area (makeSettingsSource; the keyboard and haptics sources join them).
   std::vector<std::unique_ptr<detail::Source>> sources;
+  detail::HapticsFront haptics;
+  std::function<void(HapticFeedback)> hapticSink;  // tests (PlatformAccess::setHapticSink)
 };
 
-Platform::Platform(Context& ctx) : ctx_(ctx), shared_(std::make_shared<detail::Shared>()), impl_(std::make_unique<Impl>()) {
+Platform::Platform(Context& ctx)
+    : ctx_(ctx), shared_(std::make_shared<detail::Shared>()), impl_(std::make_unique<Impl>(ctx, *shared_)) {
   impl_->sources.push_back(detail::makeSettingsSource(shared_));
 #if defined(WB_NATIVE_IOS_KEYBOARD)
   impl_->sources.push_back(detail::makeKeyboardSource(shared_));
+#endif
+#if defined(__APPLE__)
+  impl_->sources.push_back(detail::makeHapticsSource());
 #endif
 }
 
@@ -203,13 +224,24 @@ void Platform::refresh() {
 bool Platform::poll() {
   for (auto& s : impl_->sources) s->sync(ctx_);
   detail::Shared::Taken t = shared_->take();
-  if (t.empty()) return false;
+  const bool any = !t.empty();
   if (t.textScale) ctx_.setSystemTextScale(*t.textScale);
   if (t.reducedMotion) ctx_.setSystemReducedMotion(*t.reducedMotion);
   for (const auto& [id, rect] : t.keyboard)
     for (Window* w : ctx_.windows())
       if (w->id() == id) w->setKeyboardRect(rect);
-  return true;
+  const bool sent = impl_->haptics.flush([this](HapticFeedback f) {
+    if (impl_->hapticSink) impl_->hapticSink(f);
+    else
+      for (auto& s : impl_->sources) s->haptic(f);
+  });
+  return any || sent;
+}
+
+HapticsBackend& Platform::haptics() { return impl_->haptics; }
+
+void detail::PlatformAccess::setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink) {
+  p.impl_->hapticSink = std::move(sink);
 }
 
 void Platform::setWake(std::function<void()> wake) { shared_->setWake(std::move(wake)); }

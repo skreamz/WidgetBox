@@ -849,7 +849,9 @@ adbx shell input tap $((W / 2)) $((H * 35 / 100))
 wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 
 # 2'. Hold the button for 2 s (a motionevent DOWN and UP at the tap's point; API 33 has it): the
-#     LongPressRecognizer logs "long-press" and its Medium haptic "haptic=medium", and the held
+#     LongPressRecognizer logs "long-press" and its Medium haptic "haptic=medium", which reaches
+#     the device through the native module: LONG_PRESS (0) on the SDL view, logged by the debug
+#     build's WidgetBoxNative ("haptic 0 -> true": the emulator has a vibrator HAL). The held
 #     press is cancelled, so no new "tap" follows (checked after the swipe below). One shell on
 #     the device (as the 4a holds): with two, a starved emulator delivered the press and the
 #     release in one update, a tap.
@@ -857,6 +859,7 @@ taps=$(count 'WB_SMOKE tap$')
 adbx shell "input motionevent DOWN $((W / 2)) $((H * 35 / 100)); sleep 2; input motionevent UP $((W / 2)) $((H * 35 / 100))"
 wait_for 'WB_SMOKE long-press$' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE haptic=medium$' "$MARKER_TIMEOUT"
+wait_for 'WidgetBoxNative: haptic 0 -> true' "$MARKER_TIMEOUT"
 
 # 2a. Swipe up over the list (between the button and the probe): it scrolls past one row.
 adbx shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 45 / 100)) 300

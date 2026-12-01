@@ -216,7 +216,8 @@ struct App::Impl {
   // destroys its textures through the Context (and the still-attached renderer).
   std::vector<std::unique_ptr<ThemeFile>> themeFiles;
 #if WB_SDL3_HAS_NATIVE
-  // The system text size and reduced motion (and the phone keyboard), polled each iterate.
+  // The system text size and reduced motion (and the phone keyboard), polled each iterate, and
+  // the haptics backend the Context uses unless the app set its own.
   // Destroyed first in ~Impl: it holds the Context and OS registrations.
   std::unique_ptr<native::Platform> nativePlatform;
 #ifdef SDL_PLATFORM_ANDROID
@@ -235,7 +236,9 @@ struct App::Impl {
     // No later iterate() saw it: report rather than drop it silently.
     if (watchError) logError(watchError, watchErrorSource, "");
 #if WB_SDL3_HAS_NATIVE
-    // Before the Context and the windows: it removes its OS registrations.
+    // Before the Context and the windows: it removes its OS registrations. Its haptics first
+    // leave the Context, unless the app replaced them (then they are the app's).
+    if (nativePlatform && ctx && ctx->haptics() == &nativePlatform->haptics()) ctx->setHaptics(nullptr);
     nativePlatform.reset();
 #ifdef SDL_PLATFORM_ANDROID
     if (androidActivity)
@@ -345,6 +348,9 @@ struct App::Impl {
 #if WB_SDL3_HAS_NATIVE
     nativePlatform = std::make_unique<native::Platform>(*ctx);
     nativePlatform->setWake(platform->wakeHook());
+    // Real haptics, unless the Context already has a backend. An app sets its own after the App
+    // exists (setHaptics), which replaces this one.
+    if (!ctx->haptics()) ctx->setHaptics(&nativePlatform->haptics());
     attachNative(mainId, mainSdl);
     nativePlatform->refresh();
     nativePlatform->poll();
