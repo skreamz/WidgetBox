@@ -959,6 +959,10 @@ private:
     // `inherited` is the parent's theme() (null: look it up).
     static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr);
     static void snapStyleTree(const Widget& w);
+    // Context::setTheme(t, seconds): every track blends from its current values to the theme's
+    // over `seconds` (OutCubic), with the layout values taken at once. `th` must be theme().
+    void transitionStyle(const Theme& th, float seconds);
+    static void transitionStyleTree(Widget& w, float seconds, const Theme* inherited = nullptr);
     // The single destruction path: guard, mark dying, clear the window's focus/hover/capture for the
     // subtree (blurred fires), children first (each detached), emit destroyed, delete.
     static void teardown(std::unique_ptr<Widget> self) noexcept;
@@ -1030,6 +1034,9 @@ private:
         std::uint8_t fromState = 0;     // the state the latest transition left
         bool resolved = false;
         bool animating = false;         // any track
+        // A theme transition's duration (Context::setTheme(t, seconds)), which replaces the
+        // tracks' own transitionSeconds and ease (OutCubic) while it runs; 0: none.
+        float themeSeconds = 0;
     };
     mutable StyleState style_;
 

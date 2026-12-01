@@ -56,6 +56,16 @@ class GestureArena;
 
 enum class TimerId : std::uint64_t { Invalid = 0 };
 
+// The system's dark or light appearance (Context::setSystemAppearance). Unknown: not reported.
+enum class Appearance : std::uint8_t { Unknown, Light, Dark };
+
+// The themes Context::followSystemAppearance switches between, and the blend between them.
+struct AppearanceThemes {
+    std::shared_ptr<const Theme> dark;   // null: themes::dark()
+    std::shared_ptr<const Theme> light;  // null: themes::light()
+    float transitionSeconds = 0.25f;     // 0: snap. Reduced motion snaps too.
+};
+
 // Units and scales.
 // - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
 //   units: physical pixels / dpiScale.
@@ -824,8 +834,18 @@ public:
     Signal<InputFamily> inputFamilyChanged;
 
     // Default themes::dark(). A null theme restores the default. Re-resolves every widget
-    // without animating and invalidates layout and paint.
+    // without animating and invalidates layout and paint. Stops following the system appearance
+    // (both overloads).
     void setTheme(std::shared_ptr<const Theme> t);
+    // As setTheme(t), but with transitionSeconds > 0 (and not reducedMotion()) every widget's
+    // style and part styles blend from their current resolved values to the new theme's over
+    // that time, Ease::OutCubic, whatever the styles' own transitionSeconds. The layout values
+    // (padding, fontSize, fontFamily, borderWidth) take the new theme's at once, so layout runs
+    // once, at the start; only paint values blend. A setTheme during the blend starts from the
+    // blended values; a state change during it starts the state's own transition from them.
+    // A non-finite or <= 0 time is setTheme(t). The window background clear (setClearBackground) and widgets
+    // resolved for the first time use the new theme at once.
+    void setTheme(std::shared_ptr<const Theme> t, float transitionSeconds);
     const Theme& theme() const { return *theme_; }
 
     // Defaults to MonoTestFont. A null provider restores the default. Invalidates every window's
@@ -893,6 +913,20 @@ public:
     std::optional<bool> reducedMotionOverride() const { return reducedMotionOverride_; }
     // reducedMotionOverride().value_or(systemReducedMotion()).
     bool reducedMotion() const { return reducedMotionOverride_.value_or(systemReducedMotion_); }
+    // The system's dark or light appearance, set by whoever knows it (wb::sdl3::App; default
+    // Unknown). A change fires systemSettingsChanged once (an equal value is a no-op) and, while
+    // following, switches the theme.
+    void setSystemAppearance(Appearance a);
+    Appearance systemAppearance() const { return systemAppearance_; }
+    // Follows the system appearance with `t` (null themes: themes::dark() and themes::light()).
+    // Applies the matching theme at once, without a transition; on every later change of
+    // systemAppearance() calls setTheme(theme, t.transitionSeconds). With Unknown, the current
+    // theme stays. A theme object keeps being followed across in-place changes (Theme::assign,
+    // a ThemeFile reload). An explicit setTheme (either overload) stops following.
+    void followSystemAppearance(AppearanceThemes t = {});
+    // Stops following; the current theme stays.
+    void stopFollowingSystemAppearance();
+    bool followsSystemAppearance() const { return appearanceThemes_.has_value(); }
     // Any of the system values (text size, appearance, reduced motion) changed.
     Signal<> systemSettingsChanged;
     // The largest dpiScale() * userScale() over the windows, or 1 without windows.
@@ -1302,6 +1336,13 @@ private:
     TextScaleSettings textScaleSettings_{};
     bool systemReducedMotion_ = false;
     std::optional<bool> reducedMotionOverride_{};
+    Appearance systemAppearance_ = Appearance::Unknown;
+    std::optional<AppearanceThemes> appearanceThemes_;
+    // setTheme without touching the following; seconds as setTheme's transitionSeconds.
+    void applyTheme(std::shared_ptr<const Theme> t, float transitionSeconds);
+    // While following: the theme for systemAppearance() (applied at once, or with the
+    // following's transition), or nothing when it is Unknown.
+    void applyAppearance(bool transition);
     bool textScaleSettingsSet_ = false;
     HapticsBackend* haptics_ = nullptr;
     struct QueuedEvent {

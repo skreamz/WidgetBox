@@ -801,6 +801,7 @@ void Widget::snapStyle(const Theme& th) const {
     s.generation = th.generation();
     s.elapsed = 0;
     s.animating = false;
+    s.themeSeconds = 0;
     s.resolved = true;
     // The theme (or the tag) may have changed: the instances this widget's triggers started are
     // restarted by name in the next style phase (never here: style() snaps lazily during
@@ -844,7 +845,51 @@ bool sameLayout(const Style& a, const Style& b) {
            a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
            a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth;
 }
+// Gives `to` sameLayout's fields of `from`.
+void copyLayout(Style& to, const Style& from) {
+    to.padding = from.padding;
+    to.fontSize = from.fontSize;
+    to.fontFamily = from.fontFamily;
+    to.borderWidth = from.borderWidth;
+}
 }  // namespace
+
+void Widget::transitionStyle(const Theme& th, float seconds) {
+    StyleState& s = style_;
+    if (!s.resolved || s.parts.size() != styleParts().size()) {
+        snapStyle(th);
+        return;
+    }
+    // The blend starts from the theme's values underneath the animated style values.
+    unapplyStyleOverrides();
+    // Resolved in the state last resolved: a state change still pending starts its own
+    // transition (and triggers) in the next update.
+    auto retarget = [&](StyleTrack& t, std::size_t slot) {
+        Style next = resolveSlot(th, s.resolvedState, slot);
+        restartSkinClocks(t, next, false);
+        copyLayout(t.current, next);  // layout values snap; only paint values blend
+        t.from = t.current;
+        t.to = std::move(next);
+        t.animating = true;
+    };
+    retarget(s.self, 0);
+    for (std::size_t i = 0; i < s.parts.size(); ++i) retarget(s.parts[i], i + 1);
+    s.theme = &th;
+    s.generation = th.generation();
+    s.elapsed = 0;
+    s.animating = true;
+    s.themeSeconds = seconds;
+    // As snapStyle: the triggers' instances restart by name in the next style phase.
+    if (visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
+    applyStyleOverrides();
+}
+
+void Widget::transitionStyleTree(Widget& w, float seconds, const Theme* inherited) {
+    // The theme theme() would find, as updateStyleTree passes it down.
+    const Theme& th = w.theme_ ? *w.theme_ : inherited && !w.themeSource() ? *inherited : w.theme();
+    w.transitionStyle(th, seconds);
+    for (auto& c : w.children_) transitionStyleTree(*c, seconds, &th);
+}
 
 bool Widget::updateStyle(float dt, const Theme& th) {
     StyleState& s = style_;
@@ -899,25 +944,28 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         }
         s.elapsed = 0;
         s.animating = true;
+        s.themeSeconds = 0;  // a theme transition hands over to the state's own
         if (Context* c = context()) c->requestRedraw();
     }
     if (!s.animating) return false;
     s.elapsed += dt;
     bool relayout = false;
-    // Advances one track on its own duration. A non-positive or NaN duration snaps, and so does
-    // every track under reduced motion. The layout fields are compared before the new value
-    // replaces the old (no copy of the old style).
+    // Advances one track on its own duration, or a theme transition's (with OutCubic). A
+    // non-positive or NaN duration snaps, and so does every track under reduced motion. The
+    // layout fields are compared before the new value replaces the old (no copy of the old style).
     const Context* ctx = context();
     const bool snap = ctx && ctx->reducedMotion();
+    const bool themed = s.themeSeconds > 0.f;
     auto advance = [&](StyleTrack& t) {
         if (!t.animating) return;
-        const float duration = snap ? 0.f : t.to.transitionSeconds;
+        const float duration = snap ? 0.f : themed ? s.themeSeconds : t.to.transitionSeconds;
         const bool done = !(duration > 0.f) || s.elapsed >= duration;
         if (done) {
             if (!sameLayout(t.current, t.to)) relayout = true;
             t.current = t.to;
         } else {
-            Style next = lerp(t.from, t.to, t.to.transitionEase(s.elapsed / duration));
+            const Easing ease = themed ? Easing{Ease::OutCubic} : t.to.transitionEase;
+            Style next = lerp(t.from, t.to, ease(s.elapsed / duration));
             if (!sameLayout(t.current, next)) relayout = true;
             t.current = std::move(next);
         }
@@ -930,6 +978,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         any |= p.animating;
     }
     s.animating = any;
+    if (!any) s.themeSeconds = 0;
     if (relayout) invalidateLayout();
     if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
     return s.animating;

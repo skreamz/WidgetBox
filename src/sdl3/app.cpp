@@ -174,6 +174,9 @@ struct App::Impl {
   // App::loadTheme's files. Cleared right before the Context: each cancels its poll timer and
   // destroys its textures through the Context (and the still-attached renderer).
   std::vector<std::unique_ptr<ThemeFile>> themeFiles;
+  // The files App::followSystemAppearance follows (compared, never dereferenced).
+  const ThemeFile* followDark = nullptr;
+  const ThemeFile* followLight = nullptr;
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -615,9 +618,19 @@ bool App::unloadTheme(ThemeFile& file) {
   if (it == files.end()) return false;
   // Before the textures go: setTheme re-resolves every widget at once.
   if (&impl_->ctx->theme() == file.theme().get()) impl_->ctx->setTheme(nullptr);
+  if (&file == impl_->followDark || &file == impl_->followLight) {
+    impl_->ctx->stopFollowingSystemAppearance();
+    impl_->followDark = impl_->followLight = nullptr;
+  }
   const std::unique_ptr<ThemeFile> owned = std::move(*it);
   files.erase(it);
   return true;
+}
+
+void App::followSystemAppearance(ThemeFile& dark, ThemeFile& light, float transitionSeconds) {
+  impl_->followDark = &dark;
+  impl_->followLight = &light;
+  impl_->ctx->followSystemAppearance({dark.theme(), light.theme(), transitionSeconds});
 }
 
 sdl3::Platform& App::platform() { return *impl_->platform; }

@@ -219,6 +219,12 @@ public:
     // false, doing nothing, when `file` is not one this App owns. May be called from the file's
     // own `reloaded` slots and onDiagnostics (`file` is destroyed on return).
     bool unloadTheme(ThemeFile& file);
+    // Follows the system dark or light appearance with two loaded theme files:
+    // Context::followSystemAppearance({dark.theme(), light.theme(), transitionSeconds}). A
+    // reload keeps the files' theme objects, so a reloaded file stays followed. unloadTheme of
+    // either file stops following (Context::stopFollowingSystemAppearance), keeping the current
+    // theme unless it was the file's.
+    void followSystemAppearance(ThemeFile& dark, ThemeFile& light, float transitionSeconds = 0.25f);
 
     sdl3::Platform& platform();
     // The desktop file system (an sdl3::FileSystem, created on the first call); every call

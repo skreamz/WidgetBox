@@ -264,3 +264,39 @@ TEST_CASE("App::unloadTheme may run from the file's own reloaded slot") {
   CHECK(unloaded);
   CHECK_FALSE(app.context().timeUntilNextTimer());
 }
+
+TEST_CASE("App::followSystemAppearance follows a ThemeFile pair across a reload until one is unloaded") {
+  OffscreenDriver offscreen;
+  const std::string pathDark = test::scratchPath("follow-dark.wbtheme");
+  const std::string pathLight = test::scratchPath("follow-light.wbtheme");
+  writeFile(pathDark, "@base dark; Button { radius: 3; }");
+  writeFile(pathLight, "@base light; Button { radius: 5; }");
+  App app(AppOptions{.headless = true});
+  auto& b = app.window().root().add<Button>("x");
+  ThemeFile& dark = app.loadTheme(pathDark);
+  ThemeFile& light = app.loadTheme(pathLight);
+  Context& ctx = app.context();
+  ctx.setSystemAppearance(Appearance::Dark);
+  app.followSystemAppearance(dark, light, 0);
+  CHECK(ctx.followsSystemAppearance());
+  CHECK(&ctx.theme() == dark.theme().get());
+  ctx.update(0);
+  CHECK(b.style().radius == 3);
+
+  // A reload of the file not shown keeps its theme object, which the next flip shows.
+  writeFile(pathLight, "@base light; Button { radius: 7; }");
+  CHECK_FALSE(light.poll());
+  CHECK(light.poll());
+  ctx.setSystemAppearance(Appearance::Light);
+  CHECK(&ctx.theme() == light.theme().get());
+  ctx.update(0);
+  CHECK(b.style().radius == 7);
+
+  // Unloading the file not shown stops following and keeps the current theme.
+  ctx.setSystemAppearance(Appearance::Dark);
+  REQUIRE(app.unloadTheme(light));
+  CHECK_FALSE(ctx.followsSystemAppearance());
+  CHECK(&ctx.theme() == dark.theme().get());
+  ctx.setSystemAppearance(Appearance::Light);
+  CHECK(&ctx.theme() == dark.theme().get());
+}

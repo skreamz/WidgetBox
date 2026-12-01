@@ -531,15 +531,52 @@ void Context::updateStyles(float dt) {
     animator_.core().runStyleTriggers();
 }
 
-void Context::setTheme(std::shared_ptr<const Theme> t) {
+void Context::setTheme(std::shared_ptr<const Theme> t) { setTheme(std::move(t), 0.f); }
+
+void Context::setTheme(std::shared_ptr<const Theme> t, float transitionSeconds) {
+    appearanceThemes_.reset();
+    applyTheme(std::move(t), transitionSeconds);
+}
+
+void Context::applyTheme(std::shared_ptr<const Theme> t, float transitionSeconds) {
     discardPreparedFrame();
     theme_ = t ? std::move(t) : themes::dark();
+    // The layout values snap either way, so layout runs once, now.
+    const bool blend = std::isfinite(transitionSeconds) && transitionSeconds > 0.f && !reducedMotion();
     for (Window* w : windowPtrs_) {
-        Widget::snapStyleTree(*w->rootPtr_);
-        Widget::snapStyleTree(*w->overlayPtr_);
+        if (blend) {
+            Widget::transitionStyleTree(*w->rootPtr_, transitionSeconds);
+            Widget::transitionStyleTree(*w->overlayPtr_, transitionSeconds);
+        } else {
+            Widget::snapStyleTree(*w->rootPtr_);
+            Widget::snapStyleTree(*w->overlayPtr_);
+        }
         w->bumpLayoutEpoch();
     }
     requestRedraw();
+}
+
+void Context::setSystemAppearance(Appearance a) {
+    if (a == systemAppearance_) return;
+    systemAppearance_ = a;
+    applyAppearance(true);
+    DispatchGuard guard(*this);
+    systemSettingsChanged.emit();
+}
+
+void Context::followSystemAppearance(AppearanceThemes t) {
+    appearanceThemes_ = std::move(t);
+    applyAppearance(false);
+}
+
+void Context::stopFollowingSystemAppearance() { appearanceThemes_.reset(); }
+
+void Context::applyAppearance(bool transition) {
+    if (!appearanceThemes_ || systemAppearance_ == Appearance::Unknown) return;
+    const AppearanceThemes& f = *appearanceThemes_;
+    std::shared_ptr<const Theme> next = systemAppearance_ == Appearance::Dark ? f.dark : f.light;
+    if (!next) next = systemAppearance_ == Appearance::Dark ? themes::dark() : themes::light();
+    applyTheme(std::move(next), transition ? f.transitionSeconds : 0.f);
 }
 
 // Two rounds. Round 1, every window: layout if dirty, then auto-close, then the afterLayout()
