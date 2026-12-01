@@ -448,6 +448,9 @@ int runDemo() {
     const bool smoke = SDL_getenv("WIDGETBOX_APP_HEADLESS") != nullptr &&
                        SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS") != nullptr;
     if (smoke) {
+        // The check below is about animations running, so the host's Reduce Motion (on for some
+        // CI runners, which the App now follows) must not cut them short.
+        ctx.setReducedMotionOverride(false);
         damage.clicked.emit();
     }
     const int code = app.run();

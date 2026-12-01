@@ -977,6 +977,14 @@ adbx shell settings put global animator_duration_scale 0
 wait_for 'WB_SMOKE settings text-scale=1\.30 reduced-motion=1 ' "$MARKER_TIMEOUT"
 adbx shell cmd uimode night yes
 wait_for 'WB_SMOKE settings text-scale=1\.30 reduced-motion=1 appearance=dark[[:space:]]*$' "$MARKER_TIMEOUT"
+# Put the three back now, not only in the EXIT trap, so the rotation and Back steps below run on
+# a default emulator (on CI the final Back went unanswered with them still set), and wait until
+# the app follows them back.
+defaults=$(count 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=light[[:space:]]*$')
+adbx shell settings put system font_scale 1.0
+adbx shell settings put global animator_duration_scale 1
+adbx shell cmd uimode night no
+wait_count 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=light[[:space:]]*$' $((defaults + 1)) "$MARKER_TIMEOUT"
 
 # 7. Rotate to landscape: a size line with w > h.
 adbx shell settings put system accelerometer_rotation 0
