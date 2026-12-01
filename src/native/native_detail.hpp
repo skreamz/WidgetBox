@@ -1,0 +1,88 @@
+// Internals of widgetbox::native shared by the platform files and the white-box tests.
+#pragma once
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+#include <widgetbox/native.hpp>
+
+namespace wb::native::detail {
+
+// The pending values and the wake, shared between the Platform and the OS callbacks (through a
+// shared_ptr, so a callback that outlives the Platform stores into state nobody polls). Every
+// member is under `mutex_`; the wake is called after it is released.
+class Shared {
+public:
+    // Any thread. A value equal to the last one posted is dropped (nothing changed). The keyboard
+    // rectangle of a window that is not attached is dropped.
+    void postTextScale(float factor);
+    void postReducedMotion(bool on);
+    void postKeyboardRect(WindowId window, std::optional<Rect> rect);
+
+    struct Taken {
+        std::optional<float> textScale;
+        std::optional<bool> reducedMotion;
+        std::vector<std::pair<WindowId, std::optional<Rect>>> keyboard;
+        bool empty() const { return !textScale && !reducedMotion && keyboard.empty(); }
+    };
+    // Host thread: takes every pending value and re-arms the wake.
+    Taken take();
+
+    void setWake(std::function<void()> wake);
+    void attachWindow(WindowId window);
+    void detachWindow(WindowId window);
+
+private:
+    struct KeyboardSlot {
+        std::optional<Rect> last;  // the last posted value
+        bool posted = false;       // `last` was ever posted
+        bool pending = false;      // `last` waits for take()
+    };
+    // Marks work and returns the wake to call after unlocking (null: none due). Under mutex_.
+    std::shared_ptr<const std::function<void()>> dueWake();
+    void callWake(const std::shared_ptr<const std::function<void()>>& wake);
+
+    std::mutex mutex_;
+    std::optional<float> lastTextScale_, pendingTextScale_;
+    std::optional<bool> lastReducedMotion_, pendingReducedMotion_;
+    std::map<WindowId, KeyboardSlot> windows_;
+    std::shared_ptr<const std::function<void()>> wake_;
+    bool woken_ = false;  // a wake ran since the last take()
+};
+
+// Test access: posts as an OS callback would.
+struct TextScale {
+    float factor;
+};
+struct ReducedMotion {
+    bool on;
+};
+struct KeyboardRect {
+    WindowId window;
+    std::optional<Rect> rect;
+};
+inline void post(Platform& p, TextScale v) { p.shared().postTextScale(v.factor); }
+inline void post(Platform& p, ReducedMotion v) { p.shared().postReducedMotion(v.on); }
+inline void post(Platform& p, KeyboardRect v) { p.shared().postKeyboardRect(v.window, v.rect); }
+
+// One platform area (system settings, the keyboard, ...). Each is implemented in its own file
+// per platform; the Platform owns one of each. Host thread only.
+class Source {
+public:
+    virtual ~Source() = default;
+    // Re-reads what the OS does not push and posts it.
+    virtual void refresh() {}
+    virtual void attach(WindowId, const NativeWindow&) {}
+    // Removes the window's registrations. A callback arriving afterwards must post nothing for
+    // it (Shared drops it anyway once the window is detached).
+    virtual void detach(WindowId) {}
+};
+
+// settings_win32.cpp, settings_apple.mm or settings_none.cpp. Registers its observers.
+std::unique_ptr<Source> makeSettingsSource(std::shared_ptr<Shared> shared);
+
+}  // namespace wb::native::detail

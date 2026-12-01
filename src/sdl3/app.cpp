@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <exception>
@@ -17,6 +18,21 @@
 #include <widgetbox/sdl3.hpp>
 
 #include "app_detail.hpp"
+
+#if WB_SDL3_HAS_NATIVE
+#include <widgetbox/native.hpp>
+#if defined(SDL_PLATFORM_WINDOWS)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(SDL_PLATFORM_ANDROID)
+#include <jni.h>
+#endif
+#endif
 
 namespace wb {
 
@@ -130,6 +146,39 @@ bool isMobilePlatform() {
 
 }  // namespace
 
+#if WB_SDL3_HAS_NATIVE && !defined(SDL_PLATFORM_ANDROID)
+namespace {
+
+// The handles native::Platform::attach takes, from SDL's window properties; nullopt when SDL has
+// none (the offscreen driver). Android's activity goes through App::Impl (a global reference).
+std::optional<native::NativeWindow> nativeWindowOf(SDL_Window* s) {
+  const SDL_PropertiesID props = SDL_GetWindowProperties(s);
+  if (!props) return std::nullopt;
+#if defined(SDL_PLATFORM_WINDOWS)
+  if (void* hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))
+    return native::NativeWindow{native::HandleKind::Win32, hwnd, nullptr};
+#elif defined(SDL_PLATFORM_MACOS)
+  if (void* view = native::viewOfWindow(native::HandleKind::Cocoa,
+                                        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr)))
+    return native::NativeWindow{native::HandleKind::Cocoa, view, nullptr};
+#elif defined(SDL_PLATFORM_IOS)
+  if (void* view = native::viewOfWindow(native::HandleKind::UIKit,
+                                        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr)))
+    return native::NativeWindow{native::HandleKind::UIKit, view, nullptr};
+#else
+  if (const Sint64 x11 = SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0))
+    return native::NativeWindow{native::HandleKind::X11, reinterpret_cast<void*>(static_cast<std::uintptr_t>(x11)),
+                                SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr)};
+  if (void* surface = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr))
+    return native::NativeWindow{native::HandleKind::Wayland, surface,
+                                SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr)};
+#endif
+  return std::nullopt;
+}
+
+}  // namespace
+#endif
+
 struct App::Impl {
   bool sdlUp = false;
   std::unique_ptr<sdl3::Platform> platform;
@@ -174,6 +223,14 @@ struct App::Impl {
   // App::loadTheme's files. Cleared right before the Context: each cancels its poll timer and
   // destroys its textures through the Context (and the still-attached renderer).
   std::vector<std::unique_ptr<ThemeFile>> themeFiles;
+#if WB_SDL3_HAS_NATIVE
+  // The system text size and reduced motion (and the phone keyboard), polled each iterate.
+  // Destroyed first in ~Impl: it holds the Context and OS registrations.
+  std::unique_ptr<native::Platform> nativePlatform;
+#ifdef SDL_PLATFORM_ANDROID
+  jobject androidActivity = nullptr;  // global reference, deleted after the native Platform
+#endif
+#endif
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -185,6 +242,17 @@ struct App::Impl {
     SDL_RemoveEventWatch(&Impl::eventWatch, this);
     // No later iterate() saw it: report rather than drop it silently.
     if (watchError) logError(watchError, watchErrorSource, "");
+#if WB_SDL3_HAS_NATIVE
+#ifdef SDL_PLATFORM_WINDOWS
+    if (nativePlatform) SDL_SetWindowsMessageHook(nullptr, nullptr);
+#endif
+    // Before the Context and the windows: it removes its OS registrations.
+    nativePlatform.reset();
+#ifdef SDL_PLATFORM_ANDROID
+    if (androidActivity)
+      if (auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv())) env->DeleteGlobalRef(androidActivity);
+#endif
+#endif
     // ~Platform fires onWindowDestroying for its windows after the renderer is gone: clear the
     // callbacks first so nothing reaches a destroyed renderer or Context.
     if (platform) {
@@ -243,8 +311,10 @@ struct App::Impl {
     platform->onWindowCreated = [this](WindowId id, SDL_Window* s) {
       if (renderer && !renderer->claimWindow(id, s)) throwSdlError();
       backPending.push_back(id);
+      attachNative(id, s);
     };
     platform->onWindowDestroying = [this](WindowId id, SDL_Window*) {
+      detachNative(id);
       if (renderer) renderer->releaseWindow(id);
     };
     platform->onCloseRequested = [this](WindowId id) {
@@ -263,6 +333,9 @@ struct App::Impl {
     };
     ctx->setWakeHook(platform->wakeHook());
     wake = platform->wakeHook();
+    // SDL reports dark or light everywhere (Platform::processEvent follows later changes).
+    ctx->setSystemAppearance(sdl3::appearanceFromSdl(SDL_GetSystemTheme()));
+    initNative();
     if (o.installText) detail::installDefaultText(*ctx);
     lastTicks = SDL_GetTicksNS();
     // Last: a watch frame may run as soon as the watch is added.
@@ -271,6 +344,69 @@ struct App::Impl {
     owner = SDL_GetCurrentThreadID();
     if (!SDL_AddEventWatch(&Impl::eventWatch, this))
       SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::App: SDL_AddEventWatch failed: %s", SDL_GetError());
+  }
+
+  // The native module: created after the Context, woken through the Platform's wake event (any
+  // thread), read now and polled each iterate.
+  void initNative() {
+#if WB_SDL3_HAS_NATIVE
+    nativePlatform = std::make_unique<native::Platform>(*ctx);
+    nativePlatform->setWake(platform->wakeHook());
+    attachNative(mainId, mainSdl);
+#ifdef SDL_PLATFORM_WINDOWS
+    // WM_SETTINGCHANGE ("Make text bigger", animations) re-reads the settings. SDL3 cannot report
+    // a hook set before this one, so there is none to chain: a host hook set later replaces it.
+    SDL_SetWindowsMessageHook(
+        [](void* self, MSG* msg) {
+          if (msg->message == WM_SETTINGCHANGE) static_cast<Impl*>(self)->refreshNative();
+          return true;
+        },
+        this);
+#endif
+    nativePlatform->refresh();
+    nativePlatform->poll();
+#endif
+  }
+
+  void refreshNative() {
+#if WB_SDL3_HAS_NATIVE
+    if (nativePlatform) nativePlatform->refresh();
+#endif
+  }
+
+  bool pollNative() {
+#if WB_SDL3_HAS_NATIVE
+    if (nativePlatform) return nativePlatform->poll();
+#endif
+    return false;
+  }
+
+  void attachNative([[maybe_unused]] WindowId id, [[maybe_unused]] SDL_Window* s) {
+#if WB_SDL3_HAS_NATIVE
+    if (!nativePlatform || !s) return;
+#ifdef SDL_PLATFORM_ANDROID
+    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    if (!env) return;
+    if (!androidActivity) {
+      auto local = static_cast<jobject>(SDL_GetAndroidActivity());
+      if (!local) return;
+      androidActivity = env->NewGlobalRef(local);
+      env->DeleteLocalRef(local);
+      if (!androidActivity) return;
+    }
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) return;
+    nativePlatform->attach(id, {native::HandleKind::Android, androidActivity, vm});
+#else
+    if (const std::optional<native::NativeWindow> nw = nativeWindowOf(s)) nativePlatform->attach(id, *nw);
+#endif
+#endif
+  }
+
+  void detachNative([[maybe_unused]] WindowId id) {
+#if WB_SDL3_HAS_NATIVE
+    if (nativePlatform) nativePlatform->detach(id);
+#endif
   }
 
   // The Window owns the connection: it ends with the window, which never outlives the Impl.
@@ -413,7 +549,10 @@ struct App::Impl {
           if (renderer) renderer->setPaused(false);
           ctx->resume();
           break;
-        case Lifecycle::DidEnterForeground: ctx->requestRedraw(); break;
+        case Lifecycle::DidEnterForeground:
+          ctx->requestRedraw();
+          refreshNative();  // a setting may have changed while in the background
+          break;
         case Lifecycle::Terminating: requestQuit(0); break;
         case Lifecycle::WillEnterBackground:
         case Lifecycle::LowMemory:
@@ -478,8 +617,11 @@ struct App::Impl {
       if (detail::lifecycleOf(e.type)) continue;
       if (e.type == SDL_EVENT_QUIT) requestQuit(0);
       platform->processEvent(*ctx, e);
+      if (detail::refreshesSettings(e.type)) refreshNative();
     }
     rethrowWatchError();
+    // After the events, before update: what the OS reported (on any thread) reaches the Context.
+    pollNative();
     frame(false);
     applyPending();  // raised during this iterate's processing
     stepDeviceLoss();

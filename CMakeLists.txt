@@ -14,6 +14,7 @@ endif()
 option(WIDGETBOX_BUILD_TESTS "Build WidgetBox tests" ${_wb_top})
 option(WIDGETBOX_BUILD_EXAMPLES "Build WidgetBox examples" ${_wb_top})
 option(WIDGETBOX_BACKEND_SDL3 "Build the SDL3 backend and wb::App" ON)
+option(WIDGETBOX_NATIVE "Build widgetbox::native (system text size, reduced motion and the keyboard from the OS)" ON)
 option(WIDGETBOX_BACKEND_VULKAN "Build the Vulkan renderer (wb::vulkan)" ON)
 option(WIDGETBOX_TEXT "Build widgetbox::text (FreeType + HarfBuzz + embedded Inter)" ON)
 option(WIDGETBOX_CODE "Build widgetbox::code (lexers, highlighting and language services for TextEdit)" ON)
@@ -212,6 +213,14 @@ endif()
 if(WIDGETBOX_BACKEND_VULKAN)
   include(WidgetBoxVulkan)
   add_subdirectory(src/vulkan)
+endif()
+
+# The platform module: OS calls only, no SDL. Before sdl3, which links it (wb::App wires it).
+if(WIDGETBOX_NATIVE)
+  if(APPLE)
+    enable_language(OBJCXX)  # settings_apple.mm
+  endif()
+  add_subdirectory(src/native)
 endif()
 
 if(WIDGETBOX_BACKEND_SDL3)

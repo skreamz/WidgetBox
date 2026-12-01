@@ -66,6 +66,14 @@ inline bool isLiveResizeExpose(const SDL_Event& e) {
   return e.type == SDL_EVENT_WINDOW_EXPOSED && e.window.data1 == 1;
 }
 
+// The loop events after which wb::App re-reads the native settings (native::Platform::refresh):
+// the system theme, a window gaining focus and a display's content scale changing. The fourth,
+// SDL_EVENT_DID_ENTER_FOREGROUND, is a lifecycle event the App applies in applyLifecycle.
+inline bool refreshesSettings(Uint32 type) {
+  return type == SDL_EVENT_SYSTEM_THEME_CHANGED || type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
+         type == SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED;
+}
+
 // The Lifecycle value of SDL's six lifecycle event types; nullopt for any other type.
 inline std::optional<Lifecycle> lifecycleOf(Uint32 type) {
   switch (type) {

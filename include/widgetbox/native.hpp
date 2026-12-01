@@ -1,0 +1,122 @@
+// widgetbox::native: what the operating system knows that SDL does not report. It reads the
+// system text size and reduced motion (and, on phones, the keyboard rectangle) and hands them to
+// the Context through its setters. Includes no OS header: handles are void* plus a kind.
+//
+// What each platform reports (4c):
+//   - Windows: the text scale ("Make text bigger", HKCU\Software\Microsoft\Accessibility
+//     TextScaleFactor) and reduced motion (SPI_GETCLIENTAREAANIMATION off), re-read on refresh().
+//   - macOS: reduced motion (NSWorkspace accessibilityDisplayShouldReduceMotion, observed). macOS
+//     has no system text size: the text scale stays 1.
+//   - iOS: reduced motion (UIAccessibilityIsReduceMotionEnabled) and the text scale (Dynamic
+//     Type, through textScaleFromContentSizeCategory), both observed.
+//   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
+//     which arrives with the runtime-loaded D-Bus of Layer 4f.
+//
+// Threads: OS notifications may arrive on any thread. They are stored as pending values under
+// one mutex (the latest value wins), and the wake callback (setWake) tells the host to call
+// poll(), which applies them on the host's thread. Nothing else touches the Context, and nothing
+// polls on a timer.
+//
+// wb::App (widgetbox::sdl3) creates one and wires it itself. An embedded host:
+//   1. constructs a Platform for its Context and calls setWake with something that makes its
+//      loop run poll() soon (any thread may call it; it must be cheap and thread-safe);
+//   2. calls attach once per OS window (and detach before destroying the window);
+//   3. calls refresh() at startup and whenever its own toolkit reports a settings change
+//      (WM_SETTINGCHANGE, the app returning to the foreground, a window gaining focus);
+//   4. calls poll() in its loop, after its events and before Context::update.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+#include "widgetbox/backend.hpp"
+#include "widgetbox/geometry.hpp"
+
+namespace wb {
+class Context;
+class Window;
+}  // namespace wb
+
+namespace wb::native {
+
+enum class HandleKind : std::uint8_t { Win32, Cocoa, UIKit, Android, X11, Wayland };
+
+struct NativeWindow {
+    HandleKind kind;
+    // HWND, NSView*, UIView*, the Android activity jobject (a global reference the host keeps
+    // valid while attached), the X11 Window (cast), wl_surface*.
+    void* handle = nullptr;
+    // JavaVM* on Android, Display* / wl_display* on Linux, else null.
+    void* context = nullptr;
+};
+
+namespace detail {
+class Shared;
+}
+
+// Host thread only, except that OS callbacks it registered run wherever the OS calls them. The
+// Platform must be destroyed before its Context. Its destructor removes every OS registration;
+// a callback already in flight then stores into state nobody polls.
+class Platform {
+public:
+    // Registers the system-settings observers of this platform (none on Linux).
+    explicit Platform(Context& ctx);
+    ~Platform();
+    Platform(const Platform&) = delete;
+    Platform& operator=(const Platform&) = delete;
+
+    // Starts reporting for `w` (its keyboard rectangle, where the platform has one). Attaching an
+    // attached window replaces its handles.
+    void attach(Window& w, const NativeWindow& nw);
+    // Stops: the window's registrations are removed and its pending value dropped; a callback
+    // arriving afterwards is ignored. Unknown windows are ignored.
+    void detach(Window& w);
+    // The same by id, for hosts that learn of a window before the Context registers it or after
+    // it unregistered it (a backend's create and destroy callbacks). A value for an id with no
+    // Context window is not applied.
+    void attach(WindowId id, const NativeWindow& nw);
+    void detach(WindowId id);
+    // Re-reads the settings now (host thread) and posts the ones that changed since the last
+    // post. Values the OS pushes by notification need no refresh.
+    void refresh();
+    // Host thread: applies the pending values (Context::setSystemTextScale,
+    // setSystemReducedMotion, Window::setKeyboardRect of attached windows that still exist).
+    // Returns whether there were any.
+    bool poll();
+    // Called from any thread, once per batch of posts until the next poll(), never under the
+    // Platform's lock. Null means no calls. A post already running may still call the previous
+    // callable after setWake returns.
+    void setWake(std::function<void()> wake);
+
+    // Test access (native_detail.hpp).
+    detail::Shared& shared() { return *shared_; }
+
+private:
+    struct Impl;
+    Context& ctx_;
+    std::shared_ptr<detail::Shared> shared_;
+    std::unique_ptr<Impl> impl_;
+};
+
+// The text scale of Windows' "Make text bigger" (TextScaleFactor, a percentage): 100..225 gives
+// 1..2.25, anything else 1.
+float textScaleFromWindowsPercent(unsigned long percent);
+// The Dynamic Type factor of a UIContentSizeCategory string value ("UICTContentSizeCategoryL",
+// ...): the body text size of the category over 17 pt (XS 14, S 15, M 16, L 17, XL 19, XXL 21,
+// XXXL 23, AccessibilityM 28, AccessibilityL 33, AccessibilityXL 40, AccessibilityXXL 47,
+// AccessibilityXXXL 53). Unknown names (Unspecified included) give 1.
+float textScaleFromContentSizeCategory(std::string_view category);
+// The keyboard rectangle of a keyboard covering the bottom `insetBottom` of a windowW x windowH
+// window: {0, windowH - inset, windowW, inset}, with the inset capped at windowH. nullopt when
+// the inset is <= 0 or any value is not finite.
+std::optional<Rect> keyboardRectFromBottomInset(float windowW, float windowH, float insetBottom);
+
+// The view to attach for a window object: an NSWindow*'s contentView (Cocoa), a UIWindow*'s
+// rootViewController.view (UIKit; null without a root view controller). Other kinds return
+// `window` unchanged. Apple's are read on the main thread. A null window gives null.
+void* viewOfWindow(HandleKind kind, void* window);
+
+}  // namespace wb::native

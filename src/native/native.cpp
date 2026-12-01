@@ -1,0 +1,193 @@
+// The shared core of widgetbox::native: the pending values, poll and the wake, plus the pure
+// conversions every platform file uses. No OS call here.
+#include <widgetbox/native.hpp>
+
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include <widgetbox/context.hpp>
+
+#include "native_detail.hpp"
+
+namespace wb::native {
+
+float textScaleFromWindowsPercent(unsigned long percent) {
+  if (percent < 100 || percent > 225) return 1.0f;
+  return static_cast<float>(percent) / 100.0f;
+}
+
+float textScaleFromContentSizeCategory(std::string_view category) {
+  // Body text size of each Dynamic Type category, in points; L (17) is the default.
+  static constexpr struct {
+    std::string_view name;
+    float points;
+  } kCategories[] = {
+      {"UICTContentSizeCategoryXS", 14.0f},
+      {"UICTContentSizeCategoryS", 15.0f},
+      {"UICTContentSizeCategoryM", 16.0f},
+      {"UICTContentSizeCategoryL", 17.0f},
+      {"UICTContentSizeCategoryXL", 19.0f},
+      {"UICTContentSizeCategoryXXL", 21.0f},
+      {"UICTContentSizeCategoryXXXL", 23.0f},
+      {"UICTContentSizeCategoryAccessibilityM", 28.0f},
+      {"UICTContentSizeCategoryAccessibilityL", 33.0f},
+      {"UICTContentSizeCategoryAccessibilityXL", 40.0f},
+      {"UICTContentSizeCategoryAccessibilityXXL", 47.0f},
+      {"UICTContentSizeCategoryAccessibilityXXXL", 53.0f},
+  };
+  for (const auto& c : kCategories)
+    if (c.name == category) return c.points / 17.0f;
+  return 1.0f;
+}
+
+std::optional<Rect> keyboardRectFromBottomInset(float windowW, float windowH, float insetBottom) {
+  if (!std::isfinite(windowW) || !std::isfinite(windowH) || !std::isfinite(insetBottom)) return std::nullopt;
+  if (insetBottom <= 0.0f) return std::nullopt;
+  const float h = insetBottom < windowH ? insetBottom : windowH;
+  return Rect{0.0f, windowH - h, windowW, h};
+}
+
+#if !defined(__APPLE__)
+// settings_apple.mm has the Apple version.
+void* viewOfWindow(HandleKind kind, void* window) {
+  if (kind == HandleKind::Cocoa || kind == HandleKind::UIKit) return nullptr;
+  return window;
+}
+#endif
+
+namespace detail {
+
+std::shared_ptr<const std::function<void()>> Shared::dueWake() {
+  if (woken_ || !wake_) return nullptr;
+  woken_ = true;
+  return wake_;
+}
+
+void Shared::callWake(const std::shared_ptr<const std::function<void()>>& wake) {
+  if (wake) (*wake)();
+}
+
+void Shared::postTextScale(float factor) {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    if (lastTextScale_ == factor) return;
+    lastTextScale_ = factor;
+    pendingTextScale_ = factor;
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
+void Shared::postReducedMotion(bool on) {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    if (lastReducedMotion_ == on) return;
+    lastReducedMotion_ = on;
+    pendingReducedMotion_ = on;
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
+void Shared::postKeyboardRect(WindowId window, std::optional<Rect> rect) {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = windows_.find(window);
+    if (it == windows_.end()) return;
+    KeyboardSlot& slot = it->second;
+    if (slot.posted && slot.last == rect) return;
+    slot.last = rect;
+    slot.posted = true;
+    slot.pending = true;
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
+Shared::Taken Shared::take() {
+  Taken t;
+  std::lock_guard lock(mutex_);
+  woken_ = false;
+  t.textScale = std::exchange(pendingTextScale_, std::nullopt);
+  t.reducedMotion = std::exchange(pendingReducedMotion_, std::nullopt);
+  for (auto& [id, slot] : windows_)
+    if (std::exchange(slot.pending, false)) t.keyboard.emplace_back(id, slot.last);
+  return t;
+}
+
+void Shared::setWake(std::function<void()> wake) {
+  std::shared_ptr<const std::function<void()>> due;
+  {
+    std::lock_guard lock(mutex_);
+    wake_ = wake ? std::make_shared<const std::function<void()>>(std::move(wake)) : nullptr;
+    woken_ = false;
+    bool pending = pendingTextScale_ || pendingReducedMotion_;
+    for (const auto& entry : windows_) pending = pending || entry.second.pending;
+    if (pending) due = dueWake();
+  }
+  callWake(due);
+}
+
+void Shared::attachWindow(WindowId window) {
+  std::lock_guard lock(mutex_);
+  windows_.try_emplace(window);
+}
+
+void Shared::detachWindow(WindowId window) {
+  std::lock_guard lock(mutex_);
+  windows_.erase(window);
+}
+
+}  // namespace detail
+
+struct Platform::Impl {
+  // One per platform area (makeSettingsSource; the keyboard sources join them).
+  std::vector<std::unique_ptr<detail::Source>> sources;
+};
+
+Platform::Platform(Context& ctx) : ctx_(ctx), shared_(std::make_shared<detail::Shared>()), impl_(std::make_unique<Impl>()) {
+  impl_->sources.push_back(detail::makeSettingsSource(shared_));
+}
+
+Platform::~Platform() {
+  // The sources remove their OS registrations; a callback in flight still holds shared_.
+  impl_->sources.clear();
+}
+
+void Platform::attach(Window& w, const NativeWindow& nw) { attach(w.id(), nw); }
+void Platform::detach(Window& w) { detach(w.id()); }
+
+void Platform::attach(WindowId id, const NativeWindow& nw) {
+  shared_->attachWindow(id);
+  for (auto& s : impl_->sources) s->attach(id, nw);
+}
+
+void Platform::detach(WindowId id) {
+  for (auto& s : impl_->sources) s->detach(id);
+  shared_->detachWindow(id);
+}
+
+void Platform::refresh() {
+  for (auto& s : impl_->sources) s->refresh();
+}
+
+bool Platform::poll() {
+  detail::Shared::Taken t = shared_->take();
+  if (t.empty()) return false;
+  if (t.textScale) ctx_.setSystemTextScale(*t.textScale);
+  if (t.reducedMotion) ctx_.setSystemReducedMotion(*t.reducedMotion);
+  for (const auto& [id, rect] : t.keyboard)
+    for (Window* w : ctx_.windows())
+      if (w->id() == id) w->setKeyboardRect(rect);
+  return true;
+}
+
+void Platform::setWake(std::function<void()> wake) { shared_->setWake(std::move(wake)); }
+
+}  // namespace wb::native

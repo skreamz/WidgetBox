@@ -5,7 +5,7 @@
 #   # or, for an app that also builds for Android and iOS:
 #   wb_add_app(app SOURCES main.cpp)
 #
-# Components: core, text, sdl3, code and vulkan (widgetbox::<component>), of which this install has
+# Components: core, native, text, sdl3, code and vulkan (widgetbox::<component>), of which this install has
 # @WB_INSTALLED_COMPONENTS@. No COMPONENTS means all installed ones. WidgetBox libraries are static.
 @PACKAGE_INIT@
 
@@ -14,7 +14,8 @@ include(CMakeFindDependencyMacro)
 set(_wb_installed "@WB_INSTALLED_COMPONENTS@")
 list(JOIN _wb_installed ", " _wb_installed_text)
 
-# The requested components plus what they link: sdl3 -> text (when installed) -> core, and
+# The requested components plus what they link: sdl3 -> text (when installed) -> core,
+# sdl3 -> native (when installed) -> core, and
 # code -> text (when it links it, for the code font) -> core. Only their dependencies are searched
 # for, so a core-only consumer needs neither SDL3 nor FreeType (nor the Vulkan headers).
 set(_wb_requested ${WidgetBox_FIND_COMPONENTS})
@@ -24,6 +25,9 @@ endif()
 set(_wb_needed ${_wb_requested})
 if("sdl3" IN_LIST _wb_needed AND "text" IN_LIST _wb_installed)
   list(APPEND _wb_needed text)
+endif()
+if("sdl3" IN_LIST _wb_needed AND "native" IN_LIST _wb_installed)
+  list(APPEND _wb_needed native)
 endif()
 if("code" IN_LIST _wb_needed AND "@WB_CODE_LINKS_TEXT@" STREQUAL "ON")
   list(APPEND _wb_needed text)

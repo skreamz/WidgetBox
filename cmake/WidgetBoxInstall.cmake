@@ -1,6 +1,6 @@
 # Install rules and the WidgetBox CMake package: find_package(WidgetBox CONFIG COMPONENTS ...)
-# with the components core, text, sdl3, code and vulkan as widgetbox::core, widgetbox::text,
-# widgetbox::sdl3, widgetbox::code and widgetbox::vulkan.
+# with the components core, native, text, sdl3, code and vulkan as widgetbox::core,
+# widgetbox::native, widgetbox::text, widgetbox::sdl3, widgetbox::code and widgetbox::vulkan.
 # Included at the end of the root CMakeLists.txt when WIDGETBOX_INSTALL is ON.
 #
 # A dependency can be exported only if the installed package can provide it again:
@@ -110,6 +110,14 @@ if(TARGET widgetbox_text)
   endif()
 endif()
 
+# native: links core and OS libraries only (system frameworks on Apple, advapi32 and user32 on
+# Windows), which every consumer has, so it is installed whenever it is built. widgetbox::sdl3
+# links it when it is built (wb::App wires it).
+if(TARGET widgetbox_native)
+  list(APPEND WB_INSTALLED_COMPONENTS native)
+  list(APPEND _wb_install_targets widgetbox_native)
+endif()
+
 # sdl3: SDL3 fetched (and installed by SDL) or an imported SDL3 package target, and text installed
 # whenever it is built, because widgetbox::sdl3 links it publicly.
 # The export resolves aliases: a system SDL3::SDL3 is written as the variant it aliases
@@ -176,6 +184,9 @@ if(NOT "code" IN_LIST WB_INSTALLED_COMPONENTS)
 endif()
 if(NOT "vulkan" IN_LIST WB_INSTALLED_COMPONENTS)
   list(APPEND _wb_header_excludes PATTERN "vulkan.hpp" EXCLUDE)
+endif()
+if(NOT "native" IN_LIST WB_INSTALLED_COMPONENTS)
+  list(APPEND _wb_header_excludes PATTERN "native.hpp" EXCLUDE)
 endif()
 # The whole tree, so include/widgetbox/shaders/custom_effect.glsl (the custom-shader ABI, 3c)
 # installs with the headers: an application compiles its effect shaders against it.

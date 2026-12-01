@@ -36,6 +36,13 @@ float toLogicalFactor(float pixelDensity, float displayScale);
 // differ. Zero insets for a safe rect with w <= 0 or h <= 0, or a non-finite factor.
 Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical);
 
+// The system's dark or light appearance from SDL_GetSystemTheme(): LIGHT is Light, DARK is Dark,
+// anything else Unknown. SDL reports it on every platform, so it is applied here rather than by
+// widgetbox::native: wb::App sets it at startup, and Platform::processEvent on
+// SDL_EVENT_SYSTEM_THEME_CHANGED (Context::setSystemAppearance). An embedded host calls
+// ctx.setSystemAppearance(appearanceFromSdl(SDL_GetSystemTheme())) once at startup.
+Appearance appearanceFromSdl(SDL_SystemTheme theme);
+
 // Reads a whole file through SDL_IOFromFile: a plain path on the desktop, and on Android and
 // iOS also an APK asset or bundle resource by relative path. nullopt when it cannot be read,
 // when SDL_GetIOSize does not know its size or it is larger than maxBytes, or when it is not a
@@ -534,6 +541,7 @@ public:
     // request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
     // gamepad (a failed open is ignored); everything translateEvent maps is queued with
     // ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
+    // SDL_EVENT_SYSTEM_THEME_CHANGED sets the Context's system appearance (appearanceFromSdl).
     // SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
     // raised (see windowAt) and are otherwise handled as before.
     // SDL_EVENT_WINDOW_FOCUS_LOST during a sticky drag (Context::dragSticky, drag_drop.hpp) posts

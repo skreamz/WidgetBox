@@ -142,6 +142,26 @@ if(TARGET widgetbox_code)
   set_tests_properties(widgetbox_code_all PROPERTIES TIMEOUT 600)
 endif()
 
+if(TARGET widgetbox_native)
+  # The platform module's shared core (pending values, poll, the wake) and its pure conversions,
+  # on every platform; the threading case is what the tsan job is for.
+  file(GLOB WB_NATIVE_TEST_SOURCES CONFIGURE_DEPENDS native/*.cpp)
+  wb_reject_semicolon_test_names(${WB_NATIVE_TEST_SOURCES})
+  find_package(Threads REQUIRED)
+  add_executable(widgetbox_native_tests ${WB_NATIVE_TEST_SOURCES})
+  target_link_libraries(widgetbox_native_tests PRIVATE widgetbox::native doctest::doctest Threads::Threads)
+  # White-box: native_detail.hpp (detail::post).
+  target_include_directories(widgetbox_native_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
+  wb_set_warnings(widgetbox_native_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+    target_compile_options(widgetbox_native_tests PRIVATE "-Wno-#warnings")
+  endif()
+  # TIMEOUT: a deadlock in the threading case fails it instead of hanging the suite.
+  doctest_discover_tests(widgetbox_native_tests TEST_PREFIX "native: " PROPERTIES TIMEOUT 120)
+  add_test(NAME widgetbox_native_all COMMAND widgetbox_native_tests)
+endif()
+
 if(TARGET widgetbox_vulkan)
   # GPU-free cases of widgetbox::vulkan (dispatch, SPIR-V layout, ...): no loader, no device.
   file(GLOB WB_VULKAN_TEST_SOURCES CONFIGURE_DEPENDS vulkan/*.cpp)

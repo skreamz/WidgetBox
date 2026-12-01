@@ -52,6 +52,14 @@ Window* findWindow(Context& ctx, WindowId id) {
 
 }  // namespace
 
+Appearance appearanceFromSdl(SDL_SystemTheme theme) {
+  switch (theme) {
+    case SDL_SYSTEM_THEME_LIGHT: return Appearance::Light;
+    case SDL_SYSTEM_THEME_DARK: return Appearance::Dark;
+    default: return Appearance::Unknown;
+  }
+}
+
 Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical) {
   if (safe.w <= 0 || safe.h <= 0 || !std::isfinite(toLogical)) return {};
   const auto side = [toLogical](int coords) { return std::max(0.0f, static_cast<float>(coords) * toLogical); };
@@ -369,6 +377,7 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
     case SDL_EVENT_DISPLAY_ORIENTATION:
     case SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED: syncWindows(ctx); return true;
     case SDL_EVENT_WINDOW_EXPOSED: ctx.requestRedraw(); return true;
+    case SDL_EVENT_SYSTEM_THEME_CHANGED: ctx.setSystemAppearance(appearanceFromSdl(SDL_GetSystemTheme())); return true;
     case SDL_EVENT_WINDOW_SHOWN:
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
       // The stacking order windowAt follows; then handled as any other event.
