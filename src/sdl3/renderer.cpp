@@ -214,6 +214,12 @@ void Renderer::prepareFrame(std::span<const FrameOutput> frames) {
   if (core_ && !paused_) core_->prepareEffects(frames);
 }
 
+std::size_t Renderer::trimMemory() {
+  // Never inside a frame: the host's command buffer is open between beginFrame and render.
+  if (!core_ || cmd_) return 0;
+  return core_->trimMemory();
+}
+
 std::size_t Renderer::textureCount() const { return core_ ? core_->textureCount() : 0; }
 
 bool Renderer::hasTexture(TextureId id) const { return core_ && core_->hasTexture(id); }

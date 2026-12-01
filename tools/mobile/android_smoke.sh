@@ -23,7 +23,8 @@
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
-#           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
+#           a tap to bring it back, text, HOME and resume, a low-memory trim ("low-memory freed=<n>",
+#           then a frame), rotation and Back, waiting for its
 #           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok"). With the keyboard
 #           up it checks the keyboard rectangle the native module reports ("keyboard-rect=...")
 #           and that the probe ends up above it
@@ -965,6 +966,18 @@ wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
 # 6. Back to the front: a frame is drawn.
 adbx shell am start -n "$ACTIVITY"
 wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
+
+# 6a. Low memory: the App trims (text layouts, glyph pages, the renderer's layer textures) before
+#     the app's handler, which logs what was freed; then the app still draws (its next frame logs
+#     "frame-after-low-memory"). Counted: SDL reports every onTrimMemory as LOW_MEMORY, so the
+#     system may already have sent some (HOME in step 5 sends TRIM_MEMORY_UI_HIDDEN).
+trims=$(count 'WB_SMOKE low-memory freed=')
+drawn=$(count 'WB_SMOKE frame-after-low-memory')
+adbx shell am send-trim-memory "$PACKAGE" RUNNING_LOW
+wait_count 'WB_SMOKE low-memory freed=' $((trims + 1)) "$MARKER_TIMEOUT"
+line=$(logs | tr -d '\r' | grep -E 'WB_SMOKE low-memory freed=' | tail -n 1)
+grep -qE 'WB_SMOKE low-memory freed=[1-9]' <<<"$line" || die "the trim after resume freed nothing: $line"
+wait_count 'WB_SMOKE frame-after-low-memory' $((drawn + 1)) "$MARKER_TIMEOUT"
 
 # 6b. System settings, followed live: the font scale (a configuration change the native module
 #     reads), the animator duration scale (a content observer; 0 is reduced motion) and night

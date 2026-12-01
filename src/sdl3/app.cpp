@@ -201,6 +201,7 @@ struct App::Impl {
   std::mutex lifecycleMutex;
   std::vector<Lifecycle> offThreadLifecycle;
   std::function<bool()> backHandler;
+  MemoryTrimReport lastTrim;  // the last LowMemory's (App::lastTrim)
   // OS windows created since the last frame: onWindowCreated fires before Context registers the
   // Window, so their backRequested is connected at the start of the next frame.
   std::vector<WindowId> backPending;
@@ -286,6 +287,11 @@ struct App::Impl {
     // Before another thread can push: the App's watch applies the lifecycle events itself.
     platform->manageLifecycle = false;
     ctx = std::make_unique<Context>();
+    // Emitted once per texture, on its first failed reload only (later failures are silent).
+    ctx->textureReloadFailed.connect([](TextureId id) {
+      SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "wb::App: texture %u could not be reloaded; it is blank",
+                  static_cast<unsigned>(id));
+    });
     if (isMobilePlatform()) ctx->setInputFamily(InputFamily::Touch);  // phones start with touch
     main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
     mainId = main->id();
@@ -543,8 +549,8 @@ struct App::Impl {
           refreshNative();  // a setting may have changed while in the background
           break;
         case Lifecycle::Terminating: requestQuit(0); break;
+        case Lifecycle::LowMemory: trimMemory(); break;
         case Lifecycle::WillEnterBackground:
-        case Lifecycle::LowMemory:
         case Lifecycle::DeviceReset: break;  // notify only
       }
       // A copy: the handler may replace itself through onLifecycle.
@@ -552,6 +558,18 @@ struct App::Impl {
     } catch (...) {
       keepWatchError("onLifecycle");
     }
+  }
+
+  // LowMemory: frees what can be rebuilt, before onLifecycle (which reads it via lastTrim()).
+  // Only from applyLifecycle: never inside a frame's layout, paint or render (the events wait
+  // while the App is busy, see lifecycleOnOwner).
+  void trimMemory() {
+    lastTrim = ctx->trimMemory();
+    const MemoryTrimReport& r = lastTrim;
+    const auto n = [](std::size_t v) { return static_cast<unsigned long long>(v); };
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "wb::App: low memory, freed %llu bytes (text %llu, glyphs %llu, images %llu, renderer %llu)",
+                n(r.total()), n(r.textLayoutBytes), n(r.glyphBytes), n(r.imagePixelBytes), n(r.rendererBytes));
   }
 
   // Applies the deferred events in order, also any a handler defers meanwhile.
@@ -780,5 +798,7 @@ std::shared_ptr<wb::ProcessLauncher> App::processLauncher() {
 
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
 std::uint64_t App::frameCount() const { return impl_->frames; }
+
+MemoryTrimReport App::lastTrim() const { return impl_->lastTrim; }
 
 }  // namespace wb

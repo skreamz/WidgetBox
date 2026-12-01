@@ -22,6 +22,7 @@ namespace wb::sdl3::detail {
 // The offscreen layer and scratch texture format (R19): premultiplied, sRGB-encoded colour in
 // half floats, so a layer composited 1:1 matches the plain drawing within 1 per channel.
 inline constexpr SDL_GPUTextureFormat kLayerFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+inline constexpr std::size_t kLayerTexelBytes = 8;  // one kLayerFormat texel
 
 // The device-level half of the renderer, shared by the owning and borrowing front-ends: GPU
 // textures, the staged uploads, the vertex/index/transfer buffers, the pipelines (one per
@@ -79,6 +80,12 @@ public:
     passFailures_ = n;
     passFailuresAfter_ = after;
   }
+
+  // Releases every layer-cache entry and every pool texture no frame being planned holds, whatever
+  // its age (Renderer::trimMemory; host thread, between frames), and returns their bytes. SDL
+  // defers each release while a submitted command buffer still uses the texture. The next frame
+  // renders its layers again.
+  std::size_t trimMemory() { return releaseIdle(true); }
 
   // Plans the frames' effects and creates the offscreen textures they need in the pool, as the
   // next record() of the same frames will (each frame's size is its pixelSize). Nothing is
@@ -192,7 +199,10 @@ private:
   int& slotRef(FrameEffects&, const DrawList&, std::size_t layer, std::uint8_t slot);
   bool ensureSlot(FrameEffects&, const DrawList&, std::size_t layer, std::uint8_t slot, int w, int h);
   void endPlanning(FrameEffects&);  // releases the frame's scratch textures to the pool
-  void evict();                     // ages out cache entries and pool textures unused for 120 frames
+  void evict() { releaseIdle(false); }  // ages out cache entries and pool textures unused for 120 frames
+  // Releases the cache entries and free pool textures unused for more than 120 frames, or every
+  // one when `all`; returns the released textures' bytes.
+  std::size_t releaseIdle(bool all);
   // Records `p`'s effect passes in plan order (before its own render pass).
   void recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffects& fe);
   // Computes fe.passOf and fe.range for p's planned draws (after planning, before recording).

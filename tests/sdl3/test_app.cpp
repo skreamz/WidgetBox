@@ -16,6 +16,7 @@
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/widgets.hpp>
 
 #include "app_detail.hpp"
 #include "sdl_support.hpp"
@@ -1022,6 +1023,55 @@ TEST_CASE("TERMINATING quits and wakes, LOW_MEMORY only notifies") {
     CHECK_FALSE(a.wakeQueued());
     CHECK(a.app.iterate(false));
   }
+}
+
+#if WB_SDL3_HAS_TEXT
+TEST_CASE("LowMemory trims before onLifecycle") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.window().root().add<Label>("Some text to lay out");
+  app.iterate(false);
+  app.iterate(false);
+  REQUIRE(app.context().textCache().bytes() > 0);
+  LogCapture log;
+  std::optional<MemoryTrimReport> seen;
+  app.onLifecycle([&](Lifecycle l) {
+    if (l == Lifecycle::LowMemory) seen = app.lastTrim();
+  });
+  sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
+  REQUIRE(seen.has_value());
+  CHECK(seen->textLayoutBytes > 0);
+  CHECK(app.context().textCache().bytes() == 0);
+  const std::string want = "wb::App: low memory, freed " + std::to_string(seen->total()) + " bytes (text " +
+                           std::to_string(seen->textLayoutBytes) + ", glyphs " + std::to_string(seen->glyphBytes) +
+                           ", images " + std::to_string(seen->imagePixelBytes) + ", renderer " +
+                           std::to_string(seen->rendererBytes) + ")";
+  bool logged = false;
+  for (const auto& line : log.lines) logged = logged || line == want;
+  CHECK_MESSAGE(logged, want);
+  CHECK(app.context().needsRedraw());  // the trim asks for the next frame
+  CHECK(app.iterate(false));
+}
+#endif
+
+TEST_CASE("the App logs a texture whose reload failed") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  Context& ctx = app.context();
+  const std::vector<std::byte> px(16, std::byte{9});
+  const TextureId id = ctx.createTexture({2, 2, PixelFormat::RGBA8}, px);
+  ctx.setTextureReloader(id, [] { return std::optional<std::vector<std::byte>>{}; });
+  app.iterate(false);
+  LogCapture log;
+  ctx.trimMemory();
+  const std::byte one[4]{};
+  ctx.updateTexture(id, 0, 0, 1, 1, one);  // a partial update reloads the dropped copy: it fails
+  app.iterate(false);
+  const std::string want = "wb::App: texture " + std::to_string(static_cast<std::uint64_t>(id)) +
+                           " could not be reloaded; it is blank";
+  int logged = 0;
+  for (const auto& line : log.lines) logged += line == want ? 1 : 0;
+  CHECK_MESSAGE(logged == 1, want);
 }
 
 TEST_CASE("WILL_ENTER_BACKGROUND only notifies, DID_ENTER_FOREGROUND requests a redraw and wakes") {

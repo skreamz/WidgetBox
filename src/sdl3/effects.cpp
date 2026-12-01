@@ -187,10 +187,10 @@ void GpuCore::endPlanning(FrameEffects& fe) {
     }
 }
 
-void GpuCore::evict() {
+std::size_t GpuCore::releaseIdle(bool all) {
   for (auto it = cache_.begin(); it != cache_.end();) {
     CacheEntry& e = it->second;
-    if (frame_ - e.lastUsed <= kMaxIdleFrames) {
+    if (!all && frame_ - e.lastUsed <= kMaxIdleFrames) {
       ++it;
       continue;
     }
@@ -198,12 +198,21 @@ void GpuCore::evict() {
     release(e.spreadTex);
     it = cache_.erase(it);
   }
+  // No frame's plan may point at an erased entry (each planning run claims its entries again).
+  if (all)
+    for (FrameEffects& fe : effects_) {
+      std::ranges::fill(fe.entries, nullptr);
+      fe.active = false;
+    }
+  std::size_t bytes = 0;
   for (PoolTexture& t : pool_) {
-    if (!t.tex || t.inUse || frame_ - t.lastUsed <= kMaxIdleFrames) continue;
+    if (!t.tex || t.inUse || (!all && frame_ - t.lastUsed <= kMaxIdleFrames)) continue;
     SDL_ReleaseGPUTexture(device_, t.tex);  // deferred by SDL while a command buffer uses it
+    bytes += static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h) * kLayerTexelBytes;
     t = {};
     --stats_.layerTexturesLive;
   }
+  return bytes;
 }
 
 void GpuCore::prepareEffects(std::span<const FrameOutput> frames) {

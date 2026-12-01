@@ -381,6 +381,11 @@ public:
     // Creates the offscreen textures the frames' layers and backdrops need (pooled), so render()
     // creates none while the host's command buffer is open. Called by Context::prepareFrame().
     void prepareFrame(std::span<const FrameOutput> frames) override;
+    // Releases every offscreen layer and pool texture (the layer cache with them), whatever its
+    // age, and returns their bytes; the next frame renders its layers again. Context::trimMemory
+    // calls it on the host thread between frames; 0 between beginFrame and render, and with no
+    // device.
+    std::size_t trimMemory() override;
     void render(std::span<const FrameOutput> frames) override;
 
 private:

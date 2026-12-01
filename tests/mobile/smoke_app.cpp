@@ -705,11 +705,20 @@ int runSmoke(const Flags& flags) {
 
     bool awaitResumeFrame = false;
     std::uint64_t framesAtResume = 0;
+    bool awaitTrimFrame = false;
+    std::uint64_t framesAtTrim = 0;
     app.onLifecycle([&](wb::Lifecycle e) {
         WB_SMOKE_LOG("lifecycle=%s suspended=%d", lifecycleName(e), app.context().suspended() ? 1 : 0);
         if (e == wb::Lifecycle::DidEnterForeground) {
             awaitResumeFrame = true;
             framesAtResume = app.frameCount();
+        }
+        // LowMemory: the App trimmed before this handler; the next frame logs
+        // "frame-after-low-memory" (the app still draws).
+        if (e == wb::Lifecycle::LowMemory) {
+            WB_SMOKE_LOG("low-memory freed=%llu", static_cast<unsigned long long>(app.lastTrim().total()));
+            awaitTrimFrame = true;
+            framesAtTrim = app.frameCount();
         }
     });
 
@@ -885,6 +894,12 @@ int runSmoke(const Flags& flags) {
                 if (mapDrawn) WB_SMOKE_LOG("minimap ok (headless, drawn)");
                 else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE minimap fail (headless, not drawn)");
             }
+        }
+        // Before frame-after-resume: a trim sent while in the background has logged its line by
+        // the time the script sees the resume.
+        if (awaitTrimFrame && frames > framesAtTrim) {
+            awaitTrimFrame = false;
+            WB_SMOKE_LOG("frame-after-low-memory");
         }
         if (awaitResumeFrame && frames > framesAtResume) {
             awaitResumeFrame = false;

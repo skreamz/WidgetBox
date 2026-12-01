@@ -84,6 +84,7 @@ inline constexpr VkDeviceSize kVertexUniformBytes = 4 * sizeof(float);
 // The offscreen layer and scratch image format (R19): premultiplied, sRGB-encoded colour in half
 // floats, so a layer composited 1:1 matches the plain drawing within 1 per channel.
 inline constexpr VkFormat kLayerFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+inline constexpr std::size_t kLayerTexelBytes = 8;  // one kLayerFormat texel
 inline constexpr VkDeviceSize kFragmentUniformRange =
     std::max(sizeof(wb::detail::LayerUniforms), sizeof(wb::detail::CustomUniforms));
 
@@ -474,6 +475,11 @@ struct RendererState {
   void invalidateLayerCache();
   // Destroys the pool and forgets the cache (releaseObjects).
   void releaseEffects();
+  // Renderer::trimMemory: forgets every cached layer and releases every pool image no prepare
+  // holds (destroyed when the slot recorded with last retires, or at once when none was), and
+  // returns their bytes. The frames prepared before it then composite nothing (as after a later
+  // prepare): their images are gone.
+  std::size_t trimEffects();
   // The per-slot descriptor sets of a composite (layer, spread, backdrop views) and of a scene
   // image: handed out from the slot's sets (allocated on first need), written now. Null when no
   // set can be allocated.

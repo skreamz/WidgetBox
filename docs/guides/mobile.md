@@ -99,7 +99,8 @@ A phone app is backgrounded, resumed and sometimes killed at the OS's discretion
 | `WillEnterForeground` | Unpauses the renderer, then `Context::resume()`, which re-creates any textures that were evicted. |
 | `DidEnterForeground` | Requests a redraw. |
 | `Terminating` | `quit(0)`. |
-| `WillEnterBackground` (iOS: Control Centre, an incoming call), `LowMemory` | Nothing: rendering stays allowed. |
+| `LowMemory` | `Context::trimMemory()`, logged as `wb::App: low memory, freed ...`; `lastTrim()` holds the report. Rendering stays allowed. |
+| `WillEnterBackground` (iOS: Control Centre, an incoming call) | Nothing: rendering stays allowed. |
 
 Then your handler runs:
 
@@ -115,7 +116,7 @@ The rules:
 - **Save your state in `onLifecycle(DidEnterBackground)`.** After that the OS may kill the process without another event. `Terminating` is not guaranteed to arrive. On Android the activity can also be destroyed and the app ended for configuration changes (below).
 - `onLifecycle` runs on the UI thread. On the synchronous path (the event arrives while the App is idle on its UI thread, as on devices) it runs inside SDL's event watch, holding SDL's watch lock. That includes a deferred event: when a later UI-thread event arrives while the App is idle, the deferred ones are applied first, inside the watch. Only an event drained by `iterate()` runs from the loop. **In any case it must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
 - While suspended, no frame is rendered or counted (`frameCount()`), and device-loss recovery waits for the foreground.
-- `LowMemory` is only forwarded. Trimming caches is up to you (Layer 4 adds it).
+- `LowMemory` trims before your handler runs: `Context::trimMemory()` frees the text layouts, the glyph pages no window draws, the CPU copies of textures that have a reloader and the renderer's offscreen layer textures, and requests a redraw (unless suspended). `App::lastTrim()` returns what it freed. The next frame looks the same; it lays out text and renders its layers again.
 - An event raised while the App is busy, or on another thread, is applied at the end of that `iterate()` or at the start of the next one. Only `DidEnterBackground` acts at once: it pauses the renderer before it is deferred. App never calls the Context from another thread.
 - Events are applied in the order they were raised. An event that arrives on the UI thread while the App is idle first applies any deferred ones.
 
