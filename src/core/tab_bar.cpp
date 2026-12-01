@@ -725,7 +725,7 @@ void TabBar::windowChanged(Window* /*old*/) {
 void TabBar::paint(Painter& p) {
     const Style& s = style();
     const Rect b = bounds();
-    detail::paintSkinOrFill(p, *this, 0, b, s, 0);
+    detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);
     const Rect strip = stripRect();
     const std::uint8_t base = state() & Disabled;
     const bool hovered = (state() & Hovered) != 0;

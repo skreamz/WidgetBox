@@ -5,6 +5,9 @@
 #include <limits>
 #include <variant>
 
+#include "widgetbox/painter.hpp"
+#include "widgetbox/tab_bar.hpp"
+
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/widgets.hpp"
@@ -112,15 +115,43 @@ TEST_CASE("respectSafeArea false makes bleed a no-op") {
     CHECK(b.h == doctest::Approx(r.h));
 }
 
-TEST_CASE("a bleeding widget is not culled and its ink includes the bleed") {
+TEST_CASE("a bleeding widget is not culled by a clip that holds only the bleed strip") {
     Fixture f;
+    const wb::Rect strip{0, 0, 400, 44};
+    auto paintInto = [&](wb::DrawList& dl) {
+        wb::Painter p(dl, 1.f, strip);
+        wb::TestAccess::paintTree(f.header, p, strip);
+    };
+    wb::DrawList none;
+    paintInto(none);  // no bleed: bounds() (y 44..104) misses the clip
+    CHECK(none.vertices.empty());
     f.header.setSafeAreaBleed({.top = true});
-    f.ctx.update(0);
     CHECK(f.header.inkBounds().y <= doctest::Approx(0));
-    // Paint with a clip over the status-bar strip only: the bleed still draws.
-    const auto& dl = f.ctx.paintWindow(f.w);
-    CHECK_FALSE(dl.vertices.empty());
-    CHECK(std::abs(f.minY()) <= 1);
+    wb::DrawList bled;
+    paintInto(bled);
+    REQUIRE_FALSE(bled.vertices.empty());
+    float y0 = 1e9f, y1 = -1e9f;
+    for (const auto& v : bled.vertices) { y0 = std::min(y0, v.pos.y); y1 = std::max(y1, v.pos.y); }
+    CHECK(y0 <= 0.f);
+    CHECK(y1 >= 100.f);
+}
+
+TEST_CASE("a TabBar at the top bleeds its background") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size = {400, 800}});
+    w.setSafeInsets({0, 44, 0, 0});
+    auto& bar = w.root().add<wb::Column>().add<wb::TabBar>();
+    bar.addTab({.text = "One"});
+    ctx.update(0);
+    auto minY = [&] {
+        float y = std::numeric_limits<float>::max();
+        for (const auto& v : ctx.paintWindow(w).vertices) y = std::min(y, v.pos.y);
+        return y;
+    };
+    CHECK(minY() > 40);
+    bar.setSafeAreaBleed({.top = true});
+    ctx.update(0);
+    CHECK(std::abs(minY()) <= 1);
 }
 
 TEST_CASE("a transformed widget does not bleed") {

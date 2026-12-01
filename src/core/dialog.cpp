@@ -513,8 +513,7 @@ void Dialog::arrange(Rect r) {
 
 void Dialog::paint(Painter& p) {
     const Style& s = style();
-    const Rect r = bounds();
-    detail::paintSkinOrFill(p, *this, 0, r, s, 0);  // the scrim
+    detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);  // the scrim
 
     const Style& c = partStyle(0);
     const Rect card = cardRect();

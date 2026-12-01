@@ -382,7 +382,7 @@ bool TableHeader::handleEvent(const Event& e) {
 void TableHeader::paint(Painter& p) {
     const Style& s = style();
     const Rect b = bounds();
-    detail::paintSkinOrFill(p, *this, 0, b, s, 0);
+    detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);
     const TableView& t = *table_;
     const std::uint8_t base = state() & Disabled;
     const bool hovered = (state() & Hovered) != 0 && !resize_;

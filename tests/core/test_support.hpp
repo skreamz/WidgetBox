@@ -46,6 +46,7 @@ struct TestAccess {
     static std::size_t rawSlotCount(const Signal<A...>& s) { return s.block_->slots.size(); }
     template <class... A>
     static std::size_t compactions(const Signal<A...>& s) { return s.block_->compactions; }
+    static void paintTree(Widget& w, Painter& p, Rect clip) { Widget::paintTree(w, p, clip); }
     static bool skipsTab(const Widget& w) { return w.skipsTab(); }
     // How many queued, not yet routed, pointer events for `window` have action `a`.
     static int queuedPointers(const Context& c, WindowId window, PointerAction a) {
