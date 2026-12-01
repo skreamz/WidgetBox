@@ -1,0 +1,227 @@
+package org.widgetbox.app;
+
+import android.app.Activity;
+import android.database.ContentObserver;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
+
+import java.util.List;
+
+/**
+ * The Java side of widgetbox::native on Android (src/native/android.cpp). It reports the on-screen
+ * keyboard (its height, the display's bottom edge and the SDL view's top on the screen, from which
+ * the native side places it in the window), the font scale and whether animations are off, through
+ * natives that android.cpp registers (RegisterNatives) when it attaches a window.
+ *
+ * The native side calls start, stop and settingsChanged from its own thread; each hops to the UI
+ * thread (runOnUiThread), where every listener runs and every native is called. nativePtr is a
+ * handle to native state: after stop the natives are never called with it again, and its release
+ * hands it back.
+ *
+ * - The keyboard, read when the SDL surface's parent view lays out (an OnGlobalLayoutListener: the
+ *   manifest's adjustResize shrinks a window that is not edge to edge, which relays it out) and,
+ *   on API 30+, at the end of each keyboard inset animation (a WindowInsetsAnimation.Callback on
+ *   that view, for an edge-to-edge window, which adjustResize does not shrink; SDL's own
+ *   OnApplyWindowInsetsListener on the surface stays). The height is the root insets' ime() bottom
+ *   on API 30+, and on API 26-29 the display's height below the window's visible display frame
+ *   (under 15% of the display, a navigation bar, counts as no keyboard). Reported on change only.
+ * - The settings: the font scale is the configuration's (re-read on settingsChanged, which
+ *   WidgetBoxActivity.onConfigurationChanged calls); reduced motion is animator_duration_scale 0,
+ *   observed with a ContentObserver.
+ */
+public final class WidgetBoxNative {
+    private WidgetBoxNative() {}
+
+    // UI thread only, except sActivity, which start sets so that stop can post to the UI thread.
+    private static volatile Activity sActivity;
+    private static long sPtr;  // 0: stopped
+    private static View sView;
+    private static Object sImeCallback;  // the API 30+ WindowInsetsAnimation.Callback
+    private static ViewTreeObserver.OnGlobalLayoutListener sLayoutListener;
+    private static ContentObserver sAnimatorObserver;
+    private static String sLastIme;  // the last report, to send only changes
+
+    // The keyboard's height (0: hidden), the display's bottom edge and the view's top on the
+    // screen, in pixels.
+    static native void onIme(long ptr, int imeHeightPx, int screenBottomPx, int viewTopOnScreenPx);
+    static native void onSettings(long ptr, float fontScale, boolean reducedMotion);
+    // Hands nativePtr back: called once, after stop removed everything.
+    static native void release(long ptr);
+
+    /** Installs the listeners for the activity's SDL view and reports the current values. */
+    static void start(final Activity a, final long nativePtr) {
+        sActivity = a;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                stopOnUiThread();
+                sActivity = a;
+                sPtr = nativePtr;
+                install(a);
+                reportSettings();
+                reportIme();
+            }
+        });
+    }
+
+    /** Removes everything start installed; the natives are not called with its pointer again. */
+    static void stop() {
+        final Activity a = sActivity;
+        if (a == null) return;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                stopOnUiThread();
+            }
+        });
+    }
+
+    /** Re-reads the settings and reports them (a configuration change, a refresh). */
+    static void settingsChanged() {
+        final Activity a = sActivity;
+        if (a == null) return;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                reportSettings();
+            }
+        });
+    }
+
+    // The view the SDL surface sits in (SDLActivity's layout, the content view's child).
+    private static View sdlParent(Activity a) {
+        View content = a.findViewById(android.R.id.content);
+        if (content instanceof ViewGroup && ((ViewGroup) content).getChildCount() > 0)
+            return ((ViewGroup) content).getChildAt(0);
+        return content;
+    }
+
+    private static void install(Activity a) {
+        sView = sdlParent(a);
+        if (sView != null) {
+            if (Build.VERSION.SDK_INT >= 30) sImeCallback = Api30.install(sView);
+            sLayoutListener = new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    reportIme();
+                }
+            };
+            sView.getViewTreeObserver().addOnGlobalLayoutListener(sLayoutListener);
+        }
+        sAnimatorObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean selfChange) {
+                reportSettings();
+            }
+        };
+        a.getContentResolver().registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, sAnimatorObserver);
+    }
+
+    private static void stopOnUiThread() {
+        Activity a = sActivity;
+        if (sView != null) {
+            if (sImeCallback != null) Api30.uninstall(sView);
+            if (sLayoutListener != null) sView.getViewTreeObserver().removeOnGlobalLayoutListener(sLayoutListener);
+        }
+        if (sAnimatorObserver != null && a != null) a.getContentResolver().unregisterContentObserver(sAnimatorObserver);
+        sView = null;
+        sImeCallback = null;
+        sLayoutListener = null;
+        sAnimatorObserver = null;
+        sLastIme = null;
+        long ptr = sPtr;
+        sPtr = 0;
+        if (ptr != 0) release(ptr);
+    }
+
+    private static void reportSettings() {
+        Activity a = sActivity;
+        if (sPtr == 0 || a == null) return;
+        float fontScale = a.getResources().getConfiguration().fontScale;
+        float animatorScale = Settings.Global.getFloat(a.getContentResolver(),
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f);
+        onSettings(sPtr, fontScale, animatorScale == 0.0f);
+    }
+
+    // Reports the keyboard when anything of it changed.
+    private static void reportIme() {
+        Activity a = sActivity;
+        if (sPtr == 0 || sView == null || a == null) return;
+        int screenBottom = Build.VERSION.SDK_INT >= 30 ? Api30.screenHeight(a) : legacyScreenHeight(a);
+        int ime = Build.VERSION.SDK_INT >= 30 ? Api30.imeHeight(sView) : legacyImeHeight(sView, screenBottom);
+        int[] at = new int[2];
+        sView.getLocationOnScreen(at);
+        String key = ime + "," + screenBottom + "," + at[1];
+        if (key.equals(sLastIme)) return;
+        sLastIme = key;
+        onIme(sPtr, ime, screenBottom, at[1]);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int legacyScreenHeight(Activity a) {
+        Point size = new Point();
+        a.getWindowManager().getDefaultDisplay().getRealSize(size);
+        return size.y;
+    }
+
+    // API 26-29: the display below the window's visible display frame; under 15% of the display (a
+    // navigation bar) is no keyboard.
+    private static int legacyImeHeight(View v, int screenBottom) {
+        Rect frame = new Rect();
+        v.getWindowVisibleDisplayFrame(frame);
+        int below = screenBottom - frame.bottom;
+        return below > screenBottom * 15 / 100 ? below : 0;
+    }
+
+    // API 30+ code, in a class of its own so older devices never load it.
+    private static final class Api30 {
+        static Object install(final View v) {
+            WindowInsetsAnimation.Callback cb =
+                    new WindowInsetsAnimation.Callback(WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                @Override
+                public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> running) {
+                    return insets;
+                }
+
+                @Override
+                public void onEnd(WindowInsetsAnimation animation) {
+                    if ((animation.getTypeMask() & WindowInsets.Type.ime()) == 0) return;
+                    reportIme();
+                    // The root insets may settle after the animation's end: read them once more
+                    // after the next layout.
+                    v.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            reportIme();
+                        }
+                    });
+                }
+            };
+            v.setWindowInsetsAnimationCallback(cb);
+            return cb;
+        }
+
+        static void uninstall(View v) {
+            v.setWindowInsetsAnimationCallback(null);
+        }
+
+        static int imeHeight(View v) {
+            WindowInsets insets = v.getRootWindowInsets();
+            return insets == null ? 0 : insets.getInsets(WindowInsets.Type.ime()).bottom;
+        }
+
+        static int screenHeight(Activity a) {
+            return a.getWindowManager().getCurrentWindowMetrics().getBounds().height();
+        }
+    }
+}

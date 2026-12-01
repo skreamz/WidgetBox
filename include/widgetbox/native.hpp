@@ -13,6 +13,12 @@
 //     has no system text size: the text scale stays 1.
 //   - iOS: reduced motion (UIAccessibilityIsReduceMotionEnabled) and the text scale (Dynamic
 //     Type, through textScaleFromContentSizeCategory), both observed.
+//   - Android: the text scale (the configuration's fontScale), reduced motion
+//     (animator_duration_scale 0, observed) and the keyboard rectangle (keyboardRectFromScreen,
+//     re-read when the activity's layout or the keyboard's inset animation changes), through the
+//     Java class org.widgetbox.app.WidgetBoxNative (platform/android), whose natives attach
+//     registers. With the manifest's adjustResize a window that is not edge to edge (API 26-34)
+//     is shrunk above the keyboard, so its rectangle starts at the window's bottom edge.
 //   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
 //     which arrives with the runtime-loaded D-Bus of Layer 4f.
 //
@@ -117,6 +123,13 @@ float textScaleFromContentSizeCategory(std::string_view category);
 // window: {0, windowH - inset, windowW, inset}, with the inset capped at windowH. nullopt when
 // the inset is <= 0 or any value is not finite.
 std::optional<Rect> keyboardRectFromBottomInset(float windowW, float windowH, float insetBottom);
+// The keyboard rectangle in window coordinates from screen geometry (Android): a keyboard of
+// height `imeHeight` at the bottom of a screen whose bottom edge is at `screenBottom`, seen from a
+// windowW-wide window whose top is at `windowTopOnScreen`, all in one unit:
+// {0, screenBottom - imeHeight - windowTopOnScreen, windowW, imeHeight}, not clipped to the window
+// (a window the system shrank above the keyboard gets a rectangle at or below its bottom edge).
+// nullopt when imeHeight <= 0 or any value is not finite.
+std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScreen, float screenBottom, float imeHeight);
 
 // The view to attach for a window object: an NSWindow*'s contentView (Cocoa), a UIWindow*'s
 // rootViewController.view (UIKit; null without a root view controller). Other kinds return

@@ -83,9 +83,14 @@ public:
     // Removes the window's registrations. A callback arriving afterwards must post nothing for
     // it (Shared drops it anyway once the window is detached).
     virtual void detach(WindowId) {}
+    // Called by poll() before it takes the pending values: reads what the Context knows that the
+    // OS callbacks need (Android: each attached window's logical size and pixels per logical unit,
+    // to convert the keyboard's pixel height), and posts what that changes.
+    virtual void sync(Context&) {}
 };
 
-// settings_win32.cpp, settings_apple.mm or settings_none.cpp. Registers its observers.
+// settings_win32.cpp, settings_apple.mm, android.cpp (the settings and the keyboard: one Java
+// object reports both) or settings_none.cpp. Registers its observers.
 std::unique_ptr<Source> makeSettingsSource(std::shared_ptr<Shared> shared);
 
 }  // namespace wb::native::detail

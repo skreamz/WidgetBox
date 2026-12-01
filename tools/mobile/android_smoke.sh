@@ -24,7 +24,12 @@
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
 #           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
-#           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok").
+#           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok"). With the keyboard
+#           up it checks the keyboard rectangle the native module reports ("keyboard-rect=...")
+#           and that the probe ends up above it
+#           ("probe-above-keyboard=1"). Then it changes the font scale, the animator duration
+#           scale and night mode and waits for the app's "settings ..." line to follow each; the
+#           EXIT trap puts the three back (font_scale 1.0, animator_duration_scale 1, night no).
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -135,6 +140,7 @@ fi
 # --- Identity ----------------------------------------------------------------------------------------
 EMU_PID=
 GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the teardown resets them)
+SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night mode (teardown resets them)
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -172,6 +178,11 @@ teardown() {
                 if [[ -n $GAME_DISPLAY_SET ]]; then
                     adbx shell wm size reset
                     adbx shell wm density reset
+                fi
+                if [[ -n $SETTINGS_SET ]]; then
+                    adbx shell settings put system font_scale 1.0
+                    adbx shell settings put global animator_duration_scale 1
+                    adbx shell cmd uimode night no
                 fi
             fi
             adbx emu kill >/dev/null 2>&1
@@ -765,6 +776,9 @@ start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-continuous"
 
 # 1. Frames.
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+# 1-settings. The system settings the app follows, logged at startup ("settings text-scale=<f>
+#     reduced-motion=<0|1> appearance=<unknown|light|dark>"); step 6b changes them.
+wait_for 'WB_SMOKE settings text-scale=[0-9]+\.[0-9][0-9] reduced-motion=[01] appearance=(unknown|light|dark)[[:space:]]*$' "$MARKER_TIMEOUT"
 # 1-asset. The APK asset (wb_add_app ASSETS, the Gradle wbApps map) read by relative path.
 wait_for 'WB_SMOKE asset (ok|missing)' "$MARKER_TIMEOUT"
 logs | grep -qE 'WB_SMOKE asset ok bytes=[0-9]+' || { dump_app_log; die "the APK asset is missing"; }
@@ -862,10 +876,21 @@ done
 adbx shell "input motionevent DOWN $TX $TY; sleep 1; ${moves}input motionevent UP $DX $DY"
 wait_for 'WB_SMOKE dock=split' "$MARKER_TIMEOUT"
 
-# 3. Tap the text probe: the keyboard shows.
+# 3. Tap the text probe: the keyboard shows. The native module reports its rectangle in window
+#    coordinates ("keyboard-rect=<x>,<y>,<w>,<h>", layout units, a height above 0), and the probe,
+#    which the keyboard would cover in the full-size window, ends up above it
+#    ("probe-above-keyboard=1"): on this API 33 image (not edge to edge) adjustResize shrinks the
+#    window above the keyboard, whose rectangle then starts at the window's bottom edge; an
+#    edge-to-edge window keeps its size and keyboard avoidance lifts the probe.
+KEYBOARD_RECT='WB_SMOKE keyboard-rect=-?[0-9]+,-?[0-9]+,[0-9]+,[1-9][0-9]*[[:space:]]*$'
+size_line() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE \(size=.*\)$/\1/p' | tail -n 1; }
+size_before=$(size_line)
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
 wait_for 'WB_SMOKE keyboard=1' "$MARKER_TIMEOUT"
 wait_ime_shown "$MARKER_TIMEOUT"
+wait_count "$KEYBOARD_RECT" 1 "$MARKER_TIMEOUT"
+wait_count 'WB_SMOKE probe-above-keyboard=1' 1 "$MARKER_TIMEOUT"
+say "window size before the keyboard: $size_before; with it up: $(size_line)"
 
 # 3a. Back with the keyboard up closes only the keyboard: the IME takes the Back, so neither the
 #     focused probe (which logs "probe back" for any Back it sees) nor the app's own Back handler
@@ -873,6 +898,7 @@ wait_ime_shown "$MARKER_TIMEOUT"
 probe_backs=$(count 'WB_SMOKE probe back')
 adbx shell input keyevent KEYCODE_BACK
 wait_count 'WB_SMOKE keyboard=0' 1 "$MARKER_TIMEOUT"
+wait_count 'WB_SMOKE keyboard-rect=none' 1 "$MARKER_TIMEOUT"
 sleep 1  # let a Back that leaked past the IME reach the app
 (($(count 'WB_SMOKE probe back') == probe_backs)) || die "Back that closed the keyboard reached the probe, so the IME did not take it"
 (($(count 'WB_SMOKE back handled') == 0)) || die "Back that closed the keyboard reached App::onBack"
@@ -882,11 +908,14 @@ app_running || die "$PACKAGE is gone after Back closed the keyboard"
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
 wait_count 'WB_SMOKE keyboard=1' 2 "$MARKER_TIMEOUT"
 wait_ime_shown "$MARKER_TIMEOUT"
+wait_count "$KEYBOARD_RECT" 2 "$MARKER_TIMEOUT"
+wait_count 'WB_SMOKE probe-above-keyboard=1' 2 "$MARKER_TIMEOUT"
 
 # 4. Type: the probe logs its whole text, then moves focus to the button, which closes the keyboard.
 adbx shell input text hello
 wait_for 'WB_SMOKE text=.*hello[[:space:]]*$' "$MARKER_TIMEOUT"
 wait_count 'WB_SMOKE keyboard=0' 2 "$MARKER_TIMEOUT"
+wait_count 'WB_SMOKE keyboard-rect=none' 2 "$MARKER_TIMEOUT"
 
 # 4a. Touch selection (4b): a 2 s hold on a word, at the physical pixel points the app logs
 #     ("hold-points <probeX> <probeY> <editX> <editY>", the newest line). Held on the read-only
@@ -918,6 +947,18 @@ wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
 # 6. Back to the front: a frame is drawn.
 adbx shell am start -n "$ACTIVITY"
 wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
+
+# 6b. System settings, followed live: the font scale (a configuration change the native module
+#     reads), the animator duration scale (a content observer; 0 is reduced motion) and night
+#     mode (SDL's system theme). Changed only on this emulator, through adbx; the EXIT trap puts
+#     them back on every exit.
+SETTINGS_SET=1
+adbx shell settings put system font_scale 1.3
+wait_for 'WB_SMOKE settings text-scale=1\.30 ' "$MARKER_TIMEOUT"
+adbx shell settings put global animator_duration_scale 0
+wait_for 'WB_SMOKE settings text-scale=1\.30 reduced-motion=1 ' "$MARKER_TIMEOUT"
+adbx shell cmd uimode night yes
+wait_for 'WB_SMOKE settings text-scale=1\.30 reduced-motion=1 appearance=dark[[:space:]]*$' "$MARKER_TIMEOUT"
 
 # 7. Rotate to landscape: a size line with w > h.
 adbx shell settings put system accelerometer_rotation 0

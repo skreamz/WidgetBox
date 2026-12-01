@@ -50,6 +50,15 @@ std::optional<Rect> keyboardRectFromBottomInset(float windowW, float windowH, fl
   return Rect{0.0f, windowH - h, windowW, h};
 }
 
+std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScreen, float screenBottom,
+                                           float imeHeight) {
+  if (!std::isfinite(windowW) || !std::isfinite(windowTopOnScreen) || !std::isfinite(screenBottom) ||
+      !std::isfinite(imeHeight))
+    return std::nullopt;
+  if (imeHeight <= 0.0f) return std::nullopt;
+  return Rect{0.0f, screenBottom - imeHeight - windowTopOnScreen, windowW, imeHeight};
+}
+
 #if !defined(__APPLE__)
 // settings_apple.mm has the Apple version.
 void* viewOfWindow(HandleKind kind, void* window) {
@@ -178,6 +187,7 @@ void Platform::refresh() {
 }
 
 bool Platform::poll() {
+  for (auto& s : impl_->sources) s->sync(ctx_);
   detail::Shared::Taken t = shared_->take();
   if (t.empty()) return false;
   if (t.textScale) ctx_.setSystemTextScale(*t.textScale);

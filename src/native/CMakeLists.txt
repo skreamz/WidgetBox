@@ -1,12 +1,15 @@
 # widgetbox::native: the platform module. One shared core (native.cpp: the pending values, poll
-# and the wake) plus one file per platform area: the system settings now, the keyboard on
-# Android and iOS next. It links core only, and never SDL.
+# and the wake) plus one file per platform area: the system settings, and on Android (android.cpp)
+# the settings and the keyboard together; iOS's keyboard next. It links core only, and never SDL.
 if(WIN32)
   set(_wb_native_platform settings_win32.cpp)
 elseif(APPLE)
   set(_wb_native_platform settings_apple.mm)
+elseif(ANDROID)
+  # With the Java class org.widgetbox.app.WidgetBoxNative (platform/android).
+  set(_wb_native_platform android.cpp)
 else()
-  # Linux and others (Android until its settings arrive): reports nothing.
+  # Linux and others: reports nothing.
   set(_wb_native_platform settings_none.cpp)
 endif()
 

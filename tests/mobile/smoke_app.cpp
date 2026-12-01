@@ -63,6 +63,21 @@
 // "minimap fail ..."; headless it checks that the draw data draws the map texture: "minimap ok
 // (headless, drawn)". The desktop ctest and the Android script require both lines.
 //
+// System settings (4c): "settings text-scale=<f> reduced-motion=<0|1> appearance=<unknown|light|
+// dark>" (two decimals; the Context's system text scale, reduced motion and system appearance) at
+// startup and whenever systemSettingsChanged leaves a different line. The desktop ctest requires
+// "text-scale=1.00 reduced-motion=0"; the Android script changes the font scale, the animator
+// duration scale and night mode and waits for each.
+//
+// Keyboard (4c): "keyboard-rect=<x>,<y>,<w>,<h>" (layout units) or "keyboard-rect=none" whenever
+// the window's keyboard rectangle changes. A frame later, with the probe focused and a keyboard
+// up, "probe-above-keyboard=<0|1>": 1 when the bottom of the probe's text-input area (what
+// keyboard avoidance keeps clear) is at most the keyboard's top - Window::kKeyboardMargin, in
+// window layout units. The probe sits where the scripts tap it (80% down the screen), so the
+// keyboard covers it in a full-size window unless avoidance lifts the content (on Android before
+// API 35 the system shrinks the window above the keyboard instead, and the rectangle starts at its
+// bottom edge).
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <array>
@@ -438,6 +453,16 @@ Flags parseFlags(int argc, char* argv[]) {
 }
 
 // The family names of the "input-family=" line (local to the smoke app).
+// The appearance names of the "settings" line.
+const char* appearanceName(wb::Appearance a) {
+    switch (a) {
+        case wb::Appearance::Unknown: return "unknown";
+        case wb::Appearance::Light: return "light";
+        case wb::Appearance::Dark: return "dark";
+    }
+    return "unknown";
+}
+
 const char* familyName(wb::InputFamily f) {
     switch (f) {
         case wb::InputFamily::KeyboardMouse: return "keyboard-mouse";
@@ -633,6 +658,33 @@ int runSmoke(const Flags& flags) {
     // a tap on the probe brings it back).
     bool keyboardShown = false, awaitHidden = false;
     probe.blurred.connect([&] { awaitHidden = keyboardShown; });
+
+    // The keyboard rectangle the native module reports, and (a frame after each change, when
+    // avoidance has run) whether the probe's input area is above it.
+    std::optional<std::uint64_t> keyboardRectAt;  // the frame count when it last changed
+    app.window().keyboardChanged.connect([&] {
+        if (const std::optional<wb::Rect> kb = app.window().keyboardLayoutRect())
+            WB_SMOKE_LOG("keyboard-rect=%.0f,%.0f,%.0f,%.0f", static_cast<double>(kb->x), static_cast<double>(kb->y),
+                         static_cast<double>(kb->w), static_cast<double>(kb->h));
+        else
+            WB_SMOKE_LOG("keyboard-rect=none");
+        keyboardRectAt = app.frameCount();
+    });
+
+    // The system settings, at startup and on every change that alters the line.
+    std::string lastSettings;
+    auto logSettings = [&] {
+        const wb::Context& c = app.context();
+        char line[96];
+        std::snprintf(line, sizeof line, "settings text-scale=%.2f reduced-motion=%d appearance=%s",
+                      static_cast<double>(c.systemTextScale()), c.reducedMotion() ? 1 : 0,
+                      appearanceName(c.systemAppearance()));
+        if (lastSettings == line) return;
+        lastSettings = line;
+        WB_SMOKE_LOG("%s", line);
+    };
+    app.context().systemSettingsChanged.connect(logSettings);
+    logSettings();
 
     bool backHandled = false;
     app.onBack([&] {
@@ -937,6 +989,17 @@ int runSmoke(const Flags& flags) {
                 WB_SMOKE_LOG("keyboard=%d", shown ? 1 : 0);
             }
             if (!shown) awaitHidden = false;
+        }
+
+        if (keyboardRectAt && frames > *keyboardRectAt) {
+            keyboardRectAt.reset();
+            const std::optional<wb::Rect> kb = app.window().keyboardLayoutRect();
+            const std::optional<wb::TextInputArea> area = probe.textInputArea();
+            if (kb && area && probe.hasFocus()) {
+                const wb::Rect at = probe.mapRectToWindow(area->rect);
+                const bool above = at.y + at.h <= kb->y - wb::Window::kKeyboardMargin + 0.01f;
+                WB_SMOKE_LOG("probe-above-keyboard=%d", above ? 1 : 0);
+            }
         }
 
         if (flags.exitAfter > 0 && frames >= flags.exitAfter) app.quit(0);

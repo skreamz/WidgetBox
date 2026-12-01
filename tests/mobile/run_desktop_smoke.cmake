@@ -23,7 +23,9 @@ endif()
 # keyboard-mouse), the virtual stick's value after an injected touch drag, a button prompt's glyph
 # in the draw data, the HUD's world anchor placed at the window's centre with its transient live,
 # the minimap's green map in the draw data (headless: no pixel readback), the app's asset read
-# through the base path (the test runs in an empty directory), and the final marker.
+# through the base path (the test runs in an empty directory), the system settings at startup
+# (the desktop reports no text scale or reduced motion; the appearance is whatever SDL says), and
+# the final marker.
 foreach(_wb_marker IN ITEMS
     "WB_SMOKE frames=1"
     "WB_SMOKE skin-mark skipped \\(headless, drawn\\)"
@@ -38,6 +40,7 @@ foreach(_wb_marker IN ITEMS
     "WB_SMOKE size=[0-9]+x[0-9]+ dpi=[0-9.]+ safe=[0-9]+,[0-9]+,[0-9]+,[0-9]+"
     "WB_SMOKE textedit-ready"
     "WB_SMOKE code-ready"
+    "WB_SMOKE settings text-scale=1\\.00 reduced-motion=0 appearance=[a-z]+"
     "WB_SMOKE quit code=0")
   if(NOT _wb_out MATCHES "${_wb_marker}(\r?\n|$)")
     list(APPEND _wb_errors "no line matching '${_wb_marker}'")

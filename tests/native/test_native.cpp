@@ -68,6 +68,25 @@ TEST_CASE("keyboardRectFromBottomInset gives the bottom strip or nothing") {
   CHECK_FALSE(keyboardRectFromBottomInset(400, inf, 300));
 }
 
+TEST_CASE("keyboardRectFromScreen places the keyboard in window coordinates, unclipped") {
+  // An edge-to-edge window at the screen's top, a 300-high keyboard on a 800-high screen.
+  CHECK(keyboardRectFromScreen(400, 0, 800, 300) == Rect{0, 500, 400, 300});
+  // A window below a 40-high status bar: the same keyboard's top is 40 higher in the window. When
+  // the system shrank that window above the keyboard (adjustResize, 460 high), the keyboard starts
+  // at its bottom edge and covers none of it.
+  CHECK(keyboardRectFromScreen(400, 40, 800, 300) == Rect{0, 460, 400, 300});
+  // Not clipped: a keyboard taller than the screen above the window gives a negative top.
+  CHECK(keyboardRectFromScreen(400, 100, 800, 750) == Rect{0, -50, 400, 750});
+  CHECK_FALSE(keyboardRectFromScreen(400, 0, 800, 0));
+  CHECK_FALSE(keyboardRectFromScreen(400, 0, 800, -5));
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  CHECK_FALSE(keyboardRectFromScreen(400, 0, 800, nan));
+  CHECK_FALSE(keyboardRectFromScreen(400, nan, 800, 300));
+  CHECK_FALSE(keyboardRectFromScreen(400, 0, inf, 300));
+  CHECK_FALSE(keyboardRectFromScreen(inf, 0, 800, 300));
+}
+
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
 TEST_CASE("a Platform on a host without native settings polls nothing and keeps the Context's defaults") {
   Context ctx;

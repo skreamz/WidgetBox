@@ -1,0 +1,254 @@
+// Android: the keyboard rectangle, the font scale and reduced motion, through the Java class
+// org.widgetbox.app.WidgetBoxNative (platform/android). Attaching a window registers the class's
+// natives (RegisterNatives, so nothing depends on exported symbol names, which the static library
+// would not keep) and calls WidgetBoxNative.start(activity, ptr); the Java listeners then report
+// on the UI thread:
+//   - onIme(ptr, imeHeightPx, screenBottomPx, viewTopOnScreenPx): the keyboard's height (0 when
+//     hidden), the display's bottom edge and the SDL view's top on the screen, in pixels. They
+//     become the window's keyboard rectangle in platform logical units (keyboardRectFromScreen,
+//     each divided by the window's pixels per logical unit): with adjustResize the system shrinks
+//     a window that is not edge to edge above the keyboard, and the rectangle then starts at its
+//     bottom edge; an edge-to-edge window (API 35+) gets the strip the keyboard covers;
+//   - onSettings(ptr, fontScale, reducedMotion): the text scale and reduced motion.
+// `ptr` is a heap-held shared_ptr to a Block, shared with the Source. detach marks the Block dead
+// (callbacks then drop) and calls WidgetBoxNative.stop(); Java hands the pointer back through
+// release(ptr) once its listeners are gone.
+//
+// Threads: the Java callbacks run on the UI thread; attach, detach, refresh and sync on the host
+// thread. Block::mutex orders them: nothing is posted once detach marked the Block dead.
+#include <jni.h>
+
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+
+#include <widgetbox/context.hpp>
+
+#include "native_detail.hpp"
+
+namespace wb::native::detail {
+namespace {
+
+// What the Java callbacks and the Source share.
+struct Block {
+  std::mutex mutex;
+  bool alive = true;
+  std::shared_ptr<Shared> shared;
+  WindowId window{};
+  // The last report, pixels (none before the first).
+  struct Ime {
+    float height, screenBottom, viewTop;
+  };
+  std::optional<Ime> ime;
+  Size logical{};                // the window's size, platform logical units (from sync)
+  float pixelsPerLogical = 0;    // its dpiScale(); 0 until sync saw the window
+
+  // Under mutex. Posts the keyboard rectangle the last report gives with the current geometry
+  // (nothing until both are known).
+  void postKeyboard() {
+    if (!alive || !ime || !(pixelsPerLogical > 0)) return;
+    const float k = 1.0f / pixelsPerLogical;
+    shared->postKeyboardRect(window, keyboardRectFromScreen(logical.w, ime->viewTop * k, ime->screenBottom * k,
+                                                            ime->height * k));
+  }
+};
+
+std::shared_ptr<Block>* holderOf(jlong ptr) { return reinterpret_cast<std::shared_ptr<Block>*>(static_cast<std::intptr_t>(ptr)); }
+
+void JNICALL onIme(JNIEnv*, jclass, jlong ptr, jint imeHeightPx, jint screenBottomPx, jint viewTopOnScreenPx) {
+  if (!ptr) return;
+  Block& b = **holderOf(ptr);
+  std::lock_guard lock(b.mutex);
+  if (!b.alive) return;
+  b.ime = Block::Ime{static_cast<float>(imeHeightPx > 0 ? imeHeightPx : 0), static_cast<float>(screenBottomPx),
+                     static_cast<float>(viewTopOnScreenPx)};
+  b.postKeyboard();
+}
+
+void JNICALL onSettings(JNIEnv*, jclass, jlong ptr, jfloat fontScale, jboolean reducedMotion) {
+  if (!ptr) return;
+  Block& b = **holderOf(ptr);
+  std::lock_guard lock(b.mutex);
+  if (!b.alive) return;
+  b.shared->postTextScale(std::isfinite(fontScale) && fontScale > 0 ? fontScale : 1.0f);
+  b.shared->postReducedMotion(reducedMotion == JNI_TRUE);
+}
+
+void JNICALL release(JNIEnv*, jclass, jlong ptr) {
+  if (ptr) delete holderOf(ptr);
+}
+
+// A JNIEnv for the calling thread, attaching it for the scope when the VM does not know it.
+class ScopedEnv {
+public:
+  explicit ScopedEnv(JavaVM* vm) : vm_(vm) {
+    if (!vm_) return;
+    void* env = nullptr;
+    const jint rc = vm_->GetEnv(&env, JNI_VERSION_1_6);
+    if (rc == JNI_OK) {
+      env_ = static_cast<JNIEnv*>(env);
+    } else if (rc == JNI_EDETACHED && vm_->AttachCurrentThread(&env_, nullptr) == JNI_OK) {
+      attached_ = true;
+    }
+  }
+  ~ScopedEnv() {
+    if (attached_) vm_->DetachCurrentThread();
+  }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+  JNIEnv* get() const { return env_; }
+
+private:
+  JavaVM* vm_;
+  JNIEnv* env_ = nullptr;
+  bool attached_ = false;
+};
+
+// Clears a pending Java exception; true when there was one.
+bool failed(JNIEnv* env) {
+  if (!env->ExceptionCheck()) return false;
+  env->ExceptionClear();
+  return true;
+}
+
+// WidgetBoxNative through the activity's class loader (a native thread's FindClass would use the
+// system loader, which does not know app classes), as a global reference; null on failure.
+jclass loadWidgetBoxNative(JNIEnv* env, jobject activity) {
+  jclass activityClass = env->GetObjectClass(activity);
+  jmethodID getLoader = env->GetMethodID(activityClass, "getClassLoader", "()Ljava/lang/ClassLoader;");
+  env->DeleteLocalRef(activityClass);
+  if (failed(env) || !getLoader) return nullptr;
+  jobject loader = env->CallObjectMethod(activity, getLoader);
+  if (failed(env) || !loader) return nullptr;
+  jclass loaderClass = env->GetObjectClass(loader);
+  jmethodID loadClass = env->GetMethodID(loaderClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+  env->DeleteLocalRef(loaderClass);
+  jclass result = nullptr;
+  if (!failed(env) && loadClass) {
+    jstring name = env->NewStringUTF("org.widgetbox.app.WidgetBoxNative");
+    auto local = static_cast<jclass>(env->CallObjectMethod(loader, loadClass, name));
+    env->DeleteLocalRef(name);
+    if (!failed(env) && local) {
+      result = static_cast<jclass>(env->NewGlobalRef(local));
+      env->DeleteLocalRef(local);
+    }
+  }
+  env->DeleteLocalRef(loader);
+  return result;
+}
+
+class AndroidSource final : public Source {
+public:
+  explicit AndroidSource(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
+  ~AndroidSource() override {
+    stop();
+    if (cls_) {
+      ScopedEnv env(vm_);
+      if (env.get()) env.get()->DeleteGlobalRef(cls_);
+    }
+  }
+  AndroidSource(const AndroidSource&) = delete;
+  AndroidSource& operator=(const AndroidSource&) = delete;
+
+  void attach(WindowId id, const NativeWindow& nw) override {
+    if (nw.kind != HandleKind::Android || !nw.handle || !nw.context) return;
+    stop();  // one activity: a second window replaces the first
+    if (!vm_) vm_ = static_cast<JavaVM*>(nw.context);
+    ScopedEnv scoped(vm_);
+    JNIEnv* env = scoped.get();
+    if (!env) return;
+    const auto activity = static_cast<jobject>(nw.handle);
+    if (!cls_ && !(cls_ = loadWidgetBoxNative(env, activity))) return;
+    if (!registered_) {
+      static const JNINativeMethod kNatives[] = {
+          {"onIme", "(JIII)V", reinterpret_cast<void*>(&onIme)},
+          {"onSettings", "(JFZ)V", reinterpret_cast<void*>(&onSettings)},
+          {"release", "(J)V", reinterpret_cast<void*>(&release)},
+      };
+      if (env->RegisterNatives(cls_, kNatives, 3) != JNI_OK || failed(env)) return;
+      registered_ = true;
+    }
+    jmethodID start = env->GetStaticMethodID(cls_, "start", "(Landroid/app/Activity;J)V");
+    if (failed(env) || !start) return;
+    auto block = std::make_shared<Block>();
+    block->shared = shared_;
+    block->window = id;
+    // Java's reference; release(ptr) deletes it.
+    auto* holder = new std::shared_ptr<Block>(block);
+    env->CallStaticVoidMethod(cls_, start, activity, static_cast<jlong>(reinterpret_cast<std::intptr_t>(holder)));
+    if (failed(env)) {
+      delete holder;
+      return;
+    }
+    block_ = std::move(block);
+  }
+
+  void detach(WindowId id) override {
+    if (block_ && block_->window == id) stop();
+  }
+
+  void refresh() override {
+    if (block_) callStatic("settingsChanged");
+  }
+
+  void sync(Context& ctx) override {
+    if (!block_) return;
+    const Window* w = nullptr;
+    for (Window* candidate : ctx.windows())
+      if (candidate->id() == block_->window) w = candidate;
+    if (!w) return;
+    const Size size = w->size();
+    const float dpi = w->dpiScale();
+    if (size.w == known_.w && size.h == known_.h && dpi == knownDpi_) return;
+    known_ = size;
+    knownDpi_ = dpi;
+    std::lock_guard lock(block_->mutex);
+    block_->logical = size;
+    block_->pixelsPerLogical = dpi;
+    block_->postKeyboard();  // the last report over the new geometry (a rotation)
+  }
+
+private:
+  // Marks the Block dead (no post after this returns) and has Java remove its listeners.
+  void stop() {
+    if (!block_) return;
+    {
+      std::lock_guard lock(block_->mutex);
+      block_->alive = false;
+    }
+    block_.reset();
+    known_ = {};
+    knownDpi_ = 0;
+    callStatic("stop");
+  }
+
+  void callStatic(const char* name) {
+    if (!cls_) return;
+    ScopedEnv scoped(vm_);
+    JNIEnv* env = scoped.get();
+    if (!env) return;
+    jmethodID m = env->GetStaticMethodID(cls_, name, "()V");
+    if (failed(env) || !m) return;
+    env->CallStaticVoidMethod(cls_, m);
+    failed(env);
+  }
+
+  std::shared_ptr<Shared> shared_;
+  JavaVM* vm_ = nullptr;
+  jclass cls_ = nullptr;  // global reference
+  bool registered_ = false;
+  std::shared_ptr<Block> block_;  // the attached window's, null when none
+  Size known_{};                  // the geometry sync last gave the Block
+  float knownDpi_ = 0;
+};
+
+}  // namespace
+
+std::unique_ptr<Source> makeSettingsSource(std::shared_ptr<Shared> shared) {
+  return std::make_unique<AndroidSource>(std::move(shared));
+}
+
+}  // namespace wb::native::detail
