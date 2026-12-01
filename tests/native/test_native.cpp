@@ -94,7 +94,13 @@ TEST_CASE("keyboardRectInBounds clips the keyboard to the view and is relative t
   // Partly below the view (an iPad form sheet above the keyboard's bottom): only what covers it.
   CHECK(keyboardRectInBounds(Rect{-50, 400, 500, 300}, Rect{0, 0, 390, 600}) == Rect{0, 400, 390, 200});
   // Bounds with an origin: the result is relative to it.
-  CHECK(keyboardRectInBounds(Rect{0, 508, 390, 336}, Rect{0, 100, 390, 844}) == Rect{0, 408, 390, 336});
+  CHECK(keyboardRectInBounds(Rect{0, 608, 390, 336}, Rect{0, 100, 390, 844}) == Rect{0, 508, 390, 336});
+  // Docked but ending within 1 pt above the view's bottom edge (rounding): still a rectangle.
+  CHECK(keyboardRectInBounds(Rect{0, 508, 390, 335.5f}, Rect{0, 0, 390, 844}) == Rect{0, 508, 390, 335.5f});
+  // A floating (or undocked, or split) iPad keyboard in the middle of the view: none.
+  CHECK_FALSE(keyboardRectInBounds(Rect{200, 300, 320, 250}, Rect{0, 0, 1024, 768}));
+  // Ending just over 1 pt above the bottom edge: none.
+  CHECK_FALSE(keyboardRectInBounds(Rect{0, 508, 390, 334.5f}, Rect{0, 0, 390, 844}));
   // Off the view (hidden, moved off screen, or a floating keyboard reported as zero): none.
   CHECK_FALSE(keyboardRectInBounds(Rect{0, 844, 390, 336}, Rect{0, 0, 390, 844}));
   CHECK_FALSE(keyboardRectInBounds(Rect{0, 0, 0, 0}, Rect{0, 0, 390, 844}));

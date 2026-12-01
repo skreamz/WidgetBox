@@ -1,6 +1,7 @@
 // The keyboard rectangle on iOS. Compiled with -fobjc-arc. attach(UIKit) observes the keyboard's
 // frame changes for the attached view: the end frame (screen coordinates) is converted into the
-// view and clipped to its bounds (keyboardRectInBounds), in points, which are platform logical
+// view (through its window scene's screen) and clipped to its bounds (keyboardRectInBounds: none
+// for a keyboard that does not reach the view's bottom edge), in points, which are platform logical
 // units on iOS; UIKeyboardWillHideNotification posts none. detach and the destructor remove the
 // observers.
 //
@@ -30,9 +31,10 @@ Rect rectOf(CGRect r) {
               static_cast<float>(r.size.height)};
 }
 
-// The keyboard's end frame in `view`'s bounds, or none when it covers nothing of the view.
+// The keyboard's end frame in `view`'s bounds, or none when it covers nothing of the view, does
+// not reach its bottom edge (a floating iPad keyboard), or the view has no window scene.
 std::optional<Rect> keyboardIn(UIView* view, NSNotification* note) {
-  UIScreen* screen = view.window.screen;
+  UIScreen* screen = view.window.windowScene.screen;
   NSValue* end = note.userInfo[UIKeyboardFrameEndUserInfoKey];
   if (!screen || !end) return std::nullopt;
   const CGRect inView = [view convertRect:end.CGRectValue fromCoordinateSpace:screen.coordinateSpace];

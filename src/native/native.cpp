@@ -62,6 +62,9 @@ std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScree
 std::optional<Rect> keyboardRectInBounds(Rect keyboard, Rect bounds) {
   for (float v : {keyboard.x, keyboard.y, keyboard.w, keyboard.h, bounds.x, bounds.y, bounds.w, bounds.h})
     if (!std::isfinite(v)) return std::nullopt;
+  // A keyboard that does not reach the view's bottom edge (an iPad floating, undocked or split
+  // keyboard) covers nothing the content should move for.
+  if (keyboard.y + keyboard.h < bounds.y + bounds.h - 1.0f) return std::nullopt;
   const Rect covered = keyboard.intersect(bounds);
   if (covered.w <= 0.0f || covered.h <= 0.0f) return std::nullopt;
   return Rect{covered.x - bounds.x, covered.y - bounds.y, covered.w, covered.h};

@@ -135,7 +135,9 @@ std::optional<Rect> keyboardRectFromBottomInset(float windowW, float windowH, fl
 std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScreen, float screenBottom, float imeHeight);
 // The keyboard rectangle on iOS: `keyboard`, the keyboard's end frame already converted into the
 // view's coordinates, clipped to the view's `bounds` and given relative to the bounds' top-left
-// (window coordinates). nullopt when nothing of the view is covered or any value is not finite.
+// (window coordinates). nullopt when nothing of the view is covered, when the keyboard's bottom
+// edge is more than 1 above the view's (an iPad floating, undocked or split keyboard: content is
+// not moved for it), or when any value is not finite.
 std::optional<Rect> keyboardRectInBounds(Rect keyboard, Rect bounds);
 
 // The view to attach for a window object: an NSWindow*'s contentView (Cocoa), a UIWindow*'s
