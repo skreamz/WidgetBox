@@ -188,9 +188,15 @@ void checkNoOverflow(const char* name, const std::function<wb::Widget&(wb::Widge
     std::size_t quads = 0;
     for (const wb::DrawCmd& cmd : dl.commands) {
         if (cmd.effect != wb::Effect::Textured && cmd.effect != wb::Effect::SdfText) continue;
+        // Contained: the command's clip (the widget's own, in pixels) lies within the bounds, or
+        // every quad does.
+        const wb::Rect& cl = cmd.clip;
+        const bool clipped = cl.x >= b.x * k - 0.5f && cl.y >= b.y * k - 0.5f &&
+                             cl.x + cl.w <= (b.x + b.w) * k + 0.5f && cl.y + cl.h <= (b.y + b.h) * k + 0.5f;
         for (std::uint32_t i = cmd.indexOffset; i < cmd.indexOffset + cmd.indexCount; ++i) {
             const wb::Vec2 v = dl.vertices[dl.indices[i]].pos;
             ++quads;
+            if (clipped) continue;
             CHECK(v.x >= b.x * k - 0.5f);
             CHECK(v.x <= (b.x + b.w) * k + 0.5f);
             CHECK(v.y >= b.y * k - 0.5f);
@@ -237,7 +243,13 @@ TEST_CASE("at text scale 2 no built-in fixed-size widget paints glyphs outside i
         c.layout().crossAlign = wb::Align::Start;
         return c;
     });
-    checkNoOverflow("Label", [&](wb::Widget& root) -> wb::Widget& {
+    checkNoOverflow("Label (default, clips)", [&](wb::Widget& root) -> wb::Widget& {
+        auto& l = root.add<wb::Label>("A long label that cannot wrap");
+        l.layout().preferred = fixed;
+        l.layout().crossAlign = wb::Align::Start;
+        return l;
+    });
+    checkNoOverflow("Label (elided)", [&](wb::Widget& root) -> wb::Widget& {
         // A Label overflows (and clips) by default; setElide is its fixed-box rule.
         auto& l = root.add<wb::Label>("A long label that cannot wrap");
         l.setElide(true);
