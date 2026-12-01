@@ -12,7 +12,9 @@
 # deleted.
 #
 #   hello   waits for "wb::App: first frame".
-#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): "WB_SMOKE frames=10" and
+#   smoke   drives widgetbox_mobile_smoke (tests/mobile/smoke_app.cpp): "WB_SMOKE frames=10", the
+#           system settings at startup ("WB_SMOKE settings text-scale=1.00 reduced-motion=0
+#           appearance=..." on the new device: Dynamic Type Large, reduced motion off) and
 #           "WB_SMOKE dock-ready" (its dock space laid out), "WB_SMOKE textedit-ready" (its
 #           TextEdit laid out and painted), "WB_SMOKE code-ready" (its Lua TextEdit painted with
 #           the code module's highlighting), then
@@ -261,6 +263,9 @@ fi
 
 # --- smoke (the marker texts are those of tests/mobile/smoke_app.cpp) ----------------------------
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+# The system settings the app follows (4c), logged at startup: the new device's defaults, read by
+# widgetbox::native (Dynamic Type and reduced motion) and SDL (the appearance).
+wait_for 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=(unknown|light|dark)[[:space:]]*$' "$MARKER_TIMEOUT"
 # The platform's gesture defaults (iOS). The long press itself is on the manual checklist: simctl
 # has no touch driver.
 wait_for 'WB_SMOKE gesture-defaults long-press=0\.50 double-tap=0\.35 slop=10 overscroll=bounce haptics=1$' "$MARKER_TIMEOUT"

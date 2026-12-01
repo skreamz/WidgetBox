@@ -87,6 +87,25 @@ TEST_CASE("keyboardRectFromScreen places the keyboard in window coordinates, unc
   CHECK_FALSE(keyboardRectFromScreen(inf, 0, 800, 300));
 }
 
+TEST_CASE("keyboardRectInBounds clips the keyboard to the view and is relative to its bounds") {
+  // iOS: the keyboard's end frame already converted to the view. A 390 x 844 view, a 336-high
+  // keyboard at its bottom.
+  CHECK(keyboardRectInBounds(Rect{0, 508, 390, 336}, Rect{0, 0, 390, 844}) == Rect{0, 508, 390, 336});
+  // Partly below the view (an iPad form sheet above the keyboard's bottom): only what covers it.
+  CHECK(keyboardRectInBounds(Rect{-50, 400, 500, 300}, Rect{0, 0, 390, 600}) == Rect{0, 400, 390, 200});
+  // Bounds with an origin: the result is relative to it.
+  CHECK(keyboardRectInBounds(Rect{0, 508, 390, 336}, Rect{0, 100, 390, 844}) == Rect{0, 408, 390, 336});
+  // Off the view (hidden, moved off screen, or a floating keyboard reported as zero): none.
+  CHECK_FALSE(keyboardRectInBounds(Rect{0, 844, 390, 336}, Rect{0, 0, 390, 844}));
+  CHECK_FALSE(keyboardRectInBounds(Rect{0, 0, 0, 0}, Rect{0, 0, 390, 844}));
+  CHECK_FALSE(keyboardRectInBounds(Rect{0, 508, 390, 336}, Rect{0, 0, 0, 0}));
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  CHECK_FALSE(keyboardRectInBounds(Rect{0, nan, 390, 336}, Rect{0, 0, 390, 844}));
+  CHECK_FALSE(keyboardRectInBounds(Rect{0, 508, inf, 336}, Rect{0, 0, 390, 844}));
+  CHECK_FALSE(keyboardRectInBounds(Rect{0, 508, 390, 336}, Rect{0, 0, 390, inf}));
+}
+
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
 TEST_CASE("a Platform on a host without native settings polls nothing and keeps the Context's defaults") {
   Context ctx;

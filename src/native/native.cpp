@@ -59,6 +59,14 @@ std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScree
   return Rect{0.0f, screenBottom - imeHeight - windowTopOnScreen, windowW, imeHeight};
 }
 
+std::optional<Rect> keyboardRectInBounds(Rect keyboard, Rect bounds) {
+  for (float v : {keyboard.x, keyboard.y, keyboard.w, keyboard.h, bounds.x, bounds.y, bounds.w, bounds.h})
+    if (!std::isfinite(v)) return std::nullopt;
+  const Rect covered = keyboard.intersect(bounds);
+  if (covered.w <= 0.0f || covered.h <= 0.0f) return std::nullopt;
+  return Rect{covered.x - bounds.x, covered.y - bounds.y, covered.w, covered.h};
+}
+
 #if !defined(__APPLE__)
 // settings_apple.mm has the Apple version.
 void* viewOfWindow(HandleKind kind, void* window) {
@@ -162,6 +170,9 @@ struct Platform::Impl {
 
 Platform::Platform(Context& ctx) : ctx_(ctx), shared_(std::make_shared<detail::Shared>()), impl_(std::make_unique<Impl>()) {
   impl_->sources.push_back(detail::makeSettingsSource(shared_));
+#if defined(WB_NATIVE_IOS_KEYBOARD)
+  impl_->sources.push_back(detail::makeKeyboardSource(shared_));
+#endif
 }
 
 Platform::~Platform() {

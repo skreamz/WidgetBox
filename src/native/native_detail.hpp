@@ -93,4 +93,8 @@ public:
 // object reports both) or settings_none.cpp. Registers its observers.
 std::unique_ptr<Source> makeSettingsSource(std::shared_ptr<Shared> shared);
 
+// keyboard_ios.mm (iOS only, where WB_NATIVE_IOS_KEYBOARD is defined): the keyboard rectangle of
+// each attached UIKit view. Registers its observers on attach.
+std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
+
 }  // namespace wb::native::detail

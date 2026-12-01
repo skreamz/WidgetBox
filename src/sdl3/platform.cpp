@@ -298,7 +298,15 @@ void Platform::setTextInput(WindowId id, bool active) {
 void Platform::setTextInputArea(WindowId id, Rect areaLogical, float cursorOffset) {
   auto it = windows_.find(id);
   if (it == windows_.end()) return;
-  const detail::SdlTextInputArea a = detail::sdlTextInputArea(areaLogical, cursorOffset, it->second.factor);
+#if defined(SDL_PLATFORM_IOS)
+  // A zero height turns off SDL's view shift on iOS; the Context's keyboard avoidance moves the
+  // content instead (from the keyboard rectangle widgetbox::native reports).
+  constexpr bool zeroHeight = true;
+#else
+  constexpr bool zeroHeight = false;
+#endif
+  const detail::SdlTextInputArea a =
+      detail::sdlTextInputArea(areaLogical, cursorOffset, it->second.factor, zeroHeight);
   const SDL_Rect r{a.rect.x, a.rect.y, a.rect.w, a.rect.h};
   SDL_SetTextInputArea(it->second.window, &r, a.cursor);
 }

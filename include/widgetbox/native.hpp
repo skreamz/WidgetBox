@@ -12,7 +12,10 @@
 //   - macOS: reduced motion (NSWorkspace accessibilityDisplayShouldReduceMotion, observed). macOS
 //     has no system text size: the text scale stays 1.
 //   - iOS: reduced motion (UIAccessibilityIsReduceMotionEnabled) and the text scale (Dynamic
-//     Type, through textScaleFromContentSizeCategory), both observed.
+//     Type, through textScaleFromContentSizeCategory), both observed, and the keyboard rectangle
+//     (UIKeyboardWillChangeFrameNotification's end frame converted into the attached view,
+//     keyboardRectInBounds; none on UIKeyboardWillHideNotification). The sdl3 backend sends SDL a
+//     zero-height text input area there, so SDL does not shift its view itself.
 //   - Android: the text scale (the configuration's fontScale), reduced motion
 //     (animator_duration_scale 0, observed) and the keyboard rectangle (keyboardRectFromScreen,
 //     re-read when the activity's layout or the keyboard's inset animation changes), through the
@@ -130,6 +133,10 @@ std::optional<Rect> keyboardRectFromBottomInset(float windowW, float windowH, fl
 // (a window the system shrank above the keyboard gets a rectangle at or below its bottom edge).
 // nullopt when imeHeight <= 0 or any value is not finite.
 std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScreen, float screenBottom, float imeHeight);
+// The keyboard rectangle on iOS: `keyboard`, the keyboard's end frame already converted into the
+// view's coordinates, clipped to the view's `bounds` and given relative to the bounds' top-left
+// (window coordinates). nullopt when nothing of the view is covered or any value is not finite.
+std::optional<Rect> keyboardRectInBounds(Rect keyboard, Rect bounds);
 
 // The view to attach for a window object: an NSWindow*'s contentView (Cocoa), a UIWindow*'s
 // rootViewController.view (UIKit; null without a root view controller). Other kinds return

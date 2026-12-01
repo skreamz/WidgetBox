@@ -32,11 +32,15 @@ struct SdlTextInputArea {
 };
 
 // Converts a platform-logical text input area with the window's cached factor (the inverse of
-// toLogical): x and y floored, w and h ceiled, the cursor offset rounded.
-inline SdlTextInputArea sdlTextInputArea(Rect logical, float cursorOffset, float factor) {
+// toLogical): x and y floored, w and h ceiled, the cursor offset rounded. `zeroHeight` (iOS) sends
+// a height of 0: SDL's UIKit view controller shifts its whole view up to uncover the text input
+// rect only when that rect has a height (SDL_uikitviewcontroller.m updateKeyboard), and WidgetBox's
+// keyboard avoidance does that job instead; x, y and the width still place the IME.
+inline SdlTextInputArea sdlTextInputArea(Rect logical, float cursorOffset, float factor, bool zeroHeight = false) {
     auto conv = [factor](float v) { return v / factor; };
     return {{static_cast<int>(std::floor(conv(logical.x))), static_cast<int>(std::floor(conv(logical.y))),
-             static_cast<int>(std::ceil(conv(logical.w))), static_cast<int>(std::ceil(conv(logical.h)))},
+             static_cast<int>(std::ceil(conv(logical.w))),
+             zeroHeight ? 0 : static_cast<int>(std::ceil(conv(logical.h)))},
             static_cast<int>(std::lround(conv(cursorOffset)))};
 }
 

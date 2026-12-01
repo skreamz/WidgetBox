@@ -1,6 +1,7 @@
 # widgetbox::native: the platform module. One shared core (native.cpp: the pending values, poll
 # and the wake) plus one file per platform area: the system settings, and on Android (android.cpp)
-# the settings and the keyboard together; iOS's keyboard next. It links core only, and never SDL.
+# the settings and the keyboard together; on iOS keyboard_ios.mm adds the keyboard. It links core
+# only, and never SDL.
 if(WIN32)
   set(_wb_native_platform settings_win32.cpp)
 elseif(APPLE)
@@ -22,10 +23,15 @@ if(WIN32)
   # RegGetValueW and SystemParametersInfoW.
   target_link_libraries(widgetbox_native PRIVATE advapi32 user32)
 elseif(APPLE)
-  set_source_files_properties(settings_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # The keyboard rectangle (Platform::Platform adds the source under WB_NATIVE_IOS_KEYBOARD).
+    target_sources(widgetbox_native PRIVATE keyboard_ios.mm)
+    target_compile_definitions(widgetbox_native PRIVATE WB_NATIVE_IOS_KEYBOARD=1)
+  endif()
+  set_source_files_properties(settings_apple.mm keyboard_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   # CMake does not carry core's cxx_std_26 over to Objective-C++ sources (they build as gnu++20,
   # also with the OBJCXX flags the root CMakeLists.txt fills in), so the standard is set here.
-  # settings_apple.mm static_asserts it.
+  # settings_apple.mm and keyboard_ios.mm static_assert it.
   set_target_properties(widgetbox_native PROPERTIES OBJCXX_STANDARD 26 OBJCXX_STANDARD_REQUIRED ON)
   if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_link_libraries(widgetbox_native PRIVATE "-framework Foundation" "-framework UIKit")
