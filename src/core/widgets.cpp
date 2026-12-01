@@ -128,8 +128,12 @@ void Button::arrange(Rect r) {
 
 void Button::paintContent(Painter& p) {
     const Rect b = bounds();
+    // One line in a box that cannot grow (a large system text size): it elides.
+    TextOptions opts;
+    opts.maxWidth = textBox_.w;
+    opts.elide = true;
     detail::paintText(p, *this, text_, {b.x + textBox_.x, b.y + textBox_.y, textBox_.w, textBox_.h},
-                      style().foreground, {});
+                      style().foreground, opts);
 }
 
 Spacer::Spacer(float size) : size_(std::isfinite(size) && size > 0 ? size : 0.f) {

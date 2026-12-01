@@ -991,7 +991,10 @@ void TextField::paintContent(Painter& p) {
     if (!ctx || !(c.w > 0) || !(c.h > 0)) return;
     const float s = p.scale();
     const float lh = lineHeight();
-    const Vec2 origin{c.x - scrollX_, c.y + (c.h - lh) * 0.5f};
+    // A field at rest (no focus) shows its text from the start, elided to its box, rather than
+    // glyphs past it (a large system text size); a focused one scrolls with its caret.
+    const bool atRest = !hasFocus();
+    const Vec2 origin{c.x - (atRest ? 0.f : scrollX_), c.y + (c.h - lh) * 0.5f};
     p.pushClip(c);
     const bool composing = !preedit_.empty();
     if (anchor_ != caret_ && !composing) {
@@ -1013,8 +1016,13 @@ void TextField::paintContent(Painter& p) {
     const std::string_view shown = empty ? std::string_view(placeholder_) : display;
     const Color col = empty ? partStyle(1).foreground : style().foreground;
     if (!shown.empty() && col.a > 0) {
+        TextOptions opts;
+        if (atRest) {
+            opts.maxWidth = c.w;
+            opts.elide = true;
+        }
         const auto run =
-            ctx->textCache().shape(ctx->fonts(), shown, detail::fontFamilyOf(*this), style().fontSize, s, {});
+            ctx->textCache().shape(ctx->fonts(), shown, detail::fontFamilyOf(*this), style().fontSize, s, opts);
         p.glyphRun(*run, origin, col);
     }
     if (composing && col.a > 0 && s > 0) {

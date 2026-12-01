@@ -445,6 +445,15 @@ std::optional<GestureSettings> Platform::gestureDefaults() const {
 #endif
 }
 
+// Android and iOS follow the system text size (spec section 6); elsewhere the app opts in.
+std::optional<TextScaleSettings> Platform::textScaleDefaults() const {
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
+  return TextScaleSettings{.followSystem = true};
+#else
+  return std::nullopt;
+#endif
+}
+
 PlatformCapabilities Platform::capabilities() const {
   if (!supportsMultipleWindows()) return {};  // phones
   PlatformCapabilities c;

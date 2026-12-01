@@ -29,6 +29,7 @@
 #include "widgetbox/signal.hpp"
 #include "widgetbox/skin.hpp"
 #include "widgetbox/text_cache.hpp"
+#include "widgetbox/text_scale.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -858,6 +859,23 @@ public:
     void setScalePreset(ScalePreset p);
     const ScalePreset& scalePreset() const { return preset_; }
     Signal<> scalePresetChanged;
+    // The system text size factor (Android font scale, Dynamic Type), set by whoever knows it.
+    // NaN or <= 0 becomes 1. A change re-resolves styles without animating, relayouts once (the
+    // next update) when textScale() changed, and fires systemSettingsChanged once; an equal
+    // value is a no-op.
+    void setSystemTextScale(float factor);
+    float systemTextScale() const { return systemTextScale_; }
+    // The app's choice (default: off, or the platform's textScaleDefaults()). maxScale is
+    // sanitised to >= 1. Setting it marks it as the app's, so a later platform keeps it.
+    void setTextScaleSettings(TextScaleSettings s);
+    const TextScaleSettings& textScaleSettings() const { return textScaleSettings_; }
+    // followSystem ? clamp(systemTextScale(), 0.5, maxScale) : 1.
+    float textScale() const;
+    // clamp(scalePreset().fontScale * textScale(), 0.5, 4): the one factor every font size is
+    // scaled by.
+    float fontFactor() const;
+    // Any of the system values (text size, appearance, reduced motion) changed.
+    Signal<> systemSettingsChanged;
     // The largest dpiScale() * userScale() over the windows, or 1 without windows.
     float largestWindowScale() const;
     // Emitted in update() (after timers, before styles) when largestWindowScale() differs from
@@ -1260,6 +1278,10 @@ private:
     double doubleClickInterval_ = 0.5;
     GestureSettings gestureSettings_{};
     bool gestureSettingsSet_ = false;
+    void textScaleChanged(float before);
+    float systemTextScale_ = 1.0f;
+    TextScaleSettings textScaleSettings_{};
+    bool textScaleSettingsSet_ = false;
     HapticsBackend* haptics_ = nullptr;
     struct QueuedEvent {
         WindowId window;

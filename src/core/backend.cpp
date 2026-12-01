@@ -67,6 +67,18 @@ void Context::setPlatform(PlatformBackend* p) {
             gestureSettingsSet_ = false;
         }
     }
+    if (p && !textScaleSettingsSet_) {
+        std::optional<TextScaleSettings> t;
+        try {
+            t = p->textScaleDefaults();
+        } catch (...) {
+            // Unsupported.
+        }
+        if (t) {
+            setTextScaleSettings(*t);
+            textScaleSettingsSet_ = false;
+        }
+    }
     // The new platform has no caret rectangle yet: the next update() sends it.
     for (Window* w : windowPtrs_) w->sentArea_.reset();
     // Re-home every detached window as createWindow would have under p, with its kind (no

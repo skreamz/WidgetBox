@@ -68,8 +68,10 @@ void Toggle::paintContent(Painter& p) {
         paintMark(p, *this, slot, box, part, shown, [&] { paintIndicator(p, box, part); });
     }
     const float x = content.x + kIndicator + kGap;
-    paintText(p, *this, text_, {x, content.y, std::max(0.f, content.x + content.w - x), content.h},
-              style().foreground, {});
+    TextOptions opts;
+    opts.maxWidth = std::max(0.f, content.x + content.w - x);
+    opts.elide = true;
+    paintText(p, *this, text_, {x, content.y, opts.maxWidth, content.h}, style().foreground, opts);
 }
 
 }  // namespace detail

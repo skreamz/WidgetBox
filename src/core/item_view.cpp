@@ -358,7 +358,7 @@ float ItemView::rowHeight() const {
     float line = 0;
     float minRow = 0;
     if (Context* ctx = context()) {
-        s.fontSize *= ctx->scalePreset().fontScale;
+        s.fontSize *= ctx->fontFactor();
         minRow = ctx->scalePreset().minTargetSize;
         const std::string_view family =
             s.fontFamily.empty() ? std::string_view{th.tokens().fontFamily} : std::string_view{s.fontFamily};

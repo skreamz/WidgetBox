@@ -583,6 +583,7 @@ public:
     // 10, 32, Bounce; the desktop 0.5, 0.5, 8, 16, Bounce. haptics is true everywhere;
     // selectionHandles is Lollipop on iOS, Teardrop on Android and the desktop.
     std::optional<GestureSettings> gestureDefaults() const override;
+    std::optional<TextScaleSettings> textScaleDefaults() const override;
     // Creates an owned window (shown, or hidden when createHidden is set) with
     // SDL_CreateWindowWithProperties and fires onWindowCreated. The size is desc.size converted
     // with the real display scale; desc.dpiScale is ignored (syncWindows applies the display's).

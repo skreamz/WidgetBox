@@ -655,6 +655,44 @@ void Context::setScalePreset(ScalePreset p) {
     scalePresetChanged.emit();
 }
 
+float Context::textScale() const {
+    if (!textScaleSettings_.followSystem) return 1.0f;
+    return std::clamp(systemTextScale_, 0.5f, textScaleSettings_.maxScale);
+}
+
+float Context::fontFactor() const { return std::clamp(preset_.fontScale * textScale(), 0.5f, 4.0f); }
+
+void Context::setSystemTextScale(float factor) {
+    if (!(std::isfinite(factor) && factor > 0)) factor = 1.0f;
+    if (factor == systemTextScale_) return;
+    const float before = textScale();
+    systemTextScale_ = factor;
+    textScaleChanged(before);
+    DispatchGuard guard(*this);
+    systemSettingsChanged.emit();
+}
+
+void Context::setTextScaleSettings(TextScaleSettings s) {
+    if (!(std::isfinite(s.maxScale) && s.maxScale >= 1.0f)) s.maxScale = s.maxScale > 1.0f ? 8.0f : 1.0f;
+    textScaleSettingsSet_ = true;
+    if (s == textScaleSettings_) return;
+    const float before = textScale();
+    textScaleSettings_ = s;
+    textScaleChanged(before);
+}
+
+// A new textScale(): styles re-resolve without animating and every window lays out again.
+void Context::textScaleChanged(float before) {
+    if (textScale() == before) return;
+    discardPreparedFrame();
+    for (Window* w : windowPtrs_) {
+        Widget::snapStyleTree(*w->rootPtr_);
+        Widget::snapStyleTree(*w->overlayPtr_);
+        w->bumpLayoutEpoch();
+    }
+    requestRedraw();
+}
+
 void Context::setUserScale(float s) {
     if (!validScale(s)) return;
     const float before = userScale();

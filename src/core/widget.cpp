@@ -737,9 +737,9 @@ Style Widget::resolveSlot(const Theme& th, std::uint8_t st, std::size_t slot) co
     const auto names = styleParts();
     const std::string_view part = slot == 0 || slot > names.size() ? std::string_view{} : names[slot - 1];
     Style s = th.resolve(typeName(), tag_, st, part);
-    // The preset's fontScale, once per resolved style (after the code skins, which may set a size).
+    // The font factor (preset fontScale x system text scale), once per resolved style (after the code skins, which may set a size).
     const Context* ctx = context();
-    const float fontScale = ctx ? ctx->scalePreset().fontScale : 1.0f;
+    const float fontScale = ctx ? ctx->fontFactor() : 1.0f;
     if (!visual_ || visual_->skins.empty()) {
         if (fontScale != 1.0f) s.fontSize *= fontScale;
         return s;

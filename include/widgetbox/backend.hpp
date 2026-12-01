@@ -11,6 +11,7 @@
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture_settings.hpp"
+#include "widgetbox/text_scale.hpp"
 
 namespace wb {
 
@@ -225,6 +226,9 @@ public:
     // copies them into Context::gestureSettings unless code has set its own. The default answers
     // nothing, so custom backends keep the Context's settings.
     virtual std::optional<GestureSettings> gestureDefaults() const { return std::nullopt; }
+    // The platform's text size defaults. Context::setPlatform copies them into
+    // Context::textScaleSettings unless code has set its own. The default answers nothing.
+    virtual std::optional<TextScaleSettings> textScaleDefaults() const { return std::nullopt; }
 };
 
 }  // namespace wb
