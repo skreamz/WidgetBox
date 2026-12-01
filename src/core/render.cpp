@@ -45,11 +45,38 @@ float effectsReach(const Effects& fx, Rect ink) {
     if (fx.deform) grow += detail::deformReach(*fx.deform, 0.5f * std::hypot(ink.w, ink.h), spread);
     return grow;
 }
+
+// The rect the window's root is arranged in, which a bleeding edge must lie on. Today that is
+// contentRect(); keyboard lift (Task 5) changes it here, in one place.
+Rect arrangedRect(const Window& w) { return w.contentRect(); }
 }  // namespace
+
+Widget& Widget::setSafeAreaBleed(SafeAreaBleed b) {
+    if (b == safeAreaBleed_) return *this;
+    safeAreaBleed_ = b;
+    if (window_) window_->context().requestRedraw();
+    return *this;
+}
+
+Rect Widget::backgroundRect() const {
+    const SafeAreaBleed b = safeAreaBleed_;
+    Rect r = bounds();
+    if (!window_ || !(b.left || b.top || b.right || b.bottom)) return r;
+    if (!windowTransform().isIdentity()) return r;
+    constexpr float eps = 0.5f;
+    const Rect c = arrangedRect(*window_);
+    const Size ws = window_->layoutSize();
+    float x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+    if (b.left && std::abs(x0 - c.x) <= eps) x0 = 0;
+    if (b.top && std::abs(y0 - c.y) <= eps) y0 = 0;
+    if (b.right && std::abs(x1 - (c.x + c.w)) <= eps) x1 = ws.w;
+    if (b.bottom && std::abs(y1 - (c.y + c.h)) <= eps) y1 = ws.h;
+    return {x0, y0, x1 - x0, y1 - y0};
+}
 
 Rect Widget::inkBounds() const {
     const Style& s = style();
-    Rect ink = bounds();
+    Rect ink = unite(bounds(), backgroundRect());
     if (drawsShadow(s)) {
         // Painter::shadow's quad: offset, then expanded by 1.5 * blur on every side.
         const Rect r{ink.x + s.shadow->offset.x, ink.y + s.shadow->offset.y, ink.w, ink.h};
@@ -71,13 +98,13 @@ Rect Widget::inkBounds() const {
 
 void Widget::paint(Painter& p) {
     const Style& s = style();
-    Rect r = bounds();
+    Rect r = backgroundRect();
     if (drawsShadow(s))
         p.shadow(r, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
     detail::paintSkinOrFill(p, *this, 0, r, s, s.radius);
     if (s.borderWidth > 0 && s.border.a > 0) p.strokeRoundedRect(r, s.radius, s.borderWidth, s.border);
     paintContent(p);
-    if (focusRingShows()) detail::paintFocusRing(p, *this, 0, r, s.radius, s);
+    if (focusRingShows()) detail::paintFocusRing(p, *this, 0, bounds(), s.radius, s);
 }
 
 // A culled widget takes its subtree with it: children are expected inside their parent's ink.

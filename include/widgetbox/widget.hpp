@@ -166,6 +166,14 @@ struct FocusGroup {
     bool remember = true;
 };
 
+// Which sides of a widget's background bleed out to the window's edge. See
+// Widget::backgroundRect().
+struct SafeAreaBleed {
+    bool left = false, top = false, right = false, bottom = false;
+    static constexpr SafeAreaBleed all() { return {true, true, true, true}; }
+    friend bool operator==(const SafeAreaBleed&, const SafeAreaBleed&) = default;
+};
+
 class Widget {
 public:
     Widget() = default;
@@ -429,6 +437,22 @@ public:
     // (culled by a clip or its ink bounds: scrolled out, say), and starts again when it is
     // painted or setEffects (or setSkin) is called while it is drawn.
     Widget& setEffects(std::optional<Effects> e);
+
+    // Lets the widget's background reach under the window's safe-area insets (a header under the
+    // notch) while its content, children, hit testing and bounds() stay where layout put them.
+    // Default: no side bleeds. See backgroundRect().
+    Widget& setSafeAreaBleed(SafeAreaBleed b);
+    SafeAreaBleed safeAreaBleed() const { return safeAreaBleed_; }
+    // The rect paint() draws the shadow, the fill or skin and the border on: bounds(), with each
+    // bleeding side whose edge lies on the window's contentRect() edge (within 0.5 layout units,
+    // in window coordinates) moved out to the window's layout edge (0 or layoutSize()). Other
+    // edges stay. Computed from the current layout at paint time, so a safe-inset change shows
+    // on the next paint. It is bounds() when nothing bleeds, the widget or an ancestor is
+    // transformed, or the widget is not in a window. inkBounds() includes it. A bleed is clipped
+    // by any ancestor that clips its children: bleed works for widgets whose ancestors up to the
+    // root do not clip. Built-in widgets that override paint() draw their own boxes and do not
+    // bleed; only the base paint() (Panel and the like) does.
+    Rect backgroundRect() const;
     // The resolved effects: the override, else style().effects, with the values animations
     // write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.
     // While animated values apply, the reference is to this widget's scratch, which each call
@@ -972,6 +996,7 @@ private:
     std::uint64_t serial_ = nextSerial();
     std::vector<std::unique_ptr<Widget>> children_;
     Rect bounds_{};
+    SafeAreaBleed safeAreaBleed_{};
     bool visible_ = true;
     bool enabled_ = true;
     bool dying_ = false;
