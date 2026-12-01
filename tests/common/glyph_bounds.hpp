@@ -21,10 +21,10 @@ inline bool pixelsWithin(const Rect& inner, const Rect& layout, float k) {
 }
 
 // Calls fn(cmd, quadBox) for every glyph quad (six indices) of every text command; quadBox is in
-// window pixels. A quad that samples one texel (a flat fill drawn with the white texture) is not
-// a glyph.
+// window pixels. A quad that samples one texel (a flat fill drawn with the white texture: a caret,
+// a selection, an underline) is skipped unless `includeFlat`.
 template <class F>
-void forEachGlyphQuad(const DrawList& dl, F&& fn) {
+void forEachGlyphQuad(const DrawList& dl, F&& fn, bool includeFlat = false) {
     for (const DrawCmd& cmd : dl.commands) {
         if (cmd.effect != Effect::Textured && cmd.effect != Effect::SdfText) continue;
         for (std::uint32_t i = cmd.indexOffset; i + 6 <= cmd.indexOffset + cmd.indexCount; i += 6) {
@@ -38,7 +38,7 @@ void forEachGlyphQuad(const DrawList& dl, F&& fn) {
                 lo = {std::min(lo.x, v.x), std::min(lo.y, v.y)};
                 hi = {std::max(hi.x, v.x), std::max(hi.y, v.y)};
             }
-            if (!flat) fn(cmd, Rect{lo.x, lo.y, hi.x - lo.x, hi.y - lo.y});
+            if (includeFlat || !flat) fn(cmd, Rect{lo.x, lo.y, hi.x - lo.x, hi.y - lo.y});
         }
     }
 }
@@ -54,7 +54,7 @@ inline std::size_t glyphEscapes(const DrawList& dl, const Rect& bounds, float k,
     forEachGlyphQuad(dl, [&](const DrawCmd& cmd, const Rect& q) {
         ++n;
         if (!glyphContained(cmd, q, bounds, k)) ++escapes;
-    });
+    }, true);
     if (quads) *quads = n;
     return escapes;
 }
@@ -92,6 +92,8 @@ inline void collectLeaves(Widget& w, std::vector<Widget*>& out) {
     for (const auto& c : w.children()) collectLeaves(*c, out);
 }
 
+// Limits: only leaf widgets are attributed (text a container paints itself is not checked), and a
+// quad clipped by an ancestor's scissor counts by its visible part only.
 // Counts the glyph quads that escape the widget that painted them, for the leaves under `scope`
 // (a screen: the world's own quads, drawn rotated and scaled, are out of it). Each leaf is made
 // transparent in turn; the quads that vanish with it are its own, and must lie within its

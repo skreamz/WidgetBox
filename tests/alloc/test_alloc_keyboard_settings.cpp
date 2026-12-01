@@ -71,7 +71,7 @@ struct Fixture {
 
 }  // namespace
 
-TEST_CASE("a steady frame with the keyboard up, a field scrolled clear and the settings followed allocates nothing") {
+TEST_CASE("a steady frame with the keyboard up, a ScrollArea form and the settings followed allocates nothing") {
     Fixture f(true);
     f.keyboard(400);
     f.frames(30);  // avoided, laid out, the theme and the text rastered
@@ -95,11 +95,14 @@ TEST_CASE("a steady frame with the keyboard up, the content lifted and the setti
 
 TEST_CASE("an appearance flip and a keyboard height change allocate nothing after their first") {
     Fixture f(false);
+    CHECK(f.ctx.fontFactor() == doctest::Approx(1.3f));
+    const wb::Theme* light = &f.ctx.theme();
     auto script = [&] {
         f.keyboard(260);
         f.frames(10);
         f.ctx.setSystemAppearance(wb::Appearance::Dark);
         f.frames(30);  // the 0.25 s theme transition and after
+        CHECK(&f.ctx.theme() != light);  // the flip took effect
         f.keyboard(400);
         f.frames(10);
         f.ctx.setSystemAppearance(wb::Appearance::Light);

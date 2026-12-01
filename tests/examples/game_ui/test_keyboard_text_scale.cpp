@@ -164,3 +164,21 @@ TEST_CASE("the chat field is lifted above a 400 keyboard in a short window and b
     CHECK(f.win.keyboardLift() == 0);
     CHECK(chat.bounds() == before);
 }
+
+TEST_CASE("the lobby filter is lifted above a 400 keyboard in a short window and back") {
+    GameFixture f;
+    toPhone(f, 500);  // the keyboard's top is at 100, above the filter
+    f.ui.openLobby();
+    f.run(1);
+    REQUIRE(f.ui.top() == ScreenId::Lobby);
+    LobbyScreen& lobby = *f.ui.lobby();
+    lobby.filter().focus();
+    f.run(0.5);
+    f.win.setKeyboardRect(keyboard(f.win, 400));
+    f.run(0.5);
+    CHECK(f.win.keyboardLift() > 0);
+    CHECK(inputArea(lobby.filter()).y + inputArea(lobby.filter()).h <= 100 - kMargin + 0.01f);
+    f.win.setKeyboardRect(std::nullopt);
+    f.run(0.5);
+    CHECK(f.win.keyboardLift() == 0);
+}
