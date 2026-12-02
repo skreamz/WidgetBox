@@ -300,7 +300,34 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 7. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
 8. **Long press (Layer 4a):** press and hold the "Tap" button for about half a second. `WB_SMOKE long-press` and `haptic=medium` appear (the smoke app's logging `HapticsBackend`) and, on a device, you feel a medium tap (iOS: `UIImpactFeedbackGenerator`; the simulator has no haptic engine, so only the log line shows there). Releasing logs no `WB_SMOKE tap`. A quick tap on it still logs `WB_SMOKE tap`. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
 9. **Touch selection (Layer 4b):** in the smoke app's text field or editor, type a few words, then press and hold a word for about half a second. The word is selected, with a lollipop handle at each end (a stem with the knob above the start and below the end) and the edit bar over it. Drag both handles, check they never cross and the bar hides while you drag, then tap Copy, tap in the field to place the caret and tap Paste. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
-10. **Document picker (Layer 4d), a real pick and write:** CI presents the picker and cancels it through a test hook, but nothing picks a file. On a device or simulator run `widgetbox_mobile_smoke` and open a file dialog from the app (`wb::openFileDialog` with `FileDialogMode::Open`), then check each mode. **Open:** the Files sheet lists only the filter's types; pick a file and read it with `sdl3::readFile` on the path the dialog answers. **OpenMultiple:** pick two. **SelectFolder:** pick a folder, then list or write a file in it with plain file I/O. **Save:** with a `defaultName` the sheet asks for a folder, the answer is `<folder>/<defaultName>`, and `sdl3::writeFile` creates it there (an existing file of that name is overwritten without a question); with an empty `defaultName` the system picker is declined and the WidgetBox dialog opens instead. **Cancel and swipe:** Cancel answers not-accepted, and a swipe down (iPhone) or a tap outside the sheet (iPad) does nothing, because the sheet is modal in presentation; afterwards a new request must still show the sheet. Run this before each release.
+10. **Document picker (Layer 4d), a real pick and write:** CI presents the picker and cancels it through a test hook, but nothing picks a file, and the smoke app has no UI for the other modes. Add this to any app you run on a device or simulator (a demo or gallery; `app` is the `wb::App`), once per mode, from a button's `onClick`:
+
+```cpp
+#include <widgetbox/app.hpp>
+#include <widgetbox/file_dialog.hpp>
+#include <widgetbox/sdl3.hpp>
+
+void tryPicker(wb::App& app, wb::FileDialogMode mode) {
+    wb::FileDialogOptions o;
+    o.mode = mode;
+    o.defaultName = "picker-check.txt";                    // Save: the file name; empty declines on iOS
+    o.filters = {{"Text", {"*.txt"}}, {"All files", {"*"}}};
+    wb::openFileDialog(app.window(), app.fileSystem(), o, [mode](const wb::FileDialogResult& r) {
+        SDL_Log("picker accepted=%d paths=%d", r.accepted ? 1 : 0, static_cast<int>(r.paths.size()));
+        if (!r.accepted || r.paths.empty()) return;
+        for (const std::string& p : r.paths) SDL_Log("picker path=%s", p.c_str());
+        if (mode == wb::FileDialogMode::Save) {
+            const std::byte hello[] = {std::byte{'h'}, std::byte{'i'}};
+            SDL_Log("picker write=%d", wb::sdl3::writeFile(r.paths.front(), hello) ? 1 : 0);
+        } else if (mode != wb::FileDialogMode::SelectFolder) {
+            const auto bytes = wb::sdl3::readFile(r.paths.front());
+            SDL_Log("picker read=%d", bytes ? static_cast<int>(bytes->size()) : -1);
+        }
+    });
+}
+```
+
+The log lines are in the Xcode console. Then check each mode. **Open:** the Files sheet lists the Text type (the second filter is not used on iOS); pick a file and see its bytes read. **OpenMultiple:** pick two, and `paths=2`. **SelectFolder:** pick a folder; list it or write a file in it with plain file I/O. **Save:** the sheet asks for a folder, the answer is `<folder>/<defaultName>`, `writeFile` creates it there (an existing file of that name is overwritten without a question), and with an empty `defaultName` no system sheet shows and the WidgetBox dialog opens instead. **Cancel and swipe:** Cancel gives `accepted=0` and no paths, a swipe down (iPhone) or a tap outside the sheet (iPad) does nothing, and a new request afterwards still shows the sheet. Run this before each release.
 
 ## 11. The code module on phones
 
@@ -430,12 +457,12 @@ The GPU's own idle eviction (`GpuCore::evict`, which releases layer textures tha
 
 | Mode | Android (Storage Access Framework, through SDL's file dialog) | iOS (`UIDocumentPickerViewController`) |
 |---|---|---|
-| `Open` | `ACTION_OPEN_DOCUMENT`; the filter's extensions as types | the picker for the filter's types (`UTType` of each extension) |
+| `Open` | `ACTION_OPEN_DOCUMENT`; every filter's extensions, as MIME types (see below) | the picker for the selected filter's types (`UTType` of each extension) |
 | `OpenMultiple` | the same, with multiple selection | the same, `allowsMultipleSelection` |
 | `Save` | DocumentsUI with `defaultName` filled in as the file name; DocumentsUI handles a name that already exists | the picker for a folder; the answer is `<folder>/<defaultName>`, **overwritten without asking**. An empty `defaultName` is declined |
 | `SelectFolder` | declined (it needs a tree-URI file system) | the picker for one folder |
 
-"Declined" means `showSystemPicker` returns false and the WidgetBox dialog opens. The Android picker also declines when SDL reports an error while starting it (no activity to pick with, such as during an activity re-creation, or another SDL dialog open). An error after the picker is showing, and a cancel, give `accepted = false` with no paths. The extensions of the selected filter (`*.png` becomes `png`) are the only filter; a filter with `*` or no patterns allows any type.
+"Declined" means `showSystemPicker` returns false and the WidgetBox dialog opens. The Android picker also declines when SDL reports an error while starting it (no activity to pick with, such as during an activity re-creation, or another SDL dialog open). An error after the picker is showing, and a cancel, give `accepted = false` with no paths. **Filters.** On iOS only the selected filter counts (`FileDialogOptions::filterIndex`): its extensions (`*.png` becomes `png`) become `UTType`s, and a filter with `*` or no patterns allows any type. On Android the picker offers the union of every filter, not the selected one: SDL passes all of them to the activity, which merges their MIME types. Android filters by MIME type, so an extension Android does not know (such as `*.scene`) is dropped, and when none is known, or one filter is `*` or has no patterns (an "All files" entry, say), the picker shows every file. Check the extension of what you get back.
 
 **What the paths are.** On Android a picked file's path is a `content://` URI, not a file path. Open it with `sdl3::readFile` or `sdl3::writeFile`, never with `<filesystem>`, `fopen` or path arithmetic (do not join, split or strip it). `sdl3::writeFile(path, bytes)` writes the whole file through `SDL_IOFromFile(path, "wb")`, so it takes a plain path or a `content://` URI. It replaces the contents, creates no folder, is not atomic (a failure can leave a partial file) and returns false on failure. On iOS the picker answers real file paths. Each picked URL gets `startAccessingSecurityScopedResource` and the access is never stopped, so plain file I/O on that path, and inside a picked folder, works until the process exits. Do not keep the paths across launches: the access is not remembered.
 

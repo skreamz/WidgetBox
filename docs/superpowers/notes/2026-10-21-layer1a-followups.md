@@ -901,6 +901,7 @@ Open (4d):
 - Android SelectFolder needs a tree-URI file system (`ACTION_OPEN_DOCUMENT_TREE` answers a tree URI that `readFile` and `writeFile` cannot walk). → follow-up
 - The desktop system pickers (the OS's own dialogs) are not used: the WidgetBox dialog opens on Windows, macOS and Linux. → note
 - The iOS picker is a manual per-release check (`mobile.md` section 10, item 10); CI presents it and cancels it through a test hook only. → open
+- The smoke app needs a manual-picker mode (a button per `FileDialogMode`), so the per-release iOS picker check needs no code change; today item 10 asks the tester to add a snippet to an app. → follow-up
 - The nightly schedule for the extended steps is deferred. → 4g
 - The GPU's idle eviction does not run while the window is at rest (no frames), so `LowMemory` is the only trim then. → note
 - An Android app that minifies with R8 must keep `WidgetBoxActivity.setNextDocumentTitle` (`@Keep`, or a proguard rule) until the project ships a consumer rule, or Save has no suggested name. → follow-up
