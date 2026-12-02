@@ -529,3 +529,120 @@ TEST_CASE("a destroyed Platform leaves the JNI side no Android out") {
     // A JNI native holding the Shared after the Platform went reads nothing.
     CHECK(shared->androidAccess() == nullptr);
 }
+
+TEST_CASE("a11yNode packing round-trips through the pure packer") {
+    namespace aa = nd::android_action;
+    nd::AccessSnapshotNode n;
+    n.id = 7;
+    n.parent = 3;
+    n.info.role = AccessRole::TextField;
+    n.info.states.focusable = true;
+    n.info.states.focused = true;
+    n.info.states.password = true;
+    n.info.states.readOnly = true;
+    n.info.states.multiline = true;
+    n.info.actions.add(AccessAction::Activate);
+    n.info.actions.add(AccessAction::SetText);
+    n.info.actions.add(AccessAction::SetSelection);
+    n.info.live = AccessLive::Assertive;
+    n.info.rowCount = 4;
+    n.info.columnCount = -1;
+    n.info.rowIndex = 2;
+    n.info.columnIndex = 0;
+    n.rectPx = {-5, 10, 300, 2000000000};
+    n.selectionStart16 = 4;
+    n.selectionEnd16 = 1;
+
+    const std::vector<int> packed = nd::packAndroidNode(n);
+    REQUIRE(packed.size() == static_cast<std::size_t>(nd::android_node::kSize));
+    CHECK(packed[nd::android_node::kParent] == 3);
+    CHECK(packed[nd::android_node::kActions] == static_cast<int>(aa::kClick | aa::kSetText | aa::kSetSelection));
+    const nd::AndroidNodeFields f = nd::unpackAndroidNode(packed);
+    CHECK(f.parent == 3);
+    CHECK(f.role == AccessRole::TextField);
+    CHECK(f.states == n.info.states);
+    CHECK(f.editableText);
+    CHECK_FALSE(f.image);
+    CHECK_FALSE(f.header);
+    CHECK_FALSE(f.range);
+    CHECK(f.actions == (aa::kClick | aa::kSetText | aa::kSetSelection));
+    CHECK(f.rectPx == n.rectPx);
+    CHECK(f.rowCount == 4);
+    CHECK(f.columnCount == -1);
+    CHECK(f.rowIndex == 2);
+    CHECK(f.columnIndex == 0);
+    CHECK(f.selectionStart16 == 4);
+    CHECK(f.selectionEnd16 == 1);
+    CHECK(f.live == AccessLive::Assertive);
+
+    // Every state flag on its own survives, and none leaks into another.
+    bool AccessStates::*const flags[] = {&AccessStates::disabled, &AccessStates::focusable, &AccessStates::focused,
+                                         &AccessStates::checkable, &AccessStates::checked, &AccessStates::mixed,
+                                         &AccessStates::selectable, &AccessStates::selected, &AccessStates::expandable,
+                                         &AccessStates::expanded, &AccessStates::readOnly, &AccessStates::modal,
+                                         &AccessStates::password, &AccessStates::multiline};
+    for (bool AccessStates::*flag : flags) {
+        nd::AccessSnapshotNode one;
+        one.info.states.*flag = true;
+        CHECK(nd::unpackAndroidNode(nd::packAndroidNode(one)).states == one.info.states);
+    }
+    // The derived flags: an image, a header, a range; the slider is not editable text.
+    nd::AccessSnapshotNode img;
+    img.info.role = AccessRole::Image;
+    CHECK(nd::unpackAndroidNode(nd::packAndroidNode(img)).image);
+    nd::AccessSnapshotNode header;
+    header.info.role = AccessRole::ColumnHeader;
+    CHECK(nd::unpackAndroidNode(nd::packAndroidNode(header)).header);
+    nd::AccessSnapshotNode slider;
+    slider.info.role = AccessRole::Slider;
+    slider.info.range = AccessRange{0, 100, 50, 1};
+    slider.info.actions.add(AccessAction::Increment);
+    const nd::AndroidNodeFields sf = nd::unpackAndroidNode(nd::packAndroidNode(slider));
+    CHECK(sf.range);
+    CHECK_FALSE(sf.editableText);
+    CHECK(sf.actions == aa::kScrollForward);
+    CHECK(sf.live == AccessLive::Off);
+    CHECK(sf.selectionStart16 == -1);
+    // A short array unpacks to the defaults (the JNI side never makes one; Java checks the size).
+    CHECK(nd::unpackAndroidNode(std::vector<int>{1, 2}).parent == nd::kAndroidHostViewId);
+}
+
+TEST_CASE("the JNI reads of a snapshot: the host stands for the root") {
+    nd::AccessSnapshot s = handSnapshot();
+    s.nodes[0].rectPx = {0, 0, 400, 300};
+    s.nodes[1].rectPx = {10, 10, 110, 30};
+    s.nodes[4].rectPx = {10, 40, 110, 60};
+    s.focus = 4;
+    // The host's children are the root's; the root itself is not a virtual view.
+    CHECK(nd::androidChildren(s, nd::kAndroidHostViewId) == std::vector<int>{2, 3, 4, 5});
+    CHECK_FALSE(nd::androidChildren(s, 1));
+    CHECK(nd::androidChildren(s, 2) == std::vector<int>{});
+    CHECK_FALSE(nd::androidChildren(s, 99));
+    CHECK_FALSE(nd::androidNode(s, 1));
+    CHECK_FALSE(nd::androidNode(s, 99));
+    CHECK_FALSE(nd::androidNode(s, nd::kAndroidHostViewId));
+    // A child of the root has the host as its parent; the focused node says so.
+    const auto field = nd::androidNode(s, 4);
+    REQUIRE(field);
+    const nd::AndroidNodeFields f = nd::unpackAndroidNode(*field);
+    CHECK(f.parent == nd::kAndroidHostViewId);
+    CHECK(f.states.focused);
+    CHECK(f.editableText);
+    const auto slider = nd::androidNode(s, 2);
+    REQUIRE(slider);
+    CHECK_FALSE(nd::unpackAndroidNode(*slider).states.focused);
+    // Hit test: a node, the root (the host: -1) and outside (-1).
+    CHECK(nd::androidHit(s, 20, 20) == 2);
+    CHECK(nd::androidHit(s, 300, 200) == nd::kAndroidHostViewId);
+    CHECK(nd::androidHit(s, 500, 500) == nd::kAndroidHostViewId);
+    // Input focus: the snapshot's, the host's -1 for none or the root.
+    CHECK(nd::androidFocus(s) == 4);
+    s.focus = 1;
+    CHECK(nd::androidFocus(s) == nd::kAndroidHostViewId);
+    s.focus = -1;
+    CHECK(nd::androidFocus(s) == nd::kAndroidHostViewId);
+    // An empty snapshot (the window lost its root).
+    const nd::AccessSnapshot empty;
+    CHECK(nd::androidChildren(empty, nd::kAndroidHostViewId) == std::vector<int>{});
+    CHECK(nd::androidHit(empty, 0, 0) == nd::kAndroidHostViewId);
+}

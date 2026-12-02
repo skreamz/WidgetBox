@@ -18,6 +18,16 @@
 //     host re-attaches with the new activity, which stops the old listeners and starts new ones.
 // Haptics go the other way: haptic() calls WidgetBoxNative.haptic(androidHapticConstant(f,
 // SDK_INT)) on the host thread, which hops to the UI thread.
+// Accessibility (4e): the host thread publishes each window's snapshot at each accessibility flush
+// (AndroidAccessOut, access_snapshot.hpp), then makeAndroidAccessOut's notify hook calls
+// WidgetBoxNative.a11yEvents(kinds, ids, texts) with the flush's events, which hops to the UI
+// thread. There the surface's node provider (WidgetBoxAccessibility) reads the latest snapshot
+// through the a11y natives (a11yNode, a11yText, a11yChildren, a11yRange, a11yHit, a11yFocus: copies
+// of the pure androidNode, androidChildren, ...), never the Context, and posts what a screen reader
+// asks through a11yAction (androidActionRequest, then Shared::postAccessAction, applied at the next
+// poll()). onA11yState(ptr, enabled) reports AccessibilityManager.isEnabled() (any enabled service,
+// UiAutomation too) as the screen reader state. Java Strings are built with NewString from
+// utf16Of (never NewStringUTF, which takes Modified UTF-8) and read with GetStringChars.
 // `ptr` is a heap-held shared_ptr to a Block, shared with the Source. detach marks the Block dead
 // (callbacks then drop) and calls WidgetBoxNative.stop(); Java hands the pointer back through
 // release(ptr) once its listeners are gone. The Java side holds one slot per process (its state
@@ -32,10 +42,14 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include <widgetbox/context.hpp>
 
@@ -210,11 +224,242 @@ jclass loadWidgetBoxNative(JNIEnv* env, jobject activity) {
   return result;
 }
 
+
+// ---- Accessibility (4e) ----
+
+static_assert(sizeof(jint) == sizeof(int) && sizeof(jchar) == sizeof(char16_t));
+
+// Calls f(Shared&, const AccessSnapshot&) with the latest published snapshot of the Block's window
+// and returns its result; `none` when the Block is dead, the Platform is gone (no AndroidAccessOut)
+// or nothing is published yet. Under the Block's lock, so nothing is posted once detach marked it
+// dead (the same order as onIme: Block, then Shared; the snapshot's own lock is a leaf).
+template <class R, class F>
+R withSnapshot(jlong ptr, R none, F&& f) {
+  if (!ptr) return none;
+  Block& b = **holderOf(ptr);
+  std::lock_guard lock(b.mutex);
+  if (!b.alive) return none;
+  const std::shared_ptr<AndroidAccessOut> out = b.shared->androidAccess();
+  const std::shared_ptr<const AccessSnapshot> snap = out ? out->snapshot(b.window) : nullptr;
+  if (!snap) return none;
+  return f(*b.shared, *snap);
+}
+
+// Null (with no exception pending) when the VM could not make one.
+jintArray toJava(JNIEnv* env, const std::vector<int>& v) {
+  jintArray a = env->NewIntArray(static_cast<jsize>(v.size()));
+  if (failed(env) || !a) return nullptr;
+  if (!v.empty()) env->SetIntArrayRegion(a, 0, static_cast<jsize>(v.size()), reinterpret_cast<const jint*>(v.data()));
+  if (failed(env)) {
+    env->DeleteLocalRef(a);
+    return nullptr;
+  }
+  return a;
+}
+
+jstring toJava(JNIEnv* env, std::string_view utf8) {
+  const std::u16string u = utf16Of(utf8);
+  jstring str = env->NewString(reinterpret_cast<const jchar*>(u.data()), static_cast<jsize>(u.size()));
+  if (failed(env)) return nullptr;
+  return str;
+}
+
+std::string fromJava(JNIEnv* env, jstring str) {
+  if (!str) return {};
+  const jsize len = env->GetStringLength(str);
+  const jchar* chars = env->GetStringChars(str, nullptr);
+  if (failed(env) || !chars) return {};
+  std::string utf8 = utf8Of(std::u16string_view(reinterpret_cast<const char16_t*>(chars), static_cast<std::size_t>(len)));
+  env->ReleaseStringChars(str, chars);
+  return utf8;
+}
+
+// The node's packed fields (androidNode), null when the snapshot has no such virtual view.
+jintArray JNICALL a11yNode(JNIEnv* env, jclass, jlong ptr, jint id) {
+  return withSnapshot<jintArray>(ptr, nullptr, [env, id](Shared&, const AccessSnapshot& snap) -> jintArray {
+    const std::optional<std::vector<int>> packed = androidNode(snap, id);
+    return packed ? toJava(env, *packed) : nullptr;
+  });
+}
+
+// {name, description, value, class name (androidClassName)}, null when no such virtual view.
+jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
+  return withSnapshot<jobjectArray>(ptr, nullptr, [env, id](Shared&, const AccessSnapshot& snap) -> jobjectArray {
+    const AccessSnapshotNode* n = snap.find(id);
+    if (!n || !androidNode(snap, id)) return nullptr;
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (failed(env) || !stringClass) return nullptr;
+    const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info.role)};
+    jobjectArray a = env->NewObjectArray(static_cast<jsize>(std::size(texts)), stringClass, nullptr);
+    env->DeleteLocalRef(stringClass);
+    if (failed(env) || !a) return nullptr;
+    for (std::size_t i = 0; i < std::size(texts); ++i) {
+      jstring str = toJava(env, texts[i]);
+      if (!str) {
+        env->DeleteLocalRef(a);
+        return nullptr;
+      }
+      env->SetObjectArrayElement(a, static_cast<jsize>(i), str);
+      env->DeleteLocalRef(str);
+      if (failed(env)) {
+        env->DeleteLocalRef(a);
+        return nullptr;
+      }
+    }
+    return a;
+  });
+}
+
+// The virtual children (androidChildren; the host's, for -1), null for an unknown id.
+jintArray JNICALL a11yChildren(JNIEnv* env, jclass, jlong ptr, jint id) {
+  return withSnapshot<jintArray>(ptr, nullptr, [env, id](Shared&, const AccessSnapshot& snap) -> jintArray {
+    const std::optional<std::vector<int>> children = androidChildren(snap, id);
+    return children ? toJava(env, *children) : nullptr;
+  });
+}
+
+// {min, max, now, step} (float-safe), null when the node has no range.
+jfloatArray JNICALL a11yRange(JNIEnv* env, jclass, jlong ptr, jint id) {
+  return withSnapshot<jfloatArray>(ptr, nullptr, [env, id](Shared&, const AccessSnapshot& snap) -> jfloatArray {
+    const AccessSnapshotNode* n = snap.find(id);
+    if (!n || !n->info.range || !androidNode(snap, id)) return nullptr;
+    const AccessRange& r = *n->info.range;
+    const jfloat values[] = {static_cast<jfloat>(r.min), static_cast<jfloat>(r.max), static_cast<jfloat>(r.now),
+                             static_cast<jfloat>(r.step)};
+    jfloatArray a = env->NewFloatArray(4);
+    if (failed(env) || !a) return nullptr;
+    env->SetFloatArrayRegion(a, 0, 4, values);
+    if (failed(env)) {
+      env->DeleteLocalRef(a);
+      return nullptr;
+    }
+    return a;
+  });
+}
+
+// The virtual view under a pixel of the surface (androidHit), -1 (the host) for none.
+jint JNICALL a11yHit(JNIEnv*, jclass, jlong ptr, jint x, jint y) {
+  return withSnapshot<jint>(ptr, kAndroidHostViewId,
+                            [x, y](Shared&, const AccessSnapshot& snap) -> jint { return androidHit(snap, x, y); });
+}
+
+// The input focus's virtual id (androidFocus), -1 for none.
+jint JNICALL a11yFocus(JNIEnv*, jclass, jlong ptr) {
+  return withSnapshot<jint>(ptr, kAndroidHostViewId,
+                            [](Shared&, const AccessSnapshot& snap) -> jint { return androidFocus(snap); });
+}
+
+// AccessibilityNodeProvider.performAction for a virtual view: true when the snapshot has the node
+// and it lists the action (androidActionRequest), which is then posted for the host's next poll().
+// The action's own outcome is not known here.
+jboolean JNICALL a11yAction(JNIEnv* env, jclass, jlong ptr, jint id, jint action, jstring text, jint a, jint b) {
+  const std::string utf8 = fromJava(env, text);
+  return withSnapshot<jboolean>(ptr, JNI_FALSE, [&](Shared& shared, const AccessSnapshot& snap) -> jboolean {
+    std::optional<AccessRequest> request = androidActionRequest(snap, id, action, a, b, utf8);
+    if (!request) return JNI_FALSE;
+    shared.postAccessAction(request->node, request->action, std::move(request->args));
+    return JNI_TRUE;
+  });
+}
+
+// AccessibilityManager.isEnabled() (UI thread, at start and on each state or touch exploration
+// change): the screen reader state, applied at the next poll().
+void JNICALL onA11yState(JNIEnv*, jclass, jlong ptr, jboolean enabled) {
+  if (!ptr) return;
+  Block& b = **holderOf(ptr);
+  std::lock_guard lock(b.mutex);
+  if (!b.alive) return;
+  b.shared->postScreenReader(enabled == JNI_TRUE);
+}
+
+// Where the notify hook sends a flush's events: WidgetBoxNative.a11yEvents, and the window the
+// Java side shows. Set by the AndroidSource that registered the natives (host thread); one per
+// process, as the Java side's state is.
+struct JavaLink {
+  std::mutex mutex;
+  JavaVM* vm = nullptr;
+  jclass cls = nullptr;          // the AndroidSource's global reference
+  jmethodID events = nullptr;    // WidgetBoxNative.a11yEvents(int[], int[], String[])
+  std::optional<WindowId> window;
+};
+JavaLink& javaLink() {
+  static JavaLink link;
+  return link;
+}
+
+// The notify hook's work (host thread, during the flush, no lock of the AccessOut held): the
+// attached window's events to Java, which only posts them to the UI thread (no wait, so no
+// deadlock with a re-creation's park).
+void sendAccessEvents(std::vector<AndroidAccessEvent> events) {
+  JavaVM* vm = nullptr;
+  jclass cls = nullptr;
+  jmethodID method = nullptr;
+  std::optional<WindowId> shown;
+  {
+    JavaLink& link = javaLink();
+    std::lock_guard lock(link.mutex);
+    vm = link.vm;
+    cls = link.cls;
+    method = link.events;
+    shown = link.window;
+  }
+  if (!vm || !cls || !method || !shown) return;
+  std::erase_if(events, [w = *shown](const AndroidAccessEvent& e) { return e.window != w; });
+  if (events.empty()) return;
+  ScopedEnv scoped(vm);
+  JNIEnv* env = scoped.get();
+  if (!env) return;
+  // The host thread stays attached: every local reference goes with the frame.
+  if (env->PushLocalFrame(16) != JNI_OK) {
+    failed(env);
+    return;
+  }
+  const auto n = static_cast<jsize>(events.size());
+  std::vector<jint> kinds(events.size()), ids(events.size());
+  for (std::size_t i = 0; i < events.size(); ++i) {
+    kinds[i] = static_cast<jint>(events[i].kind);
+    ids[i] = events[i].id;
+  }
+  jintArray javaKinds = env->NewIntArray(n);
+  jintArray javaIds = failed(env) ? nullptr : env->NewIntArray(n);
+  jclass stringClass = failed(env) ? nullptr : env->FindClass("java/lang/String");
+  jobjectArray texts = failed(env) || !stringClass ? nullptr : env->NewObjectArray(n, stringClass, nullptr);
+  if (!failed(env) && javaKinds && javaIds && texts) {
+    env->SetIntArrayRegion(javaKinds, 0, n, kinds.data());
+    env->SetIntArrayRegion(javaIds, 0, n, ids.data());
+    bool ok = !failed(env);
+    for (std::size_t i = 0; ok && i < events.size(); ++i) {
+      if (events[i].kind != AccessEvent::Kind::Announcement || events[i].text.empty()) continue;
+      jstring str = toJava(env, events[i].text);
+      if (str) {
+        env->SetObjectArrayElement(texts, static_cast<jsize>(i), str);
+        env->DeleteLocalRef(str);
+      }
+      ok = !failed(env);
+    }
+    if (ok) {
+      env->CallStaticVoidMethod(cls, method, javaKinds, javaIds, texts);
+      failed(env);
+    }
+  }
+  env->PopLocalFrame(nullptr);
+}
+
 class AndroidSource final : public Source {
 public:
   explicit AndroidSource(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
   ~AndroidSource() override {
     stop();
+    if (cls_) {
+      JavaLink& link = javaLink();
+      std::lock_guard lock(link.mutex);
+      if (link.cls == cls_) {
+        link.vm = nullptr;
+        link.cls = nullptr;
+        link.events = nullptr;
+        link.window.reset();
+      }
+    }
     if (cls_) {
       ScopedEnv env(vm_);
       if (env.get()) env.get()->DeleteGlobalRef(cls_);
@@ -240,9 +485,28 @@ public:
           {"awaitPark", "(J)Z", reinterpret_cast<void*>(&awaitPark)},
           {"onActivity", "(JLandroid/app/Activity;)V", reinterpret_cast<void*>(&onActivity)},
           {"release", "(J)V", reinterpret_cast<void*>(&release)},
+          {"a11yNode", "(JI)[I", reinterpret_cast<void*>(&a11yNode)},
+          {"a11yText", "(JI)[Ljava/lang/String;", reinterpret_cast<void*>(&a11yText)},
+          {"a11yChildren", "(JI)[I", reinterpret_cast<void*>(&a11yChildren)},
+          {"a11yRange", "(JI)[F", reinterpret_cast<void*>(&a11yRange)},
+          {"a11yHit", "(JII)I", reinterpret_cast<void*>(&a11yHit)},
+          {"a11yFocus", "(J)I", reinterpret_cast<void*>(&a11yFocus)},
+          {"a11yAction", "(JIILjava/lang/String;II)Z", reinterpret_cast<void*>(&a11yAction)},
+          {"onA11yState", "(JZ)V", reinterpret_cast<void*>(&onA11yState)},
       };
-      if (env->RegisterNatives(cls_, kNatives, 6) != JNI_OK || failed(env)) return;
+      if (env->RegisterNatives(cls_, kNatives, static_cast<jint>(std::size(kNatives))) != JNI_OK || failed(env)) return;
       registered_ = true;
+    }
+    {
+      // The notify hook's way to Java (a missing a11yEvents leaves it null: events are dropped).
+      jmethodID events = env->GetStaticMethodID(cls_, "a11yEvents", "([I[I[Ljava/lang/String;)V");
+      if (failed(env)) events = nullptr;
+      JavaLink& link = javaLink();
+      std::lock_guard lock(link.mutex);
+      link.vm = vm_;
+      link.cls = cls_;
+      link.events = events;
+      link.window = id;
     }
     jmethodID start = env->GetStaticMethodID(cls_, "start", "(Landroid/app/Activity;J)V");
     if (failed(env) || !start) return;
@@ -386,7 +650,7 @@ std::shared_ptr<AccessOut> makeAndroidAccessOut(std::shared_ptr<Shared> shared) 
   auto out = std::make_shared<AndroidAccessOut>([weak] {
     const std::shared_ptr<Shared> s = weak.lock();
     const std::shared_ptr<AndroidAccessOut> o = s ? s->androidAccess() : nullptr;
-    if (o) (void)o->takeEvents();
+    if (o) sendAccessEvents(o->takeEvents());
   });
   shared->setAndroidAccess(out);
   return out;

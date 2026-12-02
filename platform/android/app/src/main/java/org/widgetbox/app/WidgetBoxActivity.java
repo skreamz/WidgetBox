@@ -1,11 +1,13 @@
 package org.widgetbox.app;
 
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.util.Log;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 /**
  * The activity of every WidgetBox Android app. SDL links statically into the app's single shared
@@ -132,6 +134,19 @@ public class WidgetBoxActivity extends SDLActivity {
             intent.putExtra(Intent.EXTRA_TITLE, title);
         }
         super.startActivityForResult(intent, requestCode, options);
+    }
+
+    // SDL's hook for its surface: a WidgetBoxSurface (accessibility, Layer 4e). Each onCreate, a
+    // re-creation's too, builds a new one.
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new WidgetBoxSurface(context);
+    }
+
+    /** The current activity's surface (UI thread), null before SDL made one or after it went. */
+    static WidgetBoxSurface widgetBoxSurface() {
+        SDLSurface s = mSurface;
+        return s instanceof WidgetBoxSurface ? (WidgetBoxSurface) s : null;
     }
 
     @Override

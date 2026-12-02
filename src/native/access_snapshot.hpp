@@ -98,6 +98,61 @@ struct AccessRequest {
 std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, int virtualId, int action, int arg0,
                                                   int arg1, std::string_view text);
 
+// ---- The JNI reads (android.cpp copies their results into Java arrays) ----
+
+// The packed node of WidgetBoxNative.a11yNode: an int[] with these indices (mirrored by
+// WidgetBoxAccessibility.N_*). rect: rectPx; selection: selectionStart16 / selectionEnd16; live:
+// the AccessLive's value (0 off, 1 polite, 2 assertive).
+namespace android_node {
+inline constexpr int kParent = 0, kRole = 1, kFlags = 2, kActions = 3, kLeft = 4, kTop = 5, kRight = 6,
+                     kBottom = 7, kRowCount = 8, kColumnCount = 9, kRowIndex = 10, kColumnIndex = 11,
+                     kSelectionStart = 12, kSelectionEnd = 13, kLive = 14, kSize = 15;
+}  // namespace android_node
+
+// The bits of its flags (mirrored by WidgetBoxAccessibility.F_*): AccessStates' flags in their
+// declaration order, then what the role gives: editable text (TextField, TextArea, SpinButton: an
+// android.widget.EditText, whose text is the value), an image (the name is a content
+// description), a header (ColumnHeader), and whether the node has a range (a11yRange).
+namespace android_flag {
+inline constexpr std::uint32_t kDisabled = 1u << 0, kFocusable = 1u << 1, kFocused = 1u << 2,
+                               kCheckable = 1u << 3, kChecked = 1u << 4, kMixed = 1u << 5,
+                               kSelectable = 1u << 6, kSelected = 1u << 7, kExpandable = 1u << 8,
+                               kExpanded = 1u << 9, kReadOnly = 1u << 10, kModal = 1u << 11,
+                               kPassword = 1u << 12, kMultiline = 1u << 13, kEditableText = 1u << 16,
+                               kImage = 1u << 17, kHeader = 1u << 18, kRange = 1u << 19;
+}  // namespace android_flag
+
+// What a packed node holds (unpackAndroidNode; the tests read it back).
+struct AndroidNodeFields {
+    int parent = kAndroidHostViewId;
+    AccessRole role = AccessRole::Generic;
+    AccessStates states;
+    bool editableText = false, image = false, header = false, range = false;
+    std::uint32_t actions = 0;  // androidActions
+    std::array<int, 4> rectPx{};
+    int rowCount = -1, columnCount = -1, rowIndex = -1, columnIndex = -1;
+    int selectionStart16 = -1, selectionEnd16 = -1;
+    AccessLive live = AccessLive::Off;
+};
+
+// The node packed as android_node lays it out (its own parent, as the snapshot has it).
+std::vector<int> packAndroidNode(const AccessSnapshotNode& n);
+// The inverse; an array shorter than android_node::kSize gives the defaults.
+AndroidNodeFields unpackAndroidNode(std::span<const int> packed);
+
+// The host view (HOST_VIEW_ID, -1) stands for the window's root node, which is no virtual view:
+//   - androidNode: the packed node `virtualId`, nullopt for the root, the host or an id the
+//     snapshot lacks. A child of the root has the host (-1) as its parent; the node that is the
+//     snapshot's focus has kFocused set.
+//   - androidChildren: the virtual children of `virtualId`: the host's are the root's (none in an
+//     empty snapshot); nullopt for the root or an unknown id.
+//   - androidHit: the virtual view under the pixel, -1 (the host) for the root or outside it.
+//   - androidFocus: the input focus's virtual id, -1 (the host) when none or the root.
+std::optional<std::vector<int>> androidNode(const AccessSnapshot& snap, int virtualId);
+std::optional<std::vector<int>> androidChildren(const AccessSnapshot& snap, int virtualId);
+int androidHit(const AccessSnapshot& snap, int xPx, int yPx);
+int androidFocus(const AccessSnapshot& snap);
+
 // The Android AccessOut: at each flush it rebuilds the snapshot of every window with a root (when
 // the flush has an event other than an Announcement), publishes them, drops those of windows that
 // lost their root, then queues the events with their virtual ids and calls the notify hook.

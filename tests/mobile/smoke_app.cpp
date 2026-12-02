@@ -81,6 +81,14 @@
 // API 35 the system shrinks the window above the keyboard instead, and the rectangle starts at its
 // bottom edge).
 //
+// Accessibility (4e): under the title a Slider (0 to 100, at 50) named "Smoke slider". Whenever the
+// "Tap" button's rectangle in the screen's physical pixels changes, the app logs
+// "a11y-button-rect=<left>,<top>,<right>,<bottom>" (as "tap-point": layout units times the UI zoom
+// and the window's pixels per logical unit, each edge rounded, plus where the window starts on the
+// screen). The Android script dumps the window with uiautomator (which turns accessibility on, so
+// the native bridge builds the tree) and finds the button (android.widget.Button, "Tap") within
+// 2 px of it, the slider (android.widget.SeekBar) and the title ("WidgetBox smoke").
+//
 // Idle (4d), with --wb-smoke-idle (which turns --wb-smoke-continuous off): nothing is focused, no
 // endless animation runs (the wobbling box does not wobble, and the skinned checkbox starts
 // unchecked, so its looping skin is not on screen) and nothing is injected or read back (no stick
@@ -723,6 +731,9 @@ int runSmoke(const Flags& flags) {
     auto& skinBox = title.add<wb::Checkbox>("", !flags.idle);
     skinBox.setTheme(skinTheme.theme);
     skinBox.layout().crossAlign = wb::Align::Center;
+    // Accessibility (4e): a slider the Android script finds as a SeekBar.
+    auto& smokeSlider = page.add<wb::Slider>(0.0f, 100.0f, 50.0f);
+    smokeSlider.setAccessibleName("Smoke slider");
     // The game input probes (3e): a touch layer over the page, so the page's layout is unchanged.
     auto& touchLayer = app.window().root().add<wb::TouchControls>();
     touchLayer.layout().anchors = {0, 0, 1, 1};
@@ -907,7 +918,7 @@ int runSmoke(const Flags& flags) {
     std::optional<std::uint64_t> textEditLaidOutAt;
     bool loggedTextEdit = false;
     bool helloHandled = false;
-    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint;
+    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint, lastButtonRect;
     // The same for the highlighted TextEdit, once it also holds its keyword span.
     std::optional<std::uint64_t> codeColouredAt;
     // The app's own asset (wb_add_app ASSETS): read by relative path, found through the base path on
@@ -1157,6 +1168,16 @@ int runSmoke(const Flags& flags) {
                 if (lastTapPoint != point) {
                     lastTapPoint = point;
                     WB_SMOKE_LOG("%s", point);
+                }
+                // Its rectangle, for the accessibility node's bounds.
+                char rect[96];
+                std::snprintf(rect, sizeof rect, "a11y-button-rect=%ld,%ld,%ld,%ld",
+                              std::lround(tb.x * k) + screenAt->x, std::lround(tb.y * k) + screenAt->y,
+                              std::lround((tb.x + static_cast<double>(tb.w)) * k) + screenAt->x,
+                              std::lround((tb.y + static_cast<double>(tb.h)) * k) + screenAt->y);
+                if (lastButtonRect != rect) {
+                    lastButtonRect = rect;
+                    WB_SMOKE_LOG("%s", rect);
                 }
             }
             const wb::DockStack* sb = stackOf(panelB);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <iterator>
 
 #include <widgetbox/context.hpp>
 
@@ -103,6 +104,103 @@ std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, in
         r.args.selectionEnd = utf8Offset(n->info.value, arg1);
     }
     return r;
+}
+
+namespace {
+
+// AccessStates' flags in declaration order (android_flag's first bits).
+constexpr bool AccessStates::*kStateFlags[] = {
+    &AccessStates::disabled,   &AccessStates::focusable, &AccessStates::focused,  &AccessStates::checkable,
+    &AccessStates::checked,    &AccessStates::mixed,     &AccessStates::selectable, &AccessStates::selected,
+    &AccessStates::expandable, &AccessStates::expanded,  &AccessStates::readOnly, &AccessStates::modal,
+    &AccessStates::password,   &AccessStates::multiline};
+
+bool isRoot(const AccessSnapshot& snap, int virtualId) {
+    return !snap.nodes.empty() && snap.nodes.front().id == virtualId;
+}
+
+}  // namespace
+
+std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
+    namespace an = android_node;
+    namespace af = android_flag;
+    std::uint32_t flags = 0;
+    for (std::size_t i = 0; i < std::size(kStateFlags); ++i)
+        if (n.info.states.*kStateFlags[i]) flags |= 1u << i;
+    const AccessRole r = n.info.role;
+    if (r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton) flags |= af::kEditableText;
+    if (r == AccessRole::Image) flags |= af::kImage;
+    if (r == AccessRole::ColumnHeader) flags |= af::kHeader;
+    if (n.info.range) flags |= af::kRange;
+    std::vector<int> p(an::kSize, 0);
+    p[an::kParent] = n.parent;
+    p[an::kRole] = static_cast<int>(r);
+    p[an::kFlags] = static_cast<int>(flags);
+    p[an::kActions] = static_cast<int>(androidActions(n.info.actions));
+    p[an::kLeft] = n.rectPx[0];
+    p[an::kTop] = n.rectPx[1];
+    p[an::kRight] = n.rectPx[2];
+    p[an::kBottom] = n.rectPx[3];
+    p[an::kRowCount] = n.info.rowCount;
+    p[an::kColumnCount] = n.info.columnCount;
+    p[an::kRowIndex] = n.info.rowIndex;
+    p[an::kColumnIndex] = n.info.columnIndex;
+    p[an::kSelectionStart] = n.selectionStart16;
+    p[an::kSelectionEnd] = n.selectionEnd16;
+    p[an::kLive] = static_cast<int>(n.info.live);
+    return p;
+}
+
+AndroidNodeFields unpackAndroidNode(std::span<const int> packed) {
+    namespace an = android_node;
+    namespace af = android_flag;
+    AndroidNodeFields f;
+    if (packed.size() < static_cast<std::size_t>(an::kSize)) return f;
+    const auto flags = static_cast<std::uint32_t>(packed[an::kFlags]);
+    f.parent = packed[an::kParent];
+    f.role = static_cast<AccessRole>(packed[an::kRole]);
+    for (std::size_t i = 0; i < std::size(kStateFlags); ++i) f.states.*kStateFlags[i] = (flags & (1u << i)) != 0;
+    f.editableText = (flags & af::kEditableText) != 0;
+    f.image = (flags & af::kImage) != 0;
+    f.header = (flags & af::kHeader) != 0;
+    f.range = (flags & af::kRange) != 0;
+    f.actions = static_cast<std::uint32_t>(packed[an::kActions]);
+    f.rectPx = {packed[an::kLeft], packed[an::kTop], packed[an::kRight], packed[an::kBottom]};
+    f.rowCount = packed[an::kRowCount];
+    f.columnCount = packed[an::kColumnCount];
+    f.rowIndex = packed[an::kRowIndex];
+    f.columnIndex = packed[an::kColumnIndex];
+    f.selectionStart16 = packed[an::kSelectionStart];
+    f.selectionEnd16 = packed[an::kSelectionEnd];
+    f.live = static_cast<AccessLive>(packed[an::kLive]);
+    return f;
+}
+
+std::optional<std::vector<int>> androidNode(const AccessSnapshot& snap, int virtualId) {
+    const AccessSnapshotNode* n = snap.find(virtualId);
+    if (!n || isRoot(snap, virtualId)) return std::nullopt;
+    std::vector<int> p = packAndroidNode(*n);
+    if (isRoot(snap, n->parent)) p[android_node::kParent] = kAndroidHostViewId;
+    if (snap.focus == virtualId)
+        p[android_node::kFlags] = static_cast<int>(static_cast<std::uint32_t>(p[android_node::kFlags]) | android_flag::kFocused);
+    return p;
+}
+
+std::optional<std::vector<int>> androidChildren(const AccessSnapshot& snap, int virtualId) {
+    if (virtualId == kAndroidHostViewId)
+        return snap.nodes.empty() ? std::vector<int>{} : snap.nodes.front().children;
+    const AccessSnapshotNode* n = snap.find(virtualId);
+    if (!n || isRoot(snap, virtualId)) return std::nullopt;
+    return n->children;
+}
+
+int androidHit(const AccessSnapshot& snap, int xPx, int yPx) {
+    const int id = snap.hitTest(xPx, yPx);
+    return isRoot(snap, id) ? kAndroidHostViewId : id;
+}
+
+int androidFocus(const AccessSnapshot& snap) {
+    return snap.focus < 0 || isRoot(snap, snap.focus) ? kAndroidHostViewId : snap.focus;
 }
 
 void AndroidAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) {

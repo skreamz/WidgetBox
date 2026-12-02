@@ -19,7 +19,9 @@
 #           centre of a checkbox's texture("probe/tick") mark, "skin-mark ok"), its game input
 #           probes ("input-family=touch", "touch-stick ok", "prompt ok"), its HUD probes (a
 #           world anchor placed at the window's centre with a transient live, "hud ok", and the
-#           centre pixel of a minimap over a green map read back, "minimap ok"), then tap, a swipe over
+#           centre pixel of a minimap over a green map read back, "minimap ok"), its accessibility
+#           nodes (a uiautomator dump: the "Tap" Button within 2 px of the app's
+#           "a11y-button-rect=<l>,<t>,<r>,<b>", a SeekBar and "WidgetBox smoke"), then tap, a swipe over
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
@@ -41,7 +43,9 @@
 #           re-created", a frame ("frame-after-resume"), the same pid, one "main-start" and a tap
 #           counted on from before ("counter=<n>"); after the first, a held button's haptic and
 #           the keyboard shown again; then HOME and back, and a density change made while the app
-#           is in the background; the EXIT trap resets the density too), then a second start in a
+#           is in the background; then the accessibility nodes again in the re-created activity,
+#           and once more after a re-creation at "wm density 320", then "wm density reset"; the
+#           EXIT trap resets the density too), then a second start in a
 #           warm process (main returned: that process ends, and a fresh one runs one main),
 #           then the system file picker (the app with --wb-smoke-picker: DocumentsUI's SAVE
 #           tapped, "picker-saved=1 uri=content://...", the saved file picked in an Open picker,
@@ -287,6 +291,92 @@ dump_app_log() {
 }
 
 count() { logs | grep -cE -- "$1" || true; }
+
+UI_DUMP=
+# ui_dump: the screen's view hierarchy (uiautomator), one <node .../> per line, into UI_DUMP.
+ui_dump() {
+    UI_DUMP=
+    adbx shell uiautomator dump /sdcard/wb_ui.xml >/dev/null 2>&1 || return 1
+    UI_DUMP=$(adbx shell cat /sdcard/wb_ui.xml | tr -d '\r' | grep -o '<node [^>]*>')
+    [[ -n $UI_DUMP ]]
+}
+# node_centre <attribute> <ERE>: "x y" of the first dumped node whose attribute matches the whole
+# ERE, case-insensitively; empty when none does.
+node_centre() {
+    local line
+    line=$(grep -iE -- " $1=\"($2)\"" <<<"$UI_DUMP" | head -n 1)
+    [[ -n $line ]] || return 1
+    sed -n 's/.* bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' <<<"$line" |
+        awk '{ printf "%d %d\n", ($1 + $3) / 2, ($2 + $4) / 2 }'
+}
+# The dumped nodes' texts and resource ids, for a failure.
+dump_summary() {
+    grep -oE ' (text|resource-id|content-desc)="[^"]+"' <<<"$UI_DUMP" | tr '\n' ' ' | cut -c1-3000
+}
+
+# The accessibility nodes of the smoke app (Layer 4e). a11y_nodes_ok <left> <top> <right> <bottom>:
+# UI_DUMP holds an android.widget.Button node "Tap" whose bounds are within 2 px of the given
+# rectangle, an android.widget.SeekBar node and a node "WidgetBox smoke"; else it says what is
+# missing in A11Y_MISSING and fails.
+A11Y_MISSING=
+A11Y_BUTTON=
+a11y_nodes_ok() {
+    local button bounds l t r b
+    A11Y_MISSING=
+    if (($# != 4)); then
+        A11Y_MISSING='no logged button rectangle'
+        return 1
+    fi
+    button=$(grep -E ' text="Tap"' <<<"$UI_DUMP" | grep -E ' class="android\.widget\.Button"' | head -n 1)
+    if [[ -z $button ]]; then
+        A11Y_MISSING='no android.widget.Button node with text "Tap"'
+        return 1
+    fi
+    bounds=$(sed -n 's/.* bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' <<<"$button")
+    read -r l t r b <<<"$bounds"
+    if [[ -z ${b:-} ]] || (((l - $1) > 2 || ($1 - l) > 2 || (t - $2) > 2 || ($2 - t) > 2 ||
+        (r - $3) > 2 || ($3 - r) > 2 || (b - $4) > 2 || ($4 - b) > 2)); then
+        A11Y_MISSING="the Tap button's bounds [$l,$t][$r,$b] are not within 2 px of the logged $1,$2,$3,$4"
+        return 1
+    fi
+    if ! grep -qE ' class="android\.widget\.SeekBar"' <<<"$UI_DUMP"; then
+        A11Y_MISSING='no android.widget.SeekBar node'
+        return 1
+    fi
+    if ! grep -qE ' text="WidgetBox smoke"' <<<"$UI_DUMP"; then
+        A11Y_MISSING='no node with text "WidgetBox smoke"'
+        return 1
+    fi
+    A11Y_BUTTON="[$l,$t][$r,$b]"
+}
+# The newest "a11y-button-rect=l,t,r,b", as "l t r b".
+button_rect() {
+    logs | tr -d '\r' | sed -n 's/.*WB_SMOKE a11y-button-rect=\([0-9-]*\),\([0-9-]*\),\([0-9-]*\),\([0-9-]*\)[[:space:]]*$/\1 \2 \3 \4/p' |
+        tail -n 1
+}
+# a11y_check <what>: dumps the screen (uiautomator connects an accessibility client, so the app's
+# accessibility state turns on and its bridge builds the tree; the first dump may come before the
+# snapshot is published, and the next one sees it) until a11y_nodes_ok holds for the newest logged
+# button rectangle, for MARKER_TIMEOUT.
+a11y_check() {
+    local what=$1 rect= end=$((SECONDS + MARKER_TIMEOUT)) tries=0
+    wait_for 'WB_SMOKE a11y-button-rect=' "$MARKER_TIMEOUT"
+    A11Y_MISSING='no dump'
+    while ((SECONDS < end)); do
+        require_alive
+        tries=$((tries + 1))
+        rect=$(button_rect)
+        # shellcheck disable=SC2086
+        if ui_dump && a11y_nodes_ok $rect; then
+            say "$what: Button \"Tap\" at $A11Y_BUTTON (logged ${rect// /,}), a SeekBar and \"WidgetBox smoke\" (dump $tries)"
+            return 0
+        fi
+        sleep 1
+    done
+    say "the last dump: $(dump_summary)"
+    dump_app_log
+    die "$what: $A11Y_MISSING (logged rect ${rect// /,}, $tries dumps)"
+}
 
 # wait_count <regex> <n> <seconds>: waits until the log holds at least n matching lines (for a
 # marker that an earlier step already logged).
@@ -885,6 +975,11 @@ line=$(logs | grep -E 'WB_SMOKE minimap (ok|fail)' | tail -n 1)
 grep -qE 'WB_SMOKE minimap ok pixel=' <<<"$line" || { dump_app_log; die "the minimap probe failed: $line"; }
 # Taps and keys go to the focused window: make sure that is the app.
 wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+# 1e. Accessibility (Layer 4e): a uiautomator dump of the app holds its widgets as the virtual
+#     views of the SDL surface's node provider: the Tap button (android.widget.Button, text "Tap",
+#     its bounds within 2 px of the app's "a11y-button-rect=<l>,<t>,<r>,<b>"), the slider
+#     (android.widget.SeekBar) and the title ("WidgetBox smoke").
+a11y_check "accessibility"
 
 # The display size in pixels (an override, when one is set, comes last).
 size=$(adbx shell wm size | tr -d '\r' | sed -n 's/.*size: *\([0-9]*x[0-9]*\).*/\1/p' | tail -n 1)
@@ -1297,6 +1392,13 @@ same_process "HOME and back after re-creation 2"
 # d. and e.
 recreate 3 bg 320
 recreate 4 fg reset
+# f. Accessibility after re-creation (Layer 4e): the re-created activity's new surface has the
+#    node provider at once, the same three nodes as step 1e (the button within 2 px of its newest
+#    logged rectangle); then once more re-created at density 320, and the density reset.
+a11y_check "accessibility after re-creation 4"
+recreate 5 fg 320
+a11y_check "accessibility after re-creation 5 (density 320)"
+recreate 6 fg reset
 DENSITY_SET=
 say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
 
@@ -1356,27 +1458,6 @@ rm_picked() { adbx shell 'rm -f /sdcard/Download/wb_smoke*.txt /sdcard/Documents
 rm_picked
 adbx shell am force-stop "$PACKAGE"
 adbx logcat -c
-UI_DUMP=
-# ui_dump: the screen's view hierarchy (uiautomator), one <node .../> per line, into UI_DUMP.
-ui_dump() {
-    UI_DUMP=
-    adbx shell uiautomator dump /sdcard/wb_ui.xml >/dev/null 2>&1 || return 1
-    UI_DUMP=$(adbx shell cat /sdcard/wb_ui.xml | tr -d '\r' | grep -o '<node [^>]*>')
-    [[ -n $UI_DUMP ]]
-}
-# node_centre <attribute> <ERE>: "x y" of the first dumped node whose attribute matches the whole
-# ERE, case-insensitively; empty when none does.
-node_centre() {
-    local line
-    line=$(grep -iE -- " $1=\"($2)\"" <<<"$UI_DUMP" | head -n 1)
-    [[ -n $line ]] || return 1
-    sed -n 's/.* bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' <<<"$line" |
-        awk '{ printf "%d %d\n", ($1 + $3) / 2, ($2 + $4) / 2 }'
-}
-# The dumped nodes' texts and resource ids, for a failure.
-dump_summary() {
-    grep -oE ' (text|resource-id|content-desc)="[^"]+"' <<<"$UI_DUMP" | tr '\n' ' ' | cut -c1-3000
-}
 # pick_step <what> <attribute> <ERE>: waits (MARKER_TIMEOUT) until DocumentsUI is up and the
 # node shows, then taps its centre. The SAVE button on the save screen; a document's title in
 # the open screen.
