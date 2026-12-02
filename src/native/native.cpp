@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 
 #include "native_detail.hpp"
@@ -152,6 +153,55 @@ void Shared::postActivityChanged() {
   callWake(wake);
 }
 
+void Shared::postScreenReader(bool active) {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    readerReported_ = active;
+    const bool effective = readerReported_ || readerForced_;
+    if (readerSent_ == effective) return;
+    readerSent_ = effective;
+    pendingReader_ = effective;
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
+void Shared::forceScreenReader(bool on) {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    readerForced_ = on;
+    const bool effective = readerReported_ || readerForced_;
+    if (readerSent_ == effective) return;
+    readerSent_ = effective;
+    pendingReader_ = effective;
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
+void Shared::postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args) {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    pendingActions_.push_back({node.widget, node.part, static_cast<std::uint8_t>(action), std::move(args.text),
+                             args.selectionStart, args.selectionEnd});
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
+void Shared::setAndroidAccess(std::shared_ptr<AndroidAccessOut> out) {
+  std::lock_guard lock(mutex_);
+  androidAccess_ = std::move(out);
+}
+
+std::shared_ptr<AndroidAccessOut> Shared::androidAccess() {
+  std::lock_guard lock(mutex_);
+  return androidAccess_;
+}
+
 Shared::Taken Shared::take() {
   Taken t;
   std::lock_guard lock(mutex_);
@@ -159,6 +209,8 @@ Shared::Taken Shared::take() {
   t.textScale = std::exchange(pendingTextScale_, std::nullopt);
   t.reducedMotion = std::exchange(pendingReducedMotion_, std::nullopt);
   t.activityChanged = std::exchange(pendingActivity_, false);
+  t.screenReader = std::exchange(pendingReader_, std::nullopt);
+  t.accessActions = std::exchange(pendingActions_, {});
   for (auto& [id, slot] : windows_)
     if (std::exchange(slot.pending, false)) t.keyboard.emplace_back(id, slot.last);
   return t;
@@ -170,7 +222,8 @@ void Shared::setWake(std::function<void()> wake) {
     std::lock_guard lock(mutex_);
     wake_ = wake ? std::make_shared<const std::function<void()>>(std::move(wake)) : nullptr;
     woken_ = false;
-    bool pending = pendingTextScale_ || pendingReducedMotion_ || pendingActivity_;
+    bool pending = pendingTextScale_ || pendingReducedMotion_ || pendingActivity_ || pendingReader_ ||
+                   !pendingActions_.empty();
     for (const auto& entry : windows_) pending = pending || entry.second.pending;
     if (pending) due = dueWake();
   }
@@ -220,6 +273,8 @@ Platform::Platform(Context& ctx)
 #if defined(__APPLE__)
   impl_->sources.push_back(detail::makeHapticsSource());
 #endif
+  // Android and iOS only (null elsewhere).
+  if (auto access = detail::makeAccessSource(ctx, shared_)) impl_->sources.push_back(std::move(access));
 }
 
 Platform::~Platform() {
@@ -250,6 +305,11 @@ bool Platform::poll() {
   const bool any = !t.empty();
   if (t.textScale) ctx_.setSystemTextScale(*t.textScale);
   if (t.reducedMotion) ctx_.setSystemReducedMotion(*t.reducedMotion);
+  if (t.screenReader) ctx_.setScreenReaderActive(*t.screenReader);
+  // A node gone since the reader asked (or no tree any more) is not acted on.
+  for (auto& a : t.accessActions)
+    ctx_.requestAccessibilityAction({a.widget, a.part}, static_cast<AccessAction>(a.action),
+                                    AccessArgs{std::move(a.text), a.selectionStart, a.selectionEnd});
   for (const auto& [id, rect] : t.keyboard)
     for (Window* w : ctx_.windows())
       if (w->id() == id) w->setKeyboardRect(rect);
@@ -262,6 +322,18 @@ bool Platform::poll() {
 }
 
 HapticsBackend& Platform::haptics() { return impl_->haptics; }
+
+AccessibilityBridge* Platform::accessibility() {
+  for (auto& s : impl_->sources)
+    if (AccessibilityBridge* b = s->accessibility()) return b;
+  return nullptr;
+}
+
+void detail::PlatformAccess::addSource(Platform& p, std::unique_ptr<Source> source) {
+  p.impl_->sources.push_back(std::move(source));
+}
+
+void detail::forceScreenReaderForTesting(Platform& p, bool on) { PlatformAccess::shared(p).forceScreenReader(on); }
 
 void detail::PlatformAccess::setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink) {
   p.impl_->hapticSink = std::move(sink);

@@ -16,7 +16,10 @@ else()
   set(_wb_native_platform settings_none.cpp)
 endif()
 
-add_library(widgetbox_native STATIC native.cpp haptics.cpp ${_wb_native_platform})
+# access_map.cpp, access_snapshot.cpp and access_source.cpp: the accessibility mappings, the Android
+# snapshot and the accessibility source, pure and compiled everywhere (tested on Linux).
+add_library(widgetbox_native STATIC native.cpp haptics.cpp access_map.cpp access_snapshot.cpp access_source.cpp
+  ${_wb_native_platform})
 add_library(widgetbox::native ALIAS widgetbox_native)
 set_target_properties(widgetbox_native PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME native)
 target_link_libraries(widgetbox_native PUBLIC widgetbox::core)
@@ -37,6 +40,9 @@ elseif(APPLE)
     # The document picker (showDocumentPicker; native.cpp leaves out its declining one).
     target_sources(widgetbox_native PRIVATE picker_ios.mm)
     target_compile_definitions(widgetbox_native PRIVATE WB_NATIVE_IOS_PICKER=1)
+    # The accessibility source (makeAccessSource; makeIosAccessOut ignores the events until
+    # access_ios.mm defines WB_NATIVE_IOS_ACCESS_ELEMENTS).
+    target_compile_definitions(widgetbox_native PRIVATE WB_NATIVE_IOS_ACCESS=1)
   endif()
   set_source_files_properties(settings_apple.mm keyboard_ios.mm haptics_apple.mm picker_ios.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

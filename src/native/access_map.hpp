@@ -1,0 +1,132 @@
+// The pure mappings of the native accessibility bridges (Layer 4e): AccessRole and AccessAction to
+// Android's AccessibilityNodeInfo classes and actions, AccessInfo to iOS accessibility traits, the
+// stable virtual ids Android needs, and the UTF-8 / UTF-16 offset conversions. No OS call; compiled
+// and tested on every platform.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string_view>
+
+#include <widgetbox/accessibility.hpp>
+
+namespace wb::native::detail {
+
+// ---- Android ----
+
+// AccessibilityNodeInfo.ACTION_* (the legacy bit values, which are also the ids of the matching
+// AccessibilityNodeInfo.AccessibilityAction constants).
+namespace android_action {
+inline constexpr std::uint32_t kFocus = 0x1;
+inline constexpr std::uint32_t kClick = 0x10;
+inline constexpr std::uint32_t kLongClick = 0x20;
+inline constexpr std::uint32_t kAccessibilityFocus = 0x40;
+inline constexpr std::uint32_t kClearAccessibilityFocus = 0x80;
+inline constexpr std::uint32_t kScrollForward = 0x1000;
+inline constexpr std::uint32_t kScrollBackward = 0x2000;
+inline constexpr std::uint32_t kSetSelection = 0x20000;
+inline constexpr std::uint32_t kExpand = 0x40000;
+inline constexpr std::uint32_t kCollapse = 0x80000;
+inline constexpr std::uint32_t kDismiss = 0x100000;
+inline constexpr std::uint32_t kSetText = 0x200000;
+}  // namespace android_action
+
+// View.NO_ID and AccessibilityNodeProvider.HOST_VIEW_ID: never a virtual id.
+inline constexpr int kAndroidNoId = -1;
+inline constexpr int kAndroidHostViewId = -1;
+
+// The class name TalkBack reads for a node of role r (AccessibilityNodeInfo.setClassName):
+//   Button android.widget.Button; Checkbox CheckBox; Radio RadioButton; Slider SeekBar;
+//   SpinButton, TextField, TextArea EditText; ProgressBar ProgressBar; ComboBox Spinner;
+//   List, Tree ListView; Grid, Table GridView; Image ImageView; ScrollArea ScrollView;
+//   Text, Status, Alert, Tooltip TextView; TabList TabWidget; Group, Dialog, Window, Toolbar,
+//   Menu, MenuBar, TabPanel android.view.ViewGroup; every other role android.view.View.
+std::string_view androidClassName(AccessRole r);
+
+// The ACTION_* bits of a node's actions:
+//   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;
+//   Decrement and ScrollBackward SCROLL_BACKWARD (a SeekBar's increment is a forward scroll);
+//   Expand EXPAND; Collapse COLLAPSE; Dismiss DISMISS; SetText SET_TEXT; SetSelection
+//   SET_SELECTION. ACCESSIBILITY_FOCUS and CLEAR_ACCESSIBILITY_FOCUS are not included: the
+//   provider (Java) adds and handles them itself.
+std::uint32_t androidActions(const AccessActions& a);
+
+// The AccessAction of an ACTION_* value, nullopt for one without (ACCESSIBILITY_FOCUS, COPY, ...).
+// SCROLL_FORWARD gives ScrollForward and SCROLL_BACKWARD ScrollBackward; the overload below
+// resolves them against the node's own actions.
+std::optional<AccessAction> fromAndroidAction(int action);
+// The same for a node with actions `has`: SCROLL_FORWARD gives Increment when the node has
+// Increment and not ScrollForward (SCROLL_BACKWARD likewise gives Decrement).
+std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& has);
+
+// ---- iOS ----
+
+// The UIAccessibilityTraits of a node, one flag per trait.
+//   - button: Button, Checkbox, Radio, Tab, MenuItem, ComboBox (iOS 15 has no toggle trait).
+//   - adjustable: the node has Increment or Decrement.
+//   - selected: states.selected, or a checkable node's states.checked.
+//   - notEnabled: states.disabled.
+//   - staticText: Text, Status, Alert, Tooltip.
+//   - image: Image. updatesFrequently: ProgressBar. tabBar: TabList. header: ColumnHeader.
+//   - keyboardKey: no AccessRole maps to it in 4e (always false).
+struct IosTraits {
+    bool button = false, adjustable = false, selected = false, notEnabled = false, staticText = false,
+         image = false, updatesFrequently = false, tabBar = false, header = false, keyboardKey = false;
+    bool operator==(const IosTraits&) const = default;
+};
+IosTraits iosTraits(const AccessInfo& info);
+
+// ---- Ids ----
+
+// Android's virtual view ids for one window's nodes: a stable positive int per live node, never 0
+// or -1 (View.NO_ID, HOST_VIEW_ID), and never reused while the node it was given to is live.
+// Ids are handed out in increasing order and wrap at INT_MAX (skipping live ones). One map per
+// window (each window is one host view). Host thread only.
+class AccessIdMap {
+public:
+    // The node's id; assigns one on first use. Marks the node seen in the current pass.
+    int idFor(AccessNodeId id);
+    std::optional<AccessNodeId> nodeFor(int virtualId) const;
+    // The node's id when it has one, without assigning.
+    std::optional<int> find(AccessNodeId id) const;
+    void forget(AccessNodeId id);
+    // A pass (buildSnapshot): beginPass, then idFor for every live node, then endPass forgets
+    // every node idFor did not see since beginPass (the nodes that vanished).
+    void beginPass() { ++pass_; }
+    void endPass();
+    std::size_t size() const { return ids_.size(); }
+    // Tests: the next id to try (wrapping is otherwise 2^31 assignments away).
+    void setNextForTesting(int next) { next_ = next; }
+
+private:
+    struct Entry {
+        int id;
+        std::uint64_t pass;
+    };
+    std::map<AccessNodeId, Entry> ids_;
+    std::map<int, AccessNodeId> nodes_;
+    int next_ = 1;
+    std::uint64_t pass_ = 0;
+};
+
+// ---- Text and ranges ----
+
+// The UTF-16 offset (Java String, NSString index) of a UTF-8 byte offset into `utf8`. A negative
+// offset gives -1 (no selection); one past the end is clamped to the end; one inside a code point
+// counts from that code point's start. A 4-byte sequence is two UTF-16 units; a byte that does not
+// start a valid sequence counts as one unit (it becomes one U+FFFD).
+int utf16Offset(std::string_view utf8, int byteOffset);
+// The inverse: the UTF-8 byte offset of a UTF-16 offset (SetSelection's arguments from Android or
+// iOS). Negative gives -1; past the end the end; inside a surrogate pair the pair's code point's
+// first byte.
+int utf8Offset(std::string_view utf8, int utf16Offset);
+
+// The range with every value finite and within float (Android's RangeInfo takes floats, iOS's
+// values are formatted from it): a min that is NaN or below -FLT_MAX becomes -FLT_MAX (so -inf
+// does), a max that is NaN or above FLT_MAX becomes FLT_MAX (so +inf does), a max below the min
+// becomes the min, `now` is clamped into [min, max] (NaN gives min), and a step that is NaN or
+// not positive becomes 0 (one above FLT_MAX, +inf included, becomes FLT_MAX).
+AccessRange floatSafeRange(AccessRange r);
+
+}  // namespace wb::native::detail

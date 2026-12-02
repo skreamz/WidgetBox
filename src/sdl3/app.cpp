@@ -254,9 +254,13 @@ struct App::Impl {
     // No later iterate() saw it: report rather than drop it silently.
     if (watchError) logError(watchError, watchErrorSource, "");
 #if WB_SDL3_HAS_NATIVE
-    // Before the Context and the windows: it removes its OS registrations. Its haptics first
-    // leave the Context, unless the app replaced them (then they are the app's).
+    // Before the Context and the windows: it removes its OS registrations. Its haptics and its
+    // accessibility bridge first leave the Context, unless the app replaced them (then they are
+    // the app's).
     if (nativePlatform && ctx && ctx->haptics() == &nativePlatform->haptics()) ctx->setHaptics(nullptr);
+    if (nativePlatform && ctx && ctx->accessibilityBridge() &&
+        ctx->accessibilityBridge() == nativePlatform->accessibility())
+      ctx->setAccessibilityBridge(nullptr);
     nativePlatform.reset();
 #ifdef SDL_PLATFORM_ANDROID
     if (androidActivity)
@@ -379,6 +383,10 @@ struct App::Impl {
     // Real haptics, unless the Context already has a backend. An app sets its own after the App
     // exists (setHaptics), which replaces this one.
     if (!ctx->haptics()) ctx->setHaptics(&nativePlatform->haptics());
+    // The screen reader bridge (Android and iOS; null elsewhere), likewise unless the Context
+    // already has one. It is the Platform's, so it outlives an activity re-creation (re-attach).
+    if (!ctx->accessibilityBridge())
+      if (AccessibilityBridge* bridge = nativePlatform->accessibility()) ctx->setAccessibilityBridge(bridge);
     attachNative(mainId, mainSdl);
     nativePlatform->refresh();
     nativePlatform->poll();

@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -202,6 +203,41 @@ TEST_CASE("the App installs native haptics unless the app replaced them") {
     app.context().haptic(HapticFeedback::Light);
     CHECK(mine.performed == std::vector<HapticFeedback>{HapticFeedback::Light});
     // ~App leaves it installed: it is not the App's.
+  }
+}
+
+TEST_CASE("the App installs and clears the bridge") {
+  struct Mine : AccessibilityBridge {
+    int calls = 0;
+    void accessibilityEvents(AccessTree&, std::span<const AccessEvent>) override { ++calls; }
+  };
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    app.iterate(false);
+#if WB_SDL3_HAS_NATIVE && (defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS))
+    // The native Platform's bridge (wb::native::Platform::accessibility()).
+    CHECK(app.context().accessibilityBridge() != nullptr);
+#else
+    // No bridge on this platform: no tree and no work.
+    CHECK(app.context().accessibilityBridge() == nullptr);
+    CHECK(app.context().accessibilityTree() == nullptr);
+#endif
+    // ~App clears its own bridge before the native Platform goes.
+  }
+  {
+    OffscreenDriver offscreen;
+    Mine mine;
+    App app(AppOptions{.headless = true});
+    app.context().setAccessibilityBridge(&mine);
+    app.context().setScreenReaderActive(true);
+    app.iterate(false);
+    app.window().root().invalidatePaint();
+    app.iterate(false);
+    // The app's bridge is kept: the native poll does not replace it.
+    CHECK(app.context().accessibilityBridge() == &mine);
+    CHECK(mine.calls >= 1);
+    app.context().setAccessibilityBridge(nullptr);
   }
 }
 

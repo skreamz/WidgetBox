@@ -1,16 +1,30 @@
 // Internals of widgetbox::native shared by the platform files and the white-box tests.
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <widgetbox/native.hpp>
 
+// Not accessibility.hpp: it brings widget.hpp into the Objective-C++ files that include this one.
+// What needs the accessibility types (AccessOut, makeAccessSource with one) is in access_source.hpp.
+namespace wb {
+struct AccessArgs;
+struct AccessNodeId;
+enum class AccessAction : std::uint8_t;
+}  // namespace wb
+
 namespace wb::native::detail {
+
+class Source;
+class AndroidAccessOut;
 
 // The pending values and the wake, shared between the Platform and the OS callbacks (through a
 // shared_ptr, so a callback that outlives the Platform stores into state nobody polls). Every
@@ -25,13 +39,40 @@ public:
     // Android: the activity was re-created (WidgetBoxActivity); the host re-attaches. Not
     // deduplicated: every re-creation is pending until the next take().
     void postActivityChanged();
+    // The platform's report of whether a screen reader is active (TalkBack or any enabled
+    // accessibility service, VoiceOver, Switch Control). The Context sees the effective state,
+    // the report or the test force (forceScreenReader), and only when it changed.
+    void postScreenReader(bool active);
+    // Tests and smoke apps (detail::forceScreenReaderForTesting): true makes the effective state
+    // active whatever the platform reports; false lifts the force (the report applies again).
+    void forceScreenReader(bool on);
+    // Any thread (Android's UI thread): an action a screen reader asked for, applied by the next
+    // poll() through Context::requestAccessibilityAction in the order posted.
+    void postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args);
+    // Android: the AccessOut whose snapshots the JNI natives read (android.cpp reaches it from
+    // its Block's Shared, on any thread). Set by the Platform's constructor; null elsewhere.
+    void setAndroidAccess(std::shared_ptr<AndroidAccessOut> out);
+    std::shared_ptr<AndroidAccessOut> androidAccess();
 
+    // A posted action, in plain fields (an AccessNodeId, an AccessAction, its AccessArgs).
+    struct AccessActionRequest {
+        std::uint64_t widget = 0;
+        std::uint32_t part = 0;
+        std::uint8_t action = 0;
+        std::string text;
+        int selectionStart = 0, selectionEnd = 0;
+    };
     struct Taken {
         std::optional<float> textScale;
         std::optional<bool> reducedMotion;
         std::vector<std::pair<WindowId, std::optional<Rect>>> keyboard;
         bool activityChanged = false;
-        bool empty() const { return !textScale && !reducedMotion && keyboard.empty() && !activityChanged; }
+        std::optional<bool> screenReader;
+        std::vector<AccessActionRequest> accessActions;
+        bool empty() const {
+            return !textScale && !reducedMotion && keyboard.empty() && !activityChanged && !screenReader &&
+                   accessActions.empty();
+        }
     };
     // Host thread: takes every pending value and re-arms the wake.
     Taken take();
@@ -59,6 +100,11 @@ private:
     std::optional<bool> lastReducedMotion_, pendingReducedMotion_;
     std::map<WindowId, KeyboardSlot> windows_;
     bool pendingActivity_ = false;
+    bool readerReported_ = false, readerForced_ = false;
+    std::optional<bool> readerSent_;     // the effective state last made pending
+    std::optional<bool> pendingReader_;
+    std::vector<AccessActionRequest> pendingActions_;
+    std::shared_ptr<AndroidAccessOut> androidAccess_;
     std::shared_ptr<const std::function<void()>> wake_;
     bool woken_ = false;  // a wake ran since the last take()
 };
@@ -86,6 +132,9 @@ private:
 struct PlatformAccess {
     static Shared& shared(Platform& p) { return *p.shared_; }
     static void setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink);
+    // Adds a source as the Platform's constructor does (an accessibility source with a fake
+    // AccessOut on Linux). Host thread, before the first attach.
+    static void addSource(Platform& p, std::unique_ptr<Source> source);
 };
 struct TextScale {
     float factor;
@@ -118,6 +167,8 @@ public:
     virtual void sync(Context&) {}
     // Performs one haptic request now (poll() calls it for each request it sends).
     virtual void haptic(HapticFeedback) {}
+    // The accessibility bridge this source provides (Platform::accessibility), or null.
+    virtual AccessibilityBridge* accessibility() { return nullptr; }
 };
 
 // settings_win32.cpp, settings_apple.mm, android.cpp (the settings and the keyboard: one Java
@@ -130,6 +181,15 @@ std::unique_ptr<Source> makeHapticsSource();
 // keyboard_ios.mm (iOS only, where WB_NATIVE_IOS_KEYBOARD is defined): the keyboard rectangle of
 // each attached UIKit view. Registers its observers on attach.
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
+
+// access_source.cpp (every platform): the platform's accessibility source, null where it has none
+// (every platform but Android and iOS). Android: an AndroidAccessOut (access_snapshot.hpp), also
+// registered with Shared::setAndroidAccess; iOS: makeIosAccessOut (access_source.hpp).
+std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<Shared> shared);
+
+// Tests and smoke apps: forces the effective screen reader state active (true) or lifts the
+// force (false); applied at the Platform's next poll() (Shared::forceScreenReader).
+void forceScreenReaderForTesting(Platform& p, bool on);
 
 // Test hook (the iOS smoke app): dismisses the document picker showDocumentPicker is showing and
 // answers its `done` as the user's Cancel does (accepted = false, no paths), exactly once. Main
