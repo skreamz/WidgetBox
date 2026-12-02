@@ -7,6 +7,7 @@
 #include <optional>
 #include <utility>
 
+#include "access_tree_builder.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -284,11 +285,8 @@ void ScreenStack::describeAccessibility(AccessInfo& out) const {
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
     if (enabled() && backPops_ && screens_.size() > 1) out.actions.add(AccessAction::Dismiss);
     // Named by its top screen (a screen named with setAccessibleName or label()), else "Screens".
-    if (out.name.empty() && !screens_.empty() && screens_.back().widget) {
-        AccessInfo top;
-        screens_.back().widget->describeAccessibilityInto(top);
-        out.name = std::move(top.name);
-    }
+    if (out.name.empty() && !screens_.empty() && screens_.back().widget)
+        detail::AccessTreeBuilder::nameInto(*screens_.back().widget, out.name);
     if (out.name.empty()) out.name = "Screens";
 }
 

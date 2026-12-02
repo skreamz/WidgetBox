@@ -618,6 +618,8 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
     if (!comp.model) comp.model = std::make_shared<CompletionModel>(*this);
     Popup& popup = w->overlay().add<Popup>();
     popup.setTag("code-completion");
+    // Named here: the anchor's name would describe the whole document on each re-describe.
+    popup.setAccessibleName("Completions");
     popup.setDismissible(true);
     popup.setPassThrough(te);
     auto& list = popup.add<CompletionList>();

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "access_tree_builder.hpp"
 #include "layout_detail.hpp"
 #include "overlay.hpp"
 #include "tree_detail.hpp"
@@ -108,12 +109,9 @@ Popup::Popup() { setVisible(false, Transition::Immediate); }
 void Popup::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     if (isOpen() && dismissible_) out.actions.add(AccessAction::Dismiss);
-    // Unnamed: the anchor's name (a Dropdown's list is named as the Dropdown).
-    if (out.name.empty() && anchor_ && anchor_ != this) {
-        AccessInfo a;
-        anchor_->describeAccessibilityInto(a);
-        out.name = std::move(a.name);
-    }
+    // Unnamed: the anchor's name (a Dropdown's list is named as the Dropdown), without
+    // allocating once warm.
+    if (out.name.empty() && anchor_ && anchor_ != this) detail::AccessTreeBuilder::nameInto(*anchor_, out.name);
 }
 
 // Dismiss is Escape's dismissal of this popup: dismissByKey() (close() by default; a subclass

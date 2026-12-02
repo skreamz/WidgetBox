@@ -164,7 +164,10 @@ protected:
     // Accessibility: Widget's description plus Dismiss while open and dismissible(), which runs
     // dismissByKey(), as Escape does (a non-dismissible popup, such as the tooltip, has none).
     // Unnamed (no label or accessible name), it takes its anchor()'s accessible name: a
-    // Dropdown's list is named as the Dropdown.
+    // Dropdown's list is named as the Dropdown. That name is the anchor's setAccessibleName,
+    // else its label(), else the name of its full description (into a reused scratch, so a
+    // re-describe allocates nothing once warm; name a popup anchored to a large TextEdit
+    // yourself, as the code editor's popups are).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     const Widget* themeSource() const override { return anchor_; }

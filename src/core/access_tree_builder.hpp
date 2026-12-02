@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -32,6 +33,12 @@ public:
     static bool partInRange(const Widget& w, std::uint32_t part);
     // Whether id's owner is alive and id.part is in range now (requestAccessibilityAction).
     static bool partAlive(const AccessTree& t, AccessNodeId id);
+    // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
+    // another (a Popup after its anchor, a ScreenStack after its top screen): its
+    // setAccessibleName override, else its label(), else (only then) the name of a full
+    // description into a reused scratch AccessInfo, so a re-describe allocates nothing once the
+    // scratch has grown. Host thread.
+    static void nameInto(const Widget& w, std::string& out);
 
 private:
     using Slot = AccessTree::Slot;

@@ -157,6 +157,33 @@ namespace detail {
 
 // ---- The builder ----
 
+void AccessTreeBuilder::nameInto(const Widget& w, std::string& out) {
+    if (w.accessOverrides_ && !w.accessOverrides_->name.empty()) {
+        out.assign(w.accessOverrides_->name);
+        return;
+    }
+    if (!w.label().empty()) {
+        out.assign(w.label());
+        return;
+    }
+    // A describe may name itself after another widget in turn: a nested call gets its own.
+    static thread_local AccessInfo scratch;
+    static thread_local bool busy = false;
+    if (busy) {
+        AccessInfo own;
+        w.describeAccessibilityInto(own);
+        out.assign(own.name);
+        return;
+    }
+    struct Busy {
+        bool& flag;
+        ~Busy() { flag = false; }
+    } guard{busy};
+    busy = true;
+    w.describeAccessibilityInto(scratch);
+    out.assign(scratch.name);
+}
+
 bool AccessTreeBuilder::partInRange(const Widget& w, std::uint32_t part) {
     // part is 1-based; the limit is asked now, never cached.
     return part > 0 && part <= static_cast<std::uint32_t>(std::max(0, w.accessibilityPartLimit()));

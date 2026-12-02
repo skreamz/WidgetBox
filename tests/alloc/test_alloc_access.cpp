@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <span>
 #include <string>
+#include <vector>
 
 #include <doctest/doctest.h>
 
@@ -11,6 +12,9 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
+#include "widgetbox/screen_stack.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -161,4 +165,59 @@ TEST_CASE("describing a widget with no overrides allocates nothing") {
     CHECK(after - before == 0);
     CHECK(info.name == "A label long enough to need the heap for its characters");
     CHECK(info.description == "A tooltip long enough to need the heap for its characters");
+}
+
+// A popup named after its anchor (a Dropdown's open list) and a ScreenStack named after its top
+// screen: their names are derived again on every re-describe (every repaint), and the derivation
+// reuses the name's capacity: no allocation once warm.
+TEST_CASE("derived accessibility names allocate nothing on a repaint") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Derived names", .size{800, 600}});
+    auto& col = win.root().add<wb::Column>();
+    auto& choice = col.add<wb::Dropdown>(std::vector<std::string>{"First choice", "Second choice"});
+    choice.setAccessibleName("A dropdown name longer than twenty characters");
+    auto& stack = col.add<wb::ScreenStack>();
+    stack.layout().preferred = wb::Size{200, 100};
+    stack.push<wb::Column>().setLabel("A top screen named by a label longer than twenty");
+    stack.push<wb::Column>().setLabel("Another top screen named by a long label too");
+    // A popup anchored to a TextEdit, unnamed: named after the editor's label, never by
+    // describing (copying) the document.
+    auto& edit = col.add<wb::TextEdit>(std::string(4000, 'x'));
+    edit.setLabel("An editor with a long accessible label");
+    auto& pop = win.overlay().add<wb::Popup>();
+    pop.add<wb::Label>("Inside");
+    // And one anchored to an unlabelled editor: the fallback describes it into a reused scratch.
+    auto& bare = col.add<wb::TextEdit>(std::string(4000, 'y'));
+    auto& barePop = win.overlay().add<wb::Popup>();
+    barePop.add<wb::Label>("Inside too");
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    auto frame = [&] {
+        ctx.requestRedraw();
+        ctx.update(1.0 / 60);
+        ctx.render();
+    };
+    frame();
+    choice.open();
+    pop.open(edit);
+    barePop.open(bare);
+    for (int i = 0; i < 30; ++i) frame();
+    REQUIRE(choice.isOpen());
+    REQUIRE(pop.isOpen());
+    REQUIRE(barePop.isOpen());
+    wb::Popup* list = nullptr;
+    for (const auto& c : win.overlay().children())
+        if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->anchor() == &choice) list = p;
+    REQUIRE(list != nullptr);
+    wb::AccessTree& tree = *ctx.accessibilityTree();
+    const wb::AccessNode* listNode = tree.node({list->serial(), 0});
+    REQUIRE(listNode != nullptr);
+    CHECK(listNode->info.name == "A dropdown name longer than twenty characters");
+    CHECK(tree.node({stack.serial(), 0})->info.name == "Another top screen named by a long label too");
+    CHECK(tree.node({pop.serial(), 0})->info.name == "An editor with a long accessible label");
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 60; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
 }

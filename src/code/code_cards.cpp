@@ -570,6 +570,7 @@ bool CodeEditor::Impl::ensureHoverCard() {
     card.setTag("code-hover");
     card.setDismissible(false);
     card.setAccessibleRole(AccessRole::Tooltip);  // read with its Labels; not a dialog
+    card.setAccessibleName("Hover");              // not the anchor's: that describes the document
     card.layout().maxSize = Size{kCardMaxWidth, kCardMaxHeight};
     // Taller content scrolls inside the capped card (the wheel over it, or its scrollbar).
     auto& area = card.add<ScrollArea>();
@@ -773,6 +774,7 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
     if (sig.popup) return true;
     Popup& popup = w->overlay().add<Popup>();
     popup.setTag("code-signature");
+    popup.setAccessibleName("Signature");  // not the anchor's: that describes the document
     popup.setDismissible(false);
     popup.setAccessibleRole(AccessRole::Tooltip);
     auto& row = popup.add<FlowRow>();
