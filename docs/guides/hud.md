@@ -187,6 +187,26 @@ if (hit) cross.hitMarker();                          // an X for 0.25 s
 
 The game example drives it from the HUD's per-frame sync: spread from ground speed and each shot, the marker on every damage event (`examples/game_ui/core/screens/hud_screen.cpp:99-101` and `:250-269`).
 
+## 6b. Screen readers (Layer 4e)
+
+A HUD is mostly decoration to a screen reader; what matters is spoken. The [accessibility guide](accessibility.md) has the model; for a HUD:
+
+- **Decoration is hidden.** `Crosshair` and `TransientLayer` call `setAccessibilityHidden(true)` in their constructors, so the crosshair and every damage number are absent from the tree (call `setAccessibilityHidden(false)` to bring one back). Hide your own decorative widgets the same way: `vignette.setAccessibilityHidden(true)` removes the widget and its subtree.
+- **What changes is announced, not shown.** A damage number is paint; when an event matters to the player, call `ctx.announce("Enemy down")` (or `ctx.announce(text, wb::AccessLive::Assertive)`). It costs nothing while no screen reader is on.
+- **What remains speaks itself.** A `ValueBar` is a `ProgressBar` with its range (its value changes reach the reader at most every 0.5 s), a `Counter` speaks its displayed text, the `Minimap` ("Map") and the `Compass` speak the heading, a `ButtonPrompt` its prompt. Name the bars with `setLabel` or `setAccessibleName` ("Health").
+- **Anchored widgets** keep their place: a `WorldAnchorLayer`'s children are nodes at their projected rects.
+- **World screens.** A world screen's tree hangs under an OS window's root as a `Group` named by its title. Give it the uv-to-window projection the host already uses for ray input, so touch exploration finds its controls:
+
+```cpp
+terminal.setAccessibilityProjection(app.window().id(), [&](wb::Rect ui) -> std::optional<wb::Rect> {
+    return projectScreenRect(ui);  // the screen's corners through the camera, in window layout units
+});
+```
+
+`nullopt` keeps the node, navigable by swipe, with an empty rect. Without a projection the screen is still reachable by swipe, under the first OS window, with empty rects. The projection must not throw or change widgets (an exception is deferred to the next `update()`); after a camera-only move call `terminal.content().notifyAccessibilityChanged()` so the rects are projected again. See the [accessibility guide](accessibility.md), section 7.
+
+The reference HUD allocates nothing per frame with a reader active, and the reader adds roughly 3 to 8 us per frame to the bench ([accessibility guide](accessibility.md), section 8).
+
 ## 7. Performance
 
 The budget is the spec's reference HUD (1280 x 720): 2 `ValueBar`s and a `Counter`, a circle minimap with 12 markers (4 moving each frame), a compass with 6 markers, a `WorldAnchorLayer` with 20 anchors (14 name plates, 4 of them edge indicators, 6 small bars), a transient layer spawning 2 numbers a frame (about 100 live), and touch controls, under an orbiting camera. The budget is **1 ms per frame** for the host's work plus update, prepare and render on the CPU.

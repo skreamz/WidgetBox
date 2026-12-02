@@ -238,3 +238,25 @@ ctx.setHaptics(nullptr);
 `haptics()` lives as long as the `Platform`, so detach it first. It records at most one request per kind and sends them from `poll()`, so a host that never polls feels nothing. Requests made while the Context is suspended or before a window is attached are dropped. Any other `HapticsBackend` works the same way.
 
 **File pickers on phones.** An embedded host gets the WidgetBox dialog on Android and iOS, not the system picker. `sdl3::FileSystem::showSystemPicker` posts its answer to a Context through a link that only `wb::App` wires (it is internal), so a `FileSystem` the host makes declines every request and `openFileDialog` draws the WidgetBox dialog, as on the desktop. A public way to bind a `FileSystem` to a Context is a follow-up. See the [mobile guide](mobile.md), section 19.
+
+## 12. Screen readers (Layer 4e)
+
+`wb::App` installs the native module's accessibility bridge itself. An embedded host does it after attaching its window to the native module (the same `wb::native::Platform` as for haptics, section 11), and clears it before destroying that `Platform`:
+
+```cpp
+wb::native::Platform native(ctx);
+native.setWake(platform.wakeHook());
+native.attach(main, nativeWindow);                  // a wb::native::NativeWindow for the host's window
+ctx.setAccessibilityBridge(native.accessibility()); // after attach; null where there is none (desktop)
+// ... each frame, after the events and before ctx.update(dt):
+native.poll();                                      // the reader's state and the actions it asks for
+// teardown, before destroying `native`:
+ctx.setAccessibilityBridge(nullptr);
+```
+
+- `native::Platform::accessibility()` is the bridge on Android and iOS, and null elsewhere in 4e (desktop screen readers are Layer 4f), so the same code runs everywhere.
+- The Context builds its accessibility tree only while a bridge is set and a screen reader is active, which the native module learns from the OS and applies in `poll()`. A host that never polls never builds a tree, and with no tree the cost is one null check per update.
+- The bridge lives as long as the `Platform`: clear it from the Context first, as with `setHaptics(nullptr)`.
+- A world screen is reachable through its host window; give it `WorldScreen::setAccessibilityProjection` so its rects are right ([HUD guide](hud.md), section 6b).
+
+The model, custom widgets and the platform mappings are in the [accessibility guide](accessibility.md).

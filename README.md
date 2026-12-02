@@ -732,6 +732,10 @@ See [WidgetBox on phones, sections 5, 7, 16 and 17](docs/guides/mobile.md#16-sys
 
 See [WidgetBox on phones, sections 3, 18 and 19](docs/guides/mobile.md#18-haptics-idle-pacing-and-memory-layer-4d).
 
+## Layer 4e: screen readers
+
+Every widget describes itself to TalkBack (Android) and VoiceOver (iOS), which `wb::App` wires through the native module at no cost while no screen reader is on; custom widgets override `describeAccessibility`, and `WIDGETBOX_APP_A11Y_CHECK=1` lists nameless controls. See [Accessibility](docs/guides/accessibility.md).
+
 ## SDL3 backend
 
 `widgetbox::sdl3` has an SDL_GPU renderer and an SDL3 platform. The renderer targets Vulkan, Metal and Direct3D 12; so far only Vulkan has been run. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
