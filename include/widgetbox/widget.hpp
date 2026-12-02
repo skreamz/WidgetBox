@@ -933,7 +933,15 @@ protected:
     // reset; accessibilityPartRect is the part's box in this widget's own frame (the frame of
     // bounds()); performAccessibilityPartAction runs an action on part `index`, as
     // performAccessibilityAction does for the widget.
+    // The index contract: the part virtuals are only ever called with
+    // 0 <= index < accessibilityPartLimit(), checked when the call is made (an id the platform
+    // kept after the parts shrank is rejected, and an action on a part gone since it was
+    // requested is a no-op). The parts in the tree are the first accessibilityPartCount() (at
+    // most the limit); AccessTree::node describes any other index below the limit on demand.
+    // The default limit is the count; a virtualised view returns its realised rows as the count
+    // and its full row count as the limit, so off-screen rows can be described on demand.
     virtual int accessibilityPartCount() const { return 0; }
+    virtual int accessibilityPartLimit() const { return accessibilityPartCount(); }
     virtual void describeAccessibilityPart(int /*index*/, AccessInfo& /*out*/) const {}
     virtual Rect accessibilityPartRect(int /*index*/) const { return {}; }
     virtual bool performAccessibilityPartAction(int /*index*/, AccessAction /*action*/,

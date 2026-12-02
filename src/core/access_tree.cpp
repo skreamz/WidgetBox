@@ -153,6 +153,11 @@ namespace detail {
 
 // ---- The builder ----
 
+bool AccessTreeBuilder::partInRange(const Widget& w, std::uint32_t part) {
+    // part is 1-based; the limit is asked now, never cached.
+    return part > 0 && part <= static_cast<std::uint32_t>(std::max(0, w.accessibilityPartLimit()));
+}
+
 void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     // Field by field, so the strings keep their capacity (as describeAccessibilityInto does).
     out.role = AccessRole::Generic;
@@ -197,7 +202,7 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
     WindowTree& wt = k.wt;
     const std::uint32_t me = newSlot(wt);
     x.describeAccessibilityInto(wt.slots[me].node.info);
-    const int parts = std::max(0, x.accessibilityPartCount());
+    const int parts = std::clamp(x.accessibilityPartCount(), 0, std::max(0, x.accessibilityPartLimit()));
     const bool hidesChildren = x.accessibilityHidesChildren();
     {
         const AccessInfo& info = wt.slots[me].node.info;
@@ -390,19 +395,22 @@ void AccessTreeBuilder::describeOnce(AccessTree& t, Window& w) {
     build(wt, w);
 }
 
+bool AccessTreeBuilder::partAlive(const AccessTree& t, AccessNodeId id) {
+    const Slot* owner = t.find({id.widget, 0});
+    return owner && owner->widget && partInRange(*owner->widget, id.part);
+}
+
 const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id) {
     const Slot* owner = t.find({id.widget, 0});
     if (!owner || !owner->widget || id.part == 0) return nullptr;
     Widget& w = *owner->widget;
-    // Any index: a virtualised view's parts are its realised rows, and it describes the others
-    // here (Task 6). A part described as nothing (the reset description) does not exist.
+    // Any index below the limit (a virtualised view's off-screen rows): see Widget's part contract.
+    if (!partInRange(w, id.part)) return nullptr;
     const int i = static_cast<int>(id.part - 1);
-    if (i < 0) return nullptr;
     if (t.onDemandCount_ == t.onDemand_.size()) t.onDemand_.push_back(std::make_unique<AccessNode>());
     AccessNode& n = *t.onDemand_[t.onDemandCount_];
     resetInfo(n.info);
     w.describeAccessibilityPart(i, n.info);
-    if (n.info == AccessInfo{}) return nullptr;
     ++t.onDemandCount_;
     n.id = id;
     n.parent = owner->node.id;
@@ -432,8 +440,8 @@ void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction acti
         (void)w.performAccessibilityAction(action, args);
         return;
     }
-    const int i = static_cast<int>(id.part - 1);
-    if (i >= 0) (void)w.performAccessibilityPartAction(i, action, args);  // the widget checks i
+    // The part may have gone since the request (the parts shrank): a no-op then.
+    if (partInRange(w, id.part)) (void)w.performAccessibilityPartAction(static_cast<int>(id.part - 1), action, args);
 }
 
 void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
@@ -589,6 +597,7 @@ bool Context::requestAccessibilityAction(AccessNodeId id, AccessAction action, A
     if (!accessTree_) return false;
     const AccessNode* n = accessTree_->lookup(id);
     if (!n || !n->info.actions.has(action)) return false;
+    if (id.part > 0 && !detail::AccessTreeBuilder::partAlive(*accessTree_, id)) return false;
     post([this, id, action, a = std::move(args)] {
         detail::AccessTreeBuilder::runAction(*this, id, action, a);
     });

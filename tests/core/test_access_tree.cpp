@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "recording_access_bridge.hpp"
 #include "test_support.hpp"
@@ -60,8 +62,8 @@ protected:
         out.name = "Rows";
     }
     int accessibilityPartCount() const override { return 2; }
+    int accessibilityPartLimit() const override { return 100; }
     void describeAccessibilityPart(int index, wb::AccessInfo& out) const override {
-        if (index < 0 || index >= 100) return;
         if (index == 50) ++describedFifty;
         out.role = wb::AccessRole::ListItem;
         out.name = "Row " + std::to_string(index);
@@ -75,6 +77,67 @@ protected:
         return true;
     }
     bool accessibilityHidesChildren() const override { return true; }
+};
+
+// A tab bar whose parts index a vector with at(): a call past the end throws, so any call with an
+// index outside the part contract fails the test.
+struct TabsProbe : wb::Widget {
+    std::vector<std::string> tabs{"One", "Two", "Three"};
+    std::vector<int> activated;
+    bool blankLast = false;  // the last tab describes nothing at all
+    void shrink() {
+        tabs.pop_back();
+        invalidatePaint();
+    }
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::TabList;
+        out.name = "Tabs";
+    }
+    int accessibilityPartCount() const override { return static_cast<int>(tabs.size()); }
+    void describeAccessibilityPart(int index, wb::AccessInfo& out) const override {
+        const std::string& name = tabs.at(static_cast<std::size_t>(index));
+        if (blankLast && static_cast<std::size_t>(index) + 1 == tabs.size()) return;
+        out.role = wb::AccessRole::Tab;
+        out.name = name;
+        out.actions.add(wb::AccessAction::Activate);
+    }
+    wb::Rect accessibilityPartRect(int index) const override {
+        (void)tabs.at(static_cast<std::size_t>(index));
+        return {bounds().x + 20.f * static_cast<float>(index), bounds().y, 20, 10};
+    }
+    bool performAccessibilityPartAction(int index, wb::AccessAction, const wb::AccessArgs&) override {
+        (void)tabs.at(static_cast<std::size_t>(index));
+        activated.push_back(index);
+        return true;
+    }
+};
+
+// A virtualised view: 2 realised rows (the count), 10 rows in all (the limit). Row 5 describes
+// nothing, and is still a row.
+struct VirtualProbe : wb::Widget {
+    int activatedRow = -1;
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::List;
+        out.name = "Virtual";
+    }
+    int accessibilityPartCount() const override { return 2; }
+    int accessibilityPartLimit() const override { return 10; }
+    void describeAccessibilityPart(int index, wb::AccessInfo& out) const override {
+        REQUIRE(index >= 0);
+        REQUIRE(index < 10);
+        if (index == 5) return;
+        out.role = wb::AccessRole::ListItem;
+        out.name = "Row " + std::to_string(index);
+        out.actions.add(wb::AccessAction::Activate);
+    }
+    bool performAccessibilityPartAction(int index, wb::AccessAction, const wb::AccessArgs&) override {
+        REQUIRE(index >= 0);
+        REQUIRE(index < 10);
+        activatedRow = index;
+        return true;
+    }
 };
 
 struct Fixture {
@@ -635,7 +698,7 @@ TEST_CASE("node describes an on-demand part and keeps it until the next flush") 
     CHECK(v.describedFifty == 1);
     CHECK(f.tree().node({v.serial(), 51}) == fifty);  // kept
     CHECK(v.describedFifty == 1);
-    CHECK(f.tree().node({v.serial(), 201}) == nullptr);  // the view describes nothing there
+    CHECK(f.tree().node({v.serial(), 201}) == nullptr);  // past the view's part limit
     // An action on it is accepted and reaches the part.
     REQUIRE(f.ctx.requestAccessibilityAction({v.serial(), 51}, wb::AccessAction::Activate));
     f.frame();
@@ -665,4 +728,64 @@ TEST_CASE("dumpAccessibilityTree works with no bridge") {
           "Window \"Main\"\n"
           "  Button \"OK\" [focusable]\n"
           "  Slider \"Volume\" value=\"7\"\n");
+}
+
+TEST_CASE("node rejects a part index at or past the limit") {
+    Fixture f;
+    auto& tabs = place(f.canvas, {0, 0, 60, 10}, f.canvas.add<TabsProbe>());
+    tabs.blankLast = true;
+    f.settleActive();
+    const wb::AccessNode* view = f.tree().node(idOf(tabs));
+    REQUIRE(view != nullptr);
+    CHECK(view->children.size() == 3);
+    CHECK(f.tree().node({tabs.serial(), 1})->info.name == "One");
+    // A real part whose description is all default is still a part.
+    const wb::AccessNode* blank = f.tree().node({tabs.serial(), 3});
+    REQUIRE(blank != nullptr);
+    CHECK(blank->info.role == wb::AccessRole::Generic);
+    // Past the limit: no node, no call (at() would throw).
+    CHECK(f.tree().node({tabs.serial(), 4}) == nullptr);
+    CHECK(f.tree().node({tabs.serial(), 1000}) == nullptr);
+    CHECK_FALSE(f.ctx.requestAccessibilityAction({tabs.serial(), 4}, wb::AccessAction::Activate));
+    // After the parts shrank, the stale id is refused even before the next flush.
+    tabs.shrink();
+    CHECK_FALSE(f.ctx.requestAccessibilityAction({tabs.serial(), 3}, wb::AccessAction::Activate));
+    f.frame();
+    CHECK(f.tree().node({tabs.serial(), 3}) == nullptr);
+    CHECK(f.tree().node(idOf(tabs))->children.size() == 2);
+    CHECK(tabs.activated.empty());
+}
+
+TEST_CASE("an action on a part removed before the update is a no-op") {
+    Fixture f;
+    auto& tabs = place(f.canvas, {0, 0, 60, 10}, f.canvas.add<TabsProbe>());
+    f.settleActive();
+    REQUIRE(f.ctx.requestAccessibilityAction({tabs.serial(), 3}, wb::AccessAction::Activate));
+    REQUIRE(f.ctx.requestAccessibilityAction({tabs.serial(), 2}, wb::AccessAction::Activate));
+    tabs.shrink();  // part 3 (index 2) is gone by the time the actions run
+    f.frame();
+    REQUIRE(tabs.activated.size() == 1);
+    CHECK(tabs.activated[0] == 1);
+}
+
+TEST_CASE("a view raising its part limit exposes off-screen parts on demand") {
+    Fixture f;
+    auto& v = place(f.canvas, {0, 0, 100, 100}, f.canvas.add<VirtualProbe>());
+    f.settleActive();
+    const wb::AccessNode* view = f.tree().node(idOf(v));
+    REQUIRE(view != nullptr);
+    CHECK(view->children.size() == 2);  // only the realised rows are in the tree
+    const wb::AccessNode* row7 = f.tree().node({v.serial(), 8});
+    REQUIRE(row7 != nullptr);
+    CHECK(row7->info.name == "Row 7");
+    CHECK(row7->parent == idOf(v));
+    // Row 5 describes nothing and is still a row; row 10 is past the limit.
+    const wb::AccessNode* row5 = f.tree().node({v.serial(), 6});
+    REQUIRE(row5 != nullptr);
+    CHECK(row5->info.name.empty());
+    CHECK(f.tree().node({v.serial(), 11}) == nullptr);
+    REQUIRE(f.ctx.requestAccessibilityAction({v.serial(), 8}, wb::AccessAction::Activate));
+    CHECK_FALSE(f.ctx.requestAccessibilityAction({v.serial(), 11}, wb::AccessAction::Activate));
+    f.frame();
+    CHECK(v.activatedRow == 7);
 }

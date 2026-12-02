@@ -25,9 +25,13 @@ public:
     static void widgetGone(AccessTree& t, const Widget& w);
     // Describes window w into t, with no comparison and no events (dumpAccessibilityTree).
     static void describeOnce(AccessTree& t, Window& w);
-    // AccessTree::node: describes part `part` (1-based) of the owner slot's widget into a node
-    // kept until the next flush, or null when the widget is gone or has no such part.
+    // AccessTree::node: describes part id.part (1-based) of the owner slot's widget into a node
+    // kept until the next flush, or null when the widget is gone or the part is past its limit.
     static const AccessNode* describePart(AccessTree& t, AccessNodeId id);
+    // Whether part `part` (1-based) is below w's accessibilityPartLimit() now.
+    static bool partInRange(const Widget& w, std::uint32_t part);
+    // Whether id's owner is alive and id.part is in range now (requestAccessibilityAction).
+    static bool partAlive(const AccessTree& t, AccessNodeId id);
 
 private:
     using Slot = AccessTree::Slot;
