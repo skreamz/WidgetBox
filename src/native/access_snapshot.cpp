@@ -225,13 +225,21 @@ void AndroidAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::
         for (auto& [w, snap] : built) published_[w] = std::move(snap);
     }
     if (!notify_ || events.empty()) return;
-    const auto virtualId = [this](WindowId w, AccessNodeId node) {
+    // Under mutex_ (published_). A window's root is no virtual view (the host view stands for
+    // it), so an event naming a root names the host: -1.
+    const auto rootOf = [this](WindowId w) {
+        const auto it = published_.find(w);
+        return it != published_.end() && it->second && !it->second->nodes.empty() ? it->second->nodes.front().id
+                                                                                 : kAndroidHostViewId;
+    };
+    const auto virtualId = [this, &rootOf](WindowId w, AccessNodeId node) {
         if (node == AccessNodeId{}) return kAndroidHostViewId;
         if (const auto it = ids_.find(w); it != ids_.end())
-            if (const std::optional<int> v = it->second.find(node)) return *v;
+            if (const std::optional<int> v = it->second.find(node)) return *v == rootOf(w) ? kAndroidHostViewId : *v;
         // A world screen's node hangs under its host window's tree.
         for (const auto& entry : ids_)
-            if (const std::optional<int> v = entry.second.find(node)) return *v;
+            if (const std::optional<int> v = entry.second.find(node))
+                return *v == rootOf(entry.first) ? kAndroidHostViewId : *v;
         return kAndroidHostViewId;
     };
     {

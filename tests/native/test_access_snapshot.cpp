@@ -2,6 +2,7 @@
 // reader state and actions the Platform applies at poll.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cfloat>
 #include <cmath>
@@ -266,7 +267,7 @@ TEST_CASE("the Android out queues events with virtual ids and notifies") {
     const auto s = r.snap();
     CHECK(events[0].kind == AccessEvent::Kind::TreeChanged);
     CHECK(events[0].window == r.win.id());
-    CHECK(events[0].id == s->nodes[0].id);
+    CHECK(events[0].id == nd::kAndroidHostViewId);  // the new window's root: the host view
     CHECK(r.out->takeEvents().empty());
 
     b.focus();
@@ -645,4 +646,56 @@ TEST_CASE("the JNI reads of a snapshot: the host stands for the root") {
     const nd::AccessSnapshot empty;
     CHECK(nd::androidChildren(empty, nd::kAndroidHostViewId) == std::vector<int>{});
     CHECK(nd::androidHit(empty, 0, 0) == nd::kAndroidHostViewId);
+}
+
+TEST_CASE("events naming a window root name the host view") {
+    Rig r;
+    auto& b = at(r.canvas.add<Button>("OK"), 0, 0);
+    r.out->setNotify([] {});
+    r.activate();
+    r.frame();
+    // A new window: TreeChanged of its root, which is no virtual view.
+    auto events = r.out->takeEvents();
+    const auto s = r.snap();
+    bool rootTree = false;
+    for (const auto& e : events) {
+        CAPTURE(static_cast<int>(e.kind));
+        CHECK(e.id != s->nodes[0].id);
+        if (e.kind == AccessEvent::Kind::TreeChanged && e.id == nd::kAndroidHostViewId) rootTree = true;
+    }
+    CHECK(rootTree);
+
+    // A change of the root's children: a new button joins the root (the Canvas is no node).
+    auto& added = at(r.canvas.add<Button>("New"), 0, 40);
+    r.frame();
+    events = r.out->takeEvents();
+    const auto s2 = r.snap();
+    REQUIRE(s2->nodes[0].id == s->nodes[0].id);
+    CHECK(std::find(s2->nodes[0].children.begin(), s2->nodes[0].children.end(), nodeOf(*s2, idOf(added)).id) !=
+          s2->nodes[0].children.end());
+    REQUIRE_FALSE(events.empty());
+    rootTree = false;
+    for (const auto& e : events) {
+        CHECK(e.id != s2->nodes[0].id);
+        if (e.kind == AccessEvent::Kind::TreeChanged && e.id == nd::kAndroidHostViewId) rootTree = true;
+    }
+    CHECK(rootTree);
+
+    // A node that is not a root keeps its own id.
+    b.setText("Renamed");
+    r.frame();
+    events = r.out->takeEvents();
+    bool own = false;
+    for (const auto& e : events) {
+        CHECK(e.id != s2->nodes[0].id);
+        own = own || e.id == nodeOf(*r.snap(), idOf(b)).id;
+    }
+    CHECK(own);
+
+    // An announcement only (no rebuild) still maps against the published snapshot.
+    r.ctx.announce("Hi");
+    r.frame();
+    events = r.out->takeEvents();
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].id == nd::kAndroidHostViewId);
 }

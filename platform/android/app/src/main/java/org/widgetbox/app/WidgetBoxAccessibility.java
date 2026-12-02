@@ -308,7 +308,11 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
      * One flush's events (WidgetBoxNative.a11yEvents, on the UI thread), in order: Tree and Node
      * changes are TYPE_WINDOW_CONTENT_CHANGED of the subtree, a Value change of the text; a focus
      * change TYPE_VIEW_FOCUSED; an announcement announceForAccessibility; a screen change
-     * TYPE_WINDOW_STATE_CHANGED. A virtual id of -1 is the host view.
+     * TYPE_WINDOW_STATE_CHANGED. A virtual id of -1 is the host view, which stands for the window's
+     * root (the native side names the root -1): a Tree, Node or Value change of it is the host's
+     * content change; a focus change to it (or to none) is dropped, since the host view's own input
+     * focus is the SDL surface's and a service reads the input focus through findFocus; a screen
+     * change is always the host's; an announcement names no node.
      */
     @SuppressWarnings("deprecation")
     void onEvents(int[] kinds, int[] ids, String[] texts) {

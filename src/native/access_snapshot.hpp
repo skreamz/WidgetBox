@@ -70,9 +70,11 @@ std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w
 std::array<int, 4> pixelRect(Rect r, float scale);
 
 // An event of the Android flush, with its node resolved to a virtual id.
-//   - id: the node's virtual id; -1 (HOST_VIEW_ID) for the window itself, which is what a
-//     TreeChanged of node {} (the window's root went), a FocusChanged to none, and an
-//     Announcement or ScreenChanged without a node in the snapshot give.
+//   - id: the node's virtual id; -1 (HOST_VIEW_ID) for the window itself, which is what an event
+//     naming a window's root gives (the host view stands for the root, which is no virtual view:
+//     a new window's TreeChanged, a change of the root's children, a focus or screen change on
+//     it), as do a TreeChanged of node {} (the window's root went), a FocusChanged to none, and an
+//     Announcement or ScreenChanged without a node in the snapshot.
 //   - text: the Announcement's text (copied); live its politeness.
 struct AndroidAccessEvent {
     AccessEvent::Kind kind = AccessEvent::Kind::TreeChanged;
