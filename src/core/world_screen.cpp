@@ -3,7 +3,9 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "widgetbox/context.hpp"
@@ -49,6 +51,7 @@ WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx), alive_(s
     id_ = window_->id();
     // A surface in the world, not a display: no safe insets, overscan or safeMargin.
     window_->worldSurface_ = true;
+    window_->worldScreen_ = this;
     window_->setRespectSafeArea(false);
     try {
         root_ = &window_->root().add<detail::WorldScreenRoot>(this);
@@ -68,6 +71,7 @@ WorldScreen::WorldScreen(Context& ctx, WorldScreenDesc d) : ctx_(&ctx), alive_(s
             if (focusHeld_ && w != window_) noteLeft();
         });
     } catch (...) {
+        window_->worldScreen_ = nullptr;
         ctx.destroyWindow(*window_);
         throw;
     }
@@ -87,6 +91,8 @@ WorldScreen::~WorldScreen() {
     if (!window_) return;
     if (root_) root_->screen_ = nullptr;
     window_->unfocusedKeyTarget_ = nullptr;
+    window_->worldScreen_ = nullptr;
+    window_->accessibilityChanged_ = true;  // its tree goes with the projection
     // Inside a dispatch scope a throwing redirect slot's error is stored (redirectInput), and the
     // window's destruction is deferred to the scope's end, whose flush stores any error (from a
     // destroyed handler, or one already stored): both reach the next update() instead of
@@ -225,6 +231,13 @@ void WorldScreen::noteLeft() {
     const std::weak_ptr<bool> alive = alive_;
     if (window_) window_->clearFocus();  // blurred handlers may destroy this screen
     if (!alive.expired()) left.emit();
+}
+
+void WorldScreen::setAccessibilityProjection(WindowId host, std::function<std::optional<Rect>(Rect uiRect)> project) {
+    accessHost_ = host;
+    accessProject_ = std::move(project);
+    // Placed again at the next accessibility flush (the old host and the new one both notice).
+    if (window_) window_->accessibilityChanged_ = true;
 }
 
 bool WorldScreen::hasFocus() const { return window_ && ctx_->inputRedirect() == window_; }

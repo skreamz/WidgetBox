@@ -40,6 +40,7 @@ namespace wb {
 class Context;
 class Popup;
 class ScrollArea;
+class WorldScreen;
 namespace detail {
 struct DragEndHook;
 struct PlatformChangeHook;
@@ -739,6 +740,9 @@ private:
     // safeRect() and contentRect() are {0, 0, layoutSize()} whatever the safe insets and the
     // scale preset's overscan and safeMargin.
     bool worldSurface_ = false;
+    // The WorldScreen that owns this window (set by WorldScreen, cleared when it goes): the
+    // accessibility tree reads its projection.
+    WorldScreen* worldScreen_ = nullptr;
     // A WorldScreen's content root: while the window holds the input redirect and nothing in it
     // is focused, key and gamepad events are dispatched here (after a modal), so back still
     // reaches the screen. Set and cleared by WorldScreen.

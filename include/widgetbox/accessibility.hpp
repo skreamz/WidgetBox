@@ -138,10 +138,11 @@ namespace detail {
 class AccessTreeBuilder;
 }
 
-// The accessibility tree (Context::accessibilityTree): one root per shown window (role Window,
-// named by the window title), built from the widgets' descriptions while a bridge is installed
-// and a screen reader is active. Host thread only. Node pointers stay valid until the next flush
-// (the end of the next Context::update), or until the tree is freed.
+// The accessibility tree (Context::accessibilityTree): one root per shown OS window (role Window,
+// named by the window title; a Preview window has none), built from the widgets' descriptions
+// while a bridge is installed and a screen reader is active. Host thread only. Node pointers
+// stay valid until the next flush (the end of the next Context::update), or until the tree is
+// freed.
 // The rules the tree follows:
 // - A widget is left out, with its subtree, when it is hidden or not drawn, awaits removal, is
 //   accessibilityHidden(), or lies outside its window's modal region while a modal is up (the
@@ -149,6 +150,9 @@ class AccessTreeBuilder;
 // - A widget whose description is Generic, with no name, no actions and no parts, is not a node:
 //   its children join its parent (one with no children, a Spacer, leaves nothing).
 // - The overlay's children (popups, menus, toasts, dialogs) follow the root's, in z-order.
+// - A WorldScreen's window has no root of its own: its tree hangs under an OS window's root, as
+//   a Group named by its title, before that window's own children, its node rects projected
+//   (WorldScreen::setAccessibilityProjection). With no OS window it keeps a root of its own.
 // - A widget's accessibility parts are its first children (part i + 1 for part i): the parts
 //   [accessibilityFirstPart(), + accessibilityPartCount()) below accessibilityPartLimit(), each
 //   under its accessibilityPartParent() part when that one is built (a table row's cells), else
@@ -162,7 +166,8 @@ public:
     AccessTree(const AccessTree&) = delete;
     AccessTree& operator=(const AccessTree&) = delete;
 
-    std::span<const WindowId> windows() const;               // OS and world-screen windows
+    // The windows with a root: the shown OS windows (a world screen's tree hangs under one).
+    std::span<const WindowId> windows() const;
     const AccessNode* root(WindowId w) const;
     // A part that is not in the tree yet (an off-screen virtual row) is described on demand
     // and kept until the next flush.
@@ -193,6 +198,15 @@ private:
         std::vector<IndexEntry> index, prevIndex;  // sorted by id
         const Widget* modal = nullptr;     // compared, never dereferenced
         const Widget* focusWidget = nullptr;  // compared, never dereferenced
+        // The world screens' windows whose trees hang under this root, in Context::windows()
+        // order, with their modal and focused widget at the last flush (compared only).
+        struct Attached {
+            WindowId id{};
+            const Widget* modal = nullptr;
+            const Widget* focusWidget = nullptr;
+            bool operator==(const Attached&) const = default;
+        };
+        std::vector<Attached> attached;  // keeps its capacity
         std::optional<AccessNodeId> focus;
         std::size_t pendingValues = 0;
         bool built = false;      // described at least once

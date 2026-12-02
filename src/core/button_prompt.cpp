@@ -1,3 +1,4 @@
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/button_prompt.hpp"
 
 #include <algorithm>
@@ -264,6 +265,15 @@ void ButtonPrompt::paintContent(Painter& p) {
         detail::paintText(p, *this, label(), {x, content.y, std::max(0.f, content.x + content.w - x), content.h},
                           st.foreground, none, Align::Start);
     }
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void ButtonPrompt::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.name = accessibleName();
+    // Nothing shown: decoration, left out (as an unnamed Image), unless the app named it.
+    if (out.name.empty() && !hasAccessibleNameOverride() && out.actions.bits == 0) out.role = AccessRole::Generic;
 }
 
 }  // namespace wb

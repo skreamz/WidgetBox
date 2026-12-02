@@ -51,13 +51,29 @@ private:
     // its subtree, one mapped to -1 is walked through, any other is left out.
     static void addPartChildren(Walk& k, Widget& owner, Widget& w, std::uint32_t firstSlot, int firstPart,
                                 int parts, bool inRegion);
-    // Swaps the buffers and describes win into wt.
-    static void build(WindowTree& wt, Window& win);
+    // Swaps the buffers and describes win into wt, with the world screens that hang under it.
+    static void build(Context& c, WindowTree& wt, Window& win);
+    // Describes world screen window x under wt's root (slot 0).
+    static void addWorld(WindowTree& wt, Window& x);
+    // Whether w gets a root: not a Preview, not a world screen.
+    static bool isOsWindow(const Window& w);
+    // The OS window whose tree world screen window x hangs under: its projection's host when
+    // that is an OS window of c, else c's first OS window; null when x is not a world screen's
+    // window, or c has no OS window (x then keeps its own root).
+    static Window* hostOf(Context& c, const Window& x);
+    // A rect in window x's units, as a node of window `tree`'s tree: itself in its own window;
+    // a world screen's projected into its host (empty when off screen or without a projection).
+    static Rect place(const Window& x, WindowId tree, Rect r);
+    // Refreshes wt.attached from the world screens hanging under host, clearing their
+    // accessibilityChanged_; whether anything changed (a flag, the set, a modal or a focus).
+    static bool syncAttached(Context& c, WindowTree& wt, Window& host);
     // Compares wt's build with its previous one, appending events (and live texts) to t.
     static void diff(Context& c, AccessTree& t, WindowTree& wt);
     // Sends the held values whose throttle window ended; recounts wt.pendingValues.
     static void deliverValues(Context& c, AccessTree& t, WindowTree& wt);
-    static std::optional<AccessNodeId> focusOf(const WindowTree& wt, const Window& win);
+    // The focused node: of the world screen holding the input redirect when it hangs here and
+    // has a focused widget, else of win.
+    static std::optional<AccessNodeId> focusOf(Context& c, const WindowTree& wt, const Window& win);
     static void pushEvent(AccessTree& t, AccessEvent e, std::uint32_t text = AccessTree::kNoText);
     // Copies a live node's "name. value" into a text of t; returns its index.
     static std::uint32_t liveText(AccessTree& t, const AccessInfo& info);

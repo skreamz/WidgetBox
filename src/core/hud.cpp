@@ -12,6 +12,7 @@
 
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/text_cache.hpp"
@@ -391,6 +392,18 @@ void Counter::paintContent(Painter& p) {
     draw(suffix_);
     for (std::size_t i = digitCount_; i > 0; --i) draw(std::string_view(&digits_[i - 1], 1));
     draw(prefix_);
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void ValueBar::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.range = AccessRange{min_, max_, value_, 0};
+}
+
+void Counter::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.value.assign(text_);
 }
 
 }  // namespace wb

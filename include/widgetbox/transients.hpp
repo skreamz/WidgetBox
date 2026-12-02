@@ -38,7 +38,9 @@ enum class TransientKindId : std::uint16_t {};
 // A fixed-capacity pool of short-lived elements: damage numbers, short texts and icons that
 // rise, pop and fade, painted from cached glyph runs. One widget holds them all: spawning,
 // ticking and expiring call no measure() and allocate nothing once every glyph used has been
-// shaped (at each raster scale the pop passes through).
+// shaped (at each raster scale the pop passes through). Decoration: the layer is hidden from
+// screen readers (setAccessibilityHidden(true) in the constructor), and its entries are paint,
+// never nodes; announce what matters with Context::announce.
 //
 // Spawning (pos is in the layer's frame, the frame of bounds()). A spawn fails (returns false)
 // for a non-finite position (or world point, checked before the projector runs), empty text, an unknown kind, an Invalid texture, a non-positive or non-finite

@@ -24,7 +24,8 @@ namespace wb {
 // thickness. Built-in rules: foreground $text, hit $danger, outline black at 50%.
 //
 // Spread and marker changes only repaint (never relayout) and allocate nothing. The widget does
-// not take pointer input (hitTestVisible is off).
+// not take pointer input (hitTestVisible is off). Decoration: it is hidden from screen readers
+// (setAccessibilityHidden(true) in the constructor; an app may show it again).
 class Crosshair : public Widget {
 public:
     enum class Shape { Cross, Dot, CrossDot, Circle };

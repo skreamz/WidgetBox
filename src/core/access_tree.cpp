@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "animation_detail.hpp"
+#include "widgetbox/world_screen.hpp"
 
 namespace wb {
 
@@ -223,8 +224,8 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         Slot& s = wt.slots[me];
         s.node.id = id;
         s.node.parent = wt.slots[parent].node.id;
-        s.node.window = k.win.id();
-        s.node.rect = x.mapRectToWindow(x.bounds());
+        s.node.window = wt.id;
+        s.node.rect = place(k.win, wt.id, x.mapRectToWindow(x.bounds()));
         s.node.children.clear();
         s.widget = &x;
     }
@@ -242,8 +243,8 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         x.describeAccessibilityPart(i, s.node.info);
         s.node.id = {x.serial(), static_cast<std::uint32_t>(i + 1)};
         s.node.parent = wt.slots[holderSlot].node.id;
-        s.node.window = k.win.id();
-        s.node.rect = x.mapRectToWindow(x.accessibilityPartRect(i));
+        s.node.window = wt.id;
+        s.node.rect = place(k.win, wt.id, x.mapRectToWindow(x.accessibilityPartRect(i)));
         s.node.children.clear();
         s.widget = &x;
         const AccessNodeId partId = s.node.id;
@@ -267,7 +268,78 @@ void AccessTreeBuilder::addPartChildren(Walk& k, Widget& owner, Widget& w, std::
     }
 }
 
-void AccessTreeBuilder::build(WindowTree& wt, Window& win) {
+bool AccessTreeBuilder::isOsWindow(const Window& w) {
+    return w.kind() != WindowKind::Preview && !w.worldSurface_;
+}
+
+Window* AccessTreeBuilder::hostOf(Context& c, const Window& x) {
+    if (x.kind() == WindowKind::Preview || !x.worldSurface_) return nullptr;
+    if (const WorldScreen* s = x.worldScreen_; s && s->accessProject_)
+        for (Window* w : c.windows())
+            if (w->id() == s->accessHost_ && isOsWindow(*w)) return w;
+    for (Window* w : c.windows())
+        if (isOsWindow(*w)) return w;
+    return nullptr;
+}
+
+Rect AccessTreeBuilder::place(const Window& x, WindowId tree, Rect r) {
+    if (x.id() == tree) return r;
+    const WorldScreen* s = x.worldScreen_;
+    // Without a projection to this window: navigable by swipe, not by touch.
+    if (!s || !s->accessProject_ || s->accessHost_ != tree) return {};
+    return s->accessProject_(r).value_or(Rect{});
+}
+
+bool AccessTreeBuilder::syncAttached(Context& c, WindowTree& wt, Window& host) {
+    bool changed = false;
+    std::size_t n = 0;
+    for (Window* x : c.windows()) {
+        if (hostOf(c, *x) != &host) continue;
+        if (std::exchange(x->accessibilityChanged_, false)) changed = true;
+        const WindowTree::Attached now{x->id(), x->modal(), x->focusedWidget()};
+        if (n == wt.attached.size()) {
+            wt.attached.push_back(now);
+            changed = true;
+        } else if (!(wt.attached[n] == now)) {
+            wt.attached[n] = now;
+            changed = true;
+        }
+        ++n;
+    }
+    if (n != wt.attached.size()) {
+        wt.attached.resize(n);
+        changed = true;
+    }
+    return changed;
+}
+
+void AccessTreeBuilder::addWorld(WindowTree& wt, Window& x) {
+    Widget& rootWidget = x.root();
+    if (!rootWidget.visible_) return;
+    Walk k{wt, x, x.modal()};
+    const std::uint32_t r = newSlot(wt);
+    const AccessNodeId id{rootWidget.serial(), 0};
+    {
+        Slot& s = wt.slots[r];
+        rootWidget.describeAccessibilityInto(s.node.info);
+        s.node.info.role = AccessRole::Group;
+        s.node.info.name.assign(x.title());
+        s.node.id = id;
+        s.node.parent = wt.slots[0].node.id;
+        s.node.window = wt.id;
+        const Size l = x.layoutSize();
+        s.node.rect = place(x, wt.id, {0, 0, l.w, l.h});
+        s.node.children.clear();
+        s.widget = &rootWidget;
+    }
+    wt.slots[0].node.children.push_back(id);
+    const bool open = k.modal == nullptr;
+    addChildren(k, rootWidget, r, open);
+    Widget& ov = x.overlay();
+    if (ov.visible_) addChildren(k, ov, r, open);
+}
+
+void AccessTreeBuilder::build(Context& c, WindowTree& wt, Window& win) {
     std::swap(wt.slots, wt.prevSlots);
     std::swap(wt.index, wt.prevIndex);
     wt.prevCount = wt.count;
@@ -290,6 +362,11 @@ void AccessTreeBuilder::build(WindowTree& wt, Window& win) {
             s.node.children.clear();
             s.widget = &rootWidget;
         }
+        // The world screens hanging here first: they are drawn under the window's own UI, and the
+        // hit test takes the last node in preorder.
+        if (isOsWindow(win))
+            for (Window* x : c.windows())
+                if (hostOf(c, *x) == &win) addWorld(wt, *x);
         const bool open = k.modal == nullptr;
         addChildren(k, rootWidget, r, open);
         Widget& ov = win.overlay();
@@ -381,8 +458,11 @@ void AccessTreeBuilder::deliverValues(Context& c, AccessTree& t, WindowTree& wt)
     wt.pendingValues = pending;
 }
 
-std::optional<AccessNodeId> AccessTreeBuilder::focusOf(const WindowTree& wt, const Window& win) {
+std::optional<AccessNodeId> AccessTreeBuilder::focusOf(Context& c, const WindowTree& wt, const Window& win) {
     const Widget* f = win.focusedWidget();
+    // A focused world screen hanging here takes the keys: its focused widget.
+    if (const Window* r = c.inputRedirect(); r && r != &win && r->focusedWidget() && hostOf(c, *r) == &win)
+        f = r->focusedWidget();
     if (!f) return std::nullopt;
     const IndexEntry* e = AccessTree::findIn(wt.index, {f->serial(), 0});
     if (!e) return std::nullopt;
@@ -398,15 +478,17 @@ std::optional<AccessNodeId> AccessTreeBuilder::focusOf(const WindowTree& wt, con
 void AccessTreeBuilder::populate(Context& c, AccessTree& t) {
     t.generation_ = c.redrawGeneration_;
     for (Window* w : c.windows()) {
-        if (w->kind() == WindowKind::Preview) continue;
+        // A world screen's window hangs under its host's tree.
+        if (w->kind() == WindowKind::Preview || hostOf(c, *w)) continue;
         w->accessibilityChanged_ = false;
         WindowTree& wt = t.trees_.emplace_back();
         wt.id = w->id();
-        build(wt, *w);
+        (void)syncAttached(c, wt, *w);
+        build(c, wt, *w);
         diff(c, t, wt);  // not announced yet: sets the slots' throttle state, no events
         wt.modal = w->modal();
         wt.focusWidget = w->focusedWidget();
-        wt.focus = focusOf(wt, *w);
+        wt.focus = focusOf(c, wt, *w);
         if (wt.count > 0) t.windowIds_.push_back(wt.id);
         if (!t.focus_ && wt.focus) t.focus_ = wt.focus;
     }
@@ -418,7 +500,7 @@ void AccessTreeBuilder::populate(Context& c, AccessTree& t) {
 void AccessTreeBuilder::describeOnce(AccessTree& t, Window& w) {
     WindowTree& wt = t.trees_.emplace_back();
     wt.id = w.id();
-    build(wt, w);
+    build(*t.ctx_, wt, w);
 }
 
 bool AccessTreeBuilder::partAlive(const AccessTree& t, AccessNodeId id) {
@@ -444,6 +526,7 @@ const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id
                                          : owner->node.id;
     n.window = owner->node.window;
     n.rect = w.mapRectToWindow(w.accessibilityPartRect(i));
+    if (const Window* in = w.window()) n.rect = place(*in, n.window, n.rect);
     n.children.clear();
     return &n;
 }
@@ -492,7 +575,8 @@ void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
     std::optional<AccessNodeId> moved;
     bool focusMoved = false;
     for (Window* w : c.windows()) {
-        if (w->kind() == WindowKind::Preview) continue;
+        // A world screen's window hangs under its host's tree (syncAttached reads its flag).
+        if (w->kind() == WindowKind::Preview || hostOf(c, *w)) continue;
         WindowTree* found = nullptr;
         for (WindowTree& x : t.trees_)
             if (x.id == w->id()) found = &x;
@@ -503,11 +587,12 @@ void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
         WindowTree& wt = *found;
         wt.seen = true;
         const bool known = wt.announced;
-        const bool changed = std::exchange(w->accessibilityChanged_, false);
+        bool changed = std::exchange(w->accessibilityChanged_, false);
+        if (syncAttached(c, wt, *w)) changed = true;
         const Widget* modalNow = w->modal();
         const Widget* focusNow = w->focusedWidget();
         if (!wt.built || redraw || changed || modalNow != wt.modal || focusNow != wt.focusWidget) {
-            build(wt, *w);
+            build(c, wt, *w);
             diff(c, t, wt);
             deliverValues(c, t, wt);
         } else if (wt.pendingValues > 0) {
@@ -522,7 +607,7 @@ void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
             if (known && wt.announced) pushEvent(t, event(Kind::ScreenChanged, wt.id, wt.slots[0].node.id));
         }
         wt.focusWidget = focusNow;
-        const std::optional<AccessNodeId> f = focusOf(wt, *w);
+        const std::optional<AccessNodeId> f = focusOf(c, wt, *w);
         if (f != wt.focus) {
             wt.focus = f;
             if (known && wt.announced) pushEvent(t, event(Kind::FocusChanged, wt.id, f.value_or(AccessNodeId{})));

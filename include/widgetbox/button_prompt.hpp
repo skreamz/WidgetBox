@@ -61,6 +61,8 @@ public:
     Role role() const override { return Role::Image; }
 
 protected:
+    // AccessRole Image, named by accessibleName(); with nothing shown (no name) it is not a node.
+    void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     void windowChanged(Window* old) override;
 
