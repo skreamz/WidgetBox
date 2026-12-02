@@ -42,8 +42,11 @@
 #           counted on from before ("counter=<n>"); after the first, a held button's haptic and
 #           the keyboard shown again; then HOME and back, and a density change made while the app
 #           is in the background; the EXIT trap resets the density too), then a second start in a
-#           warm process (main returned: that process ends, and a fresh one runs one main).
-#           Without it the script says the extended steps were skipped.
+#           warm process (main returned: that process ends, and a fresh one runs one main),
+#           then the system file picker (the app with --wb-smoke-picker: DocumentsUI's SAVE
+#           tapped, "picker-saved=1 uri=content://...", the saved file picked in an Open picker,
+#           "picker-read=wb-smoke-picker", a third picker cancelled with Back,
+#           "picker-cancelled=1"). Without it the script says the extended steps were skipped.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -1180,6 +1183,10 @@ adbx logcat -c
 start_app 'WB_SMOKE frames=' -n "$ACTIVITY"
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+# The window manager names the activity focused before its window takes input: a tap sent then
+# is dropped (seen once, 4 s between the two on a loaded host). SDL's own focus line comes when it
+# does.
+wait_for 'SDL *: onWindowFocusChanged\(\): true' "$MARKER_TIMEOUT"
 density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
 [[ $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm density' ($density)"
 ((density != 320)) || die "the display's density is already 320: the change would re-create nothing"
@@ -1331,6 +1338,82 @@ done
 (($(starts "$fresh") == 1)) || { dump_app_log; die "main started $(starts "$fresh") times in process $fresh"; }
 say "warm start: process $first ran one main and ended; process $fresh runs one main"
 adbx shell am force-stop "$PACKAGE"
+
+# 13. The system file picker (SDL's file dialog: the Storage Access Framework, DocumentsUI). The
+#     app again, with --wb-smoke-picker: a Save picker named "wb_smoke.txt" ("picker-save-shown");
+#     the script taps DocumentsUI's SAVE button (found in a uiautomator dump), the app writes
+#     "wb-smoke-picker" to the content:// URI it got ("picker-saved=1 uri=content://..."), opens
+#     an Open picker ("picker-open-shown"), the script taps "wb_smoke.txt" in it, the app reads
+#     it back ("picker-read=wb-smoke-picker"), opens a third ("picker-cancel-shown") and Back
+#     cancels it ("picker-cancelled=1"). A first-run step of DocumentsUI's (see pick_step) is
+#     handled from the dump the same way. Earlier runs' files are removed first, and again after.
+say "extended: system file picker"
+rm_picked() { adbx shell 'rm -f /sdcard/Download/wb_smoke*.txt /sdcard/Documents/wb_smoke*.txt' || true; }
+rm_picked
+adbx shell am force-stop "$PACKAGE"
+adbx logcat -c
+UI_DUMP=
+# ui_dump: the screen's view hierarchy (uiautomator), one <node .../> per line, into UI_DUMP.
+ui_dump() {
+    UI_DUMP=
+    adbx shell uiautomator dump /sdcard/wb_ui.xml >/dev/null 2>&1 || return 1
+    UI_DUMP=$(adbx shell cat /sdcard/wb_ui.xml | tr -d '\r' | grep -o '<node [^>]*>')
+    [[ -n $UI_DUMP ]]
+}
+# node_centre <attribute> <ERE>: "x y" of the first dumped node whose attribute matches the whole
+# ERE, case-insensitively; empty when none does.
+node_centre() {
+    local line
+    line=$(grep -iE -- " $1=\"($2)\"" <<<"$UI_DUMP" | head -n 1)
+    [[ -n $line ]] || return 1
+    sed -n 's/.* bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' <<<"$line" |
+        awk '{ printf "%d %d\n", ($1 + $3) / 2, ($2 + $4) / 2 }'
+}
+# The dumped nodes' texts and resource ids, for a failure.
+dump_summary() {
+    grep -oE ' (text|resource-id|content-desc)="[^"]+"' <<<"$UI_DUMP" | tr '\n' ' ' | cut -c1-3000
+}
+# pick_step <what> <attribute> <ERE>: waits (MARKER_TIMEOUT) until DocumentsUI is up and the
+# node shows, then taps its centre. The SAVE button on the save screen; a document's title in
+# the open screen.
+pick_step() {
+    local what=$1 attr=$2 re=$3 at end=$((SECONDS + MARKER_TIMEOUT))
+    while ((SECONDS < end)); do
+        require_alive
+        if ui_dump && grep -q 'package="com[.a-z]*documentsui"' <<<"$UI_DUMP"; then
+            at=$(node_centre "$attr" "$re")
+            if [[ -n $at ]]; then
+                say "picker: $what at $at, node:$(grep -iE -- " $attr=\"($re)\"" <<<"$UI_DUMP" | head -n 1 |
+                    grep -oE ' (text|resource-id|class|package)="[^"]*"' | tr '\n' ' ')"
+                adbx shell input tap $at
+                return 0
+            fi
+        fi
+        sleep 1
+    done
+    say "the last dump: $(dump_summary)"
+    dump_app_log
+    die "picker: no $what node ($attr=/$re/) in DocumentsUI within $MARKER_TIMEOUT s"
+}
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-picker"
+wait_for 'WB_SMOKE picker-save-shown$' "$MARKER_TIMEOUT"
+pick_step 'the SAVE button' text 'save'
+wait_for 'WB_SMOKE picker-saved=1 uri=content://' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-open-shown$' "$MARKER_TIMEOUT"
+pick_step 'wb_smoke.txt' text 'wb_smoke\.txt'
+wait_for 'WB_SMOKE picker-read=wb-smoke-picker$' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-cancel-shown$' "$MARKER_TIMEOUT"
+# Back only once DocumentsUI has the focus: before that it would go to the app.
+settle_focus '*documentsui*' "$MARKER_TIMEOUT" || die "DocumentsUI does not take the focus for the third picker"
+adbx shell input keyevent BACK
+wait_for 'WB_SMOKE picker-cancelled=1$' "$MARKER_TIMEOUT"
+if logs | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
+    dump_app_log
+    die "the picker steps logged a failure"
+fi
+say "picker: saved, read back and cancelled through DocumentsUI"
+adbx shell am force-stop "$PACKAGE"
+rm_picked
 
 say PASS
 exit 0

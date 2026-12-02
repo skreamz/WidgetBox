@@ -93,8 +93,16 @@
 // causes it logs "idle-redrawn frames=<n>". A frame drawn while resting with no input logs
 // "idle-frame frames=<n>" (a wake that drew: the scripts fail on it).
 //
+// System picker (4d), with --wb-smoke-picker: at frame 10 a Save picker for "wb_smoke.txt" (a
+// Text filter, "*.txt"; "picker-save-shown"). Its URI gets "wb-smoke-picker" through writeFile
+// ("picker-saved=1 uri=<content://...>"), then an Open picker ("picker-open-shown"); the file it
+// answers is read back with readFile ("picker-read=<contents>"); then a third, Open again
+// ("picker-cancel-shown"), which the script cancels: "picker-cancelled=1". A picker the platform
+// declines logs "picker-unavailable"; an unexpected answer logs "picker-fail <what>".
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
-// above; --wb-smoke-exit-after=<n> quits after n frames.
+// above; --wb-smoke-picker the system picker steps above; --wb-smoke-exit-after=<n> quits after
+// n frames.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -103,6 +111,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -110,6 +119,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -449,6 +459,7 @@ bool nearTexel(const std::array<std::uint8_t, 4>& px, const std::array<std::uint
 struct Flags {
     bool continuous = false;
     bool idle = false;  // wins over continuous
+    bool picker = false;
     std::uint64_t exitAfter = 0;  // 0: never
 };
 
@@ -461,6 +472,8 @@ Flags parseFlags(int argc, char* argv[]) {
             f.continuous = true;
         } else if (arg == "--wb-smoke-idle") {
             f.idle = true;
+        } else if (arg == "--wb-smoke-picker") {
+            f.picker = true;
         } else if (arg.starts_with(exitAfter)) {
             const std::string_view n = arg.substr(exitAfter.size());
             std::uint64_t v = 0;
@@ -598,6 +611,58 @@ const char* overscrollName(wb::Overscroll o) {
     }
     return "unknown";
 }
+
+// The system picker steps (--wb-smoke-picker): Save, write, Open, read, then a cancelled Open.
+class PickerProbe {
+public:
+    explicit PickerProbe(std::shared_ptr<wb::FileSystem> fs) : fs_(std::move(fs)) {}
+
+    void start() { show(wb::FileDialogMode::Save, "save", [this](const wb::FileDialogResult& r) { saved(r); }); }
+
+private:
+    static constexpr std::string_view kContents = "wb-smoke-picker";
+
+    void show(wb::FileDialogMode mode, const char* what, std::function<void(const wb::FileDialogResult&)> done) {
+        wb::FileDialogOptions o;
+        o.mode = mode;
+        o.filters = {{"Text", {"*.txt"}}};
+        if (mode == wb::FileDialogMode::Save) o.defaultName = "wb_smoke.txt";
+        if (fs_->showSystemPicker(o, std::move(done))) WB_SMOKE_LOG("picker-%s-shown", what);
+        else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-unavailable %s", what);
+    }
+    static bool one(const wb::FileDialogResult& r, const char* what) {
+        if (r.accepted && r.paths.size() == 1) return true;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-fail %s accepted=%d paths=%d", what,
+                     r.accepted ? 1 : 0, static_cast<int>(r.paths.size()));
+        return false;
+    }
+    void saved(const wb::FileDialogResult& r) {
+        if (!one(r, "save")) return;
+        const std::string& uri = r.paths.front();
+        if (!wb::sdl3::writeFile(uri, std::as_bytes(std::span(kContents.data(), kContents.size())))) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-fail write %s: %s", uri.c_str(), SDL_GetError());
+            return;
+        }
+        WB_SMOKE_LOG("picker-saved=1 uri=%s", uri.c_str());
+        show(wb::FileDialogMode::Open, "open", [this](const wb::FileDialogResult& o) { opened(o); });
+    }
+    void opened(const wb::FileDialogResult& r) {
+        if (!one(r, "open")) return;
+        const std::optional<std::string> text = wb::sdl3::readFile(r.paths.front());
+        if (!text) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-fail read %s: %s", r.paths.front().c_str(),
+                         SDL_GetError());
+            return;
+        }
+        WB_SMOKE_LOG("picker-read=%s", text->c_str());
+        show(wb::FileDialogMode::Open, "cancel", [](const wb::FileDialogResult& c) {
+            if (!c.accepted && c.paths.empty()) WB_SMOKE_LOG("picker-cancelled=1");
+            else one(c, "cancel");  // logs picker-fail
+        });
+    }
+
+    std::shared_ptr<wb::FileSystem> fs_;
+};
 
 int runSmoke(const Flags& flags) {
     wb::App app{"WidgetBox smoke", {480, 800}};
@@ -850,6 +915,8 @@ int runSmoke(const Flags& flags) {
     constexpr std::uint64_t kStickPointer = 9001;
     // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
     std::optional<ScreenOffset> screenAt;
+    std::optional<PickerProbe> pickerProbe;
+    if (flags.picker) pickerProbe.emplace(app.fileSystem());
     std::optional<IdleProbe> idleProbe;
     if (flags.idle) {
         WB_SMOKE_LOG("idle mode");
@@ -864,6 +931,7 @@ int runSmoke(const Flags& flags) {
         if (frames >= 10 && !loggedFrame10) {
             loggedFrame10 = true;
             WB_SMOKE_LOG("frames=10");
+            if (pickerProbe) pickerProbe->start();
         }
         // The HUD (3f): the host reprojects every frame; one number, once the layer is laid out.
         hudAnchors.reproject();

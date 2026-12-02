@@ -1,5 +1,6 @@
 package org.widgetbox.app;
 
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.util.Log;
@@ -111,6 +112,26 @@ public class WidgetBoxActivity extends SDLActivity {
             }
         }
         super.onDestroy();  // SDL's quit; a new onCreate in this process then exits
+    }
+
+    // The name a system Save picker offers (widgetbox::sdl3's file_picker_android.cpp sets it just
+    // before SDL's showFileDialog and clears it just after, on SDL's thread): SDL's Java starts
+    // ACTION_CREATE_DOCUMENT without Intent.EXTRA_TITLE.
+    private static volatile String sNextDocumentTitle;
+
+    static void setNextDocumentTitle(String title) {
+        sNextDocumentTitle = title;
+    }
+
+    @Override
+    public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        final String title = sNextDocumentTitle;
+        if (title != null && Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
+                && !intent.hasExtra(Intent.EXTRA_TITLE)) {
+            sNextDocumentTitle = null;
+            intent.putExtra(Intent.EXTRA_TITLE, title);
+        }
+        super.startActivityForResult(intent, requestCode, options);
     }
 
     @Override

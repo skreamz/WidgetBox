@@ -53,10 +53,101 @@ void ContextLink::detach() {
   ctx_ = nullptr;
 }
 
-#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
 namespace {
 
-// The phone picker until the platform's own lands: it declines, so the WidgetBox dialog opens.
+// One SDL dialog request, alive until SDL's callback (which owns a reference) has answered. SDL
+// may read the filter array until then.
+struct SdlRequest {
+  PickerImpl::Finish finish;
+  std::function<void(std::function<void()>)> afterCallback;
+  std::size_t filterIndex = 0;
+  std::vector<std::string> names, patterns;
+  std::vector<SDL_DialogFileFilter> filters;
+  std::mutex mutex;
+  bool starting = true;  // `show` has not returned yet
+  bool failedInShow = false;
+};
+
+void SDLCALL sdlAnswered(void* userdata, const char* const* filelist, int filter) {
+  const std::unique_ptr<std::shared_ptr<SdlRequest>> held(static_cast<std::shared_ptr<SdlRequest>*>(userdata));
+  const std::shared_ptr<SdlRequest> request = *held;
+  if (!filelist) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::sdl3: system picker: %s", SDL_GetError());
+    const std::lock_guard lock(request->mutex);
+    if (request->starting) {
+      request->failedInShow = true;  // start() declines: `finish` is never called
+      return;
+    }
+  }
+  FileDialogResult result;
+  result.filterIndex = filter >= 0 && static_cast<std::size_t>(filter) < request->filters.size()
+    ? static_cast<std::size_t>(filter)
+    : request->filterIndex;
+  for (const char* const* f = filelist; f && *f; ++f) result.paths.emplace_back(*f);
+  result.accepted = !result.paths.empty();
+  auto answer = [request, answered = std::move(result)]() mutable { request->finish(std::move(answered)); };
+  if (request->afterCallback) request->afterCallback(std::move(answer));
+  else answer();
+}
+
+class SdlPicker final : public PickerImpl {
+public:
+  explicit SdlPicker(SdlPickerHooks hooks) : hooks_(std::move(hooks)) {}
+
+  bool start(const FileDialogOptions& options, Finish finish) override {
+    if (!hooks_.show) return false;
+    SDL_FileDialogType type = SDL_FILEDIALOG_OPENFILE;
+    bool many = false;
+    switch (options.mode) {
+      case FileDialogMode::Open: break;
+      case FileDialogMode::OpenMultiple: many = true; break;
+      case FileDialogMode::Save: type = SDL_FILEDIALOG_SAVEFILE; break;
+      case FileDialogMode::SelectFolder: return false;
+    }
+    auto request = std::make_shared<SdlRequest>();
+    request->finish = std::move(finish);
+    request->afterCallback = hooks_.afterCallback;
+    request->filterIndex = options.filterIndex;
+    for (const FileFilter& filter : options.filters) {
+      request->names.push_back(filter.name);
+      request->patterns.push_back(sdlFilterPattern(filter));
+    }
+    for (std::size_t i = 0; i < request->names.size(); ++i)
+      request->filters.push_back({request->names[i].c_str(), request->patterns[i].c_str()});
+
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props) return false;
+    if (!request->filters.empty()) {
+      SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, request->filters.data());
+      SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, static_cast<Sint64>(request->filters.size()));
+    }
+    if (many) SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, true);
+    const bool titled = type == SDL_FILEDIALOG_SAVEFILE && !options.defaultName.empty();
+    if (titled) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, options.defaultName.c_str());
+
+    if (titled && hooks_.saveTitle) hooks_.saveTitle(options.defaultName.c_str());
+    // SDL calls back exactly once, which deletes this reference.
+    hooks_.show(type, &sdlAnswered, new std::shared_ptr<SdlRequest>(request), props);
+    if (titled && hooks_.saveTitle) hooks_.saveTitle(nullptr);
+    SDL_DestroyProperties(props);  // SDL copied what it needs (the filters stay in `request`)
+
+    const std::lock_guard lock(request->mutex);
+    request->starting = false;
+    return !request->failedInShow;
+  }
+
+private:
+  SdlPickerHooks hooks_;
+};
+
+}  // namespace
+
+std::unique_ptr<PickerImpl> makeSdlPicker(SdlPickerHooks hooks) { return std::make_unique<SdlPicker>(std::move(hooks)); }
+
+#if defined(SDL_PLATFORM_IOS)
+namespace {
+
+// The iOS picker until its own lands: it declines, so the WidgetBox dialog opens.
 class DecliningPicker final : public PickerImpl {
 public:
   bool start(const FileDialogOptions&, Finish) override { return false; }
@@ -65,9 +156,10 @@ public:
 }  // namespace
 
 std::unique_ptr<PickerImpl> makeSystemPicker() { return std::make_unique<DecliningPicker>(); }
-#else
+#elif !defined(SDL_PLATFORM_ANDROID)
 std::unique_ptr<PickerImpl> makeSystemPicker() { return nullptr; }
 #endif
+// Android: file_picker_android.cpp.
 
 }  // namespace detail
 }  // namespace wb::sdl3

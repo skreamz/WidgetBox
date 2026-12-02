@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include <SDL3/SDL_dialog.h>
+
 #include "widgetbox/file_system.hpp"
 
 namespace wb {
@@ -61,9 +63,34 @@ public:
     virtual bool start(const FileDialogOptions& options, Finish finish) = 0;
 };
 
-// This platform's picker: null on the desktop (showSystemPicker declines). On Android and iOS
-// the platform's picker; for now one that declines every request, so the WidgetBox dialog opens.
+// This platform's picker: null on the desktop (showSystemPicker declines). On Android the SDL
+// picker below (file_picker_android.cpp); on iOS, for now, one that declines every request, so
+// the WidgetBox dialog opens.
 std::unique_ptr<PickerImpl> makeSystemPicker();
+
+// What the SDL picker calls: SDL itself on Android, a fake in the tests.
+struct SdlPickerHooks {
+  // SDL_ShowFileDialogWithProperties. Null: every request is declined.
+  void (*show)(SDL_FileDialogType, SDL_DialogFileCallback, void*, SDL_PropertiesID) = nullptr;
+  // Runs a request's answer (the call of `finish`) once SDL is done with the request: SDL's
+  // callback hands the answer over before SDL has cleared its own state for the next request.
+  // Called on the thread of SDL's callback. Null: the answer is given inside the callback.
+  std::function<void(std::function<void()>)> afterCallback;
+  // Save only, with a non-empty defaultName: called with it just before `show`, and with nullptr
+  // just after (Android: the document title SDL's Java does not pass). May be null.
+  std::function<void(const char*)> saveTitle;
+};
+
+// The system picker through SDL's file dialog. Open is SDL_FILEDIALOG_OPENFILE, OpenMultiple the
+// same with SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, Save SDL_FILEDIALOG_SAVEFILE with
+// SDL_PROP_FILE_DIALOG_LOCATION_STRING set to defaultName; SelectFolder is declined (SDL 3.4 has
+// no folder picker on Android). Each filter is passed as sdlFilterPattern. The answer: SDL's
+// list as `paths` (on Android the content:// URIs it gives), accepted; an empty list (a cancel)
+// or an error not accepted, with no paths, the error logged once. An error SDL reports inside
+// `show` (an invalid filter pattern, another SDL dialog open, no activity to pick with) declines
+// the request instead, so the WidgetBox dialog opens. If SDL never calls back (it always does on
+// every path of SDL 3.4.18's Android dialog, unless the process dies), `finish` is never called.
+std::unique_ptr<PickerImpl> makeSdlPicker(SdlPickerHooks hooks);
 
 }  // namespace detail
 }  // namespace wb::sdl3
