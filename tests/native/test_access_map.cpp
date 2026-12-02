@@ -339,6 +339,33 @@ TEST_CASE("a non-finite range becomes float-safe") {
     for (double v : {r.min, r.max, r.now, r.step}) CHECK(std::isfinite(static_cast<float>(v)));
 }
 
+TEST_CASE("iOS value text falls back to a range's percentage") {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    AccessInfo info;
+    CHECK(nd::iosValueText(info).empty());  // no value, no range
+    info.range = AccessRange{0, 200, 50, 0};
+    CHECK(nd::iosValueText(info) == "25%");
+    info.range = AccessRange{-10, 10, 10, 0};
+    CHECK(nd::iosValueText(info) == "100%");
+    info.range = AccessRange{0, 3, 1, 0};
+    CHECK(nd::iosValueText(info) == "33%");  // rounded
+    info.range = AccessRange{5, 5, 5, 0};
+    CHECK(nd::iosValueText(info) == "0%");  // an empty range
+    // Non-finite ranges are made float-safe first.
+    info.range = AccessRange{-inf, inf, 0, 0};
+    CHECK(nd::iosValueText(info) == "50%");
+    info.range = AccessRange{nan, nan, nan, nan};
+    CHECK(nd::iosValueText(info) == "0%");
+    info.range = AccessRange{0, 100, inf, 0};
+    CHECK(nd::iosValueText(info) == "100%");
+    info.range = AccessRange{10, 0, 20, 0};  // out of order: min == max
+    CHECK(nd::iosValueText(info) == "0%");
+    // A value text wins over the range.
+    info.value = "Seven of ten";
+    CHECK(nd::iosValueText(info) == "Seven of ten");
+}
+
 // ---- iOS (access_ios.mm's pure half) ----
 
 namespace {

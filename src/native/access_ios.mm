@@ -171,7 +171,10 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 
 - (NSString*)accessibilityValue {
   const wb::AccessNode* n = [self wbNode];
-  return n && !n->info.value.empty() ? nsString(n->info.value) : nil;
+  if (!n) return nil;
+  // The value text, else a range-only node's percentage.
+  const std::string text = wb::native::detail::iosValueText(n->info);
+  return text.empty() ? nil : nsString(text);
 }
 
 - (NSString*)accessibilityHint {
@@ -301,8 +304,10 @@ public:
     // speaks). LayoutChanged with the element would re-read its label, traits and hint too, and
     // is not re-spoken for the element VoiceOver is already on.
     for (const AccessNodeId& node : plan.speakValues)
-      if (const AccessNode* n = tree.node(node); n && !n->info.value.empty())
-        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, nsString(n->info.value));
+      if (const AccessNode* n = tree.node(node)) {
+        const std::string text = iosValueText(n->info);
+        if (!text.empty()) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, nsString(text));
+      }
   }
 
   void attach(WindowId w, const NativeWindow& nw) override {

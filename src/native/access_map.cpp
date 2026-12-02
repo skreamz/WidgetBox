@@ -180,6 +180,15 @@ std::optional<AccessAction> iosActivateAction(const AccessActions& a) {
     return std::nullopt;
 }
 
+std::string iosValueText(const AccessInfo& info) {
+    if (!info.value.empty() || !info.range) return info.value;
+    const AccessRange r = floatSafeRange(*info.range);
+    const double span = r.max - r.min;  // finite: both are within float
+    const double f = span > 0 ? (r.now - r.min) / span : 0;
+    const long pct = std::lround(std::clamp(f, 0.0, 1.0) * 100);
+    return std::to_string(pct) + "%";
+}
+
 std::optional<AccessAction> iosScrollAction(int direction) {
     namespace is = ios_scroll;
     switch (direction) {

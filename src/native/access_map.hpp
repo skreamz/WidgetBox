@@ -110,6 +110,11 @@ std::vector<AccessNodeId> iosElementOrder(AccessTree& tree, WindowId w);
 // the normal keyboard edits it), else none.
 std::optional<AccessAction> iosActivateAction(const AccessActions& a);
 
+// accessibilityValue's text: info.value, else, for a node with a range and no value text (a
+// progress bar described by its range only), the range's place as a whole percentage "NN%" of
+// floatSafeRange(range) (0% when max == min), else empty (no value).
+std::string iosValueText(const AccessInfo& info);
+
 // UIAccessibilityScrollDirection's values.
 namespace ios_scroll {
 inline constexpr int kRight = 1;
