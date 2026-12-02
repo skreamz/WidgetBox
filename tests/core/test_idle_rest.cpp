@@ -187,9 +187,9 @@ struct Gallery {
                  wb::PropertyDesc d;
                  d.id = "speed";
                  d.type = wb::PropertyType::Float;
-                 Thing* thing = &g.thing;
-                 d.get = [thing](std::size_t) -> wb::PropertyValue { return thing->speed; };
-                 d.set = [thing](std::size_t, const wb::PropertyValue& v) { thing->speed = std::get<double>(v); };
+                 Thing* target = &g.thing;
+                 d.get = [target](std::size_t) -> wb::PropertyValue { return target->speed; };
+                 d.set = [target](std::size_t, const wb::PropertyValue& v) { target->speed = std::get<double>(v); };
                  wb::PropertySet set;
                  set.objects = 1;
                  set.properties.push_back(std::move(d));
