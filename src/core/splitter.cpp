@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
 #include "skin_paint.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -471,10 +473,58 @@ bool Splitter::handleKey(const KeyEvent& k) {
     else if (k.key == Key::End) want = std::numeric_limits<float>::max();
     else return false;
     if (drag_) return true;
-    if (!moveHandle(h, want)) return !arrow;  // an arrow that cannot move goes on to navigation
+    if (!keyMove(h, want)) return !arrow;  // an arrow that cannot move goes on to navigation
+    return true;
+}
+
+bool Splitter::keyMove(std::size_t h, float want) {
+    if (!moveHandle(h, want)) return false;
     handleMoved.emit(h);
     sizesChanged.emit();  // last: a handler may remove this splitter (deferred)
     return true;
+}
+
+float Splitter::mainLength() const {
+    return orientation_ == Orientation::Horizontal ? bounds().w : bounds().h;
+}
+
+// --- Accessibility -------------------------------------------------------------------------------
+
+void Splitter::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+}
+
+int Splitter::accessibilityPartCount() const { return static_cast<int>(handles_.size()); }
+
+void Splitter::describeAccessibilityPart(int index, AccessInfo& out) const {
+    const auto h = static_cast<std::size_t>(index);
+    const float total = mainLength();
+    const float at = handles_[h];
+    out.role = AccessRole::Slider;
+    out.name = "Splitter handle ";
+    out.name += std::to_string(index + 1);
+    out.range = AccessRange{0, total, at, kKeyStep};
+    out.value = std::to_string(total > 0 ? static_cast<int>(std::lround(at / total * 100.f)) : 0);
+    out.value += '%';
+    out.states.disabled = !enabled();
+    out.states.focused = hasFocus() && currentHandle() == h;
+    if (enabled()) {
+        out.actions.add(AccessAction::Increment);
+        out.actions.add(AccessAction::Decrement);
+    }
+}
+
+Rect Splitter::accessibilityPartRect(int index) const { return handleRect(static_cast<std::size_t>(index)); }
+
+// One key step on handle `index`, as Right/Left (Down/Up when vertical) on it: the same
+// keyMove, so the same signals. Like the keys, nothing during a drag.
+bool Splitter::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& /*args*/) {
+    if (action != AccessAction::Increment && action != AccessAction::Decrement) return false;
+    if (!enabled() || drag_) return false;
+    const auto h = static_cast<std::size_t>(index);
+    const float at = h < sizes_.size() ? sizes_[h] : 0.f;
+    return keyMove(h, action == AccessAction::Increment ? at + kKeyStep : at - kKeyStep);
 }
 
 bool Splitter::handleEvent(const Event& e) {

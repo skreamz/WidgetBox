@@ -57,6 +57,9 @@ public:
     Role role() const override { return Role::ToolButton; }
 
 protected:
+    // Accessibility: name text() (the command's label), description the tooltip, checkable from
+    // the command; Activate is a click (activate()).
+    void describeAccessibility(AccessInfo& out) const override;
     void activate() override;
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
@@ -117,6 +120,9 @@ public:
     Role role() const override { return Role::ToolButton; }
 
 protected:
+    // Accessibility: named by its tooltip ("More"), expandable, expanded while the overflow menu
+    // is open; Activate is a click (activate()).
+    void describeAccessibility(AccessInfo& out) const override;
     void activate() override;
     void paintContent(Painter& p) override;
     bool skipsTab() const override;

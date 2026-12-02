@@ -117,6 +117,10 @@ public:
     TextFindBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "TextFindBar"; }
 
+protected:
+    // Accessibility: a Toolbar named "Find" (unless it has a label).
+    void describeAccessibility(AccessInfo& out) const override;
+
 private:
     friend class TextEdit;
     // Shows or hides the replace row (never shown in read-only mode).

@@ -9,6 +9,7 @@
 
 #include "dock_detail.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dock.hpp"
 #include "widgetbox/menu.hpp"
@@ -205,6 +206,13 @@ bool DockPanel::isFloating() const {
 
 void DockPanel::activate() {
     if (space_) space_->activatePanel(*this);
+}
+
+void DockPanel::describeAccessibility(AccessInfo& out) const {
+    BoxLayout::describeAccessibility(out);
+    if (out.name.empty()) out.name = title_;
+    // Widget's performAccessibilityAction runs activate() while enabled.
+    if (enabled() && isOpen()) out.actions.add(AccessAction::Activate);
 }
 
 bool DockPanel::close() {

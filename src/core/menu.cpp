@@ -14,6 +14,7 @@
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
@@ -239,6 +240,28 @@ bool MenuItem::handleEvent(const Event& e) {
 
 void MenuItem::activate() {
     if (Menu* m = menu()) m->activateItem(*this, false);
+}
+
+void MenuItem::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = text_;
+    out.description = shortcutText();
+    if (command_ && command_->checkable()) out.states.checkable = true;
+    if (submenu_) {
+        out.states.expandable = true;
+        out.states.expanded = submenu_->isOpen();
+        if (enabled() && !out.states.expanded) out.actions.add(AccessAction::Expand);
+    }
+}
+
+// Activate is Widget's (activate(): a click). Expand opens the submenu on its first item, as
+// Right does on a focused submenu item.
+bool MenuItem::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Expand) return Widget::performAccessibilityAction(action, args);
+    Menu* m = menu();
+    if (!enabled() || !m || !submenu_ || submenu_->isOpen()) return false;
+    m->openSubmenu(*this, Menu::FocusOnOpen::FirstItem, true);
+    return true;
 }
 
 void MenuItem::paintContent(Painter& p) {
@@ -759,6 +782,11 @@ bool Menu::handleEvent(const Event& e) {
     case Key::PageDown: navigate(nullptr, 0, 0, 1); return true;
     default: return mnemonicKey(*k);
     }
+}
+
+void Menu::describeAccessibility(AccessInfo& out) const {
+    Popup::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
 }
 
 void Menu::openChanged() {

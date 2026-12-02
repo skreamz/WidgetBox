@@ -15,6 +15,7 @@
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/painter.hpp"
@@ -139,6 +140,12 @@ void ToolButton::activate() {
     c->trigger();
 }
 
+void ToolButton::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = text_;
+    if (command_ && command_->checkable()) out.states.checkable = true;
+}
+
 void ToolButton::paintContent(Painter& p) {
     const Style& st = style();
     const Rect content = bounds().inset(st.padding);
@@ -204,6 +211,16 @@ bool ToolbarOverflow::handleEvent(const Event& e) {
 
 void ToolbarOverflow::activate() {
     if (Toolbar* t = toolbar()) t->openOverflowMenu(false);
+}
+
+void ToolbarOverflow::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = tooltip();
+    if (out.description == out.name) out.description.clear();
+    const Toolbar* t = toolbar();
+    const Menu* m = t ? t->overflowMenu() : nullptr;
+    out.states.expandable = true;
+    out.states.expanded = m && m->isOpen();
 }
 
 bool ToolbarOverflow::skipsTab() const {

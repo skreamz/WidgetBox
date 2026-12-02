@@ -245,6 +245,13 @@ public:
     Role role() const override { return Role::PropertyRow; }
 
 protected:
+    // Accessibility: a Row named by the property's label, valued by what the value column shows
+    // (the editor's accessible value, else its name: a TextField's text, a Dropdown's choice, a
+    // ColorButton's hex, the flags Button's text; an error, an array's count or the note
+    // label's text). readOnly and mixed from context(); an expandable row has Expand while
+    // collapsed and Collapse while expanded, as Right and Left do.
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
@@ -354,6 +361,10 @@ public:
     Role role() const override { return Role::PropertyCategory; }
 
 protected:
+    // Accessibility: a TreeItem named name(), expandable, expanded(); Activate toggles (as a
+    // click), Expand while collapsed and Collapse while expanded (as Right and Left).
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
     void activate() override { setExpanded(!expanded()); }

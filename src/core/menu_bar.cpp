@@ -11,6 +11,7 @@
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/painter.hpp"
@@ -144,6 +145,27 @@ bool MenuBarItem::handleEvent(const Event& e) {
         return c && !k->mods.shift && b->mnemonicKey(c);
     }
     }
+}
+
+void MenuBarItem::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = text_;
+    out.states.checked = false;  // the Checked look shows the open menu: that is `expanded`
+    out.states.expandable = menu_ != nullptr;
+    out.states.expanded = menu_ && menu_->isOpen();
+    // The title is focusable only in bar mode, but a press opens it at any time.
+    if (enabled() && menu_ && bar()) out.actions.add(AccessAction::Activate);
+}
+
+// Activate: a press on the title closes its open menu; otherwise Enter's path opens it from the
+// keyboard (focus on its first item, as a screen reader needs).
+bool MenuBarItem::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Activate) return Widget::performAccessibilityAction(action, args);
+    MenuBar* b = bar();
+    if (!enabled() || !b || !menu_) return false;
+    if (menu_->isOpen()) menu_->close();
+    else b->openMenu(*this, true);
+    return true;
 }
 
 void MenuBarItem::paintContent(Painter& p) {

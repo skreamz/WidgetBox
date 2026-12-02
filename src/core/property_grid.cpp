@@ -15,6 +15,7 @@
 #include "property_grid_internal.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/menu.hpp"
@@ -108,6 +109,39 @@ bool PropertyRow::expanded() const { return grid_->expanded_.contains(ctx_.path(
 void PropertyRow::setExpanded(bool on) {
     if (!expandable() || ctx_.orphaned_) return;
     grid_->setRowExpanded(ctx_.path(), on);
+}
+
+void PropertyRow::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (out.name.empty() && name_) out.name = name_->text();
+    if (const Widget* v = valueWidget(); v && v->visible()) {
+        if (v == bar_ && count_) {
+            out.value = count_->text();
+        } else {
+            AccessInfo shown;
+            v->describeAccessibilityInto(shown);
+            out.value = !shown.value.empty() ? std::move(shown.value) : std::move(shown.name);
+        }
+    }
+    out.states.readOnly = ctx_.readOnly();
+    out.states.mixed = ctx_.mixed();
+    if (expandable()) {
+        const bool open = expanded();
+        out.states.expandable = true;
+        out.states.expanded = open;
+        if (enabled()) out.actions.add(open ? AccessAction::Collapse : AccessAction::Expand);
+    }
+}
+
+// Expand and Collapse are Right and Left on the focused row: setExpanded.
+bool PropertyRow::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Expand && action != AccessAction::Collapse)
+        return Widget::performAccessibilityAction(action, args);
+    const bool want = action == AccessAction::Expand;
+    if (!enabled() || !expandable() || expanded() == want) return false;
+    setExpanded(want);
+    return true;
 }
 
 Widget* PropertyRow::valueWidget() const {
@@ -408,6 +442,25 @@ Size PropertyCategory::measure(Size available) {
     const float w = std::isfinite(available.w) ? available.w
                                                : t.w + PropertyGrid::kIndent + s.padding.left + s.padding.right;
     return {w, t.h + s.padding.top + s.padding.bottom};
+}
+
+void PropertyCategory::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = name_;
+    const bool open = expanded();
+    out.states.expandable = true;
+    out.states.expanded = open;
+    if (enabled()) out.actions.add(open ? AccessAction::Collapse : AccessAction::Expand);
+}
+
+// Activate is Widget's (activate(): a click toggles). Expand and Collapse are Right and Left.
+bool PropertyCategory::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Expand && action != AccessAction::Collapse)
+        return Widget::performAccessibilityAction(action, args);
+    const bool want = action == AccessAction::Expand;
+    if (!enabled() || expanded() == want) return false;
+    setExpanded(want);
+    return true;
 }
 
 bool PropertyCategory::handleEvent(const Event& e) {

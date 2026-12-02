@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "text_edit_detail.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/text_edit.hpp"
@@ -194,6 +195,12 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
 }
 
 TextFindBar::~TextFindBar() = default;
+
+void TextFindBar::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::Toolbar;
+    if (out.name.empty()) out.name = "Find";
+}
 
 void TextFindBar::showReplace(bool on) {
     if (on == replaceShown_) return;

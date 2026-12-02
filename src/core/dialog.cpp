@@ -14,6 +14,7 @@
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
@@ -240,6 +241,22 @@ void Dialog::modalLost() {
     returnFocus(*win, !f || Window::themeChainReaches(*f, *this));
     if (generation_ != gen || isOpen()) return;  // a focus handler re-opened it
     finished.emit(Rejected);
+}
+
+void Dialog::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (out.name.empty()) out.name = title_;
+    const bool openNow = isOpen();
+    out.states.modal = openNow;
+    if (openNow && escapeRejects_ && enabled()) out.actions.add(AccessAction::Dismiss);
+}
+
+bool Dialog::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Dismiss) return Widget::performAccessibilityAction(action, args);
+    if (!isOpen() || !escapeRejects_ || !enabled()) return false;
+    reject();  // as Escape
+    return true;
 }
 
 bool Dialog::handleEvent(const Event& e) {

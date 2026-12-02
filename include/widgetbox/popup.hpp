@@ -161,6 +161,10 @@ public:
     Signal<> closed;
 
 protected:
+    // Accessibility: Widget's description plus Dismiss while open and dismissible(), which runs
+    // dismissByKey(), as Escape does (a non-dismissible popup, such as the tooltip, has none).
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     const Widget* themeSource() const override { return anchor_; }
     // Where close() sends focus when focus was inside the popup (or a popup it owns). Null
     // leaves focus nowhere. Default: the anchor.
