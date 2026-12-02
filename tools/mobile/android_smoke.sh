@@ -46,7 +46,11 @@
 #           then the system file picker (the app with --wb-smoke-picker: DocumentsUI's SAVE
 #           tapped, "picker-saved=1 uri=content://...", the saved file picked in an Open picker,
 #           "picker-read=wb-smoke-picker", a third picker cancelled with Back,
-#           "picker-cancelled=1"). Without it the script says the extended steps were skipped.
+#           "picker-cancelled=1"), then the Save picker again with "wm density 320" while
+#           DocumentsUI shows (both activities re-created; SAVE tapped in the new DocumentsUI:
+#           "wb::App: activity re-created", then "picker-saved=1", the same pid, one
+#           "main-start"; the density reset). Without it the script says the extended steps were
+#           skipped.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -1412,6 +1416,45 @@ if logs | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
     die "the picker steps logged a failure"
 fi
 say "picker: saved, read back and cancelled through DocumentsUI"
+adbx shell am force-stop "$PACKAGE"
+rm_picked
+
+# 14. Activity re-creation while the system picker shows. The app again, with --wb-smoke-picker:
+#     once DocumentsUI has the focus over the Save picker, "wm density 320" re-creates DocumentsUI
+#     at once, and the app's activity behind it when it comes back. The script waits for the
+#     re-created DocumentsUI to settle and taps SAVE; then "wb::App: activity re-created" and,
+#     after it, "picker-saved=1", with the same pid and one "main-start". The density is reset
+#     here (and in the EXIT trap).
+say "extended: activity re-creation while the system picker shows"
+adbx shell am force-stop "$PACKAGE"
+adbx shell wm density reset
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-picker"
+wait_for 'WB_SMOKE picker-save-shown$' "$MARKER_TIMEOUT"
+settle_focus '*documentsui*' "$MARKER_TIMEOUT" || die "DocumentsUI does not take the focus for the Save picker"
+pid=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+[[ $pid =~ ^[0-9]+$ ]] || die "cannot read the pid of $PACKAGE ($pid)"
+DENSITY_SET=1
+adbx shell wm density 320
+# DocumentsUI is re-created at once: let it go and come back before looking for SAVE.
+sleep 2
+settle_focus '*documentsui*' "$MARKER_TIMEOUT" || die "DocumentsUI does not keep the focus after the density change"
+pick_step 'the SAVE button (after the re-creation)' text 'save'
+wait_for 'wb::App: activity re-created' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-saved=1 uri=content://' "$MARKER_TIMEOUT"
+recreated_at=$(logs | grep -nE 'wb::App: activity re-created' | head -n 1 | cut -d: -f1)
+saved_at=$(logs | grep -nE 'WB_SMOKE picker-saved=1' | head -n 1 | cut -d: -f1)
+((recreated_at < saved_at)) || { dump_app_log; die "picker-saved=1 came before the activity was re-created"; }
+(($(count 'wb::App: activity re-created') == 1)) ||
+    { dump_app_log; die "the activity was re-created $(count 'wb::App: activity re-created') times"; }
+same_process "re-creation while the picker shows"
+if logs | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
+    dump_app_log
+    die "the picker logged a failure across the re-creation"
+fi
+adbx shell wm density reset
+DENSITY_SET=
+say "picker: saved through a DocumentsUI re-created over a re-created activity, pid $pid"
 adbx shell am force-stop "$PACKAGE"
 rm_picked
 
