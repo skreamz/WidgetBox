@@ -292,6 +292,35 @@ struct Gallery {
             {"Panel", [](Rig& r, Gallery&) { r.page->add<wb::Panel>().add<wb::Label>("in a panel"); }},
             {"Toast",
              [](Rig& r, Gallery&) { wb::notify(r.win, "Saved", {.seconds = 1}); }},
+            {"Canvas",
+             [](Rig& r, Gallery&) {
+                 auto& c = r.page->add<wb::Canvas>();
+                 c.layout().preferred.h = 40;
+                 c.add<wb::Label>("on a canvas").layout().offsets = {4, 4, 120, 24};
+             }},
+            {"Popup",
+             [](Rig& r, Gallery&) {
+                 auto& anchor = r.page->add<wb::Button>("popup anchor");
+                 auto& p = r.win.overlay().add<wb::Popup>();
+                 p.add<wb::Label>("in a popup");
+                 r.frame(0);
+                 p.open(anchor);
+                 r.frame();
+                 p.close();
+             }},
+            {"TextFindBar",
+             [](Rig& r, Gallery&) {
+                 // The bar is TextEdit's (Passkey): opened, then closed. Closing gives the focus
+                 // back to the editor, whose caret blink is an exception: blurred after.
+                 auto& e = r.page->add<wb::TextEdit>("find me\nfind me too");
+                 e.setHeightInLines(2, 2);
+                 r.frame(0);
+                 e.openFind();
+                 r.frame();
+                 REQUIRE(e.findBar() != nullptr);
+                 e.closeFind();
+                 r.win.clearFocus();
+             }},
         };
     }
 };
@@ -357,6 +386,27 @@ std::vector<Driven> drivenCases() {
                  if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && c->typeName() == "Tooltip" && p->isOpen()) shown = true;
              REQUIRE(shown);
              r.pointer(PointerAction::Move, {1100, 2300});
+         }},
+        {"toggle a checkbox and a radio",
+         [](Rig& r) {
+             // detail::Toggle is the base of both (there is no public switch widget): each is
+             // clicked on, a state change with its own style transition.
+             auto& box = r.page->add<wb::Checkbox>("check me");
+             auto& radio = r.page->add<wb::Radio>("pick me");
+             r.frame(0);
+             for (wb::Widget* w : {static_cast<wb::Widget*>(&box), static_cast<wb::Widget*>(&radio)}) {
+                 r.pointer(PointerAction::Down, w->bounds().center());
+                 r.pointer(PointerAction::Up, w->bounds().center());
+             }
+             REQUIRE(box.checked());
+             REQUIRE(radio.checked());
+             // Off again (a radio stays on: a second click does not clear it).
+             r.pointer(PointerAction::Down, box.bounds().center());
+             r.pointer(PointerAction::Up, box.bounds().center());
+             REQUIRE_FALSE(box.checked());
+             // Clicking moved the focus to the toggles: a toggle has no caret, but blur anyway so
+             // only the toggles' own transitions are left.
+             r.win.clearFocus();
          }},
         {"a press and release",
          [](Rig& r) {
