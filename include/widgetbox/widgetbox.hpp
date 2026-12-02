@@ -1,6 +1,7 @@
 #pragma once
 
 // Umbrella header: every public WidgetBox core header.
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/animation.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/button_prompt.hpp"

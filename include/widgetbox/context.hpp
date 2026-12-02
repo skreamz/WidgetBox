@@ -741,6 +741,9 @@ private:
     // is focused, key and gamepad events are dispatched here (after a modal), so back still
     // reaches the screen. Set and cleared by WorldScreen.
     Widget* unfocusedKeyTarget_ = nullptr;
+    // Set by Widget::notifyAccessibilityChanged on a widget of this window: the accessibility
+    // flush describes the window again even when it does not redraw, then clears it.
+    bool accessibilityChanged_ = false;
     void setFocusVisible(bool v);
 };
 

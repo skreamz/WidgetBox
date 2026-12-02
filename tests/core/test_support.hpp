@@ -66,6 +66,8 @@ struct TestAccess {
     static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
     // Whether the widget's focus neighbours, group and memory block has been allocated.
     static bool hasFocusNav(const Widget& w) { return w.focusNav_ != nullptr; }
+    // Whether the widget's accessibility overrides block has been allocated.
+    static bool hasAccessOverrides(const Widget& w) { return w.accessOverrides_ != nullptr; }
     // Whether the window has created its gesture arena (the first Down reaching a recogniser).
     static bool hasGestureArena(const Window& w) { return w.gestureArena_ != nullptr; }
     // The window's gesture arena, or null (gesture_arena.hpp for its type).
