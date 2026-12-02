@@ -13,7 +13,7 @@ namespace wb::native::detail {
 
 // The platform half of the accessibility bridge: what the Source's bridge hands each flush to,
 // and the window registrations it forwards. Android: AndroidAccessOut (access_snapshot.hpp), whose
-// queue and snapshots android.cpp reads (Task 9). iOS: makeIosAccessOut (access_ios.mm, Task 10).
+// queue and snapshots android.cpp reads. iOS: makeIosAccessOut (access_ios.mm).
 // Tests: a fake.
 class AccessOut {
 public:
@@ -36,9 +36,10 @@ std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<AccessOut
 // natives read its snapshots.
 std::shared_ptr<AccessOut> makeAndroidAccessOut(std::shared_ptr<Shared> shared);
 
-// iOS: the VoiceOver side (access_ios.mm, Task 10, which also defines
-// WB_NATIVE_IOS_ACCESS_ELEMENTS). Until then access_source.cpp gives one that ignores the events
-// and reports no reader. The real one posts the reader state to `shared` (postScreenReader).
+// iOS: the VoiceOver side (access_ios.mm, built with WB_NATIVE_IOS_ACCESS_ELEMENTS): elements on
+// each attached window's SDL view, and the reader state posted to `shared` (postScreenReader).
+// Without that definition access_source.cpp gives one that ignores the events and reports no
+// reader.
 std::shared_ptr<AccessOut> makeIosAccessOut(std::shared_ptr<Shared> shared);
 
 }  // namespace wb::native::detail

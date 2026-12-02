@@ -88,6 +88,13 @@
 // screen). The Android script dumps the window with uiautomator (which turns accessibility on, so
 // the native bridge builds the tree) and finds the button (android.widget.Button, "Tap") within
 // 2 px of it, the slider (android.widget.SeekBar) and the title ("WidgetBox smoke").
+// On iOS (built with widgetbox::native: WB_SMOKE_IOS_A11Y_HOOK 1), with --wb-smoke-a11y, the app
+// forces the screen reader on (native::detail::forceScreenReaderForTesting through
+// wb::detail::AppAccess) and requests a redraw every frame until, two frames after its
+// accessibility tree exists, it reads back SDL's view's real accessibilityElements array
+// (native::detail::accessElementsForTesting) and logs "a11y-elements=<n> first="<label of element
+// 0>" tap=<0|1>" (1: an element is labelled "Tap"), once. Elsewhere the flag logs
+// "a11y-unavailable".
 //
 // Idle (4d), with --wb-smoke-idle (which turns --wb-smoke-continuous off): nothing is focused, no
 // endless animation runs (the wobbling box does not wobble, and the skinned checkbox starts
@@ -113,8 +120,8 @@
 // native::detail::cancelDocumentPickerForTesting (the user's Cancel path): "picker-cancelled=1".
 //
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
-// above; --wb-smoke-picker the system picker steps above; --wb-smoke-exit-after=<n> quits after
-// n frames.
+// above; --wb-smoke-picker the system picker steps above; --wb-smoke-a11y the iOS accessibility
+// read-back above; --wb-smoke-exit-after=<n> quits after n frames.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -168,8 +175,13 @@
 #if WB_HAVE_CODE
 #include <widgetbox/code.hpp>
 #endif
-#if WB_SMOKE_IOS_PICKER_HOOK
-#include "native_detail.hpp"  // cancelDocumentPickerForTesting
+#if WB_SMOKE_IOS_PICKER_HOOK || WB_SMOKE_IOS_A11Y_HOOK
+#include "native_detail.hpp"  // cancelDocumentPickerForTesting, forceScreenReaderForTesting, ...
+#endif
+#if WB_SMOKE_IOS_A11Y_HOOK
+#include <widgetbox/native.hpp>
+
+#include "app_detail.hpp"  // wb::detail::AppAccess
 #endif
 
 #ifdef __ANDROID__
@@ -475,6 +487,7 @@ struct Flags {
     bool continuous = false;
     bool idle = false;  // wins over continuous
     bool picker = false;
+    bool a11y = false;
     std::uint64_t exitAfter = 0;  // 0: never
 };
 
@@ -489,6 +502,8 @@ Flags parseFlags(int argc, char* argv[]) {
             f.idle = true;
         } else if (arg == "--wb-smoke-picker") {
             f.picker = true;
+        } else if (arg == "--wb-smoke-a11y") {
+            f.a11y = true;
         } else if (arg.starts_with(exitAfter)) {
             const std::string_view n = arg.substr(exitAfter.size());
             std::uint64_t v = 0;
@@ -692,6 +707,46 @@ private:
 
     std::shared_ptr<wb::FileSystem> fs_;
     [[maybe_unused]] wb::Context& ctx_;  // the iOS hook's timer
+};
+
+// The iOS accessibility read-back (--wb-smoke-a11y, see the top of the file).
+class A11yProbe {
+public:
+    explicit A11yProbe(wb::App& app) : app_(app) {
+#if WB_SMOKE_IOS_A11Y_HOOK
+        if (wb::native::Platform* p = wb::detail::AppAccess::nativePlatform(app_)) {
+            wb::native::detail::forceScreenReaderForTesting(*p, true);
+            return;
+        }
+#endif
+        done_ = true;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE a11y-unavailable");
+    }
+
+    // After every iteration.
+    void step() {
+        if (done_) return;
+        app_.context().requestRedraw();
+        if (!app_.context().accessibilityTree()) return;
+        const std::uint64_t frames = app_.frameCount();
+        if (!treeAt_) treeAt_ = frames;
+        if (frames < *treeAt_ + 2) return;
+        done_ = true;
+#if WB_SMOKE_IOS_A11Y_HOOK
+        SDL_Window* s = app_.platform().sdlWindow(app_.window().id());
+        void* uiWindow =
+            s ? SDL_GetPointerProperty(SDL_GetWindowProperties(s), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr) : nullptr;
+        void* view = wb::native::viewOfWindow(wb::native::HandleKind::UIKit, uiWindow);
+        const wb::native::detail::AccessElementsProbe probe = wb::native::detail::accessElementsForTesting(view, "Tap");
+        WB_SMOKE_LOG("a11y-elements=%d first=\"%s\" tap=%d", probe.count, probe.firstLabel.c_str(),
+                     probe.hasLabel ? 1 : 0);
+#endif
+    }
+
+private:
+    wb::App& app_;
+    bool done_ = false;
+    std::optional<std::uint64_t> treeAt_;  // the frame count when the tree first existed
 };
 
 int runSmoke(const Flags& flags) {
@@ -955,6 +1010,8 @@ int runSmoke(const Flags& flags) {
         WB_SMOKE_LOG("idle mode");
         idleProbe.emplace(app);
     }
+    std::optional<A11yProbe> a11yProbe;
+    if (flags.a11y) a11yProbe.emplace(app);
     while (app.iterate(true)) {
         const std::uint64_t frames = app.frameCount();
         if (frames >= 1 && !loggedFrame1) {
@@ -1263,6 +1320,7 @@ int runSmoke(const Flags& flags) {
 
         if (flags.exitAfter > 0 && frames >= flags.exitAfter) app.quit(0);
         if (flags.continuous) app.context().requestRedraw();
+        if (a11yProbe) a11yProbe->step();
         if (idleProbe) idleProbe->step();  // last: what the next iterate(true) will see
     }
     return 0;  // every quit path (exit-after, Back, SDL_EVENT_QUIT, Terminating) quits with 0

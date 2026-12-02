@@ -5,12 +5,19 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <widgetbox/accessibility.hpp>
+#include <widgetbox/context.hpp>
+#include <widgetbox/layout.hpp>
+#include <widgetbox/widgets.hpp>
 
 #include "access_map.hpp"
 
@@ -322,4 +329,202 @@ TEST_CASE("a non-finite range becomes float-safe") {
     // An ordinary range is unchanged.
     CHECK(nd::floatSafeRange({0, 100, 25, 5}) == AccessRange{0, 100, 25, 5});
     for (double v : {r.min, r.max, r.now, r.step}) CHECK(std::isfinite(static_cast<float>(v)));
+}
+
+// ---- iOS (access_ios.mm's pure half) ----
+
+namespace {
+
+// A hand-made window tree for the iOS helpers: nodes by id, looked up as AccessTree::node does.
+struct FakeTree {
+    std::map<AccessNodeId, AccessNode> nodes;
+    AccessNode& add(AccessNodeId id, AccessNodeId parent, AccessRole role, std::string name = {}) {
+        AccessNode& n = nodes[id];
+        n.id = id;
+        n.parent = parent;
+        n.info.role = role;
+        n.info.name = std::move(name);
+        if (parent != AccessNodeId{}) nodes[parent].children.push_back(id);
+        return n;
+    }
+    nd::AccessLookup lookup() const {
+        return [this](AccessNodeId id) -> const AccessNode* {
+            auto it = nodes.find(id);
+            return it == nodes.end() ? nullptr : &it->second;
+        };
+    }
+};
+
+AccessNodeId nid(std::uint64_t widget, std::uint32_t part = 0) { return AccessNodeId{widget, part}; }
+
+}  // namespace
+
+TEST_CASE("the flattened iOS element order skips collapsed containers") {
+    SUBCASE("a hand-made tree") {
+        FakeTree t;
+        const AccessNodeId root = nid(1);
+        t.add(root, {}, AccessRole::Window, "Main");
+        t.add(nid(2), root, AccessRole::Group);                      // a container: collapsed
+        t.add(nid(3), nid(2), AccessRole::Button, "One");
+        t.add(nid(4), nid(2), AccessRole::List, "Files");            // a container: collapsed
+        t.add(nid(4, 1), nid(4), AccessRole::ListItem, "Row 0");     // a part: an element
+        t.add(nid(5), nid(4, 1), AccessRole::Checkbox, "Done");      // a delegate widget in it
+        t.add(nid(4, 2), nid(4), AccessRole::ListItem, "Row 1");
+        t.add(nid(6), root, AccessRole::Table, "Grid");              // collapsed
+        t.add(nid(6, 1), nid(6), AccessRole::Row, "Row");            // a row part with its cells
+        t.add(nid(6, 2), nid(6, 1), AccessRole::Cell, "A");
+        t.add(nid(6, 3), nid(6, 1), AccessRole::Cell, "B");
+        t.add(nid(7), root, AccessRole::Group, "Empty");             // no children: an element
+        t.add(nid(8), root, AccessRole::Slider, "Volume");
+        t.add(nid(9), nid(8), AccessRole::Text, "50");               // a non-container's child
+        t.add(nid(10), root, AccessRole::ScrollArea);                // collapsed
+        t.add(nid(11), nid(10), AccessRole::Text, "Body");
+        // A child the lookup cannot find is skipped with its subtree.
+        t.nodes[root].children.push_back(nid(99));
+
+        const std::vector<AccessNodeId> want = {nid(3),    nid(4, 1), nid(5), nid(4, 2), nid(6, 1), nid(6, 2),
+                                                nid(6, 3), nid(7),    nid(8), nid(9),    nid(11)};
+        CHECK(nd::iosElementOrder(t.nodes.at(root), t.lookup()) == want);
+        CHECK(nd::iosIsCollapsedContainer(t.nodes.at(root)));
+        CHECK(nd::iosIsCollapsedContainer(t.nodes.at(nid(4))));
+        CHECK_FALSE(nd::iosIsCollapsedContainer(t.nodes.at(nid(4, 1))));  // a part
+        CHECK_FALSE(nd::iosIsCollapsedContainer(t.nodes.at(nid(6, 1))));  // a row
+        CHECK_FALSE(nd::iosIsCollapsedContainer(t.nodes.at(nid(7))));     // a leaf
+        CHECK_FALSE(nd::iosIsCollapsedContainer(t.nodes.at(nid(8))));     // not a container role
+
+        // A window with nothing in it: its root alone.
+        FakeTree lone;
+        lone.add(root, {}, AccessRole::Window, "Empty window");
+        CHECK(nd::iosElementOrder(lone.nodes.at(root), lone.lookup()) == std::vector<AccessNodeId>{root});
+    }
+    SUBCASE("a window's tree") {
+        Context ctx;
+        Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
+        auto& col = win.root().add<Canvas>();
+        auto& title = col.add<Label>("Title");
+        auto& tap = col.add<Button>("Tap");
+        auto& slider = col.add<Slider>(0.0f, 100.0f, 50.0f);
+        title.layout().offsets = {0, 0, 0, 0};
+        tap.layout().offsets = {0, 30, 0, 0};
+        slider.layout().offsets = {0, 60, 0, 0};
+        struct Null : AccessibilityBridge {
+            void accessibilityEvents(AccessTree&, std::span<const AccessEvent>) override {}
+        } bridge;
+        ctx.setAccessibilityBridge(&bridge);
+        ctx.setScreenReaderActive(true);
+        ctx.update(0);
+        ctx.render();
+        AccessTree* tree = ctx.accessibilityTree();
+        REQUIRE(tree != nullptr);
+        const std::vector<AccessNodeId> order = nd::iosElementOrder(*tree, win.id());
+        // The root (a Window with children) is collapsed; the three widgets are elements.
+        const std::vector<AccessNodeId> want = {nid(title.serial()), nid(tap.serial()), nid(slider.serial())};
+        CHECK(order == want);
+        CHECK(nd::iosElementOrder(*tree, WindowId{}).empty());
+        ctx.setAccessibilityBridge(nullptr);
+    }
+}
+
+TEST_CASE("iOS actions: activate, scroll, escape and custom actions") {
+    AccessActions a;
+    CHECK_FALSE(nd::iosActivateAction(a));
+    a.add(AccessAction::Focus);
+    CHECK(nd::iosActivateAction(a) == AccessAction::Focus);  // a text field: Activate focuses it
+    a.add(AccessAction::Activate);
+    CHECK(nd::iosActivateAction(a) == AccessAction::Activate);
+
+    namespace is = nd::ios_scroll;
+    // Vertical directions name the way the scroll bar moves, horizontal ones the way the finger
+    // moves: Down, Left and Next reveal what follows.
+    CHECK(nd::iosScrollAction(is::kDown) == AccessAction::ScrollForward);
+    CHECK(nd::iosScrollAction(is::kLeft) == AccessAction::ScrollForward);
+    CHECK(nd::iosScrollAction(is::kNext) == AccessAction::ScrollForward);
+    CHECK(nd::iosScrollAction(is::kUp) == AccessAction::ScrollBackward);
+    CHECK(nd::iosScrollAction(is::kRight) == AccessAction::ScrollBackward);
+    CHECK(nd::iosScrollAction(is::kPrevious) == AccessAction::ScrollBackward);
+    CHECK_FALSE(nd::iosScrollAction(0));
+    CHECK_FALSE(nd::iosScrollAction(7));
+
+    // Scroll and Dismiss go to the element or its nearest ancestor that has the action.
+    FakeTree t;
+    t.add(nid(1), {}, AccessRole::Window, "Main");
+    AccessNode& dialog = t.add(nid(2), nid(1), AccessRole::Dialog, "Ask");
+    dialog.info.actions.add(AccessAction::Dismiss);
+    AccessNode& scroll = t.add(nid(3), nid(2), AccessRole::ScrollArea);
+    scroll.info.actions.add(AccessAction::ScrollForward);
+    t.add(nid(4), nid(3), AccessRole::Button, "OK");
+    AccessNode& inner = t.add(nid(5), nid(3), AccessRole::List, "Inner");
+    inner.info.actions.add(AccessAction::ScrollForward);
+    CHECK(nd::iosActionTarget(nid(4), AccessAction::ScrollForward, t.lookup()) == nid(3));
+    CHECK(nd::iosActionTarget(nid(5), AccessAction::ScrollForward, t.lookup()) == nid(5));
+    CHECK(nd::iosActionTarget(nid(4), AccessAction::Dismiss, t.lookup()) == nid(2));
+    CHECK_FALSE(nd::iosActionTarget(nid(4), AccessAction::ScrollBackward, t.lookup()));
+    CHECK_FALSE(nd::iosActionTarget(nid(42), AccessAction::Dismiss, t.lookup()));
+
+    // Expand, Collapse and ShowMenu are custom actions, in that order.
+    AccessActions c;
+    c.add(AccessAction::ShowMenu);
+    c.add(AccessAction::Activate);
+    c.add(AccessAction::Collapse);
+    c.add(AccessAction::Expand);
+    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(c);
+    REQUIRE(custom.size() == 3);
+    CHECK(custom[0].action == AccessAction::Expand);
+    CHECK(custom[0].name == "Expand");
+    CHECK(custom[1].action == AccessAction::Collapse);
+    CHECK(custom[1].name == "Collapse");
+    CHECK(custom[2].action == AccessAction::ShowMenu);
+    CHECK(custom[2].name == "Menu");
+    CHECK(nd::iosCustomActions(AccessActions{}).empty());
+}
+
+TEST_CASE("iOS element rects are layout units times the user scale") {
+    // iOS window units (Window::size) are points; layout units are points / userScale.
+    CHECK(nd::iosPointRect({10, 20, 30, 40}, 1.0f) == Rect{10, 20, 30, 40});
+    CHECK(nd::iosPointRect({10, 20, 30, 40}, 1.5f) == Rect{15, 30, 45, 60});
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    CHECK(nd::iosPointRect({nan, 20, inf, 40}, 2.0f) == Rect{0, 40, 0, 80});
+    CHECK(nd::iosPointRect({FLT_MAX, 1, 1, 1}, 2.0f) == Rect{0, 2, 2, 2});  // overflows: 0
+    // A scale that is not finite and positive counts as 1.
+    CHECK(nd::iosPointRect({1, 2, 3, 4}, nan) == Rect{1, 2, 3, 4});
+    CHECK(nd::iosPointRect({1, 2, 3, 4}, 0.0f) == Rect{1, 2, 3, 4});
+}
+
+TEST_CASE("the iOS flush rebuilds on tree and screen changes only") {
+    using K = AccessEvent::Kind;
+    const WindowId w1{1}, w2{2};
+    auto ev = [](K kind, WindowId w, AccessNodeId node, std::string_view text = {}) {
+        AccessEvent e{kind, w, {}, {}, AccessLive::Off};
+        e.node = node;
+        e.text = text;
+        e.live = text.empty() ? AccessLive::Off : AccessLive::Polite;
+        return e;
+    };
+    {
+        const std::vector<AccessEvent> events = {ev(K::NodeChanged, w1, nid(3)), ev(K::ValueChanged, w1, nid(3)),
+                                                 ev(K::FocusChanged, w1, nid(3))};
+        const nd::IosFlushPlan p = nd::iosFlushPlan(events);
+        CHECK(p.rebuild.empty());
+        CHECK_FALSE(p.layoutChanged);
+        CHECK_FALSE(p.screenChanged);
+        CHECK(p.announcements.empty());
+    }
+    {
+        const std::vector<AccessEvent> events = {ev(K::TreeChanged, w1, nid(1)), ev(K::TreeChanged, w1, nid(4)),
+                                                 ev(K::Announcement, w1, {}, "Saved"), ev(K::Announcement, w1, {}),
+                                                 ev(K::TreeChanged, w2, {})};
+        const nd::IosFlushPlan p = nd::iosFlushPlan(events);
+        CHECK(p.rebuild == std::vector<WindowId>{w1, w2});  // each window once, in order
+        CHECK(p.layoutChanged);
+        CHECK_FALSE(p.screenChanged);
+        CHECK(p.announcements == std::vector<std::size_t>{2});  // an empty text is not spoken
+    }
+    {
+        const std::vector<AccessEvent> events = {ev(K::ScreenChanged, w2, nid(1)), ev(K::TreeChanged, w2, nid(1))};
+        const nd::IosFlushPlan p = nd::iosFlushPlan(events);
+        CHECK(p.rebuild == std::vector<WindowId>{w2});
+        CHECK(p.screenChanged);
+        CHECK_FALSE(p.layoutChanged);  // the screen change says more
+    }
 }

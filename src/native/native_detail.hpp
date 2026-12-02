@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -194,6 +195,17 @@ std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<Shared> s
 // Tests and smoke apps: forces the effective screen reader state active (true) or lifts the
 // force (false); applied at the Platform's next poll() (Shared::forceScreenReader).
 void forceScreenReaderForTesting(Platform& p, bool on);
+
+// Test hook (the iOS smoke app's --wb-smoke-a11y): what VoiceOver finds on a UIView, read back
+// from its real accessibilityElements array: how many elements, element 0's accessibilityLabel
+// and whether one is labelled `label`. Main thread. All empty for a null view, off the main
+// thread, and off iOS (native.cpp).
+struct AccessElementsProbe {
+    int count = 0;
+    std::string firstLabel;
+    bool hasLabel = false;
+};
+AccessElementsProbe accessElementsForTesting(void* view, std::string_view label);
 
 // Test hook (the iOS smoke app): dismisses the document picker showDocumentPicker is showing and
 // answers its `done` as the user's Cancel does (accepted = false, no paths), exactly once. Main

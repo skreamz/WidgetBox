@@ -39,7 +39,8 @@ private:
 };
 
 #if defined(WB_NATIVE_IOS_ACCESS) && !defined(WB_NATIVE_IOS_ACCESS_ELEMENTS)
-// iOS until access_ios.mm (Task 10): no elements, and no reader state is ever reported.
+// iOS without access_ios.mm (WB_NATIVE_IOS_ACCESS_ELEMENTS): no elements, and no reader state is
+// ever reported.
 class IgnoringAccessOut final : public AccessOut {
 public:
     void accessibilityEvents(Context&, AccessTree&, std::span<const AccessEvent>) override {}

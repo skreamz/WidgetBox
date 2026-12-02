@@ -1,14 +1,19 @@
 // The pure mappings of the native accessibility bridges (Layer 4e): AccessRole and AccessAction to
-// Android's AccessibilityNodeInfo classes and actions, AccessInfo to iOS accessibility traits, the
+// Android's AccessibilityNodeInfo classes and actions, AccessInfo to iOS accessibility traits (and
+// the iOS element order, actions, rects and flush plan of access_ios.mm), the
 // stable virtual ids Android needs, and the UTF-8 / UTF-16 offset conversions. No OS call; compiled
 // and tested on every platform.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <widgetbox/accessibility.hpp>
 
@@ -77,6 +82,82 @@ struct IosTraits {
     bool operator==(const IosTraits&) const = default;
 };
 IosTraits iosTraits(const AccessInfo& info);
+
+// ---- iOS: VoiceOver's elements (access_ios.mm's pure half) ----
+//
+// iOS reads one window as the flat accessibilityElements array of SDL's view: the window's nodes
+// in reading order, each a UIAccessibilityElement whose getters read the live tree.
+
+// How a helper below finds a node by id (AccessTree::node, or a test's table); null: not there.
+using AccessLookup = std::function<const AccessNode*(AccessNodeId)>;
+
+// Whether `n` is a collapsed container on iOS: a node with children, of a structural role (Window,
+// Group, List, Tree, Table, Grid, TabList, TabPanel, Toolbar, Menu, MenuBar, Dialog, ScrollArea),
+// that is not a part. It contributes no element: its children stand in for it in the flat array
+// (its name is not read; its actions are reached from them, see iosActionTarget). A part (a row,
+// a cell) is always an element, with or without children; so is any node without children.
+bool iosIsCollapsedContainer(const AccessNode& n);
+// The ids of the window's elements: the tree below (and including) `root` in preorder (reading
+// order: a node, then its children's subtrees in order), less the collapsed containers. A child
+// `lookup` cannot find is skipped with its subtree.
+std::vector<AccessNodeId> iosElementOrder(const AccessNode& root, const AccessLookup& lookup);
+// The same for window `w` of `tree` (empty when it has no root). Host thread.
+std::vector<AccessNodeId> iosElementOrder(AccessTree& tree, WindowId w);
+
+// accessibilityActivate's action: Activate, else Focus (a text field, which Activate focuses so
+// the normal keyboard edits it), else none.
+std::optional<AccessAction> iosActivateAction(const AccessActions& a);
+
+// UIAccessibilityScrollDirection's values.
+namespace ios_scroll {
+inline constexpr int kRight = 1;
+inline constexpr int kLeft = 2;
+inline constexpr int kUp = 3;
+inline constexpr int kDown = 4;
+inline constexpr int kNext = 5;
+inline constexpr int kPrevious = 6;
+}  // namespace ios_scroll
+// accessibilityScroll:'s action. The vertical directions name the way the scroll bar moves and
+// the horizontal ones the way the finger moves (VoiceOver's three-finger swipes), so Down, Left
+// and Next reveal what follows (ScrollForward); Up, Right and Previous ScrollBackward. Nullopt
+// for any other value.
+std::optional<AccessAction> iosScrollAction(int direction);
+// The node an action asked of element `from` goes to: `from` when it has the action, else its
+// nearest ancestor that has it (a scroll of a row reaches its list, an escape inside a dialog the
+// dialog: the containers are not elements). Nullopt when none has it or `from` is not found.
+std::optional<AccessNodeId> iosActionTarget(AccessNodeId from, AccessAction a, const AccessLookup& lookup);
+std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from, AccessAction a);
+
+// The UIAccessibilityCustomActions of a node with actions `a`: Expand "Expand", Collapse
+// "Collapse" and ShowMenu "Menu", in that order, those it has.
+struct IosCustomAction {
+    AccessAction action;
+    std::string_view name;
+};
+std::vector<IosCustomAction> iosCustomActions(const AccessActions& a);
+
+// A node rect (window layout units, AccessNode::rect) in the view's points, before
+// UIAccessibilityConvertFrameToScreenCoordinates: each component times userScale. On iOS the
+// window's units (Window::size) are points (dpiScale is the point-to-pixel ratio) and layout units
+// are window units / userScale (context.hpp, "Units and scales"). A component that is not finite,
+// or overflows, becomes 0; a scale that is not finite and positive counts as 1.
+Rect iosPointRect(Rect layout, float userScale);
+
+// What one accessibility flush asks of the iOS side:
+//   - rebuild: the windows whose element arrays are rebuilt, each once in first-seen order: those
+//     of a TreeChanged (node {}: the window's root went, so its array empties) or ScreenChanged.
+//     NodeChanged, ValueChanged and FocusChanged rebuild nothing (the getters read the live tree).
+//   - screenChanged: a ScreenChanged arrived (UIAccessibilityScreenChangedNotification);
+//     layoutChanged: a TreeChanged did and no ScreenChanged (UIAccessibilityLayoutChanged-
+//     Notification; the screen change says more).
+//   - announcements: the indexes of the Announcement events with a text, in order
+//     (UIAccessibilityAnnouncementNotification each).
+struct IosFlushPlan {
+    std::vector<WindowId> rebuild;
+    bool screenChanged = false, layoutChanged = false;
+    std::vector<std::size_t> announcements;
+};
+IosFlushPlan iosFlushPlan(std::span<const AccessEvent> events);
 
 // ---- Ids ----
 

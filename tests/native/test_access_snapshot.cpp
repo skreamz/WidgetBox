@@ -321,6 +321,11 @@ TEST_CASE("the Platform applies the reader state and actions at poll") {
     // widgetbox_native.)
 #if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IOS)
     CHECK(p.accessibility() == nullptr);
+    // The iOS smoke hook reads nothing here.
+    const nd::AccessElementsProbe probe = nd::accessElementsForTesting(nullptr, "OK");
+    CHECK(probe.count == 0);
+    CHECK(probe.firstLabel.empty());
+    CHECK_FALSE(probe.hasLabel);
 #endif
     struct Counting : nd::AccessOut {
         int calls = 0;

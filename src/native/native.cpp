@@ -93,6 +93,10 @@ namespace detail {
 void cancelDocumentPickerForTesting() {}
 #endif
 
+#if !defined(WB_NATIVE_IOS_ACCESS_ELEMENTS)
+AccessElementsProbe accessElementsForTesting(void*, std::string_view) { return {}; }
+#endif
+
 std::shared_ptr<const std::function<void()>> Shared::dueWake() {
   if (woken_ || !wake_) return nullptr;
   woken_ = true;

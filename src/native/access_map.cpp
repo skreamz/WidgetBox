@@ -1,6 +1,7 @@
 // The pure accessibility mappings (access_map.hpp). No OS call.
 #include "access_map.hpp"
 
+#include <algorithm>
 #include <cfloat>
 #include <climits>
 #include <cmath>
@@ -126,6 +127,126 @@ IosTraits iosTraits(const AccessInfo& info) {
     t.selected = info.states.selected || (info.states.checkable && info.states.checked);
     t.notEnabled = info.states.disabled;
     return t;
+}
+
+// ---- iOS ----
+
+bool iosIsCollapsedContainer(const AccessNode& n) {
+    if (n.children.empty() || n.id.part != 0) return false;
+    using R = AccessRole;
+    switch (n.info.role) {
+        case R::Window:
+        case R::Group:
+        case R::List:
+        case R::Tree:
+        case R::Table:
+        case R::Grid:
+        case R::TabList:
+        case R::TabPanel:
+        case R::Toolbar:
+        case R::Menu:
+        case R::MenuBar:
+        case R::Dialog:
+        case R::ScrollArea: return true;
+        default: return false;
+    }
+}
+
+std::vector<AccessNodeId> iosElementOrder(const AccessNode& root, const AccessLookup& lookup) {
+    std::vector<AccessNodeId> order;
+    // Preorder without recursion: the nodes still to visit, the next one last.
+    std::vector<const AccessNode*> stack{&root};
+    while (!stack.empty()) {
+        const AccessNode* n = stack.back();
+        stack.pop_back();
+        if (!iosIsCollapsedContainer(*n)) order.push_back(n->id);
+        for (auto it = n->children.rbegin(); it != n->children.rend(); ++it)
+            if (const AccessNode* child = lookup(*it)) stack.push_back(child);
+    }
+    return order;
+}
+
+std::vector<AccessNodeId> iosElementOrder(AccessTree& tree, WindowId w) {
+    const AccessNode* root = tree.root(w);
+    if (!root) return {};
+    return iosElementOrder(*root, [&tree](AccessNodeId n) { return tree.node(n); });
+}
+
+std::optional<AccessAction> iosActivateAction(const AccessActions& a) {
+    if (a.has(AccessAction::Activate)) return AccessAction::Activate;
+    if (a.has(AccessAction::Focus)) return AccessAction::Focus;
+    return std::nullopt;
+}
+
+std::optional<AccessAction> iosScrollAction(int direction) {
+    namespace is = ios_scroll;
+    switch (direction) {
+        case is::kDown:
+        case is::kLeft:
+        case is::kNext: return AccessAction::ScrollForward;
+        case is::kUp:
+        case is::kRight:
+        case is::kPrevious: return AccessAction::ScrollBackward;
+        default: return std::nullopt;
+    }
+}
+
+std::optional<AccessNodeId> iosActionTarget(AccessNodeId from, AccessAction a, const AccessLookup& lookup) {
+    // Bounded: a malformed lookup whose parents loop ends the walk.
+    constexpr int kMaxDepth = 1 << 16;
+    const AccessNode* n = lookup(from);
+    for (int depth = 0; n && depth < kMaxDepth; ++depth) {
+        if (n->info.actions.has(a)) return n->id;
+        if (n->parent == AccessNodeId{}) break;
+        n = lookup(n->parent);
+    }
+    return std::nullopt;
+}
+
+std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from, AccessAction a) {
+    return iosActionTarget(from, a, [&tree](AccessNodeId n) { return tree.node(n); });
+}
+
+std::vector<IosCustomAction> iosCustomActions(const AccessActions& a) {
+    std::vector<IosCustomAction> out;
+    constexpr IosCustomAction kCustom[] = {
+        {AccessAction::Expand, "Expand"}, {AccessAction::Collapse, "Collapse"}, {AccessAction::ShowMenu, "Menu"}};
+    for (const IosCustomAction& c : kCustom)
+        if (a.has(c.action)) out.push_back(c);
+    return out;
+}
+
+Rect iosPointRect(Rect layout, float userScale) {
+    const float s = std::isfinite(userScale) && userScale > 0 ? userScale : 1.0f;
+    auto scaled = [s](float v) {
+        const float p = v * s;
+        return std::isfinite(p) ? p : 0.0f;
+    };
+    return Rect{scaled(layout.x), scaled(layout.y), scaled(layout.w), scaled(layout.h)};
+}
+
+IosFlushPlan iosFlushPlan(std::span<const AccessEvent> events) {
+    using K = AccessEvent::Kind;
+    IosFlushPlan plan;
+    bool treeChanged = false;
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        const AccessEvent& e = events[i];
+        switch (e.kind) {
+            case K::TreeChanged:
+            case K::ScreenChanged:
+                if (e.kind == K::TreeChanged) treeChanged = true;
+                else plan.screenChanged = true;
+                if (std::find(plan.rebuild.begin(), plan.rebuild.end(), e.window) == plan.rebuild.end())
+                    plan.rebuild.push_back(e.window);
+                break;
+            case K::Announcement:
+                if (!e.text.empty()) plan.announcements.push_back(i);
+                break;
+            default: break;
+        }
+    }
+    plan.layoutChanged = treeChanged && !plan.screenChanged;
+    return plan;
 }
 
 int AccessIdMap::idFor(AccessNodeId id) {

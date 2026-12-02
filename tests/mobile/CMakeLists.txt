@@ -14,13 +14,17 @@ else()
 endif()
 
 # On iOS the picker steps cancel the document picker through widgetbox::native's test hook
-# (native_detail.hpp: cancelDocumentPickerForTesting), WB_SMOKE_IOS_PICKER_HOOK=1.
+# (native_detail.hpp: cancelDocumentPickerForTesting), WB_SMOKE_IOS_PICKER_HOOK=1, and
+# --wb-smoke-a11y forces the screen reader through the App's native Platform (app_detail.hpp:
+# wb::detail::AppAccess) and reads SDL's view's accessibility elements back
+# (accessElementsForTesting), WB_SMOKE_IOS_A11Y_HOOK=1.
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND TARGET widgetbox_native)
   target_link_libraries(widgetbox_mobile_smoke PRIVATE widgetbox::native)
-  target_include_directories(widgetbox_mobile_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
-  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_SMOKE_IOS_PICKER_HOOK=1)
+  target_include_directories(widgetbox_mobile_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src/native"
+    "${PROJECT_SOURCE_DIR}/src/sdl3")
+  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_SMOKE_IOS_PICKER_HOOK=1 WB_SMOKE_IOS_A11Y_HOOK=1)
 else()
-  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_SMOKE_IOS_PICKER_HOOK=0)
+  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_SMOKE_IOS_PICKER_HOOK=0 WB_SMOKE_IOS_A11Y_HOOK=0)
 endif()
 
 # The Vulkan smoke app (tests/mobile/vulkan_smoke_app.cpp): wb::vulkan on an SDL Vulkan surface,
