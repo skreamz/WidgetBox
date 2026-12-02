@@ -25,7 +25,11 @@
 #           "idle-rest frames=<n>", then 5 s with no frame drawn: no "idle-frame" line). simctl
 #           has no tap driver (simctl io records the screen; it injects no input), so the
 #           Android script's tap and its "idle-input" and "idle-redrawn" markers are not checked
-#           here. Without it the script says the extended steps were skipped.
+#           here. Then the system picker (the app again, with --wb-smoke-picker: it presents
+#           an Open document picker, "picker-presented=1", and after 1 s cancels it itself
+#           through the native module's test hook, "picker-cancelled=1"; picking a real file and
+#           writing to it is a manual per-release step). Without it the script says the
+#           extended steps were skipped.
 #   game    runs widgetbox_game_ui (examples/game_ui) with WB_GAME_UI_ARGS="--headless --tour
 #           --exit" (SIMCTL_CHILD_ passes it into the simulator; iOS launches apps without
 #           arguments, so the app reads its flags from there): its headless tour, the context
@@ -332,6 +336,24 @@ if markers | grep -qE 'WB_SMOKE idle-frame frames='; then
 fi
 launcher_alive || die "the app exited while idle"
 say "idle: rest at $rest frames, no frame in the 5 s after it"
+simctl terminate "$UDID" "$BUNDLE"
+
+# System picker: the app again, with --wb-smoke-picker. At frame 10 it presents an Open document
+# picker ("picker-presented=1") and 1 s later dismisses it through
+# native::detail::cancelDocumentPickerForTesting, the user's Cancel path: "picker-cancelled=1".
+# simctl cannot tap a file in the picker: the real pick and write are a manual per-release step.
+say "extended: system picker (presented, then cancelled by the app's test hook)"
+if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
+: >"$LOG"
+env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-picker >"$LOG" 2>&1 &
+LAUNCH_PID=$!
+REQUIRE_LAUNCHER=1
+wait_for 'WB_SMOKE picker-presented=1' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-cancelled=1' "$MARKER_TIMEOUT"
+if markers | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
+    dump_log
+    die "the picker reported: $(markers | grep -E 'WB_SMOKE picker-(fail|unavailable)' | tail -n 1)"
+fi
 simctl terminate "$UDID" "$BUNDLE"
 say PASS
 exit 0

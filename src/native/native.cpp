@@ -5,6 +5,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -78,7 +79,18 @@ void* viewOfWindow(HandleKind kind, void* window) {
 }
 #endif
 
+#if !defined(WB_NATIVE_IOS_PICKER)
+// picker_ios.mm has the iOS version.
+bool showDocumentPicker(void*, const PickerRequest&, std::function<void(bool, std::vector<std::string>)>) {
+  return false;
+}
+#endif
+
 namespace detail {
+
+#if !defined(WB_NATIVE_IOS_PICKER)
+void cancelDocumentPickerForTesting() {}
+#endif
 
 std::shared_ptr<const std::function<void()>> Shared::dueWake() {
   if (woken_ || !wake_) return nullptr;

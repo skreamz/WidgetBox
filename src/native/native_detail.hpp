@@ -131,4 +131,9 @@ std::unique_ptr<Source> makeHapticsSource();
 // each attached UIKit view. Registers its observers on attach.
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
 
+// Test hook (the iOS smoke app): dismisses the document picker showDocumentPicker is showing and
+// answers its `done` as the user's Cancel does (accepted = false, no paths), exactly once. Main
+// thread. Nothing when no picker is showing, and off iOS.
+void cancelDocumentPickerForTesting();
+
 }  // namespace wb::native::detail

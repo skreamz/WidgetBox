@@ -1,8 +1,9 @@
 # widgetbox::native: the platform module. One shared core (native.cpp: the pending values, poll
 # and the wake) plus one file per platform area: the system settings, and on Android (android.cpp)
 # the settings, the keyboard and the haptics together; on iOS keyboard_ios.mm adds the keyboard, and
-# on Apple platforms haptics_apple.mm the haptics (haptics.cpp: their shared front). It links core
-# only, and never SDL.
+# on Apple platforms haptics_apple.mm the haptics (haptics.cpp: their shared front); on iOS
+# picker_ios.mm the document picker (native.cpp: the declining one elsewhere). It links core only,
+# and never SDL.
 if(WIN32)
   set(_wb_native_platform settings_win32.cpp)
 elseif(APPLE)
@@ -30,14 +31,20 @@ elseif(APPLE)
     # The keyboard rectangle (Platform::Platform adds the source under WB_NATIVE_IOS_KEYBOARD).
     target_sources(widgetbox_native PRIVATE keyboard_ios.mm)
     target_compile_definitions(widgetbox_native PRIVATE WB_NATIVE_IOS_KEYBOARD=1)
+    # The document picker (showDocumentPicker; native.cpp leaves out its declining one).
+    target_sources(widgetbox_native PRIVATE picker_ios.mm)
+    target_compile_definitions(widgetbox_native PRIVATE WB_NATIVE_IOS_PICKER=1)
   endif()
-  set_source_files_properties(settings_apple.mm keyboard_ios.mm haptics_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set_source_files_properties(settings_apple.mm keyboard_ios.mm haptics_apple.mm picker_ios.mm
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   # CMake does not carry core's cxx_std_26 over to Objective-C++ sources (they build as gnu++20,
   # also with the OBJCXX flags the root CMakeLists.txt fills in), so the standard is set here.
-  # settings_apple.mm, keyboard_ios.mm and haptics_apple.mm static_assert it.
+  # settings_apple.mm, keyboard_ios.mm, haptics_apple.mm and picker_ios.mm static_assert it.
   set_target_properties(widgetbox_native PROPERTIES OBJCXX_STANDARD 26 OBJCXX_STANDARD_REQUIRED ON)
   if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(widgetbox_native PRIVATE "-framework Foundation" "-framework UIKit")
+    # UniformTypeIdentifiers (iOS 14+): the document picker's content types.
+    target_link_libraries(widgetbox_native PRIVATE "-framework Foundation" "-framework UIKit"
+      "-framework UniformTypeIdentifiers")
   else()
     target_link_libraries(widgetbox_native PRIVATE "-framework Foundation" "-framework AppKit")
   endif()

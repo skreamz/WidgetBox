@@ -5,6 +5,10 @@
 #include <utility>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/path.hpp"
+#if defined(SDL_PLATFORM_IOS) && WB_SDL3_HAS_NATIVE
+#include "widgetbox/native.hpp"
+#endif
 
 namespace wb::sdl3 {
 
@@ -144,18 +148,82 @@ private:
 
 std::unique_ptr<PickerImpl> makeSdlPicker(SdlPickerHooks hooks) { return std::make_unique<SdlPicker>(std::move(hooks)); }
 
-#if defined(SDL_PLATFORM_IOS)
 namespace {
 
-// The iOS picker until its own lands: it declines, so the WidgetBox dialog opens.
-class DecliningPicker final : public PickerImpl {
+class DocumentPicker final : public PickerImpl {
 public:
-  bool start(const FileDialogOptions&, Finish) override { return false; }
+  explicit DocumentPicker(DocumentPickerHooks hooks) : hooks_(std::move(hooks)) {}
+
+  bool start(const FileDialogOptions& options, Finish finish) override {
+    if (!hooks_.show) return false;
+    std::vector<std::string> extensions;
+    switch (options.mode) {
+      case FileDialogMode::Open:
+      case FileDialogMode::OpenMultiple: extensions = pickerExtensions(options.filters, options.filterIndex); break;
+      case FileDialogMode::Save:
+        if (options.defaultName.empty()) return false;
+        break;
+      case FileDialogMode::SelectFolder: break;
+    }
+    auto answer = [onFinish = std::move(finish), mode = options.mode, name = options.defaultName,
+                   filterIndex = options.filterIndex](bool accepted, std::vector<std::string> paths) {
+      FileDialogResult result;
+      result.filterIndex = filterIndex;
+      result.accepted = accepted && !paths.empty();
+      if (result.accepted) {
+        if (mode == FileDialogMode::Save) result.paths.push_back(joinPath(paths.front(), name, PathStyle::Posix));
+        else if (mode == FileDialogMode::SelectFolder) result.paths.push_back(std::move(paths.front()));
+        else result.paths = std::move(paths);
+      }
+      onFinish(std::move(result));
+    };
+    return hooks_.show(options.mode, std::move(extensions), std::move(answer));
+  }
+
+private:
+  DocumentPickerHooks hooks_;
 };
 
 }  // namespace
 
-std::unique_ptr<PickerImpl> makeSystemPicker() { return std::make_unique<DecliningPicker>(); }
+std::unique_ptr<PickerImpl> makeDocumentPicker(DocumentPickerHooks hooks) {
+  return std::make_unique<DocumentPicker>(std::move(hooks));
+}
+
+#if defined(SDL_PLATFORM_IOS)
+#if WB_SDL3_HAS_NATIVE
+namespace {
+
+// The UIView of the window with keyboard focus, else of SDL's first window; null without one.
+void* mainView() {
+  SDL_Window* window = SDL_GetKeyboardFocus();
+  if (!window) {
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    if (windows && count > 0) window = windows[0];
+    SDL_free(windows);
+  }
+  if (!window) return nullptr;
+  void* uiWindow = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr);
+  return native::viewOfWindow(native::HandleKind::UIKit, uiWindow);
+}
+
+}  // namespace
+
+std::unique_ptr<PickerImpl> makeSystemPicker() {
+  DocumentPickerHooks hooks;
+  // UIKit answers on the main thread, SDL's on iOS; FileSystem still posts the answer.
+  hooks.show = [](FileDialogMode mode, std::vector<std::string> extensions, DocumentPickerHooks::Done done) {
+    void* view = mainView();
+    if (!view) return false;
+    const native::PickerRequest request{mode, std::move(extensions), mode == FileDialogMode::OpenMultiple};
+    return native::showDocumentPicker(view, request, std::move(done));
+  };
+  return makeDocumentPicker(std::move(hooks));
+}
+#else
+std::unique_ptr<PickerImpl> makeSystemPicker() { return nullptr; }
+#endif
 #elif !defined(SDL_PLATFORM_ANDROID)
 std::unique_ptr<PickerImpl> makeSystemPicker() { return nullptr; }
 #endif

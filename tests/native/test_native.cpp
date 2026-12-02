@@ -5,8 +5,10 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <widgetbox/context.hpp>
+#include <widgetbox/file_system.hpp>
 #include <widgetbox/native.hpp>
 
 #include "native_detail.hpp"
@@ -272,4 +274,19 @@ TEST_CASE("a re-created activity is pending work: one wake, and poll returns tru
   CHECK(wakes == 2);
   CHECK(p.poll());
   p.detach(w);
+}
+
+TEST_CASE("showDocumentPicker returns false off iOS") {
+  int calls = 0;
+  const auto done = [&](bool, std::vector<std::string>) { ++calls; };
+  int view = 0;  // any non-null pointer: not a UIView, and never read off iOS
+  for (const FileDialogMode mode :
+       {FileDialogMode::Open, FileDialogMode::OpenMultiple, FileDialogMode::Save, FileDialogMode::SelectFolder}) {
+    PickerRequest r{mode, {"txt"}, mode == FileDialogMode::OpenMultiple};
+    CHECK_FALSE(showDocumentPicker(&view, r, done));
+    CHECK_FALSE(showDocumentPicker(nullptr, r, done));
+  }
+  // No picker is showing: the test hook does nothing.
+  nd::cancelDocumentPickerForTesting();
+  CHECK(calls == 0);
 }

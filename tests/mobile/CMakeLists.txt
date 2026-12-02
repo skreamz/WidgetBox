@@ -13,6 +13,16 @@ else()
   target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_HAVE_CODE=0)
 endif()
 
+# On iOS the picker steps cancel the document picker through widgetbox::native's test hook
+# (native_detail.hpp: cancelDocumentPickerForTesting), WB_SMOKE_IOS_PICKER_HOOK=1.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND TARGET widgetbox_native)
+  target_link_libraries(widgetbox_mobile_smoke PRIVATE widgetbox::native)
+  target_include_directories(widgetbox_mobile_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
+  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_SMOKE_IOS_PICKER_HOOK=1)
+else()
+  target_compile_definitions(widgetbox_mobile_smoke PRIVATE WB_SMOKE_IOS_PICKER_HOOK=0)
+endif()
+
 # The Vulkan smoke app (tests/mobile/vulkan_smoke_app.cpp): wb::vulkan on an SDL Vulkan surface,
 # for the Android script's mode `vulkan` and, headless, the desktop ctest below. Not on iOS, where
 # the SDL3 renderer is the tested path (the ios job only compiles widgetbox_vulkan).

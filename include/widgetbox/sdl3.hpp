@@ -722,7 +722,10 @@ private:
 //     it hands the request to the platform's picker, one request at a time (false while one is
 //     open), and delivers `done` through Context::post on the Context wb::App gave it; an answer
 //     that comes after that Context is gone is dropped. A FileSystem made outside wb::App has no
-//     Context and declines.
+//     Context and declines. On iOS (widgetbox::native's showDocumentPicker) Save and
+//     SelectFolder pick a folder: Save answers <folder>/<defaultName>, and is declined without a
+//     defaultName; picked paths stay readable and writable with plain file I/O until the process
+//     exits.
 // No SDL subsystem needs to be initialized. UI thread only.
 class FileSystem final : public wb::FileSystem {
 public:

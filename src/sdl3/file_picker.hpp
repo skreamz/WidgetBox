@@ -64,8 +64,9 @@ public:
 };
 
 // This platform's picker: null on the desktop (showSystemPicker declines). On Android the SDL
-// picker below (file_picker_android.cpp); on iOS, for now, one that declines every request, so
-// the WidgetBox dialog opens.
+// picker below (file_picker_android.cpp); on iOS the document picker below over
+// native::showDocumentPicker, with the view of the window that has keyboard focus (else SDL's
+// first window), or null when built without widgetbox::native.
 std::unique_ptr<PickerImpl> makeSystemPicker();
 
 // What the SDL picker calls: SDL itself on Android, a fake in the tests.
@@ -91,6 +92,23 @@ struct SdlPickerHooks {
 // the request instead, so the WidgetBox dialog opens. If SDL never calls back (it always does on
 // every path of SDL 3.4.18's Android dialog, unless the process dies), `finish` is never called.
 std::unique_ptr<PickerImpl> makeSdlPicker(SdlPickerHooks hooks);
+
+// What the document picker calls: native::showDocumentPicker on iOS, a fake in the tests.
+struct DocumentPickerHooks {
+  using Done = std::function<void(bool accepted, std::vector<std::string> paths)>;
+  // Shows the system picker for `mode` (Save and SelectFolder: one folder; Open and OpenMultiple:
+  // files of `extensions`, empty = any) and calls `done` once with the answer, from any thread.
+  // False: it cannot present (declined, `done` is never called). Null: every request is declined.
+  std::function<bool(FileDialogMode mode, std::vector<std::string> extensions, Done done)> show;
+};
+
+// The system picker through a document picker (iOS). Open and OpenMultiple pass pickerExtensions
+// of the selected filter and answer the picked paths. SelectFolder answers the picked folder;
+// Save answers joinPath(folder, defaultName) (Posix rules) and is declined when defaultName is
+// empty (the WidgetBox dialog has no default name either: its name field starts with
+// defaultName). Every answer keeps the request's filterIndex; one not accepted, or with no
+// paths, is a cancel: accepted = false, no paths.
+std::unique_ptr<PickerImpl> makeDocumentPicker(DocumentPickerHooks hooks);
 
 }  // namespace detail
 }  // namespace wb::sdl3

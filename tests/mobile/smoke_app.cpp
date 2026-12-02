@@ -99,6 +99,10 @@
 // answers is read back with readFile ("picker-read=<contents>"); then a third, Open again
 // ("picker-cancel-shown"), which the script cancels: "picker-cancelled=1". A picker the platform
 // declines logs "picker-unavailable"; an unexpected answer logs "picker-fail <what>".
+// On iOS (built with widgetbox::native: WB_SMOKE_IOS_PICKER_HOOK 1) simctl cannot tap in the
+// picker, so the steps are only the third: at frame 10 the Open picker ("picker-cancel-shown",
+// then "picker-presented=1"), which the app itself cancels 1 s later through
+// native::detail::cancelDocumentPickerForTesting (the user's Cancel path): "picker-cancelled=1".
 //
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
 // above; --wb-smoke-picker the system picker steps above; --wb-smoke-exit-after=<n> quits after
@@ -155,6 +159,9 @@
 #include <widgetbox/world_anchor.hpp>
 #if WB_HAVE_CODE
 #include <widgetbox/code.hpp>
+#endif
+#if WB_SMOKE_IOS_PICKER_HOOK
+#include "native_detail.hpp"  // cancelDocumentPickerForTesting
 #endif
 
 #ifdef __ANDROID__
@@ -612,23 +619,40 @@ const char* overscrollName(wb::Overscroll o) {
     return "unknown";
 }
 
-// The system picker steps (--wb-smoke-picker): Save, write, Open, read, then a cancelled Open.
+// The system picker steps (--wb-smoke-picker): Save, write, Open, read, then a cancelled Open (on
+// iOS only the cancelled Open, cancelled by the test hook).
 class PickerProbe {
 public:
-    explicit PickerProbe(std::shared_ptr<wb::FileSystem> fs) : fs_(std::move(fs)) {}
+    PickerProbe(std::shared_ptr<wb::FileSystem> fs, wb::Context& ctx) : fs_(std::move(fs)), ctx_(ctx) {}
 
-    void start() { show(wb::FileDialogMode::Save, "save", [this](const wb::FileDialogResult& r) { saved(r); }); }
+    void start() {
+#if WB_SMOKE_IOS_PICKER_HOOK
+        if (!show(wb::FileDialogMode::Open, "cancel", &cancelled)) return;
+        WB_SMOKE_LOG("picker-presented=1");
+        ctx_.addTimer(1.0, [] { wb::native::detail::cancelDocumentPickerForTesting(); });
+#else
+        show(wb::FileDialogMode::Save, "save", [this](const wb::FileDialogResult& r) { saved(r); });
+#endif
+    }
 
 private:
     static constexpr std::string_view kContents = "wb-smoke-picker";
 
-    void show(wb::FileDialogMode mode, const char* what, std::function<void(const wb::FileDialogResult&)> done) {
+    bool show(wb::FileDialogMode mode, const char* what, std::function<void(const wb::FileDialogResult&)> done) {
         wb::FileDialogOptions o;
         o.mode = mode;
         o.filters = {{"Text", {"*.txt"}}};
         if (mode == wb::FileDialogMode::Save) o.defaultName = "wb_smoke.txt";
-        if (fs_->showSystemPicker(o, std::move(done))) WB_SMOKE_LOG("picker-%s-shown", what);
-        else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-unavailable %s", what);
+        if (fs_->showSystemPicker(o, std::move(done))) {
+            WB_SMOKE_LOG("picker-%s-shown", what);
+            return true;
+        }
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-unavailable %s", what);
+        return false;
+    }
+    static void cancelled(const wb::FileDialogResult& c) {
+        if (!c.accepted && c.paths.empty()) WB_SMOKE_LOG("picker-cancelled=1");
+        else one(c, "cancel");  // logs picker-fail
     }
     static bool one(const wb::FileDialogResult& r, const char* what) {
         if (r.accepted && r.paths.size() == 1) return true;
@@ -655,13 +679,11 @@ private:
             return;
         }
         WB_SMOKE_LOG("picker-read=%s", text->c_str());
-        show(wb::FileDialogMode::Open, "cancel", [](const wb::FileDialogResult& c) {
-            if (!c.accepted && c.paths.empty()) WB_SMOKE_LOG("picker-cancelled=1");
-            else one(c, "cancel");  // logs picker-fail
-        });
+        show(wb::FileDialogMode::Open, "cancel", &cancelled);
     }
 
     std::shared_ptr<wb::FileSystem> fs_;
+    [[maybe_unused]] wb::Context& ctx_;  // the iOS hook's timer
 };
 
 int runSmoke(const Flags& flags) {
@@ -916,7 +938,7 @@ int runSmoke(const Flags& flags) {
     // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
     std::optional<ScreenOffset> screenAt;
     std::optional<PickerProbe> pickerProbe;
-    if (flags.picker) pickerProbe.emplace(app.fileSystem());
+    if (flags.picker) pickerProbe.emplace(app.fileSystem(), app.context());
     std::optional<IdleProbe> idleProbe;
     if (flags.idle) {
         WB_SMOKE_LOG("idle mode");
