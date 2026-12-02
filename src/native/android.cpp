@@ -10,10 +10,11 @@
 //     a window that is not edge to edge above the keyboard, and the rectangle then starts at its
 //     bottom edge; an edge-to-edge window (API 35+) gets the strip the keyboard covers;
 //   - onSettings(ptr, fontScale, reducedMotion): the text scale and reduced motion.
-//   - onRecreating(ptr) and onActivity(ptr, activity): WidgetBoxActivity is re-created (a
-//     configuration change its configChanges does not list) and this main keeps running. From the
-//     old activity's onPause to the new one's onCreate the host thread waits in poll() (it parks
-//     in sync), outside SDL's event pump (see onRecreating). Then poll() returns true, and the
+//   - requestPark(ptr), awaitPark(ptr) and onActivity(ptr, activity): WidgetBoxActivity is
+//     re-created (a configuration change its configChanges does not list) and this main keeps
+//     running. From the old activity's onPause (or onDestroy, when it was already paused) to the
+//     new one's onCreate the host thread waits in poll() (it parks in sync), outside SDL's event
+//     pump (see requestPark). Then poll() returns true, and the
 //     host re-attaches with the new activity, which stops the old listeners and starts new ones.
 // Haptics go the other way: haptic() calls WidgetBoxNative.haptic(androidHapticConstant(f,
 // SDK_INT)) on the host thread, which hops to the UI thread.
@@ -55,7 +56,7 @@ struct Block {
   std::optional<Ime> ime;
   Size logical{};                // the window's size, platform logical units (from sync)
   float pixelsPerLogical = 0;    // its dpiScale(); 0 until sync saw the window
-  // An activity re-creation (see parkForRecreation): requested by onRecreating on the UI thread,
+  // An activity re-creation (see parkForRecreation): requested by requestPark on the UI thread,
   // parked by sync on the host thread, released by onActivity (or a timeout). Under mutex.
   std::condition_variable parkChanged;
   bool parkRequested = false;
@@ -95,30 +96,38 @@ void JNICALL onSettings(JNIEnv*, jclass, jlong ptr, jfloat fontScale, jboolean r
   b.shared->postReducedMotion(reducedMotion == JNI_TRUE);
 }
 
-// How long onRecreating waits for the host to park, and the host stays parked at most. The first is
+// How long awaitPark waits for the host to park, and the host stays parked at most. The first is
 // below Android's 5 s input-dispatch ANR; a host mid-frame parks at its next poll().
 constexpr std::chrono::milliseconds kParkWait{2500};
 constexpr std::chrono::seconds kParkMax{10};
 
-// WidgetBoxActivity.onPause of an activity about to be re-created (UI thread), before SDL's: wakes
-// the host and waits until it is parked in poll() (outside SDL's event pump) so it cannot take
-// SDL's pause and block on SDL's lifecycle semaphore, which the new activity's onCreate replaces
-// (nativeSetupJNI creates a new one; a thread waiting on the old one would never wake). False
-// when the host did not park in time.
-jboolean JNICALL onRecreating(JNIEnv*, jclass, jlong ptr) {
+// WidgetBoxActivity.onPause or onDestroy of an activity about to be re-created (UI thread). The
+// host thread must not be inside SDL's event pump when the new activity's onCreate replaces SDL's
+// lifecycle semaphore (nativeSetupJNI creates a new one; a thread waiting on the old one would
+// never wake). requestPark asks the host to park at its next poll() (sync); awaitPark wakes it
+// and waits until it is parked, false when it did not park in time.
+jboolean JNICALL requestPark(JNIEnv*, jclass, jlong ptr) {
+  if (!ptr) return JNI_FALSE;
+  Block& b = **holderOf(ptr);
+  std::lock_guard lock(b.mutex);
+  if (!b.alive) return JNI_FALSE;
+  b.parkRequested = true;
+  return JNI_TRUE;
+}
+
+jboolean JNICALL awaitPark(JNIEnv*, jclass, jlong ptr) {
   if (!ptr) return JNI_FALSE;
   Block& b = **holderOf(ptr);
   std::shared_ptr<Shared> shared;
   {
     std::lock_guard lock(b.mutex);
-    if (!b.alive) return JNI_FALSE;
-    b.parkRequested = true;
+    if (!b.alive || !b.parkRequested) return JNI_FALSE;
     shared = b.shared;
   }
   shared->wakeHost();
   std::unique_lock lock(b.mutex);
   if (b.parkChanged.wait_for(lock, kParkWait, [&] { return b.parked || !b.alive; }) && b.parked) return JNI_TRUE;
-  b.parkRequested = false;  // too late: the host carries on (and may then block in SDL)
+  b.parkRequested = false;  // too late: the host carries on, and the activity re-creation ends the app
   return JNI_FALSE;
 }
 
@@ -224,11 +233,12 @@ public:
       static const JNINativeMethod kNatives[] = {
           {"onIme", "(JIII)V", reinterpret_cast<void*>(&onIme)},
           {"onSettings", "(JFZ)V", reinterpret_cast<void*>(&onSettings)},
-          {"onRecreating", "(J)Z", reinterpret_cast<void*>(&onRecreating)},
+          {"requestPark", "(J)Z", reinterpret_cast<void*>(&requestPark)},
+          {"awaitPark", "(J)Z", reinterpret_cast<void*>(&awaitPark)},
           {"onActivity", "(JLandroid/app/Activity;)V", reinterpret_cast<void*>(&onActivity)},
           {"release", "(J)V", reinterpret_cast<void*>(&release)},
       };
-      if (env->RegisterNatives(cls_, kNatives, 5) != JNI_OK || failed(env)) return;
+      if (env->RegisterNatives(cls_, kNatives, 6) != JNI_OK || failed(env)) return;
       registered_ = true;
     }
     jmethodID start = env->GetStaticMethodID(cls_, "start", "(Landroid/app/Activity;J)V");
@@ -296,7 +306,7 @@ public:
   }
 
 private:
-  // Host thread, in poll(): when onRecreating asked, waits here until onActivity (the new
+  // Host thread, in poll(): when requestPark asked, waits here until onActivity (the new
   // activity's onCreate) releases it, at most kParkMax.
   void parkForRecreation() {
     std::unique_lock lock(block_->mutex);

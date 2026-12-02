@@ -39,9 +39,11 @@
 #           m > n), then activity re-creation (the app again, the keyboard up: "wm density 320",
 #           then "wm density reset", each re-creating the activity; after each "wb::App: activity
 #           re-created", a frame ("frame-after-resume"), the same pid, one "main-start" and a tap
-#           counted on from before ("counter=<n>"); after the first, a held button's haptic; the
-#           EXIT trap resets the density too). Without it the script says the extended steps were
-#           skipped.
+#           counted on from before ("counter=<n>"); after the first, a held button's haptic and
+#           the keyboard shown again; then HOME and back, and a density change made while the app
+#           is in the background; the EXIT trap resets the density too), then a second start in a
+#           warm process (main returned: that process ends, and a fresh one runs one main).
+#           Without it the script says the extended steps were skipped.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -350,6 +352,25 @@ focus() {
     adbx shell dumpsys window 2>/dev/null | tr -d '\r' |
         sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \(.*\)}.*/\1/p' | tail -n 1
 }
+# settle_focus <pattern> <seconds>: waits until the focused window has matched the glob pattern
+# for 3 checks in a row, 1 s apart (after a rotation the focus can leave the app for a moment, and
+# a key sent then goes to the other window).
+settle_focus() {
+    local pattern=$1 end=$((SECONDS + $2)) f= held=0
+    while ((SECONDS < end)); do
+        require_alive
+        f=$(focus)
+        if [[ $f == $pattern ]]; then
+            held=$((held + 1))
+            ((held >= 3)) && return 0
+        else
+            held=0
+        fi
+        sleep 1
+    done
+    say "focus is '$f' after $2 s, expected $pattern for 3 s"
+    return 1
+}
 # wait_focus <pattern> <seconds>: waits until the focused window matches the glob pattern.
 wait_focus() {
     local pattern=$1 end=$((SECONDS + $2)) f=
@@ -446,7 +467,7 @@ adbx logcat -c
 start_app() {
     local re=$1 end out finished
     shift
-    finished=$(count 'SDL *: activity finished')
+    finished=$(count '(SDL|WidgetBoxActivity) *: activity finished')
     adbx shell am start "$@"
     end=$((SECONDS + MARKER_TIMEOUT))
     while ((SECONDS < end)); do
@@ -454,9 +475,9 @@ start_app() {
         out=$(logs)
         # The marker, or any line of the app's own (its main ran).
         grep -qE -- "$re|SDL/APP *:" <<<"$out" && return 0
-        if (($(grep -cE 'SDL *: activity finished' <<<"$out" || true) > finished)); then
+        if (($(grep -cE '(SDL|WidgetBoxActivity) *: activity finished' <<<"$out" || true) > finished)); then
             say "the system recreated the activity at its start and SDL finished it before main ran:"
-            grep -E ' SDL *: (on[A-Z][A-Za-z]*\(\)|activity finished)' <<<"$out" | tail -n 12 |
+            grep -E ' (SDL|WidgetBoxActivity) *: (on[A-Z][A-Za-z]*\(\)|activity finished)' <<<"$out" | tail -n 12 |
                 sed 's/^/android smoke:   /'
             say "force-stopping $PACKAGE, clearing the log and starting it once more"
             adbx shell am force-stop "$PACKAGE"
@@ -1041,13 +1062,15 @@ if [[ -z $landscape ]]; then
 fi
 say "saw landscape: WB_SMOKE $landscape"
 
-# 8. Back, handled by the app.
+# 8. Back, handled by the app, once the app keeps the focus.
+settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not keep the focus after the rotation"
 adbx shell input keyevent KEYCODE_BACK
 wait_for 'WB_SMOKE back handled' "$MARKER_TIMEOUT"
 
 # 9. Back again, now the system action: the activity finishes (quit code=0, the process exits) or
 #    the task moves to the background (the app is suspended and stays alive).
 backgrounds=$(count 'WB_SMOKE lifecycle=DidEnterBackground')
+settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not keep the focus before the system Back"
 adbx shell input keyevent KEYCODE_BACK
 outcome=
 grace=
@@ -1136,28 +1159,50 @@ adbx shell am force-stop "$PACKAGE"
 #     activity; the app keeps running in the same process with one main ("main-start" once), and
 #     wb::App logs "wb::App: activity re-created" once it re-bound the new activity. The app
 #     again, plain, with a tap on the button ("counter=1", at the point it logs, "tap-point <x>
-#     <y>") and the probe focused (the keyboard up). Then "wm density 320" and "wm density reset",
-#     each followed by: the re-bound line, a frame drawn after it (the re-creation pauses and
-#     resumes the app as HOME does: "frame-after-resume"), the same pid, still one "main-start",
-#     and a tap giving counter + 1. After the first, a 2 s hold on the button: its Medium haptic
-#     still reaches the device ("haptic 0 -> true"). (SDL 3.4.18 reads the display's density
-#     once, at startup: the app's dpi does not follow the change.)
+#     <y>") and the probe focused (the keyboard up). Each re-creation is followed by: the re-bound
+#     line, a frame drawn after it (the re-creation pauses and resumes the app as HOME does:
+#     "frame-after-resume"), the same pid, still one "main-start", and a tap giving counter + 1.
+#       a. "wm density 320" in the foreground, with the keyboard up; then a 2 s hold on the button:
+#          its Medium haptic still reaches the device ("haptic 0 -> true"); then a tap on the
+#          probe (at the newest "hold-points"): the keyboard shows again ("keyboard=1") and the
+#          native module reports its rectangle (a "keyboard-rect" with a height).
+#       b. "wm density reset" in the foreground.
+#       c. HOME and back (no re-creation): a frame after the resume, the same pid.
+#       d. HOME, "wm density 320" while in the background, back: the activity, already stopped,
+#          is re-created without an onPause.
+#       e. "wm density reset" in the foreground.
+#     (SDL 3.4.18 reads the display's density once, at startup: the app's dpi does not follow.)
 say "extended: activity re-creation"
 adbx shell am force-stop "$PACKAGE"
+# The display's own density first (an earlier run may have left an override), before the app runs.
+adbx shell wm density reset
 adbx logcat -c
 start_app 'WB_SMOKE frames=' -n "$ACTIVITY"
 wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
-adbx shell wm density reset
 density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
 [[ $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm density' ($density)"
 ((density != 320)) || die "the display's density is already 320: the change would re-create nothing"
 tap_point() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE tap-point \([0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
 counter() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE counter=\([0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
 size_now() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE \(size=.*\)$/\1/p' | tail -n 1; }
+# The newest tap-point once it held for 2 s (after a re-creation the window resizes a few times as
+# the keyboard comes back, and the button moves with it).
+stable_tap_point() {
+    local a b end=$((SECONDS + MARKER_TIMEOUT))
+    b=$(tap_point)
+    while ((SECONDS < end)); do
+        require_alive
+        sleep 2
+        a=$b
+        b=$(tap_point)
+        [[ -n $b && $a == "$b" ]] && { echo "$b"; return 0; }
+    done
+    echo "$b"
+}
 tap_button() {
     local tx ty
-    read -r tx ty <<<"$(tap_point)"
+    read -r tx ty <<<"$(stable_tap_point)"
     [[ -n ${ty:-} ]] || die "cannot parse the tap-point line"
     adbx shell input tap "$tx" "$ty"
 }
@@ -1170,32 +1215,121 @@ wait_ime_shown "$MARKER_TIMEOUT"
 pid=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
 [[ $pid =~ ^[0-9]+$ ]] || die "cannot read the pid of $PACKAGE ($pid)"
 say "pid $pid before the re-creation, counter=$(counter)"
-# recreate <wm density argument> <n>: the n-th re-creation and its checks.
+# same_process <what>: the pid is unchanged and main started once.
+same_process() {
+    local now
+    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    [[ $now == "$pid" ]] || { dump_app_log; die "the pid changed across $1: $pid, then '$now'"; }
+    (($(count 'WB_SMOKE main-start') == 1)) || { dump_app_log; die "main started $(count 'WB_SMOKE main-start') times"; }
+    # Drawing goes to the live surface: no stream of "BufferQueue has been abandoned" errors.
+    local abandoned
+    abandoned=$(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned")
+    sleep 2
+    (($(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned") == abandoned)) ||
+        { logs | grep -E 'abandoned|E vulkan' | tail -n 5 >&2; die "the app draws to an abandoned surface after $1"; }
+    say "$1: pid $now, main-start x1"
+}
+# go_home: HOME, and the app's DidEnterBackground.
+go_home() {
+    local backgrounds
+    backgrounds=$(count 'WB_SMOKE lifecycle=DidEnterBackground')
+    adbx shell input keyevent KEYCODE_HOME
+    wait_count 'WB_SMOKE lifecycle=DidEnterBackground' $((backgrounds + 1)) "$MARKER_TIMEOUT"
+}
+# recreate <n> <fg|bg> <wm density argument>: the n-th re-creation, in the foreground or (bg) with
+# the density changed while the app is in the background, then brought back; and its checks.
 recreate() {
-    local arg=$1 n=$2 frames c now
+    local n=$1 where=$2 arg=$3 frames c
     frames=$(count 'WB_SMOKE frame-after-resume$')
     c=$(counter)
     DENSITY_SET=1
-    adbx shell wm density "$arg"
+    if [[ $where == bg ]]; then
+        go_home
+        adbx shell wm density "$arg"
+        sleep 2
+        adbx shell am start -n "$ACTIVITY"
+    else
+        adbx shell wm density "$arg"
+    fi
     wait_count 'wb::App: activity re-created' "$n" "$MARKER_TIMEOUT"
     wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
-    say "a frame after re-creation $n ($(size_now))"
-    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
-    [[ $now == "$pid" ]] || { dump_app_log; die "the pid changed across re-creation $n: $pid, then '$now'"; }
-    (($(count 'WB_SMOKE main-start') == 1)) || { dump_app_log; die "main started $(count 'WB_SMOKE main-start') times"; }
-    say "re-creation $n: pid $now, main-start x1"
+    say "a frame after re-creation $n ($where, $(size_now))"
+    same_process "re-creation $n ($where)"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after re-creation $n"
     tap_button
     wait_for "WB_SMOKE counter=$((c + 1))\$" "$MARKER_TIMEOUT"
 }
-recreate 320 1
+# a.
+recreate 1 fg 320
 haptics=$(count 'WidgetBoxNative: haptic 0 -> true')
-read -r TX TY <<<"$(tap_point)"
+read -r TX TY <<<"$(stable_tap_point)"
 adbx shell "input motionevent DOWN $TX $TY; sleep 2; input motionevent UP $TX $TY"
 wait_count 'WidgetBoxNative: haptic 0 -> true' $((haptics + 1)) "$MARKER_TIMEOUT"
-recreate reset 2
+wait_ime_hidden "$MARKER_TIMEOUT"
+read -r PX PY _ _ <<<"$(hold_points)"
+[[ -n ${PY:-} ]] || die "cannot parse the hold-points line"
+keyboards=$(count 'WB_SMOKE keyboard=1')
+rects=$(count "$KEYBOARD_RECT")
+adbx shell input tap "$PX" "$PY"
+wait_count 'WB_SMOKE keyboard=1' $((keyboards + 1)) "$MARKER_TIMEOUT"
+wait_ime_shown "$MARKER_TIMEOUT"
+wait_count "$KEYBOARD_RECT" $((rects + 1)) "$MARKER_TIMEOUT"
+say "the keyboard shows again after re-creation 1"
+# b.
+recreate 2 fg reset
+# c.
+frames=$(count 'WB_SMOKE frame-after-resume$')
+go_home
+adbx shell am start -n "$ACTIVITY"
+wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
+same_process "HOME and back after re-creation 2"
+# d. and e.
+recreate 3 bg 320
+recreate 4 fg reset
 DENSITY_SET=
 say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
+
+# 12. A second start in a warm process: main returns (--wb-smoke-exit-after=20, "quit code=0"),
+#     SDL finishes the activity and the process stays cached; a new start must not run a second
+#     main in it. WidgetBoxActivity ends that process ("WidgetBoxActivity: activity finished"),
+#     as SDL did before re-creation was allowed, and the next start gets a fresh process with
+#     one "main-start".
+say "extended: a second start in a warm process"
+adbx shell am force-stop "$PACKAGE"
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-exit-after=20"
+wait_for 'WB_SMOKE quit code=0' "$MARKER_TIMEOUT"
+wait_for 'SDL *: Finished main function' "$MARKER_TIMEOUT"
+first=$(logs | grep -E 'WB_SMOKE main-start' | awk '{print $3}' | tail -n 1)
+[[ $first =~ ^[0-9]+$ ]] || die "cannot read the first main's pid"
+sleep 2
+if app_running; then
+    adbx shell am start -n "$ACTIVITY"
+    wait_for 'WidgetBoxActivity *: activity finished: an SDL main already ran' "$MARKER_TIMEOUT"
+fi
+end=$((SECONDS + MARKER_TIMEOUT))
+while ((SECONDS < end)) && [[ $(adbx shell pidof "$PACKAGE" | tr -d '\r') == "$first" ]]; do require_alive; sleep 1; done
+[[ $(adbx shell pidof "$PACKAGE" | tr -d '\r') != "$first" ]] || die "process $first is still running after the second start"
+starts() { logs | grep -E 'WB_SMOKE main-start' | awk -v p="$1" '$3 == p' | wc -l; }
+fresh=
+end=$((SECONDS + MARKER_TIMEOUT))
+while ((SECONDS < end)); do
+    require_alive
+    fresh=$(logs | grep -E 'WB_SMOKE main-start' | awk -v p="$first" '$3 != p {print $3}' | tail -n 1)
+    [[ -n $fresh ]] && break
+    app_running || adbx shell am start -n "$ACTIVITY"
+    sleep 2
+done
+[[ -n $fresh ]] || { dump_app_log; die "no fresh process started main"; }
+(($(starts "$first") == 1)) || { dump_app_log; die "main started $(starts "$first") times in process $first"; }
+end=$((SECONDS + MARKER_TIMEOUT))
+until logs | grep -E 'WB_SMOKE frames=10' | awk -v p="$fresh" '$3 == p' | grep -q .; do
+    require_alive
+    ((SECONDS < end)) || { dump_app_log; die "process $fresh drew no 10 frames"; }
+    sleep 1
+done
+(($(starts "$fresh") == 1)) || { dump_app_log; die "main started $(starts "$fresh") times in process $fresh"; }
+say "warm start: process $first ran one main and ended; process $fresh runs one main"
 adbx shell am force-stop "$PACKAGE"
 
 say PASS

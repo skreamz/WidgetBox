@@ -13,6 +13,19 @@ namespace wb::sdl3 {
 Renderer::Renderer(std::unique_ptr<detail::GpuCore> core, bool owning)
     : core_(std::move(core)), owning_(owning) {}
 
+namespace {
+// The window's ANativeWindow on Android (null between surfaceDestroyed and surfaceCreated); null
+// elsewhere.
+void* surfaceOf(SDL_Window* window) {
+#if defined(SDL_PLATFORM_ANDROID)
+  return SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
+#else
+  (void)window;
+  return nullptr;
+#endif
+}
+}  // namespace
+
 Renderer::~Renderer() {
   if (owning_) releaseDevice();
 }
@@ -57,6 +70,7 @@ bool Renderer::createDevice() {
     return false;
   }
   core_ = std::move(core);
+  for (const auto& [id, window] : windows_) surfaces_[id] = surfaceOf(window);
   core_->setLayerExtentLimit(extentLimit_);
   // The custom shaders, again under their ids (one that fails on the new device is dropped).
   for (auto it = shaders_.begin(); it != shaders_.end();) {
@@ -122,6 +136,7 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   // fails its frames' geometry, as before).
   core_->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
   windows_[id] = window;
+  surfaces_[id] = surfaceOf(window);
   return true;
 }
 
@@ -134,6 +149,27 @@ void Renderer::releaseWindow(WindowId id) {
     SDL_ReleaseWindowFromGPUDevice(core_->device(), it->second);
   }
   windows_.erase(it);
+  surfaces_.erase(id);
+}
+
+// Android: SDL_GPU keeps the VkSurfaceKHR of the ANativeWindow it was claimed with. After an
+// activity re-creation the window has a new ANativeWindow while the old one's BufferQueue is
+// abandoned, and SDL 3.4.18 only re-creates the surface when an acquire reports it lost: a resize
+// first re-creates the swapchain on the dead surface, which fails at every frame from then on.
+// So a window whose ANativeWindow changed is released and claimed again (on the new one) before
+// the frame; a failed claim is retried at the next frame.
+void Renderer::reclaimMovedSurfaces() {
+  for (const auto& [id, window] : windows_) {
+    void* now = surfaceOf(window);
+    if (!now || now == surfaces_[id]) continue;
+    SDL_GPUDevice* device = core_->device();
+    SDL_WaitForGPUIdle(device);
+    SDL_ReleaseWindowFromGPUDevice(device, window);  // an error when the last claim failed
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) continue;
+    SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+    core_->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
+    surfaces_[id] = now;
+  }
 }
 
 std::vector<WindowId> Renderer::claimedWindows() const {
@@ -302,6 +338,9 @@ namespace wb::sdl3 {
 // prepareFrame(), and record() creates only buffers (and, for a frame prepareFrame did not see,
 // counted pool textures). (SDL_CreateGPUTexture submits an internal command buffer on Vulkan.)
 void Renderer::renderOwning(std::span<const FrameOutput> frames) {
+#if defined(SDL_PLATFORM_ANDROID)
+  reclaimMovedSurfaces();
+#endif
   // The offscreen layer textures, before the command buffer exists (prepareFrame() may already
   // have made them; then this only plans).
   core_->prepareEffects(frames);
@@ -317,6 +356,15 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
   targets_.clear();
   for (const FrameOutput& frame : frames) {
     if (!windows_.contains(frame.window) || targetFor(frame.window)) continue;
+#if defined(SDL_PLATFORM_ANDROID)
+    // No ANativeWindow (between surfaceDestroyed and surfaceCreated: HOME, an activity
+    // re-creation): no acquire. SDL 3.4.18's Vulkan backend, once it saw the surface lost,
+    // destroys the VkSurfaceKHR and re-creates it on the next acquire; with no ANativeWindow the
+    // re-creation fails and leaves the destroyed handle, which the acquire after destroys again.
+    if (!SDL_GetPointerProperty(SDL_GetWindowProperties(windows_.at(frame.window)),
+                                SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr))
+      continue;
+#endif
     SDL_GPUTexture* texture = nullptr;
     Uint32 w = 0, h = 0;
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, windows_.at(frame.window), &texture, &w, &h) || !texture)

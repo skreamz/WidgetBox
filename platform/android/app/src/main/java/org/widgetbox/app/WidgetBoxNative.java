@@ -64,9 +64,10 @@ public final class WidgetBoxNative {
     // screen, in pixels.
     static native void onIme(long ptr, int imeHeightPx, int screenBottomPx, int viewTopOnScreenPx);
     static native void onSettings(long ptr, float fontScale, boolean reducedMotion);
-    // The activity is about to be re-created (WidgetBoxActivity.onPause): returns once the host
-    // thread is parked (true) or after a timeout (false).
-    static native boolean onRecreating(long ptr);
+    // The activity is about to be re-created: asks the host thread to park at its next poll()
+    // (false: nothing attached any more), then waits until it is parked (true) or a timeout.
+    static native boolean requestPark(long ptr);
+    static native boolean awaitPark(long ptr);
     // The activity was re-created and this main kept running (WidgetBoxActivity.onCreate): releases
     // the parked host.
     static native void onActivity(long ptr, Activity a);
@@ -114,12 +115,16 @@ public final class WidgetBoxNative {
     }
 
     /**
-     * WidgetBoxActivity.onPause of an activity about to be re-created (UI thread), before SDL's:
-     * waits (bounded) until the native host has parked outside SDL's event pump. Returns whether
-     * it did (false also when nothing is attached).
+     * WidgetBoxActivity.onPause or onDestroy of an activity about to be re-created (UI thread):
+     * waits (bounded) until the native host has parked outside SDL's event pump. With resumeSdl
+     * it first sends SDL a resume, after the park was requested, so a host blocked in SDL's pause
+     * wakes and parks before it draws. Returns whether it parked (false also when nothing is
+     * attached).
      */
-    static boolean recreationStarting() {
-        return sPtr != 0 && onRecreating(sPtr);
+    static boolean recreationStarting(boolean resumeSdl) {
+        if (sPtr == 0 || !requestPark(sPtr)) return false;
+        if (resumeSdl) SDLActivity.nativeResume();
+        return awaitPark(sPtr);
     }
 
     /**

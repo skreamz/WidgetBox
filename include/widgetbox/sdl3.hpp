@@ -414,6 +414,7 @@ private:
     const RenderTarget* targetFor(WindowId id) const;
     void releaseDevice();
     bool createDevice();
+    void reclaimMovedSurfaces();  // Android only (renderOwning)
 
     std::unique_ptr<detail::GpuCore> core_;  // null only in the failed state (owning mode)
     bool owning_ = false;
@@ -429,6 +430,9 @@ private:
     // cleared after each render() and kept at capacity, so a frame allocates nothing.
     std::vector<std::pair<WindowId, RenderTarget>> targets_;
     std::map<WindowId, SDL_Window*> windows_;  // owning mode
+    // Owning mode: each claimed window's ANativeWindow when its swapchain was made (Android; null
+    // elsewhere). A window whose ANativeWindow changed (a re-created activity) is claimed again.
+    std::map<WindowId, void*> surfaces_;
     std::map<ShaderId, StoredShader> shaders_;  // registered custom shaders (owning mode)
     std::atomic<bool> paused_{false};
 };

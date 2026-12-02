@@ -14,39 +14,74 @@ import org.libsdl.app.SDLActivity;
  * any app could start it with extras: a release build ignores wb_args, and main gets no arguments.
  */
 public class WidgetBoxActivity extends SDLActivity {
-    // UI thread only. Set by a destroy that re-creates (a configuration change), read by the next
-    // onCreate.
-    private static boolean sRecreating;
-    // UI thread only. The native host parked before SDL's pause was sent (onPause).
-    private static boolean sHostParked;
+    private static final String TAG = "WidgetBoxActivity";
 
+    // UI thread only.
+    // An activity of this class was created in this process (an SDL main ran or runs).
+    private static boolean sCreated;
+    // onDestroy kept SDL's main running for the next onCreate (an activity re-creation).
+    private static boolean sRecreating;
+    // The native host is parked outside SDL's event pump (WidgetBoxNative.recreationStarting).
+    private static boolean sHostParked;
+    // It parked before SDL's pause was sent (onPause): that pause is still queued.
+    private static boolean sPausePending;
+
+    /*
+     * Activity re-creation (a configuration change configChanges does not list) keeps the app
+     * running. It relies on SDL 3.4.18 internals (src/sdl3/app.cpp asserts the version):
+     *  - SDLActivity.onDestroy skips its quit while mBrokenLibraries is true;
+     *  - the new onCreate's SDL.initialize() nulls mSDLThread (restored here, so SDL resumes this
+     *    main instead of starting a second one) and its nativeSetupJNI replaces the native
+     *    lifecycle semaphore: a host thread waiting on the old one never wakes, so the host is
+     *    parked outside SDL's event pump (WidgetBoxNative) before that, and released after;
+     *  - SDL's lifecycle event queue outlives the semaphore that counts it; nativeResume drops a
+     *    queued pause without signalling, nativePause queues one and signals it (see onCreate);
+     *    wake and low-memory events are queued at most once each.
+     * When the host cannot be parked, the re-creation ends the app as SDL alone would.
+     */
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        final boolean recreating = sRecreating;
+        final boolean kept = sRecreating;
         sRecreating = false;
+        if (sCreated && !kept) {
+            // An earlier SDL main ran in this process (it returned, or its activity was destroyed
+            // without being kept): SDL 3.4.18's own answer, as without
+            // SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, never a second main in a warm process.
+            Log.v(TAG, "activity finished: an SDL main already ran in this process");
+            System.exit(0);
+            return;
+        }
+        sCreated = true;
         final Thread sdlThread = mSDLThread;
         super.onCreate(savedInstanceState);
-        if (recreating && sdlThread != null) {
+        if (kept) {
             mSDLThread = sdlThread;  // SDL.initialize() nulled it: resume this main, start none
-            if (sHostParked) {
-                // The old activity's pause is still queued, but was counted on the lifecycle
-                // semaphore super.onCreate replaced: the resume drops it, the pause queues it again
-                // on the new one, so the host takes it once released and waits for the resume
-                // SDL sends when the new surface is ready.
-                nativeResume();
+            // SDL's lifecycle queue survives, but every event in it was counted on the old
+            // semaphore: the old activity's pause (when the host parked in onPause), and at most
+            // one wake and one low-memory event (both deduplicated) queued while it was parked.
+            // A missing count leaves an event behind for good; a spare count is harmless (the
+            // host finds nothing and waits again). So: drop the pause, add two spare counts (a
+            // pause cancelled by a resume keeps its count), then queue one pause, counted: the
+            // host takes it once released, and SDL's resume follows when the new surface is ready.
+            if (sPausePending) nativeResume();
+            for (int i = 0; i < 2; ++i) {
                 nativePause();
+                nativeResume();
             }
-            Log.v("WidgetBoxActivity", "re-created; SDL thread kept, host parked: " + sHostParked);
+            nativePause();
+            Log.v(TAG, "activity re-created; SDL thread kept");
             WidgetBoxNative.activityRecreated(this);
         }
         sHostParked = false;
+        sPausePending = false;
     }
 
     @Override
     protected void onPause() {
         if (isChangingConfigurations()) {
-            sHostParked = WidgetBoxNative.recreationStarting();
-            Log.v("WidgetBoxActivity", "re-creation starts; host parked: " + sHostParked);
+            sHostParked = WidgetBoxNative.recreationStarting(false);
+            sPausePending = sHostParked;
+            Log.v(TAG, "re-creation starts in onPause; host parked: " + sHostParked);
         }
         super.onPause();
     }
@@ -55,16 +90,27 @@ public class WidgetBoxActivity extends SDLActivity {
     protected void onDestroy() {
         if (isChangingConfigurations() && !mBrokenLibraries && !mSDLMainFinished && mSDLThread != null
                 && mSDLThread.isAlive()) {
-            sRecreating = true;
-            mBrokenLibraries = true;  // SDL's onDestroy then skips the quit
-            try {
-                super.onDestroy();
-            } finally {
-                mBrokenLibraries = false;
+            if (!sHostParked) {
+                // No park in onPause: the activity was already paused or stopped (HOME, a dialog,
+                // multi-window), or the park timed out. The host may be blocked in SDL's pause on
+                // the semaphore the new onCreate replaces: a resume wakes it (dropping a pause it
+                // has not taken yet), and it parks before drawing.
+                sHostParked = WidgetBoxNative.recreationStarting(mCurrentNativeState == NativeState.PAUSED);
+                sPausePending = false;
+                Log.v(TAG, "re-creation starts in onDestroy; host parked: " + sHostParked);
             }
-            return;
+            if (sHostParked) {
+                sRecreating = true;
+                mBrokenLibraries = true;  // SDL's onDestroy then skips the quit
+                try {
+                    super.onDestroy();
+                } finally {
+                    mBrokenLibraries = false;
+                }
+                return;
+            }
         }
-        super.onDestroy();
+        super.onDestroy();  // SDL's quit; a new onCreate in this process then exits
     }
 
     @Override

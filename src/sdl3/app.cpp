@@ -27,6 +27,18 @@
 #endif
 #endif
 
+#if defined(SDL_PLATFORM_ANDROID)
+// Activity re-creation (WidgetBoxActivity, src/native/android.cpp, rebindActivity below) relies
+// on SDL 3.4.18 internals: SDLActivity.onDestroy skipping its quit while mBrokenLibraries is set,
+// SDL.initialize() nulling mSDLThread, nativeSetupJNI replacing the native lifecycle semaphore
+// (Android_LifecycleEventSem) but not its event queue, Android_SendLifecycleEvent's pause/resume
+// cancellation and wake/low-memory deduplication, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, and
+// SDL_GPU's Vulkan surface handling (Renderer::reclaimMovedSurfaces). Re-verify on a device (the extended Android smoke's
+// re-creation step) before changing SDL.
+static_assert(SDL_VERSION == SDL_VERSIONNUM(3, 4, 18),
+              "re-verify Android activity re-creation (Layer 4d Task 6) for this SDL version");
+#endif
+
 namespace wb {
 
 int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double> nextTimerSeconds) {
