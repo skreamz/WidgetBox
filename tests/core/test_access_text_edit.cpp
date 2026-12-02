@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "recording_access_bridge.hpp"
 #include "test_support.hpp"
@@ -265,56 +266,65 @@ TEST_CASE("SetSelection moves the caret") {
     CHECK(f.te.caret() == TextPosition{0, 2});
 }
 
-TEST_CASE("ScrollForward and ScrollBackward page through a TextEdit as PageDown and PageUp") {
+TEST_CASE("ScrollForward and ScrollBackward page the TextEdit's view and leave the carets") {
     Fixture f(numberedLines(200));
+    int scrolls = 0;
+    f.te.scrolled.connect([&](wb::Vec2) { ++scrolls; });
     wb::AccessInfo info = describe(f.te);
     CHECK(info.actions.has(AccessAction::ScrollForward));
-    CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));  // at the start
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));  // the view at the start
 
-    // By hand: PageDown, then PageUp.
-    f.te.focus();
-    f.key(Key::PageDown);
-    const TextPosition paged = f.te.caret();
-    const float pagedOffset = f.te.scrollOffset().y;
-    REQUIRE(paged.line > 0);
-    CHECK(f.selectionChanges == 1);
-    f.key(Key::PageUp);
-    CHECK(f.te.caret() == TextPosition{0, 0});
-    CHECK(f.selectionChanges == 2);
-    const float backOffset = f.te.scrollOffset().y;
-
-    // The actions: the same carets, the same view, the same signals.
+    // A selection a reader made stays through the paging.
     f.activate();
+    wb::AccessArgs sel;
+    sel.selectionStart = 2;
+    sel.selectionEnd = 4;
+    CHECK(f.act(AccessAction::SetSelection, sel));
+    const std::vector<TextSelection> kept = f.te.selections();
+    const int changes = f.selectionChanges;
+    const std::size_t steps = f.te.document().undoCount();
+
     CHECK(f.act(AccessAction::ScrollForward));
-    CHECK(f.te.caret() == paged);
-    CHECK(f.te.scrollOffset().y == doctest::Approx(pagedOffset));
-    CHECK(f.selectionChanges == 3);
+    const float paged = f.te.scrollOffset().y;
+    CHECK(paged > 100);  // about one view down
+    CHECK(f.te.selections() == kept);
+    CHECK(f.selectionChanges == changes);
     CHECK(f.edits == 0);
+    CHECK(scrolls == 1);
     info = describe(f.te);
     CHECK(info.actions.has(AccessAction::ScrollForward));
     CHECK(info.actions.has(AccessAction::ScrollBackward));
+    CHECK(info.selectionStart == 2);
+    CHECK(info.selectionEnd == 4);
+
+    CHECK(f.act(AccessAction::ScrollForward));
+    CHECK(f.te.scrollOffset().y > paged);
     CHECK(f.act(AccessAction::ScrollBackward));
-    CHECK(f.te.caret() == TextPosition{0, 0});
-    CHECK(f.te.scrollOffset().y == doctest::Approx(backOffset));
-    CHECK(f.selectionChanges == 4);
+    CHECK(f.te.scrollOffset().y == doctest::Approx(paged));
+    CHECK(f.act(AccessAction::ScrollBackward));
+    CHECK(f.te.scrollOffset().y == doctest::Approx(0));
+    CHECK(scrolls == 4);
+    CHECK(f.te.selections() == kept);
+    CHECK(f.selectionChanges == changes);
+    CHECK(f.te.document().undoCount() == steps);
+    CHECK_FALSE(f.te.hasFocus());  // an unfocused editor scrolls too, and stays unfocused
     info = describe(f.te);
     CHECK(info.actions.has(AccessAction::ScrollForward));
-    CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));  // the caret and the view at the start
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));
 
-    // At the document's end (the view there too) only back.
-    f.key(Key::End, ctrl());
-    REQUIRE(f.te.scrollOffset().y > 0);
+    // At the end of the view only back, wherever the caret is.
+    f.te.setScrollOffset({0, 1e6f});
+    f.frame();
     info = describe(f.te);
     CHECK_FALSE(info.actions.has(AccessAction::ScrollForward));
     CHECK(info.actions.has(AccessAction::ScrollBackward));
-    // The caret at the end but the view scrolled back up: forward reveals it again.
-    f.te.setScrollOffset({0, 0});
+
+    // A document that fits offers neither, even with the caret at its start.
+    f.te.setText("short");
     f.frame();
-    CHECK(describe(f.te).actions.has(AccessAction::ScrollForward));
-    const int before = f.selectionChanges;
-    CHECK(f.act(AccessAction::ScrollForward));
-    CHECK(f.te.scrollOffset().y > 0);
-    CHECK(f.selectionChanges == before);  // the caret did not move
+    info = describe(f.te);
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollForward));
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));
 }
 
 TEST_CASE("a read-only TextEdit lists no SetText") {

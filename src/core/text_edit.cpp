@@ -2467,7 +2467,7 @@ void TextEdit::touchHeld(const PointerEvent& e) {
 // See the header for the cost: one compare of the document's id and revision with the kept
 // copy's, and the copy again only when they differ.
 void TextEdit::describeAccessibility(AccessInfo& out) const {
-    ScrollArea::describeAccessibility(out);  // Focus, ScrollForward/Backward while they would move; no Activate
+    ScrollArea::describeAccessibility(out);  // Focus, ScrollForward/Backward while the view would move; no Activate
     Impl& d = *impl_;
     out.role = AccessRole::TextArea;
     out.states.multiline = true;
@@ -2490,18 +2490,11 @@ void TextEdit::describeAccessibility(AccessInfo& out) const {
     if (!enabled()) return;
     if (!d.readOnly) out.actions.add(AccessAction::SetText);
     out.actions.add(AccessAction::SetSelection);
-    // Paging moves the carets (then reveals the primary one), so a way is offered while the view
-    // would move that way (ScrollArea's rule, kept from the base) or, when the document is taller
-    // than the view, while the primary caret is not already where a page that way ends (PageDown
-    // past the last row goes to the document's end, PageUp before the first to its start).
-    if (contentSize().h > bounds().h) {
-        if (s.caret != src.endPosition()) out.actions.add(AccessAction::ScrollForward);
-        if (s.caret != TextPosition{}) out.actions.add(AccessAction::ScrollBackward);
-    }
 }
 
-// Each action runs as an input event of the editor (the plug-ins' hooks, then selectionChanged
-// and edited once each when something changed), as the keys it stands for.
+// SetText and SetSelection run as an input event of the editor (the plug-ins' hooks, then
+// selectionChanged and edited once each when something changed), as the keys they stand for.
+// ScrollForward and ScrollBackward are ScrollArea's: the view pages, the carets stay.
 bool TextEdit::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     Impl& d = *impl_;
     switch (action) {
@@ -2532,20 +2525,6 @@ bool TextEdit::performAccessibilityAction(AccessAction action, const AccessArgs&
             const TextSelection s{positionAt(args.selectionStart), positionAt(args.selectionEnd)};
             setSelection(s);
             revealPosition(s.caret);
-        });
-        return true;
-    }
-    case AccessAction::ScrollForward:
-    case AccessAction::ScrollBackward: {
-        // PageDown and PageUp: the carets move a page (collapsing), the primary one revealed.
-        if (!enabled()) return false;
-        d.flushSels();
-        std::optional<Context::DispatchGuard> guard;
-        if (Context* c = context()) guard.emplace(*c);
-        const int dir = action == AccessAction::ScrollForward ? 1 : -1;
-        d.runEvent(true, [&] {
-            d.hideTouch();  // as any key does
-            d.pageCarets(dir, false);
         });
         return true;
     }

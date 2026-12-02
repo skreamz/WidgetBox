@@ -987,10 +987,9 @@ protected:
     // enabled: SetText (not in read-only mode) replaces the document as one undo step, the way
     // Primary+A then a paste does (edited once); SetSelection sets one selection from the offsets
     // (clamped, rounded down to a code point) and reveals its caret (selectionChanged once, as
-    // input); ScrollForward and ScrollBackward move the carets a page down or up as PageDown and
-    // PageUp do (selectionChanged once; the primary caret is revealed), offered while a page that
-    // way would move the view (ScrollArea's rule) or, in a document taller than the view, the
-    // primary caret (not at the document's end, or start). Focus is Widget's.
+    // input); ScrollForward and ScrollBackward are ScrollArea's: offered while a page that way
+    // would move the view, they page the view only (scrolled follows; the carets, the selections
+    // and the typing run are untouched, nothing else is emitted). Focus is Widget's.
     // Cost: the value is the document's text, copied out of the piece table (O(bytes)) only when
     // the document (its id) or its revision changed since the last description; otherwise the
     // description compares two integers and assigns the kept copy into `out` (a copy of its
