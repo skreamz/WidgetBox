@@ -173,9 +173,10 @@ public:
     bool handleEvent(const Event& e) override;
 
 protected:
-    // Accessibility: one part per tab, a Tab named by its text (description its tooltip),
-    // rowIndex its index, selectable, selected while current. Activate on a tab selects it as a
-    // click does (currentChanged when it changed).
+    // Accessibility: a TabList named by its label, else "Tabs" (it is focusable). One part per
+    // tab, a Tab named by its text (description its tooltip), rowIndex its index, selectable,
+    // selected while current. Activate on a tab selects it as a click does (currentChanged when it
+    // changed).
     void describeAccessibility(AccessInfo& out) const override;
     int accessibilityPartCount() const override;
     void describeAccessibilityPart(int index, AccessInfo& out) const override;

@@ -185,6 +185,9 @@ class WorldView final : public wb::Canvas {
 public:
     WorldView() {
         setHitTestVisible(true);
+        // Focusable (Space spawns a damage number), so a screen reader needs a name and a role.
+        setAccessibleName("World view");
+        setAccessibleRole(wb::AccessRole::Group);
         names_ = &add<wb::WorldAnchorLayer>();
         names_->layout().anchors = {0, 0, 1, 1};
         numbers_ = &add<wb::TransientLayer>();

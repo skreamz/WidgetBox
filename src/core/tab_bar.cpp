@@ -399,6 +399,7 @@ void TabBar::userSelect(std::size_t index) {
 void TabBar::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.actions.remove(AccessAction::Activate);  // activate() does nothing: the tabs activate
+    if (out.name.empty()) out.name = "Tabs";  // focusable: a screen reader needs a name
 }
 
 int TabBar::accessibilityPartCount() const { return static_cast<int>(tabs_.size()); }

@@ -575,6 +575,77 @@ TEST_CASE("WIDGETBOX_APP_SMOKE_ITERATIONS bounds run") {
   SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");
 }
 
+TEST_CASE("the accessibility walk names each nameless interactive node by its path") {
+  struct Sink : AccessibilityBridge {
+    void accessibilityEvents(AccessTree&, std::span<const AccessEvent>) override {}
+  };
+  Context ctx;
+  Window& w = ctx.createWindow({.title = "Walk", .size{400, 300}});
+  auto& panel = w.root().add<Column>();
+  panel.setAccessibleName("Tools");
+  panel.setAccessibleRole(AccessRole::Group);
+  panel.add<Button>("OK");
+  panel.add<Slider>(0.f, 1.f, 0.5f);         // focusable, no name
+  panel.add<Label>("Just text");             // not interactive
+  auto& named = panel.add<Slider>(0.f, 1.f, 0.5f);
+  named.setAccessibleName("Volume");
+  struct Focusable : Widget {
+    bool focusable() const override { return true; }
+  };
+  auto& generic = w.root().add<Focusable>();  // a named, focusable Generic node
+  generic.setAccessibleName("Thing");
+  Sink sink;
+  ctx.setAccessibilityBridge(&sink);
+  ctx.setScreenReaderActive(true);
+  ctx.update(0);
+  REQUIRE(ctx.accessibilityTree() != nullptr);
+  std::size_t nodes = 0;
+  const std::vector<std::string> failures = detail::accessibilityCheck(*ctx.accessibilityTree(), &nodes);
+  CHECK(nodes >= 6);
+  REQUIRE(failures.size() == 2);
+  CHECK(failures[0] == "Slider at Window \"Walk\" > Group \"Tools\" > Slider[1] has no name");
+  CHECK(failures[1] == "Generic at Window \"Walk\" > Generic \"Thing\" has no role");
+  named.setAccessibleName("");
+  ctx.update(0);
+  CHECK(detail::accessibilityCheck(*ctx.accessibilityTree()).size() == 3);
+  ctx.setAccessibilityBridge(nullptr);
+}
+
+TEST_CASE("WIDGETBOX_APP_A11Y_CHECK fails run with exit code 3 on a nameless node") {
+  REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS", "2", 1) == 0);
+  REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_A11Y_CHECK", "1", 1) == 0);
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    // The checking bridge holds the slot, with the reader active, from the constructor on.
+    CHECK(app.context().accessibilityBridge() != nullptr);
+    CHECK(app.context().screenReaderActive());
+#if WB_SDL3_HAS_NATIVE
+    CHECK(app.context().accessibilityBridge() != detail::AppAccess::nativePlatform(app)->accessibility());
+#endif
+    app.window().root().add<Button>("Named");
+    CHECK(app.run() == 0);
+  }
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    app.window().root().add<Slider>(0.f, 1.f, 0.5f);
+    CHECK(app.run() == 3);
+  }
+  {
+    // An app driving iterate() itself: the walk runs when iterate() returns false.
+    SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    app.window().root().add<Slider>(0.f, 1.f, 0.5f);
+    app.iterate(false);
+    app.quit(0);
+    CHECK_FALSE(app.iterate(false));
+  }
+  SDL_unsetenv_unsafe("WIDGETBOX_APP_A11Y_CHECK");
+  SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");
+}
+
 TEST_CASE("WIDGETBOX_APP_HEADLESS forces headless") {
   REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_HEADLESS", "1", 1) == 0);
   {

@@ -25,6 +25,7 @@ ChatPanel::ChatPanel() {
     auto& logView = add<ChatLog>();
     log_ = &logView;
     log_->setTag("chat-log");
+    log_->setAccessibleName("Chat");
     log_->setReadOnly(true);
     log_->setLineLimit(kMaxLines);
     log_->setWrapMode(wb::WrapMode::Viewport);

@@ -569,6 +569,7 @@ int main() try {
     // refreshed 0.3 s after the last edit.
     wb::DockPanel& notes = space.addPanel("notes", "Notes", {"scene", wb::DockSide::Center});
     auto& notesEdit = notes.add<wb::TextEdit>();
+    notesEdit.setAccessibleName("Notes");
     notesEdit.setWrapMode(wb::WrapMode::Viewport)
         .setPlaceholder("Notes: Primary+F finds, Primary+H replaces, Alt+click adds a caret")
         .setLineNumbers(true)
@@ -632,6 +633,7 @@ int main() try {
         "        Engine.log(\"tick\")\n"
         "    end\n"
         "end\n");
+    scriptEdit.setAccessibleName("Script");
     scriptEdit.layout().stretch = 1;
     auto engineApi = std::make_shared<EngineApiService>(ctx);
     wb::code::CodeEditor scriptCode(
@@ -676,6 +678,7 @@ int main() try {
     auto& tree = hierarchy.add<wb::TreeView>();
     tree.setModel(store);
     tree.setSelectionMode(wb::SelectionMode::Multi);
+    tree.setAccessibleName("Hierarchy");
     tree.layout().stretch = 1;
     tree.expand(sceneRoot);
 
@@ -706,6 +709,7 @@ int main() try {
     auto& assets = project.add<wb::ListView>();
     assets.setModel(std::make_shared<wb::StringListModel>(std::move(assetNames)));
     assets.setDragEnabled(true);
+    assets.setAccessibleName("Assets");
     assets.layout().stretch = 1;
     assets.onDragStarting([](const std::vector<wb::ItemKey>& keys, wb::DragData& data, wb::DragOptions&) {
         if (!keys.empty() && keys.front() < kAssets.size()) data.setText(std::string(kAssetFormat), kAssets[keys.front()]);
@@ -717,6 +721,7 @@ int main() try {
     // The log: a read-only TextEdit that keeps the newest 10 000 lines, wrapped to the panel.
     auto& log = console.add<wb::TextEdit>();
     log.setReadOnly(true).setLineLimit(10000).setWrapMode(wb::WrapMode::Viewport);
+    log.setAccessibleName("Log");
     log.layout().stretch = 1;
     log.appendText("Ready");
     scene.activate();

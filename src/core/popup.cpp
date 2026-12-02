@@ -108,6 +108,12 @@ Popup::Popup() { setVisible(false, Transition::Immediate); }
 void Popup::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     if (isOpen() && dismissible_) out.actions.add(AccessAction::Dismiss);
+    // Unnamed: the anchor's name (a Dropdown's list is named as the Dropdown).
+    if (out.name.empty() && anchor_ && anchor_ != this) {
+        AccessInfo a;
+        anchor_->describeAccessibilityInto(a);
+        out.name = std::move(a.name);
+    }
 }
 
 // Dismiss is Escape's dismissal of this popup: dismissByKey() (close() by default; a subclass

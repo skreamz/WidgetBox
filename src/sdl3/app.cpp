@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include <widgetbox/accessibility.hpp>
 #include <widgetbox/sdl3.hpp>
 
 #include "app_detail.hpp"
@@ -113,6 +114,64 @@ void AppDeviceLossHost::notifyReset() {
 }
 void AppDeviceLossHost::requestRedraw() { ctx_.requestRedraw(); }
 std::string AppDeviceLossHost::error() { return SDL_GetError(); }
+
+namespace {
+
+// One node of the walk and its subtree; `path` ends with the node's own step.
+void checkNode(AccessTree& tree, const AccessNode& n, std::string& path, std::vector<std::string>& out,
+               std::size_t& count) {
+  ++count;
+  const AccessInfo& info = n.info;
+  if (info.states.focusable || info.actions.bits != 0) {
+    const char* missing = info.name.empty() ? "name" : info.role == AccessRole::Generic ? "role" : nullptr;
+    if (missing) {
+      std::string line(accessRoleName(info.role));
+      line += " at ";
+      line += path;
+      line += " has no ";
+      line += missing;
+      out.push_back(std::move(line));
+    }
+  }
+  const std::size_t keep = path.size();
+  for (std::size_t i = 0; i < n.children.size(); ++i) {
+    const AccessNode* c = tree.node(n.children[i]);
+    if (!c) continue;
+    path += " > ";
+    path += accessRoleName(c->info.role);
+    if (c->info.name.empty()) {
+      path += '[';
+      path += std::to_string(i);
+      path += ']';
+    } else {
+      path += " \"";
+      path += c->info.name;
+      path += '"';
+    }
+    checkNode(tree, *c, path, out, count);
+    path.resize(keep);
+  }
+}
+
+}  // namespace
+
+std::vector<std::string> accessibilityCheck(AccessTree& tree, std::size_t* nodes) {
+  std::vector<std::string> out;
+  std::size_t count = 0;
+  const std::span<const WindowId> listed = tree.windows();
+  const std::vector<WindowId> windowIds(listed.begin(), listed.end());
+  for (WindowId w : windowIds) {
+    const AccessNode* r = tree.root(w);
+    if (!r) continue;
+    std::string path(accessRoleName(r->info.role));
+    path += " \"";
+    path += r->info.name;
+    path += '"';
+    checkNode(tree, *r, path, out, count);
+  }
+  if (nodes) *nodes = count;
+  return out;
+}
 
 }  // namespace detail
 
@@ -242,6 +301,28 @@ struct App::Impl {
 #endif
 #endif
   bool activityRebound = false;  // pollNative re-bound the activity: this iterate draws no frame
+  // WIDGETBOX_APP_A11Y_CHECK=1 (smoke tests): a bridge that walks the tree at each flush that
+  // has events (so the states a smoke run passes through are checked, not only the last one,
+  // which may sit behind a modal dialog), logging each failure the first time it is seen.
+  // Installed with the reader marked active before initNative, so the native bridge (installed
+  // only into an empty slot) never runs beside it.
+  struct A11yCheckBridge final : AccessibilityBridge {
+    std::vector<std::string> failures;  // each logged once
+    std::size_t nodes = 0;              // the most nodes one walk saw
+    void check(AccessTree& tree) {
+      std::size_t n = 0;
+      for (std::string& f : detail::accessibilityCheck(tree, &n)) {
+        if (std::find(failures.begin(), failures.end(), f) != failures.end()) continue;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: a11y: %s", f.c_str());
+        failures.push_back(std::move(f));
+      }
+      nodes = std::max(nodes, n);
+    }
+    void accessibilityEvents(AccessTree& tree, std::span<const AccessEvent>) override { check(tree); }
+  };
+  std::unique_ptr<A11yCheckBridge> a11yCheck;
+  bool a11yWalked = false;
+  bool a11yFailed = false;
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -253,6 +334,7 @@ struct App::Impl {
     SDL_RemoveEventWatch(&Impl::eventWatch, this);
     // No later iterate() saw it: report rather than drop it silently.
     if (watchError) logError(watchError, watchErrorSource, "");
+    if (a11yCheck && ctx && ctx->accessibilityBridge() == a11yCheck.get()) ctx->setAccessibilityBridge(nullptr);
 #if WB_SDL3_HAS_NATIVE
     // Before the Context and the windows: it removes its OS registrations. Its haptics and its
     // accessibility bridge first leave the Context, unless the app replaced them (then they are
@@ -359,6 +441,13 @@ struct App::Impl {
     wake = platform->wakeHook();
     // SDL reports dark or light everywhere (Platform::processEvent follows later changes).
     ctx->setSystemAppearance(sdl3::appearanceFromSdl(SDL_GetSystemTheme()));
+    // Before initNative: the checking bridge holds the Context's slot, so the native one (which
+    // is installed only into an empty slot) never runs beside it.
+    if (envIs("WIDGETBOX_APP_A11Y_CHECK", "1")) {
+      a11yCheck = std::make_unique<A11yCheckBridge>();
+      ctx->setAccessibilityBridge(a11yCheck.get());
+      ctx->setScreenReaderActive(true);
+    }
     initNative();
     if (o.installText) detail::installDefaultText(*ctx);
     lastTicks = SDL_GetTicksNS();
@@ -486,6 +575,27 @@ struct App::Impl {
     if (quitRequested) return;
     quitRequested = true;
     exitCode = code;
+  }
+
+  // The WIDGETBOX_APP_A11Y_CHECK walk at the end, once: the last state is walked too, the
+  // outcome is logged and a failure sets the exit code to 3. The reader is marked active again
+  // first (a native module may have reported none since), which builds the tree now if it was
+  // freed.
+  void walkAccessibility() {
+    if (!a11yCheck || a11yWalked) return;
+    a11yWalked = true;
+    if (!ctx->accessibilityBridge()) ctx->setAccessibilityBridge(a11yCheck.get());
+    ctx->setScreenReaderActive(true);
+    if (AccessTree* tree = ctx->accessibilityTree()) {
+      a11yCheck->check(*tree);
+    } else {
+      SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "wb::App: a11y: no accessibility tree to walk");
+      a11yCheck->failures.emplace_back("no tree");
+    }
+    SDL_Log("wb::App: a11y check: up to %u nodes per walk, %u without a name or role",
+            static_cast<unsigned>(a11yCheck->nodes), static_cast<unsigned>(a11yCheck->failures.size()));
+    a11yFailed = !a11yCheck->failures.empty();
+    if (a11yFailed) exitCode = 3;
   }
 
   bool anyWindowVisible() const {
@@ -696,6 +806,7 @@ struct App::Impl {
     applyPending();  // raised during this iterate's processing
     stepDeviceLoss();
     rethrowWatchError();
+    if (quitRequested) walkAccessibility();
     return !quitRequested;
   }
 
@@ -768,7 +879,8 @@ int App::run() {
     const int count = SDL_atoi(n);
     for (int i = 0; i < count; ++i)
       if (!iterate(false)) break;
-    return 0;
+    impl_->walkAccessibility();
+    return impl_->a11yFailed ? 3 : 0;
   }
   while (iterate(true)) {
   }

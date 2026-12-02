@@ -120,7 +120,8 @@ public:
 
 protected:
     bool skipsTab() const override { return true; }
-    // AccessRole Group. Dismiss while enabled, backPops() and depth() > 1: it pops, as back does.
+    // AccessRole Group, named by its label, else the top screen's accessible name, else
+    // "Screens". Dismiss while enabled, backPops() and depth() > 1: it pops, as back does.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void childDetached(Widget& child) override;

@@ -91,6 +91,15 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 //
 // Environment (smoke tests): WIDGETBOX_APP_HEADLESS=1 forces headless;
 // WIDGETBOX_APP_SMOKE_ITERATIONS=N makes run() call iterate(false) N times and return 0.
+// WIDGETBOX_APP_A11Y_CHECK=1 installs an internal accessibility bridge (before the native one,
+// which then is not installed) with the screen reader marked active, and walks every window's
+// accessibility tree at each accessibility flush that has events, and once more at the end:
+// after the smoke iterations, or when iterate() first returns false. Every node that is
+// focusable or lists an action must have a name and a role other than Generic; each one that
+// does not is logged once with SDL_LogError as "wb::App: a11y: <role> at <path> has no name"
+// ("has no role" for a named Generic node; <path> is the role and name, or [index], of each
+// node from the window's root), and the exit code becomes 3 (run() returns it; an app driving
+// iterate() itself must read the log).
 //
 // The first quit wins: a later quit() (or a main-window close, or SDL_EVENT_QUIT) does not change
 // the exit code already requested.

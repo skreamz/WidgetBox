@@ -568,6 +568,12 @@ class ColorPopup final : public Popup {
 public:
     ColorButton* button = nullptr;
 
+    // Dismissible, so a screen reader lists it: it needs a name.
+    void describeAccessibility(AccessInfo& out) const override {
+        Popup::describeAccessibility(out);
+        if (out.name.empty()) out.name = "Color picker";
+    }
+
     // Enter commits, except on a Button (a swatch) or a Dropdown (the mode), which it activates.
     bool handleEvent(const Event& e) override {
         auto* k = std::get_if<KeyEvent>(&e);
@@ -608,6 +614,7 @@ ColorPicker::ColorPicker() {
     currentBox_ = &previews.add<detail::ColorPreview>(*this, false);
     currentBox_->layout().preferred = Size{24, 24};
     hex_ = &top.add<TextField>();
+    hex_->setAccessibleName("Hex");
     hex_->layout().preferred.w = 96;
     hex_->layout().stretch = 1;
     hex_->onSubmit([this](const std::string&) { commitHex(); });
@@ -618,6 +625,7 @@ ColorPicker::ColorPicker() {
     });
     modeBox_ = &top.add<Dropdown>(std::vector<std::string>{"RGB", "HSV"});
     modeBox_->setSelected(0);
+    modeBox_->setAccessibleName("Color model");
     modeBox_->onChange([this](int i) { setMode(i); });
 
     auto& channels = root_->add<Row>();
@@ -631,6 +639,7 @@ ColorPicker::ColorPicker() {
         nf.layout().preferred.w = 48;
         nf.layout().stretch = 1;
         fields_[i] = &nf;
+        if (i == 3) nf.setAccessibleName("Alpha");  // 0-2: configureFields, by mode
         const int index = static_cast<int>(i);
         nf.onEditBegun([this] { editBegun.emit(); })
             .onValueChanged([this, index](double v) { channelChanged(index, v); })
@@ -643,6 +652,7 @@ ColorPicker::ColorPicker() {
     il.layout().crossAlign = Align::Center;
     intensityField_ = &intensityRow_->add<NumberField>();
     intensityField_->layout().stretch = 1;
+    intensityField_->setAccessibleName("Intensity");
     il.setTarget(intensityField_);
     intensityField_->setRange(-kMaxIntensity, kMaxIntensity).setDecimals(2);
     intensityField_->onEditBegun([this] { editBegun.emit(); })
@@ -800,9 +810,13 @@ void ColorPicker::channelChanged(int index, double v) {
 void ColorPicker::configureFields() {
     static constexpr std::array<const char*, 3> kRgb{"R", "G", "B"};
     static constexpr std::array<const char*, 3> kHsv{"H", "S", "V"};
+    // The spoken names: the letters are what the labels show.
+    static constexpr std::array<const char*, 3> kRgbNames{"Red", "Green", "Blue"};
+    static constexpr std::array<const char*, 3> kHsvNames{"Hue", "Saturation", "Value"};
     for (std::size_t i = 0; i < 3; ++i) {
         NumberField& nf = *fields_[i];
         labels_[i]->setText(mode_ == 0 ? kRgb[i] : kHsv[i]);
+        nf.setAccessibleName(mode_ == 0 ? kRgbNames[i] : kHsvNames[i]);
         if (mode_ == 0) {
             nf.setInteger(true).setRange(0, 255);
         } else {

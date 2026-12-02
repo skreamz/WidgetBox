@@ -163,7 +163,9 @@ public:
     Signal<bool> editEnded;
 
 protected:
-    // Accessibility: a Group named by its label. Its controls describe themselves:
+    // Accessibility: a Group named by its label. Its fields are named "Hex", "Color model",
+    // "Red", "Green", "Blue" (in HSV mode "Hue", "Saturation", "Value"), "Alpha" and
+    // "Intensity". Its controls describe themselves:
     // - the area: a Slider "Saturation and value", valued "S NN%, V NN%", ranged over the value
     //   (0 to 1). Increment and Decrement step the value axis by 0.01, as Up and Down do (one
     //   session each); the saturation axis is reachable by Left and Right only.
@@ -351,7 +353,8 @@ public:
 
 protected:
     // Accessibility: a Button valued by its colour's hex (formatHexColor, with alpha when it is
-    // below 1; empty while mixed, which sets `mixed`), expandable, expanded while isOpen().
+    // below 1; empty while mixed, which sets `mixed`), expandable, expanded while isOpen(). Its
+    // popup is named as the button, or "Color picker" while the button has no name.
     // Activate is a click (activate()): it opens the popup, or commits and closes it.
     void describeAccessibility(AccessInfo& out) const override;
     // Opens the popup, or closes it (committed) when open.

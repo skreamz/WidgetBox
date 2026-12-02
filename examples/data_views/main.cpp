@@ -207,6 +207,7 @@ int main() try {
     // The folders.
     auto& tree = split.add<wb::TreeView>();
     tree.setModel(store);
+    tree.setAccessibleName("Folders");
     tree.layout().preferred.w = 260;
     tree.layout().minSize.w = 140;
 
@@ -217,14 +218,17 @@ int main() try {
     auto& toolbar = browser.add<wb::Toolbar>();
     auto& viewChoice = toolbar.add<wb::Dropdown>(std::vector<std::string>{"Grid", "Details"});
     viewChoice.setSelected(0).setTooltip("How the assets are shown");
+    viewChoice.setAccessibleName("View");
     auto& cellSize = toolbar.add<wb::Slider>(64, 192, 96);
     cellSize.setStep(8).setTooltip("Thumbnail size");
+    cellSize.setAccessibleName("Thumbnail size");
     cellSize.layout().preferred.w = 140;
     cellSize.layout().crossAlign = wb::Align::Center;
 
     auto& grid = browser.add<wb::GridView>();
     grid.setModel(assetModel).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true);
     grid.layout().stretch = 1;
+    grid.setAccessibleName("Assets");
 
     auto& table = browser.add<wb::TableView>();
     table.setModel(assetModel).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true);
@@ -238,6 +242,7 @@ int main() try {
                          return (*assets)[a].bytes < (*assets)[b].bytes;
                      }});
     table.layout().stretch = 1;
+    table.body().setAccessibleName("Assets");  // the body is the table's accessibility node
     table.setVisible(false);
 
     viewChoice.onChange([&](int index) {
@@ -261,6 +266,7 @@ int main() try {
     auto& list = side.add<wb::ListView>();
     list.setModel(rows).setSelectionMode(wb::SelectionMode::Multi);
     list.layout().stretch = 1;
+    list.setAccessibleName("Rows");
 
     auto& status = page.add<wb::Label>("");
     status.setTag("muted");

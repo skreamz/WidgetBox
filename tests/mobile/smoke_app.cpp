@@ -893,6 +893,7 @@ int runSmoke(const Flags& flags) {
     for (int i = 1; i <= 10000; ++i) rows.push_back("Row " + std::to_string(i));
     auto& list = page.add<wb::ListView>();
     list.setModel(std::make_shared<wb::StringListModel>(std::move(rows)));
+    list.setAccessibleName("Rows");  // the manual TalkBack and VoiceOver checks (mobile.md, section 10)
     // A ScrollArea measures as tall as it may be: preferred 0 leaves its height to the stretch.
     list.layout().preferred.h = 0;
     list.layout().stretch = 1;

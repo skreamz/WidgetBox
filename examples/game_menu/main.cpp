@@ -197,7 +197,7 @@ private:
         // Audio and Controls: pages to switch to.
         auto& audio = menuColumn(tabs_->addPage<wb::Column>(wb::TabInfo{.text = "Audio"}));
         audio.add<wb::Checkbox>("Music", true);
-        audio.add<wb::Slider>().setValue(0.7f);
+        audio.add<wb::Slider>().setValue(0.7f).setAccessibleName("Music volume");
         auto& controls = menuColumn(tabs_->addPage<wb::Column>(wb::TabInfo{.text = "Controls"}));
         controls.add<wb::Checkbox>("Vibration", true);
         controls.add<wb::Checkbox>("Invert Y", false);

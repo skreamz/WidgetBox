@@ -209,7 +209,9 @@ public:
     }
 
 protected:
-    // Accessibility: Popup's (Dismiss closes this menu, as Escape), without Activate.
+    // Accessibility: Popup's (Dismiss closes this menu, as Escape; named by its anchor), without
+    // Activate. Still unnamed: its menu bar title's text, or the text of the item it is the
+    // submenu of, else "Menu".
     void describeAccessibility(AccessInfo& out) const override;
     Widget* focusReturnTarget() const override;
     // A MenuBar title's Checked look follows isOpen().

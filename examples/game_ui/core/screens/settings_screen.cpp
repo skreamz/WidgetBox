@@ -35,6 +35,7 @@ wb::Slider& sliderRow(wb::Widget& parent, const char* label, float lo, float hi,
     wb::Row* line = nullptr;
     settingRow(parent, label, line);
     auto& s = line->add<wb::Slider>(lo, hi, value);
+    s.setAccessibleName(label);  // the row's label is a sibling: name the control for screen readers
     s.setStep(step);
     s.layout().stretch = 1;
     s.layout().minSize = {220, 0};
@@ -45,7 +46,9 @@ wb::Checkbox& checkRow(wb::Widget& parent, const char* label, bool value, wb::Pa
     wb::Row* line = nullptr;
     wb::Panel& row = settingRow(parent, label, line);
     if (rowOut) *rowOut = &row;
-    return line->add<wb::Checkbox>("", value);
+    auto& box = line->add<wb::Checkbox>("", value);
+    box.setAccessibleName(label);
+    return box;
 }
 
 // A binding row: the action, then the pad button and the key that do it.
@@ -72,6 +75,7 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings) {
         settingRow(video, "Scale preset", line);
         preset_ = &line->add<wb::Dropdown>(std::vector<std::string>{"Desktop", "TV", "Handheld", "Phone"});
         preset_->setSelected(settings.preset);
+        preset_->setAccessibleName("Scale preset");
         preset_->onChange([&ctx, &settings](int index) {
             if (index < 0 || index >= static_cast<int>(kPresets.size())) return;
             settings.preset = index;

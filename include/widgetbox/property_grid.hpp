@@ -644,6 +644,10 @@ public:
 protected:
     void afterLayout() override;
     void windowChanged(Window* old) override;
+    // Accessibility: a Group named label(), else "Properties"; its scrolling area is named
+    // "Properties" too, and each row's editor is named after the row (a vector's fields after
+    // the row and their component labels) unless the editor names itself.
+    void describeAccessibility(AccessInfo& out) const override;
 
 private:
     friend class PropertyEditorContext;

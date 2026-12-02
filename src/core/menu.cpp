@@ -787,6 +787,15 @@ bool Menu::handleEvent(const Event& e) {
 void Menu::describeAccessibility(AccessInfo& out) const {
     Popup::describeAccessibility(out);
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (!out.name.empty()) return;
+    // Named by what opened it: its menu bar title, or the item it is the submenu of.
+    if (barTitle_) {
+        out.name = barTitle_->text();
+    } else if (const auto* parent = dynamic_cast<const Menu*>(owner()); parent && parent->list_) {
+        for (const auto& c : parent->list_->children())
+            if (const auto* it = dynamic_cast<const MenuItem*>(c.get()); it && it->submenu() == this) out.name = it->text();
+    }
+    if (out.name.empty()) out.name = "Menu";
 }
 
 void Menu::openChanged() {

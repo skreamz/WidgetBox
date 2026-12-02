@@ -44,7 +44,9 @@ class FileListModel;
 // and they get their widths back when there is room); a row with "Name:"
 // and the name ComboBox, completing from the listed names, and the filter Dropdown (shown when
 // FileDialogOptions::filters is not empty); a status Label tagged "file-error" (errorText());
-// then the Open (Save, Select Folder) default button and Cancel.
+// then the Open (Save, Select Folder) default button and Cancel. For screen readers the path
+// field is named "Location", the places list "Places", the table's body "Files", the name
+// ComboBox "Name" and the filter Dropdown "File type".
 //
 // Listing: the table shows folders first, then files, by name in naturalLess order; a header
 // click sorts by a column (TableView's sorting), and folders stay before files in either
