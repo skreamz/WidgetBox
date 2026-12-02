@@ -42,7 +42,7 @@ canvas.setAccessibleRole(wb::AccessRole::Group);   // std::nullopt restores the 
 
 An empty string, or `std::nullopt` for the role, clears the override. A `TableView`'s node is its body: name it with `table.body().setAccessibleName("Servers")`.
 
-A few built-ins give themselves a fallback name when they have none, because they are focusable or dismissible: a `TabBar` is "Tabs", a `ScreenStack` takes its top screen's name (else "Screens"), a `PropertyGrid` is "Properties", a `Menu` takes the text of what opened it (else "Menu"), and an unnamed `Popup` takes its anchor's name (a `Dropdown`'s list is named as the `Dropdown`). A `ColorPicker`'s fields and a `FileDialog`'s fields and lists name themselves too.
+A few built-ins give themselves a fallback name when they have none, because they are focusable or dismissible: a `TabBar` is "Tabs", a `ScreenStack` takes its top screen's name (else "Screens"), a `PropertyGrid` is "Properties", a `Menu` takes the text of what opened it (else "Menu"), and an unnamed `Popup` takes its anchor's name (a `Dropdown`'s list is named as the `Dropdown`). A derived name is the other widget's `setAccessibleName`, else its `label()`, else its described name. A `ColorPicker`'s fields and a `FileDialog`'s fields and lists name themselves too, and the code editor's popups are "Completions", "Signature" and "Hover".
 
 `WIDGETBOX_APP_A11Y_CHECK=1` (section 11) lists every focusable or actionable node of a `wb::App` that has no name.
 
@@ -117,7 +117,7 @@ On Android this is an `android.widget.SeekBar` that TalkBack adjusts through its
 
 ## 3. Parts and virtual rows
 
-A widget whose items are not widgets (a tab bar's tabs, a splitter's handles, a list's rows) describes them as **accessibility parts**. Node part `i + 1` of a widget is its part `i`; part 0 is the widget itself (`AccessNodeId {serial, part}`).
+A widget whose items are not widgets (a tab bar's tabs, a splitter's handles, a list's rows) describes them as **accessibility parts**. Node part `i + 1` of a widget is its part `i`; part 0 is the widget itself (`AccessNodeId{widget, part}`, where `widget` is the widget's `serial()`).
 
 ```cpp
 // A segmented control: one Radio per segment.
@@ -167,7 +167,7 @@ Each widget's header documents its description under "Accessibility". In short:
 logo.setAccessibilityHidden(true);
 ```
 
-`Crosshair` and `TransientLayer` are hidden by default (their constructors set it; call `setAccessibilityHidden(false)` to show them again). A `TransientLayer`'s damage numbers and floating texts are paint, never nodes: announce what matters instead (section 6). An `Image` with no name and no action is decoration and is left out without a call; `setAccessibleName` makes it an `Image` node.
+`Crosshair` and `TransientLayer` are hidden by default (their constructors set it; call `setAccessibilityHidden(false)` to show them again). A `TransientLayer`'s damage numbers and floating texts are paint, never nodes: announce what matters instead (section 6). An `Image` with no name and no action is decoration and is left out without a call; `setAccessibleName` makes it an `Image` node. The touch selection handles and edit bar are hidden too: a screen reader's touches explore rather than drag, and it edits text through `SetText`, `SetSelection` and its own clipboard actions.
 
 ## 6. Live regions and `announce`
 
@@ -185,7 +185,7 @@ ctx.announce("Level complete");                         // Polite by default
 ctx.announce("Low health", wb::AccessLive::Assertive);
 ```
 
-`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level on in 4e: Polite and Assertive are spoken the same way.
+`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level of an `announce` call on in 4e: Polite and Assertive announcements are spoken the same way. A live-region node is different: on Android it gets `ACCESSIBILITY_LIVE_REGION_POLITE` or `ASSERTIVE` from its `live`.
 
 ## 7. World screens
 
@@ -212,7 +212,7 @@ WidgetBox does not know your camera, so the uv-to-screen projection is yours to 
 ## 8. Cost
 
 - **Zero while inactive.** With no bridge, or a bridge whose screen reader is off, there is no tree, no description, no allocation and no per-frame work: one null check in `update()` and one in `~Widget`. A still window with nothing focused has `needsRedraw() == false` and no timer, with or without a bridge.
-- **Only changed windows are described.** A flush re-describes a window only after a repaint, a `notifyAccessibilityChanged()`, or a modal or focus change. A frame that changes no description allocates nothing, and the bridge is called only when there are events.
+- **Nothing is described while nothing changes.** Any repaint anywhere in the Context (a caret blink included) re-describes every window at the next flush; without one, a window is re-described only after its own `notifyAccessibilityChanged()`, or a change of its modal or focused widget. The descriptions are compared with the stored ones: a frame that changes no description allocates nothing (names derived from another widget, such as a popup's from its anchor, included), and the bridge is called only when there are events.
 - **The value throttle.** A node's `ValueChanged` is sent at most once every 0.5 s of `Context::time()`: a change inside that window is held and sent when it ends (a one-shot timer wakes the host for it). A `NodeChanged` replaces a held value, since the bridge reads the whole node again. A health bar draining every frame costs one event per half second.
 - **`TextEdit` copies only on change.** Its value is the whole document. It keeps a copy keyed by the document's id and revision: describing it again costs an integer compare, and the O(bytes) copy happens only after an edit. The copy holds the document's size in memory once a reader has described the editor.
 - **The HUD with a reader.** The reference HUD (the Layer 3f budget scene) allocates nothing per frame with a screen reader active (`tests/alloc/test_alloc_access.cpp`). The non-gating bench (`tests/bench/hud_bench.cpp`, 600 frames on `build-ci-default`, three runs) measured a mean of 75.3 to 76.0 us per frame without a reader and 78.5 to 82.8 us with one: a reader adds roughly 3 to 8 us per frame, inside the 1 ms budget. The tail varies between runs (one run's p99 was 125.8 us against 76.6 us; a later run's 80.6 us).
@@ -260,7 +260,7 @@ The bridge sets the SDL view's `accessibilityElements` to one `UIAccessibilityEl
 | `notEnabled` | `states.disabled` |
 | **Unmapped** (no trait of their own): `Generic`, `Group`, `Slider` and `SpinButton` (adjustable from their actions), `TextField`, `TextArea`, `List`, `ListItem`, `Tree`, `TreeItem`, `Table`, `Row`, `Cell`, `Grid`, `TabPanel`, `Menu`, `MenuBar`, `Toolbar`, `Separator`, `Dialog`, `ScrollArea`, `Splitter`, `Window`; `keyboardKey` is never set | |
 
-A double tap runs `Activate`, else `Focus`. The three-finger scroll gesture runs `ScrollForward` or `ScrollBackward` on the element or its nearest ancestor that has it, and the two-finger escape (Z) runs `Dismiss` the same way. `Expand`, `Collapse` and `ShowMenu` are custom actions (the rotor's Actions), the element's own and its collapsed containers', each named after its container. After an increment or decrement VoiceOver speaks the new value.
+A double tap runs `Activate`, else `Focus`. The three-finger scroll gesture runs `ScrollForward` or `ScrollBackward` on the element or its nearest ancestor that has it, and the two-finger escape (Z) runs `Dismiss` the same way. `Expand`, `Collapse` and `ShowMenu` are custom actions (the rotor's Actions), the element's own and its collapsed containers', each named "Menu", "Expand" or "Collapse" (a container's prefixed by its name when it has one: "Files: Menu"). After an increment or decrement VoiceOver speaks the new value.
 
 ### Other platforms
 
@@ -320,7 +320,8 @@ The path is each node from the window's root: its role, then its name in quotes,
 
 ## 12. Known limits in 4e
 
-- **iOS: collapsed containers' names are not spoken.** A dialog's title and a named group's label are lost, because containers are not elements (their children are). Their actions are reachable (custom actions named after the container).
+- **iOS: collapsed containers' names are not spoken.** A dialog's title and a named group's label are lost, because containers are not elements (their children are). Their actions are reachable (custom actions, prefixed by the container's name).
+- **iOS: duplicate "Menu" custom actions.** When an element and an unnamed collapsed ancestor both offer `ShowMenu`, the rotor's Actions list "Menu" twice, with nothing to tell them apart (the element's comes first). Name the container (`setAccessibleName`) to get "<name>: Menu".
 - **iOS: VoiceOver focus does not follow keyboard focus.** A widget focused by the app is not where VoiceOver's cursor goes.
 - **iOS: no character navigation in text fields.** The elements do not implement `UITextInput`: VoiceOver reads the text and can activate the field, but cannot move by character or word inside it.
 - **Android API 26 to 29: the values of non-text nodes are silent.** A `ComboBox`'s choice, for example, is not spoken unless `RangeInfo` covers it (`stateDescription` arrived in API 30).
