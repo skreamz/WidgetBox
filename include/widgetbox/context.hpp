@@ -1092,7 +1092,9 @@ public:
     // - A reload that returns nullopt, the wrong number of bytes or throws gives a fully
     //   transparent texture (all bytes 0) of the same size; textureReloadFailed is emitted for it
     //   once per texture (the first failure only), in the next update(), inside its dispatch
-    //   scope. A later trim may drop that copy again, and a later reload tries again.
+    //   scope; a failure while the host is idle waits for that update, and is emitted even if the
+    //   texture was destroyed by then. A later trim may drop that copy again, and a later reload
+    //   tries again.
     // - trimMemory (host thread, between frames) clears textCache(), calls the font provider's
     //   trimMemory with every texture id the windows' last painted draw lists use, drops the CPU
     //   copy of every texture with a reloader, and, while the renderer is usable, calls

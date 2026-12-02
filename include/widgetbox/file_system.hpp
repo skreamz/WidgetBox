@@ -60,6 +60,9 @@ struct FileDialogOptions {
     std::vector<FileFilter> filters{};
     std::size_t filterIndex = 0;
     std::string defaultExtension{};
+    // Save: the WidgetBox dialog asks before replacing an existing file. The iOS system picker
+    // (a folder picker, with no name field) cannot ask: it answers the first free
+    // "<stem> (n)<ext>" instead (see sdl3::FileSystem). False: an existing file is replaced.
     bool confirmOverwrite = true;
     bool showHidden = false;
     std::optional<Icon> folderIcon{}, fileIcon{};

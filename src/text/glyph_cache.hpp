@@ -51,7 +51,8 @@ public:
 
     // The glyph at `px` pixels per em, shifted right by bucket / 4 px (no shift above
     // maxRasterPx), rasterizing it on a miss. Marks the glyph's atlas page as touched.
-    // The reference stays valid until clear().
+    // The reference stays valid until clear() or forgetDroppedPages() (which erases the glyphs
+    // of dropped pages and renumbers the others' pageIndex); a later get() does not invalidate it.
     const CachedGlyph& get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket, float maxRasterPx);
     void clear() { glyphs_.clear(); }
     // After GlyphAtlas::dropUnused: forgets the glyphs whose page is gone and renumbers the

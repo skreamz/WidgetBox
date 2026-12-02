@@ -221,7 +221,7 @@ A host that does not use the SDL backend implements `wb::ProcessLauncher` and `w
 
 ## 11. Memory and haptics (Layer 4d)
 
-`wb::App` does two things for you that an embedded host does itself.
+`wb::App` does two things for you that an embedded host does itself, and one it cannot do yet.
 
 **Low memory.** `wb::App` trims on SDL's `LowMemory`. A host that listens for its own low-memory signal (SDL's `SDL_EVENT_LOW_MEMORY`, the toolkit's, the OS's) calls `ctx.trimMemory()` on the thread that owns the Context, between frames, never inside `update`, `prepareFrame` or `render`. It frees the text layouts, the glyph pages the last frame does not draw from, the CPU copies of textures with a reloader (`ctx.setTextureReloader(id, reload)`) and, through `RendererBackend::trimMemory()`, the renderer's layer textures, and it returns a `MemoryTrimReport`. It requests a redraw, and the next frame looks the same. In borrowing mode `sdl3::Renderer::trimMemory()` frees nothing while a frame is open (between `beginFrame` and `render`), so call it before `beginFrame`. Connect `ctx.textureReloadFailed` (`Signal<TextureId>`) if you register reloaders: a reload that fails leaves a transparent texture and emits it once. See the [mobile guide](mobile.md), section 18.
 
@@ -236,3 +236,5 @@ ctx.setHaptics(nullptr);
 ```
 
 `haptics()` lives as long as the `Platform`, so detach it first. It records at most one request per kind and sends them from `poll()`, so a host that never polls feels nothing. Requests made while the Context is suspended or before a window is attached are dropped. Any other `HapticsBackend` works the same way.
+
+**File pickers on phones.** An embedded host gets the WidgetBox dialog on Android and iOS, not the system picker. `sdl3::FileSystem::showSystemPicker` posts its answer to a Context through a link that only `wb::App` wires (it is internal), so a `FileSystem` the host makes declines every request and `openFileDialog` draws the WidgetBox dialog, as on the desktop. A public way to bind a `FileSystem` to a Context is a follow-up. See the [mobile guide](mobile.md), section 19.

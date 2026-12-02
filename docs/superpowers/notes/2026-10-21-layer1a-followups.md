@@ -895,7 +895,7 @@ Rulings in force (4d):
 - T4-B: the iOS idle smoke step checks idle-rest plus 5 s with no frame, because `simctl` cannot inject a tap; the input-wakes-a-frame half runs on Android only.
 - T6-dpi: after a density re-creation the density is stale (SDL reads it once). A documented limit; the follow-up is the native module reporting the new activity's density.
 - T7-b: if the Android picker fails synchronously while starting, it declines (`showSystemPicker` returns false and the WidgetBox dialog opens) instead of answering not-accepted.
-- iOS Save picks a folder and writes `<folder>/<defaultName>`, overwriting without asking; an empty `defaultName` declines. The iOS picker is `modalInPresentation`, so it closes only through Cancel or a pick. Android Save uses DocumentsUI with the default name filled in. Android SelectFolder declines.
+- iOS Save picks a folder and answers `<folder>/<defaultName>`; with `confirmOverwrite` (the default) a taken name becomes the first free `<stem> (n)<ext>` (FR-I1), and a `defaultName` that is not a plain name (empty, `.`, `..`, a separator) declines. The iOS picker is `modalInPresentation`, so it closes only through Cancel or a pick. Android Save uses DocumentsUI with the default name filled in. Android SelectFolder declines.
 
 Open (4d):
 - Android SelectFolder needs a tree-URI file system (`ACTION_OPEN_DOCUMENT_TREE` answers a tree URI that `readFile` and `writeFile` cannot walk). → follow-up
@@ -904,9 +904,9 @@ Open (4d):
 - The smoke app needs a manual-picker mode (a button per `FileDialogMode`), so the per-release iOS picker check needs no code change; today item 10 asks the tester to add a snippet to an app. → follow-up
 - The nightly schedule for the extended steps is deferred. → 4g
 - The GPU's idle eviction does not run while the window is at rest (no frames), so `LowMemory` is the only trim then. → note
-- An Android app that minifies with R8 must keep `WidgetBoxActivity.setNextDocumentTitle` (`@Keep`, or a proguard rule) until the project ships a consumer rule, or Save has no suggested name. → follow-up
+- An Android app that minifies with R8 must keep WidgetBox's Java (`-keep class org.widgetbox.app.** { *; }`: `WidgetBoxActivity.setNextDocumentTitle` and `WidgetBoxNative`'s JNI entry points) and SDL's (SDL's own `proguard-rules.pro`) until the project ships consumer rules; without them Save has no suggested name, or the native module fails to bind. → follow-up
+- Embedded hosts get the WidgetBox dialog on phones: the system picker needs a Context to post to (`ContextLink`, internal, wired by `wb::App` only). A public `sdl3::FileSystem::bindContext(Context&)` would let them use it. → follow-up
 - `done` (and its captures) may be destroyed on the picker's thread (Android UI, iOS main) when the Context is gone before the answer. → follow-up
 - Density is stale after a density re-creation (T6-dpi, above). → follow-up
-- A picked `defaultName` is not sanitised: one with a separator or `..` can leave the picked folder on iOS (the same as the desktop). → follow-up
 - Review minors parked from the 4d tasks: T1 `glyph_cache.hpp` comment on `forgetDroppedPages`, and the "renders the same frame" core test compares vertex counts only; T2 a pending haptic survives a suspend and resume between two polls, and the smoke's `LogHaptics` is destroyed before the App; T3 Vulkan `trimMemory` mutates render-thread state from the UI thread (documented), no GPU test trims with work in flight, no App test of `LowMemory` while suspended; T4 the fling-into-edge case does not require the overscroll; T6 a failed surface re-claim is retried every frame without a log; T7 the smoke's focus-race fix covers only step 11's first tap. → follow-up
 - Not run on a device: the iOS and macOS haptics, the iOS picker, Windows. They run in CI after the push. → open (first push)

@@ -724,7 +724,7 @@ See [WidgetBox on phones, sections 5, 7, 16 and 17](docs/guides/mobile.md#16-sys
 
 ## Layer 4d: haptics, idle, memory and phone files
 
-- Real haptics on Android, iOS and macOS (`native::Platform::haptics()`, installed by `wb::App`), with a tick for each caret stop a touch selection handle moves over.
+- Real haptics on Android, iOS and macOS (`native::Platform::haptics()`, installed by `wb::App` wherever the native module is built; it does nothing on other platforms), with a tick for each caret stop a touch selection handle moves over.
 - A still window draws no frames (`needsRedraw()` false, no timer); a test holds every built-in widget to it, and the exceptions are documented.
 - `Context::trimMemory()` frees text layouts, unused glyph pages, reloadable image copies (`setTextureReloader`) and renderer layer textures; `wb::App` runs it on `LowMemory`.
 - Android activity re-creation (an overlay, a display-size change) keeps the app, its `Context` and its widgets running.
