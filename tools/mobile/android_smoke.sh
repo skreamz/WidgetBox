@@ -218,8 +218,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # --- Emulator --------------------------------------------------------------------------------------
-"$EMULATOR" -avd "$AVD" -no-window -no-audio -no-snapshot-save -no-boot-anim \
-    -gpu swiftshader_indirect -port "$PORT" >"$WORKDIR/emulator.log" 2>&1 9>&- &
+# Its own netsimd (Bluetooth and Wi-Fi simulation). The emulator finds netsimd through
+# $XDG_RUNTIME_DIR/netsim.ini, which every other emulator on the host shares; a wedged shared netsimd
+# hangs the boot ("Unable to connect to packet streamer", then QEMU's hang detector kills it). A
+# private runtime directory makes the emulator start a netsimd of its own, which exits when idle.
+mkdir -m 700 "$WORKDIR/runtime"
+XDG_RUNTIME_DIR="$WORKDIR/runtime" "$EMULATOR" -avd "$AVD" -no-window -no-audio -no-snapshot-save \
+    -no-boot-anim -gpu swiftshader_indirect -port "$PORT" >"$WORKDIR/emulator.log" 2>&1 9>&- &
 EMU_PID=$!
 say "emulator PID $EMU_PID on $SERIAL (log: $WORKDIR/emulator.log)"
 
