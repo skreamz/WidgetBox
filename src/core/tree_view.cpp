@@ -664,6 +664,12 @@ std::string TreeView::itemText(std::size_t index) {
     return m && index < rows_.size() ? m->text(rows_[index].key, 0) : std::string();
 }
 
+void TreeView::itemTextInto(std::size_t index, std::string& out) {
+    const std::shared_ptr<TreeModel> m = model_;
+    if (m && index < rows_.size()) m->textInto(rows_[index].key, 0, out);
+    else out.clear();
+}
+
 float TreeView::leadingInset(const ViewItem& item) const {
     return static_cast<float>(item.depth() + 1) * effectiveIndent();
 }

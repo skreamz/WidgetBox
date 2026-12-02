@@ -70,6 +70,8 @@ private:
     struct Shown;
     Shown resolve() const;
     Size naturalSize(float* iconWidth = nullptr) const;
+    void accessibleNameInto(std::string& out) const;  // accessibleName, keeping out's capacity
+    void refreshKeyText() const;  // keyText_ for key_ (set) and the Context's modifiers
     void refresh();
     void followFamily();
     void syncFromCommand();

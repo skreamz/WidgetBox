@@ -75,7 +75,7 @@ public:
 
 protected:
     // AccessRole ProgressBar, named by label(), with the range {min, max, value()} (the target,
-    // not the tween's displayed value).
+    // not the tween's displayed value) and the value text "NN%" (its place in the range, rounded).
     void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     // {"fill", "lag", "gain"}.

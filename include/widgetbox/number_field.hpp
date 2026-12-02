@@ -202,7 +202,8 @@ protected:
     // AccessRole SpinButton, named by label(), else the placeholder; range {minimum, maximum,
     // value, step}, the value the shown text, mixed while mixed(). Increment and Decrement
     // step as Up and Down do (one session each); SetText enters the text as a paste and commits
-    // it as Enter does.
+    // it as Enter does (valueChanged when the value changes), but does not submit: `submitted`
+    // is not emitted (an app that acts on Enter does not act on a screen reader's SetText).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 

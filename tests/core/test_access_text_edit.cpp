@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <cstdint>
+
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -176,6 +178,50 @@ TEST_CASE("an unchanged document is not copied again") {
     CHECK(wb::TestAccess::accessValueCopies(f.te) == first + 2);
     CHECK(describe(f.te).value == "xyz");
     CHECK(wb::TestAccess::accessValueCopies(f.te) == first + 2);
+}
+
+// FR-I2: a re-describe of an unchanged document neither copies the text into the reused
+// description nor compares it: the description keeps the stamp it holds. A changed document gets
+// a new stamp, and its new text reaches the tree.
+TEST_CASE("an unchanged document keeps its stamp and the reused description's text") {
+    Fixture f("stamped text long enough to live on the heap");
+    f.activate();
+    wb::AccessInfo info;
+    f.te.describeAccessibilityInto(info);
+    const std::uint64_t stamp = info.valueRevision;
+    CHECK(stamp != 0);
+    CHECK(info.value == "stamped text long enough to live on the heap");
+    const char* const held = info.value.data();
+    f.te.describeAccessibilityInto(info);  // held: kept as it is
+    CHECK(info.valueRevision == stamp);
+    CHECK(info.value.data() == held);
+    CHECK(info.value == "stamped text long enough to live on the heap");
+    // Another widget's description into the same AccessInfo resets the value and the stamp.
+    wb::AccessInfo other = info;
+    f.win.root().add<wb::Label>("Plain").describeAccessibilityInto(other);
+    CHECK(other.value.empty());
+    CHECK(other.valueRevision == 0);
+    // A stamp the description does not hold is copied: a fresh AccessInfo.
+    wb::AccessInfo fresh;
+    fresh.valueRevision = stamp + 1;
+    fresh.value = "stale";
+    f.te.describeAccessibilityInto(fresh);
+    CHECK(fresh.value == "stamped text long enough to live on the heap");
+    CHECK(fresh.valueRevision == stamp);
+    // Repaints describe it again without a NodeChanged; an edit is a new stamp and a change.
+    f.bridge.clear();
+    f.te.focus();
+    for (int i = 0; i < 3; ++i) {
+        f.ctx.update(0.6 * (i + 1));
+        f.ctx.render();
+    }
+    CHECK(f.tree().node(idOf(f.te))->info.valueRevision == stamp);
+    f.key(Key::End);
+    f.type("!");
+    const wb::AccessNode* n = f.tree().node(idOf(f.te));
+    CHECK(n->info.value == "stamped text long enough to live on the heap!");
+    CHECK(n->info.valueRevision != stamp);
+    CHECK(n->info.valueRevision != 0);
 }
 
 TEST_CASE("SetText is one undo step") {

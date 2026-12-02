@@ -476,6 +476,7 @@ struct TextEdit::Impl {
     // only when either differs, and how many times it was copied (TestAccess).
     std::string accessValue;
     std::uint64_t accessDoc = 0, accessRevision = 0;
+    std::uint64_t accessStamp = 0;  // accessValue's AccessInfo::valueRevision (0: not copied yet)
     std::size_t accessCopies = 0;
     // What the layouts were made with; a difference drops them all.
     const FontProvider* keyProvider = nullptr;

@@ -164,7 +164,11 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
     out.role = AccessRole::Generic;
     out.name.clear();
     out.description.clear();
-    out.value.clear();
+    // A stamped value the slot already holds is kept (TextEdit: no copy of the document).
+    if (const std::uint64_t stamp = accessibilityValueStamp(); stamp == 0 || out.valueRevision != stamp) {
+        out.value.clear();
+        out.valueRevision = 0;
+    }
     out.range.reset();
     out.states = AccessStates{};
     out.actions = AccessActions{};

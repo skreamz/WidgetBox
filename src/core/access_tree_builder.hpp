@@ -75,6 +75,10 @@ private:
     // A rect in window x's units, as a node of window `tree`'s tree: itself in its own window;
     // a world screen's projected into its host (empty when off screen or without a projection).
     static Rect place(const Window& x, WindowId tree, Rect r);
+    // A node rect: r (in w's own frame: its bounds, a part's rect) clipped to w.visibleBounds()
+    // (the clipping ancestors and window x's rect), mapped to window x (mapRectToWindow) and
+    // placed; empty when nothing of it shows.
+    static Rect visibleRect(const Window& x, WindowId tree, const Widget& w, Rect r);
     // Refreshes wt.attached from the world screens hanging under host, clearing their
     // accessibilityChanged_; whether anything changed (a flag, the set, a modal or a focus).
     static bool syncAttached(Context& c, WindowTree& wt, Window& host);

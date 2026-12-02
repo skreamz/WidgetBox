@@ -12,6 +12,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/scroll_area.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -728,6 +729,98 @@ TEST_CASE("a transformed widget's rect is mapped to the window") {
     CHECK(f.tree().node(idOf(b))->rect == b.mapRectToWindow(b.bounds()));
     CHECK(f.bridge.count(Kind::NodeChanged, idOf(b)) == 1);
     CHECK(f.tree().hitTest(f.win.id(), {155, 20}) == idOf(b));
+}
+
+// I3: a node's rect is clipped by its scrolling ancestors. A button scrolled up out of a
+// ScrollArea lies over the toolbar above it; with its full rect, touch exploration would speak
+// (and activate) the hidden button instead of the toolbar's.
+TEST_CASE("a node scrolled out of a ScrollArea is clipped and stays in the tree") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& tools = col.add<wb::Row>();
+    tools.setAccessibleRole(wb::AccessRole::Toolbar);
+    tools.setAccessibleName("Tools");
+    auto& save = tools.add<wb::Button>("Save");
+    auto& area = col.add<wb::ScrollArea>();
+    area.layout().stretch = 1;
+    std::vector<wb::Button*> items;
+    for (int i = 0; i < 30; ++i) items.push_back(&area.add<wb::Button>("Item " + std::to_string(i)));
+    wb::test::RecordingAccessBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    ctx.update(0);
+    ctx.render();
+    REQUIRE(ctx.accessibilityTree() != nullptr);
+    const wb::Rect areaBox = area.mapRectToWindow(area.bounds());
+    REQUIRE(areaBox.y > save.bounds().y);
+    // Scrolled so the first items pass under the toolbar.
+    area.setScrollOffset({0, 200});
+    ctx.update(0);
+    ctx.render();
+    wb::AccessTree& t = *ctx.accessibilityTree();
+    const wb::Button& first = *items.front();
+    REQUIRE(first.mapRectToWindow(first.bounds()).y + first.bounds().h <= areaBox.y);  // above the area
+    const wb::AccessNode* hidden = t.node(idOf(first));
+    REQUIRE(hidden != nullptr);  // still reachable by swipe
+    CHECK(hidden->rect.empty());
+    CHECK(hidden->info.actions.has(wb::AccessAction::Activate));
+    // Touch on the toolbar's button finds it, never the item scrolled beneath.
+    const wb::Rect saveRect = t.node(idOf(save))->rect;
+    CHECK(saveRect == save.mapRectToWindow(save.bounds()));
+    CHECK(t.hitTest(win.id(), saveRect.center()) == idOf(save));
+    // Every item's rect lies inside the area's; a partly shown one is cut at its edge.
+    bool partial = false;
+    for (const wb::Button* b : items) {
+        const wb::AccessNode* n = t.node(idOf(*b));
+        REQUIRE(n != nullptr);
+        if (n->rect.empty()) continue;
+        CHECK(n->rect.intersect(areaBox) == n->rect);
+        const wb::Rect full = b->mapRectToWindow(b->bounds());
+        if (!(n->rect == full)) partial = true;
+    }
+    CHECK(partial);
+    // A shown item's hit test is its own.
+    const wb::Button* shown = nullptr;
+    for (const wb::Button* b : items)
+        if (const wb::AccessNode* n = t.node(idOf(*b)); n && n->rect == b->mapRectToWindow(b->bounds())) {
+            shown = b;
+            break;
+        }
+    REQUIRE(shown != nullptr);
+    CHECK(t.hitTest(win.id(), t.node(idOf(*shown))->rect.center()) == idOf(*shown));
+    ctx.setAccessibilityBridge(nullptr);
+}
+
+// M1: the tree's rules hold when a posted action runs, not only when it was asked for.
+TEST_CASE("an action whose widget left the modal region or was hidden before the update is a no-op") {
+    Fixture f;
+    auto& behind = f.canvas.add<wb::Button>("Behind");
+    auto& other = f.canvas.add<wb::Button>("Other");
+    int clicks = 0, otherClicks = 0;
+    behind.clicked.connect([&] { ++clicks; });
+    other.clicked.connect([&] { ++otherClicks; });
+    auto& dlg = f.win.overlay().add<wb::Dialog>("Confirm");
+    dlg.addButton("OK", wb::Dialog::Accepted, true);
+    f.settleActive();
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(behind), wb::AccessAction::Activate));
+    dlg.open();  // a modal opens between the request and the update
+    f.frame();
+    CHECK(clicks == 0);
+    dlg.close(wb::Dialog::Rejected);
+    f.frame();
+    f.frame();
+    // Hidden between the request and the update.
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(other), wb::AccessAction::Activate));
+    other.setVisible(false);
+    f.frame();
+    CHECK(otherClicks == 0);
+    // Shown and outside any modal: it acts.
+    other.setVisible(true);
+    f.frame();
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(behind), wb::AccessAction::Activate));
+    f.frame();
+    CHECK(clicks == 1);
 }
 
 TEST_CASE("node describes an on-demand part and keeps it until the next flush") {

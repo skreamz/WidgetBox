@@ -94,6 +94,7 @@ protected:
     bool keysShiftWithRows() const override { return true; }
     bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
+    void itemTextInto(std::size_t index, std::string& out) override;
 
 private:
     std::shared_ptr<ListModel> model_;

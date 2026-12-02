@@ -42,6 +42,17 @@ bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
            a.columnIndex == b.columnIndex && a.level == b.level;
 }
 
+// The value text is the same: by the stamp when both have the same nonzero one (TextEdit's
+// document, never compared byte by byte), else by the bytes.
+bool sameValueText(const AccessInfo& a, const AccessInfo& b) {
+    return (a.valueRevision != 0 && a.valueRevision == b.valueRevision) || a.value == b.value;
+}
+
+// The descriptions are the same (operator== without comparing stamped values' bytes).
+bool sameInfo(const AccessInfo& a, const AccessInfo& b) {
+    return sameButValue(a, b) && a.range == b.range && sameValueText(a, b);
+}
+
 void appendStates(std::string& out, const AccessStates& s) {
     const std::pair<bool, const char*> flags[] = {
         {s.disabled, "disabled"},     {s.focusable, "focusable"},   {s.focused, "focused"},
@@ -195,6 +206,7 @@ void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     out.name.clear();
     out.description.clear();
     out.value.clear();
+    out.valueRevision = 0;
     out.range.reset();
     out.states = AccessStates{};
     out.actions = AccessActions{};
@@ -255,7 +267,7 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         s.node.id = id;
         s.node.parent = wt.slots[parent].node.id;
         s.node.window = wt.id;
-        s.node.rect = place(k.win, wt.id, x.mapRectToWindow(x.bounds()));
+        s.node.rect = visibleRect(k.win, wt.id, x, x.bounds());
         s.node.children.clear();
         s.widget = &x;
     }
@@ -274,7 +286,7 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         s.node.id = {x.serial(), static_cast<std::uint32_t>(i + 1)};
         s.node.parent = wt.slots[holderSlot].node.id;
         s.node.window = wt.id;
-        s.node.rect = place(k.win, wt.id, x.mapRectToWindow(x.accessibilityPartRect(i)));
+        s.node.rect = visibleRect(k.win, wt.id, x, x.accessibilityPartRect(i));
         s.node.children.clear();
         s.widget = &x;
         const AccessNodeId partId = s.node.id;
@@ -324,6 +336,14 @@ Rect AccessTreeBuilder::place(const Window& x, WindowId tree, Rect r) {
         x.ctx_->deferError(std::current_exception());
         return {};
     }
+}
+
+Rect AccessTreeBuilder::visibleRect(const Window& x, WindowId tree, const Widget& w, Rect r) {
+    // Clipped by every clipping ancestor and the window (visibleBounds): a child scrolled out of
+    // a ScrollArea has no rect over the header above it. Kept in the tree, swipe still reaches it.
+    r = r.intersect(w.visibleBounds());
+    if (r.empty()) return {};
+    return place(x, tree, w.mapRectToWindow(r));
 }
 
 bool AccessTreeBuilder::syncAttached(Context& c, WindowTree& wt, Window& host) {
@@ -378,6 +398,9 @@ void AccessTreeBuilder::addWorld(WindowTree& wt, Window& x) {
 void AccessTreeBuilder::build(Context& c, WindowTree& wt, Window& win) {
     std::swap(wt.slots, wt.prevSlots);
     std::swap(wt.index, wt.prevIndex);
+    // The index left in wt.index is two builds old: a read during the build (a describe asking
+    // the tree for a node) must not reach its slots.
+    wt.index.clear();
     wt.prevCount = wt.count;
     wt.count = 0;
     wt.built = true;
@@ -466,7 +489,7 @@ void AccessTreeBuilder::diff(Context& c, AccessTree& t, WindowTree& wt) {
         const AccessInfo& a = s.node.info;
         const AccessInfo& b = p.node.info;
         const bool rectSame = s.node.rect == p.node.rect;
-        if (!rectSame || !(a == b)) {
+        if (!rectSame || !sameInfo(a, b)) {
             if (rectSame && sameButValue(a, b)) {
                 if (now + kValueSlack >= s.valueSentAt + kValueThrottle) {
                     pushEvent(t, event(Kind::ValueChanged, wt.id, s.node.id));
@@ -480,7 +503,7 @@ void AccessTreeBuilder::diff(Context& c, AccessTree& t, WindowTree& wt) {
                 pushEvent(t, event(Kind::NodeChanged, wt.id, s.node.id));
                 s.valuePending = false;
             }
-            if (a.live != AccessLive::Off && (a.name != b.name || a.value != b.value))
+            if (a.live != AccessLive::Off && (a.name != b.name || !sameValueText(a, b)))
                 pushEvent(t, event(Kind::Announcement, wt.id, s.node.id, a.live), liveText(t, a));
         }
         if (s.node.children != p.node.children) pushEvent(t, event(Kind::TreeChanged, wt.id, s.node.id));
@@ -579,8 +602,8 @@ const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id
     n.parent = holder >= 0 && holder < i ? AccessNodeId{id.widget, static_cast<std::uint32_t>(holder + 1)}
                                          : owner->node.id;
     n.window = owner->node.window;
-    n.rect = w.mapRectToWindow(w.accessibilityPartRect(i));
-    if (const Window* in = w.window()) n.rect = place(*in, n.window, n.rect);
+    const Window* in = w.window();
+    n.rect = in ? visibleRect(*in, n.window, w, w.accessibilityPartRect(i)) : Rect{};
     n.children.clear();
     return &n;
 }
@@ -601,6 +624,15 @@ void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction acti
     if (!owner || !owner->widget) return;
     Widget& w = *owner->widget;
     if (w.dying_ || c.removalPending(w)) return;
+    // The tree's rules again, now: a widget hidden, no longer drawn or left outside its window's
+    // modal region (a modal opened since the request) takes no action. A world screen's widget
+    // follows its own window's modal.
+    for (const Widget* a = &w; a; a = a->parent_) {
+        if (!a->visible_ || a->accessHidden_ || a->pendingRemoval_) return;
+        if (const WidgetVisual* v = a->visual_.get(); v && (v->exitRemoves || !a->drawn())) return;
+    }
+    Window* win = w.window();
+    if (!win || !win->inModalRegion(w, /*pointer*/ true)) return;
     if (id.part == 0) {
         (void)w.performAccessibilityAction(action, args);
         return;

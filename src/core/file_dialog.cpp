@@ -128,6 +128,11 @@ public:
         default: return {};
         }
     }
+    void textInto(std::size_t row, std::size_t column, std::string& out) const override {
+        // The name, the one long text, keeps out's capacity; size and time are formatted.
+        if (column == 0 && row < rows.size()) out.assign(rows[row].name);
+        else out = text(row, column);
+    }
     std::optional<Icon> icon(std::size_t row, std::size_t column) const override {
         if (row >= rows.size() || column != 0) return std::nullopt;
         return isFolder(rows[row]) ? folderIcon_ : fileIcon_;

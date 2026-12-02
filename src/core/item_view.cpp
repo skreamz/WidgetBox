@@ -1931,8 +1931,8 @@ bool ItemView::performAccessibilityPartAction(int index, AccessAction action, co
 
 void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
     out.role = AccessRole::ListItem;
-    // itemText reads the model (user code) and is not const; it changes nothing in the view.
-    out.name = const_cast<ItemView*>(this)->itemText(index);
+    // itemTextInto reads the model (user code) and is not const; it changes nothing in the view.
+    const_cast<ItemView*>(this)->itemTextInto(index, out.name);
     out.rowIndex = partInt(index);
     const ItemKey key = keyAt(index);
     out.states.disabled = !enabled();
@@ -1942,8 +1942,8 @@ void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
     if (!enabled()) return;
     out.actions.add(AccessAction::Activate);
     out.actions.add(AccessAction::Focus);
-    const Rect r = itemRect(index);
-    if (r.intersect(bounds()) != r) out.actions.add(AccessAction::ScrollForward);
+    // No ScrollForward: TalkBack's and VoiceOver's scroll gestures then reach the view, which
+    // pages (a row's scroll would only reveal that row, and the list would never page).
 }
 
 bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& /*args*/) {
@@ -1954,9 +1954,6 @@ bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction act
         activated.emit(keyAt(index));
         return true;
     case AccessAction::Focus: return setCurrent(keyAt(index));
-    case AccessAction::ScrollForward:
-        scrollToIndex(index);
-        return true;
     default: return false;
     }
 }

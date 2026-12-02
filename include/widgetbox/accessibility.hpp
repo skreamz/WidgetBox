@@ -80,6 +80,12 @@ struct AccessInfo {
     AccessLive live = AccessLive::Off;
     int selectionStart = -1, selectionEnd = -1;
     int rowCount = -1, columnCount = -1, rowIndex = -1, columnIndex = -1, level = -1;
+    // A stamp of `value` (0: none), for a value too large to copy and compare on every repaint
+    // (TextEdit's document): two descriptions with the same nonzero stamp hold the same value, so
+    // the tree compares the stamps instead of the bytes, and Widget::describeAccessibilityInto
+    // keeps out.value when it already holds the stamp the widget's accessibilityValueStamp()
+    // gives. A describe that changes a stamped value sets valueRevision back to 0.
+    std::uint64_t valueRevision = 0;
     bool operator==(const AccessInfo&) const = default;
 };
 
@@ -109,9 +115,13 @@ struct AccessOverrides {
 // One node of the accessibility tree: a widget, or one of a widget's accessibility parts.
 struct AccessNode {
     AccessNodeId id, parent;      // the root's parent is {}
-    WindowId window{};
+    WindowId window{};            // the window whose tree holds it (a world screen's: its host)
     AccessInfo info;
-    Rect rect;                    // window units, after transforms (mapRectToWindow)
+    // The window's layout units (Window::layoutSize), after transforms (mapRectToWindow), clipped
+    // by every clipping ancestor (a ScrollArea) and the window's rect: empty when nothing shows
+    // (the node stays in the tree). A world screen's node is projected into its host window's
+    // layout units (WorldScreen::setAccessibilityProjection); empty without a projection.
+    Rect rect;
     std::vector<AccessNodeId> children;  // reading order
 };
 

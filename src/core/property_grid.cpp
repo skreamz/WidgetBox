@@ -140,16 +140,28 @@ void PropertyRow::setExpanded(bool on) {
 void PropertyRow::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
-    if (out.name.empty() && name_) out.name = name_->text();
+    if (out.name.empty() && name_) out.name.assign(name_->text());
     if (const Widget* v = valueWidget(); v && v->visible()) {
         if (v == bar_ && count_) {
-            out.value = count_->text();
+            out.value.assign(count_->text());
         } else {
-            AccessInfo shown;
+            // Described into a reused scratch and copied (assign keeps out's capacity), so a
+            // re-describe allocates nothing once warm (AccessTreeBuilder::nameInto's pattern); a
+            // nested call (an editor describing a row in turn) gets its own.
+            static thread_local AccessInfo scratch;
+            static thread_local bool busy = false;
+            AccessInfo own;
+            AccessInfo& shown = busy ? own : scratch;
+            struct Busy {
+                bool& flag;
+                bool was;
+                ~Busy() { flag = was; }
+            } guard{busy, busy};
+            busy = true;
             v->describeAccessibilityInto(shown);
             // An editor named after this row (nameEditor) shows nothing by its name.
-            if (!shown.value.empty()) out.value = std::move(shown.value);
-            else if (shown.name != out.name) out.value = std::move(shown.name);
+            if (!shown.value.empty()) out.value.assign(shown.value);
+            else if (shown.name != out.name) out.value.assign(shown.name);
         }
     }
     out.states.readOnly = ctx_.readOnly();

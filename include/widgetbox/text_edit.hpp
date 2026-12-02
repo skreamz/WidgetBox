@@ -991,12 +991,15 @@ protected:
     // would move the view, they page the view only (scrolled follows; the carets, the selections
     // and the typing run are untouched, nothing else is emitted). Focus is Widget's.
     // Cost: the value is the document's text, copied out of the piece table (O(bytes)) only when
-    // the document (its id) or its revision changed since the last description; otherwise the
-    // description compares two integers and assigns the kept copy into `out` (a copy of its
-    // bytes into the reused AccessInfo's capacity, no allocation once it is large enough). The
-    // kept copy costs the document's size in memory once a screen reader has described the
-    // editor. Nothing of this runs without an active reader.
+    // the document (its id) or its revision changed since the last description, and stamped
+    // (AccessInfo::valueRevision, accessibilityValueStamp). A re-describe of an unchanged
+    // document compares integers only: the tree's reused AccessInfo already holds the stamped
+    // copy, so nothing is copied into it, and the tree compares the stamps, not the bytes. A
+    // changed document costs one copy out of the piece table, one into the tree's AccessInfo and
+    // one byte compare with the previous value. The kept copy costs the document's size in memory
+    // once a screen reader has described the editor. Nothing of this runs without an active reader.
     void describeAccessibility(AccessInfo& out) const override;
+    std::uint64_t accessibilityValueStamp() const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:

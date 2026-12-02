@@ -205,6 +205,18 @@ std::string TableBody::itemText(std::size_t index) {
     return key < m->rowCount() ? m->text(static_cast<std::size_t>(key), column) : std::string();
 }
 
+void TableBody::itemTextInto(std::size_t index, std::string& out) {
+    const std::shared_ptr<ListModel> m = model_;
+    if (!m || table_->visible_.empty() || index >= count()) {
+        out.clear();
+        return;
+    }
+    const std::size_t column = table_->columns_[table_->visible_.front()].modelColumn;
+    const ItemKey key = keyAt(index);
+    if (key < m->rowCount()) m->textInto(static_cast<std::size_t>(key), column, out);
+    else out.clear();
+}
+
 void TableBody::describeAccessibility(AccessInfo& out) const {
     ItemView::describeAccessibility(out);
     out.columnCount = static_cast<int>(std::min<std::size_t>(table_->visible_.size(), 1u << 30));
@@ -226,7 +238,7 @@ void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, A
     if (!m || cell >= t.visible_.size() || index >= count()) return;
     const std::size_t column = t.columns_[t.visible_[cell]].modelColumn;
     const ItemKey key = keyAt(index);
-    if (key < m->rowCount()) out.name = m->text(static_cast<std::size_t>(key), column);
+    if (key < m->rowCount()) m->textInto(static_cast<std::size_t>(key), column, out.name);
 }
 
 Rect TableBody::accessibilityCellRect(std::size_t index, std::size_t cell) const {

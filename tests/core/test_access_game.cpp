@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -98,11 +99,16 @@ TEST_CASE("ValueBar exposes a progress bar with its range") {
     CHECK(n.info.range->min == 0);
     CHECK(n.info.range->max == 100);
     CHECK(n.info.range->now == 70);
+    CHECK(n.info.value == "70%");  // spoken by VoiceOver, which reads no range
     CHECK(n.info.actions.bits == 0);
     bar.setValue(40);
     f.frame(1.0);
     REQUIRE(f.node(bar).info.range.has_value());
     CHECK(f.node(bar).info.range->now == 40);
+    CHECK(f.node(bar).info.value == "40%");
+    bar.setRange(-10, 10).setValueImmediate(5);
+    f.frame(1.0);
+    CHECK(f.node(bar).info.value == "75%");
     CHECK(f.bridge.count(wb::AccessEvent::Kind::ValueChanged, idOf(bar)) >= 1);
 }
 
@@ -389,6 +395,43 @@ TEST_CASE("a world screen with a projection hangs under its host with projected 
     f.frame();
     CHECK(f.node(ok).rect.empty());
     CHECK(f.tree().node(sroot)->parent == f.tree().root(f.win.id())->id);
+}
+
+// A projected world screen destroyed while a reader is active: its nodes leave the host's tree
+// in the next flush, which reports the host root's children changed; nothing of it stays.
+TEST_CASE("destroying a projected world screen removes its nodes from the host tree") {
+    Fixture f;
+    auto& here = f.col.add<wb::Button>("Here");
+    auto screen = std::make_unique<wb::WorldScreen>(f.ctx, wb::WorldScreenDesc{.size{200, 100}, .title = "Terminal"});
+    auto& ok = screen->content().add<wb::Button>("OK");
+    ok.layout().offsets = {20, 20, 100, 50};
+    screen->setAccessibilityProjection(f.win.id(), [](wb::Rect r) -> std::optional<wb::Rect> { return r; });
+    f.activate();
+    const wb::AccessNodeId okId = idOf(ok);
+    const wb::AccessNodeId sroot = idOf(screen->window().root());
+    const wb::WindowId sw = screen->window().id();
+    REQUIRE(f.tree().node(okId) != nullptr);
+    REQUIRE(f.tree().node(sroot) != nullptr);
+    const wb::AccessNodeId hostRoot = f.tree().root(f.win.id())->id;
+    screen.reset();
+    f.frame();
+    wb::AccessTree& t = f.tree();
+    CHECK(t.node(okId) == nullptr);
+    CHECK(t.node(sroot) == nullptr);
+    CHECK(t.root(sw) == nullptr);
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::TreeChanged, hostRoot) >= 1);
+    const wb::AccessNode* host = t.root(f.win.id());
+    REQUIRE(host != nullptr);
+    for (const wb::AccessNodeId& c : host->children) {
+        CHECK(c != sroot);
+        CHECK(t.node(c) != nullptr);
+    }
+    CHECK(t.dump(f.win.id()).find("Terminal") == std::string::npos);
+    CHECK(t.dump(f.win.id()).find("\"OK\"") == std::string::npos);
+    CHECK(t.node(idOf(here)) != nullptr);
+    // An action asked of a node that went is refused.
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(okId, AccessAction::Activate));
+    f.frame();
 }
 
 TEST_CASE("a world screen without one is still reachable") {

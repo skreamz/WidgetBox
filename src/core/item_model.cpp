@@ -7,12 +7,18 @@
 namespace wb {
 
 std::string ListModel::text(std::size_t, std::size_t) const { return {}; }
+void ListModel::textInto(std::size_t row, std::size_t column, std::string& out) const { out = text(row, column); }
 std::optional<Icon> ListModel::icon(std::size_t, std::size_t) const { return std::nullopt; }
 
 StringListModel::StringListModel(std::vector<std::string> rows) : rows_(std::move(rows)) {}
 
 std::string StringListModel::text(std::size_t row, std::size_t column) const {
     return column == 0 && row < rows_.size() ? rows_[row] : std::string{};
+}
+
+void StringListModel::textInto(std::size_t row, std::size_t column, std::string& out) const {
+    if (column == 0 && row < rows_.size()) out.assign(rows_[row]);
+    else out.clear();
 }
 
 void StringListModel::setRows(std::vector<std::string> rows) {
@@ -46,6 +52,7 @@ const std::string& StringListModel::at(std::size_t row) const {
 }
 
 std::string TreeModel::text(ItemKey, std::size_t) const { return {}; }
+void TreeModel::textInto(ItemKey item, std::size_t column, std::string& out) const { out = text(item, column); }
 std::optional<Icon> TreeModel::icon(ItemKey, std::size_t) const { return std::nullopt; }
 
 void TreeStore::attach(ItemKey item, ItemKey parent, std::size_t index) {
@@ -178,6 +185,12 @@ ItemKey TreeStore::child(ItemKey parent, std::size_t index) const {
 
 std::string TreeStore::text(ItemKey item, std::size_t column) const {
     return column == 0 && contains(item) ? nodes_.at(item).text : std::string{};
+}
+
+void TreeStore::textInto(ItemKey item, std::size_t column, std::string& out) const {
+    const auto it = column == 0 && item != kRootItem ? nodes_.find(item) : nodes_.end();
+    if (it != nodes_.end()) out.assign(it->second.text);
+    else out.clear();
 }
 
 std::optional<Icon> TreeStore::icon(ItemKey item, std::size_t column) const {

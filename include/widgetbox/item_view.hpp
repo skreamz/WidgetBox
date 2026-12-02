@@ -438,6 +438,10 @@ protected:
     virtual bool handleItemPress(std::size_t /*index*/, const PointerEvent& /*e*/) { return false; }
     // The row's column-0 text, for type-ahead (user code: the model). Default "".
     virtual std::string itemText(std::size_t /*index*/) { return {}; }
+    // itemText(index) assigned to `out`, for the accessibility description (every repaint while
+    // a screen reader is active): the built-in views read the model's textInto, keeping out's
+    // capacity. Default: out = itemText(index).
+    virtual void itemTextInto(std::size_t index, std::string& out) { out = itemText(index); }
     // Whether the rows look active (false tags every row "inactive"). Default: focus is on the
     // view or inside it. Asked when a row is created and when focus enters or leaves the view;
     // a subclass whose answer changes otherwise must not rely on it being asked again. It must
@@ -592,8 +596,9 @@ protected:
     // Row `index` (< count()). Default: ListItem, named by itemText (user code: the model),
     // rowIndex, selectable (unless NoSelection), selected = isSelected, focused = the current
     // row; while enabled() the actions Activate (emits activated for the row, as Enter does for
-    // the current one), Focus (setCurrent) and, while the row is not wholly in view,
-    // ScrollForward (scrollToIndex). An override calls the base first.
+    // the current one) and Focus (setCurrent). Rows have no ScrollForward or ScrollBackward, so a
+    // screen reader's scroll gesture on a row reaches the view, which pages. An override calls
+    // the base first.
     virtual void describeAccessibilityRow(std::size_t index, AccessInfo& out) const;
     virtual bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args);
     // Cell `cell` (< accessibilityCells()) of row `index`, and its rect in window layout units

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -2464,8 +2465,28 @@ void TextEdit::touchHeld(const PointerEvent& e) {
 
 // ---- accessibility ----------------------------------------------------------------------------
 
+namespace {
+// AccessInfo::valueRevision stamps: unique per copy of a document's text, across Contexts.
+std::atomic<std::uint64_t> accessStamps{0};
+}  // namespace
+
+// The kept copy, refreshed when the document (its id) or its revision changed.
+std::uint64_t TextEdit::accessibilityValueStamp() const {
+    Impl& d = *impl_;
+    const TextDocument& src = *d.doc;
+    if (d.accessStamp == 0 || d.accessDoc != src.id() || d.accessRevision != src.revision()) {
+        d.accessValue = src.text();
+        d.accessDoc = src.id();
+        d.accessRevision = src.revision();
+        d.accessStamp = accessStamps.fetch_add(1, std::memory_order_relaxed) + 1;
+        ++d.accessCopies;
+    }
+    return d.accessStamp;
+}
+
 // See the header for the cost: one compare of the document's id and revision with the kept
-// copy's, and the copy again only when they differ.
+// copy's, the copy again only when they differ, and the copy into `out` only when `out` does not
+// already hold it (its stamp).
 void TextEdit::describeAccessibility(AccessInfo& out) const {
     ScrollArea::describeAccessibility(out);  // Focus, ScrollForward/Backward while the view would move; no Activate
     Impl& d = *impl_;
@@ -2473,13 +2494,10 @@ void TextEdit::describeAccessibility(AccessInfo& out) const {
     out.states.multiline = true;
     out.states.readOnly = d.readOnly;
     const TextDocument& src = *d.doc;
-    if (d.accessDoc != src.id() || d.accessRevision != src.revision()) {
-        d.accessValue = src.text();
-        d.accessDoc = src.id();
-        d.accessRevision = src.revision();
-        ++d.accessCopies;
+    if (const std::uint64_t stamp = accessibilityValueStamp(); out.valueRevision != stamp) {
+        out.value = d.accessValue;
+        out.valueRevision = stamp;
     }
-    out.value = d.accessValue;
     d.flushSels();
     const TextSelection& s = d.sels[d.primary];
     const auto offsetIn = [&src](TextPosition p) {

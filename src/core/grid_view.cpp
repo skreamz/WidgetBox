@@ -118,6 +118,12 @@ std::string GridView::itemText(std::size_t index) {
     return m && index < m->rowCount() ? m->text(index, 0) : std::string();
 }
 
+void GridView::itemTextInto(std::size_t index, std::string& out) {
+    const std::shared_ptr<ListModel> m = model_;
+    if (m && index < m->rowCount()) m->textInto(index, 0, out);
+    else out.clear();
+}
+
 std::span<const std::string_view> GridView::styleParts() const { return kParts; }
 
 void GridView::describeAccessibility(AccessInfo& out) const {

@@ -418,7 +418,8 @@ public:
     // it sets a flag, and does nothing outside a window. Runs no user code.
     void notifyAccessibilityChanged();
     // Resets `out`, calls describeAccessibility, then applies the overrides (name, description,
-    // role). Strings in `out` keep their capacity. Runs no user code beyond the virtual.
+    // role). Strings in `out` keep their capacity; out.value is kept as it is when out.valueRevision
+    // is the nonzero accessibilityValueStamp(). Runs no user code beyond the virtuals.
     void describeAccessibilityInto(AccessInfo& out) const;
 
     // Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
@@ -923,6 +924,11 @@ protected:
     // contextMenu(). An override usually calls the base and then adds to it. It must not change
     // anything.
     virtual void describeAccessibility(AccessInfo& out) const;
+    // The stamp of the value describeAccessibility gives (AccessInfo::valueRevision), asked just
+    // before it: nonzero for a value that is costly to copy (TextEdit's document), unique to that
+    // value's content. When `out` already holds it, out.value arrives kept (not reset) and the
+    // describe leaves it. Default 0: the value arrives reset.
+    virtual std::uint64_t accessibilityValueStamp() const { return 0; }
     // Runs an action a screen reader asked for, returning whether it did anything. It runs
     // inside a dispatch scope and may run user code; it should do what the same action does by
     // hand. Default: Activate calls activate() when enabled(), Focus calls focus(), ShowMenu

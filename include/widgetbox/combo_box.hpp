@@ -164,7 +164,8 @@ protected:
     void windowChanged(Window* old) override;
     // AccessRole ComboBox (the TextField's description otherwise); expandable, expanded while
     // isOpen(). Expand (while closed) calls open(), Collapse (while open) close(); SetText enters
-    // the text as a paste and commits it as Enter with no highlight does.
+    // the text as a paste and commits it as Enter with no highlight does (the list closes), but
+    // does not submit: `submitted` is not emitted.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 

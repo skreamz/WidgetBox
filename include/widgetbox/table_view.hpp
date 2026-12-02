@@ -285,6 +285,7 @@ protected:
     bool contiguousKeys() const override { return !sorted_; }
     // The first visible column's text.
     std::string itemText(std::size_t index) override;
+    void itemTextInto(std::size_t index, std::string& out) override;
     // Accessibility: a Table (rowCount, columnCount = the visible columns) whose rows are Rows
     // (named by the first visible column's text) holding one Cell part per visible column: named
     // by the cell's model text, columnIndex its place among the visible columns, rowIndex the row.

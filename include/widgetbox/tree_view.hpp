@@ -209,6 +209,7 @@ protected:
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;
     void itemDoubleClicked(std::size_t index) override;
     std::string itemText(std::size_t index) override;
+    void itemTextInto(std::size_t index, std::string& out) override;
     // Accessibility: a row is a TreeItem with level depth + 1, expandable when it has children
     // (read from the model, as a bind does, when not known yet) and expanded; while enabled(),
     // Expand on a collapsed parent and Collapse on an expanded one, which run expand(key) and

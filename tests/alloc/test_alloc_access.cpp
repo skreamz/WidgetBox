@@ -11,10 +11,15 @@
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/property_grid.hpp"
 #include "widgetbox/screen_stack.hpp"
+#include "widgetbox/table_view.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/tree_view.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -220,4 +225,141 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
     for (int i = 0; i < 60; ++i) frame();
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
+}
+
+namespace {
+
+// A two-column table model of long texts (column 1 is the second cell), answering textInto by
+// assignment as the built-in models do.
+struct LongTableModel : wb::ListModel {
+    std::vector<std::string> names, notes;
+    std::size_t rowCount() const override { return names.size(); }
+    std::string text(std::size_t row, std::size_t column) const override {
+        if (row >= names.size()) return {};
+        return column == 0 ? names[row] : notes[row];
+    }
+    void textInto(std::size_t row, std::size_t column, std::string& out) const override {
+        if (row >= names.size()) out.clear();
+        else out.assign(column == 0 ? names[row] : notes[row]);
+    }
+};
+
+}  // namespace
+
+// FR-I1: the views' rows and a table's cells are described again on every repaint while a reader
+// is active; with names of 20 bytes or more (past the small-string buffer) an unchanged frame
+// allocates nothing: the models' textInto keeps the reused descriptions' capacity.
+TEST_CASE("views and a table allocate nothing on an unchanged repaint") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Views", .size{900, 700}});
+    auto& col = win.root().add<wb::Column>();
+    std::vector<std::string> rows;
+    for (int i = 0; i < 40; ++i) rows.push_back("A list row long enough for the heap " + std::to_string(i));
+    auto& list = col.add<wb::ListView>();
+    list.layout().preferred = wb::Size{400, 150};
+    list.setModel(std::make_shared<wb::StringListModel>(rows));
+    auto tree = std::make_shared<wb::TreeStore>();
+    for (int i = 0; i < 10; ++i) {
+        const wb::ItemKey k = tree->add(wb::kRootItem, "A tree item long enough for the heap " + std::to_string(i));
+        tree->add(k, "A child item long enough for the heap too " + std::to_string(i));
+    }
+    auto& treeView = col.add<wb::TreeView>();
+    treeView.layout().preferred = wb::Size{400, 150};
+    treeView.setModel(tree);
+    auto table = std::make_shared<LongTableModel>();
+    for (int i = 0; i < 30; ++i) {
+        table->names.push_back("A table name long enough for the heap " + std::to_string(i));
+        table->notes.push_back("A table note long enough for the heap " + std::to_string(i));
+    }
+    auto& tableView = col.add<wb::TableView>();
+    tableView.layout().preferred = wb::Size{600, 150};
+    tableView.setModel(table);
+    tableView.addColumn({.title = "Name"});
+    tableView.addColumn({.title = "Note"});
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    auto frame = [&] {
+        ctx.requestRedraw();
+        ctx.update(1.0 / 60);
+        ctx.render();
+    };
+    for (int i = 0; i < 30; ++i) frame();
+    wb::AccessTree& t = *ctx.accessibilityTree();
+    const wb::AccessNode* row = t.node({list.serial(), 1});
+    REQUIRE(row != nullptr);
+    CHECK(row->info.name == rows[0]);
+    const wb::AccessNode* item = t.node({treeView.serial(), 1});
+    REQUIRE(item != nullptr);
+    CHECK(item->info.name == "A tree item long enough for the heap 0");
+    const wb::AccessNode* tableRow = t.node({tableView.body().serial(), 1});
+    REQUIRE(tableRow != nullptr);
+    CHECK(tableRow->info.name == table->names[0]);
+    const wb::AccessNode* cell = t.node({tableView.body().serial(), 3});
+    REQUIRE(cell != nullptr);
+    CHECK(cell->info.name == table->notes[0]);
+    const std::size_t events = bridge.events;
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 60; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(bridge.events == events);  // nothing changed
+}
+
+// FR-I1: a PropertyGrid's rows are described again on every repaint while a reader is active,
+// each describing its editor into a reused scratch: with labels and values of 20 bytes or more
+// an unchanged frame adds no allocation to the frame's own. A PropertyGrid re-runs part of its
+// layout on every update, reader or not (a few allocations per update, unrelated to
+// accessibility), so the frames with the reader are compared with the same frames without one.
+TEST_CASE("a property grid's rows add no allocation on an unchanged repaint") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Grid", .size{600, 400}});
+    std::string title = "A property value long enough for the heap";
+    double speed = 2.5;
+    auto& grid = win.root().add<wb::PropertyGrid>();
+    wb::PropertySet set;
+    set.objects = 1;
+    wb::PropertyDesc text;
+    text.id = "title";
+    text.label = "A property label long enough for the heap";
+    text.type = wb::PropertyType::String;
+    text.get = [&](std::size_t) -> wb::PropertyValue { return title; };
+    text.set = [&](std::size_t, const wb::PropertyValue& v) { title = std::get<std::string>(v); };
+    set.properties.push_back(text);
+    wb::PropertyDesc number;
+    number.id = "speed";
+    number.label = "Another property label long enough";
+    number.type = wb::PropertyType::Float;
+    number.get = [&](std::size_t) -> wb::PropertyValue { return speed; };
+    number.set = [&](std::size_t, const wb::PropertyValue& v) { speed = std::get<double>(v); };
+    set.properties.push_back(number);
+    grid.setProperties(std::move(set));
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    auto frame = [&] {
+        ctx.requestRedraw();
+        ctx.update(1.0 / 60);
+        ctx.render();
+    };
+    auto measure = [&] {
+        for (int i = 0; i < 30; ++i) frame();
+        const std::size_t before = wb::test::allocations();
+        for (int i = 0; i < 60; ++i) frame();
+        return wb::test::allocations() - before;
+    };
+    const std::size_t without = measure();
+    ctx.setScreenReaderActive(true);
+    const std::size_t with = measure();
+    CHECK(with == without);
+    wb::AccessTree& t = *ctx.accessibilityTree();
+    wb::PropertyRow* titleRow = grid.rowFor({"title"});
+    REQUIRE(titleRow != nullptr);
+    const wb::AccessNode* prop = t.node({titleRow->serial(), 0});
+    REQUIRE(prop != nullptr);
+    CHECK(prop->info.name == "A property label long enough for the heap");
+    CHECK(prop->info.value == title);
+    const std::size_t events = bridge.events;
+    frame();
+    CHECK(bridge.events == events);  // nothing changed
+    ctx.setAccessibilityBridge(nullptr);
 }

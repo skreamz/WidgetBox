@@ -150,15 +150,17 @@ ButtonPrompt::Shown ButtonPrompt::resolve() const {
         }
         break;
     }
-    if (s.kind == Shown::Kind::Keycap) {
-        const bool apple = context() && context()->appleModifiers();
-        if (keyTextApple_ != static_cast<int>(apple) || keyTextFor_ != *key_) {
-            keyText_ = key_->text(apple);
-            keyTextApple_ = static_cast<int>(apple);
-            keyTextFor_ = *key_;
-        }
-    }
+    if (s.kind == Shown::Kind::Keycap) refreshKeyText();
     return s;
+}
+
+void ButtonPrompt::refreshKeyText() const {
+    const bool apple = context() && context()->appleModifiers();
+    if (keyTextApple_ != static_cast<int>(apple) || keyTextFor_ != *key_) {
+        keyText_ = key_->text(apple);
+        keyTextApple_ = static_cast<int>(apple);
+        keyTextFor_ = *key_;
+    }
 }
 
 namespace {
@@ -183,27 +185,44 @@ const char* dpadName(GamepadButton b) {
 }  // namespace
 
 std::string ButtonPrompt::accessibleName() const {
-    if (!label().empty()) return std::string(label());
+    std::string name;
+    accessibleNameInto(name);
+    return name;
+}
+
+// Assigns (out keeps its capacity): the describe of every repaint allocates nothing once warm.
+void ButtonPrompt::accessibleNameInto(std::string& out) const {
+    if (!label().empty()) {
+        out.assign(label());
+        return;
+    }
+    out.clear();
     const Shown s = resolve();
     switch (s.kind) {
-    case Shown::Kind::Nothing: return {};
-    case Shown::Kind::Keycap: return keyText_;
+    case Shown::Kind::Nothing: return;
+    case Shown::Kind::Keycap: out.assign(keyText_); return;
     case Shown::Kind::ThemeIcon:
-        if (s.family == InputFamily::KeyboardMouse) return key_->text(context() && context()->appleModifiers());
+        if (s.family == InputFamily::KeyboardMouse) {
+            refreshKeyText();
+            out.assign(keyText_);
+            return;
+        }
         [[fallthrough]];
     case Shown::Kind::Glyph: {
         const GamepadButton b = *button_;
         if (s.family == InputFamily::KeyboardMouse || s.family == InputFamily::Touch) {
             const auto g = detail::promptGlyph(InputFamily::Gamepad, b);
-            return g.kind == detail::PromptGlyph::Kind::Text ? std::string(g.text) : std::string(dpadName(b));
+            if (g.kind == detail::PromptGlyph::Kind::Text) out.assign(g.text);
+            else out.assign(dpadName(b));
+            return;
         }
         const auto g = detail::promptGlyph(s.family, b);
-        if (g.kind == detail::PromptGlyph::Kind::Text) return std::string(g.text);
-        if (g.kind == detail::PromptGlyph::Kind::Dpad) return dpadName(b);
-        return shapeName(g.kind);
+        if (g.kind == detail::PromptGlyph::Kind::Text) out.assign(g.text);
+        else if (g.kind == detail::PromptGlyph::Kind::Dpad) out.assign(dpadName(b));
+        else out.assign(shapeName(g.kind));
+        return;
     }
     }
-    return {};
 }
 
 // The border-box size, and the icon's width in `iconWidth` (0 when nothing shows).
@@ -271,7 +290,7 @@ void ButtonPrompt::paintContent(Painter& p) {
 
 void ButtonPrompt::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
-    out.name = accessibleName();
+    accessibleNameInto(out.name);
     // Nothing shown: decoration, left out (as an unnamed Image), unless the app named it.
     if (out.name.empty() && !hasAccessibleNameOverride() && out.actions.bits == 0) out.role = AccessRole::Generic;
 }

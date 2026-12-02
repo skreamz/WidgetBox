@@ -171,12 +171,14 @@ TEST_CASE("an off-screen row is described on demand from the model") {
     CHECK(row.info.states.focused);  // the current row
     CHECK(row.info.actions.has(AccessAction::Activate));
     CHECK(row.info.actions.has(AccessAction::Focus));
-    CHECK(row.info.actions.has(AccessAction::ScrollForward));  // not in view: scrollToIndex
+    // No scroll of its own, in view or not: the reader's scroll gesture reaches the view.
+    CHECK_FALSE(row.info.actions.has(AccessAction::ScrollForward));
+    CHECK_FALSE(row.info.actions.has(AccessAction::ScrollBackward));
     CHECK(row.rect.w * row.rect.h == 0);  // off screen: clipped to nothing
     const wb::AccessNode& other = f.node(idOf(list, 502));
     CHECK_FALSE(other.info.states.selected);
     CHECK_FALSE(other.info.states.focused);
-    // A row in view: its rect is the row's, and it needs no scroll.
+    // A row in view: its rect is the row's.
     const wb::AccessNode& top = f.node(idOf(list, 1));
     CHECK(top.rect == list.itemRect(0));
     CHECK_FALSE(top.info.actions.has(AccessAction::ScrollForward));
@@ -432,16 +434,14 @@ TEST_CASE("ScrollForward reveals the next page") {
         CHECK(list.itemAt(static_cast<std::size_t>(n.info.rowIndex)) != nullptr);
     }
 
-    // ScrollForward on an off-screen row reveals it (scrollToIndex).
+    // A row lists no scroll, so a scroll asked of it (an off-screen row, partly shown or not)
+    // is refused: the reader's scroll gesture goes to the view instead, which pages.
     REQUIRE(list.itemAt(80) == nullptr);
-    REQUIRE(f.act(idOf(list, 81), AccessAction::ScrollForward));
-    REQUIRE(list.itemAt(80) != nullptr);
-    const wb::AccessNode& shown = f.node(idOf(list, 81));
-    CHECK(shown.rect == list.itemRect(80));
-    CHECK_FALSE(shown.info.actions.has(AccessAction::ScrollForward));
-    bool inChildren = false;
-    for (const AccessNodeId& c : f.node(idOf(list)).children) inChildren = inChildren || c == idOf(list, 81);
-    CHECK(inChildren);
+    CHECK_FALSE(f.node(idOf(list, 81)).info.actions.has(AccessAction::ScrollForward));
+    CHECK_FALSE(f.act(idOf(list, 81), AccessAction::ScrollForward));
+    CHECK(list.itemAt(80) == nullptr);
+    REQUIRE(f.act(idOf(list), AccessAction::ScrollForward));
+    CHECK(scrolls == 2);
 }
 
 TEST_CASE("ViewItem widgets do not appear twice") {
