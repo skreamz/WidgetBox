@@ -17,6 +17,7 @@
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/tree_view.hpp"
+#include "widgetbox/widgets.hpp"
 
 // Task 6 of Layer 4e: the virtualised views (list, tree, grid, table) expose every row as an
 // accessibility part, identified by its absolute row index, without creating widgets for them.
@@ -455,8 +456,17 @@ TEST_CASE("ViewItem widgets do not appear twice") {
     CHECK(f.tree().node(idOf(*grid.itemAt(0))) == nullptr);
     const wb::AccessNode& view = f.node(idOf(grid));
     CHECK(view.info.role == AccessRole::Grid);
-    CHECK(view.info.rowCount == 20);
-    CHECK(view.info.columnCount == static_cast<int>(grid.columns()));
+    // A grid of columns() columns: rowCount counts its rows, and each item sits at a row and a
+    // column.
+    const std::size_t cols = grid.columns();
+    REQUIRE(cols == 3);  // 300 wide, 80-unit cells
+    CHECK(view.info.rowCount == 7);  // ceil(20 / 3)
+    CHECK(view.info.columnCount == 3);
+    const wb::AccessNode& item7 = f.node(idOf(grid, 8));
+    CHECK(item7.info.rowIndex == 2);
+    CHECK(item7.info.columnIndex == 1);
+    CHECK(f.node(idOf(grid, 20)).info.rowIndex == 6);  // item 19, off screen
+    CHECK(f.node(idOf(grid, 20)).info.columnIndex == 1);
     REQUIRE_FALSE(view.children.empty());
     std::size_t bound = 0;
     for (std::size_t i = 0; i < grid.count(); ++i)
@@ -474,4 +484,76 @@ TEST_CASE("ViewItem widgets do not appear twice") {
     const std::size_t at = dump.find("\"Row 1\"");
     REQUIRE(at != std::string::npos);
     CHECK(dump.find("\"Row 1\"", at + 1) == std::string::npos);
+}
+
+TEST_CASE("delegate widgets stay reachable under their row or cell") {
+    Fixture f;
+    auto model = std::make_shared<RowsModel>(30);
+    auto& table = f.win.root().add<wb::TableView>();
+    wb::TableColumn name;
+    name.title = "Name";
+    name.width = 100;
+    wb::TableColumn done;
+    done.title = "Done";
+    done.width = 60;
+    done.delegate.create = [](wb::ViewItem& item) -> wb::Widget& { return item.add<wb::Checkbox>(""); };
+    table.setStretchLastColumn(false);
+    table.setColumns({name, done});
+    table.setModel(model);
+    table.body().setRowHeight(20);
+    f.activate();
+
+    wb::TableBody& body = table.body();
+    wb::ViewItem* row1 = body.itemAt(1);
+    REQUIRE(row1 != nullptr);
+    REQUIRE(row1->cells().size() == 2);
+    auto* box = dynamic_cast<wb::Checkbox*>(row1->cells()[1].widget);
+    REQUIRE(box != nullptr);
+    int toggles = 0;
+    box->toggled.connect([&](bool) { ++toggles; });
+    // Row 1 is part 3 (three parts per row); its "Done" cell is part 5, and the checkbox is that
+    // cell's child, with its own description.
+    const wb::AccessNode& cell = f.node(idOf(body, 6));
+    CHECK(cell.info.role == AccessRole::Cell);
+    REQUIRE(cell.children.size() == 1);
+    CHECK(cell.children[0] == idOf(*box));
+    const wb::AccessNode& boxNode = f.node(idOf(*box));
+    CHECK(boxNode.parent == idOf(body, 6));
+    CHECK(boxNode.info.role == AccessRole::Checkbox);
+    CHECK(boxNode.info.actions.has(AccessAction::Activate));
+    CHECK(f.tree().node(idOf(*row1)) == nullptr);  // the row widget is not a node
+    // Activate ticks it, as a click does (one toggled).
+    REQUIRE_FALSE(box->checked());
+    REQUIRE(f.act(idOf(*box), AccessAction::Activate));
+    CHECK(box->checked());
+    CHECK(toggles == 1);
+    // Parked rows' widgets are not nodes: every Checkbox node is under a realised row's cell.
+    std::size_t boxes = 0;
+    for (const auto& c : body.children()) {
+        auto* it = dynamic_cast<wb::ViewItem*>(c.get());
+        if (!it || it->cells().size() < 2 || !it->cells()[1].widget) continue;
+        const wb::AccessNode* n = f.tree().node(idOf(*it->cells()[1].widget));
+        if (!it->visible()) CHECK(n == nullptr);
+        else if (n) ++boxes;
+    }
+    CHECK(boxes == f.node(idOf(body)).children.size());
+}
+
+TEST_CASE("a row delegate's content is under its row") {
+    Fixture f;
+    auto model = std::make_shared<RowsModel>(10);
+    auto& list = f.win.root().add<wb::ListView>();
+    list.setRowHeight(24);
+    list.setDelegate({.create = [](wb::ViewItem& item) -> wb::Widget& { return item.add<wb::Button>("Open"); },
+                      .bind = {}});
+    list.setModel(model);
+    f.activate();
+    wb::ViewItem* row2 = list.itemAt(2);
+    REQUIRE(row2 != nullptr);
+    REQUIRE(row2->content() != nullptr);
+    const wb::AccessNode& row = f.node(idOf(list, 3));
+    CHECK(row.info.name == "Row 2");
+    REQUIRE(row.children.size() == 1);
+    CHECK(row.children[0] == idOf(*row2->content()));
+    CHECK(f.node(idOf(*row2->content())).info.role == AccessRole::Button);
 }

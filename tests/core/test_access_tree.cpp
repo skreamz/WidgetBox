@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "recording_access_bridge.hpp"
@@ -165,6 +166,32 @@ protected:
         out.name = "Part " + std::to_string(index);
     }
     bool accessibilityHidesChildren() const override { return true; }
+};
+
+// A view with parts [1, 3) of 4 whose child widgets are hidden, except where
+// accessibilityPartOfChild places them: `toPart` maps a widget to a part (absent: -1).
+struct PlacingProbe : wb::Widget {
+    std::vector<std::pair<const wb::Widget*, int>> toPart;
+    mutable int asked = 0;
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::List;
+        out.name = "Placing";
+    }
+    int accessibilityFirstPart() const override { return 1; }
+    int accessibilityPartCount() const override { return 2; }
+    int accessibilityPartLimit() const override { return 4; }
+    void describeAccessibilityPart(int index, wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::ListItem;
+        out.name = "Part " + std::to_string(index);
+    }
+    bool accessibilityHidesChildren() const override { return true; }
+    int accessibilityPartOfChild(const wb::Widget& w) const override {
+        ++asked;
+        for (const auto& [widget, part] : toPart)
+            if (widget == &w) return part;
+        return -1;
+    }
 };
 
 struct Fixture {
@@ -880,4 +907,47 @@ TEST_CASE("the built parts start at the first part and keep their absolute ids")
     f.frame();
     REQUIRE(f.tree().node(idOf(v))->children.size() == 2);
     CHECK(f.tree().node(idOf(v))->children[0] == wb::AccessNodeId{v.serial(), 1});
+}
+
+TEST_CASE("hidden children join the part accessibilityPartOfChild names") {
+    Fixture f;
+    auto& v = place(f.canvas, {0, 0, 100, 100}, f.canvas.add<PlacingProbe>());
+    auto& a = v.add<wb::Button>("A");          // part 1: under part node 2
+    auto& wrap = v.add<wb::Column>();          // -1: walked through
+    auto& b = wrap.add<wb::Button>("B");       // part 2: under part node 3
+    auto& unbuilt = v.add<wb::Button>("C");    // part 0 is not built: left out
+    auto& hidden = v.add<wb::Button>("D");     // hidden: never asked
+    hidden.setVisible(false);
+    auto& skipped = v.add<wb::Button>("E");    // -1 with no children: nothing
+    v.toPart = {{&a, 1}, {&b, 2}, {&unbuilt, 0}, {&hidden, 1}};
+    f.settleActive();
+    const wb::AccessNode& view = *f.tree().node(idOf(v));
+    REQUIRE(view.children.size() == 2);
+    const wb::AccessNode* p1 = f.tree().node({v.serial(), 2});
+    REQUIRE(p1 != nullptr);
+    REQUIRE(p1->children.size() == 1);
+    CHECK(p1->children[0] == idOf(a));
+    CHECK(f.tree().node(idOf(a))->parent == wb::AccessNodeId{v.serial(), 2});
+    CHECK(f.tree().node(idOf(a))->info.role == wb::AccessRole::Button);
+    const wb::AccessNode* p2 = f.tree().node({v.serial(), 3});
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p2->children.size() == 1);
+    CHECK(p2->children[0] == idOf(b));
+    CHECK_FALSE(f.inTree(wrap));
+    CHECK_FALSE(f.inTree(unbuilt));
+    CHECK_FALSE(f.inTree(hidden));
+    CHECK_FALSE(f.inTree(skipped));
+    // A placed widget's action runs as its own.
+    int clicks = 0;
+    a.onClick([&] { ++clicks; });
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(a), wb::AccessAction::Activate));
+    f.frame();
+    CHECK(clicks == 1);
+    CHECK(f.tree().dump(f.win.id()) ==
+          "Window \"Main\"\n"
+          "  List \"Placing\"\n"
+          "    ListItem \"Part 1\"\n"
+          "      Button \"A\" [focusable]\n"
+          "    ListItem \"Part 2\"\n"
+          "      Button \"B\" [focusable]\n");
 }

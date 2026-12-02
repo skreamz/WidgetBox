@@ -961,8 +961,16 @@ protected:
         return false;
     }
     // Whether the parts replace the child widgets in the tree (a view whose rows are drawn by
-    // recycled child widgets): the children are then skipped. Default false.
+    // recycled child widgets): the children are then skipped, except where
+    // accessibilityPartOfChild places them. Default false.
     virtual bool accessibilityHidesChildren() const { return false; }
+    // With accessibilityHidesChildren(): the part a shown descendant of this widget belongs to
+    // (a row delegate's content: its row; a column delegate's widget: its cell). The builder asks
+    // it of the children, top down: a descendant mapped to a built part becomes a node under that
+    // part, with its own description and subtree; one mapped to -1 (the default) is walked
+    // through to its children; one mapped to a part that is not built is left out, with its
+    // subtree. Hidden widgets (a parked row) are never asked. It must change nothing.
+    virtual int accessibilityPartOfChild(const Widget& /*descendant*/) const { return -1; }
 
 private:
     friend class Window;

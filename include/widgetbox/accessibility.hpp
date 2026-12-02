@@ -152,7 +152,9 @@ class AccessTreeBuilder;
 // - A widget's accessibility parts are its first children (part i + 1 for part i): the parts
 //   [accessibilityFirstPart(), + accessibilityPartCount()) below accessibilityPartLimit(), each
 //   under its accessibilityPartParent() part when that one is built (a table row's cells), else
-//   under the widget; with accessibilityHidesChildren() its child widgets are skipped.
+//   under the widget; with accessibilityHidesChildren() its child widgets are skipped, except the
+//   descendants accessibilityPartOfChild() maps to a built part, which join that part (a view's
+//   delegate widgets under their row or cell).
 class AccessTree {
 public:
     explicit AccessTree(Context& ctx);

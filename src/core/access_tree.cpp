@@ -250,6 +250,21 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         wt.slots[holderSlot].node.children.push_back(partId);
     }
     if (!hidesChildren) addChildren(k, x, me, inRegion);
+    else if (parts > 0) addPartChildren(k, x, x, firstSlot, firstPart, parts, inRegion);
+}
+
+void AccessTreeBuilder::addPartChildren(Walk& k, Widget& owner, Widget& w, std::uint32_t firstSlot, int firstPart,
+                                        int parts, bool inRegion) {
+    for (const auto& c : w.children()) {
+        Widget& y = *c;
+        if (!y.visible_ || y.dying_ || y.accessHidden_ || y.pendingRemoval_) continue;  // a parked row
+        const int part = owner.accessibilityPartOfChild(y);
+        if (part >= firstPart && part < firstPart + parts)
+            addWidget(k, y, firstSlot + static_cast<std::uint32_t>(part - firstPart), inRegion);
+        else if (part < 0)
+            addPartChildren(k, owner, y, firstSlot, firstPart, parts, inRegion);
+        // A part that is not built: the widget is left out with it.
+    }
 }
 
 void AccessTreeBuilder::build(WindowTree& wt, Window& win) {

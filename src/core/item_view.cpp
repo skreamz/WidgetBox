@@ -1888,6 +1888,19 @@ int ItemView::accessibilityPartParent(int index) const {
     return sub == 0 ? -1 : index - static_cast<int>(sub);
 }
 
+int ItemView::accessibilityPartOfChild(const Widget& descendant) const {
+    const auto* item = dynamic_cast<const ViewItem*>(descendant.parent());
+    if (!item || item->view_ != this || item->index_ >= count_) return -1;
+    const std::size_t per = partsPerRow();
+    if (item->index_ > static_cast<std::size_t>(std::numeric_limits<int>::max()) / per - 1) return -1;
+    const std::size_t rowPart = item->index_ * per;
+    if (item->content() == &descendant) return partInt(rowPart);
+    const std::span<const ViewItem::Cell> cells = item->cells();
+    for (std::size_t c = 0; c < cells.size() && c + 1 < per; ++c)
+        if (cells[c].widget == &descendant) return partInt(rowPart + 1 + c);
+    return -1;
+}
+
 void ItemView::describeAccessibilityPart(int index, AccessInfo& out) const {
     const std::size_t per = partsPerRow();
     const std::size_t row = static_cast<std::size_t>(index) / per;

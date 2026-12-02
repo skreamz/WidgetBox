@@ -583,6 +583,10 @@ protected:
     Rect accessibilityPartRect(int index) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
     bool accessibilityHidesChildren() const override { return true; }
+    // A bound row's delegate widgets stay reachable: a row delegate's content() under its row
+    // part, a column delegate's cell widget under its cell part (with its own description and
+    // actions). The ViewItems themselves are walked through, never nodes.
+    int accessibilityPartOfChild(const Widget& descendant) const override;
     // The cells per row (a table's visible columns). Default 0: rows have no cell parts.
     virtual std::size_t accessibilityCells() const { return 0; }
     // Row `index` (< count()). Default: ListItem, named by itemText (user code: the model),

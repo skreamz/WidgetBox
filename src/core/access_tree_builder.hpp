@@ -46,6 +46,11 @@ private:
     static std::uint32_t newSlot(WindowTree& wt);
     static void addChildren(Walk& k, Widget& w, std::uint32_t parent, bool inRegion);
     static void addWidget(Walk& k, Widget& x, std::uint32_t parent, bool inRegion);
+    // With accessibilityHidesChildren(): walks w's shown descendants (w is `owner` or inside it);
+    // one that owner.accessibilityPartOfChild maps to a built part joins that part's node with
+    // its subtree, one mapped to -1 is walked through, any other is left out.
+    static void addPartChildren(Walk& k, Widget& owner, Widget& w, std::uint32_t firstSlot, int firstPart,
+                                int parts, bool inRegion);
     // Swaps the buffers and describes win into wt.
     static void build(WindowTree& wt, Window& win);
     // Compares wt's build with its previous one, appending events (and live texts) to t.

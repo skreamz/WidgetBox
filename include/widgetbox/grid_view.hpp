@@ -158,9 +158,11 @@ protected:
     bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
     bool handleItemKey(const KeyEvent& k) override;
-    // Accessibility: ItemView's (a Grid of ListItem rows, rowCount the items) plus columnCount =
-    // columns().
+    // Accessibility: ItemView's, as a Grid of columns() columns: rowCount the grid rows
+    // (ceil(count() / columns())), columnCount columns(); item i is a ListItem at rowIndex
+    // i / columns(), columnIndex i % columns().
     void describeAccessibility(AccessInfo& out) const override;
+    void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;
 
     Size contentExtent(Size viewport) const override;
     Rect itemBox(std::size_t index, Rect contentBox) const override;
