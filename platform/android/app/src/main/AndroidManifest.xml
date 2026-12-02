@@ -26,7 +26,9 @@
              keyboard's insets, from which widgetbox::native reports the keyboard rectangle for
              keyboard avoidance. Without the attribute the system may pan the window itself. -->
         <!-- configChanges is SDL's list verbatim, so rotation and the like re-lay out instead of
-             re-creating the activity. No screenOrientation: every orientation is allowed. -->
+             re-creating the activity. A change it does not list (density, an overlay) re-creates
+             the activity, and WidgetBoxActivity keeps the app running through it (see
+             docs/guides/mobile.md, section 3). No screenOrientation: every orientation is allowed. -->
         <activity
             android:name="org.widgetbox.app.WidgetBoxActivity"
             android:label="@string/app_name"

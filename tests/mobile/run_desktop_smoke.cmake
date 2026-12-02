@@ -17,7 +17,8 @@ set(_wb_errors "")
 if(NOT _wb_rc STREQUAL "0")
   list(APPEND _wb_errors "exit code ${_wb_rc}, expected 0")
 endif()
-# Whole lines: the first frame, the geometry it logs, the TextEdit laid out and painted, the
+# Whole lines: main's start (once per process; the Android script counts it across an activity
+# re-creation), the first frame, the geometry it logs, the TextEdit laid out and painted, the
 # highlighted TextEdit painted with its keyword (at once without widgetbox::code), the skinned
 # checkbox's tick mark in the draw data (headless: no pixel readback), the input family (desktop:
 # keyboard-mouse), the virtual stick's value after an injected touch drag, a button prompt's glyph
@@ -27,6 +28,7 @@ endif()
 # (the desktop reports no text scale or reduced motion; the appearance is whatever SDL says), and
 # the final marker.
 foreach(_wb_marker IN ITEMS
+    "WB_SMOKE main-start"
     "WB_SMOKE frames=1"
     "WB_SMOKE skin-mark skipped \\(headless, drawn\\)"
     "WB_SMOKE input-family=keyboard-mouse"

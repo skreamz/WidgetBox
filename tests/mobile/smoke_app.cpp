@@ -724,7 +724,12 @@ int runSmoke(const Flags& flags) {
     });
     auto& tap = page.add<wb::Button>("Tap");
     tap.layout().stretch = 2;
-    tap.onClick([] { WB_SMOKE_LOG("tap"); });
+    // "counter=<n>": the taps so far, kept across an activity re-creation (the same main).
+    int tapCount = 0;
+    tap.onClick([&tapCount] {
+        WB_SMOKE_LOG("tap");
+        WB_SMOKE_LOG("counter=%d", ++tapCount);
+    });
     // A held Tap button: "long-press" at Began (its haptic follows), and no click after it.
     tap.addGesture<wb::LongPressRecognizer>().longPressed.connect([](const wb::LongPressGesture& g) {
         if (g.state == wb::GestureState::Began) WB_SMOKE_LOG("long-press");
@@ -815,7 +820,7 @@ int runSmoke(const Flags& flags) {
     std::optional<std::uint64_t> textEditLaidOutAt;
     bool loggedTextEdit = false;
     bool helloHandled = false;
-    std::string lastTouchSelect, lastEditBar, lastHold;
+    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint;
     // The same for the highlighted TextEdit, once it also holds its keyword span.
     std::optional<std::uint64_t> codeColouredAt;
     // The app's own asset (wb_add_app ASSETS): read by relative path, found through the base path on
@@ -1048,6 +1053,22 @@ int runSmoke(const Flags& flags) {
                     WB_SMOKE_LOG("%s", hold);
                 }
             }
+            // Where to tap the button, in the screen's physical pixels: "tap-point <x> <y>", its
+            // centre (it moves with the density and the keyboard).
+            if (pw > 0 && !tap.bounds().empty()) {
+                const double k = static_cast<double>(app.context().userScale()) * pw /
+                                 static_cast<double>(w.size().w);
+                if (!screenAt) screenAt = windowOnScreen();
+                const wb::Rect tb = tap.bounds();
+                char point[64];
+                std::snprintf(point, sizeof point, "tap-point %ld %ld",
+                              std::lround((tb.x + tb.w / 2.0) * k) + screenAt->x,
+                              std::lround((tb.y + tb.h / 2.0) * k) + screenAt->y);
+                if (lastTapPoint != point) {
+                    lastTapPoint = point;
+                    WB_SMOKE_LOG("%s", point);
+                }
+            }
             const wb::DockStack* sb = stackOf(panelB);
             if (!loggedSplit && sb && pw > 0 && w.size().w > 0 && stackOf(panelA) == sb) {
                 const double k = static_cast<double>(app.context().userScale()) * pw /
@@ -1139,6 +1160,8 @@ int runSmoke(const Flags& flags) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    // Once per process: an activity re-creation keeps this main running (the scripts count it).
+    WB_SMOKE_LOG("main-start");
     int code = 1;
     try {
         code = runSmoke(parseFlags(argc, argv));

@@ -41,6 +41,9 @@ import java.util.List;
  * - The settings: the font scale is the configuration's (re-read on settingsChanged, which
  *   WidgetBoxActivity.onConfigurationChanged calls); reduced motion is animator_duration_scale 0,
  *   observed with a ContentObserver.
+ * - Re-creation: WidgetBoxActivity calls activityRecreated(activity) when a configuration change
+ *   re-created the activity and SDL's main kept running; onActivity wakes the native host, whose
+ *   re-attach (stop, then start with the new activity) moves every listener to it.
  * - Haptics: haptic(constant) performs a HapticFeedbackConstants value on the SDL surface's view
  *   (SDLActivity.getContentView()), with no flags; a debuggable build logs
  *   "haptic <constant> -> <result>" under the tag WidgetBoxNative.
@@ -61,6 +64,12 @@ public final class WidgetBoxNative {
     // screen, in pixels.
     static native void onIme(long ptr, int imeHeightPx, int screenBottomPx, int viewTopOnScreenPx);
     static native void onSettings(long ptr, float fontScale, boolean reducedMotion);
+    // The activity is about to be re-created (WidgetBoxActivity.onPause): returns once the host
+    // thread is parked (true) or after a timeout (false).
+    static native boolean onRecreating(long ptr);
+    // The activity was re-created and this main kept running (WidgetBoxActivity.onCreate): releases
+    // the parked host.
+    static native void onActivity(long ptr, Activity a);
     // Hands nativePtr back: called once, after stop removed everything.
     static native void release(long ptr);
 
@@ -102,6 +111,23 @@ public final class WidgetBoxNative {
                 reportSettings();
             }
         });
+    }
+
+    /**
+     * WidgetBoxActivity.onPause of an activity about to be re-created (UI thread), before SDL's:
+     * waits (bounded) until the native host has parked outside SDL's event pump. Returns whether
+     * it did (false also when nothing is attached).
+     */
+    static boolean recreationStarting() {
+        return sPtr != 0 && onRecreating(sPtr);
+    }
+
+    /**
+     * WidgetBoxActivity.onCreate of a re-created activity (UI thread), after SDL's: the native side
+     * wakes its host, which re-attaches with the new activity (stop, then start with it).
+     */
+    static void activityRecreated(Activity a) {
+        if (sPtr != 0) onActivity(sPtr, a);
     }
 
     /** Performs a HapticFeedbackConstants value on the SDL surface's view, on the UI thread. */

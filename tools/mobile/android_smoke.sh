@@ -36,7 +36,12 @@
 #           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
 #           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
 #           centre: "idle-input frames-before=<n>" with the same n, then "idle-redrawn frames=<m>",
-#           m > n). Without it the script says the extended steps were skipped.
+#           m > n), then activity re-creation (the app again, the keyboard up: "wm density 320",
+#           then "wm density reset", each re-creating the activity; after each "wb::App: activity
+#           re-created", a frame ("frame-after-resume"), the same pid, one "main-start" and a tap
+#           counted on from before ("counter=<n>"); after the first, a held button's haptic; the
+#           EXIT trap resets the density too). Without it the script says the extended steps were
+#           skipped.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -148,6 +153,7 @@ fi
 EMU_PID=
 GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the teardown resets them)
 SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night mode (teardown resets them)
+DENSITY_SET=       # the re-creation step overrode the display's density (the teardown resets it)
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -186,6 +192,7 @@ teardown() {
                     adbx shell wm size reset
                     adbx shell wm density reset
                 fi
+                [[ -n $DENSITY_SET ]] && adbx shell wm density reset
                 if [[ -n $SETTINGS_SET ]]; then
                     adbx shell settings put system font_scale 1.0
                     adbx shell settings put global animator_duration_scale 1
@@ -1123,6 +1130,72 @@ wait_for 'WB_SMOKE idle-redrawn frames=[0-9]+' "$MARKER_TIMEOUT"
 redrawn=$(idle_value 'idle-redrawn frames')
 ((redrawn > rest)) || die "idle-redrawn frames=$redrawn is not above idle-rest frames=$rest"
 say "idle: rest at $rest frames, the same $before before the tap, $redrawn after it"
+adbx shell am force-stop "$PACKAGE"
+
+# 11. Activity re-creation: a density change is not in configChanges, so Android re-creates the
+#     activity; the app keeps running in the same process with one main ("main-start" once), and
+#     wb::App logs "wb::App: activity re-created" once it re-bound the new activity. The app
+#     again, plain, with a tap on the button ("counter=1", at the point it logs, "tap-point <x>
+#     <y>") and the probe focused (the keyboard up). Then "wm density 320" and "wm density reset",
+#     each followed by: the re-bound line, a frame drawn after it (the re-creation pauses and
+#     resumes the app as HOME does: "frame-after-resume"), the same pid, still one "main-start",
+#     and a tap giving counter + 1. After the first, a 2 s hold on the button: its Medium haptic
+#     still reaches the device ("haptic 0 -> true"). (SDL 3.4.18 reads the display's density
+#     once, at startup: the app's dpi does not follow the change.)
+say "extended: activity re-creation"
+adbx shell am force-stop "$PACKAGE"
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY"
+wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+adbx shell wm density reset
+density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
+[[ $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm density' ($density)"
+((density != 320)) || die "the display's density is already 320: the change would re-create nothing"
+tap_point() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE tap-point \([0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
+counter() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE counter=\([0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
+size_now() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE \(size=.*\)$/\1/p' | tail -n 1; }
+tap_button() {
+    local tx ty
+    read -r tx ty <<<"$(tap_point)"
+    [[ -n ${ty:-} ]] || die "cannot parse the tap-point line"
+    adbx shell input tap "$tx" "$ty"
+}
+tap_button
+wait_for 'WB_SMOKE counter=1$' "$MARKER_TIMEOUT"
+keyboards=$(count 'WB_SMOKE keyboard=1')
+adbx shell input tap $((W / 2)) $((H * 80 / 100))
+wait_count 'WB_SMOKE keyboard=1' $((keyboards + 1)) "$MARKER_TIMEOUT"
+wait_ime_shown "$MARKER_TIMEOUT"
+pid=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+[[ $pid =~ ^[0-9]+$ ]] || die "cannot read the pid of $PACKAGE ($pid)"
+say "pid $pid before the re-creation, counter=$(counter)"
+# recreate <wm density argument> <n>: the n-th re-creation and its checks.
+recreate() {
+    local arg=$1 n=$2 frames c now
+    frames=$(count 'WB_SMOKE frame-after-resume$')
+    c=$(counter)
+    DENSITY_SET=1
+    adbx shell wm density "$arg"
+    wait_count 'wb::App: activity re-created' "$n" "$MARKER_TIMEOUT"
+    wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
+    say "a frame after re-creation $n ($(size_now))"
+    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    [[ $now == "$pid" ]] || { dump_app_log; die "the pid changed across re-creation $n: $pid, then '$now'"; }
+    (($(count 'WB_SMOKE main-start') == 1)) || { dump_app_log; die "main started $(count 'WB_SMOKE main-start') times"; }
+    say "re-creation $n: pid $now, main-start x1"
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after re-creation $n"
+    tap_button
+    wait_for "WB_SMOKE counter=$((c + 1))\$" "$MARKER_TIMEOUT"
+}
+recreate 320 1
+haptics=$(count 'WidgetBoxNative: haptic 0 -> true')
+read -r TX TY <<<"$(tap_point)"
+adbx shell "input motionevent DOWN $TX $TY; sleep 2; input motionevent UP $TX $TY"
+wait_count 'WidgetBoxNative: haptic 0 -> true' $((haptics + 1)) "$MARKER_TIMEOUT"
+recreate reset 2
+DENSITY_SET=
+say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
 adbx shell am force-stop "$PACKAGE"
 
 say PASS

@@ -22,6 +22,11 @@
 //     Java class org.widgetbox.app.WidgetBoxNative (platform/android), whose natives attach
 //     registers. With the manifest's adjustResize a window that is not edge to edge (API 26-34)
 //     is shrunk above the keyboard, so its rectangle starts at the window's bottom edge.
+//     When WidgetBoxActivity is re-created (a configuration change configChanges does not
+//     list), the host thread waits inside poll() from the old activity's onPause to the new
+//     one's onCreate; that poll() then returns true and the host re-attaches its window with the
+//     new activity (SDL_GetAndroidActivity) and draws no frame before its next SDL event pump
+//     (wb::App does both).
 //   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
 //     which arrives with the runtime-loaded D-Bus of Layer 4f.
 //

@@ -120,13 +120,19 @@ The rules:
 - An event raised while the App is busy, or on another thread, is applied at the end of that `iterate()` or at the start of the next one. Only `DidEnterBackground` acts at once: it pauses the renderer before it is deferred. App never calls the Context from another thread.
 - Events are applied in the order they were raised. An event that arrives on the UI thread while the App is idle first applies any deferred ones.
 
-**Android: activity re-creation ends the app.** The manifest lists SDL's `configChanges` (orientation, screen size, keyboard, locale, UI mode and others), so these changes re-lay out the running activity instead of re-creating it. Some changes cannot be listed, and Android re-creates the activity for them. Examples: an overlay or theme-colour change, a display-size (density) change from the settings, a SIM swap (`mcc`/`mnc`). SDL 3.4.18 handles a re-creation as follows:
+**Android: activity re-creation keeps the app running.** The manifest lists SDL's `configChanges` (orientation, screen size, keyboard, locale, UI mode and others), so these changes re-lay out the running activity instead of re-creating it. Some changes cannot be listed, and Android re-creates the activity for them. Examples: an overlay or theme-colour change, a display-size (density) change from the settings, a SIM swap (`mcc`/`mnc`). SDL 3.4.18 alone would end the app (its `onDestroy` sends `SDL_EVENT_QUIT`, and the new `onCreate` calls `System.exit(0)`). With `wb::App` and `WidgetBoxActivity` the process, `main`, the `Context`, the widgets and their state all survive:
 
-1. `onPause` arrives first, which the App sees as `DidEnterBackground`.
-2. `onDestroy` sends `SDL_EVENT_QUIT` and `Terminating`, then waits up to 1 s for `main` to return.
-3. The new activity's `onCreate` sees that an SDL activity was already created (or that SDL's `main` has finished) and, because re-creation is not allowed (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` is unset), calls `System.exit(0)`.
+1. `wb::App` sets `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY`, so the new `onCreate` does not exit.
+2. The old activity's `onPause` (before SDL's) wakes the App's thread and waits, at most 2.5 s, until it is parked in the native module's `poll()`, outside SDL's event pump. The new `onCreate` replaces SDL's lifecycle semaphore, and a thread waiting on the old one would never wake.
+3. `onDestroy` skips SDL's quit. The new `onCreate` keeps SDL's thread (so SDL resumes this `main` instead of starting a second one), queues the old activity's pause again for the new activity, and releases the App.
+4. The App replaces its activity reference and re-attaches the native module, so the keyboard, settings and haptics listeners move to the new activity. It logs `wb::App: activity re-created`. The SDL window keeps its id.
+5. The App then sees the change as HOME and back: `WillEnterBackground`, `DidEnterBackground`, then, once the new surface is ready, `WillEnterForeground` and `DidEnterForeground`.
 
-The user sees the app close. The state you saved on `DidEnterBackground` is what survives. (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` and adding `density` to `configChanges` are follow-ups. Neither is used today.)
+Limits:
+
+- SDL 3.4.18 reads the display's density once, at startup, so a density change does not change the UI scale until the app restarts.
+- SDL's audio: the new `onCreate` replaces SDL's audio-device callback object, while the one registered for an open audio device stays registered. Hotplug still reports, but closing audio later unregisters the new object, not the old one. WidgetBox opens no audio. SDL's HID manager is released by the old `onDestroy` and acquired again by the new `onCreate`.
+- `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` is set by `wb::App`. An embedded host that does not set it gets SDL's behaviour: re-creation ends the app. One that sets it also needs the native module attached and `poll()` called in its loop, then, when `poll()` returns true after a re-creation, re-attaches its window and draws no frame before its next SDL event pump (see `widgetbox/native.hpp`).
 
 **Embedded hosts on phones** (your own loop, a borrowing `sdl3::Renderer`) do not get this from `wb::App`. `Platform`'s own watch only records the event and wakes the loop, and the deferred apply comes too late for iOS. Add your own watch with `SDL_AddEventWatch`:
 

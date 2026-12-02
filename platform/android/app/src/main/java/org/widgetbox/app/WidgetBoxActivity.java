@@ -1,6 +1,8 @@
 package org.widgetbox.app;
 
 import android.content.res.Configuration;
+import android.os.Bundle;
+import android.util.Log;
 
 import org.libsdl.app.SDLActivity;
 
@@ -12,6 +14,59 @@ import org.libsdl.app.SDLActivity;
  * any app could start it with extras: a release build ignores wb_args, and main gets no arguments.
  */
 public class WidgetBoxActivity extends SDLActivity {
+    // UI thread only. Set by a destroy that re-creates (a configuration change), read by the next
+    // onCreate.
+    private static boolean sRecreating;
+    // UI thread only. The native host parked before SDL's pause was sent (onPause).
+    private static boolean sHostParked;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        final boolean recreating = sRecreating;
+        sRecreating = false;
+        final Thread sdlThread = mSDLThread;
+        super.onCreate(savedInstanceState);
+        if (recreating && sdlThread != null) {
+            mSDLThread = sdlThread;  // SDL.initialize() nulled it: resume this main, start none
+            if (sHostParked) {
+                // The old activity's pause is still queued, but was counted on the lifecycle
+                // semaphore super.onCreate replaced: the resume drops it, the pause queues it again
+                // on the new one, so the host takes it once released and waits for the resume
+                // SDL sends when the new surface is ready.
+                nativeResume();
+                nativePause();
+            }
+            Log.v("WidgetBoxActivity", "re-created; SDL thread kept, host parked: " + sHostParked);
+            WidgetBoxNative.activityRecreated(this);
+        }
+        sHostParked = false;
+    }
+
+    @Override
+    protected void onPause() {
+        if (isChangingConfigurations()) {
+            sHostParked = WidgetBoxNative.recreationStarting();
+            Log.v("WidgetBoxActivity", "re-creation starts; host parked: " + sHostParked);
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (isChangingConfigurations() && !mBrokenLibraries && !mSDLMainFinished && mSDLThread != null
+                && mSDLThread.isAlive()) {
+            sRecreating = true;
+            mBrokenLibraries = true;  // SDL's onDestroy then skips the quit
+            try {
+                super.onDestroy();
+            } finally {
+                mBrokenLibraries = false;
+            }
+            return;
+        }
+        super.onDestroy();
+    }
+
     @Override
     protected String[] getLibraries() {
         return new String[] { getString(R.string.wb_main_library) };

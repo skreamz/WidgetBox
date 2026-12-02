@@ -229,6 +229,7 @@ struct App::Impl {
   jobject androidActivity = nullptr;  // global reference, deleted after the native Platform
 #endif
 #endif
+  bool activityRebound = false;  // pollNative re-bound the activity: this iterate draws no frame
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -280,6 +281,9 @@ struct App::Impl {
 #ifdef SDL_PLATFORM_ANDROID
       // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
       SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+      // A re-created activity (a configuration change configChanges cannot list) keeps this main:
+      // WidgetBoxActivity keeps SDL's thread, and the App re-binds the activity.
+      SDL_SetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, "1");
 #endif
       // TextField draws the composition inline; the OS draws only the candidate list.
       SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
@@ -377,9 +381,40 @@ struct App::Impl {
 
   bool pollNative() {
 #if WB_SDL3_HAS_NATIVE
-    if (nativePlatform) return nativePlatform->poll();
-#endif
+    if (!nativePlatform) return false;
+    const bool any = nativePlatform->poll();
+    if (any && rebindActivity()) activityRebound = true;
+    return any;
+#else
     return false;
+#endif
+  }
+
+  // Android: after an activity re-creation (WidgetBoxActivity keeps this main running) SDL's
+  // activity is a new object. Then the App replaces its reference and re-attaches the main
+  // window, which moves the native module's listeners to the new activity. Checked only after a
+  // poll() that applied something: a re-creation posts to the native module.
+  // Returns whether it re-bound.
+  bool rebindActivity() {
+    bool rebound = false;
+#if WB_SDL3_HAS_NATIVE && defined(SDL_PLATFORM_ANDROID)
+    if (!androidActivity) return false;
+    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    if (!env) return false;
+    auto local = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!local) return false;
+    if (!env->IsSameObject(local, androidActivity)) {
+      if (jobject fresh = env->NewGlobalRef(local)) {
+        env->DeleteGlobalRef(androidActivity);
+        androidActivity = fresh;
+        attachNative(mainId, mainSdl);
+        rebound = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: activity re-created");
+      }
+    }
+    env->DeleteLocalRef(local);
+#endif
+    return rebound;
   }
 
   void attachNative([[maybe_unused]] WindowId id, [[maybe_unused]] SDL_Window* s) {
@@ -634,8 +669,10 @@ struct App::Impl {
     }
     rethrowWatchError();
     // After the events, before update: what the OS reported (on any thread) reaches the Context.
-    pollNative();
-    frame(false);
+    // Right after an activity re-creation SDL has not yet taken the pause the old activity sent
+    // (WidgetBoxActivity queued it again for the new activity): no frame until the next pump,
+    // which pauses the renderer until the new surface is up.
+    if (!pollNative() || !std::exchange(activityRebound, false)) frame(false);
     applyPending();  // raised during this iterate's processing
     stepDeviceLoss();
     rethrowWatchError();

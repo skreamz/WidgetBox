@@ -251,3 +251,25 @@ TEST_CASE("the wake runs once per batch of posts until poll") {
   // At rest nothing polls: no timer.
   CHECK_FALSE(ctx.timeUntilNextTimer());
 }
+
+TEST_CASE("a re-created activity is pending work: one wake, and poll returns true once") {
+  Context ctx;
+  Window& w = ctx.createWindow({});
+  Platform p(ctx);
+  p.attach(w, {HandleKind::X11});
+  int wakes = 0;
+  p.setWake([&] { ++wakes; });
+  // Every re-creation counts (no value to compare), and two before a poll are one batch.
+  nd::PlatformAccess::shared(p).postActivityChanged();
+  nd::PlatformAccess::shared(p).postActivityChanged();
+  CHECK(wakes == 1);
+  CHECK(p.poll());
+  CHECK_FALSE(p.poll());
+  // Nothing else changed.
+  CHECK(ctx.systemTextScale() == 1.0f);
+  CHECK_FALSE(w.keyboardRect());
+  nd::PlatformAccess::shared(p).postActivityChanged();
+  CHECK(wakes == 2);
+  CHECK(p.poll());
+  p.detach(w);
+}

@@ -22,12 +22,16 @@ public:
     void postTextScale(float factor);
     void postReducedMotion(bool on);
     void postKeyboardRect(WindowId window, std::optional<Rect> rect);
+    // Android: the activity was re-created (WidgetBoxActivity); the host re-attaches. Not
+    // deduplicated: every re-creation is pending until the next take().
+    void postActivityChanged();
 
     struct Taken {
         std::optional<float> textScale;
         std::optional<bool> reducedMotion;
         std::vector<std::pair<WindowId, std::optional<Rect>>> keyboard;
-        bool empty() const { return !textScale && !reducedMotion && keyboard.empty(); }
+        bool activityChanged = false;
+        bool empty() const { return !textScale && !reducedMotion && keyboard.empty() && !activityChanged; }
     };
     // Host thread: takes every pending value and re-arms the wake.
     Taken take();
@@ -54,6 +58,7 @@ private:
     std::optional<float> lastTextScale_, pendingTextScale_;
     std::optional<bool> lastReducedMotion_, pendingReducedMotion_;
     std::map<WindowId, KeyboardSlot> windows_;
+    bool pendingActivity_ = false;
     std::shared_ptr<const std::function<void()>> wake_;
     bool woken_ = false;  // a wake ran since the last take()
 };

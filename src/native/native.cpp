@@ -130,12 +130,23 @@ void Shared::postKeyboardRect(WindowId window, std::optional<Rect> rect) {
   callWake(wake);
 }
 
+void Shared::postActivityChanged() {
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    pendingActivity_ = true;
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
 Shared::Taken Shared::take() {
   Taken t;
   std::lock_guard lock(mutex_);
   woken_ = false;
   t.textScale = std::exchange(pendingTextScale_, std::nullopt);
   t.reducedMotion = std::exchange(pendingReducedMotion_, std::nullopt);
+  t.activityChanged = std::exchange(pendingActivity_, false);
   for (auto& [id, slot] : windows_)
     if (std::exchange(slot.pending, false)) t.keyboard.emplace_back(id, slot.last);
   return t;
@@ -147,7 +158,7 @@ void Shared::setWake(std::function<void()> wake) {
     std::lock_guard lock(mutex_);
     wake_ = wake ? std::make_shared<const std::function<void()>>(std::move(wake)) : nullptr;
     woken_ = false;
-    bool pending = pendingTextScale_ || pendingReducedMotion_;
+    bool pending = pendingTextScale_ || pendingReducedMotion_ || pendingActivity_;
     for (const auto& entry : windows_) pending = pending || entry.second.pending;
     if (pending) due = dueWake();
   }
