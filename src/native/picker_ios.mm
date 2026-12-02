@@ -115,6 +115,7 @@ bool showDocumentPicker(void* uiView, const PickerRequest& r,
   } else {
     for (const std::string& ext : r.extensions) {
       NSString* name = [NSString stringWithUTF8String:ext.c_str()];
+      // An unknown extension gives a dynamic "dyn." type; UTTypeItem only when UTType answers nil.
       UTType* type = name ? [UTType typeWithFilenameExtension:name] : nil;
       [types addObject:type ? type : UTTypeItem];
     }
@@ -123,6 +124,10 @@ bool showDocumentPicker(void* uiView, const PickerRequest& r,
   UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types
                                                                                                      asCopy:NO];
   picker.allowsMultipleSelection = !folder && r.many;
+  // No interactive dismissal (a swipe down, or a tap outside an iPad form sheet): it may not reach
+  // documentPickerWasCancelled:, which would leave `done` unanswered and every later request
+  // declined. The picker's own Cancel button answers.
+  picker.modalInPresentation = YES;
   WBDocumentPickerDelegate* delegate = [[WBDocumentPickerDelegate alloc] init];
   picker.delegate = delegate;
   s.picker = picker;

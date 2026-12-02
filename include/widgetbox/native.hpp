@@ -185,16 +185,18 @@ struct PickerRequest {
 // it is presenting, if any). done(accepted, paths) runs on the main thread exactly once. False when
 // it cannot present (not iOS, no view, one already showing); `done` is then never called.
 //   - Open and OpenMultiple: UIDocumentPickerViewController initForOpeningContentTypes:asCopy:NO,
-//     the types [UTType typeWithFilenameExtension:] of each extension (UTTypeItem for one it does
-//     not know, and for an empty list); `many` sets allowsMultipleSelection.
+//     the types [UTType typeWithFilenameExtension:] of each extension (an unknown extension gives
+//     a dynamic "dyn." type; UTTypeItem when UTType answers nil, and for an empty list); `many`
+//     sets allowsMultipleSelection.
 //   - Save and SelectFolder: the same picker for one folder (UTTypeFolder). The caller builds a
 //     Save's file path in it (sdl3: <folder>/<defaultName>).
 //   - The paths are each picked URL's path. Each URL gets startAccessingSecurityScopedResource and
 //     is kept in a list for the life of the process (access is never stopped), so plain file I/O
 //     (sdl3::readFile and writeFile) works on its path, and inside a picked folder, until the
 //     process exits.
-//   - A cancel (the picker's Cancel, or a swipe that dismisses it) gives accepted = false and no
-//     paths.
+//   - The picker is modal in presentation (modalInPresentation): a swipe down (iPhone) or a tap
+//     outside the sheet (iPad) does not dismiss it, so every dismissal goes through its own
+//     buttons and answers. Its Cancel gives accepted = false and no paths.
 bool showDocumentPicker(void* uiView, const PickerRequest& r,
                         std::function<void(bool accepted, std::vector<std::string> paths)> done);
 
