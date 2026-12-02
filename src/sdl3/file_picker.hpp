@@ -56,7 +56,8 @@ public:
     virtual ~PickerImpl() = default;
     // UI thread. True when the system picker takes the request: `finish` is then called exactly
     // once, from any thread, with the answer (a cancel is accepted = false); it may be called
-    // after this PickerImpl is destroyed. False: declined, `finish` is never called.
+    // after this PickerImpl is destroyed. Only the first call of `finish` (or of any copy of it)
+    // answers; later calls are ignored. False: declined, `finish` is never called.
     virtual bool start(const FileDialogOptions& options, Finish finish) = 0;
 };
 

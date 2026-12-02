@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <widgetbox/app.hpp>
@@ -400,4 +401,36 @@ TEST_CASE("an answer delivered after the FileSystem is gone still reaches done")
   state->finish(FileDialogResult{});
   ctx.update(0);
   CHECK(calls == 1);
+}
+
+TEST_CASE("a picker that finishes twice runs done once") {
+  Context ctx;
+  auto link = std::make_shared<sdl3::detail::ContextLink>(ctx);
+  sdl3::FileSystem fs;
+  fs.setContextLink(link);
+  auto held = std::make_unique<HeldPicker>();
+  const auto state = held->state;
+  fs.setSystemPicker(std::move(held));
+  int calls = 0;
+  const auto done = [&](const FileDialogResult&) { ++calls; };
+
+  // The same Finish called twice.
+  REQUIRE(fs.showSystemPicker({}, done));
+  state->finish(FileDialogResult{.accepted = true});
+  state->finish(FileDialogResult{});
+  ctx.update(0);
+  ctx.update(0);
+  CHECK(calls == 1);
+
+  // A copy of Finish called from another thread while the original is called here.
+  REQUIRE(fs.showSystemPicker({}, done));
+  const sdl3::detail::PickerImpl::Finish copy = state->finish;
+  std::thread other([copy] { copy(FileDialogResult{}); });
+  state->finish(FileDialogResult{});
+  other.join();
+  ctx.update(0);
+  ctx.update(0);
+  CHECK(calls == 2);
+  // Answered once: the next request is taken.
+  CHECK(fs.showSystemPicker({}, done));
 }

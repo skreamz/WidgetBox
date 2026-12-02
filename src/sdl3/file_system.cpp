@@ -1,5 +1,6 @@
 #include <widgetbox/sdl3.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -188,12 +189,15 @@ bool FileSystem::showSystemPicker(const FileDialogOptions& options,
                                   std::function<void(const FileDialogResult&)> done) {
   if (!picker_ || *open_ || link_.expired()) return false;
   // The answer may come on any thread, after this FileSystem is gone: it holds only the weak
-  // token, the open flag and `done`.
-  auto finish = [link = link_, open = open_, onDone = std::move(done)](FileDialogResult result) mutable {
+  // token, the open flag and `done`. Only the first call of `finish`, or of any copy of it,
+  // answers: `fired` is shared by every copy, so `done` runs at most once.
+  auto finish = [link = link_, open = open_, onDone = std::move(done),
+                 fired = std::make_shared<std::atomic<bool>>(false)](FileDialogResult result) mutable {
+    if (fired->exchange(true)) return;
     const std::shared_ptr<detail::ContextLink> target = link.lock();
     if (!target) return;
     target->post([flag = std::move(open), callback = std::move(onDone), answer = std::move(result)] {
-      *flag = false;
+      if (flag) *flag = false;
       if (callback) callback(answer);
     });
   };
