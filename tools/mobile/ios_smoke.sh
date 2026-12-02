@@ -176,7 +176,9 @@ dump_log() {
 }
 launcher_alive() { [[ -n $LAUNCH_PID ]] && kill -0 "$LAUNCH_PID" 2>/dev/null; }
 # Both marker sources: the launcher's console and the unified-log stream.
-markers() { cat "$LOG" "$STREAM_LOG" 2>/dev/null | tr -d '\r'; }
+# Only printable ASCII, tabs and newlines survive (every marker is ASCII): a stray NUL or control
+# byte in the console pty's output makes macOS grep print "Binary file matches" instead of lines.
+markers() { cat "$LOG" "$STREAM_LOG" 2>/dev/null | LC_ALL=C tr -cd '\11\12\40-\176'; }
 
 # wait_for <regex> <seconds>: polls both logs once a second. While REQUIRE_LAUNCHER is 1, fails at
 # once if the launcher (and so the app) is gone and the marker is not there. After another app was
