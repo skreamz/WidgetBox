@@ -528,3 +528,84 @@ TEST_CASE("the iOS flush rebuilds on tree and screen changes only") {
         CHECK_FALSE(p.layoutChanged);  // the screen change says more
     }
 }
+
+TEST_CASE("iOS custom actions reach the collapsed containers above an element") {
+    FakeTree t;
+    t.add(nid(1), {}, AccessRole::Window, "Main");
+    // A list with a context menu (Widget::describeAccessibility adds ShowMenu): collapsed, so its
+    // Menu is offered on its rows' elements, aimed at the list.
+    AccessNode& list = t.add(nid(2), nid(1), AccessRole::List, "Files");
+    list.info.actions.add(AccessAction::ShowMenu);
+    t.add(nid(2, 1), nid(2), AccessRole::ListItem, "Row 0");
+    // A custom Group with Expand (collapsed) holding a button with a menu of its own; above it an
+    // unnamed group with a menu.
+    AccessNode& outer = t.add(nid(3), nid(1), AccessRole::Group);
+    outer.info.actions.add(AccessAction::ShowMenu);
+    AccessNode& group = t.add(nid(4), nid(3), AccessRole::Group, "Advanced");
+    group.info.actions.add(AccessAction::Expand);
+    AccessNode& button = t.add(nid(5), nid(4), AccessRole::Button, "Go");
+    button.info.actions.add(AccessAction::ShowMenu);
+    // A row part (an element itself) with Collapse, above a cell: not repeated on the cell.
+    AccessNode& table = t.add(nid(6), nid(1), AccessRole::Table, "T");
+    (void)table;
+    AccessNode& row = t.add(nid(6, 1), nid(6), AccessRole::Row, "R");
+    row.info.actions.add(AccessAction::Collapse);
+    t.add(nid(6, 2), nid(6, 1), AccessRole::Cell, "C");
+
+    using T = nd::IosCustomActionTarget;
+    CHECK(nd::iosCustomActionTargets(nid(2, 1), t.lookup()) ==
+          std::vector<T>{{AccessAction::ShowMenu, nid(2), "Files: Menu"}});
+    CHECK(nd::iosCustomActionTargets(nid(5), t.lookup()) ==
+          std::vector<T>{{AccessAction::ShowMenu, nid(5), "Menu"},
+                         {AccessAction::Expand, nid(4), "Advanced: Expand"},
+                         {AccessAction::ShowMenu, nid(3), "Menu"}});
+    CHECK(nd::iosCustomActionTargets(nid(6, 1), t.lookup()) ==
+          std::vector<T>{{AccessAction::Collapse, nid(6, 1), "Collapse"}});
+    CHECK(nd::iosCustomActionTargets(nid(6, 2), t.lookup()).empty());
+    CHECK(nd::iosCustomActionTargets(nid(42), t.lookup()).empty());
+}
+
+TEST_CASE("an adjusted node's next value change is spoken once") {
+    using K = AccessEvent::Kind;
+    auto ev = [](K kind, AccessNodeId node) {
+        AccessEvent e{kind, WindowId{1}, {}, {}, AccessLive::Off};
+        e.node = node;
+        return e;
+    };
+    const AccessNodeId slider = nid(7), other = nid(8);
+    nd::IosAdjustments adj;
+
+    // No record: nothing is spoken.
+    const std::vector<AccessEvent> sliderValue = {ev(K::ValueChanged, slider)};
+    CHECK(nd::iosFlushPlan(sliderValue, &adj, 0.0).speakValues.empty());
+
+    adj.adjusted(slider, 1.0);
+    // The flush before the action ran (another node changed): kept.
+    const std::vector<AccessEvent> otherValue = {ev(K::ValueChanged, other)};
+    CHECK(nd::iosFlushPlan(otherValue, &adj, 1.0).speakValues.empty());
+    CHECK(adj.size() == 1);
+    // The action's flush: the new value is spoken.
+    CHECK(nd::iosFlushPlan(sliderValue, &adj, 1.1).speakValues == std::vector<AccessNodeId>{slider});
+    CHECK(adj.size() == 0);
+    // A later, unrelated change of the same node is not.
+    CHECK(nd::iosFlushPlan(sliderValue, &adj, 1.2).speakValues.empty());
+
+    // NodeChanged counts too; a plan without the record speaks nothing.
+    adj.adjusted(slider, 2.0);
+    const std::vector<AccessEvent> sliderNode = {ev(K::NodeChanged, slider)};
+    CHECK(nd::iosFlushPlan(sliderNode).speakValues.empty());
+    CHECK(nd::iosFlushPlan(sliderNode, &adj, 2.0).speakValues == std::vector<AccessNodeId>{slider});
+
+    // An adjustment that changed nothing (at its limit) expires: a change long after is not spoken.
+    adj.adjusted(slider, 3.0);
+    CHECK(nd::iosFlushPlan(otherValue, &adj, 3.0 + nd::IosAdjustments::kExpirySeconds / 2).speakValues.empty());
+    CHECK(adj.size() == 1);
+    CHECK(nd::iosFlushPlan(otherValue, &adj, 3.0 + nd::IosAdjustments::kExpirySeconds * 2).speakValues.empty());
+    CHECK(adj.size() == 0);
+    CHECK(nd::iosFlushPlan(sliderValue, &adj, 6.0).speakValues.empty());
+
+    // A renewed adjustment keeps one record.
+    adj.adjusted(slider, 7.0);
+    adj.adjusted(slider, 7.5);
+    CHECK(adj.size() == 1);
+}

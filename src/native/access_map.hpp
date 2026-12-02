@@ -135,6 +135,20 @@ struct IosCustomAction {
     std::string_view name;
 };
 std::vector<IosCustomAction> iosCustomActions(const AccessActions& a);
+// An element's custom actions with where each goes: the node's own (iosCustomActions, its own
+// node the target), then those of each collapsed-container ancestor up to the window root,
+// nearest first (a container is no element, so its Menu, Expand and Collapse would otherwise be
+// unreachable: a list's context menu above its rows). An ancestor's are named "<its name>: Menu"
+// (and so on), or plainly when it has no name; their target is the ancestor. Empty when `node`
+// is not found.
+struct IosCustomActionTarget {
+    AccessAction action;
+    AccessNodeId target;
+    std::string name;
+    bool operator==(const IosCustomActionTarget&) const = default;
+};
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup);
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, AccessNodeId node);
 
 // A node rect (window layout units, AccessNode::rect) in the view's points, before
 // UIAccessibilityConvertFrameToScreenCoordinates: each component times userScale. On iOS the
@@ -142,6 +156,31 @@ std::vector<IosCustomAction> iosCustomActions(const AccessActions& a);
 // are window units / userScale (context.hpp, "Units and scales"). A component that is not finite,
 // or overflows, becomes 0; a scale that is not finite and positive counts as 1.
 Rect iosPointRect(Rect layout, float userScale);
+
+// The nodes VoiceOver just adjusted (accessibilityIncrement / accessibilityDecrement whose
+// requestAccessibilityAction returned true). The action runs in the next update(), after
+// VoiceOver already read the old accessibilityValue, so the flush that reports the node's
+// ValueChanged (or NodeChanged) speaks the new value instead. A record is taken by that flush
+// (a later change of the node is not spoken), and one that sees no change within kExpirySeconds
+// of Context::time() (an adjustment at its limit) is dropped, so no unrelated change is spoken
+// later. kExpirySeconds outlasts the ValueChanged throttle (0.5 s). Host thread.
+class IosAdjustments {
+public:
+    static constexpr double kExpirySeconds = 1.0;
+    // Records (or renews) `node`, adjusted at time `now`.
+    void adjusted(AccessNodeId node, double now);
+    // The recorded nodes with a ValueChanged or NodeChanged in `events`, in record order, each
+    // removed; records older than kExpirySeconds at `now` are dropped too.
+    std::vector<AccessNodeId> take(std::span<const AccessEvent> events, double now);
+    std::size_t size() const { return records_.size(); }
+
+private:
+    struct Record {
+        AccessNodeId node;
+        double at;
+    };
+    std::vector<Record> records_;
+};
 
 // What one accessibility flush asks of the iOS side:
 //   - rebuild: the windows whose element arrays are rebuilt, each once in first-seen order: those
@@ -152,12 +191,15 @@ Rect iosPointRect(Rect layout, float userScale);
 //     Notification; the screen change says more).
 //   - announcements: the indexes of the Announcement events with a text, in order
 //     (UIAccessibilityAnnouncementNotification each).
+//   - speakValues: with `adjusted`, the nodes it gives up for these events (IosAdjustments::take
+//     at `now`), whose new value is spoken (an announcement of the node's value).
 struct IosFlushPlan {
     std::vector<WindowId> rebuild;
     bool screenChanged = false, layoutChanged = false;
     std::vector<std::size_t> announcements;
+    std::vector<AccessNodeId> speakValues;
 };
-IosFlushPlan iosFlushPlan(std::span<const AccessEvent> events);
+IosFlushPlan iosFlushPlan(std::span<const AccessEvent> events, IosAdjustments* adjusted = nullptr, double now = 0);
 
 // ---- Ids ----
 

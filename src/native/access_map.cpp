@@ -225,7 +225,53 @@ Rect iosPointRect(Rect layout, float userScale) {
     return Rect{scaled(layout.x), scaled(layout.y), scaled(layout.w), scaled(layout.h)};
 }
 
-IosFlushPlan iosFlushPlan(std::span<const AccessEvent> events) {
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup) {
+    std::vector<IosCustomActionTarget> out;
+    const AccessNode* n = lookup(node);
+    if (!n) return out;
+    for (const IosCustomAction& c : iosCustomActions(n->info.actions))
+        out.push_back({c.action, n->id, std::string(c.name)});
+    // Bounded: a malformed lookup whose parents loop ends the walk.
+    constexpr int kMaxDepth = 1 << 16;
+    for (int depth = 0; depth < kMaxDepth && n->parent != AccessNodeId{}; ++depth) {
+        n = lookup(n->parent);
+        if (!n) break;
+        if (!iosIsCollapsedContainer(*n)) continue;  // an element of its own: its actions are there
+        for (const IosCustomAction& c : iosCustomActions(n->info.actions)) {
+            std::string name = n->info.name.empty() ? std::string(c.name) : n->info.name + ": " + std::string(c.name);
+            out.push_back({c.action, n->id, std::move(name)});
+        }
+    }
+    return out;
+}
+
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, AccessNodeId node) {
+    return iosCustomActionTargets(node, [&tree](AccessNodeId n) { return tree.node(n); });
+}
+
+void IosAdjustments::adjusted(AccessNodeId node, double now) {
+    for (Record& r : records_)
+        if (r.node == node) {
+            r.at = now;
+            return;
+        }
+    records_.push_back({node, now});
+}
+
+std::vector<AccessNodeId> IosAdjustments::take(std::span<const AccessEvent> events, double now) {
+    using K = AccessEvent::Kind;
+    std::vector<AccessNodeId> out;
+    std::erase_if(records_, [&](const Record& r) {
+        const bool changed = std::any_of(events.begin(), events.end(), [&r](const AccessEvent& e) {
+            return (e.kind == K::ValueChanged || e.kind == K::NodeChanged) && e.node == r.node;
+        });
+        if (changed) out.push_back(r.node);
+        return changed || now - r.at > kExpirySeconds;
+    });
+    return out;
+}
+
+IosFlushPlan iosFlushPlan(std::span<const AccessEvent> events, IosAdjustments* adjusted, double now) {
     using K = AccessEvent::Kind;
     IosFlushPlan plan;
     bool treeChanged = false;
@@ -246,6 +292,7 @@ IosFlushPlan iosFlushPlan(std::span<const AccessEvent> events) {
         }
     }
     plan.layoutChanged = treeChanged && !plan.screenChanged;
+    if (adjusted) plan.speakValues = adjusted->take(events, now);
     return plan;
 }
 

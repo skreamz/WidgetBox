@@ -21,8 +21,12 @@
 //   (Activate, else Focus), increment, decrement, scroll (ScrollForward or ScrollBackward) and
 //   escape (Dismiss), the last two at the element or its nearest ancestor with the action
 //   (iosActionTarget); Expand, Collapse and ShowMenu are custom actions ("Expand", "Collapse",
-//   "Menu"). A text field's value is read; it is edited with the normal keyboard once Activate
-//   focused it. Character navigation inside it (UITextInput) is a 4e limit.
+//   "Menu"), the element's own and those of the collapsed containers above it ("<name>: Menu",
+//   iosCustomActionTargets). An increment or decrement is recorded (IosAdjustments) and the
+//   flush that reports the node's change announces its new value: the action runs in the next
+//   update(), after VoiceOver read the old one. A text field's value is read; it is edited with
+//   the normal keyboard once Activate focused it. Character navigation inside it (UITextInput) is
+//   a 4e limit.
 // - The reader: UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning(),
 //   posted to Shared at construction and on their status notifications.
 //
@@ -100,12 +104,19 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 }  // namespace
 
 // What the elements reach the Context through. ctx is null until the first flush and again once
-// the IosAccessOut is gone.
+// the IosAccessOut is gone. adjustments: the nodes VoiceOver just incremented or decremented,
+// whose new value the flush that reports it speaks (IosAdjustments).
 @interface WBAccessBridge : NSObject
 @property(nonatomic, assign) wb::Context* ctx;
+- (wb::native::detail::IosAdjustments*)adjustments;
 @end
 
-@implementation WBAccessBridge
+@implementation WBAccessBridge {
+  wb::native::detail::IosAdjustments _adjustments;
+}
+- (wb::native::detail::IosAdjustments*)adjustments {
+  return &_adjustments;
+}
 @end
 
 @interface WBAccessElement : UIAccessibilityElement
@@ -189,12 +200,20 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
   return action ? [self wbRequest:*action at:_node] : NO;
 }
 
+// Increment or Decrement. The action runs in the next update(), after VoiceOver has read the
+// old value, so the node is recorded and that update's flush speaks the new one.
+- (void)wbAdjust:(wb::AccessAction)action {
+  WBAccessBridge* bridge = _bridge;
+  wb::Context* ctx = bridge ? bridge.ctx : nullptr;
+  if (ctx && [self wbRequest:action at:_node]) [bridge adjustments]->adjusted(_node, ctx->time());
+}
+
 - (void)accessibilityIncrement {
-  (void)[self wbRequest:wb::AccessAction::Increment at:_node];
+  [self wbAdjust:wb::AccessAction::Increment];
 }
 
 - (void)accessibilityDecrement {
-  (void)[self wbRequest:wb::AccessAction::Decrement at:_node];
+  [self wbAdjust:wb::AccessAction::Decrement];
 }
 
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
@@ -207,17 +226,20 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
   return [self wbRequestUp:wb::AccessAction::Dismiss];
 }
 
+// The node's Expand, Collapse and Menu, and those of the collapsed containers above it (which
+// are no elements), each sent to the node that has it (iosCustomActionTargets).
 - (NSArray<UIAccessibilityCustomAction*>*)accessibilityCustomActions {
-  const wb::AccessNode* n = [self wbNode];
-  if (!n) return nil;
-  const std::vector<wb::native::detail::IosCustomAction> custom =
-      wb::native::detail::iosCustomActions(n->info.actions);
+  wb::Context* ctx = [self wbContext];
+  wb::AccessTree* tree = ctx ? ctx->accessibilityTree() : nullptr;
+  if (!tree) return nil;
+  const std::vector<wb::native::detail::IosCustomActionTarget> custom =
+      wb::native::detail::iosCustomActionTargets(*tree, _node);
   if (custom.empty()) return nil;
   NSMutableArray<UIAccessibilityCustomAction*>* out = [NSMutableArray arrayWithCapacity:custom.size()];
   __weak WBAccessElement* weakSelf = self;
-  const wb::AccessNodeId target = _node;
-  for (const wb::native::detail::IosCustomAction& c : custom) {
+  for (const wb::native::detail::IosCustomActionTarget& c : custom) {
     const wb::AccessAction action = c.action;
+    const wb::AccessNodeId target = c.target;
     [out addObject:[[UIAccessibilityCustomAction alloc]
                        initWithName:nsString(c.name)
                       actionHandler:^BOOL(UIAccessibilityCustomAction*) {
@@ -260,7 +282,7 @@ public:
 
   void accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) override {
     bridge_.ctx = &ctx;
-    const IosFlushPlan plan = iosFlushPlan(events);
+    const IosFlushPlan plan = iosFlushPlan(events, [bridge_ adjustments], ctx.time());
     for (WindowId w : plan.rebuild) {
       auto it = views_.find(w);
       if (it != views_.end()) {
@@ -275,6 +297,12 @@ public:
     else if (plan.layoutChanged) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
     for (std::size_t i : plan.announcements)
       UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, nsString(events[i].text));
+    // An adjusted node's new value, as an announcement of the value alone (what a UISlider
+    // speaks). LayoutChanged with the element would re-read its label, traits and hint too, and
+    // is not re-spoken for the element VoiceOver is already on.
+    for (const AccessNodeId& node : plan.speakValues)
+      if (const AccessNode* n = tree.node(node); n && !n->info.value.empty())
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, nsString(n->info.value));
   }
 
   void attach(WindowId w, const NativeWindow& nw) override {
