@@ -166,7 +166,7 @@ TEST_CASE("the default description of a plain widget uses label tooltip and stat
     reused.states.selected = true;
     button.describeAccessibilityInto(reused);
     CHECK(reused.role == wb::AccessRole::Button);
-    CHECK(reused.name.empty());  // the default name is label(), not the button text
+    CHECK(reused.name == "OK");  // a Button is named by its text (Task 3)
     CHECK(reused.value.empty());
     CHECK_FALSE(reused.range.has_value());
     CHECK(reused.rowCount == -1);

@@ -6,6 +6,7 @@
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/image.hpp"
 #include "widgetbox/painter.hpp"
@@ -214,6 +215,26 @@ void Image::paintContent(Painter& p) {
     const Rect uv{uv_.x + uv_.w * (1 - fx) * 0.5f, uv_.y + uv_.h * (1 - fy) * 0.5f, uv_.w * fx, uv_.h * fy};
     const Rect dst{box.x + (box.w - vis.w) * 0.5f, box.y + (box.h - vis.h) * 0.5f, vis.w, vis.h};
     p.image(tex_, dst, uv, tint_, filter);
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void Label::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = text_;
+}
+
+void Button::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = text_;
+}
+
+void Image::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    // Decoration: nothing to say and nothing to do. Generic with no name and no action is a
+    // leaf the tree leaves out; an app-set name (applied after this) keeps the Image role.
+    if (out.name.empty() && !hasAccessibleNameOverride() && out.actions == AccessActions{})
+        out.role = AccessRole::Generic;
 }
 
 }  // namespace wb

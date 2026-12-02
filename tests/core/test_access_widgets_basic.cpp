@@ -1,0 +1,705 @@
+#include <doctest/doctest.h>
+
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "recording_access_bridge.hpp"
+#include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
+#include "widgetbox/combo_box.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/number_field.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/widgets.hpp"
+
+// Task 3 of Layer 4e: the accessible description and actions of the basic widgets and the text
+// fields. Each action is compared with the key or click it stands for: the same signals, the
+// same number of times.
+
+namespace {
+
+using wb::AccessAction;
+using wb::AccessRole;
+
+wb::AccessNodeId idOf(const wb::Widget& w) { return {w.serial(), 0}; }
+
+wb::AccessInfo describe(const wb::Widget& w) {
+    wb::AccessInfo info;
+    w.describeAccessibilityInto(info);
+    return info;
+}
+
+// A window with a column, a platform (the clipboard) and a recording bridge.
+struct Fixture {
+    wb::test::FakePlatform platform;  // the clipboard; outlives the context
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::test::RecordingAccessBridge bridge;
+
+    Fixture() { ctx.setPlatform(&platform); }
+    void frame() {
+        ctx.update(0);
+        ctx.render();
+    }
+    // Installs the bridge with an active reader and settles.
+    void activate() {
+        ctx.setAccessibilityBridge(&bridge);
+        ctx.setScreenReaderActive(true);
+        frame();
+        frame();
+        bridge.clear();
+    }
+    // Requests the action on w's node and runs the update that performs it.
+    bool act(const wb::Widget& w, AccessAction a, wb::AccessArgs args = {}) {
+        if (!ctx.requestAccessibilityAction(idOf(w), a, std::move(args))) return false;
+        frame();
+        frame();
+        return true;
+    }
+    void key(wb::Key k, wb::Modifiers mods = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, mods});
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, mods});
+        frame();
+        frame();
+    }
+    void click(const wb::Widget& w) {
+        const wb::Vec2 p = w.bounds().center();
+        ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, p});
+        ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, p});
+        frame();
+        frame();
+    }
+    wb::AccessTree& tree() {
+        REQUIRE(ctx.accessibilityTree() != nullptr);
+        return *ctx.accessibilityTree();
+    }
+    bool inTree(const wb::Widget& w) { return tree().node(idOf(w)) != nullptr; }
+};
+
+wb::Modifiers ctrl() { return {.ctrl = true}; }
+
+// The first descendant of w (w included) with typeName t, or null.
+wb::Widget* findType(wb::Widget& w, std::string_view t) {
+    if (w.typeName() == t) return &w;
+    for (const auto& c : w.children())
+        if (wb::Widget* found = findType(*c, t)) return found;
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("Label exposes role name value states and actions") {
+    Fixture f;
+    auto& l = f.col.add<wb::Label>("Hello");
+    const wb::AccessInfo info = describe(l);
+    CHECK(info.role == AccessRole::Text);
+    CHECK(info.name == "Hello");
+    CHECK(info.value.empty());
+    CHECK_FALSE(info.range.has_value());
+    CHECK(info.actions == wb::AccessActions{});
+    l.setText("Bye");
+    CHECK(describe(l).name == "Bye");
+}
+
+TEST_CASE("Button exposes role name value states and actions") {
+    Fixture f;
+    auto& b = f.col.add<wb::Button>("OK");
+    f.frame();
+    wb::AccessInfo info = describe(b);
+    CHECK(info.role == AccessRole::Button);
+    CHECK(info.name == "OK");
+    CHECK_FALSE(info.states.disabled);
+    CHECK(info.actions.has(AccessAction::Activate));
+    b.setLabel("Confirm");
+    CHECK(describe(b).name == "Confirm");  // the label overrides the text
+    b.setLabel("");
+    b.setEnabled(false);
+    info = describe(b);
+    CHECK(info.name == "OK");
+    CHECK(info.states.disabled);
+    b.setEnabled(true);
+
+    int clicks = 0;
+    b.clicked.connect([&] { ++clicks; });
+    f.click(b);
+    CHECK(clicks == 1);
+    f.activate();
+    CHECK(f.act(b, AccessAction::Activate));
+    CHECK(clicks == 2);  // one click, as by hand
+}
+
+TEST_CASE("Checkbox exposes role name value states and actions") {
+    Fixture f;
+    auto& c = f.col.add<wb::Checkbox>("Snap");
+    wb::AccessInfo info = describe(c);
+    CHECK(info.role == AccessRole::Checkbox);
+    CHECK(info.name == "Snap");
+    CHECK(info.states.checkable);
+    CHECK_FALSE(info.states.checked);
+    CHECK_FALSE(info.states.mixed);
+    CHECK(info.actions.has(AccessAction::Activate));
+    c.setIndeterminate(true);
+    CHECK(describe(c).states.mixed);
+    c.setChecked(true);
+    info = describe(c);
+    CHECK(info.states.checked);
+    CHECK_FALSE(info.states.mixed);
+    c.setChecked(false);
+
+    std::vector<bool> toggles;
+    c.toggled.connect([&](bool on) { toggles.push_back(on); });
+    f.frame();
+    c.focus();
+    f.key(wb::Key::Space);
+    REQUIRE(toggles.size() == 1);
+    CHECK(toggles[0]);
+    f.activate();
+    CHECK(f.act(c, AccessAction::Activate));
+    REQUIRE(toggles.size() == 2);  // one toggle, as Space
+    CHECK_FALSE(toggles[1]);
+    CHECK_FALSE(c.checked());
+}
+
+TEST_CASE("Radio exposes role name value states and actions") {
+    Fixture f;
+    auto& a = f.col.add<wb::Radio>("Small", true);
+    auto& b = f.col.add<wb::Radio>("Large");
+    wb::AccessInfo info = describe(b);
+    CHECK(info.role == AccessRole::Radio);
+    CHECK(info.name == "Large");
+    CHECK(info.states.checkable);
+    CHECK_FALSE(info.states.checked);
+    CHECK(describe(a).states.checked);
+    CHECK(info.actions.has(AccessAction::Activate));
+
+    int aToggles = 0, bToggles = 0;
+    a.toggled.connect([&](bool) { ++aToggles; });
+    b.toggled.connect([&](bool) { ++bToggles; });
+    f.frame();
+    b.focus();
+    f.key(wb::Key::Space);
+    CHECK(b.checked());
+    CHECK(aToggles == 1);
+    CHECK(bToggles == 1);
+    f.activate();
+    CHECK(f.act(a, AccessAction::Activate));  // as Space on a
+    CHECK(a.checked());
+    CHECK_FALSE(b.checked());
+    CHECK(aToggles == 2);
+    CHECK(bToggles == 2);
+}
+
+TEST_CASE("Slider exposes role name value states and actions") {
+    Fixture f;
+    auto& s = f.col.add<wb::Slider>(0, 10, 4);
+    s.setStep(0.5f);
+    s.setLabel("Volume");
+    wb::AccessInfo info = describe(s);
+    CHECK(info.role == AccessRole::Slider);
+    CHECK(info.name == "Volume");
+    REQUIRE(info.range.has_value());
+    CHECK(info.range->min == doctest::Approx(0));
+    CHECK(info.range->max == doctest::Approx(10));
+    CHECK(info.range->now == doctest::Approx(4));
+    CHECK(info.range->step == doctest::Approx(0.5));
+    CHECK(info.value == "4");
+    CHECK(info.actions.has(AccessAction::Increment));
+    CHECK(info.actions.has(AccessAction::Decrement));
+    CHECK(info.actions.has(AccessAction::Focus));
+    CHECK_FALSE(info.actions.has(AccessAction::Activate));  // a slider has nothing to activate
+    s.setValue(2.5f);
+    CHECK(describe(s).value == "2.5");
+
+    std::vector<float> changes;
+    s.changed.connect([&](float v) { changes.push_back(v); });
+    f.frame();
+    s.focus();
+    f.key(wb::Key::Right);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0] == doctest::Approx(3));
+    f.key(wb::Key::Left);
+    REQUIRE(changes.size() == 2);
+    f.activate();
+    CHECK(f.act(s, AccessAction::Increment));  // one step, as Right
+    REQUIRE(changes.size() == 3);
+    CHECK(changes[2] == doctest::Approx(3));
+    CHECK(f.act(s, AccessAction::Decrement));  // as Left
+    REQUIRE(changes.size() == 4);
+    CHECK(changes[3] == doctest::Approx(2.5));
+
+    // At the end the key emits nothing, and neither does the action.
+    s.setValue(10);
+    f.key(wb::Key::Right);
+    CHECK(changes.size() == 4);
+    CHECK(f.act(s, AccessAction::Increment));
+    CHECK(changes.size() == 4);
+
+    // A continuous slider steps by a hundredth of its range, as its keys do.
+    s.setStep(0);
+    s.setValue(5);
+    CHECK(f.act(s, AccessAction::Increment));
+    REQUIRE(changes.size() == 5);
+    CHECK(changes[4] == doctest::Approx(5.1));
+}
+
+TEST_CASE("ProgressBar exposes role name value states and actions") {
+    Fixture f;
+    auto& p = f.col.add<wb::ProgressBar>();
+    p.setLabel("Download");
+    p.setValue(0.426f);
+    wb::AccessInfo info = describe(p);
+    CHECK(info.role == AccessRole::ProgressBar);
+    CHECK(info.name == "Download");
+    REQUIRE(info.range.has_value());
+    CHECK(info.range->min == doctest::Approx(0));
+    CHECK(info.range->max == doctest::Approx(1));
+    CHECK(info.range->now == doctest::Approx(0.426));
+    CHECK(info.range->step == doctest::Approx(0));
+    CHECK(info.value == "43%");
+    CHECK(info.actions == wb::AccessActions{});
+    p.setValue(1);
+    CHECK(describe(p).value == "100%");
+    p.setValue(0.004f);
+    CHECK(describe(p).value == "0%");
+    p.setIndeterminate(true);
+    info = describe(p);
+    CHECK_FALSE(info.range.has_value());
+    CHECK(info.value == "busy");
+    p.setIndeterminate(false);
+}
+
+TEST_CASE("Dropdown exposes role name value states and actions") {
+    Fixture f;
+    auto& d = f.col.add<wb::Dropdown>(std::vector<std::string>{"Red", "Green", "Blue"});
+    d.setLabel("Colour");
+    d.setSelected(1);
+    f.frame();
+    wb::AccessInfo info = describe(d);
+    CHECK(info.role == AccessRole::ComboBox);
+    CHECK(info.name == "Colour");
+    CHECK(info.value == "Green");
+    CHECK(info.states.expandable);
+    CHECK_FALSE(info.states.expanded);
+    CHECK(info.actions.has(AccessAction::Activate));
+    CHECK(info.actions.has(AccessAction::Expand));
+    CHECK_FALSE(info.actions.has(AccessAction::Collapse));
+
+    int changes = 0;
+    d.changed.connect([&](int) { ++changes; });
+    f.activate();
+    CHECK(f.act(d, AccessAction::Expand));
+    CHECK(d.isOpen());
+    info = describe(d);
+    CHECK(info.states.expanded);
+    CHECK(info.actions.has(AccessAction::Collapse));
+    CHECK_FALSE(info.actions.has(AccessAction::Expand));
+    CHECK(f.act(d, AccessAction::Collapse));
+    CHECK_FALSE(d.isOpen());
+    CHECK(f.act(d, AccessAction::Activate));  // as Enter: opens the list
+    CHECK(d.isOpen());
+    CHECK(changes == 0);
+}
+
+TEST_CASE("Dropdown's internal items expose role name value states and actions") {
+    Fixture f;
+    auto& d = f.col.add<wb::Dropdown>(std::vector<std::string>{"Red", "Green", "Blue"});
+    d.setSelected(1);
+    f.frame();
+    d.open();
+    f.frame();
+    REQUIRE(d.isOpen());
+    wb::Widget* list = findType(f.win.overlay(), "ScrollArea");
+    REQUIRE(list != nullptr);
+    std::vector<wb::Widget*> items;
+    for (const auto& c : list->children())
+        if (wb::Widget* it = findType(*c, "DropdownItem")) items.push_back(it);
+    REQUIRE(items.size() == 3);
+    wb::AccessInfo info = describe(*items[1]);
+    CHECK(info.role == AccessRole::ListItem);
+    CHECK(info.name == "Green");
+    CHECK(info.states.selectable);
+    CHECK(info.states.selected);
+    CHECK_FALSE(info.states.checked);  // a list item is selected, not checked
+    CHECK(info.actions.has(AccessAction::Activate));
+    info = describe(*items[2]);
+    CHECK(info.name == "Blue");
+    CHECK(info.states.selectable);
+    CHECK_FALSE(info.states.selected);
+
+    // Enter on an item chooses it; Activate does the same.
+    std::vector<int> changes;
+    d.changed.connect([&](int i) { changes.push_back(i); });
+    items[0]->focus();
+    f.key(wb::Key::Enter);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0] == 0);
+    CHECK_FALSE(d.isOpen());
+    d.open();
+    f.frame();
+    f.activate();
+    wb::Widget* blue = nullptr;
+    for (const auto& c : list->children())
+        if (wb::Widget* it = findType(*c, "DropdownItem"); it && describe(*it).name == "Blue") blue = it;
+    REQUIRE(blue != nullptr);
+    REQUIRE(f.inTree(*blue));
+    CHECK(f.act(*blue, AccessAction::Activate));
+    REQUIRE(changes.size() == 2);
+    CHECK(changes[1] == 2);
+    CHECK(d.selected() == 2);
+    CHECK_FALSE(d.isOpen());
+}
+
+TEST_CASE("TextField exposes role name value states and actions") {
+    Fixture f;
+    auto& t = f.col.add<wb::TextField>("hello");
+    t.setPlaceholder("Search");
+    wb::AccessInfo info = describe(t);
+    CHECK(info.role == AccessRole::TextField);
+    CHECK(info.name == "Search");  // the placeholder, without a label
+    CHECK(info.value == "hello");
+    CHECK(info.selectionStart == 5);
+    CHECK(info.selectionEnd == 5);
+    CHECK_FALSE(info.states.readOnly);
+    CHECK_FALSE(info.states.focused);
+    CHECK_FALSE(info.states.password);
+    CHECK(info.actions.has(AccessAction::Focus));
+    CHECK(info.actions.has(AccessAction::SetText));
+    CHECK(info.actions.has(AccessAction::SetSelection));
+    CHECK_FALSE(info.actions.has(AccessAction::Activate));
+    t.setLabel("Query");
+    t.setSelection(1, 3);
+    info = describe(t);
+    CHECK(info.name == "Query");  // the label wins
+    CHECK(info.selectionStart == 1);
+    CHECK(info.selectionEnd == 3);
+    t.setEnabled(false);
+    info = describe(t);
+    CHECK(info.states.disabled);
+    CHECK_FALSE(info.actions.has(AccessAction::SetText));
+    t.setEnabled(true);
+
+    f.activate();
+    CHECK(f.act(t, AccessAction::Focus));
+    CHECK(t.hasFocus());
+    CHECK(describe(t).states.focused);
+    wb::AccessArgs sel;
+    sel.selectionStart = 4;
+    sel.selectionEnd = 0;
+    CHECK(f.act(t, AccessAction::SetSelection, sel));
+    CHECK(t.anchor() == 4);
+    CHECK(t.caret() == 0);
+    sel.selectionStart = -3;
+    sel.selectionEnd = 99;
+    CHECK(f.act(t, AccessAction::SetSelection, sel));  // clamped to the text
+    CHECK(t.anchor() == 0);
+    CHECK(t.caret() == 5);
+
+    // SetText emits changed once, as pasting the whole text does.
+    std::vector<std::string> changes;
+    t.changed.connect([&](const std::string& s) { changes.push_back(s); });
+    f.platform.clipboard = "pasted";
+    f.key(wb::Key::A, ctrl());
+    f.key(wb::Key::V, ctrl());
+    REQUIRE(changes.size() == 1);
+    CHECK(t.text() == "pasted");
+    wb::AccessArgs set;
+    set.text = "typed\tby voice";
+    CHECK(f.act(t, AccessAction::SetText, set));
+    REQUIRE(changes.size() == 2);
+    CHECK(changes[1] == "typed by voice");  // cleaned as a paste is
+    CHECK(t.text() == "typed by voice");
+    CHECK(t.caret() == t.text().size());
+    CHECK(f.act(t, AccessAction::SetText, set));  // the same text: no edit, as a paste
+    CHECK(changes.size() == 2);
+    set.text.clear();
+    CHECK(f.act(t, AccessAction::SetText, set));  // empty clears the field
+    REQUIRE(changes.size() == 3);
+    CHECK(t.text().empty());
+}
+
+TEST_CASE("a password field exposes no text") {
+    Fixture f;
+    auto& t = f.col.add<wb::TextField>("hunter2");
+    t.setPassword(true);
+    t.setLabel("Password");
+    t.setSelection(2, 5);
+    const wb::AccessInfo info = describe(t);
+    CHECK(info.role == AccessRole::TextField);
+    CHECK(info.name == "Password");
+    CHECK(info.value.empty());
+    CHECK(info.states.password);
+    CHECK(info.selectionStart == -1);  // offsets would give the length away
+    CHECK(info.selectionEnd == -1);
+    CHECK(info.description.empty());
+    f.activate();
+    const std::string dump = f.ctx.dumpAccessibilityTree(f.win.id());
+    CHECK(dump.find("hunter2") == std::string::npos);
+    CHECK(dump.find("\xE2\x80\xA2") == std::string::npos);  // no bullets either
+    // Setting the text still works (a password manager fills it).
+    wb::AccessArgs set;
+    set.text = "s3cret";
+    int changes = 0;
+    t.changed.connect([&](const std::string&) { ++changes; });
+    CHECK(f.act(t, AccessAction::SetText, set));
+    CHECK(changes == 1);
+    CHECK(t.text() == "s3cret");
+    CHECK(describe(t).value.empty());
+}
+
+TEST_CASE("SetText on a TextField is one undo step") {
+    Fixture f;
+    auto& t = f.col.add<wb::TextField>("abc");
+    f.frame();
+    t.focus();
+    f.key(wb::Key::End);
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"d"});
+    f.frame();
+    CHECK(t.text() == "abcd");
+    f.activate();
+    wb::AccessArgs set;
+    set.text = "replaced";
+    int changes = 0;
+    t.changed.connect([&](const std::string&) { ++changes; });
+    CHECK(f.act(t, AccessAction::SetText, set));
+    CHECK(changes == 1);
+    CHECK(t.text() == "replaced");
+    f.key(wb::Key::Z, ctrl());
+    CHECK(t.text() == "abcd");  // one step back: the text before SetText
+    CHECK(changes == 2);
+    f.key(wb::Key::Z, ctrl());
+    CHECK(t.text() == "abc");  // the typing before it is its own step
+    wb::Modifiers redo = ctrl();
+    redo.shift = true;
+    f.key(wb::Key::Z, redo);
+    f.key(wb::Key::Z, redo);
+    CHECK(t.text() == "replaced");
+}
+
+TEST_CASE("NumberField exposes role name value states and actions") {
+    Fixture f;
+    auto& n = f.col.add<wb::NumberField>(2);
+    n.setRange(0, 10);
+    n.setStep(0.5);
+    n.setLabel("Width");
+    f.frame();
+    wb::AccessInfo info = describe(n);
+    CHECK(info.role == AccessRole::SpinButton);
+    CHECK(info.name == "Width");
+    REQUIRE(info.range.has_value());
+    CHECK(info.range->min == doctest::Approx(0));
+    CHECK(info.range->max == doctest::Approx(10));
+    CHECK(info.range->now == doctest::Approx(2));
+    CHECK(info.range->step == doctest::Approx(0.5));
+    CHECK(info.value == "2");
+    CHECK_FALSE(info.states.mixed);
+    CHECK(info.actions.has(AccessAction::Increment));
+    CHECK(info.actions.has(AccessAction::Decrement));
+    CHECK(info.actions.has(AccessAction::SetText));
+    n.setMixed(true);
+    info = describe(n);
+    CHECK(info.states.mixed);
+    CHECK(info.value.empty());
+    n.setValue(2);
+
+    int begun = 0, ended = 0;
+    std::vector<double> values;
+    n.editBegun.connect([&] { ++begun; });
+    n.valueChanged.connect([&](double v) { values.push_back(v); });
+    n.editEnded.connect([&](bool) { ++ended; });
+    n.focus();
+    f.key(wb::Key::Up);
+    CHECK(begun == 1);
+    REQUIRE(values.size() == 1);
+    CHECK(values[0] == doctest::Approx(2.5));
+    CHECK(ended == 1);
+    f.key(wb::Key::Down);
+    CHECK(begun == 2);
+    f.activate();
+    CHECK(f.act(n, AccessAction::Increment));  // as Up: one session
+    CHECK(begun == 3);
+    REQUIRE(values.size() == 3);
+    CHECK(values[2] == doctest::Approx(2.5));
+    CHECK(ended == 3);
+    CHECK(describe(n).value == "2.5");
+    CHECK(f.act(n, AccessAction::Decrement));  // as Down
+    CHECK(begun == 4);
+    REQUIRE(values.size() == 4);
+    CHECK(values[3] == doctest::Approx(2));
+    CHECK(ended == 4);
+
+    // SetText evaluates and commits, as typing the text and pressing Enter does.
+    wb::AccessArgs set;
+    set.text = "3*2";
+    CHECK(f.act(n, AccessAction::SetText, set));
+    CHECK(n.value() == doctest::Approx(6));
+    CHECK(begun == 5);
+    REQUIRE(values.size() == 5);
+    CHECK(values[4] == doctest::Approx(6));
+    CHECK(ended == 5);
+    CHECK(n.text() == "6");
+    set.text = "nonsense";
+    CHECK(f.act(n, AccessAction::SetText, set));  // reverts, no session
+    CHECK(n.value() == doctest::Approx(6));
+    CHECK(n.text() == "6");
+    CHECK(begun == 5);
+}
+
+TEST_CASE("ComboBox exposes role name value states and actions") {
+    Fixture f;
+    auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Arial", "Courier"}, "Arial");
+    c.setLabel("Font");
+    f.frame();
+    wb::AccessInfo info = describe(c);
+    CHECK(info.role == AccessRole::ComboBox);
+    CHECK(info.name == "Font");
+    CHECK(info.value == "Arial");
+    CHECK(info.states.expandable);
+    CHECK_FALSE(info.states.expanded);
+    CHECK(info.actions.has(AccessAction::Expand));
+    CHECK_FALSE(info.actions.has(AccessAction::Collapse));
+    CHECK(info.actions.has(AccessAction::SetText));
+
+    f.activate();
+    CHECK(f.act(c, AccessAction::Expand));
+    CHECK(c.isOpen());
+    info = describe(c);
+    CHECK(info.states.expanded);
+    CHECK(info.actions.has(AccessAction::Collapse));
+    CHECK(f.act(c, AccessAction::Collapse));
+    CHECK_FALSE(c.isOpen());
+
+    // SetText: an edit as a paste of the whole text, then the commit of Enter.
+    int changes = 0;
+    std::vector<std::string> commits;
+    c.changed.connect([&](const std::string&) { ++changes; });
+    c.committed.connect([&](const std::string& t) { commits.push_back(t); });
+    wb::AccessArgs set;
+    set.text = "Courier";
+    CHECK(f.act(c, AccessAction::SetText, set));
+    CHECK(changes == 1);
+    REQUIRE(commits.size() == 1);
+    CHECK(commits[0] == "Courier");
+    CHECK(c.text() == "Courier");
+    CHECK(describe(c).value == "Courier");
+    CHECK_FALSE(c.isOpen());
+
+    // By hand: select all, paste, then Enter (no row highlighted) gives the same signals.
+    c.focus();
+    f.platform.clipboard = "Arial";
+    f.key(wb::Key::A, ctrl());
+    f.key(wb::Key::V, ctrl());
+    f.key(wb::Key::Enter);
+    CHECK(changes == 2);
+    REQUIRE(commits.size() == 2);
+    CHECK(commits[1] == "Arial");
+}
+
+TEST_CASE("DragLabel exposes role name value states and actions") {
+    Fixture f;
+    auto& n = f.col.add<wb::NumberField>(1);
+    auto& l = f.col.add<wb::DragLabel>("X", &n);
+    const wb::AccessInfo info = describe(l);
+    CHECK(info.role == AccessRole::Text);
+    CHECK(info.name == "X");
+    CHECK(info.value.empty());
+    CHECK(info.actions == wb::AccessActions{});
+}
+
+TEST_CASE("Image exposes role name value states and actions") {
+    Fixture f;
+    auto& unnamed = f.col.add<wb::Image>(wb::TextureId{7}, wb::Size{16, 16});
+    auto& labelled = f.col.add<wb::Image>(wb::TextureId{7}, wb::Size{16, 16});
+    labelled.setLabel("Logo");
+    auto& named = f.col.add<wb::Image>(wb::TextureId{7}, wb::Size{16, 16});
+    named.setAccessibleName("Avatar");
+    wb::AccessInfo info = describe(labelled);
+    CHECK(info.role == AccessRole::Image);
+    CHECK(info.name == "Logo");
+    CHECK(info.actions == wb::AccessActions{});
+    info = describe(named);
+    CHECK(info.role == AccessRole::Image);
+    CHECK(info.name == "Avatar");
+    f.activate();
+    CHECK_FALSE(f.inTree(unnamed));  // decoration: excluded
+    CHECK(f.inTree(labelled));
+    CHECK(f.inTree(named));
+    named.setAccessibleName("");
+    f.frame();
+    CHECK_FALSE(f.inTree(named));
+}
+
+TEST_CASE("Separator exposes role name value states and actions") {
+    Fixture f;
+    auto& s = f.col.add<wb::Separator>();
+    const wb::AccessInfo info = describe(s);
+    CHECK(info.role == AccessRole::Separator);
+    CHECK(info.name.empty());
+    CHECK(info.value.empty());
+    CHECK(info.actions == wb::AccessActions{});
+    f.activate();
+    CHECK(f.inTree(s));
+}
+
+TEST_CASE("ScrollArea exposes role name value states and actions") {
+    Fixture f;
+    auto& a = f.col.add<wb::ScrollArea>();
+    a.layout().preferred = wb::Size{200, 100};
+    a.setLabel("Log");
+    auto& tall = a.add<wb::Spacer>(1000);
+    (void)tall;
+    f.frame();
+    f.frame();
+    REQUIRE(a.contentSize().h > 900);
+    wb::AccessInfo info = describe(a);
+    CHECK(info.role == AccessRole::ScrollArea);
+    CHECK(info.name == "Log");
+    CHECK(info.actions.has(AccessAction::ScrollForward));
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));  // at the start
+    CHECK_FALSE(info.actions.has(AccessAction::Activate));
+
+    std::vector<float> scrolls;
+    a.scrolled.connect([&](wb::Vec2 o) { scrolls.push_back(o.y); });
+    a.focus();
+    REQUIRE(a.hasFocus());
+    f.key(wb::Key::PageDown);
+    REQUIRE(scrolls.size() == 1);
+    const float paged = scrolls[0];
+    CHECK(paged > 0);
+    f.key(wb::Key::PageUp);
+    REQUIRE(scrolls.size() == 2);
+    CHECK(scrolls[1] == doctest::Approx(0));
+
+    f.activate();
+    CHECK(f.act(a, AccessAction::ScrollForward));  // one page, as PageDown
+    REQUIRE(scrolls.size() == 3);
+    CHECK(scrolls[2] == doctest::Approx(paged));
+    info = describe(a);
+    CHECK(info.actions.has(AccessAction::ScrollForward));
+    CHECK(info.actions.has(AccessAction::ScrollBackward));
+    CHECK(f.act(a, AccessAction::ScrollBackward));  // as PageUp
+    REQUIRE(scrolls.size() == 4);
+    CHECK(scrolls[3] == doctest::Approx(0));
+
+    // At the end it can only go back.
+    a.setScrollOffset({0, 5000});
+    f.frame();
+    f.frame();
+    info = describe(a);
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollForward));
+    CHECK(info.actions.has(AccessAction::ScrollBackward));
+
+    // Content that fits offers neither.
+    auto& small = f.col.add<wb::ScrollArea>();
+    small.layout().preferred = wb::Size{200, 100};
+    small.add<wb::Spacer>(10);
+    f.frame();
+    info = describe(small);
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollForward));
+    CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));
+}

@@ -205,6 +205,13 @@ protected:
     // touch selection.
     void windowChanged(Window* old) override;
     void afterLayout() override;
+    // AccessRole TextField, named by label(), else the placeholder; the value text() with the
+    // selection (anchor, caret). A password field gives no value and no selection, only
+    // states.password. Focus focuses it; SetText replaces the whole text as Shortcut+A then a
+    // paste of it would (one undo step, changed; empty text clears the field); SetSelection
+    // calls setSelection(start, end), clamped to the text. No Activate.
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
     struct TouchHost;  // the touch selection's host (detail::TouchSelectionHost), text_field.cpp
@@ -266,6 +273,8 @@ private:
     // Shortcut+X and Shortcut+V (also the edit bar's Cut and Paste).
     void cut();
     void paste();
+    // The accessibility SetText: selects all and replaces it with `text` (cleaned) as a paste.
+    void replaceAllAsPaste(std::string_view text);
     // Scrolls to keep display x visible (ensureCaretVisible for the caret's x).
     void ensureVisible(float x);
     // The touch selection, created at its first use.

@@ -12,6 +12,7 @@
 #include "text_segment.hpp"
 #include "touch_selection.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -512,6 +513,16 @@ void TextField::paste() {
     // Nothing to paste, or the selection itself: no edit (the caret goes after it).
     if (in.empty()) return;
     if (in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
+    else replaceSelection(in, EditKind::Other);
+}
+
+// Shortcut+A then a paste of `text`: one undo step and changed, or no edit when the text is
+// already that (the caret goes to the end). Unlike a paste, empty text clears the field.
+void TextField::replaceAllAsPaste(std::string_view text) {
+    abandonComposition();
+    const std::string in = clean(text);
+    setSelection(0, text_.size());
+    if (!in.empty() && in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
     else replaceSelection(in, EditKind::Other);
 }
 
@@ -1042,6 +1053,45 @@ void TextField::paintContent(Painter& p) {
         p.fillRect({px / s, py / s, w / s, h / s}, style().foreground);
     }
     p.popClip();
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+// Never reads displayText() or the masked string: a password field says nothing of its text,
+// not even its length (the selection offsets would give that away).
+void TextField::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (out.name.empty()) out.name = placeholder_;
+    if (password_) {
+        out.states.password = true;
+    } else {
+        out.value = text_;
+        out.selectionStart = static_cast<int>(anchor_);
+        out.selectionEnd = static_cast<int>(caret_);
+    }
+    if (enabled()) {
+        out.actions.add(AccessAction::SetText);
+        out.actions.add(AccessAction::SetSelection);
+    }
+}
+
+bool TextField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    switch (action) {
+    case AccessAction::SetText:
+        if (!enabled()) return false;
+        replaceAllAsPaste(args.text);
+        return true;
+    case AccessAction::SetSelection: {
+        if (!enabled()) return false;
+        const auto at = [this](int offset) {
+            return static_cast<std::size_t>(std::clamp(offset, 0, static_cast<int>(text_.size())));
+        };
+        setSelection(at(args.selectionStart), at(args.selectionEnd));
+        return true;
+    }
+    default: return Widget::performAccessibilityAction(action, args);
+    }
 }
 
 }  // namespace wb

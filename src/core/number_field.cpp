@@ -12,6 +12,7 @@
 #include "number_detail.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
@@ -572,6 +573,40 @@ void DragLabel::captureDropped(PointerType type, std::uint64_t pointerId) {
     const bool owed = press_->scrubbing && !press_->cancelled;
     press_.reset();
     if (owed && target_) target_->deferEnd();  // the target sends editEnded(true) from afterLayout()
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void NumberField::describeAccessibility(AccessInfo& out) const {
+    TextField::describeAccessibility(out);
+    out.role = AccessRole::SpinButton;
+    // TextField's placeholder is the em dash while mixed: the name is this field's own.
+    out.name = label();
+    if (out.name.empty()) out.name = placeholder_;
+    out.range = AccessRange{minimum(), maximum(), value_, step_};
+    out.states.mixed = mixed_;
+    if (enabled()) {
+        out.actions.add(AccessAction::Increment);
+        out.actions.add(AccessAction::Decrement);
+    }
+}
+
+bool NumberField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    switch (action) {
+    case AccessAction::Increment:
+    case AccessAction::Decrement: {
+        if (!enabled()) return false;
+        if (scrubbing_) return true;  // as Up and Down: a scrub owns the value
+        const double unit = step_ > 0 ? step_ : 1.0;
+        stepBy(action == AccessAction::Increment ? unit : -unit);
+        return true;
+    }
+    case AccessAction::SetText:
+        if (!TextField::performAccessibilityAction(action, args)) return false;
+        commitEntry();  // as Enter: evaluates the entry, or reverts it
+        return true;
+    default: return TextField::performAccessibilityAction(action, args);
+    }
 }
 
 }  // namespace wb

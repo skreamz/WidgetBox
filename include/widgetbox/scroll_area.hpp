@@ -223,6 +223,11 @@ protected:
     bool reveal(Rect windowRect) override;
     void afterLayout() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    // Widget's description (its role() mapped, so subclasses keep theirs), without Activate,
+    // plus ScrollForward and ScrollBackward while it can scroll that way along its main axis
+    // (vertical when it scrolls vertically). They scroll one page, as PageDown and PageUp do.
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     // The content's size for `available` (infinite along the scrolling axes). measure and
     // arrange use it; the content box is at least the viewport. Default: the Column's measure.
     // It runs inside measure and arrange, so it must run no user code.
@@ -302,6 +307,10 @@ private:
     static bool hasFocusableDescendant(const Widget& w);
     // The PageUp/PageDown and track-click step along an axis.
     float pageAmount(int axis) const;
+    // The axis PageUp/PageDown scroll (1 vertical, 0 horizontal, -1 none).
+    int pageAxis() const { return vertical_ ? 1 : horizontal_ ? 0 : -1; }
+    // The offset one page forward (dir 1) or back (-1) along pageAxis() (which must be >= 0).
+    Vec2 pageOffset(int dir) const;
     // Drops a touch track (a pan by a nested ScrollArea ended).
     void forgetTouch(PointerType type, std::uint64_t id);
     // Whether this Move (p in this widget's frame) starts a touch pan: a tracked touch, no pan

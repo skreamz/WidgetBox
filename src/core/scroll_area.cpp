@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "layout_detail.hpp"
@@ -537,17 +538,22 @@ bool ScrollArea::lineScroll(Key key, bool plain) {
     return userScroll(next);
 }
 
+Vec2 ScrollArea::pageOffset(int dir) const {
+    const int axis = pageAxis();
+    Vec2 next = offset_;
+    setAxis(next, axis, axisOf(offset_, axis) + static_cast<float>(dir) * pageAmount(axis));
+    return next;
+}
+
 bool ScrollArea::handleKey(const KeyEvent& k) {
     if (!k.down) return false;
     if (lineScroll(k.key, !k.mods.shift && !k.mods.ctrl && !k.mods.alt && !k.mods.super)) return true;
-    const int axis = vertical_ ? 1 : horizontal_ ? 0 : -1;
+    const int axis = pageAxis();
     if (axis < 0) return false;
-    const float page = pageAmount(axis);
     Vec2 next = offset_;
-    const float now = axisOf(offset_, axis);
     switch (k.key) {
-    case Key::PageDown: setAxis(next, axis, now + page); break;
-    case Key::PageUp: setAxis(next, axis, now - page); break;
+    case Key::PageDown: next = pageOffset(1); break;
+    case Key::PageUp: next = pageOffset(-1); break;
     case Key::Home: setAxis(next, axis, 0); break;
     case Key::End: setAxis(next, axis, axis ? content_.h : content_.w); break;
     default: return false;
@@ -745,6 +751,25 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
     case PointerAction::Leave: return false;
     }
     return false;
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void ScrollArea::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (pageAxis() < 0 || !enabled()) return;
+    // Whether a page that way would move the offset (clamped to the content as last laid out).
+    if (clampOffset(pageOffset(1)) != offset_) out.actions.add(AccessAction::ScrollForward);
+    if (clampOffset(pageOffset(-1)) != offset_) out.actions.add(AccessAction::ScrollBackward);
+}
+
+// A page through userScroll, as PageDown and PageUp do (scrolled follows after the layout).
+bool ScrollArea::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::ScrollForward && action != AccessAction::ScrollBackward)
+        return Widget::performAccessibilityAction(action, args);
+    if (pageAxis() < 0 || !enabled()) return false;
+    return userScroll(pageOffset(action == AccessAction::ScrollForward ? 1 : -1));
 }
 
 }  // namespace wb

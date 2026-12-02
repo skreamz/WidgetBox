@@ -52,6 +52,7 @@ struct AccessStates {
 struct AccessActions {
     std::uint16_t bits = 0;
     void add(AccessAction a);
+    void remove(AccessAction a);
     bool has(AccessAction a) const;
     bool operator==(const AccessActions&) const = default;
 };

@@ -8,6 +8,7 @@
 
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -187,6 +188,20 @@ bool Radio::skipsTab() const {
 void Radio::paintIndicator(Painter& p, Rect box, const Style& part) {
     const float o = (kIndicator - kDot) * 0.5f;
     p.fillRoundedRect({box.x + o, box.y + o, kDot, kDot}, kDot * 0.5f, part.foreground);
+}
+
+// Activate is Widget's: activate(), as Space and a click run it.
+void detail::Toggle::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = text_;
+    out.states.checkable = true;
+}
+
+void Checkbox::describeAccessibility(AccessInfo& out) const {
+    Toggle::describeAccessibility(out);
+    // Mixed is neither checked nor unchecked (checked() is kept underneath).
+    out.states.mixed = indeterminate_;
+    if (indeterminate_) out.states.checked = false;
 }
 
 }  // namespace wb

@@ -928,6 +928,10 @@ protected:
     // hand. Default: Activate calls activate() when enabled(), Focus calls focus(), ShowMenu
     // opens the context menu at the centre (showContextMenuAt), anything else returns false.
     virtual bool performAccessibilityAction(AccessAction action, const AccessArgs& args);
+    // Whether the app set an accessible name (setAccessibleName), which describeAccessibilityInto
+    // applies after describeAccessibility: a description that depends on being named (an Image
+    // is decoration until it has a name) reads it.
+    bool hasAccessibleNameOverride() const;
     // Accessibility parts: items of this widget that are not widgets (a list's rows, a tab bar's
     // tabs). Node part i + 1 is part i. describeAccessibilityPart fills `out`, which arrives
     // reset; accessibilityPartRect is the part's box in this widget's own frame (the frame of

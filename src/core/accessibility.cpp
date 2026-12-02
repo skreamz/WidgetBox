@@ -11,6 +11,10 @@ void AccessActions::add(AccessAction a) {
     bits = static_cast<std::uint16_t>(bits | (1u << static_cast<unsigned>(a)));
 }
 
+void AccessActions::remove(AccessAction a) {
+    bits = static_cast<std::uint16_t>(bits & ~(1u << static_cast<unsigned>(a)));
+}
+
 bool AccessActions::has(AccessAction a) const {
     return (bits & (1u << static_cast<unsigned>(a))) != 0;
 }
@@ -118,6 +122,10 @@ void Widget::setAccessibleName(std::string name) {
     if (accessOverrides_->name == name) return;
     accessOverrides_->name = std::move(name);
     notifyAccessibilityChanged();
+}
+
+bool Widget::hasAccessibleNameOverride() const {
+    return accessOverrides_ && !accessOverrides_->name.empty();
 }
 
 void Widget::setAccessibleDescription(std::string description) {
