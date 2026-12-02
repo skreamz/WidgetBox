@@ -186,7 +186,9 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
     if (!x.visible_ || x.dying_ || x.accessHidden_ || x.pendingRemoval_) return;
     if (const WidgetVisual* v = x.visual_.get(); v && (v->exitRemoves || !x.drawn())) return;
     if (!inRegion) {
-        if (k.win.inModalRegion(x)) {
+        // The pointer's region: toasts stay readable, announced and dismissible above a modal,
+        // as they stay clickable (focus and Tab still skip them).
+        if (k.win.inModalRegion(x, /*pointer*/ true)) {
             inRegion = true;  // so is its whole subtree
         } else {
             // Outside the modal region: left out, except that an ancestor of the modal lets the

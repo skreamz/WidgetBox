@@ -580,6 +580,32 @@ TEST_CASE("a toast announces its text once") {
     CHECK(f.bridge.last(Kind::Announcement)->live == wb::AccessLive::Polite);
 }
 
+TEST_CASE("a toast above a modal dialog is announced and dismissible") {
+    Fixture f;
+    auto& behind = f.col.add<wb::Button>("Behind");
+    auto& d = f.win.overlay().add<wb::Dialog>("Settings");
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    f.activate();
+    d.open();
+    f.frame();
+    REQUIRE_FALSE(f.inTree(behind));
+    f.bridge.clear();
+    wb::Toast& t = wb::notify(f.win, "Saved", {.seconds = 0});
+    int closed = 0;
+    t.onClosed([&] { ++closed; });
+    for (int i = 0; i < 4; ++i) f.frame();
+    REQUIRE(f.bridge.count(Kind::Announcement) == 1);
+    CHECK(f.bridge.last(Kind::Announcement)->text == "Saved");
+    CHECK(f.inTree(t));
+    CHECK_FALSE(f.inTree(behind));  // the rest stays covered
+    CHECK(f.act(t, AccessAction::Dismiss));
+    CHECK(closed == 1);
+    CHECK(d.isOpen());
+    d.reject();
+    for (int i = 0; i < 3; ++i) f.frame();
+    CHECK(f.bridge.count(Kind::Announcement) == 1);  // not again when the dialog closes
+}
+
 TEST_CASE("DockPanel exposes role name value states and actions") {
     Fixture f;
     auto& space = f.col.add<wb::DockSpace>();

@@ -144,7 +144,8 @@ class AccessTreeBuilder;
 // (the end of the next Context::update), or until the tree is freed.
 // The rules the tree follows:
 // - A widget is left out, with its subtree, when it is hidden or not drawn, awaits removal, is
-//   accessibilityHidden(), or lies outside its window's modal region while a modal is up.
+//   accessibilityHidden(), or lies outside its window's modal region while a modal is up (the
+//   pointer's region, Window::inModalRegion(w, true): the toasts above a modal stay in).
 // - A widget whose description is Generic, with no name, no actions and no parts, is not a node:
 //   its children join its parent (one with no children, a Spacer, leaves nothing).
 // - The overlay's children (popups, menus, toasts, dialogs) follow the root's, in z-order.
