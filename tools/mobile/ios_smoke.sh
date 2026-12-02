@@ -272,6 +272,8 @@ wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 # The system settings the app follows (4c), logged at startup: the new device's defaults, read by
 # widgetbox::native (Dynamic Type and reduced motion) and SDL (the appearance).
 wait_for 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=(unknown|light|dark)[[:space:]]*$' "$MARKER_TIMEOUT"
+# The file system's places start with the app's own storage (sdl3::phonePlaces).
+wait_for 'WB_SMOKE places=Documents,Cache' "$MARKER_TIMEOUT"
 # The platform's gesture defaults (iOS). The long press itself is on the manual checklist: simctl
 # has no touch driver.
 wait_for 'WB_SMOKE gesture-defaults long-press=0\.50 double-tap=0\.35 slop=10 overscroll=bounce haptics=1$' "$MARKER_TIMEOUT"

@@ -54,9 +54,17 @@ Appearance appearanceFromSdl(SDL_SystemTheme theme);
 // App::loadTheme's default ThemeFileOptions::read, capped at ThemeFileOptions::maxFileBytes.
 std::optional<std::string> readFile(const std::string& path, std::size_t maxBytes = kDefaultMaxFileBytes);
 
+// Writes the whole file through SDL_IOFromFile(path, "wb"): plain paths and, on Android,
+// content:// URIs (what a system picker answers). It replaces any existing contents and creates
+// no folder. Not atomic: a failure part-way can leave a partial file. Returns false on any
+// failure (SDL_GetError has the reason).
+bool writeFile(const std::string& path, std::span<const std::byte> data);
+
 namespace detail {
 class GpuCore;
-}
+class ContextLink;
+class PickerImpl;
+}  // namespace detail
 
 // Pointer id bits for touch and pen streams (see the conventions in event.hpp).
 inline constexpr std::uint64_t kTouchPointerBit = 1ull << 63, kPenPointerBit = 1ull << 62;
@@ -699,15 +707,25 @@ private:
 //   - places(): Home, Desktop, Documents and Downloads from SDL_GetUserFolder (each skipped when
 //     SDL answers null), then the roots: "/" on POSIX; on Windows each drive letter C to Z whose
 //     "X:\\" SDL_GetPathInfo answers (A and B are skipped, so no floppy drive is probed).
+//     On Android and iOS places() starts with the app's own storage, phonePlaces(): Android
+//     SDL_GetAndroidInternalStoragePath and SDL_GetAndroidCachePath; iOS the sandbox's Documents
+//     (SDL_GetUserFolder) and Library/Caches (under SDL_GetUserFolder(SDL_FOLDER_HOME)). What SDL
+//     answers follows, less a user folder already listed there (iOS's Documents), often just "/"
+//     (Android reports none of the user folders), which an app generally cannot list.
 //   - formatTime(): local time through SDL_TimeToDateTime, "YYYY-MM-DD HH:MM"; the base class's
 //     UTC text when SDL cannot convert it.
-// On phones places() holds only what SDL answers, often just "/" (Android reports none of the
-// user folders), which an app generally cannot list: pass FileDialogOptions::startDirectory. A
-// place for the app's own storage is a Layer 4 item; WidgetBox-drawn file dialogs remain
-// desktop-targeted. No SDL subsystem needs to be initialized. UI thread only.
+//   - showSystemPicker(): false on the desktop (the WidgetBox dialog opens). On Android and iOS
+//     it hands the request to the platform's picker, one request at a time (false while one is
+//     open), and delivers `done` through Context::post on the Context wb::App gave it; an answer
+//     that comes after that Context is gone is dropped. A FileSystem made outside wb::App has no
+//     Context and declines.
+// No SDL subsystem needs to be initialized. UI thread only.
 class FileSystem final : public wb::FileSystem {
 public:
-    FileSystem() = default;
+    FileSystem();
+    ~FileSystem() override;
+    FileSystem(const FileSystem&) = delete;
+    FileSystem& operator=(const FileSystem&) = delete;
 
     PathStyle pathStyle() const override;
     std::vector<FilePlace> places() override;
@@ -717,7 +735,26 @@ public:
     // afterwards, false when a file is.
     bool makeDirectory(std::string_view path) override;
     std::string formatTime(std::int64_t unixSeconds) const override;
+    bool showSystemPicker(const FileDialogOptions& options,
+                          std::function<void(const FileDialogResult&)> done) override;
+
+    // Internal (wb::App and the tests): the Context `done` is posted to, held weakly, and the
+    // platform picker requests go to (null: declined).
+    void setContextLink(std::weak_ptr<detail::ContextLink> link);
+    void setSystemPicker(std::unique_ptr<detail::PickerImpl> picker);
+
+private:
+    std::weak_ptr<detail::ContextLink> link_;
+    std::unique_ptr<detail::PickerImpl> picker_;
+    // A request is open: set by showSystemPicker, cleared by the posted answer (shared with it,
+    // so the answer may outlive this FileSystem).
+    std::shared_ptr<bool> open_ = std::make_shared<bool>(false);
 };
+
+// The phone places that start places() on Android and iOS: {"Documents", documentsDir} then
+// {"Cache", cacheDir}, each skipped when null or empty, with trailing '/' removed (a lone "/"
+// is kept). Pure.
+std::vector<FilePlace> phonePlaces(const char* documentsDir, const char* cacheDir);
 
 // Child processes through SDL_CreateProcessWithProperties (see process.hpp for the contract).
 //   - start(): args[0] is looked up on PATH; stdin and stdout are SDL's non-blocking pipes,

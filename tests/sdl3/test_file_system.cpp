@@ -11,7 +11,10 @@
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/file_system.hpp>
+#include <widgetbox/context.hpp>
 #include <widgetbox/sdl3.hpp>
+
+#include "file_picker.hpp"
 
 using namespace wb;
 
@@ -218,4 +221,183 @@ TEST_CASE("App::fileSystem returns one shared instance") {
   REQUIRE(a != nullptr);
   CHECK(a == b);
   CHECK(dynamic_cast<sdl3::FileSystem*>(a.get()) != nullptr);
+}
+
+TEST_CASE("phonePlaces lists Documents and Cache and skips missing ones") {
+  const auto both = sdl3::phonePlaces("/data/app/files/", "/data/app/cache");
+  REQUIRE(both.size() == 2);
+  CHECK(both[0].label == "Documents");
+  CHECK(both[0].path == "/data/app/files");
+  CHECK(both[1].label == "Cache");
+  CHECK(both[1].path == "/data/app/cache");
+
+  const auto noDocs = sdl3::phonePlaces(nullptr, "/c//");
+  REQUIRE(noDocs.size() == 1);
+  CHECK(noDocs[0].label == "Cache");
+  CHECK(noDocs[0].path == "/c");
+
+  const auto noCache = sdl3::phonePlaces("/d", "");
+  REQUIRE(noCache.size() == 1);
+  CHECK(noCache[0].label == "Documents");
+  CHECK(noCache[0].path == "/d");
+
+  CHECK(sdl3::phonePlaces("", nullptr).empty());
+  // The root keeps its slash.
+  const auto root = sdl3::phonePlaces("/", nullptr);
+  REQUIRE(root.size() == 1);
+  CHECK(root[0].path == "/");
+}
+
+TEST_CASE("pickerExtensions takes the selected filter's extensions") {
+  const std::vector<FileFilter> filters{
+    {"Images", {"*.PNG", "*.jpg", "*.tar.gz"}},
+    {"All files", {"*"}},
+    {"Everything", {"*.*"}},
+    {"No patterns", {}},
+    {"Odd", {"readme", "*.", "*.txt"}},
+  };
+  CHECK(sdl3::pickerExtensions(filters, 0) == std::vector<std::string>{"png", "jpg", "tar.gz"});
+  CHECK(sdl3::pickerExtensions(filters, 1).empty());
+  CHECK(sdl3::pickerExtensions(filters, 2).empty());
+  CHECK(sdl3::pickerExtensions(filters, 3).empty());
+  // A pattern that names no extension is skipped.
+  CHECK(sdl3::pickerExtensions(filters, 4) == std::vector<std::string>{"txt"});
+  // Out of range, or no filters: any type.
+  CHECK(sdl3::pickerExtensions(filters, 5).empty());
+  CHECK(sdl3::pickerExtensions({}, 0).empty());
+}
+
+TEST_CASE("sdlFilterPattern joins the patterns") {
+  CHECK(sdl3::sdlFilterPattern({"Images", {"*.png", "*.JPG"}}) == "png;jpg");
+  CHECK(sdl3::sdlFilterPattern({"One", {"*.txt"}}) == "txt");
+  CHECK(sdl3::sdlFilterPattern({"All", {"*"}}) == "*");
+  CHECK(sdl3::sdlFilterPattern({"All", {"*.*"}}) == "*");
+  CHECK(sdl3::sdlFilterPattern({"None", {}}) == "*");
+}
+
+namespace {
+
+// A picker that takes every request and holds it until the test finishes it.
+struct HeldPicker final : sdl3::detail::PickerImpl {
+  struct State {
+    int starts = 0;
+    FileDialogOptions options;
+    Finish finish;
+  };
+  std::shared_ptr<State> state = std::make_shared<State>();
+  bool start(const FileDialogOptions& options, Finish finish) override {
+    ++state->starts;
+    state->options = options;
+    state->finish = std::move(finish);
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("the desktop FileSystem declines the system picker") {
+  OffscreenVideo offscreen;
+  App app(AppOptions{.headless = true});
+  int calls = 0;
+  CHECK_FALSE(app.fileSystem()->showSystemPicker({}, [&](const FileDialogResult&) { ++calls; }));
+  app.context().update(0);
+  CHECK(calls == 0);
+  // Without a Context to answer through, even a taking picker is not asked.
+  sdl3::FileSystem bare;
+  auto held = std::make_unique<HeldPicker>();
+  const auto state = held->state;
+  bare.setSystemPicker(std::move(held));
+  CHECK_FALSE(bare.showSystemPicker({}, [&](const FileDialogResult&) { ++calls; }));
+  CHECK(state->starts == 0);
+}
+
+TEST_CASE("a second picker request while one is open returns false") {
+  Context ctx;
+  auto link = std::make_shared<sdl3::detail::ContextLink>(ctx);
+  sdl3::FileSystem fs;
+  fs.setContextLink(link);
+  auto held = std::make_unique<HeldPicker>();
+  const auto state = held->state;
+  fs.setSystemPicker(std::move(held));
+
+  int calls = 0;
+  FileDialogResult got;
+  const auto done = [&](const FileDialogResult& r) {
+    ++calls;
+    got = r;
+  };
+  FileDialogOptions options;
+  options.title = "Pick";
+  REQUIRE(fs.showSystemPicker(options, done));
+  CHECK(state->starts == 1);
+  CHECK(state->options.title == "Pick");
+  CHECK_FALSE(fs.showSystemPicker(options, done));
+  CHECK(state->starts == 1);
+
+  // The answer comes through Context::post: not before the next update.
+  state->finish(FileDialogResult{.accepted = true, .paths = {"/a.txt"}, .filterIndex = 0, .directory = "/"});
+  CHECK(calls == 0);
+  CHECK_FALSE(fs.showSystemPicker(options, done));
+  ctx.update(0);
+  CHECK(calls == 1);
+  CHECK(got.accepted);
+  CHECK(got.paths == std::vector<std::string>{"/a.txt"});
+  ctx.update(0);
+  CHECK(calls == 1);
+
+  // Answered: the next request is taken again.
+  CHECK(fs.showSystemPicker(options, done));
+  CHECK(state->starts == 2);
+}
+
+TEST_CASE("done never runs after the FileSystem's Context is destroyed") {
+  auto ctx = std::make_unique<Context>();
+  auto link = std::make_shared<sdl3::detail::ContextLink>(*ctx);
+  auto fs = std::make_shared<sdl3::FileSystem>();
+  fs->setContextLink(link);
+  auto held = std::make_unique<HeldPicker>();
+  const auto state = held->state;
+  fs->setSystemPicker(std::move(held));
+  int calls = 0;
+  REQUIRE(fs->showSystemPicker({}, [&](const FileDialogResult&) { ++calls; }));
+
+  // As wb::App does: the link is detached before the Context goes.
+  link->detach();
+  ctx.reset();
+  state->finish(FileDialogResult{.accepted = true, .paths = {"/late.txt"}});
+  CHECK(calls == 0);
+
+  // The token itself gone (and the FileSystem too): still dropped.
+  auto ctx2 = std::make_unique<Context>();
+  auto link2 = std::make_shared<sdl3::detail::ContextLink>(*ctx2);
+  auto fs2 = std::make_shared<sdl3::FileSystem>();
+  fs2->setContextLink(link2);
+  auto held2 = std::make_unique<HeldPicker>();
+  const auto state2 = held2->state;
+  fs2->setSystemPicker(std::move(held2));
+  REQUIRE(fs2->showSystemPicker({}, [&](const FileDialogResult&) { ++calls; }));
+  fs2.reset();
+  link2.reset();
+  state2->finish(FileDialogResult{});
+  ctx2->update(0);
+  CHECK(calls == 0);
+}
+
+TEST_CASE("an answer delivered after the FileSystem is gone still reaches done") {
+  Context ctx;
+  auto link = std::make_shared<sdl3::detail::ContextLink>(ctx);
+  auto fs = std::make_shared<sdl3::FileSystem>();
+  fs->setContextLink(link);
+  auto held = std::make_unique<HeldPicker>();
+  const auto state = held->state;
+  fs->setSystemPicker(std::move(held));
+  int calls = 0;
+  REQUIRE(fs->showSystemPicker({}, [&](const FileDialogResult& r) {
+    ++calls;
+    CHECK_FALSE(r.accepted);
+  }));
+  fs.reset();
+  state->finish(FileDialogResult{});
+  ctx.update(0);
+  CHECK(calls == 1);
 }

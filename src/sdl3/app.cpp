@@ -18,6 +18,7 @@
 #include <widgetbox/sdl3.hpp>
 
 #include "app_detail.hpp"
+#include "file_picker.hpp"
 
 #if WB_SDL3_HAS_NATIVE
 #include <widgetbox/native.hpp>
@@ -207,6 +208,9 @@ struct App::Impl {
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
+  // The weak token App::fileSystem's system picker posts its answers through: detached right
+  // before the Context is destroyed, so a late answer is dropped.
+  std::shared_ptr<sdl3::detail::ContextLink> contextLink;
   std::shared_ptr<wb::ProcessLauncher> processLauncher;  // App::processLauncher, likewise
   // Device loss (see sdl3.hpp): the policy, the failure count seen by the last step, and when
   // the pending re-creation attempt is due (nowSeconds()), which caps the loop's wait.
@@ -254,6 +258,7 @@ struct App::Impl {
       platform->onCloseRequested = nullptr;
     }
     themeFiles.clear();
+    if (contextLink) contextLink->detach();
     ctx.reset();
     renderer.reset();
     platform.reset();
@@ -287,6 +292,7 @@ struct App::Impl {
     // Before another thread can push: the App's watch applies the lifecycle events itself.
     platform->manageLifecycle = false;
     ctx = std::make_unique<Context>();
+    contextLink = std::make_shared<sdl3::detail::ContextLink>(*ctx);
     // Emitted once per texture, on its first failed reload only (later failures are silent).
     ctx->textureReloadFailed.connect([](TextureId id) {
       SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "wb::App: texture %u could not be reloaded; it is blank",
@@ -787,7 +793,11 @@ void App::followSystemAppearance(ThemeFile& dark, ThemeFile& light, float transi
 sdl3::Platform& App::platform() { return *impl_->platform; }
 
 std::shared_ptr<wb::FileSystem> App::fileSystem() {
-  if (!impl_->fileSystem) impl_->fileSystem = std::make_shared<sdl3::FileSystem>();
+  if (!impl_->fileSystem) {
+    auto fs = std::make_shared<sdl3::FileSystem>();
+    fs->setContextLink(impl_->contextLink);
+    impl_->fileSystem = std::move(fs);
+  }
   return impl_->fileSystem;
 }
 

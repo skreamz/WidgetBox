@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include "file_picker.hpp"
+
 namespace wb::sdl3 {
 
 namespace {
@@ -40,11 +42,48 @@ void appendTwoDigits(std::string& out, int value) {
 
 }  // namespace
 
+std::vector<FilePlace> phonePlaces(const char* documentsDir, const char* cacheDir) {
+  std::vector<FilePlace> out;
+  const std::pair<const char*, const char*> places[] = {{"Documents", documentsDir}, {"Cache", cacheDir}};
+  for (const auto& [label, dir] : places) {
+    if (!dir || !*dir) continue;
+    std::string path(dir);
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    out.push_back({label, std::move(path)});
+  }
+  return out;
+}
+
+FileSystem::FileSystem() : picker_(detail::makeSystemPicker()) {}
+
+FileSystem::~FileSystem() = default;
+
 PathStyle FileSystem::pathStyle() const { return nativePathStyle(); }
 
 std::vector<FilePlace> FileSystem::places() {
   const PathStyle style = pathStyle();
+#if defined(SDL_PLATFORM_ANDROID)
+  std::vector<FilePlace> out = phonePlaces(SDL_GetAndroidInternalStoragePath(), SDL_GetAndroidCachePath());
+#elif defined(SDL_PLATFORM_IOS)
+  // The sandbox's Library/Caches, under its home: SDL_GetPrefPath would create its own
+  // org/app folders under Library/Application Support just to be asked.
+  std::string caches;
+  if (const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME); home && *home) {
+    caches = home;
+    if (caches.back() != '/') caches += '/';
+    caches += "Library/Caches";
+  }
+  std::vector<FilePlace> out = phonePlaces(SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS), caches.c_str());
+#else
   std::vector<FilePlace> out;
+#endif
+  const std::size_t phoneCount = out.size();
+  // A user folder that repeats a phone place (iOS's Documents) is listed once.
+  const auto isPhonePlace = [&out, phoneCount](const std::string& path) {
+    for (std::size_t i = 0; i < phoneCount; ++i)
+      if (out[i].path == path) return true;
+    return false;
+  };
   const std::pair<SDL_Folder, const char*> folders[] = {
     {SDL_FOLDER_HOME, "Home"},
     {SDL_FOLDER_DESKTOP, "Desktop"},
@@ -54,7 +93,9 @@ std::vector<FilePlace> FileSystem::places() {
   for (const auto& [folder, label] : folders) {
     const char* path = SDL_GetUserFolder(folder);
     if (!path || !*path) continue;
-    out.push_back({label, normalizePath(path, style)});
+    std::string normalized = normalizePath(path, style);
+    if (isPhonePlace(normalized)) continue;
+    out.push_back({label, std::move(normalized)});
   }
 #ifdef _WIN32
   // C to Z: A and B are skipped so that no floppy drive is probed.
@@ -142,5 +183,27 @@ std::string FileSystem::formatTime(std::int64_t unixSeconds) const {
   appendTwoDigits(out, dt.minute);
   return out;
 }
+
+bool FileSystem::showSystemPicker(const FileDialogOptions& options,
+                                  std::function<void(const FileDialogResult&)> done) {
+  if (!picker_ || *open_ || link_.expired()) return false;
+  // The answer may come on any thread, after this FileSystem is gone: it holds only the weak
+  // token, the open flag and `done`.
+  auto finish = [link = link_, open = open_, onDone = std::move(done)](FileDialogResult result) mutable {
+    const std::shared_ptr<detail::ContextLink> target = link.lock();
+    if (!target) return;
+    target->post([flag = std::move(open), callback = std::move(onDone), answer = std::move(result)] {
+      *flag = false;
+      if (callback) callback(answer);
+    });
+  };
+  if (!picker_->start(options, std::move(finish))) return false;
+  *open_ = true;  // a `finish` called inside start() only posts: the answer clears it later
+  return true;
+}
+
+void FileSystem::setContextLink(std::weak_ptr<detail::ContextLink> link) { link_ = std::move(link); }
+
+void FileSystem::setSystemPicker(std::unique_ptr<detail::PickerImpl> picker) { picker_ = std::move(picker); }
 
 }  // namespace wb::sdl3

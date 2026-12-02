@@ -105,7 +105,9 @@ public:
     // The hand-off point for a system file picker (Android's Storage Access Framework, the iOS
     // document picker, a native desktop dialog): return true when the host's picker takes the
     // request, and call `done` once, on the UI thread, when it answers; no WidgetBox dialog is
-    // then drawn. Default: false (declined; `done` is never called).
+    // then drawn. Default: false (declined; `done` is never called). The paths a system picker
+    // answers may be URIs rather than file paths (content:// on Android): open them with the
+    // host's file calls (sdl3::readFile and sdl3::writeFile take them), not by path arithmetic.
     virtual bool showSystemPicker(const FileDialogOptions& options, std::function<void(const FileDialogResult&)> done) {
         (void)options;
         (void)done;

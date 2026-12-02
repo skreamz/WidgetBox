@@ -25,7 +25,8 @@
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
 #           a tap to bring it back, text, HOME and resume, a low-memory trim ("low-memory freed=<n>",
 #           then a frame), rotation and Back, waiting for its
-#           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok"). With the keyboard
+#           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok") and its places
+#           ("places=Documents,Cache,..."). With the keyboard
 #           up it checks the keyboard rectangle the native module reports ("keyboard-rect=...")
 #           and that the probe ends up above it
 #           ("probe-above-keyboard=1"). Then it changes the font scale, the animator duration
@@ -808,6 +809,8 @@ wait_for 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=(unknow
 # 1-asset. The APK asset (wb_add_app ASSETS, the Gradle wbApps map) read by relative path.
 wait_for 'WB_SMOKE asset (ok|missing)' "$MARKER_TIMEOUT"
 logs | grep -qE 'WB_SMOKE asset ok bytes=[0-9]+' || { dump_app_log; die "the APK asset is missing"; }
+# 1-places. The file system's places start with the app's own storage (sdl3::phonePlaces).
+wait_for 'WB_SMOKE places=Documents,Cache' "$MARKER_TIMEOUT"
 # 1a. The glow widget's halo, drawn again offscreen on the app's GPU device and read back (3c
 #     effects on the device). A failed probe logs "WB_SMOKE effect-glow fail ...".
 wait_for 'WB_SMOKE effect-glow (ok|fail)' "$MARKER_TIMEOUT"

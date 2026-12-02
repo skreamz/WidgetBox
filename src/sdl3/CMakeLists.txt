@@ -37,6 +37,7 @@ add_library(widgetbox_sdl3 STATIC
   draw_plan.cpp
   effects.cpp
   events.cpp
+  file_picker.cpp
   file_system.cpp
   gpu_core.cpp
   platform.cpp

@@ -121,6 +121,7 @@
 #include <widgetbox/gesture.hpp>
 #include <widgetbox/gesture_settings.hpp>
 #include <widgetbox/effects.hpp>
+#include <widgetbox/file_system.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/layout.hpp>
@@ -823,6 +824,17 @@ int runSmoke(const Flags& flags) {
         WB_SMOKE_LOG("asset ok bytes=%llu", static_cast<unsigned long long>(asset->size()));
     else
         WB_SMOKE_LOG("asset missing");
+    // The file system's places, labels only (paths differ per device): on phones the app's own
+    // storage comes first ("places=Documents,Cache,...").
+    {
+        const std::vector<wb::FilePlace> places = app.fileSystem()->places();
+        std::string labels;
+        for (const wb::FilePlace& place : places) {
+            if (!labels.empty()) labels += ',';
+            labels += place.label;
+        }
+        WB_SMOKE_LOG("places=%s", labels.c_str());
+    }
     bool loggedCode = false;
     std::string lastGeometry, lastDock;
     bool loggedFamily = false, probedPrompt = false;

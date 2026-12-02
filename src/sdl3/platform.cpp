@@ -129,6 +129,15 @@ std::optional<std::string> readFileAt(const std::string& path, std::size_t maxBy
 
 }  // namespace
 
+bool writeFile(const std::string& path, std::span<const std::byte> data) {
+  SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "wb");
+  if (!io) return false;
+  const bool wrote = data.empty() || SDL_WriteIO(io, data.data(), data.size()) == data.size();
+  // Closing flushes: its failure is a failed write too.
+  const bool closed = SDL_CloseIO(io);
+  return wrote && closed;
+}
+
 Platform::Platform() : wake_(std::make_shared<WakeState>()) {
   wake_->type = SDL_RegisterEvents(1);
   // Without the watch, background/foreground still arrive through processEvent, only later.
