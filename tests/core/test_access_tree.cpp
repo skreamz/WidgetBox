@@ -140,6 +140,33 @@ protected:
     }
 };
 
+// A virtualised view whose parts are identified by absolute index: 12 parts in all (the limit),
+// the realised ones [first, first + 4). An odd part is a child of the even part before it (a
+// row's cell), an even part a child of the view (a row).
+struct WindowedProbe : wb::Widget {
+    int first = 4;
+    void scrollTo(int f) {
+        first = f;
+        invalidatePaint();
+    }
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::Table;
+        out.name = "Windowed";
+    }
+    int accessibilityFirstPart() const override { return first; }
+    int accessibilityPartCount() const override { return 4; }
+    int accessibilityPartLimit() const override { return 12; }
+    int accessibilityPartParent(int index) const override { return index % 2 == 1 ? index - 1 : -1; }
+    void describeAccessibilityPart(int index, wb::AccessInfo& out) const override {
+        REQUIRE(index >= 0);
+        REQUIRE(index < 12);
+        out.role = index % 2 == 1 ? wb::AccessRole::Cell : wb::AccessRole::Row;
+        out.name = "Part " + std::to_string(index);
+    }
+    bool accessibilityHidesChildren() const override { return true; }
+};
+
 struct Fixture {
     wb::Context ctx;
     wb::Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
@@ -788,4 +815,69 @@ TEST_CASE("a view raising its part limit exposes off-screen parts on demand") {
     CHECK_FALSE(f.ctx.requestAccessibilityAction({v.serial(), 11}, wb::AccessAction::Activate));
     f.frame();
     CHECK(v.activatedRow == 7);
+}
+
+TEST_CASE("the built parts start at the first part and keep their absolute ids") {
+    Fixture f;
+    auto& v = place(f.canvas, {0, 0, 100, 100}, f.canvas.add<WindowedProbe>());
+    f.settleActive();
+    const wb::AccessNode* view = f.tree().node(idOf(v));
+    REQUIRE(view != nullptr);
+    // Parts 4..7 are built: rows 4 and 6 are the view's children, cells 5 and 7 their rows'.
+    REQUIRE(view->children.size() == 2);
+    CHECK(view->children[0] == wb::AccessNodeId{v.serial(), 5});
+    CHECK(view->children[1] == wb::AccessNodeId{v.serial(), 7});
+    const wb::AccessNode* row = f.tree().node({v.serial(), 5});
+    REQUIRE(row != nullptr);
+    CHECK(row->info.name == "Part 4");
+    CHECK(row->parent == idOf(v));
+    REQUIRE(row->children.size() == 1);
+    CHECK(row->children[0] == wb::AccessNodeId{v.serial(), 6});
+    const wb::AccessNode* cell = f.tree().node({v.serial(), 6});
+    REQUIRE(cell != nullptr);
+    CHECK(cell->info.name == "Part 5");
+    CHECK(cell->parent == wb::AccessNodeId{v.serial(), 5});
+    // Parts before the first are not built, but are described on demand under their parent.
+    const wb::AccessNode* early = f.tree().node({v.serial(), 2});
+    REQUIRE(early != nullptr);
+    CHECK(early->info.name == "Part 1");
+    CHECK(early->parent == wb::AccessNodeId{v.serial(), 1});
+    CHECK(f.tree().node({v.serial(), 13}) == nullptr);  // past the limit
+    CHECK(f.tree().dump(f.win.id()) ==
+          "Window \"Main\"\n"
+          "  Table \"Windowed\"\n"
+          "    Row \"Part 4\"\n"
+          "      Cell \"Part 5\"\n"
+          "    Row \"Part 6\"\n"
+          "      Cell \"Part 7\"\n");
+
+    // Scrolling moves the window: a part keeps its id, and the view's children change.
+    v.scrollTo(6);
+    f.frame();
+    view = f.tree().node(idOf(v));
+    REQUIRE(view != nullptr);
+    REQUIRE(view->children.size() == 2);
+    CHECK(view->children[0] == wb::AccessNodeId{v.serial(), 7});
+    CHECK(view->children[1] == wb::AccessNodeId{v.serial(), 9});
+    CHECK(f.bridge.count(Kind::TreeChanged, idOf(v)) >= 1);
+
+    // A first part near the limit builds only the parts below it; a part whose parent part is
+    // not built joins the view.
+    v.scrollTo(9);
+    f.frame();
+    view = f.tree().node(idOf(v));
+    REQUIRE(view != nullptr);
+    REQUIRE(view->children.size() == 2);
+    CHECK(view->children[0] == wb::AccessNodeId{v.serial(), 10});  // part 9, parent 8 not built
+    CHECK(view->children[1] == wb::AccessNodeId{v.serial(), 11});
+    CHECK(f.tree().node({v.serial(), 10})->parent == idOf(v));
+    REQUIRE(f.tree().node({v.serial(), 11})->children.size() == 1);
+    // Past the limit, or negative: nothing is built, and nothing out of range is described.
+    v.scrollTo(40);
+    f.frame();
+    CHECK(f.tree().node(idOf(v))->children.empty());
+    v.scrollTo(-3);
+    f.frame();
+    REQUIRE(f.tree().node(idOf(v))->children.size() == 2);
+    CHECK(f.tree().node(idOf(v))->children[0] == wb::AccessNodeId{v.serial(), 1});
 }

@@ -149,8 +149,10 @@ class AccessTreeBuilder;
 // - A widget whose description is Generic, with no name, no actions and no parts, is not a node:
 //   its children join its parent (one with no children, a Spacer, leaves nothing).
 // - The overlay's children (popups, menus, toasts, dialogs) follow the root's, in z-order.
-// - A widget's accessibility parts are its first children (part i + 1 for part i); with
-//   accessibilityHidesChildren() its child widgets are skipped.
+// - A widget's accessibility parts are its first children (part i + 1 for part i): the parts
+//   [accessibilityFirstPart(), + accessibilityPartCount()) below accessibilityPartLimit(), each
+//   under its accessibilityPartParent() part when that one is built (a table row's cells), else
+//   under the widget; with accessibilityHidesChildren() its child widgets are skipped.
 class AccessTree {
 public:
     explicit AccessTree(Context& ctx);

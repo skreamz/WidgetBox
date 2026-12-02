@@ -209,6 +209,12 @@ protected:
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;
     void itemDoubleClicked(std::size_t index) override;
     std::string itemText(std::size_t index) override;
+    // Accessibility: a row is a TreeItem with level depth + 1, expandable when it has children
+    // (read from the model, as a bind does, when not known yet) and expanded; while enabled(),
+    // Expand on a collapsed parent and Collapse on an expanded one, which run expand(key) and
+    // collapse(key) as a press on the branch arrow does.
+    void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;
+    bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) override;
     // Parents and child indices (ItemView's drag and drop): the line is indented to the depth
     // of the place.
     std::optional<DropPlace> dropPlaceAt(Vec2 point) const override;
@@ -257,6 +263,9 @@ private:
     void spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget);
     void refreshBranch(std::size_t row);
     ViewItem::Branch branchOf(const Row& r) const;
+    // Whether row `index` has children: its cached kids, else the model's hasChildren (user
+    // code), not cached.
+    bool rowHasChildren(std::size_t index) const;
     void rebuild(bool keepExpansion);
     void changed() { ++epoch_; }
     float effectiveIndent() const { return indent_ > kBranchSize ? indent_ : kBranchSize; }

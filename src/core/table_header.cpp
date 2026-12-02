@@ -7,6 +7,7 @@
 #include "hold_hook.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
@@ -69,6 +70,46 @@ Rect TableHeader::sectionRect(std::size_t displayIndex) const {
     const Rect b = bounds();
     // The body's placement (its overscroll bounce included), so the header follows the rows.
     return {b.x + t.xs_[v] - t.body_->placementOffset().x, b.y, t.ws_[v], b.h};
+}
+
+int TableHeader::accessibilityPartCount() const {
+    return static_cast<int>(std::min<std::size_t>(table_->visible_.size(), 1u << 30));
+}
+
+void TableHeader::describeAccessibilityPart(int index, AccessInfo& out) const {
+    const TableView& t = *table_;
+    const auto v = static_cast<std::size_t>(index);
+    if (v >= t.visible_.size()) return;
+    const std::size_t column = t.visible_[v];
+    const TableColumn& c = t.columns_[column];
+    out.role = AccessRole::ColumnHeader;
+    out.name = c.title;
+    out.columnIndex = index;
+    out.states.disabled = !enabled();
+    if (t.sortColumn() == column) {
+        if (t.sortOrder() == SortOrder::Ascending) out.value = "ascending";
+        else if (t.sortOrder() == SortOrder::Descending) out.value = "descending";
+    }
+    if (enabled() && t.sortingEnabled() && c.sortable) out.actions.add(AccessAction::Activate);
+}
+
+Rect TableHeader::accessibilityPartRect(int index) const {
+    const TableView& t = *table_;
+    const auto v = static_cast<std::size_t>(index);
+    if (v >= t.visible_.size()) return {};
+    // sectionRect is in the frame of bounds(); clipped to the header, as the section is drawn.
+    const Rect clipped = sectionRect(t.visible_[v]).intersect(bounds());
+    return clipped.empty() ? Rect{} : clipped;
+}
+
+bool TableHeader::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& /*args*/) {
+    TableView& t = *table_;
+    const auto v = static_cast<std::size_t>(index);
+    if (action != AccessAction::Activate || !enabled() || v >= t.visible_.size()) return false;
+    const std::size_t column = t.visible_[v];
+    if (!t.sortingEnabled() || !t.columns_[column].sortable) return false;
+    t.clickSort(column);  // a click's sort
+    return true;
 }
 
 std::size_t TableHeader::sectionAt(Vec2 p) const {

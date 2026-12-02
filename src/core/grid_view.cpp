@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "skin_paint.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -118,6 +119,11 @@ std::string GridView::itemText(std::size_t index) {
 }
 
 std::span<const std::string_view> GridView::styleParts() const { return kParts; }
+
+void GridView::describeAccessibility(AccessInfo& out) const {
+    ItemView::describeAccessibility(out);
+    out.columnCount = static_cast<int>(std::min<std::size_t>(cols_, 1u << 30));
+}
 
 // ---- Geometry (no user code) ----
 

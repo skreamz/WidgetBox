@@ -940,12 +940,20 @@ protected:
     // The index contract: the part virtuals are only ever called with
     // 0 <= index < accessibilityPartLimit(), checked when the call is made (an id the platform
     // kept after the parts shrank is rejected, and an action on a part gone since it was
-    // requested is a no-op). The parts in the tree are the first accessibilityPartCount() (at
-    // most the limit); AccessTree::node describes any other index below the limit on demand.
-    // The default limit is the count; a virtualised view returns its realised rows as the count
-    // and its full row count as the limit, so off-screen rows can be described on demand.
+    // requested is a no-op). The parts in the tree are the accessibilityPartCount() parts from
+    // accessibilityFirstPart() on, [first, first + count), clipped to [0, limit);
+    // AccessTree::node describes any other index below the limit on demand. The defaults: the
+    // first part is 0 and the limit is the count. A virtualised view identifies its parts by
+    // absolute row index, so a row keeps its node id while the view scrolls: the limit is its
+    // full row count, and the first part and the count are its realised rows.
+    // accessibilityPartParent nests parts: the index of the part that holds part `index` (a
+    // table row holding its cells), or -1 (the default) for the widget itself. It must be below
+    // `index`; a parent part that is not built (outside [first, first + count), or not below
+    // `index`) puts the part under the widget in the tree.
     virtual int accessibilityPartCount() const { return 0; }
     virtual int accessibilityPartLimit() const { return accessibilityPartCount(); }
+    virtual int accessibilityFirstPart() const { return 0; }
+    virtual int accessibilityPartParent(int /*index*/) const { return -1; }
     virtual void describeAccessibilityPart(int /*index*/, AccessInfo& /*out*/) const {}
     virtual Rect accessibilityPartRect(int /*index*/) const { return {}; }
     virtual bool performAccessibilityPartAction(int /*index*/, AccessAction /*action*/,

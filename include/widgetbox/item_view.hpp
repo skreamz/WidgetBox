@@ -564,6 +564,39 @@ protected:
     // ScrollArea's scrollbars, then the drop indicator.
     void paintOverChildren(Painter& p) override;
 
+    // Accessibility (accessibility.hpp). The view: ScrollArea's description (its role() mapped:
+    // List, Tree, Grid, Table; ScrollForward and ScrollBackward while it can page that way) plus
+    // rowCount = count(). Its rows are accessibility parts identified by absolute row index, so a
+    // row keeps its node id while the view scrolls, and the bound ViewItems are not nodes
+    // (accessibilityHidesChildren). With accessibilityCells() == c, every row takes c + 1 parts:
+    // part r * (c + 1) is row r, part r * (c + 1) + 1 + k its cell k (whose parent part is the
+    // row); without cells, part r is row r. The limit is every row's parts; the parts in the tree
+    // are the realised rows' (the bound range of the last layout, overscan included). Any other
+    // row is described on demand from the model (itemText), never by binding a widget. A part's
+    // rect is the row's (the cell's) clipped to the view's bounds: empty out of view.
+    void describeAccessibility(AccessInfo& out) const override;
+    int accessibilityPartCount() const override;
+    int accessibilityPartLimit() const override;
+    int accessibilityFirstPart() const override;
+    int accessibilityPartParent(int index) const override;
+    void describeAccessibilityPart(int index, AccessInfo& out) const override;
+    Rect accessibilityPartRect(int index) const override;
+    bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
+    bool accessibilityHidesChildren() const override { return true; }
+    // The cells per row (a table's visible columns). Default 0: rows have no cell parts.
+    virtual std::size_t accessibilityCells() const { return 0; }
+    // Row `index` (< count()). Default: ListItem, named by itemText (user code: the model),
+    // rowIndex, selectable (unless NoSelection), selected = isSelected, focused = the current
+    // row; while enabled() the actions Activate (emits activated for the row, as Enter does for
+    // the current one), Focus (setCurrent) and, while the row is not wholly in view,
+    // ScrollForward (scrollToIndex). An override calls the base first.
+    virtual void describeAccessibilityRow(std::size_t index, AccessInfo& out) const;
+    virtual bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args);
+    // Cell `cell` (< accessibilityCells()) of row `index`, and its rect in window layout units
+    // at the current offset (unclipped). Defaults: nothing, and the row's rect.
+    virtual void describeAccessibilityCell(std::size_t /*index*/, std::size_t /*cell*/, AccessInfo& /*out*/) const {}
+    virtual Rect accessibilityCellRect(std::size_t index, std::size_t /*cell*/) const { return itemRect(index); }
+
 private:
     friend class ViewItem;
     friend class detail::GestureArena;  // rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
@@ -587,6 +620,10 @@ private:
     Rect contentBoxNow() const;
     // The rows to materialise: visibleRange plus the overscan, clamped to count().
     std::pair<std::size_t, std::size_t> wantedRange(Rect contentBox) const;
+    // The rows bound by the last layout (range_), clamped to count().
+    std::pair<std::size_t, std::size_t> realisedRows() const;
+    // The accessibility parts per row: 1 + accessibilityCells().
+    std::size_t partsPerRow() const { return 1 + accessibilityCells(); }
     // Where items out of range wait: 1 unit above the viewport.
     Rect outsideRect() const;
     // Binds the missing rows, parks the rest, trims the pool, places the items.

@@ -204,7 +204,10 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
     WindowTree& wt = k.wt;
     const std::uint32_t me = newSlot(wt);
     x.describeAccessibilityInto(wt.slots[me].node.info);
-    const int parts = std::clamp(x.accessibilityPartCount(), 0, std::max(0, x.accessibilityPartLimit()));
+    // The built parts: [firstPart, firstPart + parts), clipped to [0, limit).
+    const int limit = std::max(0, x.accessibilityPartLimit());
+    const int firstPart = std::clamp(x.accessibilityFirstPart(), 0, limit);
+    const int parts = std::clamp(x.accessibilityPartCount(), 0, limit - firstPart);
     const bool hidesChildren = x.accessibilityHidesChildren();
     {
         const AccessInfo& info = wt.slots[me].node.info;
@@ -226,19 +229,25 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         s.widget = &x;
     }
     wt.slots[parent].node.children.push_back(id);
-    for (int i = 0; i < parts; ++i) {
+    // The parts' slots follow the widget's in order, so part i's slot is firstSlot + (i - first).
+    const std::uint32_t firstSlot = me + 1;
+    for (int i = firstPart; i < firstPart + parts; ++i) {
         const std::uint32_t p = newSlot(wt);
+        // A nested part (a row's cell) goes under its parent part when that one was built.
+        const int holder = x.accessibilityPartParent(i);
+        const bool nested = holder >= firstPart && holder < i;
+        const std::uint32_t holderSlot = nested ? firstSlot + static_cast<std::uint32_t>(holder - firstPart) : me;
         Slot& s = wt.slots[p];
         resetInfo(s.node.info);
         x.describeAccessibilityPart(i, s.node.info);
         s.node.id = {x.serial(), static_cast<std::uint32_t>(i + 1)};
-        s.node.parent = id;
+        s.node.parent = wt.slots[holderSlot].node.id;
         s.node.window = k.win.id();
         s.node.rect = x.mapRectToWindow(x.accessibilityPartRect(i));
         s.node.children.clear();
         s.widget = &x;
         const AccessNodeId partId = s.node.id;
-        wt.slots[me].node.children.push_back(partId);
+        wt.slots[holderSlot].node.children.push_back(partId);
     }
     if (!hidesChildren) addChildren(k, x, me, inRegion);
 }
@@ -415,7 +424,9 @@ const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id
     w.describeAccessibilityPart(i, n.info);
     ++t.onDemandCount_;
     n.id = id;
-    n.parent = owner->node.id;
+    const int holder = w.accessibilityPartParent(i);
+    n.parent = holder >= 0 && holder < i ? AccessNodeId{id.widget, static_cast<std::uint32_t>(holder + 1)}
+                                         : owner->node.id;
     n.window = owner->node.window;
     n.rect = w.mapRectToWindow(w.accessibilityPartRect(i));
     n.children.clear();

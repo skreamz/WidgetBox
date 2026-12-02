@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -202,6 +203,37 @@ std::string TableBody::itemText(std::size_t index) {
     const std::size_t column = table_->columns_[table_->visible_.front()].modelColumn;
     const ItemKey key = keyAt(index);
     return key < m->rowCount() ? m->text(static_cast<std::size_t>(key), column) : std::string();
+}
+
+void TableBody::describeAccessibility(AccessInfo& out) const {
+    ItemView::describeAccessibility(out);
+    out.columnCount = static_cast<int>(std::min<std::size_t>(table_->visible_.size(), 1u << 30));
+}
+
+std::size_t TableBody::accessibilityCells() const { return table_->visible_.size(); }
+
+void TableBody::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
+    ItemView::describeAccessibilityRow(index, out);
+    out.role = AccessRole::Row;
+}
+
+void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, AccessInfo& out) const {
+    const TableView& t = *table_;
+    out.role = AccessRole::Cell;
+    out.rowIndex = static_cast<int>(std::min<std::size_t>(index, 1u << 30));
+    out.columnIndex = static_cast<int>(std::min<std::size_t>(cell, 1u << 30));
+    const std::shared_ptr<ListModel> m = model_;
+    if (!m || cell >= t.visible_.size() || index >= count()) return;
+    const std::size_t column = t.columns_[t.visible_[cell]].modelColumn;
+    const ItemKey key = keyAt(index);
+    if (key < m->rowCount()) out.name = m->text(static_cast<std::size_t>(key), column);
+}
+
+Rect TableBody::accessibilityCellRect(std::size_t index, std::size_t cell) const {
+    const TableView& t = *table_;
+    if (cell >= t.xs_.size() || cell >= t.ws_.size()) return {};
+    const Rect r = itemRect(index);
+    return {r.x + t.xs_[cell], r.y, t.ws_[cell], r.h};
 }
 
 Size TableBody::contentExtent(Size viewport) const {
