@@ -471,6 +471,12 @@ struct TextEdit::Impl {
     bool rowsPending = false; // placeContent met a line whose rows are not the map's
     bool measureStale = false;  // measure() depends on rows that changed in an arrange
     TextEditStats stats;
+    // Accessibility (TextEdit::describeAccessibility, const: reached through impl_): the document's
+    // text as of the document `accessDoc` (its id; 0: none yet) at `accessRevision`, copied again
+    // only when either differs, and how many times it was copied (TestAccess).
+    std::string accessValue;
+    std::uint64_t accessDoc = 0, accessRevision = 0;
+    std::size_t accessCopies = 0;
     // What the layouts were made with; a difference drops them all.
     const FontProvider* keyProvider = nullptr;
     std::uint64_t keyFonts = 0;
@@ -597,6 +603,8 @@ struct TextEdit::Impl {
     template <class F>
     void moveCarets(F&& to, bool extend, bool keepSticky = false, bool revealAfter = true);
     void vertical(long long rowsBy, bool extend);
+    // PageDown (dir 1) or PageUp (-1): vertical by the text box's whole rows less one (at least 1).
+    void pageCarets(int dir, bool extend);
     // The code point starting at byte b (a code-point boundary) of `line`, through `window`.
     char32_t codePointAt(std::size_t line, std::size_t b);
     // One caret stop left or right of p, crossing line ends.

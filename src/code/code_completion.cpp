@@ -2,6 +2,7 @@
 // staleness), merging the services' answers, scoring and filtering them, the list in its popup
 // (keys, presses, the detail line) and the accept at every caret.
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -15,6 +16,7 @@
 
 #include "code_detail.hpp"
 #include "lex_scan.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
@@ -79,10 +81,56 @@ int scoreCompletion(std::string_view candidate, std::string_view typed) {
 namespace {
 
 // A ListView that never takes the focus, so typing goes on in the TextEdit.
+//
+// Accessibility: a List (rowCount: the shown items) whose rows in view are its parts (part i is
+// the row first + i, first being the top row in view): ListItem, named by the item's label,
+// selectable, selected while current (the highlighted item), rowIndex the row. The bound row
+// widgets are left out (the parts stand for them). Layer 4e's Task 6 gives every ItemView the
+// same parts; then only the List role and the selected-is-current rule are this class's own.
 class CompletionList final : public ListView {
 public:
     bool focusable() const override { return false; }
     bool focusOnPress() const override { return false; }
+
+protected:
+    void describeAccessibility(AccessInfo& out) const override {
+        ListView::describeAccessibility(out);
+        out.role = AccessRole::List;
+        out.rowCount = static_cast<int>(count());
+    }
+    int accessibilityPartCount() const override {
+        const auto [first, end] = rowsInView();
+        return static_cast<int>(end - first);
+    }
+    void describeAccessibilityPart(int index, AccessInfo& out) const override {
+        const std::size_t row = rowsInView().first + static_cast<std::size_t>(index);
+        out.role = AccessRole::ListItem;
+        if (const ListModel* m = model()) out.name = m->text(row, 0);
+        out.rowIndex = static_cast<int>(row);
+        out.states.selectable = true;
+        out.states.selected = currentIndex() == row;
+    }
+    Rect accessibilityPartRect(int index) const override {
+        return itemRect(rowsInView().first + static_cast<std::size_t>(index));
+    }
+    bool accessibilityHidesChildren() const override { return true; }
+
+private:
+    // The rows [first, end) the view shows, as of the last layout (the popup is not transformed:
+    // itemRect's window units are the frame of bounds()).
+    std::pair<std::size_t, std::size_t> rowsInView() const {
+        const std::size_t n = count();
+        const float rh = rowHeight();
+        if (n == 0 || !(rh > 0)) return {0, 0};
+        const Rect b = bounds();
+        const float top = itemRect(0).y;  // row 0's top at the current offset
+        const auto rowAt = [&](float y, bool up) {
+            const float r = std::max(0.f, (y - top) / rh);
+            return std::min(n, static_cast<std::size_t>(up ? std::ceil(r) : std::floor(r)));
+        };
+        const std::size_t first = rowAt(b.y, false);
+        return {first, std::max(first, rowAt(b.y + b.h, true))};
+    }
 };
 
 constexpr float kListWidth = 240;

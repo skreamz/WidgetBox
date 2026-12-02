@@ -981,9 +981,31 @@ protected:
     bool translatesOnScroll() const override { return false; }
     void userScrolled() override;
     void offsetRequested() override;
+    // Accessibility: role TextArea, states multiline and readOnly, the name label() (Widget's
+    // default), the value the whole document, and the primary selection's anchor
+    // (selectionStart) and caret (selectionEnd) as UTF-8 byte offsets into it. Actions while
+    // enabled: SetText (not in read-only mode) replaces the document as one undo step, the way
+    // Primary+A then a paste does (edited once); SetSelection sets one selection from the offsets
+    // (clamped, rounded down to a code point) and reveals its caret (selectionChanged once, as
+    // input); ScrollForward and ScrollBackward move the carets a page down or up as PageDown and
+    // PageUp do (selectionChanged once; the primary caret is revealed), offered while a page that
+    // way would move the view (ScrollArea's rule) or, in a document taller than the view, the
+    // primary caret (not at the document's end, or start). Focus is Widget's.
+    // Cost: the value is the document's text, copied out of the piece table (O(bytes)) only when
+    // the document (its id) or its revision changed since the last description; otherwise the
+    // description compares two integers and assigns the kept copy into `out` (a copy of its
+    // bytes into the reused AccessInfo's capacity, no allocation once it is large enough). The
+    // kept copy costs the document's size in memory once a screen reader has described the
+    // editor. Nothing of this runs without an active reader.
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
     friend class TextFindBar;
+    friend struct TestAccess;
+    // How many times describeAccessibility copied the document's text (tests only, through
+    // TestAccess::accessValueCopies).
+    std::size_t accessValueCopies() const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
