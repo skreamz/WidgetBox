@@ -50,7 +50,9 @@ public:
     // poll() through Context::requestAccessibilityAction in the order posted.
     void postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args);
     // Android: the AccessOut whose snapshots the JNI natives read (android.cpp reaches it from
-    // its Block's Shared, on any thread). Set by the Platform's constructor; null elsewhere.
+    // its Block's Shared, on any thread). Set by the Platform's constructor (makeAndroidAccessOut)
+    // and cleared by its destructor, so a native called after the Platform went reads nothing;
+    // null elsewhere.
     void setAndroidAccess(std::shared_ptr<AndroidAccessOut> out);
     std::shared_ptr<AndroidAccessOut> androidAccess();
 
@@ -131,6 +133,8 @@ private:
 // the receiver of what poll() sends (null restores them).
 struct PlatformAccess {
     static Shared& shared(Platform& p) { return *p.shared_; }
+    // The Shared itself, which outlives the Platform while anything holds it (an OS callback).
+    static std::shared_ptr<Shared> sharedPtr(Platform& p) { return p.shared_; }
     static void setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink);
     // Adds a source as the Platform's constructor does (an accessibility source with a fake
     // AccessOut on Linux). Host thread, before the first attach.

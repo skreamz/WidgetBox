@@ -263,6 +263,35 @@ TEST_CASE("UTF-16 offsets of UTF-8 byte offsets, and back") {
     CHECK(nd::utf16Offset(s, 10) > nd::utf16Offset(s, 1));
 }
 
+TEST_CASE("UTF-16 text of UTF-8, and back") {
+    // "a" U+00E9 U+20AC U+1F600 "b".
+    const std::string s = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80" "b";
+    CHECK(nd::utf16Of(s) == u"a\u00E9\u20AC\U0001F600b");
+    CHECK(nd::utf8Of(nd::utf16Of(s)) == s);
+    CHECK(nd::utf16Of("").empty());
+    CHECK(nd::utf8Of(u"").empty());
+    // An embedded NUL stays one unit (NewString, unlike Modified UTF-8, needs no special form).
+    CHECK(nd::utf16Of(std::string_view("x\0y", 3)) == std::u16string(u"x\0y", 3));
+    // Invalid bytes are one U+FFFD each: a stray continuation byte, a truncated sequence, an
+    // overlong form, a surrogate, a code point past U+10FFFF and a byte that never starts one.
+    const std::string bad[] = {"x\x80y", "\xE2\x82", "\xC0\xAF", "\xE0\x80\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80",
+                               "\xFF", "ok\xF0\x9F\x98"};
+    for (const std::string& b : bad) {
+        CAPTURE(b);
+        const std::u16string u = nd::utf16Of(b);
+        CHECK(u.size() == static_cast<std::size_t>(nd::utf16Offset(b, static_cast<int>(b.size()))));
+        CHECK(u.find(u'\uFFFD') != std::u16string::npos);
+    }
+    CHECK(nd::utf16Of("x\x80y") == u"x\uFFFDy");
+    CHECK(nd::utf16Of("\xE2\x82") == u"\uFFFD\uFFFD");
+    for (const std::string& ok : {s, std::string("plain"), std::string()})
+        CHECK(nd::utf16Of(ok).size() == static_cast<std::size_t>(nd::utf16Offset(ok, static_cast<int>(ok.size()))));
+    // A lone surrogate from Java becomes U+FFFD; a pair becomes its code point.
+    CHECK(nd::utf8Of(std::u16string(1, char16_t{0xD83D})) == "\xEF\xBF\xBD");
+    CHECK(nd::utf8Of(std::u16string{char16_t{0xDE00}, u'a'}) == "\xEF\xBF\xBD" "a");
+    CHECK(nd::utf8Of(std::u16string{char16_t{0xD83D}, char16_t{0xDE00}}) == "\xF0\x9F\x98\x80");
+}
+
 TEST_CASE("a non-finite range becomes float-safe") {
     constexpr double inf = std::numeric_limits<double>::infinity();
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();

@@ -10,8 +10,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,6 +82,22 @@ struct AndroidAccessEvent {
     AccessLive live = AccessLive::Off;
 };
 
+// An action a screen reader asked of a snapshot node, ready for Shared::postAccessAction.
+struct AccessRequest {
+    AccessNodeId node;
+    AccessAction action = AccessAction::Activate;
+    AccessArgs args;
+};
+
+// The request of an AccessibilityNodeProvider.performAction (Android's UI thread) for the node
+// with virtual id `virtualId` in `snap`: nullopt when the snapshot has no such node, the ACTION_*
+// value `action` has no AccessAction, or the node does not list the one it resolves to against its
+// own actions (fromAndroidAction(action, has): SCROLL_FORWARD is Increment on a slider). The
+// arguments: SET_TEXT's `text`; SET_SELECTION's start `arg0` and end `arg1`, UTF-16 offsets into
+// the snapshot's value, converted to UTF-8 bytes (utf8Offset; a negative one stays -1).
+std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, int virtualId, int action, int arg0,
+                                                  int arg1, std::string_view text);
+
 // The Android AccessOut: at each flush it rebuilds the snapshot of every window with a root (when
 // the flush has an event other than an Announcement), publishes them, drops those of windows that
 // lost their root, then queues the events with their virtual ids and calls the notify hook.
@@ -90,6 +108,9 @@ struct AndroidAccessEvent {
 // without a reader.
 class AndroidAccessOut final : public AccessOut {
 public:
+    // `notify`: the hook setNotify sets (android.cpp's makeAndroidAccessOut passes the one that
+    // hands the events to Java, so it is in place before the first flush).
+    explicit AndroidAccessOut(std::function<void()> notify = {}) : notify_(std::move(notify)) {}
     void accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) override;
     void detach(WindowId window) override;
 

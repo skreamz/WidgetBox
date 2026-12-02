@@ -175,16 +175,17 @@ void AccessIdMap::endPass() {
 
 namespace {
 
-// The length of the valid UTF-8 sequence at s[i] and its UTF-16 units; {1, 1} for a byte that
-// does not start one.
+// The length of the valid UTF-8 sequence at s[i], its UTF-16 units and its code point; {1, 1,
+// U+FFFD} for a byte that does not start one.
 struct CodePoint {
     std::size_t bytes;
     int units;
+    char32_t value = 0xFFFD;
 };
 CodePoint codePointAt(std::string_view s, std::size_t i) {
     const auto b0 = static_cast<unsigned char>(s[i]);
     std::size_t len = 0;
-    if (b0 < 0x80) return {1, 1};
+    if (b0 < 0x80) return {1, 1, b0};
     if (b0 >= 0xC2 && b0 <= 0xDF) len = 2;
     else if (b0 >= 0xE0 && b0 <= 0xEF) len = 3;
     else if (b0 >= 0xF0 && b0 <= 0xF4) len = 4;
@@ -198,7 +199,9 @@ CodePoint codePointAt(std::string_view s, std::size_t i) {
     if (b0 == 0xED && b1 >= 0xA0) return {1, 1};
     if (b0 == 0xF0 && b1 < 0x90) return {1, 1};
     if (b0 == 0xF4 && b1 >= 0x90) return {1, 1};
-    return {len, len == 4 ? 2 : 1};
+    char32_t v = b0 & (len == 2 ? 0x1Fu : len == 3 ? 0x0Fu : 0x07u);
+    for (std::size_t k = 1; k < len; ++k) v = (v << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
+    return {len, len == 4 ? 2 : 1, v};
 }
 
 }  // namespace
@@ -228,6 +231,53 @@ int utf8Offset(std::string_view utf8, int utf16Offset) {
         i += cp.bytes;
     }
     return static_cast<int>(i);
+}
+
+std::u16string utf16Of(std::string_view utf8) {
+    std::u16string out;
+    out.reserve(utf8.size());
+    for (std::size_t i = 0; i < utf8.size();) {
+        const CodePoint cp = codePointAt(utf8, i);
+        if (cp.value >= 0x10000) {
+            const char32_t v = cp.value - 0x10000;
+            out.push_back(static_cast<char16_t>(0xD800u + (v >> 10)));
+            out.push_back(static_cast<char16_t>(0xDC00u + (v & 0x3FFu)));
+        } else {
+            out.push_back(static_cast<char16_t>(cp.value));
+        }
+        i += cp.bytes;
+    }
+    return out;
+}
+
+std::string utf8Of(std::u16string_view utf16) {
+    std::string out;
+    out.reserve(utf16.size());
+    for (std::size_t i = 0; i < utf16.size(); ++i) {
+        char32_t v = utf16[i];
+        if (v >= 0xD800 && v <= 0xDBFF && i + 1 < utf16.size() && utf16[i + 1] >= 0xDC00 && utf16[i + 1] <= 0xDFFF) {
+            v = 0x10000u + ((v - 0xD800u) << 10) + (static_cast<char32_t>(utf16[i + 1]) - 0xDC00u);
+            ++i;
+        } else if (v >= 0xD800 && v <= 0xDFFF) {
+            v = 0xFFFD;  // a lone surrogate
+        }
+        if (v < 0x80) {
+            out.push_back(static_cast<char>(v));
+        } else if (v < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (v >> 6)));
+            out.push_back(static_cast<char>(0x80 | (v & 0x3F)));
+        } else if (v < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (v >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((v >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (v & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (v >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((v >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((v >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (v & 0x3F)));
+        }
+    }
+    return out;
 }
 
 AccessRange floatSafeRange(AccessRange r) {

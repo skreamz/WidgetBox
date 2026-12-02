@@ -278,6 +278,8 @@ Platform::Platform(Context& ctx)
 }
 
 Platform::~Platform() {
+  // Android's JNI natives find no snapshot from here on (they hold shared_, not the Platform).
+  shared_->setAndroidAccess(nullptr);
   // The sources remove their OS registrations; a callback in flight still holds shared_.
   impl_->sources.clear();
 }

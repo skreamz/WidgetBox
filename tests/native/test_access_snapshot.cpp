@@ -5,11 +5,13 @@
 #include <atomic>
 #include <cfloat>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -403,4 +405,127 @@ TEST_CASE("snapshots are published and read across threads") {
     reader.join();
     CHECK(bad.load() == 0);
     CHECK(nodeOf(*r.snap(), idOf(label)).info.value == "300");
+}
+
+namespace {
+
+// A snapshot built by hand (pure): a window root (1) with a slider (2), a scroll area (3), a field
+// (4) and a label (5).
+nd::AccessSnapshot handSnapshot() {
+    nd::AccessSnapshot s;
+    auto add = [&s](int id, int parent, AccessRole role, std::initializer_list<AccessAction> actions) -> auto& {
+        auto& n = s.nodes.emplace_back();
+        n.id = id;
+        n.parent = parent;
+        n.node = {static_cast<std::uint64_t>(100 + id), 0};
+        n.info.role = role;
+        for (AccessAction a : actions) n.info.actions.add(a);
+        return n;
+    };
+    add(1, nd::kAndroidHostViewId, AccessRole::Window, {}).children = {2, 3, 4, 5};
+    add(2, 1, AccessRole::Slider, {AccessAction::Increment, AccessAction::Decrement});
+    add(3, 1, AccessRole::ScrollArea, {AccessAction::ScrollForward, AccessAction::ScrollBackward});
+    // "a" U+00E9 U+1F600 "b": byte offsets 0 1 3 7 8; UTF-16 0 1 2 4 5.
+    add(4, 1, AccessRole::TextField, {AccessAction::SetText, AccessAction::SetSelection, AccessAction::Activate})
+        .info.value = "a\xC3\xA9\xF0\x9F\x98\x80" "b";
+    add(5, 1, AccessRole::Text, {});
+    for (std::size_t i = 0; i < s.nodes.size(); ++i) s.index.emplace_back(s.nodes[i].id, static_cast<std::uint32_t>(i));
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("an Android action resolves against the node's own actions") {
+    namespace aa = nd::android_action;
+    const nd::AccessSnapshot s = handSnapshot();
+    const auto request = [&s](int id, std::uint32_t action, int a0 = -1, int a1 = -1, std::string_view text = {}) {
+        return nd::androidActionRequest(s, id, static_cast<int>(action), a0, a1, text);
+    };
+    // Unknown ids: none in the snapshot, the host, 0.
+    CHECK_FALSE(request(99, aa::kClick));
+    CHECK_FALSE(request(nd::kAndroidHostViewId, aa::kClick));
+    CHECK_FALSE(request(0, aa::kClick));
+    // An action the node does not list, and one with no AccessAction.
+    CHECK_FALSE(request(2, aa::kClick));
+    CHECK_FALSE(request(5, aa::kScrollForward));
+    CHECK_FALSE(request(5, aa::kScrollBackward));
+    CHECK_FALSE(request(4, aa::kAccessibilityFocus));
+    CHECK_FALSE(request(4, 0x4000));  // ACTION_COPY
+
+    // A scroll is an increment on a slider and a scroll on a scroll area.
+    auto r = request(2, aa::kScrollForward);
+    REQUIRE(r);
+    CHECK(r->node == AccessNodeId{102, 0});
+    CHECK(r->action == AccessAction::Increment);
+    r = request(2, aa::kScrollBackward);
+    REQUIRE(r);
+    CHECK(r->action == AccessAction::Decrement);
+    r = request(3, aa::kScrollForward);
+    REQUIRE(r);
+    CHECK(r->action == AccessAction::ScrollForward);
+    CHECK(r->node == AccessNodeId{103, 0});
+    r = request(3, aa::kScrollBackward);
+    REQUIRE(r);
+    CHECK(r->action == AccessAction::ScrollBackward);
+
+    // SetText carries the text; a click carries nothing.
+    r = request(4, aa::kSetText, 7, 8, "na\xC3\xAFve");
+    REQUIRE(r);
+    CHECK(r->action == AccessAction::SetText);
+    CHECK(r->args.text == "na\xC3\xAFve");
+    r = request(4, aa::kClick, 1, 2, "ignored");
+    REQUIRE(r);
+    CHECK(r->action == AccessAction::Activate);
+    CHECK(r->args.text.empty());
+
+    // SetSelection: UTF-16 offsets into the snapshot's value become UTF-8 bytes; the anchor may
+    // follow the caret; inside the surrogate pair is the code point's start; negative stays -1.
+    r = request(4, aa::kSetSelection, 4, 1);
+    REQUIRE(r);
+    CHECK(r->action == AccessAction::SetSelection);
+    CHECK(r->args.selectionStart == 7);
+    CHECK(r->args.selectionEnd == 1);
+    r = request(4, aa::kSetSelection, 2, 5);
+    REQUIRE(r);
+    CHECK(r->args.selectionStart == 3);
+    CHECK(r->args.selectionEnd == 8);
+    r = request(4, aa::kSetSelection, 3, 99);
+    REQUIRE(r);
+    CHECK(r->args.selectionStart == 3);
+    CHECK(r->args.selectionEnd == 8);
+    r = request(4, aa::kSetSelection, -1, -1);
+    REQUIRE(r);
+    CHECK(r->args.selectionStart == -1);
+    CHECK(r->args.selectionEnd == -1);
+}
+
+TEST_CASE("the Android out takes its notify hook at construction") {
+    int notified = 0;
+    auto out = std::make_shared<nd::AndroidAccessOut>([&notified] { ++notified; });
+    Context ctx;
+    Window& win = ctx.createWindow({.title = "Other", .size{100, 100}});
+    win.root().add<Canvas>().add<Button>("OK");
+    Platform p(ctx);
+    nd::PlatformAccess::addSource(p, nd::makeAccessSource(ctx, out));
+    ctx.setAccessibilityBridge(p.accessibility());
+    nd::PlatformAccess::shared(p).postScreenReader(true);
+    p.poll();
+    ctx.update(0);
+    CHECK(notified == 1);
+    CHECK_FALSE(out->takeEvents().empty());
+    ctx.setAccessibilityBridge(nullptr);
+}
+
+TEST_CASE("a destroyed Platform leaves the JNI side no Android out") {
+    Context ctx;
+    std::shared_ptr<nd::Shared> shared;
+    {
+        Platform p(ctx);
+        shared = nd::PlatformAccess::sharedPtr(p);
+        // Linux makes none; register one as the Android Platform's constructor does.
+        shared->setAndroidAccess(std::make_shared<nd::AndroidAccessOut>());
+        CHECK(shared->androidAccess() != nullptr);
+    }
+    // A JNI native holding the Shared after the Platform went reads nothing.
+    CHECK(shared->androidAccess() == nullptr);
 }

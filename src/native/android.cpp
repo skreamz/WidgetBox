@@ -39,6 +39,8 @@
 
 #include <widgetbox/context.hpp>
 
+#include "access_snapshot.hpp"
+#include "access_source.hpp"
 #include "native_detail.hpp"
 
 namespace wb::native::detail {
@@ -375,6 +377,19 @@ private:
 
 std::unique_ptr<Source> makeSettingsSource(std::shared_ptr<Shared> shared) {
   return std::make_unique<AndroidSource>(std::move(shared));
+}
+
+std::shared_ptr<AccessOut> makeAndroidAccessOut(std::shared_ptr<Shared> shared) {
+  // The hook finds the out through the Shared it is registered with (weakly: the Shared holds the
+  // out, which holds the hook). Host thread, no lock held.
+  std::weak_ptr<Shared> weak = shared;
+  auto out = std::make_shared<AndroidAccessOut>([weak] {
+    const std::shared_ptr<Shared> s = weak.lock();
+    const std::shared_ptr<AndroidAccessOut> o = s ? s->androidAccess() : nullptr;
+    if (o) (void)o->takeEvents();
+  });
+  shared->setAndroidAccess(out);
+  return out;
 }
 
 }  // namespace wb::native::detail

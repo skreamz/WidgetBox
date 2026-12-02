@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include <widgetbox/accessibility.hpp>
@@ -121,6 +122,14 @@ int utf16Offset(std::string_view utf8, int byteOffset);
 // iOS). Negative gives -1; past the end the end; inside a surrogate pair the pair's code point's
 // first byte.
 int utf8Offset(std::string_view utf8, int utf16Offset);
+// The UTF-16 text of `utf8` (a Java String through JNI NewString, never NewStringUTF, which takes
+// Modified UTF-8 and aborts under CheckJNI on anything else). A byte that does not start a valid
+// sequence becomes one U+FFFD, exactly as the offsets above count it, so
+// utf16Of(s).size() == utf16Offset(s, s.size()).
+std::u16string utf16Of(std::string_view utf8);
+// The UTF-8 text of `utf16` (a Java String's chars, from JNI GetStringChars): a lone surrogate
+// becomes U+FFFD.
+std::string utf8Of(std::u16string_view utf16);
 
 // The range with every value finite and within float (Android's RangeInfo takes floats, iOS's
 // values are formatted from it): a min that is NaN or below -FLT_MAX becomes -FLT_MAX (so -inf

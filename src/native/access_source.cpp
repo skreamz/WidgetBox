@@ -55,9 +55,7 @@ std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<AccessOut
 
 std::unique_ptr<Source> makeAccessSource([[maybe_unused]] Context& ctx, [[maybe_unused]] std::shared_ptr<Shared> shared) {
 #if defined(__ANDROID__)
-    auto out = std::make_shared<AndroidAccessOut>();
-    shared->setAndroidAccess(out);
-    return makeAccessSource(ctx, std::shared_ptr<AccessOut>(std::move(out)));
+    return makeAccessSource(ctx, makeAndroidAccessOut(std::move(shared)));
 #elif defined(WB_NATIVE_IOS_ACCESS)
     return makeAccessSource(ctx, makeIosAccessOut(std::move(shared)));
 #else

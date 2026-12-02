@@ -90,6 +90,21 @@ std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w
     return snap;
 }
 
+std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, int virtualId, int action, int arg0,
+                                                  int arg1, std::string_view text) {
+    const AccessSnapshotNode* n = snap.find(virtualId);
+    if (!n) return std::nullopt;
+    const std::optional<AccessAction> a = fromAndroidAction(action, n->info.actions);
+    if (!a || !n->info.actions.has(*a)) return std::nullopt;
+    AccessRequest r{n->node, *a, {}};
+    if (*a == AccessAction::SetText) r.args.text = std::string(text);
+    if (*a == AccessAction::SetSelection) {
+        r.args.selectionStart = utf8Offset(n->info.value, arg0);
+        r.args.selectionEnd = utf8Offset(n->info.value, arg1);
+    }
+    return r;
+}
+
 void AndroidAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) {
     bool rebuild = false;
     for (const AccessEvent& e : events) rebuild = rebuild || e.kind != AccessEvent::Kind::Announcement;
