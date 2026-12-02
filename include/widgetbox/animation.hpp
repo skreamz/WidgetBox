@@ -94,7 +94,10 @@ struct AnimationTrack {
 // An animation as data (a timeline editor may edit it), started any number of times by
 // Animator::start.
 //
-// - `repeat` counts extra iterations; -1 repeats forever (any other negative counts as 0).
+// - `repeat` counts extra iterations; -1 repeats forever (any other negative counts as 0). Idle:
+//   an endless animation is an exception to the rest rule (a still window has needsRedraw()
+//   false and Context::timeUntilNextTimer() nullopt): it asks for frames until it is stopped,
+//   paused or finished (under reducedMotion() it holds and requests no redraws).
 // - `yoyo` plays every odd iteration backwards.
 // - `stagger` > 0: started on a widget, the animation plays on each of that widget's visible
 //   children instead (the tracks of target 0), child i (counting visible children) offset by

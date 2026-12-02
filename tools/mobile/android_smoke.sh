@@ -31,6 +31,11 @@
 #           ("probe-above-keyboard=1"). Then it changes the font scale, the animator duration
 #           scale and night mode and waits for the app's "settings ..." line to follow each; the
 #           EXIT trap puts the three back (font_scale 1.0, animator_duration_scale 1, night no).
+#           With WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the
+#           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
+#           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
+#           centre: "idle-input frames-before=<n>" with the same n, then "idle-redrawn frames=<m>",
+#           m > n). Without it the script says the extended steps were skipped.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -1072,6 +1077,50 @@ background)
     die "the system Back neither finished the activity nor moved it to the background"
     ;;
 esac
+
+# --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
+if [[ ${WB_SMOKE_EXTENDED:-0} != 1 ]]; then
+    say "extended steps skipped (WB_SMOKE_EXTENDED is not 1)"
+    say PASS
+    exit 0
+fi
+
+# 10. Idle: the app again, with --wb-smoke-idle (nothing focused, no endless animation). Once its
+#     loop blocks for good it logs its frame count, "idle-rest frames=<n>". The idle period is 5 s
+#     of host time, but the bound is the count: the tap's "idle-input frames-before=<n>" must
+#     carry the same n (no frame drawn while it rested; a frame drawn without input would also
+#     log "idle-frame"), and the frame the tap causes, "idle-redrawn frames=<m>", m > n.
+#     In portrait (step 7 left it in landscape): the tap's point is the portrait display's centre.
+say "extended: idle frame count"
+adbx shell settings put system user_rotation 0
+adbx shell am force-stop "$PACKAGE"
+adbx logcat -c
+start_app 'WB_SMOKE idle mode' -n "$ACTIVITY" --es wb_args "--wb-smoke-idle"
+wait_for 'WB_SMOKE idle mode' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE idle-rest frames=[0-9]+' "$MARKER_TIMEOUT"
+wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+idle_value() { logs | tr -d '\r' | sed -n "s/.*WB_SMOKE $1=\([0-9]*\)[[:space:]]*$/\1/p" | tail -n 1; }
+rest=$(idle_value 'idle-rest frames')
+[[ $rest =~ ^[0-9]+$ ]] || die "cannot parse the idle-rest line"
+size=$(logs | tr -d '\r' | sed -n 's/.*WB_SMOKE size=\([0-9]*\)x\([0-9]*\) .*/\1 \2/p' | tail -n 1)
+read -r SW SH <<<"$size"
+[[ -n ${SH:-} ]] && ((SH > SW)) || die "the idle run is not in portrait (newest size line: '$size')"
+say "at rest after $rest frames; idle for 5 s"
+sleep 5
+if logs | grep -qE 'WB_SMOKE idle-frame frames='; then
+    logs | grep -E 'WB_SMOKE idle' >&2
+    dump_app_log
+    die "the app drew a frame while at rest with no input"
+fi
+adbx shell input tap $((W / 2)) $((H / 2))
+wait_for 'WB_SMOKE idle-input frames-before=[0-9]+' "$MARKER_TIMEOUT"
+before=$(idle_value 'idle-input frames-before')
+((before == rest)) || die "frames-before=$before after the idle period, but idle-rest frames=$rest"
+wait_for 'WB_SMOKE idle-redrawn frames=[0-9]+' "$MARKER_TIMEOUT"
+redrawn=$(idle_value 'idle-redrawn frames')
+((redrawn > rest)) || die "idle-redrawn frames=$redrawn is not above idle-rest frames=$rest"
+say "idle: rest at $rest frames, the same $before before the tap, $redrawn after it"
+adbx shell am force-stop "$PACKAGE"
 
 say PASS
 exit 0

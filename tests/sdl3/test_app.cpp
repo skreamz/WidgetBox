@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <cstdint>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -15,7 +16,9 @@
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/layout.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "app_detail.hpp"
@@ -222,6 +225,26 @@ TEST_CASE("iterate renders only on demand") {
   CHECK(app.iterate(false));
   CHECK(app.window().size().w == doctest::Approx(500));
   CHECK(app.frameCount() == 3);
+}
+
+TEST_CASE("a still App renders no frames over 200 iterations") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  // A still window: widgets, nothing focused, no animation started.
+  auto& page = app.window().root().add<wb::Column>();
+  page.add<wb::Label>("still");
+  page.add<wb::Button>("button");
+  page.add<wb::TextField>("not focused");
+  page.add<wb::ProgressBar>().setValue(0.5f);
+  // The first frames: the first one, and the one after the window shows.
+  for (int i = 0; i < 5; ++i) REQUIRE(app.iterate(false));
+  const std::uint64_t settled = app.frameCount();
+  CHECK(settled >= 1);
+  for (int i = 0; i < 200; ++i) REQUIRE(app.iterate(false));
+  CHECK(app.frameCount() == settled);
+  // What the loop checks before it blocks: nothing to draw and no wake pending.
+  CHECK_FALSE(app.context().needsRedraw());
+  CHECK_FALSE(app.context().timeUntilNextTimer().has_value());
 }
 
 TEST_CASE("post from another thread wakes a blocking iterate") {

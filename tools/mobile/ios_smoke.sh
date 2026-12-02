@@ -19,7 +19,13 @@
 #           TextEdit laid out and painted), "WB_SMOKE code-ready" (its Lua TextEdit painted with
 #           the code module's highlighting), then
 #           launches Settings (the app is suspended: "lifecycle=DidEnterBackground suspended=1"),
-#           then relaunches the app ("frame-after-resume"), then terminates it.
+#           then relaunches the app ("frame-after-resume"), then terminates it. With
+#           WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the extended
+#           steps follow: idle (the app again, with --wb-smoke-idle: its frame count at rest,
+#           "idle-rest frames=<n>", then 5 s with no frame drawn: no "idle-frame" line). simctl
+#           has no tap driver (simctl io records the screen; it injects no input), so the
+#           Android script's tap and its "idle-input" and "idle-redrawn" markers are not checked
+#           here. Without it the script says the extended steps were skipped.
 #   game    runs widgetbox_game_ui (examples/game_ui) with WB_GAME_UI_ARGS="--headless --tour
 #           --exit" (SIMCTL_CHILD_ passes it into the simulator; iOS launches apps without
 #           arguments, so the app reads its flags from there): its headless tour, the context
@@ -295,6 +301,35 @@ wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
 )
 wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
 
+simctl terminate "$UDID" "$BUNDLE"
+
+# --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
+if [[ ${WB_SMOKE_EXTENDED:-0} != 1 ]]; then
+    say "extended steps skipped (WB_SMOKE_EXTENDED is not 1)"
+    say PASS
+    exit 0
+fi
+
+# Idle: the app again, with --wb-smoke-idle (nothing focused, no endless animation). Once its loop
+# blocks for good it logs "idle-rest frames=<n>"; then 5 s with no frame drawn (a frame drawn
+# without input logs "idle-frame"). No tap: simctl cannot inject one.
+say "extended: idle frame count (no tap: simctl has no touch driver)"
+if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
+: >"$LOG"
+env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-idle >"$LOG" 2>&1 &
+LAUNCH_PID=$!
+REQUIRE_LAUNCHER=1
+wait_for 'WB_SMOKE idle mode' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE idle-rest frames=[0-9]+' "$MARKER_TIMEOUT"
+rest=$(markers | sed -n 's/.*WB_SMOKE idle-rest frames=\([0-9]*\).*/\1/p' | tail -n 1)
+say "at rest after $rest frames; idle for 5 s"
+sleep 5
+if markers | grep -qE 'WB_SMOKE idle-frame frames='; then
+    dump_log
+    die "the app drew a frame while at rest with no input"
+fi
+launcher_alive || die "the app exited while idle"
+say "idle: rest at $rest frames, no frame in the 5 s after it"
 simctl terminate "$UDID" "$BUNDLE"
 say PASS
 exit 0

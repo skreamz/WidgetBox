@@ -355,7 +355,9 @@ private:
 // at its next tick (at most 1/60 s later), which invalidates the bar's layout once; containers
 // do not arrange hidden children, so the bar does no work while it stays hidden, and the first
 // arrange after it shows (in the first update) requests afterLayout(), which starts it again.
-// Turning it off and destroying the bar cancel it at once.
+// Turning it off and destroying the bar cancel it at once. Idle: a shown indeterminate bar is an
+// exception to the rest rule (a still window has needsRedraw() false and
+// Context::timeUntilNextTimer() nullopt): it wakes the host every frame until turned off or hidden.
 class ProgressBar : public Widget {
 public:
     static constexpr double kSweepSeconds = 1.2;

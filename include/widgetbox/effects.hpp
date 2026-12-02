@@ -112,7 +112,9 @@ struct Effects {
     // Drawn through a layer: spread, color, deform or shader set, or isolate.
     bool needsLayer() const;
     // Changes with time (the widget ticks while drawn): a deform or a shine with speed != 0, or
-    // a shader.
+    // a shader. Idle: a drawn time-driven effect is an endless animation the app started, an
+    // exception to the rest rule (a still window has needsRedraw() false and
+    // Context::timeUntilNextTimer() nullopt): it asks for frames while it is drawn.
     bool timeDriven() const;
     friend bool operator==(const Effects&, const Effects&) = default;
 };

@@ -321,7 +321,8 @@ private:
 // the foreground colour and the preedit's underline (the preedit wraps with its line while
 // composing, and the view reveals the caret inside it),
 // then the carets (kCaretWidth, blinking every kCaretBlinkSeconds on a Context timer while
-// focused, cancelled on blur and in the destructor). While the document is
+// focused, cancelled on blur and in the destructor; idle, the blink is an exception to the rest
+// rule: a focused TextEdit wakes the host every kCaretBlinkSeconds). While the document is
 // empty the placeholder is drawn in the "placeholder" part's foreground. Span backgrounds (see
 // "Styled ranges") are filled after the current line and before the find matches, and span
 // foregrounds colour the glyphs (per glyph, by its cluster's first byte).

@@ -81,8 +81,20 @@
 // API 35 the system shrinks the window above the keyboard instead, and the rectangle starts at its
 // bottom edge).
 //
-// Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
-// after n frames.
+// Idle (4d), with --wb-smoke-idle (which turns --wb-smoke-continuous off): nothing is focused, no
+// endless animation runs (the wobbling box does not wobble, and the skinned checkbox starts
+// unchecked, so its looping skin is not on screen) and nothing is injected or read back (no stick
+// probe, no offscreen glow, skin or minimap readback).
+// When the App's loop next blocks for good (needsRedraw() false and timeUntilNextTimer() nullopt
+// after an iteration) the app logs "idle-rest frames=<n>" (App::frameCount()), once. On the next
+// pointer press (finger, mouse button or pen down), seen by an SDL event watch as SDL queues it,
+// before the App draws anything for it, it logs "idle-input frames-before=<n>": the frame count at
+// that moment (the loop's last, which a resting loop has not changed). After the frame that input
+// causes it logs "idle-redrawn frames=<n>". A frame drawn while resting with no input logs
+// "idle-frame frames=<n>" (a wake that drew: the scripts fail on it).
+//
+// Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
+// above; --wb-smoke-exit-after=<n> quits after n frames.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -92,6 +104,7 @@
 #include <cstdlib>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -434,6 +447,7 @@ bool nearTexel(const std::array<std::uint8_t, 4>& px, const std::array<std::uint
 
 struct Flags {
     bool continuous = false;
+    bool idle = false;  // wins over continuous
     std::uint64_t exitAfter = 0;  // 0: never
 };
 
@@ -444,6 +458,8 @@ Flags parseFlags(int argc, char* argv[]) {
         const std::string_view arg = argv[i];
         if (arg == "--wb-smoke-continuous") {
             f.continuous = true;
+        } else if (arg == "--wb-smoke-idle") {
+            f.idle = true;
         } else if (arg.starts_with(exitAfter)) {
             const std::string_view n = arg.substr(exitAfter.size());
             std::uint64_t v = 0;
@@ -452,8 +468,75 @@ Flags parseFlags(int argc, char* argv[]) {
             else SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE ignoring %s", argv[i]);
         }
     }
+    if (f.idle) f.continuous = false;
     return f;
 }
+
+// The idle markers (see the top of the file). step() runs on the loop's thread after every
+// iteration; the event watch runs on whichever thread SDL queues the event on (Android: the UI
+// thread), so the state is shared under a mutex. The watch reads the loop's last frame count,
+// not App::frameCount(), which only the loop's thread may read.
+class IdleProbe {
+public:
+    explicit IdleProbe(wb::App& app) : app_(app) {
+        if (!SDL_AddEventWatch(&IdleProbe::watch, this))
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE idle watch failed: %s", SDL_GetError());
+    }
+    ~IdleProbe() { SDL_RemoveEventWatch(&IdleProbe::watch, this); }
+    IdleProbe(const IdleProbe&) = delete;
+    IdleProbe& operator=(const IdleProbe&) = delete;
+
+    // After each iteration, just before the loop calls iterate(true) again.
+    void step() {
+        const std::uint64_t frames = app_.frameCount();
+        const std::lock_guard lock(mutex_);
+        lastFrames_ = frames;
+        switch (stage_) {
+            case Stage::Settling:
+                if (!app_.context().needsRedraw() && !app_.context().timeUntilNextTimer()) {
+                    stage_ = Stage::Resting;
+                    restFrames_ = frames;
+                    WB_SMOKE_LOG("idle-rest frames=%llu", static_cast<unsigned long long>(frames));
+                }
+                break;
+            case Stage::Resting:
+                if (frames > restFrames_) {
+                    restFrames_ = frames;
+                    WB_SMOKE_LOG("idle-frame frames=%llu", static_cast<unsigned long long>(frames));
+                }
+                break;
+            case Stage::Input:
+                if (frames > inputFrames_) {
+                    stage_ = Stage::Done;
+                    WB_SMOKE_LOG("idle-redrawn frames=%llu", static_cast<unsigned long long>(frames));
+                }
+                break;
+            case Stage::Done: break;
+        }
+    }
+
+private:
+    enum class Stage { Settling, Resting, Input, Done };
+
+    static bool SDLCALL watch(void* self, SDL_Event* e) {
+        const Uint32 t = e->type;
+        if (t == SDL_EVENT_FINGER_DOWN || t == SDL_EVENT_MOUSE_BUTTON_DOWN || t == SDL_EVENT_PEN_DOWN)
+            static_cast<IdleProbe*>(self)->pressed();
+        return true;
+    }
+    void pressed() {
+        const std::lock_guard lock(mutex_);
+        if (stage_ != Stage::Resting) return;
+        stage_ = Stage::Input;
+        inputFrames_ = lastFrames_;
+        WB_SMOKE_LOG("idle-input frames-before=%llu", static_cast<unsigned long long>(inputFrames_));
+    }
+
+    wb::App& app_;
+    std::mutex mutex_;
+    Stage stage_ = Stage::Settling;
+    std::uint64_t lastFrames_ = 0, restFrames_ = 0, inputFrames_ = 0;
+};
 
 // The appearance names of the "settings" line.
 const char* appearanceName(wb::Appearance a) {
@@ -532,7 +615,9 @@ int runSmoke(const Flags& flags) {
     glowBox.setEffects(wb::Effects{.spread = wb::SpreadEffect{.color = {0, 255, 0, 255}, .radius = 6, .strength = 2}});
     glowBox.layout().crossAlign = wb::Align::Center;
     auto& wobbleBox = title.add<EffectBox>(wb::Color{0, 160, 160, 255});
-    wobbleBox.setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
+    // Idle mode: no wobble (a time-driven effect ticks while drawn, an endless animation).
+    if (!flags.idle)
+        wobbleBox.setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
     wobbleBox.layout().crossAlign = wb::Align::Center;
     // The skinned checkbox (3d): its theme's texture() names resolve while it is parsed.
     const SkinProbe skinProbe(app.context());
@@ -546,7 +631,8 @@ int runSmoke(const Flags& flags) {
     for (const wb::ThemeDiagnostic& d : skinTheme.diagnostics)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE skin theme: %s", d.format().c_str());
     if (!skinTheme.ok()) throw std::runtime_error("the skin probe's theme did not parse");
-    auto& skinBox = title.add<wb::Checkbox>("", true);
+    // Idle mode: unchecked, so the looping skin (an endless animation) is not on screen.
+    auto& skinBox = title.add<wb::Checkbox>("", !flags.idle);
     skinBox.setTheme(skinTheme.theme);
     skinBox.layout().crossAlign = wb::Align::Center;
     // The game input probes (3e): a touch layer over the page, so the page's layout is unchanged.
@@ -747,6 +833,11 @@ int runSmoke(const Flags& flags) {
     constexpr std::uint64_t kStickPointer = 9001;
     // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
     std::optional<ScreenOffset> screenAt;
+    std::optional<IdleProbe> idleProbe;
+    if (flags.idle) {
+        WB_SMOKE_LOG("idle mode");
+        idleProbe.emplace(app);
+    }
     while (app.iterate(true)) {
         const std::uint64_t frames = app.frameCount();
         if (frames >= 1 && !loggedFrame1) {
@@ -789,7 +880,7 @@ int runSmoke(const Flags& flags) {
             WB_SMOKE_LOG("selection-handles=%s",
                          gs.selectionHandles == wb::SelectionHandles::Lollipop ? "lollipop" : "teardrop");
         }
-        if (loggedFamily && stickStage == 0 && frames >= 4 && !probeStick.bounds().empty()) {
+        if (!flags.idle && loggedFamily && stickStage == 0 && frames >= 4 && !probeStick.bounds().empty()) {
             const wb::Rect sb = probeStick.bounds();
             const wb::Vec2 c = probeStick.mapToWindow({sb.x + sb.w / 2, sb.y + sb.h / 2});
             const wb::WindowId wid = app.window().id();
@@ -841,7 +932,7 @@ int runSmoke(const Flags& flags) {
             WB_SMOKE_LOG("code-ready");
         }
         // The glow and skin probes, once the layout has settled (see the top of the file).
-        if (!probedGlow && frames >= 3) {
+        if (!flags.idle && !probedGlow && frames >= 3) {
             probedGlow = true;
             wb::Window& w = app.window();
             const wb::Vec2 tickAt = indicatorCentre(skinBox);
@@ -1028,6 +1119,7 @@ int runSmoke(const Flags& flags) {
 
         if (flags.exitAfter > 0 && frames >= flags.exitAfter) app.quit(0);
         if (flags.continuous) app.context().requestRedraw();
+        if (idleProbe) idleProbe->step();  // last: what the next iterate(true) will see
     }
     return 0;  // every quit path (exit-after, Back, SDL_EVENT_QUIT, Terminating) quits with 0
 }
