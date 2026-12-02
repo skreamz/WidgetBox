@@ -130,7 +130,7 @@ protected:
 
 ## 6. Platform defaults
 
-`GestureSettings` is Context state (`Context::gestureSettings()`, `setGestureSettings()`). Its defaults equal the Layer 3 constants, so a bare `Context` behaves as before. `Context::setPlatform` copies `PlatformBackend::gestureDefaults()` in when the platform answers and `setGestureSettings` was never called: code always wins. `wb::sdl3::Platform` answers with these constants (they are not OS queries; reading the OS belongs to Layer 4d):
+`GestureSettings` is Context state (`Context::gestureSettings()`, `setGestureSettings()`). Its defaults equal the Layer 3 constants, so a bare `Context` behaves as before. `Context::setPlatform` copies `PlatformBackend::gestureDefaults()` in when the platform answers and `setGestureSettings` was never called: code always wins. `wb::sdl3::Platform` answers with these constants (they are not OS queries; reading the OS for them is still open):
 
 | Platform | longPressSeconds | doubleTapSeconds | touchSlop | doubleTapSlop | overscroll |
 |---|---|---|---|---|---|
@@ -157,7 +157,7 @@ Only a touch pan, and a fling that reaches an edge, overscroll, and only along a
 
 `HapticsBackend` (`<widgetbox/backend.hpp>`) has one method, `perform(HapticFeedback)`, with `Selection`, `Light`, `Medium` and `Heavy`. Attach one with `Context::setHaptics`; it is separate from `PlatformBackend` so a host with its own platform backend can still add one. `Context::haptic(f)` does nothing without a backend or with `GestureSettings::haptics` false, and swallows a throw.
 
-Built-in uses: a long press that opens a menu or selects text (Medium, section 9), a recognised long press (Medium, per recogniser through `setHaptic`, `nullopt` for none), a touch drag start (Medium) and a stepped `Slider` dragged by touch across a step (Selection). The mouse never ticks. **No platform implements `HapticsBackend` in 4a**: only the smoke app's logger and test doubles. Real haptics (`UIFeedbackGenerator`, `Vibrator`) arrive with Layer 4d's platform module.
+Built-in uses: a long press that opens a menu or selects text (Medium, section 9), a recognised long press (Medium, per recogniser through `setHaptic`, `nullopt` for none), a touch drag start (Medium) and a stepped `Slider` dragged by touch across a step (Selection). The mouse never ticks. A touch selection handle also ticks Selection when it is grabbed and at each caret stop it moves to (4d). `wb::App` installs `native::Platform::haptics()` wherever it is built with the native module; it performs them for real on Android, iOS and macOS and does nothing elsewhere ([mobile guide](mobile.md), section 18); a bare `Context` or another host installs its own backend.
 
 ## 9. Long press: context menus and text
 

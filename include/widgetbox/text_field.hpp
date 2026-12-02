@@ -95,7 +95,9 @@ class TouchSelection;
 // While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
 // glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
 // again. The timer is cancelled on blur (including hide, disable and removal) and in the
-// destructor. The selection is filled with the background of the part "selection" (built-in:
+// destructor. Idle: the blink is one of the exceptions to the rest rule (a still window has
+// needsRedraw() false and Context::timeUntilNextTimer() nullopt): while focused, the field wakes
+// the host every kCaretBlinkSeconds. The selection is filled with the background of the part "selection" (built-in:
 // the theme's primary at alpha 0x66), and the placeholder, while the text is empty, is drawn in
 // the foreground of the part "placeholder" (built-in: textMuted). It accepts text input while
 // enabled and shows the IBeam cursor.

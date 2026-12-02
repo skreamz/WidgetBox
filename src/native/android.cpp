@@ -10,6 +10,14 @@
 //     a window that is not edge to edge above the keyboard, and the rectangle then starts at its
 //     bottom edge; an edge-to-edge window (API 35+) gets the strip the keyboard covers;
 //   - onSettings(ptr, fontScale, reducedMotion): the text scale and reduced motion.
+//   - requestPark(ptr), awaitPark(ptr) and onActivity(ptr, activity): WidgetBoxActivity is
+//     re-created (a configuration change its configChanges does not list) and this main keeps
+//     running. From the old activity's onPause (or onDestroy, when it was already paused) to the
+//     new one's onCreate the host thread waits in poll() (it parks in sync), outside SDL's event
+//     pump (see requestPark). Then poll() returns true, and the
+//     host re-attaches with the new activity, which stops the old listeners and starts new ones.
+// Haptics go the other way: haptic() calls WidgetBoxNative.haptic(androidHapticConstant(f,
+// SDK_INT)) on the host thread, which hops to the UI thread.
 // `ptr` is a heap-held shared_ptr to a Block, shared with the Source. detach marks the Block dead
 // (callbacks then drop) and calls WidgetBoxNative.stop(); Java hands the pointer back through
 // release(ptr) once its listeners are gone. The Java side holds one slot per process (its state
@@ -17,9 +25,12 @@
 //
 // Threads: the Java callbacks run on the UI thread; attach, detach, refresh and sync on the host
 // thread. Block::mutex orders them: nothing is posted once detach marked the Block dead.
+#include <android/log.h>
 #include <jni.h>
 
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -46,6 +57,11 @@ struct Block {
   std::optional<Ime> ime;
   Size logical{};                // the window's size, platform logical units (from sync)
   float pixelsPerLogical = 0;    // its dpiScale(); 0 until sync saw the window
+  // An activity re-creation (see parkForRecreation): requested by requestPark on the UI thread,
+  // parked by sync on the host thread, released by onActivity (or a timeout). Under mutex.
+  std::condition_variable parkChanged;
+  bool parkRequested = false;
+  bool parked = false;
 
   // Under mutex. The keyboard rectangle the last report gives with the current geometry; nullopt
   // (nothing to post) until both are known or once dead.
@@ -79,6 +95,54 @@ void JNICALL onSettings(JNIEnv*, jclass, jlong ptr, jfloat fontScale, jboolean r
   if (!b.alive) return;
   b.shared->postTextScale(std::isfinite(fontScale) && fontScale > 0 ? fontScale : 1.0f);
   b.shared->postReducedMotion(reducedMotion == JNI_TRUE);
+}
+
+// How long awaitPark waits for the host to park, and the host stays parked at most. The first is
+// below Android's 5 s input-dispatch ANR; a host mid-frame parks at its next poll().
+constexpr std::chrono::milliseconds kParkWait{2500};
+constexpr std::chrono::seconds kParkMax{10};
+
+// WidgetBoxActivity.onPause or onDestroy of an activity about to be re-created (UI thread). The
+// host thread must not be inside SDL's event pump when the new activity's onCreate replaces SDL's
+// lifecycle semaphore (nativeSetupJNI creates a new one; a thread waiting on the old one would
+// never wake). requestPark asks the host to park at its next poll() (sync); awaitPark wakes it
+// and waits until it is parked, false when it did not park in time.
+jboolean JNICALL requestPark(JNIEnv*, jclass, jlong ptr) {
+  if (!ptr) return JNI_FALSE;
+  Block& b = **holderOf(ptr);
+  std::lock_guard lock(b.mutex);
+  if (!b.alive) return JNI_FALSE;
+  b.parkRequested = true;
+  return JNI_TRUE;
+}
+
+jboolean JNICALL awaitPark(JNIEnv*, jclass, jlong ptr) {
+  if (!ptr) return JNI_FALSE;
+  Block& b = **holderOf(ptr);
+  std::shared_ptr<Shared> shared;
+  {
+    std::lock_guard lock(b.mutex);
+    if (!b.alive || !b.parkRequested) return JNI_FALSE;
+    shared = b.shared;
+  }
+  shared->wakeHost();
+  std::unique_lock lock(b.mutex);
+  if (b.parkChanged.wait_for(lock, kParkWait, [&] { return b.parked || !b.alive; }) && b.parked) return JNI_TRUE;
+  b.parkRequested = false;  // too late: the host carries on, and the activity re-creation ends the app
+  return JNI_FALSE;
+}
+
+// WidgetBoxActivity.onCreate of a re-created activity (UI thread), after SDL's (its new lifecycle
+// semaphore exists): releases the parked host, and its next poll() returns true, so the host
+// re-attaches with the new activity (wb::App reads it back from SDL).
+void JNICALL onActivity(JNIEnv*, jclass, jlong ptr, jobject /*activity*/) {
+  if (!ptr) return;
+  Block& b = **holderOf(ptr);
+  std::lock_guard lock(b.mutex);
+  // Posted before the release, so the released host's poll() takes it.
+  if (b.alive) b.shared->postActivityChanged();
+  b.parkRequested = false;
+  b.parkChanged.notify_all();
 }
 
 void JNICALL release(JNIEnv*, jclass, jlong ptr) {
@@ -170,9 +234,12 @@ public:
       static const JNINativeMethod kNatives[] = {
           {"onIme", "(JIII)V", reinterpret_cast<void*>(&onIme)},
           {"onSettings", "(JFZ)V", reinterpret_cast<void*>(&onSettings)},
+          {"requestPark", "(J)Z", reinterpret_cast<void*>(&requestPark)},
+          {"awaitPark", "(J)Z", reinterpret_cast<void*>(&awaitPark)},
+          {"onActivity", "(JLandroid/app/Activity;)V", reinterpret_cast<void*>(&onActivity)},
           {"release", "(J)V", reinterpret_cast<void*>(&release)},
       };
-      if (env->RegisterNatives(cls_, kNatives, 3) != JNI_OK || failed(env)) return;
+      if (env->RegisterNatives(cls_, kNatives, 6) != JNI_OK || failed(env)) return;
       registered_ = true;
     }
     jmethodID start = env->GetStaticMethodID(cls_, "start", "(Landroid/app/Activity;J)V");
@@ -188,6 +255,23 @@ public:
       return;
     }
     block_ = std::move(block);
+    if (!sdkInt_) sdkInt_ = readSdkInt(env);
+  }
+
+  void haptic(HapticFeedback f) override {
+    if (!block_ || !cls_) return;
+    ScopedEnv scoped(vm_);
+    JNIEnv* env = scoped.get();
+    if (!env) return;
+    if (!hapticMethod_) {
+      hapticMethod_ = env->GetStaticMethodID(cls_, "haptic", "(I)V");
+      if (failed(env) || !hapticMethod_) {
+        hapticMethod_ = nullptr;
+        return;
+      }
+    }
+    env->CallStaticVoidMethod(cls_, hapticMethod_, static_cast<jint>(androidHapticConstant(f, sdkInt_)));
+    failed(env);
   }
 
   void detach(WindowId id) override {
@@ -200,6 +284,7 @@ public:
 
   void sync(Context& ctx) override {
     if (!block_) return;
+    parkForRecreation();
     const Window* w = nullptr;
     for (Window* candidate : ctx.windows())
       if (candidate->id() == block_->window) w = candidate;
@@ -222,6 +307,21 @@ public:
   }
 
 private:
+  // Host thread, in poll(): when requestPark asked, waits here until onActivity (the new
+  // activity's onCreate) releases it, at most kParkMax.
+  void parkForRecreation() {
+    std::unique_lock lock(block_->mutex);
+    if (!block_->parkRequested) return;
+    block_->parked = true;
+    block_->parkChanged.notify_all();
+    if (!block_->parkChanged.wait_for(lock, kParkMax, [&] { return !block_->parkRequested; }))
+      __android_log_print(ANDROID_LOG_ERROR, "WidgetBox",
+                          "wb::native: no new activity within %d s of a re-creation; the host thread runs on",
+                          static_cast<int>(kParkMax.count()));
+    block_->parked = false;
+    block_->parkRequested = false;
+  }
+
   // Marks the Block dead (no post after this returns) and has Java remove its listeners.
   void stop() {
     if (!block_) return;
@@ -233,6 +333,20 @@ private:
     known_ = {};
     knownDpi_ = 0;
     callStatic("stop");
+  }
+
+  // android.os.Build.VERSION.SDK_INT; 0 when it cannot be read.
+  static int readSdkInt(JNIEnv* env) {
+    jclass version = env->FindClass("android/os/Build$VERSION");
+    if (failed(env) || !version) return 0;
+    jfieldID field = env->GetStaticFieldID(version, "SDK_INT", "I");
+    int sdk = 0;
+    if (!failed(env) && field) {
+      sdk = env->GetStaticIntField(version, field);
+      if (failed(env)) sdk = 0;
+    }
+    env->DeleteLocalRef(version);
+    return sdk;
   }
 
   void callStatic(const char* name) {
@@ -253,6 +367,8 @@ private:
   std::shared_ptr<Block> block_;  // the attached window's, null when none
   Size known_{};                  // the geometry sync last gave the Block
   float knownDpi_ = 0;
+  int sdkInt_ = 0;                   // the device's API level, read at the first attach
+  jmethodID hapticMethod_ = nullptr; // WidgetBoxNative.haptic(int), looked up at the first use
 };
 
 }  // namespace

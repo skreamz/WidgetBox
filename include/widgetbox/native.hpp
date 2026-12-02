@@ -22,8 +22,27 @@
 //     Java class org.widgetbox.app.WidgetBoxNative (platform/android), whose natives attach
 //     registers. With the manifest's adjustResize a window that is not edge to edge (API 26-34)
 //     is shrunk above the keyboard, so its rectangle starts at the window's bottom edge.
+//     When WidgetBoxActivity is re-created (a configuration change configChanges does not
+//     list), the host thread waits inside poll() from the old activity's onPause (or onDestroy)
+//     to the new one's onCreate; that poll() then returns true and the host re-attaches its
+//     window with the new activity (SDL_GetAndroidActivity) and draws no frame before its next
+//     SDL event pump (wb::App does both).
 //   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
 //     which arrives with the runtime-loaded D-Bus of Layer 4f.
+//
+// Haptics (4d): Platform::haptics() is a HapticsBackend for Context::setHaptics (wb::App installs
+// it). perform records at most one pending request per kind; poll() sends them to the OS in the
+// order Selection, Light, Medium, Heavy, so the OS sees at most one request per kind per host
+// iteration. Requests made while the Context is suspended, or while no window is attached, are
+// dropped, and pending ones are dropped instead of sent when poll() finds the Context suspended.
+//   - Android: View.performHapticFeedback(androidHapticConstant(f, SDK_INT)) on the SDL surface's
+//     view, on the UI thread (WidgetBoxNative.haptic; a debuggable build logs
+//     "WidgetBoxNative: haptic <constant> -> <result>").
+//   - iOS: UISelectionFeedbackGenerator and UIImpactFeedbackGenerator (light, medium, heavy),
+//     created lazily and kept, prepared again after each use.
+//   - macOS: NSHapticFeedbackManager.defaultPerformer, the alignment pattern for Selection and the
+//     generic one for the impacts. Hardware without a Force Touch trackpad ignores it.
+//   - Windows, Linux and others: nothing.
 //
 // Threads: OS notifications may arrive on any thread. They are stored as pending values under
 // one mutex (the latest value wins), and the wake callback (setWake) tells the host to call
@@ -44,9 +63,12 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "widgetbox/backend.hpp"
+#include "widgetbox/file_system.hpp"
 #include "widgetbox/geometry.hpp"
 
 namespace wb {
@@ -98,9 +120,13 @@ public:
     // post. Values the OS pushes by notification need no refresh.
     void refresh();
     // Host thread: applies the pending values (Context::setSystemTextScale,
-    // setSystemReducedMotion, Window::setKeyboardRect of attached windows that still exist).
-    // Returns whether there were any.
+    // setSystemReducedMotion, Window::setKeyboardRect of attached windows that still exist) and
+    // sends the pending haptics. Returns whether there were any.
     bool poll();
+    // The haptics front (see the top of this file), for Context::setHaptics. Host thread. Lives as
+    // long as the Platform: detach it (setHaptics(nullptr)) before destroying the Platform. Does
+    // nothing where the OS has no haptics.
+    HapticsBackend& haptics();
     // Called from any thread, once per batch of posts until the next poll(), never under the
     // Platform's lock. Null means no calls. A post already running may still call the previous
     // callable after setWake returns.
@@ -139,6 +165,40 @@ std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScree
 // edge is more than 1 above the view's (an iPad floating, undocked or split keyboard: content is
 // not moved for it), or when any value is not finite.
 std::optional<Rect> keyboardRectInBounds(Rect keyboard, Rect bounds);
+
+// The HapticFeedbackConstants value Android performs for `f` on API level `sdkInt`: Selection
+// CLOCK_TICK (4), Light VIRTUAL_KEY (1), Medium LONG_PRESS (0), Heavy REJECT (17) from API 30 and
+// LONG_PRESS (0) before.
+int androidHapticConstant(HapticFeedback f, int sdkInt);
+// The Apple feedback for `f`: UISelectionFeedbackGenerator, or UIImpactFeedbackGenerator's light,
+// medium and heavy styles (on macOS: the alignment pattern for Selection, else the generic one).
+enum class AppleHaptic : std::uint8_t { Selection, ImpactLight, ImpactMedium, ImpactHeavy };
+AppleHaptic appleHaptic(HapticFeedback f);
+
+// The system document picker (4d; iOS only). sdl3::FileSystem::showSystemPicker uses it on iOS.
+struct PickerRequest {
+    FileDialogMode mode = FileDialogMode::Open;
+    std::vector<std::string> extensions;  // pickerExtensions(); empty = any
+    bool many = false;
+};
+// Main thread. Presents from the view's window's root view controller (from the view controller
+// it is presenting, if any). done(accepted, paths) runs on the main thread exactly once. False when
+// it cannot present (not iOS, no view, one already showing); `done` is then never called.
+//   - Open and OpenMultiple: UIDocumentPickerViewController initForOpeningContentTypes:asCopy:NO,
+//     the types [UTType typeWithFilenameExtension:] of each extension (an unknown extension gives
+//     a dynamic "dyn." type; UTTypeItem when UTType answers nil, and for an empty list); `many`
+//     sets allowsMultipleSelection.
+//   - Save and SelectFolder: the same picker for one folder (UTTypeFolder). The caller builds a
+//     Save's file path in it (sdl3: <folder>/<defaultName>).
+//   - The paths are each picked URL's path. Each URL gets startAccessingSecurityScopedResource and
+//     is kept in a list for the life of the process (access is never stopped), so plain file I/O
+//     (sdl3::readFile and writeFile) works on its path, and inside a picked folder, until the
+//     process exits.
+//   - The picker is modal in presentation (modalInPresentation): a swipe down (iPhone) or a tap
+//     outside the sheet (iPad) does not dismiss it, so every dismissal goes through its own
+//     buttons and answers. Its Cancel gives accepted = false and no paths.
+bool showDocumentPicker(void* uiView, const PickerRequest& r,
+                        std::function<void(bool accepted, std::vector<std::string> paths)> done);
 
 // The view to attach for a window object: an NSWindow*'s contentView (Cocoa), a UIWindow*'s
 // rootViewController.view (UIKit; null without a root view controller). Other kinds return

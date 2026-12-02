@@ -1,10 +1,12 @@
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -247,6 +249,17 @@ void FontSystem::beginFrame() {
     m.atlas.reset();
     ++m.generation;
     m.lastFrameEvicted = true;
+}
+
+FontTrim FontSystem::trimMemory(std::span<const TextureId> inUse) {
+    auto& m = *impl_;
+    const std::size_t dropped = m.atlas.dropUnused(inUse);
+    if (dropped == 0) return {};
+    m.cache.forgetDroppedPages();
+    // Runs shaped before hold slots on the dropped pages: they must shape again.
+    ++m.generation;
+    const auto side = static_cast<std::size_t>(m.opts.pageSize);
+    return {dropped, dropped * side * side};
 }
 
 std::uint64_t FontSystem::atlasGeneration() const { return impl_->generation; }

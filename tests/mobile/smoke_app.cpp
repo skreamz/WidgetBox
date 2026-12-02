@@ -81,8 +81,32 @@
 // API 35 the system shrinks the window above the keyboard instead, and the rectangle starts at its
 // bottom edge).
 //
-// Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-exit-after=<n> quits
-// after n frames.
+// Idle (4d), with --wb-smoke-idle (which turns --wb-smoke-continuous off): nothing is focused, no
+// endless animation runs (the wobbling box does not wobble, and the skinned checkbox starts
+// unchecked, so its looping skin is not on screen) and nothing is injected or read back (no stick
+// probe, no offscreen glow, skin or minimap readback).
+// When the App's loop next blocks for good (needsRedraw() false and timeUntilNextTimer() nullopt
+// after an iteration) the app logs "idle-rest frames=<n>" (App::frameCount()), once. On the next
+// pointer press (finger, mouse button or pen down), seen by an SDL event watch as SDL queues it,
+// before the App draws anything for it, it logs "idle-input frames-before=<n>": the frame count at
+// that moment (the loop's last, which a resting loop has not changed). After the frame that input
+// causes it logs "idle-redrawn frames=<n>". A frame drawn while resting with no input logs
+// "idle-frame frames=<n>" (a wake that drew: the scripts fail on it).
+//
+// System picker (4d), with --wb-smoke-picker: at frame 10 a Save picker for "wb_smoke.txt" (a
+// Text filter, "*.txt"; "picker-save-shown"). Its URI gets "wb-smoke-picker" through writeFile
+// ("picker-saved=1 uri=<content://...>"), then an Open picker ("picker-open-shown"); the file it
+// answers is read back with readFile ("picker-read=<contents>"); then a third, Open again
+// ("picker-cancel-shown"), which the script cancels: "picker-cancelled=1". A picker the platform
+// declines logs "picker-unavailable"; an unexpected answer logs "picker-fail <what>".
+// On iOS (built with widgetbox::native: WB_SMOKE_IOS_PICKER_HOOK 1) simctl cannot tap in the
+// picker, so the steps are only the third: at frame 10 the Open picker ("picker-cancel-shown",
+// then "picker-presented=1"), which the app itself cancels 1 s later through
+// native::detail::cancelDocumentPickerForTesting (the user's Cancel path): "picker-cancelled=1".
+//
+// Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
+// above; --wb-smoke-picker the system picker steps above; --wb-smoke-exit-after=<n> quits after
+// n frames.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -91,12 +115,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -108,6 +135,7 @@
 #include <widgetbox/gesture.hpp>
 #include <widgetbox/gesture_settings.hpp>
 #include <widgetbox/effects.hpp>
+#include <widgetbox/file_system.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/layout.hpp>
@@ -131,6 +159,9 @@
 #include <widgetbox/world_anchor.hpp>
 #if WB_HAVE_CODE
 #include <widgetbox/code.hpp>
+#endif
+#if WB_SMOKE_IOS_PICKER_HOOK
+#include "native_detail.hpp"  // cancelDocumentPickerForTesting
 #endif
 
 #ifdef __ANDROID__
@@ -434,6 +465,8 @@ bool nearTexel(const std::array<std::uint8_t, 4>& px, const std::array<std::uint
 
 struct Flags {
     bool continuous = false;
+    bool idle = false;  // wins over continuous
+    bool picker = false;
     std::uint64_t exitAfter = 0;  // 0: never
 };
 
@@ -444,6 +477,10 @@ Flags parseFlags(int argc, char* argv[]) {
         const std::string_view arg = argv[i];
         if (arg == "--wb-smoke-continuous") {
             f.continuous = true;
+        } else if (arg == "--wb-smoke-idle") {
+            f.idle = true;
+        } else if (arg == "--wb-smoke-picker") {
+            f.picker = true;
         } else if (arg.starts_with(exitAfter)) {
             const std::string_view n = arg.substr(exitAfter.size());
             std::uint64_t v = 0;
@@ -452,8 +489,75 @@ Flags parseFlags(int argc, char* argv[]) {
             else SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE ignoring %s", argv[i]);
         }
     }
+    if (f.idle) f.continuous = false;
     return f;
 }
+
+// The idle markers (see the top of the file). step() runs on the loop's thread after every
+// iteration; the event watch runs on whichever thread SDL queues the event on (Android: the UI
+// thread), so the state is shared under a mutex. The watch reads the loop's last frame count,
+// not App::frameCount(), which only the loop's thread may read.
+class IdleProbe {
+public:
+    explicit IdleProbe(wb::App& app) : app_(app) {
+        if (!SDL_AddEventWatch(&IdleProbe::watch, this))
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE idle watch failed: %s", SDL_GetError());
+    }
+    ~IdleProbe() { SDL_RemoveEventWatch(&IdleProbe::watch, this); }
+    IdleProbe(const IdleProbe&) = delete;
+    IdleProbe& operator=(const IdleProbe&) = delete;
+
+    // After each iteration, just before the loop calls iterate(true) again.
+    void step() {
+        const std::uint64_t frames = app_.frameCount();
+        const std::lock_guard lock(mutex_);
+        lastFrames_ = frames;
+        switch (stage_) {
+            case Stage::Settling:
+                if (!app_.context().needsRedraw() && !app_.context().timeUntilNextTimer()) {
+                    stage_ = Stage::Resting;
+                    restFrames_ = frames;
+                    WB_SMOKE_LOG("idle-rest frames=%llu", static_cast<unsigned long long>(frames));
+                }
+                break;
+            case Stage::Resting:
+                if (frames > restFrames_) {
+                    restFrames_ = frames;
+                    WB_SMOKE_LOG("idle-frame frames=%llu", static_cast<unsigned long long>(frames));
+                }
+                break;
+            case Stage::Input:
+                if (frames > inputFrames_) {
+                    stage_ = Stage::Done;
+                    WB_SMOKE_LOG("idle-redrawn frames=%llu", static_cast<unsigned long long>(frames));
+                }
+                break;
+            case Stage::Done: break;
+        }
+    }
+
+private:
+    enum class Stage { Settling, Resting, Input, Done };
+
+    static bool SDLCALL watch(void* self, SDL_Event* e) {
+        const Uint32 t = e->type;
+        if (t == SDL_EVENT_FINGER_DOWN || t == SDL_EVENT_MOUSE_BUTTON_DOWN || t == SDL_EVENT_PEN_DOWN)
+            static_cast<IdleProbe*>(self)->pressed();
+        return true;
+    }
+    void pressed() {
+        const std::lock_guard lock(mutex_);
+        if (stage_ != Stage::Resting) return;
+        stage_ = Stage::Input;
+        inputFrames_ = lastFrames_;
+        WB_SMOKE_LOG("idle-input frames-before=%llu", static_cast<unsigned long long>(inputFrames_));
+    }
+
+    wb::App& app_;
+    std::mutex mutex_;
+    Stage stage_ = Stage::Settling;
+    std::uint64_t lastFrames_ = 0, restFrames_ = 0, inputFrames_ = 0;
+};
 
 // The appearance names of the "settings" line.
 const char* appearanceName(wb::Appearance a) {
@@ -484,9 +588,11 @@ unsigned long long totalIndices(const wb::DrawList& dl) {
     return n;
 }
 
-// Logs what the app performs: "haptic=<selection|light|medium|heavy>".
+// Logs what the app performs: "haptic=<selection|light|medium|heavy>", then forwards it to the
+// backend it wraps (the App's native haptics, which on Android log "WidgetBoxNative: haptic").
 class LogHaptics final : public wb::HapticsBackend {
 public:
+    explicit LogHaptics(wb::HapticsBackend* next) : next_(next) {}
     void perform(wb::HapticFeedback f) override {
         const char* name = "heavy";
         switch (f) {
@@ -496,7 +602,11 @@ public:
             case wb::HapticFeedback::Heavy: name = "heavy"; break;
         }
         WB_SMOKE_LOG("haptic=%s", name);
+        if (next_) next_->perform(f);
     }
+
+private:
+    wb::HapticsBackend* next_;
 };
 
 const char* overscrollName(wb::Overscroll o) {
@@ -509,9 +619,76 @@ const char* overscrollName(wb::Overscroll o) {
     return "unknown";
 }
 
+// The system picker steps (--wb-smoke-picker): Save, write, Open, read, then a cancelled Open (on
+// iOS only the cancelled Open, cancelled by the test hook).
+class PickerProbe {
+public:
+    PickerProbe(std::shared_ptr<wb::FileSystem> fs, wb::Context& ctx) : fs_(std::move(fs)), ctx_(ctx) {}
+
+    void start() {
+#if WB_SMOKE_IOS_PICKER_HOOK
+        if (!show(wb::FileDialogMode::Open, "cancel", &cancelled)) return;
+        WB_SMOKE_LOG("picker-presented=1");
+        ctx_.addTimer(1.0, [] { wb::native::detail::cancelDocumentPickerForTesting(); });
+#else
+        show(wb::FileDialogMode::Save, "save", [this](const wb::FileDialogResult& r) { saved(r); });
+#endif
+    }
+
+private:
+    static constexpr std::string_view kContents = "wb-smoke-picker";
+
+    bool show(wb::FileDialogMode mode, const char* what, std::function<void(const wb::FileDialogResult&)> done) {
+        wb::FileDialogOptions o;
+        o.mode = mode;
+        o.filters = {{"Text", {"*.txt"}}};
+        if (mode == wb::FileDialogMode::Save) o.defaultName = "wb_smoke.txt";
+        if (fs_->showSystemPicker(o, std::move(done))) {
+            WB_SMOKE_LOG("picker-%s-shown", what);
+            return true;
+        }
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-unavailable %s", what);
+        return false;
+    }
+    static void cancelled(const wb::FileDialogResult& c) {
+        if (!c.accepted && c.paths.empty()) WB_SMOKE_LOG("picker-cancelled=1");
+        else one(c, "cancel");  // logs picker-fail
+    }
+    static bool one(const wb::FileDialogResult& r, const char* what) {
+        if (r.accepted && r.paths.size() == 1) return true;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-fail %s accepted=%d paths=%d", what,
+                     r.accepted ? 1 : 0, static_cast<int>(r.paths.size()));
+        return false;
+    }
+    void saved(const wb::FileDialogResult& r) {
+        if (!one(r, "save")) return;
+        const std::string& uri = r.paths.front();
+        if (!wb::sdl3::writeFile(uri, std::as_bytes(std::span(kContents.data(), kContents.size())))) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-fail write %s: %s", uri.c_str(), SDL_GetError());
+            return;
+        }
+        WB_SMOKE_LOG("picker-saved=1 uri=%s", uri.c_str());
+        show(wb::FileDialogMode::Open, "open", [this](const wb::FileDialogResult& o) { opened(o); });
+    }
+    void opened(const wb::FileDialogResult& r) {
+        if (!one(r, "open")) return;
+        const std::optional<std::string> text = wb::sdl3::readFile(r.paths.front());
+        if (!text) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE picker-fail read %s: %s", r.paths.front().c_str(),
+                         SDL_GetError());
+            return;
+        }
+        WB_SMOKE_LOG("picker-read=%s", text->c_str());
+        show(wb::FileDialogMode::Open, "cancel", &cancelled);
+    }
+
+    std::shared_ptr<wb::FileSystem> fs_;
+    [[maybe_unused]] wb::Context& ctx_;  // the iOS hook's timer
+};
+
 int runSmoke(const Flags& flags) {
     wb::App app{"WidgetBox smoke", {480, 800}};
-    LogHaptics logHaptics;
+    LogHaptics logHaptics(app.context().haptics());
     app.context().setHaptics(&logHaptics);
 
     auto& page = app.window().root().add<wb::Column>();
@@ -526,7 +703,9 @@ int runSmoke(const Flags& flags) {
     glowBox.setEffects(wb::Effects{.spread = wb::SpreadEffect{.color = {0, 255, 0, 255}, .radius = 6, .strength = 2}});
     glowBox.layout().crossAlign = wb::Align::Center;
     auto& wobbleBox = title.add<EffectBox>(wb::Color{0, 160, 160, 255});
-    wobbleBox.setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
+    // Idle mode: no wobble (a time-driven effect ticks while drawn, an endless animation).
+    if (!flags.idle)
+        wobbleBox.setEffects(wb::Effects{.deform = wb::DeformEffect{.kind = wb::DeformKind::Wobble, .amplitude = 2}});
     wobbleBox.layout().crossAlign = wb::Align::Center;
     // The skinned checkbox (3d): its theme's texture() names resolve while it is parsed.
     const SkinProbe skinProbe(app.context());
@@ -540,7 +719,8 @@ int runSmoke(const Flags& flags) {
     for (const wb::ThemeDiagnostic& d : skinTheme.diagnostics)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE skin theme: %s", d.format().c_str());
     if (!skinTheme.ok()) throw std::runtime_error("the skin probe's theme did not parse");
-    auto& skinBox = title.add<wb::Checkbox>("", true);
+    // Idle mode: unchecked, so the looping skin (an endless animation) is not on screen.
+    auto& skinBox = title.add<wb::Checkbox>("", !flags.idle);
     skinBox.setTheme(skinTheme.theme);
     skinBox.layout().crossAlign = wb::Align::Center;
     // The game input probes (3e): a touch layer over the page, so the page's layout is unchanged.
@@ -631,7 +811,12 @@ int runSmoke(const Flags& flags) {
     });
     auto& tap = page.add<wb::Button>("Tap");
     tap.layout().stretch = 2;
-    tap.onClick([] { WB_SMOKE_LOG("tap"); });
+    // "counter=<n>": the taps so far, kept across an activity re-creation (the same main).
+    int tapCount = 0;
+    tap.onClick([&tapCount] {
+        WB_SMOKE_LOG("tap");
+        WB_SMOKE_LOG("counter=%d", ++tapCount);
+    });
     // A held Tap button: "long-press" at Began (its haptic follows), and no click after it.
     tap.addGesture<wb::LongPressRecognizer>().longPressed.connect([](const wb::LongPressGesture& g) {
         if (g.state == wb::GestureState::Began) WB_SMOKE_LOG("long-press");
@@ -699,11 +884,20 @@ int runSmoke(const Flags& flags) {
 
     bool awaitResumeFrame = false;
     std::uint64_t framesAtResume = 0;
+    bool awaitTrimFrame = false;
+    std::uint64_t framesAtTrim = 0;
     app.onLifecycle([&](wb::Lifecycle e) {
         WB_SMOKE_LOG("lifecycle=%s suspended=%d", lifecycleName(e), app.context().suspended() ? 1 : 0);
         if (e == wb::Lifecycle::DidEnterForeground) {
             awaitResumeFrame = true;
             framesAtResume = app.frameCount();
+        }
+        // LowMemory: the App trimmed before this handler; the next frame logs
+        // "frame-after-low-memory" (the app still draws).
+        if (e == wb::Lifecycle::LowMemory) {
+            WB_SMOKE_LOG("low-memory freed=%llu", static_cast<unsigned long long>(app.lastTrim().total()));
+            awaitTrimFrame = true;
+            framesAtTrim = app.frameCount();
         }
     });
 
@@ -713,7 +907,7 @@ int runSmoke(const Flags& flags) {
     std::optional<std::uint64_t> textEditLaidOutAt;
     bool loggedTextEdit = false;
     bool helloHandled = false;
-    std::string lastTouchSelect, lastEditBar, lastHold;
+    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint;
     // The same for the highlighted TextEdit, once it also holds its keyword span.
     std::optional<std::uint64_t> codeColouredAt;
     // The app's own asset (wb_add_app ASSETS): read by relative path, found through the base path on
@@ -722,6 +916,17 @@ int runSmoke(const Flags& flags) {
         WB_SMOKE_LOG("asset ok bytes=%llu", static_cast<unsigned long long>(asset->size()));
     else
         WB_SMOKE_LOG("asset missing");
+    // The file system's places, labels only (paths differ per device): on phones the app's own
+    // storage comes first ("places=Documents,Cache,...").
+    {
+        const std::vector<wb::FilePlace> places = app.fileSystem()->places();
+        std::string labels;
+        for (const wb::FilePlace& place : places) {
+            if (!labels.empty()) labels += ',';
+            labels += place.label;
+        }
+        WB_SMOKE_LOG("places=%s", labels.c_str());
+    }
     bool loggedCode = false;
     std::string lastGeometry, lastDock;
     bool loggedFamily = false, probedPrompt = false;
@@ -732,6 +937,13 @@ int runSmoke(const Flags& flags) {
     constexpr std::uint64_t kStickPointer = 9001;
     // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
     std::optional<ScreenOffset> screenAt;
+    std::optional<PickerProbe> pickerProbe;
+    if (flags.picker) pickerProbe.emplace(app.fileSystem(), app.context());
+    std::optional<IdleProbe> idleProbe;
+    if (flags.idle) {
+        WB_SMOKE_LOG("idle mode");
+        idleProbe.emplace(app);
+    }
     while (app.iterate(true)) {
         const std::uint64_t frames = app.frameCount();
         if (frames >= 1 && !loggedFrame1) {
@@ -741,6 +953,7 @@ int runSmoke(const Flags& flags) {
         if (frames >= 10 && !loggedFrame10) {
             loggedFrame10 = true;
             WB_SMOKE_LOG("frames=10");
+            if (pickerProbe) pickerProbe->start();
         }
         // The HUD (3f): the host reprojects every frame; one number, once the layer is laid out.
         hudAnchors.reproject();
@@ -774,7 +987,7 @@ int runSmoke(const Flags& flags) {
             WB_SMOKE_LOG("selection-handles=%s",
                          gs.selectionHandles == wb::SelectionHandles::Lollipop ? "lollipop" : "teardrop");
         }
-        if (loggedFamily && stickStage == 0 && frames >= 4 && !probeStick.bounds().empty()) {
+        if (!flags.idle && loggedFamily && stickStage == 0 && frames >= 4 && !probeStick.bounds().empty()) {
             const wb::Rect sb = probeStick.bounds();
             const wb::Vec2 c = probeStick.mapToWindow({sb.x + sb.w / 2, sb.y + sb.h / 2});
             const wb::WindowId wid = app.window().id();
@@ -826,7 +1039,7 @@ int runSmoke(const Flags& flags) {
             WB_SMOKE_LOG("code-ready");
         }
         // The glow and skin probes, once the layout has settled (see the top of the file).
-        if (!probedGlow && frames >= 3) {
+        if (!flags.idle && !probedGlow && frames >= 3) {
             probedGlow = true;
             wb::Window& w = app.window();
             const wb::Vec2 tickAt = indicatorCentre(skinBox);
@@ -880,6 +1093,12 @@ int runSmoke(const Flags& flags) {
                 else SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE minimap fail (headless, not drawn)");
             }
         }
+        // Before frame-after-resume: a trim sent while in the background has logged its line by
+        // the time the script sees the resume.
+        if (awaitTrimFrame && frames > framesAtTrim) {
+            awaitTrimFrame = false;
+            WB_SMOKE_LOG("frame-after-low-memory");
+        }
         if (awaitResumeFrame && frames > framesAtResume) {
             awaitResumeFrame = false;
             WB_SMOKE_LOG("frame-after-resume");
@@ -922,6 +1141,22 @@ int runSmoke(const Flags& flags) {
                 if (lastHold != hold) {
                     lastHold = hold;
                     WB_SMOKE_LOG("%s", hold);
+                }
+            }
+            // Where to tap the button, in the screen's physical pixels: "tap-point <x> <y>", its
+            // centre (it moves with the density and the keyboard).
+            if (pw > 0 && !tap.bounds().empty()) {
+                const double k = static_cast<double>(app.context().userScale()) * pw /
+                                 static_cast<double>(w.size().w);
+                if (!screenAt) screenAt = windowOnScreen();
+                const wb::Rect tb = tap.bounds();
+                char point[64];
+                std::snprintf(point, sizeof point, "tap-point %ld %ld",
+                              std::lround((tb.x + tb.w / 2.0) * k) + screenAt->x,
+                              std::lround((tb.y + tb.h / 2.0) * k) + screenAt->y);
+                if (lastTapPoint != point) {
+                    lastTapPoint = point;
+                    WB_SMOKE_LOG("%s", point);
                 }
             }
             const wb::DockStack* sb = stackOf(panelB);
@@ -1007,6 +1242,7 @@ int runSmoke(const Flags& flags) {
 
         if (flags.exitAfter > 0 && frames >= flags.exitAfter) app.quit(0);
         if (flags.continuous) app.context().requestRedraw();
+        if (idleProbe) idleProbe->step();  // last: what the next iterate(true) will see
     }
     return 0;  // every quit path (exit-after, Back, SDL_EVENT_QUIT, Terminating) quits with 0
 }
@@ -1014,6 +1250,8 @@ int runSmoke(const Flags& flags) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    // Once per process: an activity re-creation keeps this main running (the scripts count it).
+    WB_SMOKE_LOG("main-start");
     int code = 1;
     try {
         code = runSmoke(parseFlags(argc, argv));

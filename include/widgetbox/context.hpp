@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <exception>
@@ -67,6 +68,20 @@ struct AppearanceThemes {
     std::shared_ptr<const Theme> light;  // null: themes::light()
     float transitionSeconds = 0.25f;     // 0: snap. Reduced motion snaps too.
 };
+
+// What Context::trimMemory freed, in bytes (and glyph atlas pages).
+struct MemoryTrimReport {
+    std::size_t textLayoutBytes = 0;   // TextCache bytes freed
+    std::size_t glyphPages = 0;        // glyph atlas pages dropped
+    std::size_t glyphBytes = 0;        // their CPU bytes
+    std::size_t imagePixelBytes = 0;   // CPU copies of reloadable textures dropped
+    std::size_t rendererBytes = 0;     // RendererBackend::trimMemory()
+    std::size_t total() const { return textLayoutBytes + glyphBytes + imagePixelBytes + rendererBytes; }
+};
+
+// Gives a texture's pixels back after Context::trimMemory dropped its CPU copy: the texture's
+// full pixels, as passed to createTexture (the same size and format), or nullopt on failure.
+using TextureReloader = std::function<std::optional<std::vector<std::byte>>()>;
 
 // Units and scales.
 // - Window::size(), and every PointerEvent / ScrollEvent position, are in platform logical
@@ -1066,6 +1081,30 @@ public:
     // re-attached). Returns TextureId::Invalid (registering nothing) for a non-positive size.
     TextureId createExternalTexture(TextureDesc desc);
 
+    // Memory trimming (4d; wb::App calls trimMemory on Lifecycle::LowMemory).
+    // - setTextureReloader lets trimMemory drop the texture's CPU copy: `reload` gives the pixels
+    //   back whenever something needs them (resume() after deviceLost(), resume() replaying a
+    //   texture changed while suspended, setRenderer, and an updateTexture that does not cover
+    //   the whole texture). Unknown ids, external textures and TextureId{1} are ignored. An empty
+    //   function removes the reloader, reloading a dropped copy first. The reloader goes with its
+    //   texture (destroyTexture). It runs on the host thread inside those calls and must not
+    //   create, update or destroy textures.
+    // - A reload that returns nullopt, the wrong number of bytes or throws gives a fully
+    //   transparent texture (all bytes 0) of the same size; textureReloadFailed is emitted for it
+    //   once per texture (the first failure only), in the next update(), inside its dispatch
+    //   scope; a failure while the host is idle waits for that update, and is emitted even if the
+    //   texture was destroyed by then. A later trim may drop that copy again, and a later reload
+    //   tries again.
+    // - trimMemory (host thread, between frames) clears textCache(), calls the font provider's
+    //   trimMemory with every texture id the windows' last painted draw lists use, drops the CPU
+    //   copy of every texture with a reloader, and, while the renderer is usable, calls
+    //   RendererBackend::trimMemory; it returns what each freed. It never renders and never
+    //   reloads. It discards a prepared frame and, unless suspended, requests a redraw. The next
+    //   frame draws the same as the last one. A second trim with nothing in between frees 0.
+    void setTextureReloader(TextureId id, TextureReloader reload);
+    MemoryTrimReport trimMemory();
+    Signal<TextureId> textureReloadFailed;
+
     // Custom shader names (3c): a theme file's `shader:` property names a shader, resolved
     // through shaderByName. registerShaderName binds `name` to `id`, replacing an earlier binding;
     // ShaderId::Invalid removes it, and an empty name is ignored. The id is one the renderers'
@@ -1217,7 +1256,12 @@ private:
         TextureDesc desc;
         std::vector<std::byte> pixels;
         bool external = false;  // see createExternalTexture: no pixels, never uploaded
+        TextureReloader reload;  // set: trimMemory may empty `pixels` (see setTextureReloader)
+        bool reloadFailed = false;  // textureReloadFailed was queued for it already
     };
+    // Gives a texture whose CPU copy trimMemory dropped its pixels back (the reloader's, or
+    // transparent on failure). A no-op when the copy is there.
+    void ensurePixels(TextureId id, Texture& t);
     void registerBuiltinTextures();
     void uploadAllTextures();
     bool rendererUsable() const { return renderer_ && !suspended_ && !deviceLost_; }
@@ -1520,6 +1564,8 @@ private:
     std::uint32_t firstSuspendedTexture_ = 0;
     std::set<TextureId> staleTextures_;
     std::set<TextureId> orphanedTextures_;
+    // Textures whose reload failed, emitted (textureReloadFailed) by the next update().
+    std::vector<TextureId> failedReloads_;
 };
 
 namespace detail {

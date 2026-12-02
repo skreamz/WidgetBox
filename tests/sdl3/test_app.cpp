@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <cstdint>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -15,7 +16,10 @@
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/layout.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/text_field.hpp>
+#include <widgetbox/widgets.hpp>
 
 #include "app_detail.hpp"
 #include "sdl_support.hpp"
@@ -171,6 +175,36 @@ TEST_CASE("App installs wb::text when it is built, unless told not to") {
   }
 }
 
+TEST_CASE("the App installs native haptics unless the app replaced them") {
+  struct Recording : HapticsBackend {
+    std::vector<HapticFeedback> performed;
+    void perform(HapticFeedback f) override { performed.push_back(f); }
+  };
+  {
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+#if WB_SDL3_HAS_NATIVE
+    REQUIRE(app.context().haptics() != nullptr);
+    // The offscreen window has no native handle: nothing is attached and the request is dropped.
+    app.context().haptic(HapticFeedback::Medium);
+    app.iterate(false);
+#else
+    CHECK(app.context().haptics() == nullptr);
+#endif
+  }
+  {
+    OffscreenDriver offscreen;
+    Recording mine;
+    App app(AppOptions{.headless = true});
+    app.context().setHaptics(&mine);
+    app.iterate(false);
+    CHECK(app.context().haptics() == &mine);
+    app.context().haptic(HapticFeedback::Light);
+    CHECK(mine.performed == std::vector<HapticFeedback>{HapticFeedback::Light});
+    // ~App leaves it installed: it is not the App's.
+  }
+}
+
 TEST_CASE("iterate renders only on demand") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});
@@ -191,6 +225,26 @@ TEST_CASE("iterate renders only on demand") {
   CHECK(app.iterate(false));
   CHECK(app.window().size().w == doctest::Approx(500));
   CHECK(app.frameCount() == 3);
+}
+
+TEST_CASE("a still App renders no frames over 200 iterations") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  // A still window: widgets, nothing focused, no animation started.
+  auto& page = app.window().root().add<wb::Column>();
+  page.add<wb::Label>("still");
+  page.add<wb::Button>("button");
+  page.add<wb::TextField>("not focused");
+  page.add<wb::ProgressBar>().setValue(0.5f);
+  // The first frames: the first one, and the one after the window shows.
+  for (int i = 0; i < 5; ++i) REQUIRE(app.iterate(false));
+  const std::uint64_t settled = app.frameCount();
+  CHECK(settled >= 1);
+  for (int i = 0; i < 200; ++i) REQUIRE(app.iterate(false));
+  CHECK(app.frameCount() == settled);
+  // What the loop checks before it blocks: nothing to draw and no wake pending.
+  CHECK_FALSE(app.context().needsRedraw());
+  CHECK_FALSE(app.context().timeUntilNextTimer().has_value());
 }
 
 TEST_CASE("post from another thread wakes a blocking iterate") {
@@ -992,6 +1046,55 @@ TEST_CASE("TERMINATING quits and wakes, LOW_MEMORY only notifies") {
     CHECK_FALSE(a.wakeQueued());
     CHECK(a.app.iterate(false));
   }
+}
+
+#if WB_SDL3_HAS_TEXT
+TEST_CASE("LowMemory trims before onLifecycle") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.window().root().add<Label>("Some text to lay out");
+  app.iterate(false);
+  app.iterate(false);
+  REQUIRE(app.context().textCache().bytes() > 0);
+  LogCapture log;
+  std::optional<MemoryTrimReport> seen;
+  app.onLifecycle([&](Lifecycle l) {
+    if (l == Lifecycle::LowMemory) seen = app.lastTrim();
+  });
+  sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
+  REQUIRE(seen.has_value());
+  CHECK(seen->textLayoutBytes > 0);
+  CHECK(app.context().textCache().bytes() == 0);
+  const std::string want = "wb::App: low memory, freed " + std::to_string(seen->total()) + " bytes (text " +
+                           std::to_string(seen->textLayoutBytes) + ", glyphs " + std::to_string(seen->glyphBytes) +
+                           ", images " + std::to_string(seen->imagePixelBytes) + ", renderer " +
+                           std::to_string(seen->rendererBytes) + ")";
+  bool logged = false;
+  for (const auto& line : log.lines) logged = logged || line == want;
+  CHECK_MESSAGE(logged, want);
+  CHECK(app.context().needsRedraw());  // the trim asks for the next frame
+  CHECK(app.iterate(false));
+}
+#endif
+
+TEST_CASE("the App logs a texture whose reload failed") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  Context& ctx = app.context();
+  const std::vector<std::byte> px(16, std::byte{9});
+  const TextureId id = ctx.createTexture({2, 2, PixelFormat::RGBA8}, px);
+  ctx.setTextureReloader(id, [] { return std::optional<std::vector<std::byte>>{}; });
+  app.iterate(false);
+  LogCapture log;
+  ctx.trimMemory();
+  const std::byte one[4]{};
+  ctx.updateTexture(id, 0, 0, 1, 1, one);  // a partial update reloads the dropped copy: it fails
+  app.iterate(false);
+  const std::string want = "wb::App: texture " + std::to_string(static_cast<std::uint64_t>(id)) +
+                           " could not be reloaded; it is blank";
+  int logged = 0;
+  for (const auto& line : log.lines) logged += line == want ? 1 : 0;
+  CHECK_MESSAGE(logged == 1, want);
 }
 
 TEST_CASE("WILL_ENTER_BACKGROUND only notifies, DID_ENTER_FOREGROUND requests a redraw and wakes") {

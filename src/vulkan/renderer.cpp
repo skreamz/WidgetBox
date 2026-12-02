@@ -484,6 +484,8 @@ std::unique_ptr<Renderer> Renderer::create(const RendererCreateInfo& info, std::
   return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));
 }
 
+std::size_t Renderer::trimMemory() { return deviceLost() ? 0 : impl_->state.trimEffects(); }
+
 void Renderer::setDeviceLost() { impl_->lost.store(true, std::memory_order_relaxed); }
 
 bool Renderer::deviceLost() const { return impl_->lost.load(std::memory_order_relaxed); }

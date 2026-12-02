@@ -36,7 +36,10 @@ using TextureResolver = std::function<std::optional<TextureRef>(std::string_view
 
 // A flipbook laid out on a sheet. Frame i is the region moved by (i % columns) * (region.w + gap)
 // and (i / columns) * (region.h + gap); columns 0 means one row. `fps` frames per second; a
-// one-shot (loop false) holds its last frame.
+// one-shot (loop false) holds its last frame. Idle: a painted looping flipbook (count > 1) is an
+// exception to the rest rule (a still window has needsRedraw() false and
+// Context::timeUntilNextTimer() nullopt): it wakes the host at each frame change while it is on
+// screen. A finished one-shot, or one hidden or scrolled out of view, asks for nothing.
 struct SkinFrames {
     std::uint16_t count = 1, columns = 0, gap = 0;
     float fps = 12;

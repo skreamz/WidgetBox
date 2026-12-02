@@ -1,6 +1,8 @@
 // The touch-selection controller (touch_selection.hpp): handles, the caret handle and the edit bar.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -60,8 +62,17 @@ struct Host : wb::Canvas, wb::detail::TouchSelectionHost {
     bool selectionIsAll() const override { return all; }
     bool editable() const override { return isEditable; }
     bool password() const override { return isPassword; }
-    void dragEndTo(bool caretEnd, wb::Vec2 windowPoint, bool caretOnly) override {
+    // follow: the dragged end moves to the stop nearest the point (else it stays).
+    bool follow = false;
+    bool dragEndTo(bool caretEnd, wb::Vec2 windowPoint, bool caretOnly) override {
         drags.push_back({caretEnd, windowPoint, caretOnly});
+        if (!follow) return false;
+        int to = static_cast<int>(std::lround((windowPoint.x - x0) / 10.f));
+        to = std::clamp(to, 0, 9);
+        int& end = caretEnd ? caretStop : anchorStop;
+        if (to == end) return false;
+        end = to;
+        return true;
     }
     void autoScrollToward(wb::Vec2) override {}
     void runAction(EditAction a) override {
@@ -333,6 +344,35 @@ TEST_CASE("grabbing a handle performs a selection haptic") {
     f.down(knobCentre(f.handle(false)));
     CHECK(haptics.performed == std::vector<wb::HapticFeedback>{wb::HapticFeedback::Selection});
     f.up(knobCentre(f.handle(false)));
+    f.ctx.setHaptics(nullptr);
+}
+
+TEST_CASE("dragging a handle ticks once per caret stop crossed") {
+    using H = wb::HapticFeedback;
+    Fix f;
+    RecordingHaptics haptics;
+    f.ctx.setHaptics(&haptics);
+    f.host.follow = true;
+    f.show();
+    // The end handle: its end at stop 5 (x 150); the drag's point is the finger's x - c.x + 150.
+    const wb::Vec2 c = knobCentre(f.handle(true));
+    f.down(c);
+    CHECK(haptics.performed == std::vector<H>{H::Selection});  // the grab
+    f.move(c + wb::Vec2{3, 0});                                  // still stop 5
+    CHECK(f.host.caretStop == 5);
+    CHECK(haptics.performed.size() == 1);
+    f.move(c + wb::Vec2{10, 0});  // stop 6
+    CHECK(f.host.caretStop == 6);
+    CHECK(haptics.performed.size() == 2);
+    f.move(c + wb::Vec2{13, 0});  // still 6
+    CHECK(haptics.performed.size() == 2);
+    f.move(c + wb::Vec2{20, 0});  // 7
+    CHECK(haptics.performed.size() == 3);
+    f.move(c + wb::Vec2{11, 0});  // back to 6
+    CHECK(f.host.caretStop == 6);
+    CHECK(haptics.performed.size() == 4);
+    f.up(c + wb::Vec2{11, 0});
+    CHECK(haptics.performed == std::vector<H>(4, H::Selection));
     f.ctx.setHaptics(nullptr);
 }
 

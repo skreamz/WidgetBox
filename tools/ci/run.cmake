@@ -1,6 +1,7 @@
 # CI job driver: every CI job's exact configure, build and test commands, runnable locally.
 #
-#   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake
+#   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] [-DEXTENDED=ON]
+#         -P tools/ci/run.cmake
 #
 # JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios (see
 # .github/workflows/ci.yml for which runner uses which; libcxx is local only). BUILD_DIR defaults to
@@ -31,13 +32,17 @@
 #   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator (widgetbox_vulkan is
 #            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device,
 #            the game UI in mode game (its headless tour; no Vulkan host on iOS).
+# -DEXTENDED=ON (the phone jobs only; the other jobs ignore it) adds the extended device steps,
+# which CI runs only on a workflow_dispatch with the input `extended`: it sets the environment
+# variable WB_SMOKE_EXTENDED=1 for the smoke scripts (the idle frame count, then the later 4d
+# steps). Without it the variable is unset for them, whatever the caller's environment holds.
 
 cmake_minimum_required(VERSION 3.30)
 
 get_filename_component(_repo "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
 if(NOT JOB)
-  message(FATAL_ERROR "usage: cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake")
+  message(FATAL_ERROR "usage: cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] [-DEXTENDED=ON] -P tools/ci/run.cmake")
 endif()
 if(NOT BUILD_DIR)
   set(BUILD_DIR "build-ci-${JOB}")
@@ -115,6 +120,14 @@ elseif(JOB STREQUAL "msvc")
 elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
   if(CC OR CXX)
     message(FATAL_ERROR "[ci:${JOB}] CC/CXX are not used: the ${JOB} job uses the platform toolchain")
+  endif()
+  # The smoke scripts' extended device steps (see the top of the file); execute_process passes
+  # the environment on.
+  if(EXTENDED)
+    set(ENV{WB_SMOKE_EXTENDED} 1)
+    message(STATUS "[ci:${JOB}] extended device steps on (WB_SMOKE_EXTENDED=1)")
+  else()
+    unset(ENV{WB_SMOKE_EXTENDED})
   endif()
 else()
   message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios)")

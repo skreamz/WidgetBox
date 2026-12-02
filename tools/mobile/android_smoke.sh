@@ -23,13 +23,34 @@
 #           its list, a long-press dock drag of a tab (to the pixel points the app logs), its
 #           read-only TextEdit painted ("textedit-ready"), its Lua TextEdit painted with the
 #           code module's highlighting ("code-ready"), keyboard, Back to close the keyboard and
-#           a tap to bring it back, text, HOME and resume, rotation and Back, waiting for its
-#           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok"). With the keyboard
+#           a tap to bring it back, text, HOME and resume, a low-memory trim ("low-memory freed=<n>",
+#           then a frame), rotation and Back, waiting for its
+#           "WB_SMOKE ..." markers, among them its APK asset read ("asset ok") and its places
+#           ("places=Documents,Cache,..."). With the keyboard
 #           up it checks the keyboard rectangle the native module reports ("keyboard-rect=...")
 #           and that the probe ends up above it
 #           ("probe-above-keyboard=1"). Then it changes the font scale, the animator duration
 #           scale and night mode and waits for the app's "settings ..." line to follow each; the
 #           EXIT trap puts the three back (font_scale 1.0, animator_duration_scale 1, night no).
+#           With WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the
+#           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
+#           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
+#           centre: "idle-input frames-before=<n>" with the same n, then "idle-redrawn frames=<m>",
+#           m > n), then activity re-creation (the app again, the keyboard up: "wm density 320",
+#           then "wm density reset", each re-creating the activity; after each "wb::App: activity
+#           re-created", a frame ("frame-after-resume"), the same pid, one "main-start" and a tap
+#           counted on from before ("counter=<n>"); after the first, a held button's haptic and
+#           the keyboard shown again; then HOME and back, and a density change made while the app
+#           is in the background; the EXIT trap resets the density too), then a second start in a
+#           warm process (main returned: that process ends, and a fresh one runs one main),
+#           then the system file picker (the app with --wb-smoke-picker: DocumentsUI's SAVE
+#           tapped, "picker-saved=1 uri=content://...", the saved file picked in an Open picker,
+#           "picker-read=wb-smoke-picker", a third picker cancelled with Back,
+#           "picker-cancelled=1"), then the Save picker again with "wm density 320" while
+#           DocumentsUI shows (both activities re-created; SAVE tapped in the new DocumentsUI:
+#           "wb::App: activity re-created", then "picker-saved=1", the same pid, one
+#           "main-start"; the density reset). Without it the script says the extended steps were
+#           skipped.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
@@ -141,6 +162,7 @@ fi
 EMU_PID=
 GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the teardown resets them)
 SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night mode (teardown resets them)
+DENSITY_SET=       # the re-creation step overrode the display's density (the teardown resets it)
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -179,6 +201,7 @@ teardown() {
                     adbx shell wm size reset
                     adbx shell wm density reset
                 fi
+                [[ -n $DENSITY_SET ]] && adbx shell wm density reset
                 if [[ -n $SETTINGS_SET ]]; then
                     adbx shell settings put system font_scale 1.0
                     adbx shell settings put global animator_duration_scale 1
@@ -217,8 +240,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # --- Emulator --------------------------------------------------------------------------------------
-"$EMULATOR" -avd "$AVD" -no-window -no-audio -no-snapshot-save -no-boot-anim \
-    -gpu swiftshader_indirect -port "$PORT" >"$WORKDIR/emulator.log" 2>&1 9>&- &
+# Its own netsimd (Bluetooth and Wi-Fi simulation). The emulator finds netsimd through
+# $XDG_RUNTIME_DIR/netsim.ini, which every other emulator on the host shares; a wedged shared netsimd
+# hangs the boot ("Unable to connect to packet streamer", then QEMU's hang detector kills it). A
+# private runtime directory makes the emulator start a netsimd of its own, which exits when idle.
+mkdir -m 700 "$WORKDIR/runtime"
+XDG_RUNTIME_DIR="$WORKDIR/runtime" "$EMULATOR" -avd "$AVD" -no-window -no-audio -no-snapshot-save \
+    -no-boot-anim -gpu swiftshader_indirect -port "$PORT" >"$WORKDIR/emulator.log" 2>&1 9>&- &
 EMU_PID=$!
 say "emulator PID $EMU_PID on $SERIAL (log: $WORKDIR/emulator.log)"
 
@@ -331,6 +359,25 @@ focus() {
     adbx shell dumpsys window 2>/dev/null | tr -d '\r' |
         sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \(.*\)}.*/\1/p' | tail -n 1
 }
+# settle_focus <pattern> <seconds>: waits until the focused window has matched the glob pattern
+# for 3 checks in a row, 1 s apart (after a rotation the focus can leave the app for a moment, and
+# a key sent then goes to the other window).
+settle_focus() {
+    local pattern=$1 end=$((SECONDS + $2)) f= held=0
+    while ((SECONDS < end)); do
+        require_alive
+        f=$(focus)
+        if [[ $f == $pattern ]]; then
+            held=$((held + 1))
+            ((held >= 3)) && return 0
+        else
+            held=0
+        fi
+        sleep 1
+    done
+    say "focus is '$f' after $2 s, expected $pattern for 3 s"
+    return 1
+}
 # wait_focus <pattern> <seconds>: waits until the focused window matches the glob pattern.
 wait_focus() {
     local pattern=$1 end=$((SECONDS + $2)) f=
@@ -427,7 +474,7 @@ adbx logcat -c
 start_app() {
     local re=$1 end out finished
     shift
-    finished=$(count 'SDL *: activity finished')
+    finished=$(count '(SDL|WidgetBoxActivity) *: activity finished')
     adbx shell am start "$@"
     end=$((SECONDS + MARKER_TIMEOUT))
     while ((SECONDS < end)); do
@@ -435,9 +482,9 @@ start_app() {
         out=$(logs)
         # The marker, or any line of the app's own (its main ran).
         grep -qE -- "$re|SDL/APP *:" <<<"$out" && return 0
-        if (($(grep -cE 'SDL *: activity finished' <<<"$out" || true) > finished)); then
+        if (($(grep -cE '(SDL|WidgetBoxActivity) *: activity finished' <<<"$out" || true) > finished)); then
             say "the system recreated the activity at its start and SDL finished it before main ran:"
-            grep -E ' SDL *: (on[A-Z][A-Za-z]*\(\)|activity finished)' <<<"$out" | tail -n 12 |
+            grep -E ' (SDL|WidgetBoxActivity) *: (on[A-Z][A-Za-z]*\(\)|activity finished)' <<<"$out" | tail -n 12 |
                 sed 's/^/android smoke:   /'
             say "force-stopping $PACKAGE, clearing the log and starting it once more"
             adbx shell am force-stop "$PACKAGE"
@@ -797,6 +844,8 @@ wait_for 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=(unknow
 # 1-asset. The APK asset (wb_add_app ASSETS, the Gradle wbApps map) read by relative path.
 wait_for 'WB_SMOKE asset (ok|missing)' "$MARKER_TIMEOUT"
 logs | grep -qE 'WB_SMOKE asset ok bytes=[0-9]+' || { dump_app_log; die "the APK asset is missing"; }
+# 1-places. The file system's places start with the app's own storage (sdl3::phonePlaces).
+wait_for 'WB_SMOKE places=Documents,Cache' "$MARKER_TIMEOUT"
 # 1a. The glow widget's halo, drawn again offscreen on the app's GPU device and read back (3c
 #     effects on the device). A failed probe logs "WB_SMOKE effect-glow fail ...".
 wait_for 'WB_SMOKE effect-glow (ok|fail)' "$MARKER_TIMEOUT"
@@ -849,7 +898,9 @@ adbx shell input tap $((W / 2)) $((H * 35 / 100))
 wait_for 'WB_SMOKE tap$' "$MARKER_TIMEOUT"
 
 # 2'. Hold the button for 2 s (a motionevent DOWN and UP at the tap's point; API 33 has it): the
-#     LongPressRecognizer logs "long-press" and its Medium haptic "haptic=medium", and the held
+#     LongPressRecognizer logs "long-press" and its Medium haptic "haptic=medium", which reaches
+#     the device through the native module: LONG_PRESS (0) on the SDL view, logged by the debug
+#     build's WidgetBoxNative ("haptic 0 -> true": the emulator has a vibrator HAL). The held
 #     press is cancelled, so no new "tap" follows (checked after the swipe below). One shell on
 #     the device (as the 4a holds): with two, a starved emulator delivered the press and the
 #     release in one update, a tap.
@@ -857,6 +908,7 @@ taps=$(count 'WB_SMOKE tap$')
 adbx shell "input motionevent DOWN $((W / 2)) $((H * 35 / 100)); sleep 2; input motionevent UP $((W / 2)) $((H * 35 / 100))"
 wait_for 'WB_SMOKE long-press$' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE haptic=medium$' "$MARKER_TIMEOUT"
+wait_for 'WidgetBoxNative: haptic 0 -> true' "$MARKER_TIMEOUT"
 
 # 2a. Swipe up over the list (between the button and the probe): it scrolls past one row.
 adbx shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 45 / 100)) 300
@@ -963,6 +1015,18 @@ wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
 adbx shell am start -n "$ACTIVITY"
 wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
 
+# 6a. Low memory: the App trims (text layouts, glyph pages, the renderer's layer textures) before
+#     the app's handler, which logs what was freed; then the app still draws (its next frame logs
+#     "frame-after-low-memory"). Counted: SDL reports every onTrimMemory as LOW_MEMORY, so the
+#     system may already have sent some (HOME in step 5 sends TRIM_MEMORY_UI_HIDDEN).
+trims=$(count 'WB_SMOKE low-memory freed=')
+drawn=$(count 'WB_SMOKE frame-after-low-memory')
+adbx shell am send-trim-memory "$PACKAGE" RUNNING_LOW
+wait_count 'WB_SMOKE low-memory freed=' $((trims + 1)) "$MARKER_TIMEOUT"
+line=$(logs | tr -d '\r' | grep -E 'WB_SMOKE low-memory freed=' | tail -n 1)
+grep -qE 'WB_SMOKE low-memory freed=[1-9]' <<<"$line" || die "the trim after resume freed nothing: $line"
+wait_count 'WB_SMOKE frame-after-low-memory' $((drawn + 1)) "$MARKER_TIMEOUT"
+
 # 6b. System settings, followed live: the font scale (a configuration change the native module
 #     reads), the animator duration scale (a content observer; 0 is reduced motion) and night
 #     mode (SDL's system theme). Changed only on this emulator, through adbx; the EXIT trap puts
@@ -1005,13 +1069,15 @@ if [[ -z $landscape ]]; then
 fi
 say "saw landscape: WB_SMOKE $landscape"
 
-# 8. Back, handled by the app.
+# 8. Back, handled by the app, once the app keeps the focus.
+settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not keep the focus after the rotation"
 adbx shell input keyevent KEYCODE_BACK
 wait_for 'WB_SMOKE back handled' "$MARKER_TIMEOUT"
 
 # 9. Back again, now the system action: the activity finishes (quit code=0, the process exits) or
 #    the task moves to the background (the app is suspended and stays alive).
 backgrounds=$(count 'WB_SMOKE lifecycle=DidEnterBackground')
+settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not keep the focus before the system Back"
 adbx shell input keyevent KEYCODE_BACK
 outcome=
 grace=
@@ -1051,6 +1117,346 @@ background)
     die "the system Back neither finished the activity nor moved it to the background"
     ;;
 esac
+
+# --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
+if [[ ${WB_SMOKE_EXTENDED:-0} != 1 ]]; then
+    say "extended steps skipped (WB_SMOKE_EXTENDED is not 1)"
+    say PASS
+    exit 0
+fi
+
+# 10. Idle: the app again, with --wb-smoke-idle (nothing focused, no endless animation). Once its
+#     loop blocks for good it logs its frame count, "idle-rest frames=<n>". The idle period is 5 s
+#     of host time, but the bound is the count: the tap's "idle-input frames-before=<n>" must
+#     carry the same n (no frame drawn while it rested; a frame drawn without input would also
+#     log "idle-frame"), and the frame the tap causes, "idle-redrawn frames=<m>", m > n.
+#     In portrait (step 7 left it in landscape): the tap's point is the portrait display's centre.
+say "extended: idle frame count"
+adbx shell settings put system user_rotation 0
+adbx shell am force-stop "$PACKAGE"
+adbx logcat -c
+start_app 'WB_SMOKE idle mode' -n "$ACTIVITY" --es wb_args "--wb-smoke-idle"
+wait_for 'WB_SMOKE idle mode' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE idle-rest frames=[0-9]+' "$MARKER_TIMEOUT"
+wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+idle_value() { logs | tr -d '\r' | sed -n "s/.*WB_SMOKE $1=\([0-9]*\)[[:space:]]*$/\1/p" | tail -n 1; }
+rest=$(idle_value 'idle-rest frames')
+[[ $rest =~ ^[0-9]+$ ]] || die "cannot parse the idle-rest line"
+size=$(logs | tr -d '\r' | sed -n 's/.*WB_SMOKE size=\([0-9]*\)x\([0-9]*\) .*/\1 \2/p' | tail -n 1)
+read -r SW SH <<<"$size"
+[[ -n ${SH:-} ]] && ((SH > SW)) || die "the idle run is not in portrait (newest size line: '$size')"
+say "at rest after $rest frames; idle for 5 s"
+sleep 5
+if logs | grep -qE 'WB_SMOKE idle-frame frames='; then
+    logs | grep -E 'WB_SMOKE idle' >&2
+    dump_app_log
+    die "the app drew a frame while at rest with no input"
+fi
+adbx shell input tap $((W / 2)) $((H / 2))
+wait_for 'WB_SMOKE idle-input frames-before=[0-9]+' "$MARKER_TIMEOUT"
+before=$(idle_value 'idle-input frames-before')
+((before == rest)) || die "frames-before=$before after the idle period, but idle-rest frames=$rest"
+wait_for 'WB_SMOKE idle-redrawn frames=[0-9]+' "$MARKER_TIMEOUT"
+redrawn=$(idle_value 'idle-redrawn frames')
+((redrawn > rest)) || die "idle-redrawn frames=$redrawn is not above idle-rest frames=$rest"
+say "idle: rest at $rest frames, the same $before before the tap, $redrawn after it"
+adbx shell am force-stop "$PACKAGE"
+
+# 11. Activity re-creation: a density change is not in configChanges, so Android re-creates the
+#     activity; the app keeps running in the same process with one main ("main-start" once), and
+#     wb::App logs "wb::App: activity re-created" once it re-bound the new activity. The app
+#     again, plain, with a tap on the button ("counter=1", at the point it logs, "tap-point <x>
+#     <y>") and the probe focused (the keyboard up). Each re-creation is followed by: the re-bound
+#     line, a frame drawn after it (the re-creation pauses and resumes the app as HOME does:
+#     "frame-after-resume"), the same pid, still one "main-start", and a tap giving counter + 1.
+#       a. "wm density 320" in the foreground, with the keyboard up; then a 2 s hold on the button:
+#          its Medium haptic still reaches the device ("haptic 0 -> true"); then a tap on the
+#          probe (at the newest "hold-points"): the keyboard shows again ("keyboard=1") and the
+#          native module reports its rectangle (a "keyboard-rect" with a height).
+#       b. "wm density reset" in the foreground.
+#       c. HOME and back (no re-creation): a frame after the resume, the same pid.
+#       d. HOME, "wm density 320" while in the background, back: the activity, already stopped,
+#          is re-created without an onPause.
+#       e. "wm density reset" in the foreground.
+#     (SDL 3.4.18 reads the display's density once, at startup: the app's dpi does not follow.)
+say "extended: activity re-creation"
+adbx shell am force-stop "$PACKAGE"
+# The display's own density first (an earlier run may have left an override), before the app runs.
+adbx shell wm density reset
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY"
+wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+# The window manager names the activity focused before its window takes input: a tap sent then
+# is dropped (seen once, 4 s between the two on a loaded host). SDL's own focus line comes when it
+# does.
+wait_for 'SDL *: onWindowFocusChanged\(\): true' "$MARKER_TIMEOUT"
+density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
+[[ $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm density' ($density)"
+((density != 320)) || die "the display's density is already 320: the change would re-create nothing"
+tap_point() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE tap-point \([0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
+counter() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE counter=\([0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
+size_now() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE \(size=.*\)$/\1/p' | tail -n 1; }
+# The newest tap-point once it held for 2 s (after a re-creation the window resizes a few times as
+# the keyboard comes back, and the button moves with it).
+stable_tap_point() {
+    local a b end=$((SECONDS + MARKER_TIMEOUT))
+    b=$(tap_point)
+    while ((SECONDS < end)); do
+        require_alive
+        sleep 2
+        a=$b
+        b=$(tap_point)
+        [[ -n $b && $a == "$b" ]] && { echo "$b"; return 0; }
+    done
+    echo "$b"
+}
+tap_button() {
+    local tx ty
+    read -r tx ty <<<"$(stable_tap_point)"
+    [[ -n ${ty:-} ]] || die "cannot parse the tap-point line"
+    adbx shell input tap "$tx" "$ty"
+}
+tap_button
+wait_for 'WB_SMOKE counter=1$' "$MARKER_TIMEOUT"
+keyboards=$(count 'WB_SMOKE keyboard=1')
+adbx shell input tap $((W / 2)) $((H * 80 / 100))
+wait_count 'WB_SMOKE keyboard=1' $((keyboards + 1)) "$MARKER_TIMEOUT"
+wait_ime_shown "$MARKER_TIMEOUT"
+pid=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+[[ $pid =~ ^[0-9]+$ ]] || die "cannot read the pid of $PACKAGE ($pid)"
+say "pid $pid before the re-creation, counter=$(counter)"
+# same_process <what>: the pid is unchanged and main started once.
+same_process() {
+    local now
+    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    [[ $now == "$pid" ]] || { dump_app_log; die "the pid changed across $1: $pid, then '$now'"; }
+    (($(count 'WB_SMOKE main-start') == 1)) || { dump_app_log; die "main started $(count 'WB_SMOKE main-start') times"; }
+    # Drawing goes to the live surface: no stream of "BufferQueue has been abandoned" errors.
+    local abandoned
+    abandoned=$(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned")
+    sleep 2
+    (($(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned") == abandoned)) ||
+        { logs | grep -E 'abandoned|E vulkan' | tail -n 5 >&2; die "the app draws to an abandoned surface after $1"; }
+    say "$1: pid $now, main-start x1"
+}
+# go_home: HOME, and the app's DidEnterBackground.
+go_home() {
+    local backgrounds
+    backgrounds=$(count 'WB_SMOKE lifecycle=DidEnterBackground')
+    adbx shell input keyevent KEYCODE_HOME
+    wait_count 'WB_SMOKE lifecycle=DidEnterBackground' $((backgrounds + 1)) "$MARKER_TIMEOUT"
+}
+# recreate <n> <fg|bg> <wm density argument>: the n-th re-creation, in the foreground or (bg) with
+# the density changed while the app is in the background, then brought back; and its checks.
+recreate() {
+    local n=$1 where=$2 arg=$3 frames c
+    frames=$(count 'WB_SMOKE frame-after-resume$')
+    c=$(counter)
+    DENSITY_SET=1
+    if [[ $where == bg ]]; then
+        go_home
+        adbx shell wm density "$arg"
+        sleep 2
+        adbx shell am start -n "$ACTIVITY"
+    else
+        adbx shell wm density "$arg"
+    fi
+    wait_count 'wb::App: activity re-created' "$n" "$MARKER_TIMEOUT"
+    wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
+    say "a frame after re-creation $n ($where, $(size_now))"
+    same_process "re-creation $n ($where)"
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after re-creation $n"
+    tap_button
+    wait_for "WB_SMOKE counter=$((c + 1))\$" "$MARKER_TIMEOUT"
+}
+# a.
+recreate 1 fg 320
+haptics=$(count 'WidgetBoxNative: haptic 0 -> true')
+read -r TX TY <<<"$(stable_tap_point)"
+adbx shell "input motionevent DOWN $TX $TY; sleep 2; input motionevent UP $TX $TY"
+wait_count 'WidgetBoxNative: haptic 0 -> true' $((haptics + 1)) "$MARKER_TIMEOUT"
+wait_ime_hidden "$MARKER_TIMEOUT"
+read -r PX PY _ _ <<<"$(hold_points)"
+[[ -n ${PY:-} ]] || die "cannot parse the hold-points line"
+keyboards=$(count 'WB_SMOKE keyboard=1')
+rects=$(count "$KEYBOARD_RECT")
+adbx shell input tap "$PX" "$PY"
+wait_count 'WB_SMOKE keyboard=1' $((keyboards + 1)) "$MARKER_TIMEOUT"
+wait_ime_shown "$MARKER_TIMEOUT"
+wait_count "$KEYBOARD_RECT" $((rects + 1)) "$MARKER_TIMEOUT"
+say "the keyboard shows again after re-creation 1"
+# b.
+recreate 2 fg reset
+# c.
+frames=$(count 'WB_SMOKE frame-after-resume$')
+go_home
+adbx shell am start -n "$ACTIVITY"
+wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
+same_process "HOME and back after re-creation 2"
+# d. and e.
+recreate 3 bg 320
+recreate 4 fg reset
+DENSITY_SET=
+say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
+
+# 12. A second start in a warm process: main returns (--wb-smoke-exit-after=20, "quit code=0"),
+#     SDL finishes the activity and the process stays cached; a new start must not run a second
+#     main in it. WidgetBoxActivity ends that process ("WidgetBoxActivity: activity finished"),
+#     as SDL did before re-creation was allowed, and the next start gets a fresh process with
+#     one "main-start".
+say "extended: a second start in a warm process"
+adbx shell am force-stop "$PACKAGE"
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-exit-after=20"
+wait_for 'WB_SMOKE quit code=0' "$MARKER_TIMEOUT"
+wait_for 'SDL *: Finished main function' "$MARKER_TIMEOUT"
+first=$(logs | grep -E 'WB_SMOKE main-start' | awk '{print $3}' | tail -n 1)
+[[ $first =~ ^[0-9]+$ ]] || die "cannot read the first main's pid"
+sleep 2
+if app_running; then
+    adbx shell am start -n "$ACTIVITY"
+    wait_for 'WidgetBoxActivity *: activity finished: an SDL main already ran' "$MARKER_TIMEOUT"
+fi
+end=$((SECONDS + MARKER_TIMEOUT))
+while ((SECONDS < end)) && [[ $(adbx shell pidof "$PACKAGE" | tr -d '\r') == "$first" ]]; do require_alive; sleep 1; done
+[[ $(adbx shell pidof "$PACKAGE" | tr -d '\r') != "$first" ]] || die "process $first is still running after the second start"
+starts() { logs | grep -E 'WB_SMOKE main-start' | awk -v p="$1" '$3 == p' | wc -l; }
+fresh=
+end=$((SECONDS + MARKER_TIMEOUT))
+while ((SECONDS < end)); do
+    require_alive
+    fresh=$(logs | grep -E 'WB_SMOKE main-start' | awk -v p="$first" '$3 != p {print $3}' | tail -n 1)
+    [[ -n $fresh ]] && break
+    app_running || adbx shell am start -n "$ACTIVITY"
+    sleep 2
+done
+[[ -n $fresh ]] || { dump_app_log; die "no fresh process started main"; }
+(($(starts "$first") == 1)) || { dump_app_log; die "main started $(starts "$first") times in process $first"; }
+end=$((SECONDS + MARKER_TIMEOUT))
+until logs | grep -E 'WB_SMOKE frames=10' | awk -v p="$fresh" '$3 == p' | grep -q .; do
+    require_alive
+    ((SECONDS < end)) || { dump_app_log; die "process $fresh drew no 10 frames"; }
+    sleep 1
+done
+(($(starts "$fresh") == 1)) || { dump_app_log; die "main started $(starts "$fresh") times in process $fresh"; }
+say "warm start: process $first ran one main and ended; process $fresh runs one main"
+adbx shell am force-stop "$PACKAGE"
+
+# 13. The system file picker (SDL's file dialog: the Storage Access Framework, DocumentsUI). The
+#     app again, with --wb-smoke-picker: a Save picker named "wb_smoke.txt" ("picker-save-shown");
+#     the script taps DocumentsUI's SAVE button (found in a uiautomator dump), the app writes
+#     "wb-smoke-picker" to the content:// URI it got ("picker-saved=1 uri=content://..."), opens
+#     an Open picker ("picker-open-shown"), the script taps "wb_smoke.txt" in it, the app reads
+#     it back ("picker-read=wb-smoke-picker"), opens a third ("picker-cancel-shown") and Back
+#     cancels it ("picker-cancelled=1"). A first-run step of DocumentsUI's (see pick_step) is
+#     handled from the dump the same way. Earlier runs' files are removed first, and again after.
+say "extended: system file picker"
+rm_picked() { adbx shell 'rm -f /sdcard/Download/wb_smoke*.txt /sdcard/Documents/wb_smoke*.txt' || true; }
+rm_picked
+adbx shell am force-stop "$PACKAGE"
+adbx logcat -c
+UI_DUMP=
+# ui_dump: the screen's view hierarchy (uiautomator), one <node .../> per line, into UI_DUMP.
+ui_dump() {
+    UI_DUMP=
+    adbx shell uiautomator dump /sdcard/wb_ui.xml >/dev/null 2>&1 || return 1
+    UI_DUMP=$(adbx shell cat /sdcard/wb_ui.xml | tr -d '\r' | grep -o '<node [^>]*>')
+    [[ -n $UI_DUMP ]]
+}
+# node_centre <attribute> <ERE>: "x y" of the first dumped node whose attribute matches the whole
+# ERE, case-insensitively; empty when none does.
+node_centre() {
+    local line
+    line=$(grep -iE -- " $1=\"($2)\"" <<<"$UI_DUMP" | head -n 1)
+    [[ -n $line ]] || return 1
+    sed -n 's/.* bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' <<<"$line" |
+        awk '{ printf "%d %d\n", ($1 + $3) / 2, ($2 + $4) / 2 }'
+}
+# The dumped nodes' texts and resource ids, for a failure.
+dump_summary() {
+    grep -oE ' (text|resource-id|content-desc)="[^"]+"' <<<"$UI_DUMP" | tr '\n' ' ' | cut -c1-3000
+}
+# pick_step <what> <attribute> <ERE>: waits (MARKER_TIMEOUT) until DocumentsUI is up and the
+# node shows, then taps its centre. The SAVE button on the save screen; a document's title in
+# the open screen.
+pick_step() {
+    local what=$1 attr=$2 re=$3 at end=$((SECONDS + MARKER_TIMEOUT))
+    while ((SECONDS < end)); do
+        require_alive
+        if ui_dump && grep -q 'package="com[.a-z]*documentsui"' <<<"$UI_DUMP"; then
+            at=$(node_centre "$attr" "$re")
+            if [[ -n $at ]]; then
+                say "picker: $what at $at, node:$(grep -iE -- " $attr=\"($re)\"" <<<"$UI_DUMP" | head -n 1 |
+                    grep -oE ' (text|resource-id|class|package)="[^"]*"' | tr '\n' ' ')"
+                adbx shell input tap $at
+                return 0
+            fi
+        fi
+        sleep 1
+    done
+    say "the last dump: $(dump_summary)"
+    dump_app_log
+    die "picker: no $what node ($attr=/$re/) in DocumentsUI within $MARKER_TIMEOUT s"
+}
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-picker"
+wait_for 'WB_SMOKE picker-save-shown$' "$MARKER_TIMEOUT"
+pick_step 'the SAVE button' text 'save'
+wait_for 'WB_SMOKE picker-saved=1 uri=content://' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-open-shown$' "$MARKER_TIMEOUT"
+pick_step 'wb_smoke.txt' text 'wb_smoke\.txt'
+wait_for 'WB_SMOKE picker-read=wb-smoke-picker$' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-cancel-shown$' "$MARKER_TIMEOUT"
+# Back only once DocumentsUI has the focus: before that it would go to the app.
+settle_focus '*documentsui*' "$MARKER_TIMEOUT" || die "DocumentsUI does not take the focus for the third picker"
+adbx shell input keyevent BACK
+wait_for 'WB_SMOKE picker-cancelled=1$' "$MARKER_TIMEOUT"
+if logs | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
+    dump_app_log
+    die "the picker steps logged a failure"
+fi
+say "picker: saved, read back and cancelled through DocumentsUI"
+adbx shell am force-stop "$PACKAGE"
+rm_picked
+
+# 14. Activity re-creation while the system picker shows. The app again, with --wb-smoke-picker:
+#     once DocumentsUI has the focus over the Save picker, "wm density 320" re-creates DocumentsUI
+#     at once, and the app's activity behind it when it comes back. The script waits for the
+#     re-created DocumentsUI to settle and taps SAVE; then "wb::App: activity re-created" and,
+#     after it, "picker-saved=1", with the same pid and one "main-start". The density is reset
+#     here (and in the EXIT trap).
+say "extended: activity re-creation while the system picker shows"
+adbx shell am force-stop "$PACKAGE"
+adbx shell wm density reset
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-picker"
+wait_for 'WB_SMOKE picker-save-shown$' "$MARKER_TIMEOUT"
+settle_focus '*documentsui*' "$MARKER_TIMEOUT" || die "DocumentsUI does not take the focus for the Save picker"
+pid=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+[[ $pid =~ ^[0-9]+$ ]] || die "cannot read the pid of $PACKAGE ($pid)"
+DENSITY_SET=1
+adbx shell wm density 320
+# DocumentsUI is re-created at once: let it go and come back before looking for SAVE.
+sleep 2
+settle_focus '*documentsui*' "$MARKER_TIMEOUT" || die "DocumentsUI does not keep the focus after the density change"
+pick_step 'the SAVE button (after the re-creation)' text 'save'
+wait_for 'wb::App: activity re-created' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-saved=1 uri=content://' "$MARKER_TIMEOUT"
+recreated_at=$(logs | grep -nE 'wb::App: activity re-created' | head -n 1 | cut -d: -f1)
+saved_at=$(logs | grep -nE 'WB_SMOKE picker-saved=1' | head -n 1 | cut -d: -f1)
+((recreated_at < saved_at)) || { dump_app_log; die "picker-saved=1 came before the activity was re-created"; }
+(($(count 'wb::App: activity re-created') == 1)) ||
+    { dump_app_log; die "the activity was re-created $(count 'wb::App: activity re-created') times"; }
+same_process "re-creation while the picker shows"
+if logs | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
+    dump_app_log
+    die "the picker logged a failure across the re-creation"
+fi
+adbx shell wm density reset
+DENSITY_SET=
+say "picker: saved through a DocumentsUI re-created over a re-created activity, pid $pid"
+adbx shell am force-stop "$PACKAGE"
+rm_picked
 
 say PASS
 exit 0

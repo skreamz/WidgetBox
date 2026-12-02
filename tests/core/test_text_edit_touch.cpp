@@ -413,6 +413,31 @@ TEST_CASE("dragging a handle moves its end and auto-scrolls at the edge") {
     CHECK(f.te.scrollOffset().y == doctest::Approx(off));  // the handle's drag ended
 }
 
+TEST_CASE("a handle held at the edge ticks for each stop the auto-scroll moves its end") {
+    struct Recording : wb::HapticsBackend {
+        int selections = 0;
+        void perform(wb::HapticFeedback fb) override { selections += fb == wb::HapticFeedback::Selection ? 1 : 0; }
+    } haptics;
+    Fix f;
+    f.hold(mid(2, 8));
+    f.touch(A::Up, mid(2, 8));
+    SelectionHandle* h = openHandle(f.win, SelectionHandle::Kind::End);
+    REQUIRE(h);
+    const wb::Vec2 k = h->knobRect().center();
+    f.ctx.setHaptics(&haptics);
+    f.touch(A::Down, k, 3);
+    f.touch(A::Move, {k.x, kTop + 205}, 3);
+    const int before = haptics.selections;  // the grab and the move's own stop
+    CHECK(before == 2);
+    const std::size_t line = f.te.caret().line;
+    for (int i = 0; i < 4; ++i) f.ctx.update(0.05);
+    REQUIRE(f.te.caret().line > line);
+    CHECK(haptics.selections > before);
+    CHECK(haptics.selections - before <= 4);  // at most one per auto-scroll step
+    f.touch(A::Up, {k.x, kTop + 205}, 3);
+    f.ctx.setHaptics(nullptr);
+}
+
 TEST_CASE("the bar hides during a pan and its fling and returns after") {
     Fix f;
     f.hold(mid(3, 8));

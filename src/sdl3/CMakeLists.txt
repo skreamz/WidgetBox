@@ -37,6 +37,7 @@ add_library(widgetbox_sdl3 STATIC
   draw_plan.cpp
   effects.cpp
   events.cpp
+  file_picker.cpp
   file_system.cpp
   gpu_core.cpp
   platform.cpp
@@ -63,4 +64,9 @@ else()
   target_compile_definitions(widgetbox_sdl3 PUBLIC WB_SDL3_HAS_NATIVE=0)
 endif()
 target_compile_options(widgetbox_sdl3 PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+# Android's system picker (SDL's file dialog, with an ALooper wait: libandroid).
+if(ANDROID)
+  target_sources(widgetbox_sdl3 PRIVATE file_picker_android.cpp)
+  target_link_libraries(widgetbox_sdl3 PRIVATE android)
+endif()
 wb_set_warnings(widgetbox_sdl3)

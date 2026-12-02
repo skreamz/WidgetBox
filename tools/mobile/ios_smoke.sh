@@ -19,7 +19,17 @@
 #           TextEdit laid out and painted), "WB_SMOKE code-ready" (its Lua TextEdit painted with
 #           the code module's highlighting), then
 #           launches Settings (the app is suspended: "lifecycle=DidEnterBackground suspended=1"),
-#           then relaunches the app ("frame-after-resume"), then terminates it.
+#           then relaunches the app ("frame-after-resume"), then terminates it. With
+#           WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the extended
+#           steps follow: idle (the app again, with --wb-smoke-idle: its frame count at rest,
+#           "idle-rest frames=<n>", then 5 s with no frame drawn: no "idle-frame" line). simctl
+#           has no tap driver (simctl io records the screen; it injects no input), so the
+#           Android script's tap and its "idle-input" and "idle-redrawn" markers are not checked
+#           here. Then the system picker (the app again, with --wb-smoke-picker: it presents
+#           an Open document picker, "picker-presented=1", and after 1 s cancels it itself
+#           through the native module's test hook, "picker-cancelled=1"; picking a real file and
+#           writing to it is a manual per-release step). Without it the script says the
+#           extended steps were skipped.
 #   game    runs widgetbox_game_ui (examples/game_ui) with WB_GAME_UI_ARGS="--headless --tour
 #           --exit" (SIMCTL_CHILD_ passes it into the simulator; iOS launches apps without
 #           arguments, so the app reads its flags from there): its headless tour, the context
@@ -266,6 +276,8 @@ wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
 # The system settings the app follows (4c), logged at startup: the new device's defaults, read by
 # widgetbox::native (Dynamic Type and reduced motion) and SDL (the appearance).
 wait_for 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=(unknown|light|dark)[[:space:]]*$' "$MARKER_TIMEOUT"
+# The file system's places start with the app's own storage (sdl3::phonePlaces).
+wait_for 'WB_SMOKE places=Documents,Cache' "$MARKER_TIMEOUT"
 # The platform's gesture defaults (iOS). The long press itself is on the manual checklist: simctl
 # has no touch driver.
 wait_for 'WB_SMOKE gesture-defaults long-press=0\.50 double-tap=0\.35 slop=10 overscroll=bounce haptics=1$' "$MARKER_TIMEOUT"
@@ -295,6 +307,53 @@ wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
 )
 wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
 
+simctl terminate "$UDID" "$BUNDLE"
+
+# --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
+if [[ ${WB_SMOKE_EXTENDED:-0} != 1 ]]; then
+    say "extended steps skipped (WB_SMOKE_EXTENDED is not 1)"
+    say PASS
+    exit 0
+fi
+
+# Idle: the app again, with --wb-smoke-idle (nothing focused, no endless animation). Once its loop
+# blocks for good it logs "idle-rest frames=<n>"; then 5 s with no frame drawn (a frame drawn
+# without input logs "idle-frame"). No tap: simctl cannot inject one.
+say "extended: idle frame count (no tap: simctl has no touch driver)"
+if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
+: >"$LOG"
+env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-idle >"$LOG" 2>&1 &
+LAUNCH_PID=$!
+REQUIRE_LAUNCHER=1
+wait_for 'WB_SMOKE idle mode' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE idle-rest frames=[0-9]+' "$MARKER_TIMEOUT"
+rest=$(markers | sed -n 's/.*WB_SMOKE idle-rest frames=\([0-9]*\).*/\1/p' | tail -n 1)
+say "at rest after $rest frames; idle for 5 s"
+sleep 5
+if markers | grep -qE 'WB_SMOKE idle-frame frames='; then
+    dump_log
+    die "the app drew a frame while at rest with no input"
+fi
+launcher_alive || die "the app exited while idle"
+say "idle: rest at $rest frames, no frame in the 5 s after it"
+simctl terminate "$UDID" "$BUNDLE"
+
+# System picker: the app again, with --wb-smoke-picker. At frame 10 it presents an Open document
+# picker ("picker-presented=1") and 1 s later dismisses it through
+# native::detail::cancelDocumentPickerForTesting, the user's Cancel path: "picker-cancelled=1".
+# simctl cannot tap a file in the picker: the real pick and write are a manual per-release step.
+say "extended: system picker (presented, then cancelled by the app's test hook)"
+if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
+: >"$LOG"
+env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-picker >"$LOG" 2>&1 &
+LAUNCH_PID=$!
+REQUIRE_LAUNCHER=1
+wait_for 'WB_SMOKE picker-presented=1' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE picker-cancelled=1' "$MARKER_TIMEOUT"
+if markers | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
+    dump_log
+    die "the picker reported: $(markers | grep -E 'WB_SMOKE picker-(fail|unavailable)' | tail -n 1)"
+fi
 simctl terminate "$UDID" "$BUNDLE"
 say PASS
 exit 0

@@ -873,3 +873,40 @@ Open (4c):
 - The game-mode Android smoke teardown may lose its `wm size` and density resets before the emulator is killed (local AVD only). → follow-up
 - The Windows, macOS and iOS native code and the Android Java were not run on those systems in 4c; they run in CI after the push. → open (first push)
 - The native module has no OS query yet for the gesture constants (long-press time, slop) or real haptics; 4d adds them to it. → 4d
+
+## From Layer 4d
+
+Done (plan `docs/superpowers/plans/2026-12-01-layer4d-platform-housekeeping.md`; guides `docs/guides/mobile.md` sections 3, 9, 10, 18 and 19, `docs/guides/embedding-sdl3.md` section 11):
+- Task 1: `Context::trimMemory()` and `MemoryTrimReport`, `FontProvider::trimMemory(std::span<const TextureId>)`, `RendererBackend::trimMemory()`, `Context::setTextureReloader`, `Signal<TextureId> Context::textureReloadFailed`.
+- Task 2: real haptics: `native::Platform::haptics()` (Android `performHapticFeedback`, iOS feedback generators, macOS `NSHapticFeedbackManager`), a Selection tick per caret stop of a dragged touch selection handle.
+- Task 3: the SDL3 and Vulkan renderers trim; `wb::App` trims on `LowMemory` and keeps `lastTrim()`.
+- Task 4: idle pacing: a sweep over every built-in widget (`tests/core/test_idle_rest.cpp`), idle frame counts on a device, the extended smoke input (`-DEXTENDED=ON`, the `workflow_dispatch` input `extended`).
+- Task 5: the system picker seam (`detail::PickerImpl`), `sdl3::writeFile`, `phonePlaces()` (the app's storage first in `places()`).
+- Task 6: Android activity re-creation keeps the app running (the `Context`, the widgets and `main` survive).
+- Task 7: the Android system picker through SDL's file dialog (Open, OpenMultiple, Save).
+- Task 8: the iOS document picker (Open, OpenMultiple, Save, SelectFolder).
+- Task 9: the guides, these notes and the README.
+
+Rulings in force (4d):
+- T1-Q1: a reload that fails surfaces as `Signal<TextureId> Context::textureReloadFailed`, queued and emitted in the next `update()`, once per texture (the first failure only). Core has no warning path, so `wb::App` logs it.
+- T1-Q2: the font hook is `trimMemory(std::span<const TextureId> inUse)`; the Context passes the ids every window's last draw list uses, and the provider drops the other pages (it must change `atlasGeneration()` if it frees anything).
+- R2: re-creation has no public hook. `wb::App` logs `wb::App: activity re-created` and the smoke waits for that line.
+- T4-A: `Effects::timeDriven` counts as an endless animation the app started: an exception to idle rest, not a bug.
+- T4-B: the iOS idle smoke step checks idle-rest plus 5 s with no frame, because `simctl` cannot inject a tap; the input-wakes-a-frame half runs on Android only.
+- T6-dpi: after a density re-creation the density is stale (SDL reads it once). A documented limit; the follow-up is the native module reporting the new activity's density.
+- T7-b: if the Android picker fails synchronously while starting, it declines (`showSystemPicker` returns false and the WidgetBox dialog opens) instead of answering not-accepted.
+- iOS Save picks a folder and answers `<folder>/<defaultName>`; with `confirmOverwrite` (the default) a taken name becomes the first free `<stem> (n)<ext>` (FR-I1), and a `defaultName` that is not a plain name (empty, `.`, `..`, a separator) declines. The iOS picker is `modalInPresentation`, so it closes only through Cancel or a pick. Android Save uses DocumentsUI with the default name filled in. Android SelectFolder declines.
+
+Open (4d):
+- Android SelectFolder needs a tree-URI file system (`ACTION_OPEN_DOCUMENT_TREE` answers a tree URI that `readFile` and `writeFile` cannot walk). → follow-up
+- The desktop system pickers (the OS's own dialogs) are not used: the WidgetBox dialog opens on Windows, macOS and Linux. → note
+- The iOS picker is a manual per-release check (`mobile.md` section 10, item 10); CI presents it and cancels it through a test hook only. → open
+- The smoke app needs a manual-picker mode (a button per `FileDialogMode`), so the per-release iOS picker check needs no code change; today item 10 asks the tester to add a snippet to an app. → follow-up
+- The nightly schedule for the extended steps is deferred. → 4g
+- The GPU's idle eviction does not run while the window is at rest (no frames), so `LowMemory` is the only trim then. → note
+- An Android app that minifies with R8 must keep WidgetBox's Java (`-keep class org.widgetbox.app.** { *; }`: `WidgetBoxActivity.setNextDocumentTitle` and `WidgetBoxNative`'s JNI entry points) and SDL's (SDL's own `proguard-rules.pro`) until the project ships consumer rules; without them Save has no suggested name, or the native module fails to bind. → follow-up
+- Embedded hosts get the WidgetBox dialog on phones: the system picker needs a Context to post to (`ContextLink`, internal, wired by `wb::App` only). A public `sdl3::FileSystem::bindContext(Context&)` would let them use it. → follow-up
+- `done` (and its captures) may be destroyed on the picker's thread (Android UI, iOS main) when the Context is gone before the answer. → follow-up
+- Density is stale after a density re-creation (T6-dpi, above). → follow-up
+- Review minors parked from the 4d tasks: T1 `glyph_cache.hpp` comment on `forgetDroppedPages`, and the "renders the same frame" core test compares vertex counts only; T2 a pending haptic survives a suspend and resume between two polls, and the smoke's `LogHaptics` is destroyed before the App; T3 Vulkan `trimMemory` mutates render-thread state from the UI thread (documented), no GPU test trims with work in flight, no App test of `LowMemory` while suspended; T4 the fling-into-edge case does not require the overscroll; T6 a failed surface re-claim is retried every frame without a log; T7 the smoke's focus-race fix covers only step 11's first tap. → follow-up
+- Not run on a device: the iOS and macOS haptics, the iOS picker, Windows. They run in CI after the push. → open (first push)

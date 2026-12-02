@@ -18,12 +18,25 @@
 #include <widgetbox/sdl3.hpp>
 
 #include "app_detail.hpp"
+#include "file_picker.hpp"
 
 #if WB_SDL3_HAS_NATIVE
 #include <widgetbox/native.hpp>
 #if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
 #endif
+#endif
+
+#if defined(SDL_PLATFORM_ANDROID)
+// Activity re-creation (WidgetBoxActivity, src/native/android.cpp, rebindActivity below) relies
+// on SDL 3.4.18 internals: SDLActivity.onDestroy skipping its quit while mBrokenLibraries is set,
+// SDL.initialize() nulling mSDLThread, nativeSetupJNI replacing the native lifecycle semaphore
+// (Android_LifecycleEventSem) but not its event queue, Android_SendLifecycleEvent's pause/resume
+// cancellation and wake/low-memory deduplication, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, and
+// SDL_GPU's Vulkan surface handling (Renderer::reclaimMovedSurfaces). Re-verify on a device (the extended Android smoke's
+// re-creation step) before changing SDL.
+static_assert(SDL_VERSION == SDL_VERSIONNUM(3, 4, 18),
+              "re-verify Android activity re-creation (Layer 4d Task 6) for this SDL version");
 #endif
 
 namespace wb {
@@ -201,11 +214,15 @@ struct App::Impl {
   std::mutex lifecycleMutex;
   std::vector<Lifecycle> offThreadLifecycle;
   std::function<bool()> backHandler;
+  MemoryTrimReport lastTrim;  // the last LowMemory's (App::lastTrim)
   // OS windows created since the last frame: onWindowCreated fires before Context registers the
   // Window, so their backRequested is connected at the start of the next frame.
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
+  // The weak token App::fileSystem's system picker posts its answers through: detached right
+  // before the Context is destroyed, so a late answer is dropped.
+  std::shared_ptr<sdl3::detail::ContextLink> contextLink;
   std::shared_ptr<wb::ProcessLauncher> processLauncher;  // App::processLauncher, likewise
   // Device loss (see sdl3.hpp): the policy, the failure count seen by the last step, and when
   // the pending re-creation attempt is due (nowSeconds()), which caps the loop's wait.
@@ -216,13 +233,15 @@ struct App::Impl {
   // destroys its textures through the Context (and the still-attached renderer).
   std::vector<std::unique_ptr<ThemeFile>> themeFiles;
 #if WB_SDL3_HAS_NATIVE
-  // The system text size and reduced motion (and the phone keyboard), polled each iterate.
+  // The system text size and reduced motion (and the phone keyboard), polled each iterate, and
+  // the haptics backend the Context uses unless the app set its own.
   // Destroyed first in ~Impl: it holds the Context and OS registrations.
   std::unique_ptr<native::Platform> nativePlatform;
 #ifdef SDL_PLATFORM_ANDROID
   jobject androidActivity = nullptr;  // global reference, deleted after the native Platform
 #endif
 #endif
+  bool activityRebound = false;  // pollNative re-bound the activity: this iterate draws no frame
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -235,7 +254,9 @@ struct App::Impl {
     // No later iterate() saw it: report rather than drop it silently.
     if (watchError) logError(watchError, watchErrorSource, "");
 #if WB_SDL3_HAS_NATIVE
-    // Before the Context and the windows: it removes its OS registrations.
+    // Before the Context and the windows: it removes its OS registrations. Its haptics first
+    // leave the Context, unless the app replaced them (then they are the app's).
+    if (nativePlatform && ctx && ctx->haptics() == &nativePlatform->haptics()) ctx->setHaptics(nullptr);
     nativePlatform.reset();
 #ifdef SDL_PLATFORM_ANDROID
     if (androidActivity)
@@ -250,6 +271,7 @@ struct App::Impl {
       platform->onCloseRequested = nullptr;
     }
     themeFiles.clear();
+    if (contextLink) contextLink->detach();
     ctx.reset();
     renderer.reset();
     platform.reset();
@@ -271,6 +293,9 @@ struct App::Impl {
 #ifdef SDL_PLATFORM_ANDROID
       // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
       SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+      // A re-created activity (a configuration change configChanges cannot list) keeps this main:
+      // WidgetBoxActivity keeps SDL's thread, and the App re-binds the activity.
+      SDL_SetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, "1");
 #endif
       // TextField draws the composition inline; the OS draws only the candidate list.
       SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
@@ -283,6 +308,12 @@ struct App::Impl {
     // Before another thread can push: the App's watch applies the lifecycle events itself.
     platform->manageLifecycle = false;
     ctx = std::make_unique<Context>();
+    contextLink = std::make_shared<sdl3::detail::ContextLink>(*ctx);
+    // Emitted once per texture, on its first failed reload only (later failures are silent).
+    ctx->textureReloadFailed.connect([](TextureId id) {
+      SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "wb::App: texture %u could not be reloaded; it is blank",
+                  static_cast<unsigned>(id));
+    });
     if (isMobilePlatform()) ctx->setInputFamily(InputFamily::Touch);  // phones start with touch
     main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
     mainId = main->id();
@@ -345,6 +376,9 @@ struct App::Impl {
 #if WB_SDL3_HAS_NATIVE
     nativePlatform = std::make_unique<native::Platform>(*ctx);
     nativePlatform->setWake(platform->wakeHook());
+    // Real haptics, unless the Context already has a backend. An app sets its own after the App
+    // exists (setHaptics), which replaces this one.
+    if (!ctx->haptics()) ctx->setHaptics(&nativePlatform->haptics());
     attachNative(mainId, mainSdl);
     nativePlatform->refresh();
     nativePlatform->poll();
@@ -359,9 +393,40 @@ struct App::Impl {
 
   bool pollNative() {
 #if WB_SDL3_HAS_NATIVE
-    if (nativePlatform) return nativePlatform->poll();
-#endif
+    if (!nativePlatform) return false;
+    const bool any = nativePlatform->poll();
+    if (any && rebindActivity()) activityRebound = true;
+    return any;
+#else
     return false;
+#endif
+  }
+
+  // Android: after an activity re-creation (WidgetBoxActivity keeps this main running) SDL's
+  // activity is a new object. Then the App replaces its reference and re-attaches the main
+  // window, which moves the native module's listeners to the new activity. Checked only after a
+  // poll() that applied something: a re-creation posts to the native module.
+  // Returns whether it re-bound.
+  bool rebindActivity() {
+    bool rebound = false;
+#if WB_SDL3_HAS_NATIVE && defined(SDL_PLATFORM_ANDROID)
+    if (!androidActivity) return false;
+    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    if (!env) return false;
+    auto local = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!local) return false;
+    if (!env->IsSameObject(local, androidActivity)) {
+      if (jobject fresh = env->NewGlobalRef(local)) {
+        env->DeleteGlobalRef(androidActivity);
+        androidActivity = fresh;
+        attachNative(mainId, mainSdl);
+        rebound = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: activity re-created");
+      }
+    }
+    env->DeleteLocalRef(local);
+#endif
+    return rebound;
   }
 
   void attachNative([[maybe_unused]] WindowId id, [[maybe_unused]] SDL_Window* s) {
@@ -537,8 +602,8 @@ struct App::Impl {
           refreshNative();  // a setting may have changed while in the background
           break;
         case Lifecycle::Terminating: requestQuit(0); break;
+        case Lifecycle::LowMemory: trimMemory(); break;
         case Lifecycle::WillEnterBackground:
-        case Lifecycle::LowMemory:
         case Lifecycle::DeviceReset: break;  // notify only
       }
       // A copy: the handler may replace itself through onLifecycle.
@@ -546,6 +611,18 @@ struct App::Impl {
     } catch (...) {
       keepWatchError("onLifecycle");
     }
+  }
+
+  // LowMemory: frees what can be rebuilt, before onLifecycle (which reads it via lastTrim()).
+  // Only from applyLifecycle: never inside a frame's layout, paint or render (the events wait
+  // while the App is busy, see lifecycleOnOwner).
+  void trimMemory() {
+    lastTrim = ctx->trimMemory();
+    const MemoryTrimReport& r = lastTrim;
+    const auto n = [](std::size_t v) { return static_cast<unsigned long long>(v); };
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "wb::App: low memory, freed %llu bytes (text %llu, glyphs %llu, images %llu, renderer %llu)",
+                n(r.total()), n(r.textLayoutBytes), n(r.glyphBytes), n(r.imagePixelBytes), n(r.rendererBytes));
   }
 
   // Applies the deferred events in order, also any a handler defers meanwhile.
@@ -604,8 +681,10 @@ struct App::Impl {
     }
     rethrowWatchError();
     // After the events, before update: what the OS reported (on any thread) reaches the Context.
-    pollNative();
-    frame(false);
+    // Right after an activity re-creation SDL has not yet taken the pause the old activity sent
+    // (WidgetBoxActivity queued it again for the new activity): no frame until the next pump,
+    // which pauses the renderer until the new surface is up.
+    if (!pollNative() || !std::exchange(activityRebound, false)) frame(false);
     applyPending();  // raised during this iterate's processing
     stepDeviceLoss();
     rethrowWatchError();
@@ -763,7 +842,11 @@ void App::followSystemAppearance(ThemeFile& dark, ThemeFile& light, float transi
 sdl3::Platform& App::platform() { return *impl_->platform; }
 
 std::shared_ptr<wb::FileSystem> App::fileSystem() {
-  if (!impl_->fileSystem) impl_->fileSystem = std::make_shared<sdl3::FileSystem>();
+  if (!impl_->fileSystem) {
+    auto fs = std::make_shared<sdl3::FileSystem>();
+    fs->setContextLink(impl_->contextLink);
+    impl_->fileSystem = std::move(fs);
+  }
   return impl_->fileSystem;
 }
 
@@ -774,5 +857,7 @@ std::shared_ptr<wb::ProcessLauncher> App::processLauncher() {
 
 sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
 std::uint64_t App::frameCount() const { return impl_->frames; }
+
+MemoryTrimReport App::lastTrim() const { return impl_->lastTrim; }
 
 }  // namespace wb

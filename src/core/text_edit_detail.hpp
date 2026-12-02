@@ -1289,7 +1289,7 @@ struct TextEdit::Impl {
         bool selectionIsAll() const override;
         bool editable() const override { return !d.readOnly && d.self.enabled(); }
         bool password() const override { return false; }
-        void dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override;
+        bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override;
         void autoScrollToward(Vec2 windowPoint) override;
         void runAction(detail::EditAction a) override;
         bool openMoreMenu(Vec2 windowPoint) override;
@@ -1325,8 +1325,9 @@ struct TextEdit::Impl {
     // The caret line of a position (own frame): on its row when the row is in view, else at its
     // line's row outside the text box's visible rows (no line laid out for it).
     Rect caretLine(TextPosition p, bool trail);
-    // A handle drag to a point (own frame), as input (selectionChanged follows).
-    void handleDragTo(bool caretEnd, Vec2 local, bool caretOnly);
+    // A handle drag to a point (own frame), as input (selectionChanged follows). Returns whether
+    // the end (the caret) moved to another caret stop.
+    bool handleDragTo(bool caretEnd, Vec2 local, bool caretOnly);
     // The hold's drag at a point (own frame): by words, or the caret.
     void holdDragAt(Vec2 local);
     // The hold's finger lifted or left: what the drag left shows, then the drag ends.

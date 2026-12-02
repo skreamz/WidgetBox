@@ -643,7 +643,9 @@ void TouchSelection::handlePressed(SelectionHandle& h) {
 void TouchSelection::handleDragged(SelectionHandle& h, Vec2 windowPoint) {
     const bool caretOnly = h.kind() == SelectionHandle::Kind::Caret;
     if (caretOnly) barWanted_ = false;  // a drag of the caret handle closes its bar
-    host_.dragEndTo(h.caretEnd(), windowPoint, caretOnly);
+    // A tick per caret stop the dragged end moves to (the grab ticked in handlePressed).
+    if (host_.dragEndTo(h.caretEnd(), windowPoint, caretOnly))
+        if (Context* c = host_.hostWidget().context()) c->haptic(HapticFeedback::Selection);
     host_.autoScrollToward(windowPoint);
 }
 

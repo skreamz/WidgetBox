@@ -229,6 +229,14 @@ class Renderer final : public RendererBackend {
     void destroyTexture(TextureId id) override;
     // Copies each window's draw list into the open frame.
     void render(std::span<const FrameOutput> outputs) override;
+    // Releases every offscreen layer and pool image (the layer cache with them), whatever its
+    // age, and returns their bytes; each image is destroyed when the slot recorded with last
+    // begins its next use (or at once when no slot was used). The next prepare renders its layers
+    // again; a frame prepared before the trim and drawn again without a new prepare draws its
+    // layers plainly. Context::trimMemory calls it on the UI thread between frames: while no
+    // prepare, draw or renderToImage runs (a host with a separate render thread makes sure of
+    // that). 0 while the renderer is lost.
+    std::size_t trimMemory() override;
 
     // UI thread. The frame render() built since the last takeFrame, or an empty Frame.
     Frame takeFrame();

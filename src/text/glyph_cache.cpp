@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -44,6 +47,24 @@ Bitmap rasterize(FT_Face ft, std::uint32_t glyph, float rasterPx, FT_Pos shift26
 }
 
 }  // namespace
+
+void GlyphCache::forgetDroppedPages() {
+    const std::span<const TextureId> pages = atlas_.pages();
+    for (auto it = glyphs_.begin(); it != glyphs_.end();) {
+        std::optional<AtlasSlot>& slot = it->second.slot;
+        if (!slot) {
+            ++it;
+            continue;
+        }
+        const auto page = std::ranges::find(pages, slot->page);
+        if (page == pages.end()) {
+            it = glyphs_.erase(it);
+            continue;
+        }
+        slot->pageIndex = static_cast<std::size_t>(page - pages.begin());
+        ++it;
+    }
+}
 
 const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket,
                                    float maxRasterPx) {

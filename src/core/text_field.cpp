@@ -86,13 +86,15 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     }
     bool editable() const override { return f.enabled(); }
     bool password() const override { return f.password_; }
-    void dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override {
+    bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override {
         const std::optional<Vec2> local = f.mapFromWindow(windowPoint);
-        if (!local) return;
+        if (!local) return false;
         std::size_t to = f.stopAtX(local->x);
         if (caretOnly || f.anchor_ == f.caret_) {
-            if (to != f.caret_ || f.anchor_ != f.caret_) f.moveCaret(to, false);
-            return;
+            if (to == f.caret_ && f.anchor_ == f.caret_) return false;
+            const bool moved = to != f.caret_;
+            f.moveCaret(to, false);
+            return moved;
         }
         // The ends never cross: the moving end keeps at least one stop from the other.
         std::size_t& end = caretEnd ? f.caret_ : f.anchor_;
@@ -101,12 +103,13 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
         const std::size_t oi = f.stopIndex(other);
         if (end > other) to = std::max<std::size_t>(to, s[std::min(oi + 1, s.size() - 1)].byte);
         else to = std::min<std::size_t>(to, s[oi > 0 ? oi - 1 : 0].byte);
-        if (to == end) return;
+        if (to == end) return false;
         end = to;
         f.lastEdit_ = EditKind::Idle;
         f.ensureVisible(f.stopX(end));  // the moving end stays in view
         f.restartBlink();
         f.invalidatePaint();
+        return true;
     }
     // The ends follow the finger (dragEndTo keeps the moving end visible): nothing scrolls on
     // its own, so nothing is left to stop in handleDragEnded.

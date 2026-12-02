@@ -53,6 +53,10 @@ public:
     // Destroys every page but the first, re-zeroes the first (one full-page upload) and clears
     // all packing. Every earlier slot is invalid afterwards. Touch marks are cleared too.
     void reset();
+    // Destroys every page whose id is not in `inUse` (sorted ascending) and closes the gaps, so
+    // the kept pages keep their order but may change index. Returns how many it destroyed.
+    // Slots on the kept pages stay valid apart from their pageIndex; the others are invalid.
+    std::size_t dropUnused(std::span<const TextureId> inUse);
     std::span<const TextureId> pages() const { return pages_; }
     // Marks the page at `pageIndex` as used since the last clearTouched().
     void touch(std::size_t pageIndex);

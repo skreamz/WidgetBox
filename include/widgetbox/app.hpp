@@ -124,8 +124,15 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 //     work once DID_ENTER_BACKGROUND has been handled.
 //   - WILL_ENTER_FOREGROUND: the renderer is unpaused, then Context::resume().
 //   - DID_ENTER_FOREGROUND: a redraw is requested. TERMINATING: quit(0).
-//   - WILL_ENTER_BACKGROUND (iOS: Control Centre, an incoming call) and LOW_MEMORY: only
-//     onLifecycle is called; rendering stays allowed.
+//   - LOW_MEMORY: Context::trimMemory() (text layouts, unused glyph pages, reloadable image
+//     copies, the renderer's layer textures; see context.hpp), logged at INFO as "wb::App: low
+//     memory, freed <n> bytes (text <n>, glyphs <n>, images <n>, renderer <n>)" and kept for
+//     lastTrim(); the next frame is requested unless suspended. A texture whose reload later
+//     fails is logged once as a WARN ("wb::App: texture <id> could not be reloaded; it is blank").
+//     On Android SDL 3.4.18 reports every onTrimMemory as LOW_MEMORY, whatever its level,
+//     including the UI_HIDDEN of each trip to the background (HOME): the App trims every time.
+//   - WILL_ENTER_BACKGROUND (iOS: Control Centre, an incoming call): only onLifecycle is called;
+//     rendering stays allowed.
 // Then onLifecycle runs, and for WILL_ENTER_FOREGROUND, DID_ENTER_FOREGROUND and TERMINATING the
 // wake event is pushed, so a blocking iterate() returns to draw or quit.
 // Such an event raised while the App is busy (inside its own processEvent, update, render or
@@ -245,6 +252,9 @@ public:
     // live-resize watch frames. A counted frame may still not reach the screen (a headless App,
     // a hidden or minimized window, a paused or failing renderer).
     std::uint64_t frameCount() const;
+    // What the last LOW_MEMORY's Context::trimMemory() freed (all zero before the first). Set
+    // before onLifecycle receives LowMemory.
+    MemoryTrimReport lastTrim() const;
 
 private:
     struct Impl;

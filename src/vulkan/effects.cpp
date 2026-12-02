@@ -153,6 +153,34 @@ void RendererState::releaseEffects() {
   stats.layerTexturesLive = 0;
 }
 
+std::size_t RendererState::trimEffects() {
+  for (auto& [key, entry] : layerCache) {
+    releaseLayerImage(entry.layerTex);
+    releaseLayerImage(entry.spreadTex);
+  }
+  layerCache.clear();
+  // No prepared window may point at an erased entry (each planning run claims its entries again).
+  for (Slot& slot : slots)
+    for (WindowEffects& fx : slot.effects.windows) std::ranges::fill(fx.entries, nullptr);
+  std::size_t bytes = 0;
+  for (PoolImage& image : layerPool) {
+    if (!image.texture.image || image.inUse) continue;
+    bytes += static_cast<std::size_t>(image.w) * static_cast<std::size_t>(image.h) * kLayerTexelBytes;
+    // A frame in flight may still sample it: the slot recorded with last retires after every
+    // earlier use (the slot promise, one queue in recording order).
+    if (lastSlot < slots.size()) {
+      slots[lastSlot].poolReleases.push_back(image);
+      image = {};
+    } else {
+      destroyPoolImage(image);
+    }
+    --stats.layerTexturesLive;
+  }
+  // The prepared frames' effects name released images: no later draw composites from them.
+  if (bytes > 0) ++effectFrame;
+  return bytes;
+}
+
 VkDescriptorSet RendererState::layerSet(Slot& slot, VkImageView layer, VkImageView spread, VkImageView backdrop) {
   constexpr VkImageLayout kRead = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   return compositeSet(slot, {layer, spread, backdrop}, {kRead, kRead, kRead});

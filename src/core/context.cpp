@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "animation_detail.hpp"
 #include "fnv.hpp"
@@ -495,6 +496,12 @@ void Context::update(double dtSeconds) {
         // Texture names, then windowScalesChanged (texture_names.cpp): after jobs and timers,
         // before styles, so a re-resolved skin or a re-parsed theme paints in this update.
         resolvePendingTextureNames();
+        // Reloads that failed since the last update (setTextureReloader). Taken first: a
+        // handler's own texture calls may queue more, for the next update.
+        if (!failedReloads_.empty()) {
+            const std::vector<TextureId> failed = std::exchange(failedReloads_, {});
+            for (TextureId id : failed) textureReloadFailed.emit(id);
+        }
     }
     pollGamepads();
     // Animations (with their own DispatchGuard): widget ticks, instances, then due callbacks.

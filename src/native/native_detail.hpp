@@ -22,12 +22,16 @@ public:
     void postTextScale(float factor);
     void postReducedMotion(bool on);
     void postKeyboardRect(WindowId window, std::optional<Rect> rect);
+    // Android: the activity was re-created (WidgetBoxActivity); the host re-attaches. Not
+    // deduplicated: every re-creation is pending until the next take().
+    void postActivityChanged();
 
     struct Taken {
         std::optional<float> textScale;
         std::optional<bool> reducedMotion;
         std::vector<std::pair<WindowId, std::optional<Rect>>> keyboard;
-        bool empty() const { return !textScale && !reducedMotion && keyboard.empty(); }
+        bool activityChanged = false;
+        bool empty() const { return !textScale && !reducedMotion && keyboard.empty() && !activityChanged; }
     };
     // Host thread: takes every pending value and re-arms the wake.
     Taken take();
@@ -35,6 +39,10 @@ public:
     void setWake(std::function<void()> wake);
     void attachWindow(WindowId window);
     void detachWindow(WindowId window);
+    bool hasWindows();
+    // Any thread: calls the wake when none is due yet (work the host's next poll() picks up that
+    // is not a pending value here, such as a haptic request).
+    void wakeHost();
 
 private:
     struct KeyboardSlot {
@@ -50,13 +58,34 @@ private:
     std::optional<float> lastTextScale_, pendingTextScale_;
     std::optional<bool> lastReducedMotion_, pendingReducedMotion_;
     std::map<WindowId, KeyboardSlot> windows_;
+    bool pendingActivity_ = false;
     std::shared_ptr<const std::function<void()>> wake_;
     bool woken_ = false;  // a wake ran since the last take()
 };
 
-// Test access: posts as an OS callback would.
+// The coalescing front of Platform::haptics() (haptics.cpp). Host thread only.
+class HapticsFront final : public HapticsBackend {
+public:
+    HapticsFront(Context& ctx, Shared& shared) : ctx_(ctx), shared_(shared) {}
+    // Records the request (at most one per kind) and wakes the host; dropped while the Context is
+    // suspended or no window is attached.
+    void perform(HapticFeedback f) override;
+    // Sends the pending requests through `send` in the order Selection, Light, Medium, Heavy and
+    // clears them; while the Context is suspended or no window is attached they are cleared
+    // unsent. Returns whether any was sent.
+    bool flush(const std::function<void(HapticFeedback)>& send);
+
+private:
+    Context& ctx_;
+    Shared& shared_;
+    bool pending_[4] = {};
+};
+
+// Test access: posts as an OS callback would; the haptic sink replaces the platform's sources as
+// the receiver of what poll() sends (null restores them).
 struct PlatformAccess {
     static Shared& shared(Platform& p) { return *p.shared_; }
+    static void setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink);
 };
 struct TextScale {
     float factor;
@@ -87,14 +116,24 @@ public:
     // OS callbacks need (Android: each attached window's logical size and pixels per logical unit,
     // to convert the keyboard's pixel height), and posts what that changes.
     virtual void sync(Context&) {}
+    // Performs one haptic request now (poll() calls it for each request it sends).
+    virtual void haptic(HapticFeedback) {}
 };
 
 // settings_win32.cpp, settings_apple.mm, android.cpp (the settings and the keyboard: one Java
 // object reports both) or settings_none.cpp. Registers its observers.
 std::unique_ptr<Source> makeSettingsSource(std::shared_ptr<Shared> shared);
 
+// haptics_apple.mm (Apple only): the haptics of iOS and macOS.
+std::unique_ptr<Source> makeHapticsSource();
+
 // keyboard_ios.mm (iOS only, where WB_NATIVE_IOS_KEYBOARD is defined): the keyboard rectangle of
 // each attached UIKit view. Registers its observers on attach.
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
+
+// Test hook (the iOS smoke app): dismisses the document picker showDocumentPicker is showing and
+// answers its `done` as the user's Cancel does (accepted = false, no paths), exactly once. Main
+// thread. Nothing when no picker is showing, and off iOS.
+void cancelDocumentPickerForTesting();
 
 }  // namespace wb::native::detail

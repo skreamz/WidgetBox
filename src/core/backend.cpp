@@ -1,8 +1,11 @@
 // Context: renderer/platform attachment, texture registry, multi-window render and lifecycle.
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "gesture_arena.hpp"
 #include "widgetbox/context.hpp"
@@ -14,13 +17,77 @@ constexpr auto kBuiltinWhite = TextureId{1};
 }  // namespace
 
 void Context::registerBuiltinTextures() {
-    textures_[kBuiltinWhite] = {{1, 1, PixelFormat::RGBA8}, std::vector<std::byte>(4, std::byte{255})};
+    textures_[kBuiltinWhite] = {
+        {1, 1, PixelFormat::RGBA8}, std::vector<std::byte>(4, std::byte{255}), false, {}, false};
 }
 
 void Context::uploadAllTextures() {
     if (!rendererUsable()) return;
-    for (const auto& [id, t] : textures_)
-        if (!t.external) renderer_->createTexture(id, t.desc, t.pixels);
+    for (auto& [id, t] : textures_) {
+        if (t.external) continue;
+        ensurePixels(id, t);
+        renderer_->createTexture(id, t.desc, t.pixels);
+    }
+}
+
+void Context::ensurePixels(TextureId id, Texture& t) {
+    if (t.external || !t.pixels.empty()) return;
+    const auto expected = static_cast<std::size_t>(t.desc.width) * static_cast<std::size_t>(t.desc.height) *
+                          static_cast<std::size_t>(bytesPerPixel(t.desc.format));
+    std::optional<std::vector<std::byte>> px;
+    if (t.reload) {
+        try {
+            px = t.reload();
+        } catch (...) {
+            px.reset();  // a throwing reloader fails like one that returns nullopt
+        }
+    }
+    if (px && px->size() == expected) {
+        t.pixels = std::move(*px);
+        return;
+    }
+    t.pixels.assign(expected, std::byte{0});
+    if (!t.reloadFailed) {
+        t.reloadFailed = true;
+        failedReloads_.push_back(id);
+    }
+}
+
+void Context::setTextureReloader(TextureId id, TextureReloader reload) {
+    if (id == kBuiltinWhite) return;
+    const auto it = textures_.find(id);
+    if (it == textures_.end() || it->second.external) return;
+    // A dropped copy comes back through the reloader it was dropped under.
+    if (!reload) ensurePixels(id, it->second);
+    it->second.reload = std::move(reload);
+}
+
+MemoryTrimReport Context::trimMemory() {
+    MemoryTrimReport report;
+    discardPreparedFrame();
+    report.textLayoutBytes = textCache_.bytes();
+    textCache_.clear();
+    // Every texture the last painted frame draws from: the font provider keeps the glyph data
+    // on those, so the frame can be drawn again unchanged.
+    std::vector<TextureId> inUse;
+    for (const Window* w : windowPtrs_) {
+        for (const DrawCmd& c : w->drawList_.commands) inUse.push_back(c.texture);
+        for (const DrawLayer& l : w->drawList_.layers)
+            inUse.insert(inUse.end(), l.fx.shaderTextures.begin(), l.fx.shaderTextures.end());
+    }
+    std::ranges::sort(inUse);
+    inUse.erase(std::ranges::unique(inUse).begin(), inUse.end());
+    const FontTrim fonts = fonts_->trimMemory(inUse);
+    report.glyphPages = fonts.pages;
+    report.glyphBytes = fonts.bytes;
+    for (auto& [id, t] : textures_) {
+        if (!t.reload || t.pixels.empty()) continue;
+        report.imagePixelBytes += t.pixels.size();
+        std::vector<std::byte>().swap(t.pixels);  // releases the capacity too
+    }
+    if (rendererUsable()) report.rendererBytes = renderer_->trimMemory();
+    if (!suspended_) requestRedraw();
+    return report;
 }
 
 void Context::setRenderer(RendererBackend* r) {
@@ -130,7 +197,7 @@ TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pi
                           static_cast<std::uint64_t>(bytesPerPixel(desc.format));
     if (pixels.size() != expected) return TextureId::Invalid;
     auto id = static_cast<TextureId>(nextTexture_++);
-    auto& t = textures_[id] = {desc, std::vector<std::byte>(pixels.begin(), pixels.end())};
+    auto& t = textures_[id] = {desc, std::vector<std::byte>(pixels.begin(), pixels.end()), false, {}, false};
     if (rendererUsable()) renderer_->createTexture(id, t.desc, t.pixels);
     else if (suspended_) staleTextures_.insert(id);
     return id;
@@ -153,7 +220,7 @@ ShaderId Context::shaderByName(std::string_view name) const {
 TextureId Context::createExternalTexture(TextureDesc desc) {
     if (desc.width <= 0 || desc.height <= 0) return TextureId::Invalid;
     auto id = static_cast<TextureId>(nextTexture_++);
-    textures_[id] = {desc, {}, true};
+    textures_[id] = {desc, {}, true, {}, false};
     return id;
 }
 
@@ -167,6 +234,11 @@ void Context::updateTexture(TextureId id, int x, int y, int w, int h, std::span<
     const auto bpp = static_cast<std::size_t>(bytesPerPixel(t.desc.format));
     const auto rowBytes = static_cast<std::size_t>(w) * bpp;
     if (pixels.size() != rowBytes * static_cast<std::size_t>(h)) return;
+    // A dropped copy: a whole-texture update replaces it; a partial one needs the rest first.
+    if (t.pixels.empty()) {
+        if (x == 0 && y == 0 && w == t.desc.width && h == t.desc.height) t.pixels.resize(pixels.size());
+        else ensurePixels(id, t);
+    }
     for (int row = 0; row < h; ++row) {
         auto dst = (static_cast<std::size_t>(y + row) * static_cast<std::size_t>(t.desc.width) + static_cast<std::size_t>(x)) * bpp;
         std::copy_n(pixels.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) * rowBytes), rowBytes,
@@ -311,8 +383,10 @@ void Context::resume() {
         return;
     }
     for (TextureId id : stale)
-        if (auto it = textures_.find(id); it != textures_.end() && rendererUsable())
+        if (auto it = textures_.find(id); it != textures_.end() && rendererUsable()) {
+            ensurePixels(id, it->second);
             renderer_->createTexture(id, it->second.desc, it->second.pixels);
+        }
 }
 
 }  // namespace wb

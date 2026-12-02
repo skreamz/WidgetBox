@@ -43,8 +43,9 @@ struct TouchSelectionHost {
     virtual bool editable() const = 0;
     virtual bool password() const = 0;
     // Moves one end to the stop nearest `windowPoint`, never crossing the other end (one stop
-    // apart at least); caretOnly: there is no selection, move the caret.
-    virtual void dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) = 0;
+    // apart at least); caretOnly: there is no selection, move the caret. Returns whether that end
+    // (the caret) moved to another caret stop: the controller ticks a Selection haptic for each.
+    virtual bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) = 0;
     // Scrolls toward windowPoint when it is near or past the text box's edge.
     virtual void autoScrollToward(Vec2 windowPoint) = 0;
     virtual void runAction(EditAction a) = 0;  // as input: signals follow

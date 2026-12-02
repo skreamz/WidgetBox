@@ -69,6 +69,8 @@ struct ShapedGlyph {
 ///   16 MiB GPU) until the Context or the FontSystem goes.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
 ///   the registry.
+/// - Context::trimMemory (4d) drops the pages no glyph of the last painted frame uses (see
+///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
 /// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line
 /// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, font
@@ -121,7 +123,13 @@ public:
                                       float scale) override;
     /// Raises the page limit or evicts at frame start (see above); otherwise does nothing.
     void beginFrame() override;
-    /// The number of evictions so far.
+    /// Destroys the atlas pages whose ids are not in `inUse` (the textures the last painted
+    /// frame draws from) and forgets their glyphs; the kept pages and their glyphs stay where
+    /// they are. When it drops a page, atlasGeneration() increases by one. Returns the pages
+    /// dropped and their CPU bytes (pageSize^2 each). It may drop every page: the next glyph
+    /// opens a new one.
+    FontTrim trimMemory(std::span<const TextureId> inUse) override;
+    /// The number of evictions and trims that dropped a page so far.
     std::uint64_t atlasGeneration() const override;
     /// The number of faces addFont added so far.
     std::uint64_t fontsGeneration() const override;

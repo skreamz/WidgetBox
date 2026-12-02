@@ -5,8 +5,10 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <widgetbox/context.hpp>
+#include <widgetbox/file_system.hpp>
 #include <widgetbox/native.hpp>
 
 #include "native_detail.hpp"
@@ -250,4 +252,41 @@ TEST_CASE("the wake runs once per batch of posts until poll") {
   CHECK(p.poll());
   // At rest nothing polls: no timer.
   CHECK_FALSE(ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("a re-created activity is pending work: one wake, and poll returns true once") {
+  Context ctx;
+  Window& w = ctx.createWindow({});
+  Platform p(ctx);
+  p.attach(w, {HandleKind::X11});
+  int wakes = 0;
+  p.setWake([&] { ++wakes; });
+  // Every re-creation counts (no value to compare), and two before a poll are one batch.
+  nd::PlatformAccess::shared(p).postActivityChanged();
+  nd::PlatformAccess::shared(p).postActivityChanged();
+  CHECK(wakes == 1);
+  CHECK(p.poll());
+  CHECK_FALSE(p.poll());
+  // Nothing else changed.
+  CHECK(ctx.systemTextScale() == 1.0f);
+  CHECK_FALSE(w.keyboardRect());
+  nd::PlatformAccess::shared(p).postActivityChanged();
+  CHECK(wakes == 2);
+  CHECK(p.poll());
+  p.detach(w);
+}
+
+TEST_CASE("showDocumentPicker returns false off iOS") {
+  int calls = 0;
+  const auto done = [&](bool, std::vector<std::string>) { ++calls; };
+  int view = 0;  // any non-null pointer: not a UIView, and never read off iOS
+  for (const FileDialogMode mode :
+       {FileDialogMode::Open, FileDialogMode::OpenMultiple, FileDialogMode::Save, FileDialogMode::SelectFolder}) {
+    PickerRequest r{mode, {"txt"}, mode == FileDialogMode::OpenMultiple};
+    CHECK_FALSE(showDocumentPicker(&view, r, done));
+    CHECK_FALSE(showDocumentPicker(nullptr, r, done));
+  }
+  // No picker is showing: the test hook does nothing.
+  nd::cancelDocumentPickerForTesting();
+  CHECK(calls == 0);
 }

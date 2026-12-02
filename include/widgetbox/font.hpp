@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -47,6 +49,11 @@ struct CaretStop {
     float x;
 };
 
+// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes.
+struct FontTrim {
+    std::size_t pages = 0, bytes = 0;
+};
+
 // Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
 // painter scale (dpiScale * userScale), so the physical size is size * scale and an
 // implementation can rasterize at it. All returned geometry stays in layout units.
@@ -69,10 +76,10 @@ public:
     virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) = 0;
     /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas
-    /// eviction). A widget that caches a GlyphRun must re-shape when this changes. 0 for a
-    /// provider whose glyph data never moves. Key such a cache on the provider and this value
-    /// together, never on the value alone: another provider (after Context::setFontProvider) may
-    /// report the same number.
+    /// eviction, or a page trimMemory dropped). A widget that caches a GlyphRun must re-shape
+    /// when this changes. 0 for a provider whose glyph data never moves. Key such a cache on the
+    /// provider and this value together, never on the value alone: another provider (after
+    /// Context::setFontProvider) may report the same number.
     virtual std::uint64_t atlasGeneration() const { return 0; }
     /// Changes whenever the provider's set of faces changes (FontSystem::addFont), which can
     /// change what any text measures. A widget that caches a measurement must measure again
@@ -81,8 +88,17 @@ public:
     virtual std::uint64_t fontsGeneration() const { return 0; }
     /// Called by Context::render() before painting any window. Not called while the context is
     /// suspended or device-lost, because no frame is painted then. Glyph data referenced by an
-    /// earlier frame may be recycled here and only here.
+    /// earlier frame may be recycled here and in trimMemory (between frames) only.
     virtual void beginFrame() {}
+    /// Called by Context::trimMemory (host thread, between frames, never inside a frame) to
+    /// free glyph data it can rebuild. `inUse` is every texture id the last painted frame of
+    /// every window draws from (sorted, no duplicates): glyph data on those textures must stay
+    /// where it is, so that frame can be drawn again unchanged. A provider that frees anything
+    /// must change atlasGeneration(). The default frees nothing.
+    virtual FontTrim trimMemory(std::span<const TextureId> inUse) {
+        static_cast<void>(inUse);
+        return {};
+    }
 };
 
 // Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
