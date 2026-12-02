@@ -287,9 +287,9 @@ tools/mobile/ios_smoke.sh <path>/widgetbox_game_ui.app org.widgetbox.gameui game
 - `game` runs `widgetbox_game_ui` with `WB_GAME_UI_ARGS="--headless --tour --exit"` (`SIMCTL_CHILD_` passes it into the simulator; iOS launches apps without arguments, so `main` reads its flags from that variable). The headless tour has no window, so it has no lifecycle or resize step; the script requires `game-ui-ready renderer=headless`, each `game-tour <step>` marker in order and `game-ui-exit code=0`. **Only the SDL3 headless host runs on iOS**: the Vulkan host is not built there (`--vulkan` answers `game-ui no-vulkan`), so Vulkan on iOS (MoltenVK) is compile-only in CI (the `ios` job builds `widgetbox_vulkan`) and a manual check.
 - `smoke` checks frames, the startup `settings text-scale=1.00 reduced-motion=0 appearance=...` line (the new device's Dynamic Type and reduced motion), `dock-ready`, `textedit-ready` and `code-ready`, then backgrounds the app by launching Settings (`lifecycle=DidEnterBackground suspended=1`), then relaunches it and checks the first frame after resume.
 
-## 10. Manual iOS checklist
+## 10. Manual device checklist (iOS and Android)
 
-simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator or a device before a release. Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
+simctl cannot tap, type, rotate or swipe, so check these by hand on an iOS simulator or device before a release (the screen-reader checks below are for Android too). Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
 
 1. **Tap:** tap "Tap" and look for `WB_SMOKE tap`.
 2. **Swipe:** swipe up over the list below the button. It scrolls, keeps scrolling briefly after a fast swipe (a fling), and `WB_SMOKE list-scrolled` appears. A tap on the list while it flings stops it without selecting a row.
