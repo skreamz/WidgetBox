@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -88,8 +89,10 @@ const AccessNode* AccessTree::root(WindowId w) const {
 }
 
 const AccessTree::Slot* AccessTree::find(AccessNodeId id) const {
+    // The slot must be a live one of this build and hold the node (never trust a stale index).
     for (const WindowTree& wt : trees_)
-        if (const IndexEntry* e = findIn(wt.index, id)) return &wt.slots[e->slot];
+        if (const IndexEntry* e = findIn(wt.index, id); e && e->slot < wt.count && wt.slots[e->slot].node.id == id)
+            return &wt.slots[e->slot];
     return nullptr;
 }
 
@@ -287,7 +290,13 @@ Rect AccessTreeBuilder::place(const Window& x, WindowId tree, Rect r) {
     const WorldScreen* s = x.worldScreen_;
     // Without a projection to this window: navigable by swipe, not by touch.
     if (!s || !s->accessProject_ || s->accessHost_ != tree) return {};
-    return s->accessProject_(r).value_or(Rect{});
+    try {
+        return s->accessProject_(r).value_or(Rect{});
+    } catch (...) {
+        // Rethrown by the next update(), as other user callbacks' errors; the node is off screen.
+        x.ctx_->deferError(std::current_exception());
+        return {};
+    }
 }
 
 bool AccessTreeBuilder::syncAttached(Context& c, WindowTree& wt, Window& host) {
@@ -345,6 +354,25 @@ void AccessTreeBuilder::build(Context& c, WindowTree& wt, Window& win) {
     wt.prevCount = wt.count;
     wt.count = 0;
     wt.built = true;
+    try {
+        describeWindow(c, wt, win);
+    } catch (...) {
+        // describeAccessibility (user code) threw midway: the tree is left empty and consistent
+        // (no slot reachable, so no widget pointer of an older build), and the next flush
+        // builds it from scratch.
+        wt.count = 0;
+        wt.index.clear();
+        wt.built = false;
+        throw;
+    }
+    wt.index.clear();
+    for (std::size_t i = 0; i < wt.count; ++i)
+        wt.index.push_back({wt.slots[i].node.id, static_cast<std::uint32_t>(i)});
+    std::sort(wt.index.begin(), wt.index.end(),
+              [](const IndexEntry& a, const IndexEntry& b) { return a.id < b.id; });
+}
+
+void AccessTreeBuilder::describeWindow(Context& c, WindowTree& wt, Window& win) {
     Widget& rootWidget = win.root();
     if (rootWidget.visible_) {
         Walk k{wt, win, win.modal()};
@@ -372,11 +400,6 @@ void AccessTreeBuilder::build(Context& c, WindowTree& wt, Window& win) {
         Widget& ov = win.overlay();
         if (ov.visible_) addChildren(k, ov, r, open);
     }
-    wt.index.clear();
-    for (std::size_t i = 0; i < wt.count; ++i)
-        wt.index.push_back({wt.slots[i].node.id, static_cast<std::uint32_t>(i)});
-    std::sort(wt.index.begin(), wt.index.end(),
-              [](const IndexEntry& a, const IndexEntry& b) { return a.id < b.id; });
 }
 
 void AccessTreeBuilder::pushEvent(AccessTree& t, AccessEvent e, std::uint32_t text) {
@@ -484,8 +507,12 @@ void AccessTreeBuilder::populate(Context& c, AccessTree& t) {
         WindowTree& wt = t.trees_.emplace_back();
         wt.id = w->id();
         (void)syncAttached(c, wt, *w);
-        build(c, wt, *w);
-        diff(c, t, wt);  // not announced yet: sets the slots' throttle state, no events
+        try {
+            build(c, wt, *w);
+            diff(c, t, wt);  // not announced yet: sets the slots' throttle state, no events
+        } catch (...) {
+            c.deferError(std::current_exception());  // the tree is empty; the next flush builds it
+        }
         wt.modal = w->modal();
         wt.focusWidget = w->focusedWidget();
         wt.focus = focusOf(c, wt, *w);
@@ -592,9 +619,23 @@ void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
         const Widget* modalNow = w->modal();
         const Widget* focusNow = w->focusedWidget();
         if (!wt.built || redraw || changed || modalNow != wt.modal || focusNow != wt.focusWidget) {
-            build(c, wt, *w);
-            diff(c, t, wt);
-            deliverValues(c, t, wt);
+            bool describedAll = true;
+            try {
+                build(c, wt, *w);
+            } catch (...) {
+                // Rethrown by the next update(); the flush goes on for the other windows. The
+                // window's tree is empty: the bridge hears its root went, and the next flush
+                // builds and announces it afresh.
+                c.deferError(std::current_exception());
+                describedAll = false;
+                wt.pendingValues = 0;
+                if (wt.announced) pushEvent(t, event(Kind::TreeChanged, wt.id, AccessNodeId{}));
+                wt.announced = false;
+            }
+            if (describedAll) {
+                diff(c, t, wt);
+                deliverValues(c, t, wt);
+            }
         } else if (wt.pendingValues > 0) {
             deliverValues(c, t, wt);
         }

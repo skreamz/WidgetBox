@@ -52,7 +52,11 @@ private:
     static void addPartChildren(Walk& k, Widget& owner, Widget& w, std::uint32_t firstSlot, int firstPart,
                                 int parts, bool inRegion);
     // Swaps the buffers and describes win into wt, with the world screens that hang under it.
+    // Exception-safe: when a description throws, wt is left empty (count 0, no index) and not
+    // built, and the exception propagates.
     static void build(Context& c, WindowTree& wt, Window& win);
+    // build's walk: the root, the world screens hanging here, the children and the overlay.
+    static void describeWindow(Context& c, WindowTree& wt, Window& win);
     // Describes world screen window x under wt's root (slot 0).
     static void addWorld(WindowTree& wt, Window& x);
     // Whether w gets a root: not a Preview, not a world screen.

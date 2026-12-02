@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
@@ -457,4 +458,110 @@ TEST_CASE("a focused world screen holds the tree's focus") {
     screen.leaveFocus();
     f.frame();
     CHECK(f.tree().focus() == idOf(here));
+}
+
+namespace {
+
+// A widget whose description throws once while armed.
+struct ThrowingDescribe : wb::Widget {
+    mutable bool armed = false;
+    wb::Size measure(wb::Size) override { return {30, 10}; }
+
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        if (armed) {
+            armed = false;
+            throw std::runtime_error("describe");
+        }
+        Widget::describeAccessibility(out);
+        out.role = AccessRole::Status;
+        out.name = "Thrower";
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a projection that throws defers its error and leaves the tree consistent") {
+    Fixture f;
+    wb::WorldScreen screen(f.ctx, {.size{200, 100}, .title = "Terminal"});
+    auto& ok = screen.content().add<wb::Button>("OK");
+    ok.layout().offsets = {20, 20, 100, 50};
+    auto& gone = screen.content().add<wb::Button>("Gone");
+    gone.layout().offsets = {120, 20, 180, 50};
+    int clicks = 0;
+    ok.clicked.connect([&] { ++clicks; });
+    bool armed = false;
+    screen.setAccessibilityProjection(f.win.id(), [&armed](wb::Rect r) -> std::optional<wb::Rect> {
+        if (armed) {
+            armed = false;
+            throw std::runtime_error("projection");
+        }
+        return wb::Rect{r.x + 10, r.y + 10, r.w, r.h};
+    });
+    f.activate();
+    const wb::AccessNodeId goneId = idOf(gone);
+    REQUIRE(f.inTree(gone));
+    // The throw: the flush completes (the error is deferred), the tree stays whole.
+    armed = true;
+    screen.content().notifyAccessibilityChanged();
+    CHECK_NOTHROW(f.ctx.update(0));
+    REQUIRE(f.tree().root(f.win.id()) != nullptr);
+    CHECK(f.tree().node(idOf(screen.window().root())) != nullptr);
+    CHECK(f.tree().node(idOf(screen.window().root()))->rect.empty());  // the node that threw
+    CHECK(f.inTree(ok));
+    // The next update rethrows it.
+    CHECK_THROWS_WITH_AS(f.ctx.update(0), "projection", std::runtime_error);
+    CHECK_NOTHROW(f.ctx.update(0));
+    // A widget gone since: its id is rejected; the live button still acts.
+    gone.remove(wb::Transition::Immediate);
+    f.frame();
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(goneId, AccessAction::Activate));
+    CHECK(f.act(ok, AccessAction::Activate));
+    CHECK(clicks == 1);
+    // Rebuilt correctly afterwards: projected rects again.
+    screen.content().notifyAccessibilityChanged();
+    f.frame();
+    const wb::Rect ui = ok.mapRectToWindow(ok.bounds());
+    CHECK(f.node(ok).rect == wb::Rect{ui.x + 10, ui.y + 10, ui.w, ui.h});
+}
+
+TEST_CASE("a describe that throws leaves the tree consistent") {
+    Fixture f;
+    auto& ok = f.col.add<wb::Button>("OK");
+    auto& gone = f.col.add<wb::Button>("Gone");
+    auto& thrower = f.col.add<ThrowingDescribe>();
+    int clicks = 0;
+    ok.clicked.connect([&] { ++clicks; });
+    f.activate();
+    const wb::AccessNodeId okId = idOf(ok), goneId = idOf(gone);
+    REQUIRE(f.inTree(ok));
+    REQUIRE(f.inTree(thrower));
+    // The throw midway through the build: the window's tree is empty, its root gone for the bridge.
+    thrower.armed = true;
+    thrower.notifyAccessibilityChanged();
+    CHECK_NOTHROW(f.ctx.update(0));
+    CHECK(f.tree().root(f.win.id()) == nullptr);
+    CHECK(f.tree().node(okId) == nullptr);
+    CHECK(f.tree().windows().empty());
+    CHECK(f.tree().dump(f.win.id()).empty());
+    CHECK_FALSE(f.tree().hitTest(f.win.id(), ok.bounds().center()).has_value());
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(okId, AccessAction::Activate));
+    const auto* went = f.bridge.last(wb::AccessEvent::Kind::TreeChanged);
+    REQUIRE(went != nullptr);
+    CHECK(went->node == wb::AccessNodeId{});
+    CHECK(went->window == f.win.id());
+    // A widget destroyed while the tree is empty: no node can reach it.
+    gone.remove(wb::Transition::Immediate);
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(goneId, AccessAction::Activate));
+    // The next update rethrows the error, then the tree is built and announced afresh.
+    CHECK_THROWS_WITH_AS(f.ctx.update(0), "describe", std::runtime_error);
+    f.bridge.clear();
+    f.frame();
+    REQUIRE(f.tree().root(f.win.id()) != nullptr);
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::TreeChanged, f.tree().root(f.win.id())->id) == 1);
+    CHECK(f.inTree(ok));
+    CHECK(f.inTree(thrower));
+    CHECK(f.tree().node(goneId) == nullptr);
+    CHECK(f.act(ok, AccessAction::Activate));
+    CHECK(clicks == 1);
 }

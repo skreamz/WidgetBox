@@ -160,7 +160,9 @@ public:
     //   window's units, with the same projection the host uses to aim pointerMove's uv. Each
     //   node's rect is projected when the tree is built. nullopt means "off screen": the node
     //   stays, navigable, with an empty rect. project runs on the host thread while the tree is
-    //   built, inside a dispatch scope; it must change no widget.
+    //   built, inside a dispatch scope. It must not throw (an exception is caught, the node gets
+    //   an empty rect, and the error is rethrown by the next update()), must not create or
+    //   destroy windows or this screen, and must change no widget.
     // - Without one (an empty function), or when `host` is not an OS window of the Context,
     //   under the first OS window of Context::windows(), with empty rects: navigable by swipe,
     //   not by touch.
