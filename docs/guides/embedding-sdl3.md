@@ -218,3 +218,21 @@ auto client = wb::code::LspClient::start(ctx, launcher, wb::code::clangdServer("
 - **Wake hook.** The LSP client posts its results from its I/O thread with `Context::post`; a host loop that sleeps needs the wake hook of section 4, or results wait for the next event.
 
 A host that does not use the SDL backend implements `wb::ProcessLauncher` and `wb::ChildProcess` itself (non-blocking `read`, `readError`, `write`, `closeInput`, `kill`, `exitCode`, and the bytes-with-`Closed` rule of `IoResult`), or gives the LSP client an `LspTransport` of its own. Either must stay valid if it outlives the client, the Context and the platform library.
+
+## 11. Memory and haptics (Layer 4d)
+
+`wb::App` does two things for you that an embedded host does itself.
+
+**Low memory.** `wb::App` trims on SDL's `LowMemory`. A host that listens for its own low-memory signal (SDL's `SDL_EVENT_LOW_MEMORY`, the toolkit's, the OS's) calls `ctx.trimMemory()` on the thread that owns the Context, between frames, never inside `update`, `prepareFrame` or `render`. It frees the text layouts, the glyph pages the last frame does not draw from, the CPU copies of textures with a reloader (`ctx.setTextureReloader(id, reload)`) and, through `RendererBackend::trimMemory()`, the renderer's layer textures, and it returns a `MemoryTrimReport`. It requests a redraw, and the next frame looks the same. In borrowing mode `sdl3::Renderer::trimMemory()` frees nothing while a frame is open (between `beginFrame` and `render`), so call it before `beginFrame`. Connect `ctx.textureReloadFailed` (`Signal<TextureId>`) if you register reloaders: a reload that fails leaves a transparent texture and emits it once. See the [mobile guide](mobile.md), section 18.
+
+**Haptics.** The Context has none until you give it a backend. On a phone or a Mac, create the native module (the [mobile guide](mobile.md), section 17) and install its backend:
+
+```cpp
+wb::native::Platform native(ctx);
+ctx.setHaptics(&native.haptics());    // before the first frame
+// ... each frame: native.poll();      // it sends the pending requests
+// before destroying `native`:
+ctx.setHaptics(nullptr);
+```
+
+`haptics()` lives as long as the `Platform`, so detach it first. It records at most one request per kind and sends them from `poll()`, so a host that never polls feels nothing. Requests made while the Context is suspended or before a window is attached are dropped. Any other `HapticsBackend` works the same way.

@@ -283,11 +283,11 @@ It suits tests, asset packs and virtual file systems. The editor shell's smoke r
 - It lists with `SDL_EnumerateDirectory` and `SDL_GetPathInfo`, synchronously on the UI thread. A host that wants a worker wraps it.
 - Its places are Home, Desktop, Documents and Downloads, then the roots (`/`, or the drives C: to Z: on Windows).
 - `formatTime` shows local time.
-- On phones `places()` holds only what SDL answers, which is often just `/` (Android reports none of the user folders), and an app generally cannot list `/`. Pass `FileDialogOptions::startDirectory`. A place for the app's own storage is a Layer 4 item, with the system pickers.
+- On phones `places()` holds only what SDL answers, which is often just `/` (Android reports none of the user folders), and an app generally cannot list `/`. Pass `FileDialogOptions::startDirectory`. On Android and iOS `places()` starts with the app's own storage (`Documents` and `Cache`, see `phonePlaces()` and the [mobile guide](mobile.md), section 19).
 
 ### showSystemPicker
 
-`openFileDialog` first calls `fs->showSystemPicker(options, done)`. When that returns true, the host's own picker owns the request and no WidgetBox dialog is drawn. The picker can be Android's Storage Access Framework, the iOS document picker or a native desktop dialog. The host then calls `done` once, on the UI thread. WidgetBox ships no system picker; this hook is where one plugs in (Layer 4). WidgetBox-drawn dialogs are meant for desktops.
+`openFileDialog` first calls `fs->showSystemPicker(options, done)`. When that returns true, the host's own picker owns the request and no WidgetBox dialog is drawn. The picker can be Android's Storage Access Framework, the iOS document picker or a native desktop dialog. The host then calls `done` once, on the UI thread. `wb::App` plugs in the Android and iOS pickers (modes, `content://` paths and limits in the [mobile guide](mobile.md), section 19); on the desktop no system picker is used, so the WidgetBox dialog opens, and a host can plug in its own here. WidgetBox-drawn dialogs are meant for desktops.
 
 ## 8. File dialogs
 

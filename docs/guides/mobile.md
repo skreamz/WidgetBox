@@ -267,6 +267,11 @@ tools/mobile/android_smoke.sh build-ci-android/widgetbox_game_ui.apk org.widgetb
 
 After a run, `"$ANDROID_SDK_ROOT/platform-tools/adb" -s emulator-5580 get-state` reports the device as not found.
 
+**Extended steps (Layer 4d).** Some steps are slow or need a real picker, so a push and a pull request do not run them. `cmake -DJOB=android -DEXTENDED=ON -P tools/ci/run.cmake` (and `-DJOB=ios`) sets `WB_SMOKE_EXTENDED=1` for the smoke scripts. In CI the `workflow_dispatch` input `extended` (default false) turns it on for the `android` and `ios` jobs; every other trigger passes `OFF`. Without it the scripts print `extended steps skipped` and pass. What they add:
+
+- **Android:** the idle frame count (below, section 18), activity re-creation (section 3), a second start in a warm process, and the system file picker (a Save, a `writeFile`, an Open, a `readFile`, then a cancel; the script removes `wb_smoke*.txt` from the test emulator's Download and Documents).
+- **iOS:** the idle check (idle-rest plus 5 s with no frame; `simctl` cannot tap, so the input-wakes-a-frame half runs on Android only) and the picker presented, then cancelled by the app's test hook. The real pick is the manual check, section 10, item 10.
+
 **iOS** (macOS only):
 
 ```sh
@@ -293,8 +298,9 @@ simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator 
 5. **Docking:** long-press the "Panel B" tab at the top, then drag it into the right part of its stack and release. A drop preview shows the right half, and `WB_SMOKE dock=split` appears.
 6. **Effects (Layer 3c):** with GPU rendering, `WB_SMOKE effect-glow ok` appears after the first frames (the glow and wobble boxes beside the title run through Metal's effect passes); the box beside the title has a green halo and its neighbour wobbles. **Skins (Layer 3d):** `WB_SMOKE skin-mark ok` follows; the checkbox after them shows a magenta diamond mark over an orange box that cycles through four shades.
 7. **Home indicator and notch:** in both orientations, no content sits under the notch, the Dynamic Island or the home indicator (the `safe=` insets are non-zero there). Swipe up to go home (`lifecycle=DidEnterBackground suspended=1`), then reopen (`frame-after-resume`).
-8. **Long press (Layer 4a):** press and hold the "Tap" button for about half a second. `WB_SMOKE long-press` and `haptic=medium` appear (the smoke app's logging `HapticsBackend`; iOS has no real haptics until Layer 4d) and releasing logs no `WB_SMOKE tap`. A quick tap on it still logs `WB_SMOKE tap`. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
+8. **Long press (Layer 4a):** press and hold the "Tap" button for about half a second. `WB_SMOKE long-press` and `haptic=medium` appear (the smoke app's logging `HapticsBackend`) and, on a device, you feel a medium tap (iOS: `UIImpactFeedbackGenerator`; the simulator has no haptic engine, so only the log line shows there). Releasing logs no `WB_SMOKE tap`. A quick tap on it still logs `WB_SMOKE tap`. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
 9. **Touch selection (Layer 4b):** in the smoke app's text field or editor, type a few words, then press and hold a word for about half a second. The word is selected, with a lollipop handle at each end (a stem with the knob above the start and below the end) and the edit bar over it. Drag both handles, check they never cross and the bar hides while you drag, then tap Copy, tap in the field to place the caret and tap Paste. simctl cannot hold a touch, so CI does not run this on iOS; Android's smoke injects it.
+10. **Document picker (Layer 4d), a real pick and write:** CI presents the picker and cancels it through a test hook, but nothing picks a file. On a device or simulator run `widgetbox_mobile_smoke` and open a file dialog from the app (`wb::openFileDialog` with `FileDialogMode::Open`), then check each mode. **Open:** the Files sheet lists only the filter's types; pick a file and read it with `sdl3::readFile` on the path the dialog answers. **OpenMultiple:** pick two. **SelectFolder:** pick a folder, then list or write a file in it with plain file I/O. **Save:** with a `defaultName` the sheet asks for a folder, the answer is `<folder>/<defaultName>`, and `sdl3::writeFile` creates it there (an existing file of that name is overwritten without a question); with an empty `defaultName` the system picker is declined and the WidgetBox dialog opens instead. **Cancel and swipe:** Cancel answers not-accepted, and a swipe down (iPhone) or a tap outside the sheet (iPad) does nothing, because the sheet is modal in presentation; afterwards a new request must still show the sheet. Run this before each release.
 
 ## 11. The code module on phones
 
@@ -336,7 +342,8 @@ Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 - ~~keyboard avoidance~~ **done in 4c** (section 7); IME polish beyond the caret rectangle and inline composition (already in Layer 1) is not done
 - ~~following the system text size, dark or light and reduced motion~~ **done in 4c** (sections 16 and 17)
 - a launcher icon, store signing and store-ready packaging
-- pausing the display while idle, and trimming caches on `LowMemory`
+- ~~pausing the display while idle, and trimming caches on `LowMemory`~~ **done in 4d** (section 18)
+- ~~real haptics, activity re-creation, the Android and iOS system file pickers~~ **done in 4d** (sections 3, 18 and 19)
 - possibly an SDL main-callbacks entry point (`App::iterate(false)` is ready for it)
 
 ## 16. System settings (Layer 4c)
@@ -371,3 +378,69 @@ native.detach(window);
 `attach(WindowId, ...)` and `detach(WindowId)` are for a host that learns of a window before the Context registers it. The `handle` is an `HWND` (Win32), an `NSView*` (Cocoa), a `UIView*` (UIKit), the activity's `jobject` with the `JavaVM*` as `context` (Android), or the X11 `Window` / a `wl_surface*` (nothing is reported there yet); `native::viewOfWindow(kind, window)` turns an `NSWindow*` or `UIWindow*` into the view. The pure conversions (`textScaleFromContentSizeCategory`, `textScaleFromWindowsPercent`, `keyboardRectFromScreen`, `keyboardRectInBounds`, `keyboardRectFromBottomInset`) are public so a host can test its own wiring.
 
 Not run on a device: Android's API 35 and later (edge to edge) and API 26 to 29 paths. On API 26 to 29 a window at the top of a split screen can report a keyboard that is not there, which is harmless for avoidance. The iOS keyboard behaviour is a manual check for each release (section 10, item 3).
+
+## 18. Haptics, idle pacing and memory (Layer 4d)
+
+**Haptics.** `wb::App` installs `native::Platform::haptics()` as the Context's `HapticsBackend` unless the app set its own before (`ctx.setHaptics`). The built-in ticks are the ones in the [gestures guide](gestures.md), section 8: Medium for a long press that opens a menu or selects text, for a recognised long press and for a touch drag start, and Selection for a stepped `Slider` dragged by touch across a step and for a touch selection handle (once when it is grabbed, then once for each caret stop it moves to, including a stop the auto-scroll moves it onto). The mouse never ticks. What the OS gets:
+
+- **Android:** `View.performHapticFeedback` on the SDL surface's view, on the UI thread: Selection is `CLOCK_TICK`, Light `VIRTUAL_KEY`, Medium `LONG_PRESS`, Heavy `REJECT` from API 30 (`LONG_PRESS` before). `androidHapticConstant(f, sdkInt)` is the mapping. A debuggable build logs `WidgetBoxNative: haptic <constant> -> <result>`. The result can be false, for example when the user turned touch feedback off in the system settings.
+- **iOS:** `UISelectionFeedbackGenerator` and `UIImpactFeedbackGenerator` (light, medium, heavy). The simulator has no haptic engine.
+- **macOS:** `NSHapticFeedbackManager`, which a Mac without a Force Touch trackpad ignores. **Windows and Linux:** nothing.
+
+The platform keeps at most one request per kind and sends them from `poll()` once per host iteration, in the order Selection, Light, Medium, Heavy, so a drag across many stops does not queue a burst. A request made while the Context is suspended, or before a window is attached, is dropped. To turn haptics off, set `GestureSettings::haptics = false` (`ctx.setGestureSettings`) or call `ctx.setHaptics(nullptr)`; to replace them, install your own backend before the first frame. An app does not need `native::Platform` for this: any `HapticsBackend` works.
+
+**Idle.** A still window costs no frames. `Context::needsRedraw()` is false and `Context::timeUntilNextTimer()` is `nullopt`, so `wb::App` blocks in `SDL_WaitEventTimeout` with no timeout (`waitTimeoutMs` gives -1) until an event arrives. A test (`tests/core/test_idle_rest.cpp`) drives about 45 built-in widgets, alone and together, through hover, press, fling, bounce, toast, tooltip and menu cases and requires each to reach rest. The documented exceptions are the only things that keep a window awake:
+
+- the caret blink of a focused `TextField` or `TextEdit` (a timer, so the loop wakes at the blink interval, not every frame);
+- a looping animated skin that is drawn;
+- an indeterminate `ProgressBar`;
+- an endless animation the app started (`repeat(-1)`), which stops asking for frames when it is stopped, paused or finished, and holds still under `reducedMotion()`;
+- a time-driven effect (`Effects::timeDriven`, such as a `Wobble` deform) while it is drawn. It counts as an endless animation the app started: the app opts into it by drawing it, and it asks for frames for as long as it is drawn.
+
+If a screen of yours burns frames at rest, look for one of these. iOS needs no display-link pause, because `wb::App` does not use SDL's animation callback. The extended smoke (section 9) checks it: on Android the smoke app, left alone, draws no frame for 5 s, then one tap draws exactly one more; on iOS it checks the 5 s with no frame only.
+
+**Memory.** On `Lifecycle::LowMemory` (Android `onTrimMemory`, iOS memory warning) `wb::App` calls `Context::trimMemory()` before your handler, logs `wb::App: low memory, freed ...` and keeps the report in `App::lastTrim()` (a `MemoryTrimReport`: `textLayoutBytes`, `glyphPages`, `glyphBytes`, `imagePixelBytes`, `rendererBytes`, `total()`). It frees:
+
+- the text layout cache (`textCache()`);
+- the glyph atlas pages that the last painted frame of no window draws from (`FontProvider::trimMemory(std::span<const TextureId> inUse)`; pages in use stay, so the last frame can be drawn again unchanged);
+- the CPU copy of every texture that has a reloader (below);
+- the renderer's offscreen layer and pool textures (`RendererBackend::trimMemory()`; the SDL3 and Vulkan renderers implement it, a custom one frees nothing by default).
+
+It never renders and never reloads. It requests a redraw (unless suspended), and the next frame looks the same: it lays out text and renders its layers again. A second trim with nothing in between frees 0. It must run on the host thread between frames, never inside paint or layout; `wb::App` calls it from its lifecycle path, which is outside both.
+
+An app that keeps decoded images on the CPU can let the trim drop them. Register a reloader that gives the pixels back:
+
+```cpp
+ctx.setTextureReloader(id, [path]() -> std::optional<std::vector<std::byte>> {
+    return decodeToRgba(path);  // the texture's full pixels, the same size and format as createTexture got
+});
+```
+
+The reloader runs on the host thread whenever something needs the pixels again (`resume()` after a device loss, `resume()` replaying a change made while suspended, `setRenderer`, and an `updateTexture` that does not cover the whole texture). It must not create, update or destroy textures. If it returns `nullopt`, the wrong number of bytes, or throws, the texture becomes fully transparent at the same size, and `Context::textureReloadFailed` (`Signal<TextureId>`) is emitted once for that texture, in the next `update()`; `wb::App` logs it as a warning (`wb::App: texture <id> could not be reloaded; it is blank`). A later trim may drop the copy again, and a later reload tries again, but the signal fires only for the first failure. Unknown ids, external textures and the built-in white texture (`TextureId{1}`) are ignored. An empty function removes the reloader.
+
+An embedded host (the [embedding guide](embedding-sdl3.md)) calls `ctx.trimMemory()` itself on its own low-memory signal; `wb::App` does it only for SDL's `LowMemory`.
+
+The GPU's own idle eviction (`GpuCore::evict`, which releases layer textures that are old enough) runs while frames are drawn. A window at rest draws none, so while idle the only trim is `LowMemory`.
+
+## 19. Files on phones (Layer 4d)
+
+**App storage.** On Android and iOS `FileSystem::places()` starts with the app's own storage, from `phonePlaces()`: Android `Documents` (SDL's internal storage path) and `Cache` (SDL's cache path); iOS `Documents` (the sandbox's) and `Cache` (`Library/Caches`). What SDL then reports follows, without a user folder already listed (so iOS's Documents does not appear twice). That is often only `/`, which an app cannot list.
+
+**System pickers.** `openFileDialog` asks `FileSystem::showSystemPicker` first. On the desktop it returns false and the WidgetBox dialog opens, as before. On Android and iOS `wb::App` wires the platform's picker in, one request at a time (a second request while one is open is declined), and `done` runs on the UI thread, through `Context::post`. If the Context is gone by then the answer is dropped.
+
+| Mode | Android (Storage Access Framework, through SDL's file dialog) | iOS (`UIDocumentPickerViewController`) |
+|---|---|---|
+| `Open` | `ACTION_OPEN_DOCUMENT`; the filter's extensions as types | the picker for the filter's types (`UTType` of each extension) |
+| `OpenMultiple` | the same, with multiple selection | the same, `allowsMultipleSelection` |
+| `Save` | DocumentsUI with `defaultName` filled in as the file name; DocumentsUI handles a name that already exists | the picker for a folder; the answer is `<folder>/<defaultName>`, **overwritten without asking**. An empty `defaultName` is declined |
+| `SelectFolder` | declined (it needs a tree-URI file system) | the picker for one folder |
+
+"Declined" means `showSystemPicker` returns false and the WidgetBox dialog opens. The Android picker also declines when SDL reports an error while starting it (no activity to pick with, such as during an activity re-creation, or another SDL dialog open). An error after the picker is showing, and a cancel, give `accepted = false` with no paths. The extensions of the selected filter (`*.png` becomes `png`) are the only filter; a filter with `*` or no patterns allows any type.
+
+**What the paths are.** On Android a picked file's path is a `content://` URI, not a file path. Open it with `sdl3::readFile` or `sdl3::writeFile`, never with `<filesystem>`, `fopen` or path arithmetic (do not join, split or strip it). `sdl3::writeFile(path, bytes)` writes the whole file through `SDL_IOFromFile(path, "wb")`, so it takes a plain path or a `content://` URI. It replaces the contents, creates no folder, is not atomic (a failure can leave a partial file) and returns false on failure. On iOS the picker answers real file paths. Each picked URL gets `startAccessingSecurityScopedResource` and the access is never stopped, so plain file I/O on that path, and inside a picked folder, works until the process exits. Do not keep the paths across launches: the access is not remembered.
+
+The iOS picker is modal in presentation: a swipe down or a tap outside the sheet does not dismiss it, so it closes only through its Cancel button (not accepted, no paths) or a pick. Without this a swipe could leave the request unanswered and every later one declined. A `FileSystem` made outside `wb::App` has no Context to post to and declines everything.
+
+Android Save needs one thing from the app's build: `WidgetBoxActivity.setNextDocumentTitle` (in `platform/android`) is called by name from native code to pass the default file name to SDL, which does not pass it itself. An app that minifies with R8 must keep it (`@Keep` on it, or `-keepclassmembers class org.widgetbox.app.WidgetBoxActivity { *** setNextDocumentTitle(...); }`) until the project ships a consumer rule; without it a Save opens with no suggested name.
+
+`done` and what it captures can be destroyed on the picker's own thread (Android's UI thread, iOS's main thread) if the answer arrives after the Context is gone. Do not capture something that must be destroyed on the host thread.
