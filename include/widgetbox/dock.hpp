@@ -151,6 +151,11 @@ public:
     // The tab this panel shows (title, icon, closable, tooltip).
     TabInfo tabInfo() const;
 
+protected:
+    // Accessibility: a Group named by title() (unless it has a label). Activate, while open and
+    // enabled, is activate().
+    void describeAccessibility(AccessInfo& out) const override;
+
 private:
     friend class DockSpace;
     void infoChanged();

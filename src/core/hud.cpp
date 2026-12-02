@@ -12,6 +12,7 @@
 
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/text_cache.hpp"
@@ -391,6 +392,27 @@ void Counter::paintContent(Painter& p) {
     draw(suffix_);
     for (std::size_t i = digitCount_; i > 0; --i) draw(std::string_view(&digits_[i - 1], 1));
     draw(prefix_);
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void ValueBar::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.range = AccessRange{min_, max_, value_, 0};
+    // The spoken value, "NN%" of the range (a few bytes: no allocation). The range is finite
+    // with max > min (setRange).
+    const double span = static_cast<double>(max_) - static_cast<double>(min_);
+    const double f = span > 0 ? (static_cast<double>(value_) - min_) / span : 0;
+    const int pct = static_cast<int>(std::lround(std::clamp(std::isnan(f) ? 0.0 : f, 0.0, 1.0) * 100));
+    char text[8];
+    const std::to_chars_result r = std::to_chars(text, text + sizeof text - 1, pct);
+    *r.ptr = '%';
+    out.value.assign(text, r.ptr + 1);
+}
+
+void Counter::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.value.assign(text_);
 }
 
 }  // namespace wb

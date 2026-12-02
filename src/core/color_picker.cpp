@@ -12,6 +12,7 @@
 #include "hold_hook.hpp"
 #include "number_detail.hpp"
 #include "skin_paint.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/number_field.hpp"
@@ -108,6 +109,16 @@ std::string shownText(const NumberField& nf) { return detail::formatDecimal(nf.v
 bool hasEntry(const NumberField& nf) { return nf.text() != shownText(nf); }
 // Drops a typed entry: the field shows its value again, so its blur has nothing to commit.
 void clearEntry(NumberField& nf) { nf.TextField::setText(shownText(nf)); }
+
+// "NN%" for a fraction in [0, 1] (accessibility values).
+std::string percentText(float f) {
+    std::string out = std::to_string(static_cast<int>(std::lround(finite01(f) * 100.f)));
+    out += '%';
+    return out;
+}
+
+// A colour's accessible value: its hex, with alpha when it is below 1.
+std::string hexValue(ColorF c) { return formatHexColor(c, c.a < 1); }
 
 Color opaque(Color c) {
     c.a = 255;
@@ -311,17 +322,41 @@ protected:
 
     bool handleKey(const KeyEvent& k) override {
         const float step = k.mods.shift ? 0.1f : 0.01f;
-        Hsv h = picker().hsv_;
         switch (k.key) {
-        case Key::Left: h.s -= step; break;
-        case Key::Right: h.s += step; break;
-        case Key::Up: h.v += step; break;
-        case Key::Down: h.v -= step; break;
+        case Key::Left: moveBy(-step, 0); break;
+        case Key::Right: moveBy(step, 0); break;
+        case Key::Up: moveBy(0, step); break;
+        case Key::Down: moveBy(0, -step); break;
         default: return false;
         }
-        h.s = std::clamp(h.s, 0.f, 1.f);
-        h.v = std::clamp(h.v, 0.f, 1.f);
-        picker().edit(picker().fromHsvState(h, picker().color_.a), nullptr);
+        return true;
+    }
+
+    // A Slider over the value axis; the saturation axis is reachable by Left and Right only
+    // (one accessible range per node).
+    void describeAccessibility(AccessInfo& out) const override {
+        ColorControl::describeAccessibility(out);
+        out.actions.remove(AccessAction::Activate);  // activate() does nothing
+        out.role = AccessRole::Slider;
+        if (out.name.empty()) out.name = "Saturation and value";
+        const Hsv h = picker().hsv_;
+        out.range = AccessRange{0, 1, h.v, 0.01};
+        out.value = "S ";
+        out.value += percentText(h.s);
+        out.value += ", V ";
+        out.value += percentText(h.v);
+        if (enabled()) {
+            out.actions.add(AccessAction::Increment);
+            out.actions.add(AccessAction::Decrement);
+        }
+    }
+
+    // Increment and Decrement are Up and Down: the value by 0.01, through the same moveBy.
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
+        if (action != AccessAction::Increment && action != AccessAction::Decrement)
+            return ColorControl::performAccessibilityAction(action, args);
+        if (!enabled()) return false;
+        moveBy(0, action == AccessAction::Increment ? 0.01f : -0.01f);
         return true;
     }
 
@@ -341,6 +376,15 @@ protected:
         const Rect m{c.x - kMarker * 0.5f, c.y - kMarker * 0.5f, kMarker, kMarker};
         const Style& ms = partStyle(0);
         detail::paintMark(p, *this, 1, m, ms, [&] { paintShapeBox(p, m, ms); });
+    }
+
+private:
+    // The arrow keys' edit: saturation and value moved by ds and dv, clamped to [0, 1].
+    void moveBy(float ds, float dv) {
+        Hsv h = picker().hsv_;
+        h.s = std::clamp(h.s + ds, 0.f, 1.f);
+        h.v = std::clamp(h.v + dv, 0.f, 1.f);
+        picker().edit(picker().fromHsvState(h, picker().color_.a), nullptr);
     }
 };
 
@@ -365,7 +409,45 @@ protected:
         if (k.key == Key::Left) dir = -1;
         else if (k.key == Key::Right) dir = 1;
         else return false;
-        const float step = (alpha_ ? 0.01f : 1.f) * (k.mods.shift ? 10.f : 1.f);
+        stepBy(dir, k.mods.shift);
+        return true;
+    }
+
+    // A Slider named "Hue" or "Alpha" (alpha_, the flag its tag comes from).
+    void describeAccessibility(AccessInfo& out) const override {
+        ColorControl::describeAccessibility(out);
+        out.actions.remove(AccessAction::Activate);  // activate() does nothing
+        out.role = AccessRole::Slider;
+        const ColorPicker& pk = picker();
+        if (alpha_) {
+            if (out.name.empty()) out.name = "Alpha";
+            out.range = AccessRange{0, 1, pk.color_.a, 0.01};
+            out.value = percentText(pk.color_.a);
+        } else {
+            if (out.name.empty()) out.name = "Hue";
+            out.range = AccessRange{0, 360, pk.hsv_.h, 1};
+            out.value = std::to_string(static_cast<int>(std::lround(pk.hsv_.h)));
+            out.value += " degrees";
+        }
+        if (enabled()) {
+            out.actions.add(AccessAction::Increment);
+            out.actions.add(AccessAction::Decrement);
+        }
+    }
+
+    // Increment and Decrement are Right and Left: the same stepBy.
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
+        if (action != AccessAction::Increment && action != AccessAction::Decrement)
+            return ColorControl::performAccessibilityAction(action, args);
+        if (!enabled()) return false;
+        stepBy(action == AccessAction::Increment ? 1 : -1, false);
+        return true;
+    }
+
+private:
+    // The arrow keys' edit: hue by 1 or alpha by 0.01 (ten times that when `big`) in `dir`.
+    void stepBy(int dir, bool big) {
+        const float step = (alpha_ ? 0.01f : 1.f) * (big ? 10.f : 1.f);
         const float now = alpha_ ? picker().color_.a : picker().hsv_.h;
         const float next = std::clamp(now + static_cast<float>(dir) * step, 0.f, alpha_ ? 1.f : kMaxHue);
         ColorPicker& pk = picker();
@@ -378,9 +460,9 @@ protected:
             h.h = next;
             pk.edit(pk.fromHsvState(h, pk.color_.a), nullptr);
         }
-        return true;
     }
 
+protected:
     void paintContent(Painter& p) override {
         const Style& s = style();
         const Rect b = bounds();
@@ -437,6 +519,10 @@ public:
         layout().preferred = Size{20, 20};
     }
     ColorF color() const { return color_; }
+    void describeAccessibility(AccessInfo& out) const override {
+        Button::describeAccessibility(out);
+        out.value = hexValue(color_);
+    }
 
 protected:
     void paintContent(Painter& p) override {
@@ -449,11 +535,44 @@ private:
     ColorF color_;
 };
 
+// The old ("Original") or new ("Current") preview: a plain box (typeName "Widget") the picker
+// paints over; a click on the old one restores it (ColorPicker::handleEvent). Accessible as a
+// Button valued by its colour's hex; Activate on the old one is that click's edit.
+class ColorPreview final : public Widget {
+public:
+    ColorPreview(ColorPicker& p, bool original) : picker_(&p), original_(original) {
+        setLabel(original ? "Original" : "Current");
+    }
+
+    void describeAccessibility(AccessInfo& out) const override {
+        Widget::describeAccessibility(out);
+        out.role = AccessRole::Button;
+        out.value = hexValue(original_ ? picker_->original_ : picker_->color_);
+        if (original_ && enabled()) out.actions.add(AccessAction::Activate);
+    }
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
+        if (action != AccessAction::Activate || !original_) return Widget::performAccessibilityAction(action, args);
+        if (!enabled()) return false;
+        picker_->edit(picker_->fromColor(picker_->original_), nullptr);
+        return true;
+    }
+
+private:
+    ColorPicker* picker_;
+    bool original_;
+};
+
 // ColorButton's popup: Escape, Back and B cancel the button's session, Enter commits it, and a
 // close by anything else ends it committed (from the button's afterLayout()).
 class ColorPopup final : public Popup {
 public:
     ColorButton* button = nullptr;
+
+    // Dismissible, so a screen reader lists it: it needs a name.
+    void describeAccessibility(AccessInfo& out) const override {
+        Popup::describeAccessibility(out);
+        if (out.name.empty()) out.name = "Color picker";
+    }
 
     // Enter commits, except on a Button (a swatch) or a Dropdown (the mode), which it activates.
     bool handleEvent(const Event& e) override {
@@ -490,13 +609,12 @@ ColorPicker::ColorPicker() {
     top.setSpacing(kSpacing);
     auto& previews = top.add<Row>();
     previews.layout().crossAlign = Align::Center;
-    originalBox_ = &previews.add<Widget>();
-    originalBox_->setLabel("Original");
+    originalBox_ = &previews.add<detail::ColorPreview>(*this, true);
     originalBox_->layout().preferred = Size{24, 24};
-    currentBox_ = &previews.add<Widget>();
-    currentBox_->setLabel("Current");
+    currentBox_ = &previews.add<detail::ColorPreview>(*this, false);
     currentBox_->layout().preferred = Size{24, 24};
     hex_ = &top.add<TextField>();
+    hex_->setAccessibleName("Hex");
     hex_->layout().preferred.w = 96;
     hex_->layout().stretch = 1;
     hex_->onSubmit([this](const std::string&) { commitHex(); });
@@ -507,6 +625,7 @@ ColorPicker::ColorPicker() {
     });
     modeBox_ = &top.add<Dropdown>(std::vector<std::string>{"RGB", "HSV"});
     modeBox_->setSelected(0);
+    modeBox_->setAccessibleName("Color model");
     modeBox_->onChange([this](int i) { setMode(i); });
 
     auto& channels = root_->add<Row>();
@@ -520,6 +639,7 @@ ColorPicker::ColorPicker() {
         nf.layout().preferred.w = 48;
         nf.layout().stretch = 1;
         fields_[i] = &nf;
+        if (i == 3) nf.setAccessibleName("Alpha");  // 0-2: configureFields, by mode
         const int index = static_cast<int>(i);
         nf.onEditBegun([this] { editBegun.emit(); })
             .onValueChanged([this, index](double v) { channelChanged(index, v); })
@@ -532,6 +652,7 @@ ColorPicker::ColorPicker() {
     il.layout().crossAlign = Align::Center;
     intensityField_ = &intensityRow_->add<NumberField>();
     intensityField_->layout().stretch = 1;
+    intensityField_->setAccessibleName("Intensity");
     il.setTarget(intensityField_);
     intensityField_->setRange(-kMaxIntensity, kMaxIntensity).setDecimals(2);
     intensityField_->onEditBegun([this] { editBegun.emit(); })
@@ -689,9 +810,13 @@ void ColorPicker::channelChanged(int index, double v) {
 void ColorPicker::configureFields() {
     static constexpr std::array<const char*, 3> kRgb{"R", "G", "B"};
     static constexpr std::array<const char*, 3> kHsv{"H", "S", "V"};
+    // The spoken names: the letters are what the labels show.
+    static constexpr std::array<const char*, 3> kRgbNames{"Red", "Green", "Blue"};
+    static constexpr std::array<const char*, 3> kHsvNames{"Hue", "Saturation", "Value"};
     for (std::size_t i = 0; i < 3; ++i) {
         NumberField& nf = *fields_[i];
         labels_[i]->setText(mode_ == 0 ? kRgb[i] : kHsv[i]);
+        nf.setAccessibleName(mode_ == 0 ? kRgbNames[i] : kHsvNames[i]);
         if (mode_ == 0) {
             nf.setInteger(true).setRange(0, 255);
         } else {
@@ -864,6 +989,11 @@ bool ColorPicker::handleEvent(const Event& e) {
     return false;
 }
 
+void ColorPicker::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::Group;
+}
+
 std::span<const std::string_view> ColorPicker::styleParts() const { return kPickerParts; }
 
 void ColorPicker::paintOverChildren(Painter& p) {
@@ -992,6 +1122,14 @@ void ColorButton::close(bool commit) {
     session_ = false;
     if (isOpen()) popup_->close();
     endSession(commit);
+}
+
+void ColorButton::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (mixed_) out.states.mixed = true;
+    else out.value = hexValue(color_);
+    out.states.expandable = true;
+    out.states.expanded = isOpen();
 }
 
 void ColorButton::activate() {

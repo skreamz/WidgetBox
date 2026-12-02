@@ -1,0 +1,218 @@
+#include "widgetbox/accessibility.hpp"
+
+#include <memory>
+#include <utility>
+
+#include "widgetbox/context.hpp"
+
+namespace wb {
+
+void AccessActions::add(AccessAction a) {
+    bits = static_cast<std::uint16_t>(bits | (1u << static_cast<unsigned>(a)));
+}
+
+void AccessActions::remove(AccessAction a) {
+    bits = static_cast<std::uint16_t>(bits & ~(1u << static_cast<unsigned>(a)));
+}
+
+bool AccessActions::has(AccessAction a) const {
+    return (bits & (1u << static_cast<unsigned>(a))) != 0;
+}
+
+AccessRole defaultAccessRole(Role r) {
+    switch (r) {
+    case Role::Generic: return AccessRole::Generic;
+    case Role::Panel:
+    case Role::DockArea:
+    case Role::DockStack:
+    case Role::DockPanel:
+    case Role::DockFrame:
+    case Role::PropertyGrid:
+    case Role::Popup: return AccessRole::Group;
+    case Role::Label: return AccessRole::Text;
+    case Role::Button:
+    case Role::ToolButton: return AccessRole::Button;
+    case Role::Window: return AccessRole::Window;
+    case Role::Image: return AccessRole::Image;
+    case Role::Checkbox: return AccessRole::Checkbox;
+    case Role::Radio: return AccessRole::Radio;
+    case Role::Slider: return AccessRole::Slider;
+    case Role::ProgressBar: return AccessRole::ProgressBar;
+    case Role::TextField: return AccessRole::TextField;
+    case Role::TextEdit: return AccessRole::TextArea;
+    case Role::Dropdown: return AccessRole::ComboBox;
+    case Role::ScrollArea: return AccessRole::ScrollArea;
+    case Role::Separator: return AccessRole::Separator;
+    case Role::Tooltip: return AccessRole::Tooltip;
+    case Role::Menu: return AccessRole::Menu;
+    case Role::MenuItem: return AccessRole::MenuItem;
+    case Role::MenuBar: return AccessRole::MenuBar;
+    case Role::Toolbar: return AccessRole::Toolbar;
+    case Role::Splitter: return AccessRole::Splitter;
+    case Role::Dialog: return AccessRole::Dialog;
+    case Role::Toast: return AccessRole::Status;
+    case Role::ListView: return AccessRole::List;
+    case Role::TreeView: return AccessRole::Tree;
+    case Role::ViewItem: return AccessRole::ListItem;
+    case Role::TableView: return AccessRole::Table;
+    case Role::TableHeader: return AccessRole::Row;
+    case Role::GridView: return AccessRole::Grid;
+    case Role::TabBar: return AccessRole::TabList;
+    case Role::TabView: return AccessRole::TabPanel;
+    case Role::PropertyRow: return AccessRole::Row;
+    case Role::PropertyCategory: return AccessRole::TreeItem;
+    }
+    return AccessRole::Generic;
+}
+
+std::string_view accessRoleName(AccessRole r) {
+    switch (r) {
+    case AccessRole::Generic: return "Generic";
+    case AccessRole::Group: return "Group";
+    case AccessRole::Text: return "Text";
+    case AccessRole::Button: return "Button";
+    case AccessRole::Checkbox: return "Checkbox";
+    case AccessRole::Radio: return "Radio";
+    case AccessRole::Slider: return "Slider";
+    case AccessRole::SpinButton: return "SpinButton";
+    case AccessRole::ProgressBar: return "ProgressBar";
+    case AccessRole::TextField: return "TextField";
+    case AccessRole::TextArea: return "TextArea";
+    case AccessRole::ComboBox: return "ComboBox";
+    case AccessRole::List: return "List";
+    case AccessRole::ListItem: return "ListItem";
+    case AccessRole::Tree: return "Tree";
+    case AccessRole::TreeItem: return "TreeItem";
+    case AccessRole::Table: return "Table";
+    case AccessRole::Row: return "Row";
+    case AccessRole::Cell: return "Cell";
+    case AccessRole::ColumnHeader: return "ColumnHeader";
+    case AccessRole::Grid: return "Grid";
+    case AccessRole::TabList: return "TabList";
+    case AccessRole::Tab: return "Tab";
+    case AccessRole::TabPanel: return "TabPanel";
+    case AccessRole::Menu: return "Menu";
+    case AccessRole::MenuBar: return "MenuBar";
+    case AccessRole::MenuItem: return "MenuItem";
+    case AccessRole::Toolbar: return "Toolbar";
+    case AccessRole::Separator: return "Separator";
+    case AccessRole::Image: return "Image";
+    case AccessRole::Dialog: return "Dialog";
+    case AccessRole::Alert: return "Alert";
+    case AccessRole::Status: return "Status";
+    case AccessRole::ScrollArea: return "ScrollArea";
+    case AccessRole::Splitter: return "Splitter";
+    case AccessRole::Window: return "Window";
+    case AccessRole::Tooltip: return "Tooltip";
+    }
+    return "Unknown";
+}
+
+namespace detail {
+void AccessOverridesDeleter::operator()(AccessOverrides* o) const noexcept { delete o; }
+}  // namespace detail
+
+// The Widget members (widget.hpp), kept here with the model they describe.
+
+void Widget::setAccessibleName(std::string name) {
+    if (!accessOverrides_) {
+        if (name.empty()) return;
+        accessOverrides_.reset(new detail::AccessOverrides);
+    }
+    if (accessOverrides_->name == name) return;
+    accessOverrides_->name = std::move(name);
+    notifyAccessibilityChanged();
+}
+
+bool Widget::hasAccessibleNameOverride() const {
+    return accessOverrides_ && !accessOverrides_->name.empty();
+}
+
+void Widget::setAccessibleDescription(std::string description) {
+    if (!accessOverrides_) {
+        if (description.empty()) return;
+        accessOverrides_.reset(new detail::AccessOverrides);
+    }
+    if (accessOverrides_->description == description) return;
+    accessOverrides_->description = std::move(description);
+    notifyAccessibilityChanged();
+}
+
+void Widget::setAccessibleRole(std::optional<AccessRole> r) {
+    if (!accessOverrides_) {
+        if (!r) return;
+        accessOverrides_.reset(new detail::AccessOverrides);
+    }
+    if (accessOverrides_->role == r) return;
+    accessOverrides_->role = r;
+    notifyAccessibilityChanged();
+}
+
+void Widget::setAccessibilityHidden(bool h) {
+    if (accessHidden_ == h) return;
+    accessHidden_ = h;
+    notifyAccessibilityChanged();
+}
+
+void Widget::notifyAccessibilityChanged() {
+    if (window_) window_->accessibilityChanged_ = true;
+}
+
+void Widget::describeAccessibilityInto(AccessInfo& out) const {
+    // Reset field by field, so the strings keep their capacity (a reused AccessInfo allocates
+    // nothing when the description does not grow).
+    out.role = AccessRole::Generic;
+    out.name.clear();
+    out.description.clear();
+    // A stamped value the slot already holds is kept (TextEdit: no copy of the document).
+    if (const std::uint64_t stamp = accessibilityValueStamp(); stamp == 0 || out.valueRevision != stamp) {
+        out.value.clear();
+        out.valueRevision = 0;
+    }
+    out.range.reset();
+    out.states = AccessStates{};
+    out.actions = AccessActions{};
+    out.live = AccessLive::Off;
+    out.selectionStart = out.selectionEnd = -1;
+    out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
+    describeAccessibility(out);
+    if (const auto* o = accessOverrides_.get()) {
+        if (!o->name.empty()) out.name = o->name;
+        if (!o->description.empty()) out.description = o->description;
+        if (o->role) out.role = *o->role;
+    }
+}
+
+void Widget::describeAccessibility(AccessInfo& out) const {
+    out.role = defaultAccessRole(role());
+    out.name = label();
+    out.description = tooltip();
+    const bool canFocus = focusable();
+    out.states.disabled = !enabled();
+    out.states.focusable = canFocus;
+    out.states.focused = hasFocus();
+    out.states.checked = (state() & Checked) != 0;
+    if (canFocus) {
+        out.actions.add(AccessAction::Activate);
+        out.actions.add(AccessAction::Focus);
+    }
+    if (contextMenu()) out.actions.add(AccessAction::ShowMenu);
+}
+
+bool Widget::performAccessibilityAction(AccessAction action, const AccessArgs& /*args*/) {
+    switch (action) {
+    case AccessAction::Activate:
+        if (!enabled()) return false;
+        activate();
+        return true;
+    case AccessAction::Focus:
+        focus();
+        return hasFocus();
+    case AccessAction::ShowMenu:
+        return showContextMenuAt(mapToWindow(bounds().center()));
+    default:
+        return false;
+    }
+}
+
+}  // namespace wb

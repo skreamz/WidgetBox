@@ -31,6 +31,7 @@ class ColorControl;
 class ColorArea;
 class ColorStrip;
 class ColorPopup;
+class ColorPreview;
 }  // namespace detail
 
 // Hue, saturation and value: h in [0, 360), s and v in [0, 1].
@@ -162,6 +163,18 @@ public:
     Signal<bool> editEnded;
 
 protected:
+    // Accessibility: a Group named by its label. Its fields are named "Hex", "Color model",
+    // "Red", "Green", "Blue" (in HSV mode "Hue", "Saturation", "Value"), "Alpha" and
+    // "Intensity". Its controls describe themselves:
+    // - the area: a Slider "Saturation and value", valued "S NN%, V NN%", ranged over the value
+    //   (0 to 1). Increment and Decrement step the value axis by 0.01, as Up and Down do (one
+    //   session each); the saturation axis is reachable by Left and Right only.
+    // - the strips: Sliders "Hue" (0 to 360, step 1, valued in degrees) and "Alpha" (0 to 1,
+    //   step 0.01, valued "NN%"); Increment and Decrement are Right and Left.
+    // - the previews "Original" and "Current" and the swatches ("Swatch"): Buttons valued by
+    //   their colour's hex (formatHexColor, with alpha when it is below 1). Activate on the
+    //   original or a swatch applies it, as a click does; the current preview has no action.
+    void describeAccessibility(AccessInfo& out) const override;
     void paintOverChildren(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
     void afterLayout() override;
@@ -170,6 +183,7 @@ private:
     friend class detail::ColorControl;
     friend class detail::ColorArea;
     friend class detail::ColorStrip;
+    friend class detail::ColorPreview;
     friend class ColorButton;
 
     // Everything an edit changes: the value, the hue state and the intensity.
@@ -338,6 +352,11 @@ public:
     Signal<bool> editEnded;
 
 protected:
+    // Accessibility: a Button valued by its colour's hex (formatHexColor, with alpha when it is
+    // below 1; empty while mixed, which sets `mixed`), expandable, expanded while isOpen(). Its
+    // popup is named as the button, or "Color picker" while the button has no name.
+    // Activate is a click (activate()): it opens the popup, or commits and closes it.
+    void describeAccessibility(AccessInfo& out) const override;
     // Opens the popup, or closes it (committed) when open.
     void activate() override;
     void paintContent(Painter& p) override;

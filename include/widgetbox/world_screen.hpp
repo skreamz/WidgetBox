@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +28,7 @@ struct WorldScreenDesc {
 };
 
 namespace detail {
+class AccessTreeBuilder;
 // A WorldScreen's content root: a Canvas filling the window's root (children are placed by
 // anchors and offsets). While its screen has focus it takes the back inputs that bubble to it.
 class WorldScreenRoot final : public Canvas {
@@ -149,6 +151,26 @@ public:
     Signal<> backRequested;
     Signal<> left;
 
+    // Accessibility (accessibility.hpp). A world screen has no root of its own in the
+    // accessibility tree: its window's tree hangs under an OS window's root, as a Group named by
+    // the window title, before that window's own content (it is drawn under the window's UI).
+    // - With a projection, under the root of `host` (an OS window: not a world screen, not a
+    //   Preview). `project` maps a rect in this screen's UI units (its window's layout units:
+    //   the units its widgets' rects are in, uv * window().layoutSize()) to a rect in the host
+    //   window's units, with the same projection the host uses to aim pointerMove's uv. Each
+    //   node's rect is projected when the tree is built. nullopt means "off screen": the node
+    //   stays, navigable, with an empty rect. project runs on the host thread while the tree is
+    //   built, inside a dispatch scope. It must not throw (an exception is caught, the node gets
+    //   an empty rect, and the error is rethrown by the next update()), must not create or
+    //   destroy windows or this screen, and must change no widget.
+    // - Without one (an empty function), or when `host` is not an OS window of the Context,
+    //   under the first OS window of Context::windows(), with empty rects: navigable by swipe,
+    //   not by touch.
+    // - With no OS window at all, the screen's window keeps a root of its own.
+    // The rects are projected again whenever the tree is built: when anything repaints, or after
+    // content().notifyAccessibilityChanged() (call it when only the camera moved).
+    void setAccessibilityProjection(WindowId host, std::function<std::optional<Rect>(Rect uiRect)> project);
+
     bool needsRender() const;
     void markRendered();
     // Makes needsRender() true until the next markRendered(): for a change the hash cannot see
@@ -157,6 +179,7 @@ public:
 
 private:
     friend class detail::WorldScreenRoot;
+    friend class detail::AccessTreeBuilder;  // reads the projection
     static constexpr int kMaxPointers = 4;
     struct Ray {
         bool used = false;
@@ -185,6 +208,8 @@ private:
     ScopedConnection rootWatch_;
     ScopedConnection windowWatch_;
     std::shared_ptr<bool> alive_;  // expires with the screen: calls that run user code check it
+    WindowId accessHost_{};        // setAccessibilityProjection
+    std::function<std::optional<Rect>(Rect)> accessProject_;
 };
 
 }  // namespace wb

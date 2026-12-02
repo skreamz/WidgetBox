@@ -150,6 +150,16 @@ public:
     Role role() const override { return Role::Splitter; }
 
 protected:
+    // Accessibility: one part per handle (as of the last layout), each a Slider named
+    // "Splitter handle N" (1-based) with the range {0, total, position, kKeyStep}: the handle's
+    // start and the splitter's length along its axis, in layout units, and the value "NN%" of
+    // that length. Increment and Decrement move the handle by kKeyStep as Right and Left (Down
+    // and Up when vertical) do on it: handleMoved, then sizesChanged, when it moved.
+    void describeAccessibility(AccessInfo& out) const override;
+    int accessibilityPartCount() const override;
+    void describeAccessibilityPart(int index, AccessInfo& out) const override;
+    Rect accessibilityPartRect(int index) const override;
+    bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     std::span<const std::string_view> styleParts() const override;
@@ -202,6 +212,11 @@ private:
     bool moveHandle(std::size_t h, float want);
     // A key; true when it is ours.
     bool handleKey(const KeyEvent& k);
+    // The keys' move of handle h to `want` (moveHandle), then handleMoved and sizesChanged
+    // (user code) when it moved. False when nothing changed.
+    bool keyMove(std::size_t h, float want);
+    // The splitter's length along its axis (layout units).
+    float mainLength() const;
 
     Orientation orientation_;
     float thickness_ = 6;

@@ -1,9 +1,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string>
 
 #include "hold_hook.hpp"
+#include "number_detail.hpp"
 #include "skin_paint.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/widgets.hpp"
@@ -328,6 +331,42 @@ void ProgressBar::paintContent(Painter& p) {
         detail::PartEffects fx(p, *this, 1, c, fs);
         detail::paintSkinOrFill(p, *this, 1, c, fs, fs.radius, {c.x, c.y, w, c.h});
     }
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void Slider::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    out.range = AccessRange{min_, max_, value_, step_};
+    // The slider draws no text: the value as a NumberField shows it by default.
+    out.value = detail::formatDecimal(static_cast<double>(value_), 3);
+    if (enabled()) {
+        out.actions.add(AccessAction::Increment);
+        out.actions.add(AccessAction::Decrement);
+    }
+}
+
+// One key step through userSet, as Right and Left (Up and Down when vertical) do: changed is
+// emitted when the value moves.
+bool Slider::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Increment && action != AccessAction::Decrement)
+        return Widget::performAccessibilityAction(action, args);
+    if (!enabled()) return false;
+    const float dir = action == AccessAction::Increment ? 1.f : -1.f;
+    userSet(value_ + dir * keyStep());
+    return true;
+}
+
+void ProgressBar::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (indeterminate_) {
+        out.value = "busy";
+        return;
+    }
+    out.range = AccessRange{0, 1, value_, 0};
+    out.value = std::to_string(static_cast<int>(std::lround(value_ * 100.f)));
+    out.value += '%';
 }
 
 }  // namespace wb

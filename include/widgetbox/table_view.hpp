@@ -118,6 +118,14 @@ protected:
     void afterLayout() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     void hoverWithinChanged(bool inside) override;
+    // Accessibility: one ColumnHeader part per visible column (in display order): named by its
+    // title, columnIndex its place among the visible columns, value "ascending" or "descending"
+    // on the sorted column, rect its section; while enabled(), Activate on a sortable column
+    // while sorting is enabled sorts by it, as a click on its section does.
+    int accessibilityPartCount() const override;
+    void describeAccessibilityPart(int index, AccessInfo& out) const override;
+    Rect accessibilityPartRect(int index) const override;
+    bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
 
 private:
     friend class TableView;
@@ -277,6 +285,15 @@ protected:
     bool contiguousKeys() const override { return !sorted_; }
     // The first visible column's text.
     std::string itemText(std::size_t index) override;
+    void itemTextInto(std::size_t index, std::string& out) override;
+    // Accessibility: a Table (rowCount, columnCount = the visible columns) whose rows are Rows
+    // (named by the first visible column's text) holding one Cell part per visible column: named
+    // by the cell's model text, columnIndex its place among the visible columns, rowIndex the row.
+    void describeAccessibility(AccessInfo& out) const override;
+    std::size_t accessibilityCells() const override;
+    void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;
+    void describeAccessibilityCell(std::size_t index, std::size_t cell, AccessInfo& out) const override;
+    Rect accessibilityCellRect(std::size_t index, std::size_t cell) const override;
     Size contentExtent(Size viewport) const override;
     void placeContent(Rect contentBox) override;
     // True with a row delegate or a column delegate: Tab walks the cell widgets row by row.

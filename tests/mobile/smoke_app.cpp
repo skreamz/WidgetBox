@@ -81,6 +81,21 @@
 // API 35 the system shrinks the window above the keyboard instead, and the rectangle starts at its
 // bottom edge).
 //
+// Accessibility (4e): under the title a Slider (0 to 100, at 50) named "Smoke slider". Whenever the
+// "Tap" button's rectangle in the screen's physical pixels changes, the app logs
+// "a11y-button-rect=<left>,<top>,<right>,<bottom>" (as "tap-point": layout units times the UI zoom
+// and the window's pixels per logical unit, each edge rounded, plus where the window starts on the
+// screen). The Android script dumps the window with uiautomator (which turns accessibility on, so
+// the native bridge builds the tree) and finds the button (android.widget.Button, "Tap") within
+// 2 px of it, the slider (android.widget.SeekBar) and the title ("WidgetBox smoke").
+// On iOS (built with widgetbox::native: WB_SMOKE_IOS_A11Y_HOOK 1), with --wb-smoke-a11y, the app
+// forces the screen reader on (native::detail::forceScreenReaderForTesting through
+// wb::detail::AppAccess) and requests a redraw every frame until, two frames after its
+// accessibility tree exists, it reads back SDL's view's real accessibilityElements array
+// (native::detail::accessElementsForTesting) and logs "a11y-elements=<n> first="<label of element
+// 0>" tap=<0|1>" (1: an element is labelled "Tap"), once. Elsewhere the flag logs
+// "a11y-unavailable".
+//
 // Idle (4d), with --wb-smoke-idle (which turns --wb-smoke-continuous off): nothing is focused, no
 // endless animation runs (the wobbling box does not wobble, and the skinned checkbox starts
 // unchecked, so its looping skin is not on screen) and nothing is injected or read back (no stick
@@ -105,8 +120,8 @@
 // native::detail::cancelDocumentPickerForTesting (the user's Cancel path): "picker-cancelled=1".
 //
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
-// above; --wb-smoke-picker the system picker steps above; --wb-smoke-exit-after=<n> quits after
-// n frames.
+// above; --wb-smoke-picker the system picker steps above; --wb-smoke-a11y the iOS accessibility
+// read-back above; --wb-smoke-exit-after=<n> quits after n frames.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -160,8 +175,13 @@
 #if WB_HAVE_CODE
 #include <widgetbox/code.hpp>
 #endif
-#if WB_SMOKE_IOS_PICKER_HOOK
-#include "native_detail.hpp"  // cancelDocumentPickerForTesting
+#if WB_SMOKE_IOS_PICKER_HOOK || WB_SMOKE_IOS_A11Y_HOOK
+#include "native_detail.hpp"  // cancelDocumentPickerForTesting, forceScreenReaderForTesting, ...
+#endif
+#if WB_SMOKE_IOS_A11Y_HOOK
+#include <widgetbox/native.hpp>
+
+#include "app_detail.hpp"  // wb::detail::AppAccess
 #endif
 
 #ifdef __ANDROID__
@@ -467,6 +487,7 @@ struct Flags {
     bool continuous = false;
     bool idle = false;  // wins over continuous
     bool picker = false;
+    bool a11y = false;
     std::uint64_t exitAfter = 0;  // 0: never
 };
 
@@ -481,6 +502,8 @@ Flags parseFlags(int argc, char* argv[]) {
             f.idle = true;
         } else if (arg == "--wb-smoke-picker") {
             f.picker = true;
+        } else if (arg == "--wb-smoke-a11y") {
+            f.a11y = true;
         } else if (arg.starts_with(exitAfter)) {
             const std::string_view n = arg.substr(exitAfter.size());
             std::uint64_t v = 0;
@@ -686,6 +709,46 @@ private:
     [[maybe_unused]] wb::Context& ctx_;  // the iOS hook's timer
 };
 
+// The iOS accessibility read-back (--wb-smoke-a11y, see the top of the file).
+class A11yProbe {
+public:
+    explicit A11yProbe(wb::App& app) : app_(app) {
+#if WB_SMOKE_IOS_A11Y_HOOK
+        if (wb::native::Platform* p = wb::detail::AppAccess::nativePlatform(app_)) {
+            wb::native::detail::forceScreenReaderForTesting(*p, true);
+            return;
+        }
+#endif
+        done_ = true;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE a11y-unavailable");
+    }
+
+    // After every iteration.
+    void step() {
+        if (done_) return;
+        app_.context().requestRedraw();
+        if (!app_.context().accessibilityTree()) return;
+        const std::uint64_t frames = app_.frameCount();
+        if (!treeAt_) treeAt_ = frames;
+        if (frames < *treeAt_ + 2) return;
+        done_ = true;
+#if WB_SMOKE_IOS_A11Y_HOOK
+        SDL_Window* s = app_.platform().sdlWindow(app_.window().id());
+        void* uiWindow =
+            s ? SDL_GetPointerProperty(SDL_GetWindowProperties(s), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr) : nullptr;
+        void* view = wb::native::viewOfWindow(wb::native::HandleKind::UIKit, uiWindow);
+        const wb::native::detail::AccessElementsProbe probe = wb::native::detail::accessElementsForTesting(view, "Tap");
+        WB_SMOKE_LOG("a11y-elements=%d first=\"%s\" tap=%d", probe.count, probe.firstLabel.c_str(),
+                     probe.hasLabel ? 1 : 0);
+#endif
+    }
+
+private:
+    wb::App& app_;
+    bool done_ = false;
+    std::optional<std::uint64_t> treeAt_;  // the frame count when the tree first existed
+};
+
 int runSmoke(const Flags& flags) {
     wb::App app{"WidgetBox smoke", {480, 800}};
     LogHaptics logHaptics(app.context().haptics());
@@ -723,6 +786,9 @@ int runSmoke(const Flags& flags) {
     auto& skinBox = title.add<wb::Checkbox>("", !flags.idle);
     skinBox.setTheme(skinTheme.theme);
     skinBox.layout().crossAlign = wb::Align::Center;
+    // Accessibility (4e): a slider the Android script finds as a SeekBar.
+    auto& smokeSlider = page.add<wb::Slider>(0.0f, 100.0f, 50.0f);
+    smokeSlider.setAccessibleName("Smoke slider");
     // The game input probes (3e): a touch layer over the page, so the page's layout is unchanged.
     auto& touchLayer = app.window().root().add<wb::TouchControls>();
     touchLayer.layout().anchors = {0, 0, 1, 1};
@@ -827,6 +893,7 @@ int runSmoke(const Flags& flags) {
     for (int i = 1; i <= 10000; ++i) rows.push_back("Row " + std::to_string(i));
     auto& list = page.add<wb::ListView>();
     list.setModel(std::make_shared<wb::StringListModel>(std::move(rows)));
+    list.setAccessibleName("Rows");  // the manual TalkBack and VoiceOver checks (mobile.md, section 10)
     // A ScrollArea measures as tall as it may be: preferred 0 leaves its height to the stretch.
     list.layout().preferred.h = 0;
     list.layout().stretch = 1;
@@ -907,7 +974,7 @@ int runSmoke(const Flags& flags) {
     std::optional<std::uint64_t> textEditLaidOutAt;
     bool loggedTextEdit = false;
     bool helloHandled = false;
-    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint;
+    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint, lastButtonRect;
     // The same for the highlighted TextEdit, once it also holds its keyword span.
     std::optional<std::uint64_t> codeColouredAt;
     // The app's own asset (wb_add_app ASSETS): read by relative path, found through the base path on
@@ -944,6 +1011,8 @@ int runSmoke(const Flags& flags) {
         WB_SMOKE_LOG("idle mode");
         idleProbe.emplace(app);
     }
+    std::optional<A11yProbe> a11yProbe;
+    if (flags.a11y) a11yProbe.emplace(app);
     while (app.iterate(true)) {
         const std::uint64_t frames = app.frameCount();
         if (frames >= 1 && !loggedFrame1) {
@@ -1158,6 +1227,16 @@ int runSmoke(const Flags& flags) {
                     lastTapPoint = point;
                     WB_SMOKE_LOG("%s", point);
                 }
+                // Its rectangle, for the accessibility node's bounds.
+                char rect[96];
+                std::snprintf(rect, sizeof rect, "a11y-button-rect=%ld,%ld,%ld,%ld",
+                              std::lround(tb.x * k) + screenAt->x, std::lround(tb.y * k) + screenAt->y,
+                              std::lround((tb.x + static_cast<double>(tb.w)) * k) + screenAt->x,
+                              std::lround((tb.y + static_cast<double>(tb.h)) * k) + screenAt->y);
+                if (lastButtonRect != rect) {
+                    lastButtonRect = rect;
+                    WB_SMOKE_LOG("%s", rect);
+                }
             }
             const wb::DockStack* sb = stackOf(panelB);
             if (!loggedSplit && sb && pw > 0 && w.size().w > 0 && stackOf(panelA) == sb) {
@@ -1242,6 +1321,7 @@ int runSmoke(const Flags& flags) {
 
         if (flags.exitAfter > 0 && frames >= flags.exitAfter) app.quit(0);
         if (flags.continuous) app.context().requestRedraw();
+        if (a11yProbe) a11yProbe->step();
         if (idleProbe) idleProbe->step();  // last: what the next iterate(true) will see
     }
     return 0;  // every quit path (exit-after, Back, SDL_EVENT_QUIT, Terminating) quits with 0

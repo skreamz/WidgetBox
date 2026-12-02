@@ -12,6 +12,7 @@
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -1029,6 +1030,8 @@ void ItemView::announce(bool selChanged, bool currentMoved) {
 }
 
 ItemView& ItemView::setSelectionMode(SelectionMode mode) {
+    // The rows' accessible "selectable" follows the mode; nothing is repainted for it.
+    if (mode_ != mode) notifyAccessibilityChanged();
     mode_ = mode;
     bool changed = false;
     const auto r = selection_.ranges();
@@ -1838,6 +1841,121 @@ void ItemView::dragKeysRemoved(std::span<const ItemKey> removed) {
     std::vector<ItemKey> gone(removed.begin(), removed.end());
     std::sort(gone.begin(), gone.end());
     std::erase_if(items->keys, [&](ItemKey k) { return std::binary_search(gone.begin(), gone.end(), k); });
+}
+
+// ---- Accessibility ----
+
+namespace {
+
+// A part count or index as an int, saturating (the tree's part ids are 32-bit).
+int partInt(std::size_t v) {
+    return static_cast<int>(std::min<std::size_t>(v, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+}
+
+}  // namespace
+
+std::pair<std::size_t, std::size_t> ItemView::realisedRows() const {
+    const std::size_t end = std::min(range_.second, count_);
+    return {std::min(range_.first, end), end};
+}
+
+void ItemView::describeAccessibility(AccessInfo& out) const {
+    ScrollArea::describeAccessibility(out);
+    out.rowCount = partInt(count_);
+}
+
+int ItemView::accessibilityPartLimit() const {
+    const std::size_t per = partsPerRow();
+    return count_ > static_cast<std::size_t>(std::numeric_limits<int>::max()) / per ? std::numeric_limits<int>::max()
+                                                                                     : partInt(count_ * per);
+}
+
+int ItemView::accessibilityFirstPart() const {
+    const std::size_t first = realisedRows().first;
+    const std::size_t per = partsPerRow();
+    return first > static_cast<std::size_t>(std::numeric_limits<int>::max()) / per ? std::numeric_limits<int>::max()
+                                                                                   : partInt(first * per);
+}
+
+int ItemView::accessibilityPartCount() const {
+    const auto [first, end] = realisedRows();
+    return partInt((end - first) * partsPerRow());  // the realised rows: a few screens at most
+}
+
+int ItemView::accessibilityPartParent(int index) const {
+    // A cell's parent is its row; a row's is the view.
+    const std::size_t sub = static_cast<std::size_t>(index) % partsPerRow();
+    return sub == 0 ? -1 : index - static_cast<int>(sub);
+}
+
+int ItemView::accessibilityPartOfChild(const Widget& descendant) const {
+    const auto* item = dynamic_cast<const ViewItem*>(descendant.parent());
+    if (!item || item->view_ != this || item->index_ >= count_) return -1;
+    const std::size_t per = partsPerRow();
+    if (item->index_ > static_cast<std::size_t>(std::numeric_limits<int>::max()) / per - 1) return -1;
+    const std::size_t rowPart = item->index_ * per;
+    if (item->content() == &descendant) return partInt(rowPart);
+    const std::span<const ViewItem::Cell> cells = item->cells();
+    for (std::size_t c = 0; c < cells.size() && c + 1 < per; ++c)
+        if (cells[c].widget == &descendant) return partInt(rowPart + 1 + c);
+    return -1;
+}
+
+void ItemView::describeAccessibilityPart(int index, AccessInfo& out) const {
+    const std::size_t per = partsPerRow();
+    const std::size_t row = static_cast<std::size_t>(index) / per;
+    const std::size_t sub = static_cast<std::size_t>(index) % per;
+    if (row >= count_) return;
+    if (sub == 0) describeAccessibilityRow(row, out);
+    else describeAccessibilityCell(row, sub - 1, out);
+}
+
+Rect ItemView::accessibilityPartRect(int index) const {
+    const std::size_t per = partsPerRow();
+    const std::size_t row = static_cast<std::size_t>(index) / per;
+    const std::size_t sub = static_cast<std::size_t>(index) % per;
+    if (row >= count_) return {};
+    // itemRect is in the frame of bounds() (window layout units at the current offset).
+    const Rect r = sub == 0 ? itemRect(row) : accessibilityCellRect(row, sub - 1);
+    const Rect clipped = r.intersect(bounds());
+    return clipped.empty() ? Rect{} : clipped;
+}
+
+bool ItemView::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) {
+    const std::size_t per = partsPerRow();
+    const std::size_t row = static_cast<std::size_t>(index) / per;
+    // Cells have no actions of their own.
+    if (row >= count_ || static_cast<std::size_t>(index) % per != 0) return false;
+    return performAccessibilityRowAction(row, action, args);
+}
+
+void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
+    out.role = AccessRole::ListItem;
+    // itemTextInto reads the model (user code) and is not const; it changes nothing in the view.
+    const_cast<ItemView*>(this)->itemTextInto(index, out.name);
+    out.rowIndex = partInt(index);
+    const ItemKey key = keyAt(index);
+    out.states.disabled = !enabled();
+    out.states.selectable = mode_ != SelectionMode::NoSelection;
+    out.states.selected = isSelected(key);
+    out.states.focused = cur_ == index;
+    if (!enabled()) return;
+    out.actions.add(AccessAction::Activate);
+    out.actions.add(AccessAction::Focus);
+    // No ScrollForward: TalkBack's and VoiceOver's scroll gestures then reach the view, which
+    // pages (a row's scroll would only reveal that row, and the list would never page).
+}
+
+bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& /*args*/) {
+    if (!enabled() || index >= count_) return false;
+    switch (action) {
+    case AccessAction::Activate:
+        // Enter's emission (activateCurrent), for this row; the caller holds a DispatchGuard.
+        activated.emit(keyAt(index));
+        return true;
+    case AccessAction::Focus: return setCurrent(keyAt(index));
+    default: return false;
+    }
 }
 
 }  // namespace wb

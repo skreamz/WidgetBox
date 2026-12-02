@@ -78,6 +78,11 @@ public:
     Role role() const override { return Role::MenuItem; }
 
 protected:
+    // Accessibility: name text(), description shortcutText(); checkable and checked from the
+    // command; a submenu item is expandable, expanded while its submenu is open. Activate is a
+    // click (activate()); Expand, offered while the submenu is closed, opens it as Right does.
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void activate() override;
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
@@ -204,6 +209,10 @@ public:
     }
 
 protected:
+    // Accessibility: Popup's (Dismiss closes this menu, as Escape; named by its anchor), without
+    // Activate. Still unnamed: its menu bar title's text, or the text of the item it is the
+    // submenu of, else "Menu".
+    void describeAccessibility(AccessInfo& out) const override;
     Widget* focusReturnTarget() const override;
     // A MenuBar title's Checked look follows isOpen().
     void openChanged() override;
@@ -322,6 +331,11 @@ public:
     Role role() const override { return Role::MenuItem; }
 
 protected:
+    // Accessibility: name text(), expandable, expanded while its menu is open. Activate (while
+    // enabled, focusable or not) closes the open menu as a press on the title does, or opens it
+    // as Enter does (on its first item).
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
     // Menu bar titles are never Tab stops: F10 and Alt mnemonics focus them.

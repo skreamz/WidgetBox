@@ -120,6 +120,9 @@ public:
     Role role() const override { return Role::Image; }
 
 protected:
+    // AccessRole Image, named by label(), else "Map"; value "heading N degrees" (N the heading
+    // rounded and wrapped into [0, 360)).
+    void describeAccessibility(AccessInfo& out) const override;
     void paint(Painter& p) override;
     void paintContent(Painter& p) override;
     // {"player", "marker"}.
@@ -247,6 +250,8 @@ public:
     Role role() const override { return Role::Generic; }
 
 protected:
+    // AccessRole Text, named by label(), else "Compass"; value "heading N degrees", as Minimap.
+    void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     // {"tick", "label", "marker", "centre"}.
     std::span<const std::string_view> styleParts() const override;

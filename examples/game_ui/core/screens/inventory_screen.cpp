@@ -50,12 +50,21 @@ private:
 
 }  // namespace
 
-// The bag as a ListModel for the GridView: 24 rows of no text (the cells' SlotTiles draw them).
+// The bag as a ListModel for the GridView: 24 rows (the cells' SlotTiles draw them). A row's
+// text is its item's name, or "Empty": the cells are not drawn from it, but a screen reader
+// reads it as the cell's name.
 class InventoryGridModel final : public wb::ListModel {
 public:
+    explicit InventoryGridModel(const Inventory& items) : items_(items) {}
     std::size_t rowCount() const override { return Inventory::kBagSlots; }
-    std::string text(std::size_t, std::size_t) const override { return {}; }
+    std::string text(std::size_t row, std::size_t) const override {
+        const std::string_view name = InventoryScreen::itemName(items_.at(static_cast<int>(row)));
+        return name.empty() ? std::string("Empty") : std::string(name);
+    }
     void changed(int slot) { rowsChanged.emit(static_cast<std::size_t>(slot), 1); }
+
+private:
+    const Inventory& items_;
 };
 
 // A slot: a Panel.slot holding the item's icon. Bag cells' tiles are content of the GridView's
@@ -151,7 +160,7 @@ std::string_view InventoryScreen::itemName(int item) {
 }
 
 InventoryScreen::InventoryScreen(Inventory& items, const GameTextures& textures)
-    : items_(items), textures_(textures), model_(std::make_shared<InventoryGridModel>()) {
+    : items_(items), textures_(textures), model_(std::make_shared<InventoryGridModel>(items)) {
     setTag("panel");
     setSpacing(12);
     auto& title = add<wb::Label>("Inventory");
@@ -169,6 +178,7 @@ InventoryScreen::InventoryScreen(Inventory& items, const GameTextures& textures)
     bag_->layout().preferred = wb::Size{kColumns * (kCell + kCellGap) - kCellGap + 16, kRows * (kCell + kCellGap) - kCellGap + 16};
     bag_->layout().crossAlign = wb::Align::Start;
     bag_->setSelectionMode(wb::SelectionMode::Single);
+    bag_->setAccessibleName("Bag");
     bag_->setDelegate({
         .create = [this](wb::ViewItem& item) -> wb::Widget& { return item.add<SlotTile>(*this, -1, false); },
         .bind =
@@ -203,6 +213,8 @@ InventoryScreen::InventoryScreen(Inventory& items, const GameTextures& textures)
         const int slot = Inventory::kBagSlots + i;
         auto& tile = side.add<SlotTile>(*this, slot, true);
         tile.setTooltip(kSlotNames[i]);
+        tile.setAccessibleName(kSlotNames[i]);  // focusable and activated: a button to a screen reader
+        tile.setAccessibleRole(wb::AccessRole::Button);
         tile.setItem(items_.at(slot));
         tile.focused.connect([this, slot] { showDetail(slot); });
         tile.setDropHandler({
@@ -217,6 +229,8 @@ InventoryScreen::InventoryScreen(Inventory& items, const GameTextures& textures)
     }
     bin_ = &side.add<SlotTile>(*this, kBinSlot, true, "Bin");
     bin_->setTooltip("Drop an item here to throw it away");
+    bin_->setAccessibleName("Bin");
+    bin_->setAccessibleRole(wb::AccessRole::Button);
     bin_->setDropHandler({
         .over = [this](const wb::DragEvent& e) { return slotOfDrag(e) >= 0 ? wb::DropAction::Move : wb::DropAction::Ignore; },
         .drop = [this](const wb::DragEvent& e, wb::DropAction) {

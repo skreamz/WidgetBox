@@ -61,6 +61,8 @@ public:
     Role role() const override { return Role::Image; }
 
 protected:
+    // AccessRole Image, named by accessibleName(); with nothing shown (no name) it is not a node.
+    void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     void windowChanged(Window* old) override;
 
@@ -68,6 +70,8 @@ private:
     struct Shown;
     Shown resolve() const;
     Size naturalSize(float* iconWidth = nullptr) const;
+    void accessibleNameInto(std::string& out) const;  // accessibleName, keeping out's capacity
+    void refreshKeyText() const;  // keyText_ for key_ (set) and the Context's modifiers
     void refresh();
     void followFamily();
     void syncFromCommand();

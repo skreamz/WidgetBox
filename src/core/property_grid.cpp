@@ -15,6 +15,7 @@
 #include "property_grid_internal.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/menu.hpp"
@@ -81,6 +82,32 @@ Widget* firstFocusable(Widget& w) {
     return nullptr;
 }
 
+// A row's editor speaks the row's name: an editor that is a node (not Generic) and names nothing
+// itself is named `name`; a Generic one (a Row of fields) names its unnamed child nodes, `name`
+// alone when there is one, else `name` and the component label ("Position X"; past the labels,
+// the 1-based index).
+void nameEditor(Widget& editor, const std::string& name, const std::array<std::string, 4>& components) {
+    AccessInfo info;
+    editor.describeAccessibilityInto(info);
+    if (info.role != AccessRole::Generic) {
+        if (info.name.empty()) editor.setAccessibleName(name);
+        return;
+    }
+    std::vector<Widget*> unnamed;
+    for (const auto& c : editor.children()) {
+        c->describeAccessibilityInto(info);
+        if (info.role != AccessRole::Generic && info.name.empty()) unnamed.push_back(c.get());
+    }
+    for (std::size_t i = 0; i < unnamed.size(); ++i) {
+        if (unnamed.size() == 1) {
+            unnamed[i]->setAccessibleName(name);
+            continue;
+        }
+        const std::string part = i < components.size() && !components[i].empty() ? components[i] : std::to_string(i + 1);
+        unnamed[i]->setAccessibleName(name + " " + part);
+    }
+}
+
 }  // namespace
 
 // ---- PropertyRow ----
@@ -108,6 +135,53 @@ bool PropertyRow::expanded() const { return grid_->expanded_.contains(ctx_.path(
 void PropertyRow::setExpanded(bool on) {
     if (!expandable() || ctx_.orphaned_) return;
     grid_->setRowExpanded(ctx_.path(), on);
+}
+
+void PropertyRow::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (out.name.empty() && name_) out.name.assign(name_->text());
+    if (const Widget* v = valueWidget(); v && v->visible()) {
+        if (v == bar_ && count_) {
+            out.value.assign(count_->text());
+        } else {
+            // Described into a reused scratch and copied (assign keeps out's capacity), so a
+            // re-describe allocates nothing once warm (AccessTreeBuilder::nameInto's pattern); a
+            // nested call (an editor describing a row in turn) gets its own.
+            static thread_local AccessInfo scratch;
+            static thread_local bool busy = false;
+            AccessInfo own;
+            AccessInfo& shown = busy ? own : scratch;
+            struct Busy {
+                bool& flag;
+                bool was;
+                ~Busy() { flag = was; }
+            } guard{busy, busy};
+            busy = true;
+            v->describeAccessibilityInto(shown);
+            // An editor named after this row (nameEditor) shows nothing by its name.
+            if (!shown.value.empty()) out.value.assign(shown.value);
+            else if (shown.name != out.name) out.value.assign(shown.name);
+        }
+    }
+    out.states.readOnly = ctx_.readOnly();
+    out.states.mixed = ctx_.mixed();
+    if (expandable()) {
+        const bool open = expanded();
+        out.states.expandable = true;
+        out.states.expanded = open;
+        if (enabled()) out.actions.add(open ? AccessAction::Collapse : AccessAction::Expand);
+    }
+}
+
+// Expand and Collapse are Right and Left on the focused row: setExpanded.
+bool PropertyRow::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Expand && action != AccessAction::Collapse)
+        return Widget::performAccessibilityAction(action, args);
+    const bool want = action == AccessAction::Expand;
+    if (!enabled() || !expandable() || expanded() == want) return false;
+    setExpanded(want);
+    return true;
 }
 
 Widget* PropertyRow::valueWidget() const {
@@ -410,6 +484,25 @@ Size PropertyCategory::measure(Size available) {
     return {w, t.h + s.padding.top + s.padding.bottom};
 }
 
+void PropertyCategory::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = name_;
+    const bool open = expanded();
+    out.states.expandable = true;
+    out.states.expanded = open;
+    if (enabled()) out.actions.add(open ? AccessAction::Collapse : AccessAction::Expand);
+}
+
+// Activate is Widget's (activate(): a click toggles). Expand and Collapse are Right and Left.
+bool PropertyCategory::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Expand && action != AccessAction::Collapse)
+        return Widget::performAccessibilityAction(action, args);
+    const bool want = action == AccessAction::Expand;
+    if (!enabled() || expanded() == want) return false;
+    setExpanded(want);
+    return true;
+}
+
 bool PropertyCategory::handleEvent(const Event& e) {
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down || k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
@@ -440,6 +533,12 @@ PropertyGrid::PropertyGrid() : editors_(detail::builtinPropertyEditors()) {
     search_->setPlaceholder("Search");
     search_->onChange([this](const std::string& text) { setFilterText(text); });
     area_ = &add<ScrollArea>();
+    area_->setAccessibleName("Properties");
+}
+
+void PropertyGrid::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name = "Properties";
 }
 
 PropertyGrid::~PropertyGrid() {
@@ -1011,6 +1110,7 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
     row.editor_ = e;
     if (auto* nf = dynamic_cast<NumberField*>(e))
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
+    nameEditor(*e, row.name_->text(), d.meta.componentLabels);
     return nullptr;
 }
 

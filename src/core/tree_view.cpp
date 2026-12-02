@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -622,9 +623,51 @@ void TreeView::bindItem(ViewItem& item, std::size_t index) {
     setItemBranch(item, branchOf(rows_[index]));
 }
 
+bool TreeView::rowHasChildren(std::size_t index) const {
+    if (index >= rows_.size()) return false;
+    if (rows_[index].kids != Kids::Unknown) return rows_[index].kids == Kids::Yes;
+    const std::shared_ptr<TreeModel> m = model_;
+    return m && m->hasChildren(rows_[index].key);
+}
+
+void TreeView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
+    ItemView::describeAccessibilityRow(index, out);
+    out.role = AccessRole::TreeItem;
+    out.level = static_cast<int>(std::min<std::size_t>(depthAt(index), 1u << 30)) + 1;
+    if (index >= rows_.size()) return;
+    const ItemKey key = rows_[index].key;
+    const bool hasKids = rowHasChildren(index);
+    const bool open = hasKids && isExpanded(key);
+    out.states.expandable = hasKids;
+    out.states.expanded = open;
+    if (!enabled() || !hasKids) return;
+    out.actions.add(open ? AccessAction::Collapse : AccessAction::Expand);
+}
+
+bool TreeView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Expand && action != AccessAction::Collapse)
+        return ItemView::performAccessibilityRowAction(index, action, args);
+    if (!enabled() || index >= rows_.size()) return false;
+    const ItemKey key = rows_[index].key;
+    if (action == AccessAction::Collapse) {
+        if (!isExpanded(key)) return false;
+        collapse(key);
+        return true;
+    }
+    if (isExpanded(key) || !rowHasChildren(index)) return false;
+    expand(key);
+    return true;
+}
+
 std::string TreeView::itemText(std::size_t index) {
     const std::shared_ptr<TreeModel> m = model_;
     return m && index < rows_.size() ? m->text(rows_[index].key, 0) : std::string();
+}
+
+void TreeView::itemTextInto(std::size_t index, std::string& out) {
+    const std::shared_ptr<TreeModel> m = model_;
+    if (m && index < rows_.size()) m->textInto(rows_[index].key, 0, out);
+    else out.clear();
 }
 
 float TreeView::leadingInset(const ViewItem& item) const {

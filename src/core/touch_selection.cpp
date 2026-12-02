@@ -80,6 +80,9 @@ bool ContextMenuHook::open(Widget& target, Vec2 windowPoint) {
 SelectionHandle::SelectionHandle(TouchSelection& owner, bool caretEnd) : owner_(&owner), caretEnd_(caretEnd) {
     setDismissible(false);
     setGap(0);
+    // A touch affordance a screen reader never uses (its touches explore; it selects through
+    // SetSelection): hidden, so it is no stray node and is never named after its field.
+    setAccessibilityHidden(true);
 }
 
 Rect SelectionHandle::knobRect() const {
@@ -199,6 +202,10 @@ void SelectionHandle::afterLayout() {
 EditBar::EditBar(TouchSelection& owner) : owner_(&owner) {
     setDismissible(false);
     setGap(0);
+    // Hidden from screen readers, as the handles: it appears for a touch hold, which a screen
+    // reader turns into exploration, and the reader edits through SetText, SetSelection and its
+    // own clipboard actions.
+    setAccessibilityHidden(true);
 }
 
 std::span<const std::string_view> EditBar::styleParts() const {

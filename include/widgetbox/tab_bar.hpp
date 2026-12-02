@@ -173,6 +173,15 @@ public:
     bool handleEvent(const Event& e) override;
 
 protected:
+    // Accessibility: a TabList named by its label, else "Tabs" (it is focusable). One part per
+    // tab, a Tab named by its text (description its tooltip), rowIndex its index, selectable,
+    // selected while current. Activate on a tab selects it as a click does (currentChanged when it
+    // changed).
+    void describeAccessibility(AccessInfo& out) const override;
+    int accessibilityPartCount() const override;
+    void describeAccessibilityPart(int index, AccessInfo& out) const override;
+    Rect accessibilityPartRect(int index) const override;
+    bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
     std::span<const std::string_view> styleParts() const override;
     bool focusOnPress() const override { return false; }
     bool cancelPointerGesture() override;
@@ -368,6 +377,8 @@ public:
     bool handleEvent(const Event& e) override;
 
 protected:
+    // Accessibility: named by the current tab's text (unless it has a label).
+    void describeAccessibility(AccessInfo& out) const override;
     void childDetached(Widget& child) override;
     void afterLayout() override;
     // adoptPage, making the page current before the others hide, so focus inside it stays

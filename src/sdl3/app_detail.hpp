@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -14,10 +15,14 @@
 #include <widgetbox/theme_file.hpp>
 
 namespace wb {
+class AccessTree;
 class Context;
 }
 namespace wb::sdl3 {
 class Renderer;
+}
+namespace wb::native {
+class Platform;
 }
 
 namespace wb::sdl3::detail {
@@ -33,6 +38,21 @@ void initWithChildProcesses(const std::function<void()>& init);
 }  // namespace wb::sdl3::detail
 
 namespace wb::detail {
+
+// Test access (the App tests and the mobile smoke app): the App's widgetbox::native Platform, for
+// native::detail::forceScreenReaderForTesting and the like. Null without widgetbox::native
+// (WB_SDL3_HAS_NATIVE 0). UI thread only; valid while the App lives.
+struct AppAccess {
+  static native::Platform* nativePlatform(App& app);
+};
+
+// The accessibility walk of WIDGETBOX_APP_A11Y_CHECK=1 (see app.hpp): every node of every window
+// of `tree` that is focusable or lists an action must have a name and a role other than Generic.
+// Returns one line per node that does not: "<role> at <path> has no name" (or "has no role" for
+// a named Generic node). <path> is the chain from the window's root to the node, each step its
+// role then its name in quotes, or [i] (its index among its parent's children) when it has none:
+// Window "Hello" > Group "Tools" > Button[2]. `nodes` receives the number of nodes walked.
+std::vector<std::string> accessibilityCheck(AccessTree& tree, std::size_t* nodes = nullptr);
 
 // Installs wb::text as ctx's font provider when it is built (app_text.cpp); otherwise a no-op
 // (app_notext.cpp). Returns whether it installed one.

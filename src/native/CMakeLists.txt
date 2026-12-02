@@ -2,8 +2,8 @@
 # and the wake) plus one file per platform area: the system settings, and on Android (android.cpp)
 # the settings, the keyboard and the haptics together; on iOS keyboard_ios.mm adds the keyboard, and
 # on Apple platforms haptics_apple.mm the haptics (haptics.cpp: their shared front); on iOS
-# picker_ios.mm the document picker (native.cpp: the declining one elsewhere). It links core only,
-# and never SDL.
+# picker_ios.mm the document picker (native.cpp: the declining one elsewhere); on iOS access_ios.mm
+# VoiceOver's elements. It links core only, and never SDL.
 if(WIN32)
   set(_wb_native_platform settings_win32.cpp)
 elseif(APPLE)
@@ -16,7 +16,10 @@ else()
   set(_wb_native_platform settings_none.cpp)
 endif()
 
-add_library(widgetbox_native STATIC native.cpp haptics.cpp ${_wb_native_platform})
+# access_map.cpp, access_snapshot.cpp and access_source.cpp: the accessibility mappings, the Android
+# snapshot and the accessibility source, pure and compiled everywhere (tested on Linux).
+add_library(widgetbox_native STATIC native.cpp haptics.cpp access_map.cpp access_snapshot.cpp access_source.cpp
+  ${_wb_native_platform})
 add_library(widgetbox::native ALIAS widgetbox_native)
 set_target_properties(widgetbox_native PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME native)
 target_link_libraries(widgetbox_native PUBLIC widgetbox::core)
@@ -37,12 +40,18 @@ elseif(APPLE)
     # The document picker (showDocumentPicker; native.cpp leaves out its declining one).
     target_sources(widgetbox_native PRIVATE picker_ios.mm)
     target_compile_definitions(widgetbox_native PRIVATE WB_NATIVE_IOS_PICKER=1)
+    # The accessibility source (makeAccessSource) with VoiceOver's elements on SDL's view
+    # (access_ios.mm: makeIosAccessOut). WB_NATIVE_IOS_ACCESS_ELEMENTS is target-wide, not in the
+    # .mm: access_source.cpp and native.cpp leave out their stand-ins under it.
+    target_sources(widgetbox_native PRIVATE access_ios.mm)
+    target_compile_definitions(widgetbox_native PRIVATE WB_NATIVE_IOS_ACCESS=1 WB_NATIVE_IOS_ACCESS_ELEMENTS=1)
   endif()
-  set_source_files_properties(settings_apple.mm keyboard_ios.mm haptics_apple.mm picker_ios.mm
+  set_source_files_properties(settings_apple.mm keyboard_ios.mm haptics_apple.mm picker_ios.mm access_ios.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   # CMake does not carry core's cxx_std_26 over to Objective-C++ sources (they build as gnu++20,
   # also with the OBJCXX flags the root CMakeLists.txt fills in), so the standard is set here.
-  # settings_apple.mm, keyboard_ios.mm, haptics_apple.mm and picker_ios.mm static_assert it.
+  # settings_apple.mm, keyboard_ios.mm, haptics_apple.mm, picker_ios.mm and access_ios.mm
+  # static_assert it.
   set_target_properties(widgetbox_native PROPERTIES OBJCXX_STANDARD 26 OBJCXX_STANDARD_REQUIRED ON)
   if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # UniformTypeIdentifiers (iOS 14+): the document picker's content types.

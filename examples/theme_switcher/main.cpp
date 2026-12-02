@@ -82,7 +82,9 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     toggles.add<wb::Radio>("Radio B");
     toggles.add<wb::Checkbox>("Mixed").setIndeterminate(true).setTooltip("Checkbox, indeterminate");
 
+    // Each focusable widget without text of its own gets an accessible name (screen readers).
     auto& slider = panel.add<wb::Slider>(0.f, 1.f, 0.4f);
+    slider.setAccessibleName("Slider");
     auto& bar = panel.add<wb::ProgressBar>();
     bar.setValue(slider.value());
     slider.onChange([&bar](float v) { bar.setValue(v); });
@@ -97,16 +99,17 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     auto& number = fields.add<wb::NumberField>(0.5);
     number.setRange(0, 1).setDecimals(2).setTooltip("NumberField");
     valueLabel.setTarget(&number);
-    fields.add<wb::ComboBox>(std::vector<std::string>{"Low", "Medium", "High"}, "Medium")
-        .setTooltip("ComboBox")
-        .layout()
-        .stretch = 1;
-    fields.add<wb::ColorButton>(wb::ColorF{0.2f, 0.5f, 0.9f, 0.6f}).setTooltip("ColorButton");
+    number.setAccessibleName("Value");
+    auto& quality = fields.add<wb::ComboBox>(std::vector<std::string>{"Low", "Medium", "High"}, "Medium");
+    quality.setTooltip("ComboBox").layout().stretch = 1;
+    quality.setAccessibleName("Quality");
+    fields.add<wb::ColorButton>(wb::ColorF{0.2f, 0.5f, 0.9f, 0.6f}).setTooltip("ColorButton").setAccessibleName("Color");
     auto& busy = panel.add<wb::Row>();
     busy.setSpacing(8);
     auto& vertical = busy.add<wb::Slider>(0.f, 1.f, 0.7f);
     vertical.setOrientation(wb::Orientation::Vertical).setTooltip("Slider, vertical");
     vertical.layout().preferred.h = 64;
+    vertical.setAccessibleName("Vertical slider");
     auto& working = busy.add<wb::ProgressBar>();
     working.setIndeterminate(true).setTooltip("ProgressBar, indeterminate");
     working.layout().stretch = 1;
@@ -130,6 +133,7 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
         "    return std::string(\"ok\\n\").size(); // error warning info hint\n"
         "}");
     textEdit = &editor;
+    editor.setAccessibleName("Code sample");
     editor.setWrapMode(wb::WrapMode::Viewport).setHeightInLines(4, 4).setTooltip("TextEdit");
     editor.setLineNumbers(true).addGutter("marks", 12);
     editor.setGutterMarker("marks", 0, wb::GutterMarker{.cls = "breakpoint", .icon = std::nullopt, .text = {},
@@ -156,6 +160,7 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
 
     auto& list = panel.add<wb::ScrollArea>();
     list.setSpacing(4);
+    list.setAccessibleName("Scrolled lines");
     // Fills the panel's remaining height (a small preferred height, then the stretch), so the
     // 20 lines scroll.
     list.layout().preferred.h = 60;
@@ -239,7 +244,8 @@ int main() try {
         .setTooltip("UI zoom")
         .onChange([&ctx](int i) {
             if (i >= 0 && static_cast<std::size_t>(i) < std::size(kZoom)) ctx.setUserScale(kZoom[i]);
-        });
+        })
+        .setAccessibleName("UI zoom");
 
     status = &page.add<wb::Label>("");
     status->setTag("muted");

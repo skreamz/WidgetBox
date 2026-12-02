@@ -263,6 +263,10 @@ if(TARGET widgetbox_sdl3)
     WB_TEST_INTER_FONT="${PROJECT_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf")
   target_include_directories(widgetbox_sdl3_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${CMAKE_CURRENT_SOURCE_DIR}/common" "${PROJECT_SOURCE_DIR}/src/sdl3")
+  if(TARGET widgetbox_native)
+    # White-box: native_detail.hpp (forceScreenReaderForTesting through detail::AppAccess).
+    target_include_directories(widgetbox_sdl3_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
+  endif()
   wb_set_warnings(widgetbox_sdl3_tests)
   # The child the process-launcher tests start. Its main is under tests/tools, which no glob picks
   # up (the sdl3 tests already have a main).

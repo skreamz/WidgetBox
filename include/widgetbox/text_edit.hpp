@@ -117,6 +117,10 @@ public:
     TextFindBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "TextFindBar"; }
 
+protected:
+    // Accessibility: a Toolbar named "Find" (unless it has a label).
+    void describeAccessibility(AccessInfo& out) const override;
+
 private:
     friend class TextEdit;
     // Shows or hides the replace row (never shown in read-only mode).
@@ -977,9 +981,33 @@ protected:
     bool translatesOnScroll() const override { return false; }
     void userScrolled() override;
     void offsetRequested() override;
+    // Accessibility: role TextArea, states multiline and readOnly, the name label() (Widget's
+    // default), the value the whole document, and the primary selection's anchor
+    // (selectionStart) and caret (selectionEnd) as UTF-8 byte offsets into it. Actions while
+    // enabled: SetText (not in read-only mode) replaces the document as one undo step, the way
+    // Primary+A then a paste does (edited once); SetSelection sets one selection from the offsets
+    // (clamped, rounded down to a code point) and reveals its caret (selectionChanged once, as
+    // input); ScrollForward and ScrollBackward are ScrollArea's: offered while a page that way
+    // would move the view, they page the view only (scrolled follows; the carets, the selections
+    // and the typing run are untouched, nothing else is emitted). Focus is Widget's.
+    // Cost: the value is the document's text, copied out of the piece table (O(bytes)) only when
+    // the document (its id) or its revision changed since the last description, and stamped
+    // (AccessInfo::valueRevision, accessibilityValueStamp). A re-describe of an unchanged
+    // document compares integers only: the tree's reused AccessInfo already holds the stamped
+    // copy, so nothing is copied into it, and the tree compares the stamps, not the bytes. A
+    // changed document costs one copy out of the piece table, one into the tree's AccessInfo and
+    // one byte compare with the previous value. The kept copy costs the document's size in memory
+    // once a screen reader has described the editor. Nothing of this runs without an active reader.
+    void describeAccessibility(AccessInfo& out) const override;
+    std::uint64_t accessibilityValueStamp() const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
     friend class TextFindBar;
+    friend struct TestAccess;
+    // How many times describeAccessibility copied the document's text (tests only, through
+    // TestAccess::accessValueCopies).
+    std::size_t accessValueCopies() const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

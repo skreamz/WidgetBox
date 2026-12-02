@@ -13,6 +13,7 @@
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/widgets.hpp"
@@ -81,6 +82,11 @@ class ToastAction final : public Button {
 public:
     explicit ToastAction(std::string text) : Button(std::move(text)) { setTag("toast-action"); }
     bool focusable() const override { return false; }
+    // A click activates it, so it has Activate though it never takes focus.
+    void describeAccessibility(AccessInfo& out) const override {
+        Button::describeAccessibility(out);
+        if (enabled()) out.actions.add(AccessAction::Activate);
+    }
 
 protected:
     void activate() override {
@@ -208,6 +214,22 @@ void Toast::pauseTimer() {
         c->cancelTimer(timer_);
     }
     timer_ = TimerId::Invalid;
+}
+
+void Toast::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::Status;
+    if (out.name.empty()) out.name = text_;
+    out.live = AccessLive::Polite;
+    if (closable_ && !closed_ && enabled()) out.actions.add(AccessAction::Dismiss);
+}
+
+// Dismiss is the close part's click: close().
+bool Toast::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Dismiss) return Widget::performAccessibilityAction(action, args);
+    if (!closable_ || closed_ || !enabled()) return false;
+    close();
+    return true;
 }
 
 void Toast::close() {

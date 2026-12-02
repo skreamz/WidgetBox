@@ -25,6 +25,11 @@ public:
 
     virtual std::size_t rowCount() const = 0;
     virtual std::string text(std::size_t row, std::size_t column) const;
+    // text(row, column) assigned to `out`. A view's accessibility description reads the rows
+    // through it on every repaint while a screen reader is active: an override that assigns
+    // (out.assign) keeps out's capacity, so an unchanged row allocates nothing. Default:
+    // out = text(row, column).
+    virtual void textInto(std::size_t row, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(std::size_t row, std::size_t column) const;
 
     Signal<std::size_t, std::size_t> rowsInserted;  // first, count
@@ -41,6 +46,7 @@ public:
 
     std::size_t rowCount() const override { return rows_.size(); }
     std::string text(std::size_t row, std::size_t column) const override;
+    void textInto(std::size_t row, std::size_t column, std::string& out) const override;
 
     void setRows(std::vector<std::string> rows);  // emits reset
     // Inserts before `row`; a row past the end appends (as remove clamps).
@@ -67,6 +73,8 @@ public:
     virtual ItemKey child(ItemKey parent, std::size_t index) const = 0;
     virtual bool hasChildren(ItemKey item) const { return childCount(item) > 0; }
     virtual std::string text(ItemKey item, std::size_t column) const;
+    // text(item, column) assigned to `out` (as ListModel::textInto). Default: out = text(...).
+    virtual void textInto(ItemKey item, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(ItemKey item, std::size_t column) const;
     // Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
     // model that answers lets a TreeView drop the keys of removed items it never showed from its
@@ -130,6 +138,7 @@ public:
     std::size_t childCount(ItemKey parent) const override;
     ItemKey child(ItemKey parent, std::size_t index) const override;
     std::string text(ItemKey item, std::size_t column) const override;
+    void textInto(ItemKey item, std::size_t column, std::string& out) const override;
     std::optional<Icon> icon(ItemKey item, std::size_t column) const override;
     // contains(key) or kRootItem.
     std::optional<bool> hasItem(ItemKey key) const override;

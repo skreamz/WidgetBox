@@ -95,6 +95,9 @@ public:
     std::string_view typeName() const override { return "VirtualStick"; }
 
 protected:
+    // AccessRole Group, named by Widget::label(), else "Movement stick". No actions: a stick
+    // has no screen-reader equivalent (a game maps its movement to keys or a pad instead).
+    void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
@@ -151,6 +154,11 @@ public:
     Role role() const override { return Role::Button; }
 
 protected:
+    // AccessRole Button, named by Widget::label(), else label(). While enabled and not down,
+    // Activate taps it: pressed, then released (with a gamepad button, its down and up are
+    // queued as a finger's tap queues them).
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
 

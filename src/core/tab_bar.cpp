@@ -7,6 +7,7 @@
 
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/menu.hpp"
@@ -391,6 +392,38 @@ void TabBar::userSelect(std::size_t index) {
     current_ = index;
     invalidatePaint();
     currentChanged.emit(current_);  // last: user code
+}
+
+// --- Accessibility -------------------------------------------------------------------------------
+
+void TabBar::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing: the tabs activate
+    if (out.name.empty()) out.name = "Tabs";  // focusable: a screen reader needs a name
+}
+
+int TabBar::accessibilityPartCount() const { return static_cast<int>(tabs_.size()); }
+
+void TabBar::describeAccessibilityPart(int index, AccessInfo& out) const {
+    const auto i = static_cast<std::size_t>(index);
+    const TabInfo& info = tabs_[i].info;
+    out.role = AccessRole::Tab;
+    out.name = info.text;
+    out.description = info.tooltip;
+    out.rowIndex = index;
+    out.states.disabled = !enabled();
+    out.states.selectable = true;
+    out.states.selected = current_ == i;
+    if (enabled()) out.actions.add(AccessAction::Activate);
+}
+
+Rect TabBar::accessibilityPartRect(int index) const { return tabRect(static_cast<std::size_t>(index)); }
+
+// Activate selects the tab through userSelect, as a click on it does.
+bool TabBar::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& /*args*/) {
+    if (action != AccessAction::Activate || !enabled()) return false;
+    userSelect(static_cast<std::size_t>(index));  // user code
+    return true;
 }
 
 bool TabBar::tryDragOut(const PointerEvent& p) {

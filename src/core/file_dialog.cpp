@@ -128,6 +128,11 @@ public:
         default: return {};
         }
     }
+    void textInto(std::size_t row, std::size_t column, std::string& out) const override {
+        // The name, the one long text, keeps out's capacity; size and time are formatted.
+        if (column == 0 && row < rows.size()) out.assign(rows[row].name);
+        else out = text(row, column);
+    }
     std::optional<Icon> icon(std::size_t row, std::size_t column) const override {
         if (row >= rows.size() || column != 0) return std::nullopt;
         return isFolder(rows[row]) ? folderIcon_ : fileIcon_;
@@ -176,6 +181,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     upButton_ = &nav.add<Button>("Up");
     upButton_->onClick(guarded([](FileDialog& d) { d.up(); }));
     path_ = &nav.add<TextField>();
+    path_->setAccessibleName("Location");
     path_->layout().stretch = 1;
     path_->onSubmit(guarded([](FileDialog& d, const std::string&) { d.submitPath(); }));
     nav.add<Button>("Refresh").onClick(guarded([](FileDialog& d) {
@@ -198,6 +204,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     split.layout().preferred.h = 0;  // takes the room the other rows leave
     places_ = &split.add<ListView>();
     places_->layout().preferred.w = kPlacesWidth;
+    places_->setAccessibleName("Places");
     std::vector<std::string> labels;
     for (const FilePlace& p : placeList_) labels.push_back(p.label);
     placesModel_ = std::make_shared<StringListModel>(std::move(labels));
@@ -206,6 +213,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
 
     table_ = &split.add<TableView>();
     table_->layout().stretch = 1;
+    table_->body().setAccessibleName("Files");  // the body is the table's node
     const std::shared_ptr<detail::FileListModel> m = model_;
     // Copies of the comparators (TableView::column) may outlive the dialog: they hold it weakly
     // and sort ascending once it is gone.
@@ -251,11 +259,13 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     bottom.setSpacing(kRowSpacing);
     bottom.add<Label>("Name:").layout().crossAlign = Align::Center;
     name_ = &bottom.add<ComboBox>(std::vector<std::string>{}, options_.defaultName);
+    name_->setAccessibleName("Name");
     name_->layout().stretch = 1;
     name_->onSubmit(guarded([](FileDialog& d, const std::string&) { d.acceptCurrent(); }));
     std::vector<std::string> filterNames;
     for (const FileFilter& f : options_.filters) filterNames.push_back(f.name);
     filter_ = &bottom.add<Dropdown>(std::move(filterNames));
+    filter_->setAccessibleName("File type");
     filter_->setSelected(options_.filters.empty() ? -1 : static_cast<int>(filterIndex_));
     filter_->setVisible(!options_.filters.empty(), Transition::Immediate);
     filter_->onChange(guarded([](FileDialog& d, int index) {

@@ -28,7 +28,11 @@
 #           here. Then the system picker (the app again, with --wb-smoke-picker: it presents
 #           an Open document picker, "picker-presented=1", and after 1 s cancels it itself
 #           through the native module's test hook, "picker-cancelled=1"; picking a real file and
-#           writing to it is a manual per-release step). Without it the script says the
+#           writing to it is a manual per-release step). Then VoiceOver's elements (the app
+#           again, with --wb-smoke-a11y: it forces the screen reader on through its test hook
+#           and, two frames after its accessibility tree exists, reads SDL's view's real
+#           accessibilityElements back: "a11y-elements=<n> first="<label>" tap=<0|1>"; the step
+#           requires n >= 3 and tap=1, an element labelled "Tap"). Without it the script says the
 #           extended steps were skipped.
 #   game    runs widgetbox_game_ui (examples/game_ui) with WB_GAME_UI_ARGS="--headless --tour
 #           --exit" (SIMCTL_CHILD_ passes it into the simulator; iOS launches apps without
@@ -354,6 +358,25 @@ if markers | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
     dump_log
     die "the picker reported: $(markers | grep -E 'WB_SMOKE picker-(fail|unavailable)' | tail -n 1)"
 fi
+simctl terminate "$UDID" "$BUNDLE"
+
+# VoiceOver's elements: the app again, with --wb-smoke-a11y. It forces the screen reader on
+# (native::detail::forceScreenReaderForTesting), so the native bridge sets SDL's view's
+# accessibilityElements, and reads that array back: at least 3 elements, one labelled "Tap".
+# Navigating them with VoiceOver itself is manual (simctl cannot turn VoiceOver on).
+say "extended: VoiceOver elements on SDL's view (the reader forced on by the app's test hook)"
+if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
+: >"$LOG"
+env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-a11y >"$LOG" 2>&1 &
+LAUNCH_PID=$!
+REQUIRE_LAUNCHER=1
+wait_for 'WB_SMOKE a11y-(elements=[0-9]+ |unavailable)' "$MARKER_TIMEOUT"
+a11y=$(markers | grep -E 'WB_SMOKE a11y-(elements=[0-9]+ |unavailable)' | tail -n 1)
+[[ $a11y != *a11y-unavailable* ]] || die "the app has no native Platform to force the reader with: $a11y"
+elements=$(sed -n 's/.*WB_SMOKE a11y-elements=\([0-9]*\) .*/\1/p' <<<"$a11y")
+[[ -n $elements ]] && ((elements >= 3)) || die "want at least 3 accessibility elements on SDL's view: $a11y"
+[[ $a11y =~ tap=1([^0-9]|$) ]] || die "no accessibility element labelled \"Tap\": $a11y"
+say "VoiceOver elements: $elements (${a11y#*a11y-elements=})"
 simctl terminate "$UDID" "$BUNDLE"
 say PASS
 exit 0

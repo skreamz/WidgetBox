@@ -93,6 +93,11 @@ public:
     }
 
 protected:
+    // Accessibility: a Status named by text(), live Polite (announced when it shows). Dismiss,
+    // while closable, enabled and not closed, is the close part's click: close(). The action
+    // button is a Button whose Activate is its click (not focusable, it adds Activate itself).
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void hoverWithinChanged(bool inside) override;

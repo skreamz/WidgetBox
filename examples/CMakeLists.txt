@@ -136,24 +136,32 @@ if(TARGET widgetbox_code AND WIDGETBOX_CODE_LSP)
 endif()
 
 if(WIDGETBOX_BUILD_TESTS)
+  # Every example smoke test sets WIDGETBOX_APP_A11Y_CHECK=1: wb::App walks each window's
+  # accessibility tree once at the end and logs "wb::App: a11y: <role> at <path> has no name" for
+  # each focusable or actionable node without a name (exit code 3). The examples that drive
+  # iterate() themselves return their own code, so the log line fails every test through
+  # _wb_a11y_fail. The examples that run without wb::App (game_ui's own hosts, embedded,
+  # vulkan_embedded) ignore the variable; game_ui's tree is walked in-process by
+  # tests/examples/game_ui/test_accessibility.cpp.
+  set(_wb_a11y_fail "wb::App: a11y: ")
   foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell data_views hud_demo)
     add_test(NAME example_${_wb_ex}_smoke COMMAND widgetbox_${_wb_ex})
     set_tests_properties(example_${_wb_ex}_smoke PROPERTIES ENVIRONMENT
-      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3"
-      ${_wb_sdl3_tsan_env})
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3;WIDGETBOX_APP_A11Y_CHECK=1"
+      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
   endforeach()
   # App::loadTheme logs every theme diagnostic: an error or warning in the example's .wbtheme
   # files (with a position, or a whole-file one such as an unreadable theme file) fails the smoke
   # test. A font diagnostic names the font file, not the .wbtheme, so this does not catch it.
   set_tests_properties(example_theme_switcher_smoke PROPERTIES
-    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):")
+    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}")
   # hud-ready (the HUD animated) then hud-world-ready (the World tab: 6 anchors, a live damage
   # number, a plate click that reached the terminal screen) on the next line, then, later,
   # hud-demo-exit (the screen and the app destroyed). One pattern: CTest passes when ANY listed
   # pass regex matches, so the order is required by a single regex. A pass regex makes ctest
   # ignore the exit code, so sanitizer reports fail through the fail regex.
   set_tests_properties(example_hud_demo_smoke PROPERTIES
-    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error"
+    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|${_wb_a11y_fail}"
     PASS_REGULAR_EXPRESSION "hud-ready[^\n]*\n[^\n]*hud-world-ready(.|\n)*hud-demo-exit")
   # The editor shell's Script panel with the fake language server (tests/tools/fake_lsp_main.cpp):
   # a server squiggle, its completion, Restart Language Server, and a clean shutdown at close.
@@ -161,8 +169,8 @@ if(WIDGETBOX_BUILD_TESTS)
     add_test(NAME example_editor_shell_lsp_smoke COMMAND widgetbox_editor_shell)
     set_tests_properties(example_editor_shell_lsp_smoke PROPERTIES ENVIRONMENT
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3;\
-WB_SHELL_LSP=$<TARGET_FILE:widgetbox_fake_lsp>;WB_SHELL_LSP_ARGS=--mode normal"
-      TIMEOUT 120 ${_wb_sdl3_tsan_env})
+WIDGETBOX_APP_A11Y_CHECK=1;WB_SHELL_LSP=$<TARGET_FILE:widgetbox_fake_lsp>;WB_SHELL_LSP_ARGS=--mode normal"
+      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" TIMEOUT 120 ${_wb_sdl3_tsan_env})
   endif()
 endif()
 
@@ -198,13 +206,14 @@ wb_set_warnings(widgetbox_effects_gallery)
 if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME example_effects_gallery_smoke COMMAND widgetbox_effects_gallery --frames 120 --exit)
   set_tests_properties(example_effects_gallery_smoke PROPERTIES ENVIRONMENT
-    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1" TIMEOUT 120 ${_wb_sdl3_tsan_env})
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1"
+    FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" TIMEOUT 120 ${_wb_sdl3_tsan_env})
   if(TARGET widgetbox_vulkan)
     add_test(NAME example_effects_gallery_vulkan_smoke
       COMMAND widgetbox_effects_gallery --vulkan --frames 120 --exit)
     set_tests_properties(example_effects_gallery_vulkan_smoke PROPERTIES
-      ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
-      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
+      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
       set_tests_properties(example_effects_gallery_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
@@ -234,14 +243,14 @@ wb_set_warnings(widgetbox_skin_gallery)
 if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME example_skin_gallery_smoke COMMAND widgetbox_skin_gallery --frames 120 --exit)
   set_tests_properties(example_skin_gallery_smoke PROPERTIES ENVIRONMENT
-    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1" TIMEOUT 120
-    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):" ${_wb_sdl3_tsan_env})
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+    FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
   if(TARGET widgetbox_vulkan)
     add_test(NAME example_skin_gallery_vulkan_smoke
       COMMAND widgetbox_skin_gallery --vulkan --frames 120 --exit)
     set_tests_properties(example_skin_gallery_vulkan_smoke PROPERTIES
-      ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
-      FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):"
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
+      FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}"
       SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
@@ -267,13 +276,13 @@ wb_set_warnings(widgetbox_game_menu)
 if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME example_game_menu_smoke COMMAND widgetbox_game_menu --frames 120 --exit)
   set_tests_properties(example_game_menu_smoke PROPERTIES ENVIRONMENT
-    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1" TIMEOUT 120
-    FAIL_REGULAR_EXPRESSION "game-menu-check-failed" ${_wb_sdl3_tsan_env})
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+    FAIL_REGULAR_EXPRESSION "game-menu-check-failed|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
   if(TARGET widgetbox_vulkan)
     add_test(NAME example_game_menu_vulkan_smoke COMMAND widgetbox_game_menu --vulkan --frames 120 --exit)
     set_tests_properties(example_game_menu_vulkan_smoke PROPERTIES
-      ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
-      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
+      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
       set_tests_properties(example_game_menu_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
@@ -290,7 +299,7 @@ if(WIDGETBOX_BUILD_TESTS)
   # lifecycle. ".*" between the markers, never "(.|\n)*": CMake's "." already matches a newline,
   # and the ambiguous alternation backtracks exponentially over a long output that does not
   # match (a sanitizer report), so ctest would hang instead of failing.
-  set(_wb_gu_fail "game-ui-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|Validation Error")
+  set(_wb_gu_fail "${_wb_a11y_fail}|game-ui-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|Validation Error")
   set(_wb_gu_steps "game-tour menu" "game-tour lobby sorted=ping" "game-tour joined"
     "game-tour hud anchors=7 live=[0-9]+" "game-tour camera yaw=" "game-tour fired hits=[1-9][0-9]*" "game-tour chat sent"
     "game-tour pause blur" "game-tour inventory moved" "game-tour settings preset=phone"
@@ -308,11 +317,12 @@ if(WIDGETBOX_BUILD_TESTS)
     set(_wb_gu_pass_${_wb_gu_kind} "${_wb_gu_pass}")
   endforeach()
   add_test(NAME example_game_ui_smoke COMMAND widgetbox_game_ui --headless --tour --exit)
-  set_tests_properties(example_game_ui_smoke PROPERTIES TIMEOUT 120
+  set_tests_properties(example_game_ui_smoke PROPERTIES ENVIRONMENT "WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
     FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_headless}"
     ${_wb_sdl3_tsan_env})
   add_test(NAME example_game_ui_sdl3_smoke COMMAND widgetbox_game_ui --tour --exit)
-  set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
+  set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
     FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_sdl3}"
     SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
   # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
@@ -322,7 +332,8 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
   if(TARGET widgetbox_vulkan)
     add_test(NAME example_game_ui_vulkan_smoke COMMAND widgetbox_game_ui --vulkan --tour --exit)
-    set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=offscreen"
+    set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
       FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_vulkan}"
       SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
@@ -341,7 +352,7 @@ wb_set_warnings(widgetbox_embedded)
 if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME example_embedded_smoke COMMAND widgetbox_embedded)
   set_tests_properties(example_embedded_smoke PROPERTIES
-    ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_EMBEDDED_SMOKE_ITERATIONS=3"
+    ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_EMBEDDED_SMOKE_ITERATIONS=3;WIDGETBOX_APP_A11Y_CHECK=1"
     SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
   # ASan builds: suppress the third-party leaks of SDL video init and the Vulkan driver (see the
   # file). string_append keeps a developer's own LSAN_OPTIONS.
@@ -361,7 +372,7 @@ if(TARGET widgetbox_vulkan)
   if(WIDGETBOX_BUILD_TESTS)
     add_test(NAME example_vulkan_embedded_smoke COMMAND widgetbox_vulkan_embedded)
     set_tests_properties(example_vulkan_embedded_smoke PROPERTIES
-      ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_VULKAN_EMBEDDED_SMOKE_ITERATIONS=60"
+      ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_VULKAN_EMBEDDED_SMOKE_ITERATIONS=60;WIDGETBOX_APP_A11Y_CHECK=1"
       SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")

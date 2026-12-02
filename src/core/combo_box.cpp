@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "skin_paint.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/list_view.hpp"
@@ -436,6 +437,37 @@ void ComboBox::paintContent(Painter& p) {
     const Rect chevron{cx - kChevronWidth * 0.5f, cy - kChevronHeight * 0.5f, kChevronWidth, kChevronHeight};
     detail::paintMark(p, *this, 3, detail::markBox(chevron), as,
                       [&] { p.strokePolyline(pts, kChevronStroke, as.foreground); });
+}
+
+// ---- Accessibility ----
+
+void ComboBox::describeAccessibility(AccessInfo& out) const {
+    TextField::describeAccessibility(out);
+    out.role = AccessRole::ComboBox;
+    const bool shown = isOpen();
+    out.states.expandable = true;
+    out.states.expanded = shown;
+    if (enabled()) out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
+}
+
+bool ComboBox::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    switch (action) {
+    case AccessAction::Expand:
+        open();
+        return isOpen();
+    case AccessAction::Collapse:
+        if (!isOpen()) return false;
+        close();
+        return true;
+    case AccessAction::SetText: {
+        if (!TextField::performAccessibilityAction(action, args)) return false;
+        // As Enter with no highlight: the list closes and the text is committed.
+        close();
+        commitText();
+        return true;
+    }
+    default: return TextField::performAccessibilityAction(action, args);
+    }
 }
 
 }  // namespace wb

@@ -1,3 +1,5 @@
+#include "widgetbox/accessibility.hpp"
+#include "access_format.hpp"
 #include "widgetbox/minimap.hpp"
 
 #include <algorithm>
@@ -248,6 +250,15 @@ void Compass::paintContent(Painter& p) {
     if (cs.foreground.a > 0)
         p.fillRect({static_cast<float>(cx) - kCentreW * 0.5f, content.y, kCentreW, content.h}, cs.foreground);
     p.popClip();
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void Compass::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::Text;
+    if (out.name.empty()) out.name.assign("Compass");
+    detail::headingText(out.value, heading_);
 }
 
 }  // namespace wb

@@ -31,7 +31,10 @@ float snapCentre(float c, float widthPx) {
 
 }  // namespace
 
-Crosshair::Crosshair() { setHitTestVisible(false); }
+Crosshair::Crosshair() {
+    setHitTestVisible(false);
+    setAccessibilityHidden(true);  // decoration
+}
 
 Crosshair& Crosshair::setShape(Shape s) {
     if (s == shape_) return *this;

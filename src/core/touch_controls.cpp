@@ -1,7 +1,9 @@
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/touch_controls.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -56,6 +58,8 @@ namespace {
 
 constexpr float kKnobScale = 0.4f;  // the knob's radius over the stick's
 constexpr double kMinRepeatInterval = 1.0 / 240.0;
+// The pointer id of an accessibility Activate's tap (released before anything can read it).
+constexpr std::uint64_t kAccessibilityTapPointer = ~std::uint64_t{0};
 
 bool accepts(const PointerEvent& e, bool mouse) {
     if (e.type == PointerType::Mouse && !mouse) return false;
@@ -537,6 +541,33 @@ void TouchControls::afterLayout() { sync(); }
 void TouchControls::windowChanged(Window* /*old*/) {
     follow();
     sync();
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void VirtualStick::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::Group;
+    if (out.name.empty()) out.name.assign("Movement stick");
+    out.actions = AccessActions{};  // unmapped: see the header
+}
+
+void TouchButton::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name.assign(impl_->label);
+    if (enabled() && !impl_->down) out.actions.add(AccessAction::Activate);
+}
+
+// A tap: the press and the release a finger's Down and Up make, one after the other.
+bool TouchButton::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Activate) return Widget::performAccessibilityAction(action, args);
+    Impl& b = *impl_;
+    if (!enabled() || b.down || !window()) return false;
+    PointerEvent tap{.action = PointerAction::Down, .type = PointerType::Touch, .pos = bounds().center()};
+    tap.pointerId = kAccessibilityTapPointer;
+    b.press(tap);
+    if (b.down) b.finish();  // a pressed handler may have let it go already
+    return true;
 }
 
 }  // namespace wb

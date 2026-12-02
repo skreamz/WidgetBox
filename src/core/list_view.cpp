@@ -44,4 +44,10 @@ std::string ListView::itemText(std::size_t index) {
     return m && index < m->rowCount() ? m->text(index, 0) : std::string();
 }
 
+void ListView::itemTextInto(std::size_t index, std::string& out) {
+    const std::shared_ptr<ListModel> m = model_;
+    if (m && index < m->rowCount()) m->textInto(index, 0, out);
+    else out.clear();
+}
+
 }  // namespace wb

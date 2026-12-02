@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/animation.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/command.hpp"
@@ -39,6 +40,7 @@ namespace wb {
 class Context;
 class Popup;
 class ScrollArea;
+class WorldScreen;
 namespace detail {
 struct DragEndHook;
 struct PlatformChangeHook;
@@ -307,6 +309,7 @@ private:
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
     friend class WorldScreen;           // enterFocus shows the focus ring
     friend class detail::GestureArena;  // the muted Cancel, hit targets and the modal region
+    friend class detail::AccessTreeBuilder;  // the modal region, accessibilityChanged_
     friend struct TestAccess;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
@@ -737,10 +740,16 @@ private:
     // safeRect() and contentRect() are {0, 0, layoutSize()} whatever the safe insets and the
     // scale preset's overscan and safeMargin.
     bool worldSurface_ = false;
+    // The WorldScreen that owns this window (set by WorldScreen, cleared when it goes): the
+    // accessibility tree reads its projection.
+    WorldScreen* worldScreen_ = nullptr;
     // A WorldScreen's content root: while the window holds the input redirect and nothing in it
     // is focused, key and gamepad events are dispatched here (after a modal), so back still
     // reaches the screen. Set and cleared by WorldScreen.
     Widget* unfocusedKeyTarget_ = nullptr;
+    // Set by Widget::notifyAccessibilityChanged on a widget of this window: the accessibility
+    // flush describes the window again even when it does not redraw, then clears it.
+    bool accessibilityChanged_ = false;
     void setFocusVisible(bool v);
 };
 
@@ -791,7 +800,8 @@ public:
     // after a throw), the hover refresh, a stored deferred-flush error is
     // rethrown, then each window's caret rectangle
     // (PlatformBackend::setTextInputArea, while text input is active; a throw from it
-    // propagates). A re-entrant
+    // propagates), then, inside a DispatchGuard, the accessibility flush (only while a bridge
+    // is installed and a screen reader is active; see "Accessibility"). A re-entrant
     // update() (called from a job or timer) does nothing, and so does an update() during
     // ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     // the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
@@ -829,6 +839,44 @@ public:
     void setHaptics(HapticsBackend* h) { haptics_ = h; }
     HapticsBackend* haptics() const { return haptics_; }
     void haptic(HapticFeedback f);
+
+    // Accessibility (accessibility.hpp). Host thread only.
+    // - The bridge is not owned; null clears. Detach it before the native Platform goes.
+    // - screenReaderActive is the platform's report (the native poll sets it; tests call it).
+    // - accessibilityTree() is null unless a bridge is installed and a reader is active. The tree
+    //   is built (every window described) when both become true, and freed when either becomes
+    //   false. With no tree there is no per-frame work and no allocation.
+    // - The flush, the last step of update(), inside a DispatchGuard: every window is described
+    //   again when a redraw was requested since the last flush, when one of its widgets called
+    //   notifyAccessibilityChanged(), or when its modal or focused widget changed; the new
+    //   descriptions and rects are compared with the stored ones, and the bridge gets the batch
+    //   of events (none: no call). A frame that changes no description allocates nothing.
+    //   - NodeChanged, or ValueChanged when only value or range changed. A node's ValueChanged
+    //     is sent at most once every 0.5 s of time(): a change inside that window is held and
+    //     sent when it ends; while one is held a one-shot timer wakes the host to send it.
+    //   - TreeChanged for a node whose child list changed (and a window's root when it is new);
+    //     FocusChanged when a window's focused node changed; ScreenChanged when its modal state
+    //     changed.
+    //   - A live node (info.live != Off) also produces an Announcement, its name and value
+    //     joined by ". ", when it appears in a window already described or its name or value
+    //     changes.
+    // - requestAccessibilityAction returns false when the node is not in the tree (described on
+    //   demand counts) or does not list the action. Otherwise the action is posted (post(): the
+    //   wake hook runs) and runs in the next update() among the posted jobs, inside their
+    //   DispatchGuard, through Widget::performAccessibilityAction or
+    //   performAccessibilityPartAction. A widget gone or awaiting removal by then is a no-op, as
+    //   is any action once the tree is freed.
+    // - announce queues an Announcement for the next flush; with no tree it is dropped.
+    // - dumpAccessibilityTree describes the window into a temporary tree when none is active
+    //   (debugging); empty for an unknown window or one without a shown root.
+    void setAccessibilityBridge(AccessibilityBridge* b);
+    AccessibilityBridge* accessibilityBridge() const { return accessBridge_; }
+    void setScreenReaderActive(bool on);
+    bool screenReaderActive() const { return screenReaderActive_; }
+    AccessTree* accessibilityTree() { return accessTree_.get(); }
+    bool requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args = {});
+    void announce(std::string text, AccessLive live = AccessLive::Polite);
+    std::string dumpAccessibilityTree(WindowId w) const;
     // Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
     // dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     // Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
@@ -1251,6 +1299,7 @@ private:
     friend struct detail::ScrollMotionHook;
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
+    friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
 
     struct Texture {
         TextureDesc desc;
@@ -1472,6 +1521,14 @@ private:
     void applyFollowedTheme();
     bool textScaleSettingsSet_ = false;
     HapticsBackend* haptics_ = nullptr;
+    // Accessibility (see there). The tree exists exactly while both are set, except that one
+    // freed during the flush's bridge call goes when the call returns.
+    AccessibilityBridge* accessBridge_ = nullptr;
+    bool screenReaderActive_ = false;
+    bool accessFlushing_ = false;
+    std::unique_ptr<AccessTree> accessTree_;
+    // Builds or frees the tree to match the bridge and the reader.
+    void syncAccessibilityTree();
     struct QueuedEvent {
         WindowId window;
         std::variant<Event, GamepadDeviceEvent> event;

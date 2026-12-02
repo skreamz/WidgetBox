@@ -59,6 +59,7 @@ std::size_t utf8Prefix(std::string_view text, std::size_t max) {
 
 TransientLayer::TransientLayer() : alive_(std::make_shared<bool>(true)) {
     setHitTestVisible(false);
+    setAccessibilityHidden(true);  // decoration: its entries are paint, never nodes
     kinds_.emplace_back();
     entries_.resize(kDefaultCapacity);
 }

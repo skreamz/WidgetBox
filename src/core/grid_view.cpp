@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "skin_paint.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -117,7 +118,27 @@ std::string GridView::itemText(std::size_t index) {
     return m && index < m->rowCount() ? m->text(index, 0) : std::string();
 }
 
+void GridView::itemTextInto(std::size_t index, std::string& out) {
+    const std::shared_ptr<ListModel> m = model_;
+    if (m && index < m->rowCount()) m->textInto(index, 0, out);
+    else out.clear();
+}
+
 std::span<const std::string_view> GridView::styleParts() const { return kParts; }
+
+void GridView::describeAccessibility(AccessInfo& out) const {
+    ItemView::describeAccessibility(out);
+    const std::size_t cols = std::max<std::size_t>(cols_, 1);
+    out.rowCount = static_cast<int>(std::min<std::size_t>((count() + cols - 1) / cols, 1u << 30));
+    out.columnCount = static_cast<int>(std::min<std::size_t>(cols, 1u << 30));
+}
+
+void GridView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
+    ItemView::describeAccessibilityRow(index, out);
+    const std::size_t cols = std::max<std::size_t>(cols_, 1);
+    out.rowIndex = static_cast<int>(std::min<std::size_t>(index / cols, 1u << 30));
+    out.columnIndex = static_cast<int>(index % cols);
+}
 
 // ---- Geometry (no user code) ----
 

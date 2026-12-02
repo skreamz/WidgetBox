@@ -15,6 +15,7 @@
 
 #include "code_detail.hpp"
 #include "lex_scan.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
@@ -79,10 +80,24 @@ int scoreCompletion(std::string_view candidate, std::string_view typed) {
 namespace {
 
 // A ListView that never takes the focus, so typing goes on in the TextEdit.
+//
+// Accessibility: ItemView's (its rows are parts by row index, named by the item's label), plus
+// two rules of its own: the role is List, and a row is selected while it is current (the
+// highlighted item), whatever the selection holds.
 class CompletionList final : public ListView {
 public:
     bool focusable() const override { return false; }
     bool focusOnPress() const override { return false; }
+
+protected:
+    void describeAccessibility(AccessInfo& out) const override {
+        ListView::describeAccessibility(out);
+        out.role = AccessRole::List;
+    }
+    void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override {
+        ListView::describeAccessibilityRow(index, out);
+        out.states.selected = currentIndex() == index;
+    }
 };
 
 constexpr float kListWidth = 240;
@@ -603,6 +618,8 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
     if (!comp.model) comp.model = std::make_shared<CompletionModel>(*this);
     Popup& popup = w->overlay().add<Popup>();
     popup.setTag("code-completion");
+    // Named here: the anchor's name would describe the whole document on each re-describe.
+    popup.setAccessibleName("Completions");
     popup.setDismissible(true);
     popup.setPassThrough(te);
     auto& list = popup.add<CompletionList>();

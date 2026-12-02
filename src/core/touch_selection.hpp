@@ -64,7 +64,8 @@ class TouchSelection;
 // half-side TouchSelection::kHandleHitRadius (or the radius, when larger) around the knob's
 // centre, not a circle; the Lollipop stem is painted (inkBounds) but never hit. A
 // non-dismissible popup that never takes focus. Dragged by one touch finger at a time; a mouse
-// or pen press on it hides the whole touch selection.
+// or pen press on it hides the whole touch selection. Hidden from screen readers
+// (setAccessibilityHidden): a reader selects through SetSelection.
 class SelectionHandle final : public Popup {
 public:
     enum class Kind : std::uint8_t { Start, End, Caret };
@@ -114,7 +115,7 @@ private:
 // The edit bar: a row of actions (Cut, Copy, Paste, Select All, More: those that apply), each a
 // "item" part, divided by "separator" parts. A non-dismissible popup that never takes focus: a
 // tap on an item runs it with focus left on the text widget. A mouse or pen press on it hides
-// the whole touch selection.
+// the whole touch selection. Hidden from screen readers (setAccessibilityHidden), as the handles.
 class EditBar final : public Popup {
 public:
     enum class Item : std::uint8_t { Cut, Copy, Paste, SelectAll, More };

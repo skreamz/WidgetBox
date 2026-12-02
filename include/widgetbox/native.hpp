@@ -44,6 +44,15 @@
 //     generic one for the impacts. Hardware without a Force Touch trackpad ignores it.
 //   - Windows, Linux and others: nothing.
 //
+// Accessibility (4e): Platform::accessibility() is an AccessibilityBridge for
+// Context::setAccessibilityBridge (wb::App installs it unless the app set its own), on Android
+// and iOS; null on every other platform. Whether a screen reader is active is the platform's
+// report, posted from any thread and applied by poll() (Context::setScreenReaderActive), as are
+// the actions a screen reader asks for (Context::requestAccessibilityAction).
+//   - Android: at each accessibility flush the host thread publishes an immutable snapshot of
+//     each window's tree (pixel rects, stable virtual ids), which the Java node provider reads.
+//   - iOS: the flush's events go to the UIKit side on the host (main) thread.
+//
 // Threads: OS notifications may arrive on any thread. They are stored as pending values under
 // one mutex (the latest value wins), and the wake callback (setWake) tells the host to call
 // poll(), which applies them on the host's thread. Nothing else touches the Context, and nothing
@@ -72,6 +81,7 @@
 #include "widgetbox/geometry.hpp"
 
 namespace wb {
+class AccessibilityBridge;
 class Context;
 class Window;
 }  // namespace wb
@@ -127,6 +137,10 @@ public:
     // long as the Platform: detach it (setHaptics(nullptr)) before destroying the Platform. Does
     // nothing where the OS has no haptics.
     HapticsBackend& haptics();
+    // The accessibility bridge (see the top of this file), for Context::setAccessibilityBridge;
+    // null where the platform has none. Host thread. Lives as long as the Platform: detach it
+    // (setAccessibilityBridge(nullptr)) before destroying the Platform.
+    AccessibilityBridge* accessibility();
     // Called from any thread, once per batch of posts until the next poll(), never under the
     // Platform's lock. Null means no calls. A post already running may still call the previous
     // callable after setWake returns.

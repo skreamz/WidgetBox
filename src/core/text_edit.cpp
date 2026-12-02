@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -10,6 +11,7 @@
 
 #include "text_edit_detail.hpp"
 #include "text_segment.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/menu.hpp"
 
@@ -1231,6 +1233,13 @@ void TextEdit::Impl::moveCarets(F&& to, bool extend, bool keepSticky, bool revea
     self.invalidatePaint();
 }
 
+void TextEdit::Impl::pageCarets(int dir, bool extend) {
+    const float lh = lineHeight();
+    const auto whole = lh > 0 ? static_cast<long long>(std::floor(textBox().h / lh)) : 1;
+    const long long page = std::max<long long>(1, whole - 1);
+    vertical(dir < 0 ? -page : page, extend);
+}
+
 void TextEdit::Impl::vertical(long long by, bool extend) {
     moveCarets(
         [&](std::size_t i) {
@@ -1823,13 +1832,9 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         else vertical(k.key == Key::Up ? -1 : 1, shift);
         return true;
     case Key::PageUp:
-    case Key::PageDown: {
-        const float lh = lineHeight();
-        const auto whole = lh > 0 ? static_cast<long long>(std::floor(textBox().h / lh)) : 1;
-        const long long page = std::max<long long>(1, whole - 1);
-        vertical(k.key == Key::PageUp ? -page : page, shift);
+    case Key::PageDown:
+        pageCarets(k.key == Key::PageUp ? -1 : 1, shift);
         return true;
-    }
     case Key::Home:
         moveCarets([&](std::size_t i) { return primaryMod ? TextPosition{} : rowHome(i); }, shift);
         return true;
@@ -2457,5 +2462,94 @@ void TextEdit::touchHeld(const PointerEvent& e) {
     else if (!d.readOnly || !empty) d.touchSelection().showBarOnly();  // read-only empty: nothing
     requestAfterLayout();
 }
+
+// ---- accessibility ----------------------------------------------------------------------------
+
+namespace {
+// AccessInfo::valueRevision stamps: unique per copy of a document's text, across Contexts.
+std::atomic<std::uint64_t> accessStamps{0};
+}  // namespace
+
+// The kept copy, refreshed when the document (its id) or its revision changed.
+std::uint64_t TextEdit::accessibilityValueStamp() const {
+    Impl& d = *impl_;
+    const TextDocument& src = *d.doc;
+    if (d.accessStamp == 0 || d.accessDoc != src.id() || d.accessRevision != src.revision()) {
+        d.accessValue = src.text();
+        d.accessDoc = src.id();
+        d.accessRevision = src.revision();
+        d.accessStamp = accessStamps.fetch_add(1, std::memory_order_relaxed) + 1;
+        ++d.accessCopies;
+    }
+    return d.accessStamp;
+}
+
+// See the header for the cost: one compare of the document's id and revision with the kept
+// copy's, the copy again only when they differ, and the copy into `out` only when `out` does not
+// already hold it (its stamp).
+void TextEdit::describeAccessibility(AccessInfo& out) const {
+    ScrollArea::describeAccessibility(out);  // Focus, ScrollForward/Backward while the view would move; no Activate
+    Impl& d = *impl_;
+    out.role = AccessRole::TextArea;
+    out.states.multiline = true;
+    out.states.readOnly = d.readOnly;
+    const TextDocument& src = *d.doc;
+    if (const std::uint64_t stamp = accessibilityValueStamp(); out.valueRevision != stamp) {
+        out.value = d.accessValue;
+        out.valueRevision = stamp;
+    }
+    d.flushSels();
+    const TextSelection& s = d.sels[d.primary];
+    const auto offsetIn = [&src](TextPosition p) {
+        return static_cast<int>(std::min(src.offsetOf(p), static_cast<std::size_t>(std::numeric_limits<int>::max())));
+    };
+    out.selectionStart = offsetIn(s.anchor);
+    out.selectionEnd = offsetIn(s.caret);
+    if (!enabled()) return;
+    if (!d.readOnly) out.actions.add(AccessAction::SetText);
+    out.actions.add(AccessAction::SetSelection);
+}
+
+// SetText and SetSelection run as an input event of the editor (the plug-ins' hooks, then
+// selectionChanged and edited once each when something changed), as the keys they stand for.
+// ScrollForward and ScrollBackward are ScrollArea's: the view pages, the carets stay.
+bool TextEdit::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    Impl& d = *impl_;
+    switch (action) {
+    case AccessAction::SetText: {
+        // Primary+A, then a paste of the text: one recorded applyEdits (one undo step).
+        if (!enabled() || d.readOnly) return false;
+        d.flushSels();
+        std::optional<Context::DispatchGuard> guard;  // a hook or handler may remove this editor
+        if (Context* c = context()) guard.emplace(*c);
+        d.runEvent(true, [&] {
+            selectAll();
+            std::vector<TextReplace> per;
+            per.push_back({{{0, 0}, d.doc->endPosition()}, args.text});
+            d.edit(std::move(per), EditMerge::Never, true);
+        });
+        return true;
+    }
+    case AccessAction::SetSelection: {
+        if (!enabled()) return false;
+        d.flushSels();
+        std::optional<Context::DispatchGuard> guard;
+        if (Context* c = context()) guard.emplace(*c);
+        d.runEvent(true, [&] {
+            // positionOf clamps to the document and rounds down to a code point.
+            const auto positionAt = [&d](int offset) {
+                return d.doc->positionOf(static_cast<std::size_t>(std::max(offset, 0)));
+            };
+            const TextSelection s{positionAt(args.selectionStart), positionAt(args.selectionEnd)};
+            setSelection(s);
+            revealPosition(s.caret);
+        });
+        return true;
+    }
+    default: return ScrollArea::performAccessibilityAction(action, args);
+    }
+}
+
+std::size_t TextEdit::accessValueCopies() const { return impl_->accessCopies; }
 
 }  // namespace wb

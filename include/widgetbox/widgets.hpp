@@ -61,6 +61,8 @@ public:
 
 protected:
     void paintContent(Painter& p) override;
+    // AccessRole Text, named by text().
+    void describeAccessibility(AccessInfo& out) const override;
     // The glyph color; defaults to style().foreground.
     virtual Color textColor() const;
 
@@ -98,6 +100,8 @@ public:
 protected:
     void activate() override { clicked.emit(); }
     void paintContent(Painter& p) override;
+    // Named by label(), else text(); Activate emits clicked (Widget's default).
+    void describeAccessibility(AccessInfo& out) const override;
 
 private:
     std::string text_;
@@ -122,6 +126,9 @@ protected:
     explicit Toggle(std::string text) : text_(std::move(text)) {}
     void setTextImpl(std::string t);
     void paintContent(Painter& p) override;
+    // Named by text() (label() wins), checkable; Activate toggles as Space does.
+    void describeAccessibility(AccessInfo& out) const override;
+
     std::span<const std::string_view> styleParts() const override;
     // Draws the indicator's mark in `box` from the part style, after the box itself, while
     // checked() or while indicatorPart() is not 0 (and, with a mark image, while a transition
@@ -164,6 +171,8 @@ protected:
     void paintIndicator(Painter& p, Rect box, const Style& part) override;
     std::span<const std::string_view> styleParts() const override;
     std::size_t indicatorPart() const override { return indeterminate_ ? 1 : 0; }
+    // The Toggle's description, mixed while indeterminate().
+    void describeAccessibility(AccessInfo& out) const override;
 
 private:
     bool indeterminate_ = false;
@@ -269,6 +278,9 @@ public:
 
 protected:
     void paintContent(Painter& p) override;
+    // AccessRole Image, named by label(). Unnamed (no label, no setAccessibleName) and with no
+    // action it is decoration: it describes itself as Generic, so the tree leaves it out.
+    void describeAccessibility(AccessInfo& out) const override;
 
 private:
     TextureId tex_;
@@ -324,6 +336,11 @@ public:
 protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
+    // Named by label(); range {minimum, maximum, value, step} and the value as text (up to 3
+    // decimals, trailing zeros trimmed). Increment and Decrement step as Right and Left do
+    // (Up and Down when vertical), emitting changed. No Activate.
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
     float clampSnap(float v) const;
@@ -383,6 +400,9 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     void afterLayout() override;
     void windowChanged(Window* old) override;
+    // Named by label(); range {0, 1, value, 0} and the value "NN%" (rounded); indeterminate: no
+    // range and the value "busy".
+    void describeAccessibility(AccessInfo& out) const override;
 
 private:
     // Starts the sweep timer when it should run and does not, cancels it when it should not;
@@ -463,6 +483,11 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     // Moves the (closed) list popup into the new window's overlay.
     void windowChanged(Window* old) override;
+    // AccessRole ComboBox, named by label(), the value selectedText(); expandable, expanded
+    // while isOpen(). Activate (as Enter) toggles the list; Expand (while closed) calls open(),
+    // Collapse (while open) close().
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
     friend class detail::DropdownItem;

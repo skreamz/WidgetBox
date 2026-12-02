@@ -1,3 +1,5 @@
+#include "widgetbox/accessibility.hpp"
+#include "access_format.hpp"
 #include "widgetbox/minimap.hpp"
 
 #include <algorithm>
@@ -307,6 +309,14 @@ void Minimap::paintContent(Painter& p) {
         detail::paintSkinOr(p, *this, kPlayerSlot, box, ps, ps.background.a > 0, triangle);
     }
     if (turn != 0) p.popTransform();
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void Minimap::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (out.name.empty()) out.name.assign("Map");
+    detail::headingText(out.value, heading_);
 }
 
 }  // namespace wb

@@ -174,6 +174,10 @@ public:
     Signal<int> finished;
 
 protected:
+    // Accessibility: named by title() (unless it has a label), modal while open. Dismiss, while
+    // open, enabled and escapeRejects(), is Escape: reject().
+    void describeAccessibility(AccessInfo& out) const override;
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     std::span<const std::string_view> styleParts() const override;
     bool clipsChildren() const override { return true; }
     Rect childClipRect() const override { return cardRect(); }

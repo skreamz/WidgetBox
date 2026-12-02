@@ -10,10 +10,12 @@
 #include <utility>
 #include <vector>
 
+#include "access_tree_builder.hpp"
 #include "layout_detail.hpp"
 #include "overlay.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -103,6 +105,24 @@ float cleanGap(float g) { return std::isfinite(g) && g > 0.f ? g : 0.f; }
 }  // namespace
 
 Popup::Popup() { setVisible(false, Transition::Immediate); }
+
+void Popup::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (isOpen() && dismissible_) out.actions.add(AccessAction::Dismiss);
+    // Unnamed: the anchor's name (a Dropdown's list is named as the Dropdown), without
+    // allocating once warm.
+    if (out.name.empty() && anchor_ && anchor_ != this) detail::AccessTreeBuilder::nameInto(*anchor_, out.name);
+}
+
+// Dismiss is Escape's dismissal of this popup: dismissByKey() (close() by default; a subclass
+// such as ColorButton's popup cancels its session there). Like Escape it does not depend on
+// enabled(): a disabled open popup still closes.
+bool Popup::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action != AccessAction::Dismiss) return Widget::performAccessibilityAction(action, args);
+    if (!isOpen() || !dismissible_) return false;
+    dismissByKey();
+    return true;
+}
 
 Popup& Popup::setGap(float g) {
     gap_ = cleanGap(g);

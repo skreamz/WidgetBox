@@ -85,6 +85,7 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
         if (std::find(regions.begin(), regions.end(), r.region) == regions.end()) regions.push_back(r.region);
     region_ = &bar.add<wb::Dropdown>(regions);
     region_->setSelected(0);
+    region_->setAccessibleName("Region");
     filter_->onChange([this](const std::string&) { applyFilter(); });
     region_->onChange([this](int) { applyFilter(); });
 
@@ -99,6 +100,7 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
     // the filter row under the phone preset's minimum target size.
     table_->layout().preferred.h = 120;
     table_->body().setTag("rows-fade");
+    table_->body().setAccessibleName("Servers");  // the body is the table's accessibility node
     table_->setModel(model_);
     ServerListModel* const m = model_.get();
     wb::TableColumn players{.title = "Players", .width = 90, .modelColumn = 3};

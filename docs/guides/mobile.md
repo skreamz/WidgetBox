@@ -287,9 +287,9 @@ tools/mobile/ios_smoke.sh <path>/widgetbox_game_ui.app org.widgetbox.gameui game
 - `game` runs `widgetbox_game_ui` with `WB_GAME_UI_ARGS="--headless --tour --exit"` (`SIMCTL_CHILD_` passes it into the simulator; iOS launches apps without arguments, so `main` reads its flags from that variable). The headless tour has no window, so it has no lifecycle or resize step; the script requires `game-ui-ready renderer=headless`, each `game-tour <step>` marker in order and `game-ui-exit code=0`. **Only the SDL3 headless host runs on iOS**: the Vulkan host is not built there (`--vulkan` answers `game-ui no-vulkan`), so Vulkan on iOS (MoltenVK) is compile-only in CI (the `ios` job builds `widgetbox_vulkan`) and a manual check.
 - `smoke` checks frames, the startup `settings text-scale=1.00 reduced-motion=0 appearance=...` line (the new device's Dynamic Type and reduced motion), `dock-ready`, `textedit-ready` and `code-ready`, then backgrounds the app by launching Settings (`lifecycle=DidEnterBackground suspended=1`), then relaunches it and checks the first frame after resume.
 
-## 10. Manual iOS checklist
+## 10. Manual device checklist (iOS and Android)
 
-simctl cannot tap, type, rotate or swipe, so check these by hand on a simulator or a device before a release. Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
+simctl cannot tap, type, rotate or swipe, so check these by hand on an iOS simulator or device before a release (the screen-reader checks below are for Android too). Run `widgetbox_mobile_smoke` from Xcode and watch the console for `WB_SMOKE` lines:
 
 1. **Tap:** tap "Tap" and look for `WB_SMOKE tap`.
 2. **Swipe:** swipe up over the list below the button. It scrolls, keeps scrolling briefly after a fast swipe (a fling), and `WB_SMOKE list-scrolled` appears. A tap on the list while it flings stops it without selecting a row.
@@ -328,6 +328,35 @@ void tryPicker(wb::App& app, wb::FileDialogMode mode) {
 ```
 
 The log lines are in the Xcode console. Then check each mode. **Open:** the Files sheet lists the Text type (the second filter is not used on iOS); pick a file and see its bytes read. **OpenMultiple:** pick two, and `paths=2`. **SelectFolder:** pick a folder; list it or write a file in it with plain file I/O. **Save:** the sheet asks for a folder, the answer is `<folder>/<defaultName>`, `writeFile` creates it there (an existing file of that name is overwritten without a question), and with an empty `defaultName` no system sheet shows and the WidgetBox dialog opens instead. **Cancel and swipe:** Cancel gives `accepted=0` and no paths, a swipe down (iPhone) or a tap outside the sheet (iPad) does nothing, and a new request afterwards still shows the sheet. Run this before each release.
+
+### Screen readers (Layer 4e): TalkBack and VoiceOver
+
+CI checks the trees (Android's `uiautomator` dump in the plain smoke run, iOS's `a11y-elements` marker in the extended run), but no screen reader runs there: these checks are by hand, before each release, on Android with TalkBack and on iOS with VoiceOver. Turn the reader on (Android: Settings, Accessibility, TalkBack; iOS: Settings, Accessibility, VoiceOver), run `widgetbox_mobile_smoke`, and check each line on both. The [accessibility guide](accessibility.md) explains what each one exercises.
+
+1. **Swipe through the smoke app:** swiping right moves through every control in reading order, and each is spoken with a name and a role (the button "Tap", the slider "Smoke slider", the list "Rows", the text field "Tap here, then type"); nothing interactive is silent or spoken as "unlabelled".
+2. **Activate Tap:** a double tap on "Tap" logs `WB_SMOKE tap`, once.
+3. **Adjust the slider:** swipe up and down on "Smoke slider" (TalkBack: its adjust gestures); the new value is spoken after each step, not the old one.
+4. **Edit a text field:** double tap the text field, type with the keyboard, and the typed text is read back; on Android also move by character with TalkBack's reading controls (iOS has no character navigation in 4e).
+5. **Scroll a list:** with the list's rows focused, scroll with two (TalkBack) or three (VoiceOver) fingers; the list moves by a page, `WB_SMOKE list-scrolled` appears, and swiping reaches rows that were off screen.
+6. **Hear a toast:** a toast is spoken when it shows, without moving the reader's cursor. The smoke app shows none yet: add the snippet below to an app you run.
+7. **Open and dismiss a dialog:** a dialog's buttons are the only controls you can swipe to while it is open; TalkBack's back gesture or VoiceOver's two-finger scrub (Z) closes it, and the reader returns to the app.
+8. **Open a list's context menu through VoiceOver's custom actions:** on a list row with a context menu, the rotor's Actions offer "Menu", or "<list name>: Menu" when the list has a name, as the smoke app's "Rows: Menu" (the list's own action, offered on its rows because the list is not an element; TalkBack: the list's actions menu, or a double tap and hold on the list); it opens the menu, whose items are spoken and activate.
+9. **Launch with TalkBack already on:** close the app, turn TalkBack on, then launch it. The app is not empty: swiping reaches its controls at once (the window-root events name the host view, so TalkBack's cache follows the tree). On iOS, the same with VoiceOver on.
+
+For items 6 to 8 the smoke app has no toast, dialog or context menu. Add these to an app you run (`app` is the `wb::App`, `list` a `ListView`), from a button's `onClick` for the first two:
+
+```cpp
+#include <widgetbox/dialog.hpp>
+#include <widgetbox/menu.hpp>
+#include <widgetbox/toast.hpp>
+
+wb::notify(app.window(), "Saved");                                     // item 6
+wb::showMessage(app.window(), "Delete", "Delete the file?",            // item 7
+                {{"Delete", wb::Dialog::Accepted}, {"Cancel", wb::Dialog::Rejected}});
+auto& menu = app.window().overlay().add<wb::Menu>();                   // item 8
+menu.addAction("Copy", [] { SDL_Log("menu copy"); });
+list.setContextMenu(&menu);
+```
 
 ## 11. The code module on phones
 
@@ -372,6 +401,7 @@ Layer 1 makes WidgetBox run correctly on phones. Layer 4 (mobile polish) adds:
 - ~~pausing the display while idle, and trimming caches on `LowMemory`~~ **done in 4d** (section 18)
 - ~~real haptics, activity re-creation, the Android and iOS system file pickers~~ **done in 4d** (sections 3, 18 and 19)
 - possibly an SDL main-callbacks entry point (`App::iterate(false)` is ready for it)
+- ~~screen readers~~ **done in 4e** ([accessibility guide](accessibility.md)): every widget describes itself, TalkBack through a node provider on the SDL surface, VoiceOver through accessibility elements on the SDL view, live regions and announcements, and the example tree walk (`WIDGETBOX_APP_A11Y_CHECK`); the manual checks are in section 10. Desktop screen readers are Layer 4f.
 
 ## 16. System settings (Layer 4c)
 
@@ -470,6 +500,6 @@ The GPU's own idle eviction (`GpuCore::evict`, which releases layer textures tha
 
 The iOS picker is modal in presentation: a swipe down or a tap outside the sheet does not dismiss it, so it closes only through its Cancel button (not accepted, no paths) or a pick. Without this a swipe could leave the request unanswered and every later one declined. A `FileSystem` made outside `wb::App` has no Context to post to and declines everything.
 
-**Minifying with R8.** `WidgetBoxActivity.setNextDocumentTitle` (in `platform/android`) is called by name from native code to pass the default file name to SDL, which does not pass it itself. An app that minifies with R8 must keep it, and the native entry points of `WidgetBoxNative` too: add `-keep class org.widgetbox.app.** { *; }` to its ProGuard rules until the project ships a consumer rule (without it a Save opens with no suggested name, or the native module fails to bind). SDL's own Java needs its own keep rules: SDL ships them as `android-project/app/proguard-rules.pro`, which `platform/android` does not use, because its build does not minify. Copy them too.
+**Minifying with R8.** `WidgetBoxActivity.setNextDocumentTitle` (in `platform/android`) is called by name from native code to pass the default file name to SDL, which does not pass it itself. An app that minifies with R8 must keep it, the native entry points of `WidgetBoxNative`, and (Layer 4e) the accessibility classes `WidgetBoxSurface` and `WidgetBoxAccessibility` too: add `-keep class org.widgetbox.app.** { *; }` to its ProGuard rules, which covers all four until the project ships a consumer rule (without it a Save opens with no suggested name, or the native module fails to bind). SDL's own Java needs its own keep rules: SDL ships them as `android-project/app/proguard-rules.pro`, which `platform/android` does not use, because its build does not minify. Copy them too.
 
 `done` and what it captures can be destroyed on the picker's own thread (Android's UI thread, iOS's main thread) if the answer arrives after the Context is gone. Do not capture something that must be destroyed on the host thread.

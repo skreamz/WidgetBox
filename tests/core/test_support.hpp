@@ -15,6 +15,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/transients.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/widget.hpp"
@@ -62,10 +63,14 @@ struct TestAccess {
     static std::size_t renumbered(const TreeStore& t) { return t.renumbered_; }
     // The rows TreeView's drop lookups have read (dropPlaceAt, refusesDrop).
     static std::size_t dropRowReads(const TreeView& t) { return t.dropRowReads_; }
+    // How many times TextEdit::describeAccessibility copied the document (an unchanged one is not).
+    static std::size_t accessValueCopies(const TextEdit& t) { return t.accessValueCopies(); }
     // Whether the widget's visual block (transform, opacity) has been allocated.
     static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
     // Whether the widget's focus neighbours, group and memory block has been allocated.
     static bool hasFocusNav(const Widget& w) { return w.focusNav_ != nullptr; }
+    // Whether the widget's accessibility overrides block has been allocated.
+    static bool hasAccessOverrides(const Widget& w) { return w.accessOverrides_ != nullptr; }
     // Whether the window has created its gesture arena (the first Down reaching a recogniser).
     static bool hasGestureArena(const Window& w) { return w.gestureArena_ != nullptr; }
     // The window's gesture arena, or null (gesture_arena.hpp for its type).

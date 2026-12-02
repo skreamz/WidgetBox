@@ -1,6 +1,7 @@
 package org.widgetbox.app;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.database.ContentObserver;
 import android.graphics.Point;
@@ -15,6 +16,7 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
+import android.view.accessibility.AccessibilityManager;
 
 import org.libsdl.app.SDLActivity;
 
@@ -47,6 +49,13 @@ import java.util.List;
  * - Haptics: haptic(constant) performs a HapticFeedbackConstants value on the SDL surface's view
  *   (SDLActivity.getContentView()), with no flags; a debuggable build logs
  *   "haptic <constant> -> <result>" under the tag WidgetBoxNative.
+ * - Accessibility (Layer 4e): the screen reader state is AccessibilityManager.isEnabled() (true for
+ *   any enabled accessibility service, UiAutomation too), reported through onA11yState at start
+ *   and from an accessibility state listener and a touch exploration state listener, which stop
+ *   removes (an activity re-creation moves them to the new activity). The surface's node provider
+ *   (WidgetBoxAccessibility) reads the native snapshot through the a11y natives with a11yPtr();
+ *   a11yEvents, called by the native host thread after each accessibility flush, hops to the UI
+ *   thread and hands the events to the current surface's provider.
  */
 public final class WidgetBoxNative {
     private WidgetBoxNative() {}
@@ -59,6 +68,9 @@ public final class WidgetBoxNative {
     private static ViewTreeObserver.OnGlobalLayoutListener sLayoutListener;
     private static ContentObserver sAnimatorObserver;
     private static String sLastIme;  // the last report, to send only changes
+    private static AccessibilityManager sA11yManager;
+    private static AccessibilityManager.AccessibilityStateChangeListener sA11yStateListener;
+    private static AccessibilityManager.TouchExplorationStateChangeListener sTouchExplorationListener;
 
     // The keyboard's height (0: hidden), the display's bottom edge and the view's top on the
     // screen, in pixels.
@@ -74,6 +86,41 @@ public final class WidgetBoxNative {
     // Hands nativePtr back: called once, after stop removed everything.
     static native void release(long ptr);
 
+    // Accessibility (src/native/android.cpp; UI thread, with a11yPtr()): reads of the latest
+    // published snapshot of the window (null, or -1 for an id, when it has no such node or none is
+    // published yet), the action a screen reader asks for (true: the node lists it; the host runs
+    // it at its next poll), and the screen reader state.
+    static native int[] a11yNode(long ptr, int virtualId);
+    static native String[] a11yText(long ptr, int virtualId);
+    static native int[] a11yChildren(long ptr, int virtualId);
+    static native float[] a11yRange(long ptr, int virtualId);
+    static native int a11yHit(long ptr, int xPx, int yPx);
+    static native int a11yFocus(long ptr);
+    static native boolean a11yAction(long ptr, int virtualId, int action, String text, int start, int end);
+    static native void onA11yState(long ptr, boolean enabled);
+
+    /** The handle the a11y natives take (UI thread): 0 before start and after stop. */
+    static long a11yPtr() {
+        return sPtr;
+    }
+
+    /**
+     * One accessibility flush's events (the native host thread): hops to the UI thread, where the
+     * current surface's provider sends them (WidgetBoxAccessibility.onEvents). Never waits.
+     */
+    static void a11yEvents(final int[] kinds, final int[] ids, final String[] texts) {
+        final Activity a = sActivity;
+        if (a == null) return;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (sPtr == 0) return;
+                WidgetBoxSurface s = WidgetBoxActivity.widgetBoxSurface();
+                if (s != null && s.accessibility() != null) s.accessibility().onEvents(kinds, ids, texts);
+            }
+        });
+    }
+
     /** Installs the listeners for the activity's SDL view and reports the current values. */
     static void start(final Activity a, final long nativePtr) {
         sActivity = a;
@@ -86,6 +133,7 @@ public final class WidgetBoxNative {
                 install(a);
                 reportSettings();
                 reportIme();
+                reportA11y();
             }
         });
     }
@@ -179,6 +227,29 @@ public final class WidgetBoxNative {
         };
         a.getContentResolver().registerContentObserver(
                 Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, sAnimatorObserver);
+        sA11yManager = (AccessibilityManager) a.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (sA11yManager != null) {
+            sA11yStateListener = new AccessibilityManager.AccessibilityStateChangeListener() {
+                @Override
+                public void onAccessibilityStateChanged(boolean enabled) {
+                    reportA11y();
+                }
+            };
+            sTouchExplorationListener = new AccessibilityManager.TouchExplorationStateChangeListener() {
+                @Override
+                public void onTouchExplorationStateChanged(boolean enabled) {
+                    reportA11y();
+                }
+            };
+            sA11yManager.addAccessibilityStateChangeListener(sA11yStateListener);
+            sA11yManager.addTouchExplorationStateChangeListener(sTouchExplorationListener);
+        }
+    }
+
+    // Reports whether any accessibility service is enabled (the native side drops repeats).
+    private static void reportA11y() {
+        if (sPtr == 0 || sA11yManager == null) return;
+        onA11yState(sPtr, sA11yManager.isEnabled());
     }
 
     private static void stopOnUiThread() {
@@ -188,6 +259,14 @@ public final class WidgetBoxNative {
             if (sLayoutListener != null) sView.getViewTreeObserver().removeOnGlobalLayoutListener(sLayoutListener);
         }
         if (sAnimatorObserver != null && a != null) a.getContentResolver().unregisterContentObserver(sAnimatorObserver);
+        if (sA11yManager != null) {
+            if (sA11yStateListener != null) sA11yManager.removeAccessibilityStateChangeListener(sA11yStateListener);
+            if (sTouchExplorationListener != null)
+                sA11yManager.removeTouchExplorationStateChangeListener(sTouchExplorationListener);
+        }
+        sA11yManager = null;
+        sA11yStateListener = null;
+        sTouchExplorationListener = null;
         sView = null;
         sImeCallback = null;
         sLayoutListener = null;

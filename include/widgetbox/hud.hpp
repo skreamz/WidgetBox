@@ -74,6 +74,9 @@ public:
     Role role() const override { return Role::ProgressBar; }
 
 protected:
+    // AccessRole ProgressBar, named by label(), with the range {min, max, value()} (the target,
+    // not the tween's displayed value) and the value text "NN%" (its place in the range, rounded).
+    void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     // {"fill", "lag", "gain"}.
     std::span<const std::string_view> styleParts() const override;
@@ -137,6 +140,8 @@ public:
     Role role() const override { return Role::Label; }
 
 protected:
+    // AccessRole Text, named by label(), its value displayedText().
+    void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     bool tick(float dt) override;
 

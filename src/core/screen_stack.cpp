@@ -1,4 +1,5 @@
 // ScreenStack: full-size screens with back, focus memory and transitions (Layer 3e).
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/screen_stack.hpp"
 
 #include <algorithm>
@@ -6,6 +7,7 @@
 #include <optional>
 #include <utility>
 
+#include "access_tree_builder.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -273,6 +275,27 @@ void ScreenStack::afterLayout() {
     if (!win) return;
     const Widget* const f = win->focusedWidget();
     if (!f || f == this) focusTop();
+}
+
+// --- Accessibility ---------------------------------------------------------------------------
+
+void ScreenStack::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::Group;
+    out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (enabled() && backPops_ && screens_.size() > 1) out.actions.add(AccessAction::Dismiss);
+    // Named by its top screen (a screen named with setAccessibleName or label()), else "Screens".
+    if (out.name.empty() && !screens_.empty() && screens_.back().widget)
+        detail::AccessTreeBuilder::nameInto(*screens_.back().widget, out.name);
+    if (out.name.empty()) out.name = "Screens";
+}
+
+// Back's own test and pop (handleEvent).
+bool ScreenStack::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action == AccessAction::Activate) return false;
+    if (action != AccessAction::Dismiss) return Widget::performAccessibilityAction(action, args);
+    if (!enabled() || !backPops_ || screens_.size() <= 1) return false;
+    return pop();
 }
 
 }  // namespace wb

@@ -7,6 +7,7 @@
 
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/popup.hpp"
@@ -101,6 +102,16 @@ protected:
     }
     void paintContent(Painter& p) override {
         paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, {});
+    }
+    // A list item named by its text, selected (not checked) while it is the Dropdown's
+    // selection; Activate chooses it, as Enter does (Widget's default runs activate()).
+    void describeAccessibility(AccessInfo& out) const override {
+        Widget::describeAccessibility(out);
+        out.role = AccessRole::ListItem;
+        if (out.name.empty()) out.name = text_;
+        out.states.selectable = true;
+        out.states.selected = out.states.checked;
+        out.states.checked = false;
     }
 
 private:
@@ -265,6 +276,29 @@ void Dropdown::focusList() {
 void Dropdown::activate() {
     if (isOpen()) close();
     else open();
+}
+
+void Dropdown::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.value = selectedText();
+    const bool shown = isOpen();
+    out.states.expandable = true;
+    out.states.expanded = shown;
+    if (!enabled()) return;
+    out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
+}
+
+bool Dropdown::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    switch (action) {
+    case AccessAction::Expand:
+        open();
+        return isOpen();
+    case AccessAction::Collapse:
+        if (!isOpen()) return false;
+        close();
+        return true;
+    default: return Widget::performAccessibilityAction(action, args);
+    }
 }
 
 bool Dropdown::handleEvent(const Event& e) {

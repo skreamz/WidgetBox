@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/tab_bar.hpp"
 
@@ -90,6 +91,11 @@ std::optional<std::size_t> TabView::current() const {
 Widget* TabView::currentPage() const {
     const std::optional<std::size_t> c = current();
     return c ? pages_[*c] : nullptr;
+}
+
+void TabView::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    if (const std::optional<std::size_t> c = current(); c && out.name.empty()) out.name = bar_->tab(*c).text;
 }
 
 TabView& TabView::setPageInfo(std::size_t index, TabInfo info) {

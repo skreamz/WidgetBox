@@ -58,7 +58,18 @@ struct GestureListDeleter {
 };
 // A style part of a widget: 0 is the widget itself, i + 1 is styleParts()[i].
 using PartSlot = std::uint8_t;
+// Accessibility (accessibility.hpp).
+struct AccessOverrides;
+struct AccessOverridesDeleter {
+    void operator()(AccessOverrides* o) const noexcept;
+};
+class AccessTreeBuilder;
 }  // namespace detail
+// Accessibility (accessibility.hpp: include it to describe a widget or set its role).
+enum class AccessRole : std::uint8_t;
+enum class AccessAction : std::uint8_t;
+struct AccessInfo;
+struct AccessArgs;
 
 enum class Role {
     Generic, Panel, Label, Button, Window, Image, Checkbox, Radio, Slider, ProgressBar, TextField,
@@ -389,6 +400,27 @@ public:
     // is inside, is skipped. Destroying the menu clears it. Returns Widget&.
     Widget& setContextMenu(Menu* m);
     Menu* contextMenu() const { return contextMenu_; }
+
+    // Accessibility (accessibility.hpp). What a screen reader is told about this widget comes
+    // from describeAccessibility (below); these app-set overrides are applied after it. An empty
+    // name or description, or a nullopt role, clears that override (the description's own value
+    // returns). Storage for them is allocated on the first non-empty set. Each change calls
+    // notifyAccessibilityChanged; the same value is a no-op. Runs no user code.
+    void setAccessibleName(std::string name);
+    void setAccessibleDescription(std::string description);
+    void setAccessibleRole(std::optional<AccessRole> r);
+    // Hides this widget and its whole subtree from screen readers (decoration, a duplicate of
+    // something already described). Default false.
+    void setAccessibilityHidden(bool h);
+    bool accessibilityHidden() const { return accessHidden_; }
+    // Forces this widget's window to be described again at the next accessibility flush even
+    // when nothing repaints (a description that depends on state paint does not show). Cheap:
+    // it sets a flag, and does nothing outside a window. Runs no user code.
+    void notifyAccessibilityChanged();
+    // Resets `out`, calls describeAccessibility, then applies the overrides (name, description,
+    // role). Strings in `out` keep their capacity; out.value is kept as it is when out.valueRevision
+    // is the nonzero accessibilityValueStamp(). Runs no user code beyond the virtuals.
+    void describeAccessibilityInto(AccessInfo& out) const;
 
     // Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
     // drag source: a press on it (or on a descendant, unless a nearer one is a source too, or a
@@ -884,6 +916,68 @@ protected:
     // the pressed row, TextEdit puts its caret). User code may run. Default: nothing.
     virtual void touchContextPress(Vec2 /*point*/) {}
 
+    // Accessibility, for custom widgets (accessibility.hpp; the tree and its bridge run these
+    // only while a screen reader is active). describeAccessibility fills `out`, which arrives
+    // reset; the default: role defaultAccessRole(role()), name label(), description tooltip(),
+    // states disabled (!enabled()), focusable, focused (hasFocus()) and checked (state() &
+    // Checked), and the actions Activate and Focus when focusable(), ShowMenu with a
+    // contextMenu(). An override usually calls the base and then adds to it. It must not change
+    // anything.
+    virtual void describeAccessibility(AccessInfo& out) const;
+    // The stamp of the value describeAccessibility gives (AccessInfo::valueRevision), asked just
+    // before it: nonzero for a value that is costly to copy (TextEdit's document), unique to that
+    // value's content. When `out` already holds it, out.value arrives kept (not reset) and the
+    // describe leaves it. Default 0: the value arrives reset.
+    virtual std::uint64_t accessibilityValueStamp() const { return 0; }
+    // Runs an action a screen reader asked for, returning whether it did anything. It runs
+    // inside a dispatch scope and may run user code; it should do what the same action does by
+    // hand. Default: Activate calls activate() when enabled(), Focus calls focus(), ShowMenu
+    // opens the context menu at the centre (showContextMenuAt), anything else returns false.
+    virtual bool performAccessibilityAction(AccessAction action, const AccessArgs& args);
+    // Whether the app set an accessible name (setAccessibleName), which describeAccessibilityInto
+    // applies after describeAccessibility: a description that depends on being named (an Image
+    // is decoration until it has a name) reads it.
+    bool hasAccessibleNameOverride() const;
+    // Accessibility parts: items of this widget that are not widgets (a list's rows, a tab bar's
+    // tabs). Node part i + 1 is part i. describeAccessibilityPart fills `out`, which arrives
+    // reset; accessibilityPartRect is the part's box in this widget's own frame (the frame of
+    // bounds()); performAccessibilityPartAction runs an action on part `index`, as
+    // performAccessibilityAction does for the widget.
+    // The index contract: the part virtuals are only ever called with
+    // 0 <= index < accessibilityPartLimit(), checked when the call is made (an id the platform
+    // kept after the parts shrank is rejected, and an action on a part gone since it was
+    // requested is a no-op). The parts in the tree are the accessibilityPartCount() parts from
+    // accessibilityFirstPart() on, [first, first + count), clipped to [0, limit);
+    // AccessTree::node describes any other index below the limit on demand. The defaults: the
+    // first part is 0 and the limit is the count. A virtualised view identifies its parts by
+    // absolute row index, so a row keeps its node id while the view scrolls: the limit is its
+    // full row count, and the first part and the count are its realised rows.
+    // accessibilityPartParent nests parts: the index of the part that holds part `index` (a
+    // table row holding its cells), or -1 (the default) for the widget itself. It must be below
+    // `index`; a parent part that is not built (outside [first, first + count), or not below
+    // `index`) puts the part under the widget in the tree.
+    virtual int accessibilityPartCount() const { return 0; }
+    virtual int accessibilityPartLimit() const { return accessibilityPartCount(); }
+    virtual int accessibilityFirstPart() const { return 0; }
+    virtual int accessibilityPartParent(int /*index*/) const { return -1; }
+    virtual void describeAccessibilityPart(int /*index*/, AccessInfo& /*out*/) const {}
+    virtual Rect accessibilityPartRect(int /*index*/) const { return {}; }
+    virtual bool performAccessibilityPartAction(int /*index*/, AccessAction /*action*/,
+                                                const AccessArgs& /*args*/) {
+        return false;
+    }
+    // Whether the parts replace the child widgets in the tree (a view whose rows are drawn by
+    // recycled child widgets): the children are then skipped, except where
+    // accessibilityPartOfChild places them. Default false.
+    virtual bool accessibilityHidesChildren() const { return false; }
+    // With accessibilityHidesChildren(): the part a shown descendant of this widget belongs to
+    // (a row delegate's content: its row; a column delegate's widget: its cell). The builder asks
+    // it of the children, top down: a descendant mapped to a built part becomes a node under that
+    // part, with its own description and subtree; one mapped to -1 (the default) is walked
+    // through to its children; one mapped to a part that is not built is left out, with its
+    // subtree. Hidden widgets (a parked row) are never asked. It must change nothing.
+    virtual int accessibilityPartOfChild(const Widget& /*descendant*/) const { return -1; }
+
 private:
     friend class Window;
     friend class Context;
@@ -895,6 +989,7 @@ private:
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
     friend struct detail::FocusNav;      // links itself into rememberedBy_
+    friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
@@ -1009,6 +1104,7 @@ private:
     bool moving_ = false;          // inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   // setInputExcluded
+    bool accessHidden_ = false;    // setAccessibilityHidden
     std::uint8_t state_ = Normal;  // Disabled is derived, never stored
     std::string tag_;
     std::string label_;
@@ -1025,6 +1121,9 @@ private:
     std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
     // The gesture recognisers (allocated on first use; gesture.cpp).
     std::unique_ptr<detail::GestureList, detail::GestureListDeleter> gestures_;
+    // The accessible name, description and role overrides (allocated on first use;
+    // accessibility.cpp).
+    std::unique_ptr<detail::AccessOverrides, detail::AccessOverridesDeleter> accessOverrides_;
     // The focus groups that remember this widget (an intrusive list through their FocusNavs, so
     // remembering allocates nothing): ~Widget clears each one's memory (focus_nav.cpp).
     detail::FocusNav* rememberedBy_ = nullptr;

@@ -407,6 +407,7 @@ Gallery buildGallery(wb::Context& ctx, wb::Window& window, const ArtSet& art) {
     auto& ranges = section(page, "Ranges");
     auto& slider = ranges.add<wb::Slider>(0.f, 1.f, 0.6f);
     slider.layout().preferred.w = 160;
+    slider.setAccessibleName("Volume");  // a focusable widget without text: named for screen readers
     auto& progress = ranges.add<wb::ProgressBar>();
     progress.setValue(0.4f);
     progress.layout().preferred.w = 140;
@@ -419,10 +420,12 @@ Gallery buildGallery(wb::Context& ctx, wb::Window& window, const ArtSet& art) {
     auto& fields = section(page, "Fields");
     auto& text = fields.add<wb::TextField>("Selected text");
     text.selectAll();
+    text.setAccessibleName("Text");
     auto& number = fields.add<wb::NumberField>(7);
     number.setRange(0, 10);
-    fields.add<wb::Dropdown>(std::vector<std::string>{"Windowed", "Fullscreen"});
-    fields.add<wb::ComboBox>(std::vector<std::string>{"Red", "Blue"}, "Team");
+    number.setAccessibleName("Number");
+    fields.add<wb::Dropdown>(std::vector<std::string>{"Windowed", "Fullscreen"}).setAccessibleName("Display mode");
+    fields.add<wb::ComboBox>(std::vector<std::string>{"Red", "Blue"}, "Team").setAccessibleName("Team");
 
     // Containers: tabs with close marks, a scrolled area, a splitter with a grip mark, and a
     // toolbar too narrow for its buttons (its overflow chevron is a mark).
@@ -432,6 +435,7 @@ Gallery buildGallery(wb::Context& ctx, wb::Window& window, const ArtSet& art) {
     tabs.layout().preferred.w = 260;
     auto& scroll = containers.add<wb::ScrollArea>();
     scroll.layout().preferred = wb::Size{120, 70};
+    scroll.setAccessibleName("Save slots");
     auto& inside = scroll.add<wb::Column>();
     for (int i = 1; i <= 8; ++i) inside.add<wb::Label>("Save slot " + std::to_string(i));
     auto& split = containers.add<wb::Splitter>();
