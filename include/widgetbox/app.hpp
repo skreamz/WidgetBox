@@ -21,6 +21,10 @@ class Platform;
 class Renderer;
 }  // namespace sdl3
 
+namespace detail {
+struct AppAccess;  // test access (src/sdl3/app_detail.hpp)
+}
+
 // `headless` means no GPU renderer: the window and the loop run, frames are painted but not
 // presented. `installText` installs wb::text (when it is built) as the font provider.
 struct AppOptions {
@@ -257,6 +261,7 @@ public:
     MemoryTrimReport lastTrim() const;
 
 private:
+    friend struct detail::AppAccess;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

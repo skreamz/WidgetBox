@@ -19,6 +19,9 @@ class Context;
 namespace wb::sdl3 {
 class Renderer;
 }
+namespace wb::native {
+class Platform;
+}
 
 namespace wb::sdl3::detail {
 
@@ -33,6 +36,13 @@ void initWithChildProcesses(const std::function<void()>& init);
 }  // namespace wb::sdl3::detail
 
 namespace wb::detail {
+
+// Test access (the App tests and the mobile smoke app): the App's widgetbox::native Platform, for
+// native::detail::forceScreenReaderForTesting and the like. Null without widgetbox::native
+// (WB_SDL3_HAS_NATIVE 0). UI thread only; valid while the App lives.
+struct AppAccess {
+  static native::Platform* nativePlatform(App& app);
+};
 
 // Installs wb::text as ctx's font provider when it is built (app_text.cpp); otherwise a no-op
 // (app_notext.cpp). Returns whether it installed one.

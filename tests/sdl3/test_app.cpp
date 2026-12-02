@@ -24,6 +24,11 @@
 
 #include "app_detail.hpp"
 #include "sdl_support.hpp"
+#if WB_SDL3_HAS_NATIVE
+#include <widgetbox/native.hpp>
+
+#include "native_detail.hpp"  // forceScreenReaderForTesting
+#endif
 #if WB_SDL3_HAS_TEXT
 #include <widgetbox/text.hpp>
 #endif
@@ -215,10 +220,19 @@ TEST_CASE("the App installs and clears the bridge") {
     OffscreenDriver offscreen;
     App app(AppOptions{.headless = true});
     app.iterate(false);
-#if WB_SDL3_HAS_NATIVE && (defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS))
-    // The native Platform's bridge (wb::native::Platform::accessibility()).
+#if WB_SDL3_HAS_NATIVE
+    // The native Platform's bridge (wb::native::Platform::accessibility()), reached through the
+    // App's test access: non-null on Android and iOS, null elsewhere.
+    native::Platform* platform = detail::AppAccess::nativePlatform(app);
+    REQUIRE(platform != nullptr);
+    CHECK(app.context().accessibilityBridge() == platform->accessibility());
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
     CHECK(app.context().accessibilityBridge() != nullptr);
+#endif
 #else
+    CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
+#endif
+#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS)
     // No bridge on this platform: no tree and no work.
     CHECK(app.context().accessibilityBridge() == nullptr);
     CHECK(app.context().accessibilityTree() == nullptr);
@@ -239,6 +253,28 @@ TEST_CASE("the App installs and clears the bridge") {
     CHECK(mine.calls >= 1);
     app.context().setAccessibilityBridge(nullptr);
   }
+}
+
+TEST_CASE("the App test access forces the screen reader through the native Platform") {
+#if WB_SDL3_HAS_NATIVE
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  native::Platform* platform = detail::AppAccess::nativePlatform(app);
+  REQUIRE(platform != nullptr);
+  CHECK_FALSE(app.context().screenReaderActive());
+  // The smoke app's --wb-smoke-a11y path: the force is applied at the App's next native poll.
+  native::detail::forceScreenReaderForTesting(*platform, true);
+  app.iterate(false);
+  CHECK(app.context().screenReaderActive());
+  native::detail::forceScreenReaderForTesting(*platform, false);
+  app.iterate(false);
+  CHECK_FALSE(app.context().screenReaderActive());
+#else
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
+#endif
 }
 
 TEST_CASE("iterate renders only on demand") {

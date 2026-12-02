@@ -868,4 +868,12 @@ std::uint64_t App::frameCount() const { return impl_->frames; }
 
 MemoryTrimReport App::lastTrim() const { return impl_->lastTrim; }
 
+native::Platform* detail::AppAccess::nativePlatform([[maybe_unused]] App& app) {
+#if WB_SDL3_HAS_NATIVE
+  return app.impl_->nativePlatform.get();
+#else
+  return nullptr;
+#endif
+}
+
 }  // namespace wb

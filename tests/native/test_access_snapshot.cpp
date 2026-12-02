@@ -17,6 +17,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/layout.hpp>
@@ -313,8 +317,9 @@ TEST_CASE("the Platform applies the reader state and actions at poll") {
     int clicks = 0;
     b.clicked.connect([&] { ++clicks; });
     Platform p(ctx);
-    // Linux has no bridge of its own.
-#if !defined(__ANDROID__) && !defined(WB_NATIVE_IOS_ACCESS)
+    // Linux has no bridge of its own. (A platform macro: WB_NATIVE_IOS_ACCESS is private to
+    // widgetbox_native.)
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IOS)
     CHECK(p.accessibility() == nullptr);
 #endif
     struct Counting : nd::AccessOut {
