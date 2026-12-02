@@ -433,6 +433,8 @@ private:
     // Owning mode: each claimed window's ANativeWindow when its swapchain was made (Android; null
     // elsewhere). A window whose ANativeWindow changed (a re-created activity) is claimed again.
     std::map<WindowId, void*> surfaces_;
+    // The ANativeWindow whose claim last failed, per window: that failure is logged once.
+    std::map<WindowId, void*> reclaimFailedSurfaces_;
     std::map<ShaderId, StoredShader> shaders_;  // registered custom shaders (owning mode)
     std::atomic<bool> paused_{false};
 };

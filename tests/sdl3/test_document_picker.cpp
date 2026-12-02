@@ -26,10 +26,18 @@ struct DocHarness {
   std::vector<std::string> extensions;
   sdl3::detail::DocumentPickerHooks::Done done;
   std::vector<FileDialogResult> answers;
+  std::vector<std::string> taken;    // paths the fake exists hook reports
+  std::vector<std::string> checked;  // paths it was asked about
   std::unique_ptr<sdl3::detail::PickerImpl> picker;
 
   DocHarness() {
     sdl3::detail::DocumentPickerHooks hooks;
+    hooks.exists = [this](const std::string& path) {
+      checked.push_back(path);
+      for (const std::string& t : taken)
+        if (t == path) return true;
+      return false;
+    };
     hooks.show = [this](FileDialogMode m, std::vector<std::string> exts, sdl3::detail::DocumentPickerHooks::Done d) {
       ++shows;
       mode = m;
@@ -107,6 +115,79 @@ TEST_CASE("the document picker declines Save without a default name") {
   CHECK_FALSE(h.start(docMode(FileDialogMode::Save)));
   CHECK(h.shows == 0);
   CHECK(h.answers.empty());
+}
+
+TEST_CASE("the document picker declines a Save name that is not a plain name") {
+  DocHarness h;
+  for (const char* name : {"a/b.txt", "../x.txt", "a\\b.txt", ".", "..", "  ", "/"}) {
+    CAPTURE(name);
+    FileDialogOptions save = docMode(FileDialogMode::Save);
+    save.defaultName = name;
+    CHECK_FALSE(h.start(save));
+  }
+  CHECK(h.shows == 0);
+  CHECK(h.answers.empty());
+}
+
+TEST_CASE("the document picker saves under a free default name as is") {
+  DocHarness h;
+  h.taken = {"/d/other.txt"};
+  FileDialogOptions save = docMode(FileDialogMode::Save);
+  save.defaultName = "notes.txt";
+  REQUIRE(h.start(save));
+  h.answer(true, {"/d"});
+  REQUIRE(h.answers.size() == 1);
+  CHECK(h.answers[0].accepted);
+  CHECK(h.answers[0].paths == std::vector<std::string>{"/d/notes.txt"});
+  CHECK(h.checked == std::vector<std::string>{"/d/notes.txt"});
+}
+
+TEST_CASE("the document picker numbers a taken Save name instead of overwriting it") {
+  DocHarness h;
+  h.taken = {"/d/notes.txt"};
+  FileDialogOptions save = docMode(FileDialogMode::Save);
+  save.defaultName = "notes.txt";
+  REQUIRE(h.start(save));
+  h.answer(true, {"/d"});
+  REQUIRE(h.answers.size() == 1);
+  CHECK(h.answers[0].accepted);
+  CHECK(h.answers[0].paths == std::vector<std::string>{"/d/notes (1).txt"});
+
+  h.taken.push_back("/d/notes (1).txt");
+  REQUIRE(h.start(save));
+  h.answer(true, {"/d"});
+  REQUIRE(h.answers.size() == 2);
+  CHECK(h.answers[1].paths == std::vector<std::string>{"/d/notes (2).txt"});
+
+  // The extension is from the last dot; a leading dot is not one.
+  h.taken = {"/d/a.tar.gz", "/d/.profile", "/d/README"};
+  save.defaultName = "a.tar.gz";
+  REQUIRE(h.start(save));
+  h.answer(true, {"/d"});
+  save.defaultName = ".profile";
+  REQUIRE(h.start(save));
+  h.answer(true, {"/d"});
+  save.defaultName = "README";
+  REQUIRE(h.start(save));
+  h.answer(true, {"/d"});
+  REQUIRE(h.answers.size() == 5);
+  CHECK(h.answers[2].paths == std::vector<std::string>{"/d/a.tar (1).gz"});
+  CHECK(h.answers[3].paths == std::vector<std::string>{"/d/.profile (1)"});
+  CHECK(h.answers[4].paths == std::vector<std::string>{"/d/README (1)"});
+}
+
+TEST_CASE("the document picker overwrites a taken Save name without confirmOverwrite") {
+  DocHarness h;
+  h.taken = {"/d/notes.txt"};
+  FileDialogOptions save = docMode(FileDialogMode::Save);
+  save.defaultName = "notes.txt";
+  save.confirmOverwrite = false;
+  REQUIRE(h.start(save));
+  h.answer(true, {"/d"});
+  REQUIRE(h.answers.size() == 1);
+  CHECK(h.answers[0].accepted);
+  CHECK(h.answers[0].paths == std::vector<std::string>{"/d/notes.txt"});
+  CHECK(h.checked.empty());
 }
 
 TEST_CASE("the document picker answers a picked folder for SelectFolder") {

@@ -150,6 +150,7 @@ void Renderer::releaseWindow(WindowId id) {
   }
   windows_.erase(it);
   surfaces_.erase(id);
+  reclaimFailedSurfaces_.erase(id);
 }
 
 // Android: SDL_GPU keeps the VkSurfaceKHR of the ANativeWindow it was claimed with. After an
@@ -157,7 +158,7 @@ void Renderer::releaseWindow(WindowId id) {
 // abandoned, and SDL 3.4.18 only re-creates the surface when an acquire reports it lost: a resize
 // first re-creates the swapchain on the dead surface, which fails at every frame from then on.
 // So a window whose ANativeWindow changed is released and claimed again (on the new one) before
-// the frame; a failed claim is retried at the next frame.
+// the frame; a failed claim is retried at the next frame, and logged once per ANativeWindow.
 void Renderer::reclaimMovedSurfaces() {
   for (const auto& [id, window] : windows_) {
     void* now = surfaceOf(window);
@@ -165,7 +166,15 @@ void Renderer::reclaimMovedSurfaces() {
     SDL_GPUDevice* device = core_->device();
     SDL_WaitForGPUIdle(device);
     SDL_ReleaseWindowFromGPUDevice(device, window);  // an error when the last claim failed
-    if (!SDL_ClaimWindowForGPUDevice(device, window)) continue;
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+      if (reclaimFailedSurfaces_[id] != now) {
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "wb::sdl3: cannot claim window %u's new surface: %s",
+                     static_cast<unsigned>(id), SDL_GetError());
+        reclaimFailedSurfaces_[id] = now;
+      }
+      continue;
+    }
+    reclaimFailedSurfaces_.erase(id);
     SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
     core_->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
     surfaces_[id] = now;

@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <string>
 #include <utility>
 
 #include "widgetbox/context.hpp"
@@ -45,6 +46,12 @@ std::string sdlFilterPattern(const FileFilter& filter) {
 
 namespace detail {
 
+// The lock is held across Context::post, whose wake pushes an SDL event (SDL_PushEvent takes SDL's
+// event-queue lock), so that detach() cannot return while a post is still using the Context. So
+// detach() must never run where SDL's event lock is held (inside an SDL event watch or filter):
+// it would wait for a post that waits for that lock. Counting posts in flight and posting without
+// the lock would not help: detach() would still have to wait for them. wb::App detaches from its
+// destructor, outside any event watch.
 bool ContextLink::post(std::function<void()> job) {
   const std::lock_guard lock(mutex_);
   if (!ctx_) return false;
@@ -150,6 +157,31 @@ std::unique_ptr<PickerImpl> makeSdlPicker(SdlPickerHooks hooks) { return std::ma
 
 namespace {
 
+// A Save name the folder picker can join under the picked folder: not empty (after trimming
+// blanks), not "." or "..", and without a separator.
+bool safeSaveName(const std::string& name) {
+  if (name.find_first_not_of(" \t") == std::string::npos) return false;
+  if (name == "." || name == "..") return false;
+  return name.find_first_of("/\\") == std::string::npos;
+}
+
+// The first of `name`, "<stem> (1)<ext>", "<stem> (2)<ext>", ... with no entry in `folder`. The
+// extension starts at the last '.', unless that is the first character. Empty when every
+// candidate up to kMaxCopies is taken.
+std::string freeSaveName(const std::string& folder, const std::string& name,
+                         const std::function<bool(const std::string&)>& exists) {
+  constexpr int kMaxCopies = 9999;
+  if (!exists || !exists(joinPath(folder, name, PathStyle::Posix))) return name;
+  const std::size_t dot = name.rfind('.');
+  const std::size_t split = dot == std::string::npos || dot == 0 ? name.size() : dot;
+  const std::string stem = name.substr(0, split), ext = name.substr(split);
+  for (int n = 1; n <= kMaxCopies; ++n) {
+    std::string candidate = stem + " (" + std::to_string(n) + ")" + ext;
+    if (!exists(joinPath(folder, candidate, PathStyle::Posix))) return candidate;
+  }
+  return {};
+}
+
 class DocumentPicker final : public PickerImpl {
 public:
   explicit DocumentPicker(DocumentPickerHooks hooks) : hooks_(std::move(hooks)) {}
@@ -161,19 +193,27 @@ public:
       case FileDialogMode::Open:
       case FileDialogMode::OpenMultiple: extensions = pickerExtensions(options.filters, options.filterIndex); break;
       case FileDialogMode::Save:
-        if (options.defaultName.empty()) return false;
+        if (!safeSaveName(options.defaultName)) return false;
         break;
       case FileDialogMode::SelectFolder: break;
     }
-    auto answer = [onFinish = std::move(finish), mode = options.mode, name = options.defaultName,
+    const bool saving = options.mode == FileDialogMode::Save;
+    auto answer = [onFinish = std::move(finish), mode = options.mode, name = saving ? options.defaultName : std::string(),
+                   exists = saving && options.confirmOverwrite ? hooks_.exists : nullptr,
                    filterIndex = options.filterIndex](bool accepted, std::vector<std::string> paths) {
       FileDialogResult result;
       result.filterIndex = filterIndex;
       result.accepted = accepted && !paths.empty();
       if (result.accepted) {
-        if (mode == FileDialogMode::Save) result.paths.push_back(joinPath(paths.front(), name, PathStyle::Posix));
-        else if (mode == FileDialogMode::SelectFolder) result.paths.push_back(std::move(paths.front()));
-        else result.paths = std::move(paths);
+        if (mode == FileDialogMode::Save) {
+          const std::string unused = freeSaveName(paths.front(), name, exists);
+          if (unused.empty()) result.accepted = false;
+          else result.paths.push_back(joinPath(paths.front(), unused, PathStyle::Posix));
+        } else if (mode == FileDialogMode::SelectFolder) {
+          result.paths.push_back(std::move(paths.front()));
+        } else {
+          result.paths = std::move(paths);
+        }
       }
       onFinish(std::move(result));
     };
@@ -219,6 +259,8 @@ std::unique_ptr<PickerImpl> makeSystemPicker() {
     const native::PickerRequest request{mode, std::move(extensions), mode == FileDialogMode::OpenMultiple};
     return native::showDocumentPicker(view, request, std::move(done));
   };
+  // Runs in the answer, on the main thread, after the picked folder's scoped access has started.
+  hooks.exists = [](const std::string& path) { return SDL_GetPathInfo(path.c_str(), nullptr); };
   return makeDocumentPicker(std::move(hooks));
 }
 #else

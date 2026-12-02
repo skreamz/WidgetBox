@@ -25,6 +25,7 @@
 //
 // Threads: the Java callbacks run on the UI thread; attach, detach, refresh and sync on the host
 // thread. Block::mutex orders them: nothing is posted once detach marked the Block dead.
+#include <android/log.h>
 #include <jni.h>
 
 #include <chrono>
@@ -313,7 +314,10 @@ private:
     if (!block_->parkRequested) return;
     block_->parked = true;
     block_->parkChanged.notify_all();
-    block_->parkChanged.wait_for(lock, kParkMax, [&] { return !block_->parkRequested; });
+    if (!block_->parkChanged.wait_for(lock, kParkMax, [&] { return !block_->parkRequested; }))
+      __android_log_print(ANDROID_LOG_ERROR, "WidgetBox",
+                          "wb::native: no new activity within %d s of a re-creation; the host thread runs on",
+                          static_cast<int>(kParkMax.count()));
     block_->parked = false;
     block_->parkRequested = false;
   }

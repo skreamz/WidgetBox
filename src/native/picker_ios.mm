@@ -102,7 +102,11 @@ namespace wb::native {
 bool showDocumentPicker(void* uiView, const PickerRequest& r,
                         std::function<void(bool accepted, std::vector<std::string> paths)> done) {
   detail::PickerState& s = detail::state();
-  if (!uiView || ![NSThread isMainThread] || s.picker) return false;
+  if (!uiView || ![NSThread isMainThread]) return false;
+  // A picker no longer presented was dismissed without a delegate call (by something other than
+  // its own buttons): answer it as a cancel, then present the new one.
+  if (s.picker && s.picker.presentingViewController == nil) detail::answerPicker(s.delegate, false, nil);
+  if (s.picker) return false;
   UIView* view = (__bridge UIView*)uiView;
   UIViewController* top = view.window.rootViewController;
   while (top.presentedViewController) top = top.presentedViewController;

@@ -24,6 +24,9 @@ target_include_directories(widgetbox_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 if(WIN32)
   # RegGetValueW and SystemParametersInfoW.
   target_link_libraries(widgetbox_native PRIVATE advapi32 user32)
+elseif(ANDROID)
+  # __android_log_print (the re-creation park's timeout).
+  target_link_libraries(widgetbox_native PRIVATE log)
 elseif(APPLE)
   # Haptics (Platform::Platform adds the source on Apple platforms).
   target_sources(widgetbox_native PRIVATE haptics_apple.mm)

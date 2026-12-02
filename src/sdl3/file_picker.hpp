@@ -42,7 +42,7 @@ public:
     // Thread-safe. Context::post while attached; false (the job dropped) after detach().
     bool post(std::function<void()> job);
     // UI thread, before the Context is destroyed. A post() running on another thread finishes
-    // first.
+    // first, so never call it inside an SDL event watch (see post() in file_picker.cpp).
     void detach();
 
 private:
@@ -100,14 +100,21 @@ struct DocumentPickerHooks {
   // files of `extensions`, empty = any) and calls `done` once with the answer, from any thread.
   // False: it cannot present (declined, `done` is never called). Null: every request is declined.
   std::function<bool(FileDialogMode mode, std::vector<std::string> extensions, Done done)> show;
+  // Save with confirmOverwrite: whether a file or folder is at `path` (iOS: SDL_GetPathInfo).
+  // Called from `done`'s thread. Null: nothing exists, so defaultName is used as is.
+  std::function<bool(const std::string& path)> exists;
 };
 
 // The system picker through a document picker (iOS). Open and OpenMultiple pass pickerExtensions
 // of the selected filter and answer the picked paths. SelectFolder answers the picked folder;
-// Save answers joinPath(folder, defaultName) (Posix rules) and is declined when defaultName is
-// empty (the WidgetBox dialog has no default name either: its name field starts with
-// defaultName). Every answer keeps the request's filterIndex; one not accepted, or with no
-// paths, is a cancel: accepted = false, no paths.
+// Save answers joinPath(folder, name) (Posix rules). The folder picker has no name field, so
+// Save is declined (before `show`) when defaultName is not a plain name: empty or blank, "." or
+// "..", or containing '/' or '\\'. With confirmOverwrite (the default) `name` is the first of
+// defaultName, "<stem> (1)<ext>", "<stem> (2)<ext>", ... that `exists` says is free (the
+// extension starts at the last '.', unless that is the first character; none free up to 9999 is
+// a cancel); without it, defaultName, which replaces an existing file. Every answer keeps the
+// request's filterIndex; one not accepted, or with no paths, is a cancel: accepted = false, no
+// paths.
 std::unique_ptr<PickerImpl> makeDocumentPicker(DocumentPickerHooks hooks);
 
 }  // namespace detail
