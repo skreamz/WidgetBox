@@ -100,6 +100,8 @@ std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& h
     if (a == AccessAction::ScrollBackward && !has.has(AccessAction::ScrollBackward) &&
         has.has(AccessAction::Decrement))
         return AccessAction::Decrement;
+    if (a == AccessAction::Activate && !has.has(AccessAction::Activate) && has.has(AccessAction::Focus))
+        return AccessAction::Focus;
     return a;
 }
 

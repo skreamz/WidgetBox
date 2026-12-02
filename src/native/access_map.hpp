@@ -63,7 +63,9 @@ std::uint32_t androidActions(const AccessActions& a);
 // resolves them against the node's own actions.
 std::optional<AccessAction> fromAndroidAction(int action);
 // The same for a node with actions `has`: SCROLL_FORWARD gives Increment when the node has
-// Increment and not ScrollForward (SCROLL_BACKWARD likewise gives Decrement).
+// Increment and not ScrollForward (SCROLL_BACKWARD likewise gives Decrement), and CLICK (TalkBack's
+// double tap) gives Focus when the node has Focus and not Activate (a text field, as
+// iosActivateAction: focusing it lets the keyboard edit it).
 std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& has);
 
 // ---- iOS ----

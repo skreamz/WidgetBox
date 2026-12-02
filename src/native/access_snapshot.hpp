@@ -157,7 +157,10 @@ int androidFocus(const AccessSnapshot& snap);
 
 // The Android AccessOut: at each flush it rebuilds the snapshot of every window with a root (when
 // the flush has an event other than an Announcement), publishes them, drops those of windows that
-// lost their root, then queues the events with their virtual ids and calls the notify hook.
+// lost their root, then queues the events with their virtual ids and calls the notify hook (when
+// it queued any). A live node's Announcement (node != {}) is not queued: the node carries its
+// liveRegion, which TalkBack speaks itself on the node's content change, so queuing it too would
+// speak it twice. Context::announce's Announcements (node {}) are queued.
 //
 // Task 9 (android.cpp) fills the seam: it sets the notify hook (host thread) to hand
 // takeEvents() to Java (WidgetBoxNative.a11yEvents), and its JNI natives read snapshot(window)

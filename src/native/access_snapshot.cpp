@@ -242,12 +242,19 @@ void AndroidAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::
                 return *v == rootOf(entry.first) ? kAndroidHostViewId : *v;
         return kAndroidHostViewId;
     };
+    bool queued = false;
     {
         std::lock_guard lock(mutex_);
-        for (const AccessEvent& e : events)
+        for (const AccessEvent& e : events) {
+            // A live node's announcement: TalkBack speaks the node's live region itself (its
+            // liveRegion and the content change), so it is dropped, never spoken twice.
+            // Context::announce's (node {}) are kept.
+            if (e.kind == AccessEvent::Kind::Announcement && e.node != AccessNodeId{}) continue;
             events_.push_back({e.kind, e.window, virtualId(e.window, e.node), std::string(e.text), e.live});
+            queued = true;
+        }
     }
-    notify_();
+    if (queued) notify_();
 }
 
 void AndroidAccessOut::detach(WindowId window) {

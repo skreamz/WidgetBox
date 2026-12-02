@@ -48,6 +48,7 @@ struct Probe : Canvas {
     std::string value;
     std::optional<AccessRange> range;
     int selStart = -1, selEnd = -1;
+    AccessLive live = AccessLive::Off;
     Size sz{40, 10};
     Probe(AccessRole r, std::string n, Size s) : accessRole(r), accessName(std::move(n)), sz(s) {}
     Size measure(Size) override { return sz; }
@@ -64,6 +65,7 @@ protected:
         out.range = range;
         out.selectionStart = selStart;
         out.selectionEnd = selEnd;
+        out.live = live;
     }
 };
 
@@ -310,6 +312,44 @@ TEST_CASE("the Android out queues events with virtual ids and notifies") {
     CHECK(r.out->snapshot(r.win.id()) == nullptr);
 }
 
+// FR-I6: a live node is spoken by TalkBack through its liveRegion; its core Announcement would
+// speak it a second time, so the Android out drops it. Context::announce's still go through.
+TEST_CASE("the Android out drops a live node's announcement and keeps Context::announce") {
+    Rig r;
+    auto& status = at(r.canvas.add<Probe>(AccessRole::Status, "Status", Size{80, 10}), 0, 0);
+    status.live = AccessLive::Polite;
+    status.set("Idle");
+    int notified = 0;
+    r.out->setNotify([&] { ++notified; });
+    r.activate();
+    r.frame();
+    (void)r.out->takeEvents();
+    const int before = notified;
+
+    status.set("Saving");
+    r.frame();
+    const auto events = r.out->takeEvents();
+    bool changed = false;
+    for (const auto& e : events) {
+        CHECK(e.kind != AccessEvent::Kind::Announcement);
+        changed = changed || e.kind == AccessEvent::Kind::NodeChanged || e.kind == AccessEvent::Kind::ValueChanged;
+    }
+    CHECK(changed);  // the content change TalkBack speaks the live region on
+    CHECK(notified == before + 1);
+    // The node keeps its liveRegion.
+    CHECK(nd::unpackAndroidNode(*nd::androidNode(*r.snap(), nodeOf(*r.snap(), idOf(status)).id)).live ==
+          AccessLive::Polite);
+
+    // An app announcement has no node: it is queued and spoken.
+    r.ctx.announce("Saved");
+    r.frame();
+    const auto announced = r.out->takeEvents();
+    REQUIRE(announced.size() == 1);
+    CHECK(announced[0].kind == AccessEvent::Kind::Announcement);
+    CHECK(announced[0].text == "Saved");
+    CHECK(notified == before + 2);
+}
+
 TEST_CASE("the Platform applies the reader state and actions at poll") {
     Context ctx;
     Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
@@ -508,6 +548,29 @@ TEST_CASE("an Android action resolves against the node's own actions") {
     REQUIRE(r);
     CHECK(r->args.selectionStart == -1);
     CHECK(r->args.selectionEnd == -1);
+}
+
+TEST_CASE("an Android click on a focus-only node focuses it") {
+    namespace aa = nd::android_action;
+    nd::AccessSnapshot s;
+    auto& root = s.nodes.emplace_back();
+    root.id = 1;
+    root.children = {2};
+    auto& field = s.nodes.emplace_back();
+    field.id = 2;
+    field.parent = 1;
+    field.node = {102, 0};
+    field.info.role = AccessRole::TextField;
+    field.info.actions.add(AccessAction::Focus);
+    field.info.actions.add(AccessAction::SetText);
+    for (std::size_t i = 0; i < s.nodes.size(); ++i) s.index.emplace_back(s.nodes[i].id, static_cast<std::uint32_t>(i));
+    const auto r = nd::androidActionRequest(s, 2, static_cast<int>(aa::kClick), -1, -1, {});
+    REQUIRE(r);
+    CHECK(r->node == AccessNodeId{102, 0});
+    CHECK(r->action == AccessAction::Focus);
+    // A node with neither refuses the click.
+    s.nodes[1].info.actions = {};
+    CHECK_FALSE(nd::androidActionRequest(s, 2, static_cast<int>(aa::kClick), -1, -1, {}));
 }
 
 TEST_CASE("the Android out takes its notify hook at construction") {

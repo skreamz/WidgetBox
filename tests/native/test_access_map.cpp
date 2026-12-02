@@ -108,6 +108,14 @@ TEST_CASE("android actions round-trip") {
     CHECK(nd::fromAndroidAction(static_cast<int>(aa::kScrollForward)) == A::ScrollForward);
     CHECK(nd::fromAndroidAction(static_cast<int>(aa::kScrollBackward)) == A::ScrollBackward);
     CHECK(nd::fromAndroidAction(static_cast<int>(aa::kClick)) == A::Activate);
+    // A click on a node that can only be focused (a text field) focuses it, as iOS's activate
+    // does; with Activate it activates; with neither it stays Activate (refused by the request).
+    AccessActions field = only(A::Focus);
+    field.add(A::SetText);
+    CHECK(nd::fromAndroidAction(static_cast<int>(aa::kClick), field) == A::Focus);
+    field.add(A::Activate);
+    CHECK(nd::fromAndroidAction(static_cast<int>(aa::kClick), field) == A::Activate);
+    CHECK(nd::fromAndroidAction(static_cast<int>(aa::kClick), only(A::SetText)) == A::Activate);
     // A node with both scrolls and steps scrolls.
     AccessActions both = only(A::Increment);
     both.add(A::ScrollForward);
