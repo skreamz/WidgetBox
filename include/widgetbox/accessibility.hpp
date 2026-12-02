@@ -6,11 +6,18 @@
 // the name, description and role with Widget::setAccessibleName, setAccessibleDescription and
 // setAccessibleRole, and hide a subtree with setAccessibilityHidden.
 
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
+#include "widgetbox/backend.hpp"
+#include "widgetbox/geometry.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -97,5 +104,137 @@ struct AccessOverrides {
     std::optional<AccessRole> role;
 };
 }  // namespace detail
+
+// One node of the accessibility tree: a widget, or one of a widget's accessibility parts.
+struct AccessNode {
+    AccessNodeId id, parent;      // the root's parent is {}
+    WindowId window{};
+    AccessInfo info;
+    Rect rect;                    // window units, after transforms (mapRectToWindow)
+    std::vector<AccessNodeId> children;  // reading order
+};
+
+// What changed since the last flush, handed to AccessibilityBridge::accessibilityEvents.
+// - TreeChanged: the children of `node` changed (a window's root itself when it is new, and
+//   node {} when the window's root went: the window closed or its root was hidden).
+// - NodeChanged: the node's description or rect changed. ValueChanged: only its value or range
+//   changed (at most once every 0.5 s of Context::time() per node; see Context).
+// - FocusChanged: the window's focused node is now `node` ({}: none).
+// - Announcement: `text` is to be spoken with `live` (Context::announce, or a live node).
+// - ScreenChanged: the window's modal state changed (a modal opened or closed); node is the root.
+struct AccessEvent {
+    enum class Kind : std::uint8_t {
+        TreeChanged, NodeChanged, ValueChanged, FocusChanged, Announcement, ScreenChanged
+    };
+    Kind kind;
+    WindowId window{};
+    AccessNodeId node{};          // the subtree root for TreeChanged
+    std::string_view text;        // Announcement only; valid during the call
+    AccessLive live = AccessLive::Off;
+};
+
+namespace detail {
+class AccessTreeBuilder;
+}
+
+// The accessibility tree (Context::accessibilityTree): one root per shown window (role Window,
+// named by the window title), built from the widgets' descriptions while a bridge is installed
+// and a screen reader is active. Host thread only. Node pointers stay valid until the next flush
+// (the end of the next Context::update), or until the tree is freed.
+// The rules the tree follows:
+// - A widget is left out, with its subtree, when it is hidden or not drawn, awaits removal, is
+//   accessibilityHidden(), or lies outside its window's modal region while a modal is up.
+// - A widget whose description is Generic, with no name, no actions and no parts, is not a node:
+//   its children join its parent (one with no children, a Spacer, leaves nothing).
+// - The overlay's children (popups, menus, toasts, dialogs) follow the root's, in z-order.
+// - A widget's accessibility parts are its first children (part i + 1 for part i); with
+//   accessibilityHidesChildren() its child widgets are skipped.
+class AccessTree {
+public:
+    explicit AccessTree(Context& ctx);
+    ~AccessTree();
+    AccessTree(const AccessTree&) = delete;
+    AccessTree& operator=(const AccessTree&) = delete;
+
+    std::span<const WindowId> windows() const;               // OS and world-screen windows
+    const AccessNode* root(WindowId w) const;
+    // A part that is not in the tree yet (an off-screen virtual row) is described on demand
+    // and kept until the next flush.
+    const AccessNode* node(AccessNodeId id);
+    std::optional<AccessNodeId> hitTest(WindowId w, Vec2 windowPoint) const;  // innermost
+    std::optional<AccessNodeId> focus() const;
+    std::string dump(WindowId w) const;  // one line per node: indent, role, "name", value, states
+
+private:
+    friend class detail::AccessTreeBuilder;
+    friend class Context;
+    struct Slot {
+        AccessNode node;
+        Widget* widget = nullptr;  // the widget (a part's: its owner); null once destroyed
+        double valueSentAt = -1e300;  // Context::time() of the last ValueChanged
+        bool valuePending = false;    // a value change waits for the throttle
+    };
+    struct IndexEntry {
+        AccessNodeId id;
+        std::uint32_t slot;
+    };
+    // One window's nodes in preorder (slots[0] is the root), and the previous build's, which
+    // the next build is compared with. Both keep their capacity.
+    struct WindowTree {
+        WindowId id{};
+        std::vector<Slot> slots, prevSlots;
+        std::size_t count = 0, prevCount = 0;
+        std::vector<IndexEntry> index, prevIndex;  // sorted by id
+        const Widget* modal = nullptr;     // compared, never dereferenced
+        const Widget* focusWidget = nullptr;  // compared, never dereferenced
+        std::optional<AccessNodeId> focus;
+        std::size_t pendingValues = 0;
+        bool built = false;      // described at least once
+        bool announced = false;  // the bridge was told of its root (TreeChanged)
+        bool seen = false;       // scratch: still in Context::windows()
+    };
+    // The entry for id in a sorted index, or null.
+    static const IndexEntry* findIn(const std::vector<IndexEntry>& index, AccessNodeId id);
+    const WindowTree* treeOf(WindowId w) const;
+    // The node's slot in its window, or null.
+    const Slot* find(AccessNodeId id) const;
+    Slot* find(AccessNodeId id);
+    // find, then the nodes described on demand.
+    const AccessNode* lookup(AccessNodeId id) const;
+
+    Context* ctx_;
+    std::vector<WindowTree> trees_;
+    std::vector<WindowId> windowIds_;  // the windows with a root, in Context::windows() order
+    std::vector<std::unique_ptr<AccessNode>> onDemand_;  // the first onDemandCount_ are live
+    std::size_t onDemandCount_ = 0;
+    std::optional<AccessNodeId> focus_;
+    std::uint64_t generation_ = 0;  // the Context's redraw generation at the last flush
+    // The flush's events and the texts their views point at (announcements first queued by
+    // Context::announce, then the live nodes'); the first textCount_ texts are live.
+    std::vector<AccessEvent> events_;
+    std::vector<std::uint32_t> eventTexts_;  // per event: its text's index, or kNoText
+    std::vector<std::string> texts_;
+    std::size_t textCount_ = 0;
+    struct Announced {
+        std::uint32_t text;
+        AccessLive live;
+    };
+    std::vector<Announced> announced_;
+    // Context::announce calls made during the bridge call, queued for the next flush (texts_
+    // must not move while the call reads its views).
+    std::vector<std::pair<std::string, AccessLive>> lateAnnounced_;
+    TimerId valueTimer_{};  // a one-shot wake while a throttled value waits
+    double valueTimerDue_ = 0;
+    static constexpr std::uint32_t kNoText = 0xffffffffu;
+};
+
+// The platform side of accessibility (the native module's Android and iOS bridges, a test's
+// recorder). Set with Context::setAccessibilityBridge.
+class AccessibilityBridge {
+public:
+    virtual ~AccessibilityBridge() = default;
+    // Host thread, at the end of update(), inside a DispatchGuard. Must not change widgets.
+    virtual void accessibilityEvents(AccessTree& tree, std::span<const AccessEvent> events) = 0;
+};
 
 }  // namespace wb

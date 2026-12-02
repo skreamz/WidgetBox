@@ -1,0 +1,621 @@
+// The accessibility tree (accessibility.hpp): the lazy per-window build, the comparison that
+// produces the bridge's events, the value throttle, action routing and the Context's
+// accessibility API.
+
+#include "access_tree_builder.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <utility>
+
+#include "animation_detail.hpp"
+
+namespace wb {
+
+namespace {
+
+// A node's ValueChanged is sent at most once per this many seconds of Context::time().
+constexpr double kValueThrottle = 0.5;
+// Slack for the throttle's comparison: the timer's due time is time() + (due - time()).
+constexpr double kValueSlack = 1e-9;
+
+AccessEvent event(AccessEvent::Kind kind, WindowId window, AccessNodeId node,
+                  AccessLive live = AccessLive::Off) {
+    return AccessEvent{kind, window, node, std::string_view{}, live};
+}
+
+// Everything but value and range is equal.
+bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
+    return a.role == b.role && a.name == b.name && a.description == b.description &&
+           a.states == b.states && a.actions == b.actions && a.live == b.live &&
+           a.selectionStart == b.selectionStart && a.selectionEnd == b.selectionEnd &&
+           a.rowCount == b.rowCount && a.columnCount == b.columnCount && a.rowIndex == b.rowIndex &&
+           a.columnIndex == b.columnIndex && a.level == b.level;
+}
+
+void appendStates(std::string& out, const AccessStates& s) {
+    const std::pair<bool, const char*> flags[] = {
+        {s.disabled, "disabled"},     {s.focusable, "focusable"},   {s.focused, "focused"},
+        {s.checkable, "checkable"},   {s.checked, "checked"},       {s.mixed, "mixed"},
+        {s.selectable, "selectable"}, {s.selected, "selected"},     {s.expandable, "expandable"},
+        {s.expanded, "expanded"},     {s.readOnly, "readOnly"},     {s.modal, "modal"},
+        {s.password, "password"},     {s.multiline, "multiline"}};
+    bool first = true;
+    for (const auto& [on, name] : flags) {
+        if (!on) continue;
+        out += first ? " [" : " ";
+        out += name;
+        first = false;
+    }
+    if (!first) out += ']';
+}
+
+}  // namespace
+
+// ---- AccessTree ----
+
+const AccessTree::IndexEntry* AccessTree::findIn(const std::vector<IndexEntry>& index, AccessNodeId id) {
+    auto it = std::lower_bound(index.begin(), index.end(), id,
+                               [](const IndexEntry& e, AccessNodeId v) { return e.id < v; });
+    return it != index.end() && it->id == id ? &*it : nullptr;
+}
+
+AccessTree::AccessTree(Context& ctx) : ctx_(&ctx) {}
+
+AccessTree::~AccessTree() {
+    if (valueTimer_ != TimerId::Invalid) ctx_->cancelTimer(valueTimer_);
+}
+
+std::span<const WindowId> AccessTree::windows() const { return windowIds_; }
+
+const AccessTree::WindowTree* AccessTree::treeOf(WindowId w) const {
+    for (const WindowTree& wt : trees_)
+        if (wt.id == w) return &wt;
+    return nullptr;
+}
+
+const AccessNode* AccessTree::root(WindowId w) const {
+    const WindowTree* wt = treeOf(w);
+    return wt && wt->count > 0 ? &wt->slots[0].node : nullptr;
+}
+
+const AccessTree::Slot* AccessTree::find(AccessNodeId id) const {
+    for (const WindowTree& wt : trees_)
+        if (const IndexEntry* e = findIn(wt.index, id)) return &wt.slots[e->slot];
+    return nullptr;
+}
+
+AccessTree::Slot* AccessTree::find(AccessNodeId id) {
+    return const_cast<Slot*>(static_cast<const AccessTree*>(this)->find(id));
+}
+
+const AccessNode* AccessTree::lookup(AccessNodeId id) const {
+    if (const Slot* s = find(id)) return &s->node;
+    for (std::size_t i = 0; i < onDemandCount_; ++i)
+        if (onDemand_[i]->id == id) return onDemand_[i].get();
+    return nullptr;
+}
+
+const AccessNode* AccessTree::node(AccessNodeId id) {
+    if (const AccessNode* n = lookup(id)) return n;
+    return id.part > 0 ? detail::AccessTreeBuilder::describePart(*this, id) : nullptr;
+}
+
+std::optional<AccessNodeId> AccessTree::hitTest(WindowId w, Vec2 windowPoint) const {
+    const WindowTree* wt = treeOf(w);
+    if (!wt || wt->count == 0 || !wt->slots[0].node.rect.contains(windowPoint)) return std::nullopt;
+    // Preorder: a descendant follows its ancestors and a later sibling (drawn above) follows an
+    // earlier one's subtree, so the last node that holds the point is the innermost on top.
+    for (std::size_t i = wt->count; i-- > 0;)
+        if (wt->slots[i].node.rect.contains(windowPoint)) return wt->slots[i].node.id;
+    return std::nullopt;
+}
+
+std::optional<AccessNodeId> AccessTree::focus() const { return focus_; }
+
+std::string AccessTree::dump(WindowId w) const {
+    std::string out;
+    const WindowTree* wt = treeOf(w);
+    if (!wt || wt->count == 0) return out;
+    struct Printer {
+        const WindowTree& tree;
+        std::string& text;
+        void print(std::size_t slot, std::size_t depth) const {
+            const AccessNode& n = tree.slots[slot].node;
+            text.append(depth * 2, ' ');
+            text += accessRoleName(n.info.role);
+            text += " \"";
+            text += n.info.name;
+            text += '"';
+            if (!n.info.value.empty()) {
+                text += " value=\"";
+                text += n.info.value;
+                text += '"';
+            }
+            appendStates(text, n.info.states);
+            text += '\n';
+            for (const AccessNodeId& c : n.children)
+                if (const IndexEntry* e = findIn(tree.index, c)) print(e->slot, depth + 1);
+        }
+    };
+    Printer{*wt, out}.print(0, 0);
+    return out;
+}
+
+namespace detail {
+
+// ---- The builder ----
+
+void AccessTreeBuilder::resetInfo(AccessInfo& out) {
+    // Field by field, so the strings keep their capacity (as describeAccessibilityInto does).
+    out.role = AccessRole::Generic;
+    out.name.clear();
+    out.description.clear();
+    out.value.clear();
+    out.range.reset();
+    out.states = AccessStates{};
+    out.actions = AccessActions{};
+    out.live = AccessLive::Off;
+    out.selectionStart = out.selectionEnd = -1;
+    out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
+}
+
+std::uint32_t AccessTreeBuilder::newSlot(WindowTree& wt) {
+    if (wt.count == wt.slots.size()) wt.slots.emplace_back();
+    return static_cast<std::uint32_t>(wt.count++);
+}
+
+void AccessTreeBuilder::addChildren(Walk& k, Widget& w, std::uint32_t parent, bool inRegion) {
+    for (const auto& c : w.children()) addWidget(k, *c, parent, inRegion);
+}
+
+void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool inRegion) {
+    // Hidden, not drawn, awaiting removal (its ancestors were checked on the way down).
+    if (!x.visible_ || x.dying_ || x.accessHidden_ || x.pendingRemoval_) return;
+    if (const WidgetVisual* v = x.visual_.get(); v && (v->exitRemoves || !x.drawn())) return;
+    if (!inRegion) {
+        if (k.win.inModalRegion(x)) {
+            inRegion = true;  // so is its whole subtree
+        } else {
+            // Outside the modal region: left out, except that an ancestor of the modal lets the
+            // walk through to it.
+            for (const Widget* m = k.modal; m; m = m->parent_)
+                if (m == &x) {
+                    addChildren(k, x, parent, false);
+                    break;
+                }
+            return;
+        }
+    }
+    WindowTree& wt = k.wt;
+    const std::uint32_t me = newSlot(wt);
+    x.describeAccessibilityInto(wt.slots[me].node.info);
+    const int parts = std::max(0, x.accessibilityPartCount());
+    const bool hidesChildren = x.accessibilityHidesChildren();
+    {
+        const AccessInfo& info = wt.slots[me].node.info;
+        if (info.role == AccessRole::Generic && info.name.empty() && info.actions.bits == 0 && parts == 0) {
+            // A collapsed container: its children join the parent (none: nothing, a Spacer).
+            --wt.count;
+            if (!hidesChildren) addChildren(k, x, parent, inRegion);
+            return;
+        }
+    }
+    const AccessNodeId id{x.serial(), 0};
+    {
+        Slot& s = wt.slots[me];
+        s.node.id = id;
+        s.node.parent = wt.slots[parent].node.id;
+        s.node.window = k.win.id();
+        s.node.rect = x.mapRectToWindow(x.bounds());
+        s.node.children.clear();
+        s.widget = &x;
+    }
+    wt.slots[parent].node.children.push_back(id);
+    for (int i = 0; i < parts; ++i) {
+        const std::uint32_t p = newSlot(wt);
+        Slot& s = wt.slots[p];
+        resetInfo(s.node.info);
+        x.describeAccessibilityPart(i, s.node.info);
+        s.node.id = {x.serial(), static_cast<std::uint32_t>(i + 1)};
+        s.node.parent = id;
+        s.node.window = k.win.id();
+        s.node.rect = x.mapRectToWindow(x.accessibilityPartRect(i));
+        s.node.children.clear();
+        s.widget = &x;
+        const AccessNodeId partId = s.node.id;
+        wt.slots[me].node.children.push_back(partId);
+    }
+    if (!hidesChildren) addChildren(k, x, me, inRegion);
+}
+
+void AccessTreeBuilder::build(WindowTree& wt, Window& win) {
+    std::swap(wt.slots, wt.prevSlots);
+    std::swap(wt.index, wt.prevIndex);
+    wt.prevCount = wt.count;
+    wt.count = 0;
+    wt.built = true;
+    Widget& rootWidget = win.root();
+    if (rootWidget.visible_) {
+        Walk k{wt, win, win.modal()};
+        const std::uint32_t r = newSlot(wt);
+        {
+            Slot& s = wt.slots[r];
+            rootWidget.describeAccessibilityInto(s.node.info);
+            s.node.info.role = AccessRole::Window;
+            s.node.info.name.assign(win.title());
+            s.node.id = {rootWidget.serial(), 0};
+            s.node.parent = {};
+            s.node.window = win.id();
+            const Size l = win.layoutSize();
+            s.node.rect = {0, 0, l.w, l.h};
+            s.node.children.clear();
+            s.widget = &rootWidget;
+        }
+        const bool open = k.modal == nullptr;
+        addChildren(k, rootWidget, r, open);
+        Widget& ov = win.overlay();
+        if (ov.visible_) addChildren(k, ov, r, open);
+    }
+    wt.index.clear();
+    for (std::size_t i = 0; i < wt.count; ++i)
+        wt.index.push_back({wt.slots[i].node.id, static_cast<std::uint32_t>(i)});
+    std::sort(wt.index.begin(), wt.index.end(),
+              [](const IndexEntry& a, const IndexEntry& b) { return a.id < b.id; });
+}
+
+void AccessTreeBuilder::pushEvent(AccessTree& t, AccessEvent e, std::uint32_t text) {
+    t.events_.push_back(e);
+    t.eventTexts_.push_back(text);
+}
+
+std::uint32_t AccessTreeBuilder::liveText(AccessTree& t, const AccessInfo& info) {
+    if (t.textCount_ == t.texts_.size()) t.texts_.emplace_back();
+    std::string& s = t.texts_[t.textCount_];
+    s.assign(info.name);
+    if (!info.name.empty() && !info.value.empty()) s += ". ";
+    s += info.value;
+    return static_cast<std::uint32_t>(t.textCount_++);
+}
+
+void AccessTreeBuilder::diff(Context& c, AccessTree& t, WindowTree& wt) {
+    using Kind = AccessEvent::Kind;
+    const double now = c.time();
+    // Events only for a window whose root the bridge already knows.
+    const bool known = wt.announced;
+    for (std::size_t i = 0; i < wt.count; ++i) {
+        Slot& s = wt.slots[i];
+        const IndexEntry* e = AccessTree::findIn(wt.prevIndex, s.node.id);
+        if (!e) {
+            s.valueSentAt = -1e300;
+            s.valuePending = false;
+            if (known && s.node.info.live != AccessLive::Off)
+                pushEvent(t, event(Kind::Announcement, wt.id, s.node.id, s.node.info.live),
+                          liveText(t, s.node.info));
+            continue;
+        }
+        const Slot& p = wt.prevSlots[e->slot];
+        s.valueSentAt = p.valueSentAt;
+        s.valuePending = p.valuePending;
+        if (!known) continue;
+        const AccessInfo& a = s.node.info;
+        const AccessInfo& b = p.node.info;
+        const bool rectSame = s.node.rect == p.node.rect;
+        if (!rectSame || !(a == b)) {
+            if (rectSame && sameButValue(a, b)) {
+                if (now + kValueSlack >= s.valueSentAt + kValueThrottle) {
+                    pushEvent(t, event(Kind::ValueChanged, wt.id, s.node.id));
+                    s.valueSentAt = now;
+                    s.valuePending = false;
+                } else {
+                    s.valuePending = true;
+                }
+            } else {
+                // The whole node is read again, its value with it.
+                pushEvent(t, event(Kind::NodeChanged, wt.id, s.node.id));
+                s.valuePending = false;
+            }
+            if (a.live != AccessLive::Off && (a.name != b.name || a.value != b.value))
+                pushEvent(t, event(Kind::Announcement, wt.id, s.node.id, a.live), liveText(t, a));
+        }
+        if (s.node.children != p.node.children) pushEvent(t, event(Kind::TreeChanged, wt.id, s.node.id));
+    }
+    if (known && wt.count == 0) {
+        pushEvent(t, event(Kind::TreeChanged, wt.id, AccessNodeId{}));
+        wt.announced = false;
+    }
+}
+
+void AccessTreeBuilder::deliverValues(Context& c, AccessTree& t, WindowTree& wt) {
+    const double now = c.time();
+    std::size_t pending = 0;
+    for (std::size_t i = 0; i < wt.count; ++i) {
+        Slot& s = wt.slots[i];
+        if (!s.valuePending) continue;
+        if (now + kValueSlack >= s.valueSentAt + kValueThrottle) {
+            if (wt.announced) pushEvent(t, event(AccessEvent::Kind::ValueChanged, wt.id, s.node.id));
+            s.valueSentAt = now;
+            s.valuePending = false;
+        } else {
+            ++pending;
+        }
+    }
+    wt.pendingValues = pending;
+}
+
+std::optional<AccessNodeId> AccessTreeBuilder::focusOf(const WindowTree& wt, const Window& win) {
+    const Widget* f = win.focusedWidget();
+    if (!f) return std::nullopt;
+    const IndexEntry* e = AccessTree::findIn(wt.index, {f->serial(), 0});
+    if (!e) return std::nullopt;
+    // A widget whose parts hold the focus (a view's current row): the focused part.
+    for (std::size_t j = e->slot + std::size_t{1}; j < wt.count; ++j) {
+        const AccessNode& n = wt.slots[j].node;
+        if (n.id.widget != f->serial() || n.id.part == 0) break;
+        if (n.info.states.focused) return n.id;
+    }
+    return e->id;
+}
+
+void AccessTreeBuilder::populate(Context& c, AccessTree& t) {
+    t.generation_ = c.redrawGeneration_;
+    for (Window* w : c.windows()) {
+        if (w->kind() == WindowKind::Preview) continue;
+        w->accessibilityChanged_ = false;
+        WindowTree& wt = t.trees_.emplace_back();
+        wt.id = w->id();
+        build(wt, *w);
+        diff(c, t, wt);  // not announced yet: sets the slots' throttle state, no events
+        wt.modal = w->modal();
+        wt.focusWidget = w->focusedWidget();
+        wt.focus = focusOf(wt, *w);
+        if (wt.count > 0) t.windowIds_.push_back(wt.id);
+        if (!t.focus_ && wt.focus) t.focus_ = wt.focus;
+    }
+    t.events_.clear();
+    t.eventTexts_.clear();
+    t.textCount_ = 0;
+}
+
+void AccessTreeBuilder::describeOnce(AccessTree& t, Window& w) {
+    WindowTree& wt = t.trees_.emplace_back();
+    wt.id = w.id();
+    build(wt, w);
+}
+
+const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id) {
+    const Slot* owner = t.find({id.widget, 0});
+    if (!owner || !owner->widget || id.part == 0) return nullptr;
+    Widget& w = *owner->widget;
+    // Any index: a virtualised view's parts are its realised rows, and it describes the others
+    // here (Task 6). A part described as nothing (the reset description) does not exist.
+    const int i = static_cast<int>(id.part - 1);
+    if (i < 0) return nullptr;
+    if (t.onDemandCount_ == t.onDemand_.size()) t.onDemand_.push_back(std::make_unique<AccessNode>());
+    AccessNode& n = *t.onDemand_[t.onDemandCount_];
+    resetInfo(n.info);
+    w.describeAccessibilityPart(i, n.info);
+    if (n.info == AccessInfo{}) return nullptr;
+    ++t.onDemandCount_;
+    n.id = id;
+    n.parent = owner->node.id;
+    n.window = owner->node.window;
+    n.rect = w.mapRectToWindow(w.accessibilityPartRect(i));
+    n.children.clear();
+    return &n;
+}
+
+void AccessTreeBuilder::widgetGone(AccessTree& t, const Widget& w) {
+    const AccessNodeId first{w.serial(), 0};
+    for (WindowTree& wt : t.trees_) {
+        auto it = std::lower_bound(wt.index.begin(), wt.index.end(), first,
+                                   [](const IndexEntry& e, AccessNodeId v) { return e.id < v; });
+        for (; it != wt.index.end() && it->id.widget == first.widget; ++it) wt.slots[it->slot].widget = nullptr;
+    }
+}
+
+void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction action, const AccessArgs& args) {
+    AccessTree* t = c.accessTree_.get();
+    if (!t) return;
+    const Slot* owner = t->find({id.widget, 0});
+    if (!owner || !owner->widget) return;
+    Widget& w = *owner->widget;
+    if (w.dying_ || c.removalPending(w)) return;
+    if (id.part == 0) {
+        (void)w.performAccessibilityAction(action, args);
+        return;
+    }
+    const int i = static_cast<int>(id.part - 1);
+    if (i >= 0) (void)w.performAccessibilityPartAction(i, action, args);  // the widget checks i
+}
+
+void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
+    using Kind = AccessEvent::Kind;
+    AccessibilityBridge* bridge = c.accessBridge_;
+    t.onDemandCount_ = 0;
+    t.events_.clear();
+    t.eventTexts_.clear();
+    // Announcements made during the last bridge call.
+    for (auto& [text, live] : t.lateAnnounced_) {
+        if (t.textCount_ == t.texts_.size()) t.texts_.emplace_back();
+        t.texts_[t.textCount_] = std::move(text);
+        t.announced_.push_back({static_cast<std::uint32_t>(t.textCount_++), live});
+    }
+    t.lateAnnounced_.clear();
+    const bool redraw = c.redrawGeneration_ != t.generation_;
+    t.generation_ = c.redrawGeneration_;
+    for (WindowTree& wt : t.trees_) wt.seen = false;
+    t.windowIds_.clear();
+    std::optional<AccessNodeId> moved;
+    bool focusMoved = false;
+    for (Window* w : c.windows()) {
+        if (w->kind() == WindowKind::Preview) continue;
+        WindowTree* found = nullptr;
+        for (WindowTree& x : t.trees_)
+            if (x.id == w->id()) found = &x;
+        if (!found) {
+            found = &t.trees_.emplace_back();
+            found->id = w->id();
+        }
+        WindowTree& wt = *found;
+        wt.seen = true;
+        const bool known = wt.announced;
+        const bool changed = std::exchange(w->accessibilityChanged_, false);
+        const Widget* modalNow = w->modal();
+        const Widget* focusNow = w->focusedWidget();
+        if (!wt.built || redraw || changed || modalNow != wt.modal || focusNow != wt.focusWidget) {
+            build(wt, *w);
+            diff(c, t, wt);
+            deliverValues(c, t, wt);
+        } else if (wt.pendingValues > 0) {
+            deliverValues(c, t, wt);
+        }
+        if (!wt.announced && wt.count > 0) {
+            pushEvent(t, event(Kind::TreeChanged, wt.id, wt.slots[0].node.id));
+            wt.announced = true;
+        }
+        if (modalNow != wt.modal) {
+            wt.modal = modalNow;
+            if (known && wt.announced) pushEvent(t, event(Kind::ScreenChanged, wt.id, wt.slots[0].node.id));
+        }
+        wt.focusWidget = focusNow;
+        const std::optional<AccessNodeId> f = focusOf(wt, *w);
+        if (f != wt.focus) {
+            wt.focus = f;
+            if (known && wt.announced) pushEvent(t, event(Kind::FocusChanged, wt.id, f.value_or(AccessNodeId{})));
+            if (f) {
+                moved = f;
+                focusMoved = true;
+            }
+        }
+        if (wt.count > 0) t.windowIds_.push_back(wt.id);
+    }
+    // Windows that went.
+    for (const WindowTree& wt : t.trees_)
+        if (!wt.seen && wt.announced) pushEvent(t, event(Kind::TreeChanged, wt.id, AccessNodeId{}));
+    std::erase_if(t.trees_, [](const WindowTree& wt) { return !wt.seen; });
+    // The tree's focus: the node focus last moved to while its window keeps it, else the first
+    // window's focused node.
+    if (focusMoved) {
+        t.focus_ = moved;
+    } else if (std::none_of(t.trees_.begin(), t.trees_.end(),
+                            [&](const WindowTree& wt) { return wt.focus && wt.focus == t.focus_; })) {
+        // Its window lost focus (or went): another window's focused node, else none.
+        t.focus_.reset();
+        for (const WindowTree& wt : t.trees_)
+            if (wt.focus) {
+                t.focus_ = wt.focus;
+                break;
+            }
+    }
+    // Context::announce: the focused node's window, else the first.
+    if (!t.announced_.empty()) {
+        WindowId where{};
+        if (t.focus_) {
+            if (const Slot* s = t.find(*t.focus_)) where = s->node.window;
+        } else if (!t.windowIds_.empty()) {
+            where = t.windowIds_.front();
+        }
+        for (const AccessTree::Announced& a : t.announced_)
+            pushEvent(t, event(Kind::Announcement, where, AccessNodeId{}, a.live), a.text);
+        t.announced_.clear();
+    }
+    if (!t.events_.empty() && bridge) {
+        // The views are made now: texts_ no longer grows during this flush.
+        for (std::size_t i = 0; i < t.events_.size(); ++i)
+            if (t.eventTexts_[i] != AccessTree::kNoText) t.events_[i].text = t.texts_[t.eventTexts_[i]];
+        struct Flushing {
+            bool& f;
+            ~Flushing() { f = false; }
+        } flushing{c.accessFlushing_};
+        c.accessFlushing_ = true;
+        bridge->accessibilityEvents(t, t.events_);
+    }
+    t.textCount_ = 0;
+    // The one-shot wake for the earliest held value.
+    double due = std::numeric_limits<double>::infinity();
+    for (const WindowTree& wt : t.trees_) {
+        if (wt.pendingValues == 0) continue;
+        for (std::size_t i = 0; i < wt.count; ++i)
+            if (wt.slots[i].valuePending) due = std::min(due, wt.slots[i].valueSentAt + kValueThrottle);
+    }
+    if (due != std::numeric_limits<double>::infinity()) {
+        if (t.valueTimer_ == TimerId::Invalid || t.valueTimerDue_ != due) {
+            if (t.valueTimer_ != TimerId::Invalid) c.cancelTimer(t.valueTimer_);
+            AccessTree* tree = &t;
+            // It only has to wake the host: the flush of the update it fires in sends the value.
+            t.valueTimer_ = c.addTimer(std::max(0.0, due - c.time()), [tree] { tree->valueTimer_ = TimerId::Invalid; });
+            t.valueTimerDue_ = due;
+        }
+    } else if (t.valueTimer_ != TimerId::Invalid) {
+        c.cancelTimer(std::exchange(t.valueTimer_, TimerId::Invalid));
+    }
+}
+
+}  // namespace detail
+
+// ---- Context ----
+
+void Context::setAccessibilityBridge(AccessibilityBridge* b) {
+    accessBridge_ = b;
+    syncAccessibilityTree();
+}
+
+void Context::setScreenReaderActive(bool on) {
+    screenReaderActive_ = on;
+    syncAccessibilityTree();
+}
+
+void Context::syncAccessibilityTree() {
+    const bool want = accessBridge_ && screenReaderActive_ && !tearingDown_;
+    if (want && !accessTree_) {
+        accessTree_ = std::make_unique<AccessTree>(*this);
+        // describeAccessibility is user code: removals it requests wait.
+        DispatchGuard guard(*this);
+        detail::AccessTreeBuilder::populate(*this, *accessTree_);
+    } else if (!want && accessTree_ && !accessFlushing_) {
+        accessTree_.reset();
+    }
+}
+
+bool Context::requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args) {
+    if (!accessTree_) return false;
+    const AccessNode* n = accessTree_->lookup(id);
+    if (!n || !n->info.actions.has(action)) return false;
+    post([this, id, action, a = std::move(args)] {
+        detail::AccessTreeBuilder::runAction(*this, id, action, a);
+    });
+    return true;
+}
+
+void Context::announce(std::string text, AccessLive live) {
+    if (!accessTree_) return;
+    AccessTree& t = *accessTree_;
+    if (accessFlushing_) {
+        t.lateAnnounced_.emplace_back(std::move(text), live);
+        return;
+    }
+    if (t.textCount_ == t.texts_.size()) t.texts_.emplace_back();
+    t.texts_[t.textCount_] = std::move(text);
+    t.announced_.push_back({static_cast<std::uint32_t>(t.textCount_++), live});
+}
+
+std::string Context::dumpAccessibilityTree(WindowId w) const {
+    if (accessTree_ && accessTree_->treeOf(w)) return accessTree_->dump(w);
+    for (Window* x : windowPtrs_) {
+        if (x->id() != w || x->kind() == WindowKind::Preview) continue;
+        AccessTree scratch(const_cast<Context&>(*this));
+        detail::AccessTreeBuilder::describeOnce(scratch, *x);
+        return scratch.dump(w);
+    }
+    return {};
+}
+
+}  // namespace wb

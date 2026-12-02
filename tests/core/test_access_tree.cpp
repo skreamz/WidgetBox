@@ -1,0 +1,668 @@
+#include <doctest/doctest.h>
+
+#include <optional>
+#include <string>
+
+#include "recording_access_bridge.hpp"
+#include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using Kind = wb::AccessEvent::Kind;
+
+wb::AccessNodeId idOf(const wb::Widget& w) { return {w.serial(), 0}; }
+
+// A slider-like node: role Slider, name "Volume", the value text it is given.
+struct ValueProbe : wb::Widget {
+    std::string valueText = "0";
+    void set(std::string v) {
+        valueText = std::move(v);
+        invalidatePaint();
+    }
+    wb::Size measure(wb::Size) override { return {40, 10}; }
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::Slider;
+        out.name = "Volume";
+        out.value = valueText;
+    }
+};
+
+// A live status node: its name, and a value it is given.
+struct LiveProbe : wb::Widget {
+    std::string valueText;
+    void set(std::string v) {
+        valueText = std::move(v);
+        invalidatePaint();
+    }
+    wb::Size measure(wb::Size) override { return {40, 10}; }
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::Status;
+        out.name = "Saved";
+        out.value = valueText;
+        out.live = wb::AccessLive::Polite;
+    }
+};
+
+// A view with two realised rows (parts) that describes any row below 100 on demand.
+struct PartsProbe : wb::Widget {
+    mutable int describedFifty = 0;
+    int activatedPart = -1;
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::List;
+        out.name = "Rows";
+    }
+    int accessibilityPartCount() const override { return 2; }
+    void describeAccessibilityPart(int index, wb::AccessInfo& out) const override {
+        if (index < 0 || index >= 100) return;
+        if (index == 50) ++describedFifty;
+        out.role = wb::AccessRole::ListItem;
+        out.name = "Row " + std::to_string(index);
+        out.actions.add(wb::AccessAction::Activate);
+    }
+    wb::Rect accessibilityPartRect(int index) const override {
+        return {bounds().x, bounds().y + 10.f * static_cast<float>(index), bounds().w, 10};
+    }
+    bool performAccessibilityPartAction(int index, wb::AccessAction, const wb::AccessArgs&) override {
+        activatedPart = index;
+        return true;
+    }
+    bool accessibilityHidesChildren() const override { return true; }
+};
+
+struct Fixture {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
+    wb::Canvas& canvas = win.root().add<wb::Canvas>();
+    wb::test::RecordingAccessBridge bridge;
+
+    void activate() {
+        ctx.setAccessibilityBridge(&bridge);
+        ctx.setScreenReaderActive(true);
+    }
+    // An update and a render (with no renderer: clears needsRedraw).
+    void frame(double dt = 0) {
+        ctx.update(dt);
+        ctx.render();
+    }
+    // Activates, settles and forgets the activation's events.
+    void settleActive() {
+        activate();
+        frame();
+        frame();
+        bridge.clear();
+    }
+    wb::AccessTree& tree() {
+        REQUIRE(ctx.accessibilityTree() != nullptr);
+        return *ctx.accessibilityTree();
+    }
+    const wb::AccessNode& rootNode() {
+        const wb::AccessNode* r = tree().root(win.id());
+        REQUIRE(r != nullptr);
+        return *r;
+    }
+    bool inTree(const wb::Widget& w) { return tree().node(idOf(w)) != nullptr; }
+};
+
+template <class T>
+T& place(wb::Widget& parent, wb::Insets offsets, T& w) {
+    w.layout().offsets = offsets;
+    (void)parent;
+    return w;
+}
+
+}  // namespace
+
+TEST_CASE("no bridge means no tree and no work") {
+    Fixture f;
+    auto& b = f.canvas.add<wb::Button>("OK");
+    f.frame();
+    f.frame();
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    CHECK(f.ctx.accessibilityBridge() == nullptr);
+    f.ctx.announce("dropped");
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(idOf(b), wb::AccessAction::Activate));
+    f.frame(0.1);
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+}
+
+TEST_CASE("an inactive bridge means no tree") {
+    Fixture f;
+    f.canvas.add<wb::Button>("OK");
+    f.ctx.setAccessibilityBridge(&f.bridge);
+    CHECK(f.ctx.accessibilityBridge() == &f.bridge);
+    CHECK_FALSE(f.ctx.screenReaderActive());
+    f.frame();
+    f.frame(0.1);
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    CHECK(f.bridge.calls == 0);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    // A reader without a bridge: no tree either.
+    f.ctx.setAccessibilityBridge(nullptr);
+    f.ctx.setScreenReaderActive(true);
+    f.frame();
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    CHECK(f.bridge.calls == 0);
+}
+
+TEST_CASE("activating builds the tree with one root per shown window") {
+    Fixture f;
+    auto& second = f.ctx.createWindow({.title = "Second", .size{200, 100}});
+    auto& hidden = f.ctx.createWindow({.title = "Hidden", .size{200, 100}});
+    hidden.root().setVisible(false);
+    auto& preview = f.ctx.createWindow({.title = "Preview", .size{50, 20}, .kind = wb::WindowKind::Preview});
+    f.frame();
+    f.activate();
+    wb::AccessTree& t = f.tree();
+    REQUIRE(t.windows().size() == 2);
+    CHECK(t.windows()[0] == f.win.id());
+    CHECK(t.windows()[1] == second.id());
+    CHECK(t.root(hidden.id()) == nullptr);
+    CHECK(t.root(preview.id()) == nullptr);
+    const wb::AccessNode& r = f.rootNode();
+    CHECK(r.info.role == wb::AccessRole::Window);
+    CHECK(r.info.name == "Main");
+    CHECK(r.parent == wb::AccessNodeId{});
+    CHECK(r.window == f.win.id());
+    CHECK(r.id == idOf(f.win.root()));
+    CHECK(t.root(second.id())->info.name == "Second");
+    // The first flush tells the bridge of each root.
+    f.frame();
+    CHECK(f.bridge.calls == 1);
+    CHECK(f.bridge.count(Kind::TreeChanged, idOf(f.win.root())) == 1);
+    CHECK(f.bridge.count(Kind::TreeChanged, idOf(second.root())) == 1);
+    CHECK(f.bridge.events.size() == 2);
+    // Showing the hidden root later adds it; destroying a window removes it.
+    f.bridge.clear();
+    hidden.root().setVisible(true);
+    f.frame();
+    CHECK(t.windows().size() == 3);
+    CHECK(f.bridge.count(Kind::TreeChanged, idOf(hidden.root())) == 1);
+    f.bridge.clear();
+    const wb::WindowId gone = second.id();
+    f.ctx.destroyWindow(second);
+    f.frame();
+    CHECK(t.windows().size() == 2);
+    CHECK(t.root(gone) == nullptr);
+    REQUIRE(f.bridge.events.size() == 1);
+    CHECK(f.bridge.events[0].kind == Kind::TreeChanged);
+    CHECK(f.bridge.events[0].window == gone);
+    CHECK(f.bridge.events[0].node == wb::AccessNodeId{});
+}
+
+TEST_CASE("turning the reader off frees the tree") {
+    Fixture f;
+    auto& b = f.canvas.add<wb::Button>("OK");
+    f.settleActive();
+    CHECK(f.ctx.accessibilityTree() != nullptr);
+    f.ctx.setScreenReaderActive(false);
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    b.setLabel("changed");
+    f.ctx.announce("dropped");
+    f.frame();
+    CHECK(f.bridge.calls == 0);
+    // Removing the bridge frees it too; activating again builds it afresh.
+    f.ctx.setScreenReaderActive(true);
+    CHECK(f.ctx.accessibilityTree() != nullptr);
+    f.ctx.setAccessibilityBridge(nullptr);
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    f.frame();
+    CHECK(f.bridge.calls == 0);
+    // Turned off from inside the bridge's call: freed when the call returns.
+    f.ctx.setAccessibilityBridge(&f.bridge);
+    f.bridge.onEvents = [&](wb::AccessTree& t, std::span<const wb::AccessEvent>) {
+        f.ctx.setScreenReaderActive(false);
+        CHECK(t.root(f.win.id()) != nullptr);  // still valid during the call
+    };
+    f.frame();
+    CHECK(f.bridge.calls == 1);
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+}
+
+TEST_CASE("hidden invisible and pending-removal widgets are absent") {
+    Fixture f;
+    auto& shown = f.canvas.add<wb::Button>("Shown");
+    auto& invisible = f.canvas.add<wb::Button>("Invisible");
+    invisible.setVisible(false);
+    auto& group = f.canvas.add<wb::Canvas>();
+    group.setAccessibleName("Group");
+    auto& inGroup = group.add<wb::Button>("Inside");
+    group.setAccessibilityHidden(true);
+    auto& flat = f.canvas.add<wb::Button>("Flat");
+    flat.setRenderTransform({.scale{0, 0}});  // not drawn
+    auto& going = f.canvas.add<wb::Button>("Going");
+    f.frame();
+    {
+        // Activated while a removal waits (a handler's): the widget is left out.
+        wb::Context::DispatchGuard guard(f.ctx);
+        going.remove();
+        CHECK(wb::TestAccess::removalPending(f.ctx, going));
+        f.activate();
+        CHECK(f.inTree(shown));
+        CHECK_FALSE(f.inTree(going));
+        // A temporary dump during the dispatch leaves it out too.
+        CHECK(f.ctx.dumpAccessibilityTree(f.win.id()).find("Button") != std::string::npos);
+    }
+    CHECK(f.inTree(shown));
+    CHECK_FALSE(f.inTree(invisible));
+    CHECK_FALSE(f.inTree(group));
+    CHECK_FALSE(f.inTree(inGroup));
+    CHECK_FALSE(f.inTree(flat));
+    REQUIRE(f.rootNode().children.size() == 1);
+    CHECK(f.rootNode().children[0] == idOf(shown));
+    // Unhiding brings the subtree back.
+    group.setAccessibilityHidden(false);
+    f.frame();
+    CHECK(f.inTree(group));
+    CHECK(f.inTree(inGroup));
+    CHECK(f.tree().node(idOf(inGroup))->parent == idOf(group));
+}
+
+TEST_CASE("an unnamed generic container is collapsed into its parent") {
+    Fixture f;
+    auto& col = f.canvas.add<wb::Column>();
+    auto& a = col.add<wb::Button>("A");
+    col.add<wb::Spacer>();
+    auto& inner = col.add<wb::Canvas>();
+    auto& b = inner.add<wb::Button>("B");
+    auto& named = f.canvas.add<wb::Canvas>();
+    named.setAccessibleName("Named");
+    auto& c = named.add<wb::Button>("C");
+    f.frame();
+    f.activate();
+    const wb::AccessNode& r = f.rootNode();
+    REQUIRE(r.children.size() == 3);
+    CHECK(r.children[0] == idOf(a));
+    CHECK(r.children[1] == idOf(b));
+    CHECK(r.children[2] == idOf(named));
+    CHECK_FALSE(f.inTree(f.canvas));
+    CHECK_FALSE(f.inTree(col));
+    CHECK_FALSE(f.inTree(inner));
+    CHECK(f.tree().node(idOf(b))->parent == r.id);
+    const wb::AccessNode* n = f.tree().node(idOf(named));
+    REQUIRE(n != nullptr);
+    CHECK(n->info.role == wb::AccessRole::Generic);
+    REQUIRE(n->children.size() == 1);
+    CHECK(n->children[0] == idOf(c));
+}
+
+TEST_CASE("nodes outside the modal region are not in the tree") {
+    Fixture f;
+    auto& behind = f.canvas.add<wb::Button>("Behind");
+    auto& dlg = f.win.overlay().add<wb::Dialog>("Confirm");
+    auto& ok = dlg.addButton("OK", wb::Dialog::Accepted, true);
+    f.settleActive();
+    CHECK(f.inTree(behind));
+    CHECK_FALSE(f.inTree(dlg));  // a closed dialog is hidden
+    dlg.open();
+    f.frame();
+    CHECK(f.bridge.count(Kind::ScreenChanged) == 1);
+    CHECK(f.bridge.last(Kind::ScreenChanged)->node == f.rootNode().id);
+    CHECK_FALSE(f.inTree(behind));
+    CHECK(f.inTree(dlg));
+    CHECK(f.inTree(ok));
+    CHECK(f.tree().node(idOf(dlg))->info.role == wb::AccessRole::Dialog);
+    REQUIRE(f.rootNode().children.size() == 1);
+    CHECK(f.rootNode().children[0] == idOf(dlg));
+    f.bridge.clear();
+    dlg.close(wb::Dialog::Rejected);
+    f.frame();
+    CHECK(f.bridge.count(Kind::ScreenChanged) == 1);
+    CHECK(f.inTree(behind));
+    CHECK_FALSE(f.inTree(dlg));
+}
+
+TEST_CASE("a label text change emits one NodeChanged") {
+    Fixture f;
+    auto& l = place(f.canvas, {10, 10, 110, 30}, f.canvas.add<wb::Label>("Hello"));
+    l.setLabel("Hello");
+    f.settleActive();
+    CHECK(f.tree().node(idOf(l))->info.name == "Hello");
+    l.setLabel("World");
+    f.frame();
+    CHECK(f.bridge.calls == 1);
+    REQUIRE(f.bridge.events.size() == 1);
+    CHECK(f.bridge.events[0].kind == Kind::NodeChanged);
+    CHECK(f.bridge.events[0].node == idOf(l));
+    CHECK(f.bridge.events[0].window == f.win.id());
+    CHECK(f.tree().node(idOf(l))->info.name == "World");
+}
+
+TEST_CASE("a value-only change emits ValueChanged") {
+    Fixture f;
+    auto& v = place(f.canvas, {10, 10, 50, 20}, f.canvas.add<ValueProbe>());
+    f.settleActive();
+    v.set("5");
+    f.frame();
+    REQUIRE(f.bridge.events.size() == 1);
+    CHECK(f.bridge.events[0].kind == Kind::ValueChanged);
+    CHECK(f.bridge.events[0].node == idOf(v));
+    CHECK(f.tree().node(idOf(v))->info.value == "5");
+}
+
+TEST_CASE("adding a child emits TreeChanged for the parent") {
+    Fixture f;
+    auto& box = f.canvas.add<wb::Canvas>();
+    box.setAccessibleName("Box");
+    auto& first = box.add<wb::Button>("First");
+    f.settleActive();
+    auto& second = box.add<wb::Button>("Second");
+    f.frame();
+    CHECK(f.bridge.count(Kind::TreeChanged, idOf(box)) == 1);
+    const wb::AccessNode* n = f.tree().node(idOf(box));
+    REQUIRE(n != nullptr);
+    REQUIRE(n->children.size() == 2);
+    CHECK(n->children[0] == idOf(first));
+    CHECK(n->children[1] == idOf(second));
+    // Removing it again: TreeChanged once more.
+    f.bridge.clear();
+    second.remove();
+    f.frame();
+    CHECK(f.bridge.count(Kind::TreeChanged, idOf(box)) == 1);
+    CHECK(f.tree().node(idOf(box))->children.size() == 1);
+}
+
+TEST_CASE("focus moves emit FocusChanged") {
+    Fixture f;
+    auto& a = place(f.canvas, {0, 0, 50, 20}, f.canvas.add<wb::Button>("A"));
+    auto& b = place(f.canvas, {0, 30, 50, 50}, f.canvas.add<wb::Button>("B"));
+    f.settleActive();
+    CHECK_FALSE(f.tree().focus().has_value());
+    a.focus();
+    f.frame();
+    CHECK(f.bridge.count(Kind::FocusChanged) == 1);
+    CHECK(f.bridge.last(Kind::FocusChanged)->node == idOf(a));
+    CHECK(f.tree().focus() == idOf(a));
+    b.focus();
+    f.frame();
+    CHECK(f.bridge.count(Kind::FocusChanged) == 2);
+    CHECK(f.bridge.last(Kind::FocusChanged)->node == idOf(b));
+    CHECK(f.tree().focus() == idOf(b));
+    f.win.clearFocus();
+    f.frame();
+    CHECK(f.bridge.count(Kind::FocusChanged) == 3);
+    CHECK(f.bridge.last(Kind::FocusChanged)->node == wb::AccessNodeId{});
+    CHECK_FALSE(f.tree().focus().has_value());
+}
+
+TEST_CASE("an idle window flushes nothing and needs no redraw") {
+    Fixture f;
+    place(f.canvas, {10, 10, 110, 40}, f.canvas.add<wb::Button>("OK"));
+    place(f.canvas, {10, 50, 60, 60}, f.canvas.add<ValueProbe>());
+    f.settleActive();
+    for (int i = 0; i < 5; ++i) f.frame(0.1);
+    CHECK(f.bridge.calls == 0);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+}
+
+TEST_CASE("value changes inside 0.5 s are coalesced into one event") {
+    Fixture f;
+    auto& v = place(f.canvas, {10, 10, 50, 20}, f.canvas.add<ValueProbe>());
+    f.settleActive();
+    // The first change goes at once and opens the throttle window.
+    v.set("first");
+    f.frame();
+    CHECK(f.bridge.count(Kind::ValueChanged) == 1);
+    f.bridge.clear();
+    // Ten changes over the next 0.4 s are held...
+    for (int i = 1; i <= 10; ++i) {
+        v.set(std::to_string(i));
+        f.frame(0.04);
+    }
+    CHECK(f.bridge.count(Kind::ValueChanged) == 0);
+    // ...and sent once when the window ends, with the last value.
+    f.frame(0.1);
+    CHECK(f.bridge.count(Kind::ValueChanged) == 1);
+    CHECK(f.bridge.count(Kind::NodeChanged) == 0);
+    CHECK(f.tree().node(idOf(v))->info.value == "10");
+    f.frame(1);
+    CHECK(f.bridge.count(Kind::ValueChanged) == 1);
+}
+
+TEST_CASE("a throttled value change is delivered after the window though the app is idle") {
+    Fixture f;
+    auto& v = place(f.canvas, {10, 10, 50, 20}, f.canvas.add<ValueProbe>());
+    f.settleActive();
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    v.set("1");
+    f.frame();
+    CHECK(f.bridge.count(Kind::ValueChanged) == 1);
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    v.set("2");
+    f.frame(0.1);
+    CHECK(f.bridge.count(Kind::ValueChanged) == 1);  // held
+    REQUIRE(f.ctx.timeUntilNextTimer().has_value());
+    CHECK(*f.ctx.timeUntilNextTimer() == doctest::Approx(0.4));
+    CHECK_FALSE(f.ctx.needsRedraw());
+    // The host sleeps until the timer and updates once, with nothing else changing.
+    f.frame(*f.ctx.timeUntilNextTimer());
+    CHECK(f.bridge.count(Kind::ValueChanged) == 2);
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a live node announces on creation and on change") {
+    Fixture f;
+    f.settleActive();
+    auto& live = place(f.canvas, {10, 10, 50, 20}, f.canvas.add<LiveProbe>());
+    f.frame();
+    REQUIRE(f.bridge.count(Kind::Announcement) == 1);
+    CHECK(f.bridge.last(Kind::Announcement)->text == "Saved");
+    CHECK(f.bridge.last(Kind::Announcement)->live == wb::AccessLive::Polite);
+    CHECK(f.bridge.last(Kind::Announcement)->node == idOf(live));
+    f.bridge.clear();
+    live.set("3 files");
+    f.frame();
+    REQUIRE(f.bridge.count(Kind::Announcement) == 1);
+    CHECK(f.bridge.last(Kind::Announcement)->text == "Saved. 3 files");
+    CHECK(f.bridge.count(Kind::ValueChanged) == 1);
+}
+
+TEST_CASE("announce queues one Announcement") {
+    Fixture f;
+    f.settleActive();
+    f.ctx.announce("Hello");
+    CHECK(f.bridge.calls == 0);
+    f.frame();
+    REQUIRE(f.bridge.events.size() == 1);
+    CHECK(f.bridge.events[0].kind == Kind::Announcement);
+    CHECK(f.bridge.events[0].text == "Hello");
+    CHECK(f.bridge.events[0].live == wb::AccessLive::Polite);
+    CHECK(f.bridge.events[0].window == f.win.id());
+    f.bridge.clear();
+    f.ctx.announce("Now", wb::AccessLive::Assertive);
+    f.frame();
+    f.frame();
+    REQUIRE(f.bridge.events.size() == 1);
+    CHECK(f.bridge.events[0].live == wb::AccessLive::Assertive);
+    // Announced from inside the bridge's call: sent by the next flush.
+    f.bridge.clear();
+    f.bridge.onEvents = [&](wb::AccessTree&, std::span<const wb::AccessEvent>) {
+        if (f.bridge.calls == 1) f.ctx.announce("Later");
+    };
+    f.ctx.announce("First");
+    f.frame();
+    CHECK(f.bridge.events.size() == 1);
+    f.frame();
+    REQUIRE(f.bridge.events.size() == 2);
+    CHECK(f.bridge.events[1].text == "Later");
+}
+
+TEST_CASE("requestAccessibilityAction rejects unknown nodes and unlisted actions") {
+    Fixture f;
+    auto& b = f.canvas.add<wb::Button>("OK");
+    f.frame();
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(idOf(b), wb::AccessAction::Activate));  // no tree
+    f.settleActive();
+    CHECK_FALSE(f.ctx.requestAccessibilityAction({}, wb::AccessAction::Activate));
+    CHECK_FALSE(f.ctx.requestAccessibilityAction({b.serial(), 7}, wb::AccessAction::Activate));
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(idOf(f.canvas), wb::AccessAction::Activate));
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(idOf(b), wb::AccessAction::Increment));
+    CHECK(f.ctx.requestAccessibilityAction(idOf(b), wb::AccessAction::Activate));
+}
+
+TEST_CASE("an action runs in the next update inside a DispatchGuard") {
+    Fixture f;
+    auto& b = f.canvas.add<wb::Button>("OK");
+    int clicks = 0;
+    bool dispatching = false;
+    b.clicked.connect([&] {
+        ++clicks;
+        dispatching = f.ctx.dispatching();
+    });
+    int wakes = 0;
+    f.ctx.setWakeHook([&] { ++wakes; });
+    f.settleActive();
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(b), wb::AccessAction::Activate));
+    CHECK(clicks == 0);
+    CHECK(wakes == 1);
+    f.frame();
+    CHECK(clicks == 1);
+    CHECK(dispatching);
+    f.frame();
+    CHECK(clicks == 1);
+    // Focus through the tree: FocusChanged follows in the same update.
+    f.bridge.clear();
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(b), wb::AccessAction::Focus));
+    f.frame();
+    CHECK(b.hasFocus());
+    CHECK(f.bridge.last(Kind::FocusChanged) != nullptr);
+    CHECK(f.tree().focus() == idOf(b));
+    f.ctx.setWakeHook({});
+}
+
+TEST_CASE("an action on a widget destroyed before the update is a no-op") {
+    Fixture f;
+    auto& b = f.canvas.add<wb::Button>("OK");
+    int clicks = 0;
+    b.clicked.connect([&] { ++clicks; });
+    auto& c = f.canvas.add<wb::Button>("Other");
+    int otherClicks = 0;
+    c.clicked.connect([&] { ++otherClicks; });
+    f.settleActive();
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(b), wb::AccessAction::Activate));
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(c), wb::AccessAction::Activate));
+    b.remove();
+    f.frame();
+    CHECK(clicks == 0);
+    CHECK(otherClicks == 1);
+    // Freed tree: the queued action does nothing.
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(c), wb::AccessAction::Activate));
+    f.ctx.setScreenReaderActive(false);
+    f.frame();
+    CHECK(otherClicks == 1);
+}
+
+TEST_CASE("an action whose handler destroys its widget is safe") {
+    Fixture f;
+    auto& b = f.canvas.add<wb::Button>("OK");
+    const wb::AccessNodeId id = idOf(b);
+    int clicks = 0;
+    b.clicked.connect([&] {
+        ++clicks;
+        b.remove();
+    });
+    f.settleActive();
+    REQUIRE(f.ctx.requestAccessibilityAction(id, wb::AccessAction::Activate));
+    REQUIRE(f.ctx.requestAccessibilityAction(id, wb::AccessAction::Activate));  // runs after
+    f.frame();
+    CHECK(clicks == 1);
+    CHECK(f.tree().node(id) == nullptr);
+    CHECK(f.bridge.count(Kind::TreeChanged, f.rootNode().id) == 1);
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(id, wb::AccessAction::Activate));
+    f.frame();
+}
+
+TEST_CASE("hitTest returns the innermost node") {
+    Fixture f;
+    auto& box = place(f.canvas, {10, 10, 210, 210}, f.canvas.add<wb::Canvas>());
+    box.setAccessibleName("Box");
+    auto& b = place(box, {10, 10, 110, 60}, box.add<wb::Button>("In"));
+    f.frame();
+    f.activate();
+    wb::AccessTree& t = f.tree();
+    CHECK(f.tree().node(idOf(b))->rect == wb::Rect{20, 20, 100, 50});
+    CHECK(t.hitTest(f.win.id(), {30, 30}) == idOf(b));
+    CHECK(t.hitTest(f.win.id(), {150, 150}) == idOf(box));
+    CHECK(t.hitTest(f.win.id(), {5, 5}) == f.rootNode().id);
+    CHECK_FALSE(t.hitTest(f.win.id(), {-1, -1}).has_value());
+    CHECK_FALSE(t.hitTest(wb::WindowId{999}, {30, 30}).has_value());
+}
+
+TEST_CASE("a transformed widget's rect is mapped to the window") {
+    Fixture f;
+    auto& b = place(f.canvas, {10, 10, 110, 60}, f.canvas.add<wb::Button>("Moved"));
+    f.settleActive();
+    CHECK(f.tree().node(idOf(b))->rect == wb::Rect{10, 10, 100, 50});
+    b.setRenderTransform({.translate{50, 5}});
+    f.frame();
+    CHECK(f.tree().node(idOf(b))->rect == wb::Rect{60, 15, 100, 50});
+    CHECK(f.tree().node(idOf(b))->rect == b.mapRectToWindow(b.bounds()));
+    CHECK(f.bridge.count(Kind::NodeChanged, idOf(b)) == 1);
+    CHECK(f.tree().hitTest(f.win.id(), {155, 20}) == idOf(b));
+}
+
+TEST_CASE("node describes an on-demand part and keeps it until the next flush") {
+    Fixture f;
+    auto& v = place(f.canvas, {0, 0, 100, 100}, f.canvas.add<PartsProbe>());
+    v.add<wb::Button>("Skipped");  // accessibilityHidesChildren
+    f.settleActive();
+    const wb::AccessNode* view = f.tree().node(idOf(v));
+    REQUIRE(view != nullptr);
+    REQUIRE(view->children.size() == 2);
+    CHECK(view->children[0] == wb::AccessNodeId{v.serial(), 1});
+    CHECK(view->children[1] == wb::AccessNodeId{v.serial(), 2});
+    const wb::AccessNode* row1 = f.tree().node({v.serial(), 2});
+    REQUIRE(row1 != nullptr);
+    CHECK(row1->info.name == "Row 1");
+    CHECK(row1->rect == wb::Rect{0, 10, 100, 10});
+    const wb::AccessNode* fifty = f.tree().node({v.serial(), 51});
+    REQUIRE(fifty != nullptr);
+    CHECK(fifty->info.name == "Row 50");
+    CHECK(fifty->parent == idOf(v));
+    CHECK(fifty->window == f.win.id());
+    CHECK(v.describedFifty == 1);
+    CHECK(f.tree().node({v.serial(), 51}) == fifty);  // kept
+    CHECK(v.describedFifty == 1);
+    CHECK(f.tree().node({v.serial(), 201}) == nullptr);  // the view describes nothing there
+    // An action on it is accepted and reaches the part.
+    REQUIRE(f.ctx.requestAccessibilityAction({v.serial(), 51}, wb::AccessAction::Activate));
+    f.frame();
+    CHECK(v.activatedPart == 50);
+    // After the flush it is described again.
+    CHECK(f.tree().node({v.serial(), 51}) != nullptr);
+    CHECK(v.describedFifty == 2);
+}
+
+TEST_CASE("dumpAccessibilityTree works with no bridge") {
+    Fixture f;
+    auto& ok = f.canvas.add<wb::Button>("OK");
+    ok.setAccessibleName("OK");
+    auto& v = f.canvas.add<ValueProbe>();
+    v.set("7");
+    f.frame();
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    CHECK(f.ctx.dumpAccessibilityTree(f.win.id()) ==
+          "Window \"Main\"\n"
+          "  Button \"OK\" [focusable]\n"
+          "  Slider \"Volume\" value=\"7\"\n");
+    CHECK(f.ctx.accessibilityTree() == nullptr);
+    CHECK(f.ctx.dumpAccessibilityTree(wb::WindowId{999}).empty());
+    // With a tree active it dumps that tree.
+    f.activate();
+    CHECK(f.ctx.dumpAccessibilityTree(f.win.id()) ==
+          "Window \"Main\"\n"
+          "  Button \"OK\" [focusable]\n"
+          "  Slider \"Volume\" value=\"7\"\n");
+}

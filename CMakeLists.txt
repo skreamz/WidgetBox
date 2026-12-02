@@ -33,6 +33,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/transform.cpp
   src/core/widget.cpp
   src/core/accessibility.cpp
+  src/core/access_tree.cpp
   src/core/widget_visual.cpp
   src/core/easing.cpp
   src/core/animator.cpp

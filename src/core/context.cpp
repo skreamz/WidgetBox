@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "access_tree_builder.hpp"
 #include "animation_detail.hpp"
 #include "fnv.hpp"
 #include "gesture_arena.hpp"
@@ -184,6 +185,9 @@ Context::~Context() {
     // Tear everything down while all members are alive; queued jobs are dropped unrun. The
     // backends are non-owning and may already be gone, so they are not called from here.
     tearingDown_ = true;
+    // No accessibility work while the windows go (the bridge is the host's, not called again).
+    accessBridge_ = nullptr;
+    accessTree_.reset();
     // A drag ends with no user code: its source and target die with the windows.
     dropDragSilently();
     discardPreparedFrame();
@@ -534,6 +538,13 @@ void Context::update(double dtSeconds) {
     // area goes out on the next update (sentArea_ is unchanged).
     rethrowDeferred();
     for (Window* w : windowPtrs_) w->sendTextInputArea();
+    // Accessibility (access_tree.cpp): only while a bridge is installed and a reader is active.
+    if (accessTree_ && accessBridge_ && screenReaderActive_) {
+        DispatchGuard guard(*this);
+        detail::AccessTreeBuilder::flush(*this, *accessTree_);
+    }
+    // A bridge or reader turned off during the bridge's call frees the tree now.
+    if (accessTree_ && !(accessBridge_ && screenReaderActive_)) syncAccessibilityTree();
 }
 
 void Context::updateStyles(float dt) {
@@ -809,6 +820,7 @@ void Context::forget(Widget& w) {
     std::erase_if(retiredGestures_, [&](const std::unique_ptr<GestureRecognizer>& r) { return r->widget() == &w; });
     dragForget(w);
     animator_.core().widgetGone(w);
+    if (accessTree_) detail::AccessTreeBuilder::widgetGone(*accessTree_, w);
     if (w.window_) w.window_->onSubtreeUnavailable(w, true);
 }
 
