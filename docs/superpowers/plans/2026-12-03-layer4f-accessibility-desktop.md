@@ -119,7 +119,6 @@
   struct SnapshotEvent { AccessEvent::Kind kind; WindowId window{}; int id = kAndroidHostViewId; std::string text; AccessLive live = AccessLive::Off; };
   struct SnapshotOptions {
       bool dropLiveAnnouncements = false;  // Android, Windows: the platform speaks live nodes itself
-      bool rebuildOnAnnouncement = false;  // false: an Announcement-only flush publishes nothing
   };
   class SnapshotAccessOut : public AccessOut {   // not final: Windows and AT-SPI derive
   public:
@@ -459,10 +458,10 @@
   - `TEST_CASE("UIA text: document, selection and units over non-ASCII")`: in a TextField with value "aé😀b wide" and its caret at byte 7, after the emoji:
     - `GetSelection` gives a degenerate range whose `GetText(-1)` is empty;
     - expanding it to Character gives `L"b"`;
-    - expanding to Word gives `L"b "`;
+    - expanding to Word gives `L"aé😀b "`, because bytes ≥ 0x80 are word bytes (Task 2);
     - `DocumentRange.GetText(-1) == L"aé😀b wide"`;
-    - `Move(Character, -1)` from byte 7 lands on the emoji, and `GetText` gives the surrogate pair.
-  - `TEST_CASE("UIA text: Select posts a SetSelection in bytes")`: selecting the range found for "wide" runs the field's selection to bytes {8, 12}.
+    - `Move(Character, -1)` from byte 7 lands on the emoji. After `ExpandToEnclosingUnit(Character)`, `GetText` gives the surrogate pair.
+  - `TEST_CASE("UIA text: Select posts a SetSelection in bytes")`: selecting the range found for "wide" runs the field's selection to bytes {9, 13}.
   - `TEST_CASE("UIA client: Narrator's view of a dialog")`, not under Wine (skip with MESSAGE):
     1. A second thread calls `CoInitializeEx(MTA)`, creates `CUIAutomation`, calls `ElementFromHandle(hwnd)`, and finds the first child by `UIA_NamePropertyId == "OK"`.
     2. It checks `CurrentControlType == UIA_ButtonControlTypeId` and calls `IUIAutomationInvokePattern::Invoke`.
@@ -548,8 +547,8 @@
   - A ValueChanged on a text node also posts `NSAccessibilitySelectedTextChangedNotification` when the selection moved. The previous selection is kept per node id.
 
 - [ ] **Step 1: Write the failing tests:** `TEST_CASE("macOS text: ranges are UTF-16 over non-ASCII")`. With the value "aé😀b" and the caret at byte 7:
-  - `accessibilitySelectedTextRange` is {5, 0};
-  - `accessibilityNumberOfCharacters` is 6;
+  - `accessibilitySelectedTextRange` is {4, 0};
+  - `accessibilityNumberOfCharacters` is 5;
   - `accessibilityStringForRange:{2, 2}` is the emoji;
   - setting the range {1, 1} selects bytes {1, 3}.
 - [ ] **Step 2: Check by reading**, as Task 6 does.
@@ -565,6 +564,7 @@
   - `src/native/CMakeLists.txt`: on Linux, not Android, the source plus `${CMAKE_DL_LIBS}`.
   - `tests/CMakeLists.txt`: when `dbus-run-session` is found, `add_test(NAME widgetbox_native_dbus COMMAND ${CMAKE_COMMAND} -E env WB_DBUS_TEST_SESSION=1 dbus-run-session -- $<TARGET_FILE:widgetbox_native_tests> -ts=dbus)`.
   - `tests/native/test_main.cpp`: unless `WB_DBUS_TEST_SESSION=1`, it unsets `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS` before any test runs. So no native test, and no Platform a test constructs, ever reaches the developer's real session or accessibility bus, where Orca may run. The `dbus` suite skips with MESSAGE when the variables are unset.
+  - `tests/native/dbus-test-session.conf`: a minimal session bus config for `dbus-run-session --config-file`, with a unix listen in a temporary directory, EXTERNAL auth, an allow-all policy, and no `<servicedir>`. The private bus can then auto-start no system service, such as `at-spi-bus-launcher`, which would read the user's settings. The add_test command passes it.
   - `tools/ci/run.cmake`: `_ctest_unset` also unsets `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS` on Linux, for the sdl3 tests and the example smokes, whose `wb::App` would otherwise register on the real bus.
 
 **Interfaces:**
@@ -707,7 +707,7 @@
   - `TEST_CASE("AT-SPI text: offsets are code points")`: in a TextField with "aé😀b wide" and the caret at byte 7:
     - CaretOffset is 3;
     - `GetText(0, -1)` is the whole value;
-    - `GetStringAtOffset(3, 1)` is `("b ", 3, 5)`;
+    - `GetStringAtOffset(3, 1)` is `("aé😀b ", 0, 5)`, because bytes ≥ 0x80 are word bytes;
     - `GetCharacterAtOffset(2)` is 0x1F600;
     - `SetCaretOffset(1)` selects bytes {1, 1}.
   - `TEST_CASE("AT-SPI editable text")`: `InsertText(1, "X", 1)` sets the value to "aXé😀b wide". `SetTextContents("new")` sets "new".
