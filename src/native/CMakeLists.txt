@@ -18,7 +18,7 @@ endif()
 
 # access_map.cpp, access_snapshot.cpp and access_source.cpp: the accessibility mappings, the Android
 # snapshot and the accessibility source, pure and compiled everywhere (tested on Linux).
-add_library(widgetbox_native STATIC native.cpp haptics.cpp access_map.cpp access_snapshot.cpp access_source.cpp
+add_library(widgetbox_native STATIC native.cpp haptics.cpp access_map.cpp access_text.cpp access_snapshot.cpp access_source.cpp
   ${_wb_native_platform})
 add_library(widgetbox::native ALIAS widgetbox_native)
 set_target_properties(widgetbox_native PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME native)
