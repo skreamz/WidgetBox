@@ -46,7 +46,8 @@
 //
 // Accessibility (4e): Platform::accessibility() is an AccessibilityBridge for
 // Context::setAccessibilityBridge (wb::App installs it unless the app set its own), on Android,
-// iOS, Windows and macOS; null on every other platform. Whether a screen reader is active is the
+// iOS, Windows, macOS and Linux; null on every other platform (and on Linux when libdbus-1.so.3
+// does not load). Whether a screen reader is active is the
 // platform's report, posted from any thread and applied by poll() (Context::setScreenReaderActive),
 // as are the actions a screen reader asks for (Context::requestAccessibilityAction).
 //   - Android: at each accessibility flush the host thread publishes an immutable snapshot of
@@ -61,6 +62,12 @@
 //     client asks an attached view for its accessibilityChildren (a class-wide wrap of that getter
 //     on the view's class, undone when its last view is detached). Notifications are posted at
 //     flush time.
+//   - Linux (4f): an AT-SPI bridge on its own thread, over libdbus-1.so.3 loaded with dlopen (no
+//     header, no link); it serves the application on the accessibility bus while the session's
+//     org.a11y.Status says a reader is on (or AT_SPI_BUS_ADDRESS is set). A reader is active while
+//     ScreenReaderEnabled is true or once any method call arrives on a node. Signals are emitted
+//     from that thread after a flush. Screen coordinates equal window coordinates. Destroying the
+//     Platform can wait up to 5 s if it lands during a blocking registry call.
 //
 // Threads: OS notifications may arrive on any thread. They are stored as pending values under
 // one mutex (the latest value wins), and the wake callback (setWake) tells the host to call

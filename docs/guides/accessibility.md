@@ -1,6 +1,6 @@
 # Accessibility: screen readers
 
-Layer 4e makes WidgetBox apps usable with a screen reader: TalkBack on Android and VoiceOver on iOS. Every built-in widget describes itself, and the native module turns those descriptions into what each platform's screen reader reads. Desktop screen readers (Narrator, VoiceOver on macOS, Orca) come in Layer 4f; on the desktop today the model exists, but no bridge consumes it.
+Layer 4e makes WidgetBox apps usable with a screen reader: TalkBack on Android and VoiceOver on iOS. Every built-in widget describes itself, and the native module turns those descriptions into what each platform's screen reader reads. Layer 4f adds the desktop screen readers: Narrator and NVDA on Windows (UI Automation), VoiceOver on macOS (NSAccessibility) and Orca on Linux (AT-SPI).
 
 WidgetBox does not depend on any one rendering backend, and the core takes no OS calls: the model (`<widgetbox/accessibility.hpp>`) is pure data and logic, and only the native module (`widgetbox::native`) talks to the platform. A `wb::App` wires everything; an embedded host adds two lines (section 10).
 
@@ -266,9 +266,173 @@ The bridge sets the SDL view's `accessibilityElements` to one `UIAccessibilityEl
 
 An element's value is `info.value`, or, for a node with only a range, its place in the range as "NN%". A double tap runs `Activate`, else `Focus`. The three-finger scroll gesture runs `ScrollForward` or `ScrollBackward` on the element or its nearest ancestor that has it, and the two-finger escape (Z) runs `Dismiss` the same way. `Expand`, `Collapse` and `ShowMenu` are custom actions (the rotor's Actions), the element's own and its collapsed containers', each named "Menu", "Expand" or "Collapse" (a container's prefixed by its name when it has one: "Files: Menu"). After an increment or decrement VoiceOver speaks the new value.
 
+### Desktop (Windows, macOS, Linux)
+
+The three desktop bridges read the same immutable snapshot of each window's tree that the Android bridge does. Their provider methods run on the OS's own threads, never touch the `Context`, and post the actions a reader asks for, which the host's next `poll()` applies. They build nothing and do no per-frame work while no reader is active.
+
+**Windows (UI Automation).** `attach` subclasses the HWND with `SetWindowSubclass`; the subclass answers `WM_GETOBJECT` for `UiaRootObjectId` with a provider tree, and events are raised at flush time while UIA clients listen. An embedded host's own window procedure must pass `WM_GETOBJECT` through to the subclass chain (call `DefSubclassProc` or `DefWindowProc`, or return what the chain returns); a window procedure that answers `WM_GETOBJECT` itself hides the tree from every client. Narrator and NVDA both work through UIA. Attach each HWND once: attaching one HWND twice leaks the first reference (a known limit, section 12).
+
+**macOS (NSAccessibility).** `attach` tags the `NSView`; its elements are `NSAccessibilityElement`s, read live from the tree on the host (main) thread, and notifications are posted at flush time. To learn that a client asked for the view's tree, the bridge wraps `accessibilityChildren` on the attached view's class (for SDL, SDL's own view class). The wrap is process-wide for that class, gated by the tag, and undone when the class's last view is detached. Hit testing and the focused element are answered by the same wrap.
+
+**Linux (AT-SPI).** One thread per `Platform` serves the application over the accessibility bus. It loads `libdbus-1.so.3` with `dlopen` at run time: there is no build-time dependency and no D-Bus header in the library, and a system without libdbus simply has no bridge. The thread reads `org.a11y.Status` on the session bus; while `IsEnabled` or `ScreenReaderEnabled` is true (or `AT_SPI_BUS_ADDRESS` is set) it connects to the accessibility bus, embeds the application with the registry and answers `Accessible`, `Application`, `Component`, `Action`, `Value`, `Text` and `EditableText`. It blocks in `poll()` with no timeout and is woken by an `eventfd`.
+
+**When a reader counts as active.**
+
+| Platform | The reader is on | It goes off |
+|---|---|---|
+| Windows | `SPI_GETSCREENREADER` is set (read by `refresh()`), or a client sends `WM_GETOBJECT` with `UiaRootObjectId` | the flag goes from true to false |
+| macOS | `NSWorkspace.voiceOverEnabled` is true, or a client asks an attached view for `accessibilityChildren` | the flag goes from true to false |
+| Linux | `org.a11y.Status` `ScreenReaderEnabled` is true, or any method call arrives on a node object | `ScreenReaderEnabled` goes from true to false |
+
+The first query answers with the root only. The next flush publishes the whole tree and sends a structure-changed event, so a client sees the window first and its contents a moment later. A reader that was switched on by a query stays on until the platform flag next goes from true to false, so on macOS and Windows any accessibility client's first query turns the tree on (a window manager, a password manager, an automation tool) and keeps it on. That costs the tree's upkeep in an app those tools walk, which is the price of not polling.
+
+**Role tables.** These are generated from `src/native/access_map_desktop.cpp`; the file is the source of truth.
+
+UI Automation (`uiaControlType`, `uiaLocalizedType`):
+
+| AccessRole | UIA ControlType (id) | UIA localized type |
+|---|---|---|
+| `Generic` | Custom (50025) |  |
+| `Group` | Group (50026) |  |
+| `Text` | Text (50020) |  |
+| `Button` | Button (50000) |  |
+| `Checkbox` | CheckBox (50002) |  |
+| `Radio` | RadioButton (50013) |  |
+| `Slider` | Slider (50015) |  |
+| `SpinButton` | Spinner (50016) |  |
+| `ProgressBar` | ProgressBar (50012) |  |
+| `TextField` | Edit (50004) |  |
+| `TextArea` | Edit (50004) |  |
+| `ComboBox` | ComboBox (50003) |  |
+| `List` | List (50008) |  |
+| `ListItem` | ListItem (50007) |  |
+| `Tree` | Tree (50023) |  |
+| `TreeItem` | TreeItem (50024) |  |
+| `Table` | Table (50036) |  |
+| `Row` | DataItem (50029) |  |
+| `Cell` | Custom (50025) | cell |
+| `ColumnHeader` | HeaderItem (50035) |  |
+| `Grid` | DataGrid (50028) |  |
+| `TabList` | Tab (50018) |  |
+| `Tab` | TabItem (50019) |  |
+| `TabPanel` | Pane (50033) |  |
+| `Menu` | Menu (50009) |  |
+| `MenuBar` | MenuBar (50010) |  |
+| `MenuItem` | MenuItem (50011) |  |
+| `Toolbar` | ToolBar (50021) |  |
+| `Separator` | Separator (50038) |  |
+| `Image` | Image (50006) |  |
+| `Dialog` | Window (50032) |  |
+| `Alert` | Text (50020) | alert |
+| `Status` | Text (50020) | status |
+| `ScrollArea` | Pane (50033) |  |
+| `Splitter` | Pane (50033) | splitter |
+| `Window` | Window (50032) |  |
+| `Tooltip` | ToolTip (50022) |  |
+
+AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
+
+| AccessRole | AT-SPI role (number) | role name |
+|---|---|---|
+| `Generic` | 39 | panel |
+| `Group` | 39 | panel |
+| `Text` | 29 | label |
+| `Button` | 43 | push button |
+| `Checkbox` | 7 | check box |
+| `Radio` | 44 | radio button |
+| `Slider` | 51 | slider |
+| `SpinButton` | 52 | spin button |
+| `ProgressBar` | 42 | progress bar |
+| `TextField` | 79 | entry |
+| `TextArea` | 61 | text |
+| `ComboBox` | 11 | combo box |
+| `List` | 31 | list |
+| `ListItem` | 32 | list item |
+| `Tree` | 65 | tree |
+| `TreeItem` | 91 | tree item |
+| `Table` | 55 | table |
+| `Row` | 90 | table row |
+| `Cell` | 56 | table cell |
+| `ColumnHeader` | 10 | column header |
+| `Grid` | 55 | table |
+| `TabList` | 38 | page tab list |
+| `Tab` | 37 | page tab |
+| `TabPanel` | 39 | panel |
+| `Menu` | 33 | menu |
+| `MenuBar` | 34 | menu bar |
+| `MenuItem` | 35 | menu item |
+| `Toolbar` | 63 | tool bar |
+| `Separator` | 50 | separator |
+| `Image` | 27 | image |
+| `Dialog` | 16 | dialog |
+| `Alert` | 2 | alert |
+| `Status` | 54 | status bar |
+| `ScrollArea` | 49 | scroll pane |
+| `Splitter` | 53 | split pane |
+| `Window` | 23 | frame |
+| `Tooltip` | 64 | tool tip |
+
+A `TextField` with `password` set is role 40, "password text", on AT-SPI.
+
+NSAccessibility (`macRole`):
+
+| AccessRole | NSAccessibility role | subrole |
+|---|---|---|
+| `Generic` | AXGroup |  |
+| `Group` | AXGroup |  |
+| `Text` | AXStaticText |  |
+| `Button` | AXButton |  |
+| `Checkbox` | AXCheckBox |  |
+| `Radio` | AXRadioButton |  |
+| `Slider` | AXSlider |  |
+| `SpinButton` | AXIncrementor |  |
+| `ProgressBar` | AXProgressIndicator |  |
+| `TextField` | AXTextField | AXSecureTextField when `password` is set |
+| `TextArea` | AXTextArea |  |
+| `ComboBox` | AXPopUpButton |  |
+| `List` | AXList |  |
+| `ListItem` | AXStaticText, or AXGroup when the node has children | |
+| `Tree` | AXOutline |  |
+| `TreeItem` | AXRow | AXOutlineRow |
+| `Table` | AXTable |  |
+| `Row` | AXRow | AXTableRow |
+| `Cell` | AXCell |  |
+| `ColumnHeader` | AXButton | AXSortButton |
+| `Grid` | AXList |  |
+| `TabList` | AXTabGroup |  |
+| `Tab` | AXRadioButton | AXTabButton |
+| `TabPanel` | AXGroup |  |
+| `Menu` | AXMenu |  |
+| `MenuBar` | AXMenuBar |  |
+| `MenuItem` | AXMenuItem |  |
+| `Toolbar` | AXToolbar |  |
+| `Separator` | AXSplitter |  |
+| `Image` | AXImage |  |
+| `Dialog` | AXGroup | AXDialog |
+| `Alert` | AXGroup | AXApplicationAlert |
+| `Status` | AXStaticText | AXApplicationStatus |
+| `ScrollArea` | AXScrollArea |  |
+| `Splitter` | AXSplitter |  |
+| `Window` | AXGroup |  |
+| `Tooltip` | AXHelpTag | |
+
+
+**What is not mapped.**
+
+- UIA `ShowMenu` and `Dismiss` are not mapped: UIA has no pattern for them, and a reader reaches them through the keyboard. AT-SPI (`showmenu`, `dismiss`) and macOS (`accessibilityPerformShowMenu`, `accessibilityPerformCancel`) do map them.
+- UIA `RangeValue` and AT-SPI `CurrentValue` move one `step` at a time: there is no set-value action, so setting a value runs one `Increment` or `Decrement` towards it, not a jump to it.
+- There are no per-character rectangles.
+- AT-SPI screen coordinates equal window coordinates (the window's pixels): the window's screen origin needs X11 calls, and Wayland offers none.
+- `Copy`, `Cut` and `Paste` in AT-SPI's `EditableText` are not performed (`CopyText` answers an empty reply; `CutText` and `PasteText` answer false). `SetTextContents`, `InsertText` and `DeleteText` work, except that a password field refuses the last two.
+- Word boundaries are byte-class runs, not Unicode word segmentation: a byte of 0x80 or above (any non-ASCII text) counts as a word byte, and a newline counts as a trailing space, so a word unit can end past a line end.
+
+The shared text rules (units, boundaries, UTF-8 and UTF-16 offsets) are `src/native/access_text.hpp`.
+
+**Testing guard.** No test may reach the developer's real session or accessibility bus, where a screen reader may be running. Every Linux ctest test runs with `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS` unset (`cmake/WidgetBoxTestEnv.cmake`, applied to each test, the example smokes and the lavapipe job), and `test_main.cpp` unsets them again for a direct run. The AT-SPI test, `widgetbox_native_dbus`, is the one exception: it runs inside its own `dbus-run-session` with `tests/native/dbus-test-session.conf`, a private bus with no service directory, so it auto-starts no service (not `at-spi-bus-launcher`, which would read the user's settings). Without `dbus-run-session` the test is not registered locally; on CI (`CI` set, Linux) its absence is a configure error, so a missing `dbus` package fails the job. The Linux CI jobs install `dbus` for it.
+
 ### Other platforms
 
-`native::Platform::accessibility()` returns null on Windows, macOS and Linux in 4e: no bridge, no tree, no cost. Desktop bridges are Layer 4f.
+Every other platform (an unknown OS, or Linux where libdbus does not load) returns null from `native::Platform::accessibility()`: no bridge, no tree, no cost.
 
 ## 10. Wiring it up
 
@@ -322,7 +486,7 @@ wb::App: a11y: Slider at Window "Data views" > Splitter[0] > Toolbar[3] > Slider
 
 The path is each node from the window's root: its role, then its name in quotes, or `[i]`, its index among its parent's children, when it has none. A failure makes the exit code 3. Every example's smoke test sets it, so CI fails on a nameless control in an example. Run your own app with it set to check yours.
 
-## 12. Known limits in 4e
+## 12. Known limits
 
 - **iOS: collapsed containers' names are not spoken.** A dialog's title and a named group's label are lost, because containers are not elements (their children are). Their actions are reachable (custom actions, prefixed by the container's name).
 - **iOS: duplicate "Menu" custom actions.** When an element and an unnamed collapsed ancestor both offer `ShowMenu`, the rotor's Actions list "Menu" twice, with nothing to tell them apart (the element's comes first). Name the container (`setAccessibleName`) to get "<name>: Menu".
@@ -336,4 +500,60 @@ The path is each node from the window's root: its role, then its name in quotes,
 - **No "show on screen" action for a row.** A row a reader swipes to that is out of view stays out of view until the view is scrolled (Android's `ACTION_SHOW_ON_SCREEN` is not offered).
 - **A world-screen projection must not throw.** Its exception is caught, the node gets an empty rect, and the error is deferred to the next `update()`.
 - **Actions are queued until the next update.** `requestAccessibilityAction` returns whether the node exists and lists the action, not whether the action did anything: the action runs in the next `update()`. Android's `performAction` returns that early answer.
-- **Desktop screen readers** are Layer 4f.
+
+Desktop (4f):
+
+- **Windows: two attaches of one HWND leak the first reference.** Each `attach` subclasses the window, so attaching the same HWND twice leaves the first subclass's reference held. `WM_NCDESTROY` also assumes it arrives on the host thread (not asserted).
+- **Any AX client's first query turns the reader on (macOS and Windows).** It stays on until the platform flag goes from true to false, so the tree is kept for a client that is not a screen reader.
+- **Windows: NodeChanged with a new value also raises TextChanged,** because typing arrives as one `NodeChanged` carrying the value and the selection. The first value change of a node seen for the first time is silent on Windows and macOS (nothing is known to compare against).
+- **Narrator may read a newline.** A word unit can end past a line end (the newline counts as a trailing space), so a word move crosses lines, as Ctrl+Right does in most editors.
+- **macOS: untested against a real VoiceOver.** The code compiles and its in-process AppKit test runs on CI only. Two points need the manual checklist: VoiceOver can speak twice while typing, and it may fall back to `accessibilityAttributedStringForRange:` and the selected-text-ranges attributes. `SelectedTextChanged` has no test seam.
+- **AT-SPI: shutdown can wait.** The bridge thread's calls to the bus (`GetAll`, `GetAddress`, `Embed`) block for up to 5 s, so destroying the `Platform` can take 5 s if it lands inside one; and it waits indefinitely on a peer that stops reading during the flush of its outgoing queue.
+- **AT-SPI text tracking copies the text.** While a reader is on the bus the bridge keeps a copy of each text node's text (a `TextEdit`'s whole document included) to report `TextChanged` spans, and each edit of such a node costs an O(n) comparison and copy. A node's first edit can be silent if its tree was published before the bridge went on the bus.
+- **AT-SPI: `ChildrenChanged` names a guessed child** (the node's last child, or the node itself), because the snapshot event does not say which child was added.
+- **AT-SPI: screen coordinates are window coordinates** (section 9).
+
+## 13. Manual checklists (per release)
+
+The automated tests cannot run a real screen reader, and nothing on Linux compiles the macOS code or runs a Windows reader. Run these by hand before a release, on the example app with the sample dialog (a `Dialog` with a text field, a checkbox, a slider, a button, a list and a toast).
+
+**The common script.** Each reader goes through every item:
+
+1. Navigate the dialog: the reader announces its name and each control's role, name and value in order.
+2. Activate a button: it clicks once.
+3. Toggle a checkbox: the new state is spoken, once.
+4. Adjust a slider with the reader's increment and decrement: the new value is spoken, and each step moves it by one `step`.
+5. Read a text field by character and by word with the caret keys, then type and delete: the reader says the character or word at the caret, and what was typed or deleted.
+6. Walk a list's rows: each row's name, position and selected state.
+7. Show a toast: it is spoken once, not repeated.
+8. Close the dialog while focus is inside it: focus moves somewhere sensible and the reader does not go silent or stay on a node that is gone.
+
+**Narrator (Windows).**
+
+- The common script.
+- First value change on first sighting: type into a field the reader has never seen; the first change is silent (known), later ones are spoken.
+- Two attaches of one HWND: attach the same window twice (a test host) and confirm the tree still answers; note the leak.
+- Words that cross a newline: in a multi-line field, move by word over a line end; Narrator may read the newline with the word, and that is expected.
+- Run an embedded host with its own window procedure: the tree must appear (it passes `WM_GETOBJECT` through).
+
+**NVDA (Windows).**
+
+- The common script.
+- In the text field, the arrow keys report characters and words (Ctrl+arrows), and a selection is read.
+- A toast and an `announce` call are spoken once.
+
+**VoiceOver (macOS).**
+
+- The common script, with VO keys.
+- Possible double speech while typing: type a word into a text field and listen for every character being spoken twice (once as a value change, once as a text change). Record it; the remedy is `AXTextStateChangeType` in the notification's `userInfo`.
+- The fallback attributes: with a text field focused, VO+Shift+Down into it and move by word and line; check that selection and the caret's line are read, and that VoiceOver is not falling back to `accessibilityAttributedStringForRange:` or `accessibilitySelectedTextRanges` for a field that should answer them directly.
+- First value change on first sighting: as for Narrator.
+- The VoiceOver flag: with VoiceOver on, `NSWorkspace.voiceOverEnabled` turns the reader on at launch; turn VoiceOver off while the app runs and the reader goes off.
+- Another AX client (Accessibility Inspector) activates the reader and keeps it on after it quits (known).
+
+**Orca (Linux).**
+
+- Run in a session with the screen reader on (`gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true`), in the real session, never in the test.
+- The common script. Orca's flat review shows each node's role from the AT-SPI table above.
+- Text: Orca's caret navigation by character and word reports the right text, and a selection is announced.
+- Quit the app while Orca is running: Orca recovers and the shutdown is prompt (it can take up to 5 s if the quit lands during a registry call).
