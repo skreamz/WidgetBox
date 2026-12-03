@@ -309,8 +309,10 @@ std::unique_ptr<Connection> Connection::open(std::string_view address, int timeo
             .count();
     };
     while (!a->connection_get_is_authenticated(c)) {
-        if (!a->connection_get_is_connected(c) || left() <= 0) return nullptr;
-        a->connection_read_write(c, static_cast<int>(std::min<long long>(left(), 50)));
+        // Read once: a second read could be negative, which read_write takes as "block forever".
+        const long long slice = left();
+        if (!a->connection_get_is_connected(c) || slice <= 0) return nullptr;
+        a->connection_read_write(c, static_cast<int>(std::min<long long>(slice, 50)));
     }
     // dbus_bus_register's Hello, with what is left of the bound (it waits libdbus's default 25 s).
     const long long remaining = left();
