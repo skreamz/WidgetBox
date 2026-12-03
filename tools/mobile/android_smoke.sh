@@ -291,6 +291,29 @@ dump_app_log() {
 }
 
 count() { logs | grep -cE -- "$1" || true; }
+# poll_count <regex> <n> <seconds>: true once the log holds n matching lines, false at the timeout.
+poll_count() {
+    local end=$((SECONDS + $3))
+    while ((SECONDS < end)); do
+        require_alive
+        (($(count "$1") >= $2)) && return 0
+        sleep 1
+    done
+    return 1
+}
+# home_until <regex> <n>: presses HOME until the log holds n lines matching the regex, up to 3
+# times, 20 s apart. A loaded CI emulator can drop the key (once SystemUI was not responding and
+# the launcher never came up); a second HOME at the launcher does nothing. The caller's own wait
+# follows and fails with its diagnostics.
+home_until() {
+    local try
+    for try in 1 2 3; do
+        adbx shell input keyevent KEYCODE_HOME
+        poll_count "$1" "$2" 20 && return 0
+        ((try < 3)) && say "no /$1/ x$2 20 s after HOME (try $try); pressing it again"
+    done
+    return 0
+}
 
 UI_DUMP=
 # ui_dump: the screen's view hierarchy (uiautomator), one <node .../> per line, into UI_DUMP.
@@ -645,7 +668,7 @@ if [[ $MODE == vulkan ]]; then
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
     # 2. HOME: the swapchain and the surface are gone.
-    adbx shell input keyevent KEYCODE_HOME
+    home_until 'WB_VK lifecycle=background surface-lost' 1
     vk_wait 'WB_VK lifecycle=background surface-lost' 1 "$MARKER_TIMEOUT"
 
     # 3. Back to the front: a new surface, the textures kept, the probe.
@@ -1103,7 +1126,7 @@ wait_for 'WB_SMOKE touch-select text=[^[:space:]]+' "$MARKER_TIMEOUT"
 wait_count 'WB_SMOKE haptic=medium$' $((mediums + 1)) "$MARKER_TIMEOUT"
 
 # 5. HOME: suspended.
-adbx shell input keyevent KEYCODE_HOME
+home_until 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' $(($(count 'WB_SMOKE lifecycle=DidEnterBackground suspended=1') + 1))
 wait_for 'WB_SMOKE lifecycle=DidEnterBackground suspended=1' "$MARKER_TIMEOUT"
 
 # 6. Back to the front: a frame is drawn.
@@ -1145,13 +1168,22 @@ adbx shell settings put global animator_duration_scale 1
 adbx shell cmd uimode night no
 wait_count 'WB_SMOKE settings text-scale=1\.00 reduced-motion=0 appearance=light[[:space:]]*$' $((defaults + 1)) "$MARKER_TIMEOUT"
 
-# 7. Rotate to landscape: a size line with w > h.
+# 7. Rotate to landscape: a size line with w > h. Halfway through the wait without one, the
+#    rotation is set again, through 0 so the setting really changes (once on CI the emulator
+#    ignored the first change: no configuration change, no surface change).
 adbx shell settings put system accelerometer_rotation 0
 adbx shell settings put system user_rotation 1
 landscape=
+resent=
 end=$((SECONDS + MARKER_TIMEOUT))
 while ((SECONDS < end)); do
     require_alive
+    if [[ -z $resent ]] && ((end - SECONDS < MARKER_TIMEOUT / 2)); then
+        say "no landscape size line yet; setting the rotation again"
+        adbx shell settings put system user_rotation 0
+        adbx shell settings put system user_rotation 1
+        resent=1
+    fi
     landscape=$(logs | sed -n 's/.*WB_SMOKE \(size=\([0-9]*\)x\([0-9]*\) .*\)$/\2 \3 \1/p' |
         awk '$1 > $2 { line = $0 } END { if (line != "") { sub(/^[0-9]+ [0-9]+ /, "", line); print line } }')
     [[ -n $landscape ]] && break
@@ -1327,8 +1359,11 @@ same_process() {
     now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
     [[ $now == "$pid" ]] || { dump_app_log; die "the pid changed across $1: $pid, then '$now'"; }
     (($(count 'WB_SMOKE main-start') == 1)) || { dump_app_log; die "main started $(count 'WB_SMOKE main-start') times"; }
-    # Drawing goes to the live surface: no stream of "BufferQueue has been abandoned" errors.
+    # Drawing goes to the live surface: no stream of "BufferQueue has been abandoned" errors. One
+    # failed acquire as the surface changes is how SDL learns it is lost (seen once locally, 3 s
+    # after the picker re-creation), so the count is taken after 2 s and must then stay put for 2 s.
     local abandoned
+    sleep 2
     abandoned=$(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned")
     sleep 2
     (($(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned") == abandoned)) ||
