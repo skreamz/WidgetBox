@@ -88,7 +88,10 @@ set(_release -G Ninja -DCMAKE_BUILD_TYPE=Release)
 set(_ctest_env "")
 set(_ctest_unset "")
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-  set(_ctest_unset --unset=DISPLAY --unset=WAYLAND_DISPLAY)
+  # No display, and no real session or accessibility bus: the sdl3 tests' and example smokes' wb::App would
+  # otherwise register on them (widgetbox_native_dbus brings its own private session).
+  set(_ctest_unset --unset=DISPLAY --unset=WAYLAND_DISPLAY --unset=DBUS_SESSION_BUS_ADDRESS
+    --unset=AT_SPI_BUS_ADDRESS)
   set(_ctest_env "${CMAKE_COMMAND}" -E env ${_ctest_unset})
 endif()
 # --no-tests=error: a label filter that matches nothing fails the job instead of passing it.
