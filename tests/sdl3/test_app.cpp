@@ -642,6 +642,22 @@ TEST_CASE("WIDGETBOX_APP_A11Y_CHECK fails run with exit code 3 on a nameless nod
     app.window().root().add<Slider>(0.f, 1.f, 0.5f);
     CHECK(app.run() == 3);
   }
+#if WB_SDL3_HAS_NATIVE
+  {
+    // A platform's report of no reader (macOS's refresh posts VoiceOver off; AT-SPI's status
+    // turning off) never clears the check's reader: the App forces it through the Platform.
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    native::Platform* platform = detail::AppAccess::nativePlatform(app);
+    REQUIRE(platform != nullptr);
+    native::detail::PlatformAccess::shared(*platform).postScreenReader(false);
+    platform->refresh();
+    app.iterate(false);
+    CHECK(app.context().screenReaderActive());
+    app.window().root().add<Button>("Named");
+    CHECK(app.run() == 0);
+  }
+#endif
   {
     // An app driving iterate() itself: the walk runs when iterate() returns false.
     SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");
