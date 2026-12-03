@@ -133,6 +133,23 @@ TEST_CASE("AT-SPI role of an AccessInfo: a password field is password text") {
     CHECK(nd::atspiRoleName(b) == "push button");
 }
 
+TEST_CASE("AT-SPI Text interface for an empty, unnamed editable field") {
+    const std::vector<std::string_view> want{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component",
+                                             "org.a11y.atspi.Text"};
+    for (const AccessRole r : {AccessRole::TextField, AccessRole::TextArea, AccessRole::SpinButton}) {
+        AccessInfo f;
+        f.role = r;
+        CHECK(nd::atspiInterfaces(f) == want);
+    }
+    // A label or status with nothing to read has none.
+    for (const AccessRole r : {AccessRole::Text, AccessRole::Status}) {
+        AccessInfo l;
+        l.role = r;
+        const std::vector<std::string_view> bare{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component"};
+        CHECK(nd::atspiInterfaces(l) == bare);
+    }
+}
+
 TEST_CASE("AT-SPI Text interface for Status and SpinButton") {
     AccessInfo st;
     st.role = AccessRole::Status;
@@ -341,11 +358,13 @@ TEST_CASE("AT-SPI states, interfaces and actions") {
         CHECK(nd::atspiInterfaces(t).size() == 2);
         t.value = "hi";
         CHECK(nd::atspiInterfaces(t).back() == "org.a11y.atspi.Text");
-        // SetSelection alone maps to no Action.
+        // SetSelection alone maps to no Action (a TextArea has Text, empty or not).
         AccessInfo sel;
         sel.role = AccessRole::TextArea;
         sel.actions = actions({AccessAction::SetSelection});
-        CHECK(nd::atspiInterfaces(sel).size() == 2);
+        const std::vector<std::string_view> wantSel{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component",
+                                                    "org.a11y.atspi.Text"};
+        CHECK(nd::atspiInterfaces(sel) == wantSel);
     }
     SUBCASE("atspiActions order and names") {
         const auto got = nd::atspiActions(actions({AccessAction::Activate, AccessAction::ShowMenu, AccessAction::Expand}));

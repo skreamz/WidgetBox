@@ -8,9 +8,14 @@
 #include <doctest/doctest.h>
 
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
-#include <chrono>
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -42,19 +47,20 @@ bool haveBus() {
     return false;
 }
 
-// The next message on c that pred accepts, within timeoutMs (test-only: the bridge never times out).
+// The counted bound of every wait: 600 turns of a 50 ms poll() (30 s), never a deadline.
+constexpr int kTurns = 600;
+constexpr int kTurnMs = 50;
+
+// The next message on c that pred accepts; null after kTurns turns.
 template <class Pred>
-dbus::Message waitFor(dbus::Connection& c, Pred pred, int timeoutMs = 5000) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    for (;;) {
+dbus::Message waitFor(dbus::Connection& c, Pred pred) {
+    for (int i = 0; i < kTurns; ++i) {
         while (dbus::Message m = c.pop())
             if (pred(m.get())) return m;
-        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now()).count();
-        if (left <= 0) return {};
         pollfd p{c.fd(), POLLIN, 0};
-        ::poll(&p, 1, static_cast<int>(left));
+        ::poll(&p, 1, kTurnMs);
     }
+    return {};
 }
 
 // Joins a thread on scope exit, so a failed REQUIRE (which throws) cannot leave it joinable and
@@ -432,6 +438,101 @@ TEST_CASE("dbus: a connection can own a well-known name") {
     auto server = dbus::Connection::open(dbus::sessionAddress());
     REQUIRE(server);
     CHECK(server->requestName("org.example.WidgetBoxTest") == dbus::kRequestNamePrimaryOwner);
+}
+
+namespace {
+
+// A unix socket in a fresh directory under /tmp that accepts connections (the kernel's backlog)
+// and answers nothing by itself; removed with its directory at the end.
+struct SilentSocket {
+    char dir[40] = "/tmp/widgetbox-silent-bus-XXXXXX";
+    std::string path;
+    int listener = -1;
+    SilentSocket() {
+        REQUIRE(::mkdtemp(dir) != nullptr);
+        path = std::string(dir) + "/bus";
+        listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        REQUIRE(listener >= 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        REQUIRE(path.size() < sizeof addr.sun_path);
+        std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+        REQUIRE(::bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) == 0);
+        REQUIRE(::listen(listener, 4) == 0);
+    }
+    SilentSocket(const SilentSocket&) = delete;
+    SilentSocket& operator=(const SilentSocket&) = delete;
+    ~SilentSocket() {
+        if (listener >= 0) ::close(listener);
+        ::unlink(path.c_str());
+        ::rmdir(dir);
+    }
+    std::string address() const { return "unix:path=" + path; }
+};
+
+}  // namespace
+
+TEST_CASE("dbus: a bus that never answers the handshake opens nothing") {
+    if (!haveLibdbus()) return;
+    SilentSocket bus;
+    // libdbus's blocking calls would wait here forever: open's own slices give up at the bound.
+    CHECK_FALSE(dbus::Connection::open(bus.address(), 200));
+}
+
+TEST_CASE("dbus: a bus that never answers Hello opens nothing") {
+    if (!haveLibdbus()) return;
+    SilentSocket bus;
+    // A server that completes the SASL handshake (EXTERNAL, unix fds agreed) and then never
+    // answers the Hello. It stops after kTurns turns, or once `done` is set.
+    std::atomic<bool> done{false};
+    bool begun = false;
+    std::thread server([&] {
+        pollfd accepting{bus.listener, POLLIN, 0};
+        int turns = 0;
+        while (!done.load() && ::poll(&accepting, 1, kTurnMs) == 0 && ++turns < kTurns) {
+        }
+        if (done.load() || !(accepting.revents & POLLIN)) return;
+        const int peer = ::accept(bus.listener, nullptr, nullptr);
+        if (peer < 0) return;
+        std::string in;
+        const auto say = [peer](std::string_view line) { return ::write(peer, line.data(), line.size()); };
+        for (int i = 0; i < kTurns && !done.load(); ++i) {
+            pollfd p{peer, POLLIN, 0};
+            if (::poll(&p, 1, kTurnMs) <= 0) continue;
+            char buf[256];
+            const ssize_t got = ::read(peer, buf, sizeof buf);
+            if (got <= 0) break;
+            if (begun) continue;  // the Hello and anything after it: never answered
+            in.append(buf, static_cast<std::size_t>(got));
+            for (std::size_t end = in.find("\r\n"); end != std::string::npos; end = in.find("\r\n")) {
+                std::string line = in.substr(0, end);
+                in.erase(0, end + 2);
+                if (!line.empty() && line.front() == '\0') line.erase(0, 1);  // the credentials byte
+                if (line.starts_with("AUTH"))
+                    (void)say("OK 0123456789abcdef0123456789abcdef\r\n");
+                else if (line.starts_with("NEGOTIATE_UNIX_FD"))
+                    (void)say("AGREE_UNIX_FD\r\n");
+                else if (line.starts_with("BEGIN"))
+                    begun = true;
+                else
+                    (void)say("ERROR\r\n");
+            }
+        }
+        ::close(peer);
+    });
+    JoinOnExit joiner{server};
+    CHECK_FALSE(dbus::Connection::open(bus.address(), 500));
+    done.store(true);
+    server.join();
+    CHECK(begun);  // the handshake did complete: it was the Hello that went unanswered
+}
+
+TEST_CASE("dbus: the unique name is the one libdbus knows") {
+    if (!haveBus()) return;
+    auto c = dbus::Connection::open(dbus::sessionAddress());
+    REQUIRE(c);
+    CHECK(c->uniqueName().starts_with(":"));
+    CHECK(sv(dbus::api()->bus_get_unique_name(c->raw())) == c->uniqueName());
 }
 
 TEST_CASE("dbus: an unreachable address opens nothing") {

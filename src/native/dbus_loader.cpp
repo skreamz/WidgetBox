@@ -4,6 +4,8 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 
 #include "utf8_decode.hpp"
@@ -36,10 +38,10 @@ const Api* load() {
         resolve(lib, "dbus_connection_send_with_reply_and_block", t.connection_send_with_reply_and_block) &&
         resolve(lib, "dbus_connection_flush", t.connection_flush) &&
         resolve(lib, "dbus_connection_get_dispatch_status", t.connection_get_dispatch_status) &&
-        resolve(lib, "dbus_bus_register", t.bus_register) &&
+        resolve(lib, "dbus_connection_get_is_authenticated", t.connection_get_is_authenticated) &&
+        resolve(lib, "dbus_connection_get_is_connected", t.connection_get_is_connected) &&
+        resolve(lib, "dbus_bus_set_unique_name", t.bus_set_unique_name) &&
         resolve(lib, "dbus_bus_get_unique_name", t.bus_get_unique_name) &&
-        resolve(lib, "dbus_bus_add_match", t.bus_add_match) &&
-        resolve(lib, "dbus_bus_request_name", t.bus_request_name) &&
         resolve(lib, "dbus_message_new_method_call", t.message_new_method_call) &&
         resolve(lib, "dbus_message_new_method_return", t.message_new_method_return) &&
         resolve(lib, "dbus_message_new_error", t.message_new_error) &&
@@ -279,7 +281,19 @@ Writer& Writer::end() {
 
 Connection::Connection(const Api* a, DBusConnection* c) : api_(a), conn_(c) {}
 
-std::unique_ptr<Connection> Connection::open(std::string_view address) {
+namespace {
+
+constexpr const char* kBusName = "org.freedesktop.DBus";
+constexpr const char* kBusPath = "/org/freedesktop/DBus";
+
+// A method call to the bus itself.
+Message busCall(const Api* a, const char* member) {
+    return Message(a->message_new_method_call(kBusName, kBusPath, kBusName, member));
+}
+
+}  // namespace
+
+std::unique_ptr<Connection> Connection::open(std::string_view address, int timeoutMs) {
     const Api* a = api();
     if (!a) return nullptr;
     const std::string addr(address);
@@ -287,10 +301,29 @@ std::unique_ptr<Connection> Connection::open(std::string_view address) {
     DBusConnection* c = a->connection_open_private(addr.c_str(), &err.error);
     if (!c) return nullptr;
     std::unique_ptr<Connection> result(new Connection(a, c));
-    if (!a->bus_register(c, &err.error)) return nullptr;
-    const char* unique = a->bus_get_unique_name(c);
-    if (!unique) return nullptr;
+    // The handshake, in slices of at most 50 ms until the deadline (a blocking call would wait on
+    // it with no timeout).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    const auto left = [&deadline] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
+            .count();
+    };
+    while (!a->connection_get_is_authenticated(c)) {
+        if (!a->connection_get_is_connected(c) || left() <= 0) return nullptr;
+        a->connection_read_write(c, static_cast<int>(std::min<long long>(left(), 50)));
+    }
+    // dbus_bus_register's Hello, with what is left of the bound (it waits libdbus's default 25 s).
+    const long long remaining = left();
+    if (remaining <= 0) return nullptr;
+    Message hello = busCall(a, "Hello");
+    if (!hello) return nullptr;
+    Message reply = result->call(hello.get(), static_cast<int>(remaining));
+    if (!reply) return nullptr;
+    Reader r(reply.get());
+    std::string_view unique;
+    if (!r.readString(unique) || unique.empty()) return nullptr;
     result->name_ = unique;
+    if (!a->bus_set_unique_name(c, result->name_.c_str())) return nullptr;
     int socket = -1;
     if (a->connection_get_unix_fd(c, &socket)) result->fd_ = socket;
     return result;
@@ -326,15 +359,29 @@ Message Connection::call(DBusMessage* message, int timeoutMs, std::string* error
 }
 
 bool Connection::addMatch(const char* rule) {
-    ScopedError err(api_);
-    api_->bus_add_match(conn_, rule, &err.error);
-    return !err.set();
+    Message m = busCall(api_, "AddMatch");
+    if (!m) return false;
+    {
+        Writer w(m.get());
+        w.str(rule ? rule : "");
+        if (!w.ok()) return false;
+    }
+    return static_cast<bool>(call(m.get(), kBusCallTimeoutMs));
 }
 
 int Connection::requestName(const char* name) {
-    ScopedError err(api_);
-    const int r = api_->bus_request_name(conn_, name, kNameFlagDoNotQueue, &err.error);
-    return err.set() ? -1 : r;
+    Message m = busCall(api_, "RequestName");
+    if (!m) return -1;
+    {
+        Writer w(m.get());
+        w.str(name ? name : "").u32(kNameFlagDoNotQueue);
+        if (!w.ok()) return -1;
+    }
+    Message reply = call(m.get(), kBusCallTimeoutMs);
+    if (!reply) return -1;
+    Reader r(reply.get());
+    std::uint32_t result = 0;
+    return r.readU32(result) ? static_cast<int>(result) : -1;
 }
 
 }  // namespace wb::native::detail::dbus

@@ -5,7 +5,8 @@
 // One thread per Platform, started by the constructor when libdbus loads and AT_SPI_BUS_ADDRESS or
 // a session bus address is set (both read once, there); otherwise there is no thread and no reader.
 // The thread:
-//   1. connects to the session bus, when there is one;
+//   1. connects to the session bus, when there is one (its Hello bounded at 5 s:
+//      dbus::Connection::open);
 //   2. adds a match for org.a11y.Bus's PropertiesChanged on /org/a11y/bus, then reads
 //      org.a11y.Status IsEnabled and ScreenReaderEnabled (Properties.GetAll);
 //   3. while IsEnabled || ScreenReaderEnabled, or whenever AT_SPI_BUS_ADDRESS is set, connects to
@@ -22,7 +23,9 @@
 //      while a flush or blocking call left messages in libdbus's queue (poll() cannot see those).
 //      A poll() that fails for any reason but EINTR ends the bus side, as shutdown does.
 // Shutdown (the destructor) writes the eventfd; the thread unembeds (Socket.Unembed, no reply
-// awaited), closes its connections and is joined. A connection's local Disconnected (or a hangup
+// awaited), closes its connections and is joined. It waits for at most the one blocking bus call
+// in progress (each is bounded at 5 s), or indefinitely on a peer that stops reading while the
+// thread flushes to it. A connection's local Disconnected (or a hangup
 // libdbus reports none for) drops that side only: the process never exits.
 //
 // Objects. The application is /org/a11y/atspi/accessible/root (role application; named by the
@@ -47,7 +50,10 @@
 //
 // Signals come from the notify hook on the host thread: each flush's events, with the snapshot
 // published for their window, are queued for the thread (only while it is on the a11y bus), which
-// emits them after the eventfd wake, in org.a11y.atspi.Event's (siiva{sv}) form.
+// emits them after the eventfd wake, in org.a11y.atspi.Event's (siiva{sv}) form. A NodeChanged
+// sends only what changed against the window's snapshot before (PropertyChange accessible-name;
+// StateChanged checked, indeterminate, expanded, selected); a ValueChanged, PropertyChange
+// accessible-value; a ScreenChanged, StateChanged modal on the root, on while a node is modal.
 //
 // Text signals. The thread keeps, per window and node, the text and selection (code points) it
 // last reported of each node of a text role (atspi_text::isTextRole). It seeds them from each new
@@ -318,13 +324,15 @@ private:
     void run(const std::string& fixedAddress, const std::string& sessionAddress) {
         api_ = dbus::api();
         fixedAddress_ = fixedAddress;
+        // Each blocking call below is bounded at 5 s (dbus::kBusCallTimeoutMs, kCallTimeoutMs), and
+        // shutdown is checked between them, so it waits for one call at most.
         if (!sessionAddress.empty()) session_ = dbus::Connection::open(sessionAddress);
-        if (session_) {
+        if (session_ && !stop_.load()) {
             // The match first, so no change between the read and the match is missed.
             session_->addMatch(kStatusMatch);
-            readStatus();
+            if (!stop_.load()) readStatus();
         }
-        if (!fixedAddress_.empty() || statusEnabled_ || readerFlag_) connectA11y();
+        if (!stop_.load() && (!fixedAddress_.empty() || statusEnabled_ || readerFlag_)) connectA11y();
         if (readerFlag_) {
             asked_ = true;
             shared_->postScreenReader(true);
@@ -484,9 +492,9 @@ private:
 
     void connectA11y() {
         const std::string address = a11yBusAddress();
-        if (address.empty()) return;
+        if (address.empty() || stop_.load()) return;
         a11y_ = dbus::Connection::open(address);
-        if (!a11y_) return;
+        if (!a11y_ || stop_.load()) return;
         uniqueName_ = std::string(a11y_->uniqueName());
         {
             std::lock_guard lock(stateMutex_);
@@ -1081,6 +1089,7 @@ private:
         const std::string path = node ? nodePath(e.window, node->id) : std::string();
         const std::shared_ptr<const AccessSnapshot>& before = previous_[e.window];
         const AccessSnapshotNode* old = node && before ? before->find(node->id) : nullptr;
+        if (old && old->node != node->node) old = nullptr;
         const bool checkedChanged =
             node && node->info.states.checkable && old && old->info.states.checked != node->info.states.checked;
         switch (e.kind) {
@@ -1118,13 +1127,25 @@ private:
             }
             break;
         }
-        case Kind::NodeChanged:
-            if (!node) break;
-            emit(path, kIfEventObject, "PropertyChange", "accessible-name", 0, "s",
-                 [node](dbus::Writer& w) { w.str(node->info.name); });
-            if (checkedChanged) emitState(path, "checked", node->info.states.checked);
+        case Kind::NodeChanged: {
+            // Only what changed since the snapshot before (none when that one lacks the node): a
+            // rect-only change, or a keystroke's, sends no name.
+            if (!node || !old) {
+                if (node) emitTextEvents(e.window, path, *node);
+                break;
+            }
+            const AccessStates& now = node->info.states;
+            const AccessStates& was = old->info.states;
+            if (node->info.name != old->info.name)
+                emit(path, kIfEventObject, "PropertyChange", "accessible-name", 0, "s",
+                     [node](dbus::Writer& w) { w.str(node->info.name); });
+            if (checkedChanged) emitState(path, "checked", now.checked);
+            if (now.mixed != was.mixed) emitState(path, "indeterminate", now.mixed);
+            if (now.expanded != was.expanded) emitState(path, "expanded", now.expanded);
+            if (now.selected != was.selected) emitState(path, "selected", now.selected);
             emitTextEvents(e.window, path, *node);
             break;
+        }
         case Kind::ValueChanged:
             if (!node) break;
             if (checkedChanged) {
@@ -1146,7 +1167,12 @@ private:
             break;
         }
         case Kind::ScreenChanged:
-            if (hasRoot) emitState(root, "modal", true);
+            // A modal opened (a node now says modal: a Dialog) or closed (none does).
+            if (hasRoot) {
+                const bool modal = std::any_of(snap->nodes.begin(), snap->nodes.end(),
+                                               [](const AccessSnapshotNode& n) { return n.info.states.modal; });
+                emitState(root, "modal", modal);
+            }
             break;
         }
     }

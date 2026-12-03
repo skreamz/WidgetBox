@@ -98,11 +98,11 @@ struct Api {
                                                          int timeoutMilliseconds, Error* error);
     void (*connection_flush)(DBusConnection* connection);
     int (*connection_get_dispatch_status)(DBusConnection* connection);
+    Bool (*connection_get_is_authenticated)(DBusConnection* connection);
+    Bool (*connection_get_is_connected)(DBusConnection* connection);
     // The bus.
-    Bool (*bus_register)(DBusConnection* connection, Error* error);
+    Bool (*bus_set_unique_name)(DBusConnection* connection, const char* uniqueName);
     const char* (*bus_get_unique_name)(DBusConnection* connection);
-    void (*bus_add_match)(DBusConnection* connection, const char* rule, Error* error);
-    int (*bus_request_name)(DBusConnection* connection, const char* name, unsigned flags, Error* error);
     // Messages.
     DBusMessage* (*message_new_method_call)(const char* destination, const char* path, const char* iface,
                                             const char* method);
@@ -238,12 +238,22 @@ private:
     std::string scratch_;
 };
 
+// How long a call to the bus itself (Hello, AddMatch, RequestName) blocks at most. libdbus's own
+// bus_register, bus_add_match and bus_request_name wait its default 25 s, so they are not used.
+// Connection::open's authentication and Hello together are bounded by it too.
+inline constexpr int kBusCallTimeoutMs = 5000;
+
 // A private connection to a bus, registered with it (so it has a unique name). Closed and
 // released on destruction. Used by one thread at a time.
 class Connection {
 public:
-    // Null when libdbus is missing, the address is unreachable or registration fails.
-    static std::unique_ptr<Connection> open(std::string_view address);
+    // Null when libdbus is missing, the address is unreachable, or authentication or registration
+    // fails or takes longer than timeoutMs in all. libdbus's blocking calls never time out while
+    // authenticating, so open drives the handshake itself (connection_read_write in slices), then
+    // sends the bus's Hello with what is left of timeoutMs and sets the unique name it answers
+    // (bus_set_unique_name): a bus that accepts the connection and never answers costs at most
+    // timeoutMs.
+    static std::unique_ptr<Connection> open(std::string_view address, int timeoutMs = kBusCallTimeoutMs);
     ~Connection();
     Connection(const Connection&) = delete;
     Connection& operator=(const Connection&) = delete;
@@ -265,9 +275,10 @@ public:
     // A method call's reply, blocking up to timeoutMs; null on an error reply, a timeout or a
     // disconnect, with the error's name in *errorName when given.
     Message call(DBusMessage* message, int timeoutMs, std::string* errorName = nullptr);
-    // bus AddMatch, waiting for the bus's answer.
+    // bus AddMatch, waiting for the bus's answer (up to kBusCallTimeoutMs).
     bool addMatch(const char* rule);
-    // bus RequestName with kNameFlagDoNotQueue: a kRequestName* reply, or -1 on an error.
+    // bus RequestName with kNameFlagDoNotQueue: a kRequestName* reply, or -1 on an error (or no
+    // answer within kBusCallTimeoutMs).
     int requestName(const char* name);
 
 private:

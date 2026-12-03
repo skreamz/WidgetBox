@@ -65,8 +65,9 @@ inline constexpr unsigned kActive = 1, kChecked = 4, kCollapsed = 5, kEditable =
 // GetState: two uint32 words, a bit per AtspiStateType.
 std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing);
 // GetInterfaces: always "org.a11y.atspi.Accessible" and "org.a11y.atspi.Component"; plus Action when
-// any action maps (atspiActions), Value with a range, Text for TextField, TextArea, SpinButton,
-// Text or Status with a value or name, and EditableText with SetText. In that order.
+// any action maps (atspiActions), Value with a range, Text for TextField, TextArea and SpinButton
+// (always) and for Text or Status with a value or name, and EditableText with SetText. In that
+// order.
 std::vector<std::string_view> atspiInterfaces(const AccessInfo& info);
 
 struct AtspiActionEntry {

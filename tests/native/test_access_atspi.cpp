@@ -12,6 +12,7 @@
 
 #include <poll.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/dialog.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/native.hpp>
 #include <widgetbox/text_field.hpp>
@@ -298,6 +300,25 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
 }
 
 }  // namespace
+
+// Pure: every node atspiInterfaces can give Text is one the bridge tracks (isTextRole), and an
+// editable one has it even empty and unnamed.
+TEST_CASE("AT-SPI text: the tracked roles cover every Text interface") {
+    for (int i = 0; i <= static_cast<int>(AccessRole::Tooltip); ++i) {
+        AccessInfo info;
+        info.role = static_cast<AccessRole>(i);
+        info.name = "n";
+        info.value = "v";
+        const std::vector<std::string_view> all = nd::atspiInterfaces(info);
+        const bool text = std::find(all.begin(), all.end(), std::string_view(kText)) != all.end();
+        CHECK(text == nd::atspi_text::isTextRole(info.role));
+    }
+    AccessInfo empty;
+    empty.role = AccessRole::TextField;
+    CHECK(nd::atspi_text::isTextRole(empty.role));
+    const std::vector<std::string_view> emptyAll = nd::atspiInterfaces(empty);
+    CHECK(std::find(emptyAll.begin(), emptyAll.end(), std::string_view(kText)) != emptyAll.end());
+}
 
 // Pure: the span a TextChanged carries.
 TEST_CASE("AT-SPI text: a change is the span between the common prefix and suffix") {
@@ -635,6 +656,139 @@ TEST_CASE("AT-SPI: focus and announcements are signals") {
     REQUIRE(said);
     CHECK(said->text == "Saved");
     CHECK(said->detail1 == 1);  // polite
+}
+
+namespace {
+
+// A node with a fixed role and name, and states the case sets.
+struct StateProbe : Widget {
+    AccessRole accessRole;
+    std::string accessName;
+    AccessStates states;
+    StateProbe(AccessRole r, std::string n) : accessRole(r), accessName(std::move(n)) {}
+    Size measure(Size) override { return {60, 10}; }
+    void setStates(AccessStates s) {
+        states = s;
+        invalidatePaint();
+    }
+    void rename(std::string n) {
+        accessName = std::move(n);
+        invalidatePaint();
+    }
+
+protected:
+    void describeAccessibility(AccessInfo& out) const override {
+        out.role = accessRole;
+        out.name = accessName;
+        out.states = states;
+    }
+};
+
+bool isNameChange(const AtspiEvent& s) { return s.member == "PropertyChange" && s.detail == "accessible-name"; }
+
+}  // namespace
+
+TEST_CASE("AT-SPI: state, name, value and modal signals") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    auto& box = rig.canvas.add<Checkbox>("Agree");
+    auto& section = at(rig.canvas.add<StateProbe>(AccessRole::TreeItem, "Section"), 0, 40);
+    AccessStates folded;
+    folded.expandable = true;
+    section.setStates(folded);
+    auto& row = at(rig.canvas.add<StateProbe>(AccessRole::ListItem, "Row"), 0, 80);
+    AccessStates selectable;
+    selectable.selectable = true;
+    row.setStates(selectable);
+    auto& slider = at(rig.canvas.add<Slider>(0.0f, 10.0f, 5.0f), 0, 120);
+    slider.setStep(1.0f);
+    auto& dialog = rig.win.overlay().add<Dialog>("Confirm");
+    dialog.add<Button>("Yes");
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object'"));
+    REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Window'"));
+    // Every name change seen while waiting for another signal (a NodeChanged's name comes first).
+    int names = 0;
+    const auto waitFor = [&](const std::function<bool(const AtspiEvent&)>& want) {
+        return waitSignal(rig, c, [&](const AtspiEvent& s) {
+            if (isNameChange(s)) ++names;
+            return want(s);
+        });
+    };
+
+    // The window's first focus: Window Activate on its root.
+    box.focus();
+    const std::optional<AtspiEvent> activated = waitFor([](const AtspiEvent& s) { return s.member == "Activate"; });
+    REQUIRE(activated);
+    CHECK(activated->path == rig.rootPath());
+
+    // A toggle: checked, and no name.
+    names = 0;
+    box.setChecked(true);
+    const std::optional<AtspiEvent> checked =
+        waitFor([](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "checked"; });
+    REQUIRE(checked);
+    CHECK(checked->detail1 == 1);
+    CHECK(checked->path == rig.pathOf("Agree"));
+    CHECK(names == 0);
+
+    // An expand: expanded, and no name.
+    AccessStates open = folded;
+    open.expanded = true;
+    section.setStates(open);
+    const std::optional<AtspiEvent> expanded =
+        waitFor([](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "expanded"; });
+    REQUIRE(expanded);
+    CHECK(expanded->detail1 == 1);
+    CHECK(expanded->path == rig.pathOf("Section"));
+    CHECK(names == 0);
+
+    // A selection: selected, and no name.
+    AccessStates picked = selectable;
+    picked.selected = true;
+    row.setStates(picked);
+    const std::optional<AtspiEvent> selected =
+        waitFor([](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "selected"; });
+    REQUIRE(selected);
+    CHECK(selected->detail1 == 1);
+    CHECK(selected->path == rig.pathOf("Row"));
+    CHECK(names == 0);
+
+    // A real rename: accessible-name with the new name.
+    section.rename("Chapter");
+    const std::optional<AtspiEvent> renamed = waitSignal(rig, c, isNameChange);
+    REQUIRE(renamed);
+    CHECK(renamed->text == "Chapter");
+    CHECK(renamed->path == rig.pathOf("Chapter"));
+
+    // A value change: accessible-value.
+    slider.setValue(7.0f);
+    const std::optional<AtspiEvent> value = waitSignal(rig, c, [](const AtspiEvent& s) {
+        return s.member == "PropertyChange" && s.detail == "accessible-value";
+    });
+    REQUIRE(value);
+    CHECK(value->path == rig.pathWhere([](const AccessInfo& info) { return info.role == AccessRole::Slider; }));
+
+    // A modal opening, then closing: modal on, then off, on the window's root.
+    dialog.open();
+    const std::optional<AtspiEvent> modal =
+        waitSignal(rig, c, [](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "modal"; });
+    REQUIRE(modal);
+    CHECK(modal->detail1 == 1);
+    CHECK(modal->path == rig.rootPath());
+    dialog.reject();
+    const std::optional<AtspiEvent> modeless =
+        waitSignal(rig, c, [](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "modal"; });
+    REQUIRE(modeless);
+    CHECK(modeless->detail1 == 0);
 }
 
 TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {

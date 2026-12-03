@@ -247,9 +247,12 @@ std::vector<std::string_view> atspiInterfaces(const AccessInfo& info) {
     if (!atspiActions(info.actions).empty()) out.push_back("org.a11y.atspi.Action");
     if (info.range) out.push_back("org.a11y.atspi.Value");
     const AccessRole r = info.role;
-    const bool textRole = r == AccessRole::TextField || r == AccessRole::TextArea ||
-                          r == AccessRole::SpinButton || r == AccessRole::Text || r == AccessRole::Status;
-    if (textRole && (!info.value.empty() || !info.name.empty())) out.push_back("org.a11y.atspi.Text");
+    // The editable roles always (an empty, unnamed field still has a caret to report); a label or
+    // status only with something to read.
+    const bool editableRole = r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton;
+    const bool labelRole = r == AccessRole::Text || r == AccessRole::Status;
+    if (editableRole || (labelRole && (!info.value.empty() || !info.name.empty())))
+        out.push_back("org.a11y.atspi.Text");
     if (info.actions.has(AccessAction::SetText)) out.push_back("org.a11y.atspi.EditableText");
     return out;
 }
