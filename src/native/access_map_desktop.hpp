@@ -1,0 +1,86 @@
+// The pure mappings of the desktop accessibility bridges (Layer 4f): AccessRole, AccessInfo and
+// AccessAction to Windows UI Automation, Linux AT-SPI and macOS NSAccessibility. No OS call and no
+// OS header (the constants are written out here; the bridge files static_assert them against the
+// real headers); compiled and tested on every platform.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+#include <widgetbox/accessibility.hpp>
+
+namespace wb::native::detail {
+
+// ---- UI Automation ----
+
+// UIA_*ControlTypeId.
+namespace uia {
+inline constexpr int kButton = 50000, kCheckBox = 50002, kComboBox = 50003, kEdit = 50004,
+    kImage = 50006, kListItem = 50007, kList = 50008, kMenu = 50009, kMenuBar = 50010, kMenuItem = 50011,
+    kProgressBar = 50012, kRadioButton = 50013, kSlider = 50015, kSpinner = 50016, kTab = 50018,
+    kTabItem = 50019, kText = 50020, kToolBar = 50021, kToolTip = 50022, kTree = 50023, kTreeItem = 50024,
+    kCustom = 50025, kGroup = 50026, kDataGrid = 50028, kDataItem = 50029, kWindow = 50032, kPane = 50033,
+    kHeaderItem = 50035, kTable = 50036, kSeparator = 50038;
+}  // namespace uia
+
+int uiaControlType(AccessRole r);
+// The LocalizedControlType text for the roles UIA has no type for, else empty:
+// Cell "cell", Splitter "splitter", Status "status", Alert "alert".
+std::string_view uiaLocalizedType(AccessRole r);
+
+struct UiaPatterns {
+    bool invoke = false, toggle = false, value = false, rangeValue = false, expandCollapse = false,
+         selectionItem = false, scroll = false, text = false, grid = false, gridItem = false;
+    bool operator==(const UiaPatterns&) const = default;
+};
+UiaPatterns uiaPatterns(const AccessInfo& info);
+// UIA ToggleState: 0 off, 1 on, 2 indeterminate. ExpandCollapseState: 0 collapsed, 1 expanded, 3 leaf.
+int uiaToggleState(const AccessStates& s);
+int uiaExpandCollapseState(const AccessStates& s);
+// LiveSetting: 0 off, 1 polite, 2 assertive.
+int uiaLiveSetting(AccessLive l);
+
+// ---- AT-SPI ----
+
+// AtspiRole values, verbatim from at-spi2-core's atspi-constants.h (enum order).
+std::uint32_t atspiRole(AccessRole r);
+// GetRoleName: "push button", "check box", ...
+std::string_view atspiRoleName(AccessRole r);
+
+// AtspiStateType values (the bit positions of GetState).
+namespace atspi_state {
+inline constexpr unsigned kActive = 1, kChecked = 4, kCollapsed = 5, kEditable = 7, kEnabled = 8,
+    kExpandable = 9, kExpanded = 10, kFocusable = 11, kFocused = 12, kModal = 16, kMultiLine = 17,
+    kSelectable = 22, kSelected = 23, kSensitive = 24, kShowing = 25, kSingleLine = 26, kVisible = 30,
+    kIndeterminate = 32, kCheckable = 41, kReadOnly = 43;
+}  // namespace atspi_state
+
+// GetState: two uint32 words, a bit per AtspiStateType.
+std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing);
+// GetInterfaces: always "org.a11y.atspi.Accessible" and "org.a11y.atspi.Component"; plus Action when
+// any action maps (atspiActions), Value with a range, Text for TextField, TextArea, SpinButton,
+// Text or Status with a value or name, and EditableText with SetText. In that order.
+std::vector<std::string_view> atspiInterfaces(const AccessInfo& info);
+
+struct AtspiActionEntry {
+    AccessAction action;
+    std::string_view name;
+};
+// The node's actions in this order and these names: Activate "click", Focus "focus", Increment
+// "increment", Decrement "decrement", Expand "expand", Collapse "collapse", ShowMenu "showmenu",
+// ScrollForward "scroll forward", ScrollBackward "scroll backward", Dismiss "dismiss". SetText and
+// SetSelection go through EditableText and Text instead.
+std::vector<AtspiActionEntry> atspiActions(const AccessActions& a);
+
+// ---- macOS ----
+
+// An empty subrole means none.
+struct MacRole {
+    std::string_view role, subrole;
+    bool operator==(const MacRole&) const = default;
+};
+MacRole macRole(const AccessNode& n);  // n.children decides ListItem; states.password a TextField's subrole
+
+}  // namespace wb::native::detail

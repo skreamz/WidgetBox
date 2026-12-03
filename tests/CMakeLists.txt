@@ -153,6 +153,22 @@ if(TARGET widgetbox_native)
   # White-box: native_detail.hpp (detail::post).
   target_include_directories(widgetbox_native_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
   wb_set_warnings(widgetbox_native_tests)
+  # at-spi2-core's constants (and the glib.h they include), when installed: the AT-SPI test checks
+  # access_map_desktop's numbers against them.
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(WB_ATSPI QUIET IMPORTED_TARGET atspi-2)
+  endif()
+  if(TARGET PkgConfig::WB_ATSPI)
+    include(CheckIncludeFileCXX)
+    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::WB_ATSPI)
+    check_include_file_cxx(atspi/atspi-constants.h WB_HAVE_ATSPI_HEADER)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(WB_HAVE_ATSPI_HEADER)
+      target_link_libraries(widgetbox_native_tests PRIVATE PkgConfig::WB_ATSPI)
+      target_compile_definitions(widgetbox_native_tests PRIVATE WB_HAVE_ATSPI_CONSTANTS=1)
+    endif()
+  endif()
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_native_tests PRIVATE "-Wno-#warnings")

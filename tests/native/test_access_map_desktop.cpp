@@ -1,0 +1,383 @@
+// The pure desktop accessibility mappings (access_map_desktop.cpp).
+#include <doctest/doctest.h>
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#ifdef WB_HAVE_ATSPI_CONSTANTS
+#include <atspi/atspi-constants.h>
+#endif
+
+#include <widgetbox/accessibility.hpp>
+
+#include "access_map_desktop.hpp"
+
+using namespace wb;
+namespace nd = wb::native::detail;
+
+namespace {
+
+constexpr int kRoleCount = static_cast<int>(AccessRole::Tooltip) + 1;
+
+struct Row {
+    AccessRole role;
+    int uia;
+    std::string_view uiaLocal;
+    std::uint32_t atspi;
+    std::string_view atspiName, macRole, macSub;
+};
+
+// Written by hand from the design's role table.
+const Row kRows[] = {
+    {AccessRole::Generic, 50025, "", 39, "panel", "AXGroup", ""},
+    {AccessRole::Group, 50026, "", 39, "panel", "AXGroup", ""},
+    {AccessRole::Text, 50020, "", 29, "label", "AXStaticText", ""},
+    {AccessRole::Button, 50000, "", 43, "push button", "AXButton", ""},
+    {AccessRole::Checkbox, 50002, "", 7, "check box", "AXCheckBox", ""},
+    {AccessRole::Radio, 50013, "", 44, "radio button", "AXRadioButton", ""},
+    {AccessRole::Slider, 50015, "", 51, "slider", "AXSlider", ""},
+    {AccessRole::SpinButton, 50016, "", 52, "spin button", "AXIncrementor", ""},
+    {AccessRole::ProgressBar, 50012, "", 42, "progress bar", "AXProgressIndicator", ""},
+    {AccessRole::TextField, 50004, "", 79, "entry", "AXTextField", ""},
+    {AccessRole::TextArea, 50004, "", 61, "text", "AXTextArea", ""},
+    {AccessRole::ComboBox, 50003, "", 11, "combo box", "AXPopUpButton", ""},
+    {AccessRole::List, 50008, "", 31, "list", "AXList", ""},
+    {AccessRole::ListItem, 50007, "", 32, "list item", "AXStaticText", ""},
+    {AccessRole::Tree, 50023, "", 65, "tree", "AXOutline", ""},
+    {AccessRole::TreeItem, 50024, "", 91, "tree item", "AXRow", "AXOutlineRow"},
+    {AccessRole::Table, 50036, "", 55, "table", "AXTable", ""},
+    {AccessRole::Row, 50029, "", 90, "table row", "AXRow", "AXTableRow"},
+    {AccessRole::Cell, 50025, "cell", 56, "table cell", "AXCell", ""},
+    {AccessRole::ColumnHeader, 50035, "", 10, "column header", "AXButton", "AXSortButton"},
+    {AccessRole::Grid, 50028, "", 55, "table", "AXList", ""},
+    {AccessRole::TabList, 50018, "", 38, "page tab list", "AXTabGroup", ""},
+    {AccessRole::Tab, 50019, "", 37, "page tab", "AXRadioButton", "AXTabButton"},
+    {AccessRole::TabPanel, 50033, "", 39, "panel", "AXGroup", ""},
+    {AccessRole::Menu, 50009, "", 33, "menu", "AXMenu", ""},
+    {AccessRole::MenuBar, 50010, "", 34, "menu bar", "AXMenuBar", ""},
+    {AccessRole::MenuItem, 50011, "", 35, "menu item", "AXMenuItem", ""},
+    {AccessRole::Toolbar, 50021, "", 63, "tool bar", "AXToolbar", ""},
+    {AccessRole::Separator, 50038, "", 50, "separator", "AXSplitter", ""},
+    {AccessRole::Image, 50006, "", 27, "image", "AXImage", ""},
+    {AccessRole::Dialog, 50032, "", 16, "dialog", "AXGroup", "AXDialog"},
+    {AccessRole::Alert, 50020, "alert", 2, "alert", "AXGroup", "AXApplicationAlert"},
+    {AccessRole::Status, 50020, "status", 54, "status bar", "AXStaticText", "AXApplicationStatus"},
+    {AccessRole::ScrollArea, 50033, "", 49, "scroll pane", "AXScrollArea", ""},
+    {AccessRole::Splitter, 50033, "splitter", 53, "split pane", "AXSplitter", ""},
+    {AccessRole::Window, 50032, "", 23, "frame", "AXGroup", ""},
+    {AccessRole::Tooltip, 50022, "", 64, "tool tip", "AXHelpTag", ""},
+};
+
+AccessNode nodeOf(AccessRole r) {
+    AccessNode n;
+    n.info.role = r;
+    return n;
+}
+
+AccessActions actions(std::initializer_list<AccessAction> l) {
+    AccessActions a;
+    for (AccessAction x : l) a.add(x);
+    return a;
+}
+
+bool bit(const std::array<std::uint32_t, 2>& w, unsigned b) { return (w[b / 32] >> (b % 32)) & 1u; }
+
+}  // namespace
+
+TEST_CASE("every role has a UIA type, an AT-SPI role and a macOS role") {
+    static_assert(sizeof(kRows) / sizeof(kRows[0]) == kRoleCount);
+    for (int i = 0; i < kRoleCount; ++i) {
+        const Row& row = kRows[i];
+        CAPTURE(i);
+        REQUIRE(static_cast<int>(row.role) == i);
+        CHECK(nd::uiaControlType(row.role) == row.uia);
+        CHECK(nd::uiaLocalizedType(row.role) == row.uiaLocal);
+        CHECK(nd::atspiRole(row.role) == row.atspi);
+        CHECK(nd::atspiRoleName(row.role) == row.atspiName);
+        // A ListItem without children (nodeOf) is a leaf.
+        const nd::MacRole m = nd::macRole(nodeOf(row.role));
+        CHECK(m.role == row.macRole);
+        CHECK(m.subrole == row.macSub);
+    }
+}
+
+TEST_CASE("role variations: password fields and list items with children") {
+    AccessNode f = nodeOf(AccessRole::TextField);
+    f.info.states.password = true;
+    CHECK(nd::macRole(f) == nd::MacRole{"AXTextField", "AXSecureTextField"});
+    AccessNode li = nodeOf(AccessRole::ListItem);
+    li.children.push_back(AccessNodeId{1, 0});
+    CHECK(nd::macRole(li) == nd::MacRole{"AXGroup", ""});
+}
+
+TEST_CASE("UIA toggle, expand-collapse and live values") {
+    AccessStates s;
+    CHECK(nd::uiaToggleState(s) == 0);
+    s.checked = true;
+    CHECK(nd::uiaToggleState(s) == 1);
+    s.mixed = true;
+    CHECK(nd::uiaToggleState(s) == 2);
+    AccessStates e;
+    CHECK(nd::uiaExpandCollapseState(e) == 3);
+    e.expandable = true;
+    CHECK(nd::uiaExpandCollapseState(e) == 0);
+    e.expanded = true;
+    CHECK(nd::uiaExpandCollapseState(e) == 1);
+    CHECK(nd::uiaLiveSetting(AccessLive::Off) == 0);
+    CHECK(nd::uiaLiveSetting(AccessLive::Polite) == 1);
+    CHECK(nd::uiaLiveSetting(AccessLive::Assertive) == 2);
+}
+
+TEST_CASE("UIA patterns follow the actions and states") {
+    SUBCASE("a checkbox toggles, it does not invoke") {
+        AccessInfo i;
+        i.role = AccessRole::Checkbox;
+        i.states.checkable = true;
+        i.actions = actions({AccessAction::Activate});
+        nd::UiaPatterns want;
+        want.toggle = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a button invokes") {
+        AccessInfo i;
+        i.role = AccessRole::Button;
+        i.actions = actions({AccessAction::Activate});
+        nd::UiaPatterns want;
+        want.invoke = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a slider has a range value only") {
+        AccessInfo i;
+        i.role = AccessRole::Slider;
+        i.actions = actions({AccessAction::Increment, AccessAction::Decrement});
+        i.range = AccessRange{0, 10, 3, 1};
+        i.value = "3";
+        nd::UiaPatterns want;
+        want.rangeValue = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a text field has value and text") {
+        AccessInfo i;
+        i.role = AccessRole::TextField;
+        i.actions = actions({AccessAction::SetText, AccessAction::SetSelection});
+        nd::UiaPatterns want;
+        want.value = true;
+        want.text = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a read-only text area with a value has text") {
+        AccessInfo i;
+        i.role = AccessRole::TextArea;
+        i.states.readOnly = true;
+        i.value = "x";
+        nd::UiaPatterns want;
+        want.value = true;
+        want.text = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a row with an index is a grid item") {
+        AccessInfo i;
+        i.role = AccessRole::Row;
+        i.rowIndex = 2;
+        nd::UiaPatterns want;
+        want.gridItem = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a grid with counts") {
+        AccessInfo i;
+        i.role = AccessRole::Grid;
+        i.rowCount = 3;
+        i.columnCount = 0;
+        nd::UiaPatterns want;
+        want.grid = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a list scrolls") {
+        AccessInfo i;
+        i.role = AccessRole::List;
+        i.actions = actions({AccessAction::ScrollForward});
+        nd::UiaPatterns want;
+        want.scroll = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+    SUBCASE("a selectable item and an expandable one") {
+        AccessInfo i;
+        i.role = AccessRole::TreeItem;
+        i.states.selectable = true;
+        i.states.expandable = true;
+        i.actions = actions({AccessAction::Activate});
+        nd::UiaPatterns want;
+        want.selectionItem = true;
+        want.expandCollapse = true;
+        CHECK(nd::uiaPatterns(i) == want);
+    }
+}
+
+TEST_CASE("AT-SPI states, interfaces and actions") {
+    SUBCASE("a disabled focused checked checkbox") {
+        AccessInfo i;
+        i.role = AccessRole::Checkbox;
+        i.states.disabled = true;
+        i.states.focusable = true;
+        i.states.focused = true;
+        i.states.checkable = true;
+        i.states.checked = true;
+        const auto w = nd::atspiStates(i, true);
+        CHECK_FALSE(bit(w, 8));   // enabled
+        CHECK_FALSE(bit(w, 24));  // sensitive
+        CHECK(bit(w, 12));        // focused
+        CHECK(bit(w, 11));        // focusable
+        CHECK(bit(w, 4));         // checked
+        CHECK(bit(w, 41));        // checkable
+        CHECK(bit(w, 30));        // visible
+        CHECK(bit(w, 25));        // showing
+        CHECK_FALSE(bit(nd::atspiStates(i, false), 25));
+    }
+    SUBCASE("a text field, an expandable item, a window") {
+        AccessInfo t;
+        t.role = AccessRole::TextField;
+        t.actions = actions({AccessAction::SetText});
+        auto w = nd::atspiStates(t, true);
+        CHECK(bit(w, 7));    // editable
+        CHECK(bit(w, 26));   // single line
+        CHECK_FALSE(bit(w, 17));
+        CHECK(bit(w, 8));
+        t.states.readOnly = true;
+        t.states.multiline = true;
+        w = nd::atspiStates(t, true);
+        CHECK_FALSE(bit(w, 7));
+        CHECK(bit(w, 43));   // read only
+        CHECK(bit(w, 17));   // multi line
+        CHECK_FALSE(bit(w, 26));
+        AccessInfo x;
+        x.role = AccessRole::TreeItem;
+        x.states.expandable = true;
+        x.states.mixed = true;
+        x.states.modal = true;
+        w = nd::atspiStates(x, true);
+        CHECK(bit(w, 9));
+        CHECK(bit(w, 5));    // collapsed
+        CHECK_FALSE(bit(w, 10));
+        CHECK(bit(w, 32));   // indeterminate
+        CHECK(bit(w, 16));   // modal
+        x.states.expanded = true;
+        w = nd::atspiStates(x, true);
+        CHECK(bit(w, 10));
+        CHECK_FALSE(bit(w, 5));
+        AccessInfo win;
+        win.role = AccessRole::Window;
+        CHECK(bit(nd::atspiStates(win, true), 1));
+        CHECK_FALSE(bit(nd::atspiStates(x, true), 1));
+    }
+    SUBCASE("a text field with SetText") {
+        AccessInfo i;
+        i.role = AccessRole::TextField;
+        i.name = "Name";
+        i.actions = actions({AccessAction::SetText, AccessAction::Focus});
+        const std::vector<std::string_view> want{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component",
+                                                 "org.a11y.atspi.Action", "org.a11y.atspi.Text",
+                                                 "org.a11y.atspi.EditableText"};
+        CHECK(nd::atspiInterfaces(i) == want);
+    }
+    SUBCASE("a slider has Action and Value, a button without actions neither") {
+        AccessInfo s;
+        s.role = AccessRole::Slider;
+        s.range = AccessRange{0, 1, 0, 0};
+        s.actions = actions({AccessAction::Increment});
+        const std::vector<std::string_view> want{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component",
+                                                 "org.a11y.atspi.Action", "org.a11y.atspi.Value"};
+        CHECK(nd::atspiInterfaces(s) == want);
+        AccessInfo b;
+        b.role = AccessRole::Button;
+        b.name = "Go";
+        CHECK(nd::atspiInterfaces(b).size() == 2);
+        AccessInfo t;
+        t.role = AccessRole::Text;  // no name or value: no Text
+        CHECK(nd::atspiInterfaces(t).size() == 2);
+        t.value = "hi";
+        CHECK(nd::atspiInterfaces(t).back() == "org.a11y.atspi.Text");
+        // SetSelection alone maps to no Action.
+        AccessInfo sel;
+        sel.role = AccessRole::TextArea;
+        sel.actions = actions({AccessAction::SetSelection});
+        CHECK(nd::atspiInterfaces(sel).size() == 2);
+    }
+    SUBCASE("atspiActions order and names") {
+        const auto got = nd::atspiActions(actions({AccessAction::Activate, AccessAction::ShowMenu, AccessAction::Expand}));
+        REQUIRE(got.size() == 3);
+        CHECK(got[0].name == "click");
+        CHECK(got[0].action == AccessAction::Activate);
+        CHECK(got[1].name == "expand");
+        CHECK(got[2].name == "showmenu");
+        const auto all = nd::atspiActions(actions({AccessAction::Dismiss, AccessAction::ScrollBackward,
+            AccessAction::ScrollForward, AccessAction::Collapse, AccessAction::Decrement,
+            AccessAction::Increment, AccessAction::Focus, AccessAction::Activate, AccessAction::SetText,
+            AccessAction::SetSelection}));
+        const char* names[] = {"click", "focus", "increment", "decrement", "collapse", "scroll forward",
+                               "scroll backward", "dismiss"};
+        REQUIRE(all.size() == 8);
+        for (std::size_t k = 0; k < 8; ++k) CHECK(all[k].name == names[k]);
+        CHECK(nd::atspiActions({}).empty());
+    }
+}
+
+#ifdef WB_HAVE_ATSPI_CONSTANTS
+TEST_CASE("AT-SPI values match atspi-constants.h") {
+    struct R {
+        AccessRole role;
+        int value;
+    };
+    const R roles[] = {
+        {AccessRole::Generic, ATSPI_ROLE_PANEL}, {AccessRole::Group, ATSPI_ROLE_PANEL},
+        {AccessRole::Text, ATSPI_ROLE_LABEL}, {AccessRole::Button, ATSPI_ROLE_PUSH_BUTTON},
+        {AccessRole::Checkbox, ATSPI_ROLE_CHECK_BOX}, {AccessRole::Radio, ATSPI_ROLE_RADIO_BUTTON},
+        {AccessRole::Slider, ATSPI_ROLE_SLIDER}, {AccessRole::SpinButton, ATSPI_ROLE_SPIN_BUTTON},
+        {AccessRole::ProgressBar, ATSPI_ROLE_PROGRESS_BAR}, {AccessRole::TextField, ATSPI_ROLE_ENTRY},
+        {AccessRole::TextArea, ATSPI_ROLE_TEXT}, {AccessRole::ComboBox, ATSPI_ROLE_COMBO_BOX},
+        {AccessRole::List, ATSPI_ROLE_LIST}, {AccessRole::ListItem, ATSPI_ROLE_LIST_ITEM},
+        {AccessRole::Tree, ATSPI_ROLE_TREE}, {AccessRole::TreeItem, ATSPI_ROLE_TREE_ITEM},
+        {AccessRole::Table, ATSPI_ROLE_TABLE}, {AccessRole::Row, ATSPI_ROLE_TABLE_ROW},
+        {AccessRole::Cell, ATSPI_ROLE_TABLE_CELL}, {AccessRole::ColumnHeader, ATSPI_ROLE_COLUMN_HEADER},
+        {AccessRole::Grid, ATSPI_ROLE_TABLE}, {AccessRole::TabList, ATSPI_ROLE_PAGE_TAB_LIST},
+        {AccessRole::Tab, ATSPI_ROLE_PAGE_TAB}, {AccessRole::TabPanel, ATSPI_ROLE_PANEL},
+        {AccessRole::Menu, ATSPI_ROLE_MENU}, {AccessRole::MenuBar, ATSPI_ROLE_MENU_BAR},
+        {AccessRole::MenuItem, ATSPI_ROLE_MENU_ITEM}, {AccessRole::Toolbar, ATSPI_ROLE_TOOL_BAR},
+        {AccessRole::Separator, ATSPI_ROLE_SEPARATOR}, {AccessRole::Image, ATSPI_ROLE_IMAGE},
+        {AccessRole::Dialog, ATSPI_ROLE_DIALOG}, {AccessRole::Alert, ATSPI_ROLE_ALERT},
+        {AccessRole::Status, ATSPI_ROLE_STATUS_BAR}, {AccessRole::ScrollArea, ATSPI_ROLE_SCROLL_PANE},
+        {AccessRole::Splitter, ATSPI_ROLE_SPLIT_PANE}, {AccessRole::Window, ATSPI_ROLE_FRAME},
+        {AccessRole::Tooltip, ATSPI_ROLE_TOOL_TIP},
+    };
+    static_assert(sizeof(roles) / sizeof(roles[0]) == kRoleCount);
+    for (const R& r : roles) {
+        CAPTURE(static_cast<int>(r.role));
+        CHECK(static_cast<int>(nd::atspiRole(r.role)) == r.value);
+    }
+    // The password role AT-SPI has for a password entry (the bridge picks it).
+    CHECK(ATSPI_ROLE_PASSWORD_TEXT == 40);
+    namespace st = nd::atspi_state;
+    CHECK(st::kActive == ATSPI_STATE_ACTIVE);
+    CHECK(st::kChecked == ATSPI_STATE_CHECKED);
+    CHECK(st::kCollapsed == ATSPI_STATE_COLLAPSED);
+    CHECK(st::kEditable == ATSPI_STATE_EDITABLE);
+    CHECK(st::kEnabled == ATSPI_STATE_ENABLED);
+    CHECK(st::kExpandable == ATSPI_STATE_EXPANDABLE);
+    CHECK(st::kExpanded == ATSPI_STATE_EXPANDED);
+    CHECK(st::kFocusable == ATSPI_STATE_FOCUSABLE);
+    CHECK(st::kFocused == ATSPI_STATE_FOCUSED);
+    CHECK(st::kModal == ATSPI_STATE_MODAL);
+    CHECK(st::kMultiLine == ATSPI_STATE_MULTI_LINE);
+    CHECK(st::kSelectable == ATSPI_STATE_SELECTABLE);
+    CHECK(st::kSelected == ATSPI_STATE_SELECTED);
+    CHECK(st::kSensitive == ATSPI_STATE_SENSITIVE);
+    CHECK(st::kShowing == ATSPI_STATE_SHOWING);
+    CHECK(st::kSingleLine == ATSPI_STATE_SINGLE_LINE);
+    CHECK(st::kVisible == ATSPI_STATE_VISIBLE);
+    CHECK(st::kIndeterminate == ATSPI_STATE_INDETERMINATE);
+    CHECK(st::kCheckable == ATSPI_STATE_CHECKABLE);
+    CHECK(st::kReadOnly == ATSPI_STATE_READ_ONLY);
+}
+#endif
