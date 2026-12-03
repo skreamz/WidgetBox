@@ -4,21 +4,32 @@
 // Kept thin: the roles are macRole (access_map_desktop.hpp), the value text, the press action and
 // the point rect the pure helpers of access_map.hpp, all tested on Linux.
 //
-// - Elements: each attached window's NSView gets accessibilityChildren set to one
+// - Elements: each attached window's NSView answers accessibilityChildren with one
 //   WBMacAccessElement (an NSAccessibilityElement) per child of the window's root node. The tree is
 //   hierarchical: an element's accessibilityChildren are the elements of its node's children, its
-//   accessibilityParent the element of its node's parent, or the view for a child of the root. An
-//   element holds its window id, its AccessNodeId and a weak WBMacAccessOwner, and each getter
-//   reads the live tree (Context::accessibilityTree()->node) when asked: role and subrole from
-//   macRole, label = name, help = description, value = iosValueText (a checkable's 0, 1 or 2 for
-//   mixed), min and max from floatSafeRange(range), enabled, focused (the tree's focus), selected,
+//   accessibilityParent the element of its node's parent, or, for a child of the root, the view's
+//   unignored ancestor (NSAccessibilityUnignoredAncestor: a plain NSView is ignored, so the
+//   window). An element holds its window id, its AccessNodeId and a weak WBMacAccessOwner, and each
+//   getter reads the live tree (Context::accessibilityTree()->node) when asked: role and subrole
+//   from macRole, label = name, help = description; value: a checkable's 0, 1 or 2 (mixed), a
+//   range node's number (floatSafeRange(range).now, its value text as accessibilityValueDescription),
+//   else iosValueText; min and max from the range; enabled, focused (the tree's focus), selected,
 //   expanded, and the frame in screen points. With no tree, no attached window or no node, every
 //   getter answers nil (NO, NSZeroRect).
+// - The view's own answers: accessibilityChildren, accessibilityHitTest: and
+//   accessibilityFocusedUIElement of an attached view come from this bridge (see the class wrap
+//   below), not from NSView's storage: the children are the array held by the view's tag (an
+//   associated object); a hit test is the screen point taken back through the frame path to
+//   layout units, then AccessTree::hitTest (the innermost node; the root means none: the view's
+//   own answer); the focused element is that of the tree's focus when it is in the view's window.
+//   setAccessibilityChildren: is called with the same array too, a harmless fallback. An element
+//   answers accessibilityHitTest: and accessibilityFocusedUIElement with its deepest descendant
+//   that is hit or focused, else itself.
 // - The elements are cached per attached window (a std::map keyed by AccessNodeId: the id has
 //   padding, so an NSValue key would compare garbage) and reused while their node stays, so
 //   VoiceOver keeps its place. A TreeChanged (or ScreenChanged) rebuilds the window's cache from
-//   its tree and sets the view's accessibilityChildren again; an element whose node went is
-//   dropped from the cache and, if VoiceOver still holds it, answers nil.
+//   its tree and the view's children; an element whose node went is dropped from the cache and,
+//   if VoiceOver still holds it, answers nil.
 // - Frames: the node rect (layout units) times Context::userScale() is the view's points (window
 //   units are points on macOS, as on iOS: iosPointRect); y is flipped within the view's bounds
 //   unless the view isFlipped (SDL's is not), then convertRect:toView:nil and
@@ -32,31 +43,38 @@
 // - Notifications (NSAccessibilityPostNotification) after each flush: FocusChanged ->
 //   FocusedUIElementChanged on the new element; TreeChanged -> LayoutChanged on the view;
 //   ScreenChanged -> LayoutChanged on the view with NSAccessibilityUIElementsKey (the window's
-//   top-level elements); ValueChanged -> ValueChanged and NodeChanged -> TitleChanged on the
-//   element, when VoiceOver may know it (it is cached); Announcement -> AnnouncementRequested on
-//   NSApp with the text and a priority (High when assertive, else Medium). macOS has no live
-//   regions, so a live node's announcements are kept.
+//   top-level elements); ValueChanged -> ValueChanged on the element, and NodeChanged ->
+//   TitleChanged when the name differs from the last one the element saw (a rect-only change posts
+//   nothing), both only for an element VoiceOver may know (cached); Announcement ->
+//   AnnouncementRequested on NSApp with the text and a priority (High when assertive, else
+//   Medium). macOS has no live regions, so a live node's announcements are kept.
 //
 // The reader (Global Constraints: no tree and no per-frame work without one):
 // - NSWorkspace's voiceOverEnabled (10.13+), observed with KVO and read by refresh(); its value is
 //   posted at construction.
 // - Or the first accessibilityChildren query of an attached view (an assistive client walking the
-//   window). There is no notification for that, so the getter is wrapped: the attached view's
-//   class ([view class]) gets an accessibilityChildren that marks the reader active when the view
-//   carries this bridge's tag (an associated object), then calls the class's own implementation.
-//   The class is wrapped once, however many of its views are attached, and the wrap is undone
-//   when the last of them is detached. The wrap is class-wide: every view of that class (all of
-//   SDL's content views, in an SDL app) runs it, and an untagged view only pays one
-//   objc_getAssociatedObject. When the class had an implementation of its own it is restored
-//   exactly (unless someone replaced ours meanwhile: then ours stays, forwarding). When it only
-//   inherited one, ours was added to it, and the Objective-C runtime cannot remove a method: it
-//   stays, forwarding to the superclass's current implementation, and is re-armed by the next
-//   attach.
-// - The first query answers with what the view holds then (no tree: no elements, the root only);
-//   the poll after it applies the reader, the update builds the tree, and its flush publishes the
+//   window). There is no notification for that, so the getter is wrapped (below).
+// - The first query answers with the view's children then (no tree: none, the root only); the
+//   poll after it applies the reader, the update builds the tree, and its flush publishes the
 //   elements and posts LayoutChanged.
-// - What clears it: the flag turning false (seen by KVO or refresh). Until then a query-activated
-//   reader stays active.
+// - What clears it: the flag going from true to false (seen by KVO or refresh). Until then a
+//   query-activated reader stays active.
+// - A known cost (controller ruling): ANY accessibility client's first children query activates
+//   the reader, not only VoiceOver's: a window manager, a password manager or an automation tool
+//   walking the window turns the tree on, and it stays on until the VoiceOver flag next goes from
+//   true to false. Windows behaves the same (any WM_GETOBJECT for the UIA root).
+//
+// The class wrap. accessibilityChildren, accessibilityHitTest: and accessibilityFocusedUIElement
+// are replaced on the attached view's class ([view class]): for a view carrying this bridge's live
+// tag they answer as above (accessibilityChildren also marks the reader); for any other view, or
+// off the main thread, they call the class's own implementation. The class is wrapped once,
+// however many of its views are attached, and the wrap is undone when the last of them is
+// detached. The wrap is class-wide: every view of that class (all of SDL's content views, in an
+// SDL app) runs it, and an untagged view only pays one objc_getAssociatedObject. A method the class
+// implemented itself is restored exactly (unless someone replaced ours meanwhile: then ours stays,
+// forwarding). A method it only inherited was added to it, and the Objective-C runtime cannot
+// remove a method: ours stays, forwarding to the superclass's current implementation, and is
+// re-armed by the next attach.
 //
 // Threads: the main thread only, which is the host thread on macOS. VoiceOver asks the elements
 // from the main run loop, between the App's iterations. A KVO change delivered elsewhere is sent
@@ -65,14 +83,13 @@
 //
 // Ownership (ARC): MacAccessOut holds the State (C++) and the WBMacAccessOwner, which points at
 // the State; elements, view tags and the KVO observer hold the owner weakly; the State holds the
-// views weakly and the cached elements strongly. Detach erases the window (its elements resolve
-// nothing), clears the view's accessibilityChildren and tag, and unwraps the class; destruction
-// detaches every window, removes the KVO observer and shuts the owner down (alive = NO, no State),
-// so an element VoiceOver still holds answers nil.
+// views weakly and their tags and cached elements strongly. Detach erases the window (its
+// elements resolve nothing), clears the view's children, removes the tag and unwraps the class;
+// destruction detaches every window, removes the KVO observer and shuts the owner down
+// (alive = NO, no State), so an element VoiceOver still holds answers nil.
 //
-// Limits: hit testing (accessibilityHitTest: on the view) and the text attributes (selected range,
-// character counts) are not provided: VoiceOver reaches the elements by navigation, and a text
-// field's value is read and set whole.
+// Limits: the text attributes (selected range, character counts) are not provided: a text field's
+// value is read and set whole.
 
 // AssertMacros (through Foundation) would otherwise define check, verify and require as macros.
 #define __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES 0
@@ -80,6 +97,7 @@
 #include <TargetConditionals.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <optional>
@@ -107,17 +125,18 @@ static_assert(sizeof(unichar) == sizeof(char16_t), "NSString characters are UTF-
 
 @class WBMacAccessElement;
 @class WBMacAccessOwner;
+@class WBMacViewTag;
 
 namespace wb::native::detail::mac {
 
 // One attached window.
 struct View {
   __weak NSView* view = nil;
-  // The class whose accessibilityChildren was wrapped at attach (unwrapped at detach). Classes
-  // are never deallocated.
+  WBMacViewTag* tag = nil;  // the view's associated tag (also held by the view)
+  // The class wrapped at attach (unwrapped at detach). Classes are never deallocated.
   __unsafe_unretained Class wrapped = Nil;
   std::map<AccessNodeId, WBMacAccessElement*> elements;  // by node, reused across rebuilds
-  NSArray* top = nil;  // the view's accessibilityChildren: the root's children's elements
+  NSArray* top = nil;  // the view's children: the root's children's elements
 };
 
 // What the elements reach the Context through. Main thread only.
@@ -181,7 +200,6 @@ bool voiceOverEnabled() { return NSWorkspace.sharedWorkspace.voiceOverEnabled ? 
 - (instancetype)initWithState:(wb::native::detail::mac::State*)state;
 - (wb::native::detail::mac::State*)liveState;
 - (void)shutDown;
-- (void)viewQueried;
 - (void)voiceOverChanged;
 @end
 
@@ -208,19 +226,18 @@ bool voiceOverEnabled() { return NSWorkspace.sharedWorkspace.voiceOverEnabled ? 
   _state = nullptr;
 }
 
-- (void)viewQueried {
-  if (wb::native::detail::mac::State* s = [self liveState]) s->viewQueried();
-}
-
 - (void)voiceOverChanged {
   if (wb::native::detail::mac::State* s = [self liveState]) s->readerFlag(voiceOverEnabled());
 }
 
 @end
 
-// The associated object on an attached view: whose view it is.
+// The associated object on an attached view: whose view it is, for which window, and the
+// children the view answers with.
 @interface WBMacViewTag : NSObject
 @property(nonatomic, weak) WBMacAccessOwner* owner;
+@property(nonatomic, assign) wb::WindowId window;
+@property(nonatomic, strong) NSArray* children;
 @end
 
 @implementation WBMacViewTag
@@ -253,6 +270,9 @@ bool voiceOverEnabled() { return NSWorkspace.sharedWorkspace.voiceOverEnabled ? 
 
 @interface WBMacAccessElement : NSAccessibilityElement
 - (instancetype)initWithOwner:(WBMacAccessOwner*)owner window:(wb::WindowId)window node:(wb::AccessNodeId)node;
+// Records `name` as the one VoiceOver last saw; whether it differs from the previous record (the
+// first record does not count as a change).
+- (BOOL)wbNameChanged:(const std::string&)name;
 @end
 
 namespace wb::native::detail::mac {
@@ -269,11 +289,18 @@ struct Live {
 
 namespace {
 
+// A new element for a node, with the node's current name recorded (TitleChanged compares).
+WBMacAccessElement* newElement(WBMacAccessOwner* owner, WindowId w, AccessNodeId nodeId, AccessTree* tree) {
+  WBMacAccessElement* e = [[WBMacAccessElement alloc] initWithOwner:owner window:w node:nodeId];
+  if (const AccessNode* n = tree ? tree->node(nodeId) : nullptr) [e wbNameChanged:n->info.name];
+  return e;
+}
+
 // The window's element for a node: the cached one, else a new one (cached).
 WBMacAccessElement* elementFor(State& s, WindowId w, View& v, AccessNodeId nodeId) {
   if (auto it = v.elements.find(nodeId); it != v.elements.end()) return it->second;
   WBMacAccessOwner* owner = s.owner;
-  WBMacAccessElement* e = [[WBMacAccessElement alloc] initWithOwner:owner window:w node:nodeId];
+  WBMacAccessElement* e = newElement(owner, w, nodeId, s.ctx ? s.ctx->accessibilityTree() : nullptr);
   v.elements.emplace(nodeId, e);
   return e;
 }
@@ -305,18 +332,122 @@ bool request(const Live& l, AccessAction action, AccessArgs args = {}) {
   return l.ctx->requestAccessibilityAction(target, action, std::move(args));
 }
 
-// ---- The class wrap of accessibilityChildren ----
+// Whether `node` is `ancestor` or under it.
+bool within(AccessTree& tree, AccessNodeId node, AccessNodeId ancestor) {
+  // Bounded: a malformed parent chain that loops ends the walk.
+  constexpr int kMaxDepth = 1 << 16;
+  const AccessNode* n = tree.node(node);
+  for (int depth = 0; n && depth < kMaxDepth; ++depth) {
+    if (n->id == ancestor) return true;
+    if (n->parent == AccessNodeId{}) return false;
+    n = tree.node(n->parent);
+  }
+  return false;
+}
+
+// The innermost node of window w at a screen point (the frame path backwards: screen, window,
+// view, y-down, layout units), or none. May be the window's root.
+std::optional<AccessNodeId> hitNode(Context& ctx, AccessTree& tree, WindowId w, NSView* host, NSPoint screen) {
+  NSWindow* window = host.window;
+  if (!window) return std::nullopt;
+  const NSPoint inWindow = [window convertPointFromScreen:screen];
+  const NSPoint inView = [host convertPoint:inWindow fromView:nil];
+  const NSRect bounds = host.bounds;
+  const CGFloat x = inView.x - bounds.origin.x;
+  const CGFloat yDown = [host isFlipped] ? inView.y - bounds.origin.y : bounds.origin.y + bounds.size.height - inView.y;
+  const float us = ctx.userScale();
+  const double s = std::isfinite(us) && us > 0 ? static_cast<double>(us) : 1.0;
+  const double lx = static_cast<double>(x) / s, ly = static_cast<double>(yDown) / s;
+  if (!std::isfinite(lx) || !std::isfinite(ly)) return std::nullopt;
+  return tree.hitTest(w, Vec2{static_cast<float>(lx), static_cast<float>(ly)});
+}
+
+// ---- The view's answers (the class wrap calls these first) ----
+
+// The attached window a tagged view belongs to, on the main thread, while its bridge lives.
+struct Tagged {
+  State* state = nullptr;
+  WindowId window{};
+  View* view = nullptr;
+  WBMacViewTag* tag = nil;
+};
+
+Tagged taggedOf(id host) {
+  Tagged out;
+  if (!NSThread.isMainThread) return out;
+  WBMacViewTag* tag = objc_getAssociatedObject(host, &kViewTagKey);
+  WBMacAccessOwner* owner = tag.owner;
+  State* s = owner ? [owner liveState] : nullptr;
+  if (!s) return out;
+  const auto it = s->views.find(tag.window);
+  if (it == s->views.end() || it->second.tag != tag) return out;
+  out.state = s;
+  out.window = tag.window;
+  out.view = &it->second;
+  out.tag = tag;
+  return out;
+}
+
+// A tagged view's children (and the reader marked), else nil: the class's own answer.
+NSArray* taggedChildren(id host) {
+  const Tagged t = taggedOf(host);
+  if (!t.state) return nil;
+  t.state->viewQueried();
+  NSArray* children = t.tag.children;
+  return children ? children : @[];
+}
+
+// The element of an attached node that is not the window's root, else nil.
+id elementOfNode(const Tagged& t, AccessTree& tree, std::optional<AccessNodeId> node) {
+  if (!node) return nil;
+  const AccessNode* root = tree.root(t.window);
+  if (root && root->id == *node) return nil;
+  return elementFor(*t.state, t.window, *t.view, *node);
+}
+
+// A tagged view's hit test: the element of the innermost node at the point, else nil.
+id taggedHitTest(id host, NSPoint screen) {
+  const Tagged t = taggedOf(host);
+  Context* ctx = t.state ? t.state->ctx : nullptr;
+  AccessTree* tree = ctx ? ctx->accessibilityTree() : nullptr;
+  NSView* view = t.view ? t.view->view : nil;
+  if (!tree || !view) return nil;
+  return elementOfNode(t, *tree, hitNode(*ctx, *tree, t.window, view, screen));
+}
+
+// A tagged view's focused element: the tree's focus when it is in the view's window, else nil.
+id taggedFocus(id host) {
+  const Tagged t = taggedOf(host);
+  Context* ctx = t.state ? t.state->ctx : nullptr;
+  AccessTree* tree = ctx ? ctx->accessibilityTree() : nullptr;
+  if (!tree) return nil;
+  const std::optional<AccessNodeId> focus = tree->focus();
+  const AccessNode* n = focus ? tree->node(*focus) : nullptr;
+  if (!n || n->window != t.window) return nil;
+  return elementOfNode(t, *tree, focus);
+}
+
+// ---- The class wrap ----
 
 using ChildrenImp = NSArray* (*)(id, SEL);
+using HitTestImp = id (*)(id, SEL, NSPoint);
+using FocusImp = id (*)(id, SEL);
 
-// One wrapped class. Made on its first wrap and never freed: its IMP may be installed for good
-// (see the top of this file).
-struct ClassWrap {
+// One wrapped method of a class.
+struct MethodWrap {
+  SEL sel = nullptr;
   IMP wrapper = nullptr;   // ours
   IMP original = nullptr;  // own: the class's implementation we replaced
   bool added = false;      // the class only inherited one: ours was added, it forwards to the super
   bool installed = false;  // ours is in the class's method (or in a chain someone built on it)
-  int views = 0;           // attached views of the class
+};
+
+// One wrapped class. Made on its first wrap and never freed: its IMPs may stay installed for good
+// (see the top of this file).
+struct ClassWrap {
+  __unsafe_unretained Class superclass = Nil;
+  MethodWrap children, hitTest, focus;
+  int views = 0;  // attached views of the class
 };
 
 std::map<const void*, ClassWrap*>& classWraps() {
@@ -324,40 +455,63 @@ std::map<const void*, ClassWrap*>& classWraps() {
   return *wraps;
 }
 
-// A query of `view`'s children: a tagged (attached) view's marks the reader active.
-void childrenQueried(id view) {
-  if (!NSThread.isMainThread) return;
-  WBMacViewTag* tag = objc_getAssociatedObject(view, &kViewTagKey);
-  if (!tag) return;
-  [tag.owner viewQueried];
+// The implementation ours forwards to: the superclass's current one, or the replaced one.
+IMP nextOf(const ClassWrap& c, const MethodWrap& m) {
+  if (!m.added) return m.original;
+  return c.superclass ? class_getMethodImplementation(c.superclass, m.sel) : nullptr;
+}
+
+void install(Class cls, MethodWrap& m) {
+  if (m.installed) return;
+  Method current = class_getInstanceMethod(cls, m.sel);
+  if (!current) return;  // not an NSView: nothing to wrap (attach takes NSViews only)
+  if (class_addMethod(cls, m.sel, m.wrapper, method_getTypeEncoding(current))) {
+    m.added = true;
+  } else {
+    m.original = method_setImplementation(class_getInstanceMethod(cls, m.sel), m.wrapper);
+  }
+  m.installed = true;
+}
+
+void restore(Class cls, MethodWrap& m) {
+  if (m.added || !m.installed) return;
+  Method own = class_getInstanceMethod(cls, m.sel);
+  // Restored only while ours is the method's: an implementation someone set over ours calls ours,
+  // which keeps forwarding to the original.
+  if (own && method_getImplementation(own) == m.wrapper) {
+    method_setImplementation(own, m.original);
+    m.installed = false;
+  }
 }
 
 void wrapClass(Class cls) {
-  const SEL sel = @selector(accessibilityChildren);
   ClassWrap*& slot = classWraps()[(__bridge const void*)cls];
   if (!slot) {
     ClassWrap* wrap = new ClassWrap();
     slot = wrap;
-    Class superclass = class_getSuperclass(cls);
-    wrap->wrapper = imp_implementationWithBlock(^NSArray*(id view) {
-      childrenQueried(view);
-      IMP next = wrap->added ? (superclass ? class_getMethodImplementation(superclass, sel) : nullptr) : wrap->original;
-      return next ? reinterpret_cast<ChildrenImp>(next)(view, sel) : nil;
+    wrap->superclass = class_getSuperclass(cls);
+    wrap->children.sel = @selector(accessibilityChildren);
+    wrap->children.wrapper = imp_implementationWithBlock(^NSArray*(id host) {
+      if (NSArray* mine = taggedChildren(host)) return mine;
+      IMP next = nextOf(*wrap, wrap->children);
+      return next ? reinterpret_cast<ChildrenImp>(next)(host, wrap->children.sel) : nil;
     });
-    Method inherited = class_getInstanceMethod(cls, sel);
-    if (!inherited) return;  // not an NSView: nothing to wrap (attach takes NSViews only)
-    if (class_addMethod(cls, sel, wrap->wrapper, method_getTypeEncoding(inherited))) {
-      wrap->added = true;
-    } else {
-      wrap->original = method_setImplementation(class_getInstanceMethod(cls, sel), wrap->wrapper);
-    }
-    wrap->installed = true;
-  } else if (!slot->installed) {
-    if (Method own = class_getInstanceMethod(cls, sel)) {
-      slot->original = method_setImplementation(own, slot->wrapper);
-      slot->installed = true;
-    }
+    wrap->hitTest.sel = @selector(accessibilityHitTest:);
+    wrap->hitTest.wrapper = imp_implementationWithBlock(^id(id host, NSPoint point) {
+      if (id mine = taggedHitTest(host, point)) return mine;
+      IMP next = nextOf(*wrap, wrap->hitTest);
+      return next ? reinterpret_cast<HitTestImp>(next)(host, wrap->hitTest.sel, point) : nil;
+    });
+    wrap->focus.sel = @selector(accessibilityFocusedUIElement);
+    wrap->focus.wrapper = imp_implementationWithBlock(^id(id host) {
+      if (id mine = taggedFocus(host)) return mine;
+      IMP next = nextOf(*wrap, wrap->focus);
+      return next ? reinterpret_cast<FocusImp>(next)(host, wrap->focus.sel) : nil;
+    });
   }
+  install(cls, slot->children);
+  install(cls, slot->hitTest);
+  install(cls, slot->focus);
   ++slot->views;
 }
 
@@ -366,14 +520,10 @@ void unwrapClass(Class cls) {
   if (it == classWraps().end()) return;
   ClassWrap* wrap = it->second;
   if (wrap->views > 0) --wrap->views;
-  if (wrap->views > 0 || wrap->added || !wrap->installed) return;
-  Method own = class_getInstanceMethod(cls, @selector(accessibilityChildren));
-  // Restored only while ours is the method's: an implementation someone set over ours calls ours,
-  // which keeps forwarding to the original.
-  if (own && method_getImplementation(own) == wrap->wrapper) {
-    method_setImplementation(own, wrap->original);
-    wrap->installed = false;
-  }
+  if (wrap->views > 0) return;
+  restore(cls, wrap->children);
+  restore(cls, wrap->hitTest);
+  restore(cls, wrap->focus);
 }
 
 }  // namespace
@@ -383,6 +533,8 @@ void unwrapClass(Class cls) {
   __weak WBMacAccessOwner* _owner;
   wb::WindowId _window;
   wb::AccessNodeId _node;
+  std::string _seenName;  // the name VoiceOver last saw (wbNameChanged:)
+  BOOL _named;
 }
 
 - (instancetype)initWithOwner:(WBMacAccessOwner*)owner window:(wb::WindowId)window node:(wb::AccessNodeId)node {
@@ -391,15 +543,23 @@ void unwrapClass(Class cls) {
     _owner = owner;
     _window = window;
     _node = node;
+    _named = NO;
   }
   return self;
+}
+
+- (BOOL)wbNameChanged:(const std::string&)name {
+  const BOOL changed = _named && _seenName != name ? YES : NO;
+  _seenName = name;
+  _named = YES;
+  return changed;
 }
 
 - (wb::native::detail::mac::Live)wbLive {
   return wb::native::detail::mac::resolve(_owner, _window, _node);
 }
 
-// The element of another node of this element's window (its parent, a child).
+// The element of another node of this element's window (its parent, a child, a descendant).
 - (id)wbElementFor:(const wb::native::detail::mac::Live&)live node:(wb::AccessNodeId)node {
   return wb::native::detail::mac::elementFor(*live.state, _window, *live.view, node);
 }
@@ -441,11 +601,19 @@ void unwrapClass(Class cls) {
 - (id)accessibilityValue {
   const wb::native::detail::mac::Live l = [self wbLive];
   if (!l.node) return nil;
-  const wb::AccessStates& st = l.node->info.states;
+  const wb::AccessInfo& info = l.node->info;
   // A checkbox's AXValue: 0 off, 1 on, 2 mixed.
-  if (st.checkable) return @(st.mixed ? 2 : st.checked ? 1 : 0);
-  const std::string text = wb::native::detail::iosValueText(l.node->info);
+  if (info.states.checkable) return @(info.states.mixed ? 2 : info.states.checked ? 1 : 0);
+  // A range node's: its number (the text is the value description).
+  if (info.range) return @(wb::native::detail::floatSafeRange(*info.range).now);
+  const std::string text = wb::native::detail::iosValueText(info);
   return text.empty() ? nil : nsString(text);
+}
+
+- (NSString*)accessibilityValueDescription {
+  const wb::native::detail::mac::Live l = [self wbLive];
+  if (!l.node || !l.node->info.range || l.node->info.value.empty()) return nil;
+  return nsString(l.node->info.value);
 }
 
 - (id)accessibilityMinValue {
@@ -475,7 +643,8 @@ void unwrapClass(Class cls) {
   if (!l.node) return nil;
   const wb::AccessNodeId parent = l.node->parent;
   const wb::AccessNode* root = l.tree->root(_window);
-  if (parent == wb::AccessNodeId{} || (root && parent == root->id)) return l.host;
+  // A plain NSView is ignored: its unignored ancestor (the window) is the parent AX sees.
+  if (parent == wb::AccessNodeId{} || (root && parent == root->id)) return NSAccessibilityUnignoredAncestor(l.host);
   return [self wbElementFor:l node:parent];
 }
 
@@ -524,6 +693,27 @@ void unwrapClass(Class cls) {
   const CGFloat y = [l.host isFlipped] ? bounds.origin.y + r.y : bounds.origin.y + bounds.size.height - r.y - r.h;
   const NSRect inView = NSMakeRect(x, y, r.w, r.h);
   return [window convertRectToScreen:[l.host convertRect:inView toView:nil]];
+}
+
+// The deepest descendant at the screen point, else this element.
+- (id)accessibilityHitTest:(NSPoint)point {
+  const wb::native::detail::mac::Live l = [self wbLive];
+  if (!l.node) return nil;
+  const std::optional<wb::AccessNodeId> hit =
+      wb::native::detail::mac::hitNode(*l.ctx, *l.tree, _window, l.host, point);
+  if (hit && *hit != _node && wb::native::detail::mac::within(*l.tree, *hit, _node))
+    return [self wbElementFor:l node:*hit];
+  return self;
+}
+
+// The focused descendant, else this element.
+- (id)accessibilityFocusedUIElement {
+  const wb::native::detail::mac::Live l = [self wbLive];
+  if (!l.node) return nil;
+  const std::optional<wb::AccessNodeId> focus = l.tree->focus();
+  if (focus && *focus != _node && wb::native::detail::mac::within(*l.tree, *focus, _node))
+    return [self wbElementFor:l node:*focus];
+  return self;
 }
 
 // ---- Actions ----
@@ -668,8 +858,10 @@ public:
             NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
           break;
         case Kind::NodeChanged:
+          // Only a new name is a title change: a rect-only change posts nothing.
           if (WBMacAccessElement* element = elementOf(tree, e, false))
-            NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
+            if (const AccessNode* n = tree.node(e.node); n && [element wbNameChanged:n->info.name])
+              NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
           break;
         case Kind::Announcement: announce(e); break;
         case Kind::TreeChanged:
@@ -685,10 +877,12 @@ public:
     mac::View& v = state_->views[w];
     v.view = host;
     v.wrapped = [host class];
-    mac::wrapClass(v.wrapped);
     WBMacViewTag* tag = [WBMacViewTag new];
     tag.owner = owner_;
+    tag.window = w;
+    v.tag = tag;
     objc_setAssociatedObject(host, &kViewTagKey, tag, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    mac::wrapClass(v.wrapped);
     // Attached while a tree is up: its elements now (the next TreeChanged may be far off).
     // Otherwise none: the first query answers with the root only.
     Context* ctx = state_->ctx;
@@ -696,7 +890,7 @@ public:
       rebuild(*tree, w, v);
     } else {
       v.top = @[];
-      setChildren(host, v.top);
+      setChildren(v, v.top);
     }
   }
 
@@ -704,13 +898,16 @@ public:
     const auto it = state_->views.find(w);
     if (it == state_->views.end()) return;
     NSView* host = it->second.view;
+    WBMacViewTag* tag = it->second.tag;
     Class cls = it->second.wrapped;
-    // Erased first: from here on the window's elements resolve nothing.
+    // Erased first: from here on the window's elements and the view's tag resolve nothing.
     state_->views.erase(it);
+    tag.children = nil;
     if (host) {
-      setChildren(host, nil);
-      WBMacViewTag* tag = objc_getAssociatedObject(host, &kViewTagKey);
-      if (tag && tag.owner == owner_)
+      state_->settingChildren = true;
+      host.accessibilityChildren = nil;
+      state_->settingChildren = false;
+      if (objc_getAssociatedObject(host, &kViewTagKey) == tag)
         objc_setAssociatedObject(host, &kViewTagKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (cls) mac::unwrapClass(cls);
@@ -719,8 +916,12 @@ public:
   void refresh() override { state_->readerFlag(voiceOverEnabled()); }
 
 private:
-  // Sets the view's accessibilityChildren without counting as a query.
-  void setChildren(NSView* host, NSArray* children) {
+  // The view's children: the tag's array (what the wrap answers), and NSView's own property as a
+  // fallback, set without counting as a query.
+  void setChildren(mac::View& v, NSArray* children) {
+    v.tag.children = children;
+    NSView* host = v.view;
+    if (!host) return;
     state_->settingChildren = true;
     host.accessibilityChildren = children;
     state_->settingChildren = false;
@@ -733,16 +934,17 @@ private:
     if (!host) {
       v.elements.clear();
       v.top = nil;
+      v.tag.children = nil;
       return;
     }
     std::map<AccessNodeId, WBMacAccessElement*> next;
     NSMutableArray* top = [NSMutableArray array];
-    // Adds the node's element to next (reused, else new); false when it was there already.
+    // Adds the node's element to next (reused, else new); nil when it was there already.
     auto keep = [&](AccessNodeId nodeId) -> WBMacAccessElement* {
       if (next.contains(nodeId)) return nil;
       WBMacAccessElement* e = nil;
       if (auto found = v.elements.find(nodeId); found != v.elements.end()) e = found->second;
-      else e = [[WBMacAccessElement alloc] initWithOwner:owner_ window:w node:nodeId];
+      else e = mac::newElement(owner_, w, nodeId, &tree);
       next.emplace(nodeId, e);
       return e;
     };
@@ -766,7 +968,7 @@ private:
     }
     v.elements = std::move(next);
     v.top = top;
-    setChildren(host, top);
+    setChildren(v, top);
   }
 
   // The element of a node event's node in the attached window that holds it (the node's window,
@@ -812,6 +1014,8 @@ std::shared_ptr<AccessOut> makeMacAccessOut(std::shared_ptr<Shared> shared) {
   return std::make_shared<MacAccessOut>(std::move(shared));
 }
 
+// Reads accessibilityChildren as a client does: for an attached view, through the wrap (the
+// tag's array, and the reader marked).
 AccessElementsProbe accessElementsForTesting(void* view, std::string_view label) {
   AccessElementsProbe probe;
   if (!view || !NSThread.isMainThread) return probe;

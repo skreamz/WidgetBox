@@ -22,6 +22,7 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/native.hpp>
+#include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "access_map_desktop.hpp"
@@ -36,7 +37,8 @@ static_assert(__cplusplus > 202002L, "test_access_mac.mm must build as C++23 or 
 namespace nd = wb::native::detail;
 
 // A host view whose class has an accessibilityChildren of its own (the wrap replaces it and
-// restores it at detach); it counts the calls that reach it.
+// restores it at detach); it counts the calls that reach it, which the wrap forwards only for an
+// untagged (unattached) view.
 @interface WBTestHostView : NSView
 @end
 
@@ -198,11 +200,11 @@ TEST_CASE("macOS: no tree until the view's children are asked for") {
   r.frame();
   CHECK(r.ctx.accessibilityTree() == nullptr);
 
-  // The first query answers with the root only: no elements yet.
+  // The first query answers with the root only: no elements yet. The wrap answers an attached
+  // view itself: the class's own implementation is not called.
   const int before = gHostChildrenCalls;
   CHECK([r.view accessibilityChildren].count == 0);
-  // The wrap called the class's own implementation.
-  CHECK(gHostChildrenCalls == before + 1);
+  CHECK(gHostChildrenCalls == before);
   CHECK(r.ctx.accessibilityTree() == nullptr);
   r.frame();
   CHECK(r.ctx.screenReaderActive());
@@ -213,7 +215,8 @@ TEST_CASE("macOS: no tree until the view's children are asked for") {
   NSAccessibilityElement* ok = r.element(0);
   CHECK([[ok accessibilityRole] isEqualToString:NSAccessibilityButtonRole]);
   CHECK([[ok accessibilityLabel] isEqualToString:@"OK"]);
-  CHECK(([ok accessibilityParent] == r.view));
+  // The view is ignored: the parent is its unignored ancestor.
+  CHECK(([ok accessibilityParent] == NSAccessibilityUnignoredAncestor(r.view)));
   CHECK(([ok accessibilityWindow] == r.window));
   CHECK([ok isAccessibilityElement]);
   CHECK([ok isAccessibilityEnabled]);
@@ -263,10 +266,12 @@ TEST_CASE("macOS: press, increment and values") {
   CHECK(loud.checked());
   CHECK([[box accessibilityValue] isEqual:@1]);
 
-  // The slider: value text, range, and two increments that run at the next update.
+  // The slider: its number (the text as the value description), range, and two increments that
+  // run at the next update.
   id value = [sl accessibilityValue];
-  REQUIRE([value isKindOfClass:[NSString class]]);
-  CHECK([(NSString*)value doubleValue] == doctest::Approx(5.0));
+  REQUIRE([value isKindOfClass:[NSNumber class]]);
+  CHECK([(NSNumber*)value doubleValue] == doctest::Approx(5.0));
+  CHECK([[sl accessibilityValueDescription] doubleValue] == doctest::Approx(5.0));
   CHECK([[sl accessibilityMinValue] doubleValue] == doctest::Approx(0.0));
   CHECK([[sl accessibilityMaxValue] doubleValue] == doctest::Approx(10.0));
   CHECK([sl isAccessibilitySelectorAllowed:@selector(accessibilityPerformIncrement)]);
@@ -277,8 +282,11 @@ TEST_CASE("macOS: press, increment and values") {
   r.frame();
   CHECK(slider.value() == doctest::Approx(7.0f));
   value = [sl accessibilityValue];
-  REQUIRE([value isKindOfClass:[NSString class]]);
-  CHECK([(NSString*)value doubleValue] == doctest::Approx(7.0));
+  REQUIRE([value isKindOfClass:[NSNumber class]]);
+  CHECK([(NSNumber*)value doubleValue] == doctest::Approx(7.0));
+  CHECK([[sl accessibilityValueDescription] doubleValue] == doctest::Approx(7.0));
+  // A button has no value description.
+  CHECK(([ok accessibilityValueDescription] == nil));
   // No menu and no dismiss here.
   CHECK_FALSE([sl isAccessibilitySelectorAllowed:@selector(accessibilityPerformShowMenu)]);
   CHECK_FALSE([sl accessibilityPerformShowMenu]);
@@ -313,6 +321,41 @@ TEST_CASE("macOS: frames are screen points") {
   };
   SUBCASE("unflipped view") { expectFrame([WBTestPlainView class]); }
   SUBCASE("flipped view") { expectFrame([WBTestFlippedView class]); }
+}
+
+TEST_CASE("macOS: hit tests and the focused element") {
+  Rig r;
+  auto& go = at(r.canvas.add<wb::Button>("Go"), 10, 20);
+  go.layout().preferred = wb::Size{40, 8};
+  auto& field = at(r.canvas.add<wb::TextField>("text"), 10, 60);
+  field.layout().preferred = wb::Size{100, 20};
+  r.activate();
+  REQUIRE(r.elements().count == 2);
+  NSAccessibilityElement* button = r.element(0);
+  NSAccessibilityElement* fieldElement = r.element(1);
+
+  // The button's screen centre hits the button, from the view and from the element itself.
+  const NSRect frame = [button accessibilityFrame];
+  REQUIRE_FALSE(NSIsEmptyRect(frame));
+  const NSPoint centre = NSMakePoint(NSMidX(frame), NSMidY(frame));
+  CHECK(([r.view accessibilityHitTest:centre] == button));
+  CHECK(([button accessibilityHitTest:centre] == button));
+  // A point on no node (the root only) is not an element of ours.
+  const NSRect windowFrame = r.window.frame;
+  const NSPoint empty = NSMakePoint(windowFrame.origin.x + 390, windowFrame.origin.y + 10);
+  CHECK(([r.view accessibilityHitTest:empty] != button));
+  CHECK(([r.view accessibilityHitTest:empty] != fieldElement));
+
+  // Focusing the field (the Focus action, run at the next update) makes it the view's focused
+  // element.
+  REQUIRE([fieldElement isAccessibilitySelectorAllowed:@selector(setAccessibilityFocused:)]);
+  [fieldElement setAccessibilityFocused:YES];
+  r.frame();
+  r.frame();
+  CHECK([fieldElement isAccessibilityFocused]);
+  CHECK(([r.view accessibilityFocusedUIElement] == fieldElement));
+  CHECK(([fieldElement accessibilityFocusedUIElement] == fieldElement));
+  CHECK(([button accessibilityFocusedUIElement] == button));
 }
 
 TEST_CASE("macOS: an element of a removed node answers nil") {
@@ -361,8 +404,10 @@ TEST_CASE("macOS: detach clears the view's children") {
 
   r.platform->detach(r.win);
   r.attached = false;
+  // Untagged now: the query reaches the class's own implementation, which is back.
+  const int before = gHostChildrenCalls;
   CHECK([r.view accessibilityChildren].count == 0);
-  // The class's own implementation is back.
+  CHECK(gHostChildrenCalls == before + 1);
   CHECK((childrenImp([WBTestHostView class]) == own));
   // The element VoiceOver holds answers nothing and does nothing.
   CHECK(([ok accessibilityLabel] == nil));
