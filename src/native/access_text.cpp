@@ -13,9 +13,14 @@ std::size_t clampByte(std::string_view s, int byte) {
     return static_cast<std::size_t>(byte) < s.size() ? static_cast<std::size_t>(byte) : s.size();
 }
 
-// The start of the code point holding `byte`; size() when byte is at or past the end.
+// The start of the code point holding `byte`; size() when byte is at or past the end. A byte that
+// is not 0x80-0xBF always starts a code point in the greedy decode (a sequence's tail bytes are all
+// continuations), so decoding from the nearest such byte at or before `byte` agrees with decoding
+// from 0.
 std::size_t charStart(std::string_view s, std::size_t byte) {
-    std::size_t i = 0;
+    if (byte >= s.size()) return s.size();
+    std::size_t i = byte;
+    while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
     while (i < s.size()) {
         const std::size_t next = i + codePointAt(s, i).bytes;
         if (byte < next) return i;
@@ -41,13 +46,20 @@ std::size_t wordEnd(std::string_view s, std::size_t start) {
     return i;
 }
 
+// Whether a word starts at i: the text's start, or a non-space byte after a space or after a byte of
+// another class (a space run only starts a word at 0: elsewhere it trails the word before it).
+bool wordStartsAt(std::string_view s, std::size_t i) {
+    if (i == 0) return true;
+    const int cls = byteClass(s[i]);
+    return cls != 0 && byteClass(s[i - 1]) != cls;
+}
+
+// The word holding `byte` (< size()): back to the nearest word start, then forward over the word.
+// Costs the length of the word (with its trailing spaces), not of the text.
 ByteRange wordAt(std::string_view s, std::size_t byte) {
-    std::size_t start = 0;
-    for (;;) {
-        const std::size_t end = wordEnd(s, start);
-        if (byte < end) return {static_cast<int>(start), static_cast<int>(end)};
-        start = end;
-    }
+    std::size_t start = byte;
+    while (!wordStartsAt(s, start)) --start;
+    return {static_cast<int>(start), static_cast<int>(wordEnd(s, start))};
 }
 
 ByteRange lineAt(std::string_view s, std::size_t byte) {
@@ -126,8 +138,13 @@ int moveByUnits(std::string_view utf8, int& byte, TextUnit unit, int count) {
     int at = byte < 0 ? 0 : byte > size ? size : byte;
     int moved = 0;
     if (count > 0) {
+        // The first step finds the unit holding `at`; after it `at` is a unit start, so a word's
+        // end is read straight from it (a walk over a long text without newlines stays linear).
+        bool aligned = false;
         while (moved < count && at < size) {
-            at = unitAt(utf8, at, unit).end;
+            at = aligned && unit == TextUnit::Word ? static_cast<int>(wordEnd(utf8, static_cast<std::size_t>(at)))
+                                                   : unitAt(utf8, at, unit).end;
+            aligned = true;
             ++moved;
         }
     } else {

@@ -1,8 +1,10 @@
 // The pure UTF-8 offsets and text boundaries of the desktop accessibility bridges (access_text.cpp).
 #include <doctest/doctest.h>
 
+#include <string>
 #include <string_view>
 
+#include "access_map.hpp"
 #include "access_text.hpp"
 
 using namespace wb::native::detail;
@@ -63,4 +65,60 @@ TEST_CASE("empty text has one empty unit") {
     for (auto u : {TextUnit::Character, TextUnit::Word, TextUnit::Line, TextUnit::Paragraph, TextUnit::Document})
         CHECK(unitAt("", 0, u) == ByteRange{0, 0});
     CHECK(codePointCount("") == 0);
+}
+
+TEST_CASE("leading spaces are their own word") {
+    const std::string_view s = "  ab cd";
+    CHECK(unitAt(s, 0, TextUnit::Word) == ByteRange{0, 2});
+    CHECK(unitAt(s, 1, TextUnit::Word) == ByteRange{0, 2});
+    CHECK(unitAt(s, 2, TextUnit::Word) == ByteRange{2, 5});
+}
+
+TEST_CASE("moving backwards by word from mid word") {
+    const std::string_view s = "hello, wide world";
+    int b = 9;  // inside "wide "
+    CHECK(moveByUnits(s, b, TextUnit::Word, -1) == 1);
+    CHECK(b == 7);
+    CHECK(moveByUnits(s, b, TextUnit::Word, -1) == 1);
+    CHECK(b == 5);
+    CHECK(moveByUnits(s, b, TextUnit::Word, -5) == 1);
+    CHECK(b == 0);
+}
+
+TEST_CASE("line at the end of text ending in a newline") {
+    const std::string_view s = "ab\ncd\n";
+    CHECK(unitAt(s, 6, TextUnit::Line) == ByteRange{3, 6});
+    CHECK(unitAt(s, 5, TextUnit::Line) == ByteRange{3, 6});
+    CHECK(unitAt(s, 6, TextUnit::Paragraph) == ByteRange{3, 6});
+}
+
+TEST_CASE("a word holds multibyte and invalid bytes") {
+    const std::string_view s = "a\xC3\xA9\xFF z";
+    CHECK(unitAt(s, 2, TextUnit::Word) == ByteRange{0, 5});
+    CHECK(unitAt(s, 3, TextUnit::Word) == ByteRange{0, 5});
+    CHECK(unitAt(s, 5, TextUnit::Word) == ByteRange{5, 6});
+}
+
+TEST_CASE("code point offsets differ from utf16 offsets by the surrogate pair") {
+    const std::string_view s = "a\xC3\xA9\xF0\x9F\x98\x80" "b\xFF";
+    for (int i = 0; i <= static_cast<int>(s.size()); ++i) {
+        const int cp = codePointOffset(s, i);
+        const int u16 = utf16Offset(s, i);
+        // Only the emoji (cp 2, bytes 3..6) is two UTF-16 units.
+        CHECK(u16 == cp + (i >= 7 ? 1 : 0));
+    }
+}
+
+TEST_CASE("walking every word of a long text is linear") {
+    std::string s;
+    for (int i = 0; i < 200000; ++i) s += "ab ";
+    int b = 0, units = 0;
+    while (moveByUnits(s, b, TextUnit::Word, 1) == 1) ++units;
+    CHECK(units == 200000);
+    CHECK(b == static_cast<int>(s.size()));
+    // And back again, one unit at a time.
+    int back = 0;
+    while (moveByUnits(s, b, TextUnit::Word, -1) == 1) ++back;
+    CHECK(back == 200000);
+    CHECK(b == 0);
 }

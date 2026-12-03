@@ -38,7 +38,8 @@ struct ByteRange {
 ByteRange unitAt(std::string_view utf8, int byte, TextUnit unit);
 
 // Moves `byte` by `count` units (negative: backwards) to unit starts, clamped to [0, size]. Returns
-// the units actually moved (the magnitude, as a count of steps taken).
+// the number of units actually moved, always >= 0 (a magnitude: callers negate it for a
+// backward move).
 int moveByUnits(std::string_view utf8, int& byte, TextUnit unit, int count);
 
 }  // namespace wb::native::detail
