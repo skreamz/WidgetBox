@@ -113,6 +113,48 @@ TEST_CASE("role variations: password fields and list items with children") {
     CHECK(nd::macRole(li) == nd::MacRole{"AXGroup", ""});
 }
 
+TEST_CASE("AT-SPI role of an AccessInfo: a password field is password text") {
+    AccessInfo f;
+    f.role = AccessRole::TextField;
+    CHECK(nd::atspiRole(f) == 79);
+    CHECK(nd::atspiRoleName(f) == "entry");
+    f.states.password = true;
+    CHECK(nd::atspiRole(f) == 40);
+    CHECK(nd::atspiRoleName(f) == "password text");
+    AccessInfo a;
+    a.role = AccessRole::TextArea;
+    a.states.password = true;
+    CHECK(nd::atspiRole(a) == 61);
+    CHECK(nd::atspiRoleName(a) == "text");
+    AccessInfo b;
+    b.role = AccessRole::Button;
+    b.states.password = true;
+    CHECK(nd::atspiRole(b) == 43);
+    CHECK(nd::atspiRoleName(b) == "push button");
+}
+
+TEST_CASE("AT-SPI Text interface for Status and SpinButton") {
+    AccessInfo st;
+    st.role = AccessRole::Status;
+    st.name = "Ready";
+    const std::vector<std::string_view> wantStatus{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component",
+                                                   "org.a11y.atspi.Text"};
+    CHECK(nd::atspiInterfaces(st) == wantStatus);
+    AccessInfo sp;
+    sp.role = AccessRole::SpinButton;
+    sp.value = "3";
+    sp.actions = actions({AccessAction::SetText});
+    const std::vector<std::string_view> wantSpin{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component",
+                                                 "org.a11y.atspi.Action", "org.a11y.atspi.Text",
+                                                 "org.a11y.atspi.EditableText"};
+    // SetText alone maps to no Action, so the Action interface is absent.
+    const std::vector<std::string_view> wantSpinNoAction{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component",
+                                                         "org.a11y.atspi.Text", "org.a11y.atspi.EditableText"};
+    CHECK(nd::atspiInterfaces(sp) == wantSpinNoAction);
+    sp.actions.add(AccessAction::Focus);
+    CHECK(nd::atspiInterfaces(sp) == wantSpin);
+}
+
 TEST_CASE("UIA toggle, expand-collapse and live values") {
     AccessStates s;
     CHECK(nd::uiaToggleState(s) == 0);

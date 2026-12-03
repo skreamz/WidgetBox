@@ -48,6 +48,11 @@ int uiaLiveSetting(AccessLive l);
 std::uint32_t atspiRole(AccessRole r);
 // GetRoleName: "push button", "check box", ...
 std::string_view atspiRoleName(AccessRole r);
+// The role of a node as the bridges report it (they call these, not the AccessRole overloads): a
+// TextField with states.password is PASSWORD_TEXT (40) and "password text"; every other node is
+// the AccessRole's.
+std::uint32_t atspiRole(const AccessInfo& info);
+std::string_view atspiRoleName(const AccessInfo& info);
 
 // AtspiStateType values (the bit positions of GetState).
 namespace atspi_state {

@@ -183,6 +183,16 @@ std::string_view atspiRoleName(AccessRole r) {
     return "panel";
 }
 
+std::uint32_t atspiRole(const AccessInfo& info) {
+    if (info.role == AccessRole::TextField && info.states.password) return 40;
+    return atspiRole(info.role);
+}
+
+std::string_view atspiRoleName(const AccessInfo& info) {
+    if (info.role == AccessRole::TextField && info.states.password) return "password text";
+    return atspiRoleName(info.role);
+}
+
 std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     std::array<std::uint32_t, 2> w{0, 0};
     auto set = [&w](unsigned bit, bool on) {
