@@ -46,9 +46,9 @@
 //
 // Accessibility (4e): Platform::accessibility() is an AccessibilityBridge for
 // Context::setAccessibilityBridge (wb::App installs it unless the app set its own), on Android,
-// iOS and Windows; null on every other platform. Whether a screen reader is active is the platform's
-// report, posted from any thread and applied by poll() (Context::setScreenReaderActive), as are
-// the actions a screen reader asks for (Context::requestAccessibilityAction).
+// iOS, Windows and macOS; null on every other platform. Whether a screen reader is active is the
+// platform's report, posted from any thread and applied by poll() (Context::setScreenReaderActive),
+// as are the actions a screen reader asks for (Context::requestAccessibilityAction).
 //   - Android: at each accessibility flush the host thread publishes an immutable snapshot of
 //     each window's tree (pixel rects, stable virtual ids), which the Java node provider reads.
 //   - iOS: the flush's events go to the UIKit side on the host (main) thread.
@@ -56,6 +56,11 @@
 //     of snapshot on UIA's threads; a reader is active while SPI_GETSCREENREADER is set (refresh)
 //     or once a client asks a window for its tree (WM_GETOBJECT). Events are raised at flush time
 //     while UIA clients listen.
+//   - macOS (4f): NSAccessibilityElements on each attached NSView, read live from the tree on the
+//     host (main) thread; a reader is active while NSWorkspace.voiceOverEnabled is set or once a
+//     client asks an attached view for its accessibilityChildren (a class-wide wrap of that getter
+//     on the view's class, undone when its last view is detached). Notifications are posted at
+//     flush time.
 //
 // Threads: OS notifications may arrive on any thread. They are stored as pending values under
 // one mutex (the latest value wins), and the wake callback (setWake) tells the host to call

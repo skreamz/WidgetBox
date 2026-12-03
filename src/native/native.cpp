@@ -93,7 +93,8 @@ namespace detail {
 void cancelDocumentPickerForTesting() {}
 #endif
 
-#if !defined(WB_NATIVE_IOS_ACCESS_ELEMENTS)
+#if !defined(WB_NATIVE_IOS_ACCESS_ELEMENTS) && !defined(WB_NATIVE_MAC_ACCESS)
+// access_ios.mm and access_mac.mm have the real ones.
 AccessElementsProbe accessElementsForTesting(void*, std::string_view) { return {}; }
 #endif
 

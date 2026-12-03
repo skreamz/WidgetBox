@@ -146,6 +146,13 @@ if(TARGET widgetbox_native)
   # The platform module's shared core (pending values, poll, the wake) and its pure conversions,
   # on every platform; the threading case is what the tsan job is for.
   file(GLOB WB_NATIVE_TEST_SOURCES CONFIGURE_DEPENDS native/*.cpp)
+  if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # The in-process AppKit tests (test_access_mac.mm: the NSAccessibility bridge on a real,
+    # never-shown NSWindow), Objective-C++ with ARC.
+    file(GLOB WB_NATIVE_TEST_MM CONFIGURE_DEPENDS native/*.mm)
+    set_source_files_properties(${WB_NATIVE_TEST_MM} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    list(APPEND WB_NATIVE_TEST_SOURCES ${WB_NATIVE_TEST_MM})
+  endif()
   wb_reject_semicolon_test_names(${WB_NATIVE_TEST_SOURCES})
   find_package(Threads REQUIRED)
   add_executable(widgetbox_native_tests ${WB_NATIVE_TEST_SOURCES})
@@ -153,6 +160,12 @@ if(TARGET widgetbox_native)
   # White-box: native_detail.hpp (detail::post).
   target_include_directories(widgetbox_native_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
   wb_set_warnings(widgetbox_native_tests)
+  if(WB_NATIVE_TEST_MM)
+    # As in src/native: CMake does not carry cxx_std_26 over to Objective-C++ (the .mm
+    # static_asserts it).
+    set_target_properties(widgetbox_native_tests PROPERTIES OBJCXX_STANDARD 26 OBJCXX_STANDARD_REQUIRED ON)
+    target_link_libraries(widgetbox_native_tests PRIVATE "-framework Foundation" "-framework AppKit")
+  endif()
   # at-spi2-core's constants (and the glib.h they include), when installed: the AT-SPI test checks
   # access_map_desktop's numbers against them. Linux only: a cross build (the wine job's MinGW) must
   # not find the host's .pc files.

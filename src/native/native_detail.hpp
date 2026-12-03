@@ -200,9 +200,9 @@ std::unique_ptr<Source> makeHapticsSource();
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
 
 // access_source.cpp (every platform): the platform's accessibility source, null where it has none
-// (every platform but Android, iOS and Windows). Android: an AndroidAccessOut (access_snapshot.hpp),
-// also registered with Shared::setAndroidAccess; iOS: makeIosAccessOut; Windows:
-// makeWin32AccessOut (access_source.hpp).
+// (every platform but Android, iOS, Windows and macOS). Android: an AndroidAccessOut
+// (access_snapshot.hpp), also registered with Shared::setAndroidAccess; iOS: makeIosAccessOut;
+// Windows: makeWin32AccessOut; macOS: makeMacAccessOut (access_source.hpp).
 std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<Shared> shared);
 
 // Tests and smoke apps: forces the effective screen reader state active (true) or lifts the
@@ -240,10 +240,11 @@ struct UiaEventApi {
 UiaEventApi& uiaEventApiForTesting();
 #endif
 
-// Test hook (the iOS smoke app's --wb-smoke-a11y): what VoiceOver finds on a UIView, read back
-// from its real accessibilityElements array: how many elements, element 0's accessibilityLabel
-// and whether one is labelled `label`. Main thread. All empty for a null view, off the main
-// thread, and off iOS (native.cpp).
+// Test hook (the iOS smoke app's --wb-smoke-a11y, the macOS bridge test): what VoiceOver finds on a
+// UIView (its real accessibilityElements array) or an NSView (its accessibilityChildren, which
+// counts as a reader's query of an attached view): how many elements, element 0's
+// accessibilityLabel and whether one is labelled `label`. Main thread. All empty for a null view,
+// off the main thread, and off iOS and macOS (native.cpp).
 struct AccessElementsProbe {
     int count = 0;
     std::string firstLabel;

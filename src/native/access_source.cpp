@@ -1,6 +1,6 @@
 // The accessibility source of widgetbox::native (native_detail.hpp): a Source whose bridge hands
 // each accessibility flush to the platform's AccessOut. Compiled on every platform; the Platform
-// adds one on Android, iOS and Windows.
+// adds one on Android, iOS, Windows and macOS.
 #include <memory>
 #include <span>
 #include <utility>
@@ -60,6 +60,8 @@ std::unique_ptr<Source> makeAccessSource([[maybe_unused]] Context& ctx, [[maybe_
     return makeAccessSource(ctx, makeAndroidAccessOut(std::move(shared)));
 #elif defined(WB_NATIVE_IOS_ACCESS)
     return makeAccessSource(ctx, makeIosAccessOut(std::move(shared)));
+#elif defined(WB_NATIVE_MAC_ACCESS)
+    return makeAccessSource(ctx, makeMacAccessOut(std::move(shared)));
 #elif defined(_WIN32)
     return makeAccessSource(ctx, makeWin32AccessOut(std::move(shared)));
 #else

@@ -13,7 +13,8 @@ namespace wb::native::detail {
 
 // The platform half of the accessibility bridge: what the Source's bridge hands each flush to,
 // and the window registrations it forwards. Android: AndroidAccessOut (access_snapshot.hpp), whose
-// queue and snapshots android.cpp reads. iOS: makeIosAccessOut (access_ios.mm).
+// queue and snapshots android.cpp reads. iOS: makeIosAccessOut (access_ios.mm). Windows:
+// makeWin32AccessOut (access_win32.cpp). macOS: makeMacAccessOut (access_mac.mm).
 // Tests: a fake.
 class AccessOut {
 public:
@@ -25,7 +26,8 @@ public:
     // Host thread: the Platform's attach and detach of a window.
     virtual void attach(WindowId, const NativeWindow&) {}
     virtual void detach(WindowId) {}
-    // Host thread: the Platform's refresh (re-reads the platform's screen reader flag, Windows).
+    // Host thread: the Platform's refresh (re-reads the platform's screen reader flag, Windows and
+    // macOS).
     virtual void refresh() {}
 };
 
@@ -49,5 +51,11 @@ std::shared_ptr<AccessOut> makeIosAccessOut(std::shared_ptr<Shared> shared);
 // snapshots on any thread, post actions and the reader state to `shared`, and whose notify hook
 // raises the UIA events at each flush while clients listen.
 std::shared_ptr<AccessOut> makeWin32AccessOut(std::shared_ptr<Shared> shared);
+
+// macOS: the VoiceOver side (access_mac.mm, built with WB_NATIVE_MAC_ACCESS): NSAccessibilityElements
+// on each attached window's NSView, read live from the Context's tree on the main (host) thread, and
+// the reader state posted to `shared` (NSWorkspace.voiceOverEnabled, or the first query of an
+// attached view's accessibilityChildren).
+std::shared_ptr<AccessOut> makeMacAccessOut(std::shared_ptr<Shared> shared);
 
 }  // namespace wb::native::detail
