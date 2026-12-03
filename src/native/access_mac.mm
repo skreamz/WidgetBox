@@ -38,14 +38,27 @@
 //   result; the action runs in the next update(). accessibilityPerformPress: iosActivateAction;
 //   accessibilityPerformIncrement and accessibilityPerformDecrement; accessibilityPerformShowMenu:
 //   ShowMenu; accessibilityPerformCancel: Dismiss; setAccessibilityFocused:YES: Focus;
-//   setAccessibilityExpanded:: Expand or Collapse; setAccessibilityValue: with an NSString: SetText.
+//   setAccessibilityExpanded:: Expand or Collapse; setAccessibilityValue: with an NSString: SetText;
+//   setAccessibilitySelectedTextRange: (a text node's): SetSelection in bytes.
 //   isAccessibilitySelectorAllowed: answers those from the node's actions.
+// - Text (TextField, TextArea and SpinButton nodes): the character count, the selected range and
+//   text, the insertion point's line, the visible range (all of it), the string of a range, the
+//   line of an index and the range of a line ('\n'-terminated Line units of access_text), and the
+//   frame of a range (the element's: no per-character rects reach the tree). Ranges are UTF-16
+//   offsets into the value, converted from and to the selection's UTF-8 bytes by utf16Offset and
+//   utf8Offset without a UTF-16 copy; a range past the value is clamped to it. Other elements
+//   answer 0, empty ranges and nil, and isAccessibilitySelectorAllowed: hides the text getters
+//   from them.
 // - Notifications (NSAccessibilityPostNotification) after each flush: FocusChanged ->
 //   FocusedUIElementChanged on the new element; TreeChanged -> LayoutChanged on the view;
 //   ScreenChanged -> LayoutChanged on the view with NSAccessibilityUIElementsKey (the window's
 //   top-level elements); ValueChanged -> ValueChanged on the element, and NodeChanged ->
 //   TitleChanged when the name differs from the last one the element saw (a rect-only change posts
-//   nothing), both only for an element VoiceOver may know (cached); Announcement ->
+//   nothing), both only for an element VoiceOver may know (cached). For a text node, either event
+//   also posts SelectedTextChanged when the selection moved, and a NodeChanged posts ValueChanged
+//   when the value differs, both against what the element last showed (kept per node on this
+//   thread; dropped with the node, at detach, and when the reader goes inactive, so a new reader
+//   never compares against stale state); Announcement ->
 //   AnnouncementRequested on NSApp with the text and a priority (High when assertive, else
 //   Medium). macOS has no live regions, so a live node's announcements are kept.
 //
@@ -88,8 +101,8 @@
 // destruction detaches every window, removes the KVO observer and shuts the owner down
 // (alive = NO, no State), so an element VoiceOver still holds answers nil.
 //
-// Limits: the text attributes (selected range, character counts) are not provided: a text field's
-// value is read and set whole.
+// Limits: no per-character frames (accessibilityFrameForRange: is the element's frame) and no
+// attributed strings.
 
 // AssertMacros (through Foundation) would otherwise define check, verify and require as macros.
 #define __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES 0
@@ -98,6 +111,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -114,6 +130,7 @@
 #include "access_map.hpp"
 #include "access_map_desktop.hpp"
 #include "access_source.hpp"
+#include "access_text.hpp"
 #include "native_detail.hpp"
 
 #import <AppKit/AppKit.h>
@@ -129,6 +146,13 @@ static_assert(sizeof(unichar) == sizeof(char16_t), "NSString characters are UTF-
 
 namespace wb::native::detail::mac {
 
+// What VoiceOver last saw of a text node (SelectedTextChanged and ValueChanged compare it): the
+// selection's byte offsets and a key of the value (its stamp, else a hash of its bytes).
+struct TextSeen {
+  int selectionStart = -1, selectionEnd = -1;
+  std::uint64_t valueKey = 0;
+};
+
 // One attached window.
 struct View {
   __weak NSView* view = nil;
@@ -137,6 +161,8 @@ struct View {
   __unsafe_unretained Class wrapped = Nil;
   std::map<AccessNodeId, WBMacAccessElement*> elements;  // by node, reused across rebuilds
   NSArray* top = nil;  // the view's children: the root's children's elements
+  // By text node; dropped with the node (rebuild), the window (detach) and the reader (readerFlag).
+  std::map<AccessNodeId, TextSeen> textSeen;
 };
 
 // What the elements reach the Context through. Main thread only.
@@ -154,6 +180,10 @@ struct State {
     if (!on && flag) queried = false;
     flag = on;
     shared->postScreenReader(flag || queried);
+    // No reader: no events reach the views, so what was seen goes stale. The next reader starts
+    // afresh.
+    if (!flag && !queried)
+      for (auto& entry : views) entry.second.textSeen.clear();
   }
   void viewQueried() {
     if (settingChildren || flag || queried) return;
@@ -360,6 +390,111 @@ std::optional<AccessNodeId> hitNode(Context& ctx, AccessTree& tree, WindowId w, 
   const double lx = static_cast<double>(x) / s, ly = static_cast<double>(yDown) / s;
   if (!std::isfinite(lx) || !std::isfinite(ly)) return std::nullopt;
   return tree.hitTest(w, Vec2{static_cast<float>(lx), static_cast<float>(ly)});
+}
+
+// ---- Text: the attributes of TextField, TextArea and SpinButton nodes ----
+// NSRange values are UTF-16 offsets into the node's value (info.value, which the selection's byte
+// offsets index); utf16Offset and utf8Offset convert, without a UTF-16 copy. An NSRange past the
+// value is clamped to it; one that ends inside a surrogate pair ends before the pair.
+
+bool isTextNode(const AccessNode& n) {
+  const AccessRole r = n.info.role;
+  return r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton;
+}
+
+// The node of a resolved element when it is a text node, else null.
+const AccessNode* textOf(const Live& l) { return l.node && isTextNode(*l.node) ? l.node : nullptr; }
+
+// The value's size as an int (the offset helpers take ints).
+int sizeOf(std::string_view v) {
+  return v.size() < static_cast<std::size_t>(std::numeric_limits<int>::max())
+             ? static_cast<int>(v.size())
+             : std::numeric_limits<int>::max();
+}
+
+// The value's length in UTF-16 units (NSString's length of it).
+int utf16Length(std::string_view v) { return utf16Offset(v, sizeOf(v)); }
+
+// The [start, end) bytes of an NSRange of UTF-16 units, clamped to the value.
+ByteRange bytesOf(std::string_view v, NSRange range) {
+  const NSUInteger n = static_cast<NSUInteger>(utf16Length(v));
+  const NSUInteger loc = std::min(range.location, n);
+  const NSUInteger len = std::min(range.length, n - loc);
+  return {utf8Offset(v, static_cast<int>(loc)), utf8Offset(v, static_cast<int>(loc + len))};
+}
+
+// The NSRange of UTF-16 units of [start, end) bytes.
+NSRange rangeOf(std::string_view v, ByteRange bytes) {
+  const int start = utf16Offset(v, bytes.start), end = utf16Offset(v, bytes.end);
+  return NSMakeRange(static_cast<NSUInteger>(start), static_cast<NSUInteger>(end > start ? end - start : 0));
+}
+
+// The selection's bytes, ordered and clamped; none (an end < 0) is a caret at the end.
+ByteRange selectionOf(const AccessInfo& info) {
+  const int size = sizeOf(info.value);
+  int a = info.selectionStart < 0 ? size : std::min(info.selectionStart, size);
+  int b = info.selectionEnd < 0 ? size : std::min(info.selectionEnd, size);
+  if (a > b) std::swap(a, b);
+  return {a, b};
+}
+
+// The caret's byte (the selection's end, which moves; none: the end).
+int caretOf(const AccessInfo& info) {
+  const int size = sizeOf(info.value);
+  return info.selectionEnd < 0 ? size : std::min(info.selectionEnd, size);
+}
+
+// The UTF-8 bytes of [start, end) as an NSString.
+NSString* stringOf(std::string_view v, ByteRange bytes) {
+  return nsString(v.substr(static_cast<std::size_t>(bytes.start), static_cast<std::size_t>(bytes.end - bytes.start)));
+}
+
+// Lines are Line units (access_text: up to and including the next '\n'). The caret after a final
+// '\n' is on the empty line after it, as in an NSTextView.
+bool endsWithNewline(std::string_view v) { return !v.empty() && v.back() == '\n'; }
+
+// The number of Line units (the empty line after a final '\n' not counted).
+int lineUnits(std::string_view v) {
+  int at = 0;
+  return moveByUnits(v, at, TextUnit::Line, std::numeric_limits<int>::max());
+}
+
+// The line (from 0) holding a byte.
+int lineOfByte(std::string_view v, int byte) {
+  const int size = sizeOf(v);
+  const int b = std::clamp(byte, 0, size);
+  if (b == size && endsWithNewline(v)) return lineUnits(v);
+  int at = unitAt(v, b, TextUnit::Line).start;
+  return moveByUnits(v, at, TextUnit::Line, std::numeric_limits<int>::min());
+}
+
+// The bytes of a line (its '\n' included), or none past the last line.
+std::optional<ByteRange> lineBytes(std::string_view v, NSInteger line) {
+  if (line < 0 || line > std::numeric_limits<int>::max()) return std::nullopt;
+  const int target = static_cast<int>(line);
+  int at = 0;
+  if (moveByUnits(v, at, TextUnit::Line, target) < target) return std::nullopt;
+  const int size = sizeOf(v);
+  if (at < size) return unitAt(v, at, TextUnit::Line);
+  // At the end: line 0 of an empty value, or the empty line after a final '\n'.
+  if (size == 0 || endsWithNewline(v)) return ByteRange{size, size};
+  return std::nullopt;
+}
+
+// A text getter: allowed (isAccessibilitySelectorAllowed:) on text nodes only, so other elements
+// do not show text attributes.
+bool isTextGetter(SEL selector) {
+  return selector == @selector(accessibilityNumberOfCharacters) ||
+         selector == @selector(accessibilitySelectedTextRange) || selector == @selector(accessibilitySelectedText) ||
+         selector == @selector(accessibilityInsertionPointLineNumber) ||
+         selector == @selector(accessibilityVisibleCharacterRange) ||
+         selector == @selector(accessibilityStringForRange:) || selector == @selector(accessibilityLineForIndex:) ||
+         selector == @selector(accessibilityRangeForLine:) || selector == @selector(accessibilityFrameForRange:);
+}
+
+std::uint64_t valueKeyOf(const AccessInfo& info) {
+  if (info.valueRevision != 0) return info.valueRevision;
+  return static_cast<std::uint64_t>(std::hash<std::string_view>{}(info.value));
 }
 
 // ---- The view's answers (the class wrap calls these first) ----
@@ -716,6 +851,89 @@ void unwrapClass(Class cls) {
   return self;
 }
 
+// ---- Text attributes (text nodes; see the text helpers): other elements answer 0, empty ranges
+// and nil, and isAccessibilitySelectorAllowed: hides these from them ----
+
+- (NSInteger)accessibilityNumberOfCharacters {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  return n ? wb::native::detail::mac::utf16Length(n->info.value) : 0;
+}
+
+- (NSRange)accessibilitySelectedTextRange {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  if (!n) return NSMakeRange(0, 0);
+  return wb::native::detail::mac::rangeOf(n->info.value, wb::native::detail::mac::selectionOf(n->info));
+}
+
+- (NSString*)accessibilitySelectedText {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  if (!n) return nil;
+  return wb::native::detail::mac::stringOf(n->info.value, wb::native::detail::mac::selectionOf(n->info));
+}
+
+- (NSInteger)accessibilityInsertionPointLineNumber {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  if (!n) return 0;
+  return wb::native::detail::mac::lineOfByte(n->info.value, wb::native::detail::mac::caretOf(n->info));
+}
+
+// All of it: the node's rect is all there is (no per-character layout reaches the tree).
+- (NSRange)accessibilityVisibleCharacterRange {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  if (!n) return NSMakeRange(0, 0);
+  return NSMakeRange(0, static_cast<NSUInteger>(wb::native::detail::mac::utf16Length(n->info.value)));
+}
+
+// The UTF-8 bytes of the range (clamped to the value), as an NSString.
+- (NSString*)accessibilityStringForRange:(NSRange)range {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  if (!n) return nil;
+  const std::string_view v = n->info.value;
+  return wb::native::detail::mac::stringOf(v, wb::native::detail::mac::bytesOf(v, range));
+}
+
+// The line holding a UTF-16 index (clamped to the value).
+- (NSInteger)accessibilityLineForIndex:(NSInteger)index {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  if (!n) return 0;
+  const std::string_view v = n->info.value;
+  const NSInteger length = wb::native::detail::mac::utf16Length(v);
+  const NSInteger at = std::clamp<NSInteger>(index, 0, length);
+  return wb::native::detail::mac::lineOfByte(v, wb::native::detail::utf8Offset(v, static_cast<int>(at)));
+}
+
+// A line's UTF-16 range, its '\n' included. Past the last line: an empty range at the end;
+// a negative line: an empty range at the start.
+- (NSRange)accessibilityRangeForLine:(NSInteger)line {
+  const wb::AccessNode* n = wb::native::detail::mac::textOf([self wbLive]);
+  if (!n) return NSMakeRange(0, 0);
+  const std::string_view v = n->info.value;
+  if (const std::optional<wb::native::detail::ByteRange> bytes = wb::native::detail::mac::lineBytes(v, line))
+    return wb::native::detail::mac::rangeOf(v, *bytes);
+  if (line < 0) return NSMakeRange(0, 0);
+  return NSMakeRange(static_cast<NSUInteger>(wb::native::detail::mac::utf16Length(v)), 0);
+}
+
+// The element's frame, whatever the range: no per-character rects reach the tree (the UIA
+// bridge's RangeFromPoint and bounding rects make the same choice).
+- (NSRect)accessibilityFrameForRange:(NSRange)range {
+  (void)range;
+  if (!wb::native::detail::mac::textOf([self wbLive])) return NSZeroRect;
+  return [self accessibilityFrame];
+}
+
+// SetSelection in bytes: the range's start is the anchor, its end the caret.
+- (void)setAccessibilitySelectedTextRange:(NSRange)range {
+  const wb::native::detail::mac::Live l = [self wbLive];
+  const wb::AccessNode* n = wb::native::detail::mac::textOf(l);
+  if (!n) return;
+  const wb::native::detail::ByteRange bytes = wb::native::detail::mac::bytesOf(n->info.value, range);
+  wb::AccessArgs args;
+  args.selectionStart = bytes.start;
+  args.selectionEnd = bytes.end;
+  wb::native::detail::mac::request(l, wb::AccessAction::SetSelection, std::move(args));
+}
+
 // ---- Actions ----
 
 - (BOOL)wbRequest:(wb::AccessAction)action {
@@ -761,9 +979,12 @@ void unwrapClass(Class cls) {
 }
 
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)selector {
+  if (wb::native::detail::mac::isTextGetter(selector))
+    return wb::native::detail::mac::textOf([self wbLive]) ? YES : NO;
   std::optional<wb::AccessAction> action, other;
   bool press = false;
   if (selector == @selector(accessibilityPerformPress)) press = true;
+  else if (selector == @selector(setAccessibilitySelectedTextRange:)) action = wb::AccessAction::SetSelection;
   else if (selector == @selector(accessibilityPerformIncrement)) action = wb::AccessAction::Increment;
   else if (selector == @selector(accessibilityPerformDecrement)) action = wb::AccessAction::Decrement;
   else if (selector == @selector(accessibilityPerformShowMenu)) action = wb::AccessAction::ShowMenu;
@@ -780,6 +1001,7 @@ void unwrapClass(Class cls) {
   if (!l.node) return NO;
   const wb::AccessActions& actions = l.node->info.actions;
   if (press) return wb::native::detail::iosActivateAction(actions) ? YES : NO;
+  if (*action == wb::AccessAction::SetSelection && !wb::native::detail::mac::textOf(l)) return NO;
   return actions.has(*action) || (other && actions.has(*other)) ? YES : NO;
 }
 
@@ -853,16 +1075,25 @@ public:
           if (WBMacAccessElement* element = elementOf(tree, e, true))
             NSAccessibilityPostNotification(element, NSAccessibilityFocusedUIElementChangedNotification);
           break;
-        case Kind::ValueChanged:
-          if (WBMacAccessElement* element = elementOf(tree, e, false))
+        case Kind::ValueChanged: {
+          mac::View* v = nullptr;
+          if (WBMacAccessElement* element = elementOf(tree, e, false, &v)) {
             NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
+            if (const AccessNode* n = tree.node(e.node)) textEvents(*n, *v, element, true);
+          }
           break;
-        case Kind::NodeChanged:
+        }
+        case Kind::NodeChanged: {
           // Only a new name is a title change: a rect-only change posts nothing.
-          if (WBMacAccessElement* element = elementOf(tree, e, false))
-            if (const AccessNode* n = tree.node(e.node); n && [element wbNameChanged:n->info.name])
-              NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
+          mac::View* v = nullptr;
+          if (WBMacAccessElement* element = elementOf(tree, e, false, &v))
+            if (const AccessNode* n = tree.node(e.node)) {
+              if ([element wbNameChanged:n->info.name])
+                NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
+              textEvents(*n, *v, element, false);
+            }
           break;
+        }
         case Kind::Announcement: announce(e); break;
         case Kind::TreeChanged:
         case Kind::ScreenChanged: break;  // above
@@ -933,6 +1164,7 @@ private:
     NSView* host = v.view;
     if (!host) {
       v.elements.clear();
+      v.textSeen.clear();
       v.top = nil;
       v.tag.children = nil;
       return;
@@ -967,14 +1199,16 @@ private:
         if (keep(c)) pending.push_back(c);
     }
     v.elements = std::move(next);
+    std::erase_if(v.textSeen, [&v](const auto& entry) { return !v.elements.contains(entry.first); });
     v.top = top;
     setChildren(v, top);
   }
 
   // The element of a node event's node in the attached window that holds it (the node's window,
   // else the event's), created when `create`, else only one VoiceOver may know (cached). Null for
-  // no node, a window's root, or no attached window.
-  WBMacAccessElement* elementOf(AccessTree& tree, const AccessEvent& e, bool create) {
+  // no node, a window's root, or no attached window. `where`, when given, receives the window's
+  // View with a non-null element.
+  WBMacAccessElement* elementOf(AccessTree& tree, const AccessEvent& e, bool create, mac::View** where = nullptr) {
     if (e.node == AccessNodeId{}) return nil;
     const AccessNode* n = tree.node(e.node);
     if (!n) return nil;
@@ -988,9 +1222,29 @@ private:
     const AccessNode* root = tree.root(w);
     if (root && root->id == e.node) return nil;
     mac::View& v = it->second;
+    if (where) *where = &v;
     if (create) return mac::elementFor(*state_, w, v, e.node);
     const auto found = v.elements.find(e.node);
     return found != v.elements.end() ? found->second : nil;
+  }
+
+  // A text node's events beyond the ValueChanged of a ValueChanged event, against what VoiceOver
+  // last saw of it (View::textSeen, then updated):
+  // - a NodeChanged (the whole node read again) whose value differs: ValueChanged (typing changes
+  //   the value and the caret together, which is a NodeChanged);
+  // - a selection that moved: SelectedTextChanged. The first one seen counts as moved when it
+  //   has a selection and came with a NodeChanged.
+  static void textEvents(const AccessNode& n, mac::View& v, WBMacAccessElement* element, bool valueEvent) {
+    if (!mac::isTextNode(n)) return;
+    const mac::TextSeen now{n.info.selectionStart, n.info.selectionEnd, mac::valueKeyOf(n.info)};
+    const auto [it, fresh] = v.textSeen.try_emplace(n.id, now);
+    const mac::TextSeen before = it->second;
+    it->second = now;
+    if (!valueEvent && !fresh && before.valueKey != now.valueKey)
+      NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
+    const bool moved = fresh ? !valueEvent && now.selectionStart >= 0
+                             : before.selectionStart != now.selectionStart || before.selectionEnd != now.selectionEnd;
+    if (moved) NSAccessibilityPostNotification(element, NSAccessibilitySelectedTextChangedNotification);
   }
 
   static void announce(const AccessEvent& e) {

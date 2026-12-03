@@ -16,7 +16,9 @@
 #include <doctest/doctest.h>
 
 #include <memory>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
@@ -76,6 +78,36 @@ T& at(T& w, float left, float top) {
   w.layout().offsets = {left, top, 0, 0};
   return w;
 }
+
+// A node with a fixed size, role, name, value, selection and actions; its children are placed by
+// their offsets (a Canvas). Records the arguments of the SetSelection it performs.
+struct Probe : wb::Canvas {
+  wb::AccessRole accessRole = wb::AccessRole::Group;
+  std::string accessName, text;
+  int selStart = -1, selEnd = -1;
+  wb::AccessActions accessActions;
+  wb::Size sz{40, 10};
+  int selections = 0;
+  wb::AccessArgs lastArgs;
+  Probe(wb::AccessRole r, std::string n, wb::Size s) : accessRole(r), accessName(std::move(n)), sz(s) {}
+  wb::Size measure(wb::Size) override { return sz; }
+
+protected:
+  void describeAccessibility(wb::AccessInfo& out) const override {
+    out.role = accessRole;
+    out.name = accessName;
+    out.value = text;
+    out.selectionStart = selStart;
+    out.selectionEnd = selEnd;
+    out.actions = accessActions;
+  }
+  bool performAccessibilityAction(wb::AccessAction action, const wb::AccessArgs& args) override {
+    if (action != wb::AccessAction::SetSelection) return wb::Canvas::performAccessibilityAction(action, args);
+    ++selections;
+    lastArgs = args;
+    return true;
+  }
+};
 
 NSString* ns(std::string_view ascii) {
   return [[NSString alloc] initWithBytes:ascii.data() length:ascii.size() encoding:NSUTF8StringEncoding];
@@ -324,38 +356,208 @@ TEST_CASE("macOS: frames are screen points") {
 }
 
 TEST_CASE("macOS: hit tests and the focused element") {
+  // userScale 1.25 and a button nested in a panel: the hit test takes the point back to layout
+  // units and answers the deepest node, in a y-up and a y-down view alike.
+  auto expectHits = [](Class viewClass) {
+    Rig r(viewClass);
+    r.ctx.setUserScale(1.25f);
+    auto& panel = at(r.canvas.add<Probe>(wb::AccessRole::Group, "Panel", wb::Size{200, 100}), 10, 20);
+    auto& go = at(panel.add<wb::Button>("Go"), 30, 40);
+    go.layout().preferred = wb::Size{40, 8};
+    auto& field = at(r.canvas.add<wb::TextField>("text"), 10, 160);
+    field.layout().preferred = wb::Size{100, 20};
+    r.activate();
+    REQUIRE(r.elements().count == 2);
+    NSAccessibilityElement* panelElement = r.element(0);
+    NSAccessibilityElement* fieldElement = r.element(1);
+    NSArray* inside = [panelElement accessibilityChildren];
+    REQUIRE(inside.count == 1);
+    REQUIRE([inside[0] isKindOfClass:[NSAccessibilityElement class]]);
+    NSAccessibilityElement* button = (NSAccessibilityElement*)inside[0];
+    CHECK([[button accessibilityLabel] isEqualToString:@"Go"]);
+
+    // The button's frame: layout {40, 60, 40, 8} x 1.25 from the view's top left.
+    const NSRect frame = [button accessibilityFrame];
+    REQUIRE_FALSE(NSIsEmptyRect(frame));
+    CHECK(frame.size.width == doctest::Approx(50.0));
+    CHECK(frame.size.height == doctest::Approx(10.0));
+    CHECK(frame.origin.x == doctest::Approx(r.window.frame.origin.x + 50.0));
+
+    // Its screen centre hits the button (the deepest node), from the view, from the panel and
+    // from the button itself.
+    const NSPoint centre = NSMakePoint(NSMidX(frame), NSMidY(frame));
+    CHECK(([r.view accessibilityHitTest:centre] == button));
+    CHECK(([panelElement accessibilityHitTest:centre] == button));
+    CHECK(([button accessibilityHitTest:centre] == button));
+    // Inside the panel but off the button: the panel. Layout (20, 30) is at 1.25 x that from the
+    // view's top left (y-down; y-up in an unflipped view).
+    const NSRect panelFrame = [panelElement accessibilityFrame];
+    REQUIRE_FALSE(NSIsEmptyRect(panelFrame));
+    const NSRect bounds = r.view.bounds;
+    const CGFloat offY = [r.view isFlipped] ? 37.5 : bounds.size.height - 37.5;
+    const NSPoint offButton =
+        [r.window convertRectToScreen:[r.view convertRect:NSMakeRect(25.0, offY, 0, 0) toView:nil]].origin;
+    CHECK(([r.view accessibilityHitTest:offButton] == panelElement));
+    CHECK(([panelElement accessibilityHitTest:offButton] == panelElement));
+    // A point on no node (the root only) is not an element of ours.
+    const NSRect windowFrame = r.window.frame;
+    const NSPoint empty = NSMakePoint(windowFrame.origin.x + 390, windowFrame.origin.y + 10);
+    CHECK(([r.view accessibilityHitTest:empty] != button));
+    CHECK(([r.view accessibilityHitTest:empty] != panelElement));
+    CHECK(([r.view accessibilityHitTest:empty] != fieldElement));
+
+    // Focusing the field (the Focus action, run at the next update) makes it the view's focused
+    // element.
+    REQUIRE([fieldElement isAccessibilitySelectorAllowed:@selector(setAccessibilityFocused:)]);
+    [fieldElement setAccessibilityFocused:YES];
+    r.frame();
+    r.frame();
+    CHECK([fieldElement isAccessibilityFocused]);
+    CHECK(([r.view accessibilityFocusedUIElement] == fieldElement));
+    CHECK(([fieldElement accessibilityFocusedUIElement] == fieldElement));
+    CHECK(([panelElement accessibilityFocusedUIElement] == panelElement));
+    CHECK(([button accessibilityFocusedUIElement] == button));
+  };
+  SUBCASE("unflipped view") { expectHits([WBTestPlainView class]); }
+  SUBCASE("flipped view") { expectHits([WBTestFlippedView class]); }
+}
+
+TEST_CASE("macOS text: ranges are UTF-16 over non-ASCII") {
+  // "a" U+00E9 U+1F600 "b": byte offsets 0 1 3 7 8; UTF-16 0 1 2 4 5.
   Rig r;
-  auto& go = at(r.canvas.add<wb::Button>("Go"), 10, 20);
-  go.layout().preferred = wb::Size{40, 8};
-  auto& field = at(r.canvas.add<wb::TextField>("text"), 10, 60);
-  field.layout().preferred = wb::Size{100, 20};
+  auto& field = r.canvas.add<wb::TextField>("a\xC3\xA9\xF0\x9F\x98\x80" "b");
+  field.setSelection(7, 7);
+  at(r.canvas.add<wb::Button>("OK"), 0, 40);
   r.activate();
   REQUIRE(r.elements().count == 2);
-  NSAccessibilityElement* button = r.element(0);
-  NSAccessibilityElement* fieldElement = r.element(1);
+  NSAccessibilityElement* e = r.element(0);
+  NSAccessibilityElement* ok = r.element(1);
+  CHECK([[e accessibilityRole] isEqualToString:NSAccessibilityTextFieldRole]);
 
-  // The button's screen centre hits the button, from the view and from the element itself.
-  const NSRect frame = [button accessibilityFrame];
-  REQUIRE_FALSE(NSIsEmptyRect(frame));
-  const NSPoint centre = NSMakePoint(NSMidX(frame), NSMidY(frame));
-  CHECK(([r.view accessibilityHitTest:centre] == button));
-  CHECK(([button accessibilityHitTest:centre] == button));
-  // A point on no node (the root only) is not an element of ours.
-  const NSRect windowFrame = r.window.frame;
-  const NSPoint empty = NSMakePoint(windowFrame.origin.x + 390, windowFrame.origin.y + 10);
-  CHECK(([r.view accessibilityHitTest:empty] != button));
-  CHECK(([r.view accessibilityHitTest:empty] != fieldElement));
+  const NSRange caret = [e accessibilitySelectedTextRange];
+  CHECK(caret.location == 4);
+  CHECK(caret.length == 0);
+  CHECK([e accessibilityNumberOfCharacters] == 5);
+  CHECK([[e accessibilitySelectedText] length] == 0);
+  CHECK([e accessibilityInsertionPointLineNumber] == 0);
+  const NSRange visible = [e accessibilityVisibleCharacterRange];
+  CHECK(visible.location == 0);
+  CHECK(visible.length == 5);
 
-  // Focusing the field (the Focus action, run at the next update) makes it the view's focused
-  // element.
-  REQUIRE([fieldElement isAccessibilitySelectorAllowed:@selector(setAccessibilityFocused:)]);
-  [fieldElement setAccessibilityFocused:YES];
+  // {2, 2} is the emoji's surrogate pair.
+  NSString* emoji = [e accessibilityStringForRange:NSMakeRange(2, 2)];
+  REQUIRE((emoji != nil));
+  CHECK(emoji.length == 2);
+  unichar units[2] = {0, 0};
+  [emoji getCharacters:units range:NSMakeRange(0, 2)];
+  CHECK(units[0] == 0xD83D);
+  CHECK(units[1] == 0xDE00);
+  // Clamped to the value: from 4 on is "b"; from past the end, nothing.
+  CHECK([[e accessibilityStringForRange:NSMakeRange(4, 100)] isEqualToString:@"b"]);
+  CHECK([[e accessibilityStringForRange:NSMakeRange(100, 3)] length] == 0);
+  CHECK([[e accessibilityStringForRange:NSMakeRange(0, 1)] isEqualToString:@"a"]);
+  // One line: every index is on line 0, and line 0 is all of it.
+  CHECK([e accessibilityLineForIndex:3] == 0);
+  CHECK([e accessibilityLineForIndex:100] == 0);
+  const NSRange line0 = [e accessibilityRangeForLine:0];
+  CHECK(line0.location == 0);
+  CHECK(line0.length == 5);
+  // The frame of a range is the element's.
+  const NSRect whole = [e accessibilityFrame];
+  const NSRect part = [e accessibilityFrameForRange:NSMakeRange(1, 1)];
+  CHECK(part.origin.x == doctest::Approx(whole.origin.x));
+  CHECK(part.size.width == doctest::Approx(whole.size.width));
+
+  // Setting the range {1, 1} (the U+00E9) selects bytes {1, 3}, at the next update.
+  REQUIRE([e isAccessibilitySelectorAllowed:@selector(setAccessibilitySelectedTextRange:)]);
+  CHECK([e isAccessibilitySelectorAllowed:@selector(accessibilityNumberOfCharacters)]);
+  CHECK([e isAccessibilitySelectorAllowed:@selector(accessibilityStringForRange:)]);
+  [e setAccessibilitySelectedTextRange:NSMakeRange(1, 1)];
+  CHECK(field.caret() == 7);
   r.frame();
+  CHECK(field.anchor() == 1);
+  CHECK(field.caret() == 3);
   r.frame();
-  CHECK([fieldElement isAccessibilityFocused]);
-  CHECK(([r.view accessibilityFocusedUIElement] == fieldElement));
-  CHECK(([fieldElement accessibilityFocusedUIElement] == fieldElement));
-  CHECK(([button accessibilityFocusedUIElement] == button));
+  const NSRange selected = [e accessibilitySelectedTextRange];
+  CHECK(selected.location == 1);
+  CHECK(selected.length == 1);
+  CHECK([[e accessibilitySelectedText] length] == 1);
+
+  // setAccessibilityValue: is SetText.
+  REQUIRE([e isAccessibilitySelectorAllowed:@selector(setAccessibilityValue:)]);
+  [e setAccessibilityValue:@"xyz"];
+  r.frame();
+  CHECK(field.text() == "xyz");
+  r.frame();
+  CHECK([e accessibilityNumberOfCharacters] == 3);
+
+  // A button has no text attributes.
+  CHECK_FALSE([ok isAccessibilitySelectorAllowed:@selector(accessibilityNumberOfCharacters)]);
+  CHECK_FALSE([ok isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)]);
+  CHECK_FALSE([ok isAccessibilitySelectorAllowed:@selector(setAccessibilitySelectedTextRange:)]);
+  CHECK([ok accessibilityNumberOfCharacters] == 0);
+  CHECK(([ok accessibilityStringForRange:NSMakeRange(0, 1)] == nil));
+}
+
+TEST_CASE("macOS text: lines and a read-only text area") {
+  Rig r;
+  // Lines "ab\n", "cd\n" and "ef": UTF-16 = bytes here. The caret at byte 4 (line 1).
+  auto& area = r.canvas.add<Probe>(wb::AccessRole::TextArea, "Notes", wb::Size{100, 40});
+  area.text = "ab\ncd\nef";
+  area.selStart = 4;
+  area.selEnd = 4;
+  // Ends with '\n', the caret after it: on the empty line 1.
+  auto& tail = at(r.canvas.add<Probe>(wb::AccessRole::TextArea, "Tail", wb::Size{100, 40}), 0, 50);
+  tail.text = "ab\n";
+  tail.selStart = 3;
+  tail.selEnd = 3;
+  tail.accessActions.add(wb::AccessAction::SetSelection);
+  r.activate();
+  REQUIRE(r.elements().count == 2);
+  NSAccessibilityElement* e = r.element(0);
+  NSAccessibilityElement* t = r.element(1);
+  CHECK([[e accessibilityRole] isEqualToString:NSAccessibilityTextAreaRole]);
+
+  CHECK([e accessibilityInsertionPointLineNumber] == 1);
+  CHECK([e accessibilityLineForIndex:0] == 0);
+  CHECK([e accessibilityLineForIndex:2] == 0);  // the '\n' ends line 0
+  CHECK([e accessibilityLineForIndex:3] == 1);
+  CHECK([e accessibilityLineForIndex:7] == 2);
+  CHECK([e accessibilityLineForIndex:8] == 2);
+  CHECK([e accessibilityLineForIndex:-5] == 0);
+  const NSRange l1 = [e accessibilityRangeForLine:1];
+  CHECK(l1.location == 3);
+  CHECK(l1.length == 3);
+  const NSRange l2 = [e accessibilityRangeForLine:2];
+  CHECK(l2.location == 6);
+  CHECK(l2.length == 2);
+  // Past the last line: an empty range at the end.
+  const NSRange l9 = [e accessibilityRangeForLine:9];
+  CHECK(l9.location == 8);
+  CHECK(l9.length == 0);
+  // No SetSelection or SetText: the setters are not allowed, and setting does nothing.
+  CHECK([e isAccessibilitySelectorAllowed:@selector(accessibilityRangeForLine:)]);
+  CHECK_FALSE([e isAccessibilitySelectorAllowed:@selector(setAccessibilitySelectedTextRange:)]);
+  CHECK_FALSE([e isAccessibilitySelectorAllowed:@selector(setAccessibilityValue:)]);
+  [e setAccessibilitySelectedTextRange:NSMakeRange(0, 2)];
+  r.frame();
+  CHECK(area.selections == 0);
+
+  CHECK([t accessibilityInsertionPointLineNumber] == 1);
+  CHECK([t accessibilityLineForIndex:3] == 1);
+  const NSRange empty = [t accessibilityRangeForLine:1];
+  CHECK(empty.location == 3);
+  CHECK(empty.length == 0);
+  const NSRange t0 = [t accessibilityRangeForLine:0];
+  CHECK(t0.location == 0);
+  CHECK(t0.length == 3);
+  // A range past the value is clamped: {2, 50} selects bytes {2, 3}.
+  REQUIRE([t isAccessibilitySelectorAllowed:@selector(setAccessibilitySelectedTextRange:)]);
+  [t setAccessibilitySelectedTextRange:NSMakeRange(2, 50)];
+  r.frame();
+  CHECK(tail.selections == 1);
+  CHECK(tail.lastArgs.selectionStart == 2);
+  CHECK(tail.lastArgs.selectionEnd == 3);
 }
 
 TEST_CASE("macOS: an element of a removed node answers nil") {
