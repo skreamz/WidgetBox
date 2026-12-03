@@ -1466,7 +1466,7 @@ pick_step() {
     while ((SECONDS < end)); do
         require_alive
         if ui_dump && grep -q 'package="com[.a-z]*documentsui"' <<<"$UI_DUMP"; then
-            at=$(node_centre "$attr" "$re")
+            at=$(node_centre "$attr" "$re" || true)  # errexit: no node yet is a retry
             if [[ -n $at ]]; then
                 say "picker: $what at $at, node:$(grep -iE -- " $attr=\"($re)\"" <<<"$UI_DUMP" | head -n 1 |
                     grep -oE ' (text|resource-id|class|package)="[^"]*"' | tr '\n' ' ')"
