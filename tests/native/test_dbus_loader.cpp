@@ -57,6 +57,15 @@ dbus::Message waitFor(dbus::Connection& c, Pred pred, int timeoutMs = 5000) {
     }
 }
 
+// Joins a thread on scope exit, so a failed REQUIRE (which throws) cannot leave it joinable and
+// std::terminate the binary.
+struct JoinOnExit {
+    std::thread& thread;
+    ~JoinOnExit() {
+        if (thread.joinable()) thread.join();
+    }
+};
+
 std::string_view sv(const char* s) { return s ? std::string_view(s) : std::string_view(); }
 
 // Everything the Echo call carries: every basic type, (so), a{ss} and a variant d.
@@ -260,6 +269,7 @@ TEST_CASE("dbus: two private connections exchange a method call") {
         dbus::Reader r(reply.get());
         readOk = readEcho(r, echoed);
     });
+    JoinOnExit joiner{caller};
 
     dbus::Message got = waitFor(*server, [&](DBusMessage* msg) {
         return a->message_get_type(msg) == dbus::kMessageMethodCall && sv(a->message_get_member(msg)) == "Echo";
@@ -317,6 +327,7 @@ TEST_CASE("dbus: a method call can be answered with an error") {
         if (!call) return;
         replied = static_cast<bool>(client->call(call.get(), 5000, &errorName));
     });
+    JoinOnExit joiner{caller};
     dbus::Message got = waitFor(*server, [&](DBusMessage* msg) {
         return a->message_get_type(msg) == dbus::kMessageMethodCall;
     });

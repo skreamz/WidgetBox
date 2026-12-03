@@ -240,6 +240,9 @@ if(WIDGETBOX_BACKEND_SDL3)
   include(WidgetBoxApp)
 endif()
 
+# wb_no_real_dbus_discovered and wb_no_real_dbus_directory: no test reaches the real D-Bus.
+include(WidgetBoxTestEnv)
+
 if(WIDGETBOX_BUILD_TESTS)
   enable_testing()
   # TSan builds: every test that initialises SDL (tests/, tests/mobile, examples/) appends this to

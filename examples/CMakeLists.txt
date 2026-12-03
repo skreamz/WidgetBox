@@ -381,3 +381,12 @@ if(TARGET widgetbox_vulkan)
     endif()
   endif()
 endif()
+
+# No example smoke or test reaches the developer's real session or accessibility bus
+# (cmake/WidgetBoxTestEnv.cmake): wb::App would otherwise register on it.
+foreach(_wb_target IN ITEMS widgetbox_game_ui_tests widgetbox_game_ui_alloc_tests)
+  if(TARGET ${_wb_target})
+    wb_no_real_dbus_discovered(${_wb_target})
+  endif()
+endforeach()
+wb_no_real_dbus_directory()

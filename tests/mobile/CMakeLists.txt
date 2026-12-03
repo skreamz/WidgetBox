@@ -68,3 +68,6 @@ if(WIDGETBOX_BUILD_TESTS)
     endif()
   endif()
 endif()
+
+# The desktop smokes construct wb::App: off the developer's real D-Bus (cmake/WidgetBoxTestEnv.cmake).
+wb_no_real_dbus_directory()

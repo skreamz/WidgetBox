@@ -562,3 +562,15 @@ if(WIDGETBOX_INSTALL AND TARGET widgetbox_sdl3)
   set_tests_properties(widgetbox_consumer_find_package PROPERTIES LABELS consumer TIMEOUT 1800
     ${_wb_sdl3_tsan_env})
 endif()
+
+# No test here reaches the developer's real session or accessibility bus (cmake/WidgetBoxTestEnv.cmake):
+# every discovered and every add_test test runs with the D-Bus addresses unset, except
+# widgetbox_native_dbus on its private bus.
+foreach(_wb_target IN ITEMS widgetbox_core_tests widgetbox_alloc_tests widgetbox_code_tests widgetbox_native_tests
+    widgetbox_vulkan_tests widgetbox_text_tests widgetbox_sdl3_tests widgetbox_code_sdl3_tests
+    widgetbox_sdl3_gpu_tests widgetbox_vulkan_gpu_tests)
+  if(TARGET ${_wb_target})
+    wb_no_real_dbus_discovered(${_wb_target})
+  endif()
+endforeach()
+wb_no_real_dbus_directory()

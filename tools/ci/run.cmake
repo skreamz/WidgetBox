@@ -10,7 +10,9 @@
 # stops the job.
 # libcxx is the local stand-in for the macos job: the default build with clang and libc++
 # (CC/CXX default to clang/clang++).
-# Non-GPU ctest runs on Linux unset DISPLAY and WAYLAND_DISPLAY, as on the runners.
+# Non-GPU ctest runs on Linux unset DISPLAY and WAYLAND_DISPLAY, as on the runners, and every
+# ctest run on Linux unsets DBUS_SESSION_BUS_ADDRESS and AT_SPI_BUS_ADDRESS, so no test reaches
+# the real session or accessibility bus (the tests' own ENVIRONMENT_MODIFICATION does too).
 #
 # The nocode job builds the toolkit twice without parts of it: -DWIDGETBOX_CODE=OFF with SDL3 and
 # the examples (so the WB_HAVE_CODE=0 paths of the examples and the mobile smoke app compile, and
@@ -87,12 +89,15 @@ endif()
 set(_release -G Ninja -DCMAKE_BUILD_TYPE=Release)
 set(_ctest_env "")
 set(_ctest_unset "")
+set(_ctest_unset_dbus "")
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
   # No display, and no real session or accessibility bus: the sdl3 tests' and example smokes' wb::App would
   # otherwise register on them (widgetbox_native_dbus brings its own private session).
   set(_ctest_unset --unset=DISPLAY --unset=WAYLAND_DISPLAY --unset=DBUS_SESSION_BUS_ADDRESS
     --unset=AT_SPI_BUS_ADDRESS)
   set(_ctest_env "${CMAKE_COMMAND}" -E env ${_ctest_unset})
+  # The GPU run keeps the display but not the buses.
+  set(_ctest_unset_dbus --unset=DBUS_SESSION_BUS_ADDRESS --unset=AT_SPI_BUS_ADDRESS)
 endif()
 # --no-tests=error: a label filter that matches nothing fails the job instead of passing it.
 set(_ctest_default -LE gpu --output-on-failure --no-tests=error -j 4)
@@ -312,7 +317,7 @@ elseif(JOB STREQUAL "msvc")
 elseif(JOB STREQUAL "lavapipe")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
   # WB_REQUIRE_VALIDATION: the Vulkan GPU tests fail without VK_LAYER_KHRONOS_validation.
-  wb_ci_run("${CMAKE_COMMAND}" -E env WB_REQUIRE_GPU=1 WB_REQUIRE_VALIDATION=1
+  wb_ci_run("${CMAKE_COMMAND}" -E env ${_ctest_unset_dbus} WB_REQUIRE_GPU=1 WB_REQUIRE_VALIDATION=1
     "${_ctest}" --test-dir "${BUILD_DIR}" -L gpu --output-on-failure --no-tests=error)
   wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" ${_ctest_default})
 elseif(JOB STREQUAL "tsan")
