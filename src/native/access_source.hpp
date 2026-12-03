@@ -58,4 +58,11 @@ std::shared_ptr<AccessOut> makeWin32AccessOut(std::shared_ptr<Shared> shared);
 // attached view's accessibilityChildren).
 std::shared_ptr<AccessOut> makeMacAccessOut(std::shared_ptr<Shared> shared);
 
+// Linux (not Android): the AT-SPI side (access_atspi.cpp): a SnapshotAccessOut ({dropLiveAnnouncements
+// = false}) with one thread per Platform that serves the AT-SPI objects of its snapshots on the
+// accessibility bus over the runtime-loaded libdbus (dbus_loader.hpp), posts actions and the
+// reader state to `shared`, and emits the flush's events as AT-SPI signals. Without libdbus or any
+// bus address there is no thread and no reader.
+std::shared_ptr<AccessOut> makeAtspiAccessOut(std::shared_ptr<Shared> shared);
+
 }  // namespace wb::native::detail

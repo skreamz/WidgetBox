@@ -71,9 +71,9 @@ elseif(APPLE)
   endif()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  # The runtime-loaded libdbus (dbus_loader.cpp) that the AT-SPI bridge talks through: dlopen of
-  # libdbus-1.so.3, no D-Bus header and no link to it.
-  target_sources(widgetbox_native PRIVATE dbus_loader.cpp)
+  # The AT-SPI bridge (access_atspi.cpp: makeAtspiAccessOut) and the runtime-loaded libdbus
+  # (dbus_loader.cpp) it talks through: dlopen of libdbus-1.so.3, no D-Bus header and no link to it.
+  target_sources(widgetbox_native PRIVATE dbus_loader.cpp access_atspi.cpp)
   target_link_libraries(widgetbox_native PRIVATE ${CMAKE_DL_LIBS})
 endif()
 target_compile_options(widgetbox_native PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

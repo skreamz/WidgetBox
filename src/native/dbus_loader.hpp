@@ -39,6 +39,7 @@ inline constexpr int kMessageSignal = 4;
 inline constexpr int kTypeInvalid = 0;
 inline constexpr int kTypeByte = 'y';
 inline constexpr int kTypeBool = 'b';
+inline constexpr int kTypeInt16 = 'n';
 inline constexpr int kTypeInt32 = 'i';
 inline constexpr int kTypeUint32 = 'u';
 inline constexpr int kTypeInt64 = 'x';
@@ -199,6 +200,7 @@ public:
     Writer(const Writer&) = delete;
     Writer& operator=(const Writer&) = delete;
 
+    Writer& i16(std::int16_t v);
     Writer& u32(std::uint32_t v);
     Writer& i32(std::int32_t v);
     Writer& boolean(bool v);

@@ -207,6 +207,7 @@ Writer& Writer::basic(int type, const void* value) {
     return *this;
 }
 
+Writer& Writer::i16(std::int16_t v) { return basic(kTypeInt16, &v); }
 Writer& Writer::u32(std::uint32_t v) { return basic(kTypeUint32, &v); }
 Writer& Writer::i32(std::int32_t v) { return basic(kTypeInt32, &v); }
 Writer& Writer::dbl(double v) { return basic(kTypeDouble, &v); }

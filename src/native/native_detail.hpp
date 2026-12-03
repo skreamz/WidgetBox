@@ -200,9 +200,10 @@ std::unique_ptr<Source> makeHapticsSource();
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
 
 // access_source.cpp (every platform): the platform's accessibility source, null where it has none
-// (every platform but Android, iOS, Windows and macOS). Android: an AndroidAccessOut
+// (every platform but Android, iOS, Windows, macOS and Linux). Android: an AndroidAccessOut
 // (access_snapshot.hpp), also registered with Shared::setAndroidAccess; iOS: makeIosAccessOut;
-// Windows: makeWin32AccessOut; macOS: makeMacAccessOut (access_source.hpp).
+// Windows: makeWin32AccessOut; macOS: makeMacAccessOut; Linux: makeAtspiAccessOut
+// (access_source.hpp).
 std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<Shared> shared);
 
 // Tests and smoke apps: forces the effective screen reader state active (true) or lifts the

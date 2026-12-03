@@ -222,24 +222,27 @@ TEST_CASE("the App installs and clears the bridge") {
     app.iterate(false);
 #if WB_SDL3_HAS_NATIVE
     // The native Platform's bridge (wb::native::Platform::accessibility()), reached through the
-    // App's test access: non-null on Android, iOS, Windows and macOS, null elsewhere.
+    // App's test access: non-null on Android, iOS, Windows, macOS and Linux, null elsewhere.
     native::Platform* platform = detail::AppAccess::nativePlatform(app);
     REQUIRE(platform != nullptr);
     CHECK(app.context().accessibilityBridge() == platform->accessibility());
 #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_WINDOWS) || \
-    defined(SDL_PLATFORM_MACOS)
+    defined(SDL_PLATFORM_MACOS) || defined(SDL_PLATFORM_LINUX)
     CHECK(app.context().accessibilityBridge() != nullptr);
 #endif
-#if defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_MACOS)
-    // UI Automation's and NSAccessibility's bridges build no tree until a reader is active (the
-    // system's screen reader flag, or a client asking a window: none here, headless).
+#if defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_MACOS) || \
+    (defined(SDL_PLATFORM_LINUX) && !defined(SDL_PLATFORM_ANDROID))
+    // UI Automation's, NSAccessibility's and AT-SPI's bridges build no tree until a reader is
+    // active (the system's screen reader flag, or a client asking a window: none here, headless,
+    // and ctest keeps Linux tests off any D-Bus).
     if (!app.context().screenReaderActive()) CHECK(app.context().accessibilityTree() == nullptr);
 #endif
 #else
     CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
 #endif
 #if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS) && \
-    !(WB_SDL3_HAS_NATIVE && (defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_MACOS)))
+    !(WB_SDL3_HAS_NATIVE && (defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_MACOS) || \
+                             defined(SDL_PLATFORM_LINUX)))
     // No bridge on this platform: no tree and no work.
     CHECK(app.context().accessibilityBridge() == nullptr);
     CHECK(app.context().accessibilityTree() == nullptr);

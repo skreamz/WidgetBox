@@ -472,8 +472,9 @@ struct App::Impl {
     // Real haptics, unless the Context already has a backend. An app sets its own after the App
     // exists (setHaptics), which replaces this one.
     if (!ctx->haptics()) ctx->setHaptics(&nativePlatform->haptics());
-    // The screen reader bridge (Android and iOS; null elsewhere), likewise unless the Context
-    // already has one. It is the Platform's, so it outlives an activity re-creation (re-attach).
+    // The screen reader bridge (Android, iOS, Windows, macOS and Linux; null elsewhere), likewise
+    // unless the Context already has one. It is the Platform's, so it outlives an activity
+    // re-creation (re-attach).
     if (!ctx->accessibilityBridge())
       if (AccessibilityBridge* bridge = nativePlatform->accessibility()) ctx->setAccessibilityBridge(bridge);
     attachNative(mainId, mainSdl);

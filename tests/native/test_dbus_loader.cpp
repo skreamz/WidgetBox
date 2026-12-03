@@ -399,6 +399,7 @@ TEST_CASE("dbus: the iterator size matches the header") {
     static_assert(DBUS_MESSAGE_TYPE_SIGNAL == dbus::kMessageSignal);
     static_assert(DBUS_TYPE_INVALID == dbus::kTypeInvalid);
     static_assert(DBUS_TYPE_BOOLEAN == dbus::kTypeBool);
+    static_assert(DBUS_TYPE_INT16 == dbus::kTypeInt16);
     static_assert(DBUS_TYPE_INT32 == dbus::kTypeInt32);
     static_assert(DBUS_TYPE_UINT32 == dbus::kTypeUint32);
     static_assert(DBUS_TYPE_DOUBLE == dbus::kTypeDouble);
