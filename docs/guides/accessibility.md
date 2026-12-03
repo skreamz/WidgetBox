@@ -270,7 +270,7 @@ An element's value is `info.value`, or, for a node with only a range, its place 
 
 The three desktop bridges read the same immutable snapshot of each window's tree that the Android bridge does. Their provider methods run on the OS's own threads, never touch the `Context`, and post the actions a reader asks for, which the host's next `poll()` applies. They build nothing and do no per-frame work while no reader is active.
 
-**Windows (UI Automation).** `attach` subclasses the HWND with `SetWindowSubclass`; the subclass answers `WM_GETOBJECT` for `UiaRootObjectId` with a provider tree, and events are raised at flush time while UIA clients listen. An embedded host's own window procedure must pass `WM_GETOBJECT` through to the subclass chain (call `DefSubclassProc` or `DefWindowProc`, or return what the chain returns); a window procedure that answers `WM_GETOBJECT` itself hides the tree from every client. Narrator and NVDA both work through UIA. Attach each HWND once: attaching one HWND twice leaks the first reference (a known limit, section 12).
+**Windows (UI Automation).** `attach` subclasses the HWND with `SetWindowSubclass`; the subclass answers `WM_GETOBJECT` for `UiaRootObjectId` with a provider tree, and events are raised at flush time while UIA clients listen. The bridge's subclass sits in front of the window's original procedure, so the host's own window procedure cannot hide the tree. The failure is a layer installed after `attach`: a host subclass, or a `SetWindowLongPtr` replacement of the window procedure, in front of the bridge's. It must pass `WM_GETOBJECT` on, with `DefSubclassProc` (or `CallWindowProc` to the previous procedure for `SetWindowLongPtr`). Answering it itself, or calling `DefWindowProc` from it, skips the chain and hides the tree from every client. Narrator and NVDA both work through UIA. Attach each HWND once: attaching one HWND twice leaks the first reference (a known limit, section 12).
 
 **macOS (NSAccessibility).** `attach` tags the `NSView`; its elements are `NSAccessibilityElement`s, read live from the tree on the host (main) thread, and notifications are posted at flush time. To learn that a client asked for the view's tree, the bridge wraps `accessibilityChildren` on the attached view's class (for SDL, SDL's own view class). The wrap is process-wide for that class, gated by the tag, and undone when the class's last view is detached. Hit testing and the focused element are answered by the same wrap.
 
@@ -280,11 +280,11 @@ The three desktop bridges read the same immutable snapshot of each window's tree
 
 | Platform | The reader is on | It goes off |
 |---|---|---|
-| Windows | `SPI_GETSCREENREADER` is set (read by `refresh()`), or a client sends `WM_GETOBJECT` with `UiaRootObjectId` | the flag goes from true to false |
+| Windows | `SPI_GETSCREENREADER` is set (read by `refresh()`), or a client sends `WM_GETOBJECT` with `UiaRootObjectId` | `refresh()` finds `SPI_GETSCREENREADER` false and no UIA client listening (a query-activated reader stays while a client is connected) |
 | macOS | `NSWorkspace.voiceOverEnabled` is true, or a client asks an attached view for `accessibilityChildren` | the flag goes from true to false |
 | Linux | `org.a11y.Status` `ScreenReaderEnabled` is true, or any method call arrives on a node object | `ScreenReaderEnabled` goes from true to false |
 
-The first query answers with the root only. The next flush publishes the whole tree and sends a structure-changed event, so a client sees the window first and its contents a moment later. A reader that was switched on by a query stays on until the platform flag next goes from true to false, so on macOS and Windows any accessibility client's first query turns the tree on (a window manager, a password manager, an automation tool) and keeps it on. That costs the tree's upkeep in an app those tools walk, which is the price of not polling.
+The first query answers with the root only. The next flush publishes the whole tree and sends a structure-changed event, so a client sees the window first and its contents a moment later. A reader switched on by a query stays on after the query: on macOS until the VoiceOver flag next goes from true to false, on Windows until `refresh()` finds the flag false with no UIA client listening, on Linux until `ScreenReaderEnabled` goes from true to false. So on every desktop platform any accessibility client's first query turns the tree on (a window manager, a password manager, an automation tool) and keeps it on for a while. That costs the tree's upkeep in an app those tools walk, which is the price of not polling.
 
 **Role tables.** These are generated from `src/native/access_map_desktop.cpp`; the file is the source of truth.
 
@@ -504,7 +504,7 @@ The path is each node from the window's root: its role, then its name in quotes,
 Desktop (4f):
 
 - **Windows: two attaches of one HWND leak the first reference.** Each `attach` subclasses the window, so attaching the same HWND twice leaves the first subclass's reference held. `WM_NCDESTROY` also assumes it arrives on the host thread (not asserted).
-- **Any AX client's first query turns the reader on (macOS and Windows).** It stays on until the platform flag goes from true to false, so the tree is kept for a client that is not a screen reader.
+- **Any AX client's first query turns the reader on (macOS, Windows and Linux).** On macOS it stays on until the VoiceOver flag goes from true to false; on Windows until `refresh()` finds the flag false with no UIA client listening; on Linux until `ScreenReaderEnabled` goes from true to false. So the tree is kept for a client that is not a screen reader.
 - **Windows: NodeChanged with a new value also raises TextChanged,** because typing arrives as one `NodeChanged` carrying the value and the selection. The first value change of a node seen for the first time is silent on Windows and macOS (nothing is known to compare against).
 - **Narrator may read a newline.** A word unit can end past a line end (the newline counts as a trailing space), so a word move crosses lines, as Ctrl+Right does in most editors.
 - **macOS: untested against a real VoiceOver.** The code compiles and its in-process AppKit test runs on CI only. Two points need the manual checklist: VoiceOver can speak twice while typing, and it may fall back to `accessibilityAttributedStringForRange:` and the selected-text-ranges attributes. `SelectedTextChanged` has no test seam.
@@ -534,7 +534,7 @@ The automated tests cannot run a real screen reader, and nothing on Linux compil
 - First value change on first sighting: type into a field the reader has never seen; the first change is silent (known), later ones are spoken.
 - Two attaches of one HWND: attach the same window twice (a test host) and confirm the tree still answers; note the leak.
 - Words that cross a newline: in a multi-line field, move by word over a line end; Narrator may read the newline with the word, and that is expected.
-- Run an embedded host with its own window procedure: the tree must appear (it passes `WM_GETOBJECT` through).
+- Run an embedded host that adds its own subclass (or a `SetWindowLongPtr` window procedure) after `attach`: the tree must appear, which needs that layer to pass `WM_GETOBJECT` on with `DefSubclassProc` (or `CallWindowProc`).
 
 **NVDA (Windows).**
 

@@ -42,8 +42,6 @@ env:
   # Pinned llvm.sh (Clang 23 from apt.llvm.org). Bump the commit and the hash together.
   LLVM_SH_URL: https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/076c86e05ebae0ab66edeecd2f0f438ae15de0bb/llvm.sh
   LLVM_SH_SHA256: da89c676166fd38eebc669b6355c7da27eb3971437059580e86161256d603dc5
-  # dbus provides dbus-run-session, which the AT-SPI test (widgetbox_native_dbus) runs under; the
-  # Linux jobs install it themselves, and tests/CMakeLists.txt makes its absence a configure error.
   # Dev packages for building the fetched SDL3 on Ubuntu and Debian (X11, Wayland, KMS, Vulkan).
   SDL_PACKAGES: >-
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev
@@ -90,6 +88,8 @@ jobs:
       - name: Install Ninja and SDL packages
         run: |
           sudo apt-get update
+          # dbus: dbus-run-session, which the AT-SPI test (widgetbox_native_dbus) runs under; every
+          # Linux job installs it, and tests/CMakeLists.txt makes its absence a configure error.
           sudo apt-get install -y ninja-build dbus $SDL_PACKAGES
       - name: Cache the pinned shader tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
