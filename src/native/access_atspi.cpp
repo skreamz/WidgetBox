@@ -36,8 +36,9 @@
 // A reference is (our unique name, path). Any method call on a node path marks the reader
 // query-active once (postScreenReader(true)); calls on the application do not.
 //
-// Interfaces: Accessible, Application (the application only), Component, Action and Value, each
-// read from the latest snapshot (SnapshotAccessOut::snapshot). An unknown path answers
+// Interfaces: Accessible, Application (the application only), Component, Action, Value, Text and
+// EditableText (access_atspi_text.cpp; only on a node whose GetInterfaces lists them), each read
+// from the latest snapshot (SnapshotAccessOut::snapshot). An unknown path answers
 // org.freedesktop.DBus.Error.UnknownObject, an unknown method UnknownMethod;
 // org.freedesktop.DBus.Peer's Ping and GetMachineId are answered on both buses. Actions are posted
 // through Shared (postAccessAction) and applied by the host's next poll(). Ruling: coordinates are
@@ -47,6 +48,17 @@
 // Signals come from the notify hook on the host thread: each flush's events, with the snapshot
 // published for their window, are queued for the thread (only while it is on the a11y bus), which
 // emits them after the eventfd wake, in org.a11y.atspi.Event's (siiva{sv}) form.
+//
+// Text signals. The thread keeps, per window and node, the text and selection (code points) it
+// last reported of each node of a text role (atspi_text::isTextRole). It seeds them from each new
+// snapshot (a node first seen is recorded as it is, so its first edit is reported), drops a node
+// the snapshot no longer has, and forgets everything when the reader turns off or the bridge
+// leaves the a11y bus. A NodeChanged or ValueChanged of such a node whose text differs sends
+// TextChanged: "delete" then "insert" of the span between the common prefix and suffix
+// (atspi_text::textChange; detail1 the offset, detail2 the length, the text). One whose selection
+// moved sends TextCaretMoved (the caret's offset) when the caret moved, and TextSelectionChanged
+// when the selection is or was non-empty. Typing arrives as a NodeChanged with the value and the
+// selection changed (Ruling T5-textchanged).
 #include "access_atspi.hpp"
 
 #include <poll.h>
@@ -76,10 +88,12 @@
 
 #include <widgetbox/accessibility.hpp>
 
+#include "access_atspi_text.hpp"
 #include "access_map.hpp"
 #include "access_map_desktop.hpp"
 #include "access_snapshot.hpp"
 #include "access_source.hpp"
+#include "access_text.hpp"
 #include "dbus_loader.hpp"
 #include "native_detail.hpp"
 
@@ -158,6 +172,11 @@ bool parseNodePath(std::string_view p, WindowId& w, int& v) {
 bool emptyRect(const std::array<int, 4>& r) { return r[0] >= r[2] || r[1] >= r[3]; }
 
 std::string_view sv(const char* s) { return s ? std::string_view(s) : std::string_view(); }
+
+bool listsInterface(const AccessInfo& info, std::string_view iface) {
+    const std::vector<std::string_view> all = atspiInterfaces(info);
+    return std::find(all.begin(), all.end(), iface) != all.end();
+}
 
 // The object a call addresses.
 struct Target {
@@ -417,6 +436,7 @@ private:
             shared_->postScreenReader(true);
         } else if (!readerFlag_ && wasReader) {
             asked_ = false;
+            textSeen_.clear();  // the next reader starts from the tree it is given
             shared_->postScreenReader(false);
         }
     }
@@ -511,6 +531,7 @@ private:
         focus_.reset();
         current_.clear();
         previous_.clear();
+        textSeen_.clear();
     }
 
     void activate() {
@@ -653,6 +674,8 @@ private:
         if (iface == kIfAction) return {"NActions"};
         if (iface == kIfValue && t.node && t.node->info.range)
             return {"MinimumValue", "MaximumValue", "CurrentValue", "MinimumIncrement", "Text"};
+        if (iface == atspi_text::kIfText && t.node && listsInterface(t.node->info, iface))
+            return atspi_text::textPropertyNames();
         return {};
     }
     // Writes the property's variant; the name is one propertyNames lists.
@@ -680,6 +703,10 @@ private:
         }
         if (iface == kIfAction) {
             w.beginVariant("i").i32(static_cast<std::int32_t>(atspiActions(infoOf(t).actions).size())).end();
+            return;
+        }
+        if (iface == atspi_text::kIfText) {
+            atspi_text::writeTextProperty(w, t.node->info, name);
             return;
         }
         if (iface == kIfValue) {
@@ -893,6 +920,19 @@ private:
         return nullptr;
     }
 
+    // Text and EditableText (access_atspi_text.cpp); actions are posted for the node.
+    const char* textInterfaces(DBusMessage* call, const Target& t, std::string_view iface,
+                               std::string_view member, dbus::Writer& w) {
+        const atspi_text::TextCall c{
+            .info = t.node->info,
+            .extents = [&t](std::uint32_t coordType) { return extents(t, coordType); },
+            .post = [this, &t](AccessAction a, const AccessArgs& args) {
+                shared_->postAccessAction(t.node->node, a, args);
+            }};
+        return iface == atspi_text::kIfText ? atspi_text::textMethod(call, member, c, w)
+                                            : atspi_text::editableTextMethod(call, member, c, w);
+    }
+
     void onA11y(DBusMessage* m) {
         if (isDisconnected(m)) {
             closeA11y();
@@ -928,6 +968,9 @@ private:
                 error = component(m, *t, member, w);
             else if (iface == kIfAction && !t->app)
                 error = action(m, *t, member, w);
+            else if ((iface == atspi_text::kIfText || iface == atspi_text::kIfEditableText) && t->node &&
+                     listsInterface(t->node->info, iface))
+                error = textInterfaces(m, *t, iface, member, w);
         }
         if (error)
             replyError(*a11y_, m, error);
@@ -939,12 +982,13 @@ private:
 
     // An org.a11y.atspi.Event signal: (detail, detail1, detail2, the variant `fill` writes, {}).
     void emit(const std::string& path, const char* iface, const char* member, std::string_view detail,
-              std::int32_t detail1, const char* signature, const std::function<void(dbus::Writer&)>& fill) {
+              std::int32_t detail1, const char* signature, const std::function<void(dbus::Writer&)>& fill,
+              std::int32_t detail2 = 0) {
         dbus::Message m(api_->message_new_signal(path.c_str(), iface, member));
         if (!m) return;
         {
             dbus::Writer w(m.get());
-            w.str(detail).i32(detail1).i32(0).beginVariant(signature);
+            w.str(detail).i32(detail1).i32(detail2).beginVariant(signature);
             fill(w);
             w.end().beginArray("{sv}").end();
         }
@@ -971,9 +1015,59 @@ private:
             if (now != p.snap) {
                 previous_[p.event.window] = now;
                 now = p.snap;
+                seedText(p.event.window, p.snap.get());
             }
             emitEvent(p);
         }
+    }
+
+    // ---- Text signals ----
+
+    // A text node as the thread last reported it: its text and selection, in code points (-1:
+    // none).
+    struct TextSeen {
+        std::string text;
+        int anchor = -1, caret = -1;
+    };
+    static TextSeen textSeenOf(const AccessInfo& info) {
+        const atspi_text::NodeText t = atspi_text::nodeText(info);
+        const auto cp = [&t](int byte) { return byte < 0 ? -1 : codePointOffset(t.text, byte); };
+        return {std::string(t.text), cp(t.selectionStart), cp(t.selectionEnd)};
+    }
+    // A new snapshot of the window: its text nodes not seen yet are recorded as they are (so their
+    // next change is reported), and those it no longer has are forgotten.
+    void seedText(WindowId window, const AccessSnapshot* snap) {
+        if (!snap || snap->nodes.empty()) {
+            textSeen_.erase(window);
+            return;
+        }
+        std::map<int, TextSeen>& seen = textSeen_[window];
+        std::erase_if(seen, [snap](const auto& entry) { return snap->find(entry.first) == nullptr; });
+        for (const AccessSnapshotNode& n : snap->nodes)
+            if (atspi_text::isTextRole(n.info.role) && !seen.contains(n.id)) seen.emplace(n.id, textSeenOf(n.info));
+    }
+    // TextChanged, TextCaretMoved and TextSelectionChanged for a NodeChanged or ValueChanged of a
+    // text node, against what was last reported of it.
+    void emitTextEvents(WindowId window, const std::string& path, const AccessSnapshotNode& node) {
+        if (!atspi_text::isTextRole(node.info.role)) return;
+        TextSeen now = textSeenOf(node.info);
+        const auto [it, fresh] = textSeen_[window].try_emplace(node.id);
+        TextSeen before = std::exchange(it->second, now);
+        if (fresh) return;  // first seen with this change: nothing to compare with
+        if (before.text != now.text) {
+            const atspi_text::TextChange c = atspi_text::textChange(before.text, now.text);
+            const auto change = [&](std::string_view kind, const std::string& span, int length) {
+                emit(path, kIfEventObject, "TextChanged", kind, c.offset, "s",
+                     [&span](dbus::Writer& w) { w.str(span); }, length);
+            };
+            if (c.removedLength > 0) change("delete", c.removed, c.removedLength);
+            if (c.insertedLength > 0) change("insert", c.inserted, c.insertedLength);
+        }
+        if (now.caret != before.caret && now.caret >= 0)
+            emit(path, kIfEventObject, "TextCaretMoved", "", now.caret, "i", [](dbus::Writer& w) { w.i32(0); });
+        const bool selectionMoved = now.anchor != before.anchor || now.caret != before.caret;
+        if (selectionMoved && (now.anchor != now.caret || before.anchor != before.caret))
+            emit(path, kIfEventObject, "TextSelectionChanged", "", 0, "i", [](dbus::Writer& w) { w.i32(0); });
     }
 
     void emitEvent(const Pending& p) {
@@ -1029,6 +1123,7 @@ private:
             emit(path, kIfEventObject, "PropertyChange", "accessible-name", 0, "s",
                  [node](dbus::Writer& w) { w.str(node->info.name); });
             if (checkedChanged) emitState(path, "checked", node->info.states.checked);
+            emitTextEvents(e.window, path, *node);
             break;
         case Kind::ValueChanged:
             if (!node) break;
@@ -1041,6 +1136,7 @@ private:
                 emit(path, kIfEventObject, "PropertyChange", "accessible-value", 0, "s",
                      [node](dbus::Writer& w) { w.str(node->info.value); });
             }
+            emitTextEvents(e.window, path, *node);
             break;
         case Kind::Announcement: {
             if (e.text.empty()) break;
@@ -1079,6 +1175,8 @@ private:
     std::optional<FocusAt> focus_;
     // Each window's snapshot of the last event emitted, and the one before it.
     std::map<WindowId, std::shared_ptr<const AccessSnapshot>> current_, previous_;
+    // What was last reported of each window's text nodes, by virtual id.
+    std::map<WindowId, std::map<int, TextSeen>> textSeen_;
 };
 
 }  // namespace

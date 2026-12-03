@@ -28,6 +28,7 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/native.hpp>
+#include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
 #if defined(WB_HAVE_ATSPI_CONSTANTS)
@@ -35,6 +36,7 @@
 #endif
 
 #include "access_atspi.hpp"
+#include "access_atspi_text.hpp"
 #include "access_map_desktop.hpp"
 #include "dbus_loader.hpp"
 #include "native_detail.hpp"
@@ -55,6 +57,11 @@ namespace {
 
 constexpr const char* kAppPath = "/org/a11y/atspi/accessible/root";
 constexpr const char* kAccessible = "org.a11y.atspi.Accessible";
+constexpr const char* kText = "org.a11y.atspi.Text";
+constexpr const char* kEditableText = "org.a11y.atspi.EditableText";
+// "a", e-acute (2 bytes), U+1F600 (4 bytes), "b wide": 9 code points in 13 bytes.
+constexpr const char* kWide = "a\xC3\xA9\xF0\x9F\x98\x80"
+                              "b wide";
 // The counted bound of every wait: 600 turns of a 50 ms poll() (30 s), never a deadline.
 constexpr int kTurns = 600;
 constexpr int kTurnMs = 50;
@@ -147,6 +154,10 @@ struct Rig {
         return root ? nd::atspiPathForTesting(*platform, win.id(), root->id) : std::string();
     }
     std::string pathOf(std::string_view name) {
+        return pathWhere([name](const AccessInfo& info) { return info.name == name; });
+    }
+    // The path of the first node (depth first) whose description `want` accepts ("" when none).
+    std::string pathWhere(const std::function<bool(const AccessInfo&)>& want) {
         AccessTree* tree = ctx.accessibilityTree();
         const AccessNode* root = tree ? tree->root(win.id()) : nullptr;
         std::vector<const AccessNode*> pending;
@@ -154,7 +165,7 @@ struct Rig {
         while (!pending.empty()) {
             const AccessNode* n = pending.back();
             pending.pop_back();
-            if (n->info.name == name) return nd::atspiPathForTesting(*platform, win.id(), n->id);
+            if (want(n->info)) return nd::atspiPathForTesting(*platform, win.id(), n->id);
             for (const AccessNodeId& c : n->children)
                 if (const AccessNode* child = tree->node(c)) pending.push_back(child);
         }
@@ -230,12 +241,32 @@ struct Client {
         REQUIRE(r.readString(v));
         return std::string(v);
     }
+    // An int32 property through org.freedesktop.DBus.Properties.Get.
+    std::int32_t i32Property(std::string_view path, const char* iface, const char* name) {
+        dbus::Message reply = call(path, "org.freedesktop.DBus.Properties", "Get",
+                                   [&](dbus::Writer& w) { w.str(iface).str(name); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::int32_t v = 0;
+        REQUIRE(r.enterVariant());
+        REQUIRE(r.readI32(v));
+        return v;
+    }
+    // A call whose reply is one boolean (false on an error).
+    bool boolean(std::string_view path, const char* iface, const char* member,
+                 const std::function<void(dbus::Writer&)>& args) {
+        dbus::Message reply = call(path, iface, member, args);
+        if (!reply) return false;
+        dbus::Reader r(reply.get());
+        bool v = false;
+        return r.readBool(v) && v;
+    }
 };
 
 // A signal the client received: its member and the (detail, detail1) of the AT-SPI event.
 struct AtspiEvent {
     std::string member, path, detail, text;
-    std::int32_t detail1 = 0;
+    std::int32_t detail1 = 0, detail2 = 0;
 };
 
 // The client's next AT-SPI event signal that `want` accepts, running the rig's frames between
@@ -248,13 +279,12 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
             if (a->message_get_type(m.get()) != dbus::kMessageSignal) continue;
             if (!sv(a->message_get_interface(m.get())).starts_with("org.a11y.atspi.Event.")) continue;
             AtspiEvent s{std::string(sv(a->message_get_member(m.get()))), std::string(sv(a->message_get_path(m.get()))),
-                     {}, {}, 0};
+                     {}, {}, 0, 0};
             dbus::Reader r(m.get());
             std::string_view detail;
-            std::int32_t d2 = 0;
             if (r.readString(detail)) s.detail = detail;
             r.readI32(s.detail1);
-            r.readI32(d2);
+            r.readI32(s.detail2);
             if (r.enterVariant()) {
                 std::string_view text;
                 if (r.readString(text)) s.text = text;
@@ -268,6 +298,37 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
 }
 
 }  // namespace
+
+// Pure: the span a TextChanged carries.
+TEST_CASE("AT-SPI text: a change is the span between the common prefix and suffix") {
+    using nd::atspi_text::textChange;
+    const auto c = textChange("abc", "abXc");
+    CHECK(c.offset == 2);
+    CHECK(c.removed.empty());
+    CHECK(c.inserted == "X");
+    CHECK(c.insertedLength == 1);
+    // e-acute (C3 A9) to e-grave (C3 A8): the shared lead byte is no code point of its own.
+    const auto accent = textChange("x\xC3\xA9y", "x\xC3\xA8y");
+    CHECK(accent.offset == 1);
+    CHECK(accent.removed == "\xC3\xA9");
+    CHECK(accent.inserted == "\xC3\xA8");
+    CHECK(accent.removedLength == 1);
+    CHECK(accent.insertedLength == 1);
+    // U+1F600 to U+1F601 at the end: the shared tail bytes stay in the span too.
+    const auto emoji = textChange("\xF0\x9F\x98\x80\xF0\x9F\x98\x80", "\xF0\x9F\x98\x80\xF0\x9F\x98\x81");
+    CHECK(emoji.offset == 1);
+    CHECK(emoji.removedLength == 1);
+    CHECK(emoji.inserted == "\xF0\x9F\x98\x81");
+    // A repeated letter: the prefix takes what it can, the suffix only the rest.
+    const auto repeat = textChange("aa", "aaa");
+    CHECK(repeat.offset == 2);
+    CHECK(repeat.inserted == "a");
+    const auto gone = textChange("abc", "");
+    CHECK(gone.offset == 0);
+    CHECK(gone.removed == "abc");
+    CHECK(gone.removedLength == 3);
+    CHECK(gone.inserted.empty());
+}
 
 TEST_SUITE("dbus") {
 
@@ -655,6 +716,272 @@ TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {
         if (rig.ctx.screenReaderActive()) waitTurn(fake->fd());
     }
     CHECK_FALSE(rig.ctx.screenReaderActive());
+}
+
+
+namespace {
+
+// A text reply's (s, i, i): GetStringAtOffset and GetText*Offset.
+struct TextSpan {
+    std::string text;
+    std::int32_t start = -2, end = -2;
+};
+TextSpan textSpan(Client& c, const std::string& path, const char* member, std::int32_t offset, std::uint32_t kind) {
+    TextSpan out;
+    dbus::Message reply = c.call(path, kText, member, [&](dbus::Writer& w) { w.i32(offset).u32(kind); });
+    REQUIRE(reply);
+    dbus::Reader r(reply.get());
+    std::string_view text;
+    REQUIRE(r.readString(text));
+    out.text = text;
+    REQUIRE(r.readI32(out.start));
+    REQUIRE(r.readI32(out.end));
+    return out;
+}
+
+// A Rig with a TextField of `text` (its selection set to `anchor`, `caret`), on the a11y bus with
+// the reader forced on, and a client of it.
+struct TextRig {
+    Rig rig;
+    TextField& field;
+    Client c;
+    std::string path;
+    TextRig(const char* text, std::size_t anchor, std::size_t caret) : field(rig.canvas.add<TextField>(text)) {
+        field.setSelection(anchor, caret);
+        REQUIRE(c.conn);
+        // On the bus before the first tree, so the bridge sees the tree it seeds its text from.
+        c.dest = rig.busName();
+        REQUIRE_FALSE(c.dest.empty());
+        nd::forceScreenReaderForTesting(*rig.platform, true);
+        rig.frame();
+        rig.frame();
+        path = rig.pathWhere([](const AccessInfo& info) { return info.role == AccessRole::TextField; });
+        REQUIRE_FALSE(path.empty());
+    }
+    // Frames until `done` holds (counted turns).
+    void until(const std::function<bool()>& done) {
+        for (int i = 0; i < kTurns && !done(); ++i) {
+            rig.frame();
+            if (!done()) waitTurn();
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("AT-SPI text: offsets are code points") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    TextRig t(kWide, 7, 7);
+    Client& c = t.c;
+    const std::string& path = t.path;
+
+    CHECK(t.c.i32Property(path, kText, "CaretOffset") == 3);
+    CHECK(t.c.i32Property(path, kText, "CharacterCount") == 9);
+    {
+        dbus::Message reply = c.call(path, kText, "GetText", [](dbus::Writer& w) { w.i32(0).i32(-1); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::string_view text;
+        CHECK((r.readString(text) && text == kWide));
+    }
+    {
+        dbus::Message reply = c.call(path, kText, "GetText", [](dbus::Writer& w) { w.i32(2).i32(4); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::string_view text;
+        CHECK((r.readString(text) && text == "\xF0\x9F\x98\x80" "b"));
+    }
+    // Bytes >= 0x80 are word bytes: the first word runs to the space after "b".
+    const TextSpan word = textSpan(c, path, "GetStringAtOffset", 3, 1);
+    CHECK(word.text == "a\xC3\xA9\xF0\x9F\x98\x80" "b ");
+    CHECK(word.start == 0);
+    CHECK(word.end == 5);
+    const TextSpan ch = textSpan(c, path, "GetStringAtOffset", 2, 0);
+    CHECK(ch.text == "\xF0\x9F\x98\x80");
+    CHECK(ch.start == 2);
+    CHECK(ch.end == 3);
+    const TextSpan line = textSpan(c, path, "GetStringAtOffset", 4, 3);
+    CHECK(line.text == kWide);
+    CHECK(line.start == 0);
+    CHECK(line.end == 9);
+    {
+        dbus::Message reply = c.call(path, kText, "GetCharacterAtOffset", [](dbus::Writer& w) { w.i32(2); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::int32_t cp = 0;
+        CHECK((r.readI32(cp) && cp == 0x1F600));
+    }
+    // Boundaries: word start (1), at, before and after the second word.
+    const TextSpan at = textSpan(c, path, "GetTextAtOffset", 6, 1);
+    CHECK(at.text == "wide");
+    CHECK(at.start == 5);
+    CHECK(at.end == 9);
+    const TextSpan before = textSpan(c, path, "GetTextBeforeOffset", 6, 1);
+    CHECK(before.text == word.text);
+    CHECK(before.start == 0);
+    CHECK(before.end == 5);
+    const TextSpan after = textSpan(c, path, "GetTextAfterOffset", 1, 1);
+    CHECK(after.text == "wide");
+    CHECK(after.start == 5);
+    CHECK(after.end == 9);
+    const TextSpan none = textSpan(c, path, "GetTextAfterOffset", 6, 1);
+    CHECK(none.text.empty());
+    CHECK(none.start == 9);
+    CHECK(none.end == 9);
+    {
+        dbus::Message reply = c.call(path, kText, "GetNSelections");
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::int32_t n = -1;
+        CHECK((r.readI32(n) && n == 0));
+    }
+    {
+        dbus::Message reply = c.call(path, kText, "GetOffsetAtPoint", [](dbus::Writer& w) { w.i32(1).i32(1).u32(1); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::int32_t o = 0;
+        CHECK((r.readI32(o) && o == -1));
+    }
+    {
+        dbus::Message reply = c.call(path, kText, "GetAttributes", [](dbus::Writer& w) { w.i32(4); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        REQUIRE(r.enterArray());
+        CHECK(r.atEnd());
+        r.leave();
+        std::int32_t s = -1, e = -1;
+        CHECK((r.readI32(s) && r.readI32(e)));
+        CHECK(s == 0);
+        CHECK(e == 9);
+    }
+    {
+        dbus::Message reply = c.call(path, kText, "GetCharacterExtents", [](dbus::Writer& w) { w.i32(0).u32(1); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::int32_t x = 0, y = 0, width = 0, height = 0;
+        CHECK((r.readI32(x) && r.readI32(y) && r.readI32(width) && r.readI32(height)));
+        CHECK(width > 0);
+        CHECK(height > 0);
+    }
+
+    // The caret, a selection and its removal go back in bytes.
+    REQUIRE(c.boolean(path, kText, "SetCaretOffset", [](dbus::Writer& w) { w.i32(1); }));
+    t.until([&] { return t.field.caret() == 1; });
+    CHECK(t.field.anchor() == 1);
+    CHECK(t.field.caret() == 1);
+    REQUIRE(c.boolean(path, kText, "SetSelection", [](dbus::Writer& w) { w.i32(0).i32(5).i32(9); }));
+    t.until([&] { return t.field.caret() == 13; });
+    CHECK(t.field.anchor() == 9);
+    CHECK(t.field.caret() == 13);
+    t.rig.frame();
+    {
+        dbus::Message reply = c.call(path, kText, "GetSelection", [](dbus::Writer& w) { w.i32(0); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::int32_t s = -1, e = -1;
+        CHECK((r.readI32(s) && r.readI32(e)));
+        CHECK(s == 5);
+        CHECK(e == 9);
+    }
+    CHECK_FALSE(c.boolean(path, kText, "SetSelection", [](dbus::Writer& w) { w.i32(1).i32(0).i32(1); }));
+    REQUIRE(c.boolean(path, kText, "RemoveSelection", [](dbus::Writer& w) { w.i32(0); }));
+    t.until([&] { return t.field.anchor() == 13; });
+    CHECK(t.field.anchor() == 13);
+    CHECK(t.field.caret() == 13);
+}
+
+TEST_CASE("AT-SPI editable text") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    TextRig t(kWide, 7, 7);
+    Client& c = t.c;
+    const std::string& path = t.path;
+
+    REQUIRE(c.boolean(path, kEditableText, "InsertText", [](dbus::Writer& w) { w.i32(1).str("X").i32(1); }));
+    t.until([&] { return t.field.text() != kWide; });
+    CHECK(t.field.text() == "aX\xC3\xA9\xF0\x9F\x98\x80" "b wide");
+    t.rig.frame();
+    // Code points 2 to 4: the e-acute and the emoji.
+    REQUIRE(c.boolean(path, kEditableText, "DeleteText", [](dbus::Writer& w) { w.i32(2).i32(4); }));
+    t.until([&] { return t.field.text() == "aXb wide"; });
+    CHECK(t.field.text() == "aXb wide");
+    REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("new"); }));
+    t.until([&] { return t.field.text() == "new"; });
+    CHECK(t.field.text() == "new");
+    // No clipboard through the bridge.
+    CHECK_FALSE(c.boolean(path, kEditableText, "CopyText", [](dbus::Writer& w) { w.i32(0).i32(1); }));
+    CHECK_FALSE(c.boolean(path, kEditableText, "PasteText", [](dbus::Writer& w) { w.i32(0); }));
+}
+
+TEST_CASE("AT-SPI text signals") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    TextRig t("ab", 2, 2);
+    Client& c = t.c;
+    REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object'"));
+    t.field.focus();
+    t.rig.frame();
+    t.rig.frame();
+
+    // Typing "c" at the end: the insert, then the caret.
+    t.rig.ctx.queueEvent(t.rig.win.id(), TextInputEvent{"c"});
+    const auto textEvent = [](const AtspiEvent& s) {
+        return s.member == "TextChanged" || s.member == "TextCaretMoved" || s.member == "TextSelectionChanged";
+    };
+    const std::optional<AtspiEvent> inserted = waitSignal(t.rig, c, textEvent);
+    REQUIRE(inserted);
+    CHECK(inserted->member == "TextChanged");
+    CHECK(inserted->path == t.path);
+    CHECK(inserted->detail == "insert");
+    CHECK(inserted->detail1 == 2);
+    CHECK(inserted->detail2 == 1);
+    CHECK(inserted->text == "c");
+    const std::optional<AtspiEvent> caret = waitSignal(t.rig, c, textEvent);
+    REQUIRE(caret);
+    CHECK(caret->member == "TextCaretMoved");
+    CHECK(caret->detail1 == 3);
+
+    // A replaced span is a delete, then an insert, in code points.
+    t.field.setText("a\xC3\xA9z");
+    const std::optional<AtspiEvent> deleted = waitSignal(t.rig, c, textEvent);
+    REQUIRE(deleted);
+    CHECK(deleted->member == "TextChanged");
+    CHECK(deleted->detail == "delete");
+    CHECK(deleted->detail1 == 1);
+    CHECK(deleted->detail2 == 2);
+    CHECK(deleted->text == "bc");
+    const std::optional<AtspiEvent> replaced = waitSignal(t.rig, c, textEvent);
+    REQUIRE(replaced);
+    CHECK(replaced->detail == "insert");
+    CHECK(replaced->detail1 == 1);
+    CHECK(replaced->detail2 == 2);
+    CHECK(replaced->text == "\xC3\xA9z");
+
+    // A non-empty selection: the caret (bytes 0 to 3 are code points 0 to 2), then the selection.
+    t.field.setSelection(0, 3);
+    const std::optional<AtspiEvent> moved = waitSignal(t.rig, c, textEvent);
+    REQUIRE(moved);
+    CHECK(moved->member == "TextCaretMoved");
+    CHECK(moved->detail1 == 2);
+    const std::optional<AtspiEvent> selected = waitSignal(t.rig, c, textEvent);
+    REQUIRE(selected);
+    CHECK(selected->member == "TextSelectionChanged");
+
+    // A field nothing has changed since it appeared: its first edit is reported too (the bridge
+    // records a text node as each new snapshot shows it).
+    auto& other = at(t.rig.canvas.add<TextField>("old"), 0, 40);
+    t.rig.frame();
+    t.rig.frame();
+    const std::string otherPath = t.rig.pathWhere([](const AccessInfo& info) { return info.value == "old"; });
+    REQUIRE_FALSE(otherPath.empty());
+    other.setText("older");
+    const std::optional<AtspiEvent> first = waitSignal(
+        t.rig, c, [&otherPath](const AtspiEvent& s) { return s.member == "TextChanged" && s.path == otherPath; });
+    REQUIRE(first);
+    CHECK(first->detail == "insert");
+    CHECK(first->detail1 == 3);
+    CHECK(first->text == "er");
 }
 
 }  // TEST_SUITE
