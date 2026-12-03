@@ -323,11 +323,12 @@ ui_dump() {
     UI_DUMP=$(adbx shell cat /sdcard/wb_ui.xml | tr -d '\r' | grep -o '<node [^>]*>')
     [[ -n $UI_DUMP ]]
 }
-# node_centre <attribute> <ERE>: "x y" of the first dumped node whose attribute matches the whole
-# ERE, case-insensitively; empty when none does.
+# node_centre <attribute> <ERE> [<line ERE>]: "x y" of the first dumped node whose attribute
+# matches the whole ERE, case-insensitively (and whose line matches the optional line ERE); empty
+# when none does.
 node_centre() {
     local line
-    line=$(grep -iE -- " $1=\"($2)\"" <<<"$UI_DUMP" | head -n 1)
+    line=$(grep -iE -- " $1=\"($2)\"" <<<"$UI_DUMP" | grep -E -- "${3:-.}" | head -n 1)
     [[ -n $line ]] || return 1
     sed -n 's/.* bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' <<<"$line" |
         awk '{ printf "%d %d\n", ($1 + $3) / 2, ($2 + $4) / 2 }'
@@ -1496,14 +1497,15 @@ adbx logcat -c
 # pick_step <what> <attribute> <ERE>: waits (MARKER_TIMEOUT) until DocumentsUI is up and the
 # node shows, then taps its centre. The SAVE button on the save screen; a document's title in
 # the open screen.
+# pick_step <what> <attribute> <ERE> [<line ERE>]: taps the DocumentsUI node node_centre finds.
 pick_step() {
-    local what=$1 attr=$2 re=$3 at end=$((SECONDS + MARKER_TIMEOUT))
+    local what=$1 attr=$2 re=$3 extra=${4:-.} at end=$((SECONDS + MARKER_TIMEOUT))
     while ((SECONDS < end)); do
         require_alive
         if ui_dump && grep -q 'package="com[.a-z]*documentsui"' <<<"$UI_DUMP"; then
-            at=$(node_centre "$attr" "$re" || true)  # errexit: no node yet is a retry
+            at=$(node_centre "$attr" "$re" "$extra" || true)  # errexit: no node yet is a retry
             if [[ -n $at ]]; then
-                say "picker: $what at $at, node:$(grep -iE -- " $attr=\"($re)\"" <<<"$UI_DUMP" | head -n 1 |
+                say "picker: $what at $at, node:$(grep -iE -- " $attr=\"($re)\"" <<<"$UI_DUMP" | grep -E -- "$extra" | head -n 1 |
                     grep -oE ' (text|resource-id|class|package)="[^"]*"' | tr '\n' ' ')"
                 adbx shell input tap $at
                 return 0
@@ -1520,7 +1522,9 @@ wait_for 'WB_SMOKE picker-save-shown$' "$MARKER_TIMEOUT"
 pick_step 'the SAVE button' text 'save'
 wait_for 'WB_SMOKE picker-saved=1 uri=content://' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE picker-open-shown$' "$MARKER_TIMEOUT"
-pick_step 'wb_smoke.txt' text 'wb_smoke\.txt'
+# The file's entry in the Open list (a TextView), not the Save dialog's name field (an EditText
+# with the same text and id) that a dump taken before DocumentsUI switches still shows (seen on CI).
+pick_step 'wb_smoke.txt' text 'wb_smoke\.txt' 'class="android\.widget\.TextView"'
 wait_for 'WB_SMOKE picker-read=wb-smoke-picker$' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE picker-cancel-shown$' "$MARKER_TIMEOUT"
 # Back only once DocumentsUI has the focus: before that it would go to the app.
