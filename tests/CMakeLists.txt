@@ -154,9 +154,10 @@ if(TARGET widgetbox_native)
   target_include_directories(widgetbox_native_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
   wb_set_warnings(widgetbox_native_tests)
   # at-spi2-core's constants (and the glib.h they include), when installed: the AT-SPI test checks
-  # access_map_desktop's numbers against them.
+  # access_map_desktop's numbers against them. Linux only: a cross build (the wine job's MinGW) must
+  # not find the host's .pc files.
   find_package(PkgConfig QUIET)
-  if(PkgConfig_FOUND)
+  if(PkgConfig_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     pkg_check_modules(WB_ATSPI QUIET IMPORTED_TARGET atspi-2)
   endif()
   if(TARGET PkgConfig::WB_ATSPI)

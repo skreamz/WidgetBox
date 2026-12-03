@@ -139,7 +139,9 @@ struct PlatformAccess {
     static std::shared_ptr<Shared> sharedPtr(Platform& p) { return p.shared_; }
     static void setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink);
     // Adds a source as the Platform's constructor does (an accessibility source with a fake
-    // AccessOut on Linux). Host thread, before the first attach.
+    // AccessOut). A source with an accessibility bridge replaces the Platform's own accessibility
+    // source (Android, iOS and Windows have one), so Platform::accessibility() is the added one.
+    // Host thread, before the first attach.
     static void addSource(Platform& p, std::unique_ptr<Source> source);
 };
 struct TextScale {
@@ -189,13 +191,28 @@ std::unique_ptr<Source> makeHapticsSource();
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
 
 // access_source.cpp (every platform): the platform's accessibility source, null where it has none
-// (every platform but Android and iOS). Android: an AndroidAccessOut (access_snapshot.hpp), also
-// registered with Shared::setAndroidAccess; iOS: makeIosAccessOut (access_source.hpp).
+// (every platform but Android, iOS and Windows). Android: an AndroidAccessOut (access_snapshot.hpp),
+// also registered with Shared::setAndroidAccess; iOS: makeIosAccessOut; Windows:
+// makeWin32AccessOut (access_source.hpp).
 std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<Shared> shared);
 
 // Tests and smoke apps: forces the effective screen reader state active (true) or lifts the
 // force (false); applied at the Platform's next poll() (Shared::forceScreenReader).
 void forceScreenReaderForTesting(Platform& p, bool on);
+
+#if defined(_WIN32)
+// Test hooks of the UI Automation bridge (access_win32.cpp), Windows only. No OS header: HWNDs are
+// void*.
+//   - uiaRootForTesting: the UIA root provider of a window the Platform's accessibility source
+//     attached (AddRef'd), as WM_GETOBJECT would return it; null when not attached.
+//   - sendGetObjectForTesting: sends WM_GETOBJECT(UiaRootObjectId) to the window (its subclassed
+//     procedure answers it), returning the LRESULT.
+}  // namespace wb::native::detail
+struct IRawElementProviderSimple;
+namespace wb::native::detail {
+IRawElementProviderSimple* uiaRootForTesting(Platform& p, void* hwnd);
+long long sendGetObjectForTesting(void* hwnd);
+#endif
 
 // Test hook (the iOS smoke app's --wb-smoke-a11y): what VoiceOver finds on a UIView, read back
 // from its real accessibilityElements array: how many elements, element 0's accessibilityLabel

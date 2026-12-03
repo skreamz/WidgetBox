@@ -222,17 +222,22 @@ TEST_CASE("the App installs and clears the bridge") {
     app.iterate(false);
 #if WB_SDL3_HAS_NATIVE
     // The native Platform's bridge (wb::native::Platform::accessibility()), reached through the
-    // App's test access: non-null on Android and iOS, null elsewhere.
+    // App's test access: non-null on Android, iOS and Windows, null elsewhere.
     native::Platform* platform = detail::AppAccess::nativePlatform(app);
     REQUIRE(platform != nullptr);
     CHECK(app.context().accessibilityBridge() == platform->accessibility());
-#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_WINDOWS)
     CHECK(app.context().accessibilityBridge() != nullptr);
+#endif
+#if defined(SDL_PLATFORM_WINDOWS)
+    // UI Automation's bridge builds no tree until a reader is active (the system's screen reader
+    // flag, or a client asking a window: none here, headless).
+    if (!app.context().screenReaderActive()) CHECK(app.context().accessibilityTree() == nullptr);
 #endif
 #else
     CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
 #endif
-#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS)
+#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS) && !(WB_SDL3_HAS_NATIVE && defined(SDL_PLATFORM_WINDOWS))
     // No bridge on this platform: no tree and no work.
     CHECK(app.context().accessibilityBridge() == nullptr);
     CHECK(app.context().accessibilityTree() == nullptr);

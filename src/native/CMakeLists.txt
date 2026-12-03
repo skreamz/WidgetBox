@@ -5,7 +5,8 @@
 # picker_ios.mm the document picker (native.cpp: the declining one elsewhere); on iOS access_ios.mm
 # VoiceOver's elements. It links core only, and never SDL.
 if(WIN32)
-  set(_wb_native_platform settings_win32.cpp)
+  # With the UI Automation bridge (access_win32.cpp: makeWin32AccessOut).
+  set(_wb_native_platform settings_win32.cpp access_win32.cpp)
 elseif(APPLE)
   set(_wb_native_platform settings_apple.mm)
 elseif(ANDROID)
@@ -25,8 +26,9 @@ set_target_properties(widgetbox_native PROPERTIES POSITION_INDEPENDENT_CODE ON E
 target_link_libraries(widgetbox_native PUBLIC widgetbox::core)
 target_include_directories(widgetbox_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 if(WIN32)
-  # RegGetValueW and SystemParametersInfoW.
-  target_link_libraries(widgetbox_native PRIVATE advapi32 user32)
+  # RegGetValueW and SystemParametersInfoW; UI Automation, its BSTRs and SAFEARRAYs, and
+  # SetWindowSubclass.
+  target_link_libraries(widgetbox_native PRIVATE advapi32 user32 uiautomationcore ole32 oleaut32 comctl32)
 elseif(ANDROID)
   # __android_log_print (the re-creation park's timeout).
   target_link_libraries(widgetbox_native PRIVATE log)

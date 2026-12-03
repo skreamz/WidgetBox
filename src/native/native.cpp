@@ -277,7 +277,7 @@ Platform::Platform(Context& ctx)
 #if defined(__APPLE__)
   impl_->sources.push_back(detail::makeHapticsSource());
 #endif
-  // Android and iOS only (null elsewhere).
+  // Android, iOS and Windows only (null elsewhere).
   if (auto access = detail::makeAccessSource(ctx, shared_)) impl_->sources.push_back(std::move(access));
 }
 
@@ -336,7 +336,10 @@ AccessibilityBridge* Platform::accessibility() {
 }
 
 void detail::PlatformAccess::addSource(Platform& p, std::unique_ptr<Source> source) {
-  p.impl_->sources.push_back(std::move(source));
+  auto& sources = p.impl_->sources;
+  if (source && source->accessibility())
+    std::erase_if(sources, [](const std::unique_ptr<detail::Source>& s) { return s->accessibility() != nullptr; });
+  sources.push_back(std::move(source));
 }
 
 void detail::forceScreenReaderForTesting(Platform& p, bool on) { PlatformAccess::shared(p).forceScreenReader(on); }

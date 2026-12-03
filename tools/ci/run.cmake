@@ -3,8 +3,8 @@
 #   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] [-DEXTENDED=ON]
 #         -P tools/ci/run.cmake
 #
-# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios (see
-# .github/workflows/ci.yml for which runner uses which; libcxx is local only). BUILD_DIR defaults to
+# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, wine (see
+# .github/workflows/ci.yml for which runner uses which; libcxx and wine are local only). BUILD_DIR defaults to
 # build-ci-<JOB>; a relative BUILD_DIR resolves against the repository root. CC/CXX select the
 # compilers for the Ninja jobs. Every command is echoed before it runs, and the first non-zero exit
 # stops the job.
@@ -32,6 +32,10 @@
 #   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator (widgetbox_vulkan is
 #            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device,
 #            the game UI in mode game (its headless tour; no Vulkan host on iOS).
+# The wine job (local only) cross-builds widgetbox_native_tests with MinGW-w64
+# (tools/ci/mingw-w64.cmake, -static, without SDL3, Vulkan, the examples, code and the install) and
+# runs it under Wine in a private prefix, BUILD_DIR/wineprefix (never ~/.wine). CI's msvc and
+# MinGW jobs run the same tests on real Windows.
 # -DEXTENDED=ON (the phone jobs only; the other jobs ignore it) adds the extended device steps,
 # which CI runs only on a workflow_dispatch with the input `extended`: it sets the environment
 # variable WB_SMOKE_EXTENDED=1 for the smoke scripts (the idle frame count, then the later 4d
@@ -117,6 +121,22 @@ elseif(JOB STREQUAL "msvc")
     message(FATAL_ERROR "[ci:msvc] CC/CXX are not used by the Visual Studio generator")
   endif()
   set(_configure -G "Visual Studio 18 2026" -A x64)
+elseif(JOB STREQUAL "wine")
+  if(CC OR CXX)
+    message(FATAL_ERROR "[ci:wine] CC/CXX are not used: the wine job uses tools/ci/mingw-w64.cmake")
+  endif()
+  # A private Wine prefix in the build directory (created by the first run), never ~/.wine; no
+  # debug output and no display. The toolchain file gives doctest's test discovery the same
+  # (its CMAKE_CROSSCOMPILING_EMULATOR, with the prefix in the build directory). No Mono or Gecko
+  # install and no debugger on a crash: WINEDLLOVERRIDES, set in the environment every command
+  # below inherits (its ';' does not survive a command list).
+  set(ENV{WINEDLLOVERRIDES} "mscoree,mshtml=;winedbg.exe=d")
+  set(_wine_env WINEPREFIX=${BUILD_DIR}/wineprefix WINEDEBUG=-all)
+  # -static: the executables need no MinGW runtime DLLs on Wine's path.
+  set(_configure ${_release} "-DCMAKE_TOOLCHAIN_FILE=${_repo}/tools/ci/mingw-w64.cmake"
+    -DCMAKE_EXE_LINKER_FLAGS=-static
+    -DWIDGETBOX_BACKEND_SDL3=OFF -DWIDGETBOX_BACKEND_VULKAN=OFF -DWIDGETBOX_BUILD_EXAMPLES=OFF
+    -DWIDGETBOX_CODE=OFF -DWIDGETBOX_INSTALL=OFF)
 elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
   if(CC OR CXX)
     message(FATAL_ERROR "[ci:${JOB}] CC/CXX are not used: the ${JOB} job uses the platform toolchain")
@@ -130,7 +150,7 @@ elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
     unset(ENV{WB_SMOKE_EXTENDED})
   endif()
 else()
-  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios)")
+  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, wine)")
 endif()
 
 set(_mobile_apps widgetbox_hello_world widgetbox_mobile_smoke)
@@ -273,7 +293,17 @@ endif()
 # --no-warn-unused-cli: a system-deps build compiles no C, so CMAKE_C_COMPILER can go unused.
 wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}" --no-warn-unused-cli ${_configure})
 
-if(JOB STREQUAL "msvc")
+if(JOB STREQUAL "wine")
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --target widgetbox_native_tests)
+  # No display: Wine's null graphics driver gives the tests their (hidden) HWNDs. The prefix's
+  # wineserver is restarted so the setting applies.
+  set(_wine_run "${CMAKE_COMMAND}" -E env --unset=DISPLAY --unset=WAYLAND_DISPLAY ${_wine_env})
+  wb_ci_run(${_wine_run} wine reg add "HKCU\\Software\\Wine\\Drivers" /v Graphics /d null /f)
+  # -k fails when no server runs: not checked.
+  execute_process(COMMAND ${_wine_run} wineserver -k)
+  wb_ci_run(${_wine_run} wineserver -w)
+  wb_ci_run(${_wine_run} wine "${BUILD_DIR}/tests/widgetbox_native_tests.exe")
+elseif(JOB STREQUAL "msvc")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Release)
   wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" -C Release ${_ctest_default})
 elseif(JOB STREQUAL "lavapipe")

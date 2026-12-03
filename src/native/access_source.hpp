@@ -25,6 +25,8 @@ public:
     // Host thread: the Platform's attach and detach of a window.
     virtual void attach(WindowId, const NativeWindow&) {}
     virtual void detach(WindowId) {}
+    // Host thread: the Platform's refresh (re-reads the platform's screen reader flag, Windows).
+    virtual void refresh() {}
 };
 
 // The accessibility source with `out` as its platform half: its accessibility() is a bridge that
@@ -41,5 +43,11 @@ std::shared_ptr<AccessOut> makeAndroidAccessOut(std::shared_ptr<Shared> shared);
 // Without that definition access_source.cpp gives one that ignores the events and reports no
 // reader.
 std::shared_ptr<AccessOut> makeIosAccessOut(std::shared_ptr<Shared> shared);
+
+// Windows: the UI Automation side (access_win32.cpp): a SnapshotAccessOut ({dropLiveAnnouncements =
+// true}) whose providers answer WM_GETOBJECT on each attached HWND (subclassed), read its
+// snapshots on any thread, post actions and the reader state to `shared`, and whose notify hook
+// raises the UIA events at each flush while clients listen.
+std::shared_ptr<AccessOut> makeWin32AccessOut(std::shared_ptr<Shared> shared);
 
 }  // namespace wb::native::detail

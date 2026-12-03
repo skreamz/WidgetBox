@@ -400,10 +400,12 @@ TEST_CASE("the Platform applies the reader state and actions at poll") {
     int clicks = 0;
     b.clicked.connect([&] { ++clicks; });
     Platform p(ctx);
-    // Linux has no bridge of its own. (A platform macro: WB_NATIVE_IOS_ACCESS is private to
-    // widgetbox_native.)
+    // Linux and macOS have no bridge of their own yet; Windows has UI Automation's, which addSource
+    // replaces below. (A platform macro: WB_NATIVE_IOS_ACCESS is private to widgetbox_native.)
 #if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IOS)
+#if !defined(_WIN32)
     CHECK(p.accessibility() == nullptr);
+#endif
     // The iOS smoke hook reads nothing here.
     const nd::AccessElementsProbe probe = nd::accessElementsForTesting(nullptr, "OK");
     CHECK(probe.count == 0);
