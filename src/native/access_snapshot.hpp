@@ -158,7 +158,10 @@ int androidFocus(const AccessSnapshot& snap);
 
 // What differs between the platforms that publish snapshots.
 struct SnapshotOptions {
-    bool dropLiveAnnouncements = false;  // Android, Windows: the platform speaks live nodes itself
+    // Android: TalkBack speaks a live node itself (its liveRegion), so its Announcement is
+    // dropped. Windows keeps it (raised as LiveRegionChanged on the node: a new live node has no
+    // other event saying it appeared), as does Linux (an AT-SPI Announcement).
+    bool dropLiveAnnouncements = false;
 };
 
 // The platform-neutral snapshot AccessOut: at each flush it rebuilds the snapshot of every window

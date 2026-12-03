@@ -9,6 +9,10 @@
 //     UIA_E_ELEMENTNOTAVAILABLE once the window is detached or its node is gone.
 //   - Events are raised from the host thread at flush time (the notify hook), only while UIA
 //     clients listen, through uiaEventApiForTesting (the UiaRaise* calls; tests replace them).
+//     A live node's Announcement (a new live node, or its name or value changing) is
+//     LiveRegionChanged on the node; Context::announce's is a notification. A NodeChanged raises
+//     only the properties that changed since the last flush's snapshot (Name, the value,
+//     ToggleState, ExpandCollapseState, SelectionItem.IsSelected).
 //   - A text node (uiaPatterns(info).text) has the TextPattern: UiaTextRange objects over the
 //     node's value, whose endpoints are UTF-8 byte offsets (access_text's units do the stepping).
 // ShowMenu and Dismiss have no UIA pattern: a reader reaches them through the keyboard.
@@ -1108,7 +1112,7 @@ LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 class Win32AccessOut final : public SnapshotAccessOut {
 public:
     explicit Win32AccessOut(std::shared_ptr<Shared> shared)
-        : SnapshotAccessOut(SnapshotOptions{.dropLiveAnnouncements = true}, [this] { raiseEvents(); }),
+        : SnapshotAccessOut(SnapshotOptions{}, [this] { raiseEvents(); }),
           shared_(std::move(shared)) {}
     ~Win32AccessOut() override {
         while (!windows_.empty()) release(windows_.begin()->first);
@@ -1142,15 +1146,7 @@ public:
     }
     // The flag on: a reader. Off: none, unless a UIA client is still connected (it keeps a
     // query-activated reader).
-    void refresh() override {
-        if (readScreenReaderFlag()) {
-            asked_ = true;
-            shared_->postScreenReader(true);
-        } else if (!uiaEventApiForTesting().clientsAreListening()) {
-            asked_ = false;
-            shared_->postScreenReader(false);
-        }
-    }
+    void refresh() override { readerFlag(readScreenReaderFlag()); }
 
     // Host thread (the subclass procedure).
     void clientAsked() {
@@ -1158,15 +1154,25 @@ public:
         asked_ = true;
         shared_->postScreenReader(true);
     }
-    void screenReaderSettingChanged() {
-        const bool on = readScreenReaderFlag();
-        asked_ = on;
-        shared_->postScreenReader(on);
-    }
+    void screenReaderSettingChanged() { readerFlag(readScreenReaderFlag()); }
     // The window was destroyed while attached (WM_NCDESTROY): detached, its snapshot dropped.
     void destroyed(WindowId id) { detach(id); }
 
 private:
+    // SPI_GETSCREENREADER read as `on` (refresh, WM_SETTINGCHANGE): on posts a reader; off posts
+    // none only after a reader was posted (never an initial "off", which Shared would report as a
+    // change and so override a reader state the host set) and while no UIA client listens (a
+    // connected client keeps its query-activated reader).
+    void readerFlag(bool on) {
+        if (on) {
+            asked_ = true;
+            shared_->postScreenReader(true);
+        } else if (asked_ && !uiaEventApiForTesting().clientsAreListening()) {
+            asked_ = false;
+            shared_->postScreenReader(false);
+        }
+    }
+
     static bool readScreenReaderFlag() {
         BOOL on = FALSE;
         if (!SystemParametersInfoW(SPI_GETSCREENREADER, 0, &on, 0)) return false;
@@ -1179,6 +1185,7 @@ private:
         const std::shared_ptr<UiaWindow> w = std::move(it->second);
         windows_.erase(it);
         textSeen_.erase(id);
+        seen_.erase(id);
         shutdown(*w);
     }
     // Marks the window gone (no provider reaches the out from here on), disconnects every live
@@ -1210,10 +1217,17 @@ private:
         if (root) root->Release();
     }
 
-    // The notify hook: the flush's events as UIA events (host thread).
+    // The notify hook: the flush's events as UIA events (host thread). Each attached window's
+    // snapshot is then recorded as seen_ (whether or not a client listens), which the next flush's
+    // NodeChanged events compare with.
     void raiseEvents() {
         const std::vector<SnapshotEvent> events = takeEvents();
         if (events.empty()) return;
+        std::map<WindowId, std::shared_ptr<const AccessSnapshot>> before;
+        for (const auto& entry : windows_) {
+            std::shared_ptr<const AccessSnapshot>& last = seen_[entry.first];
+            before[entry.first] = std::exchange(last, snapshot(entry.first));
+        }
         if (!uiaEventApiForTesting().clientsAreListening()) {
             // Nothing seen while no client listens: no stale comparison once one does.
             textSeen_.clear();
@@ -1228,15 +1242,80 @@ private:
             const int id = e.id == kAndroidHostViewId ? snap->nodes.front().id : e.id;
             const AccessSnapshotNode* node = snap->find(id);
             if (!node) continue;
+            const AccessSnapshot* prev = before[e.window].get();
+            const AccessSnapshotNode* old = prev ? prev->find(id) : nullptr;
+            if (old && old->node != node->node) old = nullptr;
             IRawElementProviderFragment* frag = UiaNode::providerFor(w, *snap, id);
             if (!frag) continue;
             IRawElementProviderSimple* p = static_cast<UiaNode*>(frag)->simple();
-            raiseOne(e, *snap, *node, p);
+            raiseOne(e, *snap, *node, old, p);
             p->Release();
         }
     }
+    // A property change event from `before` to `after` (both cleared afterwards).
+    static void raiseProperty(IRawElementProviderSimple* p, PROPERTYID prop, VARIANT& before, VARIANT& after) {
+        uiaEventApiForTesting().raisePropertyChangedEvent(p, prop, &before, &after);
+        VariantClear(&before);
+        VariantClear(&after);
+    }
+    // The value property's change of a node with the Value or RangeValue pattern (old: its last
+    // value; null when unknown, an empty before).
+    static void raiseValue(IRawElementProviderSimple* p, const AccessSnapshotNode& node, const AccessSnapshotNode* old) {
+        VARIANT before, after;
+        VariantInit(&before);
+        VariantInit(&after);
+        if (node.info.range) {
+            if (old && old->info.range) {
+                before.vt = VT_R8;
+                before.dblVal = old->info.range->now;
+            }
+            after.vt = VT_R8;
+            after.dblVal = node.info.range->now;
+            raiseProperty(p, UIA_RangeValueValuePropertyId, before, after);
+        } else {
+            if (old) setString(&before, old->info.value);
+            setString(&after, node.info.value);
+            raiseProperty(p, UIA_ValueValuePropertyId, before, after);
+        }
+    }
+    // A NodeChanged's property changes against the node as the last flush had it (`old`; null when
+    // unknown, which raises none): Name when the name changed, the value's property when the value
+    // did, and ToggleState, ExpandCollapseState and SelectionItem.IsSelected when the node has the
+    // pattern and its state changed. A rect-only or description-only change raises none.
+    static void raiseNodeChanges(IRawElementProviderSimple* p, const AccessSnapshotNode& node,
+                                 const AccessSnapshotNode* old) {
+        if (!old) return;
+        const AccessInfo& a = node.info;
+        const AccessInfo& b = old->info;
+        const UiaPatterns patterns = uiaPatterns(a);
+        VARIANT before, after;
+        VariantInit(&before);
+        VariantInit(&after);
+        if (a.name != b.name) {
+            setString(&before, b.name);
+            setString(&after, a.name);
+            raiseProperty(p, UIA_NamePropertyId, before, after);
+        }
+        const bool rangeMoved = a.range && (!b.range || a.range->now != b.range->now);
+        if ((patterns.value || patterns.rangeValue) && (a.value != b.value || rangeMoved)) raiseValue(p, node, old);
+        if (patterns.toggle && uiaToggleState(a.states) != uiaToggleState(b.states)) {
+            setInt(&before, uiaToggleState(b.states));
+            setInt(&after, uiaToggleState(a.states));
+            raiseProperty(p, UIA_ToggleToggleStatePropertyId, before, after);
+        }
+        if (patterns.expandCollapse && uiaExpandCollapseState(a.states) != uiaExpandCollapseState(b.states)) {
+            setInt(&before, uiaExpandCollapseState(b.states));
+            setInt(&after, uiaExpandCollapseState(a.states));
+            raiseProperty(p, UIA_ExpandCollapseExpandCollapseStatePropertyId, before, after);
+        }
+        if (patterns.selectionItem && a.states.selected != b.states.selected) {
+            setBool(&before, b.states.selected);
+            setBool(&after, a.states.selected);
+            raiseProperty(p, UIA_SelectionItemIsSelectedPropertyId, before, after);
+        }
+    }
     void raiseOne(const SnapshotEvent& e, const AccessSnapshot& snap, const AccessSnapshotNode& node,
-                  IRawElementProviderSimple* p) {
+                  const AccessSnapshotNode* old, IRawElementProviderSimple* p) {
         using Kind = AccessEvent::Kind;
         const UiaEventApi& api = uiaEventApiForTesting();
         const bool isRoot = node.id == snap.nodes.front().id;
@@ -1255,27 +1334,22 @@ private:
         }
         case Kind::NodeChanged:
         case Kind::ValueChanged: {
-            VARIANT before, after;
-            VariantInit(&before);
-            VariantInit(&after);
-            PROPERTYID prop = UIA_NamePropertyId;
-            if (e.kind == Kind::NodeChanged) {
-                setString(&after, node.info.name);
-            } else if (node.info.range) {
-                prop = UIA_RangeValueValuePropertyId;
-                after.vt = VT_R8;
-                after.dblVal = node.info.range->now;
-            } else {
-                prop = UIA_ValueValuePropertyId;
-                setString(&after, node.info.value);
-            }
-            api.raisePropertyChangedEvent(p, prop, &before, &after);
-            VariantClear(&after);
-            if (node.info.live != AccessLive::Off) api.raiseAutomationEvent(p, UIA_LiveRegionChangedEventId);
+            // A live node's change comes with its own Announcement (the LiveRegionChanged below).
+            if (e.kind == Kind::NodeChanged)
+                raiseNodeChanges(p, node, old);
+            else
+                raiseValue(p, node, old);
             if (uiaPatterns(node.info).text) raiseTextEvents(e, node, p);
             break;
         }
         case Kind::Announcement: {
+            // A live node's (a new one, or a change of its name or value): LiveRegionChanged on it,
+            // which Narrator and NVDA answer by reading the node. Context::announce's: a
+            // notification.
+            if (e.id != kAndroidHostViewId) {
+                api.raiseAutomationEvent(p, UIA_LiveRegionChangedEventId);
+                break;
+            }
             if (!api.raiseNotificationEvent || e.text.empty()) break;
             const std::u16string text = utf16Of(e.text);
             api.raiseNotificationEvent(p, NotificationKind_Other,
@@ -1328,6 +1402,9 @@ private:
     std::shared_ptr<Shared> shared_;
     std::map<WindowId, std::shared_ptr<UiaWindow>> windows_;  // host thread only
     std::map<WindowId, std::map<int, TextSeen>> textSeen_;    // host thread only
+    // Each attached window's snapshot as the last flush published it (NodeChanged compares with
+    // it). Host thread only.
+    std::map<WindowId, std::shared_ptr<const AccessSnapshot>> seen_;
     bool asked_ = false;  // a reader is active (posted true since the last false); host thread
 };
 

@@ -145,10 +145,19 @@ struct Probe : Widget {
     std::string accessName, value;
     AccessLive live = AccessLive::Off;
     bool readOnly = false;
+    AccessStates states;  // readOnly aside
     Probe(std::string n, AccessLive l) : accessName(std::move(n)), live(l) {}
     Size measure(Size) override { return {60, 10}; }
     void set(std::string v) {
         value = std::move(v);
+        invalidatePaint();
+    }
+    void rename(std::string n) {
+        accessName = std::move(n);
+        invalidatePaint();
+    }
+    void setStates(AccessStates s) {
+        states = s;
         invalidatePaint();
     }
 
@@ -158,6 +167,7 @@ protected:
         out.name = accessName;
         out.value = value;
         out.live = live;
+        out.states = states;
         out.states.readOnly = readOnly;
     }
 };
@@ -170,7 +180,7 @@ struct EventLog {
         int id = 0;                           // event, property or change type
         int runtimeIdLength = 0;
         std::wstring text;                    // a BSTR property value, or the notification's text
-        double number = 0;                    // a VT_R8 property value
+        double number = 0;                    // a VT_R8, VT_I4 or VT_BOOL (1 or 0) property value
     };
     static inline std::vector<Call> calls;
     static inline bool listening = true;
@@ -194,6 +204,8 @@ struct EventLog {
             Call c{Call::Property, p, id, 0, {}, 0};
             if (after->vt == VT_BSTR && after->bstrVal) c.text.assign(after->bstrVal, SysStringLen(after->bstrVal));
             if (after->vt == VT_R8) c.number = after->dblVal;
+            if (after->vt == VT_I4) c.number = after->lVal;
+            if (after->vt == VT_BOOL) c.number = after->boolVal != VARIANT_FALSE ? 1 : 0;
             calls.push_back(std::move(c));
             return 0L;
         };
@@ -210,6 +222,13 @@ struct EventLog {
         for (const Call& c : calls)
             if (c.kind == k && (id < 0 || c.id == id)) ++n;
         return n;
+    }
+    // The last call of kind k with id `id` (null when none).
+    static const Call* last(Call::Kind k, int id) {
+        const Call* found = nullptr;
+        for (const Call& c : calls)
+            if (c.kind == k && c.id == id) found = &c;
+        return found;
     }
 };
 
@@ -536,6 +555,151 @@ TEST_CASE("UIA: events go to the raise calls while clients listen") {
     CHECK(EventLog::calls.empty());
 }
 
+TEST_CASE("UIA: a live node that appears is announced once") {
+    Rig r;
+    r.canvas.add<Button>("OK");
+    EventLog log;
+    r.activate();
+
+    // A toast: the core sends its Announcement and the parent's TreeChanged, no NodeChanged.
+    EventLog::calls.clear();
+    auto& toast = at(r.canvas.add<Probe>("Saved", AccessLive::Polite), 0, 40);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_LiveRegionChangedEventId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Notification, -1) == 0);
+
+    // A change of its value: still exactly one (the Announcement's, not the ValueChanged's too).
+    EventLog::calls.clear();
+    toast.set("Again");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_LiveRegionChangedEventId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Notification, -1) == 0);
+
+    // A change of its name with its states (a NodeChanged): one as well.
+    EventLog::calls.clear();
+    AccessStates busy;
+    busy.disabled = true;
+    toast.setStates(busy);
+    toast.rename("Saved twice");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_LiveRegionChangedEventId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
+}
+
+TEST_CASE("UIA: a state change raises its own property, not the name") {
+    Rig r;
+    auto& box = r.canvas.add<Checkbox>("Agree");
+    auto& field = at(r.canvas.add<TextField>("ab"), 0, 40);
+    auto& section = at(r.canvas.add<Probe>("Section", AccessLive::Off), 0, 80);
+    section.accessRole = AccessRole::TreeItem;
+    AccessStates folded;
+    folded.expandable = true;
+    section.setStates(folded);
+    auto& row = at(r.canvas.add<Probe>("Row", AccessLive::Off), 0, 120);
+    row.accessRole = AccessRole::ListItem;
+    AccessStates selectable;
+    selectable.selectable = true;
+    row.setStates(selectable);
+    EventLog log;
+    r.activate();
+
+    // A toggle: one ToggleState change, no Name.
+    EventLog::calls.clear();
+    box.setChecked(true);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_ToggleToggleStatePropertyId) == 1);
+    if (const auto* c = EventLog::last(EventLog::Call::Property, UIA_ToggleToggleStatePropertyId))
+        CHECK(c->number == doctest::Approx(1.0));
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+
+    // A typed character: the text events, no Name.
+    field.focus();
+    r.frame();
+    r.frame();
+    EventLog::calls.clear();
+    r.ctx.queueEvent(r.win.id(), TextInputEvent{"c"});
+    r.frame();
+    CHECK(field.text() == "abc");
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_Text_TextChangedEventId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+
+    // An expand: one ExpandCollapseState change, no Name.
+    EventLog::calls.clear();
+    AccessStates open = folded;
+    open.expanded = true;
+    section.setStates(open);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_ExpandCollapseExpandCollapseStatePropertyId) == 1);
+    if (const auto* c = EventLog::last(EventLog::Call::Property, UIA_ExpandCollapseExpandCollapseStatePropertyId))
+        CHECK(c->number == doctest::Approx(1.0));
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+
+    // A selection: one IsSelected change.
+    EventLog::calls.clear();
+    AccessStates picked = selectable;
+    picked.selected = true;
+    row.setStates(picked);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_SelectionItemIsSelectedPropertyId) == 1);
+    if (const auto* c = EventLog::last(EventLog::Call::Property, UIA_SelectionItemIsSelectedPropertyId))
+        CHECK(c->number == doctest::Approx(1.0));
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+
+    // A real rename: one Name change, with the new name.
+    EventLog::calls.clear();
+    section.rename("Chapter");
+    r.frame();
+    REQUIRE(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
+    CHECK(EventLog::last(EventLog::Call::Property, UIA_NamePropertyId)->text == L"Chapter");
+}
+
+TEST_CASE("UIA: a fresh Platform posts no initial reader state") {
+    ComApartment com;
+    Context ctx;
+    Platform platform(ctx);
+    REQUIRE(platform.accessibility() != nullptr);
+    EventLog log;
+    EventLog::listening = false;
+    BOOL spi = FALSE;
+    SystemParametersInfoW(SPI_GETSCREENREADER, 0, &spi, 0);
+    if (spi) {
+        MESSAGE("SPI_GETSCREENREADER is on: the reader is posted");
+        return;
+    }
+    // With SPI_GETSCREENREADER off (as under Wine and on CI) and no client: no reader "off" is
+    // posted, so a reader state the host set stays (the first poll applies the settings only).
+    ctx.setScreenReaderActive(true);
+    platform.refresh();
+    platform.poll();
+    CHECK(ctx.screenReaderActive());
+    // Nothing changed since: the next refresh posts nothing.
+    platform.refresh();
+    CHECK_FALSE(platform.poll());
+    CHECK(ctx.screenReaderActive());
+}
+
+TEST_CASE("UIA: the screen reader setting turning off keeps a listening client's reader") {
+    Rig r;
+    r.canvas.add<Button>("OK");
+    BOOL spi = FALSE;
+    SystemParametersInfoW(SPI_GETSCREENREADER, 0, &spi, 0);
+    if (spi) {
+        MESSAGE("SPI_GETSCREENREADER is on: the setting cannot read as off");
+        return;
+    }
+    EventLog log;
+    r.activate();  // a client asked: the reader is on
+    // The setting reads off, but a client still listens: the reader stays.
+    SendMessageW(r.hwnd, WM_SETTINGCHANGE, SPI_SETSCREENREADER, 0);
+    r.frame();
+    CHECK(r.ctx.screenReaderActive());
+    // No client listens any more: the next change of the setting turns it off.
+    EventLog::listening = false;
+    SendMessageW(r.hwnd, WM_SETTINGCHANGE, SPI_SETSCREENREADER, 0);
+    r.frame();
+    CHECK_FALSE(r.ctx.screenReaderActive());
+}
+
 TEST_CASE("UIA: the wake runs with no window lock held") {
     Rig r;
     r.canvas.add<Button>("OK");
@@ -559,7 +723,8 @@ TEST_CASE("UIA: the wake runs with no window lock held") {
             frag->get_BoundingRectangle(&rect);
             answered.store(true);
         });
-        for (int i = 0; i < 100 && !answered.load(); ++i) Sleep(10);
+        // A counted bound (600 turns of 50 ms), not a deadline: a slow machine only waits longer.
+        for (int i = 0; i < 600 && !answered.load(); ++i) Sleep(50);
         lockFree = answered.load();
     });
     CHECK(invoke->Invoke() == S_OK);
