@@ -215,6 +215,11 @@ if(TARGET widgetbox_native)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_program(WB_DBUS_RUN_SESSION dbus-run-session)
   endif()
+  # CI must run the AT-SPI test: a missing `dbus` package fails the job instead of skipping it.
+  if(DEFINED ENV{CI} AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WB_DBUS_RUN_SESSION)
+    message(FATAL_ERROR "dbus-run-session not found: install the `dbus` package so CI runs the "
+      "AT-SPI test (widgetbox_native_dbus)")
+  endif()
   if(WB_DBUS_RUN_SESSION)
     add_test(NAME widgetbox_native_dbus COMMAND "${CMAKE_COMMAND}" -E env --unset=AT_SPI_BUS_ADDRESS
       WB_DBUS_TEST_SESSION=1 "${WB_DBUS_RUN_SESSION}"
