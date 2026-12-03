@@ -1,4 +1,4 @@
-// The Android snapshot and AndroidAccessOut (access_snapshot.hpp). No OS call.
+// The Android snapshot and SnapshotAccessOut (access_snapshot.hpp). No OS call.
 #include "access_snapshot.hpp"
 
 #include <algorithm>
@@ -203,7 +203,7 @@ int androidFocus(const AccessSnapshot& snap) {
     return snap.focus < 0 || isRoot(snap, snap.focus) ? kAndroidHostViewId : snap.focus;
 }
 
-void AndroidAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) {
+void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) {
     bool rebuild = false;
     for (const AccessEvent& e : events) rebuild = rebuild || e.kind != AccessEvent::Kind::Announcement;
     if (rebuild) {
@@ -246,10 +246,11 @@ void AndroidAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::
     {
         std::lock_guard lock(mutex_);
         for (const AccessEvent& e : events) {
-            // A live node's announcement: TalkBack speaks the node's live region itself (its
-            // liveRegion and the content change), so it is dropped, never spoken twice.
+            // A live node's announcement, where the platform speaks the node's live region itself
+            // (TalkBack: its liveRegion and the content change), is dropped, never spoken twice.
             // Context::announce's (node {}) are kept.
-            if (e.kind == AccessEvent::Kind::Announcement && e.node != AccessNodeId{}) continue;
+            if (opts_.dropLiveAnnouncements && e.kind == AccessEvent::Kind::Announcement && e.node != AccessNodeId{})
+                continue;
             events_.push_back({e.kind, e.window, virtualId(e.window, e.node), std::string(e.text), e.live});
             queued = true;
         }
@@ -257,24 +258,36 @@ void AndroidAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::
     if (queued) notify_();
 }
 
-void AndroidAccessOut::detach(WindowId window) {
+void SnapshotAccessOut::detach(WindowId window) {
     ids_.erase(window);
     std::lock_guard lock(mutex_);
     published_.erase(window);
 }
 
-std::shared_ptr<const AccessSnapshot> AndroidAccessOut::snapshot(WindowId window) const {
+std::shared_ptr<const AccessSnapshot> SnapshotAccessOut::snapshot(WindowId window) const {
     std::lock_guard lock(mutex_);
     const auto it = published_.find(window);
     return it == published_.end() ? nullptr : it->second;
 }
 
-std::vector<AndroidAccessEvent> AndroidAccessOut::takeEvents() {
+std::vector<SnapshotEvent> SnapshotAccessOut::takeEvents() {
     std::lock_guard lock(mutex_);
     return std::exchange(events_, {});
 }
 
-void AndroidAccessOut::setNotify(std::function<void()> notify) {
+std::vector<WindowId> SnapshotAccessOut::windows() const {
+    std::lock_guard lock(mutex_);
+    std::vector<WindowId> out;
+    out.reserve(published_.size());
+    for (const auto& entry : published_) out.push_back(entry.first);
+    return out;
+}
+
+std::shared_ptr<SnapshotAccessOut> makeAndroidSnapshotOut(std::function<void()> notify) {
+    return std::make_shared<SnapshotAccessOut>(SnapshotOptions{.dropLiveAnnouncements = true}, std::move(notify));
+}
+
+void SnapshotAccessOut::setNotify(std::function<void()> notify) {
     notify_ = std::move(notify);
     if (!notify_) {
         std::lock_guard lock(mutex_);

@@ -25,7 +25,8 @@ enum class AccessAction : std::uint8_t;
 namespace wb::native::detail {
 
 class Source;
-class AndroidAccessOut;
+class SnapshotAccessOut;
+using AndroidAccessOut = SnapshotAccessOut;
 
 // The pending values and the wake, shared between the Platform and the OS callbacks (through a
 // shared_ptr, so a callback that outlives the Platform stores into state nobody polls). Every
