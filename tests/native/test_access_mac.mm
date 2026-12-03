@@ -219,6 +219,20 @@ TEST_CASE("macOS: macRole's names are AppKit's constants") {
   check(wb::AccessRole::Tooltip, NSAccessibilityHelpTagRole, nil);
 }
 
+TEST_CASE("macOS: a fresh Platform posts no initial reader state") {
+  if (voiceOverRunning()) {
+    MESSAGE("VoiceOver is on: the bridge posts the reader at construction");
+    return;
+  }
+  wb::Context ctx;
+  wb::native::Platform platform(ctx);
+  REQUIRE(platform.accessibility() != nullptr);
+  // Nothing pending: the first poll reports no change, and leaves a host-set reader state alone.
+  ctx.setScreenReaderActive(true);
+  CHECK_FALSE(platform.poll());
+  CHECK(ctx.screenReaderActive());
+}
+
 TEST_CASE("macOS: no tree until the view's children are asked for") {
   if (voiceOverRunning()) {
     MESSAGE("VoiceOver is on: the reader is active from the start, so there is no query to wait for");

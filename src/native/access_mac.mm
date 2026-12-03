@@ -63,8 +63,10 @@
 //   Medium). macOS has no live regions, so a live node's announcements are kept.
 //
 // The reader (Global Constraints: no tree and no per-frame work without one):
-// - NSWorkspace's voiceOverEnabled (10.13+), observed with KVO and read by refresh(); its value is
-//   posted at construction.
+// - NSWorkspace's voiceOverEnabled (10.13+), observed with KVO and read by refresh(). At
+//   construction it is recorded and posted only when on: an initial "off" is not posted, so a fresh
+//   Platform has nothing pending (its first poll() reports no change and does not override a
+//   reader state the host set itself), as on Windows.
 // - Or the first accessibilityChildren query of an attached view (an assistive client walking the
 //   window). There is no notification for that, so the getter is wrapped (below).
 // - The first query answers with the view's children then (no tree: none, the root only); the
@@ -1022,7 +1024,9 @@ public:
                                   forKeyPath:@"voiceOverEnabled"
                                      options:0
                                      context:&kVoiceOverContext];
-    state_->readerFlag(voiceOverEnabled());
+    // Recorded; posted only when on (no initial "off": see the top of this file).
+    state_->flag = voiceOverEnabled();
+    if (state_->flag) state_->shared->postScreenReader(true);
   }
 
   ~MacAccessOut() override {
