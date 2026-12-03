@@ -148,7 +148,8 @@ struct PlatformAccess {
     static void setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink);
     // Adds a source as the Platform's constructor does (an accessibility source with a fake
     // AccessOut). A source with an accessibility bridge replaces the Platform's own accessibility
-    // source (Android, iOS and Windows have one), so Platform::accessibility() is the added one.
+    // source (Android, iOS, Windows, macOS and Linux have one), so Platform::accessibility() is the
+    // added one.
     // Test-only: on Android Shared::androidAccess keeps the replaced source's out.
     // Host thread, before the first attach.
     static void addSource(Platform& p, std::unique_ptr<Source> source);

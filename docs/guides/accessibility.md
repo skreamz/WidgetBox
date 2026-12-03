@@ -188,7 +188,7 @@ ctx.announce("Level complete");                         // Polite by default
 ctx.announce("Low health", wb::AccessLive::Assertive);
 ```
 
-`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level of an `announce` call on in 4e: Polite and Assertive announcements are spoken the same way. A live-region node is different: on Android it gets `ACCESSIBILITY_LIVE_REGION_POLITE` or `ASSERTIVE` from its `live`.
+`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level of an `announce` call on in 4e: Polite and Assertive announcements are spoken the same way. A live-region node is different: on Android it gets `ACCESSIBILITY_LIVE_REGION_POLITE` or `ASSERTIVE` from its `live`. On Windows a live node's announcement (the node appearing, or its name or value changing) is a `LiveRegionChanged` event on the node, which Narrator and NVDA answer by reading it, and an `announce` call is a UIA notification; Linux sends both as AT-SPI `Announcement`s, and macOS as `AnnouncementRequested`.
 
 ## 7. World screens
 
@@ -268,7 +268,7 @@ An element's value is `info.value`, or, for a node with only a range, its place 
 
 ### Desktop (Windows, macOS, Linux)
 
-The three desktop bridges read the same immutable snapshot of each window's tree that the Android bridge does. Their provider methods run on the OS's own threads, never touch the `Context`, and post the actions a reader asks for, which the host's next `poll()` applies. They build nothing and do no per-frame work while no reader is active.
+The Windows and Linux bridges read the same immutable snapshot of each window's tree that the Android bridge does. Their provider methods run on the OS's own threads (UIA's, and the AT-SPI bridge thread), never touch the `Context`, and post the actions a reader asks for, which the host's next `poll()` applies. The macOS bridge has no snapshot: VoiceOver asks on the main thread, which is the host thread on macOS, so its elements read the live tree there and call `Context::requestAccessibilityAction` directly (the action runs in the next `update()`). None of them builds anything or does per-frame work while no reader is active.
 
 **Windows (UI Automation).** `attach` subclasses the HWND with `SetWindowSubclass`; the subclass answers `WM_GETOBJECT` for `UiaRootObjectId` with a provider tree, and events are raised at flush time while UIA clients listen. The bridge's subclass sits in front of the window's original procedure, so the host's own window procedure cannot hide the tree. The failure is a layer installed after `attach`: a host subclass, or a `SetWindowLongPtr` replacement of the window procedure, in front of the bridge's. It must pass `WM_GETOBJECT` on, with `DefSubclassProc` (or `CallWindowProc` to the previous procedure for `SetWindowLongPtr`). Answering it itself, or calling `DefWindowProc` from it, skips the chain and hides the tree from every client. Narrator and NVDA both work through UIA. Attach each HWND once: attaching one HWND twice leaks the first reference (a known limit, section 12).
 
@@ -280,9 +280,11 @@ The three desktop bridges read the same immutable snapshot of each window's tree
 
 | Platform | The reader is on | It goes off |
 |---|---|---|
-| Windows | `SPI_GETSCREENREADER` is set (read by `refresh()`), or a client sends `WM_GETOBJECT` with `UiaRootObjectId` | `refresh()` finds `SPI_GETSCREENREADER` false and no UIA client listening (a query-activated reader stays while a client is connected) |
+| Windows | `SPI_GETSCREENREADER` is set (read by `refresh()` and on `WM_SETTINGCHANGE`), or a client sends `WM_GETOBJECT` with `UiaRootObjectId` | `refresh()` or `WM_SETTINGCHANGE` finds `SPI_GETSCREENREADER` false and no UIA client listening (a query-activated reader stays while a client is connected) |
 | macOS | `NSWorkspace.voiceOverEnabled` is true, or a client asks an attached view for `accessibilityChildren` | the flag goes from true to false |
 | Linux | `org.a11y.Status` `ScreenReaderEnabled` is true, or any method call arrives on a node object | `ScreenReaderEnabled` goes from true to false |
+
+No platform ever reports an initial "off": a reader that was never reported on is not reported off, so a host's startup `refresh()` and `poll()` leave a reader state it set itself alone (section 10).
 
 The first query answers with the root only. The next flush publishes the whole tree and sends a structure-changed event, so a client sees the window first and its contents a moment later. A reader switched on by a query stays on after the query: on macOS until the VoiceOver flag next goes from true to false, on Windows until `refresh()` finds the flag false with no UIA client listening, on Linux until `ScreenReaderEnabled` goes from true to false. So on every desktop platform any accessibility client's first query turns the tree on (a window manager, a password manager, an automation tool) and keeps it on for a while. That costs the tree's upkeep in an app those tools walk, which is the price of not polling.
 
@@ -432,7 +434,7 @@ The shared text rules (units, boundaries, UTF-8 and UTF-16 offsets) are `src/nat
 
 ### Other platforms
 
-Every other platform (an unknown OS, or Linux where libdbus does not load) returns null from `native::Platform::accessibility()`: no bridge, no tree, no cost.
+Every other platform (an unknown OS) returns null from `native::Platform::accessibility()`: no bridge, no tree, no cost. Linux always has the bridge: where `libdbus-1.so.3` does not load, or neither a session bus nor `AT_SPI_BUS_ADDRESS` is set, it starts no thread and never reports a reader, so it builds no tree and costs nothing either.
 
 ## 10. Wiring it up
 
@@ -496,7 +498,7 @@ The path is each node from the window's root: its role, then its name in quotes,
 - **Table part ids shift when columns are shown or hidden.** A table row takes `1 + visible columns` parts, so a column's visibility change renumbers every part; a screen reader's cursor on a cell then moves.
 - **Grid positions follow the current column count.** A `GridView` reports `rows = ceil(items / columns)` and each item's row and column from `columns()`, which changes with the view's width. On Android a collection with one count unknown reports 1 for that dimension, and a tree is not flagged hierarchical.
 - **Delegate widgets inside views.** A row's or a cell's delegate widgets (a `Checkbox` in a cell) are nodes only while their row is bound (on screen, overscan included); a row described on demand has no children. Their rects are clipped to the view like the rows'.
-- **iOS: no collection info.** VoiceOver is not told a list's or table's row and column counts, nor a row's or cell's position (`rowCount`, `columnCount`, `rowIndex`, `columnIndex` and `level` reach Android only): it does not say "row 3 of 40".
+- **iOS: no collection info.** VoiceOver is not told a list's or table's row and column counts, nor a row's or cell's position (`rowCount`, `columnCount`, `rowIndex` and `columnIndex` reach Android and Windows, through UIA's Grid and GridItem patterns; `level` reaches Android only): it does not say "row 3 of 40".
 - **No "show on screen" action for a row.** A row a reader swipes to that is out of view stays out of view until the view is scrolled (Android's `ACTION_SHOW_ON_SCREEN` is not offered).
 - **A world-screen projection must not throw.** Its exception is caught, the node gets an empty rect, and the error is deferred to the next `update()`.
 - **Actions are queued until the next update.** `requestAccessibilityAction` returns whether the node exists and lists the action, not whether the action did anything: the action runs in the next `update()`. Android's `performAction` returns that early answer.
@@ -505,10 +507,11 @@ Desktop (4f):
 
 - **Windows: two attaches of one HWND leak the first reference.** Each `attach` subclasses the window, so attaching the same HWND twice leaves the first subclass's reference held. `WM_NCDESTROY` also assumes it arrives on the host thread (not asserted).
 - **Any AX client's first query turns the reader on (macOS, Windows and Linux).** On macOS it stays on until the VoiceOver flag goes from true to false; on Windows until `refresh()` finds the flag false with no UIA client listening; on Linux until `ScreenReaderEnabled` goes from true to false. So the tree is kept for a client that is not a screen reader.
+- **Linux and macOS: no collection info.** AT-SPI and NSAccessibility are not told a list's size, a table's or grid's row and column counts, a row's or cell's position, or a tree item's level (`rowCount`, `columnCount`, `rowIndex`, `columnIndex`, `level`): Orca and VoiceOver do not say "row 3 of 40" or "level 2".
 - **Windows: NodeChanged with a new value also raises TextChanged,** because typing arrives as one `NodeChanged` carrying the value and the selection. The first value change of a node seen for the first time is silent on Windows and macOS (nothing is known to compare against).
 - **Narrator may read a newline.** A word unit can end past a line end (the newline counts as a trailing space), so a word move crosses lines, as Ctrl+Right does in most editors.
 - **macOS: untested against a real VoiceOver.** The code compiles and its in-process AppKit test runs on CI only. Two points need the manual checklist: VoiceOver can speak twice while typing, and it may fall back to `accessibilityAttributedStringForRange:` and the selected-text-ranges attributes. `SelectedTextChanged` has no test seam.
-- **AT-SPI: shutdown can wait.** The bridge thread's calls to the bus (`GetAll`, `GetAddress`, `Embed`) block for up to 5 s, so destroying the `Platform` can take 5 s if it lands inside one; and it waits indefinitely on a peer that stops reading during the flush of its outgoing queue.
+- **AT-SPI: shutdown can wait.** The bridge thread's blocking calls to the buses (each connection's `Hello`, `AddMatch`, `GetAll`, `GetAddress`, `Embed`) are bounded at 5 s each, and shutdown is checked between them, so destroying the `Platform` can take up to 5 s if it lands inside one; and it waits indefinitely on a peer that stops reading during the flush of its outgoing queue.
 - **AT-SPI text tracking copies the text.** While a reader is on the bus the bridge keeps a copy of each text node's text (a `TextEdit`'s whole document included) to report `TextChanged` spans, and each edit of such a node costs an O(n) comparison and copy. A node's first edit can be silent if its tree was published before the bridge went on the bus.
 - **AT-SPI: `ChildrenChanged` names a guessed child** (the node's last child, or the node itself), because the snapshot event does not say which child was added.
 - **AT-SPI: screen coordinates are window coordinates** (section 9).
@@ -556,4 +559,4 @@ The automated tests cannot run a real screen reader, and nothing on Linux compil
 - Run in a session with the screen reader on (`gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true`), in the real session, never in the test.
 - The common script. Orca's flat review shows each node's role from the AT-SPI table above.
 - Text: Orca's caret navigation by character and word reports the right text, and a selection is announced.
-- Quit the app while Orca is running: Orca recovers and the shutdown is prompt (it can take up to 5 s if the quit lands during a registry call).
+- Quit the app while Orca is running: Orca recovers and the shutdown is prompt (it can take up to 5 s if the quit lands during a blocking bus call).

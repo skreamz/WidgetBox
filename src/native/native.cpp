@@ -279,7 +279,7 @@ Platform::Platform(Context& ctx)
 #if defined(__APPLE__)
   impl_->sources.push_back(detail::makeHapticsSource());
 #endif
-  // Android, iOS and Windows only (null elsewhere).
+  // Android, iOS, Windows, macOS and Linux only (null elsewhere).
   if (auto access = detail::makeAccessSource(ctx, shared_)) impl_->sources.push_back(std::move(access));
 }
 

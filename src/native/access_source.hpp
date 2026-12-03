@@ -14,8 +14,8 @@ namespace wb::native::detail {
 // The platform half of the accessibility bridge: what the Source's bridge hands each flush to,
 // and the window registrations it forwards. Android: AndroidAccessOut (access_snapshot.hpp), whose
 // queue and snapshots android.cpp reads. iOS: makeIosAccessOut (access_ios.mm). Windows:
-// makeWin32AccessOut (access_win32.cpp). macOS: makeMacAccessOut (access_mac.mm).
-// Tests: a fake.
+// makeWin32AccessOut (access_win32.cpp). macOS: makeMacAccessOut (access_mac.mm). Linux:
+// makeAtspiAccessOut (access_atspi.cpp). Tests: a fake.
 class AccessOut {
 public:
     virtual ~AccessOut() = default;
