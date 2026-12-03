@@ -51,6 +51,15 @@ public:
     // Any thread (Android's UI thread): an action a screen reader asked for, applied by the next
     // poll() through Context::requestAccessibilityAction in the order posted.
     void postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args);
+    // postAccessAction in two halves, for a caller that queues under a lock of its own (a UIA
+    // provider, under its window's mutex, so nothing is queued after detach): queues the action
+    // and returns the wake due, which the caller passes to callWake once it holds no lock (the
+    // wake never runs under a lock: setWake's contract).
+    [[nodiscard]] std::shared_ptr<const std::function<void()>> queueAccessAction(AccessNodeId node,
+                                                                                 AccessAction action,
+                                                                                 AccessArgs args);
+    // Calls a wake queueAccessAction returned (null: none due).
+    static void callWake(const std::shared_ptr<const std::function<void()>>& wake);
     // Android: the AccessOut whose snapshots the JNI natives read (android.cpp reaches it from
     // its Block's Shared, on any thread). Set by the Platform's constructor (makeAndroidAccessOut)
     // and cleared by its destructor, so a native called after the Platform went reads nothing;
@@ -97,7 +106,6 @@ private:
     };
     // Marks work and returns the wake to call after unlocking (null: none due). Under mutex_.
     std::shared_ptr<const std::function<void()>> dueWake();
-    void callWake(const std::shared_ptr<const std::function<void()>>& wake);
 
     std::mutex mutex_;
     std::optional<float> lastTextScale_, pendingTextScale_;

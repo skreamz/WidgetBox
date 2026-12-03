@@ -186,14 +186,15 @@ void Shared::forceScreenReader(bool on) {
 }
 
 void Shared::postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args) {
-  std::shared_ptr<const std::function<void()>> wake;
-  {
-    std::lock_guard lock(mutex_);
-    pendingActions_.push_back({node.widget, node.part, static_cast<std::uint8_t>(action), std::move(args.text),
+  callWake(queueAccessAction(node, action, std::move(args)));
+}
+
+std::shared_ptr<const std::function<void()>> Shared::queueAccessAction(AccessNodeId node, AccessAction action,
+                                                                       AccessArgs args) {
+  std::lock_guard lock(mutex_);
+  pendingActions_.push_back({node.widget, node.part, static_cast<std::uint8_t>(action), std::move(args.text),
                              args.selectionStart, args.selectionEnd});
-    wake = dueWake();
-  }
-  callWake(wake);
+  return dueWake();
 }
 
 void Shared::setAndroidAccess(std::shared_ptr<AndroidAccessOut> out) {

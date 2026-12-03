@@ -9,6 +9,8 @@
 //     UIA_E_ELEMENTNOTAVAILABLE once the window is detached or its node is gone.
 //   - Events are raised from the host thread at flush time (the notify hook), only while UIA
 //     clients listen, through uiaEventApiForTesting (the UiaRaise* calls; tests replace them).
+//   - A text node (uiaPatterns(info).text) has the TextPattern: UiaTextRange objects over the
+//     node's value, whose endpoints are UTF-8 byte offsets (access_text's units do the stepping).
 // ShowMenu and Dismiss have no UIA pattern: a reader reaches them through the keyboard.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -24,6 +26,8 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,6 +42,7 @@
 #include "access_map_desktop.hpp"
 #include "access_snapshot.hpp"
 #include "access_source.hpp"
+#include "access_text.hpp"
 #include "native_detail.hpp"
 
 namespace wb::native::detail {
@@ -70,10 +75,12 @@ struct UiaWindow {
     WindowId window{};
     std::shared_ptr<Shared> shared;
     std::mutex mutex;
-    // Under mutex; written on the host thread only (attach, then shutdown nulls them), so the host
-    // may read them without the lock.
+    // Under mutex; written on the host thread only (attach, then shutdown nulls it), so the host
+    // may read it without the lock.
     SnapshotAccessOut* out = nullptr;
-    Win32AccessOut* owner = nullptr;
+    // Written on the host thread only (attach, then shutdown nulls it); atomic so the subclass
+    // procedure reads it on every window message without taking the mutex.
+    std::atomic<Win32AccessOut*> owner{nullptr};
     UiaNode* root = nullptr;  // a reference, released at detach
     bool alive = true;
     std::vector<UiaNode*> providers;  // every live provider object
@@ -142,6 +149,344 @@ void setInt(VARIANT* v, int i) {
 
 bool emptyRect(const std::array<int, 4>& r) { return r[0] >= r[2] || r[1] >= r[3]; }
 
+// The latest snapshot of a window and one node of it.
+struct Found {
+    std::shared_ptr<const AccessSnapshot> snap;
+    const AccessSnapshotNode* node = nullptr;  // null only for the root before a snapshot
+};
+// Node `id` (kRootId: nodes[0], absent before the first snapshot) of w's latest snapshot, with
+// w.mutex held (the out cannot go: shutdown nulls it under the mutex first); UIA_E_ELEMENTNOTAVAILABLE
+// when the window is detached or the node is gone.
+HRESULT findLocked(const UiaWindow& w, int id, Found& f) {
+    if (!w.alive || !w.out) return kGone;
+    f.snap = w.out->snapshot(w.window);
+    if (id == kRootId) {
+        if (f.snap && !f.snap->nodes.empty()) f.node = &f.snap->nodes.front();
+        return S_OK;
+    }
+    f.node = f.snap ? f.snap->find(id) : nullptr;
+    return f.node ? S_OK : kGone;
+}
+HRESULT findIn(UiaWindow& w, int id, Found& f) {
+    std::lock_guard lock(w.mutex);
+    return findLocked(w, id, f);
+}
+// Posts the action for node `id` when its patterns include `pattern` (null: no pattern needed).
+// Queued under w.mutex, so nothing is posted once detach has begun; the host's wake is called after
+// unlocking (setWake: never under a lock).
+HRESULT postAction(UiaWindow& w, int id, bool UiaPatterns::*pattern, AccessAction action, AccessArgs args) {
+    std::shared_ptr<const std::function<void()>> wake;
+    {
+        std::lock_guard lock(w.mutex);
+        Found f;
+        if (const HRESULT hr = findLocked(w, id, f); FAILED(hr)) return hr;
+        if (!f.node) return kGone;
+        if (pattern && !(uiaPatterns(f.node->info).*pattern)) return kInvalidOperation;
+        wake = w.shared->queueAccessAction(f.node->node, action, std::move(args));
+    }
+    Shared::callWake(wake);
+    return S_OK;
+}
+
+// UIA's text units as access_text's: Format is a character (no formatting runs), Page the document.
+TextUnit textUnitOf(::TextUnit unit) {
+    switch (unit) {
+    case TextUnit_Word: return TextUnit::Word;
+    case TextUnit_Line: return TextUnit::Line;
+    case TextUnit_Paragraph: return TextUnit::Paragraph;
+    case TextUnit_Page:
+    case TextUnit_Document: return TextUnit::Document;
+    default: return TextUnit::Character;
+    }
+}
+
+// A SAFEARRAY of one IUnknown (it takes its own reference).
+SAFEARRAY* arrayOf(IUnknown* item) {
+    SAFEARRAY* a = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+    if (!a) return nullptr;
+    LONG i = 0;
+    if (FAILED(SafeArrayPutElement(a, &i, item))) {
+        SafeArrayDestroy(a);
+        return nullptr;
+    }
+    return a;
+}
+
+// {UiaTextRange's private IID}: QueryInterface with it gives the object itself (AddRef'd), so a
+// range passed back in (Compare, CompareEndpoints, MoveEndpointByRange) is known to be one of ours.
+constexpr GUID kTextRangeIid = {0x5762e7a1, 0x3d0c, 0x4f6b, {0x9a, 0x51, 0x57, 0x42, 0x54, 0x52, 0x4e, 0x47}};
+
+// A text range of one node: [start, end) UTF-8 byte offsets into the value it was made from,
+// clamped to the current value's size on each call (a value that changed under a range keeps its
+// offsets, clamped). Any thread; the endpoints are under the range's own mutex, which is never
+// held while another range's is taken (a lock of w's mutex may follow it: w's comes after).
+class UiaTextRange final : public ITextRangeProvider {
+public:
+    UiaTextRange(std::shared_ptr<UiaWindow> w, int id, int start, int end)
+        : w_(std::move(w)), id_(id), start_(start), end_(end) {}
+    UiaTextRange(const UiaTextRange&) = delete;
+    UiaTextRange& operator=(const UiaTextRange&) = delete;
+
+    // ---- IUnknown ----
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(ITextRangeProvider) || riid == kTextRangeIid)
+            *out = static_cast<ITextRangeProvider*>(this);
+        else
+            return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left = --refs_;
+        if (left == 0) delete this;
+        return left;
+    }
+
+    // ---- ITextRangeProvider ----
+    HRESULT STDMETHODCALLTYPE Clone(ITextRangeProvider** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        *ret = new UiaTextRange(w_, id_, s, e);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Compare(ITextRangeProvider* range, BOOL* ret) override {
+        if (!ret) return E_POINTER;
+        *ret = FALSE;
+        if (!range) return E_INVALIDARG;
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        int os = 0, oe = 0;
+        if (!other(range, f, os, oe)) return S_OK;
+        *ret = s == os && e == oe ? TRUE : FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CompareEndpoints(TextPatternRangeEndpoint endpoint, ITextRangeProvider* target,
+                                               TextPatternRangeEndpoint targetEndpoint, int* ret) override {
+        if (!ret) return E_POINTER;
+        *ret = 0;
+        if (!target) return E_INVALIDARG;
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        int os = 0, oe = 0;
+        if (!other(target, f, os, oe)) return E_INVALIDARG;
+        const std::string_view v = f.node->info.value;
+        // In code points (a reader may read the magnitude as characters).
+        *ret = codePointOffset(v, endpoint == TextPatternRangeEndpoint_Start ? s : e) -
+               codePointOffset(v, targetEndpoint == TextPatternRangeEndpoint_Start ? os : oe);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE ExpandToEnclosingUnit(::TextUnit unit) override {
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        const ByteRange r = unitAt(f.node->info.value, s, textUnitOf(unit));
+        store(r.start, r.end);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE FindAttribute(TEXTATTRIBUTEID, VARIANT, BOOL, ITextRangeProvider** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;  // no attribute runs
+        Found f;
+        return findIn(*w_, id_, f);
+    }
+    HRESULT STDMETHODCALLTYPE FindText(BSTR, BOOL, BOOL, ITextRangeProvider** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;  // not supported: UIA's client side searches GetText itself
+        Found f;
+        return findIn(*w_, id_, f);
+    }
+    HRESULT STDMETHODCALLTYPE GetAttributeValue(TEXTATTRIBUTEID, VARIANT* ret) override {
+        if (!ret) return E_POINTER;
+        VariantInit(ret);
+        Found f;
+        if (const HRESULT hr = findIn(*w_, id_, f); FAILED(hr)) return hr;
+        IUnknown* notSupported = nullptr;
+        if (SUCCEEDED(UiaGetReservedNotSupportedValue(&notSupported)) && notSupported) {
+            ret->vt = VT_UNKNOWN;
+            ret->punkVal = notSupported;
+        }
+        return S_OK;
+    }
+    // One rectangle, the node's: there are no per-character rects.
+    HRESULT STDMETHODCALLTYPE GetBoundingRectangles(SAFEARRAY** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        Found f;
+        if (const HRESULT hr = findIn(*w_, id_, f); FAILED(hr)) return hr;
+        const std::array<int, 4>& r = f.node->rectPx;
+        const bool none = emptyRect(r);
+        *ret = SafeArrayCreateVector(VT_R8, 0, none ? 0u : 4u);
+        if (!*ret) return E_OUTOFMEMORY;
+        if (none) return S_OK;
+        POINT origin{0, 0};
+        ClientToScreen(w_->hwnd, &origin);
+        double rect[4] = {static_cast<double>(origin.x) + r[0], static_cast<double>(origin.y) + r[1],
+                          static_cast<double>(r[2]) - r[0], static_cast<double>(r[3]) - r[1]};
+        for (LONG i = 0; i < 4; ++i) SafeArrayPutElement(*ret, &i, &rect[i]);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetEnclosingElement(IRawElementProviderSimple** ret) override;
+    HRESULT STDMETHODCALLTYPE GetText(int maxLength, BSTR* ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        const std::string_view v = f.node->info.value;
+        std::u16string text = utf16Of(v.substr(static_cast<std::size_t>(s), static_cast<std::size_t>(e - s)));
+        if (maxLength >= 0 && text.size() > static_cast<std::size_t>(maxLength))
+            text.resize(static_cast<std::size_t>(maxLength));
+        *ret = SysAllocStringLen(reinterpret_cast<const OLECHAR*>(text.data()), static_cast<UINT>(text.size()));
+        return *ret ? S_OK : E_OUTOFMEMORY;
+    }
+    // ITextRangeProvider::Move: a degenerate range moves and stays degenerate; any other is
+    // collapsed to the start of its first unit, moved, and expanded to the unit it lands in (it
+    // cannot move onto the empty end). The count moved, negative backwards.
+    HRESULT STDMETHODCALLTYPE Move(::TextUnit unit, int count, int* ret) override {
+        if (!ret) return E_POINTER;
+        *ret = 0;
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        if (count == 0) return S_OK;
+        const std::string_view v = f.node->info.value;
+        const int size = static_cast<int>(v.size());
+        const TextUnit u = textUnitOf(unit);
+        if (s == e) {
+            int at = s;
+            const int moved = moveByUnits(v, at, u, count);
+            store(at, at);
+            *ret = count < 0 ? -moved : moved;
+            return S_OK;
+        }
+        int at = unitAt(v, s, u).start;
+        int moved = moveByUnits(v, at, u, count);
+        if (count > 0 && at >= size && moved > 0) {
+            // Past the last unit: back onto it.
+            --moved;
+            at = unitAt(v, size, u).start;
+        }
+        const ByteRange r = unitAt(v, at, u);
+        store(r.start, r.end);
+        *ret = count < 0 ? -moved : moved;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE MoveEndpointByUnit(TextPatternRangeEndpoint endpoint, ::TextUnit unit, int count,
+                                                 int* ret) override {
+        if (!ret) return E_POINTER;
+        *ret = 0;
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        if (count == 0) return S_OK;
+        const bool atStart = endpoint == TextPatternRangeEndpoint_Start;
+        int at = atStart ? s : e;
+        const int moved = moveByUnits(f.node->info.value, at, textUnitOf(unit), count);
+        setEndpoint(atStart, at, s, e);
+        *ret = count < 0 ? -moved : moved;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE MoveEndpointByRange(TextPatternRangeEndpoint endpoint, ITextRangeProvider* target,
+                                                  TextPatternRangeEndpoint targetEndpoint) override {
+        if (!target) return E_INVALIDARG;
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        int os = 0, oe = 0;
+        if (!other(target, f, os, oe)) return E_INVALIDARG;
+        setEndpoint(endpoint == TextPatternRangeEndpoint_Start,
+                    targetEndpoint == TextPatternRangeEndpoint_Start ? os : oe, s, e);
+        return S_OK;
+    }
+    // A SetSelection of these byte offsets.
+    HRESULT STDMETHODCALLTYPE Select() override {
+        Found f;
+        int s = 0, e = 0;
+        if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
+        if (!f.node->info.actions.has(AccessAction::SetSelection)) return kInvalidOperation;
+        return postAction(*w_, id_, &UiaPatterns::text, AccessAction::SetSelection, AccessArgs{{}, s, e});
+    }
+    HRESULT STDMETHODCALLTYPE AddToSelection() override { return E_NOTIMPL; }       // one selection
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return E_NOTIMPL; }  // one selection
+    HRESULT STDMETHODCALLTYPE ScrollIntoView(BOOL) override {
+        Found f;
+        return findIn(*w_, id_, f);
+    }
+    HRESULT STDMETHODCALLTYPE GetChildren(SAFEARRAY** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        Found f;
+        if (const HRESULT hr = findIn(*w_, id_, f); FAILED(hr)) return hr;
+        *ret = SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+        return *ret ? S_OK : E_OUTOFMEMORY;
+    }
+
+private:
+    ~UiaTextRange() = default;
+
+    // The node and this range's endpoints clamped to its current value.
+    HRESULT current(Found& f, int& s, int& e) const {
+        if (const HRESULT hr = findIn(*w_, id_, f); FAILED(hr)) return hr;
+        const int size = static_cast<int>(f.node->info.value.size());
+        {
+            std::lock_guard lock(mutex_);
+            s = start_;
+            e = end_;
+        }
+        s = s < 0 ? 0 : s > size ? size : s;
+        e = e < s ? s : e > size ? size : e;
+        return S_OK;
+    }
+    void store(int s, int e) {
+        std::lock_guard lock(mutex_);
+        start_ = s;
+        end_ = e;
+    }
+    // Moves one endpoint to `at`; the other follows when they would cross.
+    void setEndpoint(bool atStart, int at, int s, int e) {
+        if (atStart) {
+            s = at;
+            if (e < s) e = s;
+        } else {
+            e = at;
+            if (s > e) s = e;
+        }
+        store(s, e);
+    }
+    // The endpoints of another range of the same node, clamped to f's value; false when it is not
+    // one of ours or belongs to another node or window.
+    bool other(ITextRangeProvider* range, const Found& f, int& s, int& e) const {
+        void* ours = nullptr;
+        if (FAILED(range->QueryInterface(kTextRangeIid, &ours)) || !ours) return false;
+        auto* r = static_cast<UiaTextRange*>(static_cast<ITextRangeProvider*>(ours));
+        const bool same = r->w_ == w_ && r->id_ == id_;
+        if (same) {
+            std::lock_guard lock(r->mutex_);
+            s = r->start_;
+            e = r->end_;
+        }
+        r->Release();
+        const int size = static_cast<int>(f.node->info.value.size());
+        s = s < 0 ? 0 : s > size ? size : s;
+        e = e < s ? s : e > size ? size : e;
+        return same;
+    }
+
+    std::shared_ptr<UiaWindow> w_;
+    const int id_;  // the node's virtual id (never kRootId)
+    mutable std::mutex mutex_;
+    int start_ = 0, end_ = 0;  // under mutex_
+    std::atomic<ULONG> refs_{1};
+};
+
 // The provider of one node (or of the window's root, kRootId). Reference counted; the object
 // registers in its window's list while alive, so detach can disconnect it.
 class UiaNode final : public IRawElementProviderSimple,
@@ -155,7 +500,8 @@ class UiaNode final : public IRawElementProviderSimple,
                       public ISelectionItemProvider,
                       public IScrollProvider,
                       public IGridProvider,
-                      public IGridItemProvider {
+                      public IGridItemProvider,
+                      public ITextProvider {
 public:
     UiaNode(std::shared_ptr<UiaWindow> w, int id) : w_(std::move(w)), id_(id) {
         std::lock_guard lock(w_->mutex);
@@ -202,6 +548,8 @@ public:
             *out = static_cast<IGridProvider*>(this);
         else if (riid == __uuidof(IGridItemProvider))
             *out = static_cast<IGridItemProvider*>(this);
+        else if (riid == __uuidof(ITextProvider))
+            *out = static_cast<ITextProvider*>(this);
         else
             return E_NOINTERFACE;
         AddRef();
@@ -243,6 +591,7 @@ public:
         case UIA_ScrollPatternId: if (p.scroll) self = static_cast<IScrollProvider*>(this); break;
         case UIA_GridPatternId: if (p.grid) self = static_cast<IGridProvider*>(this); break;
         case UIA_GridItemPatternId: if (p.gridItem) self = static_cast<IGridItemProvider*>(this); break;
+        case UIA_TextPatternId: if (p.text) self = static_cast<ITextProvider*>(this); break;
         default: break;
         }
         if (self) {
@@ -590,6 +939,51 @@ public:
         return S_OK;
     }
 
+    // ---- ITextProvider: ranges over the value, in UTF-8 bytes ----
+    HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        Found f;
+        if (const HRESULT hr = findText(f); FAILED(hr)) return hr;
+        const AccessInfo& info = f.node->info;
+        const int size = static_cast<int>(info.value.size());
+        // No selection: a caret at the end. The anchor may follow the caret.
+        int a = info.selectionStart < 0 ? size : info.selectionStart;
+        int b = info.selectionEnd < 0 ? size : info.selectionEnd;
+        if (a > b) std::swap(a, b);
+        return rangeArray(f, a, b, ret);
+    }
+    HRESULT STDMETHODCALLTYPE GetVisibleRanges(SAFEARRAY** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        Found f;
+        if (const HRESULT hr = findText(f); FAILED(hr)) return hr;
+        return rangeArray(f, 0, static_cast<int>(f.node->info.value.size()), ret);
+    }
+    HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple* child, ITextRangeProvider** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        if (!child) return E_INVALIDARG;
+        return get_DocumentRange(ret);  // no embedded objects
+    }
+    HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint, ITextRangeProvider** ret) override {
+        return get_DocumentRange(ret);  // no per-character rects
+    }
+    HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider** ret) override {
+        if (!ret) return E_POINTER;
+        *ret = nullptr;
+        Found f;
+        if (const HRESULT hr = findText(f); FAILED(hr)) return hr;
+        *ret = new UiaTextRange(w_, f.node->id, 0, static_cast<int>(f.node->info.value.size()));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_SupportedTextSelection(SupportedTextSelection* ret) override {
+        if (!ret) return E_POINTER;
+        *ret = SupportedTextSelection_Single;
+        Found f;
+        return findText(f);
+    }
+
     // The runtime id {UiaAppendRuntimeId, id}.
     static SAFEARRAY* runtimeId(int id) {
         SAFEARRAY* a = SafeArrayCreateVector(VT_I4, 0, 2);
@@ -625,32 +1019,26 @@ private:
         std::erase(w_->providers, this);
     }
 
-    struct Found {
-        std::shared_ptr<const AccessSnapshot> snap;
-        const AccessSnapshotNode* node = nullptr;  // null only for the root before a snapshot
-    };
     // The latest snapshot and this provider's node in it; UIA_E_ELEMENTNOTAVAILABLE when the
     // window is detached or the node is gone.
-    HRESULT find(Found& f) const {
-        std::lock_guard lock(w_->mutex);
-        return findLocked(f);
-    }
-    // find, with w_->mutex held: the out cannot go (shutdown nulls it under the mutex first).
-    HRESULT findLocked(Found& f) const {
-        if (!w_->alive || !w_->out) return kGone;
-        f.snap = w_->out->snapshot(w_->window);
-        if (id_ == kRootId) {
-            if (f.snap && !f.snap->nodes.empty()) f.node = &f.snap->nodes.front();
-            return S_OK;
-        }
-        f.node = f.snap ? f.snap->find(id_) : nullptr;
-        return f.node ? S_OK : kGone;
-    }
+    HRESULT find(Found& f) const { return findIn(*w_, id_, f); }
     // find, requiring a node (the root before its first snapshot has none).
     HRESULT findNode(Found& f) const {
         const HRESULT hr = find(f);
         if (FAILED(hr)) return hr;
         return f.node ? S_OK : kGone;
+    }
+    // find, requiring a node with the TextPattern.
+    HRESULT findText(Found& f) const {
+        if (const HRESULT hr = findNode(f); FAILED(hr)) return hr;
+        return uiaPatterns(f.node->info).text ? S_OK : kInvalidOperation;
+    }
+    // A SAFEARRAY of one new range of f's node.
+    HRESULT rangeArray(const Found& f, int start, int end, SAFEARRAY** ret) const {
+        auto* range = new UiaTextRange(w_, f.node->id, start, end);
+        *ret = arrayOf(range);
+        range->Release();
+        return *ret ? S_OK : E_OUTOFMEMORY;
     }
     IRawElementProviderFragment* providerFor(const AccessSnapshot& s, int id) const { return providerFor(w_, s, id); }
     static IRawElementProviderSimple* simpleOf(IRawElementProviderFragment* p) {
@@ -664,15 +1052,8 @@ private:
         return -1;
     }
     // Posts the action for this node when its patterns include `pattern` (null: no pattern needed).
-    // Under w_->mutex, so nothing is posted once detach has begun.
     HRESULT post(bool UiaPatterns::*pattern, AccessAction action, AccessArgs args = {}) {
-        std::lock_guard lock(w_->mutex);
-        Found f;
-        if (const HRESULT hr = findLocked(f); FAILED(hr)) return hr;
-        if (!f.node) return kGone;
-        if (pattern && !(uiaPatterns(f.node->info).*pattern)) return kInvalidOperation;
-        w_->shared->postAccessAction(f.node->node, action, std::move(args));
-        return S_OK;
+        return postAction(*w_, id_, pattern, action, std::move(args));
     }
     HRESULT rangeField(double* ret, double AccessRange::*field) {
         if (!ret) return E_POINTER;
@@ -709,6 +1090,16 @@ private:
     std::atomic<ULONG> refs_{1};
 };
 
+HRESULT STDMETHODCALLTYPE UiaTextRange::GetEnclosingElement(IRawElementProviderSimple** ret) {
+    if (!ret) return E_POINTER;
+    *ret = nullptr;
+    Found f;
+    if (const HRESULT hr = findIn(*w_, id_, f); FAILED(hr)) return hr;
+    IRawElementProviderFragment* frag = UiaNode::providerFor(w_, *f.snap, id_);
+    if (frag) *ret = static_cast<UiaNode*>(frag)->simple();
+    return S_OK;
+}
+
 LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data);
 
 class Win32AccessOut final : public SnapshotAccessOut {
@@ -730,7 +1121,7 @@ public:
         w->window = id;
         w->out = this;
         w->shared = shared_;
-        w->owner = this;
+        w->owner.store(this);
         w->root = new UiaNode(w, kRootId);
         w->subclassRef = new std::shared_ptr<UiaWindow>(w);
         if (!SetWindowSubclass(w->hwnd, subclassProc, kSubclassId, reinterpret_cast<DWORD_PTR>(w->subclassRef))) {
@@ -784,6 +1175,7 @@ private:
         if (it == windows_.end()) return;
         const std::shared_ptr<UiaWindow> w = std::move(it->second);
         windows_.erase(it);
+        textSeen_.erase(id);
         shutdown(*w);
     }
     // Marks the window gone (no provider reaches the out from here on), disconnects every live
@@ -795,7 +1187,7 @@ private:
             std::lock_guard lock(w.mutex);
             w.alive = false;
             w.out = nullptr;
-            w.owner = nullptr;
+            w.owner.store(nullptr);
             root = std::exchange(w.root, nullptr);
             for (UiaNode* p : w.providers)
                 if (p->tryAddRef()) held.push_back(p);
@@ -835,8 +1227,8 @@ private:
             p->Release();
         }
     }
-    static void raiseOne(const SnapshotEvent& e, const AccessSnapshot& snap, const AccessSnapshotNode& node,
-                      IRawElementProviderSimple* p) {
+    void raiseOne(const SnapshotEvent& e, const AccessSnapshot& snap, const AccessSnapshotNode& node,
+                  IRawElementProviderSimple* p) {
         using Kind = AccessEvent::Kind;
         const UiaEventApi& api = uiaEventApiForTesting();
         const bool isRoot = node.id == snap.nodes.front().id;
@@ -850,6 +1242,7 @@ private:
             int rid[2] = {UiaAppendRuntimeId, node.id};
             api.raiseStructureChangedEvent(p, StructureChangeType_ChildrenInvalidated, isRoot ? nullptr : rid,
                                            isRoot ? 0 : 2);
+            forgetGoneText(e.window, snap);
             break;
         }
         case Kind::NodeChanged:
@@ -871,6 +1264,7 @@ private:
             api.raisePropertyChangedEvent(p, prop, &before, &after);
             VariantClear(&after);
             if (node.info.live != AccessLive::Off) api.raiseAutomationEvent(p, UIA_LiveRegionChangedEventId);
+            if (uiaPatterns(node.info).text) raiseTextEvents(e, node, p);
             break;
         }
         case Kind::Announcement: {
@@ -885,19 +1279,54 @@ private:
         }
     }
 
+    // What a text node last showed a client, by window and virtual id: the selection and a key of
+    // the value (its stamp, else a hash of its bytes). Host thread only; updated as events are
+    // raised (while clients listen).
+    struct TextSeen {
+        int selectionStart = -1, selectionEnd = -1;
+        std::uint64_t valueKey = 0;
+    };
+    static std::uint64_t valueKeyOf(const AccessInfo& info) {
+        if (info.valueRevision != 0) return info.valueRevision;
+        return static_cast<std::uint64_t>(std::hash<std::string_view>{}(info.value));
+    }
+    // The TextPattern's events for a NodeChanged or ValueChanged of a text node: TextChanged for a
+    // ValueChanged, or a NodeChanged whose value differs from the last seen; TextSelectionChanged for
+    // a NodeChanged whose selection moved (the first seen counts as moved when it has one).
+    void raiseTextEvents(const SnapshotEvent& e, const AccessSnapshotNode& node, IRawElementProviderSimple* p) {
+        const UiaEventApi& api = uiaEventApiForTesting();
+        const TextSeen now{node.info.selectionStart, node.info.selectionEnd, valueKeyOf(node.info)};
+        std::map<int, TextSeen>& seen = textSeen_[e.window];
+        const auto [it, fresh] = seen.try_emplace(node.id, now);
+        const TextSeen before = it->second;
+        it->second = now;
+        const bool valueChanged =
+            e.kind == AccessEvent::Kind::ValueChanged || (!fresh && before.valueKey != now.valueKey);
+        bool selectionMoved = false;
+        if (e.kind == AccessEvent::Kind::NodeChanged)
+            selectionMoved = fresh ? now.selectionStart >= 0
+                                   : before.selectionStart != now.selectionStart ||
+                                         before.selectionEnd != now.selectionEnd;
+        if (valueChanged) api.raiseAutomationEvent(p, UIA_Text_TextChangedEventId);
+        if (selectionMoved) api.raiseAutomationEvent(p, UIA_Text_TextSelectionChangedEventId);
+    }
+    // Drops what was seen of the window's nodes the snapshot no longer has.
+    void forgetGoneText(WindowId window, const AccessSnapshot& snap) {
+        const auto it = textSeen_.find(window);
+        if (it == textSeen_.end()) return;
+        std::erase_if(it->second, [&snap](const auto& entry) { return snap.find(entry.first) == nullptr; });
+    }
+
     std::shared_ptr<Shared> shared_;
     std::map<WindowId, std::shared_ptr<UiaWindow>> windows_;  // host thread only
+    std::map<WindowId, std::map<int, TextSeen>> textSeen_;    // host thread only
     bool asked_ = false;  // a reader is active (posted true since the last false); host thread
 };
 
 LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data) {
     // A copy: WM_NCDESTROY's detach deletes the reference data.
     const std::shared_ptr<UiaWindow> w = *reinterpret_cast<std::shared_ptr<UiaWindow>*>(data);
-    Win32AccessOut* owner = nullptr;
-    {
-        std::lock_guard lock(w->mutex);
-        owner = w->owner;  // null once detached
-    }
+    Win32AccessOut* const owner = w->owner.load();  // null once detached; no lock per message
     if (!owner) return DefSubclassProc(hwnd, msg, wParam, lParam);
     switch (msg) {
     case WM_GETOBJECT:

@@ -1,7 +1,8 @@
 // The Windows UI Automation bridge (access_win32.cpp): the providers of a real (hidden) HWND that
 // the Platform's own accessibility source attaches to, called in-process as UIA would call them.
 // Windows only: CI's Windows jobs (MSVC, MinGW) and the local wine job, under which every case
-// runs (Wine's uiautomationcore has all they call; none skips).
+// runs (Wine's uiautomationcore has all they call) except the UIA client case, which skips under
+// Wine (see it).
 #ifdef _WIN32
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -13,11 +14,15 @@
 #include <windows.h>
 #include <ole2.h>
 #include <uiautomation.h>
+#include <uiautomationclient.h>
 
 #include <doctest/doctest.h>
 
+#include <atomic>
+#include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -25,6 +30,7 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/native.hpp>
+#include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "access_map_desktop.hpp"
@@ -138,6 +144,7 @@ struct Probe : Widget {
     AccessRole accessRole = AccessRole::Status;
     std::string accessName, value;
     AccessLive live = AccessLive::Off;
+    bool readOnly = false;
     Probe(std::string n, AccessLive l) : accessName(std::move(n)), live(l) {}
     Size measure(Size) override { return {60, 10}; }
     void set(std::string v) {
@@ -151,6 +158,7 @@ protected:
         out.name = accessName;
         out.value = value;
         out.live = live;
+        out.states.readOnly = readOnly;
     }
 };
 
@@ -277,6 +285,35 @@ Ref<I> pattern(IUnknown* node, PATTERNID id) {
     CHECK(simple->GetPatternProvider(id, unk.put()) == S_OK);
     return query<I>(unk.p);
 }
+
+// The first range of a SAFEARRAY of IUnknown (GetSelection, GetVisibleRanges); destroys it.
+Ref<ITextRangeProvider> firstRange(SAFEARRAY* a) {
+    Ref<IUnknown> unk;
+    if (!a) return Ref<ITextRangeProvider>();
+    LONG lo = 0, hi = -1;
+    SafeArrayGetLBound(a, 1, &lo);
+    SafeArrayGetUBound(a, 1, &hi);
+    if (hi >= lo) SafeArrayGetElement(a, &lo, unk.put());
+    SafeArrayDestroy(a);
+    return query<ITextRangeProvider>(unk.p);
+}
+
+std::wstring rangeText(ITextRangeProvider* r, int maxLength = -1) {
+    BSTR b = nullptr;
+    CHECK(r->GetText(maxLength, &b) == S_OK);
+    std::wstring out = b ? std::wstring(b, SysStringLen(b)) : std::wstring();
+    SysFreeString(b);
+    return out;
+}
+
+Ref<ITextRangeProvider> cloneOf(ITextRangeProvider* r) {
+    Ref<ITextRangeProvider> out;
+    CHECK(r->Clone(out.put()) == S_OK);
+    return out;
+}
+
+// "a\u00e9\U0001F600b wide": a (byte 0), e-acute (1-2), the emoji (3-6), b (7), a space (8), "wide" (9-12).
+const char* const kWide = "a\xC3\xA9\xF0\x9F\x98\x80" "b wide";
 
 }  // namespace
 
@@ -499,6 +536,40 @@ TEST_CASE("UIA: events go to the raise calls while clients listen") {
     CHECK(EventLog::calls.empty());
 }
 
+TEST_CASE("UIA: the wake runs with no window lock held") {
+    Rig r;
+    r.canvas.add<Button>("OK");
+    r.activate();
+    auto button = r.child(r.root().p);
+    REQUIRE(button);
+    auto invoke = pattern<IInvokeProvider>(button.p, UIA_InvokePatternId);
+    REQUIRE(invoke);
+    // The wake asks the same window from another thread: it answers only if no provider holds the
+    // window's mutex while the wake runs (setWake: never under a lock).
+    std::atomic<bool> answered{false};
+    bool lockFree = false;
+    int wakes = 0;
+    std::thread probe;
+    IRawElementProviderFragment* frag = button.p;
+    r.platform.setWake([&] {
+        ++wakes;
+        if (probe.joinable()) return;
+        probe = std::thread([&answered, frag] {
+            UiaRect rect{};
+            frag->get_BoundingRectangle(&rect);
+            answered.store(true);
+        });
+        for (int i = 0; i < 100 && !answered.load(); ++i) Sleep(10);
+        lockFree = answered.load();
+    });
+    CHECK(invoke->Invoke() == S_OK);
+    if (probe.joinable()) probe.join();
+    CHECK(wakes == 1);
+    CHECK(lockFree);
+    r.platform.setWake({});
+    r.frame();
+}
+
 TEST_CASE("UIA: a provider outlives its Platform") {
     ComApartment com;
     Context ctx;
@@ -538,6 +609,263 @@ TEST_CASE("UIA: a provider outlives its Platform") {
     frag.reset();
     root.reset();
     DestroyWindow(hwnd);
+}
+
+TEST_CASE("UIA text: document, selection and units over non-ASCII") {
+    Rig r;
+    auto& field = r.canvas.add<TextField>(kWide);
+    field.setSelection(7, 7);
+    r.activate();
+
+    auto node = r.child(r.root().p);
+    REQUIRE(node);
+    auto text = pattern<ITextProvider>(node.p, UIA_TextPatternId);
+    REQUIRE(text);
+    SupportedTextSelection sts = SupportedTextSelection_None;
+    CHECK(text->get_SupportedTextSelection(&sts) == S_OK);
+    CHECK(sts == SupportedTextSelection_Single);
+
+    SAFEARRAY* sel = nullptr;
+    REQUIRE(text->GetSelection(&sel) == S_OK);
+    auto caret = firstRange(sel);
+    REQUIRE(caret);
+    CHECK(rangeText(caret.p).empty());
+
+    auto ch = cloneOf(caret.p);
+    CHECK(ch->ExpandToEnclosingUnit(TextUnit_Character) == S_OK);
+    CHECK(rangeText(ch.p) == L"b");
+    auto word = cloneOf(caret.p);
+    CHECK(word->ExpandToEnclosingUnit(TextUnit_Word) == S_OK);
+    CHECK(rangeText(word.p) == L"a\u00e9\U0001F600b ");
+    BOOL same = TRUE;
+    CHECK(word->Compare(ch.p, &same) == S_OK);
+    CHECK_FALSE(same);
+
+    Ref<ITextRangeProvider> doc;
+    REQUIRE(text->get_DocumentRange(doc.put()) == S_OK);
+    REQUIRE(doc);
+    CHECK(rangeText(doc.p) == L"a\u00e9\U0001F600b wide");
+    CHECK(rangeText(doc.p, 3) == L"a\u00e9\xD83D");  // maxLength counts UTF-16 units
+    SAFEARRAY* visible = nullptr;
+    REQUIRE(text->GetVisibleRanges(&visible) == S_OK);
+    auto vis = firstRange(visible);
+    REQUIRE(vis);
+    CHECK(vis->Compare(doc.p, &same) == S_OK);
+    CHECK(same);
+
+    int moved = 0;
+    CHECK(caret->Move(TextUnit_Character, -1, &moved) == S_OK);
+    CHECK(moved == -1);
+    CHECK(rangeText(caret.p).empty());  // a degenerate range stays degenerate
+    CHECK(caret->ExpandToEnclosingUnit(TextUnit_Character) == S_OK);
+    CHECK(rangeText(caret.p) == L"\U0001F600");
+
+    // Endpoints: the emoji's start against the document's.
+    int order = 0;
+    CHECK(caret->CompareEndpoints(TextPatternRangeEndpoint_Start, doc.p, TextPatternRangeEndpoint_Start, &order) ==
+          S_OK);
+    CHECK(order > 0);
+    CHECK(caret->MoveEndpointByRange(TextPatternRangeEndpoint_Start, doc.p, TextPatternRangeEndpoint_Start) == S_OK);
+    CHECK(rangeText(caret.p) == L"a\u00e9\U0001F600");
+    CHECK(caret->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Document, 1, &moved) == S_OK);
+    CHECK(moved == 1);
+    CHECK(rangeText(caret.p) == L"a\u00e9\U0001F600b wide");
+
+    Ref<IRawElementProviderSimple> enclosing;
+    CHECK(doc->GetEnclosingElement(enclosing.put()) == S_OK);
+    CHECK(enclosing);
+    SAFEARRAY* kids = nullptr;
+    CHECK(doc->GetChildren(&kids) == S_OK);
+    REQUIRE(kids != nullptr);
+    LONG lo = 0, hi = 0;
+    SafeArrayGetLBound(kids, 1, &lo);
+    SafeArrayGetUBound(kids, 1, &hi);
+    CHECK(hi < lo);
+    SafeArrayDestroy(kids);
+    CHECK(doc->AddToSelection() == E_NOTIMPL);
+
+    // Gone with its node.
+    field.remove(Transition::Immediate);
+    r.frame();
+    r.frame();
+    CHECK(doc->GetText(-1, nullptr) == E_POINTER);
+    BSTR b = nullptr;
+    CHECK(doc->GetText(-1, &b) == kNotAvailable);
+}
+
+TEST_CASE("UIA text: Select posts a SetSelection in bytes") {
+    Rig r;
+    auto& field = r.canvas.add<TextField>(kWide);
+    field.setSelection(7, 7);
+    r.activate();
+
+    auto node = r.child(r.root().p);
+    REQUIRE(node);
+    auto text = pattern<ITextProvider>(node.p, UIA_TextPatternId);
+    REQUIRE(text);
+    SAFEARRAY* sel = nullptr;
+    REQUIRE(text->GetSelection(&sel) == S_OK);
+    auto range = firstRange(sel);
+    REQUIRE(range);
+    int moved = 0;
+    CHECK(range->Move(TextUnit_Word, 1, &moved) == S_OK);
+    CHECK(moved == 1);
+    CHECK(range->ExpandToEnclosingUnit(TextUnit_Word) == S_OK);
+    REQUIRE(rangeText(range.p) == L"wide");
+    CHECK(range->Select() == S_OK);
+    r.frame();
+    CHECK(field.anchor() == 9);
+    CHECK(field.caret() == 13);
+}
+
+TEST_CASE("UIA text: text and selection change events") {
+    Rig r;
+    auto& field = r.canvas.add<TextField>(kWide);
+    field.setSelection(7, 7);
+    auto& logField = at(r.canvas.add<Probe>("Log", AccessLive::Off), 0, 40);
+    logField.accessRole = AccessRole::TextField;
+    logField.readOnly = true;
+    logField.set("one");
+    EventLog events;
+    r.activate();
+
+    EventLog::calls.clear();
+    field.setSelection(9, 13);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_Text_TextSelectionChangedEventId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_Text_TextChangedEventId) == 0);
+
+    EventLog::calls.clear();
+    logField.set("two");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_Text_TextChangedEventId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_Text_TextSelectionChangedEventId) == 0);
+}
+
+namespace {
+
+bool underWine() {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+}
+
+// What the client thread got to: 0 running, 1 done, 2 failed (`step` says where).
+struct ClientState {
+    std::atomic<int> result{0};
+    std::string step;  // written before result is stored
+};
+
+std::string withHr(const char* step, HRESULT hr) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%08lX", static_cast<unsigned long>(hr));
+    return std::string(step) + " (0x" + buf + ")";
+}
+
+// The first child of `parent` named "OK" (FindFirst with a Name property condition). S_OK with
+// `found` null: none (yet).
+HRESULT findOk(IUIAutomation* automation, IUIAutomationElement* parent, Ref<IUIAutomationElement>& found) {
+    VARIANT name;
+    VariantInit(&name);
+    name.vt = VT_BSTR;
+    name.bstrVal = SysAllocString(L"OK");
+    Ref<IUIAutomationCondition> named;
+    const HRESULT hr = automation->CreatePropertyCondition(UIA_NamePropertyId, name, named.put());
+    VariantClear(&name);
+    if (FAILED(hr)) return hr;
+    return parent->FindFirst(TreeScope_Children, named.p, found.put());
+}
+
+// Narrator's part, on its own MTA thread: the window's element, its child named "OK", invoked.
+// Ends with state.result 1 (done) or 2 (failed at state.step).
+void runClient(HWND hwnd, ClientState& state) {
+    if (const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED); FAILED(init)) {
+        state.step = withHr("CoInitializeEx", init);
+        state.result.store(2);
+        return;
+    }
+    bool done = false;
+    {
+        Ref<IUIAutomation> automation;
+        Ref<IUIAutomationElement> window;
+        Ref<IUIAutomationElement> button;
+        Ref<IUIAutomationInvokePattern> invoke;
+        CONTROLTYPEID type = 0;
+        HRESULT hr = CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation),
+                                      reinterpret_cast<void**>(automation.put()));
+        if (FAILED(hr) || !automation) {
+            state.step = withHr("CoCreateInstance(CUIAutomation)", hr);
+        } else if (FAILED(hr = automation->ElementFromHandle(hwnd, window.put())) || !window) {
+            state.step = withHr("ElementFromHandle", hr);
+        } else {
+            // The first query answers with the root only: the tree follows at the host's next flush.
+            for (int i = 0; i < 200 && SUCCEEDED(hr) && !button; ++i) {
+                hr = findOk(automation.p, window.p, button);
+                if (SUCCEEDED(hr) && !button) Sleep(50);
+            }
+            if (!button)
+                state.step = withHr("find the child named OK", hr);
+            else if (FAILED(hr = button->get_CurrentControlType(&type)) || type != UIA_ButtonControlTypeId)
+                state.step = withHr("CurrentControlType", hr);
+            else if (FAILED(hr = button->GetCurrentPatternAs(UIA_InvokePatternId, __uuidof(IUIAutomationInvokePattern),
+                                                             reinterpret_cast<void**>(invoke.put()))) ||
+                     !invoke)
+                state.step = withHr("GetCurrentPatternAs(Invoke)", hr);
+            else if (FAILED(hr = invoke->Invoke()))
+                state.step = withHr("Invoke", hr);
+            else
+                done = true;
+        }
+    }
+    CoUninitialize();
+    state.result.store(done ? 1 : 2);
+}
+
+}  // namespace
+
+TEST_CASE("UIA client: Narrator's view of a dialog") {
+    if (underWine()) {
+        // Wine 11's UIA client returns E_NOTIMPL for CreatePropertyCondition (and for its tree
+        // walkers), so it cannot find the button.
+        MESSAGE("skipped under Wine: its UI Automation client has no property conditions");
+        return;
+    }
+    Rig r;
+    auto& ok = r.canvas.add<Button>("OK");
+    int clicks = 0;
+    ok.clicked.connect([&] { ++clicks; });
+    r.canvas.add<Button>("Cancel");
+    r.frame();
+
+    auto state = std::make_shared<ClientState>();
+    std::thread client([hwnd = r.hwnd, state] { runClient(hwnd, *state); });
+    // The host loop: messages (UIA's calls into the window's thread), then a poll and an update.
+    int iterations = 0;
+    for (; iterations < 600; ++iterations) {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        r.frame();
+        const int result = state->result.load();
+        if (result == 2 || (result == 1 && clicks == 1)) break;
+    }
+    // The client may still be inside a call into this thread: keep pumping until it is done.
+    for (int i = 0; i < 600 && state->result.load() == 0; ++i) {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    }
+    if (state->result.load() == 0) {
+        client.detach();  // stuck: the state is shared, so it may finish later safely
+        FAIL("the UIA client thread did not finish");
+    }
+    client.join();
+    INFO("client step: " << state->step);
+    CHECK(state->result.load() == 1);
+    CHECK(clicks == 1);
+    CHECK(iterations < 600);
 }
 
 #endif  // _WIN32
