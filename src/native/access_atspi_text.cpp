@@ -208,8 +208,9 @@ const char* textMethod(DBusMessage* call, std::string_view member, const TextCal
 }
 
 // SetTextContents is a SetText; InsertText and DeleteText are a SetText of the edited value (not
-// on a password field, whose value the node does not hold). CopyText, CutText and PasteText answer
-// false: the bridge thread cannot reach the host's clipboard (a reader copies through its own).
+// on a password field, whose value the node does not hold; a DeleteText of an empty span posts
+// nothing and answers true). The clipboard is out of reach of the bridge thread (a reader copies
+// through its own): CutText and PasteText answer false, CopyText (no out argument) an empty reply.
 const char* editableTextMethod(DBusMessage* call, std::string_view member, const TextCall& t, dbus::Writer& w) {
     dbus::Reader r(call);
     const bool canSet = t.info.actions.has(AccessAction::SetText);
@@ -243,7 +244,8 @@ const char* editableTextMethod(DBusMessage* call, std::string_view member, const
         const int b0 = byteAt(value, start);
         const int b1 = end < 0 ? sizeOf(value) : byteAt(value, end);
         const bool can = canEdit && start >= 0 && b0 <= b1;
-        if (can) {
+        // An empty span (one past the end, say) changes nothing: no SetText, no undo step.
+        if (can && b0 < b1) {
             std::string edited(value.substr(0, static_cast<std::size_t>(b0)));
             edited += value.substr(static_cast<std::size_t>(b1));
             t.post(AccessAction::SetText, AccessArgs{std::move(edited), 0, 0});
@@ -252,7 +254,7 @@ const char* editableTextMethod(DBusMessage* call, std::string_view member, const
     } else if (member == "CopyText" || member == "CutText") {
         std::int32_t start = 0, end = 0;
         if (!r.readI32(start) || !r.readI32(end)) return kErrInvalidArgs;
-        w.boolean(false);
+        if (member == "CutText") w.boolean(false);  // CopyText has no out argument: an empty reply
     } else if (member == "PasteText") {
         std::int32_t position = 0;
         if (!r.readI32(position)) return kErrInvalidArgs;

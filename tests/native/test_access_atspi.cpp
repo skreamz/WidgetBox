@@ -909,9 +909,83 @@ TEST_CASE("AT-SPI editable text") {
     REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("new"); }));
     t.until([&] { return t.field.text() == "new"; });
     CHECK(t.field.text() == "new");
-    // No clipboard through the bridge.
-    CHECK_FALSE(c.boolean(path, kEditableText, "CopyText", [](dbus::Writer& w) { w.i32(0).i32(1); }));
+    // An empty span (past the end) changes nothing and succeeds.
+    CHECK(c.boolean(path, kEditableText, "DeleteText", [](dbus::Writer& w) { w.i32(20).i32(-1); }));
+    // No clipboard through the bridge: CopyText has no out argument (an empty reply), CutText and
+    // PasteText answer false.
+    {
+        dbus::Message reply =
+            c.call(path, kEditableText, "CopyText", [](dbus::Writer& w) { w.i32(0).i32(1); });
+        REQUIRE(reply);
+        CHECK(dbus::Reader(reply.get()).atEnd());
+    }
+    CHECK_FALSE(c.boolean(path, kEditableText, "CutText", [](dbus::Writer& w) { w.i32(0).i32(1); }));
     CHECK_FALSE(c.boolean(path, kEditableText, "PasteText", [](dbus::Writer& w) { w.i32(0); }));
+    t.rig.frame();
+    t.rig.frame();
+    CHECK(t.field.text() == "new");
+
+    // A password field: its value is not on the node, so no InsertText or DeleteText.
+    auto& secret = at(t.rig.canvas.add<TextField>("hunter2"), 0, 40);
+    secret.setPassword(true);
+    t.rig.frame();
+    t.rig.frame();
+    const std::string secretPath =
+        t.rig.pathWhere([](const AccessInfo& info) { return info.states.password; });
+    REQUIRE_FALSE(secretPath.empty());
+    // Answered (EditableText is listed: the field has SetText), and false.
+    for (const bool insert : {true, false}) {
+        dbus::Message reply = c.call(secretPath, kEditableText, insert ? "InsertText" : "DeleteText",
+                                     [insert](dbus::Writer& w) {
+                                         if (insert)
+                                             w.i32(0).str("X").i32(1);
+                                         else
+                                             w.i32(0).i32(-1);
+                                     });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        bool done = true;
+        CHECK((r.readBool(done) && !done));
+    }
+    t.rig.frame();
+    t.rig.frame();
+    CHECK(secret.text() == "hunter2");
+}
+
+TEST_CASE("AT-SPI text: a label's name, and nodes without the interfaces") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    rig.canvas.add<Label>("Hello");
+    at(rig.canvas.add<Button>("OK"), 0, 40);
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+
+    // A Text node with no value serves its name.
+    const std::string label = rig.pathWhere(
+        [](const AccessInfo& info) { return info.role == AccessRole::Text && info.name == "Hello"; });
+    REQUIRE_FALSE(label.empty());
+    {
+        dbus::Message reply = c.call(label, kText, "GetText", [](dbus::Writer& w) { w.i32(0).i32(-1); });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::string_view text;
+        CHECK((r.readString(text) && text == "Hello"));
+    }
+    // A label has no EditableText, a button neither interface.
+    CHECK_FALSE(c.call(label, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("x"); }));
+    CHECK(c.lastError == "org.freedesktop.DBus.Error.UnknownMethod");
+    const std::string ok = rig.pathOf("OK");
+    REQUIRE_FALSE(ok.empty());
+    CHECK_FALSE(c.call(ok, kText, "GetText", [](dbus::Writer& w) { w.i32(0).i32(-1); }));
+    CHECK(c.lastError == "org.freedesktop.DBus.Error.UnknownMethod");
+    CHECK_FALSE(c.call(ok, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("x"); }));
+    CHECK(c.lastError == "org.freedesktop.DBus.Error.UnknownMethod");
 }
 
 TEST_CASE("AT-SPI text signals") {
@@ -967,6 +1041,12 @@ TEST_CASE("AT-SPI text signals") {
     const std::optional<AtspiEvent> selected = waitSignal(t.rig, c, textEvent);
     REQUIRE(selected);
     CHECK(selected->member == "TextSelectionChanged");
+
+    // Collapsing it: the selection changed too (only the anchor moved: no caret event).
+    t.field.setSelection(3, 3);
+    const std::optional<AtspiEvent> collapsed = waitSignal(t.rig, c, textEvent);
+    REQUIRE(collapsed);
+    CHECK(collapsed->member == "TextSelectionChanged");
 
     // A field nothing has changed since it appeared: its first edit is reported too (the bridge
     // records a text node as each new snapshot shows it).
