@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
@@ -131,6 +132,78 @@ T& at(T& w, float left, float top) {
     w.layout().offsets = {left, top, 0, 0};
     return w;
 }
+
+// A node with a fixed role, name and value, and optionally a live setting.
+struct Probe : Widget {
+    AccessRole accessRole = AccessRole::Status;
+    std::string accessName, value;
+    AccessLive live = AccessLive::Off;
+    Probe(std::string n, AccessLive l) : accessName(std::move(n)), live(l) {}
+    Size measure(Size) override { return {60, 10}; }
+    void set(std::string v) {
+        value = std::move(v);
+        invalidatePaint();
+    }
+
+protected:
+    void describeAccessibility(AccessInfo& out) const override {
+        out.role = accessRole;
+        out.name = accessName;
+        out.value = value;
+        out.live = live;
+    }
+};
+
+// What the bridge raised through uiaEventApiForTesting (replaced while one exists).
+struct EventLog {
+    struct Call {
+        enum Kind { Automation, Structure, Property, Notification } kind;
+        IRawElementProviderSimple* provider;  // compared only (released after the call)
+        int id = 0;                           // event, property or change type
+        int runtimeIdLength = 0;
+        std::wstring text;                    // a BSTR property value, or the notification's text
+        double number = 0;                    // a VT_R8 property value
+    };
+    static inline std::vector<Call> calls;
+    static inline bool listening = true;
+    nd::UiaEventApi saved = nd::uiaEventApiForTesting();
+
+    EventLog() {
+        calls.clear();
+        listening = true;
+        nd::UiaEventApi& api = nd::uiaEventApiForTesting();
+        api.clientsAreListening = [] { return listening ? 1 : 0; };
+        api.raiseAutomationEvent = [](IRawElementProviderSimple* p, int id) {
+            calls.push_back({Call::Automation, p, id, 0, {}, 0});
+            return 0L;
+        };
+        api.raiseStructureChangedEvent = [](IRawElementProviderSimple* p, int type, int*, int length) {
+            calls.push_back({Call::Structure, p, type, length, {}, 0});
+            return 0L;
+        };
+        api.raisePropertyChangedEvent = [](IRawElementProviderSimple* p, int id, const tagVARIANT*,
+                                           const tagVARIANT* after) {
+            Call c{Call::Property, p, id, 0, {}, 0};
+            if (after->vt == VT_BSTR && after->bstrVal) c.text.assign(after->bstrVal, SysStringLen(after->bstrVal));
+            if (after->vt == VT_R8) c.number = after->dblVal;
+            calls.push_back(std::move(c));
+            return 0L;
+        };
+        api.raiseNotificationEvent = [](IRawElementProviderSimple* p, int, int, const wchar_t* text, const wchar_t*) {
+            calls.push_back({Call::Notification, p, 0, 0, text, 0});
+            return 0L;
+        };
+    }
+    EventLog(const EventLog&) = delete;
+    EventLog& operator=(const EventLog&) = delete;
+    ~EventLog() { nd::uiaEventApiForTesting() = saved; }
+    static int count(Call::Kind k, int id) {
+        int n = 0;
+        for (const Call& c : calls)
+            if (c.kind == k && (id < 0 || c.id == id)) ++n;
+        return n;
+    }
+};
 
 // COM on the test thread, as a host's UI thread has it (an apartment for UiaReturnRawElementProvider).
 struct ComApartment {
@@ -285,9 +358,9 @@ TEST_CASE("UIA: names, control types and patterns of a dialog") {
     double v = 0;
     CHECK(range->get_Value(&v) == S_OK);
     CHECK(v == doctest::Approx(5.0));
-    double small = 0;
-    CHECK(range->get_SmallChange(&small) == S_OK);
-    CHECK(small == doctest::Approx(1.0));
+    double smallChange = 0;
+    CHECK(range->get_SmallChange(&smallChange) == S_OK);
+    CHECK(smallChange == doctest::Approx(1.0));
     CHECK(range->SetValue(v + 1) == S_OK);
     r.frame();
     CHECK(slider.value() == doctest::Approx(6.0f));
@@ -366,6 +439,105 @@ TEST_CASE("UIA: detach while a client holds an element") {
     button.reset();
     root.reset();
     r.frame();
+}
+
+TEST_CASE("UIA: events go to the raise calls while clients listen") {
+    Rig r;
+    auto& ok = r.canvas.add<Button>("OK");
+    auto& slider = at(r.canvas.add<Slider>(0.0f, 10.0f, 5.0f), 0, 40);
+    slider.setStep(1.0f);
+    auto& status = at(r.canvas.add<Probe>("Status", AccessLive::Polite), 0, 80);
+    EventLog log;
+    r.activate();
+    // The tree's first publication: a structure change.
+    CHECK(EventLog::count(EventLog::Call::Structure, StructureChangeType_ChildrenInvalidated) >= 1);
+
+    EventLog::calls.clear();
+    ok.focus();
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_AutomationFocusChangedEventId) == 1);
+
+    EventLog::calls.clear();
+    r.canvas.add<Button>("New");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Structure, StructureChangeType_ChildrenInvalidated) >= 1);
+    // The root's children changed: no runtime id of its own (as its GetRuntimeId).
+    for (const auto& c : EventLog::calls)
+        if (c.kind == EventLog::Call::Structure) CHECK(c.runtimeIdLength == 0);
+
+    EventLog::calls.clear();
+    slider.setValue(7.0f);
+    r.frame();
+    int rangeChanges = 0;
+    for (const auto& c : EventLog::calls)
+        if (c.kind == EventLog::Call::Property && c.id == UIA_RangeValueValuePropertyId) {
+            ++rangeChanges;
+            CHECK(c.number == doctest::Approx(7.0));
+        }
+    CHECK(rangeChanges == 1);
+
+    EventLog::calls.clear();
+    status.set("Saved");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Automation, UIA_LiveRegionChangedEventId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Notification, -1) == 0);  // Narrator speaks live regions itself
+
+    EventLog::calls.clear();
+    r.ctx.announce("Done", AccessLive::Assertive);
+    r.frame();
+    REQUIRE(EventLog::count(EventLog::Call::Notification, -1) == 1);
+    for (const auto& c : EventLog::calls)
+        if (c.kind == EventLog::Call::Notification) CHECK(c.text == L"Done");
+
+    // Nothing is raised while no client listens.
+    EventLog::calls.clear();
+    EventLog::listening = false;
+    slider.focus();
+    status.set("Again");
+    r.ctx.announce("Quiet");
+    r.frame();
+    CHECK(EventLog::calls.empty());
+}
+
+TEST_CASE("UIA: a provider outlives its Platform") {
+    ComApartment com;
+    Context ctx;
+    Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
+    win.root().add<Canvas>().add<Button>("OK");
+    HWND hwnd = makeHwnd();
+    auto platform = std::make_unique<Platform>(ctx);
+    ctx.setAccessibilityBridge(platform->accessibility());
+    platform->attach(win, NativeWindow{HandleKind::Win32, hwnd, nullptr});
+    nd::sendGetObjectForTesting(hwnd);
+    for (int i = 0; i < 2; ++i) {
+        platform->poll();
+        ctx.update(0);
+        ctx.render();
+    }
+    Ref<IRawElementProviderSimple> root(nd::uiaRootForTesting(*platform, hwnd));
+    REQUIRE(root);
+    auto frag = query<IRawElementProviderFragment>(root.p);
+    REQUIRE(frag);
+    Ref<IRawElementProviderFragment> button;
+    REQUIRE(frag->Navigate(NavigateDirection_FirstChild, button.put()) == S_OK);
+    REQUIRE(button);
+    auto invoke = pattern<IInvokeProvider>(button.p, UIA_InvokePatternId);
+    REQUIRE(invoke);
+
+    ctx.setAccessibilityBridge(nullptr);
+    platform.reset();  // no detach first: the destructor's
+    UiaRect rect{};
+    CHECK(button->get_BoundingRectangle(&rect) == kNotAvailable);
+    CHECK(invoke->Invoke() == kNotAvailable);
+    Ref<IRawElementProviderFragment> focus;
+    CHECK(query<IRawElementProviderFragmentRoot>(root.p)->GetFocus(focus.put()) == kNotAvailable);
+    // The window still answers WM_GETOBJECT (its subclass is gone).
+    nd::sendGetObjectForTesting(hwnd);
+    invoke.reset();
+    button.reset();
+    frag.reset();
+    root.reset();
+    DestroyWindow(hwnd);
 }
 
 #endif  // _WIN32

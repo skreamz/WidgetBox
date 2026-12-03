@@ -141,6 +141,7 @@ struct PlatformAccess {
     // Adds a source as the Platform's constructor does (an accessibility source with a fake
     // AccessOut). A source with an accessibility bridge replaces the Platform's own accessibility
     // source (Android, iOS and Windows have one), so Platform::accessibility() is the added one.
+    // Test-only: on Android Shared::androidAccess keeps the replaced source's out.
     // Host thread, before the first attach.
     static void addSource(Platform& p, std::unique_ptr<Source> source);
 };
@@ -207,11 +208,28 @@ void forceScreenReaderForTesting(Platform& p, bool on);
 //     attached (AddRef'd), as WM_GETOBJECT would return it; null when not attached.
 //   - sendGetObjectForTesting: sends WM_GETOBJECT(UiaRootObjectId) to the window (its subclassed
 //     procedure answers it), returning the LRESULT.
+//   - uiaEventApiForTesting: the calls the bridge raises its events through (host thread), the
+//     UIA functions by default (raiseNotificationEvent null where the system lacks
+//     UiaRaiseNotificationEvent). A test replaces them to record the events, and restores them.
+//     The types are the SDK's as plain ones: BOOL int, HRESULT long, EVENTID, PROPERTYID and the
+//     enums int, BSTR const wchar_t*.
 }  // namespace wb::native::detail
 struct IRawElementProviderSimple;
+struct tagVARIANT;
 namespace wb::native::detail {
 IRawElementProviderSimple* uiaRootForTesting(Platform& p, void* hwnd);
 long long sendGetObjectForTesting(void* hwnd);
+struct UiaEventApi {
+    int (*clientsAreListening)();
+    long (*raiseAutomationEvent)(IRawElementProviderSimple* provider, int eventId);
+    long (*raiseStructureChangedEvent)(IRawElementProviderSimple* provider, int changeType, int* runtimeId,
+                                       int length);
+    long (*raisePropertyChangedEvent)(IRawElementProviderSimple* provider, int propertyId, const tagVARIANT* oldValue,
+                                      const tagVARIANT* newValue);
+    long (*raiseNotificationEvent)(IRawElementProviderSimple* provider, int kind, int processing, const wchar_t* text,
+                                   const wchar_t* activityId);
+};
+UiaEventApi& uiaEventApiForTesting();
 #endif
 
 // Test hook (the iOS smoke app's --wb-smoke-a11y): what VoiceOver finds on a UIView, read back

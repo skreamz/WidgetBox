@@ -8,7 +8,7 @@
 //     and post actions through Shared, never touching the Context. Every method returns
 //     UIA_E_ELEMENTNOTAVAILABLE once the window is detached or its node is gone.
 //   - Events are raised from the host thread at flush time (the notify hook), only while UIA
-//     clients listen.
+//     clients listen, through uiaEventApiForTesting (the UiaRaise* calls; tests replace them).
 // ShowMenu and Dismiss have no UIA pattern: a reader reaches them through the keyboard.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -49,8 +49,8 @@ constexpr HRESULT kNotEnabled = static_cast<HRESULT>(UIA_E_ELEMENTNOTENABLED);
 // UIA_ScrollPatternNoScroll (the SDK's is a const double MinGW lacks).
 constexpr double kNoScroll = -1.0;
 constexpr UINT_PTR kSubclassId = 0x57424155u;  // "WBAU"
-// The window property holding the attached window's UiaWindow* (uiaRootForTesting reads it:
-// GetWindowSubclass is not in Wine's comctl32).
+// The window property holding the attached window's UiaWindow*, for the test hook only
+// (uiaRootForTesting reads it: GetWindowSubclass is not in Wine's comctl32).
 constexpr const wchar_t* kWindowProperty = L"WidgetBox.UiaWindow";
 // A provider's id for the window's root: whatever nodes[0] of the latest snapshot is.
 constexpr int kRootId = -1;
@@ -58,20 +58,72 @@ constexpr int kRootId = -1;
 class UiaNode;
 class Win32AccessOut;
 
-// One attached window. The subclass procedure and the out (host thread) reach it by pointer; the
-// providers hold it by shared_ptr.
+// One attached window. The out (host thread) holds it, as do the providers and the subclass
+// procedure's reference (subclassRef), all by shared_ptr.
+//
+// Lock order: a UiaWindow's mutex, then the snapshot's (SnapshotAccessOut::snapshot) or Shared's.
+// Providers take them in that order; nothing on the host takes either of the others and then a
+// window's mutex (the flush publishes, then calls the notify hook with no lock held).
 struct UiaWindow {
+    // Set before the window is published, then constant.
     HWND hwnd = nullptr;
     WindowId window{};
-    std::weak_ptr<SnapshotAccessOut> out;
     std::shared_ptr<Shared> shared;
-    Win32AccessOut* owner = nullptr;  // host thread only (the subclass procedure)
     std::mutex mutex;
-    // Under mutex (written on the host thread only, so the host reads it without the lock).
+    // Under mutex; written on the host thread only (attach, then shutdown nulls them), so the host
+    // may read them without the lock.
+    SnapshotAccessOut* out = nullptr;
+    Win32AccessOut* owner = nullptr;
     UiaNode* root = nullptr;  // a reference, released at detach
     bool alive = true;
-    std::vector<UiaNode*> providers;     // under mutex: every live provider object
+    std::vector<UiaNode*> providers;  // every live provider object
+    // The subclass procedure's reference data (host thread): a heap copy of the shared_ptr, deleted
+    // once the subclass is removed (leaked if removing it fails, so the procedure never reaches a
+    // freed window; it then finds no owner).
+    std::shared_ptr<UiaWindow>* subclassRef = nullptr;
 };
+
+}  // namespace
+
+UiaEventApi& uiaEventApiForTesting() {
+    static UiaEventApi api{
+        [] { return static_cast<int>(UiaClientsAreListening()); },
+        [](IRawElementProviderSimple* p, int event) { return static_cast<long>(UiaRaiseAutomationEvent(p, event)); },
+        [](IRawElementProviderSimple* p, int type, int* runtimeId, int length) {
+            return static_cast<long>(
+                UiaRaiseStructureChangedEvent(p, static_cast<StructureChangeType>(type), runtimeId, length));
+        },
+        [](IRawElementProviderSimple* p, int property, const tagVARIANT* before, const tagVARIANT* after) {
+            return static_cast<long>(UiaRaiseAutomationPropertyChangedEvent(p, property, *before, *after));
+        },
+        nullptr,  // filled below: UiaRaiseNotificationEvent where the system has it
+    };
+    static const bool init = [] {
+        using Fn = HRESULT(WINAPI*)(IRawElementProviderSimple*, NotificationKind, NotificationProcessing, BSTR, BSTR);
+        // UiaRaiseNotificationEvent: Windows 10 1709 and later.
+        static const Fn fn = [] {
+            HMODULE core = GetModuleHandleW(L"uiautomationcore.dll");
+            FARPROC proc = core ? GetProcAddress(core, "UiaRaiseNotificationEvent") : nullptr;
+            return reinterpret_cast<Fn>(reinterpret_cast<void (*)()>(proc));
+        }();
+        if (fn)
+            api.raiseNotificationEvent = [](IRawElementProviderSimple* p, int kind, int processing, const wchar_t* text,
+                                            const wchar_t* activity) {
+                BSTR t = SysAllocString(text);
+                BSTR a = SysAllocString(activity);
+                const HRESULT hr = fn(p, static_cast<NotificationKind>(kind),
+                                      static_cast<NotificationProcessing>(processing), t, a);
+                SysFreeString(t);
+                SysFreeString(a);
+                return static_cast<long>(hr);
+            };
+        return true;
+    }();
+    (void)init;
+    return api;
+}
+
+namespace {
 
 // Copies a UTF-8 string into a VT_BSTR variant.
 void setString(VARIANT* v, std::string_view utf8) {
@@ -580,13 +632,13 @@ private:
     // The latest snapshot and this provider's node in it; UIA_E_ELEMENTNOTAVAILABLE when the
     // window is detached or the node is gone.
     HRESULT find(Found& f) const {
-        {
-            std::lock_guard lock(w_->mutex);
-            if (!w_->alive) return kGone;
-        }
-        const std::shared_ptr<SnapshotAccessOut> out = w_->out.lock();
-        if (!out) return kGone;
-        f.snap = out->snapshot(w_->window);
+        std::lock_guard lock(w_->mutex);
+        return findLocked(f);
+    }
+    // find, with w_->mutex held: the out cannot go (shutdown nulls it under the mutex first).
+    HRESULT findLocked(Found& f) const {
+        if (!w_->alive || !w_->out) return kGone;
+        f.snap = w_->out->snapshot(w_->window);
         if (id_ == kRootId) {
             if (f.snap && !f.snap->nodes.empty()) f.node = &f.snap->nodes.front();
             return S_OK;
@@ -612,9 +664,12 @@ private:
         return -1;
     }
     // Posts the action for this node when its patterns include `pattern` (null: no pattern needed).
+    // Under w_->mutex, so nothing is posted once detach has begun.
     HRESULT post(bool UiaPatterns::*pattern, AccessAction action, AccessArgs args = {}) {
+        std::lock_guard lock(w_->mutex);
         Found f;
-        if (const HRESULT hr = findNode(f); FAILED(hr)) return hr;
+        if (const HRESULT hr = findLocked(f); FAILED(hr)) return hr;
+        if (!f.node) return kGone;
         if (pattern && !(uiaPatterns(f.node->info).*pattern)) return kInvalidOperation;
         w_->shared->postAccessAction(f.node->node, action, std::move(args));
         return S_OK;
@@ -656,19 +711,6 @@ private:
 
 LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data);
 
-using RaiseNotificationFn = HRESULT(WINAPI*)(IRawElementProviderSimple*, NotificationKind, NotificationProcessing,
-                                             BSTR, BSTR);
-
-// UiaRaiseNotificationEvent (Windows 10 1709 and later), null when the system lacks it.
-RaiseNotificationFn raiseNotificationFn() {
-    static const RaiseNotificationFn fn = [] {
-        HMODULE core = GetModuleHandleW(L"uiautomationcore.dll");
-        FARPROC proc = core ? GetProcAddress(core, "UiaRaiseNotificationEvent") : nullptr;
-        return reinterpret_cast<RaiseNotificationFn>(reinterpret_cast<void (*)()>(proc));
-    }();
-    return fn;
-}
-
 class Win32AccessOut final : public SnapshotAccessOut {
 public:
     explicit Win32AccessOut(std::shared_ptr<Shared> shared)
@@ -680,22 +722,23 @@ public:
     Win32AccessOut(const Win32AccessOut&) = delete;
     Win32AccessOut& operator=(const Win32AccessOut&) = delete;
 
-    std::weak_ptr<SnapshotAccessOut> self;  // set by makeWin32AccessOut
-
     void attach(WindowId id, const NativeWindow& nw) override {
         if (nw.kind != HandleKind::Win32 || !nw.handle) return;
         release(id);
         auto w = std::make_shared<UiaWindow>();
         w->hwnd = static_cast<HWND>(nw.handle);
         w->window = id;
-        w->out = self;
+        w->out = this;
         w->shared = shared_;
         w->owner = this;
         w->root = new UiaNode(w, kRootId);
-        if (!SetWindowSubclass(w->hwnd, subclassProc, kSubclassId, reinterpret_cast<DWORD_PTR>(w.get()))) {
-            shutdown(*w, false);
+        w->subclassRef = new std::shared_ptr<UiaWindow>(w);
+        if (!SetWindowSubclass(w->hwnd, subclassProc, kSubclassId, reinterpret_cast<DWORD_PTR>(w->subclassRef))) {
+            delete std::exchange(w->subclassRef, nullptr);
+            shutdown(*w);
             return;
         }
+        // For the test hook only (uiaRootForTesting).
         SetPropW(w->hwnd, kWindowProperty, w.get());
         windows_[id] = std::move(w);
     }
@@ -709,7 +752,7 @@ public:
         if (readScreenReaderFlag()) {
             asked_ = true;
             shared_->postScreenReader(true);
-        } else if (!UiaClientsAreListening()) {
+        } else if (!uiaEventApiForTesting().clientsAreListening()) {
             asked_ = false;
             shared_->postScreenReader(false);
         }
@@ -726,8 +769,8 @@ public:
         asked_ = on;
         shared_->postScreenReader(on);
     }
-    // The window was destroyed while attached (WM_NCDESTROY).
-    void destroyed(WindowId id) { release(id); }
+    // The window was destroyed while attached (WM_NCDESTROY): detached, its snapshot dropped.
+    void destroyed(WindowId id) { detach(id); }
 
 private:
     static bool readScreenReaderFlag() {
@@ -741,15 +784,18 @@ private:
         if (it == windows_.end()) return;
         const std::shared_ptr<UiaWindow> w = std::move(it->second);
         windows_.erase(it);
-        shutdown(*w, true);
+        shutdown(*w);
     }
-    // Marks the window gone, disconnects every live provider and removes the subclass.
-    static void shutdown(UiaWindow& w, bool subclassed) {
+    // Marks the window gone (no provider reaches the out from here on), disconnects every live
+    // provider and removes the subclass.
+    static void shutdown(UiaWindow& w) {
         std::vector<UiaNode*> held;
         UiaNode* root = nullptr;
         {
             std::lock_guard lock(w.mutex);
             w.alive = false;
+            w.out = nullptr;
+            w.owner = nullptr;
             root = std::exchange(w.root, nullptr);
             for (UiaNode* p : w.providers)
                 if (p->tryAddRef()) held.push_back(p);
@@ -758,10 +804,13 @@ private:
             UiaDisconnectProvider(p->simple());
             p->Release();
         }
-        if (subclassed) {
+        if (w.subclassRef) {
             UiaReturnRawElementProvider(w.hwnd, 0, 0, nullptr);
-            RemoveWindowSubclass(w.hwnd, subclassProc, kSubclassId);
             RemovePropW(w.hwnd, kWindowProperty);
+            // On failure (another thread's window) the reference stays, and the procedure finds
+            // no owner.
+            if (RemoveWindowSubclass(w.hwnd, subclassProc, kSubclassId)) delete w.subclassRef;
+            w.subclassRef = nullptr;
         }
         if (root) root->Release();
     }
@@ -769,13 +818,13 @@ private:
     // The notify hook: the flush's events as UIA events (host thread).
     void raiseEvents() {
         const std::vector<SnapshotEvent> events = takeEvents();
-        if (events.empty() || !UiaClientsAreListening()) return;
+        if (events.empty() || !uiaEventApiForTesting().clientsAreListening()) return;
         for (const SnapshotEvent& e : events) {
             const auto it = windows_.find(e.window);
             if (it == windows_.end()) continue;
             const std::shared_ptr<UiaWindow>& w = it->second;
             const std::shared_ptr<const AccessSnapshot> snap = snapshot(e.window);
-            if (!snap || snap->nodes.empty() || !w->root) continue;
+            if (!snap || snap->nodes.empty()) continue;
             const int id = e.id == kAndroidHostViewId ? snap->nodes.front().id : e.id;
             const AccessSnapshotNode* node = snap->find(id);
             if (!node) continue;
@@ -789,15 +838,18 @@ private:
     static void raiseOne(const SnapshotEvent& e, const AccessSnapshot& snap, const AccessSnapshotNode& node,
                       IRawElementProviderSimple* p) {
         using Kind = AccessEvent::Kind;
+        const UiaEventApi& api = uiaEventApiForTesting();
+        const bool isRoot = node.id == snap.nodes.front().id;
         switch (e.kind) {
         case Kind::FocusChanged:
-            if (snap.focus == node.id && node.id != snap.nodes.front().id)
-                UiaRaiseAutomationEvent(p, UIA_AutomationFocusChangedEventId);
+            if (snap.focus == node.id && !isRoot) api.raiseAutomationEvent(p, UIA_AutomationFocusChangedEventId);
             break;
         case Kind::TreeChanged:
         case Kind::ScreenChanged: {
+            // The root has no runtime id of its own (GetRuntimeId: the host's).
             int rid[2] = {UiaAppendRuntimeId, node.id};
-            UiaRaiseStructureChangedEvent(p, StructureChangeType_ChildrenInvalidated, rid, 2);
+            api.raiseStructureChangedEvent(p, StructureChangeType_ChildrenInvalidated, isRoot ? nullptr : rid,
+                                           isRoot ? 0 : 2);
             break;
         }
         case Kind::NodeChanged:
@@ -816,23 +868,18 @@ private:
                 prop = UIA_ValueValuePropertyId;
                 setString(&after, node.info.value);
             }
-            UiaRaiseAutomationPropertyChangedEvent(p, prop, before, after);
+            api.raisePropertyChangedEvent(p, prop, &before, &after);
             VariantClear(&after);
-            if (node.info.live != AccessLive::Off) UiaRaiseAutomationEvent(p, UIA_LiveRegionChangedEventId);
+            if (node.info.live != AccessLive::Off) api.raiseAutomationEvent(p, UIA_LiveRegionChangedEventId);
             break;
         }
         case Kind::Announcement: {
-            const RaiseNotificationFn fn = raiseNotificationFn();
-            if (!fn || e.text.empty()) break;
-            VARIANT text, activity;
-            setString(&text, e.text);
-            setString(&activity, "WidgetBox");
-            fn(p, NotificationKind_Other,
-               e.live == AccessLive::Assertive ? NotificationProcessing_ImportantMostRecent
-                                               : NotificationProcessing_CurrentThenMostRecent,
-               text.bstrVal, activity.bstrVal);
-            VariantClear(&text);
-            VariantClear(&activity);
+            if (!api.raiseNotificationEvent || e.text.empty()) break;
+            const std::u16string text = utf16Of(e.text);
+            api.raiseNotificationEvent(p, NotificationKind_Other,
+                                       e.live == AccessLive::Assertive ? NotificationProcessing_ImportantMostRecent
+                                                                       : NotificationProcessing_CurrentThenMostRecent,
+                                       reinterpret_cast<const wchar_t*>(text.c_str()), L"WidgetBox");
             break;
         }
         }
@@ -844,20 +891,30 @@ private:
 };
 
 LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data) {
-    auto* w = reinterpret_cast<UiaWindow*>(data);
+    // A copy: WM_NCDESTROY's detach deletes the reference data.
+    const std::shared_ptr<UiaWindow> w = *reinterpret_cast<std::shared_ptr<UiaWindow>*>(data);
+    Win32AccessOut* owner = nullptr;
+    {
+        std::lock_guard lock(w->mutex);
+        owner = w->owner;  // null once detached
+    }
+    if (!owner) return DefSubclassProc(hwnd, msg, wParam, lParam);
     switch (msg) {
     case WM_GETOBJECT:
-        if (static_cast<long>(lParam) == static_cast<long>(UiaRootObjectId) && w->root) {
-            w->owner->clientAsked();
-            return UiaReturnRawElementProvider(hwnd, wParam, lParam, w->root->simple());
+        if (static_cast<long>(lParam) == static_cast<long>(UiaRootObjectId)) {
+            if (UiaNode* root = UiaNode::rootRef(*w)) {
+                owner->clientAsked();
+                const LRESULT r = UiaReturnRawElementProvider(hwnd, wParam, lParam, root->simple());
+                root->Release();
+                return r;
+            }
         }
         break;
     case WM_SETTINGCHANGE:
-        if (wParam == SPI_SETSCREENREADER) w->owner->screenReaderSettingChanged();
+        if (wParam == SPI_SETSCREENREADER) owner->screenReaderSettingChanged();
         break;
     case WM_NCDESTROY:
-        // Detaches (removing this subclass); w is not used afterwards.
-        w->owner->destroyed(w->window);
+        owner->destroyed(w->window);
         break;
     default: break;
     }
@@ -867,17 +924,14 @@ LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 }  // namespace
 
 std::shared_ptr<AccessOut> makeWin32AccessOut(std::shared_ptr<Shared> shared) {
-    auto out = std::make_shared<Win32AccessOut>(std::move(shared));
-    out->self = out;
-    return out;
+    return std::make_shared<Win32AccessOut>(std::move(shared));
 }
 
 IRawElementProviderSimple* uiaRootForTesting(Platform& p, void* hwnd) {
     auto* w = hwnd ? static_cast<UiaWindow*>(GetPropW(static_cast<HWND>(hwnd), kWindowProperty)) : nullptr;
-    if (!w) return nullptr;
-    if (w->shared != PlatformAccess::sharedPtr(p) || !w->root) return nullptr;
-    w->root->AddRef();
-    return w->root->simple();
+    if (!w || w->shared != PlatformAccess::sharedPtr(p)) return nullptr;
+    UiaNode* root = UiaNode::rootRef(*w);
+    return root ? root->simple() : nullptr;
 }
 
 long long sendGetObjectForTesting(void* hwnd) {
