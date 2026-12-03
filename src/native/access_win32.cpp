@@ -283,6 +283,8 @@ public:
                codePointOffset(v, targetEndpoint == TextPatternRangeEndpoint_Start ? os : oe);
         return S_OK;
     }
+    // At the end of the text (a degenerate range at size) this deliberately gives the last unit
+    // (unitAt), so a caret after the last character reads that character, word or line.
     HRESULT STDMETHODCALLTYPE ExpandToEnclosingUnit(::TextUnit unit) override {
         Found f;
         int s = 0, e = 0;
@@ -299,7 +301,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE FindText(BSTR, BOOL, BOOL, ITextRangeProvider** ret) override {
         if (!ret) return E_POINTER;
-        *ret = nullptr;  // not supported: UIA's client side searches GetText itself
+        *ret = nullptr;  // unsupported: null means not found
         Found f;
         return findIn(*w_, id_, f);
     }
@@ -339,6 +341,7 @@ public:
         *ret = nullptr;
         Found f;
         int s = 0, e = 0;
+        if (maxLength < -1) return E_INVALIDARG;  // -1: no limit
         if (const HRESULT hr = current(f, s, e); FAILED(hr)) return hr;
         const std::string_view v = f.node->info.value;
         std::u16string text = utf16Of(v.substr(static_cast<std::size_t>(s), static_cast<std::size_t>(e - s)));
@@ -1210,7 +1213,12 @@ private:
     // The notify hook: the flush's events as UIA events (host thread).
     void raiseEvents() {
         const std::vector<SnapshotEvent> events = takeEvents();
-        if (events.empty() || !uiaEventApiForTesting().clientsAreListening()) return;
+        if (events.empty()) return;
+        if (!uiaEventApiForTesting().clientsAreListening()) {
+            // Nothing seen while no client listens: no stale comparison once one does.
+            textSeen_.clear();
+            return;
+        }
         for (const SnapshotEvent& e : events) {
             const auto it = windows_.find(e.window);
             if (it == windows_.end()) continue;
@@ -1281,7 +1289,7 @@ private:
 
     // What a text node last showed a client, by window and virtual id: the selection and a key of
     // the value (its stamp, else a hash of its bytes). Host thread only; updated as events are
-    // raised (while clients listen).
+    // raised, and cleared by a flush that raises none because no client listens.
     struct TextSeen {
         int selectionStart = -1, selectionEnd = -1;
         std::uint64_t valueKey = 0;

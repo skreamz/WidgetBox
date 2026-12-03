@@ -671,6 +671,20 @@ TEST_CASE("UIA text: document, selection and units over non-ASCII") {
     CHECK(moved == 1);
     CHECK(rangeText(caret.p) == L"a\u00e9\U0001F600b wide");
 
+    // Moving End back past Start drags Start along: degenerate at the new End.
+    auto cross = cloneOf(doc.p);
+    CHECK(cross->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, 5, &moved) == S_OK);
+    CHECK(moved == 5);  // code points: a, e-acute, the emoji, b, the space
+    CHECK(rangeText(cross.p) == L"wide");
+    CHECK(cross->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, -6, &moved) == S_OK);
+    CHECK(moved == -6);
+    CHECK(rangeText(cross.p).empty());
+    CHECK(cross->ExpandToEnclosingUnit(TextUnit_Character) == S_OK);
+    CHECK(rangeText(cross.p) == L"b");  // byte 7
+    BSTR none = nullptr;
+    CHECK(doc->GetText(-2, &none) == E_INVALIDARG);
+    CHECK(none == nullptr);
+
     Ref<IRawElementProviderSimple> enclosing;
     CHECK(doc->GetEnclosingElement(enclosing.put()) == S_OK);
     CHECK(enclosing);
@@ -838,9 +852,9 @@ TEST_CASE("UIA client: Narrator's view of a dialog") {
 
     auto state = std::make_shared<ClientState>();
     std::thread client([hwnd = r.hwnd, state] { runClient(hwnd, *state); });
-    // The host loop: messages (UIA's calls into the window's thread), then a poll and an update.
-    int iterations = 0;
-    for (; iterations < 600; ++iterations) {
+    // One host loop turn: messages (UIA's calls into the window's thread), then a poll, an update
+    // and a render (which apply a posted Invoke).
+    auto pump = [&r] {
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -848,15 +862,20 @@ TEST_CASE("UIA client: Narrator's view of a dialog") {
             DispatchMessageW(&msg);
         }
         r.frame();
+    };
+    // Bounded by time, not turns (UIA's message traffic can make turns short): 30 s for the action.
+    const ULONGLONG start = GetTickCount64();
+    bool acted = false;
+    while (GetTickCount64() - start < 30000) {
+        pump();
         const int result = state->result.load();
-        if (result == 2 || (result == 1 && clicks == 1)) break;
+        acted = result == 1 && clicks == 1;
+        if (acted || result == 2) break;
     }
-    // The client may still be inside a call into this thread: keep pumping until it is done.
-    for (int i = 0; i < 600 && state->result.load() == 0; ++i) {
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
-        MSG msg;
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-    }
+    // The client may still be inside a call into this thread: keep pumping (30 s more) until it is
+    // done, so it can be joined.
+    const ULONGLONG grace = GetTickCount64();
+    while (state->result.load() == 0 && GetTickCount64() - grace < 30000) pump();
     if (state->result.load() == 0) {
         client.detach();  // stuck: the state is shared, so it may finish later safely
         FAIL("the UIA client thread did not finish");
@@ -865,7 +884,7 @@ TEST_CASE("UIA client: Narrator's view of a dialog") {
     INFO("client step: " << state->step);
     CHECK(state->result.load() == 1);
     CHECK(clicks == 1);
-    CHECK(iterations < 600);
+    CHECK(acted);
 }
 
 #endif  // _WIN32
