@@ -54,7 +54,9 @@
 //   ScreenChanged -> LayoutChanged on the view with NSAccessibilityUIElementsKey (the window's
 //   top-level elements); ValueChanged -> ValueChanged on the element, and NodeChanged ->
 //   TitleChanged when the name differs from the last one the element saw (a rect-only change posts
-//   nothing), both only for an element VoiceOver may know (cached). For a text node, either event
+//   nothing), ValueChanged when a checkable's checked or mixed state differs, and RowExpanded or
+//   RowCollapsed when an expandable's expanded state does, all only for an element VoiceOver may
+//   know (cached). For a text node, either event
 //   also posts SelectedTextChanged when the selection moved, and a NodeChanged posts ValueChanged
 //   when the value differs, both against what the element last showed (kept per node on this
 //   thread; dropped with the node, at detach, and when the reader goes inactive, so a new reader
@@ -64,9 +66,10 @@
 //
 // The reader (Global Constraints: no tree and no per-frame work without one):
 // - NSWorkspace's voiceOverEnabled (10.13+), observed with KVO and read by refresh(). At
-//   construction it is recorded and posted only when on: an initial "off" is not posted, so a fresh
-//   Platform has nothing pending (its first poll() reports no change and does not override a
-//   reader state the host set itself), as on Windows.
+//   construction it is recorded and posted only when on, and refresh() and KVO post the effective
+//   state only when it differs from the last one posted: an initial "off" is never posted, so a
+//   fresh Platform's refresh() and poll() do not override a reader state the host set itself, as
+//   on Windows and Linux.
 // - Or the first accessibilityChildren query of an attached view (an assistive client walking the
 //   window). There is no notification for that, so the getter is wrapped (below).
 // - The first query answers with the view's children then (no tree: none, the root only); the
@@ -176,12 +179,20 @@ struct State {
   bool flag = false;     // NSWorkspace.voiceOverEnabled, as last read
   bool queried = false;  // an attached view's children were asked for while the flag was off
   bool settingChildren = false;  // inside our own setAccessibilityChildren: (not a query)
+  bool posted = false;  // the reader state last posted (none yet counts as off)
 
+  // Posts the effective reader state when it differs from the last posted: never an initial
+  // "off", which Shared would report as a change and so override a reader state the host set.
+  void post(bool on) {
+    if (on == posted) return;
+    posted = on;
+    shared->postScreenReader(on);
+  }
   void readerFlag(bool on) {
     // Turning false clears a query-activated reader too.
     if (!on && flag) queried = false;
     flag = on;
-    shared->postScreenReader(flag || queried);
+    post(flag || queried);
     // No reader: no events reach the views, so what was seen goes stale. The next reader starts
     // afresh.
     if (!flag && !queried)
@@ -190,7 +201,7 @@ struct State {
   void viewQueried() {
     if (settingChildren || flag || queried) return;
     queried = true;
-    shared->postScreenReader(true);
+    post(true);
   }
 };
 
@@ -305,6 +316,10 @@ bool voiceOverEnabled() { return NSWorkspace.sharedWorkspace.voiceOverEnabled ? 
 // Records `name` as the one VoiceOver last saw; whether it differs from the previous record (the
 // first record does not count as a change).
 - (BOOL)wbNameChanged:(const std::string&)name;
+// Records `states` as the ones VoiceOver last saw; sets *toggle when the checked or mixed state
+// differs from the previous record and *expanded when the expanded state does (the first record
+// changes nothing). Either pointer may be null.
+- (void)wbStatesChanged:(const wb::AccessStates&)states toggle:(BOOL*)toggle expanded:(BOOL*)expanded;
 @end
 
 namespace wb::native::detail::mac {
@@ -321,10 +336,14 @@ struct Live {
 
 namespace {
 
-// A new element for a node, with the node's current name recorded (TitleChanged compares).
+// A new element for a node, with the node's current name and states recorded (TitleChanged,
+// ValueChanged and RowExpanded compare).
 WBMacAccessElement* newElement(WBMacAccessOwner* owner, WindowId w, AccessNodeId nodeId, AccessTree* tree) {
   WBMacAccessElement* e = [[WBMacAccessElement alloc] initWithOwner:owner window:w node:nodeId];
-  if (const AccessNode* n = tree ? tree->node(nodeId) : nullptr) [e wbNameChanged:n->info.name];
+  if (const AccessNode* n = tree ? tree->node(nodeId) : nullptr) {
+    [e wbNameChanged:n->info.name];
+    [e wbStatesChanged:n->info.states toggle:nullptr expanded:nullptr];
+  }
   return e;
 }
 
@@ -672,6 +691,8 @@ void unwrapClass(Class cls) {
   wb::AccessNodeId _node;
   std::string _seenName;  // the name VoiceOver last saw (wbNameChanged:)
   BOOL _named;
+  wb::AccessStates _seenStates;  // the states VoiceOver last saw (wbStatesChanged:)
+  BOOL _stated;
 }
 
 - (instancetype)initWithOwner:(WBMacAccessOwner*)owner window:(wb::WindowId)window node:(wb::AccessNodeId)node {
@@ -681,6 +702,7 @@ void unwrapClass(Class cls) {
     _window = window;
     _node = node;
     _named = NO;
+    _stated = NO;
   }
   return self;
 }
@@ -690,6 +712,14 @@ void unwrapClass(Class cls) {
   _seenName = name;
   _named = YES;
   return changed;
+}
+
+- (void)wbStatesChanged:(const wb::AccessStates&)states toggle:(BOOL*)toggle expanded:(BOOL*)expanded {
+  if (toggle)
+    *toggle = _stated && (_seenStates.checked != states.checked || _seenStates.mixed != states.mixed) ? YES : NO;
+  if (expanded) *expanded = _stated && _seenStates.expanded != states.expanded ? YES : NO;
+  _seenStates = states;
+  _stated = YES;
 }
 
 - (wb::native::detail::mac::Live)wbLive {
@@ -1026,7 +1056,7 @@ public:
                                      context:&kVoiceOverContext];
     // Recorded; posted only when on (no initial "off": see the top of this file).
     state_->flag = voiceOverEnabled();
-    if (state_->flag) state_->shared->postScreenReader(true);
+    if (state_->flag) state_->post(true);
   }
 
   ~MacAccessOut() override {
@@ -1088,12 +1118,22 @@ public:
           break;
         }
         case Kind::NodeChanged: {
-          // Only a new name is a title change: a rect-only change posts nothing.
+          // Only a new name is a title change: a rect-only change posts nothing. A checkable's
+          // checked or mixed state is its value; an expandable's expanded state is a row
+          // expanding or collapsing.
           mac::View* v = nullptr;
           if (WBMacAccessElement* element = elementOf(tree, e, false, &v))
             if (const AccessNode* n = tree.node(e.node)) {
               if ([element wbNameChanged:n->info.name])
                 NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
+              BOOL toggled = NO, unfolded = NO;
+              [element wbStatesChanged:n->info.states toggle:&toggled expanded:&unfolded];
+              if (toggled && n->info.states.checkable)
+                NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
+              if (unfolded && n->info.states.expandable)
+                NSAccessibilityPostNotification(element, n->info.states.expanded
+                                                             ? NSAccessibilityRowExpandedNotification
+                                                             : NSAccessibilityRowCollapsedNotification);
               textEvents(*n, *v, element, false);
             }
           break;

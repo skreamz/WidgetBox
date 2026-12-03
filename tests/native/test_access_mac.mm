@@ -89,8 +89,13 @@ struct Probe : wb::Canvas {
   wb::Size sz{40, 10};
   int selections = 0;
   wb::AccessArgs lastArgs;
+  wb::AccessStates states;
   Probe(wb::AccessRole r, std::string n, wb::Size s) : accessRole(r), accessName(std::move(n)), sz(s) {}
   wb::Size measure(wb::Size) override { return sz; }
+  void setStates(wb::AccessStates s) {
+    states = s;
+    invalidatePaint();
+  }
 
 protected:
   void describeAccessibility(wb::AccessInfo& out) const override {
@@ -100,6 +105,7 @@ protected:
     out.selectionStart = selStart;
     out.selectionEnd = selEnd;
     out.actions = accessActions;
+    out.states = states;
   }
   bool performAccessibilityAction(wb::AccessAction action, const wb::AccessArgs& args) override {
     if (action != wb::AccessAction::SetSelection) return wb::Canvas::performAccessibilityAction(action, args);
@@ -231,6 +237,14 @@ TEST_CASE("macOS: a fresh Platform posts no initial reader state") {
   ctx.setScreenReaderActive(true);
   CHECK_FALSE(platform.poll());
   CHECK(ctx.screenReaderActive());
+  // Nor does the host's startup refresh() and poll(): the flag still reads off, so nothing is
+  // posted (the poll may apply the settings only).
+  platform.refresh();
+  platform.poll();
+  CHECK(ctx.screenReaderActive());
+  platform.refresh();
+  CHECK_FALSE(platform.poll());
+  CHECK(ctx.screenReaderActive());
 }
 
 TEST_CASE("macOS: no tree until the view's children are asked for") {
@@ -337,6 +351,39 @@ TEST_CASE("macOS: press, increment and values") {
   CHECK_FALSE([sl isAccessibilitySelectorAllowed:@selector(accessibilityPerformShowMenu)]);
   CHECK_FALSE([sl accessibilityPerformShowMenu]);
   CHECK_FALSE([ok accessibilityPerformCancel]);
+}
+
+TEST_CASE("macOS: checked and expanded state changes reach the elements") {
+  Rig r;
+  auto& box = r.canvas.add<wb::Checkbox>("Loud");
+  auto& section = at(r.canvas.add<Probe>(wb::AccessRole::TreeItem, "Section", wb::Size{40, 10}), 0, 40);
+  wb::AccessStates folded;
+  folded.expandable = true;
+  section.setStates(folded);
+  r.activate();
+
+  REQUIRE(r.elements().count == 2);
+  NSAccessibilityElement* b = r.element(0);
+  NSAccessibilityElement* s = r.element(1);
+  CHECK([[b accessibilityValue] isEqual:@0]);
+  CHECK_FALSE([s isAccessibilityExpanded]);
+  // Each is a NodeChanged (ValueChanged on the checkbox, RowExpanded on the section, both without
+  // a TitleChanged); the elements read the new states and keep their names.
+  box.setIndeterminate(true);
+  wb::AccessStates open = folded;
+  open.expanded = true;
+  section.setStates(open);
+  r.frame();
+  CHECK([[b accessibilityValue] isEqual:@2]);
+  CHECK([s isAccessibilityExpanded]);
+  CHECK([[s accessibilityLabel] isEqualToString:@"Section"]);
+  // Collapsing again: RowCollapsed.
+  section.setStates(folded);
+  box.setChecked(true);
+  r.frame();
+  CHECK_FALSE([s isAccessibilityExpanded]);
+  CHECK([[b accessibilityValue] isEqual:@1]);
+  CHECK(r.elements().count == 2);
 }
 
 TEST_CASE("macOS: frames are screen points") {
