@@ -369,6 +369,64 @@ TEST_CASE("dbus: a signal reaches a matching client") {
     CHECK((r.readU32(u) && u == 3));
 }
 
+TEST_CASE("dbus: a blocking call leaves what it read queued, unseen by poll") {
+    if (!haveBus()) return;
+    const dbus::Api* a = dbus::api();
+    auto server = dbus::Connection::open(dbus::sessionAddress());
+    auto client = dbus::Connection::open(dbus::sessionAddress());
+    REQUIRE(server);
+    REQUIRE(client);
+    const std::string serverName(server->uniqueName());
+    // The client answers the server's call only after sending it another call: from one sender to one
+    // destination the bus keeps the order, so that call is read before the reply, inside call().
+    std::thread answerer([&] {
+        dbus::Message got = waitFor(*client, [&](DBusMessage* msg) {
+            return a->message_get_type(msg) == dbus::kMessageMethodCall;
+        });
+        if (!got) return;
+        dbus::Message direct(a->message_new_method_call(serverName.c_str(), "/org/example/Obj", "org.example.Test",
+                                                        "Early"));
+        a->message_set_no_reply(direct.get(), 1);
+        client->send(direct.get());
+        dbus::Message ret(a->message_new_method_return(got.get()));
+        client->send(ret.get());
+        client->flush();
+    });
+    JoinOnExit joiner{answerer};
+    dbus::Message call(a->message_new_method_call(std::string(client->uniqueName()).c_str(), "/", "org.example.Test",
+                                                  "Ask"));
+    REQUIRE(call);
+    CHECK(server->call(call.get(), 5000));
+    answerer.join();
+    CHECK(server->hasQueued());
+    pollfd p{server->fd(), POLLIN, 0};
+    CHECK(::poll(&p, 1, 0) == 0);  // nothing left on the socket: poll alone would sleep on it
+    // The queue (the bus's NameAcquired may precede it) holds the call; pop() takes from the queue
+    // before it reads the socket.
+    bool early = false;
+    for (int i = 0; i < 16 && server->hasQueued(); ++i) {
+        dbus::Message m = server->pop();
+        REQUIRE(m);
+        early = early || sv(a->message_get_member(m.get())) == "Early";
+    }
+    CHECK(early);
+    CHECK_FALSE(server->hasQueued());
+}
+
+TEST_CASE("dbus: the local machine id") {
+    if (!haveLibdbus()) return;
+    if (!dbus::api()->try_get_local_machine_id) {
+        MESSAGE("libdbus before 1.12: no machine id");
+        return;
+    }
+    const std::string id = dbus::localMachineId();
+    if (id.empty()) {
+        MESSAGE("no machine id on this system");
+        return;
+    }
+    CHECK(id.size() == 32);
+}
+
 TEST_CASE("dbus: a connection can own a well-known name") {
     if (!haveBus()) return;
     auto server = dbus::Connection::open(dbus::sessionAddress());
@@ -412,6 +470,7 @@ TEST_CASE("dbus: the iterator size matches the header") {
     static_assert(DBUS_NAME_FLAG_DO_NOT_QUEUE == dbus::kNameFlagDoNotQueue);
     static_assert(DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER == dbus::kRequestNamePrimaryOwner);
     static_assert(DBUS_TIMEOUT_USE_DEFAULT == dbus::kTimeoutDefault);
+    static_assert(DBUS_DISPATCH_DATA_REMAINS == dbus::kDispatchDataRemains);
     // libdbus's public iterator is 72 bytes on LP64 (56 on ILP32).
     CHECK(sizeof(::DBusMessageIter) == (sizeof(void*) == 8 ? 72u : 56u));
 }

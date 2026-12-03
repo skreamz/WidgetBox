@@ -18,7 +18,9 @@
 //   6. blocks in poll() on its connections' sockets and an eventfd, with no timeout. The eventfd
 //      wakes it for the signals the notify hook queues and for shutdown. After each wake it
 //      answers every queued call, emits the queued signals and flushes (a blocking write of the
-//      outgoing queue, so a large queue never waits on a POLLOUT nobody polls).
+//      outgoing queue, so a large queue never waits on a POLLOUT nobody polls), and does it again
+//      while a flush or blocking call left messages in libdbus's queue (poll() cannot see those).
+//      A poll() that fails for any reason but EINTR ends the bus side, as shutdown does.
 // Shutdown (the destructor) writes the eventfd; the thread unembeds (Socket.Unembed, no reply
 // awaited), closes its connections and is joined. A connection's local Disconnected (or a hangup
 // libdbus reports none for) drops that side only: the process never exits.
@@ -37,7 +39,7 @@
 // Interfaces: Accessible, Application (the application only), Component, Action and Value, each
 // read from the latest snapshot (SnapshotAccessOut::snapshot). An unknown path answers
 // org.freedesktop.DBus.Error.UnknownObject, an unknown method UnknownMethod;
-// org.freedesktop.DBus.Peer's Ping is answered (GetMachineId is UnknownMethod). Actions are posted
+// org.freedesktop.DBus.Peer's Ping and GetMachineId are answered on both buses. Actions are posted
 // through Shared (postAccessAction) and applied by the host's next poll(). Ruling: coordinates are
 // the window's pixels for both the window and the screen coordinate types: the window's screen
 // origin needs X11 calls, and Wayland has none. The parent type is relative to the parent's rect.
@@ -54,6 +56,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <charconv>
 #include <cstdint>
@@ -181,21 +184,10 @@ class AtspiAccessOut final : public SnapshotAccessOut {
 public:
     explicit AtspiAccessOut(std::shared_ptr<Shared> shared)
         : SnapshotAccessOut(SnapshotOptions{.dropLiveAnnouncements = false}), shared_(std::move(shared)) {
-        {
-            std::lock_guard lock(registryMutex());
-            registry()[shared_.get()] = this;
-        }
-        if (!dbus::api()) return;
-        const char* fixed = std::getenv("AT_SPI_BUS_ADDRESS");
-        std::string a11yAddress = fixed ? fixed : "";
-        std::string sessionAddress = dbus::sessionAddress();
-        if (a11yAddress.empty() && sessionAddress.empty()) return;
-        wakeFd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        if (wakeFd_ < 0) return;
-        setNotify([this] { queueEvents(); });
-        thread_ = std::thread([this, fixedAddress = std::move(a11yAddress), session = std::move(sessionAddress)] {
-            run(fixedAddress, session);
-        });
+        start();
+        // Registered last, once nothing above can throw (the test hooks find the out through it).
+        std::lock_guard lock(registryMutex());
+        registry()[shared_.get()] = this;
     }
     ~AtspiAccessOut() override {
         {
@@ -280,6 +272,28 @@ private:
         wake();
     }
 
+    // Starts the thread when libdbus loads and a bus address is set. A thread that cannot start
+    // (std::thread throws) leaves no thread, no notify hook and no reader.
+    void start() {
+        if (!dbus::api()) return;
+        const char* fixed = std::getenv("AT_SPI_BUS_ADDRESS");
+        std::string a11yAddress = fixed ? fixed : "";
+        std::string sessionAddress = dbus::sessionAddress();
+        if (a11yAddress.empty() && sessionAddress.empty()) return;
+        wakeFd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        if (wakeFd_ < 0) return;
+        setNotify([this] { queueEvents(); });
+        try {
+            thread_ = std::thread([this, fixedAddress = std::move(a11yAddress), session = std::move(sessionAddress)] {
+                run(fixedAddress, session);
+            });
+        } catch (const std::system_error&) {
+            setNotify({});
+            ::close(wakeFd_);
+            wakeFd_ = -1;
+        }
+    }
+
     // ---- The bridge thread ----
 
     void run(const std::string& fixedAddress, const std::string& sessionAddress) {
@@ -318,7 +332,10 @@ private:
             }
             sessionHup = nullptr;
             a11yHup = nullptr;
-            if (::poll(fds, count, -1) < 0) continue;  // EINTR
+            if (::poll(fds, count, -1) < 0) {
+                if (errno == EINTR) continue;
+                break;  // poll cannot wait (EINVAL, ENOMEM): the bus side ends, as at shutdown
+            }
             if (fds[0].revents & POLLIN) {
                 std::uint64_t counter = 0;
                 const ssize_t got = ::read(wakeFd_, &counter, sizeof counter);
@@ -346,20 +363,25 @@ private:
     }
 
     // Answers every queued call and signal of both connections, emits the queued events, flushes.
+    // Again while either connection's queue holds a message: flush (and the blocking calls)
+    // can read incoming messages off the socket into libdbus's queue, which poll() then never
+    // reports, so they would wait for an unrelated wake.
     void serve() {
-        while (session_) {
-            dbus::Message m = session_->pop();
-            if (!m) break;
-            onSession(m.get());
-        }
-        while (a11y_) {
-            dbus::Message m = a11y_->pop();
-            if (!m) break;
-            onA11y(m.get());
-        }
-        emitPending();
-        if (a11y_) a11y_->flush();
-        if (session_) session_->flush();
+        do {
+            while (session_) {
+                dbus::Message m = session_->pop();
+                if (!m) break;
+                onSession(m.get());
+            }
+            while (a11y_) {
+                dbus::Message m = a11y_->pop();
+                if (!m) break;
+                onA11y(m.get());
+            }
+            emitPending();
+            if (a11y_) a11y_->flush();
+            if (session_) session_->flush();
+        } while ((session_ && session_->hasQueued()) || (a11y_ && a11y_->hasQueued()));
     }
 
     bool isDisconnected(DBusMessage* m) const {
@@ -375,8 +397,8 @@ private:
         const int type = api_->message_get_type(m);
         if (type == dbus::kMessageMethodCall) {
             // Nothing is served on the session bus but the Peer interface.
-            if (sv(api_->message_get_interface(m)) == kIfPeer && sv(api_->message_get_member(m)) == "Ping")
-                replyEmpty(*session_, m);
+            if (sv(api_->message_get_interface(m)) == kIfPeer)
+                answerPeer(*session_, m);
             else
                 replyError(*session_, m, kErrUnknownObject);
             return;
@@ -506,6 +528,27 @@ private:
     void replyError(dbus::Connection& c, DBusMessage* call, const char* name) {
         dbus::Message reply(api_->message_new_error(call, name, name));
         if (reply) c.send(reply.get());
+    }
+
+    // org.freedesktop.DBus.Peer, the same on both buses: Ping, GetMachineId (UnknownMethod when
+    // libdbus knows no machine id), and UnknownMethod for any other member.
+    void answerPeer(dbus::Connection& c, DBusMessage* call) {
+        const std::string_view member = sv(api_->message_get_member(call));
+        if (member == "Ping") {
+            replyEmpty(c, call);
+            return;
+        }
+        if (member == "GetMachineId") {
+            if (machineId_.empty()) machineId_ = dbus::localMachineId();
+            if (!machineId_.empty()) {
+                dbus::Message reply(api_->message_new_method_return(call));
+                if (!reply) return;
+                dbus::Writer(reply.get()).str(machineId_);
+                c.send(reply.get());
+                return;
+            }
+        }
+        replyError(c, call, kErrUnknownMethod);
     }
 
     void writeRef(dbus::Writer& w, std::string_view path) const { w.beginStruct().str(uniqueName_).path(path).end(); }
@@ -690,7 +733,7 @@ private:
     const char* setValue(const Target& t, double target) {
         const AccessInfo& info = t.node->info;
         if (std::isnan(target)) return kErrInvalidArgs;
-        const double now = info.range->now;
+        const double now = floatSafeRange(*info.range).now;  // the CurrentValue reported
         if (target == now) return nullptr;
         const AccessAction a = target > now ? AccessAction::Increment : AccessAction::Decrement;
         if (!info.actions.has(a)) return kErrNotSupported;
@@ -860,10 +903,7 @@ private:
         const std::string_view iface = sv(api_->message_get_interface(m));
         const std::string_view member = sv(api_->message_get_member(m));
         if (iface == kIfPeer) {
-            if (member == "Ping")
-                replyEmpty(*a11y_, m);
-            else
-                replyError(*a11y_, m, kErrUnknownMethod);
+            answerPeer(*a11y_, m);
             return;
         }
         // Any call on a node object is a reader's query of the window's tree.
@@ -1032,6 +1072,7 @@ private:
     std::string fixedAddress_;  // AT_SPI_BUS_ADDRESS
     std::unique_ptr<dbus::Connection> session_, a11y_;
     std::string uniqueName_;  // a11y_'s
+    std::string machineId_;   // read at the first GetMachineId
     std::string parentName_, parentPath_{kNullPath};
     bool embedded_ = false, statusEnabled_ = false, readerFlag_ = false, asked_ = false;
     std::int32_t appId_ = 0;

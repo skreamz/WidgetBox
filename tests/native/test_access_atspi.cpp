@@ -75,9 +75,13 @@ std::string_view sv(const char* s) { return s ? std::string_view(s) : std::strin
 // there (test_main.cpp unsets it) at the end, so no case leaks it into the next.
 struct AtspiBusGuard {
     std::optional<std::string> saved;
+    // An empty address unsets it.
     explicit AtspiBusGuard(const std::string& address) {
         if (const char* old = std::getenv("AT_SPI_BUS_ADDRESS")) saved = old;
-        ::setenv("AT_SPI_BUS_ADDRESS", address.c_str(), 1);
+        if (address.empty())
+            ::unsetenv("AT_SPI_BUS_ADDRESS");
+        else
+            ::setenv("AT_SPI_BUS_ADDRESS", address.c_str(), 1);
     }
     AtspiBusGuard(const AtspiBusGuard&) = delete;
     AtspiBusGuard& operator=(const AtspiBusGuard&) = delete;
@@ -165,12 +169,16 @@ struct Client {
     std::string lastError;
 
     // A method call's reply (null on an error, whose name is in lastError). The 5 s timeout bounds
-    // a failure only.
+    // a failure only. It asserts nothing (a worker thread calls it: a failed REQUIRE would throw
+    // there and std::terminate the binary); a call that cannot be built is null, "no message".
     dbus::Message call(std::string_view path, const char* iface, const char* member,
                        const std::function<void(dbus::Writer&)>& args = {}) {
         const std::string p(path);
         dbus::Message m(dbus::api()->message_new_method_call(dest.c_str(), p.c_str(), iface, member));
-        REQUIRE(m);
+        if (!m) {
+            lastError = "no message";
+            return {};
+        }
         if (args) {
             dbus::Writer w(m.get());
             args(w);
@@ -370,6 +378,15 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     CHECK_FALSE(c.call(okPath, kAccessible, "NoSuchMethod"));
     CHECK(c.lastError == "org.freedesktop.DBus.Error.UnknownMethod");
     CHECK(c.call(okPath, "org.freedesktop.DBus.Peer", "Ping"));
+    if (dbus::Message id = c.call(okPath, "org.freedesktop.DBus.Peer", "GetMachineId")) {
+        dbus::Reader r(id.get());
+        std::string_view text;
+        CHECK((r.readString(text) && text == dbus::localMachineId()));
+    } else {
+        CHECK(dbus::localMachineId().empty());
+    }
+    CHECK_FALSE(c.call(okPath, "org.freedesktop.DBus.Peer", "Nope"));
+    CHECK(c.lastError == "org.freedesktop.DBus.Error.UnknownMethod");
 }
 
 TEST_CASE("AT-SPI: no reader, no tree") {
@@ -516,6 +533,7 @@ TEST_CASE("AT-SPI: destroying the Platform mid-call") {
     rig.destroy();
     t.join();
     CHECK(failed);
+    CHECK(caller.lastError != "no message");
     CHECK(answered > 0);
 }
 
@@ -556,6 +574,87 @@ TEST_CASE("AT-SPI: focus and announcements are signals") {
     REQUIRE(said);
     CHECK(said->text == "Saved");
     CHECK(said->detail1 == 1);  // polite
+}
+
+TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard("");  // the a11y bus comes from org.a11y.Bus.GetAddress
+    const dbus::Api* a = dbus::api();
+    // A fake org.a11y.Bus on the private session: IsEnabled and ScreenReaderEnabled true, and the
+    // session itself as the a11y bus's address. The test's loop answers it between frames.
+    auto fake = dbus::Connection::open(dbus::sessionAddress());
+    REQUIRE(fake);
+    REQUIRE(fake->requestName("org.a11y.Bus") == dbus::kRequestNamePrimaryOwner);
+    bool enabled = true;
+    int addressCalls = 0;
+    const auto writeStatus = [&enabled](dbus::Writer& w, std::string_view only) {
+        for (const char* key : {"IsEnabled", "ScreenReaderEnabled"}) {
+            if (!only.empty() && only != key) continue;
+            w.beginDict().str(key).beginVariant("b").boolean(enabled).end().end();
+        }
+    };
+    const auto answerFake = [&] {
+        while (dbus::Message m = fake->pop()) {
+            if (a->message_get_type(m.get()) != dbus::kMessageMethodCall) continue;
+            const std::string_view member = sv(a->message_get_member(m.get()));
+            dbus::Message reply(a->message_new_method_return(m.get()));
+            REQUIRE(reply);
+            {
+                dbus::Writer w(reply.get());
+                dbus::Reader r(m.get());
+                std::string_view iface, name;
+                if (member == "GetAddress") {
+                    ++addressCalls;
+                    w.str(dbus::sessionAddress());
+                } else if (member == "GetAll") {
+                    w.beginArray("{sv}");
+                    writeStatus(w, {});
+                    w.end();
+                } else if (member == "Get" && r.readString(iface) && r.readString(name)) {
+                    w.beginVariant("b").boolean(enabled).end();
+                }
+            }
+            fake->send(reply.get());
+        }
+        fake->flush();
+    };
+
+    Rig rig;
+    rig.canvas.add<Button>("OK");
+    for (int i = 0; i < kTurns && !rig.ctx.screenReaderActive(); ++i) {
+        answerFake();
+        rig.frame();
+        if (!rig.ctx.screenReaderActive()) waitTurn(fake->fd());
+    }
+    CHECK(rig.ctx.screenReaderActive());
+    CHECK(addressCalls == 1);
+    // On the a11y bus (the address GetAddress gave): registered there.
+    std::string name;
+    for (int i = 0; i < kTurns && name.empty(); ++i) {
+        name = nd::atspiBusNameForTesting(*rig.platform);
+        if (name.empty()) waitTurn();
+    }
+    CHECK_FALSE(name.empty());
+
+    // Both flags turn false: the reader goes.
+    enabled = false;
+    dbus::Message changed(a->message_new_signal("/org/a11y/bus", "org.freedesktop.DBus.Properties",
+                                                "PropertiesChanged"));
+    REQUIRE(changed);
+    {
+        dbus::Writer w(changed.get());
+        w.str("org.a11y.Status").beginArray("{sv}");
+        writeStatus(w, {});
+        w.end().beginArray("s").end();
+    }
+    REQUIRE(fake->send(changed.get()));
+    fake->flush();
+    for (int i = 0; i < kTurns && rig.ctx.screenReaderActive(); ++i) {
+        answerFake();
+        rig.frame();
+        if (rig.ctx.screenReaderActive()) waitTurn(fake->fd());
+    }
+    CHECK_FALSE(rig.ctx.screenReaderActive());
 }
 
 }  // TEST_SUITE

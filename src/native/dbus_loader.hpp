@@ -55,6 +55,8 @@ inline constexpr int kTypeDictEntry = 'e';
 
 // DBUS_TIMEOUT_USE_DEFAULT, DBUS_NAME_FLAG_* and DBUS_REQUEST_NAME_REPLY_*.
 inline constexpr int kTimeoutDefault = -1;
+// DBusDispatchStatus: DBUS_DISPATCH_DATA_REMAINS (the incoming queue holds a message).
+inline constexpr int kDispatchDataRemains = 0;
 inline constexpr unsigned kNameFlagAllowReplacement = 0x1;
 inline constexpr unsigned kNameFlagReplaceExisting = 0x2;
 inline constexpr unsigned kNameFlagDoNotQueue = 0x4;
@@ -95,6 +97,7 @@ struct Api {
     DBusMessage* (*connection_send_with_reply_and_block)(DBusConnection* connection, DBusMessage* message,
                                                          int timeoutMilliseconds, Error* error);
     void (*connection_flush)(DBusConnection* connection);
+    int (*connection_get_dispatch_status)(DBusConnection* connection);
     // The bus.
     Bool (*bus_register)(DBusConnection* connection, Error* error);
     const char* (*bus_get_unique_name)(DBusConnection* connection);
@@ -132,6 +135,10 @@ struct Api {
     void (*error_free)(Error* error);
     Bool (*error_is_set)(const Error* error);
     Bool (*threads_init_default)();
+    // Memory and the machine id. try_get_local_machine_id (libdbus 1.12) is optional: null when the
+    // library lacks it (localMachineId() is then empty).
+    void (*free)(void* memory);
+    char* (*try_get_local_machine_id)(Error* error);
 };
 
 // The function table, loaded once (thread-safe). Null when libdbus-1.so.3 or any symbol is
@@ -140,6 +147,8 @@ const Api* api();
 
 // The session bus address (DBUS_SESSION_BUS_ADDRESS), empty when unset.
 std::string sessionAddress();
+// The local machine id (org.freedesktop.DBus.Peer.GetMachineId's answer), empty when unknown.
+std::string localMachineId();
 
 // A message reference, released with message_unref.
 struct MessageUnref {
@@ -250,6 +259,9 @@ public:
     // Queues a message (false: out of memory); flush() blocks until the queue is written.
     bool send(DBusMessage* message);
     void flush();
+    // Whether libdbus's incoming queue holds a message: a blocking call (flush, call) can read
+    // messages off the socket into it, which poll() on fd() then never reports.
+    bool hasQueued() const;
     // A method call's reply, blocking up to timeoutMs; null on an error reply, a timeout or a
     // disconnect, with the error's name in *errorName when given.
     Message call(DBusMessage* message, int timeoutMs, std::string* errorName = nullptr);

@@ -35,6 +35,7 @@ const Api* load() {
         resolve(lib, "dbus_connection_send", t.connection_send) &&
         resolve(lib, "dbus_connection_send_with_reply_and_block", t.connection_send_with_reply_and_block) &&
         resolve(lib, "dbus_connection_flush", t.connection_flush) &&
+        resolve(lib, "dbus_connection_get_dispatch_status", t.connection_get_dispatch_status) &&
         resolve(lib, "dbus_bus_register", t.bus_register) &&
         resolve(lib, "dbus_bus_get_unique_name", t.bus_get_unique_name) &&
         resolve(lib, "dbus_bus_add_match", t.bus_add_match) &&
@@ -65,7 +66,9 @@ const Api* load() {
         resolve(lib, "dbus_error_init", t.error_init) &&
         resolve(lib, "dbus_error_free", t.error_free) &&
         resolve(lib, "dbus_error_is_set", t.error_is_set) &&
-        resolve(lib, "dbus_threads_init_default", t.threads_init_default);
+        resolve(lib, "dbus_threads_init_default", t.threads_init_default) && resolve(lib, "dbus_free", t.free);
+    if (ok && !resolve(lib, "dbus_try_get_local_machine_id", t.try_get_local_machine_id))
+        t.try_get_local_machine_id = nullptr;  // optional (libdbus 1.12)
     if (!ok || !t.threads_init_default()) {
         ::dlclose(lib);
         return nullptr;
@@ -127,6 +130,17 @@ const Api* api() {
 std::string sessionAddress() {
     const char* a = std::getenv("DBUS_SESSION_BUS_ADDRESS");
     return a ? std::string(a) : std::string();
+}
+
+std::string localMachineId() {
+    const Api* a = api();
+    if (!a || !a->try_get_local_machine_id) return {};
+    ScopedError err(a);
+    char* id = a->try_get_local_machine_id(&err.error);
+    if (!id) return {};
+    std::string out(id);
+    a->free(id);
+    return out;
 }
 
 void MessageUnref::operator()(DBusMessage* m) const {
@@ -299,6 +313,10 @@ Message Connection::pop() {
 bool Connection::send(DBusMessage* message) { return api_->connection_send(conn_, message, nullptr) != 0; }
 
 void Connection::flush() { api_->connection_flush(conn_); }
+
+bool Connection::hasQueued() const {
+    return api_->connection_get_dispatch_status(conn_) == kDispatchDataRemains;
+}
 
 Message Connection::call(DBusMessage* message, int timeoutMs, std::string* errorName) {
     ScopedError err(api_);
