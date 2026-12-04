@@ -54,7 +54,7 @@ What each platform gets:
 
 | Platform | Result |
 |---|---|
-| iOS | The artwork full-bleed, flattened onto the background (the App Store rejects an alpha channel), as an `AppIcon` asset catalog for every iPhone, iPad and marketing size. |
+| iOS | The artwork full-bleed, flattened onto the background and written as RGB PNGs without an alpha channel (the App Store rejects one, ITMS-90717, even when every pixel is opaque), as an `AppIcon` asset catalog for every iPhone, iPad and marketing size. |
 | Android | An adaptive icon: the background layer, the artwork as the foreground, and the foreground again as the monochrome layer (themed icons). With `minSdk` 26 every launcher reads adaptive icons, so no legacy PNG icons are made. |
 | Windows | `icon.ico` (16 to 256 px) as the executable's icon resource. |
 | Every desktop | A 256 px PNG embedded in the executable and set with `wb::sdl3::setAppIcon` (`SDL_SetWindowIcon`) before `main`. On macOS that is the Dock icon while the app runs. |
@@ -68,6 +68,8 @@ What each platform gets:
 3. Otherwise a nested build, made at configure time in `<build>/_wb_icon_host` with no toolchain file, so it runs on the build machine. This is the path of every cross build (Android, iOS) and of every consumer of an installed WidgetBox. Under the Xcode generator the nested build uses Unix Makefiles. If it fails the configure stops and names `WIDGETBOX_ICON_TOOL`.
 
 `ICON` on iOS needs the Xcode generator: the asset catalog has to exist when the project is generated.
+
+**The targets.** Each set is the target `<t>_icons_<set>` (`desktop`, `ios` or `android`), and `<t>_icons` builds every set of the app. The app depends only on its own build's set, `desktop` or `ios`; the Android set belongs to the generated Gradle project, and only its store targets (section 3) depend on it, so a desktop build never makes Android icons. In WidgetBox's own tree `widgetbox_icon` is built by `ALL` only with the tests (`WIDGETBOX_BUILD_TESTS`); otherwise it is built when an icon rule needs it.
 
 ## 3. Android
 
@@ -92,8 +94,8 @@ The project exists only for a source build. A `find_package(WidgetBox)` consumer
 
 ### Requirements and cache variables
 
-- The Android SDK with NDK `30.0.16248370`, platform `android-36` and build-tools `36.0.0`; JDK 17 (`JAVA_HOME`, or `java` on `PATH`); Ninja; CMake 3.28 or later on `PATH` (it fetches SDL) and the configuring CMake, which must be 3.30 or later, as the native build's CMake.
-- `WIDGETBOX_ANDROID_SDK`: the SDK (`local.properties` `sdk.dir`). Default: `$ANDROID_SDK_ROOT`, else `$ANDROID_HOME`, else `$HOME/Android/Sdk`. The store target fails with a clear message when it does not exist.
+- The Android SDK with NDK `30.0.16248370`, platform `android-36` and build-tools `36.0.0`; JDK 17 (`JAVA_HOME`, or `java` on `PATH`); Ninja. The configuring CMake, which must be 3.30 or later, is the only CMake used: the generated project names it by its absolute path, both as the native build's CMake (`local.properties` `cmake.dir`) and for fetching SDL, so no CMake on `PATH` is needed.
+- `WIDGETBOX_ANDROID_SDK`: the SDK (`local.properties` `sdk.dir`). Default: `$ANDROID_SDK_ROOT`, else `$ANDROID_HOME`, else `$HOME/Android/Sdk` (on Windows `%LOCALAPPDATA%\Android\Sdk`, Android Studio's default). The store target fails with a clear message when it does not exist.
 - `WIDGETBOX_ANDROID_ABIS`: the ABIs built. Default `arm64-v8a;x86_64`. Play wants `arm64-v8a`; add `armeabi-v7a` only if you support 32-bit devices.
 - `WIDGETBOX_ANDROID_CMAKE_ARGS`: extra arguments of the native configure (below).
 - `WIDGETBOX_ANDROID_PACKAGING`: see above.
@@ -102,7 +104,7 @@ SDL's Java glue and C code come from one pinned tarball, fetched once per build 
 
 ### `WIDGETBOX_ANDROID_CMAKE_ARGS`
 
-Gradle configures your `CMakeLists.txt` again, for Android. WidgetBox always passes `-DANDROID_STL=c++_static`, `-DCMAKE_CXX_SCAN_FOR_MODULES=OFF`, `-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON` and the fetched SDL's directory, then `WIDGETBOX_ANDROID_CMAKE_ARGS`.
+Gradle configures your `CMakeLists.txt` again, for Android. WidgetBox always passes `-DANDROID_STL=c++_static`, `-DCMAKE_CXX_SCAN_FOR_MODULES=OFF`, `-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON` and the fetched SDL's directory, for a FetchContent consumer the WidgetBox source directory (see "Your own app (FetchContent)" below), then `WIDGETBOX_ANDROID_CMAKE_ARGS`.
 
 - When WidgetBox is the top-level project, the default is `-DWIDGETBOX_BUILD_TESTS=OFF;-DWIDGETBOX_INSTALL=OFF;-DWIDGETBOX_BUILD_MOBILE_SMOKE=<value of WIDGETBOX_BUILD_MOBILE_SMOKE>`. The cache keeps the value from the first configure: changing `WIDGETBOX_BUILD_MOBILE_SMOKE` later does not change it, so set `WIDGETBOX_ANDROID_CMAKE_ARGS` too.
 - **When your project adds WidgetBox (it is not top-level), the default is empty.** Put your own `-D` options for the native build in it, for example `-DMY_OPTION=ON`. They are passed to the native configure only.
@@ -119,7 +121,18 @@ wb_add_app(my_game SOURCES main.cpp ICON icon.svg BUILD_NUMBER 7
   ANDROID_KEYSTORE /secure/upload.jks ANDROID_KEY_ALIAS upload)
 ```
 
-Configure on a desktop and build `my_game_aab`. The native build is the project's own top-level `CMakeLists.txt`, so the app is compiled again for Android with the options above. `tests/packaging/consumer` is a worked example, and CI builds it.
+Configure on a desktop and build `my_game_aab`. The native build is the project's own top-level `CMakeLists.txt`, so the app is compiled again for Android with the options above.
+
+That configure runs your `FetchContent_Declare` again, once per ABI and variant. So that it does not clone WidgetBox again (inside Gradle, needing the network, and maybe at another revision than the one that generated the project), the generated project points it at the WidgetBox sources this configure used. When WidgetBox's source directory is in FetchContent's default layout, `<FETCHCONTENT_BASE_DIR>/<name>-src` (`<build>/_deps/widgetbox-src` for the declaration above), the native configure gets `-DFETCHCONTENT_SOURCE_DIR_<NAME>=<that directory>` automatically, `<NAME>` being the declared name in upper case (`FETCHCONTENT_SOURCE_DIR_WIDGETBOX`). In any other layout (a `SOURCE_DIR` of your own, say), pass it yourself:
+
+```sh
+cmake -S . -B build -G Ninja \
+  "-DWIDGETBOX_ANDROID_CMAKE_ARGS=-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX=/path/to/widgetbox"
+```
+
+`WIDGETBOX_ANDROID_CMAKE_ARGS` comes last, so it also overrides the automatic one.
+
+CI checks the closest case it has: the `android-store` job builds `tests/packaging/consumer`, an app outside this project that adds WidgetBox with `add_subdirectory` (its `WIDGETBOX_SOURCE` reaches the native configure through `WIDGETBOX_ANDROID_CMAKE_ARGS`, passed by `tools/ci/run.cmake`), into a debug APK. No CI job builds a FetchContent consumer; the automatic argument is covered by a script-mode test (`widgetbox_android_fetchcontent_arg`).
 
 ### Signing
 
@@ -132,8 +145,8 @@ The key and the passwords:
 
 | Setting | Source |
 |---|---|
-| Keystore file | the environment variable `WB_ANDROID_KEYSTORE`, else `ANDROID_KEYSTORE` |
-| Key alias | `WB_ANDROID_KEY_ALIAS`, else `ANDROID_KEY_ALIAS` |
+| Keystore file | the environment variable `WB_ANDROID_KEYSTORE`, else the `wb_add_app` keyword `ANDROID_KEYSTORE` |
+| Key alias | the environment variable `WB_ANDROID_KEY_ALIAS`, else the `wb_add_app` keyword `ANDROID_KEY_ALIAS` |
 | Keystore password | `WB_ANDROID_KEYSTORE_PASSWORD`, else `storePassword` in the properties file |
 | Key password | `WB_ANDROID_KEY_PASSWORD`, else `keyPassword` in the properties file |
 
@@ -247,7 +260,7 @@ Pushes to `main` run the twelve jobs of [CI](ci.md) and cost what they always di
   ```
 
 - **`android-store`** (`cmake -DJOB=android-store -P tools/ci/run.cmake`, also runnable locally; no device) builds the hello world's release `.aab` and `.apk` (`arm64-v8a` and `x86_64`) through the generated project. Without a `WB_ANDROID_KEYSTORE` it signs with a throwaway key it generates (`CN=WidgetBox CI`, alias `wb`, 2-day validity, a random password that is never printed). `tools/android/check_package.cmake` then checks: the `.apk` verifies with `apksigner` and its signer is the throwaway key (not the debug key); the `.aab` verifies with `jarsigner`; `aapt2` reports the package name, `versionCode`, `versionName`, label, minimum SDK 26, target SDK 36, the native libraries per ABI and the icons; the `.aab` holds the manifest and each ABI's library. The job also builds the packaging fixture's debug APK (an app outside the repository's project, which adds WidgetBox with `add_subdirectory`).
-- **`ios-store`** (macOS with Xcode only) configures for `iphoneos`, builds the hello world's unsigned `.xcarchive` and `.ipa`, and `tools/ios/check_archive.cmake` checks their contents: the bundle id, versions, name, orientations and icon.
+- **`ios-store`** (macOS with Xcode only) configures for `iphoneos`, builds the hello world's unsigned `.xcarchive` and `.ipa`, and `tools/ios/check_archive.cmake` checks their contents: the bundle id, versions, name, orientations, the icon (whose PNG must have no alpha channel, by `sips`), the `arm64` executable and the `.ipa`'s payload.
 - **The artifacts** (`android-store-packages` and `ios-store-packages`, kept 7 days) are for inspection only. **The Android ones are signed with the 2-day throwaway key and the iOS ones are unsigned: do not upload either to a store.**
 
 To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `android-store` then uses them as they are (and does not check the certificate's name).

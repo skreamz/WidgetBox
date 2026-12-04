@@ -244,7 +244,9 @@ if(WB_CODE_LINKS_TEXT)
     DESTINATION "${_wb_doc_dir}" RENAME JetBrainsMono-OFL.txt)
 endif()
 # nanosvg is compiled into widgetbox::core (zlib licence). stb_image, also compiled in, is used
-# under its public-domain alternative and needs no notice. stb_image_write is the same family and
-# is compiled only into the host-only widgetbox_icon tool, which is not installed: no notice either.
+# under its public-domain alternative and needs no notice. stb_image_write is the same family,
+# used under the same alternative: its source is installed with the icon tool's sources (above,
+# icon/third_party/stb) and compiled only into the host-only widgetbox_icon, whose binary is not
+# installed, so it needs no notice either.
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"
   DESTINATION "${_wb_doc_dir}" RENAME nanosvg-LICENSE.txt)
