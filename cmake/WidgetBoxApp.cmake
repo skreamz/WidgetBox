@@ -30,6 +30,7 @@
 # WidgetBoxAppIcon.cmake); set WIDGETBOX_ICON_TOOL to use a prebuilt one.
 # Image paths are relative to the calling directory. A PERMISSIONS reason must not contain ';',
 # '[' or ']' (CMake lists cannot carry them).
+# Details, signing, the store targets and the known limits: docs/guides/packaging.md.
 # It links widgetbox::sdl3 and adds no compile flags of its own.
 #
 # BUNDLE_ID must be valid both as an iOS bundle id and as an Android package: two or more

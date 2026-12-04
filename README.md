@@ -736,6 +736,10 @@ See [WidgetBox on phones, sections 3, 18 and 19](docs/guides/mobile.md#18-haptic
 
 Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), UI Automation screen readers such as Narrator and NVDA (Windows) and Orca (Linux, AT-SPI), which `wb::App` wires through the native module at no cost while no screen reader is on; custom widgets override `describeAccessibility`, and `WIDGETBOX_APP_A11Y_CHECK=1` lists nameless controls. See [Accessibility](docs/guides/accessibility.md).
 
+## Layer 4g: packaging
+
+`wb_add_app` takes `ICON` (one PNG or SVG, turned into the Android adaptive icon, the iOS app icon set and the desktop window icon and Windows resource), `BUILD_NUMBER`, `ORIENTATIONS`, `PERMISSIONS`, `ANDROID_SOFT_INPUT`, the Android signing key and the iOS team and profile. A desktop configure of a source build generates each app's Android Gradle project and the targets `<app>_apk_debug`, `<app>_apk` and `<app>_aab`; the Xcode generator adds `<app>_xcarchive` and `<app>_ipa`. A nightly workflow builds the store packages (signed with a throwaway key, for inspection only). See [Packaging an app](docs/guides/packaging.md).
+
 ## SDL3 backend
 
 `widgetbox::sdl3` has an SDL_GPU renderer and an SDL3 platform. The renderer targets Vulkan, Metal and Direct3D 12; so far only Vulkan has been run. It is built by default (`WIDGETBOX_BACKEND_SDL3`) and links SDL3 publicly, because `widgetbox/sdl3.hpp` includes `<SDL3/SDL.h>`. `widgetbox/app.hpp` includes no SDL header.
