@@ -14,6 +14,10 @@
 #     it also gets the targets <target>_xcarchive and <target>_ipa (not built by ALL), which
 #     write <build>/packages/<target>.xcarchive and .ipa (tools/ios/archive.cmake): exported
 #     for the App Store with a team, an unsigned Payload zip without one.
+#   - Desktop host build of WidgetBox's source tree (WIDGETBOX_ANDROID_PACKAGING, default ON when
+#     not cross-compiling): also the app's Android Gradle project in <build>/wb-android/<target>
+#     and the targets <target>_apk_debug, <target>_apk and <target>_aab (not built by ALL), which
+#     write <build>/packages/<target>-debug.apk, .apk and .aab (see WidgetBoxAppAndroid.cmake).
 # Packaging keywords (validated here on every platform; see the module WidgetBoxAppPackage.cmake):
 #   ICON <png|svg> [ICON_BACKGROUND <#RRGGBB|image>]   BUILD_NUMBER <1..2100000000>
 #   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
@@ -44,6 +48,12 @@
 
 include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppPackage.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppIcon.cmake")
+# The generated Android Gradle projects of a host build: from WidgetBox's source tree only (the module
+# and the templates it reads are not installed; see WidgetBoxAppAndroid.cmake).
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppAndroid.cmake"
+    AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../platform/android/template/app/build.gradle.in")
+  include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppAndroid.cmake")
+endif()
 
 # The Windows icon is a resource (app_icon.rc): the RC language must be enabled at file scope, not
 # inside wb_add_app (enable_language cannot run in a function). An include of this module, also
@@ -247,8 +257,9 @@ function(wb_add_app target)
 
   if(ANDROID)
     add_library(${target} SHARED ${_wb_SOURCES})
-    # Informational: Gradle merges assets before the native build runs, so the app's directory is
-    # declared in platform/android/app/build.gradle's wbApps map (see docs/mobile.md).
+    # Informational: Gradle merges assets before the native build runs, so the directory is read by
+    # the Gradle project: the one the host build generates (WidgetBoxAppAndroid.cmake) or, for the
+    # legacy platform/android project, its wbApps map (see docs/mobile.md).
     if(DEFINED _wb_ASSETS)
       set_target_properties(${target} PROPERTIES WB_APP_ASSETS "${_wb_ASSETS}")
     endif()
@@ -368,6 +379,11 @@ function(wb_add_app target)
       add_custom_command(TARGET ${target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_wb_ASSETS}" "$<TARGET_FILE_DIR:${target}>"
         VERBATIM)
+    endif()
+    # A host build also generates the app's Android Gradle project and store targets
+    # (WidgetBoxAppAndroid.cmake, source builds only).
+    if(WIDGETBOX_ANDROID_PACKAGING AND COMMAND _wb_app_android_project)
+      _wb_app_android_project(${target})
     endif()
   endif()
 

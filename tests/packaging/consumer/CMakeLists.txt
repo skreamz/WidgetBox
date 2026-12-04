@@ -1,0 +1,30 @@
+# A consumer of WidgetBox's source tree (add_subdirectory) with two apps, for
+# tests/packaging/check_android_project.cmake: their generated Android Gradle projects are checked
+# (configure only, plus consumer_one's icons). WIDGETBOX_SOURCE is the repository.
+# WB_FIXTURE_FAKE_SDL3 supplies an empty SDL3::SDL3 so the configure fetches nothing (the apps are
+# never compiled). CONSUMER_BUILD_NUMBER is consumer_one's BUILD_NUMBER.
+cmake_minimum_required(VERSION 3.30)
+project(WidgetBoxPackagingConsumer LANGUAGES CXX)
+
+if(WB_FIXTURE_FAKE_SDL3)
+  add_library(fake_sdl3 INTERFACE)
+  add_library(SDL3::SDL3 ALIAS fake_sdl3)
+endif()
+
+add_subdirectory("${WIDGETBOX_SOURCE}" widgetbox)
+
+set(CONSUMER_BUILD_NUMBER 42 CACHE STRING "consumer_one's BUILD_NUMBER")
+
+# An icon path with a space.
+configure_file(icon.svg "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg" COPYONLY)
+
+wb_add_app(consumer_one SOURCES main.cpp
+  ICON "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg" ICON_BACKGROUND "#102030"
+  VERSION 2.3.4 BUILD_NUMBER ${CONSUMER_BUILD_NUMBER}
+  ORIENTATIONS landscape
+  PERMISSIONS internet "camera:Takes photos"
+  ANDROID_SOFT_INPUT pan
+  ANDROID_KEYSTORE ks.jks ANDROID_KEY_ALIAS upload
+  DISPLAY_NAME "Tom & Jerry's")
+
+wb_add_app(consumer_two SOURCES main.cpp)

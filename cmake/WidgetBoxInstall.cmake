@@ -214,6 +214,10 @@ if("sdl3" IN_LIST WB_INSTALLED_COMPONENTS)
     "${PROJECT_SOURCE_DIR}/platform/ios/Info.plist.in"
     "${PROJECT_SOURCE_DIR}/platform/ios/ExportOptions.plist.in"
     DESTINATION "${_wb_cmake_dir}")
+  # Nothing for Android: WidgetBoxAppAndroid.cmake, platform/android/template and
+  # tools/android/gradle.cmake are not installed. The generated Gradle project's native build
+  # compiles WidgetBox from its sources (an Android build is a source build, docs/guides/mobile.md
+  # section 2), so a find_package consumer gets no Android projects or targets.
   # The iOS store targets' script (<app>_xcarchive, <app>_ipa).
   install(FILES "${PROJECT_SOURCE_DIR}/tools/ios/archive.cmake" DESTINATION "${_wb_cmake_dir}/ios")
   # The icon tool's sources: wb_add_app(ICON) builds widgetbox_icon from them at configure time

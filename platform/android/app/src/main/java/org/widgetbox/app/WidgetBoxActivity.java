@@ -154,6 +154,24 @@ public class WidgetBoxActivity extends SDLActivity {
         return new String[] { getString(R.string.wb_main_library) };
     }
 
+    // SDL requests an orientation from the window's size and its hint at run time, which would
+    // override the manifest's screenOrientation. The string resource wb_orientations (written by
+    // wb_add_app's generated project from ORIENTATIONS) replaces the hint when it is non-empty. It
+    // is looked up by name: the legacy platform/android project has no such resource, and keeps
+    // SDL's own behaviour.
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        int id = getResources().getIdentifier("wb_orientations", "string", getPackageName());
+        if (id != 0) {
+            String orientations = getString(id);
+            if (!orientations.isEmpty()) {
+                super.setOrientationBis(w, h, resizable, orientations);
+                return;
+            }
+        }
+        super.setOrientationBis(w, h, resizable, hint);
+    }
+
     @Override
     protected String[] getArguments() {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0)

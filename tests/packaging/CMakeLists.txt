@@ -14,7 +14,6 @@ add_test(NAME widgetbox_icon_nested_build
     -DGENERATOR=${CMAKE_GENERATOR}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_nested_tool.cmake)
 set_tests_properties(widgetbox_icon_nested_build PROPERTIES LABELS packaging RUN_SERIAL TRUE TIMEOUT 600)
-wb_no_real_dbus_directory()
 
 # The iOS ExportOptions.plist (R-ios-signing), in script mode.
 add_test(NAME widgetbox_ios_export_options
@@ -34,3 +33,19 @@ if(CMAKE_HOST_UNIX AND WB_UNZIP)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/check_ios_archive.cmake)
   set_tests_properties(widgetbox_ios_archive_script PROPERTIES LABELS packaging)
 endif()
+
+# wb_add_app's generated Android Gradle projects: a fixture consumer (two apps, paths with spaces)
+# configured against this source tree, plus consumer_one's icons. Nothing is downloaded (the
+# fixture supplies an empty SDL3 target).
+add_test(NAME widgetbox_android_project
+  COMMAND ${CMAKE_COMMAND} -DWIDGETBOX_SOURCE=${PROJECT_SOURCE_DIR}
+    -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/consumer
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/android_project
+    -DGENERATOR=${CMAKE_GENERATOR}
+    -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_android_project.cmake)
+set_tests_properties(widgetbox_android_project PROPERTIES LABELS packaging RUN_SERIAL TRUE
+  TIMEOUT 600)
+
+# At the end: every test above runs without the real session or accessibility bus.
+wb_no_real_dbus_directory()

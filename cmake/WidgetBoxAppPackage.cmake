@@ -5,18 +5,22 @@
 # Installed next to WidgetBoxApp.cmake.
 
 # Portable permission names (R-permissions): name -> Android permissions, and the iOS usage key
-# for the ones that need a reason.
-set(_WB_PERMISSION_NAMES internet camera microphone location bluetooth vibrate)
-set(_WB_PERMISSION_ANDROID_internet INTERNET)
-set(_WB_PERMISSION_ANDROID_camera CAMERA)
-set(_WB_PERMISSION_ANDROID_microphone RECORD_AUDIO)
-set(_WB_PERMISSION_ANDROID_location ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION)
-set(_WB_PERMISSION_ANDROID_bluetooth BLUETOOTH_CONNECT BLUETOOTH_SCAN)
-set(_WB_PERMISSION_ANDROID_vibrate VIBRATE)
-set(_WB_PERMISSION_IOS_camera NSCameraUsageDescription)
-set(_WB_PERMISSION_IOS_microphone NSMicrophoneUsageDescription)
-set(_WB_PERMISSION_IOS_location NSLocationWhenInUseUsageDescription)
-set(_WB_PERMISSION_IOS_bluetooth NSBluetoothAlwaysUsageDescription)
+# for the ones that need a reason. A macro, called by each function that reads them: a variable set
+# here would be visible only in the directory that included this module, and wb_add_app may be
+# called from a consumer directory above it (WidgetBox added with add_subdirectory).
+macro(_wb_permission_tables)
+  set(_WB_PERMISSION_NAMES internet camera microphone location bluetooth vibrate)
+  set(_WB_PERMISSION_ANDROID_internet INTERNET)
+  set(_WB_PERMISSION_ANDROID_camera CAMERA)
+  set(_WB_PERMISSION_ANDROID_microphone RECORD_AUDIO)
+  set(_WB_PERMISSION_ANDROID_location ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION)
+  set(_WB_PERMISSION_ANDROID_bluetooth BLUETOOTH_CONNECT BLUETOOTH_SCAN)
+  set(_WB_PERMISSION_ANDROID_vibrate VIBRATE)
+  set(_WB_PERMISSION_IOS_camera NSCameraUsageDescription)
+  set(_WB_PERMISSION_IOS_microphone NSMicrophoneUsageDescription)
+  set(_WB_PERMISSION_IOS_location NSLocationWhenInUseUsageDescription)
+  set(_WB_PERMISSION_IOS_bluetooth NSBluetoothAlwaysUsageDescription)
+endmacro()
 
 # XML text: & < > " ' -> entities (the plist, XML attributes).
 function(_wb_xml_escape out text)
@@ -67,6 +71,7 @@ endfunction()
 # caller's scope (cmake_parse_arguments' names). Image paths must already be resolved (absolute
 # or relative to the current directory); none of the arguments is required.
 function(_wb_app_check_package_args target)
+  _wb_permission_tables()
   set(_wb_p "wb_add_app(${target}):")
   if(DEFINED _wb_ICON)
     _wb_app_is_icon_image(_wb_ok "${_wb_ICON}")
@@ -161,6 +166,7 @@ endfunction()
 # The <uses-permission .../> lines (newline-separated, sorted, unique; empty for none) for
 # <permissions>, a list of validated "name" or "name:reason" items.
 function(_wb_app_android_permissions out permissions)
+  _wb_permission_tables()
   set(_wb_names "")
   foreach(_wb_perm IN LISTS permissions)
     _wb_app_split_permission(_wb_name _wb_reason "${_wb_perm}")
@@ -223,6 +229,7 @@ endfunction()
 # sorted by key, reasons escaped; empty for none) and <prefix>_FULLSCREEN (<true/> unless every
 # orientation is allowed: iPad multitasking demands all four).
 function(_wb_app_plist_fragments prefix orientations permissions)
+  _wb_permission_tables()
   _wb_app_orientation_flags(_wb_portrait _wb_landscape "${orientations}")
   set(_wb_iphone "")
   set(_wb_ipad "")
