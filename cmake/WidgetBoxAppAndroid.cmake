@@ -9,9 +9,14 @@
 #                                cross-compiling).
 #   WIDGETBOX_ANDROID_SDK        the Android SDK: local.properties' sdk.dir (default
 #                                $ENV{ANDROID_SDK_ROOT}, else $ENV{ANDROID_HOME}, else
-#                                $ENV{HOME}/Android/Sdk).
+#                                $ENV{HOME}/Android/Sdk, or on Windows
+#                                $ENV{LOCALAPPDATA}/Android/Sdk).
 #   WIDGETBOX_ANDROID_ABIS       the ABIs built (default arm64-v8a;x86_64).
 #   WIDGETBOX_ANDROID_CMAKE_ARGS extra arguments of the native (NDK) configure.
+#
+# When WidgetBox came from FetchContent in its default layout (<FETCHCONTENT_BASE_DIR>/<name>-src),
+# the native configure gets -DFETCHCONTENT_SOURCE_DIR_<NAME>=<that directory>, so Gradle never
+# fetches WidgetBox again (_wb_android_fetchcontent_arg).
 #
 # For an app <t>, _wb_app_android_project writes ${CMAKE_BINARY_DIR}/wb-android/<t>/ from
 # platform/android/template (settings.gradle, build.gradle, gradle.properties, local.properties,
@@ -37,6 +42,8 @@ if(DEFINED ENV{ANDROID_SDK_ROOT} AND NOT "$ENV{ANDROID_SDK_ROOT}" STREQUAL "")
   set(_wb_android_sdk "$ENV{ANDROID_SDK_ROOT}")
 elseif(DEFINED ENV{ANDROID_HOME} AND NOT "$ENV{ANDROID_HOME}" STREQUAL "")
   set(_wb_android_sdk "$ENV{ANDROID_HOME}")
+elseif(CMAKE_HOST_WIN32)
+  set(_wb_android_sdk "$ENV{LOCALAPPDATA}/Android/Sdk")  # Android Studio's default there
 else()
   set(_wb_android_sdk "$ENV{HOME}/Android/Sdk")
 endif()
@@ -103,6 +110,30 @@ function(_wb_groovy_list out kind)
   set(${out} "${_wb_text}" PARENT_SCOPE)
 endfunction()
 
+# <out> is the native configure's argument that points FetchContent at this WidgetBox source tree,
+# -DFETCHCONTENT_SOURCE_DIR_<NAME>=<root>, when <root> is in FetchContent's default layout,
+# <base-dir>/<name>-src (<base-dir> is FETCHCONTENT_BASE_DIR, <name> the lower-cased name the
+# consumer declared, <NAME> upper-cased); otherwise empty. Gradle's native configure runs the
+# consumer's top-level CMakeLists.txt, so without it a FetchContent_Declare(WidgetBox GIT_...)
+# would clone WidgetBox again, per ABI and variant, needing the network inside Gradle and maybe
+# getting another revision than the one that generated the project.
+function(_wb_android_fetchcontent_arg out root base_dir)
+  set(_wb_arg "")
+  if(NOT "${base_dir}" STREQUAL "" AND IS_ABSOLUTE "${base_dir}")
+    cmake_path(NORMAL_PATH root OUTPUT_VARIABLE _wb_root)
+    cmake_path(NORMAL_PATH base_dir OUTPUT_VARIABLE _wb_base)
+    string(REGEX REPLACE "/$" "" _wb_root "${_wb_root}")
+    string(REGEX REPLACE "/$" "" _wb_base "${_wb_base}")
+    cmake_path(GET _wb_root PARENT_PATH _wb_parent)
+    cmake_path(GET _wb_root FILENAME _wb_name)
+    if(_wb_parent STREQUAL _wb_base AND _wb_name MATCHES "^(.+)-src$")
+      string(TOUPPER "${CMAKE_MATCH_1}" _wb_upper)
+      set(_wb_arg "-DFETCHCONTENT_SOURCE_DIR_${_wb_upper}=${_wb_root}")
+    endif()
+  endif()
+  set(${out} "${_wb_arg}" PARENT_SCOPE)
+endfunction()
+
 # Writes <file> from <template> (@ONLY), only when the content changed. LF line endings on every
 # host (Gradle, aapt2 and java.util.Properties accept them), so the files are the same everywhere.
 function(_wb_android_write file template)
@@ -141,9 +172,12 @@ function(_wb_app_android_project target)
   endif()
   _wb_groovy_string(WB_G_VERSION_NAME "${_wb_VERSION}")
   _wb_groovy_list(WB_G_ABIS string ${WIDGETBOX_ANDROID_ABIS})
+  # A FetchContent consumer's native configure reuses this source tree (see the function above);
+  # WIDGETBOX_ANDROID_CMAKE_ARGS come last, so they can override it.
+  _wb_android_fetchcontent_arg(_wb_fetch_self "${_wb_root}" "${FETCHCONTENT_BASE_DIR}")
   set(_wb_native_args -DANDROID_STL=c++_static -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
     -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON "-DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=${_wb_sdl_dest}/SDL3"
-    ${WIDGETBOX_ANDROID_CMAKE_ARGS})
+    ${_wb_fetch_self} ${WIDGETBOX_ANDROID_CMAKE_ARGS})
   _wb_groovy_list(WB_G_CMAKE_ARGS path ${_wb_native_args})
   _wb_groovy_path(WB_G_CMAKE_LISTS "${CMAKE_SOURCE_DIR}/CMakeLists.txt")
   _wb_groovy_string(WB_G_CMAKE_VERSION "${CMAKE_VERSION}")

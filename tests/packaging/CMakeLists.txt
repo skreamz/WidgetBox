@@ -34,6 +34,12 @@ if(CMAKE_HOST_UNIX AND WB_UNZIP)
   set_tests_properties(widgetbox_ios_archive_script PROPERTIES LABELS packaging)
 endif()
 
+# The FetchContent argument of the generated Android projects' native configure, in script mode.
+add_test(NAME widgetbox_android_fetchcontent_arg
+  COMMAND ${CMAKE_COMMAND} -DMODULE=${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppAndroid.cmake
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_android_fetchcontent.cmake)
+set_tests_properties(widgetbox_android_fetchcontent_arg PROPERTIES LABELS packaging)
+
 # wb_add_app's generated Android Gradle projects: a fixture consumer (two apps, paths with spaces)
 # configured against this source tree, plus consumer_one's icons. Nothing is downloaded (the
 # fixture supplies an empty SDL3 target).
