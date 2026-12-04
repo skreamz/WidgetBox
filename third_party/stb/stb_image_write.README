@@ -1,0 +1,9 @@
+stb_image_write.h, vendored for the host-only widgetbox_icon tool (never compiled into a WidgetBox library).
+
+URL     https://raw.githubusercontent.com/nothings/stb/013ac3beddff3dbffafd5177e7972067cd2b5083/stb_image_write.h
+Commit  nothings/stb@013ac3beddff3dbffafd5177e7972067cd2b5083 (the same commit as stb_image.h, v2.30)
+SHA256  cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05
+Licence public domain, or MIT, at the user's choice (the file's tail). It is compiled only into the
+        host-only widgetbox_icon tool, which is not installed, so no notice is installed.
+
+The pin is checked at configure time by the top-level CMakeLists.txt.
