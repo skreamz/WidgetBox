@@ -260,6 +260,7 @@ int sourceSize(const Source& s) {
 }
 
 Image render(const Source& s, int size, double scale) {
+    if (size <= 0) return Image{};
     Image canvas = transparent(size);
     const int box = scaledSize(size, scale);
     if (const auto* p = dynamic_cast<const PngSource*>(&s)) {
@@ -335,13 +336,16 @@ bool parseColor(const std::string& hex, std::uint8_t& r, std::uint8_t& g, std::u
 std::vector<std::uint8_t> encodePng(const Image& im) {
     std::vector<std::uint8_t> out;
     if (im.width <= 0 || im.height <= 0) return out;
-    stbi_write_png_to_func(pngSink, &out, im.width, im.height, 4, im.rgba.data(), im.width * 4);
+    if (!stbi_write_png_to_func(pngSink, &out, im.width, im.height, 4, im.rgba.data(), im.width * 4)) out.clear();
     return out;
 }
 
 std::vector<std::uint8_t> encodeIco(const std::vector<Image>& sizes) {
     std::vector<std::vector<std::uint8_t>> pngs;
-    for (const Image& im : sizes) pngs.push_back(encodePng(im));
+    for (const Image& im : sizes) {
+        pngs.push_back(encodePng(im));
+        if (pngs.back().empty()) return {};
+    }
     std::vector<std::uint8_t> out;
     put16(out, 0);  // reserved
     put16(out, 1);  // type: icon
