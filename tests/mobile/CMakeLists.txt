@@ -41,6 +41,7 @@ if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME widgetbox_ios_plist_template
     COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${PROJECT_SOURCE_DIR}/platform/ios/Info.plist.in
       -DOUT=${CMAKE_CURRENT_BINARY_DIR}/Info.plist
+      -DPACKAGE_MODULE=${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppPackage.cmake
       -P ${CMAKE_CURRENT_SOURCE_DIR}/check_plist.cmake)
 
   # wb_add_app's BUNDLE_ID derivation and validation and its short version, in script mode.

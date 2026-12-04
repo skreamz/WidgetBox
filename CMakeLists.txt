@@ -262,6 +262,7 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
   add_subdirectory(tests)
   add_subdirectory(tests/icon)
+  add_subdirectory(tests/packaging)
 endif()
 
 # After enable_testing(), so its ctests register.

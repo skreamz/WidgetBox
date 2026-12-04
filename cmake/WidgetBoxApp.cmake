@@ -9,6 +9,12 @@
 #   - iOS: a MACOSX_BUNDLE app with the Info.plist from Info.plist.in, for iPhone and iPad
 #     (TARGETED_DEVICE_FAMILY 1,2), iOS 15.0 and later. With WIDGETBOX_IOS_TEAM set it is signed
 #     by that development team; otherwise it is not signed (simulator builds).
+# Packaging keywords (validated here on every platform; see the module WidgetBoxAppPackage.cmake):
+#   ICON <png|svg> [ICON_BACKGROUND <#RRGGBB|image>]   BUILD_NUMBER <1..2100000000>
+#   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
+#   ANDROID_SOFT_INPUT <resize|pan>   ANDROID_KEYSTORE <path> ANDROID_KEY_ALIAS <alias>
+#   IOS_TEAM <id> [IOS_PROFILE <name>]
+# Image paths are relative to the calling directory.
 # It links widgetbox::sdl3 and adds no compile flags of its own.
 #
 # BUNDLE_ID must be valid both as an iOS bundle id and as an Android package: two or more
@@ -24,6 +30,8 @@
 #
 # Included by WidgetBox's own build and by the installed WidgetBoxConfig.cmake (with the sdl3
 # component), so consumers get it from find_package(WidgetBox).
+
+include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppPackage.cmake")
 
 # The Info.plist template: in-tree next to cmake/, installed next to this module.
 function(_wb_app_plist_template out)
@@ -123,8 +131,8 @@ endfunction()
 
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
-  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS"
-    "SOURCES")
+  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
+    "SOURCES;ORIENTATIONS;PERMISSIONS")
   if(_wb_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "wb_add_app(${target}): unexpected arguments: ${_wb_UNPARSED_ARGUMENTS}")
   endif()
@@ -146,6 +154,14 @@ function(wb_add_app target)
     get_filename_component(_wb_ASSETS "${_wb_ASSETS}" ABSOLUTE)
     _wb_app_check_assets("${target}" "${_wb_ASSETS}")
   endif()
+  # Image paths are relative to the calling directory, like ASSETS. A '#RRGGBB' background stays.
+  if(DEFINED _wb_ICON)
+    get_filename_component(_wb_ICON "${_wb_ICON}" ABSOLUTE)
+  endif()
+  if(DEFINED _wb_ICON_BACKGROUND AND NOT _wb_ICON_BACKGROUND MATCHES "^#")
+    get_filename_component(_wb_ICON_BACKGROUND "${_wb_ICON_BACKGROUND}" ABSOLUTE)
+  endif()
+  _wb_app_check_package_args("${target}")
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
   _wb_app_plist_template(_wb_plist)
 
@@ -176,12 +192,26 @@ function(wb_add_app target)
         MACOSX_PACKAGE_LOCATION "${_wb_location}")
       target_sources(${target} PRIVATE "${_wb_ASSETS}/${_wb_rel}")
     endforeach()
+    # The orientation, usage and full-screen placeholders are filled here (@ONLY leaves the
+    # ${MACOSX_BUNDLE_*} ones for CMake's own pass over the bundle's plist).
+    _wb_app_plist_fragments(_wb_pl "${_wb_ORIENTATIONS}" "${_wb_PERMISSIONS}")
+    set(WB_PLIST_ORIENTATIONS_IPHONE "${_wb_pl_IPHONE}")
+    set(WB_PLIST_ORIENTATIONS_IPAD "${_wb_pl_IPAD}")
+    set(WB_PLIST_USAGE "${_wb_pl_USAGE}")
+    set(WB_PLIST_FULLSCREEN "${_wb_pl_FULLSCREEN}")
+    set(_wb_target_plist "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}/Info.plist.in")
+    configure_file("${_wb_plist}" "${_wb_target_plist}" @ONLY)
+    # CFBundleVersion is the build number when given, else the short version (as before).
+    set(_wb_bundle_version "${_wb_short_version}")
+    if(DEFINED _wb_BUILD_NUMBER)
+      set(_wb_bundle_version "${_wb_BUILD_NUMBER}")
+    endif()
     set_target_properties(${target} PROPERTIES
-      MACOSX_BUNDLE_INFO_PLIST "${_wb_plist}"
+      MACOSX_BUNDLE_INFO_PLIST "${_wb_target_plist}"
       MACOSX_BUNDLE_GUI_IDENTIFIER "${_wb_BUNDLE_ID}"
       MACOSX_BUNDLE_BUNDLE_NAME "${_wb_DISPLAY_NAME}"
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${_wb_short_version}"
-      MACOSX_BUNDLE_BUNDLE_VERSION "${_wb_short_version}"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${_wb_bundle_version}"
       XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${_wb_BUNDLE_ID}"
       XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
       XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET 15.0)

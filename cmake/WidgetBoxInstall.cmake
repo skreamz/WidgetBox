@@ -204,10 +204,11 @@ install(FILES "${PROJECT_BINARY_DIR}/WidgetBoxConfig.cmake"
   "${PROJECT_BINARY_DIR}/WidgetBoxConfigVersion.cmake"
   DESTINATION "${_wb_cmake_dir}")
 
-# wb_add_app and its iOS Info.plist template, next to each other (see WidgetBoxApp.cmake); the
-# config includes the module when sdl3 is installed.
+# wb_add_app, its packaging helpers and its iOS Info.plist template, next to each other (see
+# WidgetBoxApp.cmake); the config includes the module when sdl3 is installed.
 if("sdl3" IN_LIST WB_INSTALLED_COMPONENTS)
   install(FILES "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxApp.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppPackage.cmake"
     "${PROJECT_SOURCE_DIR}/platform/ios/Info.plist.in"
     DESTINATION "${_wb_cmake_dir}")
 endif()
