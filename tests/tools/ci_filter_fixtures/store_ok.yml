@@ -1,0 +1,14 @@
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        default: all
+  workflow_call:
+    inputs:
+      jobs:
+        default: all
+
+jobs:
+  ios-store:
+    if: contains(format(',{0},', inputs.jobs), ',ios-store,')
+    runs-on: x

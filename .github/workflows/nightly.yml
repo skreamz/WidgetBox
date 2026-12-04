@@ -1,0 +1,57 @@
+# Nightly (R-nightly): the phone jobs with their extended device steps, and the store jobs
+# (android-store, ios-store), through ci.yml's workflow_call. A scheduled run does nothing when main
+# has not changed since the last completed nightly run, whatever its conclusion (the gate job), so
+# a failed nightly is not rerun every night on the same SHA; a manual dispatch always runs, and is
+# how to retry after a failure. Pushes never run the store jobs or the extended steps, so a push to main costs no more.
+#   gh workflow run nightly --ref main
+name: nightly
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  # changed=true when github.sha differs from the head SHA of the last completed nightly run on
+  # main, whatever its conclusion (none yet counts as a difference), or on a dispatch. This run is
+  # still in progress, so it is never the one found; a run whose ci job was skipped (no change)
+  # is completed too, with the same SHA, so the next night stays unchanged. Needs actions: read
+  # for gh run list.
+  gate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - name: Compare with the last completed nightly run
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          last=$(gh run list --workflow nightly.yml --branch main --status completed --limit 1 --json headSha -q '.[0].headSha')
+          echo "last completed nightly: ${last:-none}; this run: $SHA ($EVENT)"
+          if [ "$EVENT" = workflow_dispatch ] || [ "$last" != "$SHA" ]; then
+            changed=true
+          else
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+  # A called workflow's permissions cannot exceed the caller's: ci.yml needs contents: read.
+  ci:
+    needs: gate
+    if: needs.gate.outputs.changed == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      jobs: android,ios,android-store,ios-store
+      extended: true

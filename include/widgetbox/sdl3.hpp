@@ -60,6 +60,14 @@ std::optional<std::string> readFile(const std::string& path, std::size_t maxByte
 // failure (SDL_GetError has the reason).
 bool writeFile(const std::string& path, std::span<const std::byte> data);
 
+// The window icon for every window wb::sdl3::Platform creates from now on: a PNG in static storage
+// (wb_add_app(ICON) registers one before main). nullptr or size 0 clears it. Any thread before the
+// App exists; the host thread after. Platform decodes the PNG once, on the first window it
+// creates (SDL_LoadPNG_IO), and calls SDL_SetWindowIcon on each window; a PNG that fails to
+// decode logs once (SDL_LogWarn) and windows get no icon. wb_add_app never registers one on
+// Android or iOS (their icons come from the package).
+void setAppIcon(const unsigned char* png, std::size_t size);
+
 namespace detail {
 class GpuCore;
 class ContextLink;

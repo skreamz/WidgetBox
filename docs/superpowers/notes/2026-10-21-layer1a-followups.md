@@ -865,7 +865,7 @@ Open (4c):
 - The keyboard lift is not animated (instant). → follow-up
 - The text-scale opt-out is per `Context`, not per subtree: a game cannot keep its HUD fixed while its menus follow. → follow-up
 - Keyboard avoidance limits: a text field in an `openAt` or `openNear` popup is not moved by the lift; touch-selection handles and the edit bar can hang behind the keyboard (8-unit margin); a fixed-height `TextEdit` is the scroll candidate even when only an outer `ScrollArea` could clear it; the last field of a form can end short of the margin by the clamp to the keyboard height. → follow-up
-- Android: `windowSoftInputMode` is per app through the Gradle `wbApps` map; `wb_add_app` should expose it. → 4g
+- Android: `windowSoftInputMode` is per app through the Gradle `wbApps` map; `wb_add_app` should expose it. → 4g → done in 4g (`wb_add_app ANDROID_SOFT_INPUT <resize|pan>`)
 - Android API 35 and later (edge to edge) and API 26 to 29 are not run on a device. On API 26 to 34 `adjustResize` shrinks the window and the keyboard rectangle lies at its bottom edge. On API 26 to 29 a top split-screen window may report a keyboard that is not there (harmless for avoidance). One `native::Platform` (so one `wb::App`) per process on Android. → open
 - iOS: an iPad floating, undocked or split keyboard reports none. The iOS keyboard behaviour is a manual per-release check (`mobile.md` section 10, item 3). → open
 - A keyboard change or a theme switch allocates in Row, Column and ScrollArea layouts (`resolveBox` returns a vector; `TextField` recomputes caret stops on a font change); steady-state frames allocate nothing. Pre-existing. → follow-up
@@ -902,7 +902,7 @@ Open (4d):
 - The desktop system pickers (the OS's own dialogs) are not used: the WidgetBox dialog opens on Windows, macOS and Linux. → note
 - The iOS picker is a manual per-release check (`mobile.md` section 10, item 10); CI presents it and cancels it through a test hook only. → open
 - The smoke app needs a manual-picker mode (a button per `FileDialogMode`), so the per-release iOS picker check needs no code change; today item 10 asks the tester to add a snippet to an app. → follow-up
-- The nightly schedule for the extended steps is deferred. → 4g
+- The nightly schedule for the extended steps is deferred. → 4g → done in 4g (`.github/workflows/nightly.yml`: a nightly run of the phone jobs with the extended steps, and the store jobs, when `main` changed)
 - The GPU's idle eviction does not run while the window is at rest (no frames), so `LowMemory` is the only trim then. → note
 - An Android app that minifies with R8 must keep WidgetBox's Java (`-keep class org.widgetbox.app.** { *; }`: `WidgetBoxActivity.setNextDocumentTitle` and `WidgetBoxNative`'s JNI entry points) and SDL's (SDL's own `proguard-rules.pro`) until the project ships consumer rules; without them Save has no suggested name, or the native module fails to bind. → follow-up
 - Embedded hosts get the WidgetBox dialog on phones: the system picker needs a Context to post to (`ContextLink`, internal, wired by `wb::App` only). A public `sdl3::FileSystem::bindContext(Context&)` would let them use it. → follow-up
@@ -998,3 +998,36 @@ Open (4f):
 - Smaller: the `SnapshotOptions` comment names Windows before it existed; `windows()` order is `WindowId` order and undocumented in the header; the `Rig` default could be a named `androidOptions()`; `check_include_file_cxx` on imported targets fails safe on CMake versions that ignore it; test names containing `;` would break the test-environment include file (already rejected repo-wide); a ninja_log noise line in the libcxx build dir; on a real Windows runner with `SPI_GETSCREENREADER` set, the sdl3 App tree check skips. → follow-up
 - No collection info on Linux or macOS (Ruling I5-doc): AT-SPI and NSAccessibility are not given a list's size, row and column counts, a row's or cell's position, or a tree item's level, so Orca and VoiceOver do not say "row 3 of 40" or "level 2". Windows has the counts and positions (UIA Grid and GridItem) but no level; Android has all. → follow-up (AT-SPI `Table`/`TableCell` and `GetAttributes` level, NSAccessibility rows, columns and disclosure level)
 - Android and iOS are untouched by 4f. → note
+
+## From Layer 4g
+
+Done (packaging; guides `docs/guides/packaging.md` (new), `mobile.md` sections 2 and 15, `README.md`; plan `docs/superpowers/plans/2026-12-04-layer4g-packaging.md`):
+- `widgetbox_icon` (`tools/icon`): the Android adaptive, iOS and desktop icon sets from one PNG or SVG; `wb::sdl3::setAppIcon` and the Windows icon resource.
+- `wb_add_app` keywords `ICON`, `ICON_BACKGROUND`, `BUILD_NUMBER`, `ORIENTATIONS`, `PERMISSIONS`, `ANDROID_SOFT_INPUT`, `ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS`, `IOS_TEAM` and `IOS_PROFILE`.
+- iOS: the app icon catalog, signing settings, and `<app>_xcarchive` and `<app>_ipa` (`tools/ios`).
+- Android: a generated Gradle project per app and `<app>_apk_debug`, `<app>_apk` and `<app>_aab`; signing through the environment or a properties file (`tools/android`, `platform/android/template`).
+- The repository's apps and the `android` CI job use the generated projects.
+- CI: the `android-store` and `ios-store` jobs, and `nightly.yml`.
+
+Rulings in force (4g):
+- The generated Android project exists for a source build on a native host only; a `find_package` consumer has none (an Android build needs WidgetBox's sources).
+- Without signing settings the store targets still build: Android release is debug-signed, iOS is unsigned.
+- The nightly gate compares with the last completed nightly run, not the last successful one, so a failed nightly is not rerun on the same commit; dispatch it by hand to retry.
+- The store artifacts CI uploads are signed with a 2-day throwaway key (Android) or unsigned (iOS), for inspection only.
+- The Android string escape uses `\'` and `\"` (what aapt2 reads), not entities.
+
+Open (4g), limits and follow-ups:
+- No macOS `.app` bundle or `.icns` for desktop apps, and no Linux `.desktop` file. → follow-up
+- The signed iOS path (team, profile, export) is not verified on CI, and no CI step reads the Apple secrets yet (`WB_IOS_TEAM`, `WB_IOS_PROFILE`, `WB_IOS_CERT_P12_BASE64`, `WB_IOS_CERT_PASSWORD`). → open (first Apple account)
+- A permission reason cannot contain `;`, `[` or `]`. Permissions are not requested at run time by WidgetBox. → note
+- The nested icon tool is not rebuilt when its sources change (delete `<build>/_wb_icon_host`); key it on a hash or version. → follow-up
+- Raw Android permission names are not validated: one with a quote or `<` can break the manifest. Check `[A-Za-z0-9_.]+`. → follow-up
+- The Android string escape does not handle `%` (aapt2 rejects non-positional substitutions in a name such as `100%`) or runs of whitespace. → follow-up
+- Keystore and alias checks use truthiness (a value that CMake reads as false is ignored): test for a defined, non-empty value. There is no test of `wb_add_app`'s own argument parsing, and one fixture check of an empty `ORIENTATIONS` is brittle. → follow-up
+- The corrupt-icon test passes without a decode attempt. `enable_language(RC)` runs on every Windows configure, with or without `ICON`. The generated `app_icon.rc` could use `file(CONFIGURE)`. → follow-up
+- iOS: `IOS_PROFILE` is dropped silently when the generator has no Release configuration; `ICON` with a non-Xcode iOS generator is not rejected (it fails later); `WIDGETBOX_IOS_TEAM=OFF` counts as a team; no committed fixture tests the iOS configure logic. → follow-up
+- Android: no fixture or CI job builds a real FetchContent consumer. The generated project's native configure gets `-DFETCHCONTENT_SOURCE_DIR_<NAME>` automatically for FetchContent's default layout (a script-mode test covers the derivation), but the end-to-end path (a `FetchContent_Declare` consumer built into an APK by Gradle, with no second clone) is untested; add a fixture that declares WidgetBox from a local `file://` or `SOURCE_DIR` and builds its `_apk_debug` in `android-store`. → follow-up
+- Android: `fetch_sdl.cmake` has no lock, so two Gradle builds that fetch SDL for the first time at once (Makefiles or Visual Studio, which do not serialise the targets) race on `wb-android/_sdl`; every native argument is escaped as a path (a backslash becomes `/`), user arguments included; `WIDGETBOX_ANDROID_CMAKE_ARGS` keeps the first configure's `WIDGETBOX_BUILD_MOBILE_SMOKE`; a missing signing properties file also fails a debug build; the generated project has no test with an `ASSETS` directory that has a space; the manifest template repeats the legacy project's manifest. → follow-up
+- The Android smoke runs `resolve-activity` with a bare package (add the MAIN action and LAUNCHER category to be deterministic) and calls `adb` twice for logging; `run.cmake` lists the app set in two places. → follow-up
+- CI: `android` and `android-store` share one Gradle cache key, so parallel runs warn on save (the key does hash `platform/android/template/**`; the remaining point is the key shared by the two jobs); the 2-day throwaway key is shorter than the 7-day artifact retention (it is commented); the workflow lint does not cover `nightly.yml`'s job list; the Gradle cache is not searched for a signing password. → follow-up
+- `windowSoftInputMode` and the nightly schedule are closed above (done in 4g).

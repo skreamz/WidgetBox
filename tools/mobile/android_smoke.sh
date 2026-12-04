@@ -618,6 +618,13 @@ if [[ $MODE == hello ]]; then
     sleep 5
     app_running || die "$PACKAGE is not running 5 s after its first frame"
     say "$PACKAGE still running 5 s after its first frame"
+    # The generated project's launcher icon: the package resolves its launcher activity, and the
+    # resolved activity declares a non-zero icon resource (an id, not 0x0).
+    say "launcher: $(adbx shell cmd package resolve-activity --brief "$PACKAGE" | tr -d '\r' | tail -n 1)"
+    resolved=$(adbx shell cmd package resolve-activity "$PACKAGE" | tr -d '\r')
+    icons=$(grep -cE 'icon=0x[0-9a-f]*[1-9a-f]' <<<"$resolved" || true)
+    say "$PACKAGE declares $icons icon resource line(s)"
+    ((icons > 0)) || { grep -i icon <<<"$resolved" >&2 || true; die "$PACKAGE declares no launcher icon"; }
     if [[ -n ${WB_SMOKE_SCREENSHOT:-} ]]; then
         adbx exec-out screencap -p >"$WB_SMOKE_SCREENSHOT"
         say "screenshot saved to $WB_SMOKE_SCREENSHOT"

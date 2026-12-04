@@ -7,8 +7,30 @@
 #   - Android: a SHARED library lib<target>.so, linked with -Wl,--no-undefined, for an
 #     SDLActivity whose getLibraries() returns {"<target>"}. SDL3 is linked statically into it.
 #   - iOS: a MACOSX_BUNDLE app with the Info.plist from Info.plist.in, for iPhone and iPad
-#     (TARGETED_DEVICE_FAMILY 1,2), iOS 15.0 and later. With WIDGETBOX_IOS_TEAM set it is signed
-#     by that development team; otherwise it is not signed (simulator builds).
+#     (TARGETED_DEVICE_FAMILY 1,2), iOS 15.0 and later. With IOS_TEAM (default
+#     WIDGETBOX_IOS_TEAM) it is signed by that development team, automatically, or with
+#     IOS_PROFILE manually for Release (Apple Distribution); otherwise it is not signed
+#     (simulator builds). With ICON it has an asset catalog app icon. With the Xcode generator
+#     it also gets the targets <target>_xcarchive and <target>_ipa (not built by ALL), which
+#     write <build>/packages/<target>.xcarchive and .ipa (tools/ios/archive.cmake): exported
+#     for the App Store with a team, an unsigned Payload zip without one.
+#   - Desktop host build of WidgetBox's source tree (WIDGETBOX_ANDROID_PACKAGING, default ON when
+#     not cross-compiling): also the app's Android Gradle project in <build>/wb-android/<target>
+#     and the targets <target>_apk_debug, <target>_apk and <target>_aab (not built by ALL), which
+#     write <build>/packages/<target>-debug.apk, .apk and .aab (see WidgetBoxAppAndroid.cmake).
+# Packaging keywords (validated here on every platform; see the module WidgetBoxAppPackage.cmake):
+#   ICON <png|svg> [ICON_BACKGROUND <#RRGGBB|image>]   BUILD_NUMBER <1..2100000000>
+#   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
+#   ANDROID_SOFT_INPUT <resize|pan>   ANDROID_KEYSTORE <path> ANDROID_KEY_ALIAS <alias>
+#   IOS_TEAM <id> [IOS_PROFILE <name>]
+# ICON also gives desktop apps their window icon (a 256 px PNG embedded in the executable and set
+# with SDL_SetWindowIcon, which on macOS is the Dock icon while the app runs) and, on Windows, the
+# executable's icon resource. There is no macOS .app bundle or .icns for desktop apps and no
+# Linux .desktop file. The icons are made by the host tool widgetbox_icon (see
+# WidgetBoxAppIcon.cmake); set WIDGETBOX_ICON_TOOL to use a prebuilt one.
+# Image paths are relative to the calling directory. A PERMISSIONS reason must not contain ';',
+# '[' or ']' (CMake lists cannot carry them).
+# Details, signing, the store targets and the known limits: docs/guides/packaging.md.
 # It links widgetbox::sdl3 and adds no compile flags of its own.
 #
 # BUNDLE_ID must be valid both as an iOS bundle id and as an Android package: two or more
@@ -25,11 +47,30 @@
 # Included by WidgetBox's own build and by the installed WidgetBoxConfig.cmake (with the sdl3
 # component), so consumers get it from find_package(WidgetBox).
 
-# The Info.plist template: in-tree next to cmake/, installed next to this module.
-function(_wb_app_plist_template out)
+include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppPackage.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppIcon.cmake")
+# The generated Android Gradle projects of a host build: from WidgetBox's source tree only (the module
+# and the templates it reads are not installed; see WidgetBoxAppAndroid.cmake).
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppAndroid.cmake"
+    AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../platform/android/template/app/build.gradle.in")
+  include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppAndroid.cmake")
+endif()
+
+# The Windows icon is a resource (app_icon.rc): the RC language must be enabled at file scope, not
+# inside wb_add_app (enable_language cannot run in a function). An include of this module, also
+# from the installed package config, runs here. Not in script mode (cmake -P, as the bundle id and
+# packaging tests include this module), where enable_language is an error even on a WIN32 host.
+if(WIN32 AND NOT CMAKE_SCRIPT_MODE_FILE)
+  enable_language(RC)
+endif()
+
+# A file wb_add_app needs at configure or build time: <in-tree> relative to the repository root,
+# <installed> relative to this module's directory (WidgetBoxInstall.cmake puts it there).
+# <what> names it in the error when neither exists.
+function(_wb_app_support_file out what in_tree installed)
   set(_wb_candidates
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../platform/ios/Info.plist.in"
-    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Info.plist.in")
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../${in_tree}"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/${installed}")
   foreach(_wb_candidate IN LISTS _wb_candidates)
     if(EXISTS "${_wb_candidate}")
       cmake_path(NORMAL_PATH _wb_candidate)
@@ -38,7 +79,66 @@ function(_wb_app_plist_template out)
     endif()
   endforeach()
   list(JOIN _wb_candidates " or " _wb_text)
-  message(FATAL_ERROR "wb_add_app: the iOS Info.plist template is missing (looked for ${_wb_text})")
+  message(FATAL_ERROR "wb_add_app: ${what} is missing (looked for ${_wb_text})")
+endfunction()
+
+# The Info.plist template: in-tree in platform/ios, installed next to this module.
+function(_wb_app_plist_template out)
+  _wb_app_support_file(_wb_file "the iOS Info.plist template" platform/ios/Info.plist.in
+    Info.plist.in)
+  set(${out} "${_wb_file}" PARENT_SCOPE)
+endfunction()
+
+# Archives built from the Xcode project install every target that does not skip installation,
+# and an archive holding anything besides the app is a generic one that cannot be exported. So
+# the project-level SKIP_INSTALL is YES (a CMAKE_XCODE_ATTRIBUTE_* variable is read from the
+# top-level directory when the project is generated) and each app sets its own back to NO. A
+# macro deferred to the end of the top-level directory sets it there, unless the project already
+# chose a value.
+macro(_wb_app_ios_skip_install_default)
+  if(NOT DEFINED CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL)
+    set(CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL YES)
+  endif()
+endmacro()
+
+# The iOS store targets of <target> (R-ios-archive, R-ios-signing), for the Xcode generator:
+# <target>_xcarchive (packages/<target>.xcarchive) and <target>_ipa (packages/<target>.ipa,
+# after the archive), neither built by ALL. Both run tools/ios/archive.cmake; with a team the
+# .ipa is exported with wb-app/<target>/ExportOptions.plist.
+function(_wb_app_ios_archive_targets target team profile bundle_id)
+  _wb_app_support_file(_wb_script "the iOS archive script" tools/ios/archive.cmake
+    ios/archive.cmake)
+  set(_wb_options "")
+  if(NOT team STREQUAL "")
+    _wb_app_support_file(_wb_template "the iOS ExportOptions.plist template"
+      platform/ios/ExportOptions.plist.in ExportOptions.plist.in)
+    set(_wb_options "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}/ExportOptions.plist")
+    _wb_ios_export_options("${_wb_options}" "${_wb_template}" "${team}" "${profile}"
+      "${bundle_id}")
+  endif()
+  set(_wb_args
+    "-DPROJECT=${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.xcodeproj"
+    "-DSCHEME=${target}"
+    "-DARCHIVE=${CMAKE_BINARY_DIR}/packages/${target}.xcarchive"
+    "-DIPA=${CMAKE_BINARY_DIR}/packages/${target}.ipa"
+    "-DWORK=${CMAKE_BINARY_DIR}/wb-ios-archive/${target}"
+    "-DTEAM=${team}" "-DPROFILE=${profile}" "-DBUNDLE_ID=${bundle_id}"
+    "-DEXPORT_OPTIONS=${_wb_options}")
+  add_custom_target(${target}_xcarchive
+    COMMAND "${CMAKE_COMMAND}" -DMODE=archive ${_wb_args} -P "${_wb_script}"
+    COMMENT "Archiving ${target} (packages/${target}.xcarchive)"
+    VERBATIM)
+  add_custom_target(${target}_ipa
+    COMMAND "${CMAKE_COMMAND}" -DMODE=ipa ${_wb_args} -P "${_wb_script}"
+    COMMENT "Packaging ${target} (packages/${target}.ipa)"
+    VERBATIM)
+  add_dependencies(${target}_ipa ${target}_xcarchive)
+
+  get_property(_wb_deferred GLOBAL PROPERTY _WB_APP_IOS_SKIP_INSTALL_DEFERRED)
+  if(NOT _wb_deferred)
+    set_property(GLOBAL PROPERTY _WB_APP_IOS_SKIP_INSTALL_DEFERRED TRUE)
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _wb_app_ios_skip_install_default)
+  endif()
 endfunction()
 
 # <out> is TRUE when <word> is a Java keyword or literal, which Android rejects as a package
@@ -123,8 +223,8 @@ endfunction()
 
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
-  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS"
-    "SOURCES")
+  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
+    "SOURCES;ORIENTATIONS;PERMISSIONS")
   if(_wb_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "wb_add_app(${target}): unexpected arguments: ${_wb_UNPARSED_ARGUMENTS}")
   endif()
@@ -146,13 +246,22 @@ function(wb_add_app target)
     get_filename_component(_wb_ASSETS "${_wb_ASSETS}" ABSOLUTE)
     _wb_app_check_assets("${target}" "${_wb_ASSETS}")
   endif()
+  # Image paths are relative to the calling directory, like ASSETS. A '#RRGGBB' background stays.
+  if(DEFINED _wb_ICON)
+    get_filename_component(_wb_ICON "${_wb_ICON}" ABSOLUTE)
+  endif()
+  if(DEFINED _wb_ICON_BACKGROUND AND NOT _wb_ICON_BACKGROUND MATCHES "^#")
+    get_filename_component(_wb_ICON_BACKGROUND "${_wb_ICON_BACKGROUND}" ABSOLUTE)
+  endif()
+  _wb_app_check_package_args("${target}")
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
   _wb_app_plist_template(_wb_plist)
 
   if(ANDROID)
     add_library(${target} SHARED ${_wb_SOURCES})
-    # Informational: Gradle merges assets before the native build runs, so the app's directory is
-    # declared in platform/android/app/build.gradle's wbApps map (see docs/mobile.md).
+    # Informational: Gradle merges assets before the native build runs, so the directory is read by
+    # the Gradle project: the one the host build generates (WidgetBoxAppAndroid.cmake) or, for the
+    # legacy platform/android project, its wbApps map (see docs/mobile.md).
     if(DEFINED _wb_ASSETS)
       set_target_properties(${target} PROPERTIES WB_APP_ASSETS "${_wb_ASSETS}")
     endif()
@@ -176,22 +285,94 @@ function(wb_add_app target)
         MACOSX_PACKAGE_LOCATION "${_wb_location}")
       target_sources(${target} PRIVATE "${_wb_ASSETS}/${_wb_rel}")
     endforeach()
+    # The orientation, usage and full-screen placeholders are filled here (@ONLY leaves the
+    # ${MACOSX_BUNDLE_*} ones for CMake's own pass over the bundle's plist).
+    _wb_app_plist_fragments(_wb_pl "${_wb_ORIENTATIONS}" "${_wb_PERMISSIONS}")
+    set(WB_PLIST_ORIENTATIONS_IPHONE "${_wb_pl_IPHONE}")
+    set(WB_PLIST_ORIENTATIONS_IPAD "${_wb_pl_IPAD}")
+    set(WB_PLIST_USAGE "${_wb_pl_USAGE}")
+    set(WB_PLIST_FULLSCREEN "${_wb_pl_FULLSCREEN}")
+    set(_wb_target_plist "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}/Info.plist.in")
+    configure_file("${_wb_plist}" "${_wb_target_plist}" @ONLY)
+    # CFBundleVersion is the build number when given, else the short version (as before).
+    set(_wb_bundle_version "${_wb_short_version}")
+    if(DEFINED _wb_BUILD_NUMBER)
+      set(_wb_bundle_version "${_wb_BUILD_NUMBER}")
+    endif()
+    # The plist's second pass would expand ${x} and @x@ and writes the name as XML text.
+    _wb_plist_escape(_wb_plist_name "${_wb_DISPLAY_NAME}")
     set_target_properties(${target} PROPERTIES
-      MACOSX_BUNDLE_INFO_PLIST "${_wb_plist}"
+      MACOSX_BUNDLE_INFO_PLIST "${_wb_target_plist}"
       MACOSX_BUNDLE_GUI_IDENTIFIER "${_wb_BUNDLE_ID}"
-      MACOSX_BUNDLE_BUNDLE_NAME "${_wb_DISPLAY_NAME}"
+      MACOSX_BUNDLE_BUNDLE_NAME "${_wb_plist_name}"
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${_wb_short_version}"
-      MACOSX_BUNDLE_BUNDLE_VERSION "${_wb_short_version}"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${_wb_bundle_version}"
       XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${_wb_BUNDLE_ID}"
       XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
-      XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET 15.0)
-    if(WIDGETBOX_IOS_TEAM)
+      XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET 15.0
+      # An archive (<target>_xcarchive) needs a scheme, and the app installed in
+      # Products/Applications: CMake leaves INSTALL_PATH empty, and the project-level SKIP_INSTALL
+      # is YES (see _wb_app_ios_skip_install_default).
+      XCODE_GENERATE_SCHEME ON
+      XCODE_ATTRIBUTE_INSTALL_PATH "$(LOCAL_APPS_DIR)"
+      XCODE_ATTRIBUTE_SKIP_INSTALL NO)
+    # The app icon: an asset catalog that widgetbox_icon fills at build time (<target>_icons_ios,
+    # which the app depends on, so it is complete before the app's resources phase runs actool).
+    # The Xcode generator must see the .xcassets directory when it generates the project: a
+    # source that is an existing directory named *.xcassets becomes a folder reference of type
+    # folder.assetcatalog, and MACOSX_PACKAGE_LOCATION Resources puts it in the resources phase,
+    # which compiles it with actool into Assets.car (and AppIcon*.png) and merges CFBundleIcons
+    # into the Info.plist. So the directory is created, empty, here. The stamp file lies beside
+    # it, never inside (actool reads everything in the catalog).
+    if(DEFINED _wb_ICON)
+      set(_wb_xcassets "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}/Assets.xcassets")
+      file(MAKE_DIRECTORY "${_wb_xcassets}")
+      _wb_app_icons(${target} ios "${_wb_xcassets}")
+      set_source_files_properties("${_wb_xcassets}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+      target_sources(${target} PRIVATE "${_wb_xcassets}")
       set_target_properties(${target} PROPERTIES
-        XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${WIDGETBOX_IOS_TEAM}")
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon)
+    endif()
+    # Signing (R-ios-signing). The team is IOS_TEAM, else WIDGETBOX_IOS_TEAM. Without one the
+    # app is not signed (simulator builds; the archive passes CODE_SIGNING_ALLOWED=NO). With a
+    # team and no IOS_PROFILE, Xcode signs automatically. With a profile, Release (the archive's
+    # configuration) signs manually with that profile and the Apple Distribution identity, and
+    # the other configurations keep automatic development signing (a distribution profile cannot
+    # sign them).
+    set(_wb_team "${WIDGETBOX_IOS_TEAM}")
+    if(DEFINED _wb_IOS_TEAM AND NOT _wb_IOS_TEAM STREQUAL "")
+      set(_wb_team "${_wb_IOS_TEAM}")
+    endif()
+    set(_wb_profile "")
+    if(DEFINED _wb_IOS_PROFILE)
+      set(_wb_profile "${_wb_IOS_PROFILE}")
+    endif()
+    if(NOT _wb_team STREQUAL "")
+      set_target_properties(${target} PROPERTIES XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${_wb_team}")
+      if(_wb_profile STREQUAL "")
+        set_target_properties(${target} PROPERTIES XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic)
+      else()
+        # One value per configuration, so no plain and [variant=] pair competes for a setting.
+        foreach(_wb_config IN LISTS CMAKE_CONFIGURATION_TYPES)
+          if(_wb_config STREQUAL "Release")
+            set_target_properties(${target} PROPERTIES
+              "XCODE_ATTRIBUTE_CODE_SIGN_STYLE[variant=Release]" Manual
+              "XCODE_ATTRIBUTE_PROVISIONING_PROFILE_SPECIFIER[variant=Release]" "${_wb_profile}"
+              "XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY[variant=Release]" "Apple Distribution")
+          else()
+            set_target_properties(${target} PROPERTIES
+              "XCODE_ATTRIBUTE_CODE_SIGN_STYLE[variant=${_wb_config}]" Automatic)
+          endif()
+        endforeach()
+      endif()
     else()
       set_target_properties(${target} PROPERTIES
         XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-"
         XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED NO)
+    endif()
+    # The store targets need the Xcode project (the iOS builds this repository supports).
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+      _wb_app_ios_archive_targets(${target} "${_wb_team}" "${_wb_profile}" "${_wb_BUNDLE_ID}")
     endif()
   else()
     add_executable(${target} ${_wb_SOURCES})
@@ -201,6 +382,16 @@ function(wb_add_app target)
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_wb_ASSETS}" "$<TARGET_FILE_DIR:${target}>"
         VERBATIM)
     endif()
+    # A host build also generates the app's Android Gradle project and store targets
+    # (WidgetBoxAppAndroid.cmake, source builds only).
+    if(WIDGETBOX_ANDROID_PACKAGING AND COMMAND _wb_app_android_project)
+      _wb_app_android_project(${target})
+    endif()
+  endif()
+
+  # Desktop: the window icon (embedded PNG) and, on Windows, the executable's icon resource.
+  if(DEFINED _wb_ICON AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    _wb_app_desktop_icon(${target})
   endif()
 
   target_link_libraries(${target} PRIVATE widgetbox::sdl3)

@@ -163,10 +163,11 @@ target_include_directories(widgetbox_core SYSTEM PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nanosvg")
 # The vendored files are pinned (.gitattributes keeps them byte-exact):
-#   stb_image.h   nothings/stb@013ac3beddff3dbffafd5177e7972067cd2b5083 (v2.30)
+#   stb_image.h, stb_image_write.h   nothings/stb@013ac3beddff3dbffafd5177e7972067cd2b5083 (v2.30)
 #   nanosvg*.h, LICENSE.txt   memononen/nanosvg@239e102ec2c691f2902e20ace2ed36ee4a35cfe6
 foreach(_wb_pin IN ITEMS
     "stb/stb_image.h=594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3"
+    "stb/stb_image_write.h=cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05"
     "nanosvg/nanosvg.h=e34fd5d084be106cea972d19ce5d27fd96d17ba89f8d06bdceee058420c8b2b0"
     "nanosvg/nanosvgrast.h=79a9c5f4db19debf9f3a648a1589e96d92854f245a5cb4f3d823f263785234d8"
     "nanosvg/LICENSE.txt=e82bc3dd03400aecabe12201219ba14750dbc4b36faab58663a7a6068548d372")
@@ -240,6 +241,15 @@ if(WIDGETBOX_BACKEND_SDL3)
   include(WidgetBoxApp)
 endif()
 
+# Host-only packaging tools (widgetbox_icon). Built for the build machine only: skipped when
+# cross-compiling, unless the tests need them. Without the tests the tool is not built by ALL,
+# only when an app's ICON rule needs it.
+if(WIDGETBOX_BUILD_TESTS)
+  add_subdirectory(tools/icon)
+elseif(NOT CMAKE_CROSSCOMPILING)
+  add_subdirectory(tools/icon EXCLUDE_FROM_ALL)
+endif()
+
 # wb_no_real_dbus_discovered and wb_no_real_dbus_directory: no test reaches the real D-Bus.
 include(WidgetBoxTestEnv)
 
@@ -254,6 +264,8 @@ if(WIDGETBOX_BUILD_TESTS)
       "TSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/tsan.supp")
   endif()
   add_subdirectory(tests)
+  add_subdirectory(tests/icon)
+  add_subdirectory(tests/packaging)
 endif()
 
 # After enable_testing(), so its ctests register.

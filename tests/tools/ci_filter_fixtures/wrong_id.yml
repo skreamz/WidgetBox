@@ -3,8 +3,12 @@ on:
     inputs:
       jobs:
         default: all
+  workflow_call:
+    inputs:
+      jobs:
+        default: all
 
 jobs:
   linux-tsan:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-gcc16,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-gcc16,')
     runs-on: x

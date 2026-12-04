@@ -1,7 +1,7 @@
 # The mobile smoke app: one app for the Android (Task 7) and iOS (Task 8) smoke scripts, which wait
 # for its "WB_SMOKE ..." log lines. On the desktop it runs headless as a ctest. Needs no doctest.
 wb_add_app(widgetbox_mobile_smoke SOURCES smoke_app.cpp ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/assets
-  _WB_INTERNAL_WARNINGS)
+  DISPLAY_NAME "WidgetBox Smoke" _WB_INTERNAL_WARNINGS)
 # The touch-selection probe finds the edit bar in the overlay, as the core tests do.
 target_include_directories(widgetbox_mobile_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src/core")
 # Its highlighted TextEdit uses widgetbox::code when it is built (WB_HAVE_CODE=1); without it the
@@ -32,7 +32,7 @@ endif()
 # the SDL3 renderer is the tested path (the ios job only compiles widgetbox_vulkan).
 if(TARGET widgetbox_vulkan AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   wb_add_app(widgetbox_vulkan_smoke SOURCES vulkan_smoke_app.cpp BUNDLE_ID org.widgetbox.vulkansmoke
-    _WB_INTERNAL_WARNINGS)
+    DISPLAY_NAME "WidgetBox Vulkan Smoke" _WB_INTERNAL_WARNINGS)
   target_link_libraries(widgetbox_vulkan_smoke PRIVATE widgetbox::vulkan)
 endif()
 
@@ -41,6 +41,7 @@ if(WIDGETBOX_BUILD_TESTS)
   add_test(NAME widgetbox_ios_plist_template
     COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${PROJECT_SOURCE_DIR}/platform/ios/Info.plist.in
       -DOUT=${CMAKE_CURRENT_BINARY_DIR}/Info.plist
+      -DPACKAGE_MODULE=${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppPackage.cmake
       -P ${CMAKE_CURRENT_SOURCE_DIR}/check_plist.cmake)
 
   # wb_add_app's BUNDLE_ID derivation and validation and its short version, in script mode.

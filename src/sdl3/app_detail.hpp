@@ -35,6 +35,11 @@ void quitWithChildProcesses(const std::function<void()>& quit);
 // SDL_DestroyProcess runs while SDL creates its global state again.
 void initWithChildProcesses(const std::function<void()>& init);
 
+// Test hooks for setAppIcon (platform.cpp). Applied: the SDL_SetWindowIcon calls attempted since
+// the icon was last set; decoded: whether the registered PNG decoded. Both reset by setAppIcon.
+int appIconAppliedForTesting();
+bool appIconDecodedForTesting();
+
 }  // namespace wb::sdl3::detail
 
 namespace wb::detail {

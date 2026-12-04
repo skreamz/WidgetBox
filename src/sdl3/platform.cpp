@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -19,6 +20,39 @@
 namespace wb::sdl3 {
 
 namespace {
+
+// The registered window icon (setAppIcon). Heap-allocated and never freed: setAppIcon runs from
+// static initializers (wb_add_app's app_icon.cpp), so the state must exist on first use and
+// outlive every static destructor.
+struct AppIconState {
+  std::mutex mutex;
+  const unsigned char* png = nullptr;
+  std::size_t size = 0;
+  SDL_Surface* surface = nullptr;
+  bool tried = false;
+  int applied = 0;
+};
+
+AppIconState& appIcon() {
+  static AppIconState* state = new AppIconState;
+  return *state;
+}
+
+// Decodes the registered PNG on first use and sets it as `window`'s icon.
+void applyAppIcon(SDL_Window* window) {
+  AppIconState& icon = appIcon();
+  std::lock_guard lock(icon.mutex);
+  if (!icon.png || icon.size == 0) return;
+  if (!icon.tried) {
+    icon.tried = true;
+    SDL_IOStream* io = SDL_IOFromConstMem(icon.png, icon.size);
+    icon.surface = io ? SDL_LoadPNG_IO(io, true) : nullptr;
+    if (!icon.surface) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "wb::sdl3: the app icon is not a PNG SDL can decode: %s", SDL_GetError());
+  }
+  if (!icon.surface) return;
+  ++icon.applied;
+  SDL_SetWindowIcon(window, icon.surface);  // best effort: a driver without icons answers false
+}
 
 float primaryContentScale() {
   const float s = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
@@ -51,6 +85,30 @@ Window* findWindow(Context& ctx, WindowId id) {
 }
 
 }  // namespace
+
+void setAppIcon(const unsigned char* png, std::size_t size) {
+  AppIconState& icon = appIcon();
+  std::lock_guard lock(icon.mutex);
+  if (icon.surface) SDL_DestroySurface(icon.surface);
+  icon.surface = nullptr;
+  icon.tried = false;
+  icon.applied = 0;
+  icon.png = size == 0 ? nullptr : png;
+  icon.size = png ? size : 0;
+}
+
+namespace detail {
+int appIconAppliedForTesting() {
+  AppIconState& icon = appIcon();
+  std::lock_guard lock(icon.mutex);
+  return icon.applied;
+}
+bool appIconDecodedForTesting() {
+  AppIconState& icon = appIcon();
+  std::lock_guard lock(icon.mutex);
+  return icon.surface != nullptr;
+}
+}  // namespace detail
 
 Appearance appearanceFromSdl(SDL_SystemTheme theme) {
   switch (theme) {
@@ -197,6 +255,7 @@ SDL_Window* Platform::makeWindow(const WindowDesc& desc, bool shown, float& fact
   SDL_Window* s = SDL_CreateWindowWithProperties(props);
   SDL_DestroyProperties(props);
   if (!s) return nullptr;
+  applyAppIcon(s);
   // The pixel density is only known once the window exists: correct the size if the first guess
   // (density 1) was off, so that coords x factor = the requested logical size.
   factor = factorOf(s);

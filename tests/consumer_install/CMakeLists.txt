@@ -60,7 +60,9 @@ endif()
 
 add_executable(consumer main.cpp)
 target_link_libraries(consumer PRIVATE widgetbox::sdl3)
-wb_add_app(consumer_app SOURCES main.cpp)
+# ICON: the installed wb_add_app builds the host icon tool from the installed sources (a nested
+# build), generates the icon files and embeds the window icon.
+wb_add_app(consumer_app SOURCES main.cpp ICON icon.svg)
 foreach(_target IN ITEMS consumer consumer_app)
   target_compile_definitions(${_target} PRIVATE WB_CONSUMER_TEXT=$<BOOL:${WidgetBox_text_FOUND}>
     WB_CONSUMER_CODE=$<BOOL:${WidgetBox_code_FOUND}>)

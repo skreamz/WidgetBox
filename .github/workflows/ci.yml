@@ -14,7 +14,11 @@ name: ci
 # dispatches; no ci/* branch is ever pushed. Each job's if: spells out its own id (github.job is
 # null in a job-level if:), and tests/tools/check_ci_filter.cmake lints that.
 # Pushes to main, plus every pull request (pushes to PR branches would otherwise run twice), plus
-# the manual trigger above.
+# the manual trigger above, plus workflow_call from .github/workflows/nightly.yml (R-nightly).
+# The twelve push jobs run on a push, a pull request, jobs=all, or when named. The two store jobs
+# (android-store, ios-store: signed and unsigned release packages) run only when named, never on a
+# push or for jobs=all; the nightly names them. A called run's github.event_name is the caller's
+# (schedule or workflow_dispatch), so the push jobs it does not name are skipped.
 on:
   push:
     branches: [main]
@@ -29,12 +33,25 @@ on:
         description: "the android and ios jobs also run the extended device steps"
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      jobs:
+        description: "comma-separated job ids, or all"
+        type: string
+        default: all
+      extended:
+        description: "the android and ios jobs also run the extended device steps"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# One group per workflow, event and ref, so a dispatch or a nightly call (event schedule or
+# workflow_dispatch; github.* is the caller's in a called workflow) never shares a group with a
+# push to main, and so never cancels it or is cancelled by it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch-' || '' }}${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   # Superseded runs are cancelled, except on main, where every commit keeps its result.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -52,7 +69,7 @@ jobs:
   # GCC 16.2 from the official image (Ubuntu 26.04's g++-16 is a pre-release snapshot).
   # The container's apt step is verified on first push.
   linux-gcc16:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-gcc16,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-gcc16,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     container:
@@ -73,7 +90,7 @@ jobs:
 
   # Clang 23 plus the check that the committed shader bytecode matches the GLSL sources.
   linux-clang23:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-clang23,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-clang23,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -101,7 +118,7 @@ jobs:
 
   # The README's minimum GCC, preinstalled on the runner. Verified on first push.
   linux-min-gcc15:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-min-gcc15,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-min-gcc15,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -117,7 +134,7 @@ jobs:
 
   # The README's minimum Clang, preinstalled on the runner. Verified on first push.
   linux-min-clang20:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-min-clang20,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-min-clang20,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -134,7 +151,7 @@ jobs:
   # GPU tests and the embedded example on Mesa's software Vulkan driver, with validation layers,
   # against the system SDL3, FreeType and HarfBuzz. Lavapipe itself is verified on first push.
   linux-lavapipe:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-lavapipe,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-lavapipe,')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -164,7 +181,7 @@ jobs:
   # with SDL3 and the examples, then widgetbox::code with -DWIDGETBOX_TEXT=OFF through the
   # consumer-install check. Verified on first push.
   linux-nocode:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-nocode,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-nocode,')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -179,7 +196,7 @@ jobs:
         run: cmake -DJOB=nocode -DCC=clang-20 -DCXX=clang++-20 -P tools/ci/run.cmake
 
   linux-tsan:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-tsan,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux-tsan,')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -206,7 +223,7 @@ jobs:
   # Visual Studio 2026 (multi-config: the driver builds and tests --config/-C Release).
   # Verified on first push.
   windows-msvc:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',windows-msvc,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',windows-msvc,')
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
     steps:
@@ -219,7 +236,7 @@ jobs:
   # MSYS2 UCRT64 GCC (exercises -mbig-obj). git is for the doctest fetch: the MSYS2 shell does not
   # see the runner's git. Verified on first push.
   windows-mingw:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',windows-mingw,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',windows-mingw,')
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     defaults:
@@ -243,7 +260,7 @@ jobs:
 
   # Apple Clang, plus metal -c over the committed .msl shaders. Verified on first push.
   macos-appleclang:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',macos-appleclang,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',macos-appleclang,')
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -260,7 +277,7 @@ jobs:
   # no other emulator, but the script still refuses any it did not start). Verified on first push: the KVM and sdkmanager steps, JAVA_HOME_17_X64
   # on ubuntu-26.04, and the emulator on the runner.
   android:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',android,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',android,')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -310,11 +327,12 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('platform/android/**/*.gradle', 'platform/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('platform/android/**/*.gradle', 'platform/android/gradle/wrapper/gradle-wrapper.properties', 'platform/android/template/**') }}
       - name: Build and run on the emulator
         env:
-          # ON only on a manual round with extended set; a push has no inputs.
-          WB_CI_EXTENDED: ${{ github.event_name == 'workflow_dispatch' && inputs.extended && 'ON' || 'OFF' }}
+          # ON only on a manual round or a call (the nightly) with extended set; a push or a pull
+          # request has no inputs (null, so OFF).
+          WB_CI_EXTENDED: ${{ inputs.extended && 'ON' || 'OFF' }}
         run: |
           export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
           ADB=$ANDROID_SDK_ROOT/platform-tools/adb
@@ -343,7 +361,7 @@ jobs:
   # iOS: Xcode builds both apps for the simulator (arm64), and tools/mobile/ios_smoke.sh runs them
   # on a simulator device it creates and deletes itself. The whole job is verified on first push.
   ios:
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',ios,')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',ios,')
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -357,6 +375,89 @@ jobs:
           persist-credentials: false
       - name: Build and run on the simulator
         env:
-          # ON only on a manual round with extended set; a push has no inputs.
-          WB_CI_EXTENDED: ${{ github.event_name == 'workflow_dispatch' && inputs.extended && 'ON' || 'OFF' }}
+          # ON only on a manual round or a call (the nightly) with extended set; a push or a pull
+          # request has no inputs (null, so OFF).
+          WB_CI_EXTENDED: ${{ inputs.extended && 'ON' || 'OFF' }}
         run: cmake -DJOB=ios "-DEXTENDED=$WB_CI_EXTENDED" -P tools/ci/run.cmake
+
+  # Android store build (R-nightly; only when named, as the nightly does): no device. The hello
+  # world's signed release .aab and .apk (arm64-v8a and x86_64) through the generated Gradle
+  # project, checked by tools/android/check_package.cmake, then the packaging fixture's debug APK
+  # (an app outside the repository's own project). With no WB_ANDROID_KEYSTORE secret the driver
+  # signs with a throwaway key it generates (2-day validity, random password never printed).
+  # The android job's SDK setup, without the emulator image and KVM. Verified on first run.
+  android-store:
+    if: contains(format(',{0},', inputs.jobs), ',android-store,')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The committed gradle-wrapper.jar runs code: check it before anything executes gradlew.
+      - uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - name: Select JDK 17, the SDK and NDK r30
+        run: |
+          test -n "$JAVA_HOME_17_X64"
+          ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
+          {
+            echo "JAVA_HOME=$JAVA_HOME_17_X64"
+            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+            echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/30.0.16248370"
+          } >> "$GITHUB_ENV"
+      # (yes || true): see the android job.
+      - name: Install the SDK packages and Ninja
+        run: |
+          ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
+          SDKMANAGER=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager
+          test -x "$SDKMANAGER"
+          (yes || true) | "$SDKMANAGER" --install "ndk;30.0.16248370" "platforms;android-36" \
+            "build-tools;36.0.0" "platform-tools"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+      - name: Cache Gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('platform/android/**/*.gradle', 'platform/android/gradle/wrapper/gradle-wrapper.properties', 'platform/android/template/**') }}
+      - name: Build and check the store packages
+        env:
+          WB_GRADLE_ARGS: --no-daemon
+        run: cmake -DJOB=android-store -P tools/ci/run.cmake
+      - name: Upload the packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: android-store-packages
+          path: build-ci-android-store/host/packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # iOS store build (R-nightly; only when named): the hello world's unsigned .xcarchive and .ipa for
+  # devices, checked by tools/ios/check_archive.cmake. No device. The whole job is verified on
+  # first run.
+  ios-store:
+    if: contains(format(',{0},', inputs.jobs), ',ios-store,')
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check the archive and the .ipa
+        run: cmake -DJOB=ios-store -P tools/ci/run.cmake
+      # An .xcarchive is a directory (symlinks inside): ditto zips it as one file.
+      - name: Zip the archive
+        run: |
+          cd build-ci-ios-store/packages
+          ditto -c -k --keepParent widgetbox_hello_world.xcarchive widgetbox_hello_world.xcarchive.zip
+      - name: Upload the packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ios-store-packages
+          path: |
+            build-ci-ios-store/packages/widgetbox_hello_world.ipa
+            build-ci-ios-store/packages/widgetbox_hello_world.xcarchive.zip
+          if-no-files-found: error
+          retention-days: 7

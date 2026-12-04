@@ -21,13 +21,22 @@
 
 Pull requests and pushes run all 12. A manual run (`workflow_dispatch`) takes a `jobs` input, a comma-separated list of job ids with no spaces, or `all`; jobs not named show as skipped.
 
+Two more jobs build the store packages ([packaging](packaging.md), section 7). They run only when a dispatch names them, never on a push, a pull request or `jobs=all`:
+
+| Job | Proves |
+|---|---|
+| `android-store` | The hello world's release `.aab` and `.apk` through its generated Gradle project, signed (a throwaway key unless the keystore secrets are set) and checked with `apksigner`, `jarsigner` and `aapt2`, plus the packaging fixture's debug APK. No device; also runs locally. |
+| `ios-store` | The hello world's unsigned `.xcarchive` and `.ipa` (`<app>_xcarchive`, `<app>_ipa`), checked by `tools/ios/check_archive.cmake`. CI only. |
+
+`.github/workflows/nightly.yml` runs them every night, with the `android` and `ios` jobs' extended device steps, through `ci.yml`'s `workflow_call`, but only when `main` changed since the last completed nightly run; a manual dispatch (`gh workflow run nightly --ref main`) always runs. To run one store job alone: `gh workflow run ci --ref main -f jobs=android-store`.
+
 ## Reproducing a job locally
 
 ```
 cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] -P tools/ci/run.cmake
 ```
 
-`JOB` is one of `default`, `shaders`, `lavapipe`, `tsan`, `nocode`, `msvc`, `macos`, `libcxx`, `android`, `ios`; the build goes to `build-ci-<JOB>` unless `BUILD_DIR` says otherwise. Every command is echoed, and the first failure stops the job. Run jobs one at a time, and never run `android` next to anything else.
+`JOB` is one of `default`, `shaders`, `lavapipe`, `tsan`, `nocode`, `msvc`, `macos`, `libcxx`, `android`, `ios`, `android-store`, `ios-store`; the build goes to `build-ci-<JOB>` unless `BUILD_DIR` says otherwise. Every command is echoed, and the first failure stops the job. Run jobs one at a time, and never run `android` next to anything else.
 
 - Non-GPU `ctest` runs on Linux unset `DISPLAY` and `WAYLAND_DISPLAY`, as on the runners, so a test that secretly needs a display fails locally too.
 - `JOB=libcxx` builds with Clang and libc++ (`-stdlib=libc++`): the local stand-in for the `macos-appleclang` job. It exists only locally.

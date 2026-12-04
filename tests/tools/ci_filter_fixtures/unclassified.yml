@@ -3,6 +3,10 @@ on:
     inputs:
       jobs:
         default: all
+  workflow_call:
+    inputs:
+      jobs:
+        default: all
 
 jobs:
   Odd.Job:

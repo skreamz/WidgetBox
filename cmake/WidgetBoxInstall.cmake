@@ -204,12 +204,36 @@ install(FILES "${PROJECT_BINARY_DIR}/WidgetBoxConfig.cmake"
   "${PROJECT_BINARY_DIR}/WidgetBoxConfigVersion.cmake"
   DESTINATION "${_wb_cmake_dir}")
 
-# wb_add_app and its iOS Info.plist template, next to each other (see WidgetBoxApp.cmake); the
-# config includes the module when sdl3 is installed.
+# wb_add_app, its packaging helpers and its iOS Info.plist and ExportOptions.plist templates, next
+# to each other (see WidgetBoxApp.cmake); the config includes the module when sdl3 is installed.
 if("sdl3" IN_LIST WB_INSTALLED_COMPONENTS)
   install(FILES "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxApp.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppPackage.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppIcon.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppIconSource.cmake"
     "${PROJECT_SOURCE_DIR}/platform/ios/Info.plist.in"
+    "${PROJECT_SOURCE_DIR}/platform/ios/ExportOptions.plist.in"
     DESTINATION "${_wb_cmake_dir}")
+  # Nothing for Android: WidgetBoxAppAndroid.cmake, platform/android/template and
+  # tools/android/gradle.cmake are not installed. The generated Gradle project's native build
+  # compiles WidgetBox from its sources (an Android build is a source build, docs/guides/mobile.md
+  # section 2), so a find_package consumer gets no Android projects or targets.
+  # The iOS store targets' script (<app>_xcarchive, <app>_ipa).
+  install(FILES "${PROJECT_SOURCE_DIR}/tools/ios/archive.cmake" DESTINATION "${_wb_cmake_dir}/ios")
+  # The icon tool's sources: wb_add_app(ICON) builds widgetbox_icon from them at configure time
+  # (a nested build on the build machine; see _wb_app_icon_tool). tools/icon/CMakeLists.txt finds
+  # its vendored headers (stb_image, stb_image_write and the two nanosvg headers) in third_party/
+  # next to it.
+  install(DIRECTORY "${PROJECT_SOURCE_DIR}/tools/icon/"
+    DESTINATION "${_wb_cmake_dir}/icon"
+    FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp")
+  install(FILES "${PROJECT_SOURCE_DIR}/third_party/stb/stb_image.h"
+    "${PROJECT_SOURCE_DIR}/third_party/stb/stb_image_write.h"
+    DESTINATION "${_wb_cmake_dir}/icon/third_party/stb")
+  install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/nanosvg.h"
+    "${PROJECT_SOURCE_DIR}/third_party/nanosvg/nanosvgrast.h"
+    "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"
+    DESTINATION "${_wb_cmake_dir}/icon/third_party/nanosvg")
 endif()
 
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/third_party/inter/OFL.txt"
@@ -220,6 +244,9 @@ if(WB_CODE_LINKS_TEXT)
     DESTINATION "${_wb_doc_dir}" RENAME JetBrainsMono-OFL.txt)
 endif()
 # nanosvg is compiled into widgetbox::core (zlib licence). stb_image, also compiled in, is used
-# under its public-domain alternative and needs no notice.
+# under its public-domain alternative and needs no notice. stb_image_write is the same family,
+# used under the same alternative: its source is installed with the icon tool's sources (above,
+# icon/third_party/stb) and compiled only into the host-only widgetbox_icon, whose binary is not
+# installed, so it needs no notice either.
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"
   DESTINATION "${_wb_doc_dir}" RENAME nanosvg-LICENSE.txt)
