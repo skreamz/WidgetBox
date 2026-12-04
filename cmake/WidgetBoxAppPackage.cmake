@@ -28,6 +28,15 @@ function(_wb_xml_escape out text)
   set(${out} "${text}" PARENT_SCOPE)
 endfunction()
 
+# Text for the Info.plist: XML-escaped, and with '$' and '@' as character references too, so that
+# CMake's own pass over the bundle's plist (which expands ${x}, $ENV{x} and @x@) leaves it alone.
+function(_wb_plist_escape out text)
+  _wb_xml_escape(text "${text}")
+  string(REPLACE "$" "&#36;" text "${text}")
+  string(REPLACE "@" "&#64;" text "${text}")
+  set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+
 # A strings.xml value that is well-formed XML and that aapt2 reads back as <text>: a backslash,
 # ' and " get a backslash (aapt2's escape), & < > become entities, and a leading @ or ? is
 # escaped (it would otherwise be a resource reference or a theme attribute).
@@ -93,14 +102,26 @@ function(_wb_app_check_package_args target)
     endif()
     list(APPEND _wb_seen "${_wb_o}")
   endforeach()
+  if("${_wb_PERMISSIONS}" MATCHES "[][]")
+    message(FATAL_ERROR "${_wb_p} PERMISSIONS must not contain '[' or ']' (CMake cannot carry "
+                        "them in a reason)")
+  endif()
+  set(_wb_after_reason FALSE)
   foreach(_wb_perm IN LISTS _wb_PERMISSIONS)
     _wb_app_split_permission(_wb_name _wb_reason "${_wb_perm}")
     if(_wb_name MATCHES "\\.")
       continue()  # A raw Android permission: passed through, any reason ignored.
     endif()
     if(NOT _wb_name IN_LIST _WB_PERMISSION_NAMES)
+      set(_wb_hint "")
+      if(_wb_after_reason)
+        set(_wb_hint " (a ';' inside a reason splits it into separate permissions: a reason must not contain ';')")
+      endif()
       message(FATAL_ERROR "${_wb_p} PERMISSIONS '${_wb_name}' is not one of ${_WB_PERMISSION_NAMES} "
-                          "or a raw Android permission (it contains a '.')")
+                          "or a raw Android permission (it contains a '.')${_wb_hint}")
+    endif()
+    if(NOT _wb_reason STREQUAL "")
+      set(_wb_after_reason TRUE)
     endif()
     if(DEFINED _WB_PERMISSION_IOS_${_wb_name} AND _wb_reason STREQUAL "")
       message(FATAL_ERROR "${_wb_p} PERMISSIONS '${_wb_name}' needs a reason, written "
@@ -226,7 +247,7 @@ function(_wb_app_plist_fragments prefix orientations permissions)
     _wb_app_split_permission(_wb_name _wb_reason "${_wb_perm}")
     if(DEFINED _WB_PERMISSION_IOS_${_wb_name} AND NOT _wb_name IN_LIST _wb_keys)
       list(APPEND _wb_keys "${_wb_name}")
-      _wb_xml_escape(_wb_reason_${_wb_name} "${_wb_reason}")
+      _wb_plist_escape(_wb_reason_${_wb_name} "${_wb_reason}")
     endif()
   endforeach()
   list(SORT _wb_keys)

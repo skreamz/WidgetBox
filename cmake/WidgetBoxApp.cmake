@@ -14,7 +14,8 @@
 #   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
 #   ANDROID_SOFT_INPUT <resize|pan>   ANDROID_KEYSTORE <path> ANDROID_KEY_ALIAS <alias>
 #   IOS_TEAM <id> [IOS_PROFILE <name>]
-# Image paths are relative to the calling directory.
+# Image paths are relative to the calling directory. A PERMISSIONS reason must not contain ';',
+# '[' or ']' (CMake lists cannot carry them).
 # It links widgetbox::sdl3 and adds no compile flags of its own.
 #
 # BUNDLE_ID must be valid both as an iOS bundle id and as an Android package: two or more
@@ -206,10 +207,12 @@ function(wb_add_app target)
     if(DEFINED _wb_BUILD_NUMBER)
       set(_wb_bundle_version "${_wb_BUILD_NUMBER}")
     endif()
+    # The plist's second pass would expand ${x} and @x@ and writes the name as XML text.
+    _wb_plist_escape(_wb_plist_name "${_wb_DISPLAY_NAME}")
     set_target_properties(${target} PROPERTIES
       MACOSX_BUNDLE_INFO_PLIST "${_wb_target_plist}"
       MACOSX_BUNDLE_GUI_IDENTIFIER "${_wb_BUNDLE_ID}"
-      MACOSX_BUNDLE_BUNDLE_NAME "${_wb_DISPLAY_NAME}"
+      MACOSX_BUNDLE_BUNDLE_NAME "${_wb_plist_name}"
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${_wb_short_version}"
       MACOSX_BUNDLE_BUNDLE_VERSION "${_wb_bundle_version}"
       XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${_wb_BUNDLE_ID}"

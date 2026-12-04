@@ -40,6 +40,12 @@ function(_apply_case spec)
   endwhile()
 endfunction()
 
+if(DEFINED CHILD_PERMS)
+  set(_wb_PERMISSIONS "${CHILD_PERMS}")
+  _wb_app_check_package_args(child_app)
+  return()
+endif()
+
 if(DEFINED CHILD_CASE)
   _apply_case("${CHILD_CASE}")
   _wb_app_check_package_args(child_app)
@@ -92,6 +98,22 @@ foreach(_entry IN ITEMS
     list(APPEND _wb_errors "invalid case '${_case}' was accepted")
   elseif(NOT _out MATCHES "wb_add_app\\(child_app\\):.*${_keyword}")
     list(APPEND _wb_errors "invalid case '${_case}' failed without naming ${_keyword}:\n${_out}")
+  endif()
+endforeach()
+
+# A ';' in a reason splits the list: the error hints at it. Brackets are rejected.
+# "<permissions>#<regex>": @@ stands for ';'.
+foreach(_entry IN ITEMS "camera:Scan@@ go#inside a reason" "camera:a[b#must not contain" "camera:a]b#must not contain")
+  string(FIND "${_entry}" "#" _hash)
+  string(SUBSTRING "${_entry}" 0 ${_hash} _perms)
+  math(EXPR _hash "${_hash} + 1")
+  string(SUBSTRING "${_entry}" ${_hash} -1 _re)
+  string(REPLACE "@@" ";" _perms "${_perms}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -DMODULE=${MODULE} -DFIXTURE_DIR=${FIXTURE_DIR} "-DCHILD_PERMS=${_perms}"
+    -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+  string(REGEX REPLACE "[ \t\r\n]+" " " _out "${_out}")
+  if(_rc EQUAL 0 OR NOT _out MATCHES "wb_add_app\\(child_app\\): PERMISSIONS.*${_re}")
+    list(APPEND _wb_errors "permissions '${_perms}' did not fail with /${_re}/:\n${_out}")
   endif()
 endforeach()
 
@@ -155,6 +177,13 @@ foreach(_key IN ITEMS NSLocationWhenInUseUsageDescription NSMicrophoneUsageDescr
     list(APPEND _wb_errors "plist usage lacks ${_key}")
   endif()
 endforeach()
+
+# Plist text survives CMake's second pass: $ and @ become character references.
+_wb_app_plist_fragments(P "" "camera:Costs \${x} \$ENV{HOME} @V@")
+_expect("plist dollar and at" "${P_USAGE}"
+  "\n\t<key>NSCameraUsageDescription</key>\n\t<string>Costs &#36;{x} &#36;ENV{HOME} &#64;V&#64;</string>")
+_wb_plist_escape(_x "A & <B> '\${y}'")
+_expect("plist escape" "${_x}" "A &amp; &lt;B&gt; &apos;&#36;{y}&apos;")
 
 # XML escapes.
 _wb_xml_escape(_x "a&b<c>d\"e'f")
