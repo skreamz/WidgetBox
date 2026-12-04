@@ -84,6 +84,12 @@ foreach(_p IN ITEMS "${_one}" "${_two}")
     if(NOT EXISTS "${_p}/${_f}")
       fail("${_p}/${_f} was not generated")
     endif()
+    # LF on every host (the checks below match "\n"; the files are the same everywhere).
+    file(READ "${_p}/${_f}" _text)
+    string(FIND "${_text}" "\r" _at)
+    if(NOT _at EQUAL -1)
+      fail("${_p}/${_f} has CR line endings")
+    endif()
   endforeach()
 endforeach()
 

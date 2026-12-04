@@ -103,9 +103,10 @@ function(_wb_groovy_list out kind)
   set(${out} "${_wb_text}" PARENT_SCOPE)
 endfunction()
 
-# Writes <file> from <template> (@ONLY), only when the content changed.
+# Writes <file> from <template> (@ONLY), only when the content changed. LF line endings on every
+# host (Gradle, aapt2 and java.util.Properties accept them), so the files are the same everywhere.
 function(_wb_android_write file template)
-  configure_file("${template}" "${file}" @ONLY)
+  configure_file("${template}" "${file}" @ONLY NEWLINE_STYLE UNIX)
 endfunction()
 
 # The Gradle project and store targets of the app <target>. Reads the calling wb_add_app's parsed
