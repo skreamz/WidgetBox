@@ -14,6 +14,8 @@ wb_set_warnings(widgetbox_icon_tests)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(widgetbox_icon_tests PRIVATE "-Wno-#warnings")
 endif()
-doctest_discover_tests(widgetbox_icon_tests)
+# Every icon test entry shares files under WB_ICON_TEST_TMP_DIR, so ctest -j must not run two at once.
+doctest_discover_tests(widgetbox_icon_tests PROPERTIES RESOURCE_LOCK widgetbox_icon_tmp)
 # One entry for the whole binary (the name the plan runs).
 add_test(NAME widgetbox_icon_tests COMMAND widgetbox_icon_tests)
+set_tests_properties(widgetbox_icon_tests PROPERTIES RESOURCE_LOCK widgetbox_icon_tmp)
