@@ -267,3 +267,23 @@ function(_wb_app_plist_fragments prefix orientations permissions)
   set(${prefix}_USAGE "${_wb_usage}" PARENT_SCOPE)
   set(${prefix}_FULLSCREEN "${_wb_fullscreen}" PARENT_SCOPE)
 endfunction()
+
+# Writes <out-file>, the ExportOptions.plist for `xcodebuild -exportArchive` (R-ios-signing), from
+# <template> (platform/ios/ExportOptions.plist.in): method app-store-connect for <team>; with a
+# <profile>, signingStyle manual and provisioningProfiles mapping <bundle-id> to it, otherwise
+# signingStyle automatic. The values are XML-escaped. It holds no secret (certificates live in the
+# keychain).
+function(_wb_ios_export_options out_file template team profile bundle_id)
+  _wb_xml_escape(WB_EXPORT_TEAM "${team}")
+  set(WB_EXPORT_PROFILES "")
+  if(profile STREQUAL "")
+    set(WB_EXPORT_SIGNING_STYLE automatic)
+  else()
+    set(WB_EXPORT_SIGNING_STYLE manual)
+    _wb_xml_escape(_wb_profile "${profile}")
+    _wb_xml_escape(_wb_id "${bundle_id}")
+    string(CONCAT WB_EXPORT_PROFILES "\n\t<key>provisioningProfiles</key>\n\t<dict>\n"
+      "\t\t<key>${_wb_id}</key>\n\t\t<string>${_wb_profile}</string>\n\t</dict>")
+  endif()
+  configure_file("${template}" "${out_file}" @ONLY)
+endfunction()

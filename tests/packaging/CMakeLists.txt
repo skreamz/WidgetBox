@@ -15,3 +15,22 @@ add_test(NAME widgetbox_icon_nested_build
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_nested_tool.cmake)
 set_tests_properties(widgetbox_icon_nested_build PROPERTIES LABELS packaging RUN_SERIAL TRUE TIMEOUT 600)
 wb_no_real_dbus_directory()
+
+# The iOS ExportOptions.plist (R-ios-signing), in script mode.
+add_test(NAME widgetbox_ios_export_options
+  COMMAND ${CMAKE_COMMAND} -DMODULE=${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppPackage.cmake
+    -DTEMPLATE=${PROJECT_SOURCE_DIR}/platform/ios/ExportOptions.plist.in
+    -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/export_options
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_export_options.cmake)
+
+# tools/ios/archive.cmake's xcodebuild command lines and .ipa, and tools/ios/check_archive.cmake,
+# with fake xcodebuild, plutil and lipo (shell scripts, so not on Windows) and the real unzip.
+find_program(WB_UNZIP unzip)
+if(CMAKE_HOST_UNIX AND WB_UNZIP)
+  add_test(NAME widgetbox_ios_archive_script
+    COMMAND ${CMAKE_COMMAND} -DARCHIVE_SCRIPT=${PROJECT_SOURCE_DIR}/tools/ios/archive.cmake
+      -DCHECK_SCRIPT=${PROJECT_SOURCE_DIR}/tools/ios/check_archive.cmake
+      -DWORK=${CMAKE_CURRENT_BINARY_DIR}/ios_archive
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/check_ios_archive.cmake)
+  set_tests_properties(widgetbox_ios_archive_script PROPERTIES LABELS packaging)
+endif()

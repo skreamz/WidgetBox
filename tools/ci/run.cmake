@@ -3,11 +3,11 @@
 #   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] [-DEXTENDED=ON]
 #         -P tools/ci/run.cmake
 #
-# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, wine (see
-# .github/workflows/ci.yml for which runner uses which; libcxx and wine are local only). BUILD_DIR defaults to
-# build-ci-<JOB>; a relative BUILD_DIR resolves against the repository root. CC/CXX select the
-# compilers for the Ninja jobs. Every command is echoed before it runs, and the first non-zero exit
-# stops the job.
+# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, ios-store,
+# wine (see .github/workflows/ci.yml for which runner uses which; libcxx and wine are local
+# only). BUILD_DIR defaults to build-ci-<JOB>; a relative BUILD_DIR resolves against the
+# repository root. CC/CXX select the compilers for the Ninja jobs. Every command is echoed before
+# it runs, and the first non-zero exit stops the job.
 # libcxx is the local stand-in for the macos job: the default build with clang and libc++
 # (CC/CXX default to clang/clang++).
 # Non-GPU ctest runs on Linux unset DISPLAY and WAYLAND_DISPLAY, as on the runners, and every
@@ -34,6 +34,10 @@
 #   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator (widgetbox_vulkan is
 #            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device,
 #            the game UI in mode game (its headless tour; no Vulkan host on iOS).
+#   ios-store (macOS with Xcode only) Xcode-generator build for devices (iphoneos, arm64): builds
+#            widgetbox_hello_world_ipa (an unsigned archive, packages/<app>.xcarchive, and its
+#            .ipa; tools/ios/archive.cmake) and checks both with tools/ios/check_archive.cmake.
+#            No device.
 # The wine job (local only) cross-builds widgetbox_native_tests with MinGW-w64
 # (tools/ci/mingw-w64.cmake, -static, without SDL3, Vulkan, the examples, code and the install) and
 # runs it under Wine in a private prefix, BUILD_DIR/wineprefix (never ~/.wine). CI's msvc and
@@ -157,8 +161,15 @@ elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
   else()
     unset(ENV{WB_SMOKE_EXTENDED})
   endif()
+elseif(JOB STREQUAL "ios-store")
+  if(NOT CMAKE_HOST_APPLE)
+    message(FATAL_ERROR "[ci:ios-store] needs macOS with Xcode (xcodebuild archive)")
+  endif()
+  if(CC OR CXX)
+    message(FATAL_ERROR "[ci:ios-store] CC/CXX are not used: the ios-store job uses the platform toolchain")
+  endif()
 else()
-  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, wine)")
+  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, ios-store, wine)")
 endif()
 
 set(_mobile_apps widgetbox_hello_world widgetbox_mobile_smoke)
@@ -294,6 +305,33 @@ if(JOB STREQUAL "ios")
     wb_ci_run(tools/mobile/ios_smoke.sh "${_app_widgetbox_game_ui}" org.widgetbox.gameui game)
   endif()
 
+  message(STATUS "[ci:${JOB}] passed")
+  return()
+endif()
+
+if(JOB STREQUAL "ios-store")
+  # 1. The Xcode project for devices: the ios job's options, iphoneos instead of the simulator.
+  wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}" -G Xcode -DCMAKE_SYSTEM_NAME=iOS
+    -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DWIDGETBOX_BUILD_TESTS=OFF
+    -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON -DWIDGETBOX_INSTALL=OFF)
+  # 2. The hello world's archive and .ipa (unsigned: no team), then their contents.
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Release
+    --target widgetbox_hello_world_ipa)
+  # The app's version is the project's (examples/CMakeLists.txt gives no VERSION or
+  # BUILD_NUMBER, so CFBundleVersion is the version too), its name the target's, both
+  # orientations and no icon.
+  file(STRINGS "${_repo}/CMakeLists.txt" _project_line REGEX "^project\\(WidgetBox VERSION ")
+  if(NOT _project_line MATCHES "VERSION ([0-9]+\\.[0-9]+\\.[0-9]+)")
+    message(FATAL_ERROR "[ci:ios-store] no project(WidgetBox VERSION x.y.z) in CMakeLists.txt")
+  endif()
+  set(_version "${CMAKE_MATCH_1}")
+  wb_ci_run("${CMAKE_COMMAND}"
+    "-DARCHIVE=${BUILD_DIR}/packages/widgetbox_hello_world.xcarchive"
+    "-DIPA=${BUILD_DIR}/packages/widgetbox_hello_world.ipa"
+    -DBUNDLE_ID=org.widgetbox.hello "-DVERSION=${_version}" "-DBUILD=${_version}"
+    -DNAME=widgetbox_hello_world -DORIENTATIONS= -DICON=OFF
+    -P tools/ios/check_archive.cmake)
   message(STATUS "[ci:${JOB}] passed")
   return()
 endif()

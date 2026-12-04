@@ -204,15 +204,18 @@ install(FILES "${PROJECT_BINARY_DIR}/WidgetBoxConfig.cmake"
   "${PROJECT_BINARY_DIR}/WidgetBoxConfigVersion.cmake"
   DESTINATION "${_wb_cmake_dir}")
 
-# wb_add_app, its packaging helpers and its iOS Info.plist template, next to each other (see
-# WidgetBoxApp.cmake); the config includes the module when sdl3 is installed.
+# wb_add_app, its packaging helpers and its iOS Info.plist and ExportOptions.plist templates, next
+# to each other (see WidgetBoxApp.cmake); the config includes the module when sdl3 is installed.
 if("sdl3" IN_LIST WB_INSTALLED_COMPONENTS)
   install(FILES "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxApp.cmake"
     "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppPackage.cmake"
     "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppIcon.cmake"
     "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppIconSource.cmake"
     "${PROJECT_SOURCE_DIR}/platform/ios/Info.plist.in"
+    "${PROJECT_SOURCE_DIR}/platform/ios/ExportOptions.plist.in"
     DESTINATION "${_wb_cmake_dir}")
+  # The iOS store targets' script (<app>_xcarchive, <app>_ipa).
+  install(FILES "${PROJECT_SOURCE_DIR}/tools/ios/archive.cmake" DESTINATION "${_wb_cmake_dir}/ios")
   # The icon tool's sources: wb_add_app(ICON) builds widgetbox_icon from them at configure time
   # (a nested build on the build machine; see _wb_app_icon_tool). tools/icon/CMakeLists.txt finds
   # its vendored headers (stb_image, stb_image_write and the two nanosvg headers) in third_party/

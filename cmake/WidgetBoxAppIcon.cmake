@@ -20,8 +20,9 @@
 #       Runs the tool for the app <target>: --set <set> (android, ios or desktop) with the
 #       calling wb_add_app's ICON and ICON_BACKGROUND (_wb_ICON, _wb_ICON_BACKGROUND, absolute
 #       paths) into <out-dir>, as an add_custom_command whose DEPENDS are the source, the
-#       background image and the tool. <stamp-var> receives the output stamp (a file in <out-dir>
-#       that is newer than everything the tool wrote), for the caller's own rules to depend on.
+#       background image and the tool. <stamp-var> receives the output stamp,
+#       <out-dir>.<set>-icons.stamp (beside <out-dir>, newer than everything the tool wrote), for
+#       the caller's own rules to depend on.
 #       It also creates the custom target <target>_icons, one per app, which covers every set
 #       generated for that app: the first call creates it (the app depends on it) and each call
 #       adds a <target>_icons_<set> target to it.
@@ -102,7 +103,8 @@ function(_wb_app_icons target set out_dir)
     message(FATAL_ERROR "_wb_app_icons(${target}): no ICON (call it from wb_add_app only)")
   endif()
   _wb_app_icon_tool(_wb_tool)
-  set(_wb_stamp "${out_dir}/.${set}-icons.stamp")
+  # Beside <out-dir>, not in it: aapt2 and actool scan their res/ and .xcassets directories.
+  set(_wb_stamp "${out_dir}.${set}-icons.stamp")
   set(_wb_args --set ${set} --source "${_wb_ICON}" --out "${out_dir}")
   set(_wb_depends "${_wb_ICON}")
   if(DEFINED _wb_ICON_BACKGROUND AND NOT _wb_ICON_BACKGROUND STREQUAL "")
