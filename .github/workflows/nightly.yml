@@ -1,7 +1,8 @@
 # Nightly (R-nightly): the phone jobs with their extended device steps, and the store jobs
 # (android-store, ios-store), through ci.yml's workflow_call. A scheduled run does nothing when main
-# has not changed since the last successful nightly run (the gate job); a manual dispatch always
-# runs. Pushes never run the store jobs or the extended steps, so a push to main costs no more.
+# has not changed since the last completed nightly run, whatever its conclusion (the gate job), so
+# a failed nightly is not rerun every night on the same SHA; a manual dispatch always runs, and is
+# how to retry after a failure. Pushes never run the store jobs or the extended steps, so a push to main costs no more.
 #   gh workflow run nightly --ref main
 name: nightly
 on:
@@ -14,8 +15,11 @@ permissions:
   actions: read
 
 jobs:
-  # changed=true when github.sha differs from the head SHA of the last successful nightly run on
-  # main (none yet counts as a difference), or on a dispatch. Needs actions: read for gh run list.
+  # changed=true when github.sha differs from the head SHA of the last completed nightly run on
+  # main, whatever its conclusion (none yet counts as a difference), or on a dispatch. This run is
+  # still in progress, so it is never the one found; a run whose ci job was skipped (no change)
+  # is completed too, with the same SHA, so the next night stays unchanged. Needs actions: read
+  # for gh run list.
   gate:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -24,7 +28,7 @@ jobs:
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
     steps:
-      - name: Compare with the last successful nightly run
+      - name: Compare with the last completed nightly run
         id: compare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -32,8 +36,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
         run: |
-          last=$(gh run list --workflow nightly.yml --branch main --status success --limit 1 --json headSha -q '.[0].headSha')
-          echo "last successful nightly: ${last:-none}; this run: $SHA ($EVENT)"
+          last=$(gh run list --workflow nightly.yml --branch main --status completed --limit 1 --json headSha -q '.[0].headSha')
+          echo "last completed nightly: ${last:-none}; this run: $SHA ($EVENT)"
           if [ "$EVENT" = workflow_dispatch ] || [ "$last" != "$SHA" ]; then
             changed=true
           else

@@ -83,6 +83,13 @@ if(CERT_CN)
   if(_certs MATCHES "CN=Android Debug")
     fail("apksigner: the APK is signed with the debug key (CN=Android Debug)")
   endif()
+else()
+  # No expected CN (a caller-supplied keystore): show whose key signed it.
+  if(_certs MATCHES "certificate DN: ([^\n]*)")
+    message(STATUS "check_package: ${APK} signer DN: ${CMAKE_MATCH_1}")
+  else()
+    fail("apksigner: no signer certificate DN in its output")
+  endif()
 endif()
 
 # 2. The AAB's signature.
