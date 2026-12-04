@@ -75,15 +75,17 @@ T& at(T& w, float left, float top) {
     return w;
 }
 
-// An AccessOut that keeps every snapshot it would publish, through an AndroidAccessOut.
+// An AccessOut that keeps every snapshot it would publish, through a SnapshotAccessOut.
 struct Rig {
     Context ctx;
     Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
     Canvas& canvas = win.root().add<Canvas>();
     Platform platform{ctx};
-    std::shared_ptr<nd::AndroidAccessOut> out = std::make_shared<nd::AndroidAccessOut>();
+    std::shared_ptr<nd::SnapshotAccessOut> out;
 
-    Rig() {
+    // Android's options by default.
+    explicit Rig(nd::SnapshotOptions opts = {.dropLiveAnnouncements = true})
+        : out(std::make_shared<nd::SnapshotAccessOut>(opts)) {
         nd::PlatformAccess::addSource(platform, nd::makeAccessSource(ctx, out));
         REQUIRE(platform.accessibility() != nullptr);
         ctx.setAccessibilityBridge(platform.accessibility());
@@ -350,6 +352,47 @@ TEST_CASE("the Android out drops a live node's announcement and keeps Context::a
     CHECK(notified == before + 2);
 }
 
+TEST_CASE("snapshot out keeps live announcements unless told to drop them") {
+    for (const bool drop : {false, true}) {
+        Rig r({.dropLiveAnnouncements = drop});
+        auto& status = at(r.canvas.add<Probe>(AccessRole::Status, "Status", Size{80, 10}), 0, 0);
+        status.live = AccessLive::Polite;
+        status.set("Idle");
+        r.out->setNotify([] {});
+        r.activate();
+        r.frame();
+        (void)r.out->takeEvents();
+
+        status.set("Saving");
+        r.frame();
+        bool announced = false;
+        for (const auto& e : r.out->takeEvents()) announced = announced || e.kind == AccessEvent::Kind::Announcement;
+        CHECK(announced == !drop);
+
+        // Context::announce's (node {}) is queued either way.
+        r.ctx.announce("Saved");
+        r.frame();
+        const auto app = r.out->takeEvents();
+        REQUIRE(app.size() == 1);
+        CHECK(app[0].kind == AccessEvent::Kind::Announcement);
+        CHECK(app[0].text == "Saved");
+    }
+}
+
+TEST_CASE("snapshot out lists the windows it published") {
+    Rig r;
+    Window& second = r.ctx.createWindow({.title = "Second", .size{100, 100}});
+    second.root().add<Canvas>().add<Button>("Two");
+    r.out->setNotify([] {});
+    r.activate();
+    r.frame();
+    CHECK(r.out->windows().size() == 2);
+    REQUIRE(r.out->snapshot(second.id()) != nullptr);
+    r.platform.detach(second);
+    CHECK(r.out->windows().size() == 1);
+    CHECK(r.out->snapshot(second.id()) == nullptr);
+}
+
 TEST_CASE("the Platform applies the reader state and actions at poll") {
     Context ctx;
     Window& win = ctx.createWindow({.title = "Main", .size{400, 300}});
@@ -357,11 +400,14 @@ TEST_CASE("the Platform applies the reader state and actions at poll") {
     int clicks = 0;
     b.clicked.connect([&] { ++clicks; });
     Platform p(ctx);
-    // Linux has no bridge of its own. (A platform macro: WB_NATIVE_IOS_ACCESS is private to
-    // widgetbox_native.)
+    // Windows has UI Automation's bridge, macOS NSAccessibility's and Linux AT-SPI's, which
+    // addSource replaces below; other desktops have none. (A platform macro: WB_NATIVE_IOS_ACCESS
+    // is private to widgetbox_native.)
 #if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IOS)
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__)
     CHECK(p.accessibility() == nullptr);
-    // The iOS smoke hook reads nothing here.
+#endif
+    // The smoke hook reads nothing for a null view.
     const nd::AccessElementsProbe probe = nd::accessElementsForTesting(nullptr, "OK");
     CHECK(probe.count == 0);
     CHECK(probe.firstLabel.empty());
@@ -575,7 +621,7 @@ TEST_CASE("an Android click on a focus-only node focuses it") {
 
 TEST_CASE("the Android out takes its notify hook at construction") {
     int notified = 0;
-    auto out = std::make_shared<nd::AndroidAccessOut>([&notified] { ++notified; });
+    auto out = nd::makeAndroidSnapshotOut([&notified] { ++notified; });
     Context ctx;
     Window& win = ctx.createWindow({.title = "Other", .size{100, 100}});
     win.root().add<Canvas>().add<Button>("OK");
@@ -597,7 +643,7 @@ TEST_CASE("a destroyed Platform leaves the JNI side no Android out") {
         Platform p(ctx);
         shared = nd::PlatformAccess::sharedPtr(p);
         // Linux makes none; register one as the Android Platform's constructor does.
-        shared->setAndroidAccess(std::make_shared<nd::AndroidAccessOut>());
+        shared->setAndroidAccess(nd::makeAndroidSnapshotOut({}));
         CHECK(shared->androidAccess() != nullptr);
     }
     // A JNI native holding the Shared after the Platform went reads nothing.

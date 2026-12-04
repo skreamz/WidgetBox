@@ -1,5 +1,6 @@
 // Installed-package consumer: a headless wb::App with one label renders a frame.
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 
 #include <widgetbox/app.hpp>
@@ -20,6 +21,11 @@ static_assert(WB_CODE_HAS_FONT == WB_CONSUMER_TEXT,
 #endif
 
 int main() try {
+#if !defined(_WIN32)
+    // A test: its App's AT-SPI bridge (Linux) stays off the developer's real D-Bus.
+    ::unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    ::unsetenv("AT_SPI_BUS_ADDRESS");
+#endif
     wb::App app{wb::AppOptions{.headless = true}};
     app.window().root().add<wb::Label>("Installed");
     for (int i = 0; i < 3; ++i) app.iterate(false);

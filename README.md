@@ -734,7 +734,7 @@ See [WidgetBox on phones, sections 3, 18 and 19](docs/guides/mobile.md#18-haptic
 
 ## Layer 4e: screen readers
 
-Every widget describes itself to TalkBack (Android) and VoiceOver (iOS), which `wb::App` wires through the native module at no cost while no screen reader is on; custom widgets override `describeAccessibility`, and `WIDGETBOX_APP_A11Y_CHECK=1` lists nameless controls. See [Accessibility](docs/guides/accessibility.md).
+Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), UI Automation screen readers such as Narrator and NVDA (Windows) and Orca (Linux, AT-SPI), which `wb::App` wires through the native module at no cost while no screen reader is on; custom widgets override `describeAccessibility`, and `WIDGETBOX_APP_A11Y_CHECK=1` lists nameless controls. See [Accessibility](docs/guides/accessibility.md).
 
 ## SDL3 backend
 

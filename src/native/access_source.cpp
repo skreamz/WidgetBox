@@ -1,6 +1,6 @@
 // The accessibility source of widgetbox::native (native_detail.hpp): a Source whose bridge hands
 // each accessibility flush to the platform's AccessOut. Compiled on every platform; the Platform
-// adds one on Android and iOS only.
+// adds one on Android, iOS, Windows, macOS and Linux.
 #include <memory>
 #include <span>
 #include <utility>
@@ -20,6 +20,7 @@ public:
 
     void attach(WindowId id, const NativeWindow& nw) override { out_->attach(id, nw); }
     void detach(WindowId id) override { out_->detach(id); }
+    void refresh() override { out_->refresh(); }
     AccessibilityBridge* accessibility() override { return &bridge_; }
 
 private:
@@ -59,6 +60,12 @@ std::unique_ptr<Source> makeAccessSource([[maybe_unused]] Context& ctx, [[maybe_
     return makeAccessSource(ctx, makeAndroidAccessOut(std::move(shared)));
 #elif defined(WB_NATIVE_IOS_ACCESS)
     return makeAccessSource(ctx, makeIosAccessOut(std::move(shared)));
+#elif defined(WB_NATIVE_MAC_ACCESS)
+    return makeAccessSource(ctx, makeMacAccessOut(std::move(shared)));
+#elif defined(_WIN32)
+    return makeAccessSource(ctx, makeWin32AccessOut(std::move(shared)));
+#elif defined(__linux__)
+    return makeAccessSource(ctx, makeAtspiAccessOut(std::move(shared)));
 #else
     return nullptr;
 #endif

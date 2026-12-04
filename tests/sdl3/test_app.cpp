@@ -222,17 +222,27 @@ TEST_CASE("the App installs and clears the bridge") {
     app.iterate(false);
 #if WB_SDL3_HAS_NATIVE
     // The native Platform's bridge (wb::native::Platform::accessibility()), reached through the
-    // App's test access: non-null on Android and iOS, null elsewhere.
+    // App's test access: non-null on Android, iOS, Windows, macOS and Linux, null elsewhere.
     native::Platform* platform = detail::AppAccess::nativePlatform(app);
     REQUIRE(platform != nullptr);
     CHECK(app.context().accessibilityBridge() == platform->accessibility());
-#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_WINDOWS) || \
+    defined(SDL_PLATFORM_MACOS) || defined(SDL_PLATFORM_LINUX)
     CHECK(app.context().accessibilityBridge() != nullptr);
+#endif
+#if defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_MACOS) || \
+    (defined(SDL_PLATFORM_LINUX) && !defined(SDL_PLATFORM_ANDROID))
+    // UI Automation's, NSAccessibility's and AT-SPI's bridges build no tree until a reader is
+    // active (the system's screen reader flag, or a client asking a window: none here, headless,
+    // and ctest keeps Linux tests off any D-Bus).
+    if (!app.context().screenReaderActive()) CHECK(app.context().accessibilityTree() == nullptr);
 #endif
 #else
     CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
 #endif
-#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS)
+#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS) && \
+    !(WB_SDL3_HAS_NATIVE && (defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_MACOS) || \
+                             defined(SDL_PLATFORM_LINUX)))
     // No bridge on this platform: no tree and no work.
     CHECK(app.context().accessibilityBridge() == nullptr);
     CHECK(app.context().accessibilityTree() == nullptr);
@@ -632,6 +642,22 @@ TEST_CASE("WIDGETBOX_APP_A11Y_CHECK fails run with exit code 3 on a nameless nod
     app.window().root().add<Slider>(0.f, 1.f, 0.5f);
     CHECK(app.run() == 3);
   }
+#if WB_SDL3_HAS_NATIVE
+  {
+    // A platform's report of no reader (macOS's refresh posts VoiceOver off; AT-SPI's status
+    // turning off) never clears the check's reader: the App forces it through the Platform.
+    OffscreenDriver offscreen;
+    App app(AppOptions{.headless = true});
+    native::Platform* platform = detail::AppAccess::nativePlatform(app);
+    REQUIRE(platform != nullptr);
+    native::detail::PlatformAccess::shared(*platform).postScreenReader(false);
+    platform->refresh();
+    app.iterate(false);
+    CHECK(app.context().screenReaderActive());
+    app.window().root().add<Button>("Named");
+    CHECK(app.run() == 0);
+  }
+#endif
   {
     // An app driving iterate() itself: the walk runs when iterate() returns false.
     SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");

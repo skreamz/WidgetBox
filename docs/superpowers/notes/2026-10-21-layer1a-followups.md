@@ -933,7 +933,7 @@ Rulings in force (4e):
 - T11-walk (this task): besides the end-of-run walk the brief asks for, `wb::App`'s checking bridge walks the tree at every flush that has events, each failure logged once, because the editor shell's smoke run ends behind its modal Quit dialog (8 nodes at the end against 142 during the run). The examples that drive `iterate()` themselves return their own exit code, so every example ctest also fails on the log line (`FAIL_REGULAR_EXPRESSION "wb::App: a11y: "`).
 
 Open (4e):
-- Desktop screen readers (UI Automation on Windows, NSAccessibility on macOS, AT-SPI on Linux): `native::Platform::accessibility()` is null there. → 4f
+- Desktop screen readers (UI Automation on Windows, NSAccessibility on macOS, AT-SPI on Linux): `native::Platform::accessibility()` is null there. → done in 4f
 - iOS character navigation in text fields needs `UITextInput` on the elements; VoiceOver reads and activates a field but cannot move by character or word. → follow-up
 - The uv-to-screen projection for world screens is the host's to supply (`setAccessibilityProjection`); the game_ui terminal and the HUD demo's World tab show the pattern, and no helper builds one from a camera. → follow-up
 - R8: `-keep class org.widgetbox.app.** { *; }` already covers the new `WidgetBoxSurface` and `WidgetBoxAccessibility` (both in `org.widgetbox.app`, verified); `mobile.md` section 19 names them. Consumer rules are still a follow-up (4d's item above). → follow-up
@@ -946,3 +946,55 @@ Open (4e):
 - Actions are queued until the next `update()`: `requestAccessibilityAction` (and Android's `performAction`) answer whether the node lists the action, not whether it did anything. → note
 - A world-screen projection must not throw; its exception is deferred to the next `update()` (a describe that always throws surfaces every second update). → note
 - Review minors parked from the 4e tasks: T1 `notifyAccessibilityChanged` is a no-op outside a window; T2 `runAction` ignores the modal region at run time, live nodes re-announce when a modal closes, `Window::setTitle` does not mark the window changed, `dumpAccessibilityTree` builds outside a `DispatchGuard`, `AccessTree`'s constructor is public, two lines over 100 columns, `node()` returns a stale cached part until the next flush; T3 no test of actions on a disabled widget, NumberField and ComboBox `SetText` do not emit `submitted`, an unnamed `Image` with a tooltip is dropped, `Collapse` lacks an `enabled()` check; T4 part actions address tabs and handles by position, ToolbarOverflow Activate should open from the keyboard path, the hue can read 360 degrees, the base Activate is listed on disabled focusable widgets; T5 `TextEdit` `SetText` with the same text records an undo step; T7 the `AccessNode` window and rect docs, the fallback host ignores hidden roots, `ButtonPrompt` describe allocates, the dump calls the projection outside a `DispatchGuard`, no test destroys a projected `WorldScreen` with a reader active; T8 the TSan snapshot test does not guarantee overlap; T9 the announcement-only root test can pass vacuously, `ids_` read outside its mutex (host thread only); T11 the walk's built-in names are English strings (as "More", "Map" and "Compass" before them). → follow-up
+
+## From Layer 4f
+
+Done (plan `docs/superpowers/plans/2026-12-03-layer4f-accessibility-desktop.md`; guide `docs/guides/accessibility.md` sections 9, 12 and 13):
+- Task 1: `SnapshotAccessOut`, the immutable per-window snapshot the desktop bridges read on their own threads, with `Shared` carrying reader state and queued actions.
+- Task 2: the shared text model (`access_text`): units, boundaries and UTF-8/UTF-16 offsets.
+- Task 3: the pure desktop mappings (`access_map_desktop`: the UIA, AT-SPI and macOS role tables, patterns, states, interfaces).
+- Tasks 4 and 5: Windows UI Automation (`access_win32.cpp`): providers, the `WM_GETOBJECT` subclass, events, TextPattern; the `wine` job (`-DJOB=wine`) runs the tests under Wine.
+- Tasks 6 and 7: macOS NSAccessibility (`access_mac.mm`): elements on the attached view, hit testing, focus, notifications, text attributes.
+- Tasks 8 to 10: Linux AT-SPI (`access_atspi*.cpp`, `dbus_loader.*`): libdbus loaded at run time, the bridge thread, Accessible, Component, Action, Value, Text and EditableText with text signals.
+- Task 11: the Linux CI jobs install `dbus` and the AT-SPI test is a hard requirement on CI; the guide's desktop section, role tables and manual checklists.
+
+Rulings in force (4f), each with its cost:
+- P1: `SnapshotOptions::rebuildOnAnnouncement` dropped (no consumer). Cost: none.
+- P2: the plan's expected test values follow Task 2's word rule (bytes >= 0x80 are word bytes) and corrected byte and UTF-16 arithmetic. Cost: none.
+- P3: a press test's action is queued and fires at the next `update()`. Cost: none.
+- P4: the AT-SPI test's private bus uses `tests/native/dbus-test-session.conf` (no service directory), so it auto-starts no service. Cost: a 10-line config file.
+- T2-perf: Word and Character boundaries scan locally, not by whole-document walks (screen readers' say-all over a `TextEdit`). Cost: one small commit.
+- T2-sign: `moveByUnits` returns the magnitude moved; Windows and AT-SPI negate it for backward moves. Cost: none.
+- T2-newline: `\n` counts as a trailing space, so a word unit can end past a line end. Cost: Narrator's word reading can include a newline.
+- T3-password: `atspiRole(const AccessInfo&)` and `atspiRoleName(const AccessInfo&)` overloads (a password `TextField` is PASSWORD_TEXT). Cost: two overloads beyond the plan.
+- T4-lifetime: the UIA window holds a raw `SnapshotAccessOut*` under its mutex, nulled at shutdown; lock order window, then snapshot or `Shared`. Cost: provider calls hold the window mutex briefly.
+- T4-events: a function-pointer seam over `UiaRaise*` and `UiaClientsAreListening`, so event mapping is unit-tested. Cost: one indirection.
+- T4-wake: `post()` calls the host wake after releasing the window mutex; the subclass reads its owner atomically. Cost: a few lines.
+- T5-follow-up: the UIA client test's time bounds fixed before its first CI run. Cost: one small commit.
+- T5-textchanged: a `NodeChanged` with a changed value also raises `TextChanged`. Cost: none.
+- T6-detect: the first VoiceOver query is detected by wrapping `accessibilityChildren` on the attached view's class, restored when its last view detaches; the wrap is process-wide for that class. Cost: all SDL views in the process share it.
+- T6-hit: hit testing and the focused element are in the macOS bridge, not a follow-up. Cost: two more tag-gated swizzles.
+- T6-anyclient: any AX client's first query activates the reader until the VoiceOver flag goes true to false (Windows and Linux also activate on a first query, but clear differently: Windows when `refresh()` finds the flag false with no UIA client listening, Linux when `ScreenReaderEnabled` goes true to false). Cost: tree upkeep where a window manager or automation tool walks AX trees.
+- T6-hitcov: hit-test coverage (flipped view, `userScale != 1`, nested node) folded into Task 7. Cost: a few test lines.
+- CI-mac-reader: at construction the macOS source posts the VoiceOver flag only when true. Cost: none.
+- T8-guard: every Linux ctest test (sdl3 tests, example smokes, lavapipe) unsets `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS` (`cmake/WidgetBoxTestEnv.cmake`), and `test_main` unsets them too. Cost: a few CMake lines.
+- T9-rootpath: `/org/widgetbox/a11y/<w>/0` stands for a window's root before the tree exists. Cost: one synthetic path.
+- T9-folds: poll errno spin, constructor throw, `REQUIRE` off the worker thread, a consistent Peer reply, `setValue` against the float-safe range, a fake `org.a11y.Bus` test. Cost: one more test and a few lines.
+- CI-a11ycheck-force: in A11Y-check mode `App` forces the reader through the native `Platform` on every platform (`Shared::forceScreenReader`). Cost: a few lines in `app.cpp`.
+- T10-choices: a Text or Status node with no value serves its name as its text; `TextSelectionChanged` fires when a selection becomes or stops being non-empty; on a password field `InsertText` and `DeleteText` return false (`SetTextContents` works); selection is checked on `ValueChanged` too; Sentence is treated as line, and the start and end boundary variants give the same unit. Cost: a reviewer may disagree.
+- T10-follow-up: `CopyText` answers an empty reply and `DeleteText` of an empty span posts nothing; four tests pin the T10 choices. Cost: one small commit.
+
+Open (4f):
+- Manual per-release checklists (Narrator, NVDA, VoiceOver, Orca): accessibility guide section 13. None has been run: the first pass is at the first release. Explicit checks: VoiceOver double speech while typing; VoiceOver's attributed-string and selected-text-ranges fallback; the first value change on first sighting (macOS and Windows); two attaches of one HWND; Narrator reading words across a newline. → open (first release)
+- The macOS bridge, the Windows client test and MSVC were first compiled on CI; the Windows client test skips under Wine (`CreatePropertyCondition` is `E_NOTIMPL`) and a skipped case counts as passed (read its MESSAGE in CI logs). → note
+- First value change on first sighting is silent on macOS and Windows (seed `textSeen`). VoiceOver may speak twice while typing (check by hand; `AXTextStateChangeType` in `userInfo`). `accessibilityAttributedStringForRange:` and the selected-text-ranges fallback need a hand check. → follow-up
+- Two attaches subclassing one HWND leak the first reference; `WM_NCDESTROY` assumes a host-thread HWND (not asserted). `forgetGoneText` runs per event, not per flush. → follow-up
+- macOS: an element's `accessibilityHitTest:` answers self for points outside its frame (AppKit's convention); no `NSAccessibilityPostNotification` seam for tests; a start inside a surrogate widens; getters are O(n) on big documents; the caret after a final newline lands on an empty line. → follow-up
+- AT-SPI: bridge shutdown can wait up to 5 s if it lands during a blocking bus call (each connection's handshake and `Hello`, `AddMatch`, `GetAll`, `GetAddress`, `Embed`: each bounded at 5 s since the final review's M4, which replaced libdbus's 25 s `bus_register` and `bus_add_match`), and indefinitely on a peer that stops reading during flush. → follow-up (a pending-call reply needs `message_get_reply_serial` in the loader)
+- AT-SPI: text tracking keeps a copy of each text node's text while a reader is on the bus, and an O(n) comparison per event on a large node (compare against the previous snapshot's `shared_ptr` instead). A first edit is silent when the tree was published before the bridge went on the bus, and after the reader turns back on. → follow-up
+- AT-SPI: `ChildrenChanged` guesses the child (the last child, or the node); a flush after each wake is a blocking write; `Writer::end()` unbalanced leaves `ok()` true; the loader's function-pointer signatures are not checked against `<dbus/dbus.h>`; `answerPeer` sends no reply on an OOM building the GetMachineId reply. → follow-up
+- Any AX client's first query turns the reader on (macOS, Windows and Linux). It stays until the VoiceOver flag goes true to false (macOS), `refresh()` finds `SPI_GETSCREENREADER` false with no UIA client listening (Windows), or `ScreenReaderEnabled` goes true to false (Linux). → note
+- Text units: `\v`, `\f` and NBSP are not spaces; a text over 2 GB has unchecked casts. → follow-up
+- Smaller: the `SnapshotOptions` comment names Windows before it existed; `windows()` order is `WindowId` order and undocumented in the header; the `Rig` default could be a named `androidOptions()`; `check_include_file_cxx` on imported targets fails safe on CMake versions that ignore it; test names containing `;` would break the test-environment include file (already rejected repo-wide); a ninja_log noise line in the libcxx build dir; on a real Windows runner with `SPI_GETSCREENREADER` set, the sdl3 App tree check skips. → follow-up
+- No collection info on Linux or macOS (Ruling I5-doc): AT-SPI and NSAccessibility are not given a list's size, row and column counts, a row's or cell's position, or a tree item's level, so Orca and VoiceOver do not say "row 3 of 40" or "level 2". Windows has the counts and positions (UIA Grid and GridItem) but no level; Android has all. → follow-up (AT-SPI `Table`/`TableCell` and `GetAttributes` level, NSAccessibility rows, columns and disclosure level)
+- Android and iOS are untouched by 4f. → note

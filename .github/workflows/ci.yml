@@ -64,7 +64,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git cmake ninja-build \
-            pkg-config $SDL_PACKAGES
+            pkg-config dbus $SDL_PACKAGES
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -88,7 +88,9 @@ jobs:
       - name: Install Ninja and SDL packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build $SDL_PACKAGES
+          # dbus: dbus-run-session, which the AT-SPI test (widgetbox_native_dbus) runs under; every
+          # Linux job installs it, and tests/CMakeLists.txt makes its absence a configure error.
+          sudo apt-get install -y ninja-build dbus $SDL_PACKAGES
       - name: Cache the pinned shader tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -109,7 +111,7 @@ jobs:
       - name: Install SDL packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y $SDL_PACKAGES
+          sudo apt-get install -y dbus $SDL_PACKAGES
       - name: Build and test
         run: cmake -DJOB=default -DCC=gcc-15 -DCXX=g++-15 -P tools/ci/run.cmake
 
@@ -125,7 +127,7 @@ jobs:
       - name: Install SDL packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y $SDL_PACKAGES
+          sudo apt-get install -y dbus $SDL_PACKAGES
       - name: Build and test
         run: cmake -DJOB=default -DCC=clang-20 -DCXX=clang++-20 -P tools/ci/run.cmake
 
@@ -149,7 +151,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers libsdl3-dev \
-            libfreetype-dev libharfbuzz-dev libvulkan-dev ninja-build
+            libfreetype-dev libharfbuzz-dev libvulkan-dev ninja-build dbus
       - name: Select lavapipe
         run: |
           icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)
@@ -172,7 +174,7 @@ jobs:
       - name: Install SDL packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y $SDL_PACKAGES
+          sudo apt-get install -y dbus $SDL_PACKAGES
       - name: Build and test
         run: cmake -DJOB=nocode -DCC=clang-20 -DCXX=clang++-20 -P tools/ci/run.cmake
 
@@ -194,7 +196,7 @@ jobs:
       - name: Install Ninja, the TSan runtime and SDL packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libclang-rt-23-dev $SDL_PACKAGES
+          sudo apt-get install -y ninja-build dbus libclang-rt-23-dev $SDL_PACKAGES
       # TSan cannot map its shadow memory under Ubuntu's high-entropy ASLR. Verified on first push.
       - name: Lower ASLR entropy for TSan
         run: sudo sysctl vm.mmap_rnd_bits=28

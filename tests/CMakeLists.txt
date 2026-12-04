@@ -146,6 +146,13 @@ if(TARGET widgetbox_native)
   # The platform module's shared core (pending values, poll, the wake) and its pure conversions,
   # on every platform; the threading case is what the tsan job is for.
   file(GLOB WB_NATIVE_TEST_SOURCES CONFIGURE_DEPENDS native/*.cpp)
+  if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # The in-process AppKit tests (test_access_mac.mm: the NSAccessibility bridge on a real,
+    # never-shown NSWindow), Objective-C++ with ARC.
+    file(GLOB WB_NATIVE_TEST_MM CONFIGURE_DEPENDS native/*.mm)
+    set_source_files_properties(${WB_NATIVE_TEST_MM} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    list(APPEND WB_NATIVE_TEST_SOURCES ${WB_NATIVE_TEST_MM})
+  endif()
   wb_reject_semicolon_test_names(${WB_NATIVE_TEST_SOURCES})
   find_package(Threads REQUIRED)
   add_executable(widgetbox_native_tests ${WB_NATIVE_TEST_SOURCES})
@@ -153,6 +160,45 @@ if(TARGET widgetbox_native)
   # White-box: native_detail.hpp (detail::post).
   target_include_directories(widgetbox_native_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
   wb_set_warnings(widgetbox_native_tests)
+  if(WB_NATIVE_TEST_MM)
+    # As in src/native: CMake does not carry cxx_std_26 over to Objective-C++ (the .mm
+    # static_asserts it).
+    set_target_properties(widgetbox_native_tests PROPERTIES OBJCXX_STANDARD 26 OBJCXX_STANDARD_REQUIRED ON)
+    target_link_libraries(widgetbox_native_tests PRIVATE "-framework Foundation" "-framework AppKit")
+  endif()
+  # at-spi2-core's constants (and the glib.h they include), when installed: the AT-SPI test checks
+  # access_map_desktop's numbers against them. Linux only: a cross build (the wine job's MinGW) must
+  # not find the host's .pc files.
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    pkg_check_modules(WB_ATSPI QUIET IMPORTED_TARGET atspi-2)
+  endif()
+  if(TARGET PkgConfig::WB_ATSPI)
+    include(CheckIncludeFileCXX)
+    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::WB_ATSPI)
+    check_include_file_cxx(atspi/atspi-constants.h WB_HAVE_ATSPI_HEADER)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(WB_HAVE_ATSPI_HEADER)
+      target_link_libraries(widgetbox_native_tests PRIVATE PkgConfig::WB_ATSPI)
+      target_compile_definitions(widgetbox_native_tests PRIVATE WB_HAVE_ATSPI_CONSTANTS=1)
+    endif()
+  endif()
+  # libdbus's header, when installed: test_dbus_loader.cpp checks dbus_loader's declarations (the
+  # iterator and DBusError sizes, the constants) against it. Include directories only: nothing links
+  # libdbus, which dbus_loader.cpp loads at run time.
+  if(PkgConfig_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    pkg_check_modules(WB_DBUS QUIET dbus-1)
+  endif()
+  if(WB_DBUS_FOUND)
+    include(CheckIncludeFileCXX)
+    set(CMAKE_REQUIRED_INCLUDES ${WB_DBUS_INCLUDE_DIRS})
+    check_include_file_cxx(dbus/dbus.h WB_HAVE_DBUS_HEADER)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if(WB_HAVE_DBUS_HEADER)
+      target_include_directories(widgetbox_native_tests SYSTEM PRIVATE ${WB_DBUS_INCLUDE_DIRS})
+      target_compile_definitions(widgetbox_native_tests PRIVATE WB_HAVE_DBUS_H=1)
+    endif()
+  endif()
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
     target_compile_options(widgetbox_native_tests PRIVATE "-Wno-#warnings")
@@ -161,6 +207,26 @@ if(TARGET widgetbox_native)
   doctest_discover_tests(widgetbox_native_tests TEST_PREFIX "native: " PROPERTIES TIMEOUT 120)
   add_test(NAME widgetbox_native_all COMMAND widgetbox_native_tests)
   set_tests_properties(widgetbox_native_all PROPERTIES TIMEOUT 600)
+  # The `dbus` suite on a private session bus of its own (dbus-test-session.conf: no service can be
+  # auto-started). Everywhere else test_main.cpp unsets DBUS_SESSION_BUS_ADDRESS and
+  # AT_SPI_BUS_ADDRESS, so no test reaches the developer's real session or accessibility bus;
+  # WB_DBUS_TEST_SESSION=1 tells it this session is the private one. AT_SPI_BUS_ADDRESS is unset
+  # here too: dbus-run-session replaces only the session address.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(WB_DBUS_RUN_SESSION dbus-run-session)
+  endif()
+  # CI must run the AT-SPI test: a missing `dbus` package fails the job instead of skipping it.
+  if(DEFINED ENV{CI} AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WB_DBUS_RUN_SESSION)
+    message(FATAL_ERROR "dbus-run-session not found: install the `dbus` package so CI runs the "
+      "AT-SPI test (widgetbox_native_dbus)")
+  endif()
+  if(WB_DBUS_RUN_SESSION)
+    add_test(NAME widgetbox_native_dbus COMMAND "${CMAKE_COMMAND}" -E env --unset=AT_SPI_BUS_ADDRESS
+      WB_DBUS_TEST_SESSION=1 "${WB_DBUS_RUN_SESSION}"
+      "--config-file=${CMAKE_CURRENT_SOURCE_DIR}/native/dbus-test-session.conf" --
+      $<TARGET_FILE:widgetbox_native_tests> -ts=dbus)
+    set_tests_properties(widgetbox_native_dbus PROPERTIES TIMEOUT 120)
+  endif()
 endif()
 
 if(TARGET widgetbox_vulkan)
@@ -501,3 +567,15 @@ if(WIDGETBOX_INSTALL AND TARGET widgetbox_sdl3)
   set_tests_properties(widgetbox_consumer_find_package PROPERTIES LABELS consumer TIMEOUT 1800
     ${_wb_sdl3_tsan_env})
 endif()
+
+# No test here reaches the developer's real session or accessibility bus (cmake/WidgetBoxTestEnv.cmake):
+# every discovered and every add_test test runs with the D-Bus addresses unset, except
+# widgetbox_native_dbus on its private bus.
+foreach(_wb_target IN ITEMS widgetbox_core_tests widgetbox_alloc_tests widgetbox_code_tests widgetbox_native_tests
+    widgetbox_vulkan_tests widgetbox_text_tests widgetbox_sdl3_tests widgetbox_code_sdl3_tests
+    widgetbox_sdl3_gpu_tests widgetbox_vulkan_gpu_tests)
+  if(TARGET ${_wb_target})
+    wb_no_real_dbus_discovered(${_wb_target})
+  endif()
+endforeach()
+wb_no_real_dbus_directory()

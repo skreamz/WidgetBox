@@ -1,0 +1,307 @@
+// The pure desktop accessibility mappings (access_map_desktop.hpp).
+#include "access_map_desktop.hpp"
+
+namespace wb::native::detail {
+
+int uiaControlType(AccessRole r) {
+    switch (r) {
+        case AccessRole::Generic: return uia::kCustom;
+        case AccessRole::Group: return uia::kGroup;
+        case AccessRole::Text: return uia::kText;
+        case AccessRole::Button: return uia::kButton;
+        case AccessRole::Checkbox: return uia::kCheckBox;
+        case AccessRole::Radio: return uia::kRadioButton;
+        case AccessRole::Slider: return uia::kSlider;
+        case AccessRole::SpinButton: return uia::kSpinner;
+        case AccessRole::ProgressBar: return uia::kProgressBar;
+        case AccessRole::TextField: return uia::kEdit;
+        case AccessRole::TextArea: return uia::kEdit;
+        case AccessRole::ComboBox: return uia::kComboBox;
+        case AccessRole::List: return uia::kList;
+        case AccessRole::ListItem: return uia::kListItem;
+        case AccessRole::Tree: return uia::kTree;
+        case AccessRole::TreeItem: return uia::kTreeItem;
+        case AccessRole::Table: return uia::kTable;
+        case AccessRole::Row: return uia::kDataItem;
+        case AccessRole::Cell: return uia::kCustom;
+        case AccessRole::ColumnHeader: return uia::kHeaderItem;
+        case AccessRole::Grid: return uia::kDataGrid;
+        case AccessRole::TabList: return uia::kTab;
+        case AccessRole::Tab: return uia::kTabItem;
+        case AccessRole::TabPanel: return uia::kPane;
+        case AccessRole::Menu: return uia::kMenu;
+        case AccessRole::MenuBar: return uia::kMenuBar;
+        case AccessRole::MenuItem: return uia::kMenuItem;
+        case AccessRole::Toolbar: return uia::kToolBar;
+        case AccessRole::Separator: return uia::kSeparator;
+        case AccessRole::Image: return uia::kImage;
+        case AccessRole::Dialog: return uia::kWindow;
+        case AccessRole::Alert: return uia::kText;
+        case AccessRole::Status: return uia::kText;
+        case AccessRole::ScrollArea: return uia::kPane;
+        case AccessRole::Splitter: return uia::kPane;
+        case AccessRole::Window: return uia::kWindow;
+        case AccessRole::Tooltip: return uia::kToolTip;
+    }
+    return uia::kCustom;
+}
+
+std::string_view uiaLocalizedType(AccessRole r) {
+    switch (r) {
+        case AccessRole::Cell: return "cell";
+        case AccessRole::Splitter: return "splitter";
+        case AccessRole::Status: return "status";
+        case AccessRole::Alert: return "alert";
+        default: return {};
+    }
+}
+
+UiaPatterns uiaPatterns(const AccessInfo& info) {
+    const AccessStates& s = info.states;
+    const AccessActions& a = info.actions;
+    UiaPatterns p;
+    p.invoke = a.has(AccessAction::Activate) && !s.checkable && !s.selectable;
+    p.toggle = s.checkable;
+    p.selectionItem = s.selectable;
+    p.value = a.has(AccessAction::SetText) || (!info.value.empty() && !info.range);
+    p.rangeValue = info.range.has_value();
+    p.expandCollapse = a.has(AccessAction::Expand) || a.has(AccessAction::Collapse) || s.expandable;
+    p.scroll = a.has(AccessAction::ScrollForward) || a.has(AccessAction::ScrollBackward);
+    const bool textRole = info.role == AccessRole::TextField || info.role == AccessRole::TextArea ||
+                          info.role == AccessRole::SpinButton;
+    p.text = textRole && (a.has(AccessAction::SetText) || a.has(AccessAction::SetSelection) ||
+                          (s.readOnly && !info.value.empty()));
+    p.grid = info.rowCount >= 0 && info.columnCount >= 0;
+    p.gridItem = info.rowIndex >= 0;
+    return p;
+}
+
+int uiaToggleState(const AccessStates& s) {
+    if (s.mixed) return 2;
+    return s.checked ? 1 : 0;
+}
+
+int uiaExpandCollapseState(const AccessStates& s) {
+    if (!s.expandable) return 3;
+    return s.expanded ? 1 : 0;
+}
+
+int uiaLiveSetting(AccessLive l) {
+    switch (l) {
+        case AccessLive::Off: return 0;
+        case AccessLive::Polite: return 1;
+        case AccessLive::Assertive: return 2;
+    }
+    return 0;
+}
+
+// ---- AT-SPI ----
+
+std::uint32_t atspiRole(AccessRole r) {
+    switch (r) {
+        case AccessRole::Generic: return 39;
+        case AccessRole::Group: return 39;
+        case AccessRole::Text: return 29;
+        case AccessRole::Button: return 43;
+        case AccessRole::Checkbox: return 7;
+        case AccessRole::Radio: return 44;
+        case AccessRole::Slider: return 51;
+        case AccessRole::SpinButton: return 52;
+        case AccessRole::ProgressBar: return 42;
+        case AccessRole::TextField: return 79;
+        case AccessRole::TextArea: return 61;
+        case AccessRole::ComboBox: return 11;
+        case AccessRole::List: return 31;
+        case AccessRole::ListItem: return 32;
+        case AccessRole::Tree: return 65;
+        case AccessRole::TreeItem: return 91;
+        case AccessRole::Table: return 55;
+        case AccessRole::Row: return 90;
+        case AccessRole::Cell: return 56;
+        case AccessRole::ColumnHeader: return 10;
+        case AccessRole::Grid: return 55;
+        case AccessRole::TabList: return 38;
+        case AccessRole::Tab: return 37;
+        case AccessRole::TabPanel: return 39;
+        case AccessRole::Menu: return 33;
+        case AccessRole::MenuBar: return 34;
+        case AccessRole::MenuItem: return 35;
+        case AccessRole::Toolbar: return 63;
+        case AccessRole::Separator: return 50;
+        case AccessRole::Image: return 27;
+        case AccessRole::Dialog: return 16;
+        case AccessRole::Alert: return 2;
+        case AccessRole::Status: return 54;
+        case AccessRole::ScrollArea: return 49;
+        case AccessRole::Splitter: return 53;
+        case AccessRole::Window: return 23;
+        case AccessRole::Tooltip: return 64;
+    }
+    return 39;
+}
+
+std::string_view atspiRoleName(AccessRole r) {
+    switch (r) {
+        case AccessRole::Generic: return "panel";
+        case AccessRole::Group: return "panel";
+        case AccessRole::Text: return "label";
+        case AccessRole::Button: return "push button";
+        case AccessRole::Checkbox: return "check box";
+        case AccessRole::Radio: return "radio button";
+        case AccessRole::Slider: return "slider";
+        case AccessRole::SpinButton: return "spin button";
+        case AccessRole::ProgressBar: return "progress bar";
+        case AccessRole::TextField: return "entry";
+        case AccessRole::TextArea: return "text";
+        case AccessRole::ComboBox: return "combo box";
+        case AccessRole::List: return "list";
+        case AccessRole::ListItem: return "list item";
+        case AccessRole::Tree: return "tree";
+        case AccessRole::TreeItem: return "tree item";
+        case AccessRole::Table: return "table";
+        case AccessRole::Row: return "table row";
+        case AccessRole::Cell: return "table cell";
+        case AccessRole::ColumnHeader: return "column header";
+        case AccessRole::Grid: return "table";
+        case AccessRole::TabList: return "page tab list";
+        case AccessRole::Tab: return "page tab";
+        case AccessRole::TabPanel: return "panel";
+        case AccessRole::Menu: return "menu";
+        case AccessRole::MenuBar: return "menu bar";
+        case AccessRole::MenuItem: return "menu item";
+        case AccessRole::Toolbar: return "tool bar";
+        case AccessRole::Separator: return "separator";
+        case AccessRole::Image: return "image";
+        case AccessRole::Dialog: return "dialog";
+        case AccessRole::Alert: return "alert";
+        case AccessRole::Status: return "status bar";
+        case AccessRole::ScrollArea: return "scroll pane";
+        case AccessRole::Splitter: return "split pane";
+        case AccessRole::Window: return "frame";
+        case AccessRole::Tooltip: return "tool tip";
+    }
+    return "panel";
+}
+
+std::uint32_t atspiRole(const AccessInfo& info) {
+    if (info.role == AccessRole::TextField && info.states.password) return 40;
+    return atspiRole(info.role);
+}
+
+std::string_view atspiRoleName(const AccessInfo& info) {
+    if (info.role == AccessRole::TextField && info.states.password) return "password text";
+    return atspiRoleName(info.role);
+}
+
+std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
+    std::array<std::uint32_t, 2> w{0, 0};
+    auto set = [&w](unsigned bit, bool on) {
+        if (on) w[bit / 32] |= std::uint32_t{1} << (bit % 32);
+    };
+    namespace st = atspi_state;
+    const AccessStates& s = info.states;
+    set(st::kEnabled, !s.disabled);
+    set(st::kSensitive, !s.disabled);
+    set(st::kVisible, true);
+    set(st::kShowing, showing);
+    set(st::kFocusable, s.focusable);
+    set(st::kFocused, s.focused);
+    set(st::kCheckable, s.checkable);
+    set(st::kChecked, s.checked);
+    set(st::kIndeterminate, s.mixed);
+    set(st::kSelectable, s.selectable);
+    set(st::kSelected, s.selected);
+    set(st::kExpandable, s.expandable);
+    set(st::kExpanded, s.expanded);
+    set(st::kCollapsed, s.expandable && !s.expanded);
+    set(st::kReadOnly, s.readOnly);
+    set(st::kModal, s.modal);
+    set(st::kEditable, info.actions.has(AccessAction::SetText) && !s.readOnly);
+    set(st::kMultiLine, s.multiline);
+    set(st::kSingleLine, !s.multiline && info.role == AccessRole::TextField);
+    set(st::kActive, info.role == AccessRole::Window);
+    return w;
+}
+
+std::vector<AtspiActionEntry> atspiActions(const AccessActions& a) {
+    static constexpr AtspiActionEntry kAll[] = {
+        {AccessAction::Activate, "click"},
+        {AccessAction::Focus, "focus"},
+        {AccessAction::Increment, "increment"},
+        {AccessAction::Decrement, "decrement"},
+        {AccessAction::Expand, "expand"},
+        {AccessAction::Collapse, "collapse"},
+        {AccessAction::ShowMenu, "showmenu"},
+        {AccessAction::ScrollForward, "scroll forward"},
+        {AccessAction::ScrollBackward, "scroll backward"},
+        {AccessAction::Dismiss, "dismiss"},
+    };
+    std::vector<AtspiActionEntry> out;
+    for (const AtspiActionEntry& e : kAll)
+        if (a.has(e.action)) out.push_back(e);
+    return out;
+}
+
+std::vector<std::string_view> atspiInterfaces(const AccessInfo& info) {
+    std::vector<std::string_view> out{"org.a11y.atspi.Accessible", "org.a11y.atspi.Component"};
+    if (!atspiActions(info.actions).empty()) out.push_back("org.a11y.atspi.Action");
+    if (info.range) out.push_back("org.a11y.atspi.Value");
+    const AccessRole r = info.role;
+    // The editable roles always (an empty, unnamed field still has a caret to report); a label or
+    // status only with something to read.
+    const bool editableRole = r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton;
+    const bool labelRole = r == AccessRole::Text || r == AccessRole::Status;
+    if (editableRole || (labelRole && (!info.value.empty() || !info.name.empty())))
+        out.push_back("org.a11y.atspi.Text");
+    if (info.actions.has(AccessAction::SetText)) out.push_back("org.a11y.atspi.EditableText");
+    return out;
+}
+
+// ---- macOS ----
+
+MacRole macRole(const AccessNode& n) {
+    switch (n.info.role) {
+        case AccessRole::Generic: return {"AXGroup", {}};
+        case AccessRole::Group: return {"AXGroup", {}};
+        case AccessRole::Text: return {"AXStaticText", {}};
+        case AccessRole::Button: return {"AXButton", {}};
+        case AccessRole::Checkbox: return {"AXCheckBox", {}};
+        case AccessRole::Radio: return {"AXRadioButton", {}};
+        case AccessRole::Slider: return {"AXSlider", {}};
+        case AccessRole::SpinButton: return {"AXIncrementor", {}};
+        case AccessRole::ProgressBar: return {"AXProgressIndicator", {}};
+        case AccessRole::TextField:
+            return {"AXTextField", n.info.states.password ? std::string_view{"AXSecureTextField"} : std::string_view{}};
+        case AccessRole::TextArea: return {"AXTextArea", {}};
+        case AccessRole::ComboBox: return {"AXPopUpButton", {}};
+        case AccessRole::List: return {"AXList", {}};
+        case AccessRole::ListItem:
+            return n.children.empty() ? MacRole{"AXStaticText", {}} : MacRole{"AXGroup", {}};
+        case AccessRole::Tree: return {"AXOutline", {}};
+        case AccessRole::TreeItem: return {"AXRow", "AXOutlineRow"};
+        case AccessRole::Table: return {"AXTable", {}};
+        case AccessRole::Row: return {"AXRow", "AXTableRow"};
+        case AccessRole::Cell: return {"AXCell", {}};
+        case AccessRole::ColumnHeader: return {"AXButton", "AXSortButton"};
+        case AccessRole::Grid: return {"AXList", {}};
+        case AccessRole::TabList: return {"AXTabGroup", {}};
+        case AccessRole::Tab: return {"AXRadioButton", "AXTabButton"};
+        case AccessRole::TabPanel: return {"AXGroup", {}};
+        case AccessRole::Menu: return {"AXMenu", {}};
+        case AccessRole::MenuBar: return {"AXMenuBar", {}};
+        case AccessRole::MenuItem: return {"AXMenuItem", {}};
+        case AccessRole::Toolbar: return {"AXToolbar", {}};
+        case AccessRole::Separator: return {"AXSplitter", {}};
+        case AccessRole::Image: return {"AXImage", {}};
+        case AccessRole::Dialog: return {"AXGroup", "AXDialog"};
+        case AccessRole::Alert: return {"AXGroup", "AXApplicationAlert"};
+        case AccessRole::Status: return {"AXStaticText", "AXApplicationStatus"};
+        case AccessRole::ScrollArea: return {"AXScrollArea", {}};
+        case AccessRole::Splitter: return {"AXSplitter", {}};
+        case AccessRole::Window: return {"AXGroup", {}};
+        case AccessRole::Tooltip: return {"AXHelpTag", {}};
+    }
+    return {"AXGroup", {}};
+}
+
+}  // namespace wb::native::detail

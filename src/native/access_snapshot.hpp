@@ -69,20 +69,21 @@ std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w
 // {left, top, right, bottom} pixels of a rect in window units at `scale` pixels per unit.
 std::array<int, 4> pixelRect(Rect r, float scale);
 
-// An event of the Android flush, with its node resolved to a virtual id.
+// An event of a snapshot flush, with its node resolved to a virtual id.
 //   - id: the node's virtual id; -1 (HOST_VIEW_ID) for the window itself, which is what an event
 //     naming a window's root gives (the host view stands for the root, which is no virtual view:
 //     a new window's TreeChanged, a change of the root's children, a focus or screen change on
 //     it), as do a TreeChanged of node {} (the window's root went), a FocusChanged to none, and an
 //     Announcement or ScreenChanged without a node in the snapshot.
 //   - text: the Announcement's text (copied); live its politeness.
-struct AndroidAccessEvent {
+struct SnapshotEvent {
     AccessEvent::Kind kind = AccessEvent::Kind::TreeChanged;
     WindowId window{};
     int id = kAndroidHostViewId;
     std::string text;
     AccessLive live = AccessLive::Off;
 };
+using AndroidAccessEvent = SnapshotEvent;
 
 // An action a screen reader asked of a snapshot node, ready for Shared::postAccessAction.
 struct AccessRequest {
@@ -155,22 +156,32 @@ std::optional<std::vector<int>> androidChildren(const AccessSnapshot& snap, int 
 int androidHit(const AccessSnapshot& snap, int xPx, int yPx);
 int androidFocus(const AccessSnapshot& snap);
 
-// The Android AccessOut: at each flush it rebuilds the snapshot of every window with a root (when
-// the flush has an event other than an Announcement), publishes them, drops those of windows that
-// lost their root, then queues the events with their virtual ids and calls the notify hook (when
-// it queued any). A live node's Announcement (node != {}) is not queued: the node carries its
-// liveRegion, which TalkBack speaks itself on the node's content change, so queuing it too would
-// speak it twice. Context::announce's Announcements (node {}) are queued.
+// What differs between the platforms that publish snapshots.
+struct SnapshotOptions {
+    // Android: TalkBack speaks a live node itself (its liveRegion), so its Announcement is
+    // dropped. Windows keeps it (raised as LiveRegionChanged on the node: a new live node has no
+    // other event saying it appeared), as does Linux (an AT-SPI Announcement).
+    bool dropLiveAnnouncements = false;
+};
+
+// The platform-neutral snapshot AccessOut: at each flush it rebuilds the snapshot of every window
+// with a root (when the flush has an event other than an Announcement), publishes them, drops those
+// of windows that lost their root, then queues the events with their virtual ids and calls the
+// notify hook (when it queued any). With opts.dropLiveAnnouncements, a live node's Announcement
+// (node != {}) is not queued: the node carries its liveRegion, which TalkBack speaks itself on the
+// node's content change, so queuing it too would speak it twice. Context::announce's
+// Announcements (node {}) are always queued.
 //
-// Task 9 (android.cpp) fills the seam: it sets the notify hook (host thread) to hand
+// Android (android.cpp, makeAndroidSnapshotOut) sets the notify hook (host thread) to hand
 // takeEvents() to Java (WidgetBoxNative.a11yEvents), and its JNI natives read snapshot(window)
 // on the UI thread. Events are queued only while a notify hook is set, so nothing piles up
 // without a reader.
-class AndroidAccessOut final : public AccessOut {
+class SnapshotAccessOut : public AccessOut {
 public:
-    // `notify`: the hook setNotify sets (android.cpp's makeAndroidAccessOut passes the one that
-    // hands the events to Java, so it is in place before the first flush).
-    explicit AndroidAccessOut(std::function<void()> notify = {}) : notify_(std::move(notify)) {}
+    // `notify`: the hook setNotify sets (a platform passes the one that hands the events on, so it
+    // is in place before the first flush).
+    explicit SnapshotAccessOut(SnapshotOptions opts, std::function<void()> notify = {})
+        : opts_(opts), notify_(std::move(notify)) {}
     void accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) override;
     void detach(WindowId window) override;
 
@@ -178,19 +189,27 @@ public:
     // immutable; the shared_ptr keeps it alive after a newer one is published.
     std::shared_ptr<const AccessSnapshot> snapshot(WindowId window) const;
     // Any thread: the events queued since the last call, oldest first.
-    std::vector<AndroidAccessEvent> takeEvents();
+    std::vector<SnapshotEvent> takeEvents();
     // Host thread: called at the end of a flush that queued events, on the host thread, with no
     // lock held. Null: no calls, and no events are queued.
     void setNotify(std::function<void()> notify);
+    // Any thread: the windows with a published snapshot (AT-SPI's application children).
+    std::vector<WindowId> windows() const;
 
 private:
+    SnapshotOptions opts_;
     // Host thread only.
     std::map<WindowId, AccessIdMap> ids_;
     std::function<void()> notify_;
     // Under mutex_.
     mutable std::mutex mutex_;
     std::map<WindowId, std::shared_ptr<const AccessSnapshot>> published_;
-    std::vector<AndroidAccessEvent> events_;
+    std::vector<SnapshotEvent> events_;
 };
+
+using AndroidAccessOut = SnapshotAccessOut;
+
+// Android's options: {dropLiveAnnouncements = true}.
+std::shared_ptr<SnapshotAccessOut> makeAndroidSnapshotOut(std::function<void()> notify);
 
 }  // namespace wb::native::detail

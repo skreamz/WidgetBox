@@ -25,7 +25,8 @@ enum class AccessAction : std::uint8_t;
 namespace wb::native::detail {
 
 class Source;
-class AndroidAccessOut;
+class SnapshotAccessOut;
+using AndroidAccessOut = SnapshotAccessOut;
 
 // The pending values and the wake, shared between the Platform and the OS callbacks (through a
 // shared_ptr, so a callback that outlives the Platform stores into state nobody polls). Every
@@ -50,6 +51,15 @@ public:
     // Any thread (Android's UI thread): an action a screen reader asked for, applied by the next
     // poll() through Context::requestAccessibilityAction in the order posted.
     void postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args);
+    // postAccessAction in two halves, for a caller that queues under a lock of its own (a UIA
+    // provider, under its window's mutex, so nothing is queued after detach): queues the action
+    // and returns the wake due, which the caller passes to callWake once it holds no lock (the
+    // wake never runs under a lock: setWake's contract).
+    [[nodiscard]] std::shared_ptr<const std::function<void()>> queueAccessAction(AccessNodeId node,
+                                                                                 AccessAction action,
+                                                                                 AccessArgs args);
+    // Calls a wake queueAccessAction returned (null: none due).
+    static void callWake(const std::shared_ptr<const std::function<void()>>& wake);
     // Android: the AccessOut whose snapshots the JNI natives read (android.cpp reaches it from
     // its Block's Shared, on any thread). Set by the Platform's constructor (makeAndroidAccessOut)
     // and cleared by its destructor, so a native called after the Platform went reads nothing;
@@ -96,7 +106,6 @@ private:
     };
     // Marks work and returns the wake to call after unlocking (null: none due). Under mutex_.
     std::shared_ptr<const std::function<void()>> dueWake();
-    void callWake(const std::shared_ptr<const std::function<void()>>& wake);
 
     std::mutex mutex_;
     std::optional<float> lastTextScale_, pendingTextScale_;
@@ -138,7 +147,11 @@ struct PlatformAccess {
     static std::shared_ptr<Shared> sharedPtr(Platform& p) { return p.shared_; }
     static void setHapticSink(Platform& p, std::function<void(HapticFeedback)> sink);
     // Adds a source as the Platform's constructor does (an accessibility source with a fake
-    // AccessOut on Linux). Host thread, before the first attach.
+    // AccessOut). A source with an accessibility bridge replaces the Platform's own accessibility
+    // source (Android, iOS, Windows, macOS and Linux have one), so Platform::accessibility() is the
+    // added one.
+    // Test-only: on Android Shared::androidAccess keeps the replaced source's out.
+    // Host thread, before the first attach.
     static void addSource(Platform& p, std::unique_ptr<Source> source);
 };
 struct TextScale {
@@ -188,18 +201,52 @@ std::unique_ptr<Source> makeHapticsSource();
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
 
 // access_source.cpp (every platform): the platform's accessibility source, null where it has none
-// (every platform but Android and iOS). Android: an AndroidAccessOut (access_snapshot.hpp), also
-// registered with Shared::setAndroidAccess; iOS: makeIosAccessOut (access_source.hpp).
+// (every platform but Android, iOS, Windows, macOS and Linux). Android: an AndroidAccessOut
+// (access_snapshot.hpp), also registered with Shared::setAndroidAccess; iOS: makeIosAccessOut;
+// Windows: makeWin32AccessOut; macOS: makeMacAccessOut; Linux: makeAtspiAccessOut
+// (access_source.hpp).
 std::unique_ptr<Source> makeAccessSource(Context& ctx, std::shared_ptr<Shared> shared);
 
 // Tests and smoke apps: forces the effective screen reader state active (true) or lifts the
 // force (false); applied at the Platform's next poll() (Shared::forceScreenReader).
 void forceScreenReaderForTesting(Platform& p, bool on);
 
-// Test hook (the iOS smoke app's --wb-smoke-a11y): what VoiceOver finds on a UIView, read back
-// from its real accessibilityElements array: how many elements, element 0's accessibilityLabel
-// and whether one is labelled `label`. Main thread. All empty for a null view, off the main
-// thread, and off iOS (native.cpp).
+#if defined(_WIN32)
+// Test hooks of the UI Automation bridge (access_win32.cpp), Windows only. No OS header: HWNDs are
+// void*.
+//   - uiaRootForTesting: the UIA root provider of a window the Platform's accessibility source
+//     attached (AddRef'd), as WM_GETOBJECT would return it; null when not attached.
+//   - sendGetObjectForTesting: sends WM_GETOBJECT(UiaRootObjectId) to the window (its subclassed
+//     procedure answers it), returning the LRESULT.
+//   - uiaEventApiForTesting: the calls the bridge raises its events through (host thread), the
+//     UIA functions by default (raiseNotificationEvent null where the system lacks
+//     UiaRaiseNotificationEvent). A test replaces them to record the events, and restores them.
+//     The types are the SDK's as plain ones: BOOL int, HRESULT long, EVENTID, PROPERTYID and the
+//     enums int, BSTR const wchar_t*.
+}  // namespace wb::native::detail
+struct IRawElementProviderSimple;
+struct tagVARIANT;
+namespace wb::native::detail {
+IRawElementProviderSimple* uiaRootForTesting(Platform& p, void* hwnd);
+long long sendGetObjectForTesting(void* hwnd);
+struct UiaEventApi {
+    int (*clientsAreListening)();
+    long (*raiseAutomationEvent)(IRawElementProviderSimple* provider, int eventId);
+    long (*raiseStructureChangedEvent)(IRawElementProviderSimple* provider, int changeType, int* runtimeId,
+                                       int length);
+    long (*raisePropertyChangedEvent)(IRawElementProviderSimple* provider, int propertyId, const tagVARIANT* oldValue,
+                                      const tagVARIANT* newValue);
+    long (*raiseNotificationEvent)(IRawElementProviderSimple* provider, int kind, int processing, const wchar_t* text,
+                                   const wchar_t* activityId);
+};
+UiaEventApi& uiaEventApiForTesting();
+#endif
+
+// Test hook (the iOS smoke app's --wb-smoke-a11y, the macOS bridge test): what VoiceOver finds on a
+// UIView (its real accessibilityElements array) or an NSView (its accessibilityChildren, which
+// counts as a reader's query of an attached view): how many elements, element 0's
+// accessibilityLabel and whether one is labelled `label`. Main thread. All empty for a null view,
+// off the main thread, and off iOS and macOS (native.cpp).
 struct AccessElementsProbe {
     int count = 0;
     std::string firstLabel;

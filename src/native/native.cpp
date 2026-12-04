@@ -93,7 +93,8 @@ namespace detail {
 void cancelDocumentPickerForTesting() {}
 #endif
 
-#if !defined(WB_NATIVE_IOS_ACCESS_ELEMENTS)
+#if !defined(WB_NATIVE_IOS_ACCESS_ELEMENTS) && !defined(WB_NATIVE_MAC_ACCESS)
+// access_ios.mm and access_mac.mm have the real ones.
 AccessElementsProbe accessElementsForTesting(void*, std::string_view) { return {}; }
 #endif
 
@@ -186,14 +187,15 @@ void Shared::forceScreenReader(bool on) {
 }
 
 void Shared::postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args) {
-  std::shared_ptr<const std::function<void()>> wake;
-  {
-    std::lock_guard lock(mutex_);
-    pendingActions_.push_back({node.widget, node.part, static_cast<std::uint8_t>(action), std::move(args.text),
+  callWake(queueAccessAction(node, action, std::move(args)));
+}
+
+std::shared_ptr<const std::function<void()>> Shared::queueAccessAction(AccessNodeId node, AccessAction action,
+                                                                       AccessArgs args) {
+  std::lock_guard lock(mutex_);
+  pendingActions_.push_back({node.widget, node.part, static_cast<std::uint8_t>(action), std::move(args.text),
                              args.selectionStart, args.selectionEnd});
-    wake = dueWake();
-  }
-  callWake(wake);
+  return dueWake();
 }
 
 void Shared::setAndroidAccess(std::shared_ptr<AndroidAccessOut> out) {
@@ -277,7 +279,7 @@ Platform::Platform(Context& ctx)
 #if defined(__APPLE__)
   impl_->sources.push_back(detail::makeHapticsSource());
 #endif
-  // Android and iOS only (null elsewhere).
+  // Android, iOS, Windows, macOS and Linux only (null elsewhere).
   if (auto access = detail::makeAccessSource(ctx, shared_)) impl_->sources.push_back(std::move(access));
 }
 
@@ -336,7 +338,10 @@ AccessibilityBridge* Platform::accessibility() {
 }
 
 void detail::PlatformAccess::addSource(Platform& p, std::unique_ptr<Source> source) {
-  p.impl_->sources.push_back(std::move(source));
+  auto& sources = p.impl_->sources;
+  if (source && source->accessibility())
+    std::erase_if(sources, [](const std::unique_ptr<detail::Source>& s) { return s->accessibility() != nullptr; });
+  sources.push_back(std::move(source));
 }
 
 void detail::forceScreenReaderForTesting(Platform& p, bool on) { PlatformAccess::shared(p).forceScreenReader(on); }

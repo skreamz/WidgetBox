@@ -45,13 +45,29 @@
 //   - Windows, Linux and others: nothing.
 //
 // Accessibility (4e): Platform::accessibility() is an AccessibilityBridge for
-// Context::setAccessibilityBridge (wb::App installs it unless the app set its own), on Android
-// and iOS; null on every other platform. Whether a screen reader is active is the platform's
-// report, posted from any thread and applied by poll() (Context::setScreenReaderActive), as are
-// the actions a screen reader asks for (Context::requestAccessibilityAction).
+// Context::setAccessibilityBridge (wb::App installs it unless the app set its own), on Android,
+// iOS, Windows, macOS and Linux; null on every other platform. On Linux it is there even when
+// libdbus-1.so.3 does not load (or no bus address is set): it then never reports a reader, so no
+// tree is built. Whether a screen reader is active is the platform's report, posted from any thread and applied by poll() (Context::setScreenReaderActive),
+// as are the actions a screen reader asks for (Context::requestAccessibilityAction).
 //   - Android: at each accessibility flush the host thread publishes an immutable snapshot of
 //     each window's tree (pixel rects, stable virtual ids), which the Java node provider reads.
 //   - iOS: the flush's events go to the UIKit side on the host (main) thread.
+//   - Windows (4f): UI Automation providers on each attached HWND (subclassed) read the same kind
+//     of snapshot on UIA's threads; a reader is active while SPI_GETSCREENREADER is set (refresh)
+//     or once a client asks a window for its tree (WM_GETOBJECT). Events are raised at flush time
+//     while UIA clients listen.
+//   - macOS (4f): NSAccessibilityElements on each attached NSView, read live from the tree on the
+//     host (main) thread; a reader is active while NSWorkspace.voiceOverEnabled is set or once a
+//     client asks an attached view for its accessibilityChildren (a class-wide wrap of that getter
+//     on the view's class, undone when its last view is detached). Notifications are posted at
+//     flush time.
+//   - Linux (4f): an AT-SPI bridge on its own thread, over libdbus-1.so.3 loaded with dlopen (no
+//     header, no link); it serves the application on the accessibility bus while the session's
+//     org.a11y.Status says a reader is on (or AT_SPI_BUS_ADDRESS is set). A reader is active while
+//     ScreenReaderEnabled is true or once any method call arrives on a node. Signals are emitted
+//     from that thread after a flush. Screen coordinates equal window coordinates. Destroying the
+//     Platform can wait up to 5 s if it lands during a blocking bus call (each is bounded at 5 s).
 //
 // Threads: OS notifications may arrive on any thread. They are stored as pending values under
 // one mutex (the latest value wins), and the wake callback (setWake) tells the host to call

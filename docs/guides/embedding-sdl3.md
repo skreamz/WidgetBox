@@ -247,14 +247,14 @@ ctx.setHaptics(nullptr);
 wb::native::Platform native(ctx);
 native.setWake(platform.wakeHook());
 native.attach(main, nativeWindow);                  // a wb::native::NativeWindow for the host's window
-ctx.setAccessibilityBridge(native.accessibility()); // after attach; null where there is none (desktop)
+ctx.setAccessibilityBridge(native.accessibility()); // after attach; null where there is none
 // ... each frame, after the events and before ctx.update(dt):
 native.poll();                                      // the reader's state and the actions it asks for
 // teardown, before destroying `native`:
 ctx.setAccessibilityBridge(nullptr);
 ```
 
-- `native::Platform::accessibility()` is the bridge on Android and iOS, and null elsewhere in 4e (desktop screen readers are Layer 4f), so the same code runs everywhere.
+- `native::Platform::accessibility()` is the bridge on Android, iOS, Windows, macOS and Linux (Layer 4f), and null elsewhere, so the same code runs everywhere.
 - The Context builds its accessibility tree only while a bridge is set and a screen reader is active, which the native module learns from the OS and applies in `poll()`. A host that never polls never builds a tree, and with no tree the cost is one null check per update.
 - The bridge lives as long as the `Platform`: clear it from the Context first, as with `setHaptics(nullptr)`.
 - A world screen is reachable through its host window; give it `WorldScreen::setAccessibilityProjection` so its rects are right ([HUD guide](hud.md), section 6b).

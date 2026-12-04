@@ -23,6 +23,8 @@
 
 #if WB_SDL3_HAS_NATIVE
 #include <widgetbox/native.hpp>
+
+#include "native_detail.hpp"  // forceScreenReaderForTesting (WIDGETBOX_APP_A11Y_CHECK)
 #if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
 #endif
@@ -446,6 +448,8 @@ struct App::Impl {
     if (envIs("WIDGETBOX_APP_A11Y_CHECK", "1")) {
       a11yCheck = std::make_unique<A11yCheckBridge>();
       ctx->setAccessibilityBridge(a11yCheck.get());
+      // Without widgetbox::native, nothing else reports a reader; with it, initNative forces the
+      // reader through the Platform as well, so no platform report clears it.
       ctx->setScreenReaderActive(true);
     }
     initNative();
@@ -468,12 +472,18 @@ struct App::Impl {
   void initNative() {
 #if WB_SDL3_HAS_NATIVE
     nativePlatform = std::make_unique<native::Platform>(*ctx);
+    // WIDGETBOX_APP_A11Y_CHECK: the reader is forced on in the Platform's own state (effective =
+    // reported || forced) before its first refresh() and poll(), so a platform's report of no
+    // reader (macOS's refresh posts VoiceOver's flag, AT-SPI its status) never clears it. The
+    // smoke mode is what the "ForTesting" hook exists for; no public API is added for it.
+    if (a11yCheck) native::detail::forceScreenReaderForTesting(*nativePlatform, true);
     nativePlatform->setWake(platform->wakeHook());
     // Real haptics, unless the Context already has a backend. An app sets its own after the App
     // exists (setHaptics), which replaces this one.
     if (!ctx->haptics()) ctx->setHaptics(&nativePlatform->haptics());
-    // The screen reader bridge (Android and iOS; null elsewhere), likewise unless the Context
-    // already has one. It is the Platform's, so it outlives an activity re-creation (re-attach).
+    // The screen reader bridge (Android, iOS, Windows, macOS and Linux; null elsewhere), likewise
+    // unless the Context already has one. It is the Platform's, so it outlives an activity
+    // re-creation (re-attach).
     if (!ctx->accessibilityBridge())
       if (AccessibilityBridge* bridge = nativePlatform->accessibility()) ctx->setAccessibilityBridge(bridge);
     attachNative(mainId, mainSdl);
@@ -579,8 +589,8 @@ struct App::Impl {
 
   // The WIDGETBOX_APP_A11Y_CHECK walk at the end, once: the last state is walked too, the
   // outcome is logged and a failure sets the exit code to 3. The reader is marked active again
-  // first (a native module may have reported none since), which builds the tree now if it was
-  // freed.
+  // first, which builds the tree now if it was freed (with widgetbox::native the Platform's force
+  // already keeps it active; without it nothing else clears it, so this is belt and braces).
   void walkAccessibility() {
     if (!a11yCheck || a11yWalked) return;
     a11yWalked = true;

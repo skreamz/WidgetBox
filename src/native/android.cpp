@@ -647,7 +647,7 @@ std::shared_ptr<AccessOut> makeAndroidAccessOut(std::shared_ptr<Shared> shared) 
   // The hook finds the out through the Shared it is registered with (weakly: the Shared holds the
   // out, which holds the hook). Host thread, no lock held.
   std::weak_ptr<Shared> weak = shared;
-  auto out = std::make_shared<AndroidAccessOut>([weak] {
+  auto out = makeAndroidSnapshotOut([weak] {
     const std::shared_ptr<Shared> s = weak.lock();
     const std::shared_ptr<AndroidAccessOut> o = s ? s->androidAccess() : nullptr;
     if (o) sendAccessEvents(o->takeEvents());
