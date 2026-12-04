@@ -3,6 +3,7 @@
 # and iOS. The others (theme switcher, editor shell, data views, embedded, vulkan embedded) are
 # desktop-only.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
+  DISPLAY_NAME "WidgetBox Hello" ICON hello_world/icon.svg ICON_BACKGROUND "#1E2A38"
   _WB_INTERNAL_WARNINGS)
 
 # The game example's GPU-free core (camera math, the deterministic world, scene geometry, the fake
@@ -25,7 +26,8 @@ wb_set_warnings(widgetbox_game_ui_core)
 wb_add_app(widgetbox_game_ui
   SOURCES game_ui/host/main.cpp game_ui/host/host_sdl3.cpp game_ui/host/scene_sdl3.cpp
     game_ui/host/host_headless.cpp game_ui/host/tour.cpp
-  BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets)
+  BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets
+  DISPLAY_NAME "WidgetBox Game UI" ANDROID_SOFT_INPUT pan)
 target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
 # The Vulkan host (--vulkan): the example's own swapchain, render pass and scene, with an embedded
 # wb::vulkan::Renderer. Without the module --vulkan answers 77. Not on iOS (the user's ruling: the

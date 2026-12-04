@@ -206,7 +206,8 @@ if(JOB STREQUAL "android")
     -DCMAKE_CXX_SCAN_FOR_MODULES=OFF)
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}/ndk")
 
-  # 2. Gradle's CMake is the one running this script (wb.cmakeVersion below must match it).
+  # 2. Gradle's CMake is the one running this script (wb.cmakeVersion below must match it). Only
+  #    the legacy check (step 4) reads platform/android/local.properties.
   set(_local_properties "${_repo}/platform/android/local.properties")
   if(NOT EXISTS "${_local_properties}")
     get_filename_component(_cmake_dir "${_cmake_bin_dir}" DIRECTORY)
@@ -230,25 +231,24 @@ if(JOB STREQUAL "android")
     endif()
   endif()
 
-  # 3. One APK per app (both build into the same output path, so each is copied out).
-  foreach(_app IN LISTS _mobile_apps)
-    wb_ci_run("${_repo}/platform/android/gradlew" -p platform/android --no-daemon assembleDebug
-      "-Pwb.app=${_app}" -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
-    file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
-      "${BUILD_DIR}/${_app}.apk")
+  # 3. The host configure generates one Gradle project per app (<host>/wb-android/<app>/). The host
+  #    build compiles no SDL (the targets below run the icon tool and Gradle), so the runner's lack
+  #    of X11 and Wayland headers does not matter: SDL_UNIX_CONSOLE_BUILD says so. Each app's APK
+  #    is built by its <app>_apk_debug target and copied out, so the device step finds it as before.
+  wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}/host" -G Ninja -DWIDGETBOX_BUILD_TESTS=OFF
+    -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON -DWIDGETBOX_INSTALL=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
+    "-DWIDGETBOX_ANDROID_SDK=${_sdk}" -DWIDGETBOX_ANDROID_ABIS=x86_64)
+  foreach(_app IN LISTS _mobile_apps ITEMS widgetbox_vulkan_smoke widgetbox_game_ui)
+    wb_ci_run("${CMAKE_COMMAND}" -E env WB_GRADLE_ARGS=--no-daemon
+      "${CMAKE_COMMAND}" --build "${BUILD_DIR}/host" --target ${_app}_apk_debug)
+    file(COPY_FILE "${BUILD_DIR}/host/packages/${_app}-debug.apk" "${BUILD_DIR}/${_app}.apk")
   endforeach()
-  # The Vulkan smoke app's APK, a step of its own (it is not one of the _mobile_apps).
-  wb_ci_run("${_repo}/platform/android/gradlew" -p platform/android --no-daemon assembleDebug
-    -Pwb.app=widgetbox_vulkan_smoke -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
-  file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
-    "${BUILD_DIR}/widgetbox_vulkan_smoke.apk")
-  # The game UI example's APK (its SDL3 and Vulkan hosts, its theme and shaders as APK assets).
-  wb_ci_run("${_repo}/platform/android/gradlew" -p platform/android --no-daemon assembleDebug
-    -Pwb.app=widgetbox_game_ui -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
-  file(COPY_FILE "${_repo}/platform/android/app/build/outputs/apk/debug/app-debug.apk"
-    "${BUILD_DIR}/widgetbox_game_ui.apk")
 
-  # 4. Each app on the script's own emulator, which it starts and kills again.
+  # 4. The legacy platform/android project (a wbApps map) still builds: build only, no device run.
+  wb_ci_run("${_repo}/platform/android/gradlew" -p platform/android --no-daemon assembleDebug
+    -Pwb.app=widgetbox_hello_world -Pwb.abis=x86_64 "-Pwb.cmakeVersion=${CMAKE_VERSION}")
+
+  # 5. Each app on the script's own emulator, which it starts and kills again.
   if(NOT SKIP_DEVICE)
     wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_hello_world.apk"
       org.widgetbox.hello hello)
@@ -319,8 +319,8 @@ if(JOB STREQUAL "ios-store")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Release
     --target widgetbox_hello_world_ipa)
   # The app's version is the project's (examples/CMakeLists.txt gives no VERSION or
-  # BUILD_NUMBER, so CFBundleVersion is the version too), its name the target's, both
-  # orientations and no icon.
+  # BUILD_NUMBER, so CFBundleVersion is the version too), its name the DISPLAY_NAME, both
+  # orientations and the AppIcon icon.
   file(STRINGS "${_repo}/CMakeLists.txt" _project_line REGEX "^project\\(WidgetBox VERSION ")
   if(NOT _project_line MATCHES "VERSION ([0-9]+\\.[0-9]+\\.[0-9]+)")
     message(FATAL_ERROR "[ci:ios-store] no project(WidgetBox VERSION x.y.z) in CMakeLists.txt")
@@ -330,7 +330,7 @@ if(JOB STREQUAL "ios-store")
     "-DARCHIVE=${BUILD_DIR}/packages/widgetbox_hello_world.xcarchive"
     "-DIPA=${BUILD_DIR}/packages/widgetbox_hello_world.ipa"
     -DBUNDLE_ID=org.widgetbox.hello "-DVERSION=${_version}" "-DBUILD=${_version}"
-    -DNAME=widgetbox_hello_world -DORIENTATIONS= -DICON=OFF
+    "-DNAME=WidgetBox Hello" -DORIENTATIONS= -DICON=ON
     -P tools/ios/check_archive.cmake)
   message(STATUS "[ci:${JOB}] passed")
   return()

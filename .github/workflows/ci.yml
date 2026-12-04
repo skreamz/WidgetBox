@@ -310,7 +310,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('platform/android/**/*.gradle', 'platform/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('platform/android/**/*.gradle', 'platform/android/gradle/wrapper/gradle-wrapper.properties', 'platform/android/template/**') }}
       - name: Build and run on the emulator
         env:
           # ON only on a manual round with extended set; a push has no inputs.
