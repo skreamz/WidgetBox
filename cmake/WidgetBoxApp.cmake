@@ -58,8 +58,9 @@ endif()
 
 # The Windows icon is a resource (app_icon.rc): the RC language must be enabled at file scope, not
 # inside wb_add_app (enable_language cannot run in a function). An include of this module, also
-# from the installed package config, runs here.
-if(WIN32)
+# from the installed package config, runs here. Not in script mode (cmake -P, as the bundle id and
+# packaging tests include this module), where enable_language is an error even on a WIN32 host.
+if(WIN32 AND NOT CMAKE_SCRIPT_MODE_FILE)
   enable_language(RC)
 endif()
 
