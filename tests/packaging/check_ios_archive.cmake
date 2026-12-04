@@ -34,17 +34,30 @@ here=$(cd "$(dirname "$0")" && pwd)
 { printf 'CALL'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$here/xcodebuild.log"
 env | sort > "$here/xcodebuild.env"
 mode="$1"
-archive=""; scheme=""; export_path=""
+archive=""; scheme=""; export_path=""; derived=""; symroot=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -archivePath) archive="$2"; shift ;;
     -scheme) scheme="$2"; shift ;;
     -exportPath) export_path="$2"; shift ;;
+    -derivedDataPath) derived="$2"; shift ;;
+    SYMROOT=*) symroot="${1#SYMROOT=}" ;;
   esac
   shift
 done
 if [ "$mode" = archive ]; then
-  [ -f "$here/fail-archive" ] && exit 65
+  # The real one fails at its end unless <SYMROOT>/Release-iphoneos exists (archive.cmake).
+  if [ -d "$symroot/Release-iphoneos" ]; then
+    echo yes > "$here/symroot-products"
+  else
+    echo no > "$here/symroot-products"
+  fi
+  if [ -f "$here/fail-archive" ]; then
+    # What the real one leaves behind: a dangling BuildProductsPath link.
+    mkdir -p "$derived/ArchiveIntermediates/$scheme" || exit 1
+    ln -sfn "$symroot/Missing-iphoneos" "$derived/ArchiveIntermediates/$scheme/BuildProductsPath"
+    exit 65
+  fi
   app="$archive/Products/Applications/$scheme.app"
   mkdir -p "$app" || exit 1
   cp "$here/app.values" "$app/Info.plist"
@@ -149,6 +162,10 @@ _expect_equal("unsigned archive command" "${_log}" "${_archive_line} [CODE_SIGNI
 if(EXISTS "${_archive}/stale")
   message(FATAL_ERROR "archive: the old archive was not removed first")
 endif()
+# xcodebuild archive's BuildProductsPath link needs <SYMROOT>/Release-iphoneos; archive.cmake
+# creates it before xcodebuild runs.
+file(STRINGS "${_bin}/symroot-products" _products)
+_expect_equal("archive: <SYMROOT>/Release-iphoneos existed when xcodebuild ran" "${_products}" "yes")
 # The archive's xcodebuild runs in a clean environment: neither the caller's variables nor an
 # outer Xcode build's settings reach it. PATH and HOME do.
 file(READ "${_bin}/xcodebuild.env" _env)
@@ -231,8 +248,18 @@ _expect_equal("automatic export command" "${_log}"
 # 5. Failures: an xcodebuild failure fails the script; a team without export options and an
 #    unknown MODE are errors.
 file(WRITE "${_bin}/fail-archive" "")
+file(REMOVE_RECURSE "${_dd}")
 _must_fail("failing xcodebuild" "xcodebuild failed" "${CMAKE_COMMAND}" -DMODE=archive ${_common}
   -DTEAM= -P "${ARCHIVE_SCRIPT}")
+# ... and lists ArchiveIntermediates/<scheme> (two levels, links shown, not followed).
+_run(_rc _out "${CMAKE_COMMAND}" -DMODE=archive ${_common} -DTEAM= -P "${ARCHIVE_SCRIPT}")
+foreach(_expected IN ITEMS "ArchiveIntermediates/${_scheme} after the failure"
+                           "BuildProductsPath -> ${_dd}/sym/Missing-iphoneos")
+  string(FIND "${_out}" "${_expected}" _at)
+  if(_at EQUAL -1)
+    message(FATAL_ERROR "failing xcodebuild: the output does not show '${_expected}':\n${_out}")
+  endif()
+endforeach()
 file(REMOVE "${_bin}/fail-archive")
 _take_log(_log)
 _must_fail("team without export options" "EXPORT_OPTIONS" "${CMAKE_COMMAND}" -DMODE=ipa ${_common}

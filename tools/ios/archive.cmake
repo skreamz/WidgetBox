@@ -75,6 +75,24 @@ function(_wb_xcodebuild)
   message(STATUS "+ ${_wb_shown}")
   execute_process(COMMAND "${_wb_env}" -i ${_wb_keep} "${XCODEBUILD}" ${ARGN} RESULT_VARIABLE _wb_rc)
   if(NOT _wb_rc EQUAL 0)
+    # The caller may name a directory (_wb_list_on_failure) whose listing, two levels deep,
+    # makes the failure diagnosable from a CI log: `ls -la` shows symbolic links and their
+    # targets without following them, so a dangling one is visible.
+    if(NOT "${_wb_list_on_failure}" STREQUAL "")
+      message(STATUS "archive.cmake: ${_wb_list_on_failure} after the failure:")
+      if(IS_DIRECTORY "${_wb_list_on_failure}")
+        file(GLOB _wb_subdirs LIST_DIRECTORIES true "${_wb_list_on_failure}/*")
+        set(_wb_dirs "${_wb_list_on_failure}")
+        foreach(_wb_sub IN LISTS _wb_subdirs)
+          if(IS_DIRECTORY "${_wb_sub}" AND NOT IS_SYMLINK "${_wb_sub}")
+            list(APPEND _wb_dirs "${_wb_sub}")
+          endif()
+        endforeach()
+        execute_process(COMMAND ls -la ${_wb_dirs})
+      else()
+        message(STATUS "  (it does not exist)")
+      endif()
+    endif()
     _wb_fail("xcodebuild failed (${_wb_rc}): ${_wb_shown}")
   endif()
 endfunction()
@@ -92,6 +110,14 @@ if(MODE STREQUAL "archive")
   if("${TEAM}" STREQUAL "")
     set(_wb_signing CODE_SIGNING_ALLOWED=NO)
   endif()
+  # At its end, `xcodebuild archive` opens ArchiveIntermediates/<scheme>/BuildProductsPath, a
+  # symbolic link it makes to the SYMROOT products directory, <SYMROOT>/Release-iphoneos. CMake's
+  # Xcode project gives every target an absolute CONFIGURATION_BUILD_DIR in the outer build tree,
+  # so nothing is ever built into that directory and xcodebuild never creates it: the link dangles
+  # and the archive fails ("BuildProductsPath couldn't be opened"). Creating the directory first
+  # makes the link resolve; OBJROOT, SYMROOT and the derived data stay separate from the outer build.
+  file(MAKE_DIRECTORY "${WORK}/sym/Release-iphoneos")
+  set(_wb_list_on_failure "${WORK}/ArchiveIntermediates/${SCHEME}")
   _wb_xcodebuild(archive -project "${PROJECT}" -scheme "${SCHEME}" -configuration Release
     -destination generic/platform=iOS -archivePath "${ARCHIVE}" -derivedDataPath "${WORK}"
     "OBJROOT=${WORK}/obj" "SYMROOT=${WORK}/sym" ${_wb_signing} ${_wb_auto_provisioning})
