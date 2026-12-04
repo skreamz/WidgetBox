@@ -18,6 +18,14 @@
 #define STBI_NO_STDIO
 #include <stb_image.h>
 
+// MSVC reports C4702 (unreachable code) on nanosvg's trailing return after an exhaustive switch,
+// and /WX makes it fatal; the code is vendored, so the warning is silenced for its span only (as
+// in src/core/image_decode.cpp). It also covers stb_image_write, which src/core does not compile:
+// MSVC has built it only once, in a build that failed (on nanosvg), so the span is cautious.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4702)
+#endif
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
 #define STBI_WRITE_NO_STDIO
@@ -31,6 +39,9 @@
 #define NANOSVGRAST_IMPLEMENTATION
 #include <nanosvg.h>
 #include <nanosvgrast.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
 namespace wbicon {
 namespace {
