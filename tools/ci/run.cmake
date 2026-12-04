@@ -4,8 +4,8 @@
 #         -P tools/ci/run.cmake
 #
 # JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, ios-store,
-# wine (see .github/workflows/ci.yml for which runner uses which; libcxx and wine are local
-# only). BUILD_DIR defaults to build-ci-<JOB>; a relative BUILD_DIR resolves against the
+# android-store, wine (see .github/workflows/ci.yml for which runner uses which; libcxx and wine
+# are local only). BUILD_DIR defaults to build-ci-<JOB>; a relative BUILD_DIR resolves against the
 # repository root. CC/CXX select the compilers for the Ninja jobs. Every command is echoed before
 # it runs, and the first non-zero exit stops the job.
 # libcxx is the local stand-in for the macos job: the default build with clang and libc++
@@ -38,6 +38,17 @@
 #            widgetbox_hello_world_ipa (an unsigned archive, packages/<app>.xcarchive, and its
 #            .ipa; tools/ios/archive.cmake) and checks both with tools/ios/check_archive.cmake.
 #            No device.
+#   android-store (no device; runs locally too) the hello world's signed release .aab and .apk
+#            (arm64-v8a and x86_64) through the host build's generated Gradle project, checked by
+#            tools/android/check_package.cmake, then the packaging fixture (tests/packaging/consumer,
+#            an app outside this project) builds consumer_one_apk_debug. When WB_ANDROID_KEYSTORE is
+#            unset it signs with a throwaway key, BUILD_DIR/throwaway.jks (alias wb, 2-day validity,
+#            CN=WidgetBox CI, a random password), passed to Gradle in the environment
+#            (WB_ANDROID_KEYSTORE, WB_ANDROID_KEY_ALIAS, WB_ANDROID_KEYSTORE_PASSWORD,
+#            WB_ANDROID_KEY_PASSWORD) and never printed; otherwise the caller's signing variables
+#            are used as they are. Needs the android job's SDK (build-tools 36.0.0 too), JAVA_HOME
+#            (JDK 17; keytool and jarsigner) and Ninja. WB_GRADLE_ARGS defaults to --no-daemon, so no
+#            Gradle daemon outlives the job holding the passwords in its environment.
 # The wine job (local only) cross-builds widgetbox_native_tests with MinGW-w64
 # (tools/ci/mingw-w64.cmake, -static, without SDL3, Vulkan, the examples, code and the install) and
 # runs it under Wine in a private prefix, BUILD_DIR/wineprefix (never ~/.wine). CI's msvc and
@@ -161,6 +172,10 @@ elseif(JOB STREQUAL "android" OR JOB STREQUAL "ios")
   else()
     unset(ENV{WB_SMOKE_EXTENDED})
   endif()
+elseif(JOB STREQUAL "android-store")
+  if(CC OR CXX)
+    message(FATAL_ERROR "[ci:android-store] CC/CXX are not used: Gradle drives the NDK build")
+  endif()
 elseif(JOB STREQUAL "ios-store")
   if(NOT CMAKE_HOST_APPLE)
     message(FATAL_ERROR "[ci:ios-store] needs macOS with Xcode (xcodebuild archive)")
@@ -169,17 +184,95 @@ elseif(JOB STREQUAL "ios-store")
     message(FATAL_ERROR "[ci:ios-store] CC/CXX are not used: the ios-store job uses the platform toolchain")
   endif()
 else()
-  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, ios-store, wine)")
+  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, ios-store, android-store, wine)")
 endif()
 
 set(_mobile_apps widgetbox_hello_world widgetbox_mobile_smoke)
 
-if(JOB STREQUAL "android")
+# The project's version (project(WidgetBox VERSION x.y.z)): the store jobs' apps give no VERSION.
+function(wb_ci_project_version out)
+  file(STRINGS "${_repo}/CMakeLists.txt" _project_line REGEX "^project\\(WidgetBox VERSION ")
+  if(NOT _project_line MATCHES "VERSION ([0-9]+\\.[0-9]+\\.[0-9]+)")
+    message(FATAL_ERROR "[ci:${JOB}] no project(WidgetBox VERSION x.y.z) in CMakeLists.txt")
+  endif()
+  set(${out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+endfunction()
+
+if(JOB STREQUAL "android" OR JOB STREQUAL "android-store")
   if(DEFINED ENV{ANDROID_SDK_ROOT} AND NOT "$ENV{ANDROID_SDK_ROOT}" STREQUAL "")
     set(_sdk "$ENV{ANDROID_SDK_ROOT}")
   else()
     set(_sdk "$ENV{HOME}/Android/Sdk")
   endif()
+endif()
+
+if(JOB STREQUAL "android-store")
+  # 1. Signing: the caller's keystore, else a throwaway one. keytool reads the passwords from the
+  #    environment (-storepass:env), so they are on no command line either.
+  set(_cert_cn "")
+  if("$ENV{WB_ANDROID_KEYSTORE}" STREQUAL "")
+    set(_keystore "${BUILD_DIR}/throwaway.jks")
+    file(MAKE_DIRECTORY "${BUILD_DIR}")
+    file(REMOVE "${_keystore}")
+    string(RANDOM LENGTH 32 ALPHABET 0123456789abcdef _password)
+    set(ENV{WB_ANDROID_KEYSTORE} "${_keystore}")
+    set(ENV{WB_ANDROID_KEY_ALIAS} wb)
+    set(ENV{WB_ANDROID_KEYSTORE_PASSWORD} "${_password}")
+    set(ENV{WB_ANDROID_KEY_PASSWORD} "${_password}")
+    unset(_password)
+    set(_jdk_hints "")
+    if(NOT "$ENV{JAVA_HOME}" STREQUAL "")
+      set(_jdk_hints HINTS "$ENV{JAVA_HOME}/bin")
+    endif()
+    find_program(_keytool NAMES keytool ${_jdk_hints} REQUIRED)
+    set(_cert_cn "WidgetBox CI")
+    wb_ci_run("${_keytool}" -genkeypair -keystore "${_keystore}" -storetype PKCS12 -alias wb
+      -keyalg RSA -keysize 2048 -validity 2 "-dname" "CN=${_cert_cn}"
+      -storepass:env WB_ANDROID_KEYSTORE_PASSWORD -keypass:env WB_ANDROID_KEY_PASSWORD -noprompt)
+    message(STATUS "[ci:${JOB}] signing with the throwaway key ${_keystore} (alias wb)")
+  else()
+    message(STATUS "[ci:${JOB}] signing with WB_ANDROID_KEYSTORE (its certificate's CN is not checked)")
+  endif()
+  if("$ENV{WB_GRADLE_ARGS}" STREQUAL "")
+    set(ENV{WB_GRADLE_ARGS} --no-daemon)
+  endif()
+
+  # 2. The host build (Task 7's android job's options, both store ABIs), and the hello world's
+  #    signed release bundle and APK.
+  wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}/host" -G Ninja -DWIDGETBOX_BUILD_TESTS=OFF
+    -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON -DWIDGETBOX_INSTALL=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
+    "-DWIDGETBOX_ANDROID_SDK=${_sdk}" "-DWIDGETBOX_ANDROID_ABIS=arm64-v8a\\;x86_64")
+  foreach(_target IN ITEMS widgetbox_hello_world_aab widgetbox_hello_world_apk)
+    wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}/host" --target ${_target})
+  endforeach()
+
+  # 3. Both packages' signatures, manifest values, icons and native libraries.
+  wb_ci_project_version(_version)
+  wb_ci_run("${CMAKE_COMMAND}"
+    "-DAPK=${BUILD_DIR}/host/packages/widgetbox_hello_world.apk"
+    "-DAAB=${BUILD_DIR}/host/packages/widgetbox_hello_world.aab"
+    "-DSDK=${_sdk}" -DPACKAGE=org.widgetbox.hello -DVERSION_CODE=1 "-DVERSION_NAME=${_version}"
+    "-DLABEL=WidgetBox Hello" "-DCERT_CN=${_cert_cn}" "-DABIS=arm64-v8a,x86_64" -DICON=ON
+    -P tools/android/check_package.cmake)
+
+  # 4. An app outside this project: the packaging fixture, which adds WidgetBox with
+  #    add_subdirectory. Its host configure compiles no app (an empty SDL3::SDL3); the native
+  #    configure Gradle runs needs WIDGETBOX_SOURCE too (WIDGETBOX_ANDROID_CMAKE_ARGS), and builds
+  #    against the real SDL that Gradle fetches.
+  wb_ci_run("${CMAKE_COMMAND}" -S tests/packaging/consumer -B "${BUILD_DIR}/consumer" -G Ninja
+    "-DWIDGETBOX_SOURCE=${_repo}" -DWB_FIXTURE_FAKE_SDL3=ON -DWIDGETBOX_TEXT=OFF
+    -DWIDGETBOX_BACKEND_VULKAN=OFF "-DWIDGETBOX_ANDROID_SDK=${_sdk}" -DWIDGETBOX_ANDROID_ABIS=x86_64
+    "-DWIDGETBOX_ANDROID_CMAKE_ARGS=-DWIDGETBOX_SOURCE=${_repo}")
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}/consumer" --target consumer_one_apk_debug)
+  if(NOT EXISTS "${BUILD_DIR}/consumer/packages/consumer_one-debug.apk")
+    message(FATAL_ERROR "[ci:${JOB}] no ${BUILD_DIR}/consumer/packages/consumer_one-debug.apk")
+  endif()
+
+  message(STATUS "[ci:${JOB}] passed")
+  return()
+endif()
+
+if(JOB STREQUAL "android")
   if(DEFINED ENV{ANDROID_NDK_ROOT} AND NOT "$ENV{ANDROID_NDK_ROOT}" STREQUAL "")
     set(_ndk "$ENV{ANDROID_NDK_ROOT}")
   else()
@@ -321,11 +414,7 @@ if(JOB STREQUAL "ios-store")
   # The app's version is the project's (examples/CMakeLists.txt gives no VERSION or
   # BUILD_NUMBER, so CFBundleVersion is the version too), its name the DISPLAY_NAME, both
   # orientations and the AppIcon icon.
-  file(STRINGS "${_repo}/CMakeLists.txt" _project_line REGEX "^project\\(WidgetBox VERSION ")
-  if(NOT _project_line MATCHES "VERSION ([0-9]+\\.[0-9]+\\.[0-9]+)")
-    message(FATAL_ERROR "[ci:ios-store] no project(WidgetBox VERSION x.y.z) in CMakeLists.txt")
-  endif()
-  set(_version "${CMAKE_MATCH_1}")
+  wb_ci_project_version(_version)
   wb_ci_run("${CMAKE_COMMAND}"
     "-DARCHIVE=${BUILD_DIR}/packages/widgetbox_hello_world.xcarchive"
     "-DIPA=${BUILD_DIR}/packages/widgetbox_hello_world.ipa"

@@ -1,0 +1,14 @@
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        default: all
+  workflow_call:
+    inputs:
+      jobs:
+        default: all
+
+jobs:
+  android-store:
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',android-store,')
+    runs-on: x

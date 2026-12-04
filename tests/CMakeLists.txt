@@ -48,9 +48,14 @@ endif()
 doctest_discover_tests(widgetbox_core_tests)
 # Backstop: the whole suite as one ctest entry, so a case discovery misses still runs.
 add_test(NAME widgetbox_core_all COMMAND widgetbox_core_tests)
-# Lint: ci.yml's workflow_dispatch job filter (every job carries the same if: line).
+# Lint: ci.yml's filtered triggers (every push job carries the push filter, every store job the
+# named-only filter; workflow_dispatch and workflow_call both default jobs to all).
 add_test(NAME widgetbox_ci_workflow_filter COMMAND ${CMAKE_COMMAND}
   -DWORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
+# GREEN case of the lint: a store job with the named-only filter alone.
+add_test(NAME widgetbox_ci_workflow_filter_accepts_store_ok COMMAND ${CMAKE_COMMAND}
+  -DWORKFLOW=${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_filter_fixtures/store_ok.yml -DEXPECT_ALL_JOBS=OFF
   -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
 # tools/ci/main_status.cmake against recorded gh output (exit codes and verdicts; no network).
 add_test(NAME widgetbox_ci_main_status COMMAND ${CMAKE_COMMAND}
@@ -63,9 +68,12 @@ add_test(NAME widgetbox_cmake_scripts_pin_policies COMMAND ${CMAKE_COMMAND}
 # RED cases of the lint: each fixture must be rejected, naming the offender (PASS_REGULAR_EXPRESSION
 # replaces the exit-code check, so these pass only when the message matches).
 foreach(_wb_case IN ITEMS
-    "wrong_id|job linux-tsan: 0 filter if: lines naming ',linux-tsan,'"
-    "no_filter|job linux-tsan: 0 filter if: lines naming ',linux-tsan,'"
-    "unclassified|cannot classify line under jobs:.*Odd.Job")
+    "wrong_id|job linux-tsan: 0 push filter if: lines naming ',linux-tsan,'"
+    "no_filter|job linux-tsan: 0 push filter if: lines naming ',linux-tsan,'"
+    "unclassified|cannot classify line under jobs:.*Odd.Job"
+    "old_filter|job linux-tsan: 0 push filter if: lines naming ',linux-tsan,'"
+    "store_push_filter|store job android-store carries the push filter"
+    "no_workflow_call|on: has no workflow_call:")
   string(REPLACE "|" ";" _wb_parts "${_wb_case}")
   list(GET _wb_parts 0 _wb_name)
   list(GET _wb_parts 1 _wb_re)
