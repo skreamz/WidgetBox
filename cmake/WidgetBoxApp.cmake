@@ -14,6 +14,11 @@
 #   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
 #   ANDROID_SOFT_INPUT <resize|pan>   ANDROID_KEYSTORE <path> ANDROID_KEY_ALIAS <alias>
 #   IOS_TEAM <id> [IOS_PROFILE <name>]
+# ICON also gives desktop apps their window icon (a 256 px PNG embedded in the executable and set
+# with SDL_SetWindowIcon, which on macOS is the Dock icon while the app runs) and, on Windows, the
+# executable's icon resource. There is no macOS .app bundle or .icns for desktop apps and no
+# Linux .desktop file. The icons are made by the host tool widgetbox_icon (see
+# WidgetBoxAppIcon.cmake); set WIDGETBOX_ICON_TOOL to use a prebuilt one.
 # Image paths are relative to the calling directory. A PERMISSIONS reason must not contain ';',
 # '[' or ']' (CMake lists cannot carry them).
 # It links widgetbox::sdl3 and adds no compile flags of its own.
@@ -33,6 +38,14 @@
 # component), so consumers get it from find_package(WidgetBox).
 
 include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppPackage.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppIcon.cmake")
+
+# The Windows icon is a resource (app_icon.rc): the RC language must be enabled at file scope, not
+# inside wb_add_app (enable_language cannot run in a function). An include of this module, also
+# from the installed package config, runs here.
+if(WIN32)
+  enable_language(RC)
+endif()
 
 # The Info.plist template: in-tree next to cmake/, installed next to this module.
 function(_wb_app_plist_template out)
@@ -234,6 +247,11 @@ function(wb_add_app target)
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_wb_ASSETS}" "$<TARGET_FILE_DIR:${target}>"
         VERBATIM)
     endif()
+  endif()
+
+  # Desktop: the window icon (embedded PNG) and, on Windows, the executable's icon resource.
+  if(DEFINED _wb_ICON AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    _wb_app_desktop_icon(${target})
   endif()
 
   target_link_libraries(${target} PRIVATE widgetbox::sdl3)

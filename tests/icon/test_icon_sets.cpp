@@ -164,6 +164,36 @@ TEST_CASE("icon sets: Android densities and adaptive XML") {
     }
 }
 
+TEST_CASE("icon sets: the Android foreground keeps the 66/108 safe zone") {
+    // A fully opaque source, so any transparency in the layer is margin.
+    wbicon::Image solid;
+    solid.width = solid.height = 64;
+    solid.rgba.assign(64u * 64u * 4u, 255);
+    const std::string srcPath = tmp("solid64.png");
+    writeBytes(srcPath, wbicon::encodePng(solid));
+    const std::string dir = tmp("android-safe");
+    fs::remove_all(dir);
+    std::string err;
+    REQUIRE_MESSAGE(wbicon::writeAndroid(*load(srcPath), colorBg(0, 0, 0), dir, err), err);
+    int w = 0, h = 0;
+    const auto px = decode(dir + "/mipmap-xhdpi/ic_launcher_foreground.png", w, h);
+    REQUIRE(w == 216);
+    REQUIRE(h == 216);
+    // 216 * 66 / 108 = 132 px of artwork centred in the layer: a 42 px margin on every side.
+    auto alpha = [&](int x, int y) { return px[(static_cast<std::size_t>(y) * 216u + static_cast<std::size_t>(x)) * 4u + 3u]; };
+    for (int i = 0; i < 216; ++i) {
+        for (int m = 0; m < 40; ++m) {
+            CHECK(alpha(m, i) == 0);
+            CHECK(alpha(215 - m, i) == 0);
+            CHECK(alpha(i, m) == 0);
+            CHECK(alpha(i, 215 - m) == 0);
+        }
+    }
+    CHECK(alpha(108, 108) == 255);
+    CHECK(alpha(45, 108) == 255);
+    CHECK(alpha(170, 108) == 255);
+}
+
 TEST_CASE("icon sets: iOS catalog is complete and opaque") {
     const std::string cat = tmp("ios1/Assets.xcassets");
     const std::string dir = cat + "/AppIcon.appiconset";
@@ -237,6 +267,8 @@ TEST_CASE("icon CLI: exit codes and messages") {
     std::string err;
     const std::string out = tmp("cli-out");
     fs::remove_all(out);
+    CHECK(runTool("--help", err) == 0);
+    CHECK(runTool("--set android --source x --out y --bogus", err) == 2);
     const std::string wide = makePng("wide.png", 64, 32);
     CHECK(runTool("--set android --source \"" + wide + "\" --out \"" + out + "\"", err) == 2);
     CHECK(contains(err, "widgetbox_icon: "));

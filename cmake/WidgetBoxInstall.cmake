@@ -209,8 +209,24 @@ install(FILES "${PROJECT_BINARY_DIR}/WidgetBoxConfig.cmake"
 if("sdl3" IN_LIST WB_INSTALLED_COMPONENTS)
   install(FILES "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxApp.cmake"
     "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppPackage.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppIcon.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/WidgetBoxAppIconSource.cmake"
     "${PROJECT_SOURCE_DIR}/platform/ios/Info.plist.in"
     DESTINATION "${_wb_cmake_dir}")
+  # The icon tool's sources: wb_add_app(ICON) builds widgetbox_icon from them at configure time
+  # (a nested build on the build machine; see _wb_app_icon_tool). tools/icon/CMakeLists.txt finds
+  # its vendored headers (stb_image, stb_image_write and the two nanosvg headers) in third_party/
+  # next to it.
+  install(DIRECTORY "${PROJECT_SOURCE_DIR}/tools/icon/"
+    DESTINATION "${_wb_cmake_dir}/icon"
+    FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp")
+  install(FILES "${PROJECT_SOURCE_DIR}/third_party/stb/stb_image.h"
+    "${PROJECT_SOURCE_DIR}/third_party/stb/stb_image_write.h"
+    DESTINATION "${_wb_cmake_dir}/icon/third_party/stb")
+  install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/nanosvg.h"
+    "${PROJECT_SOURCE_DIR}/third_party/nanosvg/nanosvgrast.h"
+    "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"
+    DESTINATION "${_wb_cmake_dir}/icon/third_party/nanosvg")
 endif()
 
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/third_party/inter/OFL.txt"

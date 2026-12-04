@@ -1,4 +1,12 @@
 // widgetbox_icon --set android|ios|desktop --source <file> [--background <#RRGGBB|file>] --out <dir>
+// widgetbox_icon --help
+//
+// What --out names depends on --set:
+//   android  a res/ root: mipmap-*/ and values/ are written inside it.
+//   ios      the Assets.xcassets directory: AppIcon.appiconset is written inside it.
+//   desktop  a plain directory that receives icon.ico and icon-256.png.
+//
+// Exit codes: 0 success (and --help); 2 a bad argument, source or background; 1 a write failure.
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -19,6 +27,11 @@ int main(int argc, char** argv) {
     bool haveBackground = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a == "--help" || a == "-h") {
+            std::printf("usage: widgetbox_icon --set android|ios|desktop --source <png|svg> "
+                        "[--background <#RRGGBB|image>] --out <dir>\n");
+            return 0;
+        }
         std::string* target = a == "--set" ? &set : a == "--source" ? &source : a == "--background" ? &background
                               : a == "--out" ? &out : nullptr;
         if (!target) return fail("unknown argument '" + a + "'");
