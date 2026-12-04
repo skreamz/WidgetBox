@@ -23,9 +23,12 @@
 #       background image and the tool. <stamp-var> receives the output stamp,
 #       <out-dir>.<set>-icons.stamp (beside <out-dir>, newer than everything the tool wrote), for
 #       the caller's own rules to depend on.
-#       It also creates the custom target <target>_icons, one per app, which covers every set
-#       generated for that app: the first call creates it (the app depends on it) and each call
-#       adds a <target>_icons_<set> target to it.
+#       It also adds the custom target <target>_icons_<set>, and <target>_icons, one per app,
+#       which covers every set generated for that app (the first call creates it and each call
+#       adds its set to it). The app itself depends only on the set its own build uses, ios or
+#       desktop; the android set is for the generated Gradle project, whose store targets
+#       (<target>_apk_debug, _apk, _aab) depend on <target>_icons_android, so a desktop build of
+#       the app never generates the Android icons.
 
 # <out> is the directory holding the tool's sources.
 function(_wb_app_icon_sources out)
@@ -123,13 +126,15 @@ function(_wb_app_icons target set out_dir)
     COMMENT "Generating the ${set} icons of ${target}"
     VERBATIM)
 
-  # One <target>_icons per app, extended by every set.
+  # One <target>_icons per app, extended by every set; the app depends on its own set only.
   if(NOT TARGET ${target}_icons)
     add_custom_target(${target}_icons)
-    add_dependencies(${target} ${target}_icons)
   endif()
   add_custom_target(${target}_icons_${set} DEPENDS "${_wb_stamp}")
   add_dependencies(${target}_icons ${target}_icons_${set})
+  if(NOT set STREQUAL "android")
+    add_dependencies(${target} ${target}_icons_${set})
+  endif()
 
   if(ARGC GREATER 3)
     set(${ARGV3} "${_wb_stamp}" PARENT_SCOPE)

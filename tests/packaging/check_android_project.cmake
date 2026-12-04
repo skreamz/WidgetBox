@@ -4,7 +4,8 @@
 # copied to "<WORK>/android project/consumer src" and configured into ".../build", so the source
 # dir, the build dir and consumer_one's icon all have a space. It checks the generated files, that
 # a signing password in the configure's environment lands nowhere, that a re-configure with a new
-# BUILD_NUMBER regenerates versionCode, and builds consumer_one's icons. Downloads nothing.
+# BUILD_NUMBER regenerates versionCode, that the desktop app depends on its desktop icons and its
+# store targets on the Android ones, and builds consumer_one's icons. Downloads nothing.
 cmake_minimum_required(VERSION 3.30)
 
 set(_root "${WORK}/android project")
@@ -169,7 +170,35 @@ if(NOT _at EQUAL -1)
 endif()
 expect_matches("${_g1}" "versionCode =? *43\n")
 
-# consumer_one's icons (the host icon tool only), into the generated res/.
+# The dependency shape (Ninja's command list for a target, which needs no build and no
+# regeneration): the desktop app consumer_one runs the icon tool for its desktop set only, and its
+# store targets for the Android set.
+if(GENERATOR STREQUAL "Ninja")
+  file(STRINGS "${_bin}/CMakeCache.txt" _ninja REGEX "^CMAKE_MAKE_PROGRAM:")
+  string(REGEX REPLACE "^[^=]*=" "" _ninja "${_ninja}")
+  foreach(_case IN ITEMS "consumer_one|desktop|android" "consumer_one_apk_debug|android|desktop")
+    string(REPLACE "|" ";" _case "${_case}")
+    list(GET _case 0 _target)
+    list(GET _case 1 _want)
+    list(GET _case 2 _not)
+    execute_process(COMMAND "${_ninja}" -C "${_bin}" -t commands ${_target}
+      RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+      fail("ninja -t commands ${_target} failed (${_rc}):\n${_out}${_err}")
+    endif()
+    string(FIND "${_out}" "--set ${_want} " _at)
+    if(_at EQUAL -1)
+      fail("building ${_target} would not generate the ${_want} icons:\n${_out}")
+    endif()
+    string(FIND "${_out}" "--set ${_not} " _at)
+    if(NOT _at EQUAL -1)
+      fail("building ${_target} would generate the ${_not} icons:\n${_out}")
+    endif()
+  endforeach()
+endif()
+
+# consumer_one's icons (the host icon tool only), into the generated res/: consumer_one_icons
+# covers every set, consumer_one_icons_android the store targets' one.
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_bin}" --target consumer_one_icons
   RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
 if(NOT _rc EQUAL 0)

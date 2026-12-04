@@ -242,9 +242,12 @@ if(WIDGETBOX_BACKEND_SDL3)
 endif()
 
 # Host-only packaging tools (widgetbox_icon). Built for the build machine only: skipped when
-# cross-compiling, unless the tests need them.
-if(NOT CMAKE_CROSSCOMPILING OR WIDGETBOX_BUILD_TESTS)
+# cross-compiling, unless the tests need them. Without the tests the tool is not built by ALL,
+# only when an app's ICON rule needs it.
+if(WIDGETBOX_BUILD_TESTS)
   add_subdirectory(tools/icon)
+elseif(NOT CMAKE_CROSSCOMPILING)
+  add_subdirectory(tools/icon EXCLUDE_FROM_ALL)
 endif()
 
 # wb_no_real_dbus_discovered and wb_no_real_dbus_directory: no test reaches the real D-Bus.

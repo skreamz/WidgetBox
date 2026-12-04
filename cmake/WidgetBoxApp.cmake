@@ -316,7 +316,7 @@ function(wb_add_app target)
       XCODE_GENERATE_SCHEME ON
       XCODE_ATTRIBUTE_INSTALL_PATH "$(LOCAL_APPS_DIR)"
       XCODE_ATTRIBUTE_SKIP_INSTALL NO)
-    # The app icon: an asset catalog that widgetbox_icon fills at build time (<target>_icons,
+    # The app icon: an asset catalog that widgetbox_icon fills at build time (<target>_icons_ios,
     # which the app depends on, so it is complete before the app's resources phase runs actool).
     # The Xcode generator must see the .xcassets directory when it generates the project: a
     # source that is an existing directory named *.xcassets becomes a folder reference of type
