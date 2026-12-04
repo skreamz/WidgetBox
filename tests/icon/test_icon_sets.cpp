@@ -225,6 +225,10 @@ TEST_CASE("icon sets: iOS catalog is complete and opaque") {
         bool opaque = !px.empty();
         for (std::size_t i = 3; i < px.size(); i += 4) opaque = opaque && px[i] == 255;
         CHECK_MESSAGE(opaque, file);
+        // No alpha channel (ITMS-90717): the IHDR colour type (byte 25) is 2, RGB.
+        const auto bytes = readBytes(dir + "/" + file);
+        REQUIRE(bytes.size() > 25);
+        CHECK_MESSAGE(bytes[25] == 2, file);
     }
 }
 

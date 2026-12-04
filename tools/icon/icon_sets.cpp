@@ -44,8 +44,8 @@ bool writeText(const fs::path& path, const std::string& text, std::string& error
     return writeFile(path, text.data(), text.size(), error);
 }
 
-bool writeImage(const fs::path& path, const Image& im, std::string& error) {
-    const std::vector<std::uint8_t> png = encodePng(im);
+bool writeImage(const fs::path& path, const Image& im, std::string& error, bool rgb = false) {
+    const std::vector<std::uint8_t> png = rgb ? encodePngRgb(im) : encodePng(im);
     if (png.empty()) {
         error = path.string() + ": PNG encoding failed";
         return false;
@@ -134,9 +134,11 @@ bool writeIos(const Source& src, const Background& bg, const std::string& appIco
         for (const std::string& d : done) seen = seen || d == file;
         if (!seen) {  // same points and scale on iPhone and iPad: one file
             const int px = static_cast<int>(e.pointsValue * e.scale + 0.5);
-            // Flatten over the background, then over white in case the background has holes.
+            // Flatten over the background, then over white in case the background has holes, and
+            // write it without an alpha channel (RGB): App Store Connect rejects an iOS icon that
+            // has one (ITMS-90717), even when every pixel is opaque.
             const Image flat = over(over(render(src, px, 1.0), backgroundLayer(bg, px)), solid(px, 255, 255, 255));
-            if (!writeImage(set / file, flat, error)) return false;
+            if (!writeImage(set / file, flat, error, true)) return false;
             done.push_back(file);
         }
         json += std::string("    {\"size\":\"") + e.points + "x" + e.points + "\",\"idiom\":\"" + e.idiom +

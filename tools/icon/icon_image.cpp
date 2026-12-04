@@ -351,6 +351,20 @@ std::vector<std::uint8_t> encodePng(const Image& im) {
     return out;
 }
 
+std::vector<std::uint8_t> encodePngRgb(const Image& im) {
+    std::vector<std::uint8_t> out;
+    if (im.width <= 0 || im.height <= 0) return out;
+    const std::size_t n = static_cast<std::size_t>(im.width) * static_cast<std::size_t>(im.height);
+    std::vector<std::uint8_t> rgb(n * 3);
+    for (std::size_t i = 0; i < n; ++i) {
+        rgb[i * 3] = im.rgba[i * 4];
+        rgb[i * 3 + 1] = im.rgba[i * 4 + 1];
+        rgb[i * 3 + 2] = im.rgba[i * 4 + 2];
+    }
+    if (!stbi_write_png_to_func(pngSink, &out, im.width, im.height, 3, rgb.data(), im.width * 3)) out.clear();
+    return out;
+}
+
 std::vector<std::uint8_t> encodeIco(const std::vector<Image>& sizes) {
     std::vector<std::vector<std::uint8_t>> pngs;
     for (const Image& im : sizes) {

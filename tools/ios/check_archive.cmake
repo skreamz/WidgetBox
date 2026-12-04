@@ -4,7 +4,8 @@
 #         -DNAME=<display name> [-DORIENTATIONS=portrait,landscape] [-DICON=ON|OFF]
 #         -P check_archive.cmake
 #
-# With plutil -extract, lipo -archs and unzip -l (PLUTIL, LIPO and UNZIP override the tools):
+# With plutil -extract, lipo -archs, unzip -l and, with ICON, sips -g hasAlpha (PLUTIL, LIPO, UNZIP
+# and SIPS override the tools):
 #   - the archive is an iOS App Archive: its Info.plist's ApplicationProperties.ApplicationPath is
 #     Applications/<t>.app (a generic archive cannot be exported);
 #   - Products/Applications/<t>.app/Info.plist has CFBundleIdentifier BUNDLE_ID,
@@ -12,7 +13,8 @@
 #     iPhone and iPad orientation arrays of ORIENTATIONS (a list, ',' or ';' separated; empty is
 #     both), in wb_add_app's order;
 #   - with ICON: CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName is AppIcon, and the bundle has
-#     Assets.car and AppIcon60x60@2x.png (actool's output);
+#     Assets.car and AppIcon60x60@2x.png (actool's output), and that PNG has no alpha channel
+#     (App Store Connect rejects one: ITMS-90717);
 #   - the executable's architectures are exactly arm64;
 #   - the .ipa lists Payload/<t>.app/<t>.
 # <t> is the archive's only app. Every failure is collected and reported together.
@@ -138,6 +140,21 @@ if(ICON)
       _fail("${_t}.app has no ${_file}")
     endif()
   endforeach()
+  # sips prints "<file>" then "  hasAlpha: yes|no".
+  if(EXISTS "${_app}/AppIcon60x60@2x.png")
+    if(NOT SIPS)
+      find_program(SIPS sips)
+      if(NOT SIPS)
+        message(FATAL_ERROR "check_archive: sips was not found")
+      endif()
+    endif()
+    execute_process(COMMAND "${SIPS}" -g hasAlpha "${_app}/AppIcon60x60@2x.png"
+      RESULT_VARIABLE _rc OUTPUT_VARIABLE _sips ERROR_VARIABLE _sips)
+    if(NOT _rc EQUAL 0 OR NOT _sips MATCHES "hasAlpha: no")
+      string(STRIP "${_sips}" _sips)
+      _fail("${_t}.app/AppIcon60x60@2x.png has an alpha channel (or sips failed: ${_rc}): ${_sips}")
+    endif()
+  endif()
 endif()
 
 # The executable: arm64 only.

@@ -127,6 +127,23 @@ TEST_CASE("icon: PNG round-trips through stb_image") {
     stbi_image_free(got);
 }
 
+TEST_CASE("icon: RGB PNG drops alpha and keeps colour") {
+    const wbicon::Image im = make(2, 1, {1, 2, 3, 255, 200, 100, 50, 255});
+    const std::vector<std::uint8_t> png = wbicon::encodePngRgb(im);
+    REQUIRE(png.size() > 25);
+    CHECK(png[24] == 8);  // IHDR bit depth
+    CHECK(png[25] == 2);  // IHDR colour type: RGB, no alpha channel
+    int w = 0, h = 0, n = 0;
+    unsigned char* got = stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &w, &h, &n, 4);
+    REQUIRE(got);
+    CHECK(n == 3);
+    CHECK(w == 2);
+    CHECK(h == 1);
+    CHECK(std::vector<std::uint8_t>(got, got + 8) == im.rgba);
+    stbi_image_free(got);
+    CHECK(wbicon::encodePng(im)[25] == 6);  // the RGBA encoder: colour type 6
+}
+
 TEST_CASE("icon: ICO directory lists each size") {
     const int sizes[] = {16, 24, 32, 48, 64, 128, 256};
     std::vector<wbicon::Image> images;

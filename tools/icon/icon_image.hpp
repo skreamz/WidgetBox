@@ -34,7 +34,10 @@ Image solid(int size, std::uint8_t r, std::uint8_t g, std::uint8_t b);
 Image over(const Image& top, const Image& bottom);  // Porter-Duff over in straight sRGB, same size
 bool parseColor(const std::string& hex, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b);  // "#RRGGBB"
 
-std::vector<std::uint8_t> encodePng(const Image&);
+std::vector<std::uint8_t> encodePng(const Image&);  // RGBA (colour type 6)
+// RGB (colour type 2): alpha is dropped, so the image must already be opaque. The App Store
+// rejects iOS icons with an alpha channel (ITMS-90717) even when every pixel is opaque.
+std::vector<std::uint8_t> encodePngRgb(const Image&);
 std::vector<std::uint8_t> encodeIco(const std::vector<Image>& sizes);  // PNG-compressed entries
 
 }  // namespace wbicon
