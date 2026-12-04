@@ -2,10 +2,9 @@
 #
 #   cmake -DARCHIVE=<t>.xcarchive -DIPA=<t>.ipa -DBUNDLE_ID=<id> -DVERSION=<x.y.z> -DBUILD=<n>
 #         -DNAME=<display name> [-DORIENTATIONS=portrait,landscape] [-DICON=ON|OFF]
-#         -P check_archive.cmake
+#         [-DXCASSETS=<the app's generated Assets.xcassets>] -P check_archive.cmake
 #
-# With plutil -extract, lipo -archs, unzip -l and, with ICON, sips -g hasAlpha (PLUTIL, LIPO, UNZIP
-# and SIPS override the tools):
+# With plutil -extract, lipo -archs and unzip -l (PLUTIL, LIPO and UNZIP override the tools):
 #   - the archive is an iOS App Archive: its Info.plist's ApplicationProperties.ApplicationPath is
 #     Applications/<t>.app (a generic archive cannot be exported);
 #   - Products/Applications/<t>.app/Info.plist has CFBundleIdentifier BUNDLE_ID,
@@ -13,8 +12,11 @@
 #     iPhone and iPad orientation arrays of ORIENTATIONS (a list, ',' or ';' separated; empty is
 #     both), in wb_add_app's order;
 #   - with ICON: CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName is AppIcon, and the bundle has
-#     Assets.car and AppIcon60x60@2x.png (actool's output), and that PNG has no alpha channel
-#     (App Store Connect rejects one: ITMS-90717);
+#     Assets.car and AppIcon60x60@2x.png (actool's output);
+#   - with XCASSETS: every PNG of its AppIcon.appiconset (widgetbox_icon's output, which actool
+#     compiles) is RGB, IHDR colour type 2, with no alpha channel (App Store Connect rejects the
+#     1024 marketing icon in Assets.car with one: ITMS-90717). The bundle's loose PNGs are not
+#     checked for alpha: actool writes them in Apple's CgBI form, 8-bit RGBA whatever the source;
 #   - the executable's architectures are exactly arm64;
 #   - the .ipa lists Payload/<t>.app/<t>.
 # <t> is the archive's only app. Every failure is collected and reported together.
@@ -140,21 +142,22 @@ if(ICON)
       _fail("${_t}.app has no ${_file}")
     endif()
   endforeach()
-  # sips prints "<file>" then "  hasAlpha: yes|no".
-  if(EXISTS "${_app}/AppIcon60x60@2x.png")
-    if(NOT SIPS)
-      find_program(SIPS sips)
-      if(NOT SIPS)
-        message(FATAL_ERROR "check_archive: sips was not found")
-      endif()
-    endif()
-    execute_process(COMMAND "${SIPS}" -g hasAlpha "${_app}/AppIcon60x60@2x.png"
-      RESULT_VARIABLE _rc OUTPUT_VARIABLE _sips ERROR_VARIABLE _sips)
-    if(NOT _rc EQUAL 0 OR NOT _sips MATCHES "hasAlpha: no")
-      string(STRIP "${_sips}" _sips)
-      _fail("${_t}.app/AppIcon60x60@2x.png has an alpha channel (or sips failed: ${_rc}): ${_sips}")
-    endif()
+endif()
+
+# The icon catalog's PNGs: RGB (IHDR colour type, byte 25, is 2). Read as hex, so on any host.
+if(DEFINED XCASSETS AND NOT "${XCASSETS}" STREQUAL "")
+  set(_set "${XCASSETS}/AppIcon.appiconset")
+  file(GLOB _pngs "${_set}/*.png")
+  if(NOT _pngs)
+    _fail("${_set} has no PNG")
   endif()
+  foreach(_png IN LISTS _pngs)
+    file(READ "${_png}" _type OFFSET 25 LIMIT 1 HEX)
+    if(NOT _type STREQUAL "02")
+      get_filename_component(_name "${_png}" NAME)
+      _fail("${_name} in ${_set} has PNG colour type '${_type}', expected 02 (RGB, no alpha)")
+    endif()
+  endforeach()
 endif()
 
 # The executable: arm64 only.

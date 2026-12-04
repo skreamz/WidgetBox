@@ -1,11 +1,11 @@
 # Checks tools/ios/archive.cmake and tools/ios/check_archive.cmake on a host without Xcode: fake
-# xcodebuild, plutil, lipo and sips (shell scripts) stand in for Apple's tools.
+# xcodebuild, plutil and lipo (shell scripts) stand in for Apple's tools.
 #   cmake -DARCHIVE_SCRIPT=<archive.cmake> -DCHECK_SCRIPT=<check_archive.cmake> -DWORK=<dir>
 #         -P check_ios_archive.cmake
 # The fake xcodebuild logs its arguments, one "[arg]" each, and the environment it got, then
 # writes what the real one would: an .xcarchive with the app (archive) or an .ipa (-exportArchive).
 # The fake plutil reads "<keypath>=<value>" lines (the fake Info.plist files); the fake lipo prints
-# the file; the fake sips says a PNG has alpha when its text is "rgba". unzip is the real one.
+# the file. unzip is the real one.
 cmake_minimum_required(VERSION 3.30)
 if(NOT ARCHIVE_SCRIPT OR NOT CHECK_SCRIPT OR NOT WORK)
   message(FATAL_ERROR "usage: cmake -DARCHIVE_SCRIPT=<archive.cmake> -DCHECK_SCRIPT=<check_archive.cmake> "
@@ -87,19 +87,12 @@ file(WRITE "${_bin}/plutil" [=[#!/bin/sh
 awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); found = 1; exit }
   END { exit !found }' "$6" || { echo "No value at that key path or invalid key path: $2" >&2; exit 1; }
 ]=])
-# sips -g hasAlpha <file>
-file(WRITE "${_bin}/sips" [=[#!/bin/sh
-[ "$1" = -g ] && [ "$2" = hasAlpha ] || { echo "fake sips: bad arguments $*" >&2; exit 64; }
-[ -f "$3" ] || { echo "Error 4: no file was specified" >&2; exit 13; }
-echo "$3"
-if [ "$(cat "$3")" = rgba ]; then echo "  hasAlpha: yes"; else echo "  hasAlpha: no"; fi
-]=])
 # lipo -archs <file>
 file(WRITE "${_bin}/lipo" [=[#!/bin/sh
 [ "$1" = -archs ] || { echo "fake lipo: bad arguments $*" >&2; exit 64; }
 cat "$2"; echo
 ]=])
-foreach(_tool IN ITEMS xcodebuild plutil lipo sips)
+foreach(_tool IN ITEMS xcodebuild plutil lipo)
   file(CHMOD "${_bin}/${_tool}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ
     GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endforeach()
@@ -218,12 +211,25 @@ _must_fail("check_archive (Assets.car)" "Assets.car" "${CMAKE_COMMAND}" ${_check
 _must_pass("check_archive (no ICON, no Assets.car)" "${CMAKE_COMMAND}" ${_check_args} -DICON=OFF
   -P "${CHECK_SCRIPT}")
 file(RENAME "${WORK}/Assets.car" "${_app}/Assets.car")
-file(WRITE "${_app}/AppIcon60x60@2x.png" "rgba")
-_must_fail("check_archive (icon alpha)" "AppIcon60x60@2x.png has an alpha channel" "${CMAKE_COMMAND}"
-  ${_check_args} -DICON=ON -P "${CHECK_SCRIPT}")
-_must_pass("check_archive (no ICON, icon alpha)" "${CMAKE_COMMAND}" ${_check_args} -DICON=OFF
-  -P "${CHECK_SCRIPT}")
-file(WRITE "${_app}/AppIcon60x60@2x.png" "png")
+# XCASSETS: every PNG of AppIcon.appiconset must be RGB (IHDR colour type, byte 25, 2). The check
+# reads only that byte, so a fake PNG is 25 filler bytes and the colour type (no NUL to write).
+function(_fake_png path type)
+  string(ASCII ${type} _byte)
+  file(WRITE "${path}" "fake-png-head-0123456789-${_byte}")
+endfunction()
+set(_xcassets "${WORK}/Assets.xcassets")
+file(MAKE_DIRECTORY "${_xcassets}/AppIcon.appiconset")
+_fake_png("${_xcassets}/AppIcon.appiconset/icon-60@2x.png" 2)
+_fake_png("${_xcassets}/AppIcon.appiconset/icon-1024@1x.png" 2)
+_must_pass("check_archive (RGB catalog)" "${CMAKE_COMMAND}" ${_check_args} -DICON=ON
+  "-DXCASSETS=${_xcassets}" -P "${CHECK_SCRIPT}")
+_fake_png("${_xcassets}/AppIcon.appiconset/icon-1024@1x.png" 6)
+_must_fail("check_archive (RGBA catalog)" "icon-1024@1x.png in" "${CMAKE_COMMAND}" ${_check_args}
+  -DICON=ON "-DXCASSETS=${_xcassets}" -P "${CHECK_SCRIPT}")
+file(REMOVE "${_xcassets}/AppIcon.appiconset/icon-60@2x.png"
+  "${_xcassets}/AppIcon.appiconset/icon-1024@1x.png")
+_must_fail("check_archive (empty catalog)" "has no PNG" "${CMAKE_COMMAND}" ${_check_args}
+  -DICON=ON "-DXCASSETS=${_xcassets}" -P "${CHECK_SCRIPT}")
 file(WRITE "${_app}/${_scheme}" "arm64 x86_64")
 _must_fail("check_archive (archs)" "arm64" "${CMAKE_COMMAND}" ${_check_args} -P "${CHECK_SCRIPT}")
 file(WRITE "${_app}/${_scheme}" "arm64")

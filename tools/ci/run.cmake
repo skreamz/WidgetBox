@@ -420,6 +420,7 @@ if(JOB STREQUAL "ios-store")
     "-DIPA=${BUILD_DIR}/packages/widgetbox_hello_world.ipa"
     -DBUNDLE_ID=org.widgetbox.hello "-DVERSION=${_version}" "-DBUILD=${_version}"
     "-DNAME=WidgetBox Hello" -DORIENTATIONS= -DICON=ON
+    "-DXCASSETS=${BUILD_DIR}/examples/wb-app/widgetbox_hello_world/Assets.xcassets"
     -P tools/ios/check_archive.cmake)
   message(STATUS "[ci:${JOB}] passed")
   return()
