@@ -34,28 +34,21 @@ here=$(cd "$(dirname "$0")" && pwd)
 { printf 'CALL'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$here/xcodebuild.log"
 env | sort > "$here/xcodebuild.env"
 mode="$1"
-archive=""; scheme=""; export_path=""; derived=""; symroot=""
+archive=""; scheme=""; export_path=""; derived=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -archivePath) archive="$2"; shift ;;
     -scheme) scheme="$2"; shift ;;
     -exportPath) export_path="$2"; shift ;;
     -derivedDataPath) derived="$2"; shift ;;
-    SYMROOT=*) symroot="${1#SYMROOT=}" ;;
   esac
   shift
 done
 if [ "$mode" = archive ]; then
-  # The real one fails at its end unless <SYMROOT>/Release-iphoneos exists (archive.cmake).
-  if [ -d "$symroot/Release-iphoneos" ]; then
-    echo yes > "$here/symroot-products"
-  else
-    echo no > "$here/symroot-products"
-  fi
   if [ -f "$here/fail-archive" ]; then
     # What the real one leaves behind: a dangling BuildProductsPath link.
     mkdir -p "$derived/ArchiveIntermediates/$scheme" || exit 1
-    ln -sfn "$symroot/Missing-iphoneos" "$derived/ArchiveIntermediates/$scheme/BuildProductsPath"
+    ln -sfn "$derived/sym/Missing-iphoneos" "$derived/ArchiveIntermediates/$scheme/BuildProductsPath"
     exit 65
   fi
   app="$archive/Products/Applications/$scheme.app"
@@ -148,7 +141,7 @@ set(_ipa "${_build}/packages/${_scheme}.ipa")
 set(_dd "${_build}/wb-ios-archive/${_scheme}")
 set(_common -DPROJECT=${_project} -DSCHEME=${_scheme} -DARCHIVE=${_archive} -DIPA=${_ipa}
   -DWORK=${_dd} -DBUNDLE_ID=org.widgetbox.hello)
-set(_archive_line "CALL [archive] [-project] [${_project}] [-scheme] [${_scheme}] [-configuration] [Release] [-destination] [generic/platform=iOS] [-archivePath] [${_archive}] [-derivedDataPath] [${_dd}] [OBJROOT=${_dd}/obj] [SYMROOT=${_dd}/sym]")
+set(_archive_line "CALL [archive] [-project] [${_project}] [-scheme] [${_scheme}] [-configuration] [Release] [-destination] [generic/platform=iOS] [-archivePath] [${_archive}] [-derivedDataPath] [${_dd}]")
 set(_check_args -DARCHIVE=${_archive} -DIPA=${_ipa} -DBUNDLE_ID=org.widgetbox.hello -DVERSION=1.2.3
   -DBUILD=42 "-DNAME=WidgetBox Hello" -DORIENTATIONS=portrait)
 
@@ -162,10 +155,11 @@ _expect_equal("unsigned archive command" "${_log}" "${_archive_line} [CODE_SIGNI
 if(EXISTS "${_archive}/stale")
   message(FATAL_ERROR "archive: the old archive was not removed first")
 endif()
-# xcodebuild archive's BuildProductsPath link needs <SYMROOT>/Release-iphoneos; archive.cmake
-# creates it before xcodebuild runs.
-file(STRINGS "${_bin}/symroot-products" _products)
-_expect_equal("archive: <SYMROOT>/Release-iphoneos existed when xcodebuild ran" "${_products}" "yes")
+# archive must not override OBJROOT or SYMROOT: xcodebuild archive places its own under
+# -derivedDataPath, and an override stops it making BuildProductsPath.
+if(_log MATCHES "OBJROOT|SYMROOT")
+  message(FATAL_ERROR "archive: the command overrides OBJROOT or SYMROOT: ${_log}")
+endif()
 # The archive's xcodebuild runs in a clean environment: neither the caller's variables nor an
 # outer Xcode build's settings reach it. PATH and HOME do.
 file(READ "${_bin}/xcodebuild.env" _env)

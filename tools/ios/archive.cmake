@@ -7,9 +7,9 @@
 #         [-DEXPORT_OPTIONS=<ExportOptions.plist>] -P archive.cmake
 #
 # MODE=archive: `xcodebuild archive` of the scheme <t>, Release, for generic/platform=iOS, into
-#   ARCHIVE (an old one is removed first). The nested xcodebuild has its own derived data, OBJROOT
-#   and SYMROOT under WORK, so it shares no build database with the outer build that runs this
-#   script. Without TEAM it is unsigned (CODE_SIGNING_ALLOWED=NO); with TEAM the project's signing
+#   ARCHIVE (an old one is removed first). The nested xcodebuild has its own derived data under WORK
+#   (-derivedDataPath), so it shares no build database with the outer build that runs this script;
+#   archive puts its own OBJROOT and SYMROOT under WORK/ArchiveIntermediates/<t>/. Without TEAM it is unsigned (CODE_SIGNING_ALLOWED=NO); with TEAM the project's signing
 #   settings apply, and automatic signing (no PROFILE) passes -allowProvisioningUpdates.
 # MODE=ipa: without TEAM, IPA is a zip of Payload/<t>.app from the archive; with TEAM it is the
 #   .ipa of `xcodebuild -exportArchive` with EXPORT_OPTIONS (written by wb_add_app), exported into
@@ -110,17 +110,13 @@ if(MODE STREQUAL "archive")
   if("${TEAM}" STREQUAL "")
     set(_wb_signing CODE_SIGNING_ALLOWED=NO)
   endif()
-  # At its end, `xcodebuild archive` opens ArchiveIntermediates/<scheme>/BuildProductsPath, a
-  # symbolic link it makes to the SYMROOT products directory, <SYMROOT>/Release-iphoneos. CMake's
-  # Xcode project gives every target an absolute CONFIGURATION_BUILD_DIR in the outer build tree,
-  # so nothing is ever built into that directory and xcodebuild never creates it: the link dangles
-  # and the archive fails ("BuildProductsPath couldn't be opened"). Creating the directory first
-  # makes the link resolve; OBJROOT, SYMROOT and the derived data stay separate from the outer build.
-  file(MAKE_DIRECTORY "${WORK}/sym/Release-iphoneos")
+  # `xcodebuild archive` places its own OBJROOT and SYMROOT under -derivedDataPath, in
+  # ArchiveIntermediates/<scheme>/ (IntermediateBuildFilesPath, BuildProductsPath). Overriding them
+  # on the command line stops BuildProductsPath being made, and the archive fails at its end.
   set(_wb_list_on_failure "${WORK}/ArchiveIntermediates/${SCHEME}")
   _wb_xcodebuild(archive -project "${PROJECT}" -scheme "${SCHEME}" -configuration Release
     -destination generic/platform=iOS -archivePath "${ARCHIVE}" -derivedDataPath "${WORK}"
-    "OBJROOT=${WORK}/obj" "SYMROOT=${WORK}/sym" ${_wb_signing} ${_wb_auto_provisioning})
+    ${_wb_signing} ${_wb_auto_provisioning})
   if(NOT IS_DIRECTORY "${ARCHIVE}/Products/Applications/${SCHEME}.app")
     _wb_fail("xcodebuild archive succeeded but ${ARCHIVE}/Products/Applications/${SCHEME}.app "
              "does not exist")

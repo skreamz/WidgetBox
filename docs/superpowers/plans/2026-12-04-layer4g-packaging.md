@@ -139,7 +139,7 @@ Nobody hand-edits Gradle, a manifest, `Info.plist` or an Xcode project. CI build
 - **R-ios-archive.**
   - The app target gets `XCODE_GENERATE_SCHEME ON` (archive needs a scheme).
   - `<t>_xcarchive` runs `cmake -P tools/ios/archive.cmake`. That script runs `xcodebuild archive -project <build>/<CMAKE_PROJECT_NAME>.xcodeproj -scheme <t> -configuration Release -destination generic/platform=iOS -archivePath <build>/packages/<t>.xcarchive -derivedDataPath <build>/wb-ios-archive/<t>`.
-  - It also sets `OBJROOT` and `SYMROOT` under `<build>/wb-ios-archive/<t>`, so the nested `xcodebuild` shares no build database with the outer build.
+  - It passes `-derivedDataPath <build>/wb-ios-archive/<t>` (and no `OBJROOT`/`SYMROOT`: archive places its own under that), so the nested `xcodebuild` shares no build database with the outer build.
   - If CI still shows a locked-database error, the controller records a ruling.
 - **R-nightly.**
   - The 12 push jobs' filter becomes `(github.event_name == 'push' || github.event_name == 'pull_request') || inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',<id>,')`.
