@@ -141,7 +141,7 @@ If the App cannot be parked (it did not reach `poll()` in 2.5 s, or no native mo
 
 Limits:
 
-- SDL 3.4.18 reads the display's density once, at startup, so a density change does not change the UI scale until the app restarts. Follow-up: the native module reports the new activity's density, and the App applies it.
+- SDL 3.4.18 reads the display's density once, at startup, so a density change does not change the UI scale until the app restarts.
 - SDL's audio: the new `onCreate` replaces SDL's audio-device callback object, while the one registered for an open audio device stays registered. Hotplug still reports, but closing audio later unregisters the new object, not the old one. WidgetBox opens no audio. SDL's HID manager is released by the old `onDestroy` and acquired again by the new `onCreate`.
 - `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` is set by `wb::App`. An embedded host that does not set it gets SDL's behaviour: re-creation ends the app. One that sets it also needs the native module attached and `poll()` called in its loop, then, when `poll()` returns true after a re-creation, re-attaches its window and draws no frame before its next SDL event pump (see `widgetbox/native.hpp`).
 

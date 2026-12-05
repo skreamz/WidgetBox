@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.30)
 # Checks a built Doxygen site (cmake -DHTML=<dir> [-DEXPECT=<semicolon list of files under HTML>] -P):
 # the entry page exists, every expected page exists, every top-level page carries the note, no
-# page is a "detail" page, and the main page is the README.
+# page is a "detail" page, no page comes from docs/guides/ci.md, and the main page is the README.
 if(NOT HTML OR NOT IS_DIRECTORY "${HTML}")
   message(FATAL_ERROR "check_site: -DHTML=<site directory> is missing or not a directory: '${HTML}'")
 endif()
@@ -39,6 +39,9 @@ foreach(_file IN LISTS _all)
   endif()
   if(_file MATCHES "detail")
     _fail("${_file}: no page may be named *detail*")
+  endif()
+  if(_file MATCHES "md_docs_2guides_2ci\\.")
+    _fail("${_file}: docs/guides/ci.md is a contributor document, not a site page")
   endif()
 endforeach()
 

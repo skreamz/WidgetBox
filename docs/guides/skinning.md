@@ -275,4 +275,4 @@ The Android smoke apps parse an in-memory theme that gives a checkbox a `texture
 
 ## 15. Not supported
 
-Recorded as follow-ups: flipbooks made of separate files (a sprite sheet covers them); tiled nine-slice edges; mipmaps (`image-set` and SVG at scale cover minification); a `ThemeFile` atlas of all theme images; a separate radio mark for `MenuItem::check`; custom vertex shaders.
+Known limitations: flipbooks made of separate files (a sprite sheet covers them); tiled nine-slice edges; mipmaps (`image-set` and SVG at scale cover minification); a `ThemeFile` atlas of all theme images; a separate radio mark for `MenuItem::check`; custom vertex shaders.

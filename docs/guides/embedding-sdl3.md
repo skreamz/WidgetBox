@@ -237,7 +237,7 @@ ctx.setHaptics(nullptr);
 
 `haptics()` lives as long as the `Platform`, so detach it first. It records at most one request per kind and sends them from `poll()`, so a host that never polls feels nothing. Requests made while the Context is suspended or before a window is attached are dropped. Any other `HapticsBackend` works the same way.
 
-**File pickers on phones.** An embedded host gets the WidgetBox dialog on Android and iOS, not the system picker. `sdl3::FileSystem::showSystemPicker` posts its answer to a Context through a link that only `wb::App` wires (it is internal), so a `FileSystem` the host makes declines every request and `openFileDialog` draws the WidgetBox dialog, as on the desktop. A public way to bind a `FileSystem` to a Context is a follow-up. See the [mobile guide](mobile.md), section 19.
+**File pickers on phones.** An embedded host gets the WidgetBox dialog on Android and iOS, not the system picker. `sdl3::FileSystem::showSystemPicker` posts its answer to a Context through a link that only `wb::App` wires (it is internal), so a `FileSystem` the host makes declines every request and `openFileDialog` draws the WidgetBox dialog, as on the desktop. There is no public way to bind a `FileSystem` to a Context. See the [mobile guide](mobile.md), section 19.
 
 ## 12. Screen readers
 

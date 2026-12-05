@@ -14,6 +14,8 @@ STRIP_FROM_INC_PATH    = @WB_DOCS_SOURCE_DIR@/include
 FULL_PATH_NAMES        = YES
 
 # Nothing internal or private reaches the site.
+# docs/guides/ci.md is for contributors (the project's own CI rules), not the site.
+EXCLUDE                = @WB_DOCS_SOURCE_DIR@/docs/guides/ci.md
 EXCLUDE_PATTERNS       = */detail/*
 EXCLUDE_SYMBOLS        = wb::detail wb::detail::* wb::*::detail wb::*::detail::*
 EXTRACT_ALL            = NO

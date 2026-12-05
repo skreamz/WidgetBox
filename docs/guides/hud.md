@@ -220,7 +220,7 @@ What allocates, and when:
 - A `reproject()` call hides and shows an anchor only when its on-screen state changes, which re-arranges only the anchor layer; a stable cluster costs no layout. Keep fast-moving anchors from toggling on and off each frame.
 - Prefer `setAnchorPosition` and `moveMarker` over `setAnchor` and `setMarker` in a loop.
 
-## 8. Limits and follow-ups
+## 8. Limits
 
 - Text input and IME for world screens are not routed: the redirect carries keys and gamepad events, but the platform's text input (IME, the soft keyboard) follows each window's own focused widget, so text typed into a world screen's TextField needs host support.
 - A live widget subtree has no circular mask without a texture: crop a minimap's map by texture, or use the minimap's circle shape.

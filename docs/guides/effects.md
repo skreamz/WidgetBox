@@ -229,7 +229,7 @@ widget.setEffects(wb::Effects{.shader = wb::CustomShader{.id = id, .params = {1,
 - An owning SDL3 renderer and `wb::vulkan::Renderer::recreate` register their shaders again after a device loss; a borrowing SDL3 host registers them on its new renderer with `registerShaderAs`.
 - `Stats::customShadersLive` counts the shaders registered now.
 
-**What the shader replaces.** The layer's built-in composite: its spread and colour effects are not drawn (the spread passes still run, a known cost: leave the spread unset on a shader layer). A deform set alongside still displaces the mesh, which your shader shades. A backdrop never uses it. The vertex shader is WidgetBox's own `ui.vert`; custom vertex shaders are a recorded follow-up.
+**What the shader replaces.** The layer's built-in composite: its spread and colour effects are not drawn (the spread passes still run, a known cost: leave the spread unset on a shader layer). A deform set alongside still displaces the mesh, which your shader shades. A backdrop never uses it. The vertex shader is WidgetBox's own `ui.vert`; custom vertex shaders are not supported.
 
 ### The ABI (version 1)
 

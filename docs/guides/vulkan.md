@@ -173,7 +173,7 @@ For apps without an engine, `Presenter::create(device, renderer, info)` presents
 - **Formats.** SDR picks `B8G8R8A8_UNORM` or `R8G8B8A8_UNORM` in `SRGB_NONLINEAR`. With `hdr`, it picks `R16G16B16A16_SFLOAT` in `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT` when the surface offers it (`hdrActive()`), and SDR otherwise.
 - **Present modes.** `vsync` uses FIFO. Without it, the Presenter takes MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
 - **Transform.** Swapchains use the IDENTITY pre-transform, so a rotated Android surface reports `SUBOPTIMAL`. That recreates the swapchain only when the extent changed, never on every frame.
-- **One Presenter per Renderer.** A second `Presenter::create` on the same renderer fails, because each Presenter waits only for its own fences and the slot promise would break. Several windows, each with its own Presenter, sharing one renderer, are a recorded follow-up.
+- **One Presenter per Renderer.** A second `Presenter::create` on the same renderer fails, because each Presenter waits only for its own fences and the slot promise would break. Several windows, each with its own Presenter, sharing one renderer, are not supported.
 
 ## 10. Device loss
 
