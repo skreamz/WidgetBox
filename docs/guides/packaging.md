@@ -260,13 +260,18 @@ Pushes to `main` run the twelve jobs of [CI](ci.md) and cost what they always di
   gh workflow run ci.yml --ref main -f jobs=android-store,ios-store
   ```
 
-- **`android-store`** (`cmake -DJOB=android-store -P tools/ci/run.cmake`, also runnable locally; no device) builds the hello world's release `.aab` and `.apk` (`arm64-v8a` and `x86_64`) through the generated project. Without a `WB_ANDROID_KEYSTORE` it signs with a throwaway key it generates (`CN=WidgetBox CI`, alias `wb`, 2-day validity, a random password that is never printed). `tools/android/check_package.cmake` then checks: the `.apk` verifies with `apksigner` and its signer is the throwaway key (not the debug key); the `.aab` verifies with `jarsigner`; `aapt2` reports the package name, `versionCode`, `versionName`, label, minimum SDK 26, target SDK 36, the native libraries per ABI and the icons; the `.aab` holds the manifest and each ABI's library. The job also builds the packaging fixture's debug APK (an app outside the repository's project, which adds WidgetBox with `add_subdirectory`).
-- **`ios-store`** (macOS with Xcode only) configures for `iphoneos`, builds the hello world's unsigned `.xcarchive` and `.ipa`, and `tools/ios/check_archive.cmake` checks their contents: the bundle id, versions, name, orientations, the icon (and that every PNG of the generated `AppIcon.appiconset` is RGB, without an alpha channel), the `arm64` executable and the `.ipa`'s payload.
+- **`android-store`** (`cmake -DJOB=android-store -P tools/ci/run.cmake`, also runnable locally; no device) builds the release `.aab` and `.apk` of the hello world and of the game UI (`arm64-v8a` and `x86_64`) through the generated project. Without a `WB_ANDROID_KEYSTORE` it signs with a throwaway key it generates (`CN=WidgetBox CI`, alias `wb`, 2-day validity, a random password that is never printed). `tools/android/check_package.cmake` then checks: the `.apk` verifies with `apksigner` and its signer is the throwaway key (not the debug key); the `.aab` verifies with `jarsigner`; `aapt2` reports the package name, `versionCode`, `versionName`, label, minimum SDK 26, target SDK 36, the native libraries per ABI and the icons; the `.aab` holds the manifest and each ABI's library. The job also builds the packaging fixture's debug APK (an app outside the repository's project, which adds WidgetBox with `add_subdirectory`).
+- **`ios-store`** (macOS with Xcode only) configures for `iphoneos`, builds the unsigned `.xcarchive` and `.ipa` of the hello world and of the game UI, and `tools/ios/check_archive.cmake` checks their contents: the bundle id, versions, name, orientations, the icon (and that every PNG of the generated `AppIcon.appiconset` is RGB, without an alpha channel), the `arm64` executable and the `.ipa`'s payload.
 - **The artifacts** (`android-store-packages` and `ios-store-packages`, kept 7 days) are for inspection only. **The Android ones are signed with the 2-day throwaway key and the iOS ones are unsigned: do not upload either to a store.**
 
 To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `android-store` then uses them as they are (and does not check the certificate's name).
 
-## 8. Known limits
+## 8. The examples
+
+- `widgetbox_hello_world` and `widgetbox_game_ui` are the mobile-ready examples: each has an icon, a bundle id and a generated Android project, and the nightly `android-store` and `ios-store` jobs package both (the game UI's `game_ui.wbtheme` is checked inside the package: `assets/` in the APK, `base/assets/` in the AAB, the `.app` root on iOS).
+- `widgetbox_editor_shell` has an icon too but is `DESKTOP_ONLY`: a desktop tool, with no phone build and no store targets. An Android or iOS build of it is an error, so a project that also builds for phones guards the call.
+
+## 9. Known limits
 
 - There is no macOS `.app` bundle or `.icns` for desktop apps, and no Linux `.desktop` file.
 - The icon tool built in a nested build is not rebuilt when its sources change. Delete `<build>/_wb_icon_host` (and re-run the configure) to rebuild it.
@@ -277,3 +282,6 @@ To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `and
 - The store artifacts CI uploads are throwaway-signed (Android) or unsigned (iOS).
 - Run-time permission requests are not provided.
 - The follow-ups are in `docs/superpowers/notes/2026-10-21-layer1a-followups.md`, "From Layer 4g".
+
+
+See also: [phones guide](mobile.md), [gestures guide](gestures.md), [accessibility guide](accessibility.md) and [theming guide](theming.md).

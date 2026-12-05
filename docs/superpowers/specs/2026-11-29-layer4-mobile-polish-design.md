@@ -1,6 +1,6 @@
 # WidgetBox Layer 4: Mobile Polish and Accessibility — Design
 
-Status: approved by the user (2026-11-29). This extends the approved overall design (`docs/superpowers/specs/2026-10-21-widgetbox-design.md`, §7 "Layer 4"). That document still binds everything not changed here, and so do the Layer 1, 2 and 3 guarantees.
+Status: approved by the user (2026-11-29). Implemented (4a–4h, completed 2026-12-05). This extends the approved overall design (`docs/superpowers/specs/2026-10-21-widgetbox-design.md`, §7 "Layer 4"). That document still binds everything not changed here, and so do the Layer 1, 2 and 3 guarantees.
 
 ## 1. Intent
 

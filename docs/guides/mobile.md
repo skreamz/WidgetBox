@@ -512,3 +512,6 @@ The iOS picker is modal in presentation: a swipe down or a tap outside the sheet
 **Minifying with R8.** `WidgetBoxActivity.setNextDocumentTitle` (in `platform/android`) is called by name from native code to pass the default file name to SDL, which does not pass it itself. An app that minifies with R8 must keep it, the native entry points of `WidgetBoxNative`, and (Layer 4e) the accessibility classes `WidgetBoxSurface` and `WidgetBoxAccessibility` too: add `-keep class org.widgetbox.app.** { *; }` to its ProGuard rules, which covers all four until the project ships a consumer rule (without it a Save opens with no suggested name, or the native module fails to bind). SDL's own Java needs its own keep rules: SDL ships them as `android-project/app/proguard-rules.pro`, which `platform/android` does not use, because its build does not minify. Copy them too.
 
 `done` and what it captures can be destroyed on the picker's own thread (Android's UI thread, iOS's main thread) if the answer arrives after the Context is gone. Do not capture something that must be destroyed on the host thread.
+
+
+See also: [gestures guide](gestures.md), [accessibility guide](accessibility.md), [theming guide](theming.md) and [packaging guide](packaging.md).
