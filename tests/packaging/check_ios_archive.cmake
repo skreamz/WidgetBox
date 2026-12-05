@@ -57,6 +57,7 @@ if [ "$mode" = archive ]; then
   printf 'arm64' > "$app/$scheme"
   printf 'car' > "$app/Assets.car"
   printf 'png' > "$app/AppIcon60x60@2x.png"
+  printf 'theme' > "$app/game_ui.wbtheme"
   printf 'ApplicationProperties.ApplicationPath=Applications/%s.app\n' "$scheme" > "$archive/Info.plist"
 elif [ "$mode" = -exportArchive ]; then
   app=$(ls "$archive/Products/Applications")
@@ -205,6 +206,20 @@ _must_fail("check_archive (Assets.car)" "Assets.car" "${CMAKE_COMMAND}" ${_check
 _must_pass("check_archive (no ICON, no Assets.car)" "${CMAKE_COMMAND}" ${_check_args} -DICON=OFF
   -P "${CHECK_SCRIPT}")
 file(RENAME "${WORK}/Assets.car" "${_app}/Assets.car")
+# ASSET: a file at that path in the app (Resources is the bundle root on iOS) and in the .ipa.
+_must_pass("check_archive (ASSET)" "${CMAKE_COMMAND}" ${_check_args} -DICON=ON
+  -DASSET=game_ui.wbtheme -P "${CHECK_SCRIPT}")
+_must_fail("check_archive (missing ASSET)" "missing.wbtheme" "${CMAKE_COMMAND}"
+  ${_check_args} -DASSET=missing.wbtheme -P "${CHECK_SCRIPT}")
+file(RENAME "${_app}/game_ui.wbtheme" "${WORK}/game_ui.wbtheme")
+_must_fail("check_archive (no ASSET in the app)" "game_ui.wbtheme" "${CMAKE_COMMAND}" ${_check_args}
+  -DASSET=game_ui.wbtheme -P "${CHECK_SCRIPT}")
+file(RENAME "${WORK}/game_ui.wbtheme" "${_app}/game_ui.wbtheme")
+# The .ipa lacks it (the app has it): the .ipa listing is checked too.
+file(WRITE "${_app}/only-in-app.txt" "x")
+_must_fail("check_archive (ASSET only in the app)" "Payload/${_scheme}.app/only-in-app.txt"
+  "${CMAKE_COMMAND}" ${_check_args} -DASSET=only-in-app.txt -P "${CHECK_SCRIPT}")
+file(REMOVE "${_app}/only-in-app.txt")
 # XCASSETS: every PNG of AppIcon.appiconset must be RGB (IHDR colour type, byte 25, 2). The check
 # reads only that byte, so a fake PNG is 25 filler bytes and the colour type (no NUL to write).
 function(_fake_png path type)

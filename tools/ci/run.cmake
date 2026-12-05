@@ -35,12 +35,14 @@
 #            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device,
 #            the game UI in mode game (its headless tour; no Vulkan host on iOS).
 #   ios-store (macOS with Xcode only) Xcode-generator build for devices (iphoneos, arm64): builds
-#            widgetbox_hello_world_ipa (an unsigned archive, packages/<app>.xcarchive, and its
-#            .ipa; tools/ios/archive.cmake) and checks both with tools/ios/check_archive.cmake.
+#            widgetbox_hello_world_ipa and widgetbox_game_ui_ipa (an unsigned archive,
+#            packages/<app>.xcarchive, and its .ipa; tools/ios/archive.cmake) and checks each pair
+#            with tools/ios/check_archive.cmake (the game UI also its theme asset, game_ui.wbtheme).
 #            No device.
-#   android-store (no device; runs locally too) the hello world's signed release .aab and .apk
-#            (arm64-v8a and x86_64) through the host build's generated Gradle project, checked by
-#            tools/android/check_package.cmake, then the packaging fixture (tests/packaging/consumer,
+#   android-store (no device; runs locally too) the hello world's and the game UI's signed release
+#            .aab and .apk (arm64-v8a and x86_64) through the host build's generated Gradle
+#            projects, checked by tools/android/check_package.cmake (the game UI also its theme
+#            asset, game_ui.wbtheme), then the packaging fixture (tests/packaging/consumer,
 #            an app outside this project) builds consumer_one_apk_debug. When WB_ANDROID_KEYSTORE is
 #            unset it signs with a throwaway key, BUILD_DIR/throwaway.jks (alias wb, 2-day validity,
 #            CN=WidgetBox CI, a random password), passed to Gradle in the environment
@@ -237,12 +239,13 @@ if(JOB STREQUAL "android-store")
     set(ENV{WB_GRADLE_ARGS} --no-daemon)
   endif()
 
-  # 2. The host build (Task 7's android job's options, both store ABIs), and the hello world's
-  #    signed release bundle and APK.
+  # 2. The host build (Task 7's android job's options, both store ABIs), and the hello world's and
+  #    the game UI's signed release bundles and APKs.
   wb_ci_run("${CMAKE_COMMAND}" -S . -B "${BUILD_DIR}/host" -G Ninja -DWIDGETBOX_BUILD_TESTS=OFF
     -DWIDGETBOX_BUILD_MOBILE_SMOKE=ON -DWIDGETBOX_INSTALL=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
     "-DWIDGETBOX_ANDROID_SDK=${_sdk}" "-DWIDGETBOX_ANDROID_ABIS=arm64-v8a\\;x86_64")
-  foreach(_target IN ITEMS widgetbox_hello_world_aab widgetbox_hello_world_apk)
+  foreach(_target IN ITEMS widgetbox_hello_world_aab widgetbox_hello_world_apk
+                           widgetbox_game_ui_aab widgetbox_game_ui_apk)
     wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}/host" --target ${_target})
   endforeach()
 
@@ -253,6 +256,15 @@ if(JOB STREQUAL "android-store")
     "-DAAB=${BUILD_DIR}/host/packages/widgetbox_hello_world.aab"
     "-DSDK=${_sdk}" -DPACKAGE=org.widgetbox.hello -DVERSION_CODE=1 "-DVERSION_NAME=${_version}"
     "-DLABEL=WidgetBox Hello" "-DCERT_CN=${_cert_cn}" "-DABIS=arm64-v8a,x86_64" -DICON=ON
+    -P tools/android/check_package.cmake)
+  # The game UI: ASSETS copies the contents of examples/game_ui/assets, so the theme is a root
+  # asset (assets/game_ui.wbtheme in the APK, base/assets/ in the AAB).
+  wb_ci_run("${CMAKE_COMMAND}"
+    "-DAPK=${BUILD_DIR}/host/packages/widgetbox_game_ui.apk"
+    "-DAAB=${BUILD_DIR}/host/packages/widgetbox_game_ui.aab"
+    "-DSDK=${_sdk}" -DPACKAGE=org.widgetbox.gameui -DVERSION_CODE=1 "-DVERSION_NAME=${_version}"
+    "-DLABEL=WidgetBox Game UI" "-DCERT_CN=${_cert_cn}" "-DABIS=arm64-v8a,x86_64" -DICON=ON
+    -DASSET=game_ui.wbtheme
     -P tools/android/check_package.cmake)
 
   # 4. An app outside this project: the packaging fixture, which adds WidgetBox with
@@ -411,6 +423,8 @@ if(JOB STREQUAL "ios-store")
   # 2. The hello world's archive and .ipa (unsigned: no team), then their contents.
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Release
     --target widgetbox_hello_world_ipa)
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --config Release
+    --target widgetbox_game_ui_ipa)
   # The app's version is the project's (examples/CMakeLists.txt gives no VERSION or
   # BUILD_NUMBER, so CFBundleVersion is the version too), its name the DISPLAY_NAME, both
   # orientations and the AppIcon icon.
@@ -421,6 +435,14 @@ if(JOB STREQUAL "ios-store")
     -DBUNDLE_ID=org.widgetbox.hello "-DVERSION=${_version}" "-DBUILD=${_version}"
     "-DNAME=WidgetBox Hello" -DORIENTATIONS= -DICON=ON
     "-DXCASSETS=${BUILD_DIR}/examples/wb-app/widgetbox_hello_world/Assets.xcassets"
+    -P tools/ios/check_archive.cmake)
+  # The game UI: its theme is a root asset (iOS has no Resources directory in the bundle).
+  wb_ci_run("${CMAKE_COMMAND}"
+    "-DARCHIVE=${BUILD_DIR}/packages/widgetbox_game_ui.xcarchive"
+    "-DIPA=${BUILD_DIR}/packages/widgetbox_game_ui.ipa"
+    -DBUNDLE_ID=org.widgetbox.gameui "-DVERSION=${_version}" "-DBUILD=${_version}"
+    "-DNAME=WidgetBox Game UI" -DORIENTATIONS= -DICON=ON -DASSET=game_ui.wbtheme
+    "-DXCASSETS=${BUILD_DIR}/examples/wb-app/widgetbox_game_ui/Assets.xcassets"
     -P tools/ios/check_archive.cmake)
   message(STATUS "[ci:${JOB}] passed")
   return()

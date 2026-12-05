@@ -30,6 +30,10 @@ wb_add_app(consumer_one SOURCES main.cpp
 
 wb_add_app(consumer_two SOURCES main.cpp)
 
-# A desktop-only app in the same tree: no Android project, no apk/aab targets.
-wb_add_app(consumer_desk SOURCES main.cpp DESKTOP_ONLY
-  ICON "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg")
+# A desktop-only app in the same tree: no Android project, no apk/aab targets. A phone build of
+# the tree (the native configure Gradle runs for consumer_one) must not see it: DESKTOP_ONLY
+# there is an error.
+if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  wb_add_app(consumer_desk SOURCES main.cpp DESKTOP_ONLY
+    ICON "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg")
+endif()
