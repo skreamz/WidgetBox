@@ -1,0 +1,4 @@
+Compound wb::Color is not documented.
+Member apply(A, B) (function) of class wb::Fn<int;char> is not documented.
+Member operator[](size_t) (function) of class wb::List is not documented.
+Member setX(int) (function) of class wb::Slider is not documented.

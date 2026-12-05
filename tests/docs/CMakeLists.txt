@@ -22,3 +22,40 @@ if(WIDGETBOX_BUILD_DOCS)
   set_tests_properties(widgetbox_docs_links PROPERTIES
     FIXTURES_REQUIRED widgetbox_docs_built LABELS docs)
 endif()
+
+# The undocumented-entry gate (cmake/docs/check_undocumented.cmake), on hand-written logs; no
+# Doxygen needed, so these run in every configuration. Each RED case must fail naming the offence.
+set(_wb_gate ${PROJECT_SOURCE_DIR}/cmake/docs/check_undocumented.cmake)
+set(_wb_undoc ${CMAKE_CURRENT_SOURCE_DIR}/undoc)
+function(_wb_gate_test name log baseline)
+  add_test(NAME widgetbox_docs_gate_${name}
+    COMMAND ${CMAKE_COMMAND} -DLOG=${_wb_undoc}/${log} -DBASELINE=${_wb_undoc}/${baseline}
+      -P ${_wb_gate})
+  set_tests_properties(widgetbox_docs_gate_${name} PROPERTIES LABELS docs)
+endfunction()
+_wb_gate_test(clean base.log baseline.txt)
+_wb_gate_test(moved moved.log baseline.txt)
+_wb_gate_test(wrapped wrapped.log baseline.txt)
+
+# WILL_FAIL cannot be combined with PASS_REGULAR_EXPRESSION (the regex alone decides), so the RED
+# cases use the regex: the script's own error output must name the offence.
+function(_wb_gate_red name log baseline regex)
+  add_test(NAME widgetbox_docs_gate_${name}
+    COMMAND ${CMAKE_COMMAND} -DLOG=${_wb_undoc}/${log} -DBASELINE=${_wb_undoc}/${baseline}
+      -P ${_wb_gate})
+  set_tests_properties(widgetbox_docs_gate_${name} PROPERTIES LABELS docs
+    PASS_REGULAR_EXPRESSION "${regex}")
+endfunction()
+_wb_gate_red(new new.log baseline.txt "new undocumented: Compound wb::Button is not documented")
+_wb_gate_red(stale stale.log baseline.txt "stale baseline: Member apply")
+_wb_gate_red(other other.log baseline.txt "other warning: unable to resolve reference")
+_wb_gate_red(wrapped_other wrapped_other.log baseline.txt
+  "other warning: The following parameter of wb::Button::Button\\(int a\\) is not documented: parameter 'a'")
+
+# UPDATE writes the log's sorted keys; the result is byte-compared with the expected baseline.
+add_test(NAME widgetbox_docs_gate_update
+  COMMAND ${CMAKE_COMMAND} -DGATE=${_wb_gate} -DLOG=${_wb_undoc}/wrapped.log
+    -DEXPECTED=${_wb_undoc}/update_expected.txt
+    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/undoc_updated.txt
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_undocumented_tests.cmake)
+set_tests_properties(widgetbox_docs_gate_update PROPERTIES LABELS docs)

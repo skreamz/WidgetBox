@@ -46,3 +46,20 @@ add_custom_target(widgetbox_docs
     "${PROJECT_SOURCE_DIR}/README.md" ${_wb_docs_guides} ${_wb_docs_headers}
   COMMENT "Generating the API reference (Doxygen ${DOXYGEN_VERSION})"
   VERBATIM)
+
+# The undocumented-entry gate (cmake/docs/check_undocumented.cmake): the log's undocumented entries
+# must equal docs/undocumented.txt, and any other warning fails. widgetbox_docs_baseline rewrites
+# the baseline for a deliberate change; commit the result.
+set(WB_DOCS_BASELINE "${PROJECT_SOURCE_DIR}/docs/undocumented.txt")
+add_custom_target(widgetbox_docs_check
+  COMMAND ${CMAKE_COMMAND} -DLOG=${WB_DOCS_WARN_LOG} -DBASELINE=${WB_DOCS_BASELINE}
+    -P "${PROJECT_SOURCE_DIR}/cmake/docs/check_undocumented.cmake"
+  DEPENDS widgetbox_docs
+  COMMENT "Checking the undocumented entries against docs/undocumented.txt"
+  VERBATIM)
+add_custom_target(widgetbox_docs_baseline
+  COMMAND ${CMAKE_COMMAND} -DLOG=${WB_DOCS_WARN_LOG} -DBASELINE=${WB_DOCS_BASELINE} -DUPDATE=ON
+    -P "${PROJECT_SOURCE_DIR}/cmake/docs/check_undocumented.cmake"
+  DEPENDS widgetbox_docs
+  COMMENT "Rewriting docs/undocumented.txt from the Doxygen warnings"
+  VERBATIM)
