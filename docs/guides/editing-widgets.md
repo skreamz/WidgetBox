@@ -1,18 +1,18 @@
 # Editing widgets and file dialogs
 
-Layer 2d-1 adds the widgets an inspector and a desktop tool edit values with, each usable on its own:
+WidgetBox has the widgets an inspector and a desktop tool edit values with, each usable on its own:
 
 - `NumberField` and `DragLabel` (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields.
 - `ComboBox` (`<widgetbox/combo_box.hpp>`): an editable drop-down.
 - `ColorPicker` and `ColorButton` (`<widgetbox/color_picker.hpp>`), with `ColorF` (`<widgetbox/color.hpp>`).
-- Form additions to Layer 1:
+- Form additions:
   - `TextField::setPassword`;
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
   - `Slider::setOrientation`;
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
-All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo, is Layer 2d-2: see the [inspector guide](inspector.md).
+All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
 
 The theme parts of every widget here are in the [theming guide](theming.md), section 2.
 
@@ -188,11 +188,11 @@ The popup is one session. The first change emits `editBegun`, and every change e
 
 `setMixed(true)` draws a diagonal hatch, for several objects with different colours, until a colour is set.
 
-A gamepad can open the popup and pick a swatch, but it cannot move the area's marker. This is open in the [follow-up notes](../superpowers/notes/2026-10-21-layer1a-followups.md) ("From Layer 2d-1").
+A gamepad can open the popup and pick a swatch, but it cannot move the area's marker.
 
 ## 5. Form additions
 
-- **Password fields.** `TextField::setPassword(true)` shows one bullet per character and makes Copy and Cut copy nothing. A double click selects all. `text()` still returns the real text. A platform "secure input" hint, such as a password keyboard or no IME, is Layer 4.
+- **Password fields.** `TextField::setPassword(true)` shows one bullet per character and makes Copy and Cut copy nothing. A double click selects all. `text()` still returns the real text. A platform "secure input" hint, such as a password keyboard or no IME, is not sent.
 - **Indeterminate Checkbox.** `Checkbox::setIndeterminate(true)` draws the part `mixed`, a dash, for a boolean shared by objects that differ. Activating the box checks it.
 - **Indeterminate ProgressBar.** `ProgressBar::setIndeterminate(true)` sweeps a segment across the track. It repaints from a timer that runs only while the bar is shown.
 - **Vertical Slider.** `Slider::setOrientation(wb::Orientation::Vertical)` puts the minimum at the bottom. Up and Down step the value.

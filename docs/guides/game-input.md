@@ -1,6 +1,6 @@
 # Game input and navigation
 
-Layer 3e makes WidgetBox usable with a gamepad, a TV remote-style D-pad and a touch screen, as well as a keyboard and mouse. This guide covers the events a custom host feeds in, input families, stick navigation, focus neighbours and groups, bindings, tabs, the screen stack, button prompts, scaling presets, touch controls and the performance budget. The runnable `widgetbox_game_menu` example (`examples/game_menu`) uses most of it.
+WidgetBox is usable with a gamepad, a TV remote-style D-pad and a touch screen, as well as a keyboard and mouse. This guide covers the events a custom host feeds in, input families, stick navigation, focus neighbours and groups, bindings, tabs, the screen stack, button prompts, scaling presets, touch controls and the performance budget. The runnable `widgetbox_game_menu` example (`examples/game_menu`) uses most of it.
 
 Everything here is opt-in. With no preset, no focus group, no neighbour and no screen stack, layout and painting are unchanged. Input changed in a few ways a custom host can notice (section 1, "What changed for existing hosts"); the input family is tracked on every event.
 
@@ -17,7 +17,7 @@ Everything here is opt-in. With no preset, no focus group, no neighbour and no s
 
 **What changed for existing hosts.**
 
-- **Same-update draining.** Events queued while routing are routed in the same `update()`, in up to 8 passes. So are events queued after the gamepad poll, which includes those queued by posted jobs and timers that ran earlier in that update. Before 3e they waited for the next update.
+- **Same-update draining.** Events queued while routing are routed in the same `update()`, in up to 8 passes. So are events queued after the gamepad poll, which includes those queued by posted jobs and timers that ran earlier in that update.
 - **Unconsumed D-pad and A reach bindings.** When the built-in navigation or activation did nothing (no move at a list's edge, nothing focused to activate), the D-pad direction or A goes on to the button bindings (`Command::setGamepadButton`, `bindButton`).
 - **A held D-pad direction is one hold.** A second `down` for a direction that is already held, without `repeat = true`, is treated as the same hold and ignored until its `up`. A host that signals its own repeats must send them with `repeat = true`; otherwise only the first press moves focus. A real press and a stick press of one direction also count as one hold (section 3).
 
@@ -66,7 +66,7 @@ column.setFocusGroup(wb::FocusGroup{.vertical = wb::FocusWrap::Wrap});
 - **Order of a move.** The focused widget's neighbour for the direction (a block consumes; an eligible target, or one whose `enterFocus()` succeeds, wins; an ineligible target is ignored). Then the candidates of the innermost group (the whole window with none), with the usual cone and score; a winner inside a nested remembering group is redirected through that group's memory **only when it has an eligible remembered widget**: with none, the nearest widget in the pressed direction keeps the focus, as games do. With no winner, the group's own neighbour, then its wrap for that axis (`Escape` repeats the search one group out). With no group left the move is not consumed.
 - A neighbour that is an ancestor container of the focused widget acts as a block: its `enterFocus()` finds focus already inside and focuses the same widget again, so the move is consumed and focus stays put.
 - Eligible means drawn, enabled, focusable, in the same window and inside the modal region. Tab and Shift+Tab ignore groups and neighbours.
-- **Lifetime.** Neighbours and the group memory are not owned. A neighbour is cleared when its target dies. Since Layer 3e's performance work the memory is an intrusive list that `~Widget` clears, not a watched `destroyed` connection (a connection per focus change would allocate), so it never dangles and a dead widget is never focused. A widget with none of these settings pays one pointer.
+- **Lifetime.** Neighbours and the group memory are not owned. A neighbour is cleared when its target dies. The memory is an intrusive list that `~Widget` clears, not a watched `destroyed` connection (a connection per focus change would allocate), so it never dangles and a dead widget is never focused. A widget with none of these settings pays one pointer.
 
 ## 5. Bindings
 
@@ -176,6 +176,6 @@ Hold and repeat are polled from `Context::time()` through a Context-owned list. 
 
 These allocate nothing in a steady frame (the allocation tests count them): the gamepad poll, repeats and stick synthesis; focus moves driven by a held D-pad or stick; a held touch button's hold and repeat; a dragged stick; prompt painting; family checks. Growth may allocate: a new device, the first press of a button, a family switch that relayouts prompts, a push or a pop.
 
-## 13. Not in 3e
+## 13. Not supported
 
-Right-stick scrolling, per-preset rules in theme files, gestures and long press (done in Layers 4a and 4b), a second focus cursor, world-UI focus entry and HUD anchoring beyond `safeRect()` (Layer 3f).
+Right-stick scrolling, per-preset rules in theme files, a second focus cursor.

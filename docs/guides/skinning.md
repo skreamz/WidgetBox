@@ -1,6 +1,6 @@
 # Skinning
 
-Layer 3d lets every part of every widget be drawn from an image, including the parts drawn as shapes until now (a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring). Skins:
+WidgetBox lets every part of every widget be drawn from an image, including the parts drawn as shapes (a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring). Skins:
 
 - come from a theme file (`skin`, `mark`, `focus-ring-skin` and their companions) or from code (`Widget::setSkin`), and code wins;
 - change per state, each state with its own image and tint, and cross-fade over the state's transition (section 6);
@@ -30,7 +30,7 @@ save.setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 
 
 A part is a named piece of a widget. The names are the widget's `Widget::styleParts()`, the same strings theme selectors use (`Slider::thumb:hover`) and code uses (`setSkin("thumb", wb::Hovered, ...)`). `""` is the widget itself: every widget's own skin covers its bounds.
 
-- **`track` is new in 3d.** It is appended to the parts of `ScrollArea`, `TextEdit`, `ItemView` (`ListView`, `TreeView`, `TableBody`) and `GridView`: the scrollbar's track, drawn under the thumb only while the bar shows. The built-in rules leave it transparent, and appending it shifts no existing part's index.
+- **`track`.** It is appended to the parts of `ScrollArea`, `TextEdit`, `ItemView` (`ListView`, `TreeView`, `TableBody`) and `GridView`: the scrollbar's track, drawn under the thumb only while the bar shows. The built-in rules leave it transparent, and appending it shifts no existing part's index.
 - **A shape-drawn glyph is not a part.** It is the part's **mark** (`Style::mark`), so `Checkbox::indicator { skin: ...; mark: ... }` covers the box and the tick. A mark is drawn over its part's box (or over the shape's own square, see the catalogue), stretched, in `mark-tint`.
 - **Text parts draw only text**, so they take no image: `placeholder`, `prefix`, `shortcut`, `title`, `line-number`, `line-number-current`, `empty`.
 - An unknown part in `setSkin` is ignored; in a theme file it is a selector that matches nothing.
@@ -101,8 +101,8 @@ Every skin, mark and ring skin is a `NineSlice`:
 
 ```cpp
 struct NineSlice {
-    TextureId texture;  Insets slice;  Size textureSize;  Rect region;   // as before 3d
-    TextureName name;   float density = 1;  SkinFrames frames;           // 3d
+    TextureId texture;  Insets slice;  Size textureSize;  Rect region;
+    TextureName name;   float density = 1;  SkinFrames frames;
 };
 ```
 
@@ -252,7 +252,7 @@ Returning the id from the resolver is how a theme names an engine image: `skin: 
 
 ## 12. Part effects
 
-A part's resolved `Style::effects` apply to that part's drawing, with 3c's layers ([effects guide](effects.md)): `Slider::thumb { glow: #FFC850 6 }` glows the thumb only, and `Slider::thumb { shader: wobble }` attaches the custom shader registered as `wobble` to the thumb's skin. They come from part rules in a theme or from `PartSkin::effects`.
+A part's resolved `Style::effects` apply to that part's drawing, with layers ([effects guide](effects.md)): `Slider::thumb { glow: #FFC850 6 }` glows the thumb only, and `Slider::thumb { shader: wobble }` attaches the custom shader registered as `wobble` to the thumb's skin. They come from part rules in a theme or from `PartSkin::effects`.
 
 - The layer, cache and degrade rules are the widget's. A part's time-driven effects tick the widget as its own do.
 - `Widget::inkBounds()` grows by the largest reach among the parts' effects (conservative: the parts' rects are not known there).
@@ -271,8 +271,8 @@ Counted, never timed, on the **reference skin screen** (`tests/alloc/skin_screen
 
 ## 14. Phones
 
-The Android smoke apps parse an in-memory theme that gives a checkbox a `texture("probe/tick")` mark over a looping 4-frame `frames(...)` skin, through an app-side resolver over generated textures, and read back the pixel at the tick's centre: `WB_SMOKE skin-mark ok` (the SDL3 app) and `WB_VK skin-mark ok` (the Vulkan app) when it matches the tick's texel within 2. Theme files from APK assets and app bundles stay Layer 4; the iOS build compiles, and Metal at runtime stays a manual check ([mobile guide](mobile.md), section 10).
+The Android smoke apps parse an in-memory theme that gives a checkbox a `texture("probe/tick")` mark over a looping 4-frame `frames(...)` skin, through an app-side resolver over generated textures, and read back the pixel at the tick's centre: `WB_SMOKE skin-mark ok` (the SDL3 app) and `WB_VK skin-mark ok` (the Vulkan app) when it matches the tick's texel within 2. The iOS build compiles, and Metal at runtime stays a manual check ([mobile guide](mobile.md), section 10).
 
-## 15. Not in 3d
+## 15. Not supported
 
-Recorded as follow-ups: flipbooks made of separate files (a sprite sheet covers them); tiled nine-slice edges; mipmaps (`image-set` and SVG at scale cover minification); a `ThemeFile` atlas of all theme images; a separate radio mark for `MenuItem::check`; packaging theme assets into the APK or bundle (Layer 4); custom vertex shaders.
+Recorded as follow-ups: flipbooks made of separate files (a sprite sheet covers them); tiled nine-slice edges; mipmaps (`image-set` and SVG at scale cover minification); a `ThemeFile` atlas of all theme images; a separate radio mark for `MenuItem::check`; custom vertex shaders.

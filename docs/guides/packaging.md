@@ -1,6 +1,6 @@
 # Packaging an app: icons, signing and store builds
 
-`wb_add_app` (`cmake/WidgetBoxApp.cmake`) turns one call into a desktop executable, an Android app and an iOS app. Layer 4g adds the keywords and targets that make the result ready for a store: an icon, a build number, orientations, permissions, signing, and the packages themselves (`.apk`, `.aab`, `.xcarchive`, `.ipa`). This guide is the reference for them. [Mobile](mobile.md) covers the entry point, the build and the lifecycle; this guide starts where the app runs.
+`wb_add_app` (`cmake/WidgetBoxApp.cmake`) turns one call into a desktop executable, an Android app and an iOS app. It has keywords and targets that make the result ready for a store: an icon, a build number, orientations, permissions, signing, and the packages themselves (`.apk`, `.aab`, `.xcarchive`, `.ipa`). This guide is the reference for them. [Mobile](mobile.md) covers the entry point, the build and the lifecycle; this guide starts where the app runs.
 
 ```cmake
 wb_add_app(my_app SOURCES main.cpp
@@ -173,7 +173,7 @@ keytool -genkeypair -keystore upload.jks -storetype PKCS12 -alias upload \
 
 ### The old way
 
-Before 4g an app on Android needed a copy of `platform/android` with its `wbApps` map edited (`mobile.md`, section 2). That project still builds, and the repository's own device tests do not use it any more. A new app should use the generated project.
+The legacy `platform/android` project, with its `wbApps` map (`mobile.md`, section 2), still builds, and the repository's own device tests do not use it any more. A new app should use the generated project.
 
 ## 4. iOS
 
@@ -281,6 +281,5 @@ To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `and
 - The nested `xcodebuild archive` shares the outer build tree: do not run two `_xcarchive` targets in parallel.
 - The store artifacts CI uploads are throwaway-signed (Android) or unsigned (iOS).
 - Run-time permission requests are not provided.
-- The follow-ups are in `docs/superpowers/notes/2026-10-21-layer1a-followups.md`, "From Layer 4g".
 
 See also: [phones guide](mobile.md), [gestures guide](gestures.md), [accessibility guide](accessibility.md) and [theming guide](theming.md).
