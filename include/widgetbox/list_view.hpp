@@ -15,36 +15,36 @@
 
 namespace wb {
 
-// A virtualized list of a ListModel's column 0 (text and icon), one row per model row. Keys
-// are the row indices (they shift on insert and remove). typeName "ListView", Role::ListView,
-// rows "ListRow". The view keeps its model alive; a model may be shared by several views.
+/// A virtualized list of a ListModel's column 0 (text and icon), one row per model row. Keys
+/// are the row indices (they shift on insert and remove). typeName "ListView", Role::ListView,
+/// rows "ListRow". The view keeps its model alive; a model may be shared by several views.
 class ListView : public ItemView {
 public:
     ListView();
 
-    // Shows `model` (null clears), reading its rowCount() once; its signals keep the view in
-    // step from then on.
+    /// Shows `model` (null clears), reading its rowCount() once; its signals keep the view in
+    /// step from then on.
     ListView& setModel(std::shared_ptr<ListModel> model);
     ListModel* model() const { return model_.get(); }
 
     std::string_view typeName() const override { return "ListView"; }
     Role role() const override { return Role::ListView; }
 
-    // Widget::setTooltip, returning this type for fluent chains.
+    /// Widget::setTooltip, returning this type for fluent chains.
     ListView& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
-    // Connects fn to scrolled.
+    /// Connects fn to scrolled.
     ListView& onScrolled(std::function<void(Vec2)> fn) {
         scrolled.connect(std::move(fn));
         return *this;
     }
-    // ItemView's setters and helpers, returning this type for fluent chains.
+    /// ItemView's setters and helpers, returning this type for fluent chains.
     ListView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     ListView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     ListView& clearSelection() { ItemView::clearSelection(); return *this; }
     ListView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     ListView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     ListView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
-    // ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ListView& setKeyboardScroll(KeyboardScroll mode) {
         ScrollArea::setKeyboardScroll(mode);
         return *this;
@@ -53,22 +53,22 @@ public:
         ScrollArea::setDirections(horizontal, vertical);
         return *this;
     }
-    // Connects fn to selectionChanged.
+    /// Connects fn to selectionChanged.
     ListView& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));
         return *this;
     }
-    // Connects fn to currentChanged.
+    /// Connects fn to currentChanged.
     ListView& onCurrentChanged(std::function<void(std::optional<ItemKey>)> fn) {
         currentChanged.connect(std::move(fn));
         return *this;
     }
-    // Connects fn to activated.
+    /// Connects fn to activated.
     ListView& onActivated(std::function<void(ItemKey)> fn) {
         activated.connect(std::move(fn));
         return *this;
     }
-    // ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    /// ItemView's drag and drop setters and helpers, returning this type for fluent chains.
     ListView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
     ListView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
     ListView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
@@ -76,12 +76,12 @@ public:
         ItemView::setDropFilter(std::move(filter));
         return *this;
     }
-    // Connects fn to dragStarting.
+    /// Connects fn to dragStarting.
     ListView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
         dragStarting.connect(std::move(fn));
         return *this;
     }
-    // Connects fn to dropped.
+    /// Connects fn to dropped.
     ListView& onDropped(std::function<void(const DragEvent&, const DropPosition&, DropAction)> fn) {
         dropped.connect(std::move(fn));
         return *this;

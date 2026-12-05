@@ -12,33 +12,33 @@
 
 namespace wb {
 
-// Names an item: the model row for a ListModel (keys shift on insert and remove), the host's
-// stable id for a TreeModel. kRootItem is the invisible root of a tree, never a real item.
+/// Names an item: the model row for a ListModel (keys shift on insert and remove), the host's
+/// stable id for a TreeModel. kRootItem is the invisible root of a tree, never a real item.
 using ItemKey = std::uint64_t;
 inline constexpr ItemKey kRootItem = 0;
 
-// A flat, indexable model. Hosts derive from it and are held by std::shared_ptr by views. The
-// model emits its signals after the change was made.
+/// A flat, indexable model. Hosts derive from it and are held by std::shared_ptr by views. The
+/// model emits its signals after the change was made.
 class ListModel {
 public:
     virtual ~ListModel() = default;
 
     virtual std::size_t rowCount() const = 0;
     virtual std::string text(std::size_t row, std::size_t column) const;
-    // text(row, column) assigned to `out`. A view's accessibility description reads the rows
-    // through it on every repaint while a screen reader is active: an override that assigns
-    // (out.assign) keeps out's capacity, so an unchanged row allocates nothing. Default:
-    // out = text(row, column).
+    /// text(row, column) assigned to `out`. A view's accessibility description reads the rows
+    /// through it on every repaint while a screen reader is active: an override that assigns
+    /// (out.assign) keeps out's capacity, so an unchanged row allocates nothing. Default:
+    /// out = text(row, column).
     virtual void textInto(std::size_t row, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(std::size_t row, std::size_t column) const;
 
-    Signal<std::size_t, std::size_t> rowsInserted;  // first, count
-    Signal<std::size_t, std::size_t> rowsRemoved;   // first, count
-    Signal<std::size_t, std::size_t> rowsChanged;   // first, count
-    Signal<> reset;                                 // everything may have changed
+    Signal<std::size_t, std::size_t> rowsInserted;  ///< first, count
+    Signal<std::size_t, std::size_t> rowsRemoved;   ///< first, count
+    Signal<std::size_t, std::size_t> rowsChanged;   ///< first, count
+    Signal<> reset;                                 ///< everything may have changed
 };
 
-// A list of strings (column 0).
+/// A list of strings (column 0).
 class StringListModel : public ListModel {
 public:
     StringListModel() = default;
@@ -48,23 +48,23 @@ public:
     std::string text(std::size_t row, std::size_t column) const override;
     void textInto(std::size_t row, std::size_t column, std::string& out) const override;
 
-    void setRows(std::vector<std::string> rows);  // emits reset
-    // Inserts before `row`; a row past the end appends (as remove clamps).
+    void setRows(std::vector<std::string> rows);  ///< emits reset
+    /// Inserts before `row`; a row past the end appends (as remove clamps).
     void insert(std::size_t row, std::string text);
-    // Removes up to `count` rows from `row`, clamped to the rows that exist. Nothing to remove
-    // (count 0 or row past the end) emits nothing.
+    /// Removes up to `count` rows from `row`, clamped to the rows that exist. Nothing to remove
+    /// (count 0 or row past the end) emits nothing.
     void remove(std::size_t row, std::size_t count = 1);
-    // Throws std::out_of_range for a row that does not exist (there is nothing to clamp to).
+    /// Throws std::out_of_range for a row that does not exist (there is nothing to clamp to).
     void set(std::size_t row, std::string text);
-    // Throws std::out_of_range for a row that does not exist.
+    /// Throws std::out_of_range for a row that does not exist.
     const std::string& at(std::size_t row) const;
 
 private:
     std::vector<std::string> rows_;
 };
 
-// A hierarchical model. Item keys are stable ids; kRootItem names the invisible root whose
-// children are the top-level items. Signals are emitted after the change.
+/// A hierarchical model. Item keys are stable ids; kRootItem names the invisible root whose
+/// children are the top-level items. Signals are emitted after the change.
 class TreeModel {
 public:
     virtual ~TreeModel() = default;
@@ -73,64 +73,64 @@ public:
     virtual ItemKey child(ItemKey parent, std::size_t index) const = 0;
     virtual bool hasChildren(ItemKey item) const { return childCount(item) > 0; }
     virtual std::string text(ItemKey item, std::size_t column) const;
-    // text(item, column) assigned to `out` (as ListModel::textInto). Default: out = text(...).
+    /// text(item, column) assigned to `out` (as ListModel::textInto). Default: out = text(...).
     virtual void textInto(ItemKey item, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(ItemKey item, std::size_t column) const;
-    // Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
-    // model that answers lets a TreeView drop the keys of removed items it never showed from its
-    // expansion set and selection, and a running drag drop them. Cheap, no side effects (it may
-    // be asked for every remembered key after a removal).
+    /// Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
+    /// model that answers lets a TreeView drop the keys of removed items it never showed from its
+    /// expansion set and selection, and a running drag drop them. Cheap, no side effects (it may
+    /// be asked for every remembered key after a removal).
     virtual std::optional<bool> hasItem(ItemKey key) const {
         (void)key;
         return std::nullopt;
     }
 
-    Signal<ItemKey, std::size_t, std::size_t> childrenInserted;  // parent, first, count
-    Signal<ItemKey, std::size_t, std::size_t> childrenRemoved;   // parent, first, count
-    // An item moved with its subtree: old parent, old index, new parent, new index (counted
-    // after the item left its old place). Emitted once, after the move. A view keeps the moved
-    // item's expansion and selection. Models that report a move as childrenRemoved then
-    // childrenInserted still work, but views treat it as a removal (the item's expansion and
-    // selection are forgotten) followed by an insertion.
+    Signal<ItemKey, std::size_t, std::size_t> childrenInserted;  ///< parent, first, count
+    Signal<ItemKey, std::size_t, std::size_t> childrenRemoved;   ///< parent, first, count
+    /// An item moved with its subtree: old parent, old index, new parent, new index (counted
+    /// after the item left its old place). Emitted once, after the move. A view keeps the moved
+    /// item's expansion and selection. Models that report a move as childrenRemoved then
+    /// childrenInserted still work, but views treat it as a removal (the item's expansion and
+    /// selection are forgotten) followed by an insertion.
     Signal<ItemKey, std::size_t, ItemKey, std::size_t> childMoved;
     Signal<ItemKey> itemChanged;
     Signal<> reset;
 };
 
-// A ready-made tree of text items (column 0). Ids start at 1 and are never reused. Lookups are
-// hash-based; indexOf is O(1) amortised (appends keep it valid, an insert or removal re-numbers
-// the later siblings on the next query), and removing a subtree costs its size plus a shift of
-// the removed item's later siblings.
-//
-// Re-entrancy: every signal is emitted after its change completed, so handlers see a consistent
-// store and may mutate it (remove the item a childMoved reports, add siblings, move again). A
-// handler that throws leaves the change made (move(): the item at its new place). add() leaves
-// the store unchanged if it throws before its signal; move() allocates before it changes
-// anything, so an allocation failure leaves the item where it was.
-// Handler order: handlers run in connection order, and a handler that mutates the store emits
-// the nested signals before later handlers see the first one. A view (TreeView) keeps its rows
-// in step with the signals in the order it receives them, so connect the views to the store
-// before any handler that mutates it from a signal; otherwise a view may get the nested signal
-// (a childrenRemoved at the new place) while its rows still show the old one.
-//
-// Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
-// item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
-// already gone is harmless); move returns false; parentOf and indexOf return kRootItem and 0.
+/// A ready-made tree of text items (column 0). Ids start at 1 and are never reused. Lookups are
+/// hash-based; indexOf is O(1) amortised (appends keep it valid, an insert or removal re-numbers
+/// the later siblings on the next query), and removing a subtree costs its size plus a shift of
+/// the removed item's later siblings.
+///
+/// Re-entrancy: every signal is emitted after its change completed, so handlers see a consistent
+/// store and may mutate it (remove the item a childMoved reports, add siblings, move again). A
+/// handler that throws leaves the change made (move(): the item at its new place). add() leaves
+/// the store unchanged if it throws before its signal; move() allocates before it changes
+/// anything, so an allocation failure leaves the item where it was.
+/// Handler order: handlers run in connection order, and a handler that mutates the store emits
+/// the nested signals before later handlers see the first one. A view (TreeView) keeps its rows
+/// in step with the signals in the order it receives them, so connect the views to the store
+/// before any handler that mutates it from a signal; otherwise a view may get the nested signal
+/// (a childrenRemoved at the new place) while its rows still show the old one.
+///
+/// Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
+/// item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
+/// already gone is harmless); move returns false; parentOf and indexOf return kRootItem and 0.
 class TreeStore : public TreeModel {
 public:
-    // index past the end (the default) appends.
+    /// index past the end (the default) appends.
     ItemKey add(ItemKey parent, std::string text, std::optional<Icon> icon = std::nullopt,
                 std::size_t index = static_cast<std::size_t>(-1));
-    // Removes the item and its subtree; emits childrenRemoved once.
+    /// Removes the item and its subtree; emits childrenRemoved once.
     void remove(ItemKey item);
-    // Moves the item (with its subtree) under newParent at index (clamped, counted after the
-    // item left its old place). False when newParent is the item or inside it, or either key is
-    // unknown. Emits childMoved once, after the move (nothing when the item is already there).
+    /// Moves the item (with its subtree) under newParent at index (clamped, counted after the
+    /// item left its old place). False when newParent is the item or inside it, or either key is
+    /// unknown. Emits childMoved once, after the move (nothing when the item is already there).
     bool move(ItemKey item, ItemKey newParent, std::size_t index);
     void setText(ItemKey item, std::string text);
     void setIcon(ItemKey item, std::optional<Icon> icon);
 
-    bool contains(ItemKey item) const;  // false for kRootItem
+    bool contains(ItemKey item) const;  ///< false for kRootItem
     ItemKey parentOf(ItemKey item) const;
     std::size_t indexOf(ItemKey item) const;
     std::size_t size() const { return nodes_.size() - 1; }  // items, not counting the root
@@ -140,7 +140,7 @@ public:
     std::string text(ItemKey item, std::size_t column) const override;
     void textInto(ItemKey item, std::size_t column, std::string& out) const override;
     std::optional<Icon> icon(ItemKey item, std::size_t column) const override;
-    // contains(key) or kRootItem.
+    /// contains(key) or kRootItem.
     std::optional<bool> hasItem(ItemKey key) const override;
 
 private:
@@ -149,21 +149,21 @@ private:
         std::string text;
         std::optional<Icon> icon;
         std::vector<ItemKey> children;
-        // This node's index in its parent's children; valid when < the parent's validPrefix.
+        /// This node's index in its parent's children; valid when < the parent's validPrefix.
         mutable std::size_t index = 0;
-        // children[0, validPrefix) have a correct `index`.
+        /// children[0, validPrefix) have a correct `index`.
         mutable std::size_t validPrefix = 0;
     };
     friend struct TestAccess;
 
-    void eraseSubtree(ItemKey item);  // detaches, then erases the nodes
+    void eraseSubtree(ItemKey item);  ///< detaches, then erases the nodes
 
     void attach(ItemKey item, ItemKey parent, std::size_t index);
     void detach(ItemKey item);
 
     std::unordered_map<ItemKey, Node> nodes_{{kRootItem, Node{}}};
     ItemKey next_ = 1;
-    mutable std::size_t renumbered_ = 0;  // nodes re-indexed by indexOf (tests)
+    mutable std::size_t renumbered_ = 0;  ///< nodes re-indexed by indexOf (tests)
 };
 
 }  // namespace wb

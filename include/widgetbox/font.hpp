@@ -26,20 +26,20 @@ struct FontMetrics {
     float ascent = 0, descent = 0, lineHeight = 0;
 };
 
-// `dst` rects are relative to the top-left of the text box (line 0 top), in layout units.
+/// `dst` rects are relative to the top-left of the text box (line 0 top), in layout units.
 struct GlyphRun {
     TextureId atlas{TextureId::Invalid};
     Effect effect{Effect::Textured};
     std::vector<Rect> dst;
     std::vector<Rect> uv;
-    std::vector<TextureId> pages;         // per glyph; empty means every glyph uses `atlas`
-    // Per glyph: byte offset of the glyph's cluster start in the input. For ligatures many bytes
-    // map to one glyph; for combining marks many glyphs map to one cluster. Spaces have no quad.
-    // The ellipsis glyph's cluster is the byte offset of the first dropped character.
+    std::vector<TextureId> pages;         ///< per glyph; empty means every glyph uses `atlas`
+    /// Per glyph: byte offset of the glyph's cluster start in the input. For ligatures many bytes
+    /// map to one glyph; for combining marks many glyphs map to one cluster. Spaces have no quad.
+    /// The ellipsis glyph's cluster is the byte offset of the first dropped character.
     std::vector<std::uint32_t> clusters;
     Size size{};
     int lineCount = 0;
-    bool elided = false;  // text was truncated, even if the ellipsis did not fit and was omitted
+    bool elided = false;  ///< text was truncated, even if the ellipsis did not fit and was omitted
 };
 
 /// A caret position between clusters: `byte` is a code-point boundary in the input, `x` is in
@@ -49,14 +49,14 @@ struct CaretStop {
     float x;
 };
 
-// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes.
+/// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes.
 struct FontTrim {
     std::size_t pages = 0, bytes = 0;
 };
 
-// Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
-// painter scale (dpiScale * userScale), so the physical size is size * scale and an
-// implementation can rasterize at it. All returned geometry stays in layout units.
+/// Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
+/// painter scale (dpiScale * userScale), so the physical size is size * scale and an
+/// implementation can rasterize at it. All returned geometry stays in layout units.
 class FontProvider {
 public:
     virtual ~FontProvider() = default;
@@ -101,11 +101,11 @@ public:
     }
 };
 
-// Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
-// (ascent 0.8, descent 0.2), atlas TextureId{1}, every glyph uv {0, 0, 1, 1}. Spaces have no
-// quad. A tab is blank and advances to the next multiple of four cells strictly greater than the
-// pen x, measured from the line start; other control characters (Cc) have no advance and no
-// quad, as with FontSystem. The ellipsis is one cell. There is a caret stop at every code point.
+/// Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
+/// (ascent 0.8, descent 0.2), atlas TextureId{1}, every glyph uv {0, 0, 1, 1}. Spaces have no
+/// quad. A tab is blank and advances to the next multiple of four cells strictly greater than the
+/// pen x, measured from the line start; other control characters (Cc) have no advance and no
+/// quad, as with FontSystem. The ellipsis is one cell. There is a caret stop at every code point.
 class MonoTestFont : public FontProvider {
 public:
     FontMetrics metrics(std::string_view family, float size, float scale) override;

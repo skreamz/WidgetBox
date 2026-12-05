@@ -10,8 +10,8 @@ namespace wb {
 
 struct TestAccess;
 
-// Copyable, non-owning handle to a connected slot. Safe to use after the
-// Signal is destroyed (it then reports disconnected and disconnect is a no-op).
+/// Copyable, non-owning handle to a connected slot. Safe to use after the
+/// Signal is destroyed (it then reports disconnected and disconnect is a no-op).
 class Connection {
 public:
     Connection() = default;
@@ -30,7 +30,7 @@ private:
     std::weak_ptr<bool> flag_;
 };
 
-// Move-only RAII wrapper: disconnects on destruction.
+/// Move-only RAII wrapper: disconnects on destruction.
 class ScopedConnection {
 public:
     ScopedConnection() = default;
@@ -60,7 +60,7 @@ public:
     Signal() : block_(std::make_shared<Block>()) {}
     Signal(const Signal&) = delete;
     Signal& operator=(const Signal&) = delete;
-    // A moved-from Signal is left valid and empty.
+    /// A moved-from Signal is left valid and empty.
     Signal(Signal&& o) noexcept : block_(std::exchange(o.block_, std::make_shared<Block>())) {}
     Signal& operator=(Signal&& o) noexcept {
         if (this != &o) {
@@ -69,12 +69,12 @@ public:
         }
         return *this;
     }
-    // Disconnects everything so an in-progress emit stops calling slots.
+    /// Disconnects everything so an in-progress emit stops calling slots.
     ~Signal() { disconnectAll(); }
 
-    // Dead slots are dropped when the slot vector reaches a threshold (8, then twice the live
-    // count after each compaction), so connect is amortised O(1) however many connections were
-    // dropped before.
+    /// Dead slots are dropped when the slot vector reaches a threshold (8, then twice the live
+    /// count after each compaction), so connect is amortised O(1) however many connections were
+    /// dropped before.
     Connection connect(std::function<void(Args...)> fn) {
         if (!fn) return {};
         if (block_->slots.size() >= block_->compactAt) {
@@ -86,7 +86,7 @@ public:
         return Connection{alive};
     }
 
-    // Slots connected during an emit are not called until the next emit.
+    /// Slots connected during an emit are not called until the next emit.
     void emit(Args... args) {
         // Keep the block alive even if a slot destroys the Signal.
         auto block = block_;
@@ -121,7 +121,7 @@ private:
     struct Block {
         std::vector<std::shared_ptr<Entry>> slots;
         std::size_t compactAt = 8;
-        std::size_t compactions = 0;  // compactions run (read by tests)
+        std::size_t compactions = 0;  ///< compactions run (read by tests)
         int depth = 0;
         void compact() {
             if (depth != 0) return;

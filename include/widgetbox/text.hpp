@@ -13,7 +13,7 @@
 
 namespace wb::text {
 
-// The embedded Inter 4.1 faces (SIL OFL 1.1, see third_party/inter/OFL.txt).
+/// The embedded Inter 4.1 faces (SIL OFL 1.1, see third_party/inter/OFL.txt).
 std::span<const std::byte> interRegular();
 std::span<const std::byte> interSemiBold();
 
@@ -22,7 +22,7 @@ struct FontSystemOptions {
     int pageSize = 1024;
     int maxPages = 4;
     float maxRasterPx = 256;
-    bool embeddedInter = true;  // register "Inter" (face 0) and "Inter SemiBold" (face 1)
+    bool embeddedInter = true;  ///< register "Inter" (face 0) and "Inter SemiBold" (face 1)
 };
 
 /// One shaped glyph. `advance`, `dx` and `dy` are in layout units; `dy` is y-down (HarfBuzz's

@@ -10,7 +10,7 @@ namespace wb {
 // Layout containers (Row, Column, Grid, Canvas) are not hit-test visible: a click on their empty
 // space reaches whatever is underneath. Panel, a styled card, stays hit-test visible.
 
-// Shared implementation of Row and Column; not meant to be used directly.
+/// Shared implementation of Row and Column; not meant to be used directly.
 class BoxLayout : public Widget {
 public:
     Size measure(Size available) override;
@@ -41,10 +41,10 @@ public:
     std::string_view typeName() const override { return "Column"; }
 };
 
-// Columns split the width by stretch weight (weight 0 = size to content; columns past the list
-// weigh 1). Rows size to content by default; rows given a weight > 0 by setRows share the height
-// left after the content rows and spacing, by weight (rows past the list weigh 0). As with
-// setColumns, a list longer than the rows in use adds empty rows, each adding row spacing.
+/// Columns split the width by stretch weight (weight 0 = size to content; columns past the list
+/// weigh 1). Rows size to content by default; rows given a weight > 0 by setRows share the height
+/// left after the content rows and spacing, by weight (rows past the list weigh 0). As with
+/// setColumns, a list longer than the rows in use adds empty rows, each adding row spacing.
 class Grid : public Widget {
 public:
     Grid() { setHitTestVisible(false); }
@@ -61,14 +61,14 @@ private:
     Vec2 spacing_{};
 };
 
-// Children are placed by anchors + offsets relative to this widget's bounds.
+/// Children are placed by anchors + offsets relative to this widget's bounds.
 class Canvas : public Widget {
 public:
     Canvas() { setHitTestVisible(false); }
-    // With it on, children are placed by their anchors and offsets against this canvas's
-    // bounds intersected with window()->safeRect(), not its whole bounds: a HUD whose window
-    // does not respect the safe area keeps corner widgets clear of notches and overscan.
-    // Default off.
+    /// With it on, children are placed by their anchors and offsets against this canvas's
+    /// bounds intersected with window()->safeRect(), not its whole bounds: a HUD whose window
+    /// does not respect the safe area keeps corner widgets clear of notches and overscan.
+    /// Default off.
     Canvas& setSafeArea(bool on);
     bool safeArea() const { return safeArea_; }
     Size measure(Size available) override;

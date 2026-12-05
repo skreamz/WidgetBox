@@ -17,82 +17,82 @@ namespace wb {
 
 enum class WindowId : std::uint32_t {};
 
-// What a window is for. Normal: an ordinary window. Preview: a drag's ghost that follows the
-// pointer outside every window (drag_drop.hpp); the platform gives it no OS decoration, keeps it
-// above other windows and shows it at once, never focused. It never takes focus, keyboard or text
-// input (Widget::focus() in it is a no-op), and it is never a drop target: windowAt never answers
-// it, and the drag session skips it if a platform does. The drag session asks for one only on a
-// platform with PlatformCapabilities::previewWindows.
+/// What a window is for. Normal: an ordinary window. Preview: a drag's ghost that follows the
+/// pointer outside every window (drag_drop.hpp); the platform gives it no OS decoration, keeps it
+/// above other windows and shows it at once, never focused. It never takes focus, keyboard or text
+/// input (Widget::focus() in it is a no-op), and it is never a drop target: windowAt never answers
+/// it, and the drag session skips it if a platform does. The drag session asks for one only on a
+/// platform with PlatformCapabilities::previewWindows.
 enum class WindowKind { Normal, Preview };
 
 struct WindowDesc {
     std::string title{};
     Size size{800, 600};
     float dpiScale = 1.0f;
-    // Asks the platform for its own OS window. Without a platform that supports multiple
-    // windows, the window is still created logically and Window::isFallbackFloating() is true.
+    /// Asks the platform for its own OS window. Without a platform that supports multiple
+    /// windows, the window is still created logically and Window::isFallbackFloating() is true.
     bool detached = false;
-    // Whether paintWindow fills the window with the theme background first. Empty means true
-    // for a window that got an OS window from PlatformBackend::createWindow, and false for any
-    // other. Resolved once, when the window is created; a later setPlatform does not change it.
+    /// Whether paintWindow fills the window with the theme background first. Empty means true
+    /// for a window that got an OS window from PlatformBackend::createWindow, and false for any
+    /// other. Resolved once, when the window is created; a later setPlatform does not change it.
     std::optional<bool> clearBackground{};
-    // Appended after clearBackground: designated initializers follow declaration order.
+    /// Appended after clearBackground: designated initializers follow declaration order.
     WindowKind kind = WindowKind::Normal;
-    // The OS window's content top-left in the global desktop space of windowOrigin (see
-    // PlatformBackend). Empty: the platform places it. A platform without
-    // PlatformCapabilities::moveWindows ignores it.
+    /// The OS window's content top-left in the global desktop space of windowOrigin (see
+    /// PlatformBackend). Empty: the platform places it. A platform without
+    /// PlatformCapabilities::moveWindows ignores it.
     std::optional<Vec2> desktopPos{};
 };
 
-// The optional PlatformBackend services a platform offers (all false by default), from
-// PlatformBackend::capabilities(). Each flag names the calls it enables; callers do not rely on
-// a call whose flag is false (except windowPositions, below) and fall back instead: no OS
-// preview window, nothing raised, restored positions used as saved, and so on.
+/// The optional PlatformBackend services a platform offers (all false by default), from
+/// PlatformBackend::capabilities(). Each flag names the calls it enables; callers do not rely on
+/// a call whose flag is false (except windowPositions, below) and fall back instead: no OS
+/// preview window, nothing raised, restored positions used as saved, and so on.
 struct PlatformCapabilities {
-    // windowOrigin and windowAt answer. This documents the windowOrigin contract and is not a
-    // gate: positions are known for a window exactly when windowOrigin answers for it, so a
-    // backend that implements windowOrigin without capabilities() keeps its cross-window drags.
+    /// windowOrigin and windowAt answer. This documents the windowOrigin contract and is not a
+    /// gate: positions are known for a window exactly when windowOrigin answers for it, so a
+    /// backend that implements windowOrigin without capabilities() keeps its cross-window drags.
     bool windowPositions = false;
-    // moveWindow, and WindowDesc::desktopPos at creation.
+    /// moveWindow, and WindowDesc::desktopPos at creation.
     bool moveWindows = false;
-    // raiseWindow.
+    /// raiseWindow.
     bool raiseWindows = false;
-    // WindowKind::Preview windows (borderless, always on top, not focusable).
+    /// WindowKind::Preview windows (borderless, always on top, not focusable).
     bool previewWindows = false;
-    // globalPointerPos. Offered for hosts; the dock does not use it (SDL's mouse auto-capture
-    // delivers out-of-window positions to the origin window).
+    /// globalPointerPos. Offered for hosts; the dock does not use it (SDL's mouse auto-capture
+    /// delivers out-of-window positions to the origin window).
     bool globalPointer = false;
-    // setPointerCapture.
+    /// setPointerCapture.
     bool pointerCapture = false;
-    // displays.
+    /// displays.
     bool displays = false;
 };
 
-// Alpha and colour contract for every RendererBackend:
-// - Vertex colours (Color::packABGR) and RGBA8 texture data are straight (non-premultiplied)
-//   alpha and sRGB-encoded, as in CSS.
-// - A backend must produce source-over compositing in sRGB-encoded space, so 50% white over
-//   black reads 128. A backend that premultiplies (on upload and in its shader) must do so
-//   internally and keep this result.
-// - R8 textures are coverage masks (Effect::Textured) or distance fields (Effect::SdfText),
-//   sampled as (1, 1, 1, r). The backend picks coverage or RGBA sampling from the texture's
-//   registered format.
-// - A render target in an sRGB format blends in linear space, so only opaque colours are
-//   guaranteed to match a non-sRGB target there; translucent pixels differ.
-// - Effect::Shadow is evaluated in the shadow's own frame, from each vertex's `uv` and
-//   DrawCmd::shadowRect's size, never from vertex positions (see DrawCmd in draw.hpp).
-// - Layers (3c, draw.hpp): a layer's content commands are contiguous and come before its
-//   Effect::Layer command, which belongs to the parent layer (DrawCmd::layer is the DrawLayer's
-//   parent); nested layers nest their ranges. Drawing every command except Effect::Layer and
-//   Effect::Backdrop in order is the plain content, so a backend that knows no layers skips those
-//   two kinds and draws the rest as before. A backend that composites layers renders each
-//   layer's content into a texture of exactly DrawLayer::rect (window pixels). The GPU renderers
-//   use R16G16B16A16 float layer textures holding premultiplied, sRGB-encoded colour, so a layer
-//   composited 1:1 matches the plain drawing within 1 per channel (8-bit layers round stacked
-//   translucent content twice). A backdrop's capture starts transparent.
-//
-// R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
-// are R8. RGBA8 pixel data is straight alpha.
+/// Alpha and colour contract for every RendererBackend:
+/// - Vertex colours (Color::packABGR) and RGBA8 texture data are straight (non-premultiplied)
+///   alpha and sRGB-encoded, as in CSS.
+/// - A backend must produce source-over compositing in sRGB-encoded space, so 50% white over
+///   black reads 128. A backend that premultiplies (on upload and in its shader) must do so
+///   internally and keep this result.
+/// - R8 textures are coverage masks (Effect::Textured) or distance fields (Effect::SdfText),
+///   sampled as (1, 1, 1, r). The backend picks coverage or RGBA sampling from the texture's
+///   registered format.
+/// - A render target in an sRGB format blends in linear space, so only opaque colours are
+///   guaranteed to match a non-sRGB target there; translucent pixels differ.
+/// - Effect::Shadow is evaluated in the shadow's own frame, from each vertex's `uv` and
+///   DrawCmd::shadowRect's size, never from vertex positions (see DrawCmd in draw.hpp).
+/// - Layers (3c, draw.hpp): a layer's content commands are contiguous and come before its
+///   Effect::Layer command, which belongs to the parent layer (DrawCmd::layer is the DrawLayer's
+///   parent); nested layers nest their ranges. Drawing every command except Effect::Layer and
+///   Effect::Backdrop in order is the plain content, so a backend that knows no layers skips those
+///   two kinds and draws the rest as before. A backend that composites layers renders each
+///   layer's content into a texture of exactly DrawLayer::rect (window pixels). The GPU renderers
+///   use R16G16B16A16 float layer textures holding premultiplied, sRGB-encoded colour, so a layer
+///   composited 1:1 matches the plain drawing within 1 per channel (8-bit layers round stacked
+///   translucent content twice). A backdrop's capture starts transparent.
+///
+/// R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
+/// are R8. RGBA8 pixel data is straight alpha.
 enum class PixelFormat { RGBA8, R8 };
 
 constexpr int bytesPerPixel(PixelFormat f) { return f == PixelFormat::RGBA8 ? 4 : 1; }
@@ -103,41 +103,41 @@ struct TextureDesc {
     PixelFormat format;
 };
 
-// One window's frame. `drawList` is valid only for the duration of RendererBackend::render.
+/// One window's frame. `drawList` is valid only for the duration of RendererBackend::render.
 struct FrameOutput {
     WindowId window;
-    Size pixelSize;  // window size * dpiScale (userScale does not apply)
-    float scale;     // dpiScale * userScale: layout units to physical pixels
+    Size pixelSize;  ///< window size * dpiScale (userScale does not apply)
+    float scale;     ///< dpiScale * userScale: layout units to physical pixels
     const DrawList* drawList;
 };
 
-// Turns draw lists into pixels. Never owned by the Context; the backend decides whether it owns
-// or borrows the host's GPU submission (spec 6.2).
+/// Turns draw lists into pixels. Never owned by the Context; the backend decides whether it owns
+/// or borrows the host's GPU submission (spec 6.2).
 class RendererBackend {
 public:
     virtual ~RendererBackend() = default;
-    // Calling it for an id the renderer already holds replaces that texture (Context::resume
-    // relies on this to replay textures changed while suspended).
+    /// Calling it for an id the renderer already holds replaces that texture (Context::resume
+    /// relies on this to replay textures changed while suspended).
     virtual void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels) = 0;
     virtual void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels) = 0;
     virtual void destroyTexture(TextureId) = 0;
-    // Context::prepareFrame() calls it after painting, with the frame render() will draw (the draw
-    // lists are valid only during the call): a renderer may create what the frame needs (offscreen
-    // layer textures, 3c) before the host acquires its command buffer. The default does nothing.
+    /// Context::prepareFrame() calls it after painting, with the frame render() will draw (the draw
+    /// lists are valid only during the call): a renderer may create what the frame needs (offscreen
+    /// layer textures, 3c) before the host acquires its command buffer. The default does nothing.
     virtual void prepareFrame(std::span<const FrameOutput>) {}
     virtual void render(std::span<const FrameOutput>) = 0;
-    // Frees what the renderer can rebuild by itself (Context::trimMemory calls it on the host
-    // thread, between frames, while the renderer is usable) and returns the bytes freed. The
-    // next frame must render the same pixels. The default frees nothing.
+    /// Frees what the renderer can rebuild by itself (Context::trimMemory calls it on the host
+    /// thread, between frames, while the renderer is usable) and returns the bytes freed. The
+    /// next frame must render the same pixels. The default frees nothing.
     virtual std::size_t trimMemory() { return 0; }
 };
 
-// OS services. Never owned by the Context. setWindowRect and setWindowTitle may be called with
-// ids this platform did not create (for example a floating window, or one created before a
-// platform swap); ignore unknown ids.
-// Haptic feedback, set with Context::setHaptics (a separate interface so a host that brings its own
-// PlatformBackend can still attach one). Devices without haptics do nothing. A throw from
-// perform is swallowed by Context::haptic.
+/// OS services. Never owned by the Context. setWindowRect and setWindowTitle may be called with
+/// ids this platform did not create (for example a floating window, or one created before a
+/// platform swap); ignore unknown ids.
+/// Haptic feedback, set with Context::setHaptics (a separate interface so a host that brings its own
+/// PlatformBackend can still attach one). Devices without haptics do nothing. A throw from
+/// perform is swallowed by Context::haptic.
 class HapticsBackend {
 public:
     virtual ~HapticsBackend() = default;
@@ -146,9 +146,9 @@ public:
 
 class PlatformBackend {
 public:
-    // NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW (the diagonal
-    // resize cursors of a DockFrame's corners) were appended in Layer 2c-1: exhaustive switches
-    // on Cursor must handle them.
+    /// NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW (the diagonal
+    /// resize cursors of a DockFrame's corners) were appended in Layer 2c-1: exhaustive switches
+    /// on Cursor must handle them.
     enum class Cursor {
         Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW
     };
@@ -161,77 +161,77 @@ public:
     virtual void setWindowTitle(WindowId, std::string_view) = 0;
     virtual void setClipboardText(std::string_view) = 0;
     virtual std::string clipboardText() = 0;
-    // Whether the clipboard holds text, without reading it (no allocation: the edit bar asks at
-    // each show whether Paste applies). Non-const as clipboardText() is. The default reads
-    // clipboardText(), so custom backends still compile; override it with a cheap query.
+    /// Whether the clipboard holds text, without reading it (no allocation: the edit bar asks at
+    /// each show whether Paste applies). Non-const as clipboardText() is. The default reads
+    /// clipboardText(), so custom backends still compile; override it with a cheap query.
     virtual bool hasClipboardText() { return !clipboardText().empty(); }
     virtual void setCursor(Cursor) = 0;
-    // Starts or stops text input (the on-screen keyboard on phones) for a window. Window calls it
-    // when focus moves between a widget that accepts text input and one that does not (see
-    // Widget::acceptsTextInput), and again with true when a pointer Down lands on the focused
-    // text-input widget (the user may have closed the keyboard meanwhile): a repeated true must
-    // show the keyboard again if it is hidden. An unknown window id must be ignored. A throw
-    // propagates out of the focus change, except on the destruction path (a focused widget being
-    // destroyed or its window going away), where Window swallows it. The default does nothing, so
-    // custom backends still compile.
+    /// Starts or stops text input (the on-screen keyboard on phones) for a window. Window calls it
+    /// when focus moves between a widget that accepts text input and one that does not (see
+    /// Widget::acceptsTextInput), and again with true when a pointer Down lands on the focused
+    /// text-input widget (the user may have closed the keyboard meanwhile): a repeated true must
+    /// show the keyboard again if it is hidden. An unknown window id must be ignored. A throw
+    /// propagates out of the focus change, except on the destruction path (a focused widget being
+    /// destroyed or its window going away), where Window swallows it. The default does nothing, so
+    /// custom backends still compile.
     virtual void setTextInput(WindowId, bool /*active*/) {}
-    // Where text input happens in the window (the caret rectangle), so the input method can
-    // place its candidate list and the phone can keep the field above the on-screen keyboard.
-    // `areaLogical` is the focused field's content box, window-relative in platform logical
-    // units; `cursorOffset` is the caret's x relative to areaLogical.x, in the same units. Window
-    // calls it after layout while text input is active, when text input has just started and
-    // whenever the rect or the caret moved by more than 0.5 logical units. An unknown window id
-    // must be ignored. A throw propagates out of Context::update. The default does nothing.
+    /// Where text input happens in the window (the caret rectangle), so the input method can
+    /// place its candidate list and the phone can keep the field above the on-screen keyboard.
+    /// `areaLogical` is the focused field's content box, window-relative in platform logical
+    /// units; `cursorOffset` is the caret's x relative to areaLogical.x, in the same units. Window
+    /// calls it after layout while text input is active, when text input has just started and
+    /// whenever the rect or the caret moved by more than 0.5 logical units. An unknown window id
+    /// must be ignored. A throw propagates out of Context::update. The default does nothing.
     virtual void setTextInputArea(WindowId, Rect /*areaLogical*/, float /*cursorOffset*/) {}
-    // Drops the input method's composition in progress on a window (the user moved focus away
-    // or pressed elsewhere in the field), so the platform sends no more of it. TextField calls it
-    // when it abandons a non-empty preedit; a throw is swallowed. An unknown window id must be
-    // ignored. The default does nothing.
+    /// Drops the input method's composition in progress on a window (the user moved focus away
+    /// or pressed elsewhere in the field), so the platform sends no more of it. TextField calls it
+    /// when it abandons a non-empty preedit; a throw is swallowed. An unknown window id must be
+    /// ignored. The default does nothing.
     virtual void clearComposition(WindowId) {}
-    // Optional window positions, which let a drag cross between windows of one Context
-    // (drag_drop.hpp). They share ONE global desktop space for every window: the platform's own
-    // global window coordinates (SDL: what SDL_GetWindowPosition returns, which are pixels on
-    // Windows and points on macOS), never per-window scaled units, so windows on displays of
-    // different scales line up. windowOrigin: the window's content top-left in that space.
-    // windowScale: that space's units per platform logical unit of the window (SDL: 1 / the
-    // window's logical factor), so a window-local point p in platform logical units (the units
-    // its pointer events carry) lies at origin + p * scale, and a desktop point d lies at
-    // (d - origin) / scale in it. windowAt: the window under a desktop point (the one the user
-    // sees on top: the topmost by the platform's stacking order where windows overlap; never a
-    // WindowKind::Preview window). windowOrigin and windowAt return nullopt for an unknown id or
-    // when the platform cannot tell; drags then stay in their window. A throw is treated as
-    // nullopt, and so is a windowScale that is not finite and positive. The defaults return
-    // nullopt, 1 and nullopt.
+    /// Optional window positions, which let a drag cross between windows of one Context
+    /// (drag_drop.hpp). They share ONE global desktop space for every window: the platform's own
+    /// global window coordinates (SDL: what SDL_GetWindowPosition returns, which are pixels on
+    /// Windows and points on macOS), never per-window scaled units, so windows on displays of
+    /// different scales line up. windowOrigin: the window's content top-left in that space.
+    /// windowScale: that space's units per platform logical unit of the window (SDL: 1 / the
+    /// window's logical factor), so a window-local point p in platform logical units (the units
+    /// its pointer events carry) lies at origin + p * scale, and a desktop point d lies at
+    /// (d - origin) / scale in it. windowAt: the window under a desktop point (the one the user
+    /// sees on top: the topmost by the platform's stacking order where windows overlap; never a
+    /// WindowKind::Preview window). windowOrigin and windowAt return nullopt for an unknown id or
+    /// when the platform cannot tell; drags then stay in their window. A throw is treated as
+    /// nullopt, and so is a windowScale that is not finite and positive. The defaults return
+    /// nullopt, 1 and nullopt.
     virtual std::optional<Vec2> windowOrigin(WindowId) { return std::nullopt; }
     virtual float windowScale(WindowId) { return 1.0f; }
     virtual std::optional<WindowId> windowAt(Vec2 /*desktop*/) { return std::nullopt; }
 
-    // Optional capabilities (PlatformCapabilities). Every one has a default, so custom and
-    // embedded backends compile and behave as before. Callers treat a throwing call as
-    // unsupported (false or nullopt) and never propagate it out of a drag or the dock. Unknown
-    // window ids must be ignored (false, nothing done).
+    /// Optional capabilities (PlatformCapabilities). Every one has a default, so custom and
+    /// embedded backends compile and behave as before. Callers treat a throwing call as
+    /// unsupported (false or nullopt) and never propagate it out of a drag or the dock. Unknown
+    /// window ids must be ignored (false, nothing done).
     virtual PlatformCapabilities capabilities() const { return {}; }
-    // Moves the window's content top-left to a point of the global desktop space (see
-    // windowOrigin). True when the platform moved it. The default returns false.
+    /// Moves the window's content top-left to a point of the global desktop space (see
+    /// windowOrigin). True when the platform moved it. The default returns false.
     virtual bool moveWindow(WindowId, Vec2 /*desktopTopLeft*/) { return false; }
-    // Puts the window above the others (without necessarily focusing it). The default does
-    // nothing.
+    /// Puts the window above the others (without necessarily focusing it). The default does
+    /// nothing.
     virtual void raiseWindow(WindowId) {}
-    // The pointer's position in the global desktop space, wherever it is. The default returns
-    // nullopt.
+    /// The pointer's position in the global desktop space, wherever it is. The default returns
+    /// nullopt.
     virtual std::optional<Vec2> globalPointerPos() { return std::nullopt; }
-    // Keeps (on) or stops (off) reporting the pointer to the window while it is outside it. True
-    // when the platform did so. The default returns false.
+    /// Keeps (on) or stops (off) reporting the pointer to the window while it is outside it. True
+    /// when the platform did so. The default returns false.
     virtual bool setPointerCapture(WindowId, bool /*on*/) { return false; }
-    // Each display's usable bounds (without task bars and menu bars) in the global desktop
-    // space. The default returns none.
+    /// Each display's usable bounds (without task bars and menu bars) in the global desktop
+    /// space. The default returns none.
     virtual std::vector<Rect> displays() { return {}; }
-    // The platform's gesture defaults (long press, slop, double tap, overscroll). Context::setPlatform
-    // copies them into Context::gestureSettings unless code has set its own. The default answers
-    // nothing, so custom backends keep the Context's settings.
+    /// The platform's gesture defaults (long press, slop, double tap, overscroll). Context::setPlatform
+    /// copies them into Context::gestureSettings unless code has set its own. The default answers
+    /// nothing, so custom backends keep the Context's settings.
     virtual std::optional<GestureSettings> gestureDefaults() const { return std::nullopt; }
-    // The platform's text size defaults. Context::setPlatform copies them into
-    // Context::textScaleSettings unless code has set its own. The default answers nothing.
+    /// The platform's text size defaults. Context::setPlatform copies them into
+    /// Context::textScaleSettings unless code has set its own. The default answers nothing.
     virtual std::optional<TextScaleSettings> textScaleDefaults() const { return std::nullopt; }
 };
 

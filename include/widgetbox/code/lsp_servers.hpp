@@ -22,20 +22,20 @@
 
 namespace wb::code {
 
-// clangd: {"clangd"}, for "c" and "cpp".
+/// clangd: {"clangd"}, for "c" and "cpp".
 LspServerConfig clangdServer(std::string rootPath);
-// Pyright: {"pyright-langserver", "--stdio"}, for "python", with the settings
-// {"python": {"analysis": {"autoSearchPaths": true}}}.
+/// Pyright: {"pyright-langserver", "--stdio"}, for "python", with the settings
+/// {"python": {"analysis": {"autoSearchPaths": true}}}.
 LspServerConfig pyrightServer(std::string rootPath);
-// lua-language-server: {"lua-language-server"}, for "lua".
+/// lua-language-server: {"lua-language-server"}, for "lua".
 LspServerConfig luaLanguageServer(std::string rootPath);
-// csharp-ls: {"csharp-ls"}, for "csharp".
+/// csharp-ls: {"csharp-ls"}, for "csharp".
 LspServerConfig csharpLsServer(std::string rootPath);
-// OmniSharp: {"OmniSharp", "-lsp"}, for "csharp".
+/// OmniSharp: {"OmniSharp", "-lsp"}, for "csharp".
 LspServerConfig omniSharpServer(std::string rootPath);
 
-// The presets serving `languageId`, in the order to try them ("csharp": csharp-ls, then
-// OmniSharp); empty for a language without one.
+/// The presets serving `languageId`, in the order to try them ("csharp": csharp-ls, then
+/// OmniSharp); empty for a language without one.
 std::vector<LspServerConfig> serversForLanguage(std::string_view languageId, std::string rootPath);
 
 }  // namespace wb::code

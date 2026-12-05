@@ -38,24 +38,24 @@ namespace wb {
 
 enum class GamepadStick : std::uint8_t { Left, Right };
 
-// A thumb stick. typeName "VirtualStick"; style parts {"base", "knob"}: each draws its part
-// style's skin over the circle's square, else a circle in palette.surface at 60% alpha (base)
-// and palette.primary (knob). The knob is 0.4 radius.
-//
-// A press inside the bounds (by a pointer it accepts) makes it active:
-// - Floating (default) puts the base under the finger, clamped so the base circle stays inside
-//   the bounds (centred on an axis too short for it);
-// - Fixed keeps the base at the bounds' centre.
-// value() is the finger's offset from the base over the radius, kept inside the unit disc, with
-// a magnitude m below the dead zone d giving 0 and m above it rescaled to (m - d) / (1 - d)
-// (y grows downward, like SDL's stick axes). moved fires once per update in which value()
-// changed (from the touch poll, not per pointer Move). A second pointer is ignored while the
-// stick is active. The release sets 0, emits moved({0, 0}) and then released.
-//
-// With setGamepadStick, every emitted change also queues GamepadAxisEvent{X, value.x} and
-// {Y, value.y} (LeftX/LeftY or RightX/RightY) with kVirtualGamepadId to its window, and the
-// release queues both at 0. A virtual left stick navigates like a real one (the D-pad
-// synthesis) when no widget consumes its axes.
+/// A thumb stick. typeName "VirtualStick"; style parts {"base", "knob"}: each draws its part
+/// style's skin over the circle's square, else a circle in palette.surface at 60% alpha (base)
+/// and palette.primary (knob). The knob is 0.4 radius.
+///
+/// A press inside the bounds (by a pointer it accepts) makes it active:
+/// - Floating (default) puts the base under the finger, clamped so the base circle stays inside
+///   the bounds (centred on an axis too short for it);
+/// - Fixed keeps the base at the bounds' centre.
+/// value() is the finger's offset from the base over the radius, kept inside the unit disc, with
+/// a magnitude m below the dead zone d giving 0 and m above it rescaled to (m - d) / (1 - d)
+/// (y grows downward, like SDL's stick axes). moved fires once per update in which value()
+/// changed (from the touch poll, not per pointer Move). A second pointer is ignored while the
+/// stick is active. The release sets 0, emits moved({0, 0}) and then released.
+///
+/// With setGamepadStick, every emitted change also queues GamepadAxisEvent{X, value.x} and
+/// {Y, value.y} (LeftX/LeftY or RightX/RightY) with kVirtualGamepadId to its window, and the
+/// release queues both at 0. A virtual left stick navigates like a real one (the D-pad
+/// synthesis) when no widget consumes its axes.
 class VirtualStick : public Widget {
 public:
     enum class Mode : std::uint8_t { Fixed, Floating };
@@ -67,36 +67,36 @@ public:
 
     VirtualStick& setMode(Mode m);
     Mode mode() const;
-    // Layout units; default 64, clamped to [8, 512] (NaN is ignored).
+    /// Layout units; default 64, clamped to [8, 512] (NaN is ignored).
     VirtualStick& setRadius(float r);
     float radius() const;
-    // Default 0.15, clamped to [0, 0.9] (NaN is ignored).
+    /// Default 0.15, clamped to [0, 0.9] (NaN is ignored).
     VirtualStick& setDeadZone(float d);
     float deadZone() const;
-    // The virtual pad stick this one drives; nullopt (default) drives none.
+    /// The virtual pad stick this one drives; nullopt (default) drives none.
     VirtualStick& setGamepadStick(std::optional<GamepadStick> s);
     std::optional<GamepadStick> gamepadStick() const;
-    // Whether the mouse drives it too (default false).
+    /// Whether the mouse drives it too (default false).
     VirtualStick& setAcceptsMouse(bool on);
     bool acceptsMouse() const;
 
     Vec2 value() const;
     bool active() const;
-    // Where the base is drawn, in the bounds' frame: under the press while active (Floating),
-    // else the bounds' centre.
+    /// Where the base is drawn, in the bounds' frame: under the press while active (Floating),
+    /// else the bounds' centre.
     Vec2 baseCenter() const;
 
     Signal<Vec2> moved;
     Signal<> released;
 
-    // A square of twice the radius.
+    /// A square of twice the radius.
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
     std::string_view typeName() const override { return "VirtualStick"; }
 
 protected:
-    // AccessRole Group, named by Widget::label(), else "Movement stick". No actions: a stick
-    // has no screen-reader equivalent (a game maps its movement to keys or a pad instead).
+    /// AccessRole Group, named by Widget::label(), else "Movement stick". No actions: a stick
+    /// has no screen-reader equivalent (a game maps its movement to keys or a pad instead).
     void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
@@ -105,22 +105,22 @@ protected:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
-    ScopedConnection gone_;  // destroyed: a release owed by the removal is paid there
+    ScopedConnection gone_;  ///< destroyed: a release owed by the removal is paid there
 };
 
-// A button for a finger. typeName "TouchButton" (the built-in themes style it like a Button);
-// its skin and label paint like a Button's (the label centred), and it has the Pressed state
-// while it holds its pointer's capture. Not focusable.
-//
-// A press inside it (by a pointer it accepts) makes it down() and emits pressed; it stays down
-// while the finger slides off, until the release, which emits released. While down, held fires
-// once when the hold time has passed since the press, and with a repeat set, repeated fires
-// after the delay and then every interval, at most once per update. A second pointer on a down
-// button is ignored.
-//
-// With setGamepadButton, the press queues GamepadEvent{b, true, kVirtualGamepadId} to its
-// window and the release GamepadEvent{b, false, kVirtualGamepadId}: they arrive in the same
-// update, go to the focused widget, and otherwise trigger the button's bindings.
+/// A button for a finger. typeName "TouchButton" (the built-in themes style it like a Button);
+/// its skin and label paint like a Button's (the label centred), and it has the Pressed state
+/// while it holds its pointer's capture. Not focusable.
+///
+/// A press inside it (by a pointer it accepts) makes it down() and emits pressed; it stays down
+/// while the finger slides off, until the release, which emits released. While down, held fires
+/// once when the hold time has passed since the press, and with a repeat set, repeated fires
+/// after the delay and then every interval, at most once per update. A second pointer on a down
+/// button is ignored.
+///
+/// With setGamepadButton, the press queues GamepadEvent{b, true, kVirtualGamepadId} to its
+/// window and the release GamepadEvent{b, false, kVirtualGamepadId}: they arrive in the same
+/// update, go to the focused widget, and otherwise trigger the button's bindings.
 class TouchButton : public Widget {
 public:
     explicit TouchButton(std::string label = {});
@@ -132,14 +132,14 @@ public:
     const std::string& label() const;
     TouchButton& setGamepadButton(std::optional<GamepadButton> b);
     std::optional<GamepadButton> gamepadButton() const;
-    // Seconds; default 0.5. 0 (or a negative or non-finite value) disables held.
+    /// Seconds; default 0.5. 0 (or a negative or non-finite value) disables held.
     TouchButton& setHold(double seconds);
     double hold() const;
-    // Off by default. A delay that is <= 0 or not finite turns repeat off; the interval is at
-    // least 1/240 s, and a non-finite one (NaN or infinite) counts as 1/240 s (as
-    // Context::setNavRepeat).
+    /// Off by default. A delay that is <= 0 or not finite turns repeat off; the interval is at
+    /// least 1/240 s, and a non-finite one (NaN or infinite) counts as 1/240 s (as
+    /// Context::setNavRepeat).
     TouchButton& setRepeat(double delaySeconds, double intervalSeconds);
-    // Whether the mouse presses it too (default false).
+    /// Whether the mouse presses it too (default false).
     TouchButton& setAcceptsMouse(bool on);
     bool acceptsMouse() const;
 
@@ -147,16 +147,16 @@ public:
 
     Signal<> pressed, released, held, repeated;
 
-    // The label's size plus the padding.
+    /// The label's size plus the padding.
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
     std::string_view typeName() const override { return "TouchButton"; }
     Role role() const override { return Role::Button; }
 
 protected:
-    // AccessRole Button, named by Widget::label(), else label(). While enabled and not down,
-    // Activate taps it: pressed, then released (with a gamepad button, its down and up are
-    // queued as a finger's tap queues them).
+    /// AccessRole Button, named by Widget::label(), else label(). While enabled and not down,
+    /// Activate taps it: pressed, then released (with a gamepad button, its down and up are
+    /// queued as a finger's tap queues them).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;
@@ -168,13 +168,13 @@ private:
     ScopedConnection gone_;
 };
 
-// A Canvas for touch controls: its children are placed by their anchors and offsets inside the
-// part of its bounds that lies in Window::safeRect() (whether or not the window respects the
-// safe area), and its empty space passes the pointer through (it is not hit-test visible).
-//
-// It is visible only while Context::inputFamily() is Touch, unless setAlwaysVisible(true): it
-// hides and shows itself with setVisible(v, Transition::Immediate) when the family changes, and
-// on its first layout in a window. A switch away from Touch releases every held control first.
+/// A Canvas for touch controls: its children are placed by their anchors and offsets inside the
+/// part of its bounds that lies in Window::safeRect() (whether or not the window respects the
+/// safe area), and its empty space passes the pointer through (it is not hit-test visible).
+///
+/// It is visible only while Context::inputFamily() is Touch, unless setAlwaysVisible(true): it
+/// hides and shows itself with setVisible(v, Transition::Immediate) when the family changes, and
+/// on its first layout in a window. A switch away from Touch releases every held control first.
 class TouchControls : public Canvas {
 public:
     TouchControls();
@@ -196,7 +196,7 @@ private:
     void sync();
 
     bool alwaysVisible_ = false;
-    const Context* followed_ = nullptr;  // the Context familyConn_ listens to
+    const Context* followed_ = nullptr;  ///< the Context familyConn_ listens to
     ScopedConnection familyConn_;
 };
 

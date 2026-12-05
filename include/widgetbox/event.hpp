@@ -19,10 +19,10 @@ enum class PointerAction { Down, Up, Move, Cancel, Leave };
 // - ScrollEvent::delta is in wheel notches: +y scrolls content away from the user (up) and +x
 //   scrolls to the right, regardless of the platform's "natural scrolling" flag.
 
-// pos is window-relative: platform logical units when queued, layout units (divided by
-// userScale) when a widget's handleEvent sees it, in that widget's own frame: mapped through the
-// render transforms of the widget and its ancestors (Widget::mapFromWindow), so the window
-// position itself when none is transformed.
+/// pos is window-relative: platform logical units when queued, layout units (divided by
+/// userScale) when a widget's handleEvent sees it, in that widget's own frame: mapped through the
+/// render transforms of the widget and its ancestors (Widget::mapFromWindow), so the window
+/// position itself when none is transformed.
 struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
 
 struct PointerEvent {
@@ -31,11 +31,11 @@ struct PointerEvent {
     Vec2 pos;
     int button = 0;
     std::uint64_t pointerId = 0;
-    // On a Down: 1 single, 2 double, ... Queued as 0 it means "not counted": the window counts
-    // (Context::doubleClickInterval) before dispatch; touch counts per finger. A platform count (> 0)
-    // is kept.
+    /// On a Down: 1 single, 2 double, ... Queued as 0 it means "not counted": the window counts
+    /// (Context::doubleClickInterval) before dispatch; touch counts per finger. A platform count (> 0)
+    /// is kept.
     int clicks = 0;
-    Modifiers mods{};  // the keyboard modifiers at the event
+    Modifiers mods{};  ///< the keyboard modifiers at the event
 };
 
 enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End,
@@ -57,11 +57,11 @@ struct KeyEvent {
 
 struct TextInputEvent { std::string utf8; };
 
-// An input method's composition in progress (the preedit), routed like TextInputEvent to the
-// focused widget. It replaces any earlier composition; an empty utf8 ends it. The composed text
-// arrives as a TextInputEvent when the user commits it. cursor and length are in code points
-// within utf8, as the platform reports them (cursor: the caret, length: the selected run from
-// it); -1 means unset.
+/// An input method's composition in progress (the preedit), routed like TextInputEvent to the
+/// focused widget. It replaces any earlier composition; an empty utf8 ends it. The composed text
+/// arrives as a TextInputEvent when the user commits it. cursor and length are in code points
+/// within utf8, as the platform reports them (cursor: the caret, length: the selected run from
+/// it); -1 means unset.
 struct TextEditingEvent {
     std::string utf8;
     int cursor = -1;
@@ -75,11 +75,11 @@ enum class GamepadButton { A, B, X, Y, DPadUp, DPadDown, DPadLeft, DPadRight, St
                            // with digital triggers (never both for one pad).
                            LeftStick, RightStick, Guide, Misc, Touchpad, LeftTrigger, RightTrigger };
 
-// Sticks run from -1 to 1 with +Y down (SDL's convention); triggers run from 0 to 1.
+/// Sticks run from -1 to 1 with +Y down (SDL's convention); triggers run from 0 to 1.
 enum class GamepadAxis : std::uint8_t { LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger };
 
-// The virtual pad of on-screen touch controls: it navigates, activates and triggers bindings like
-// any pad, never switches the input family and is never listed in Context::gamepads().
+/// The virtual pad of on-screen touch controls: it navigates, activates and triggers bindings like
+/// any pad, never switches the input family and is never listed in Context::gamepads().
 inline constexpr int kVirtualGamepadId = -1;
 
 struct GamepadEvent {
@@ -89,9 +89,9 @@ struct GamepadEvent {
     bool repeat = false;
 };
 
-// An analog axis. Context::queueEvent clamps the value on routing (a stick to [-1, 1], a trigger
-// to [0, 1]); NaN becomes 0. It routes like a GamepadEvent: the focused widget, bubbling; with
-// nothing focused, the modal.
+/// An analog axis. Context::queueEvent clamps the value on routing (a stick to [-1, 1], a trigger
+/// to [0, 1]); NaN becomes 0. It routes like a GamepadEvent: the focused widget, bubbling; with
+/// nothing focused, the modal.
 struct GamepadAxisEvent {
     GamepadAxis axis;
     float value = 0;
@@ -100,19 +100,19 @@ struct GamepadAxisEvent {
 
 enum class GamepadType : std::uint8_t { Generic, Xbox, PlayStation, Nintendo };
 
-// The kind of input the user used last; button prompts and touch controls follow it. Gamepad is
-// a generic pad.
+/// The kind of input the user used last; button prompts and touch controls follow it. Gamepad is
+/// a generic pad.
 enum class InputFamily : std::uint8_t { KeyboardMouse, Touch, Xbox, PlayStation, Nintendo, Gamepad };
 
-// A connected pad, as Context::gamepads() lists it.
+/// A connected pad, as Context::gamepads() lists it.
 struct GamepadInfo {
     int id;
     GamepadType type;
     std::string name;
 };
 
-// A pad connecting (connected) or leaving. Queued with Context::queueGamepadDevice, which routes
-// it in order with the events around it; it is Context-wide, never a widget's.
+/// A pad connecting (connected) or leaving. Queued with Context::queueGamepadDevice, which routes
+/// it in order with the events around it; it is Context-wide, never a widget's.
 struct GamepadDeviceEvent {
     int gamepadId = 0;
     bool connected = true;
@@ -122,13 +122,13 @@ struct GamepadDeviceEvent {
 
 struct ScrollEvent { Vec2 pos; Vec2 delta; };
 
-// Files or text dragged in from another application (SDL's drop events). Begin starts the OS
-// drag, Move reports the pointer over the window, File and Text name what is dropped (one file
-// per File event; SDL names them only at the drop), Complete ends it: with a File or Text
-// before it, a drop; without, the drag left the window. pos is window-relative like a
-// PointerEvent's (platform logical units when queued); data is the path or the text (empty for
-// Begin, Move and Complete). Window::routeEvent hands it to the drag session (drag_drop.hpp);
-// it never reaches a widget's handleEvent.
+/// Files or text dragged in from another application (SDL's drop events). Begin starts the OS
+/// drag, Move reports the pointer over the window, File and Text name what is dropped (one file
+/// per File event; SDL names them only at the drop), Complete ends it: with a File or Text
+/// before it, a drop; without, the drag left the window. pos is window-relative like a
+/// PointerEvent's (platform logical units when queued); data is the path or the text (empty for
+/// Begin, Move and Complete). Window::routeEvent hands it to the drag session (drag_drop.hpp);
+/// it never reaches a widget's handleEvent.
 enum class OsDropAction { Begin, Move, File, Text, Complete };
 
 struct OsDropEvent {
@@ -137,8 +137,8 @@ struct OsDropEvent {
     std::string data;
 };
 
-// Code that std::visits an Event exhaustively must handle every alternative (OsDropEvent came
-// in Layer 2b-2, GamepadAxisEvent in Layer 3e).
+/// Code that std::visits an Event exhaustively must handle every alternative (OsDropEvent came
+/// in Layer 2b-2, GamepadAxisEvent in Layer 3e).
 using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent, TextEditingEvent,
                            OsDropEvent, GamepadAxisEvent>;
 

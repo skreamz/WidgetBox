@@ -108,58 +108,58 @@ enum class HandleKind : std::uint8_t { Win32, Cocoa, UIKit, Android, X11, Waylan
 
 struct NativeWindow {
     HandleKind kind;
-    // HWND, NSView*, UIView*, the Android activity jobject (a global reference the host keeps
-    // valid while attached), the X11 Window (cast), wl_surface*.
+    /// HWND, NSView*, UIView*, the Android activity jobject (a global reference the host keeps
+    /// valid while attached), the X11 Window (cast), wl_surface*.
     void* handle = nullptr;
-    // JavaVM* on Android, Display* / wl_display* on Linux, else null.
+    /// JavaVM* on Android, Display* / wl_display* on Linux, else null.
     void* context = nullptr;
 };
 
 namespace detail {
 class Shared;
-struct PlatformAccess;  // test access (native_detail.hpp)
+struct PlatformAccess;  ///< test access (native_detail.hpp)
 }
 
-// Host thread only, except that OS callbacks it registered run wherever the OS calls them. The
-// Platform must be destroyed before its Context. Its destructor removes every OS registration;
-// a callback already in flight then stores into state nobody polls.
+/// Host thread only, except that OS callbacks it registered run wherever the OS calls them. The
+/// Platform must be destroyed before its Context. Its destructor removes every OS registration;
+/// a callback already in flight then stores into state nobody polls.
 class Platform {
 public:
-    // Registers the system-settings observers of this platform (none on Linux).
+    /// Registers the system-settings observers of this platform (none on Linux).
     explicit Platform(Context& ctx);
     ~Platform();
     Platform(const Platform&) = delete;
     Platform& operator=(const Platform&) = delete;
 
-    // Starts reporting for `w` (its keyboard rectangle, where the platform has one). Attaching an
-    // attached window replaces its handles.
+    /// Starts reporting for `w` (its keyboard rectangle, where the platform has one). Attaching an
+    /// attached window replaces its handles.
     void attach(Window& w, const NativeWindow& nw);
-    // Stops: the window's registrations are removed and its pending value dropped; a callback
-    // arriving afterwards is ignored. Unknown windows are ignored.
+    /// Stops: the window's registrations are removed and its pending value dropped; a callback
+    /// arriving afterwards is ignored. Unknown windows are ignored.
     void detach(Window& w);
-    // The same by id, for hosts that learn of a window before the Context registers it or after
-    // it unregistered it (a backend's create and destroy callbacks). A value for an id with no
-    // Context window is not applied.
+    /// The same by id, for hosts that learn of a window before the Context registers it or after
+    /// it unregistered it (a backend's create and destroy callbacks). A value for an id with no
+    /// Context window is not applied.
     void attach(WindowId id, const NativeWindow& nw);
     void detach(WindowId id);
-    // Re-reads the settings now (host thread) and posts the ones that changed since the last
-    // post. Values the OS pushes by notification need no refresh.
+    /// Re-reads the settings now (host thread) and posts the ones that changed since the last
+    /// post. Values the OS pushes by notification need no refresh.
     void refresh();
-    // Host thread: applies the pending values (Context::setSystemTextScale,
-    // setSystemReducedMotion, Window::setKeyboardRect of attached windows that still exist) and
-    // sends the pending haptics. Returns whether there were any.
+    /// Host thread: applies the pending values (Context::setSystemTextScale,
+    /// setSystemReducedMotion, Window::setKeyboardRect of attached windows that still exist) and
+    /// sends the pending haptics. Returns whether there were any.
     bool poll();
-    // The haptics front (see the top of this file), for Context::setHaptics. Host thread. Lives as
-    // long as the Platform: detach it (setHaptics(nullptr)) before destroying the Platform. Does
-    // nothing where the OS has no haptics.
+    /// The haptics front (see the top of this file), for Context::setHaptics. Host thread. Lives as
+    /// long as the Platform: detach it (setHaptics(nullptr)) before destroying the Platform. Does
+    /// nothing where the OS has no haptics.
     HapticsBackend& haptics();
-    // The accessibility bridge (see the top of this file), for Context::setAccessibilityBridge;
-    // null where the platform has none. Host thread. Lives as long as the Platform: detach it
-    // (setAccessibilityBridge(nullptr)) before destroying the Platform.
+    /// The accessibility bridge (see the top of this file), for Context::setAccessibilityBridge;
+    /// null where the platform has none. Host thread. Lives as long as the Platform: detach it
+    /// (setAccessibilityBridge(nullptr)) before destroying the Platform.
     AccessibilityBridge* accessibility();
-    // Called from any thread, once per batch of posts until the next poll(), never under the
-    // Platform's lock. Null means no calls. A post already running may still call the previous
-    // callable after setWake returns.
+    /// Called from any thread, once per batch of posts until the next poll(), never under the
+    /// Platform's lock. Null means no calls. A post already running may still call the previous
+    /// callable after setWake returns.
     void setWake(std::function<void()> wake);
 
 private:
@@ -170,69 +170,69 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// The text scale of Windows' "Make text bigger" (TextScaleFactor, a percentage): 100..225 gives
-// 1..2.25, anything else 1.
+/// The text scale of Windows' "Make text bigger" (TextScaleFactor, a percentage): 100..225 gives
+/// 1..2.25, anything else 1.
 float textScaleFromWindowsPercent(unsigned long percent);
-// The Dynamic Type factor of a UIContentSizeCategory string value ("UICTContentSizeCategoryL",
-// ...): the body text size of the category over 17 pt (XS 14, S 15, M 16, L 17, XL 19, XXL 21,
-// XXXL 23, AccessibilityM 28, AccessibilityL 33, AccessibilityXL 40, AccessibilityXXL 47,
-// AccessibilityXXXL 53). Unknown names (Unspecified included) give 1.
+/// The Dynamic Type factor of a UIContentSizeCategory string value ("UICTContentSizeCategoryL",
+/// ...): the body text size of the category over 17 pt (XS 14, S 15, M 16, L 17, XL 19, XXL 21,
+/// XXXL 23, AccessibilityM 28, AccessibilityL 33, AccessibilityXL 40, AccessibilityXXL 47,
+/// AccessibilityXXXL 53). Unknown names (Unspecified included) give 1.
 float textScaleFromContentSizeCategory(std::string_view category);
-// The keyboard rectangle of a keyboard covering the bottom `insetBottom` of a windowW x windowH
-// window: {0, windowH - inset, windowW, inset}, with the inset capped at windowH. nullopt when
-// the inset is <= 0 or any value is not finite.
+/// The keyboard rectangle of a keyboard covering the bottom `insetBottom` of a windowW x windowH
+/// window: {0, windowH - inset, windowW, inset}, with the inset capped at windowH. nullopt when
+/// the inset is <= 0 or any value is not finite.
 std::optional<Rect> keyboardRectFromBottomInset(float windowW, float windowH, float insetBottom);
-// The keyboard rectangle in window coordinates from screen geometry (Android): a keyboard of
-// height `imeHeight` at the bottom of a screen whose bottom edge is at `screenBottom`, seen from a
-// windowW-wide window whose top is at `windowTopOnScreen`, all in one unit:
-// {0, screenBottom - imeHeight - windowTopOnScreen, windowW, imeHeight}, not clipped to the window
-// (a window the system shrank above the keyboard gets a rectangle at or below its bottom edge).
-// nullopt when imeHeight <= 0 or any value is not finite.
+/// The keyboard rectangle in window coordinates from screen geometry (Android): a keyboard of
+/// height `imeHeight` at the bottom of a screen whose bottom edge is at `screenBottom`, seen from a
+/// windowW-wide window whose top is at `windowTopOnScreen`, all in one unit:
+/// {0, screenBottom - imeHeight - windowTopOnScreen, windowW, imeHeight}, not clipped to the window
+/// (a window the system shrank above the keyboard gets a rectangle at or below its bottom edge).
+/// nullopt when imeHeight <= 0 or any value is not finite.
 std::optional<Rect> keyboardRectFromScreen(float windowW, float windowTopOnScreen, float screenBottom, float imeHeight);
-// The keyboard rectangle on iOS: `keyboard`, the keyboard's end frame already converted into the
-// view's coordinates, clipped to the view's `bounds` and given relative to the bounds' top-left
-// (window coordinates). nullopt when nothing of the view is covered, when the keyboard's bottom
-// edge is more than 1 above the view's (an iPad floating, undocked or split keyboard: content is
-// not moved for it), or when any value is not finite.
+/// The keyboard rectangle on iOS: `keyboard`, the keyboard's end frame already converted into the
+/// view's coordinates, clipped to the view's `bounds` and given relative to the bounds' top-left
+/// (window coordinates). nullopt when nothing of the view is covered, when the keyboard's bottom
+/// edge is more than 1 above the view's (an iPad floating, undocked or split keyboard: content is
+/// not moved for it), or when any value is not finite.
 std::optional<Rect> keyboardRectInBounds(Rect keyboard, Rect bounds);
 
-// The HapticFeedbackConstants value Android performs for `f` on API level `sdkInt`: Selection
-// CLOCK_TICK (4), Light VIRTUAL_KEY (1), Medium LONG_PRESS (0), Heavy REJECT (17) from API 30 and
-// LONG_PRESS (0) before.
+/// The HapticFeedbackConstants value Android performs for `f` on API level `sdkInt`: Selection
+/// CLOCK_TICK (4), Light VIRTUAL_KEY (1), Medium LONG_PRESS (0), Heavy REJECT (17) from API 30 and
+/// LONG_PRESS (0) before.
 int androidHapticConstant(HapticFeedback f, int sdkInt);
-// The Apple feedback for `f`: UISelectionFeedbackGenerator, or UIImpactFeedbackGenerator's light,
-// medium and heavy styles (on macOS: the alignment pattern for Selection, else the generic one).
+/// The Apple feedback for `f`: UISelectionFeedbackGenerator, or UIImpactFeedbackGenerator's light,
+/// medium and heavy styles (on macOS: the alignment pattern for Selection, else the generic one).
 enum class AppleHaptic : std::uint8_t { Selection, ImpactLight, ImpactMedium, ImpactHeavy };
 AppleHaptic appleHaptic(HapticFeedback f);
 
-// The system document picker (4d; iOS only). sdl3::FileSystem::showSystemPicker uses it on iOS.
+/// The system document picker (4d; iOS only). sdl3::FileSystem::showSystemPicker uses it on iOS.
 struct PickerRequest {
     FileDialogMode mode = FileDialogMode::Open;
-    std::vector<std::string> extensions;  // pickerExtensions(); empty = any
+    std::vector<std::string> extensions;  ///< pickerExtensions(); empty = any
     bool many = false;
 };
-// Main thread. Presents from the view's window's root view controller (from the view controller
-// it is presenting, if any). done(accepted, paths) runs on the main thread exactly once. False when
-// it cannot present (not iOS, no view, one already showing); `done` is then never called.
-//   - Open and OpenMultiple: UIDocumentPickerViewController initForOpeningContentTypes:asCopy:NO,
-//     the types [UTType typeWithFilenameExtension:] of each extension (an unknown extension gives
-//     a dynamic "dyn." type; UTTypeItem when UTType answers nil, and for an empty list); `many`
-//     sets allowsMultipleSelection.
-//   - Save and SelectFolder: the same picker for one folder (UTTypeFolder). The caller builds a
-//     Save's file path in it (sdl3: <folder>/<defaultName>).
-//   - The paths are each picked URL's path. Each URL gets startAccessingSecurityScopedResource and
-//     is kept in a list for the life of the process (access is never stopped), so plain file I/O
-//     (sdl3::readFile and writeFile) works on its path, and inside a picked folder, until the
-//     process exits.
-//   - The picker is modal in presentation (modalInPresentation): a swipe down (iPhone) or a tap
-//     outside the sheet (iPad) does not dismiss it, so every dismissal goes through its own
-//     buttons and answers. Its Cancel gives accepted = false and no paths.
+/// Main thread. Presents from the view's window's root view controller (from the view controller
+/// it is presenting, if any). done(accepted, paths) runs on the main thread exactly once. False when
+/// it cannot present (not iOS, no view, one already showing); `done` is then never called.
+///   - Open and OpenMultiple: UIDocumentPickerViewController initForOpeningContentTypes:asCopy:NO,
+///     the types [UTType typeWithFilenameExtension:] of each extension (an unknown extension gives
+///     a dynamic "dyn." type; UTTypeItem when UTType answers nil, and for an empty list); `many`
+///     sets allowsMultipleSelection.
+///   - Save and SelectFolder: the same picker for one folder (UTTypeFolder). The caller builds a
+///     Save's file path in it (sdl3: <folder>/<defaultName>).
+///   - The paths are each picked URL's path. Each URL gets startAccessingSecurityScopedResource and
+///     is kept in a list for the life of the process (access is never stopped), so plain file I/O
+///     (sdl3::readFile and writeFile) works on its path, and inside a picked folder, until the
+///     process exits.
+///   - The picker is modal in presentation (modalInPresentation): a swipe down (iPhone) or a tap
+///     outside the sheet (iPad) does not dismiss it, so every dismissal goes through its own
+///     buttons and answers. Its Cancel gives accepted = false and no paths.
 bool showDocumentPicker(void* uiView, const PickerRequest& r,
                         std::function<void(bool accepted, std::vector<std::string> paths)> done);
 
-// The view to attach for a window object: an NSWindow*'s contentView (Cocoa), a UIWindow*'s
-// rootViewController.view (UIKit; null without a root view controller). Other kinds return
-// `window` unchanged. Apple's are read on the main thread. A null window gives null.
+/// The view to attach for a window object: an NSWindow*'s contentView (Cocoa), a UIWindow*'s
+/// rootViewController.view (UIKit; null without a root view controller). Other kinds return
+/// `window` unchanged. Apple's are read on the main thread. A null window gives null.
 void* viewOfWindow(HandleKind kind, void* window);
 
 }  // namespace wb::native

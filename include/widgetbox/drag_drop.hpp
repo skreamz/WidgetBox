@@ -134,7 +134,7 @@ namespace wb {
 class Widget;
 class Window;
 
-// A set of drop actions is a std::uint8_t of these bits. Ignore (0) is "no action".
+/// A set of drop actions is a std::uint8_t of these bits. Ignore (0) is "no action".
 enum class DropAction : std::uint8_t { Ignore = 0, Copy = 1, Move = 2, Link = 4 };
 
 constexpr std::uint8_t operator|(DropAction a, DropAction b) {
@@ -143,17 +143,17 @@ constexpr std::uint8_t operator|(DropAction a, DropAction b) {
 constexpr std::uint8_t operator|(std::uint8_t a, DropAction b) {
     return static_cast<std::uint8_t>(a | static_cast<std::uint8_t>(b));
 }
-// Whether the set holds the action (never for Ignore).
+/// Whether the set holds the action (never for Ignore).
 constexpr bool allowsAction(std::uint8_t set, DropAction a) {
     return a != DropAction::Ignore && (set & static_cast<std::uint8_t>(a)) != 0;
 }
 
-// The text format, and the format addFile marks.
+/// The text format, and the format addFile marks.
 inline constexpr std::string_view kTextFormat = "text/plain", kFilesFormat = "files";
 
-// What a drag carries, by format: texts, in-app values (std::any, so T must be copyable) and
-// file paths. Setting a format again replaces its text or value. formats() lists every format
-// that holds something, in the order first set.
+/// What a drag carries, by format: texts, in-app values (std::any, so T must be copyable) and
+/// file paths. Setting a format again replaces its text or value. formats() lists every format
+/// that holds something, in the order first set.
 class DragData {
 public:
     DragData& setText(std::string format, std::string text);
@@ -163,13 +163,13 @@ public:
         entry(std::move(format)).value = std::any(std::move(value));
         return *this;
     }
-    // Null when the format holds no value or a value of another type.
+    /// Null when the format holds no value or a value of another type.
     template <class T>
     const T* value(std::string_view format) const {
         const Entry* e = find(format);
         return e ? std::any_cast<T>(&e->value) : nullptr;
     }
-    // Appends a path and marks kFilesFormat.
+    /// Appends a path and marks kFilesFormat.
     DragData& addFile(std::string path);
     std::span<const std::string> files() const { return files_; }
     bool has(std::string_view format) const { return find(format) != nullptr; }
@@ -187,11 +187,11 @@ private:
     std::vector<std::string> files_;
 };
 
-// What a target is asked and given. pos is in the target's own frame (layout units, relative to
-// its window unless a render transform maps it: Widget::mapFromWindow);
-// data lives for the session (keep no reference past the hook); source is null when it was
-// destroyed (or for an OS drop, where fromOs is true). proposed is the action the modifiers ask
-// for, within `allowed`.
+/// What a target is asked and given. pos is in the target's own frame (layout units, relative to
+/// its window unless a render transform maps it: Widget::mapFromWindow);
+/// data lives for the session (keep no reference past the hook); source is null when it was
+/// destroyed (or for an OS drop, where fromOs is true). proposed is the action the modifiers ask
+/// for, within `allowed`.
 struct DragEvent {
     Vec2 pos;
     const DragData& data;
@@ -203,15 +203,15 @@ struct DragEvent {
     bool fromOs = false;
 };
 
-// How a drag ended, for its source's finished: the action the drop took (Ignore when cancelled,
-// refused or released over nothing); the window the drag ended over (the release, or the last
-// position for a cancel), null when that was outside every window of the Context; that point in
-// the platform's global desktop space (PlatformBackend::windowOrigin) when the platform reports
-// window positions; whether it was cancelled (Escape, Back, gamepad B, a pointer Cancel,
-// Context::cancelDrag, the window closing; a release reported by another window without window
-// positions) rather than released; and the end point, always set: in `window`'s layout units
-// when `window` is set, otherwise in the units of the window the drag started in (possibly
-// outside its area). So a source tells "released over nothing" from "cancelled", and where.
+/// How a drag ended, for its source's finished: the action the drop took (Ignore when cancelled,
+/// refused or released over nothing); the window the drag ended over (the release, or the last
+/// position for a cancel), null when that was outside every window of the Context; that point in
+/// the platform's global desktop space (PlatformBackend::windowOrigin) when the platform reports
+/// window positions; whether it was cancelled (Escape, Back, gamepad B, a pointer Cancel,
+/// Context::cancelDrag, the window closing; a release reported by another window without window
+/// positions) rather than released; and the end point, always set: in `window`'s layout units
+/// when `window` is set, otherwise in the units of the window the drag started in (possibly
+/// outside its area). So a source tells "released over nothing" from "cancelled", and where.
 struct DragResult {
     DropAction action = DropAction::Ignore;
     Window* window = nullptr;
@@ -220,48 +220,48 @@ struct DragResult {
     Vec2 pos{};
 };
 
-// Filled by a drag source's prepare (or given to startDrag).
+/// Filled by a drag source's prepare (or given to startDrag).
 struct DragOptions {
     std::uint8_t allowed = DropAction::Copy | DropAction::Move;
     std::string label{};
     std::optional<Icon> icon{};
     std::function<void(const DragResult&)> finished{};
-    // The size, in layout units, of the preview window shown outside every window ("Feedback"):
-    // empty for the overlay preview's measured size. A dock drag sets the panel's floating size.
+    /// The size, in layout units, of the preview window shown outside every window ("Feedback"):
+    /// empty for the overlay preview's measured size. A dock drag sets the panel's floating size.
     std::optional<Size> previewSize{};
 };
 
-// A widget's drop hooks without subclassing (Widget::setDropHandler): over answers the action it
-// accepts (Ignore: not this widget; an empty over accepts nothing), leave follows when the
-// pointer moves to another target or the drag is cancelled, drop returns whether it took the
-// data.
+/// A widget's drop hooks without subclassing (Widget::setDropHandler): over answers the action it
+/// accepts (Ignore: not this widget; an empty over accepts nothing), leave follows when the
+/// pointer moves to another target or the drag is cancelled, drop returns whether it took the
+/// data.
 struct DropHandler {
     std::function<DropAction(const DragEvent&)> over{};
     std::function<void()> leave{};
     std::function<bool(const DragEvent&, DropAction)> drop{};
 };
 
-// The format an item view's drag carries its rows in (a DraggedItems value).
+/// The format an item view's drag carries its rows in (a DraggedItems value).
 inline constexpr std::string_view kItemsFormat = "widgetbox/items";
 
-// The rows an item view drags (ItemView::setDragEnabled): the source view, as an identity only
-// (never dereferenced: compare it with a view's address; the view may be gone by the time a
-// target reads it, which DragEvent::source tells), and the dragged keys in view order. While
-// the drag runs the source view keeps the keys on the same data as its model changes (a
-// removed item's key leaves, also one removed while hidden in a tree whose model answers
-// TreeModel::hasItem, at the next update; a reset cancels the drag): ItemView, "Source". The keys
-// can therefore become empty (every dragged item removed); hosts must handle an empty list. The
-// drag's kTextFormat texts are a snapshot from the drag's start and are not updated.
+/// The rows an item view drags (ItemView::setDragEnabled): the source view, as an identity only
+/// (never dereferenced: compare it with a view's address; the view may be gone by the time a
+/// target reads it, which DragEvent::source tells), and the dragged keys in view order. While
+/// the drag runs the source view keeps the keys on the same data as its model changes (a
+/// removed item's key leaves, also one removed while hidden in a tree whose model answers
+/// TreeModel::hasItem, at the next update; a reset cancels the drag): ItemView, "Source". The keys
+/// can therefore become empty (every dragged item removed); hosts must handle an empty list. The
+/// drag's kTextFormat texts are a snapshot from the drag's start and are not updated.
 struct DraggedItems {
     const Widget* view;
     std::vector<ItemKey> keys;
 };
 
-// Where a drop lands in an item view (ItemView::setDropEnabled). Between: before the row at
-// `index` (index == the row count: at the end); for a list, grid or table `index` is a view
-// index (a sorted table's host maps it with ItemView::keyOfIndex), for a tree it is a child
-// index under `parent`. OnItem: onto `item` (its row at `index` for a list, grid or table; for
-// a tree, `parent` and `index` place `item` among its siblings).
+/// Where a drop lands in an item view (ItemView::setDropEnabled). Between: before the row at
+/// `index` (index == the row count: at the end); for a list, grid or table `index` is a view
+/// index (a sorted table's host maps it with ItemView::keyOfIndex), for a tree it is a child
+/// index under `parent`. OnItem: onto `item` (its row at `index` for a list, grid or table; for
+/// a tree, `parent` and `index` place `item` among its siblings).
 struct DropPosition {
     enum class Kind { Between, OnItem };
     Kind kind = Kind::Between;
@@ -270,8 +270,8 @@ struct DropPosition {
     ItemKey item = kRootItem;
 };
 
-// The press travel (layout units) that starts a mouse or pen drag; a touch drag's long press:
-// held this long within this slop.
+/// The press travel (layout units) that starts a mouse or pen drag; a touch drag's long press:
+/// held this long within this slop.
 inline constexpr float kDragThreshold = 4;
 inline constexpr double kLongPressSeconds = 0.5;
 inline constexpr float kLongPressSlop = 8;

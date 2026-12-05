@@ -12,33 +12,33 @@
 
 namespace wb {
 
-// The icon of a gamepad button (or a keyboard key) in the input family in use, with an optional
-// label after it ("Confirm"). typeName "ButtonPrompt", Role::Image; its label is its accessible
-// name (accessibleName() falls back to the shown control's display text).
-//
-// What it shows follows shownFamily(): the pinned family (setFamily), else Context::inputFamily(),
-// live (a family switch relayouts only this prompt's ancestors, and only when its size changes).
-// - Xbox, PlayStation, Nintendo, Gamepad: the theme's icon for (family, button)
-//   (Theme::promptIcon, from the theme in scope: Widget::setTheme, then the Context's), else a
-//   built-in vector glyph: a circle or pill in palette.surfaceRaised with a palette.border rim
-//   and palette.text content (text in the widget's font, shapes drawn by the Painter). Nothing
-//   without a button.
-// - KeyboardMouse: the theme's icon for the key, else a keycap (a rounded rect with the
-//   shortcut's display text). Nothing without a key.
-// - Touch: the theme's icon for (Touch, button), else nothing.
-// Theme icons are stretched over a square and tinted by the style's markTint (they are marks).
-//
-// The names are positions: A is the south button in every family (a PlayStation prompt for A
-// draws the cross, a Nintendo one the letter B), and the built-in activate and back stay on the
-// south and east buttons.
-//
-// The icon is 1.5 times the resolved font size tall; the label follows after controlPadX / 2.
-// A prompt with nothing to show measures 0 x 0 and paints nothing, its label included.
+/// The icon of a gamepad button (or a keyboard key) in the input family in use, with an optional
+/// label after it ("Confirm"). typeName "ButtonPrompt", Role::Image; its label is its accessible
+/// name (accessibleName() falls back to the shown control's display text).
+///
+/// What it shows follows shownFamily(): the pinned family (setFamily), else Context::inputFamily(),
+/// live (a family switch relayouts only this prompt's ancestors, and only when its size changes).
+/// - Xbox, PlayStation, Nintendo, Gamepad: the theme's icon for (family, button)
+///   (Theme::promptIcon, from the theme in scope: Widget::setTheme, then the Context's), else a
+///   built-in vector glyph: a circle or pill in palette.surfaceRaised with a palette.border rim
+///   and palette.text content (text in the widget's font, shapes drawn by the Painter). Nothing
+///   without a button.
+/// - KeyboardMouse: the theme's icon for the key, else a keycap (a rounded rect with the
+///   shortcut's display text). Nothing without a key.
+/// - Touch: the theme's icon for (Touch, button), else nothing.
+/// Theme icons are stretched over a square and tinted by the style's markTint (they are marks).
+///
+/// The names are positions: A is the south button in every family (a PlayStation prompt for A
+/// draws the cross, a Nintendo one the letter B), and the built-in activate and back stay on the
+/// south and east buttons.
+///
+/// The icon is 1.5 times the resolved font size tall; the label follows after controlPadX / 2.
+/// A prompt with nothing to show measures 0 x 0 and paints nothing, its label included.
 class ButtonPrompt : public Widget {
 public:
     explicit ButtonPrompt(GamepadButton button, std::string label = {});
-    // Shows the command's gamepadButton(), shortcut() and plainLabel(), and follows its changes.
-    // Once the command is removed the prompt is blank.
+    /// Shows the command's gamepadButton(), shortcut() and plainLabel(), and follows its changes.
+    /// Once the command is removed the prompt is blank.
     explicit ButtonPrompt(Command& command);
     ~ButtonPrompt() override;
 
@@ -48,12 +48,12 @@ public:
     const std::optional<GamepadButton>& button() const { return button_; }
     const std::optional<Shortcut>& key() const { return key_; }
 
-    // Pins a family; unset, the prompt follows Context::inputFamily().
+    /// Pins a family; unset, the prompt follows Context::inputFamily().
     ButtonPrompt& setFamily(std::optional<InputFamily> f);
     InputFamily shownFamily() const;
 
-    // The label, else the display text of what is shown ("A", "Cross", "Ctrl+S"); empty when
-    // nothing is shown.
+    /// The label, else the display text of what is shown ("A", "Cross", "Ctrl+S"); empty when
+    /// nothing is shown.
     std::string accessibleName() const;
 
     Size measure(Size available) override;
@@ -61,7 +61,7 @@ public:
     Role role() const override { return Role::Image; }
 
 protected:
-    // AccessRole Image, named by accessibleName(); with nothing shown (no name) it is not a node.
+    /// AccessRole Image, named by accessibleName(); with nothing shown (no name) it is not a node.
     void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     void windowChanged(Window* old) override;
@@ -70,8 +70,8 @@ private:
     struct Shown;
     Shown resolve() const;
     Size naturalSize(float* iconWidth = nullptr) const;
-    void accessibleNameInto(std::string& out) const;  // accessibleName, keeping out's capacity
-    void refreshKeyText() const;  // keyText_ for key_ (set) and the Context's modifiers
+    void accessibleNameInto(std::string& out) const;  ///< accessibleName, keeping out's capacity
+    void refreshKeyText() const;  ///< keyText_ for key_ (set) and the Context's modifiers
     void refresh();
     void followFamily();
     void syncFromCommand();
@@ -81,13 +81,13 @@ private:
     std::optional<Shortcut> key_;
     std::optional<InputFamily> family_;
     Command* command_ = nullptr;
-    const Context* followed_ = nullptr;  // the Context familyConn_ listens to
+    const Context* followed_ = nullptr;  ///< the Context familyConn_ listens to
     ScopedConnection familyConn_, changedConn_, removedConn_;
-    Size lastSize_{};      // what the latest measure returned
-    float iconW_ = 0;      // the icon's width in that measure
-    mutable std::string keyText_;  // the keycap's text, for keyTextFor_ and keyTextApple_
+    Size lastSize_{};      ///< what the latest measure returned
+    float iconW_ = 0;      ///< the icon's width in that measure
+    mutable std::string keyText_;  ///< the keycap's text, for keyTextFor_ and keyTextApple_
     mutable int keyTextApple_ = -1;
-    mutable Shortcut keyTextFor_;  // the shortcut keyText_ was built from
+    mutable Shortcut keyTextFor_;  ///< the shortcut keyText_ was built from
 };
 
 }  // namespace wb
