@@ -283,5 +283,4 @@ To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `and
 - Run-time permission requests are not provided.
 - The follow-ups are in `docs/superpowers/notes/2026-10-21-layer1a-followups.md`, "From Layer 4g".
 
-
 See also: [phones guide](mobile.md), [gestures guide](gestures.md), [accessibility guide](accessibility.md) and [theming guide](theming.md).

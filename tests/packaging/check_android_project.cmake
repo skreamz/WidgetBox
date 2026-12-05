@@ -1,6 +1,7 @@
 # cmake -DWIDGETBOX_SOURCE=<repo> -DFIXTURE=<consumer/> -DWORK=<dir> -DGENERATOR=<name>
 #       [-DCXX_COMPILER=<c++>] -P check_android_project.cmake
-# wb_add_app's generated Android Gradle projects (Task 6): the fixture consumer (two apps and a DESKTOP_ONLY one) is
+# wb_add_app's generated Android Gradle projects (Task 6): the fixture consumer (two apps and a
+# DESKTOP_ONLY one) is
 # copied to "<WORK>/android project/consumer src" and configured into ".../build", so the source
 # dir, the build dir and consumer_one's icon all have a space. It checks the generated files, that
 # a signing password in the configure's environment lands nowhere, that a re-configure with a new

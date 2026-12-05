@@ -561,5 +561,4 @@ The automated tests cannot run a real screen reader, and nothing on Linux compil
 - Text: Orca's caret navigation by character and word reports the right text, and a selection is announced.
 - Quit the app while Orca is running: Orca recovers and the shutdown is prompt (it can take up to 5 s if the quit lands during a blocking bus call).
 
-
 See also: [phones guide](mobile.md), [gestures guide](gestures.md), [theming guide](theming.md) and [packaging guide](packaging.md).

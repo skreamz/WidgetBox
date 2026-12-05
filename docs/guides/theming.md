@@ -491,5 +491,4 @@ A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in pl
 - A ThemeFile may be destroyed from its own `reloaded` slots and from `onDiagnostics`. The other callbacks (`read`, `imageLoader`, `loadFont`) must not destroy it or call `reload()` or `poll()`.
 - UI thread only. `parseTheme` itself touches no Context and no files except through its `read` and `resolveImage` options.
 
-
 See also: [phones guide](mobile.md), [gestures guide](gestures.md), [accessibility guide](accessibility.md) and [packaging guide](packaging.md).

@@ -434,8 +434,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # iOS store build (R-nightly; only when named): the hello world's unsigned .xcarchive and .ipa for
-  # devices, checked by tools/ios/check_archive.cmake. No device. The whole job is verified on
+  # iOS store build (R-nightly; only when named): the hello world's and the game UI's unsigned
+  # .xcarchive and .ipa for devices, checked by tools/ios/check_archive.cmake. No device. The whole job is verified on
   # first run.
   ios-store:
     if: contains(format(',{0},', inputs.jobs), ',ios-store,')
@@ -448,10 +448,12 @@ jobs:
       - name: Build and check the archive and the .ipa
         run: cmake -DJOB=ios-store -P tools/ci/run.cmake
       # An .xcarchive is a directory (symlinks inside): ditto zips it as one file.
-      - name: Zip the archive
+      - name: Zip the archives
         run: |
           cd build-ci-ios-store/packages
-          ditto -c -k --keepParent widgetbox_hello_world.xcarchive widgetbox_hello_world.xcarchive.zip
+          for app in widgetbox_hello_world widgetbox_game_ui; do
+            ditto -c -k --keepParent "$app.xcarchive" "$app.xcarchive.zip"
+          done
       - name: Upload the packages
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -459,5 +461,7 @@ jobs:
           path: |
             build-ci-ios-store/packages/widgetbox_hello_world.ipa
             build-ci-ios-store/packages/widgetbox_hello_world.xcarchive.zip
+            build-ci-ios-store/packages/widgetbox_game_ui.ipa
+            build-ci-ios-store/packages/widgetbox_game_ui.xcarchive.zip
           if-no-files-found: error
           retention-days: 7

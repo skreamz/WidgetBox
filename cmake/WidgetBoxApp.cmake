@@ -259,9 +259,9 @@ function(wb_add_app target)
   # A desktop-only app has no phone build: stop before any target exists.
   if(_wb_DESKTOP_ONLY)
     if(ANDROID)
-      message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an Android build")
+      message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an Android build; guard the call with if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL \"iOS\")")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-      message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an iOS build")
+      message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an iOS build; guard the call with if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL \"iOS\")")
     endif()
   endif()
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.

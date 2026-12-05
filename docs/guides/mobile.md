@@ -513,5 +513,4 @@ The iOS picker is modal in presentation: a swipe down or a tap outside the sheet
 
 `done` and what it captures can be destroyed on the picker's own thread (Android's UI thread, iOS's main thread) if the answer arrives after the Context is gone. Do not capture something that must be destroyed on the host thread.
 
-
 See also: [gestures guide](gestures.md), [accessibility guide](accessibility.md), [theming guide](theming.md) and [packaging guide](packaging.md).
