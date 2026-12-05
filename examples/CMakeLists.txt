@@ -1,7 +1,8 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
 # The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
-# and iOS. The others (theme switcher, editor shell, data views, embedded, vulkan embedded) are
-# desktop-only.
+# and iOS. The editor shell is a desktop wb_add_app (DESKTOP_ONLY) with an icon. The others (theme
+# switcher, data views, effects, skin and game menu galleries, embedded, vulkan embedded) are
+# desktop executables.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   DISPLAY_NAME "WidgetBox Hello" ICON hello_world/icon.svg ICON_BACKGROUND "#1E2A38"
   _WB_INTERNAL_WARNINGS)
@@ -27,7 +28,8 @@ wb_add_app(widgetbox_game_ui
   SOURCES game_ui/host/main.cpp game_ui/host/host_sdl3.cpp game_ui/host/scene_sdl3.cpp
     game_ui/host/host_headless.cpp game_ui/host/tour.cpp
   BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets
-  DISPLAY_NAME "WidgetBox Game UI" ANDROID_SOFT_INPUT pan)
+  DISPLAY_NAME "WidgetBox Game UI" ICON game_ui/icon.svg ICON_BACKGROUND "#14161C"
+  ANDROID_SOFT_INPUT pan)
 target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
 # The Vulkan host (--vulkan): the example's own swapchain, render pass and scene, with an embedded
 # wb::vulkan::Renderer. Without the module --vulkan answers 77. Not on iOS (the user's ruling: the
@@ -109,9 +111,9 @@ target_compile_definitions(widgetbox_hud_demo PRIVATE
 # file system, never the user's folders). Layer 2f-1: a Script panel, a Lua TextEdit with
 # widgetbox::code's CodeEditor and a host language service for the game's Engine API. Layer 2f-2:
 # with WB_SHELL_LSP set, Script also talks to that language server (an LspClient).
-add_executable(widgetbox_editor_shell editor_shell/main.cpp)
-target_link_libraries(widgetbox_editor_shell PRIVATE widgetbox::sdl3)
-wb_set_warnings(widgetbox_editor_shell)
+wb_add_app(widgetbox_editor_shell SOURCES editor_shell/main.cpp DESKTOP_ONLY
+  BUNDLE_ID org.widgetbox.editorshell DISPLAY_NAME "WidgetBox Editor Shell"
+  ICON editor_shell/icon.svg _WB_INTERNAL_WARNINGS)
 
 # The Layer 2b-1 virtualized views: a tree of 2000 files and a list of 100 000 rows with
 # multi-selection and a context menu, at the editor density.

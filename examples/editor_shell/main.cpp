@@ -122,6 +122,7 @@
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/list_view.hpp>
+#include <widgetbox/main.hpp>
 #include <widgetbox/menu.hpp>
 #include <widgetbox/number_field.hpp>
 #include <widgetbox/painter.hpp>
