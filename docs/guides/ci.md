@@ -74,6 +74,31 @@ Report the verdict and the per-job lines to the user. Treat `RED`, `NOT STARTED`
 
 `tests/tools/check_main_status.cmake` runs the script against recorded `gh` output in `tests/tools/ci_status/` (ctest `widgetbox_ci_main_status`, no network).
 
+## Docs
+
+`.github/workflows/docs.yml` builds the Doxygen API reference on every push to `main` and every pull request (and on `workflow_dispatch`). It is separate from `ci.yml`, so the 12-job matrix does not run for it. The `build` job downloads the exact Doxygen release pinned in the workflow (`DOXYGEN_VERSION`, with its tarball's SHA-256 in `DOXYGEN_SHA256`), puts it first on `PATH`, and runs `cmake -DJOB=docs -P tools/ci/run.cmake`. That job configures `build-ci-docs` with only the docs on (no backends, examples, text, code or native module), builds `widgetbox_docs_check` (the site, then the undocumented-entry gate) and runs `ctest -R widgetbox_docs` (site, links, build and the gate's own tests). The site, `build-ci-docs/docs/html`, is uploaded as a Pages artifact. Locally the job uses whatever `doxygen` is on `PATH` and prints its version; a different version from the pinned one can show a different warning set.
+
+The pin matters because the docs build treats warnings as errors. To move to a new Doxygen: download the release tarball once, compute its SHA-256, change both values in `docs.yml`, run the local job with that version first on `PATH`, and fix any new warnings in the same commit.
+
+### The baseline
+
+`docs/undocumented.txt` lists the public entries that are allowed to have no documentation comment yet. The gate fails on any undocumented entry that is not listed (a new one), and on any listed entry that is now documented or gone (a stale line), and on any other Doxygen warning, so a new entry cannot slip in and a fixed one cannot linger. When you document entries, or move or rename them, regenerate it:
+
+```
+cmake --build build-ci-docs --target widgetbox_docs_baseline
+```
+
+(the gate's failure output lists the entries involved). Commit the new file with the change that caused it. Adding a line to hide a new undocumented entry is the thing the gate exists to prevent: document the entry instead.
+
+### Turning Pages on
+
+The `deploy` job runs only on `main`, and only when both switches are set:
+
+1. In the repository's Settings, Pages, set Source to GitHub Actions.
+2. Set the repository variable `WB_PAGES_ENABLED` to `true` (Settings, Secrets and variables, Actions, Variables).
+
+Until then the workflow builds and checks every push but does not deploy, so it can land while the repository is private. GitHub Pages on a private repository needs a paid plan, and the site it serves is public either way, so enabling Pages is the same decision as publishing the docs.
+
 ## Billing and minutes
 
 The repository is private, so every job is billed. A full run of all 12 jobs costs roughly 650-700 billed minutes: about 168 Linux minutes, the two Windows jobs at 2x (MSYS2 around 36 minutes, so about 72 billed) and the two macOS jobs at 10x. If a payment fails or the spending limit is reached, GitHub marks the jobs failed without starting a single step; the script reports that as `NOT STARTED`. Check the account's billing page and spending limit, then re-run. Filtered rounds (`-f jobs=...`) and `[skip ci]` pushes exist to spend minutes only on the jobs being fixed.

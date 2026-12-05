@@ -3,7 +3,7 @@
 #   cmake -DJOB=<job> [-DCC=<c>] [-DCXX=<c++>] [-DBUILD_DIR=<dir>] [-DSKIP_DEVICE=ON] [-DEXTENDED=ON]
 #         -P tools/ci/run.cmake
 #
-# JOB is one of default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, ios-store,
+# JOB is one of default, shaders, lavapipe, tsan, nocode, docs, msvc, macos, libcxx, android, ios, ios-store,
 # android-store, wine (see .github/workflows/ci.yml for which runner uses which; libcxx and wine
 # are local only). BUILD_DIR defaults to build-ci-<JOB>; a relative BUILD_DIR resolves against the
 # repository root. CC/CXX select the compilers for the Ninja jobs. Every command is echoed before
@@ -20,6 +20,11 @@
 # the install has neither the code component nor its headers), into BUILD_DIR; and
 # -DWIDGETBOX_TEXT=OFF with widgetbox::code on (the module without its embedded font), into
 # BUILD_DIR-notext, whose tests include the consumer-install check of that configuration.
+#
+# The docs job builds the API reference alone (no backends, no examples, no text or code module)
+# with whatever doxygen is on PATH (it prints the version; CI puts the pinned release first), then
+# runs widgetbox_docs_check (the build plus the undocumented-entry baseline gate) and the
+# widgetbox_docs ctest tests (site, links, build, gate).
 #
 # The phone jobs build both mobile apps (the hello world and widgetbox_mobile_smoke) and the game
 # UI example, and then run them on a device the job starts and stops itself; -DSKIP_DEVICE=ON
@@ -136,6 +141,12 @@ elseif(JOB STREQUAL "lavapipe")
   set(_configure -G Ninja -DCMAKE_BUILD_TYPE=Debug -DWIDGETBOX_USE_SYSTEM_DEPS=ON ${_compilers})
 elseif(JOB STREQUAL "nocode")
   set(_configure ${_release} -DWIDGETBOX_CODE=OFF ${_compilers})
+elseif(JOB STREQUAL "docs")
+  find_program(_doxygen doxygen REQUIRED)
+  wb_ci_run("${_doxygen}" --version)
+  set(_configure ${_release} -DWIDGETBOX_BUILD_DOCS=ON -DWIDGETBOX_BUILD_TESTS=ON
+    -DWIDGETBOX_BUILD_EXAMPLES=OFF -DWIDGETBOX_BACKEND_SDL3=OFF -DWIDGETBOX_BACKEND_VULKAN=OFF
+    -DWIDGETBOX_TEXT=OFF -DWIDGETBOX_CODE=OFF -DWIDGETBOX_NATIVE=OFF ${_compilers})
 elseif(JOB STREQUAL "tsan")
   set(_configure -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
     -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread
@@ -186,7 +197,7 @@ elseif(JOB STREQUAL "ios-store")
     message(FATAL_ERROR "[ci:ios-store] CC/CXX are not used: the ios-store job uses the platform toolchain")
   endif()
 else()
-  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, msvc, macos, libcxx, android, ios, ios-store, android-store, wine)")
+  message(FATAL_ERROR "unknown JOB '${JOB}' (default, shaders, lavapipe, tsan, nocode, docs, msvc, macos, libcxx, android, ios, ios-store, android-store, wine)")
 endif()
 
 set(_mobile_apps widgetbox_hello_world widgetbox_mobile_smoke)
@@ -474,6 +485,10 @@ elseif(JOB STREQUAL "tsan")
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
   wb_ci_run("${CMAKE_COMMAND}" -E env ${_ctest_unset} TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
     "${_ctest}" --test-dir "${BUILD_DIR}" -LE "gpu|consumer" --output-on-failure --no-tests=error -j 4)
+elseif(JOB STREQUAL "docs")
+  wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}" --target widgetbox_docs_check)
+  wb_ci_run(${_ctest_env} "${_ctest}" --test-dir "${BUILD_DIR}" -R widgetbox_docs --output-on-failure
+    --no-tests=error)
 elseif(JOB STREQUAL "nocode")
   # 1. Without widgetbox::code: everything else, the examples and the mobile smoke app included.
   wb_ci_run("${CMAKE_COMMAND}" --build "${BUILD_DIR}")
