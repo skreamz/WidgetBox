@@ -42,6 +42,9 @@ WARN_LOGFILE           = @WB_DOCS_WARN_LOG@
 QUIET                  = YES
 
 GENERATE_HTML          = YES
+# No raw header listings: they would publish maintainer comments and the detail code.
+SOURCE_BROWSER         = NO
+VERBATIM_HEADERS       = NO
 GENERATE_LATEX         = NO
 HTML_OUTPUT            = html
 GENERATE_TREEVIEW      = YES
