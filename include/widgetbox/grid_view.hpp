@@ -104,13 +104,16 @@ public:
     }
     /// ItemView's setters and helpers, returning this type for fluent chains. setRowHeight only
     /// sizes where parked cells wait; the grid's geometry is cellSize().
+    ///@{
     GridView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     GridView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     GridView& clearSelection() { ItemView::clearSelection(); return *this; }
     GridView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     GridView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     GridView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    ///@{
     GridView& setKeyboardScroll(KeyboardScroll mode) {
         ScrollArea::setKeyboardScroll(mode);
         return *this;
@@ -119,6 +122,7 @@ public:
         ScrollArea::setDirections(horizontal, vertical);
         return *this;
     }
+    ///@}
     /// Connects fn to selectionChanged.
     GridView& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));
@@ -135,6 +139,7 @@ public:
         return *this;
     }
     /// ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    ///@{
     GridView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
     GridView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
     GridView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
@@ -142,6 +147,7 @@ public:
         ItemView::setDropFilter(std::move(filter));
         return *this;
     }
+    ///@}
     /// Connects fn to dragStarting.
     GridView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
         dragStarting.connect(std::move(fn));

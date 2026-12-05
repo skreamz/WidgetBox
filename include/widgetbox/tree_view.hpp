@@ -111,11 +111,14 @@ public:
     /// (indent() returns the value set).
     TreeView& setIndent(float indent);
     float indent() const { return indent_; }
+    /// Whether a double click on an item with children toggles it (default true).
+    ///@{
     TreeView& setExpandOnDoubleClick(bool on) {
         expandOnDoubleClick_ = on;
         return *this;
     }
     bool expandOnDoubleClick() const { return expandOnDoubleClick_; }
+    ///@}
     /// A shown item's parent (kRootItem for a top-level item) and depth; none when not shown.
     std::optional<ItemKey> parentOf(ItemKey key) const;
     std::optional<std::size_t> depthOf(ItemKey key) const;
@@ -150,13 +153,16 @@ public:
         return *this;
     }
     /// ItemView's setters and helpers, returning this type for fluent chains.
+    ///@{
     TreeView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     TreeView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     TreeView& clearSelection() { ItemView::clearSelection(); return *this; }
     TreeView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TreeView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     TreeView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    ///@{
     TreeView& setKeyboardScroll(KeyboardScroll mode) {
         ScrollArea::setKeyboardScroll(mode);
         return *this;
@@ -165,6 +171,7 @@ public:
         ScrollArea::setDirections(horizontal, vertical);
         return *this;
     }
+    ///@}
     /// Connects fn to selectionChanged.
     TreeView& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));
@@ -181,6 +188,7 @@ public:
         return *this;
     }
     /// ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    ///@{
     TreeView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
     TreeView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
     TreeView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
@@ -188,6 +196,7 @@ public:
         ItemView::setDropFilter(std::move(filter));
         return *this;
     }
+    ///@}
     /// Connects fn to dragStarting.
     TreeView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
         dragStarting.connect(std::move(fn));

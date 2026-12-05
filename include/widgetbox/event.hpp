@@ -23,12 +23,13 @@ enum class PointerAction { Down, Up, Move, Cancel, Leave };
 /// - ScrollEvent::delta is in wheel notches: +y scrolls content away from the user (up) and +x
 ///   scrolls to the right, regardless of the platform's "natural scrolling" flag.
 
-/// pos is window-relative: platform logical units when queued, layout units (divided by
-/// userScale) when a widget's handleEvent sees it, in that widget's own frame: mapped through the
-/// render transforms of the widget and its ancestors (Widget::mapFromWindow), so the window
-/// position itself when none is transformed.
+/// The keyboard modifiers held. On Apple keyboards super is Cmd.
 struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
 
+/// A mouse, touch or pen event. pos is window-relative: platform logical units when queued,
+/// layout units (divided by userScale) when a widget's handleEvent sees it, in that widget's own
+/// frame: mapped through the render transforms of the widget and its ancestors
+/// (Widget::mapFromWindow), so the window position itself when none is transformed.
 struct PointerEvent {
     PointerAction action;
     PointerType type = PointerType::Mouse;
@@ -52,6 +53,8 @@ enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home
                  Comma, Period, Slash, Grave,
                  Menu /* the context-menu key */ };
 
+/// A key going down or up. It routes to the focused widget, bubbling; with nothing focused, to
+/// the modal. repeat marks the key-downs the OS repeats while the key is held.
 struct KeyEvent {
     Key key;
     bool down;
@@ -59,6 +62,7 @@ struct KeyEvent {
     Modifiers mods{};
 };
 
+/// Text typed or committed by an input method, UTF-8, routed to the focused widget.
 struct TextInputEvent { std::string utf8; };
 
 /// An input method's composition in progress (the preedit), routed like TextInputEvent to the
@@ -86,6 +90,8 @@ enum class GamepadAxis : std::uint8_t { LeftX, LeftY, RightX, RightY, LeftTrigge
 /// any pad, never switches the input family and is never listed in Context::gamepads().
 inline constexpr int kVirtualGamepadId = -1;
 
+/// A gamepad button going down or up. It routes to the focused widget, bubbling; with nothing
+/// focused, to the modal. repeat marks a held D-pad direction's repeats (Context::setNavRepeat).
 struct GamepadEvent {
     GamepadButton button;
     bool down;
@@ -124,7 +130,11 @@ struct GamepadDeviceEvent {
     std::string name;
 };
 
+/// A mouse wheel scroll at pos (as a PointerEvent's). delta is in wheel notches: +y scrolls
+/// content up, away from the user, and +x to the right.
 struct ScrollEvent { Vec2 pos; Vec2 delta; };
+
+enum class OsDropAction { Begin, Move, File, Text, Complete };
 
 /// Files or text dragged in from another application (SDL's drop events). Begin starts the OS
 /// drag, Move reports the pointer over the window, File and Text name what is dropped (one file
@@ -133,8 +143,6 @@ struct ScrollEvent { Vec2 pos; Vec2 delta; };
 /// PointerEvent's (platform logical units when queued); data is the path or the text (empty for
 /// Begin, Move and Complete). Window::routeEvent hands it to the drag session (drag_drop.hpp);
 /// it never reaches a widget's handleEvent.
-enum class OsDropAction { Begin, Move, File, Text, Complete };
-
 struct OsDropEvent {
     OsDropAction action;
     Vec2 pos;

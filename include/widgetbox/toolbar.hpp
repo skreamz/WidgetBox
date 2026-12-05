@@ -179,10 +179,16 @@ public:
     /// Appends a Separator across the toolbar (vertical in a horizontal toolbar).
     Separator& addSeparator();
     /// Non-finite or negative values count as 0.
+    ///@{
     Toolbar& setSpacing(float s);
     float spacing() const { return spacing_; }
+    ///@}
+    /// Whether items that do not fit flow onto further lines instead of into the overflow menu
+    /// (default false; see Layout in the class description).
+    ///@{
     Toolbar& setWrap(bool on);
     bool wrap() const { return wrap_; }
+    ///@}
     Orientation orientation() const { return orientation_; }
 
     /// The overflow button: null before it is first needed.

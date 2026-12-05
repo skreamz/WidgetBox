@@ -86,6 +86,7 @@ struct LspStats {
     std::uint64_t syncUnitsScanned = 0;  ///< code units scanned to compute sync columns
 };
 
+/// A LanguageService that talks to a language server (see the file overview). start() makes one.
 class LspClient final : public LanguageService, public std::enable_shared_from_this<LspClient> {
 public:
     /// Launches ProcessSpec{config.command, workingDirectory = config.rootPath, config.environment,

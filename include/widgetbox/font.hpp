@@ -63,9 +63,13 @@ struct FontTrim {
 class FontProvider {
 public:
     virtual ~FontProvider() = default;
+    /// The ascent, descent and line height of `family` at `size`.
     virtual FontMetrics metrics(std::string_view family, float size, float scale) = 0;
+    /// The size of the laid-out text, the GlyphRun::size shape() would give, without building
+    /// its glyphs.
     virtual Size measure(std::string_view utf8, std::string_view family, float size, float scale,
                          const TextOptions& opts) = 0;
+    /// Lays out `utf8` and returns its glyph quads, ready to draw.
     virtual GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                            const TextOptions& opts) = 0;
     /// Caret positions in one line of `utf8` (no wrapping; a newline is treated as any other

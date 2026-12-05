@@ -110,6 +110,7 @@ namespace wb::native {
 
 enum class HandleKind : std::uint8_t { Win32, Cocoa, UIKit, Android, X11, Wayland };
 
+/// An OS window handle the host passes in: `kind` says which handle `handle` and `context` are.
 struct NativeWindow {
     HandleKind kind;
     /// HWND, NSView*, UIView*, the Android activity jobject (a global reference the host keeps

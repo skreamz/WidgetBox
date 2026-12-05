@@ -20,6 +20,7 @@ class Window;
 /// bar (Toast::accent, Toast.success::accent, ...).
 enum class ToastKind { Info, Success, Warning, Error };
 
+/// How notify() shows a toast: its kind, how long it stays, an optional action and the close x.
 struct ToastOptions {
     ToastKind kind = ToastKind::Info;
     /// How long the toast shows before it closes by itself. A value that is not positive and

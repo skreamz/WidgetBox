@@ -93,10 +93,12 @@ public:
 
     const std::string& id() const { return id_; }
     /// A title or icon change updates the panel's tab.
+    ///@{
     DockPanel& setTitle(std::string title);
     const std::string& title() const { return title_; }
     DockPanel& setIcon(std::optional<Icon> icon);
     const std::optional<Icon>& icon() const { return icon_; }
+    ///@}
     /// Whether its tab shows a close button and the user may close it (default true).
     DockPanel& setClosable(bool on);
     bool closable() const { return closable_; }
@@ -206,6 +208,7 @@ public:
     }
     /// The DockSpace's layout follows (layoutChanged at the next update).
     DockStack& setCurrent(std::size_t index);
+    /// TabView::setPageInfo, returning this type.
     DockStack& setPageInfo(std::size_t index, TabInfo info) {
         TabView::setPageInfo(index, std::move(info));
         return *this;
@@ -374,6 +377,7 @@ public:
     /// The rect r becomes in a content rect c for a frame whose minimum size is `min`.
     static Rect clampRect(Rect r, Rect c, Size min);
 
+    /// Widget::setTooltip, returning this type for fluent chains.
     DockFrame& setTooltip(std::string text) {
         Widget::setTooltip(std::move(text));
         return *this;
@@ -652,6 +656,7 @@ public:
     /// explicit placement wins: addPanel records its own only when the id has none yet.
     DockSpace& setDefaultPlacement(std::string_view id, DockPlacement where);
 
+    /// Widget::setTooltip, returning this type for fluent chains.
     DockSpace& setTooltip(std::string text) {
         Widget::setTooltip(std::move(text));
         return *this;

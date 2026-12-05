@@ -25,8 +25,13 @@ class GestureArena;
 struct VelocityTracker;
 }
 
-/// Gesture recognisers. A recogniser is attached to a widget (Widget::addGesture) and
-/// lives exactly as long as it, or until Widget::removeGesture.
+/// The most pointers one recogniser tracks at once.
+inline constexpr int kMaxGesturePointers = 5;
+
+enum class GestureState : std::uint8_t { Possible, Began, Changed, Ended, Cancelled, Failed };
+
+/// The base of the gesture recognisers. A recogniser is attached to a widget
+/// (Widget::addGesture) and lives exactly as long as it, or until Widget::removeGesture.
 ///
 /// Participation. A pointer Down of an accepted type (touch and pen always, the mouse only with
 /// setAcceptsMouse(true); only button 0) joins the enabled recognisers of every widget from the
@@ -105,10 +110,6 @@ struct VelocityTracker;
 /// Signals run inside a Context dispatch scope (the routing's or the timer's), so a widget or a
 /// recogniser removed from its own handler goes after the dispatch. Deadlines run on the Context's
 /// frame clock (Context::addTimer): an idle recogniser schedules nothing.
-inline constexpr int kMaxGesturePointers = 5;
-
-enum class GestureState : std::uint8_t { Possible, Began, Changed, Ended, Cancelled, Failed };
-
 class GestureRecognizer {
 public:
     virtual ~GestureRecognizer();  ///< cancels its deadline; leaves its arena
@@ -138,6 +139,7 @@ public:
 
 protected:
     GestureRecognizer() = default;
+    /// A pointer the recogniser tracks, as its hooks receive it.
     struct Pointer {
         std::uint64_t id;
         PointerType type;
@@ -148,14 +150,20 @@ protected:
         return {pointers_.data(), static_cast<std::size_t>(count_)};
     }
     /// The hooks. A pointer is in pointers() during its pointerDown, pointerMoved and pointerUp.
+    ///@{
     virtual void pointerDown(const Pointer&) {}
     virtual void pointerMoved(const Pointer&) {}
     virtual void pointerUp(const Pointer&) {}
+    ///@}
+    /// The deadline set with setDeadline is due.
     virtual void deadlinePassed() {}
     /// Back to Possible: clear per-sequence state.
     virtual void sequenceReset() {}
+    /// The fewest pointers the gesture needs and the most it tracks (rule 6; default 1 and 1).
+    ///@{
     virtual int minPointers() const { return 1; }
     virtual int maxPointers() const { return 1; }
+    ///@}
     /// Rule 5 above.
     virtual bool yieldsToControls() const { return false; }
     /// Began, Changed, Ended, Cancelled: emit the signal here. state() is already s.
@@ -208,6 +216,7 @@ private:
 struct TapGesture {
     Vec2 pos;  ///< the Down position, widget frame
 };
+/// Recognises a TapGesture and emits `tapped`.
 class TapRecognizer final : public GestureRecognizer {
 public:
     TapRecognizer() = default;
@@ -230,6 +239,7 @@ struct LongPressGesture {
     GestureState state;
     Vec2 pos;  ///< the pointer, widget frame
 };
+/// Recognises a LongPressGesture and emits `longPressed` at each state.
 class LongPressRecognizer final : public GestureRecognizer {
 public:
     LongPressRecognizer() = default;
@@ -293,6 +303,7 @@ struct PanGesture {
     Vec2 velocity;     ///< units per second
     int pointers;      ///< tracked at this notification
 };
+/// Recognises a PanGesture and emits `panned` at each state.
 class PanRecognizer final : public GestureRecognizer {
 public:
     PanRecognizer();
@@ -327,16 +338,18 @@ private:
     bool horizontal_ = true, vertical_ = true;
 };
 
+enum class SwipeDirection : std::uint8_t { Left, Right, Up, Down };
 /// A fast flick. Ended at the Up when the speed over the last ScrollArea::kFlingSampleWindow
 /// (the fling formula) is at least kMinSpeed and the travel from the Down at least kMinDistance,
 /// both along the dominant axis of the travel and in the same direction, if that axis is allowed;
 /// else it fails. One pointer.
-enum class SwipeDirection : std::uint8_t { Left, Right, Up, Down };
 struct SwipeGesture {
     SwipeDirection direction;
     Vec2 pos;       ///< the Down, widget frame
     Vec2 velocity;  ///< units per second
 };
+/// Recognises a SwipeGesture and emits `swiped`. kMinDistance is in widget frame units and
+/// kMinSpeed in those units per second.
 class SwipeRecognizer final : public GestureRecognizer {
 public:
     static constexpr float kMinSpeed = 500, kMinDistance = 30;
@@ -372,6 +385,7 @@ struct PinchGesture {
     float scale;     ///< span / span0
     float velocity;  ///< scale per second
 };
+/// Recognises a PinchGesture and emits `pinched` at each state.
 class PinchRecognizer final : public GestureRecognizer {
 public:
     PinchRecognizer();
@@ -408,6 +422,7 @@ struct RotateGesture {
     float radians;   ///< clockwise positive
     float velocity;  ///< radians per second
 };
+/// Recognises a RotateGesture and emits `rotated` at each state.
 class RotateRecognizer final : public GestureRecognizer {
 public:
     static constexpr float kSlopRadians = 0.1f;

@@ -79,14 +79,18 @@ public:
 
     /// Kinds. addKind returns the new kind's id (past 65535 kinds it adds nothing and returns the
     /// default kind's). setKind returns false for an unknown id; it applies to live entries too.
+    ///@{
     TransientKindId addKind(const TransientKind& k);
     bool setKind(TransientKindId id, const TransientKind& k);
+    ///@}
 
     /// Setup. setCapacity allocates once; n is clamped to [1, 4096], and shrinking keeps the
     /// newest entries.
     TransientLayer& setCapacity(std::size_t n);
     /// May be empty: world spawns then fail. Safe to call from the projector.
     TransientLayer& setProjector(WorldProjector p);
+    /// Restarts the random spread's generator from `s` (0: the default seed), so a run of spawns
+    /// repeats.
     TransientLayer& setSeed(std::uint32_t s);
 
     /// Spawning. Empty text is dropped (false). A braced point such as spawnNumber({x, y}, 5) is

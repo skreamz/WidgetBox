@@ -49,6 +49,7 @@ class ItemView;
 /// padding and inset ({0, 0} without content): a view sizes its rows itself.
 class ViewItem : public Widget {
 public:
+    /// Only ItemView can make one, so only ItemView can build items.
     class Passkey {
         Passkey() = default;
         friend class ItemView;
@@ -76,10 +77,12 @@ public:
 
     /// Filled by the view from its model before the delegate's bind. They repaint; they do not
     /// lay out (the row's size is the view's).
+    ///@{
     ViewItem& setText(std::string text);
     const std::string& text() const { return text_; }
     ViewItem& setIcon(std::optional<Icon> icon);
     const std::optional<Icon>& icon() const { return icon_; }
+    ///@}
     /// The delegate's widget (null without a delegate).
     Widget* content() const { return content_; }
 
@@ -348,12 +351,14 @@ public:
     Signal<ItemKey> activated;
 
     /// Drag and drop (see above). setDropEnabled(false) clears a shown indicator.
+    ///@{
     ItemView& setDragEnabled(bool on);
     bool dragEnabled() const { return dragEnabled_; }
     ItemView& setDropEnabled(bool on);
     bool dropEnabled() const { return dropEnabled_; }
     ItemView& setDropOnItems(bool on);
     bool dropOnItems() const { return dropOnItems_; }
+    ///@}
     /// Null restores the default filter.
     ItemView& setDropFilter(std::function<DropAction(const DragEvent&, const DropPosition&)> filter);
     /// Where an accepted drag would drop now (none while no drag over this view is accepted).
@@ -410,6 +415,7 @@ public:
     std::optional<TooltipSpot> tooltipAt(Vec2 point) const override;
 
 protected:
+    /// `itemType` is the typeName of the rows it makes (ViewItem), which theme rules match.
     explicit ItemView(std::string_view itemType);
 
     /// A touch hold opening the context menu: the row under the point is selected as a secondary
@@ -538,6 +544,7 @@ protected:
     /// Which side of a row a point is on (Before, On: the middle, After), for rows stacked
     /// vertically; index count() is past the last row.
     enum class DropSide { Before, On, After };
+    /// A row index and the side of that row a point is on (dropHitAt).
     struct DropHit {
         std::size_t index;
         DropSide side;

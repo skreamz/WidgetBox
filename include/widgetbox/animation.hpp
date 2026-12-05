@@ -227,6 +227,8 @@ private:
 /// vectors keep their capacity, so restarting an animation on a warm pool allocates nothing.
 class Animator {
 public:
+    /// Options for start(). The defaults animate the target alone, without a callback, and let
+    /// reduced motion end the animation.
     struct StartOptions {
         /// Targets 1, 2, ... of the animation's tracks (target 0 is the started widget). Tracks
         /// of a target that is null or in no window of this Context are dropped.

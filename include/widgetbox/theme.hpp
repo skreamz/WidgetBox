@@ -24,8 +24,9 @@ namespace wb {
 /// @addtogroup theming
 /// @{
 
-struct Animation;  ///< animation.hpp
+struct Animation;  // animation.hpp
 
+/// A drop shadow: `offset` and `blur` are in layout units. A transparent colour draws none.
 struct Shadow {
     Vec2 offset{};
     float blur = 0;
@@ -50,6 +51,8 @@ struct FocusRing {
     friend bool operator==(const FocusRing&, const FocusRing&) = default;
 };
 
+/// The values a theme is built from (themes::fromTokens): the palette, corner radii, padding,
+/// border, font and shadows. Rules keep the values they were built with (Theme::setTokens).
 struct ThemeTokens {
     struct {
         Color background, surface, surfaceRaised, primary, onPrimary, text, textMuted, border,
@@ -187,6 +190,8 @@ struct StylePatch {
 /// the same rule. imageFilter, skinFit, overscroll and focusRingSkin snap at t >= 0.5.
 Style lerp(const Style& a, const Style& b, float t);
 
+/// Which widgets a theme rule styles (Theme::rule). An empty type or tag matches any, every state
+/// bit in `states` must be set, and the part must match exactly.
 struct Selector {
     std::string type{};  ///< empty matches any widget type
     std::string tag{};   ///< empty matches any tag
@@ -196,9 +201,13 @@ struct Selector {
     /// count toward specificity.
     std::string part{};
 
+    /// The rule's rank: 100 per required state, 10 for a tag, 1 for a type. Rules apply in
+    /// ascending specificity (Theme::resolve).
     int specificity() const {
         return (type.empty() ? 0 : 1) + (tag.empty() ? 0 : 10) + std::popcount(states) * 100;
     }
+    /// Whether the selector picks a widget of this type and tag in this state, for this style
+    /// part (empty: the widget itself).
     bool matches(std::string_view widgetType, std::string_view widgetTag, std::uint8_t state,
                  std::string_view widgetPart = {}) const {
         return (type.empty() || type == widgetType) && (tag.empty() || tag == widgetTag) &&
@@ -211,21 +220,27 @@ struct Selector {
 /// mutated in place after setTheme, and the change shows on the next update.
 class Theme {
 public:
+    /// A theme with these tokens and no rules (themes::fromTokens also adds the built-in ones).
     explicit Theme(ThemeTokens tokens);
     /// Copies take the content and a fresh generation.
     Theme(const Theme& other);
+    /// assign(other): takes the content and keeps this object's identity.
     Theme& operator=(const Theme& other);
     ~Theme() = default;
 
+    /// The tokens the theme was made with, or the last setTokens.
     const ThemeTokens& tokens() const { return tokens_; }
     /// Process-unique. Renewed by construction, copying, rule(), setTokens(), clearRules(),
     /// setAnimation() and assign().
     std::uint64_t generation() const { return generation_; }
 
+    /// Adds a rule: the widgets `sel` picks get `patch` (see resolve). Renews the generation and
+    /// returns *this, so rules chain.
     Theme& rule(Selector sel, StylePatch patch);
     /// Replaces the tokens. Rules already added (themes::fromTokens' built-in ones included)
     /// keep the values they were built with.
     void setTokens(ThemeTokens tokens);
+    /// Removes every rule; the tokens, animations and prompt icons stay. Renews the generation.
     void clearRules();
     /// Every rule's selector, in insertion order (read-only; for tools and tests).
     std::vector<Selector> selectors() const;
@@ -246,10 +261,12 @@ public:
     /// gamepad button in an input family, or for a key in KeyboardMouse. The same (family, button)
     /// or key replaces. Renews the generation. promptIcon(Key) is the KeyboardMouse table. Null
     /// when there is none (the prompt draws its built-in glyph).
+    ///@{
     Theme& setPromptIcon(InputFamily f, GamepadButton b, NineSlice icon);
     Theme& setPromptIcon(Key k, NineSlice icon);
     const NineSlice* promptIcon(InputFamily f, GamepadButton b) const;
     const NineSlice* promptIcon(Key k) const;
+    ///@}
     /// Replaces the tokens, rules, animations and prompt icons with `other`'s, keeping this object's identity, so every
     /// widget that uses this theme re-resolves (hot reload).
     void assign(const Theme& other);

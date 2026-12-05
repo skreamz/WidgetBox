@@ -100,6 +100,7 @@ struct TextEditStats {
 /// TextEdit::kFindDebounceSeconds; a toggle searches at once.
 class TextFindBar : public Widget {
 public:
+    /// Only TextEdit can make one, so only TextEdit can build its find bar.
     class Passkey {
         Passkey() = default;
         friend class TextEdit;
@@ -554,8 +555,11 @@ public:
     static constexpr std::uint64_t kFindFrameSteps = 1000000;
     static constexpr double kHoverSeconds = 0.5;
 
+    /// Edits a new TextDocument holding `text` (empty without one).
+    ///@{
     TextEdit();
     explicit TextEdit(std::string_view text);
+    ///@}
     ~TextEdit() override;
 
     /// Forward to the document (setText emits the document's reset, not changed).

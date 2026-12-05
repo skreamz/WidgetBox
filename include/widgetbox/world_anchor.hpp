@@ -156,9 +156,11 @@ public:
     /// The setters return false, and anchorOf null, for a widget not added through addAnchored
     /// (or since removed from its slot). setAnchor re-places w from its cached projection;
     /// setAnchorPosition (the hot path, no allocation) takes effect at the next reproject().
+    ///@{
     bool setAnchor(const Widget& w, const WorldAnchor& a);
     bool setAnchorPosition(const Widget& w, Vec3 p);
     const WorldAnchor* anchorOf(const Widget& w) const;
+    ///@}
     /// The anchored widgets still in this layer.
     std::size_t anchorCount() const;
 

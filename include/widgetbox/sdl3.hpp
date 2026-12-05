@@ -87,6 +87,7 @@ struct WindowInfo {
     Size logicalSize;  ///< the window's size in platform logical units
 };
 
+/// A translated event and the window it is for.
 struct Translated {
     WindowId window;
     Event event;
@@ -133,6 +134,8 @@ struct RenderTarget {
     SDL_GPUTexture* sceneTexture = nullptr;
 };
 
+/// How Renderer::createOwning creates its GPU device: `debug` turns on the debug layers, and
+/// `driver` names an SDL GPU driver (null lets SDL choose). The driver name is copied.
 struct RendererOptions {
     bool debug = false;
     const char* driver = nullptr;

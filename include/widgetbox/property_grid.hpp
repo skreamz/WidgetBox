@@ -210,6 +210,7 @@ struct PropertyEditorFactory {
 /// element drag goes to the element logic, every other drag to meta.acceptDrop.
 class PropertyRow : public Widget {
 public:
+    /// Only PropertyGrid can make one, so only PropertyGrid can build rows.
     class Passkey {
         Passkey() = default;
         friend class PropertyGrid;
@@ -347,6 +348,7 @@ private:
 /// toggles it, Left collapses and Right expands it.
 class PropertyCategory : public Widget {
 public:
+    /// Only PropertyGrid can make one, so only PropertyGrid can build categories.
     class Passkey {
         Passkey() = default;
         friend class PropertyGrid;
@@ -355,8 +357,10 @@ public:
 
     const std::string& name() const { return name_; }
     /// The stored expansion (a search filter shows a collapsed category's matches).
+    ///@{
     bool expanded() const;
     void setExpanded(bool on);
+    ///@}
 
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
@@ -550,24 +554,36 @@ public:
     PropertyGrid();
     ~PropertyGrid() override;
 
+    /// The objects and properties the grid shows (see Rows in the class description). Setting
+    /// them commits an open edit first.
+    ///@{
     PropertyGrid& setProperties(PropertySet set);
     const PropertySet& properties() const;
+    ///@}
     /// Re-reads every shown row's values.
     void refresh();
     /// Commits an open edit, re-reads children and rebuilds the rows (reusing what it can).
     void rebuild();
     /// Seconds between automatic refreshes (0, the default: none). Non-finite or negative: 0.
     PropertyGrid& setRefreshInterval(double seconds);
+    /// A read-only grid disables its editors and refuses structural edits (default false).
+    ///@{
     PropertyGrid& setReadOnly(bool on);
     bool readOnly() const { return readOnly_; }
+    ///@}
     /// The stack committed edits are pushed to (null: none). It may be destroyed first.
     PropertyGrid& setUndoStack(UndoStack* stack);
     UndoStack* undoStack() const { return undoStack_; }
     /// Clamped to [0.15, 0.85]; emits nothing.
     PropertyGrid& setNameFraction(float f);
     float nameFraction() const { return nameFraction_; }
+    /// Whether properties are listed under category headers (default true); false lists them
+    /// flat, in declaration order.
+    ///@{
     PropertyGrid& setCategoriesShown(bool on);
     bool categoriesShown() const { return categoriesShown_; }
+    ///@}
+    /// Shows or hides the search field (default shown).
     PropertyGrid& setSearchVisible(bool on);
     /// Sets the filter (and the search field's text).
     PropertyGrid& setFilterText(std::string text);

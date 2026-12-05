@@ -118,17 +118,27 @@ public:
     /// A step <= 0 (or not finite) means none. Re-snaps the value without emitting.
     NumberField& setStep(double s);
     double step() const { return step_; }
+    /// Integer mode, and the decimals the text shows (see Value in the class description).
+    ///@{
     NumberField& setInteger(bool on);
     bool integer() const { return integer_; }
     NumberField& setDecimals(int n);
     int decimals() const { return integer_ ? 0 : decimals_; }
+    ///@}
     /// Value change per layout unit of a scrub (0, the default: the rule in the class comment).
     NumberField& setDragSpeed(double s);
     double dragSpeed() const { return dragSpeed_; }
+    /// A short text drawn inside the field on the left (see Text in the class description).
+    ///@{
     NumberField& setPrefix(std::string p);
     const std::string& prefix() const { return prefix_; }
+    ///@}
+    /// Whether the field stands for several different values, shown as an em dash (see Text in
+    /// the class description).
+    ///@{
     NumberField& setMixed(bool on);
     bool mixed() const { return mixed_; }
+    ///@}
     /// Whether an edit session is open (editBegun emitted, editEnded not yet).
     bool editing() const { return scrubbing_ || keySession_ || endOwed_; }
 
@@ -147,11 +157,13 @@ public:
     /// Shown while the text is empty and the field is not mixed (mixed shows the dash).
     NumberField& setPlaceholder(std::string text);
     /// TextField's selection helpers, returning this type for fluent chains.
+    ///@{
     NumberField& setSelection(std::size_t anchor, std::size_t caret) {
         TextField::setSelection(anchor, caret);
         return *this;
     }
     NumberField& selectAll() { TextField::selectAll(); return *this; }
+    ///@}
     /// Widget::setTooltip, returning this type for fluent chains.
     NumberField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Connects fn to TextField::changed.
@@ -290,12 +302,18 @@ public:
     explicit DragLabel(std::string text, NumberField* target = nullptr);
     ~DragLabel() override;
 
+    /// The field this label scrubs (null: none). Setting it during a scrub ends that scrub,
+    /// committed.
+    ///@{
     DragLabel& setTarget(NumberField* target);
     NumberField* target() const { return target_; }
+    ///@}
     /// Label's setters, returning this type for fluent chains.
+    ///@{
     DragLabel& setText(std::string t) { Label::setText(std::move(t)); return *this; }
     DragLabel& setWrap(bool on) { Label::setWrap(on); return *this; }
     DragLabel& setElide(bool on) { Label::setElide(on); return *this; }
+    ///@}
     /// Widget::setTooltip, returning this type for fluent chains.
     DragLabel& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
 

@@ -29,19 +29,33 @@ private:
     bool vertical_;
 };
 
+/// Lays out its visible children left to right at their measured widths. Spare width goes to the
+/// children with a stretch (LayoutParams::stretch), by weight; a shortfall shrinks every child
+/// toward its minSize. crossAlign places each child vertically.
 class Row : public BoxLayout {
 public:
     Row() : BoxLayout(false) { setHitTestVisible(false); }
+    /// The gap between neighbouring children, and the space kept inside the edges, in layout
+    /// units.
+    ///@{
     Row& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Row& setPadding(Insets p) { padding_ = p; invalidateLayout(); return *this; }
+    ///@}
     std::string_view typeName() const override { return "Row"; }
 };
 
+/// Lays out its visible children top to bottom at their measured heights. Spare height goes to
+/// the children with a stretch (LayoutParams::stretch), by weight; a shortfall shrinks every
+/// child toward its minSize. crossAlign places each child horizontally.
 class Column : public BoxLayout {
 public:
     Column() : BoxLayout(true) { setHitTestVisible(false); }
+    /// The gap between neighbouring children, and the space kept inside the edges, in layout
+    /// units.
+    ///@{
     Column& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Column& setPadding(Insets p) { padding_ = p; invalidateLayout(); return *this; }
+    ///@}
     std::string_view typeName() const override { return "Column"; }
 };
 
@@ -52,8 +66,12 @@ public:
 class Grid : public Widget {
 public:
     Grid() { setHitTestVisible(false); }
+    /// The stretch weight of each column and row (see the class description).
+    ///@{
     Grid& setColumns(std::vector<float> stretch) { columns_ = std::move(stretch); invalidateLayout(); return *this; }
     Grid& setRows(std::vector<float> stretch) { rows_ = std::move(stretch); invalidateLayout(); return *this; }
+    ///@}
+    /// The gaps between columns (x) and between rows (y), in layout units.
     Grid& setSpacing(Vec2 s) { spacing_ = s; invalidateLayout(); return *this; }
     Size measure(Size available) override;
     void arrange(Rect r) override;

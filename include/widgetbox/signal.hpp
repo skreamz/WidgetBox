@@ -57,6 +57,8 @@ private:
     Connection conn_;
 };
 
+/// A list of callbacks (slots) that emit() calls in connection order with its arguments. Not
+/// thread-safe; copying is disabled, moving keeps the connections.
 template <class... Args>
 class Signal {
 public:

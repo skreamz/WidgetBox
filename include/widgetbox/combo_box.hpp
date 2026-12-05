@@ -79,6 +79,7 @@ public:
     static constexpr std::size_t kMaxVisibleRows = 10;
     static constexpr float kArrowWidth = 24;
 
+    /// The list's items and the starting text, which is the first commit baseline.
     explicit ComboBox(std::vector<std::string> items = {}, std::string text = {});
     ~ComboBox() override;
 
@@ -115,11 +116,13 @@ public:
     /// baseline as it was, so the next commit reports the text as an edit).
     ComboBox& setText(std::string text);
     /// TextField's selection helpers, returning this type for fluent chains.
+    ///@{
     ComboBox& setSelection(std::size_t anchor, std::size_t caret) {
         TextField::setSelection(anchor, caret);
         return *this;
     }
     ComboBox& selectAll() { TextField::selectAll(); return *this; }
+    ///@}
     /// TextField::setPlaceholder, returning this type.
     ComboBox& setPlaceholder(std::string text) { TextField::setPlaceholder(std::move(text)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.

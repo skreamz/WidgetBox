@@ -120,6 +120,7 @@ public:
 
     /// Counts to v (from the displayed value). Outside a window it jumps there.
     Counter& setValue(std::int64_t v);
+    /// Shows v at once, stopping a count in progress.
     Counter& setValueImmediate(std::int64_t v);
     std::int64_t value() const { return value_; }
     std::int64_t displayedValue() const { return displayed_; }
@@ -132,8 +133,11 @@ public:
     Counter& setEasing(Easing e);
     /// ',' between every three digits. Default off.
     Counter& setGrouping(bool on);
+    /// Text drawn before and after the digits (default empty). Relayouts.
+    ///@{
     Counter& setPrefix(std::string s);
     Counter& setSuffix(std::string s);
+    ///@}
     /// The fewest digits measure() reserves, clamped to [1, 19]. Default 1.
     Counter& setReserveDigits(int n);
     /// Widget::setTooltip, returning this type for fluent chains.

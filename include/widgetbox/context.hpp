@@ -62,6 +62,7 @@ class GestureArena;
 struct FollowedThemeHook;
 }
 
+/// A timer's handle (Context::addTimer). Invalid names no timer.
 enum class TimerId : std::uint64_t { Invalid = 0 };
 
 /// The system's dark or light appearance (Context::setSystemAppearance). Unknown: not reported.
@@ -81,6 +82,7 @@ struct MemoryTrimReport {
     std::size_t glyphBytes = 0;        ///< their CPU bytes
     std::size_t imagePixelBytes = 0;   ///< CPU copies of reloadable textures dropped
     std::size_t rendererBytes = 0;     ///< RendererBackend::trimMemory()
+    /// Every byte count summed (glyphPages is a count of pages, not bytes).
     std::size_t total() const { return textLayoutBytes + glyphBytes + imagePixelBytes + rendererBytes; }
 };
 
@@ -113,7 +115,9 @@ public:
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
 
+    /// The id the Context and the platform backend know this window by.
     WindowId id() const { return id_; }
+    /// The window's content: the widget tree arranged in rootRect().
     Widget& root() { return *rootPtr_; }
     /// The overlay layer (typeName "Overlay", not hit-test visible) floats above the root. It is
     /// arranged in rootRect() after the root, painted after the root with the window rect as
@@ -124,19 +128,23 @@ public:
     /// teardown the popups go first, then the root (whose destroyed handlers may still use the
     /// overlay), then the overlay with anything those handlers added.
     Widget& overlay() { return *overlayPtr_; }
-    Size size() const { return size_; }  // platform logical units
+    Size size() const { return size_; }  ///< Platform logical units.
     /// The window's space in layout units: size() / userScale.
     Size layoutSize() const;
     /// The area the window must keep content out of (notches, status and navigation bars), in
     /// platform logical units. NaN and negative components become 0. A no-op when unchanged;
     /// otherwise it invalidates layout (with respectSafeArea() false, every widget's, as
     /// safeRect() changed under a root that did not move) and requests a redraw.
+    ///@{
     void setSafeInsets(Insets platformLogical);
     Insets safeInsets() const { return safeInsets_; }
+    ///@}
     /// Whether the root is laid out inside the safe insets (default true). A change invalidates
     /// layout and requests a redraw.
+    ///@{
     void setRespectSafeArea(bool b);
     bool respectSafeArea() const { return respectSafeArea_; }
+    ///@}
     /// The rect the root is arranged in when the keyboard lifts nothing (rootRect()), in layout
     /// units: safeRect() when respectSafeArea(), otherwise {0, 0, layoutSize()}.
     Rect contentRect() const;
@@ -169,22 +177,27 @@ public:
     ///   each ScrollArea avoidance scrolled gets its earlier offset back, unless it was scrolled
     ///   since (its offset is no longer the one avoidance set) or removed.
     /// - Moves are instant (no animation).
+    ///@{
     void setKeyboardRect(std::optional<Rect> platformLogical);
     std::optional<Rect> keyboardRect() const { return keyboardRect_; }  // platform logical units
+    ///@}
     /// keyboardRect() divided by userScale (layout units).
     std::optional<Rect> keyboardLayoutRect() const;
     /// Emitted when keyboardRect() changes.
     Signal<> keyboardChanged;
     /// Default true. Off, the lift stays 0 and nothing scrolls (what avoidance scrolled goes
     /// back as when the keyboard hides); keyboardRect() is still reported.
+    ///@{
     void setKeyboardAvoidance(bool on);
     bool keyboardAvoidance() const { return keyboardAvoidance_; }
+    ///@}
     /// The content's current upward shift, in layout units (0 without a keyboard).
     float keyboardLift() const { return keyboardLift_; }
     /// Layout units kept between the focused input area and the keyboard's top.
     static constexpr float kKeyboardMargin = 8;
     /// A no-op when the cleaned size is unchanged.
     void resize(Size logical);
+    /// Physical pixels per platform logical unit.
     float dpiScale() const { return dpi_; }
     /// Ignores invalid values (see the scale range above) and is a no-op when unchanged.
     void setDpiScale(float s);
@@ -207,6 +220,7 @@ public:
     /// (a shader, a deform, a moving shine, a blinking caret) changes it on every frame it is
     /// drawn.
     std::uint64_t contentHash() const;
+    /// The Context that owns this window.
     Context& context() { return *ctx_; }
     /// True for a detached window that has no OS window of its own (no platform, or one without
     /// multi-window support): the layer above should float it inside the host window.
@@ -236,15 +250,19 @@ public:
     /// pointer Down clears it; programmatic Widget::focus() leaves it unchanged.
     bool focusVisible() const { return focusVisible_; }
     /// When true, paintWindow fills the window with the theme background (default false).
+    ///@{
     void setClearBackground(bool b) { clearBackground_ = b; }
     bool clearBackground() const { return clearBackground_; }
+    ///@}
     /// The title starts as WindowDesc::title. While a platform is attached, setTitle and
     /// setScreenRect forward to PlatformBackend::setWindowTitle / setWindowRect for every window
     /// (the platform ignores ids it does not know). setScreenRect then calls resize({r.w, r.h}),
     /// so size() follows the rect; if setWindowRect throws, the size is left unchanged.
+    ///@{
     void setTitle(std::string title);
     const std::string& title() const { return title_; }
     void setScreenRect(Rect screenLogical);
+    ///@}
 
     /// Tooltips. When a mouse or pen hover moves to a widget whose tooltip() (or the nearest
     /// ancestor's) is not empty, a Context timer starts; if the hover has not changed when it
@@ -257,12 +275,16 @@ public:
     /// tooltip is never hit-test visible and never dismisses anything. Any hover change, pointer
     /// Down (of any pointer), scroll or key-down hides it and cancels a pending timer, and so does
     /// destroying the window. Touch never shows tooltips.
+    ///@{
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
+    ///@}
     /// Click counting for pointers the platform does not count: the slop (layout units) between
     /// two Downs, for mouse and pen and for touch.
+    ///@{
     static constexpr float kDoubleClickSlop = 4;
     static constexpr float kDoubleClickTouchSlop = 16;
+    ///@}
 
     /// The modal stack (Dialog uses it). While a modal is set, input is limited to the modal
     /// region: the topmost modal's subtree plus the overlay children stacked after the overlay
@@ -286,9 +308,11 @@ public:
     /// unless w is in this window. popModal(w) takes w off the stack (a no-op when it is not on
     /// it) and moves no focus. Hiding or removing a modal, or moving it to another window, also
     /// takes it off the stack (no user code runs for that). modal() is the topmost, or null.
+    ///@{
     void pushModal(Widget& w);
     void popModal(Widget& w);
     Widget* modal() const { return modals_.empty() ? nullptr : modals_.back(); }
+    ///@}
 
     /// Keys: on an Escape key-down (not a repeat), before focus routing, each widget holding a
     /// pointer of this window is asked Widget::cancelPointerGesture() (a table header's column
@@ -756,6 +780,10 @@ private:
     void setFocusVisible(bool v);
 };
 
+/// The toolkit's root object: owns the windows and what they share (theme, fonts, textures,
+/// commands). update() routes the queued input and runs posted jobs, timers, animations and
+/// layout; render() paints the windows and hands the frame to the renderer. It is used from one
+/// thread; post() is the way in from others.
 class Context {
 public:
     Context();
@@ -769,12 +797,17 @@ public:
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
 
+    /// Creates a window owned by the Context and requests a redraw. A `desc.detached` window gets
+    /// an OS window from the platform when it supports several, and floats otherwise
+    /// (Window::isFallbackFloating). If the platform's createWindow throws, no window is created
+    /// and the exception propagates.
     Window& createWindow(WindowDesc desc);
     /// Deferred while dispatching. If the platform's destroyWindow throws, the window is still
     /// removed and torn down (its destroyed handlers run), then the exception propagates. A
     /// DockSpace's OS float window destroyed this way keeps its panels: the DockSpace parks them
     /// as closed first (dock.hpp, FloatClose); its close button goes through Window::requestClose.
     void destroyWindow(Window& w);
+    /// Every window, in creation order.
     std::span<Window* const> windows() const { return windowPtrs_; }
 
     /// Thread-safe. Jobs run on the next update(), never during the drain that queued them.
@@ -827,21 +860,27 @@ public:
     /// The gap two Downs must stay under to count as a double click (default 0.5 s). 0 turns the
     /// window's counting off (every Down without a platform count counts 1). A NaN or negative
     /// value is ignored.
+    ///@{
     double doubleClickInterval() const { return doubleClickInterval_; }
     void setDoubleClickInterval(double seconds) {
         if (seconds >= 0) doubleClickInterval_ = seconds;  // false for NaN
     }
+    ///@}
     /// Gesture tuning (gesture_settings.hpp). setPlatform
     /// copies PlatformBackend::gestureDefaults() in while setGestureSettings has never been called:
     /// code always wins. Sanitised: a non-finite or non-positive longPressSeconds, and a non-finite
     /// or negative doubleTapSeconds, touchSlop or doubleTapSlop, take the default value.
+    ///@{
     const GestureSettings& gestureSettings() const { return gestureSettings_; }
     void setGestureSettings(GestureSettings s);
+    ///@}
     /// Haptic feedback. Not owned; null clears. haptic does nothing without a backend or with
     /// GestureSettings::haptics off, and swallows a throw from the backend.
+    ///@{
     void setHaptics(HapticsBackend* h) { haptics_ = h; }
     HapticsBackend* haptics() const { return haptics_; }
     void haptic(HapticFeedback f);
+    ///@}
 
     /// Accessibility (accessibility.hpp). Host thread only.
     /// - The bridge is not owned; null clears. Detach it before the native Platform goes.
@@ -872,6 +911,7 @@ public:
     /// - announce queues an Announcement for the next flush; with no tree it is dropped.
     /// - dumpAccessibilityTree describes the window into a temporary tree when none is active
     ///   (debugging); empty for an unknown window or one without a shown root.
+    ///@{
     void setAccessibilityBridge(AccessibilityBridge* b);
     AccessibilityBridge* accessibilityBridge() const { return accessBridge_; }
     void setScreenReaderActive(bool on);
@@ -880,6 +920,7 @@ public:
     bool requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args = {});
     void announce(std::string text, AccessLive live = AccessLive::Polite);
     std::string dumpAccessibilityTree(WindowId w) const;
+    ///@}
     /// Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
     /// dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     /// Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
@@ -937,9 +978,11 @@ public:
     /// WorldScreen, leaveFocus() before opening the modal). A slot of inputRedirectChanged that
     /// throws does not undo the change: the error is stored and rethrown before redirectInput
     /// returns, or, inside a dispatch, by the next update() (like a deferred-flush error).
+    ///@{
     void redirectInput(Window* w);
     Window* inputRedirect() const { return inputRedirect_; }
     Signal<Window*> inputRedirectChanged;
+    ///@}
 
     using GamepadInfo = wb::GamepadInfo;
     /// The connected pads in connection order (kVirtualGamepadId is never listed). The span is
@@ -947,8 +990,10 @@ public:
     std::span<const GamepadInfo> gamepads() const { return gamepads_; }
     /// Emitted while routing: gamepadConnected for a new id only, gamepadDisconnected after the
     /// pad is forgotten.
+    ///@{
     Signal<const GamepadInfo&> gamepadConnected;
     Signal<int> gamepadDisconnected;
+    ///@}
     /// The left stick navigates like the D-pad (a direction presses at 0.5 and releases below
     /// 0.35; the dominant axis wins) and the triggers become LeftTrigger and RightTrigger buttons
     /// (same levels), for axis events no widget consumed. A held D-pad direction, real or from the
@@ -971,9 +1016,11 @@ public:
     /// then emits inputFamilyChanged and requests a redraw (of every window); the same family
     /// again is silent. wb::App starts mobile apps in Touch; embedded hosts set the family
     /// themselves.
+    ///@{
     InputFamily inputFamily() const { return inputFamily_; }
     void setInputFamily(InputFamily f);
     Signal<InputFamily> inputFamilyChanged;
+    ///@}
 
     /// Default themes::dark(). A null theme restores the default. Re-resolves every widget
     /// without animating and invalidates layout and paint. Stops following the system appearance
@@ -988,13 +1035,16 @@ public:
     /// A non-finite or <= 0 time is setTheme(t). The window background clear
     /// (setClearBackground) and widgets resolved for the first time use the new theme at once.
     void setTheme(std::shared_ptr<const Theme> t, float transitionSeconds);
+    /// The theme every widget resolves against unless a subtree has its own (Widget::setTheme).
     const Theme& theme() const { return *theme_; }
 
     /// Defaults to MonoTestFont. A null provider restores the default. Invalidates every window's
     /// layout and requests a redraw. The provider may call back into this Context (textures) from
     /// its destructor.
+    ///@{
     void setFontProvider(std::unique_ptr<FontProvider> f);
     FontProvider& fonts() { return *fonts_; }
+    ///@}
     /// The shaped-text cache built-in widgets measure and shape through (with fonts()). It clears
     /// itself when the provider or its atlasGeneration() or fontsGeneration() changes, and
     /// setFontProvider clears it. A custom widget may use it the same way.
@@ -1008,6 +1058,8 @@ public:
     /// Rethrows a stored deferred-flush error (see "Deferred-flush errors" below).
     const DrawList& paintWindow(Window& w);
 
+    /// Whether a redraw was requested (requestRedraw(), or a change that shows) since render()
+    /// last cleared it. A host that sleeps between frames renders only when it is true.
     bool needsRedraw() const { return needsRedraw_; }
     /// Sets the host's scale. userScale() is this value times scalePreset().scale (clamped to the
     /// valid range), so the preset's scale survives later calls.
@@ -1018,20 +1070,26 @@ public:
     /// (see sanitizedPreset() in scale_preset.hpp). A preset equal to the current one is a no-op;
     /// otherwise every window's layoutEpoch() changes, styles re-resolve without animating
     /// (fontScale), layout runs once in the next update, and scalePresetChanged fires once.
+    ///@{
     void setScalePreset(ScalePreset p);
     const ScalePreset& scalePreset() const { return preset_; }
     Signal<> scalePresetChanged;
+    ///@}
     /// The system text size factor (Android font scale, Dynamic Type), set by whoever knows it.
     /// NaN or <= 0 becomes 1. A change re-resolves styles without animating, relayouts once (the
     /// next update) when textScale() changed, and fires systemSettingsChanged once; an equal
     /// value is a no-op.
+    ///@{
     void setSystemTextScale(float factor);
     float systemTextScale() const { return systemTextScale_; }
+    ///@}
     /// The app's choice (default: off, or the platform's textScaleDefaults()). maxScale is
     /// sanitised: +inf becomes 8, NaN or < 1 becomes 1. Setting it marks it as the app's, so a
     /// later platform keeps it.
+    ///@{
     void setTextScaleSettings(TextScaleSettings s);
     const TextScaleSettings& textScaleSettings() const { return textScaleSettings_; }
+    ///@}
     /// followSystem ? clamp(systemTextScale(), 0.5, maxScale) : 1.
     float textScale() const;
     /// clamp(scalePreset().fontScale * textScale(), 0.5, 4): the one factor every font size is
@@ -1050,17 +1108,21 @@ public:
     /// Turning it on finishes or freezes the running non-essential animations in the next update;
     /// turning it off affects only animations started afterwards. A change of the system value
     /// fires systemSettingsChanged once; any change of reducedMotion() requests a redraw.
+    ///@{
     void setSystemReducedMotion(bool on);
     bool systemReducedMotion() const { return systemReducedMotion_; }
     void setReducedMotionOverride(std::optional<bool> v);
     std::optional<bool> reducedMotionOverride() const { return reducedMotionOverride_; }
+    ///@}
     /// reducedMotionOverride().value_or(systemReducedMotion()).
     bool reducedMotion() const { return reducedMotionOverride_.value_or(systemReducedMotion_); }
     /// The system's dark or light appearance, set by whoever knows it (wb::sdl3::App; default
     /// Unknown). A change fires systemSettingsChanged once (an equal value is a no-op) and, while
     /// following, switches the theme.
+    ///@{
     void setSystemAppearance(Appearance a);
     Appearance systemAppearance() const { return systemAppearance_; }
+    ///@}
     /// Follows the system appearance with `t` (null themes: themes::dark() and themes::light()).
     /// Applies the matching theme at once, without a transition; on every later change of
     /// systemAppearance() calls setTheme(theme, t.transitionSeconds). With Unknown, the current
@@ -1069,6 +1131,7 @@ public:
     void followSystemAppearance(AppearanceThemes t = {});
     /// Stops following; the current theme stays.
     void stopFollowingSystemAppearance();
+    /// Whether the theme follows the system appearance (followSystemAppearance).
     bool followsSystemAppearance() const { return appearanceThemes_.has_value(); }
     /// Whether following uses `t` as its dark or light theme (a null one counts as the built-in).
     bool followsTheme(const Theme* t) const;
@@ -1083,8 +1146,10 @@ public:
 
     /// Whether Shortcut's Primary modifier is Cmd (Modifiers::super) rather than Ctrl. Defaults to
     /// the build platform (true when __APPLE__); a test or a host that knows better may set it.
+    ///@{
     bool appleModifiers() const { return appleModifiers_; }
     void setAppleModifiers(bool apple) { appleModifiers_ = apple; }
+    ///@}
 
     /// Both are non-owning and may be null (headless). A renderer attached late is given every
     /// registered texture; destroying a detached window calls platform->destroyWindow, except
@@ -1108,8 +1173,10 @@ public:
     /// Throws std::logic_error when called from a handler that runs while a window is being
     /// destroyed (its blurred, popup-closed or drag hooks): that window's OS window belongs to the
     /// platform it was created on.
+    ///@{
     void setRenderer(RendererBackend* r);
     void setPlatform(PlatformBackend* p);
+    ///@}
     /// The attached platform, or null (headless). Widgets reach the clipboard through it.
     PlatformBackend* platform() const { return platform_; }
 
@@ -1118,9 +1185,11 @@ public:
     /// createTexture returns TextureId::Invalid (registering nothing) for a non-positive size or a
     /// pixel span that is not width*height*bytesPerPixel. updateTexture ignores an out-of-bounds
     /// region or a wrong-size span; destroyTexture ignores unknown ids and id 1.
+    ///@{
     TextureId createTexture(TextureDesc desc, std::span<const std::byte> pixels);
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels);
     void destroyTexture(TextureId id);
+    ///@}
     /// Registers a texture the renderer gets from elsewhere (a host-owned GPU texture bound with
     /// the backend's own call, such as wb::sdl3::Renderer::registerExternal). The registry keeps
     /// only `desc`, no pixels, and makes no renderer call for it, also while suspended:
@@ -1152,17 +1221,21 @@ public:
     ///   RendererBackend::trimMemory; it returns what each freed. It never renders and never
     ///   reloads. It discards a prepared frame and, unless suspended, requests a redraw. The next
     ///   frame draws the same as the last one. A second trim with nothing in between frees 0.
+    ///@{
     void setTextureReloader(TextureId id, TextureReloader reload);
     MemoryTrimReport trimMemory();
     Signal<TextureId> textureReloadFailed;
+    ///@}
 
     /// Custom shader names: a theme file's `shader:` property names a shader, resolved
     /// through shaderByName. registerShaderName binds `name` to `id`, replacing an earlier binding;
     /// ShaderId::Invalid removes it, and an empty name is ignored. The id is one the renderers'
     /// registerShader returned (the Context never checks it: an id no renderer knows composites
     /// plainly). shaderByName returns ShaderId::Invalid for a name never bound.
+    ///@{
     void registerShaderName(std::string name, ShaderId id);
     ShaderId shaderByName(std::string_view name) const;
+    ///@}
 
     /// Texture names (UI thread only). A skin may name its image
     /// (NineSlice::name) instead of holding a TextureId; the host's resolver maps the name to a
@@ -1195,16 +1268,20 @@ public:
     /// - A throw propagates (from update() or resolveTextureName). The name it was resolving is
     ///   left unbound until a refresh; in update(), the other pending names resolve in the next
     ///   update.
+    ///@{
     void setTextureResolver(TextureResolver r);
     TextureName textureName(std::string_view name);
     std::pair<TextureName, bool> resolveTextureName(std::string_view name);
     void refreshTextureNames();
     void refreshTextureName(std::string_view name);
+    ///@}
     /// Null unless the name is resolved (O(1)). The pointer stays valid until the name's next
     /// resolution.
     const TextureRef* lookupTexture(TextureName name) const;
     /// The interned text, or empty for Invalid or an unknown id.
     std::string_view textureNameText(TextureName name) const;
+    /// Emitted with the name for each failed resolution inside update() (see
+    /// setTextureResolver).
     Signal<std::string_view> textureNameUnresolved;
 
     /// Paints every window (in windows() order, empty ones included) and calls
@@ -1229,6 +1306,7 @@ public:
     /// destroying a window, Window::resize and Window::setDpiScale, setUserScale (each when the
     /// value changes), setTheme, setFontProvider, suspend() and deviceLost().
     void prepareFrame();
+    /// Whether a prepared frame is waiting for render().
     bool framePrepared() const { return framePrepared_; }
 
     /// suspend(): no renderer calls; texture changes update the registry only. Every window's
@@ -1242,17 +1320,22 @@ public:
     /// no calls. External textures (createExternalTexture) destroyed meanwhile always get their
     /// destroyTexture, also before a full re-upload; they are never re-created. Without a
     /// renderer, resume() keeps those destroys for the next setRenderer.
+    ///@{
     void suspend();
     void deviceLost();
     void resume();
+    ///@}
     /// Between suspend() and resume().
     bool suspended() const { return suspended_; }
 
+    /// Whether a dispatch scope (DispatchGuard) is open, so removals requested now are deferred.
     bool dispatching() const { return dispatchDepth_ > 0; }
 
     /// The animation runtime (animation.hpp), advanced by update().
+    ///@{
     Animator& animator() { return animator_; }
     const Animator& animator() const { return animator_; }
+    ///@}
 
     /// Drag and drop (drag_drop.hpp has the session's rules). Whether a drag runs: from its start
     /// until it has ended (false again inside `finished`).

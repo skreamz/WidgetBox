@@ -186,6 +186,8 @@ struct SafeAreaBleed {
     friend bool operator==(const SafeAreaBleed&, const SafeAreaBleed&) = default;
 };
 
+/// The base of every widget: a node of a window's tree that owns its children, is laid out,
+/// painted and styled by the theme, and receives input.
 class Widget {
 public:
     Widget() = default;
@@ -193,6 +195,7 @@ public:
     Widget& operator=(const Widget&) = delete;
     virtual ~Widget();
 
+    /// "Not a child" from indexOf; as an insert() index it means "last".
     static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
     /// Creates a child of type T owned by this widget, last among the children.
@@ -280,6 +283,7 @@ public:
     /// recogniser that is not this widget's; it stops it silently at once and destroys it when the
     /// outermost dispatch ends (at once outside one). A widget without recognisers stores one null
     /// pointer for them.
+    ///@{
     template <class R, class... A>
     R& addGesture(A&&... args) {
         static_assert(std::is_base_of_v<GestureRecognizer, R>, "R must derive from wb::GestureRecognizer");
@@ -290,13 +294,18 @@ public:
     }
     GestureRecognizer& addGesture(std::unique_ptr<GestureRecognizer> r);
     void removeGesture(GestureRecognizer& r);
+    ///@}
     /// Empty without any.
     std::span<const std::unique_ptr<GestureRecognizer>> gestures() const;
 
+    /// The widget's place in the tree. parent() is null for a window's root and a detached
+    /// widget; window() and context() are null outside a window.
+    ///@{
     Widget* parent() const { return parent_; }
     std::span<const std::unique_ptr<Widget>> children() const { return children_; }
     Window* window() const { return window_; }
     Context* context() const;
+    ///@}
 
     /// Layout units, window-relative, as laid out. This is the widget's own frame: render
     /// transforms (setRenderTransform) of the widget or its ancestors move where it is drawn, not
@@ -336,29 +345,43 @@ public:
     /// without playing them: the virtualized views (ListView, TreeView, TableView, GridView) re-show
     /// recycled rows and cells that way, so scrolling never replays on-appear; a TabView page
     /// switch uses setVisible(true) and plays the page's appear.
+    ///@{
     void setVisible(bool v);
     void setVisible(bool v, Transition mode);
     bool visible() const { return visible_; }
+    ///@}
     /// Whether an exit animation (remove() or setVisible(false)) is playing.
     bool exiting() const;
     /// enabled() is effective: false if any ancestor is disabled.
+    ///@{
     void setEnabled(bool e);
     bool enabled() const;
+    ///@}
 
     /// Hit-testing skips a widget that is not hit-test visible, but still tests its children.
     /// Row, Column, Grid and Canvas start not hit-test visible; other widgets start visible.
     /// A change re-hit-tests the hover after the next layout; the same value is a no-op.
+    ///@{
     void setHitTestVisible(bool v);
     bool hitTestVisible() const { return hitTestVisible_; }
+    ///@}
 
     /// A different tag re-resolves the style without animating.
+    ///@{
     void setTag(std::string t);
     const std::string& tag() const { return tag_; }
+    ///@}
 
+    /// The type name theme rules match (Selector::type), such as "Button"; "Widget" by default.
     virtual std::string_view typeName() const { return "Widget"; }
+    /// The kind of widget, which gives its default accessible role (defaultAccessRole).
     virtual Role role() const { return Role::Generic; }
+    /// The widget's name for screen readers, unless setAccessibleName overrides it. Some widgets
+    /// set it themselves (a Dialog from its title); setLabel repaints.
+    ///@{
     std::string_view label() const { return label_; }
     void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
+    ///@}
 
     /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
     /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
@@ -367,8 +390,10 @@ public:
     /// a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
     /// `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
     /// with a one-line forwarding overload.
+    ///@{
     Widget& setTooltip(std::string text);
     const std::string& tooltip() const { return tooltip_; }
+    ///@}
     /// A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
     /// On every mouse or pen hover change, and on every Move over the same hovered widget, the
     /// window asks the hovered widget and then its ancestors, innermost first, with the pointer's
@@ -399,21 +424,27 @@ public:
     /// open Menu chain of the window (a menu bar's menu, another context menu) closes before the
     /// menu opens, unless the target is inside it. A menu in another window, or one the widget
     /// is inside, is skipped. Destroying the menu clears it. Returns Widget&.
+    ///@{
     Widget& setContextMenu(Menu* m);
     Menu* contextMenu() const { return contextMenu_; }
+    ///@}
 
     /// Accessibility (accessibility.hpp). What a screen reader is told about this widget comes
     /// from describeAccessibility (below); these app-set overrides are applied after it. An empty
     /// name or description, or a nullopt role, clears that override (the description's own value
     /// returns). Storage for them is allocated on the first non-empty set. Each change calls
     /// notifyAccessibilityChanged; the same value is a no-op. Runs no user code.
+    ///@{
     void setAccessibleName(std::string name);
     void setAccessibleDescription(std::string description);
     void setAccessibleRole(std::optional<AccessRole> r);
+    ///@}
     /// Hides this widget and its whole subtree from screen readers (decoration, a duplicate of
     /// something already described). Default false.
+    ///@{
     void setAccessibilityHidden(bool h);
     bool accessibilityHidden() const { return accessHidden_; }
+    ///@}
     /// Forces this widget's window to be described again at the next accessibility flush even
     /// when nothing repaints (a description that depends on state paint does not show). Cheap:
     /// it sets a flag, and does nothing outside a window. Runs no user code.
@@ -430,9 +461,11 @@ public:
     /// drop) their callbacks, so a plain widget accepts drops without subclassing. A null prepare
     /// and a handler with all three callbacks empty clear them. Both are kept in one block
     /// allocated on first use. Returns Widget&.
+    ///@{
     Widget& setDragSource(std::function<bool(DragData&, DragOptions&)> prepare);
     Widget& setDropHandler(DropHandler handler);
     bool isDragSource() const;
+    ///@}
 
     /// Render transform and opacity: how the widget and its subtree are drawn, applied at paint
     /// time around the layout (never relayouting). The transform maps the widget's own frame
@@ -450,14 +483,18 @@ public:
     /// away), so slide the parent, not only the child, in from outside the view. A widget that
     /// moves its own bounds by pointer deltas (a dragged frame) should not carry a scale or
     /// rotation of its own while dragged: its frame moves with it, so the deltas drift.
+    ///@{
     void setRenderTransform(const RenderTransform& t);
     RenderTransform renderTransform() const;
+    ///@}
     /// A multiplier on every vertex alpha of the widget and its subtree, clamped to [0, 1] (NaN
     /// is ignored). Nested opacities multiply; overlapping children of a translucent parent show
     /// through each other (no group compositing). An effective opacity of 0 skips painting but
     /// not hit-testing (use setVisible(false) or setHitTestVisible(false)). A change repaints.
+    ///@{
     void setOpacity(float alpha);
     float opacity() const;
+    ///@}
     /// The product of this widget's and every ancestor's opacity().
     float effectiveOpacity() const;
     /// Visual effects (effects.hpp). A set value is a code override of the style's effects
@@ -474,8 +511,10 @@ public:
     /// Lets the widget's background reach under the window's safe-area insets (a header under the
     /// notch) while its content, children, hit testing and bounds() stay where layout put them.
     /// Default: no side bleeds. See backgroundRect().
+    ///@{
     Widget& setSafeAreaBleed(SafeAreaBleed b);
     SafeAreaBleed safeAreaBleed() const { return safeAreaBleed_; }
+    ///@}
     /// The rect paint() draws the shadow, the fill or skin and the border on: bounds(), with each
     /// bleeding side whose edge lies on the matching edge of the window's rootRect() (the
     /// contentRect() moved up by the keyboard lift; within 0.5 layout units, in window
@@ -525,6 +564,8 @@ public:
     Affine2 windowTransform() const;
     /// A window point (layout units) in this widget's frame; nullopt through a singular chain.
     std::optional<Vec2> mapFromWindow(Vec2 windowPoint) const;
+    /// A point in this widget's frame mapped to the window (layout units), through
+    /// windowTransform().
     Vec2 mapToWindow(Vec2 p) const;
     /// The axis-aligned box of r (this widget's frame) mapped to the window.
     Rect mapRectToWindow(Rect r) const;
@@ -548,6 +589,7 @@ public:
     /// this widget's `focused`; both widgets' Focused state is already updated. It does not
     /// scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
+    /// Whether this widget holds its window's focus (a focused descendant does not count).
     bool hasFocus() const { return (state_ & Focused) != 0; }
     /// Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
     /// window, not awaiting removal and in the modal region); otherwise, for a remembering focus
@@ -590,6 +632,7 @@ public:
     /// Marks this widget and every ancestor for measuring and arranging again, and its window
     /// for a layout pass on the next update.
     void invalidateLayout();
+    /// Requests a redraw (Context::requestRedraw) without a layout pass; a no-op outside a window.
     void invalidatePaint();
 
     /// measure(available) through a cache of the last two available sizes (compared exactly;
@@ -603,8 +646,10 @@ public:
     void arrangeCached(Rect r);
 
     /// Mutable access invalidates layout, so edits apply on the next update().
+    ///@{
     LayoutParams& layout() { invalidateLayout(); return layout_; }
     const LayoutParams& layout() const { return layout_; }
+    ///@}
 
     /// Scopes a theme to this widget's subtree (null: inherit again). Re-resolves the subtree
     /// without animating and invalidates layout and paint.
@@ -643,7 +688,10 @@ public:
     /// Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
     /// emit nothing. Children are painted afterwards by Context::paintWindow.
     virtual void paint(Painter&);
+    /// Handles an event routed to this widget, positions in its own frame. Returning true
+    /// consumes it; false passes it on to the parent.
     virtual bool handleEvent(const Event&) { return false; }
+    /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default false.
     virtual bool focusable() const { return false; }
     /// Whether the widget takes text input while focused. Focusing such a widget starts the
     /// platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
@@ -669,7 +717,9 @@ public:
     /// blurred fires when the widget loses focus: another widget is focused, or the widget is
     /// removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
     /// It is only emitted for a widget whose focused signal fired.
+    ///@{
     Signal<> focused, blurred;
+    ///@}
 
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
@@ -682,6 +732,8 @@ protected:
     /// Calling it again while sleeping (see sleepTicking) wakes the widget: its next tick runs in
     /// the next update, its dt covering the time slept.
     void startTicking();
+    /// One animation step for a widget that startTicking started: `dt` is in seconds, already
+    /// scaled by Animator::timeScale(). Return true to keep ticking.
     virtual bool tick(float /*dt*/) { return false; }
     /// For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
     /// ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
@@ -699,6 +751,8 @@ protected:
     /// the tooltip() chain) for this widget or a descendant, it hides, and the next pointer Move
     /// asks again and starts afresh even at the same answer. Runs no user code.
     void tooltipSpotsChanged();
+    /// Draws the widget's own content. The base paint() calls it after the background and border,
+    /// before the focus ring; the children paint afterwards.
     virtual void paintContent(Painter&) {}
     /// Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
     virtual void paintOverChildren(Painter&) {}
@@ -726,6 +780,7 @@ protected:
     /// the same update (a second layout round), and requests made by first-round afterLayout()
     /// calls run after it; requests made by the second round's calls wait for the next update.
     void requestAfterLayout();
+    /// Runs once after the layout pass that requestAfterLayout asked for.
     virtual void afterLayout() {}
     /// Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
     /// live mouse or pen capture (its window's, else another window's of the Context: one mouse;
@@ -765,15 +820,19 @@ protected:
     /// widget accepts for the event (Ignore: not a target; the session then asks the parent).
     /// Defaults: the DropHandler's over (Ignore without one), its leave, its drop (false without
     /// one). They run user code and may call Context::cancelDrag.
+    ///@{
     virtual DropAction dragOver(const DragEvent& e);
     virtual void dragLeave();
     virtual bool drop(const DragEvent& e, DropAction action);
+    ///@}
     /// Starts a drag of `data` with this widget as its source, from handleEvent while a Down or
     /// Move of e's pointer is routed and captured by this widget or a descendant (captureWithin):
     /// the capturer, unless it is this widget, gets PointerAction::Cancel and the session takes
     /// the pointer. Returns false, starting nothing, otherwise, or while a drag is active.
+    ///@{
     bool startDrag(const PointerEvent& e, DragData data, DragOptions options);
     bool startDrag(const PointerEvent& e, DragData data);
+    ///@}
     /// The data of the drag this widget is the source of, while that drag runs and until its
     /// drop begins (null otherwise, and for every other widget), so a source can keep what it
     /// carries current while the drag is in flight (an item view's keys when its rows shift).
@@ -957,6 +1016,7 @@ protected:
     /// table row holding its cells), or -1 (the default) for the widget itself. It must be below
     /// `index`; a parent part that is not built (outside [first, first + count), or not below
     /// `index`) puts the part under the widget in the tree.
+    ///@{
     virtual int accessibilityPartCount() const { return 0; }
     virtual int accessibilityPartLimit() const { return accessibilityPartCount(); }
     virtual int accessibilityFirstPart() const { return 0; }
@@ -967,6 +1027,7 @@ protected:
                                                 const AccessArgs& /*args*/) {
         return false;
     }
+    ///@}
     /// Whether the parts replace the child widgets in the tree (a view whose rows are drawn by
     /// recycled child widgets): the children are then skipped, except where
     /// accessibilityPartOfChild places them. Default false.

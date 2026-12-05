@@ -33,6 +33,10 @@ public:
     virtual bool mergeWith(const UndoCommand& /*next*/) { return false; }
 };
 
+class UndoStack;
+class UndoBinding;
+UndoBinding bindUndoCommands(UndoStack&, Command&, Command&);
+
 /// A linear undo history.
 ///
 /// - push() runs redo() first. When that throws nothing is pushed and the stack is unchanged.
@@ -66,10 +70,6 @@ public:
 /// The lambda push() merges equal mergeIds by keeping the first undo and the latest redo. That
 /// is correct only for lambdas that SET state (redo sets the new absolute value, undo restores
 /// the old absolute value); a lambda that applies a delta must not use a mergeId.
-class UndoStack;
-class UndoBinding;
-UndoBinding bindUndoCommands(UndoStack&, Command&, Command&);
-
 class UndoStack {
 public:
     UndoStack();
@@ -97,12 +97,19 @@ public:
     /// tells a redo apart from a push that discards a one-entry redo tail (both raise index()
     /// without changing count()).
     std::uint64_t historyRevision() const { return revision_; }
+    /// The most entries kept; 0 (the default) keeps every one.
+    ///@{
     void setLimit(std::size_t n);
     std::size_t limit() const { return limit_; }
+    ///@}
     void clear();
 
+    /// setClean marks the current position as the clean (saved) state; isClean() is whether the
+    /// stack is there.
+    ///@{
     void setClean();
     bool isClean() const;
+    ///@}
 
     void beginMacro(std::string label);
     void endMacro();

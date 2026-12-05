@@ -28,9 +28,10 @@ enum class WindowId : std::uint32_t {};
 /// platform with PlatformCapabilities::previewWindows.
 enum class WindowKind { Normal, Preview };
 
+/// How Context::createWindow makes a window.
 struct WindowDesc {
     std::string title{};
-    Size size{800, 600};
+    Size size{800, 600};  ///< Platform logical units.
     float dpiScale = 1.0f;
     /// Asks the platform for its own OS window. Without a platform that supports multiple
     /// windows, the window is still created logically and Window::isFallbackFloating() is true.
@@ -100,6 +101,7 @@ enum class PixelFormat { RGBA8, R8 };
 
 constexpr int bytesPerPixel(PixelFormat f) { return f == PixelFormat::RGBA8 ? 4 : 1; }
 
+/// A texture's size in texels and its pixel format.
 struct TextureDesc {
     int width;
     int height;
@@ -122,12 +124,17 @@ public:
     /// Calling it for an id the renderer already holds replaces that texture (Context::resume
     /// relies on this to replay textures changed while suspended).
     virtual void createTexture(TextureId, const TextureDesc&, std::span<const std::byte> pixels) = 0;
+    /// Replaces the pixels of a region of an existing texture: x, y, w and h are in texels, and
+    /// `pixels` holds w * h tightly packed pixels in the texture's format.
     virtual void updateTexture(TextureId, int x, int y, int w, int h, std::span<const std::byte> pixels) = 0;
+    /// Frees the texture with this id.
     virtual void destroyTexture(TextureId) = 0;
     /// Context::prepareFrame() calls it after painting, with the frame render() will draw (the draw
     /// lists are valid only during the call): a renderer may create what the frame needs (offscreen
     /// layer textures) before the host acquires its command buffer. The default does nothing.
     virtual void prepareFrame(std::span<const FrameOutput>) {}
+    /// Draws a frame: one FrameOutput per window (Context::render), each draw list valid only
+    /// during the call.
     virtual void render(std::span<const FrameOutput>) = 0;
     /// Frees what the renderer can rebuild by itself (Context::trimMemory calls it on the host
     /// thread, between frames, while the renderer is usable) and returns the bytes freed. The
@@ -135,9 +142,6 @@ public:
     virtual std::size_t trimMemory() { return 0; }
 };
 
-/// OS services. Never owned by the Context. setWindowRect and setWindowTitle may be called with
-/// ids this platform did not create (for example a floating window, or one created before a
-/// platform swap); ignore unknown ids.
 /// Haptic feedback, set with Context::setHaptics (a separate interface so a host that brings its own
 /// PlatformBackend can still attach one). Devices without haptics do nothing. A throw from
 /// perform is swallowed by Context::haptic.
@@ -147,6 +151,9 @@ public:
     virtual void perform(HapticFeedback f) = 0;
 };
 
+/// OS services. Never owned by the Context. setWindowRect and setWindowTitle may be called with
+/// ids this platform did not create (for example a floating window, or one created before a
+/// platform swap); ignore unknown ids.
 class PlatformBackend {
 public:
     /// NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW: the diagonal
@@ -156,17 +163,29 @@ public:
     };
 
     virtual ~PlatformBackend() = default;
+    /// Whether the platform can open an OS window per detached window (WindowDesc::detached).
+    /// When false, detached windows float inside the host's window instead.
     virtual bool supportsMultipleWindows() const = 0;
+    /// Opens the OS window for a detached window (Context::createWindow, setPlatform). A throw
+    /// propagates out of Context::createWindow.
     virtual void createWindow(WindowId, const WindowDesc&) = 0;
+    /// Closes the OS window createWindow opened for this id.
     virtual void destroyWindow(WindowId) = 0;
+    /// Moves and resizes the OS window (Window::setScreenRect).
     virtual void setWindowRect(WindowId, Rect screenLogical) = 0;
+    /// Sets the OS window's title (Window::setTitle).
     virtual void setWindowTitle(WindowId, std::string_view) = 0;
+    /// The system clipboard's text, UTF-8; clipboardText() is empty when it holds none.
+    ///@{
     virtual void setClipboardText(std::string_view) = 0;
     virtual std::string clipboardText() = 0;
+    ///@}
     /// Whether the clipboard holds text, without reading it (no allocation: the edit bar asks at
     /// each show whether Paste applies). Non-const as clipboardText() is. The default reads
     /// clipboardText(), so custom backends still compile; override it with a cheap query.
     virtual bool hasClipboardText() { return !clipboardText().empty(); }
+    /// Shows this pointer cursor: the cursor() of the widget that owns the cursor (see
+    /// Widget::cursor), or a drag session's.
     virtual void setCursor(Cursor) = 0;
     /// Starts or stops text input (the on-screen keyboard on phones) for a window. Window calls it
     /// when focus moves between a widget that accepts text input and one that does not (see
@@ -204,9 +223,11 @@ public:
     /// when the platform cannot tell; drags then stay in their window. A throw is treated as
     /// nullopt, and so is a windowScale that is not finite and positive. The defaults return
     /// nullopt, 1 and nullopt.
+    ///@{
     virtual std::optional<Vec2> windowOrigin(WindowId) { return std::nullopt; }
     virtual float windowScale(WindowId) { return 1.0f; }
     virtual std::optional<WindowId> windowAt(Vec2 /*desktop*/) { return std::nullopt; }
+    ///@}
 
     /// Optional capabilities (PlatformCapabilities). Every one has a default, so custom and
     /// embedded backends need not implement them. Callers treat a throwing call as

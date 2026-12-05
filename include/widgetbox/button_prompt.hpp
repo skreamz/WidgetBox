@@ -45,11 +45,16 @@ public:
     explicit ButtonPrompt(Command& command);
     ~ButtonPrompt() override;
 
+    /// The button shown for the gamepad and touch families, the key shown for KeyboardMouse, and
+    /// the label after the icon. On a prompt made from a Command, the command's next change
+    /// replaces all three.
+    ///@{
     ButtonPrompt& setButton(std::optional<GamepadButton> b);
     ButtonPrompt& setKey(std::optional<Shortcut> k);
     ButtonPrompt& setLabel(std::string text);
     const std::optional<GamepadButton>& button() const { return button_; }
     const std::optional<Shortcut>& key() const { return key_; }
+    ///@}
 
     /// Pins a family; unset, the prompt follows Context::inputFamily().
     ButtonPrompt& setFamily(std::optional<InputFamily> f);

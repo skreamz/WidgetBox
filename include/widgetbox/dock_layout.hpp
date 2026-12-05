@@ -35,6 +35,7 @@ using DockNodeId = std::uint64_t;
 /// accepts; operations whose result would be deeper are refused, so every saved layout parses.
 inline constexpr int kMaxDockDepth = 64;
 
+/// A node of a dock tree: a Tabs stack of panels, or a Split of child nodes.
 struct DockNode {
     enum class Kind { Tabs, Split };
     Kind kind = Kind::Tabs;
@@ -58,6 +59,8 @@ struct DockFloatState {
     std::optional<Vec2> desktopPos{};
 };
 
+/// A dock space's whole arrangement (see the file overview): the main tree, floating areas,
+/// closed panels and the panels' saved state. serializeDockLayout writes it as text.
 struct DockLayout {
     /// The main area's tree; an empty Tabs node is the empty dock space.
     DockNode main;

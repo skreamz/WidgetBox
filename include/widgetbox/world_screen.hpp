@@ -23,6 +23,7 @@ class Context;
 class Window;
 class WorldScreen;
 
+/// How a WorldScreen creates its window: its size, texture density, background clear and title.
 struct WorldScreenDesc {
     Size size{512, 320};      ///< logical units
     float pixelsPerUnit = 2;  ///< the window's dpiScale: texture pixels per logical unit
@@ -123,6 +124,7 @@ private:
 /// become no-ops; window() and content() must not be used then.
 class WorldScreen {
 public:
+    /// Creates the screen's window in `ctx` (see WorldScreenDesc).
     explicit WorldScreen(Context& ctx, WorldScreenDesc d = {});
     ~WorldScreen();
     WorldScreen(const WorldScreen&) = delete;
@@ -146,11 +148,15 @@ public:
     void enterFocus();
     void leaveFocus();
     bool hasFocus() const;
+    /// Whether a back input leaves focus after backRequested (default true; see Focus in the
+    /// class description).
+    ///@{
     WorldScreen& setBackLeaves(bool on) {
         backLeaves_ = on;
         return *this;
     }
     bool backLeaves() const { return backLeaves_; }
+    ///@}
     Signal<> backRequested;
     Signal<> left;
 

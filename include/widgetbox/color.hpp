@@ -7,6 +7,7 @@ namespace wb {
 /// @addtogroup theming
 /// @{
 
+/// An sRGB-encoded colour, 8 bits per channel, with straight (not premultiplied) alpha.
 struct Color {
     std::uint8_t r{}, g{}, b{}, a{255};
 

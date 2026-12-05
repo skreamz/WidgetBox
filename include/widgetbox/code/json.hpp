@@ -101,12 +101,14 @@ private:
 /// (parsing, dump and destruction) uses a few hundred bytes of stack per level.
 inline constexpr std::size_t kMaxJsonDepth = 512;
 
+/// Caps on what parseJson accepts.
 struct JsonLimits {
     std::size_t maxDepth = 128;                    ///< clamped to kMaxJsonDepth
     std::size_t maxBytes = std::size_t{64} << 20;  ///< input beyond this is an error
     std::size_t maxValues = 2'000'000;             ///< values parsed (every element and member)
 };
 
+/// Where and why parseJson failed.
 struct JsonError {
     std::size_t offset = 0;  ///< byte offset of the offending byte (the input's size at its end)
     std::string message;

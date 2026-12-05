@@ -125,6 +125,7 @@ public:
     static constexpr float kDoubleClickDistance = 4;
     static constexpr std::size_t kUndoLimit = 64;
 
+    /// Starts with `text`, as setText(text) leaves it.
     explicit TextField(std::string text = {});
     ~TextField() override;
 

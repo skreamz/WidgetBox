@@ -63,6 +63,8 @@ struct ThemeFontRef {
     int line = 0, column = 0;
 };
 
+/// How parseTheme names its source and reads what the theme refers to: imports, images,
+/// shaders, textures, and the directory those files must stay in.
 struct ThemeParseOptions {
     /// The name of the source text, used in diagnostics and to resolve relative imports and
     /// images. A name in angle brackets (the default) is not a file.
@@ -105,6 +107,8 @@ struct ThemeParseOptions {
     PathStyle pathStyle = nativePathStyle();
 };
 
+/// What parseTheme gives back: the theme (when it parsed), the diagnostics, and the files and
+/// fonts the theme named.
 struct ThemeParseResult {
     /// Null unless ok().
     std::shared_ptr<Theme> theme;
@@ -142,6 +146,8 @@ inline constexpr std::size_t kDefaultMaxFileBytes = std::size_t{64} << 20;
 /// Files whose size the OS does not know in advance (such as /proc files) read to their real end.
 std::optional<std::string> readFileBytes(const std::string& path, std::size_t maxBytes = kDefaultMaxFileBytes);
 
+/// How a ThemeFile watches, reads and confines its files, loads its images and fonts, and
+/// reports diagnostics.
 struct ThemeFileOptions {
     /// Poll the files for changes on a Context timer (see ThemeFile). pollSeconds that is not a
     /// positive finite number counts as 0.25.

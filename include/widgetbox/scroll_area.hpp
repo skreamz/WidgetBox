@@ -171,6 +171,7 @@ public:
 
     /// Which axes scroll (default: vertical only).
     ScrollArea& setDirections(bool horizontal, bool vertical);
+    /// The gap between the children of its Column, in layout units.
     ScrollArea& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     bool scrollsHorizontally() const { return horizontal_; }
     bool scrollsVertically() const { return vertical_; }

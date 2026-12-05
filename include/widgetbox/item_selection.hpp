@@ -22,6 +22,7 @@ enum class SelectionMode { NoSelection, Single, Multi };
 /// shiftInserted and count()).
 class ItemSelection {
 public:
+    /// A run of selected keys, first to last inclusive (first <= last).
     struct Range {
         ItemKey first, last;  ///< inclusive
         friend bool operator==(const Range&, const Range&) = default;

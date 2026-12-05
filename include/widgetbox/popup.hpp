@@ -122,8 +122,12 @@ public:
     /// The anchor of the last open(), until that anchor is destroyed (then null). Closing keeps it.
     Widget* anchor() const { return anchor_; }
 
+    /// Whether a press outside and the dismiss keys close the popup (see Closing in the class
+    /// description; default true).
+    ///@{
     Popup& setDismissible(bool d) { dismissible_ = d; return *this; }
     bool dismissible() const { return dismissible_; }
+    ///@}
     /// The space between the anchor and the popup (default 4). NaN and negative values mean 0.
     Popup& setGap(float g);
     float gap() const { return gap_; }

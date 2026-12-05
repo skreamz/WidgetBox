@@ -155,11 +155,13 @@ public:
         return *this;
     }
     /// Dialog's setters, returning this type for fluent chains.
+    ///@{
     FileDialog& setTitle(std::string t) { Dialog::setTitle(std::move(t)); return *this; }
     FileDialog& setEscapeRejects(bool on) { Dialog::setEscapeRejects(on); return *this; }
     FileDialog& setMovable(bool on) { Dialog::setMovable(on); return *this; }
     FileDialog& setResizable(bool on) { Dialog::setResizable(on); return *this; }
     FileDialog& setCardSize(std::optional<Size> size) { Dialog::setCardSize(size); return *this; }
+    ///@}
     /// Dialog::onFinished, returning this type.
     FileDialog& onFinished(std::function<void(int)> fn) {
         finished.connect(std::move(fn));

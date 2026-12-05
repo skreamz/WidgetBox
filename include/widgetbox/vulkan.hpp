@@ -344,6 +344,8 @@ class Renderer final : public RendererBackend {
     ShaderId registerShaderAs(ShaderId id, std::span<const std::uint32_t> spirv, std::string* error = nullptr);
     void releaseShader(ShaderId id);
 
+    /// Counts of the Vulkan objects and work the renderer created and recorded, for tests and
+    /// profiling (stats()).
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
         /// Linear and nearest: two per device creation (create and each recreate), never in
@@ -389,6 +391,8 @@ class Renderer final : public RendererBackend {
 
 enum class MessageSeverity : std::uint8_t { Info, Warning, Error };
 
+/// What Device::create needs: the Vulkan loader, the host's instance extensions, the surface to
+/// present to, and the debug options.
 struct DeviceCreateInfo {
     /// The loader's entry point (from SDL3's Vulkan loader functions, the NDK's libvulkan,
     /// MoltenVK, ...). Required.
@@ -483,6 +487,7 @@ class Device {
     std::unique_ptr<Impl> impl_;
 };
 
+/// What Presenter::create needs: the surface and window to present, and the swapchain options.
 struct PresenterCreateInfo {
     /// The surface to present to (the Device's queue family must present to it). The host owns it
     /// and destroys it after the Presenter.
@@ -604,6 +609,7 @@ class Presenter {
     /// (before the first non-zero extent, after surfaceLost or a lost surface, while released).
     std::optional<TargetId> target() const;
 
+    /// Counts of the presenter's frames, swapchains and fence waits (stats()).
     struct Stats {
         /// Images queued for presentation, including a cleared image whose draw failed (Failed).
         std::uint64_t framesPresented = 0;

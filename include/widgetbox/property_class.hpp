@@ -156,6 +156,8 @@ inline void checkIndex(std::size_t index, std::size_t limit) {
 
 }  // namespace property_class_detail
 
+/// Describes the properties of a class T, member by member, and binds objects of it as a
+/// PropertySet (see the file overview).
 template <class T>
 class PropertyClass {
     static_assert(std::is_class_v<T>, "PropertyClass describes a class type");

@@ -92,6 +92,8 @@ public:
     /// World units from the centre to the nearest content edge (default 100); ignored when not
     /// finite or not positive.
     Minimap& setRange(float worldRadius);
+    /// Whether the map turns so the heading points up (default true); otherwise north stays up
+    /// and the player arrow turns.
     Minimap& setRotateWithHeading(bool on);
     /// Default Circle: a round background and border (see Paint above). Rect: the style's box.
     Minimap& setShape(MinimapShape s);
@@ -104,12 +106,14 @@ public:
     MinimapShape shape() const { return shape_; }
 
     /// Markers. setMarker, moveMarker and removeMarker return false for an unknown id.
+    ///@{
     MarkerId addMarker(const MinimapMarker& m);
     bool setMarker(MarkerId id, const MinimapMarker& m);
     bool moveMarker(MarkerId id, Vec2 world);
     bool removeMarker(MarkerId id);
     void clearMarkers();
     std::size_t markerCount() const { return markers_.size(); }
+    ///@}
     /// The marker, or null for an unknown id.
     const MinimapMarker* marker(MarkerId id) const;
 
@@ -234,12 +238,14 @@ public:
 
     /// Markers, with the Minimap's id rules: ids start at 1 and are never reused; setMarker,
     /// setMarkerBearing and removeMarker return false for an unknown id.
+    ///@{
     MarkerId addMarker(const CompassMarker& m);
     bool setMarker(MarkerId id, const CompassMarker& m);
     bool setMarkerBearing(MarkerId id, float degrees);
     bool removeMarker(MarkerId id);
     void clearMarkers();
     std::size_t markerCount() const { return markers_.size(); }
+    ///@}
     /// The marker, or null for an unknown id.
     const CompassMarker* marker(MarkerId id) const;
 

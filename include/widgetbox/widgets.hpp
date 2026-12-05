@@ -32,6 +32,7 @@ class DropdownItem;
 class Panel : public BoxLayout {
 public:
     Panel() : BoxLayout(true) { setHitTestVisible(true); }
+    /// The gap between children, in layout units. The padding is the style's.
     Panel& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -44,6 +45,7 @@ protected:
     bool clipsChildren() const override { return true; }
 };
 
+/// Static text in the style's font and foreground colour (textColor()). Not focusable.
 class Label : public Widget {
 public:
     explicit Label(std::string text) : text_(std::move(text)) {}
@@ -51,10 +53,12 @@ public:
     const std::string& text() const { return text_; }
     /// Wrap breaks lines at the content width; elide ends one overflowing line with an ellipsis.
     /// Wrap wins when both are set. Both default to off.
+    ///@{
     Label& setWrap(bool on);
     bool wrap() const { return wrap_; }
     Label& setElide(bool on);
     bool elide() const { return elide_; }
+    ///@}
     /// Returns the border-box size: text size plus padding.
     Size measure(Size available) override;
     /// Widget::setTooltip, returning this type for fluent chains.
@@ -267,8 +271,11 @@ public:
     /// Image(a.texture(), a.size()). It does not own the texture: keep the asset alive while the
     /// Image is drawn.
     explicit Image(const ImageAsset& a);
+    /// Shows another texture; the arguments are as the constructor's.
     Image& setTexture(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
     Image& setFit(ImageFit f);
+    /// Multiplies the image's colours (default opaque white: unchanged). A tint with alpha 0
+    /// draws nothing.
     Image& setTint(Color c);
     TextureId texture() const { return tex_; }
     ImageFit fit() const { return fit_; }

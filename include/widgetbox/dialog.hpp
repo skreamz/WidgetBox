@@ -124,13 +124,19 @@ public:
     /// Whether the dialog is on its window's modal stack.
     bool isOpen() const;
 
+    /// The text in the title band; it is also the dialog's label() (its accessible name).
+    ///@{
     Dialog& setTitle(std::string t);
     const std::string& title() const { return title_; }
+    ///@}
     /// Adds a Button to the trailing "dialog-buttons" row; clicking it closes the dialog with
     /// `result` (a no-op once the dialog is destroyed, should the button outlive it). A default button is tagged "primary" (open() focuses it, Enter clicks it).
     Button& addButton(std::string text, int result, bool isDefault = false);
+    /// Whether Escape, Back and gamepad B reject the dialog (default true).
+    ///@{
     Dialog& setEscapeRejects(bool on) { escapeRejects_ = on; return *this; }
     bool escapeRejects() const { return escapeRejects_; }
+    ///@}
     /// The card's rect (window layout units), as last arranged.
     Rect cardRect() const;
 

@@ -97,6 +97,7 @@ class TableHeader : public Widget {
 public:
     static constexpr float kEdgeZone = 4, kTouchEdgeZone = 12;
 
+    /// Only TableView can make one, so only TableView can build its header.
     class Passkey {
         Passkey() = default;
         friend class TableView;
@@ -209,6 +210,7 @@ private:
 /// viewport) and count() rows tall; a horizontal scroll repaints the header in step.
 class TableBody : public ItemView {
 public:
+    /// Only TableView can make one, so only TableView can build its body.
     class Passkey {
         Passkey() = default;
         friend class TableView;
@@ -230,13 +232,16 @@ public:
     /// ItemView's setters and helpers, returning this type for fluent chains. A row delegate
     /// (setDelegate with a create) takes precedence over the cells: its content is drawn and
     /// placed instead, and the columns' delegates make no widgets while it is set.
+    ///@{
     TableBody& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     TableBody& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     TableBody& clearSelection() { ItemView::clearSelection(); return *this; }
     TableBody& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TableBody& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     TableBody& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    ///@{
     TableBody& setKeyboardScroll(KeyboardScroll mode) {
         ScrollArea::setKeyboardScroll(mode);
         return *this;
@@ -245,6 +250,7 @@ public:
         ScrollArea::setDirections(horizontal, vertical);
         return *this;
     }
+    ///@}
     /// Connects fn to selectionChanged.
     TableBody& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));
@@ -261,6 +267,7 @@ public:
         return *this;
     }
     /// ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    ///@{
     TableBody& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
     TableBody& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
     TableBody& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
@@ -268,6 +275,7 @@ public:
         ItemView::setDropFilter(std::move(filter));
         return *this;
     }
+    ///@}
     /// Connects fn to dragStarting.
     TableBody& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
         dragStarting.connect(std::move(fn));
@@ -404,6 +412,7 @@ public:
     const TableColumn& column(std::size_t index) const { return columns_.at(index); }
     /// Clamped to the column's min width. Out of range: ignored.
     TableView& setColumnWidth(std::size_t index, float width);
+    /// Shows or hides a column (TableColumn::visible); out of range: ignored.
     TableView& setColumnVisible(std::size_t index, bool visible);
     /// Moves column `from` to display index `to` (clamped to the last); out of range: ignored.
     TableView& moveColumn(std::size_t from, std::size_t to);
@@ -411,8 +420,12 @@ public:
     /// now (the model's text and icon for the row, or the row's widget's measure), plus the
     /// section padding. Reads the model (user code) for those rows.
     TableView& fitColumn(std::size_t index);
+    /// Whether the last visible column widens to fill the viewport (never narrower than its own
+    /// width; default true).
+    ///@{
     TableView& setStretchLastColumn(bool on);
     bool stretchLastColumn() const { return stretch_; }
+    ///@}
 
     /// Sorts by column `column` (a display index) in `order`; Unsorted restores model order.
     /// Out of range, or no change: ignored. Emits sortChanged(column, order) after sorting (the
@@ -434,9 +447,11 @@ public:
     const TableBody& body() const { return *body_; }
 
     /// The body's selection API, returning this type for fluent chains.
+    ///@{
     TableView& setSelectionMode(SelectionMode mode) { body_->setSelectionMode(mode); return *this; }
     TableView& setSelection(ItemSelection s) { body_->setSelection(std::move(s)); return *this; }
     TableView& clearSelection() { body_->clearSelection(); return *this; }
+    ///@}
     /// A view index (a sorted table's row order).
     TableView& scrollToIndex(std::size_t index) { body_->scrollToIndex(index); return *this; }
     const ItemSelection& selection() const { return body_->selection(); }
@@ -456,6 +471,7 @@ public:
     /// The body's drag and drop setters and helpers (ItemView), returning this type. The body
     /// is the drag's source and the drop's target: DraggedItems::view and DragEvent::source are
     /// &body(), never the TableView (compare a filter's source with &table.body()).
+    ///@{
     TableView& setDragEnabled(bool on) { body_->setDragEnabled(on); return *this; }
     TableView& setDropEnabled(bool on) { body_->setDropEnabled(on); return *this; }
     TableView& setDropOnItems(bool on) { body_->setDropOnItems(on); return *this; }
@@ -471,6 +487,7 @@ public:
         body_->dropped.connect(std::move(fn));
         return *this;
     }
+    ///@}
 
     Signal<std::size_t> columnResized;
     Signal<std::size_t, std::size_t> columnMoved;

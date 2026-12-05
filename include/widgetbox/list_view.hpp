@@ -41,13 +41,16 @@ public:
         return *this;
     }
     /// ItemView's setters and helpers, returning this type for fluent chains.
+    ///@{
     ListView& setSelectionMode(SelectionMode mode) { ItemView::setSelectionMode(mode); return *this; }
     ListView& setSelection(ItemSelection s) { ItemView::setSelection(std::move(s)); return *this; }
     ListView& clearSelection() { ItemView::clearSelection(); return *this; }
     ListView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     ListView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     ListView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
+    ///@{
     ListView& setKeyboardScroll(KeyboardScroll mode) {
         ScrollArea::setKeyboardScroll(mode);
         return *this;
@@ -56,6 +59,7 @@ public:
         ScrollArea::setDirections(horizontal, vertical);
         return *this;
     }
+    ///@}
     /// Connects fn to selectionChanged.
     ListView& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));
@@ -72,6 +76,7 @@ public:
         return *this;
     }
     /// ItemView's drag and drop setters and helpers, returning this type for fluent chains.
+    ///@{
     ListView& setDragEnabled(bool on) { ItemView::setDragEnabled(on); return *this; }
     ListView& setDropEnabled(bool on) { ItemView::setDropEnabled(on); return *this; }
     ListView& setDropOnItems(bool on) { ItemView::setDropOnItems(on); return *this; }
@@ -79,6 +84,7 @@ public:
         ItemView::setDropFilter(std::move(filter));
         return *this;
     }
+    ///@}
     /// Connects fn to dragStarting.
     ListView& onDragStarting(std::function<void(const std::vector<ItemKey>&, DragData&, DragOptions&)> fn) {
         dragStarting.connect(std::move(fn));

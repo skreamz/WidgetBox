@@ -120,6 +120,8 @@ public:
     /// The colour the old preview shows (and restores when clicked). Default {0, 0, 0, 1}.
     ColorPicker& setOriginal(ColorF c);
     ColorF original() const { return original_; }
+    /// Preset colours shown as a row of buttons (none: the row is hidden). Clicking one sets the
+    /// colour, keeping the current alpha when alpha is disabled.
     ColorPicker& setSwatches(std::vector<ColorF> swatches);
     const std::vector<ColorF>& swatches() const { return swatches_; }
     /// The picker's hue in degrees, in [0, 360) (the hue strip's right end and the H field's
@@ -305,10 +307,16 @@ public:
     /// Clears mixed. Emits nothing; an open picker follows (its session stays open).
     ColorButton& setColor(ColorF c);
     ColorF color() const { return color_; }
+    /// Passed on to the popup's picker (ColorPicker::setAlphaEnabled and setHdr). Turning HDR
+    /// off clamps the colour to [0, 1].
+    ///@{
     ColorButton& setAlphaEnabled(bool on);
     bool alphaEnabled() const { return alphaEnabled_; }
     ColorButton& setHdr(bool on);
     bool hdr() const { return hdr_; }
+    ///@}
+    /// Draws the hatch for several different colours (see the class description); setColor
+    /// clears it.
     ColorButton& setMixed(bool on);
     bool mixed() const { return mixed_; }
 

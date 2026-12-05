@@ -68,8 +68,11 @@ public:
     VirtualStick(const VirtualStick&) = delete;
     VirtualStick& operator=(const VirtualStick&) = delete;
 
+    /// Where the base sits on a press: Floating (default) or Fixed (see the class description).
+    ///@{
     VirtualStick& setMode(Mode m);
     Mode mode() const;
+    ///@}
     /// Layout units; default 64, clamped to [8, 512] (NaN is ignored).
     VirtualStick& setRadius(float r);
     float radius() const;
@@ -131,10 +134,17 @@ public:
     TouchButton(const TouchButton&) = delete;
     TouchButton& operator=(const TouchButton&) = delete;
 
+    /// The text drawn on the button. Screen readers use Widget::label() first.
+    ///@{
     TouchButton& setLabel(std::string label);
     const std::string& label() const;
+    ///@}
+    /// The virtual pad button it presses (see the class description); nullopt (default) presses
+    /// none. A press already down still releases the button it pressed.
+    ///@{
     TouchButton& setGamepadButton(std::optional<GamepadButton> b);
     std::optional<GamepadButton> gamepadButton() const;
+    ///@}
     /// Seconds; default 0.5. 0 (or a negative or non-finite value) disables held.
     TouchButton& setHold(double seconds);
     double hold() const;
@@ -183,8 +193,11 @@ public:
     TouchControls();
     ~TouchControls() override;
 
+    /// Shows the controls whatever the input family (default false: only while it is Touch).
+    ///@{
     TouchControls& setAlwaysVisible(bool on);
     bool alwaysVisible() const { return alwaysVisible_; }
+    ///@}
 
     void arrange(Rect r) override;
     std::string_view typeName() const override { return "TouchControls"; }

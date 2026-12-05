@@ -187,18 +187,25 @@ class App {
 public:
     /// Throw std::runtime_error with SDL_GetError() if SDL, the window or (unless headless) the GPU
     /// device or its claim of the window fails.
+    ///@{
     explicit App(std::string title, Size size = {960, 640});
     explicit App(AppOptions options);
+    ///@}
     /// Teardown order: the Context, then the renderer, then the platform, then SDL (see above).
     ~App();
     App(const App&) = delete;
     App& operator=(const App&) = delete;
 
+    /// The App's Context, and its main window.
+    ///@{
     Context& context();
     Window& window();
+    ///@}
 
     /// while (iterate(true)) {}; returns the exit code given to quit().
     int run();
+    /// One loop step (see Loop step in the class description). Returns false once quit() has
+    /// been called.
     bool iterate(bool mayBlock);
     /// UI thread only; from other threads use context().post([&] { app.quit(); }). The first quit
     /// wins.
@@ -254,6 +261,7 @@ public:
     /// it was the file's; unloadTheme of a current file that is not followed keeps following.
     void followSystemAppearance(ThemeFile& dark, ThemeFile& light, float transitionSeconds = 0.25f);
 
+    /// The SDL3 platform backend the App created and owns.
     sdl3::Platform& platform();
     /// The desktop file system (an sdl3::FileSystem, created on the first call); every call
     /// returns the same instance. File dialogs take it (see file_dialog.hpp).

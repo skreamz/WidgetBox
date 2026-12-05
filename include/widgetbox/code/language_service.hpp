@@ -74,11 +74,14 @@ struct ParameterInfo {
     std::string documentation{};
 };
 
+/// One signature of a signature-help answer: its label, its documentation and its parameters.
 struct SignatureInfo {
     std::string label{}, documentation{};
     std::vector<ParameterInfo> parameters{};
 };
 
+/// A signature-help answer: the signatures, and which signature and parameter to highlight. An
+/// index out of range shows the first signature, or no parameter highlighted.
 struct SignatureHelpInfo {
     std::vector<SignatureInfo> signatures{};
     std::size_t activeSignature = 0, activeParameter = 0;
@@ -124,6 +127,8 @@ struct Request {
     TextPosition position{};
 };
 
+/// A completion Request: what triggered it, and the character typed when that was a
+/// completionTriggers character.
 struct CompletionRequest : Request {
     TriggerKind trigger = TriggerKind::Invoked;
     std::string triggerCharacter{};

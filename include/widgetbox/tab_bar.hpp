@@ -96,6 +96,7 @@ public:
     void insertTab(std::size_t index, TabInfo info);
     /// An out-of-range index is ignored.
     void removeTab(std::size_t index);
+    /// Replaces the TabInfo of tab `index`; an out-of-range index is ignored.
     void setTab(std::size_t index, TabInfo info);
     /// index must be < count().
     const TabInfo& tab(std::size_t index) const;
@@ -105,10 +106,17 @@ public:
     std::optional<std::size_t> current() const { return current_; }
     /// Moves a tab to index `to` (clamped); the current tab follows. Emits nothing.
     void moveTab(std::size_t from, std::size_t to);
+    /// Whether a tab can be dragged along the bar to reorder it (default true). Turning it off
+    /// cancels a reorder in progress.
+    ///@{
     TabBar& setMovable(bool on);
     bool movable() const { return movable_; }
+    ///@}
+    /// Whether dragging a tab off the bar offers a drag-out (dragStarting; default false).
+    ///@{
     TabBar& setDragOutEnabled(bool on);
     bool dragOutEnabled() const { return dragOut_; }
+    ///@}
     /// Draws the "insert" caret before tab `index` (count(): after the last; nullopt: none).
     TabBar& setInsertIndicator(std::optional<std::size_t> index);
     std::optional<std::size_t> insertIndicator() const { return insert_; }
@@ -342,9 +350,13 @@ public:
     std::size_t pageCount() const { return pages_.size(); }
     /// npos when `w` is not a page of this view.
     std::size_t indexOfPage(const Widget& w) const;
+    /// The page shown and its tab; an out-of-range index is ignored.
+    ///@{
     TabView& setCurrent(std::size_t index);
     std::optional<std::size_t> current() const;
     Widget* currentPage() const;
+    ///@}
+    /// Replaces the TabInfo of page `index`'s tab; an out-of-range index is ignored.
     TabView& setPageInfo(std::size_t index, TabInfo info);
     /// Moves page `from` (and its tab) to index `to` (clamped); the current page stays current.
     /// Emits nothing (TabBar::moveTab's counterpart).
