@@ -1,6 +1,7 @@
-# A consumer of WidgetBox's source tree (add_subdirectory) with two apps, for
-# tests/packaging/check_android_project.cmake: their generated Android Gradle projects are checked
-# (configure only, plus consumer_one's icons). WIDGETBOX_SOURCE is the repository.
+# A consumer of WidgetBox's source tree (add_subdirectory) with three apps, for
+# tests/packaging/check_android_project.cmake: the generated Android Gradle projects of the first
+# two are checked (configure only, plus consumer_one's icons); consumer_desk is DESKTOP_ONLY and
+# must get none. WIDGETBOX_SOURCE is the repository.
 # WB_FIXTURE_FAKE_SDL3 supplies an empty SDL3::SDL3 so the configure fetches nothing (the apps are
 # never compiled). CONSUMER_BUILD_NUMBER is consumer_one's BUILD_NUMBER.
 cmake_minimum_required(VERSION 3.30)
@@ -28,3 +29,7 @@ wb_add_app(consumer_one SOURCES main.cpp
   DISPLAY_NAME "Tom & Jerry's")
 
 wb_add_app(consumer_two SOURCES main.cpp)
+
+# A desktop-only app in the same tree: no Android project, no apk/aab targets.
+wb_add_app(consumer_desk SOURCES main.cpp DESKTOP_ONLY
+  ICON "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg")

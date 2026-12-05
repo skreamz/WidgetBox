@@ -39,6 +39,7 @@ The keywords, with the platforms they affect:
 | `ANDROID_SOFT_INPUT <resize\|pan>` | Android | `resize` | The activity's `windowSoftInputMode`: `adjustResize` or `adjustPan`. A game that pans instead of shrinking its window uses `pan`. |
 | `ANDROID_KEYSTORE <path>` and `ANDROID_KEY_ALIAS <alias>` | Android | none | The release signing key (section 3). Each needs the other. |
 | `IOS_TEAM <id>` and `IOS_PROFILE <name>` | iOS | `WIDGETBOX_IOS_TEAM`, none | The development team, and a provisioning profile for manual signing (section 4). `IOS_PROFILE` needs a team. |
+| `DESKTOP_ONLY` | desktop | off | A desktop tool built in the same tree as phone apps (an editor, a converter). It is the same executable and icon as without it, but a host build generates no Android project and no `<target>_apk_debug`, `<target>_apk` or `<target>_aab`, and an Android or iOS build of it is a `FATAL_ERROR`: guard the call (`if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")`) to skip the app on phones. |
 
 Orientation: on Android the manifest gets `sensorPortrait` or `sensorLandscape` (and the app tells SDL the same), on iOS the `Info.plist` arrays. When not every orientation is allowed the iOS app is `UIRequiresFullScreen`, because iPad multitasking demands all four.
 
