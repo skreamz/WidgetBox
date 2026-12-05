@@ -1,3 +1,4 @@
+cmake_minimum_required(VERSION 3.28)
 # widgetbox_docs_gate_update: UPDATE=ON writes the sorted keys, and the check then passes on them.
 # Inputs: GATE (the script), LOG, EXPECTED (the baseline it must write), OUT (scratch file).
 file(REMOVE "${OUT}")

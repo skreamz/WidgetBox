@@ -9,7 +9,7 @@
 # (Doxygen wraps some). Without UPDATE the script fails on a key missing from the baseline ("new
 # undocumented:"), on a baseline key missing from the log ("stale baseline:"), and on any other
 # warning ("other warning:"). With UPDATE=ON it writes the log's sorted, unique keys to BASELINE.
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.28)
 
 foreach(_var LOG BASELINE)
   if(NOT DEFINED ${_var})
