@@ -130,26 +130,26 @@ struct Effects {
 Effects lerp(const Effects& a, const Effects& b, float t);
 
 namespace detail {
-/// A new custom shader id from a process-wide atomic counter: never Invalid, never handed out
-/// twice. The renderers' registerShader take theirs from it.
+// A new custom shader id from a process-wide atomic counter: never Invalid, never handed out
+// twice. The renderers' registerShader take theirs from it.
 ShaderId nextShaderId();
-/// Cleans every parameter in place (see the top of this header).
+// Cleans every parameter in place (see the top of this header).
 void sanitize(Effects& e);
-/// The value noise of Dissolve, in [0, 1): a PCG hash of (x, y, seed). The GLSL port computes the
-/// same bits (effects.cpp documents the algorithm).
+// The value noise of Dissolve, in [0, 1): a PCG hash of (x, y, seed). The GLSL port computes the
+// same bits (effects.cpp documents the algorithm).
 float hashNoise(std::uint32_t x, std::uint32_t y, std::uint32_t seed);
-/// The displacement, in pixels, of the mesh vertex at uv (0..1 over a layer sizePx pixels large)
-/// at time `time` (seconds). `scale` converts the amplitude's logical pixels to pixels (Wobble,
-/// Ripple); ScalePulse's percent needs none.
+// The displacement, in pixels, of the mesh vertex at uv (0..1 over a layer sizePx pixels large)
+// at time `time` (seconds). `scale` converts the amplitude's logical pixels to pixels (Wobble,
+// Ripple); ScalePulse's percent needs none.
 Vec2 deformOffset(const DeformEffect& d, Vec2 uv, Size sizePx, float time, float scale);
-/// How far a spread draws past the content, in the spread's units: Outline its radius; Glow and
-/// DropShadow radius * 3 + |offset| (a blur's sigma is radius / 2: a 1.5-radius tail, doubled
-/// for safety). Widget::inkBounds and the layer rect's padding (Painter::endLayer) both use it.
+// How far a spread draws past the content, in the spread's units: Outline its radius; Glow and
+// DropShadow radius * 3 + |offset| (a blur's sigma is radius / 2: a 1.5-radius tail, doubled
+// for safety). Widget::inkBounds and the layer rect's padding (Painter::endLayer) both use it.
 float spreadReach(const SpreadEffect& s);
-/// How far a deform moves the composite past what it draws, which reaches `spread` past content
-/// whose half-diagonal is `halfDiagonal` (same units): Wobble and Ripple their amplitude;
-/// ScalePulse (halfDiagonal + spread) * amplitude / 100, since the spread is drawn inside the
-/// pulsing composite. `scale` converts Wobble's and Ripple's logical amplitude to those units.
+// How far a deform moves the composite past what it draws, which reaches `spread` past content
+// whose half-diagonal is `halfDiagonal` (same units): Wobble and Ripple their amplitude;
+// ScalePulse (halfDiagonal + spread) * amplitude / 100, since the spread is drawn inside the
+// pulsing composite. `scale` converts Wobble's and Ripple's logical amplitude to those units.
 float deformReach(const DeformEffect& d, float halfDiagonal, float spread, float scale = 1);
 }  // namespace detail
 

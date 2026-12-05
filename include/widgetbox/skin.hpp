@@ -87,33 +87,33 @@ struct PartSkin {
 
 namespace detail {
 
-/// Cleans a skin in place:
-/// - density: non-finite or <= 0 gives 1, capped at 16;
-/// - frames: count clamped to [1, 1024]; columns 0 or above the count gives the count; gap capped
-///   at 4096; fps non-finite or <= 0 gives 12, capped at 240;
-/// - region: non-finite values give 0, negative sizes give 0; it is clamped to the texture, and an
-///   empty result means the whole texture ({});
-/// - frames: the count is cut to the frames whose rects fit inside the texture (at least 1);
-/// - slices: non-finite or negative values give 0, and each pair (left and right, top and
-///   bottom) is scaled down to fit the region.
-/// The texture-relative steps (region, frame cut, slice fit) need the texture's size: they are
-/// skipped while `name` is set (the size comes from the TextureRef) or the size is not positive
-/// and finite. Sanitising twice changes nothing.
+// Cleans a skin in place:
+// - density: non-finite or <= 0 gives 1, capped at 16;
+// - frames: count clamped to [1, 1024]; columns 0 or above the count gives the count; gap capped
+//   at 4096; fps non-finite or <= 0 gives 12, capped at 240;
+// - region: non-finite values give 0, negative sizes give 0; it is clamped to the texture, and an
+//   empty result means the whole texture ({});
+// - frames: the count is cut to the frames whose rects fit inside the texture (at least 1);
+// - slices: non-finite or negative values give 0, and each pair (left and right, top and
+//   bottom) is scaled down to fit the region.
+// The texture-relative steps (region, frame cut, slice fit) need the texture's size: they are
+// skipped while `name` is set (the size comes from the TextureRef) or the size is not positive
+// and finite. Sanitising twice changes nothing.
 void sanitize(NineSlice& n);
 
-/// The frame a flipbook shows `elapsed` seconds after its clock started, and the time to the
-/// next change (infinite for one frame or a finished one-shot).
+// The frame a flipbook shows `elapsed` seconds after its clock started, and the time to the
+// next change (infinite for one frame or a finished one-shot).
 struct SkinFrameAt {
     std::uint16_t index = 0;
     double nextIn = std::numeric_limits<double>::infinity();
 };
-/// The index is floor(elapsed * fps): it wraps when looping and holds the last frame otherwise.
-/// A negative or NaN `elapsed` counts as 0. The frames are read as sanitize leaves them (a count
-/// of 0 counts as 1, an fps that is not positive and finite as 12, one above 240 as 240).
+// The index is floor(elapsed * fps): it wraps when looping and holds the last frame otherwise.
+// A negative or NaN `elapsed` counts as 0. The frames are read as sanitize leaves them (a count
+// of 0 counts as 1, an fps that is not positive and finite as 12, one above 240 as 240).
 SkinFrameAt skinFrame(const SkinFrames& f, double elapsed);
 
-/// Frame `index`'s rect in texture pixels (the index clamped to [0, count - 1]). An empty
-/// region counts as the whole texture.
+// Frame `index`'s rect in texture pixels (the index clamped to [0, count - 1]). An empty
+// region counts as the whole texture.
 Rect frameRegion(const NineSlice& n, std::uint16_t index);
 
 }  // namespace detail

@@ -330,13 +330,17 @@ private:
     friend class Popup;
     friend class Dialog;
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
+    /// @cond WB_INTERNAL
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
+    /// @endcond
     friend class WorldScreen;           // enterFocus shows the focus ring
+    /// @cond WB_INTERNAL
     friend class detail::GestureArena;  // the muted Cancel, hit targets and the modal region
     friend class detail::AccessTreeBuilder;  // the modal region, accessibilityChanged_
+    /// @endcond
     friend struct TestAccess;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
@@ -1376,6 +1380,7 @@ private:
     friend class Widget;
     friend class Window;
     friend struct TestAccess;
+    /// @cond WB_INTERNAL
     friend struct detail::DragEndHook;
     friend struct detail::PlatformChangeHook;
     friend struct detail::WindowGoingHook;
@@ -1386,6 +1391,7 @@ private:
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
+    /// @endcond
 
     struct Texture {
         TextureDesc desc;
@@ -1712,9 +1718,9 @@ private:
 };
 
 namespace detail {
-/// Internal (wb::App::unloadTheme): applies the followed theme for systemAppearance() (the dark
-/// one when it is Unknown) at once without stopping the following, when the current theme goes
-/// but the following does not. Does nothing when the Context does not follow the appearance.
+// Internal (wb::App::unloadTheme): applies the followed theme for systemAppearance() (the dark
+// one when it is Unknown) at once without stopping the following, when the current theme goes
+// but the following does not. Does nothing when the Context does not follow the appearance.
 struct FollowedThemeHook {
     static void apply(Context& c) { c.applyFollowedTheme(); }
 };

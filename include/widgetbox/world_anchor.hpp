@@ -67,17 +67,17 @@ struct WorldAnchor {
 class WorldAnchorLayer;
 
 namespace detail {
-/// The internal parent of one anchored widget (WorldAnchorLayer::addAnchored). It holds the
-/// anchor, the last projection and the placement; the layer moves it by render transform only.
+// The internal parent of one anchored widget (WorldAnchorLayer::addAnchored). It holds the
+// anchor, the last projection and the placement; the layer moves it by render transform only.
 class AnchorSlot final : public Widget {
 public:
     AnchorSlot(WorldAnchorLayer& layer, const WorldAnchor& a);
     ~AnchorSlot() override;
-    /// The anchored widget's size (unbounded available size), {0, 0} without one.
+    // The anchored widget's size (unbounded available size), {0, 0} without one.
     Size measure(Size available) override;
     void arrange(Rect r) override;
     std::string_view typeName() const override { return "AnchorSlot"; }
-    /// The anchored widget, or null once it was removed or moved away.
+    // The anchored widget, or null once it was removed or moved away.
     Widget* content() const { return children().empty() ? nullptr : children().front().get(); }
 
     WorldAnchor anchor;
@@ -85,13 +85,13 @@ public:
     WorldAnchorLayer* layer;               ///< null once the layer is gone
     bool placedOnScreen = false;           ///< shown with its target inside the layer
     bool placedAtEdge = false;             ///< shown as an edge indicator
-    /// While placedAtEdge: the direction toward the target (degrees, 0 = right, clockwise) and
-    /// the arrow's centre in the layer's frame.
+    // While placedAtEdge: the direction toward the target (degrees, 0 = right, clockwise) and
+    // the arrow's centre in the layer's frame.
     float edgeAngle = std::numeric_limits<float>::quiet_NaN();
     Vec2 arrowAt{};
 
 protected:
-    /// Removes this slot (deferred to afterLayout: removal runs no user code here).
+    // Removes this slot (deferred to afterLayout: removal runs no user code here).
     void childDetached(Widget& child) override;
     void afterLayout() override;
 };
@@ -197,7 +197,9 @@ protected:
     void childDetached(Widget& child) override;
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::AnchorSlot;
+    /// @endcond
 
     detail::AnchorSlot* slotOf(const Widget& w) const;
     /// Places s from its cached projection. With mayToggle false (inside arrange) a needed

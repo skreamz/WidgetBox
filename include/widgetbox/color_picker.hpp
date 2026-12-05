@@ -185,10 +185,12 @@ protected:
     void afterLayout() override;
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::ColorControl;
     friend class detail::ColorArea;
     friend class detail::ColorStrip;
     friend class detail::ColorPreview;
+    /// @endcond
     friend class ColorButton;
 
     /// Everything an edit changes: the value, the hue state and the intensity.
@@ -377,7 +379,9 @@ protected:
     void windowChanged(Window* old) override;
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::ColorPopup;
+    /// @endcond
 
     void buildPopup(Window& win);
     void pickerChanged(ColorF c);

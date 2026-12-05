@@ -168,7 +168,9 @@ public:
     void setWake(std::function<void()> wake);
 
 private:
+    /// @cond WB_INTERNAL
     friend struct detail::PlatformAccess;
+    /// @endcond
     struct Impl;
     Context& ctx_;
     std::shared_ptr<detail::Shared> shared_;

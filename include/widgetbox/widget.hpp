@@ -59,7 +59,7 @@ struct GestureList;
 struct GestureListDeleter {
     void operator()(GestureList* l) const noexcept;
 };
-/// A style part of a widget: 0 is the widget itself, i + 1 is styleParts()[i].
+// A style part of a widget: 0 is the widget itself, i + 1 is styleParts()[i].
 using PartSlot = std::uint8_t;
 // Accessibility (accessibility.hpp).
 struct AccessOverrides;
@@ -714,12 +714,13 @@ public:
     /// teardown (never for widgets outside a window tree). Handlers must not throw (teardown is
     /// noexcept, so a throw terminates) and must not add children to a dying widget (debug assert).
     Signal<> destroyed;
-    /// blurred fires when the widget loses focus: another widget is focused, or the widget is
+    /// Fires when the widget gains focus, through focus() or focus navigation. A blurred handler
+    /// that moves focus on again suppresses it for the widget that would have received it.
+    Signal<> focused;
+    /// Fires when the widget loses focus: another widget is focused, or the widget is
     /// removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
-    /// It is only emitted for a widget whose focused signal fired.
-    ///@{
-    Signal<> focused, blurred;
-    ///@}
+    /// It is only emitted for a widget whose `focused` signal fired.
+    Signal<> blurred;
 
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
@@ -1045,13 +1046,17 @@ private:
     friend class Context;
     friend class CommandRegistry;  // rejects scope widgets that are being destroyed
     friend struct TestAccess;
+    /// @cond WB_INTERNAL
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
+    /// @endcond
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
+    /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
+    /// @endcond
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);

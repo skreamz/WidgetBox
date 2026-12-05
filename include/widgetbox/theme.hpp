@@ -54,6 +54,7 @@ struct FocusRing {
 /// The values a theme is built from (themes::fromTokens): the palette, corner radii, padding,
 /// border, font and shadows. Rules keep the values they were built with (Theme::setTokens).
 struct ThemeTokens {
+    /// The palette: the colours every built-in rule is generated from.
     struct {
         Color background, surface, surfaceRaised, primary, onPrimary, text, textMuted, border,
             focusRing, danger, success, warning, scrim;

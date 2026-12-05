@@ -134,6 +134,7 @@ struct GamepadDeviceEvent {
 /// content up, away from the user, and +x to the right.
 struct ScrollEvent { Vec2 pos; Vec2 delta; };
 
+/// What an OsDropEvent reports: the drag entering, moving, a dropped file or text, or its end.
 enum class OsDropAction { Begin, Move, File, Text, Complete };
 
 /// Files or text dragged in from another application (SDL's drop events). Begin starts the OS

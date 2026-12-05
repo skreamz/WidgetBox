@@ -192,7 +192,9 @@ protected:
     virtual void dismissByKey() { close(); }
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::Overlay;
+    /// @endcond
     friend class Window;  // the purge in onSubtreeUnavailable closes it
     /// Called by the overlay's arrange with the overlay rect.
     void place(Rect area);

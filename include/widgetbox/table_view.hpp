@@ -133,7 +133,9 @@ protected:
 
 private:
     friend class TableView;
+    /// @cond WB_INTERNAL
     friend class detail::GestureArena;  // touchDragPending (the window's touch hold, Layer 4b D2)
+    /// @endcond
     /// Whether a touch press of this pointer on a section may still become a long-press column
     /// drag: not yet past the slop. No side effect.
     bool touchDragPending(PointerType type, std::uint64_t id) const;

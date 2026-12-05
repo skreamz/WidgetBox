@@ -1,10 +1,13 @@
 cmake_minimum_required(VERSION 3.30)
 # Checks a built Doxygen site (cmake -DHTML=<dir> [-DEXPECT=<semicolon list of files under HTML>] -P):
 # the entry page exists, every expected page exists, every top-level page carries the note, no
-# page is a "detail" page, no page comes from docs/guides/ci.md, and the main page is the README.
+# page is a "detail" page, no page names a detail:: class, no page comes from docs/guides/ci.md, the
+# main page is the README, and the theme's licence ships with the site.
 if(NOT HTML OR NOT IS_DIRECTORY "${HTML}")
   message(FATAL_ERROR "check_site: -DHTML=<site directory> is missing or not a directory: '${HTML}'")
 endif()
+
+get_filename_component(HTML "${HTML}" ABSOLUTE)
 
 set(_failures "")
 macro(_fail msg)
@@ -30,6 +33,10 @@ foreach(_page IN LISTS _pages)
   if(NOT _text MATCHES "<(b|strong)>MADE WITH CLAUDE</(b|strong)>")
     _fail("${_page} lacks the <b>MADE WITH CLAUDE</b> note")
   endif()
+  # A detail:: class is bold in hierarchy lists and Friends sections.
+  if(_text MATCHES "<b>(wb::)?detail::")
+    _fail("${_page} names a detail:: class (spec section 4)")
+  endif()
 endforeach()
 
 file(GLOB_RECURSE _all RELATIVE "${HTML}" "${HTML}/*")
@@ -44,6 +51,11 @@ foreach(_file IN LISTS _all)
     _fail("${_file}: docs/guides/ci.md is a contributor document, not a site page")
   endif()
 endforeach()
+
+# doxygen-awesome-css is MIT: its licence must travel with the copied theme files.
+if(NOT EXISTS "${HTML}/LICENSE")
+  _fail("LICENSE (the doxygen-awesome-css MIT licence) is not in the site")
+endif()
 
 if(EXISTS "${HTML}/index.html")
   file(READ "${HTML}/index.html" _index)

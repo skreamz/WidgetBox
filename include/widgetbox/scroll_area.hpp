@@ -267,8 +267,10 @@ protected:
 
 private:
     // The gesture arena: rule 6's forgetTouch (gesture.hpp) and the built-in pan's turn.
+    /// @cond WB_INTERNAL
     friend class detail::GestureArena;
     friend struct detail::ScrollMotionHook;  // whether it moves, and the pan's finger
+    /// @endcond
     friend class Window;  // keyboard avoidance reveals the focused input area through reveal()
     struct Bar {
         Rect track, thumb;

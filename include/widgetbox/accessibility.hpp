@@ -108,8 +108,8 @@ AccessRole defaultAccessRole(Role r);
 std::string_view accessRoleName(AccessRole r);
 
 namespace detail {
-/// A widget's app-set overrides (Widget::setAccessibleName, ...), allocated on the first set.
-/// An empty name or description is not an override.
+// A widget's app-set overrides (Widget::setAccessibleName, ...), allocated on the first set.
+// An empty name or description is not an override.
 struct AccessOverrides {
     std::string name, description;
     std::optional<AccessRole> role;
@@ -191,7 +191,9 @@ public:
     std::string dump(WindowId w) const;  ///< one line per node: indent, role, "name", value, states
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::AccessTreeBuilder;
+    /// @endcond
     friend class Context;
     struct Slot {
         AccessNode node;

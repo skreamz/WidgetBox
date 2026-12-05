@@ -167,7 +167,9 @@ public:
     // Context::update.
 
 private:
+    /// @cond WB_INTERNAL
     friend struct detail::AnimatorCore;
+    /// @endcond
     friend class ScopedAnimation;
     AnimationHandle(std::weak_ptr<detail::AnimatorCore> core, std::uint32_t slot, std::uint32_t generation)
         : core_(std::move(core)), slot_(slot), generation_(generation) {}

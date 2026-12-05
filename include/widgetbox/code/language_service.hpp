@@ -136,10 +136,10 @@ struct CompletionRequest : Request {
 
 namespace detail {
 
-/// A Reply's shared state: the editor sets `deliver` when it makes the request and clears it when
-/// the reply goes stale; `done` is set by the first call. `onStale` is the service's (see
-/// Reply::onStale): the editor takes it out and calls it when it clears `deliver`; the first call
-/// drops it.
+// A Reply's shared state: the editor sets `deliver` when it makes the request and clears it when
+// the reply goes stale; `done` is set by the first call. `onStale` is the service's (see
+// Reply::onStale): the editor takes it out and calls it when it clears `deliver`; the first call
+// drops it.
 template <class T>
 struct ReplySlot {
     std::function<void(T&&)> deliver;

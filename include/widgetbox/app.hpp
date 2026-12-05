@@ -281,7 +281,9 @@ public:
     MemoryTrimReport lastTrim() const;
 
 private:
+    /// @cond WB_INTERNAL
     friend struct detail::AppAccess;
+    /// @endcond
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

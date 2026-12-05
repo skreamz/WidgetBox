@@ -187,7 +187,9 @@ protected:
     double now() const;
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::GestureArena;
+    /// @endcond
     friend class Widget;
     Context* context() const;
     int indexOf(PointerType t, std::uint64_t id) const;
@@ -338,6 +340,7 @@ private:
     bool horizontal_ = true, vertical_ = true;
 };
 
+/// The direction of a SwipeGesture, along the dominant axis of the travel.
 enum class SwipeDirection : std::uint8_t { Left, Right, Up, Down };
 /// A fast flick. Ended at the Up when the speed over the last ScrollArea::kFlingSampleWindow
 /// (the fling formula) is at least kMinSpeed and the travel from the Down at least kMinDistance,

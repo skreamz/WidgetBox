@@ -166,7 +166,9 @@ public:
 
 private:
     friend class CommandRegistry;
+    /// @cond WB_INTERNAL
     friend struct detail::UndoBindingAccess;
+    /// @endcond
     void rebind();
     void watchScope();
 

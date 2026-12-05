@@ -127,7 +127,9 @@ public:
 private:
     friend class PropertyGrid;
     friend class PropertyRow;
+    /// @cond WB_INTERNAL
     friend class detail::PropertyEditorAccess;
+    /// @endcond
 
     PropertyEditorContext(PropertyGrid& grid, std::vector<std::string> path, std::shared_ptr<const PropertyDesc> desc);
 
@@ -673,8 +675,10 @@ private:
     friend class PropertyEditorContext;
     friend class PropertyRow;
     friend class PropertyCategory;
+    /// @cond WB_INTERNAL
     friend class detail::PropertyUndoCommand;
     friend class detail::PropertyEditorAccess;
+    /// @endcond
 
     static constexpr float kDefaultNameFraction = 0.4f;
     static constexpr std::size_t kSearchNodeLimit = 4096;

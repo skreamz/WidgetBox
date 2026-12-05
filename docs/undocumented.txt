@@ -64,7 +64,6 @@ Member OptionalFloat(const std::optional< float > &o) noexcept (function) of str
 Member OptionalFloat(float v) noexcept (function) of struct wb::OptionalFloat is not documented.
 Member OptionalFloat(std::nullopt_t) noexcept (function) of struct wb::OptionalFloat is not documented.
 Member Orientation (enumeration) of namespace wb is not documented.
-Member OsDropAction (enumeration) of namespace wb is not documented.
 Member PairingPlugin(std::shared_ptr< const Lexer > lexer, Highlighter *highlighter=nullptr) (function) of class wb::code::PairingPlugin is not documented.
 Member PointerAction (enumeration) of namespace wb is not documented.
 Member PointerType (enumeration) of namespace wb is not documented.
@@ -87,7 +86,6 @@ Member Splitter(Orientation o=Orientation::Horizontal) (function) of class wb::S
 Member SpreadKind (enumeration) of namespace wb is not documented.
 Member Status (enumeration) of class wb::vulkan::Presenter is not documented.
 Member StringListModel(std::vector< std::string > rows) (function) of class wb::StringListModel is not documented.
-Member SwipeDirection (enumeration) of namespace wb is not documented.
 Member TableBody(Passkey, TableView &table) (function) of class wb::TableBody is not documented.
 Member TableHeader(Passkey, TableView &table) (function) of class wb::TableHeader is not documented.
 Member TextCache(std::size_t capacity=4096) (function) of class wb::TextCache is not documented.

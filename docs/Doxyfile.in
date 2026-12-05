@@ -19,6 +19,7 @@ EXCLUDE                = @WB_DOCS_SOURCE_DIR@/docs/guides/ci.md
 EXCLUDE_PATTERNS       = */detail/*
 EXCLUDE_SYMBOLS        = wb::detail wb::detail::* wb::*::detail wb::*::detail::*
 EXTRACT_ALL            = NO
+HIDE_UNDOC_CLASSES     = YES
 EXTRACT_PRIVATE        = NO
 EXTRACT_STATIC         = NO
 EXTRACT_LOCAL_CLASSES  = NO
@@ -67,4 +68,5 @@ LAYOUT_FILE            = @WB_DOCS_SOURCE_DIR@/docs/DoxygenLayout.xml
 HTML_EXTRA_STYLESHEET  = @WB_DOCS_AWESOME_DIR@/doxygen-awesome.css \
                          @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only.css \
                          @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only-darkmode-toggle.css
-HTML_EXTRA_FILES       = @WB_DOCS_AWESOME_DIR@/doxygen-awesome-darkmode-toggle.js
+HTML_EXTRA_FILES       = @WB_DOCS_AWESOME_DIR@/doxygen-awesome-darkmode-toggle.js \
+                         @WB_DOCS_AWESOME_DIR@/LICENSE

@@ -176,7 +176,9 @@ protected:
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::ComboList;
+    /// @endcond
 
     /// A pointer press on the arrow.
     struct ArrowPress {

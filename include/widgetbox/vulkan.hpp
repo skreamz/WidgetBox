@@ -104,7 +104,9 @@ class Frame {
     std::span<const WindowId> windows() const;
 
    private:
+    /// @cond WB_INTERNAL
     friend struct detail::FrameAccess;
+    /// @endcond
     std::shared_ptr<detail::FramePool> pool_;
     detail::FrameData* data_ = nullptr;  ///< owned; returned to pool_ on destruction
 };
@@ -383,7 +385,9 @@ class Renderer final : public RendererBackend {
     void injectLayerExtentLimit(int px);
 
    private:
+    /// @cond WB_INTERNAL
     friend struct detail::RendererAccess;
+    /// @endcond
     struct Impl;
     explicit Renderer(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
@@ -624,7 +628,9 @@ class Presenter {
     void injectSuboptimal(std::uint32_t n);
 
    private:
+    /// @cond WB_INTERNAL
     friend struct detail::PresenterAccess;
+    /// @endcond
     struct Impl;
     explicit Presenter(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;

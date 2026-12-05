@@ -424,7 +424,9 @@ private:
     void endGesture(bool restore);
     /// Raises it among its window's frames (detail::raiseDockFrameOf). No user code.
     void raise();
+    /// @cond WB_INTERNAL
     friend void detail::raiseDockFrameOf(Widget& target);
+    /// @endcond
 
     DockArea* area_ = nullptr;
     DockSpace* space_ = nullptr;
@@ -697,7 +699,9 @@ private:
     friend class DockStack;
     friend class DockArea;
     friend class DockFrame;
+    /// @cond WB_INTERNAL
     friend class detail::DockParking;
+    /// @endcond
 
     struct Entry {
         DockPanel* panel = nullptr;

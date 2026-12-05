@@ -33,8 +33,8 @@ struct WorldScreenDesc {
 
 namespace detail {
 class AccessTreeBuilder;
-/// A WorldScreen's content root: a Canvas filling the window's root (children are placed by
-/// anchors and offsets). While its screen has focus it takes the back inputs that bubble to it.
+// A WorldScreen's content root: a Canvas filling the window's root (children are placed by
+// anchors and offsets). While its screen has focus it takes the back inputs that bubble to it.
 class WorldScreenRoot final : public Canvas {
 public:
     explicit WorldScreenRoot(WorldScreen* screen) : screen_(screen) {}
@@ -187,8 +187,10 @@ public:
     void invalidateRender();
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::WorldScreenRoot;
     friend class detail::AccessTreeBuilder;  // reads the projection
+    /// @endcond
     static constexpr int kMaxPointers = 4;
     struct Ray {
         bool used = false;

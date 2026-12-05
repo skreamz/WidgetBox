@@ -116,32 +116,32 @@ private:
 };
 
 namespace detail {
-/// Shared by Checkbox and Radio: a 16x16 indicator (the part "indicator"), an 8 gap, then the text
-/// drawn by the widget in style().foreground.
+// Shared by Checkbox and Radio: a 16x16 indicator (the part "indicator"), an 8 gap, then the text
+// drawn by the widget in style().foreground.
 class Toggle : public Widget {
 public:
     bool checked() const { return (state() & Checked) != 0; }
     const std::string& text() const { return text_; }
-    /// {16 + 8 + text width, max(16, text height)} plus the padding.
+    // {16 + 8 + text width, max(16, text height)} plus the padding.
     Size measure(Size available) override;
     bool focusable() const override { return true; }
 
-    /// Fires with the new value when the user toggles it (not from setChecked).
+    // Fires with the new value when the user toggles it (not from setChecked).
     Signal<bool> toggled;
 
 protected:
     explicit Toggle(std::string text) : text_(std::move(text)) {}
     void setTextImpl(std::string t);
     void paintContent(Painter& p) override;
-    /// Named by text() (label() wins), checkable; Activate toggles as Space does.
+    // Named by text() (label() wins), checkable; Activate toggles as Space does.
     void describeAccessibility(AccessInfo& out) const override;
 
     std::span<const std::string_view> styleParts() const override;
-    /// Draws the indicator's mark in `box` from the part style, after the box itself, while
-    /// checked() or while indicatorPart() is not 0 (and, with a mark image, while a transition
-    /// out of the checked state fades it out).
+    // Draws the indicator's mark in `box` from the part style, after the box itself, while
+    // checked() or while indicatorPart() is not 0 (and, with a mark image, while a transition
+    // out of the checked state fades it out).
     virtual void paintIndicator(Painter& p, Rect box, const Style& part) = 0;
-    /// The index in styleParts() of the part that draws the box (default 0, "indicator").
+    // The index in styleParts() of the part that draws the box (default 0, "indicator").
     virtual std::size_t indicatorPart() const { return 0; }
 
 private:
@@ -500,7 +500,9 @@ protected:
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::DropdownItem;
+    /// @endcond
     /// An item was chosen (by its activation).
     void choose(int index);
     void buildList(Window& win);
