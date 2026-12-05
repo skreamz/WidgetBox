@@ -2,7 +2,8 @@
 #
 #   cmake -DARCHIVE=<t>.xcarchive -DIPA=<t>.ipa -DBUNDLE_ID=<id> -DVERSION=<x.y.z> -DBUILD=<n>
 #         -DNAME=<display name> [-DORIENTATIONS=portrait,landscape] [-DICON=ON|OFF]
-#         [-DXCASSETS=<the app's generated Assets.xcassets>] -P check_archive.cmake
+#         [-DXCASSETS=<the app's generated Assets.xcassets>] [-DASSET=<relative path>]
+#         -P check_archive.cmake
 #
 # With plutil -extract, lipo -archs and unzip -l (PLUTIL, LIPO and UNZIP override the tools):
 #   - the archive is an iOS App Archive: its Info.plist's ApplicationProperties.ApplicationPath is
@@ -17,6 +18,8 @@
 #     compiles) is RGB, IHDR colour type 2, with no alpha channel (App Store Connect rejects the
 #     1024 marketing icon in Assets.car with one: ITMS-90717). The bundle's loose PNGs are not
 #     checked for alpha: actool writes them in Apple's CgBI form, 8-bit RGBA whatever the source;
+#   - with ASSET (a wb_add_app ASSETS file; Resources is the bundle root on iOS, so a top-level
+#     asset is <t>.app/<ASSET>): <t>.app/<ASSET> exists and the .ipa lists Payload/<t>.app/<ASSET>;
 #   - the executable's architectures are exactly arm64;
 #   - the .ipa lists Payload/<t>.app/<t>.
 # <t> is the archive's only app. Every failure is collected and reported together.
@@ -160,6 +163,11 @@ if(DEFINED XCASSETS AND NOT "${XCASSETS}" STREQUAL "")
   endforeach()
 endif()
 
+# An asset: in the app, and (below, with the .ipa's listing) in the .ipa.
+if(DEFINED ASSET AND NOT "${ASSET}" STREQUAL "" AND NOT EXISTS "${_app}/${ASSET}")
+  _fail("${_t}.app has no ${ASSET}")
+endif()
+
 # The executable: arm64 only.
 _plist(_exe "${_info}" CFBundleExecutable raw)
 if(_exe STREQUAL "<missing>")
@@ -179,6 +187,13 @@ string(REPLACE "\r\n" "\n" _list "${_list}")
 string(FIND "${_list}" " Payload/${_t}.app/${_exe}\n" _at)
 if(NOT _rc EQUAL 0 OR _at EQUAL -1)
   _fail("${IPA} does not list Payload/${_t}.app/${_exe}:\n${_list}")
+endif()
+
+if(DEFINED ASSET AND NOT "${ASSET}" STREQUAL "")
+  string(FIND "${_list}" " Payload/${_t}.app/${ASSET}\n" _at)
+  if(_at EQUAL -1)
+    _fail("${IPA} does not list Payload/${_t}.app/${ASSET}")
+  endif()
 endif()
 
 if(_failures)

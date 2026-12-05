@@ -3,7 +3,7 @@
 #
 #   cmake -DAPK=<app.apk> -DAAB=<app.aab> -DSDK=<Android SDK> -DPACKAGE=<application id>
 #         -DVERSION_CODE=<n> -DVERSION_NAME=<x.y.z> -DLABEL=<label> [-DCERT_CN=<cn>]
-#         -DABIS=<abi,abi,...> -DICON=ON|OFF [-DBUILD_TOOLS=36.0.0]
+#         -DABIS=<abi,abi,...> -DICON=ON|OFF [-DASSET=<relative path>] [-DBUILD_TOOLS=36.0.0]
 #         -P tools/android/check_package.cmake
 #
 # ABIS is separated by ',' or ';'. The tools are SDK/build-tools/BUILD_TOOLS's apksigner and
@@ -17,6 +17,8 @@
 #   (mdpi to xxxhdpi; ic_launcher itself is the anydpi adaptive icon, as minSdk is 26).
 # - unzip -l: the AAB holds base/manifest/AndroidManifest.xml and base/lib/<abi>/lib<main>.so for
 #   each ABI, <main> being the APK's wb_main_library string (the app target's name).
+# - with ASSET (a wb_add_app ASSETS file): the APK lists assets/<ASSET> and the AAB
+#   base/assets/<ASSET>.
 cmake_minimum_required(VERSION 3.30)
 
 foreach(_var IN ITEMS APK AAB SDK PACKAGE VERSION_CODE VERSION_NAME LABEL ABIS)
@@ -146,6 +148,12 @@ expect_in("unzip -l ${AAB}" "${_list}" " base/manifest/AndroidManifest.xml\n")
 foreach(_abi IN LISTS ABIS)
   expect_in("unzip -l ${AAB}" "${_list}" " base/lib/${_abi}/lib${_main}.so\n")
 endforeach()
+
+if(ASSET)
+  run(_apk_list "${_unzip}" -l "${APK}")
+  expect_in("unzip -l ${APK}" "${_apk_list}" " assets/${ASSET}\n")
+  expect_in("unzip -l ${AAB}" "${_list}" " base/assets/${ASSET}\n")
+endif()
 
 if(_failures)
   message(FATAL_ERROR "check_package: ${APK} / ${AAB}:\n${_failures}")

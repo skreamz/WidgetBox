@@ -53,5 +53,16 @@ add_test(NAME widgetbox_android_project
 set_tests_properties(widgetbox_android_project PROPERTIES LABELS packaging RUN_SERIAL TRUE
   TIMEOUT 600)
 
+# wb_add_app DESKTOP_ONLY in a mobile build (ANDROID pretended by the fixture) is a FATAL_ERROR.
+add_test(NAME widgetbox_app_desktop_only_mobile
+  COMMAND ${CMAKE_COMMAND} -DWIDGETBOX_SOURCE=${PROJECT_SOURCE_DIR}
+    -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/desktop_only_mobile
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/desktop_only_mobile
+    -DGENERATOR=${CMAKE_GENERATOR}
+    -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_desktop_only.cmake)
+set_tests_properties(widgetbox_app_desktop_only_mobile PROPERTIES LABELS packaging RUN_SERIAL TRUE
+  TIMEOUT 600)
+
 # At the end: every test above runs without the real session or accessibility bus.
 wb_no_real_dbus_directory()

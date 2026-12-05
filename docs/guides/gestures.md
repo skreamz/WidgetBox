@@ -239,3 +239,5 @@ void hold(wb::Context& ctx, double seconds) { ctx.update(seconds); }
 ```
 
 A long press is `touch(Down)`, `hold(0.49)` (nothing yet), `hold(0.02)` (Began). A double tap is Down, Up, `hold(0.1)`, Down, Up. Two fingers use ids 1 and 2. Set the settings with `ctx.setGestureSettings` to pin thresholds, and attach a `HapticsBackend` double to count feedback. Positions in the events are window-relative, as in section 1.
+
+See also: [phones guide](mobile.md), [accessibility guide](accessibility.md), [theming guide](theming.md) and [packaging guide](packaging.md).

@@ -25,8 +25,8 @@ Two more jobs build the store packages ([packaging](packaging.md), section 7). T
 
 | Job | Proves |
 |---|---|
-| `android-store` | The hello world's release `.aab` and `.apk` through its generated Gradle project, signed (a throwaway key unless the keystore secrets are set) and checked with `apksigner`, `jarsigner` and `aapt2`, plus the packaging fixture's debug APK. No device; also runs locally. |
-| `ios-store` | The hello world's unsigned `.xcarchive` and `.ipa` (`<app>_xcarchive`, `<app>_ipa`), checked by `tools/ios/check_archive.cmake`. CI only. |
+| `android-store` | The hello world's and the game UI's release `.aab` and `.apk` through their generated Gradle projects (the game UI's theme asset is checked in both), signed (a throwaway key unless the keystore secrets are set) and checked with `apksigner`, `jarsigner` and `aapt2`, plus the packaging fixture's debug APK. No device; also runs locally. |
+| `ios-store` | The hello world's and the game UI's unsigned `.xcarchive` and `.ipa` (`<app>_xcarchive`, `<app>_ipa`; the game UI's theme asset is checked too), checked by `tools/ios/check_archive.cmake`. CI only. |
 
 `.github/workflows/nightly.yml` runs them every night, with the `android` and `ios` jobs' extended device steps, through `ci.yml`'s `workflow_call`, but only when `main` changed since the last completed nightly run; a manual dispatch (`gh workflow run nightly --ref main`) always runs. To run one store job alone: `gh workflow run ci --ref main -f jobs=android-store`.
 

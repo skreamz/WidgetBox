@@ -1031,3 +1031,26 @@ Open (4g), limits and follow-ups:
 - The Android smoke runs `resolve-activity` with a bare package (add the MAIN action and LAUNCHER category to be deterministic) and calls `adb` twice for logging; `run.cmake` lists the app set in two places. → follow-up
 - CI: `android` and `android-store` share one Gradle cache key, so parallel runs warn on save (the key does hash `platform/android/template/**`; the remaining point is the key shared by the two jobs); the 2-day throwaway key is shorter than the 7-day artifact retention (it is commented); the workflow lint does not cover `nightly.yml`'s job list; the Gradle cache is not searched for a signing password. → follow-up
 - `windowSoftInputMode` and the nightly schedule are closed above (done in 4g).
+
+## From Layer 4h
+
+Done (examples and guides; plan `docs/superpowers/plans/`, Layer 4h):
+- `wb_add_app` `DESKTOP_ONLY`: a desktop app in a tree with phone apps (no Gradle project or store targets on a host build).
+- Icons for `widgetbox_game_ui` and `widgetbox_editor_shell`; the editor shell is `DESKTOP_ONLY` with a bundle id and display name.
+- The nightly `android-store` and `ios-store` jobs package and check the hello world and the game UI (`ASSET=` in `check_package.cmake` and `check_archive.cmake`).
+- Guides: packaging "The examples", README, and cross-links between the four Layer 4 guides and `packaging.md`.
+
+Rulings in force (4h):
+- The editor shell is desktop-only (user, 2026-12-05); the spec's store targets for examples are met by the hello world and the game UI.
+- `DESKTOP_ONLY` in an Android or iOS build is a FATAL_ERROR, not a silent skip; a project guards the call on phones.
+- The consumer fixture guards its `DESKTOP_ONLY` app on Android and iOS.
+
+Open (4h):
+- The iOS store run of the game UI is verified only by CI (macOS). → open
+- `check_package.cmake` tests `if(ASSET)` where `check_archive.cmake` tests `DEFINED`. → minor
+- `check_archive.cmake`'s `ASSET` `EXISTS` check also accepts a directory. → minor
+- The `DESKTOP_ONLY` iOS error branch has no test. → follow-up
+
+## Layer 4 closed
+
+Layer 4 (mobile polish and accessibility) is complete as of 2026-12-05: gestures (4a), long press and touch selection (4b), keyboard, safe areas and system settings (4c), haptics, idle, memory and phone files (4d), phone screen readers (4e), desktop accessibility (4f), packaging (4g) and examples and guides (4h); each stage's items are in its "From Layer 4x" section above.

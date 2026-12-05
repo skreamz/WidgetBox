@@ -23,6 +23,8 @@
 #   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
 #   ANDROID_SOFT_INPUT <resize|pan>   ANDROID_KEYSTORE <path> ANDROID_KEY_ALIAS <alias>
 #   IOS_TEAM <id> [IOS_PROFILE <name>]
+#   DESKTOP_ONLY: a desktop app only: no generated Android project on a host build; an Android or
+#   iOS build of it is a FATAL_ERROR (guard the call to skip the app on phones).
 # ICON also gives desktop apps their window icon (a 256 px PNG embedded in the executable and set
 # with SDL_SetWindowIcon, which on macOS is the Dock icon while the app runs) and, on Windows, the
 # executable's icon resource. There is no macOS .app bundle or .icns for desktop apps and no
@@ -223,7 +225,7 @@ endfunction()
 
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
-  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
+  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS;DESKTOP_ONLY" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
     "SOURCES;ORIENTATIONS;PERMISSIONS")
   if(_wb_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "wb_add_app(${target}): unexpected arguments: ${_wb_UNPARSED_ARGUMENTS}")
@@ -254,6 +256,14 @@ function(wb_add_app target)
     get_filename_component(_wb_ICON_BACKGROUND "${_wb_ICON_BACKGROUND}" ABSOLUTE)
   endif()
   _wb_app_check_package_args("${target}")
+  # A desktop-only app has no phone build: stop before any target exists.
+  if(_wb_DESKTOP_ONLY)
+    if(ANDROID)
+      message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an Android build; guard the call with if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL \"iOS\")")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+      message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an iOS build; guard the call with if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL \"iOS\")")
+    endif()
+  endif()
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
   _wb_app_plist_template(_wb_plist)
 
@@ -384,7 +394,7 @@ function(wb_add_app target)
     endif()
     # A host build also generates the app's Android Gradle project and store targets
     # (WidgetBoxAppAndroid.cmake, source builds only).
-    if(WIDGETBOX_ANDROID_PACKAGING AND COMMAND _wb_app_android_project)
+    if(WIDGETBOX_ANDROID_PACKAGING AND NOT _wb_DESKTOP_ONLY AND COMMAND _wb_app_android_project)
       _wb_app_android_project(${target})
     endif()
   endif()

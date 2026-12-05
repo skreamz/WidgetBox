@@ -482,7 +482,7 @@ std::string statusText(const wb::ThemeFile& dark, const wb::ThemeFile& light) {
 
 A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in place with `Theme::assign`, so `ctx.setTheme(file.theme())` and any scoped `setTheme` follow the file. Skin textures replaced by a reload are destroyed only during the next `Context::update()`, which also re-resolves every widget before anything paints again, so no frame, painted or prepared, draws a destroyed texture.
 
-**Phones.** There is no hot reload on Android and iOS: `App::loadTheme` forces `watch` off when `mobile()`. `App::loadTheme` reads files through `sdl3::readFile` (`SDL_IOFromFile`, capped at `maxFileBytes`), which reads Android APK assets and iOS bundle resources by relative path, and the theme paths are normalised lexically because Android assets reject `.` and `..` segments. Getting the theme files and images into the APK or app bundle is the app's job (packaging them is Layer 4). The mobile loading path is not yet exercised on a device by the project's smoke tests; treat it as unverified until your app has run it.
+**Phones.** There is no hot reload on Android and iOS: `App::loadTheme` forces `watch` off when `mobile()`. `App::loadTheme` reads files through `sdl3::readFile` (`SDL_IOFromFile`, capped at `maxFileBytes`), which reads Android APK assets and iOS bundle resources by relative path, and the theme paths are normalised lexically because Android assets reject `.` and `..` segments. Getting the theme files and images into the APK or app bundle is the app's job (`wb_add_app ASSETS`; see the [packaging guide](packaging.md), and the game UI example packages its `game_ui.wbtheme` that way). The mobile loading path is not yet exercised on a device by the project's smoke tests; treat it as unverified until your app has run it.
 
 ## 9. ThemeFile lifetime rules
 
@@ -490,3 +490,5 @@ A successful reload emits `ThemeFile::reloaded` and updates `file.theme()` in pl
 - **Destroy a ThemeFile before its Context**, and render no frame afterwards while widgets still use its theme: the theme then names destroyed textures, which draw nothing. A ThemeFile owns the textures its skins use. `wb::App` destroys its ThemeFiles right before its Context, so a `ThemeFile&` from `App::loadTheme` is valid until `App::unloadTheme` destroys it or the App is destroyed. A widget scoped with `Widget::setTheme(file.theme())` must get another theme before `unloadTheme`.
 - A ThemeFile may be destroyed from its own `reloaded` slots and from `onDiagnostics`. The other callbacks (`read`, `imageLoader`, `loadFont`) must not destroy it or call `reload()` or `poll()`.
 - UI thread only. `parseTheme` itself touches no Context and no files except through its `read` and `resolveImage` options.
+
+See also: [phones guide](mobile.md), [gestures guide](gestures.md), [accessibility guide](accessibility.md) and [packaging guide](packaging.md).

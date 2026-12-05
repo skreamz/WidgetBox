@@ -41,7 +41,7 @@ int main() try {
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-Four runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme), `build/examples/widgetbox_editor_shell` (the Layer 2a editor chrome: a menu bar, a context menu, a toolbar, splitters, a confirmation dialog, toasts and undo, at the editor density; later layers add docking, the property grid and TextEdits) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). Each has a smoke test (`ctest -R example_`): the first three are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
+Five runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme), `build/examples/widgetbox_editor_shell` (the Layer 2a editor chrome: a menu bar, a context menu, a toolbar, splitters, a confirmation dialog, toasts and undo, at the editor density; later layers add docking, the property grid and TextEdits) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). A fifth, `widgetbox_game_ui` (the game UI example), is mobile-ready like `widgetbox_hello_world` (icons, Android and iOS packages); `widgetbox_editor_shell` has an icon and is desktop-only (`DESKTOP_ONLY`). Each has a smoke test (`ctest -R example_`): the first three of those are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
 ## Widgets
 
@@ -739,6 +739,10 @@ Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), 
 ## Layer 4g: packaging
 
 `wb_add_app` takes `ICON` (one PNG or SVG, turned into the Android adaptive icon, the iOS app icon set and the desktop window icon and Windows resource), `BUILD_NUMBER`, `ORIENTATIONS`, `PERMISSIONS`, `ANDROID_SOFT_INPUT`, the Android signing key and the iOS team and profile. A desktop configure of a source build generates each app's Android Gradle project and the targets `<app>_apk_debug`, `<app>_apk` and `<app>_aab`; the Xcode generator adds `<app>_xcarchive` and `<app>_ipa`. A nightly workflow builds the store packages (signed with a throwaway key, for inspection only). See [Packaging an app](docs/guides/packaging.md).
+
+## Layer 4h: examples and guides, and Layer 4 closed
+
+The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). With that, Layer 4 (mobile polish and accessibility, 4a to 4h) is complete. The guides: [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
 
 ## SDL3 backend
 

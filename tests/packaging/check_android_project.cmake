@@ -1,6 +1,7 @@
 # cmake -DWIDGETBOX_SOURCE=<repo> -DFIXTURE=<consumer/> -DWORK=<dir> -DGENERATOR=<name>
 #       [-DCXX_COMPILER=<c++>] -P check_android_project.cmake
-# wb_add_app's generated Android Gradle projects (Task 6): the fixture consumer (two apps) is
+# wb_add_app's generated Android Gradle projects (Task 6): the fixture consumer (two apps and a
+# DESKTOP_ONLY one) is
 # copied to "<WORK>/android project/consumer src" and configured into ".../build", so the source
 # dir, the build dir and consumer_one's icon all have a space. It checks the generated files, that
 # a signing password in the configure's environment lands nowhere, that a re-configure with a new
@@ -139,6 +140,13 @@ expect_contains("${_s2}" "<string name=\"app_name\">consumer_two</string>"
 if(GENERATOR STREQUAL "Ninja" OR GENERATOR STREQUAL "Ninja Multi-Config")
   expect_contains("${_bin}/build.ninja" "consumer_one_apk_debug" "consumer_one_apk:"
     "consumer_one_aab" "consumer_two_apk_debug")
+  # consumer_desk is DESKTOP_ONLY: it is a desktop target, with no Android targets or project.
+  expect_contains("${_bin}/build.ninja" "build consumer_desk:")
+  expect_lacks("${_bin}/build.ninja" "consumer_desk_apk_debug" "consumer_desk_apk:"
+    "consumer_desk_aab")
+endif()
+if(EXISTS "${_bin}/wb-android/consumer_desk")
+  fail("${_bin}/wb-android/consumer_desk exists: a DESKTOP_ONLY app got an Android project")
 endif()
 
 # The secret lands nowhere: not in the configure output, not in any file of the tree (the cache

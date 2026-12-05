@@ -122,6 +122,7 @@
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/list_view.hpp>
+#include <widgetbox/main.hpp>
 #include <widgetbox/menu.hpp>
 #include <widgetbox/number_field.hpp>
 #include <widgetbox/painter.hpp>
@@ -441,7 +442,7 @@ wb::PropertyClass<SceneObject> sceneObjectClass(std::function<void(SceneObject&)
 
 }  // namespace
 
-int main() try {
+int main(int, char*[]) try {
     // The scene's objects, by Hierarchy item. They outlive the App and the undo stack (the
     // inspector's bound sets and undo entries point at them); an object New made stays allocated
     // after Undo removes its item.
