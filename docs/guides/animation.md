@@ -203,7 +203,7 @@ Button:hover { on-enter: wiggle; on-leave: settle }
 The edge cases, as built:
 
 - `remove()` again, `remove(Transition::Immediate)`, the parent's removal, or the window's or Context's destruction during an exit removes the widget at once. `setVisible(true)` during a `remove()` exit removes it at once too (the removal wins); during a `setVisible(false)` exit it stops the exit (values restored) and plays appear again.
-- A host setter that throws while an exit's first values are applied leaves a plain hide (or removal); the error comes out of the next `update()`. The values the exit's earlier tracks had already applied stay applied (open: see the notes).
+- A host setter that throws while an exit's first values are applied leaves a plain hide (or removal); the error comes out of the next `update()`. The values the exit's earlier tracks had already applied stay applied.
 - A throwing appear start propagates from `update()` and drops that update's remaining appear starts.
 
 **Theme changes.** When a widget re-resolves against a changed theme (hot reload, `setTheme`, `setTag`, a different theme object), each running animation one of its triggers started is restarted in the next update with the new theme's animation of the same name, at the same elapsed time (so an artist retunes a looping animation live), or stopped with its values reverted when the new theme has none (unless the widget's new style still names that very animation object: it runs on). Code-started animations are never touched. The built-in themes define no animations and no triggers.

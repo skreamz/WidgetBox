@@ -32,7 +32,7 @@ HUD or Pause -> Inventory
 - **`GameUi` owns the flow.** It builds the textures once, applies the theme, owns the stack and moves between screens (`core/game_ui.hpp:74-141`). The hosts talk to it through a few calls: `update(dt)`, `top()`, `terminalWindow()` and `routeTerminalPointer()`.
 - **Screens set no colours.** They create widgets and give them tags; the theme file does the rest (section 6).
 
-The screens are ordinary widgets from the earlier layers: `TableView` for the lobby, `GridCell` slots with drag and drop for the inventory, `ButtonPrompt` rows for the prompts, `ValueBar`, `Counter`, `Minimap`, `Compass`, `TransientLayer` and `WorldAnchorLayer` from the [HUD guide](hud.md), and `ScreenStack`, `TouchControls` and the presets from the [game input guide](game-input.md).
+The screens are ordinary widgets: `TableView` for the lobby, `GridCell` slots with drag and drop for the inventory, `ButtonPrompt` rows for the prompts, `ValueBar`, `Counter`, `Minimap`, `Compass`, `TransientLayer` and `WorldAnchorLayer` from the [HUD guide](hud.md), and `ScreenStack`, `TouchControls` and the presets from the [game input guide](game-input.md).
 
 ## 2. Who owns input: the game or the UI
 

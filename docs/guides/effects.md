@@ -339,7 +339,7 @@ Why overlapping translucency gets 2: the plain drawing rounds every blend to 8 b
 
 ## 10. Performance budget
 
-Counted, never timed, on a reference effect screen of 12 widgets, all animating: 4 with glow, 2 with shine, 2 with wobble, 1 with a backdrop, 1 with dissolve and 2 isolated (Task 7's `buildEffectScreen`, and the gallery has the same mix and more):
+Counted, never timed, on a reference effect screen of 12 widgets, all animating: 4 with glow, 2 with shine, 2 with wobble, 1 with a backdrop, 1 with dissolve and 2 isolated (`buildEffectScreen` in the tests, and the gallery has the same mix and more):
 
 - When nothing changes but time-driven parameters, a frame renders 0 `layerPasses` beyond the time-driven ones: a wobble or a shine animates its composite only.
 - Offscreen passes per frame are at most `layers + 2 * blurred spreads + outline passes + 3 * backdrops`, where a glow or drop shadow is 2 passes and an outline `radius` px wide is 1 pass up to 8 px and `ceil((radius + 1) / 8)` beyond (at most 9). No pass reads more than 289 texels per pixel for a dilate, or 97 for a blur.

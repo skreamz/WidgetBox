@@ -168,7 +168,7 @@ Hold and repeat are polled from `Context::time()` through a Context-owned list. 
 
 ## 11. Lifetime notes
 
-- Neighbours and group memory: see section 4 (an intrusive list cleared by `~Widget`; the earlier plan watched widgets through `destroyed`, which allocated per focus change).
+- Neighbours and group memory: see section 4 (an intrusive list cleared by `~Widget`).
 - A virtual stick or button holding a pointer is released when the widget is hidden or removed.
 - Nothing here focuses a widget that is hidden, disabled, pending removal, in another window or outside the modal region.
 

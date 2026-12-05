@@ -436,7 +436,7 @@ The `widgetbox_effects_gallery` example shows every effect, a backdrop over a mo
 
 ### Full skinning
 
-Every part of every widget can be drawn from an image, including the parts drawn as shapes until now: a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring. The [skinning guide](docs/guides/skinning.md) covers it all, with the full catalogue of parts.
+Every part of every widget can be drawn from an image, including the parts drawn as shapes: a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring. The [skinning guide](docs/guides/skinning.md) covers it all, with the full catalogue of parts.
 
 - **Skins, marks and ring skins** (`<widgetbox/skin.hpp>`): a part's box takes a nine-slice `skin`, its glyph a `mark`, its focus ring a `focus-ring-skin`; `skin-tint`, `mark-tint`, `skin-fit: reveal` (a fill uncovers its image) and `image-rendering: pixelated` (nearest sampling) cascade on their own. The scroll views gained a `track` part.
 - **Per state, cross-faded**: a skin per state rule, cross-faded over the state's transition (the old image, then the new one over it).
