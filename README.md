@@ -1,5 +1,7 @@
 # WidgetBox
 
+**MADE WITH CLAUDE**
+
 WidgetBox is a professional, open-source C++ GUI library that works with any graphics backend and has the same look and feel on every platform. It is a retained-mode widget tree with lambda callbacks, designed for engine editors, in-game UI and standalone cross-platform apps. It draws its own widgets instead of using OS-native controls.
 
 ## Build
@@ -10,7 +12,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_BACKEND_VULKAN` (ON by default) and `WIDGETBOX_VULKAN_HEADERS_TARGET` (see Vulkan renderer, below), `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below), and `WIDGETBOX_INSTALL` (ON when top-level; see Installing and find_package, below).
+Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_BACKEND_VULKAN` (ON by default) and `WIDGETBOX_VULKAN_HEADERS_TARGET` (see Vulkan renderer, below), `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below), `WIDGETBOX_INSTALL` (ON when top-level; see Installing and find_package, below), and `WIDGETBOX_BUILD_DOCS` (OFF by default; builds the Doxygen API reference as the `widgetbox_docs` target and needs Doxygen 1.10 or newer).
 
 ## Quick start
 

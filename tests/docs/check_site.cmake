@@ -1,0 +1,52 @@
+# Checks a built Doxygen site (cmake -DHTML=<dir> [-DEXPECT=<semicolon list of files under HTML>] -P):
+# the entry page exists, every expected page exists, every top-level page carries the note, no
+# page is a "detail" page, and the main page is the README.
+if(NOT HTML OR NOT IS_DIRECTORY "${HTML}")
+  message(FATAL_ERROR "check_site: -DHTML=<site directory> is missing or not a directory: '${HTML}'")
+endif()
+
+set(_failures "")
+macro(_fail msg)
+  string(APPEND _failures "  ${msg}\n")
+endmacro()
+
+if(NOT EXISTS "${HTML}/index.html")
+  _fail("index.html does not exist")
+endif()
+
+foreach(_page IN LISTS EXPECT)
+  if(NOT EXISTS "${HTML}/${_page}")
+    _fail("expected page ${_page} does not exist")
+  endif()
+endforeach()
+
+file(GLOB _pages RELATIVE "${HTML}" "${HTML}/*.html")
+foreach(_page IN LISTS _pages)
+  if(_page STREQUAL "doxygen_crawl.html")
+    continue()  # a link list for crawlers that Doxygen writes, not a page
+  endif()
+  file(READ "${HTML}/${_page}" _text)
+  if(NOT _text MATCHES "<(b|strong)>MADE WITH CLAUDE</(b|strong)>")
+    _fail("${_page} lacks the <b>MADE WITH CLAUDE</b> note")
+  endif()
+endforeach()
+
+file(GLOB_RECURSE _all RELATIVE "${HTML}" "${HTML}/*")
+foreach(_file IN LISTS _all)
+  if(_file MATCHES "detail")
+    _fail("${_file}: no page may be named *detail*")
+  endif()
+endforeach()
+
+if(EXISTS "${HTML}/index.html")
+  file(READ "${HTML}/index.html" _index)
+  if(NOT _index MATCHES "WidgetBox")
+    _fail("index.html does not contain the README heading \"WidgetBox\"")
+  endif()
+endif()
+
+if(_failures)
+  message(FATAL_ERROR "site check failed (${HTML}):\n${_failures}")
+endif()
+list(LENGTH _pages _n)
+message(STATUS "site check passed: ${_n} top-level pages")

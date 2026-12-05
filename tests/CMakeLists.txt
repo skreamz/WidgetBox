@@ -587,3 +587,6 @@ foreach(_wb_target IN ITEMS widgetbox_core_tests widgetbox_alloc_tests widgetbox
   endif()
 endforeach()
 wb_no_real_dbus_directory()
+
+# The API reference site tests (the Doxygen ones only with WIDGETBOX_BUILD_DOCS).
+add_subdirectory(docs)

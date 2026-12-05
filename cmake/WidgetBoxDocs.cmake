@@ -1,0 +1,45 @@
+# The API reference site: target widgetbox_docs runs Doxygen over include/widgetbox and README.md and
+# writes ${CMAKE_BINARY_DIR}/docs/html, with the warnings in ${CMAKE_BINARY_DIR}/docs/doxygen-warnings.txt.
+# Doxygen parses the headers on its own, so no backend dependency is fetched; the only fetch is the
+# pinned doxygen-awesome-css theme.
+include(FetchContent)
+
+find_package(Doxygen 1.10 QUIET)
+if(NOT DOXYGEN_FOUND)
+  if(DOXYGEN_VERSION)
+    set(_wb_doxygen_found "${DOXYGEN_VERSION}")
+  else()
+    set(_wb_doxygen_found "none")
+  endif()
+  message(FATAL_ERROR
+    "WIDGETBOX_BUILD_DOCS needs Doxygen 1.10 or newer (found: ${_wb_doxygen_found}). Install it, "
+    "or point DOXYGEN_EXECUTABLE at one.")
+endif()
+
+# doxygen-awesome-css v2.5.0 (published 2026-09-12). Names the fetch widgetbox_doxygen_awesome, so
+# FETCHCONTENT_SOURCE_DIR_WIDGETBOX_DOXYGEN_AWESOME points it at a local copy for offline builds.
+FetchContent_Declare(widgetbox_doxygen_awesome
+  URL https://github.com/jothepro/doxygen-awesome-css/archive/refs/tags/v2.5.0.tar.gz
+  URL_HASH SHA256=959b6e9369a0f5c7c0a9beba34b18a02bc5e788e68f6733975908f133a784dd5
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(widgetbox_doxygen_awesome)
+
+set(WB_DOCS_AWESOME_DIR "${widgetbox_doxygen_awesome_SOURCE_DIR}")
+set(WB_DOCS_SOURCE_DIR "${PROJECT_SOURCE_DIR}")
+set(WB_DOCS_OUTPUT_DIR "${CMAKE_BINARY_DIR}/docs")
+set(WB_DOCS_WARN_LOG "${WB_DOCS_OUTPUT_DIR}/doxygen-warnings.txt")
+set(WB_DOCS_INPUT "${PROJECT_SOURCE_DIR}/include/widgetbox ${PROJECT_SOURCE_DIR}/README.md")
+
+file(MAKE_DIRECTORY "${WB_DOCS_OUTPUT_DIR}")
+configure_file("${PROJECT_SOURCE_DIR}/docs/Doxyfile.in" "${WB_DOCS_OUTPUT_DIR}/Doxyfile" @ONLY)
+
+file(GLOB_RECURSE _wb_docs_headers CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/include/widgetbox/*.hpp")
+add_custom_target(widgetbox_docs
+  COMMAND ${CMAKE_COMMAND} -E remove_directory "${WB_DOCS_OUTPUT_DIR}/html"
+  COMMAND ${CMAKE_COMMAND} -E remove -f "${WB_DOCS_WARN_LOG}"
+  COMMAND ${DOXYGEN_EXECUTABLE} "${WB_DOCS_OUTPUT_DIR}/Doxyfile"
+  WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+  DEPENDS "${PROJECT_SOURCE_DIR}/docs/Doxyfile.in" "${PROJECT_SOURCE_DIR}/docs/header.html"
+    "${PROJECT_SOURCE_DIR}/README.md" ${_wb_docs_headers}
+  COMMENT "Generating the API reference (Doxygen ${DOXYGEN_VERSION})"
+  VERBATIM)

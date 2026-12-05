@@ -1,0 +1,58 @@
+# Doxygen configuration for the WidgetBox API reference, configured by cmake/WidgetBoxDocs.cmake.
+# Only settings that differ from Doxygen's defaults are listed.
+
+PROJECT_NAME           = WidgetBox
+OUTPUT_DIRECTORY       = @WB_DOCS_OUTPUT_DIR@
+INPUT                  = @WB_DOCS_INPUT@
+USE_MDFILE_AS_MAINPAGE = @WB_DOCS_SOURCE_DIR@/README.md
+RECURSIVE              = YES
+FILE_PATTERNS          = *.hpp *.md
+STRIP_FROM_PATH        = @WB_DOCS_SOURCE_DIR@
+STRIP_FROM_INC_PATH    = @WB_DOCS_SOURCE_DIR@/include
+FULL_PATH_NAMES        = YES
+
+# Nothing internal or private reaches the site.
+EXCLUDE_PATTERNS       = */detail/*
+EXCLUDE_SYMBOLS        = wb::detail wb::detail::* wb::*::detail wb::*::detail::*
+EXTRACT_ALL            = NO
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+EXTRACT_LOCAL_CLASSES  = NO
+
+# A comment starting "//" followed by prose stays a plain comment until the headers are converted;
+# the first sentence of a documented entry is its brief.
+JAVADOC_AUTOBRIEF      = YES
+INHERIT_DOCS           = YES
+MARKDOWN_SUPPORT       = YES
+
+# The headers are parsed on their own, with every optional feature on, so wb::sdl3, wb::vulkan,
+# wb::code and the platform parts are all documented.
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED             = WB_CODE_HAS_LSP=1 \
+                         __ANDROID__ \
+                         __APPLE__ \
+                         TARGET_OS_IOS=1
+
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_AS_ERROR          = NO
+WARN_LOGFILE           = @WB_DOCS_WARN_LOG@
+QUIET                  = YES
+
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+HTML_OUTPUT            = html
+GENERATE_TREEVIEW      = YES
+DISABLE_INDEX          = NO
+FULL_SIDEBAR           = NO
+SEARCHENGINE           = YES
+
+# doxygen-awesome-css: the sidebar-only layout, with its dark-mode toggle (header.html initialises it).
+HTML_COLORSTYLE        = LIGHT
+HTML_HEADER            = @WB_DOCS_SOURCE_DIR@/docs/header.html
+HTML_EXTRA_STYLESHEET  = @WB_DOCS_AWESOME_DIR@/doxygen-awesome.css \
+                         @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only.css \
+                         @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only-darkmode-toggle.css
+HTML_EXTRA_FILES       = @WB_DOCS_AWESOME_DIR@/doxygen-awesome-darkmode-toggle.js
