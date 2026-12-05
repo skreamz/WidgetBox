@@ -1,0 +1,4 @@
+/home/ci/work/include/widgetbox/color.hpp:910: warning: Compound wb::Color is not documented.
+/home/ci/work/include/widgetbox/slider.hpp:942: warning: Member setX(int) (function) of class wb::Slider is not documented.
+/home/ci/work/include/widgetbox/slider.hpp:950: warning: Member operator[](size_t) (function) of class wb::List is not documented.
+/home/ci/work/include/widgetbox/slider.hpp:951: warning: Member apply(A, B) (function) of class wb::Fn<int;char> is not documented.

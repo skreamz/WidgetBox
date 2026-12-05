@@ -6,6 +6,10 @@
 
 namespace wb {
 
+/// @addtogroup layout
+/// @{
+
+/// A point or offset. Widget geometry is in layout units.
 struct Vec2 {
     float x{}, y{};
     friend constexpr Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
@@ -14,22 +18,27 @@ struct Vec2 {
     friend constexpr bool operator==(Vec2, Vec2) = default;
 };
 
+/// A point in a 3D world, as the world anchors and transients project it.
 struct Vec3 {
     float x = 0, y = 0, z = 0;
     friend constexpr bool operator==(Vec3, Vec3) = default;
 };
 
+/// A width and a height.
 struct Size {
     float w{}, h{};
     friend constexpr bool operator==(Size, Size) = default;
 };
 
+/// Distances in from each edge of a rect: padding, margins, safe areas.
 struct Insets {
     float left{}, top{}, right{}, bottom{};
     static constexpr Insets all(float v) { return {v, v, v, v}; }
     friend constexpr bool operator==(Insets, Insets) = default;
 };
 
+/// An axis-aligned rectangle: top-left corner (x, y), width w and height h. Its left and top
+/// edges are inside it, its right and bottom edges outside (contains()).
 struct Rect {
     float x{}, y{}, w{}, h{};
 
@@ -51,11 +60,11 @@ struct Rect {
     friend constexpr bool operator==(Rect, Rect) = default;
 };
 
-// An std::optional<float> that is also built from an integer, so `preferred.w = 96` and
-// `{.fontSize = 24}` convert in this constructor, in the caller's code. Through
-// std::optional<float>'s own converting template the int would become a float inside <optional>,
-// which MSVC /W4 reports there (C4244) even for a constant. It is an std::optional<float> in every
-// other way; two disengaged values compare equal.
+/// An std::optional<float> that is also built from an integer, so `preferred.w = 96` and
+/// `{.fontSize = 24}` convert in this constructor, in the caller's code. It is an
+/// std::optional<float> in every other way; two disengaged values compare equal.
+// Through std::optional<float>'s own converting template the int would become a float inside
+// <optional>, which MSVC /W4 reports there (C4244) even for a constant.
 struct OptionalFloat : std::optional<float> {
     constexpr OptionalFloat() noexcept = default;
     constexpr OptionalFloat(std::nullopt_t) noexcept {}
@@ -69,5 +78,7 @@ struct OptionalFloat : std::optional<float> {
         return static_cast<const std::optional<float>&>(a) == static_cast<const std::optional<float>&>(b);
     }
 };
+
+/// @}
 
 }  // namespace wb

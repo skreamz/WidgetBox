@@ -1,6 +1,6 @@
 # The code module (`widgetbox::code`)
 
-Layer 2f-1 adds `widgetbox::code`, an optional library that turns a `TextEdit` into a code editor: syntax highlighting with hand-written incremental lexers for Lua, Python, C++ and C#, auto-indent, bracket and quote pairing and line commands, and a language-service interface through which the host adds completion (with snippets), diagnostics, hover cards, signature help, go-to-definition and formatting. It is built from TextEdit's public hooks alone (the [TextEdit guide](text-edit.md), sections 8 to 15), so everything here is something a host could have written; the toolkit is complete without it. Layer 2f-2 adds the LSP client that plugs a language server (clangd, Pyright, lua-language-server, csharp-ls, OmniSharp) into the same interface (section 13).
+`widgetbox::code` is an optional library that turns a `TextEdit` into a code editor: syntax highlighting with hand-written incremental lexers for Lua, Python, C++ and C#, auto-indent, bracket and quote pairing and line commands, and a language-service interface through which the host adds completion (with snippets), diagnostics, hover cards, signature help, go-to-definition and formatting. It is built from TextEdit's public hooks alone (the [TextEdit guide](text-edit.md), sections 8 to 15), so everything here is something a host could have written; the toolkit is complete without it. An LSP client plugs a language server (clangd, Pyright, lua-language-server, csharp-ls, OmniSharp) into the same interface (section 13).
 
 ```cpp
 #include <widgetbox/code.hpp>
@@ -18,10 +18,10 @@ The `widgetbox_editor_shell` example's Script panel is a Lua editor with a host 
 - **Headers.** `<widgetbox/code.hpp>` includes `code/lexer.hpp`, `highlighter.hpp`, `editing.hpp`, `language_service.hpp`, `snippet.hpp`, `code_editor.hpp`, `code_font.hpp`, `json.hpp` and `uri.hpp`, and with the LSP client built (`WB_CODE_HAS_LSP`) `lsp_client.hpp` and `lsp_servers.hpp` (`lsp_transport.hpp` comes with them). `<widgetbox/widgetbox.hpp>` does not. Namespace `wb::code`.
 - **The LSP client** (section 13): `option(WIDGETBOX_CODE_LSP ... ON)`, forced OFF on Android and iOS, adds it to the same target and sets the public definition `WB_CODE_HAS_LSP` to 1 or 0; with it, `widgetbox_code` links `Threads::Threads` publicly.
 - **Install.** The package component `code`: `find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3 code)` then `target_link_libraries(app PRIVATE widgetbox::code)`. It depends on `core`, and on `text` when it was built with the font.
-- **Threads.** Everything in 2f-1 runs on the UI thread. A service that works on another thread posts its answer to the UI thread before calling the `Reply`, as the LSP client does: one I/O thread per server, everything else on the UI thread (section 13).
+- **Threads.** Everything outside the LSP client runs on the UI thread. A service that works on another thread posts its answer to the UI thread before calling the `Reply`, as the LSP client does: one I/O thread per server, everything else on the UI thread (section 13).
 - **Nothing in layout or paint.** All module code runs from plug-in hooks, document and TextEdit signals, and Context timers, and every public mutator that can reach widgets holds a `Context::DispatchGuard`. Host code (lexers, services, signal handlers) may throw, re-enter, or destroy the editor or the TextEdit; the module checks it is still alive after every call into host code, and an exception propagates with its state consistent.
 
-Core grew a few calls for the module, usable by any host that pushes data into a TextEdit (README release notes): `TextChange::remaining` (the changes still to come in the same `applyEdits`, undo or redo, so a handler batches per edit call), `TextEdit::spanGeneration()` (changes whenever the TextEdit drops every span: `setDocument`, even back to a document shown before, and the document's reset), `TextEdit::runAsInputEvent(fn)` (runs host code as an input event: `edited` is owed once, the caret revealed, the plug-ins' edit-joining rules apply) `TextEdit::spanMemoryBytes()` (the span layers' storage) and `TextEdit::pointerMoved` (the cluster under a hovering pointer as it changes, so the hover card follows the pointer between rests). `wb::text::FontSystem` gained `hasFamily`.
+Core grew a few calls for the module, usable by any host that pushes data into a TextEdit: `TextChange::remaining` (the changes still to come in the same `applyEdits`, undo or redo, so a handler batches per edit call), `TextEdit::spanGeneration()` (changes whenever the TextEdit drops every span: `setDocument`, even back to a document shown before, and the document's reset), `TextEdit::runAsInputEvent(fn)` (runs host code as an input event: `edited` is owed once, the caret revealed, the plug-ins' edit-joining rules apply) `TextEdit::spanMemoryBytes()` (the span layers' storage) and `TextEdit::pointerMoved` (the cluster under a hovering pointer as it changes, so the hover card follows the pointer between rests). `wb::text::FontSystem` gained `hasFamily`.
 
 **Span budgets.** Each span layer keeps its spans in one pool per layer: a line's spans sit in a slot of a capacity class (1, 2, 3, 4, 6, 8, 12, 16, then about 1.5 times larger), reallocated only when they outgrow it, and the pool is compacted in one pass when more than half of it is free (and the free part is at least one span per 8 lines), so a highlighted document costs about 26 bytes a line with one span and 90 with five. A line keeps at most `TextEdit::kMaxSpansPerLine` (65 535) spans per layer: a Highlighter on a line of more spans loses the tail, dropped after sorting. `lineSpans` is valid only until that layer's spans or the document next change.
 
@@ -255,14 +255,14 @@ Anything malformed is literal text, and a snippet keeps at most `kMaxSnippetStop
 
 | Class | Dark | Light | Theme-file token |
 |---|---|---|---|
-| `keyword`, `constant` | #569CD6 | #0000FF | `$syntax-keyword`, `$syntax-constant` |
-| `type` | #4EC9B0 | #247A93 | `$syntax-type` |
-| `builtin`, `function`, `decorator` | #DCDCAA | #795E26 | `$syntax-builtin`, `$syntax-function`, `$syntax-decorator` |
-| `number` | #B5CEA8 | #098155 | `$syntax-number` |
-| `string` | #CE9178 | #A31515 | `$syntax-string` |
-| `escape` | #D7BA7D | #E40000 | `$syntax-escape` |
-| `comment` | #6A9955 | #008000 | `$syntax-comment` |
-| `preprocessor` | #C586C0 | #AF00DB | `$syntax-preprocessor` |
+| `keyword`, `constant` | \#569CD6 | \#0000FF | `$syntax-keyword`, `$syntax-constant` |
+| `type` | \#4EC9B0 | \#247A93 | `$syntax-type` |
+| `builtin`, `function`, `decorator` | \#DCDCAA | \#795E26 | `$syntax-builtin`, `$syntax-function`, `$syntax-decorator` |
+| `number` | \#B5CEA8 | \#098155 | `$syntax-number` |
+| `string` | \#CE9178 | \#A31515 | `$syntax-string` |
+| `escape` | \#D7BA7D | \#E40000 | `$syntax-escape` |
+| `comment` | \#6A9955 | \#008000 | `$syntax-comment` |
+| `preprocessor` | \#C586C0 | \#AF00DB | `$syntax-preprocessor` |
 
 Every class is at least 4.5:1 against the code TextEdit's background in the built-in dark and light themes (a code test checks it). In a theme file, `TextSpan.<class> { color: ... }` restyles a class (the example themes set the `syntax-*` custom tokens and `widgets.wbtheme` reads them); a host lexer's own classes get rules the same way, and `TextEdit::setSpanStyle` overrides one in code. The rest of the module's look:
 
@@ -271,7 +271,7 @@ Every class is at least 4.5:1 against the code TextEdit's background in the buil
 | `TextEdit.code` | `font-family: "JetBrains Mono"` | the code font, on every TextEdit tagged `code` (CodeEditor's default tag) |
 | `Label.code-hover-code` | `font-family: "JetBrains Mono"` | a code-only hover answer |
 | `TextDecoration.snippet` | 1-unit border `alpha($primary, 40%)`, `$radius-sm` | a snippet's tab stops (Box) |
-| `TextDecoration.error`, `.warning`, `.info`, `.hint`; `GutterMarker.error`, `.warning`, `.info` | (2e-2's) | diagnostics |
+| `TextDecoration.error`, `.warning`, `.info`, `.hint`; `GutterMarker.error`, `.warning`, `.info` | (TextEdit's) | diagnostics |
 | `Label.active-parameter` | `$primary`, `"Inter SemiBold"` | the signature hint's current argument |
 | `Label.code-signature-doc` | `$text-muted` | the signature's and parameter's documentation |
 | `Popup.code-completion`, `Label.code-completion-detail`, `Popup.code-hover`, `Label.code-hover-diagnostic`, `Popup.code-signature` | none (they look like any popup and label) | the tags a theme can target |
@@ -288,13 +288,13 @@ or in code, `fonts.addFont("Fira Code", bytes)` on the `FontSystem` and `theme->
 
 ## 10. Mobile
 
-Everything in 2f-1 runs on Android and iOS: the lexers, the Highlighter, the plug-ins, the services and their popups, and the embedded font. The mobile smoke app highlights a line of Lua and logs `WB_SMOKE code-ready` once a frame painted its keyword span, which the Android and iOS smoke scripts wait for. Touch reaches TextEdit's own gestures (2e-1); the module's keys (Primary+Space, F12, Tab through snippet stops) need a keyboard, and the completion list's rows take taps. The LSP client (2f-2) is desktop-only: phones have no language servers to launch, so it is not built there (`WB_CODE_HAS_LSP` is 0; section 13, "Mobile").
+Everything outside the LSP client runs on Android and iOS: the lexers, the Highlighter, the plug-ins, the services and their popups, and the embedded font. The mobile smoke app highlights a line of Lua and logs `WB_SMOKE code-ready` once a frame painted its keyword span, which the Android and iOS smoke scripts wait for. Touch reaches TextEdit's own gestures; the module's keys (Primary+Space, F12, Tab through snippet stops) need a keyboard, and the completion list's rows take taps. The LSP client is desktop-only: phones have no language servers to launch, so it is not built there (`WB_CODE_HAS_LSP` is 0; section 13, "Mobile").
 
 ## 11. Budgets
 
 Counted, never timed (`tests/code/test_code_editor_perf.cpp`), on a 10 000-line C++ file with a CodeEditor with every option on, a service offering every feature and answering from inside each request, and 2 000 published diagnostics:
 
-- A keystroke lays out at most one line, makes at most two font-provider calls (the typed line's segment and caret stops, as 2e-2's budget), lexes one line, scores at most the answer's items, maps only the decorations that may meet its line, and sets at most one gutter marker.
+- A keystroke lays out at most one line, makes at most two font-provider calls (the typed line's segment and caret stops, as TextEdit's budget), lexes one line, scores at most the answer's items, maps only the decorations that may meet its line, and sets at most one gutter marker.
 - With the completion list open and narrowing on every key, the same, plus the list's rows in view.
 - A service that never replies (to completion, signature help and hover, the pointer resting on the line now and then) leaves every per-keystroke counter equal to a run without it: requests are made, nothing waits, and superseded and ended ones go stale.
 - A fold refresh after a one-character edit in a 100 000-line file reads the edited top-level block and the lines bounding it, not the document.
@@ -303,7 +303,7 @@ Counted, never timed (`tests/code/test_code_editor_perf.cpp`), on a 10 000-line 
 ## 12. Limits
 
 - The line being composed by an IME is drawn plain and underlined (as TextField draws it, which reads as the IME's own feedback); the highlighter colours it again at the commit.
-- No semantic tokens, server folding ranges, code actions and quick fixes, rename, references, document symbols, inlay hints or code lens (the hooks exist: a higher-priority span layer, `setFoldRegions`; a later stage or the host).
+- No semantic tokens, server folding ranges, code actions and quick fixes, rename, references, document symbols, inlay hints or code lens (the hooks exist: a higher-priority span layer, `setFoldRegions`; a host can add them).
 - No built-in formatter per language (formatting is a service's), no user snippet library (a service returns snippet items), no highlighting inside hover cards beyond one code-only Label in the code font.
 - Unicode identifiers: every byte from 0x80 is an identifier byte; no Unicode identifier classes.
 - Python's `match` subject split across lines reads as an identifier; lines below an off-screen state change converge over idle updates (section 3).
@@ -311,7 +311,7 @@ Counted, never timed (`tests/code/test_code_editor_perf.cpp`), on a 10 000-line 
 
 ## 13. Language servers
 
-Layer 2f-2 adds an LSP client, `wb::code::LspClient` (`<widgetbox/code/lsp_client.hpp>`, with the presets in `lsp_servers.hpp`; `<widgetbox/code.hpp>` includes both when the client is built). It is a `LanguageService`: it starts a language server as a child process, talks JSON-RPC to it over its standard input and output on a background thread, and answers the editor's requests with the server's completion, hover, signature help, definitions, formatting and diagnostics. Everything in sections 5 and 7 applies to it as to a host service. It is built with `option(WIDGETBOX_CODE_LSP ... ON)` (`WB_CODE_HAS_LSP` is 1, a public definition), links `Threads::Threads` publicly (the installed package finds `Threads` for it), and makes no OS call: child processes come from a `wb::ProcessLauncher` (core's `<widgetbox/process.hpp>`, an interface; `wb::sdl3::ProcessLauncher` implements it).
+The LSP client is `wb::code::LspClient` (`<widgetbox/code/lsp_client.hpp>`, with the presets in `lsp_servers.hpp`; `<widgetbox/code.hpp>` includes both when the client is built). It is a `LanguageService`: it starts a language server as a child process, talks JSON-RPC to it over its standard input and output on a background thread, and answers the editor's requests with the server's completion, hover, signature help, definitions, formatting and diagnostics. Everything in sections 5 and 7 applies to it as to a host service. It is built with `option(WIDGETBOX_CODE_LSP ... ON)` (`WB_CODE_HAS_LSP` is 1, a public definition), links `Threads::Threads` publicly (the installed package finds `Threads` for it), and makes no OS call: child processes come from a `wb::ProcessLauncher` (core's `<widgetbox/process.hpp>`, an interface; `wb::sdl3::ProcessLauncher` implements it).
 
 ### Starting a client
 
@@ -438,7 +438,7 @@ Several CodeEditors on one `TextDocument` share its uri's `didOpen` and all show
 - **Diagnostics** follow the document: each `didChange` records its version's revision, and a `publishDiagnostics` is published with the revision its `version` maps to, so the editor maps it forward through the edits since (squiggles stay right while the user types ahead of the server). A version older than the last 257 is dropped (`LspStats::stale`).
 - **Cancellation.** Every request registers `Reply::onStale` to send `$/cancelRequest`, so exactly the requests the editor makes stale are cancelled (superseded, a hover or session that ended, a caret moved before a definition, an edit before formatting, the service removed, the editor gone). An answer to a cancelled or timed-out request is dropped (`lateAnswers`); a request unanswered after `requestTimeoutSeconds` (30 s) is cancelled and answered empty.
 - **Answers** reach a `Reply` only while the client is Running and the reply is not stale. Completion items keep their `textEdit` ranges and `additionalTextEdits` only when the document is still at the request's revision; formatting edits for an older revision are dropped. An **error answer** delivers an empty result, so a round shared with other services ends, except to completion and signature help while this client's earlier answer for the document is showing (its list in the current session, its hint on that line): then nothing is delivered and the list or hint stays.
-- **Signature help** has no trigger in 2f-1's `Request`, so the client infers LSP's context: a server trigger character just before the position is `TriggerCharacter`; else a retrigger (`ContentChange`, `isRetrigger`) while its last answer for the document showed something on the request's line; else `Invoked`. The client cannot see the hint close, so after Escape a new request on the same line still counts as a retrigger (harmless to servers).
+- **Signature help** has no trigger in `Request`, so the client infers LSP's context: a server trigger character just before the position is `TriggerCharacter`; else a retrigger (`ContentChange`, `isRetrigger`) while its last answer for the document showed something on the request's line; else `Invoked`. The client cannot see the hint close, so after Escape a new request on the same line still counts as a retrigger (harmless to servers).
 - **Hover and documentation** are made plain from markdown (emphasis, inline code marks, headings and link targets dropped; fenced code kept, and a hover that is one fence shows as code in its language), in linear time.
 
 ### Hostile servers
@@ -498,7 +498,7 @@ The named-pipe transport itself (the interface is ready), automatic restarts, mu
 
 ### Mobile
 
-On Android and iOS the client is not built: `WIDGETBOX_CODE_LSP` is forced OFF, `WB_CODE_HAS_LSP` is 0, and including `lsp_client.hpp` or `lsp_servers.hpp` is an `#error` naming the option (guard LSP code with `#if WB_CODE_HAS_LSP`). JSON and URIs are still built, and `wb::sdl3::ProcessLauncher::supported()` is false there. Phones have no language servers to launch (design §3); a host service (section 6) gives completion and diagnostics there.
+On Android and iOS the client is not built: `WIDGETBOX_CODE_LSP` is forced OFF, `WB_CODE_HAS_LSP` is 0, and including `lsp_client.hpp` or `lsp_servers.hpp` is an `#error` naming the option (guard LSP code with `#if WB_CODE_HAS_LSP`). JSON and URIs are still built, and `wb::sdl3::ProcessLauncher::supported()` is false there. Phones have no language servers to launch; a host service (section 6) gives completion and diagnostics there.
 
 ### Tests without a server
 

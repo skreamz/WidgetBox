@@ -7,10 +7,14 @@
 
 namespace wb {
 
-// Layout containers (Row, Column, Grid, Canvas) are not hit-test visible: a click on their empty
-// space reaches whatever is underneath. Panel, a styled card, stays hit-test visible.
+/// @addtogroup layout
+/// @{
 
-// Shared implementation of Row and Column; not meant to be used directly.
+/// @file
+/// Layout containers (Row, Column, Grid, Canvas) are not hit-test visible: a click on their empty
+/// space reaches whatever is underneath. Panel, a styled card, stays hit-test visible.
+
+/// Shared implementation of Row and Column; not meant to be used directly.
 class BoxLayout : public Widget {
 public:
     Size measure(Size available) override;
@@ -25,31 +29,49 @@ private:
     bool vertical_;
 };
 
+/// Lays out its visible children left to right at their measured widths. Spare width goes to the
+/// children with a stretch (LayoutParams::stretch), by weight; a shortfall shrinks every child
+/// toward its minSize. crossAlign places each child vertically.
 class Row : public BoxLayout {
 public:
     Row() : BoxLayout(false) { setHitTestVisible(false); }
+    /// The gap between neighbouring children, and the space kept inside the edges, in layout
+    /// units.
+    ///@{
     Row& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Row& setPadding(Insets p) { padding_ = p; invalidateLayout(); return *this; }
+    ///@}
     std::string_view typeName() const override { return "Row"; }
 };
 
+/// Lays out its visible children top to bottom at their measured heights. Spare height goes to
+/// the children with a stretch (LayoutParams::stretch), by weight; a shortfall shrinks every
+/// child toward its minSize. crossAlign places each child horizontally.
 class Column : public BoxLayout {
 public:
     Column() : BoxLayout(true) { setHitTestVisible(false); }
+    /// The gap between neighbouring children, and the space kept inside the edges, in layout
+    /// units.
+    ///@{
     Column& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Column& setPadding(Insets p) { padding_ = p; invalidateLayout(); return *this; }
+    ///@}
     std::string_view typeName() const override { return "Column"; }
 };
 
-// Columns split the width by stretch weight (weight 0 = size to content; columns past the list
-// weigh 1). Rows size to content by default; rows given a weight > 0 by setRows share the height
-// left after the content rows and spacing, by weight (rows past the list weigh 0). As with
-// setColumns, a list longer than the rows in use adds empty rows, each adding row spacing.
+/// Columns split the width by stretch weight (weight 0 = size to content; columns past the list
+/// weigh 1). Rows size to content by default; rows given a weight > 0 by setRows share the height
+/// left after the content rows and spacing, by weight (rows past the list weigh 0). As with
+/// setColumns, a list longer than the rows in use adds empty rows, each adding row spacing.
 class Grid : public Widget {
 public:
     Grid() { setHitTestVisible(false); }
+    /// The stretch weight of each column and row (see the class description).
+    ///@{
     Grid& setColumns(std::vector<float> stretch) { columns_ = std::move(stretch); invalidateLayout(); return *this; }
     Grid& setRows(std::vector<float> stretch) { rows_ = std::move(stretch); invalidateLayout(); return *this; }
+    ///@}
+    /// The gaps between columns (x) and between rows (y), in layout units.
     Grid& setSpacing(Vec2 s) { spacing_ = s; invalidateLayout(); return *this; }
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -61,14 +83,14 @@ private:
     Vec2 spacing_{};
 };
 
-// Children are placed by anchors + offsets relative to this widget's bounds.
+/// Children are placed by anchors + offsets relative to this widget's bounds.
 class Canvas : public Widget {
 public:
     Canvas() { setHitTestVisible(false); }
-    // With it on, children are placed by their anchors and offsets against this canvas's
-    // bounds intersected with window()->safeRect(), not its whole bounds: a HUD whose window
-    // does not respect the safe area keeps corner widgets clear of notches and overscan.
-    // Default off.
+    /// With it on, children are placed by their anchors and offsets against this canvas's
+    /// bounds intersected with window()->safeRect(), not its whole bounds: a HUD whose window
+    /// does not respect the safe area keeps corner widgets clear of notches and overscan.
+    /// Default off.
     Canvas& setSafeArea(bool on);
     bool safeArea() const { return safeArea_; }
     Size measure(Size available) override;
@@ -78,5 +100,7 @@ public:
 private:
     bool safeArea_ = false;
 };
+
+/// @}
 
 }  // namespace wb

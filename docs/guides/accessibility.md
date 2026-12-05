@@ -1,6 +1,6 @@
 # Accessibility: screen readers
 
-Layer 4e makes WidgetBox apps usable with a screen reader: TalkBack on Android and VoiceOver on iOS. Every built-in widget describes itself, and the native module turns those descriptions into what each platform's screen reader reads. Layer 4f adds the desktop screen readers: Narrator and NVDA on Windows (UI Automation), VoiceOver on macOS (NSAccessibility) and Orca on Linux (AT-SPI).
+WidgetBox apps are usable with a screen reader: TalkBack on Android and VoiceOver on iOS. Every built-in widget describes itself, and the native module turns those descriptions into what each platform's screen reader reads. The desktop screen readers are supported too: Narrator and NVDA on Windows (UI Automation), VoiceOver on macOS (NSAccessibility) and Orca on Linux (AT-SPI).
 
 WidgetBox does not depend on any one rendering backend, and the core takes no OS calls: the model (`<widgetbox/accessibility.hpp>`) is pure data and logic, and only the native module (`widgetbox::native`) talks to the platform. A `wb::App` wires everything; an embedded host adds two lines (section 10).
 
@@ -188,7 +188,7 @@ ctx.announce("Level complete");                         // Polite by default
 ctx.announce("Low health", wb::AccessLive::Assertive);
 ```
 
-`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level of an `announce` call on in 4e: Polite and Assertive announcements are spoken the same way. A live-region node is different: on Android it gets `ACCESSIBILITY_LIVE_REGION_POLITE` or `ASSERTIVE` from its `live`. On Windows a live node's announcement (the node appearing, or its name or value changing) is a `LiveRegionChanged` event on the node, which Narrator and NVDA answer by reading it, and an `announce` call is a UIA notification; Linux sends both as AT-SPI `Announcement`s, and macOS as `AnnouncementRequested`.
+`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level of an `announce` call on: Polite and Assertive announcements are spoken the same way. A live-region node is different: on Android it gets `ACCESSIBILITY_LIVE_REGION_POLITE` or `ASSERTIVE` from its `live`. On Windows a live node's announcement (the node appearing, or its name or value changing) is a `LiveRegionChanged` event on the node, which Narrator and NVDA answer by reading it, and an `announce` call is a UIA notification; Linux sends both as AT-SPI `Announcement`s, and macOS as `AnnouncementRequested`.
 
 ## 7. World screens
 
@@ -219,7 +219,7 @@ WidgetBox does not know your camera, so the uv-to-screen projection is yours to 
 - **The value throttle.** A node's `ValueChanged` is sent at most once every 0.5 s of `Context::time()`: a change inside that window is held and sent when it ends (a one-shot timer wakes the host for it). A `NodeChanged` replaces a held value, since the bridge reads the whole node again. A health bar draining every frame costs one event per half second.
 - **`TextEdit` copies only on change.** Its value is the whole document. It keeps a copy keyed by the document's id and revision, stamped with a number unique to that copy (`AccessInfo::valueRevision`, from `Widget::accessibilityValueStamp`). Describing an unchanged document again compares integers only: the tree's stored description already holds that stamp, so the text is neither copied into it nor compared byte by byte. After an edit it costs O(bytes) once: the copy out of the document, the copy into the tree's description and one comparison with the previous value. The kept copy holds the document's size in memory once a reader has described the editor.
 - **Any accessibility service turns the tree on (Android).** The Android bridge reports a reader as active while `AccessibilityManager.isEnabled()`, which is true for any enabled accessibility service (a password manager's autofill, a switch-access or automation service), not only TalkBack. With such a service on, the tree is kept and described on every repaint, a small battery cost (the per-frame cost above) for users who run no screen reader. It is kept that way because the `uiautomator` CI step reads the tree through the same path.
-- **The HUD with a reader.** The reference HUD (the Layer 3f budget scene) allocates nothing per frame with a screen reader active (`tests/alloc/test_alloc_access.cpp`). The non-gating bench (`tests/bench/hud_bench.cpp`, 600 frames on `build-ci-default`, three runs) measured a mean of 75.3 to 76.0 us per frame without a reader and 78.5 to 82.8 us with one: a reader adds roughly 3 to 8 us per frame, inside the 1 ms budget. The tail varies between runs (one run's p99 was 125.8 us against 76.6 us; a later run's 80.6 us).
+- **The HUD with a reader.** The reference HUD (the budget scene) allocates nothing per frame with a screen reader active (`tests/alloc/test_alloc_access.cpp`). The non-gating bench (`tests/bench/hud_bench.cpp`, 600 frames on `build-ci-default`, three runs) measured a mean of 75.3 to 76.0 us per frame without a reader and 78.5 to 82.8 us with one: a reader adds roughly 3 to 8 us per frame, inside the 1 ms budget. The tail varies between runs (one run's p99 was 125.8 us against 76.6 us; a later run's 80.6 us).
 
 ## 9. What each platform gets
 
@@ -503,7 +503,7 @@ The path is each node from the window's root: its role, then its name in quotes,
 - **A world-screen projection must not throw.** Its exception is caught, the node gets an empty rect, and the error is deferred to the next `update()`.
 - **Actions are queued until the next update.** `requestAccessibilityAction` returns whether the node exists and lists the action, not whether the action did anything: the action runs in the next `update()`. Android's `performAction` returns that early answer.
 
-Desktop (4f):
+Desktop:
 
 - **Windows: two attaches of one HWND leak the first reference.** Each `attach` subclasses the window, so attaching the same HWND twice leaves the first subclass's reference held. `WM_NCDESTROY` also assumes it arrives on the host thread (not asserted).
 - **Any AX client's first query turns the reader on (macOS, Windows and Linux).** On macOS it stays on until the VoiceOver flag goes from true to false; on Windows until `refresh()` finds the flag false with no UIA client listening; on Linux until `ScreenReaderEnabled` goes from true to false. So the tree is kept for a client that is not a screen reader.

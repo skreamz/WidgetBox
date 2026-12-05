@@ -13,16 +13,20 @@
 
 namespace wb {
 
-// Skins: images drawn in place of a part's fill (Style::skin), in place of its shape-drawn glyph
-// (Style::mark) or in place of its focus ring (Style::focusRingSkin). Member initializers keep
-// partial designated initialization warning-free.
+/// @addtogroup theming
+/// @{
 
-// A texture name interned by one Context (Context::textureName), meaningless in another.
-// `Invalid` (not `None`): X11 defines a `None` macro.
+/// @file
+/// Skins: images drawn in place of a part's fill (Style::skin), in place of its shape-drawn glyph
+/// (Style::mark) or in place of its focus ring (Style::focusRingSkin).
+// Member initializers keep partial designated initialization warning-free.
+
+/// A texture name interned by one Context (Context::textureName), meaningless in another.
+/// `Invalid` (not `None`): X11 defines a `None` macro.
 enum class TextureName : std::uint32_t { Invalid = 0 };
 
-// What a texture name resolves to. An empty `region` means the whole texture. `density` is
-// texture pixels per layout unit.
+/// What a texture name resolves to. An empty `region` means the whole texture. `density` is
+/// texture pixels per layout unit.
 struct TextureRef {
     TextureId texture{TextureId::Invalid};
     Size textureSize{};
@@ -31,15 +35,15 @@ struct TextureRef {
     friend constexpr bool operator==(const TextureRef&, const TextureRef&) = default;
 };
 
-// The host's name-to-texture lookup (Context::setTextureResolver). nullopt means unresolved.
+/// The host's name-to-texture lookup (Context::setTextureResolver). nullopt means unresolved.
 using TextureResolver = std::function<std::optional<TextureRef>(std::string_view name)>;
 
-// A flipbook laid out on a sheet. Frame i is the region moved by (i % columns) * (region.w + gap)
-// and (i / columns) * (region.h + gap); columns 0 means one row. `fps` frames per second; a
-// one-shot (loop false) holds its last frame. Idle: a painted looping flipbook (count > 1) is an
-// exception to the rest rule (a still window has needsRedraw() false and
-// Context::timeUntilNextTimer() nullopt): it wakes the host at each frame change while it is on
-// screen. A finished one-shot, or one hidden or scrolled out of view, asks for nothing.
+/// A flipbook laid out on a sheet. Frame i is the region moved by (i % columns) * (region.w + gap)
+/// and (i / columns) * (region.h + gap); columns 0 means one row. `fps` frames per second; a
+/// one-shot (loop false) holds its last frame. Idle: a painted looping flipbook (count > 1) is an
+/// exception to the rest rule (a still window has needsRedraw() false and
+/// Context::timeUntilNextTimer() nullopt): it wakes the host at each frame change while it is on
+/// screen. A finished one-shot, or one hidden or scrolled out of view, asks for nothing.
 struct SkinFrames {
     std::uint16_t count = 1, columns = 0, gap = 0;
     float fps = 12;
@@ -47,16 +51,16 @@ struct SkinFrames {
     friend constexpr bool operator==(const SkinFrames&, const SkinFrames&) = default;
 };
 
-// How a skin covers a part with a fill extent (a slider's fill, a progress bar's value):
-// Stretch lays it over the extent, Reveal lays it over the whole box and clips to the extent.
+/// How a skin covers a part with a fill extent (a slider's fill, a progress bar's value):
+/// Stretch lays it over the extent, Reveal lays it over the whole box and clips to the extent.
 enum class SkinFit : std::uint8_t { Stretch, Reveal };
 
-// A nine-slice image. The first four fields keep their meaning and order from earlier layers.
-// `slice` and `region` are in texture pixels; `density` is texture pixels per layout unit, so the
-// corners measure slice / density layout units. An empty `region` means {0, 0, textureSize}.
-// A set `name` wins over `texture`: the textureSize and the base region then come from the
-// name's TextureRef, `region` (if set) is relative to the resolved region's origin, and
-// `density` multiplies the resolved one.
+/// A nine-slice image.
+/// `slice` and `region` are in texture pixels; `density` is texture pixels per layout unit, so the
+/// corners measure slice / density layout units. An empty `region` means {0, 0, textureSize}.
+/// A set `name` wins over `texture`: the textureSize and the base region then come from the
+/// name's TextureRef, `region` (if set) is relative to the resolved region's origin, and
+/// `density` multiplies the resolved one.
 struct NineSlice {
     TextureId texture{TextureId::Invalid};
     Insets slice{};
@@ -68,9 +72,9 @@ struct NineSlice {
     friend constexpr bool operator==(const NineSlice&, const NineSlice&) = default;
 };
 
-// A code skin for one part in one state (Widget::setSkin). Each set field applies as the
-// StylePatch field of the same name; the clears win over a value set in the same entry, and
-// `effects` sets the part's whole Style::effects.
+/// A code skin for one part in one state (Widget::setSkin). Each set field applies as the
+/// StylePatch field of the same name; the clears win over a value set in the same entry, and
+/// `effects` sets the part's whole Style::effects.
 struct PartSkin {
     std::optional<NineSlice> skin{}, mark{}, focusRingSkin{};
     bool clearSkin = false, clearMark = false, clearFocusRingSkin = false;
@@ -113,5 +117,7 @@ SkinFrameAt skinFrame(const SkinFrames& f, double elapsed);
 Rect frameRegion(const NineSlice& n, std::uint16_t index);
 
 }  // namespace detail
+
+/// @}
 
 }  // namespace wb

@@ -1,0 +1,1735 @@
+Member Accepted (variable) of class wb::Dialog is not documented.
+Member AccessTree(Context &ctx) (function) of class wb::AccessTree is not documented.
+Member Align (enumeration) of namespace wb is not documented.
+Member AnimationBuilder(AnimationBuilder &&o) noexcept (function) of class wb::AnimationBuilder is not documented.
+Member AnimationEnd (enumeration) of namespace wb is not documented.
+Member Array (typedef) of class wb::code::Json is not documented.
+Member AutoIndentPlugin(std::shared_ptr< const Lexer > lexer, Highlighter *highlighter=nullptr) (function) of class wb::code::AutoIndentPlugin is not documented.
+Member BoxLayout(bool vertical) (function) of class wb::BoxLayout is not documented.
+Member Button(std::string text) (function) of class wb::Button is not documented.
+Member ButtonPrompt(GamepadButton button, std::string label={}) (function) of class wb::ButtonPrompt is not documented.
+Member Checkbox(std::string text, bool checked=false) (function) of class wb::Checkbox is not documented.
+Member CodeEditor(TextEdit &edit, CodeOptions options={}) (function) of class wb::code::CodeEditor is not documented.
+Member ColorButton(ColorF c={}) (function) of class wb::ColorButton is not documented.
+Member ColorEffectKind (enumeration) of namespace wb is not documented.
+Member Counter(std::int64_t value) (function) of class wb::Counter is not documented.
+Member DeformKind (enumeration) of namespace wb is not documented.
+Member Dialog(std::string title={}) (function) of class wb::Dialog is not documented.
+Member DispatchGuard(Context &c) (function) of class wb::Context::DispatchGuard is not documented.
+Member DockPanel(std::string id, std::string title) (function) of class wb::DockPanel is not documented.
+Member DragLabel(std::string text, NumberField *target=nullptr) (function) of class wb::DragLabel is not documented.
+Member Dropdown(std::vector< std::string > items={}) (function) of class wb::Dropdown is not documented.
+Member Easing(Ease e) (function) of struct wb::Easing is not documented.
+Member FileDialogMode (enumeration) of namespace wb is not documented.
+Member FileKind (enumeration) of namespace wb is not documented.
+Member FontSystem(Context &ctx, FontSystemOptions opts={}) (function) of class wb::text::FontSystem is not documented.
+Member Frame(Frame &&) noexcept (function) of class wb::vulkan::Frame is not documented.
+Member GamepadButton (enumeration) of namespace wb is not documented.
+Member GamepadInfo (typedef) of class wb::Context is not documented.
+Member GamepadStick (enumeration) of namespace wb is not documented.
+Member GamepadType (enumeration) of namespace wb is not documented.
+Member GestureState (enumeration) of namespace wb is not documented.
+Member HandleKind (enumeration) of namespace wb::native is not documented.
+Member Image(TextureId tex, Size natural, Rect uv={0, 0, 1, 1}) (function) of class wb::Image is not documented.
+Member ImageAsset(Context &ctx, const DecodedImage &img, float pixelsPerUnit=1) (function) of class wb::ImageAsset is not documented.
+Member ImageAsset(ImageAsset &&other) noexcept (function) of class wb::ImageAsset is not documented.
+Member Json(Array value) (function) of class wb::code::Json is not documented.
+Member Json(Object value) (function) of class wb::code::Json is not documented.
+Member Json(bool value) (function) of class wb::code::Json is not documented.
+Member Json(const char *value) (function) of class wb::code::Json is not documented.
+Member Json(double value) (function) of class wb::code::Json is not documented.
+Member Json(std::nullptr_t) (function) of class wb::code::Json is not documented.
+Member Json(std::string value) (function) of class wb::code::Json is not documented.
+Member Json(std::string_view value) (function) of class wb::code::Json is not documented.
+Member Key (enumeration) of namespace wb is not documented.
+Member KeyBinding(KeyBinding &&o) noexcept (function) of class wb::KeyBinding is not documented.
+Member Kind (enumeration) of struct wb::AccessEvent is not documented.
+Member Kind (enumeration) of struct wb::DockNode is not documented.
+Member Kind (enumeration) of struct wb::DropPosition is not documented.
+Member Kind (enumeration) of struct wb::PropertyEdit is not documented.
+Member Kind (enumeration) of struct wb::ScreenTransition is not documented.
+Member Kind (enumeration) of struct wb::ShortcutScope is not documented.
+Member Label(std::string text) (function) of class wb::Label is not documented.
+Member LexContext(LexContext &&) noexcept (function) of class wb::code::LexContext is not documented.
+Member LineCommandsPlugin(std::shared_ptr< const Lexer > lexer, Highlighter *highlighter=nullptr) (function) of class wb::code::LineCommandsPlugin is not documented.
+Member MacroGuard(MacroGuard &&o) noexcept (function) of class wb::UndoStack::MacroGuard is not documented.
+Member MenuBarItem(Passkey, std::string text, Menu &menu) (function) of class wb::MenuBarItem is not documented.
+Member MessageSeverity (enumeration) of namespace wb::vulkan is not documented.
+Member MinimapShape (enumeration) of namespace wb is not documented.
+Member Mode (enumeration) of class wb::VirtualStick is not documented.
+Member NumberField(double value=0) (function) of class wb::NumberField is not documented.
+Member Object (typedef) of class wb::code::Json is not documented.
+Member OptionalFloat(I v) noexcept (function) of struct wb::OptionalFloat is not documented.
+Member OptionalFloat(const std::optional< float > &o) noexcept (function) of struct wb::OptionalFloat is not documented.
+Member OptionalFloat(float v) noexcept (function) of struct wb::OptionalFloat is not documented.
+Member OptionalFloat(std::nullopt_t) noexcept (function) of struct wb::OptionalFloat is not documented.
+Member Orientation (enumeration) of namespace wb is not documented.
+Member PairingPlugin(std::shared_ptr< const Lexer > lexer, Highlighter *highlighter=nullptr) (function) of class wb::code::PairingPlugin is not documented.
+Member PointerAction (enumeration) of namespace wb is not documented.
+Member PointerType (enumeration) of namespace wb is not documented.
+Member PreferredSize(Size s) (function) of struct wb::PreferredSize is not documented.
+Member PropertyCategory(Passkey, PropertyGrid &grid, std::string name) (function) of class wb::PropertyCategory is not documented.
+Member PropertyRow(Passkey, PropertyGrid &grid, std::vector< std::string > path, std::shared_ptr< const PropertyDesc > desc, std::size_t depth) (function) of class wb::PropertyRow is not documented.
+Member PropertyType (enumeration) of namespace wb is not documented.
+Member Rejected (variable) of class wb::Dialog is not documented.
+Member Reply(std::shared_ptr< detail::ReplySlot< T > > slot) (function) of class wb::code::Reply is not documented.
+Member Role (enumeration) of namespace wb is not documented.
+Member ScopedAnimation(AnimationHandle h) (function) of class wb::ScopedAnimation is not documented.
+Member ScopedAnimation(ScopedAnimation &&o) noexcept (function) of class wb::ScopedAnimation is not documented.
+Member ScopedConnection(Connection c) (function) of class wb::ScopedConnection is not documented.
+Member ScopedConnection(ScopedConnection &&o) noexcept (function) of class wb::ScopedConnection is not documented.
+Member Separator(Orientation o=Orientation::Horizontal) (function) of class wb::Separator is not documented.
+Member Severity (enumeration) of struct wb::ThemeDiagnostic is not documented.
+Member Shape (enumeration) of class wb::Crosshair is not documented.
+Member Spacer(float size=0) (function) of class wb::Spacer is not documented.
+Member Splitter(Orientation o=Orientation::Horizontal) (function) of class wb::Splitter is not documented.
+Member SpreadKind (enumeration) of namespace wb is not documented.
+Member Status (enumeration) of class wb::vulkan::Presenter is not documented.
+Member StringListModel(std::vector< std::string > rows) (function) of class wb::StringListModel is not documented.
+Member TableBody(Passkey, TableView &table) (function) of class wb::TableBody is not documented.
+Member TableHeader(Passkey, TableView &table) (function) of class wb::TableHeader is not documented.
+Member TextCache(std::size_t capacity=4096) (function) of class wb::TextCache is not documented.
+Member TextDocument(std::string_view text) (function) of class wb::TextDocument is not documented.
+Member TextFindBar(Passkey, TextEdit &owner) (function) of class wb::TextFindBar is not documented.
+Member ThemeFile(Context &ctx, std::string path, ThemeFileOptions options={}) (function) of class wb::ThemeFile is not documented.
+Member Toast(Passkey, std::string text, ToastOptions o) (function) of class wb::Toast is not documented.
+Member ToolButton(Command &c) (function) of class wb::ToolButton is not documented.
+Member Toolbar(Orientation o=Orientation::Horizontal) (function) of class wb::Toolbar is not documented.
+Member ToolbarOverflow(Passkey) (function) of class wb::ToolbarOverflow is not documented.
+Member TouchButton(std::string label={}) (function) of class wb::TouchButton is not documented.
+Member Type (enumeration) of class wb::code::Json is not documented.
+Member UndoBinding(UndoBinding &&) noexcept=default (function) of class wb::UndoBinding is not documented.
+Member ViewItem(Passkey, std::string_view type) (function) of class wb::ViewItem is not documented.
+Member WidgetState (enumeration) of namespace wb is not documented.
+Member WindowId (enumeration) of namespace wb is not documented.
+Member a (variable) of struct wb::Affine2 is not documented.
+Member a (variable) of struct wb::Color is not documented.
+Member a (variable) of struct wb::ColorF is not documented.
+Member accept() (function) of class wb::Dialog is not documented.
+Member accepted (variable) of struct wb::FileDialogResult is not documented.
+Member acceptsMouse() const (function) of class wb::GestureRecognizer is not documented.
+Member acceptsMouse() const (function) of class wb::TouchButton is not documented.
+Member acceptsMouse() const (function) of class wb::VirtualStick is not documented.
+Member accessibilityCellRect(std::size_t index, std::size_t cell) const override (function) of class wb::TableBody is not documented.
+Member accessibilityCellRect(std::size_t index, std::size_t) const (function) of class wb::ItemView is not documented.
+Member action (variable) of struct wb::DragResult is not documented.
+Member action (variable) of struct wb::OsDropEvent is not documented.
+Member action (variable) of struct wb::PointerEvent is not documented.
+Member action (variable) of struct wb::ToastOptions is not documented.
+Member actions (variable) of struct wb::AccessInfo is not documented.
+Member activated (variable) of class wb::ItemView is not documented.
+Member active() const (function) of class wb::VirtualStick is not documented.
+Member activePanelChanged (variable) of class wb::DockSpace is not documented.
+Member activeParameter (variable) of struct wb::code::SignatureHelpInfo is not documented.
+Member activeSignature (variable) of struct wb::code::SignatureHelpInfo is not documented.
+Member add(AccessAction a) (function) of struct wb::AccessActions is not documented.
+Member add(ItemKey first, ItemKey last) (function) of class wb::ItemSelection is not documented.
+Member addSeparator() (function) of class wb::Menu is not documented.
+Member additionalEdits (variable) of struct wb::code::CompletionItem is not documented.
+Member advance (variable) of struct wb::text::ShapedGlyph is not documented.
+Member after (variable) of struct wb::TextChange is not documented.
+Member align (variable) of struct wb::TableColumn is not documented.
+Member align (variable) of struct wb::ViewItem::Cell is not documented.
+Member align() const (function) of class wb::Popup is not documented.
+Member all() (function) of struct wb::SafeAreaBleed is not documented.
+Member all(float v) (function) of struct wb::Insets is not documented.
+Member allocator (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member allowed (variable) of struct wb::DragEvent is not documented.
+Member allowed (variable) of struct wb::DragOptions is not documented.
+Member alphaEnabled() const (function) of class wb::ColorPicker is not documented.
+Member alphaRect() const (function) of class wb::ColorPicker is not documented.
+Member alt (variable) of struct wb::Modifiers is not documented.
+Member alt (variable) of struct wb::Shortcut is not documented.
+Member amount (variable) of struct wb::ColorEffect is not documented.
+Member amount (variable) of struct wb::ColorMix is not documented.
+Member amplitude (variable) of struct wb::DeformEffect is not documented.
+Member anchor (variable) of struct wb::TextSelection is not documented.
+Member anchor (variable) of struct wb::TooltipSpot is not documented.
+Member anchor() const (function) of class wb::TextField is not documented.
+Member anchors (variable) of struct wb::LayoutParams is not documented.
+Member angle (variable) of struct wb::ColorEffect is not documented.
+Member appear (variable) of struct wb::AnimationTriggers is not documented.
+Member appleHaptic(HapticFeedback f) (function) of namespace wb::native is not documented.
+Member application() (function) of struct wb::ShortcutScope is not documented.
+Member apply(const PropertyValue &v) (function) of class wb::PropertyEditorContext is not documented.
+Member applyTo(Style &s) const (function) of struct wb::StylePatch is not documented.
+Member area() const (function) of class wb::DockFrame is not documented.
+Member areaEdge (variable) of struct wb::DockDropSpot is not documented.
+Member args (variable) of struct wb::ProcessSpec is not documented.
+Member array() (function) of class wb::code::Json is not documented.
+Member asBool(bool fallback=false) const (function) of class wb::code::Json is not documented.
+Member asObject() const (function) of class wb::code::Json is not documented.
+Member ascent (variable) of struct wb::FontMetrics is not documented.
+Member at (variable) of struct wb::AnimationKey is not documented.
+Member atlas (variable) of struct wb::GlyphRun is not documented.
+Member attached(TextEdit &) (function) of class wb::TextEditPlugin is not documented.
+Member attached(TextEdit &te) override (function) of class wb::code::AutoIndentPlugin is not documented.
+Member attached(TextEdit &te) override (function) of class wb::code::PairingPlugin is not documented.
+Member autoIndent (variable) of struct wb::code::CodeOptions is not documented.
+Member autoRepeat() const (function) of class wb::Command is not documented.
+Member axis (variable) of struct wb::GamepadAxisEvent is not documented.
+Member b (variable) of struct wb::Affine2 is not documented.
+Member b (variable) of struct wb::Color is not documented.
+Member b (variable) of struct wb::ColorF is not documented.
+Member backPops() const (function) of class wb::ScreenStack is not documented.
+Member backRequested (variable) of class wb::WorldScreen is not documented.
+Member backdrop (variable) of struct wb::Effects is not documented.
+Member backdrop (variable) of struct wb::LayerFx is not documented.
+Member backdrop (variable) of struct wb::StylePatch is not documented.
+Member backdropRadiusPx (variable) of struct wb::LayerFx is not documented.
+Member backdropRect (variable) of struct wb::LayerFx is not documented.
+Member background (variable) of struct wb::Style is not documented.
+Member background (variable) of struct wb::StylePatch is not documented.
+Member background (variable) of struct wb::TextSpanStyle is not documented.
+Member background (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member backgroundMix (variable) of struct wb::StylePatch is not documented.
+Member bar() (function) of class wb::TabView is not documented.
+Member bar() const (function) of class wb::TabView is not documented.
+Member before (variable) of struct wb::TextChange is not documented.
+Member begin (variable) of struct wb::LineMatch is not documented.
+Member begin (variable) of struct wb::TextSpan is not documented.
+Member begin (variable) of struct wb::code::ParameterInfo is not documented.
+Member begin (variable) of struct wb::code::SnippetStop is not documented.
+Member begin() (function) of class wb::PropertyEditorContext is not documented.
+Member beginMacro(std::string label) (function) of class wb::UndoStack is not documented.
+Member bind (variable) of struct wb::ItemDelegate is not documented.
+Member bits (variable) of struct wb::AccessActions is not documented.
+Member blockCommentEnd (variable) of struct wb::code::LanguageConfig is not documented.
+Member blockCommentStart (variable) of struct wb::code::LanguageConfig is not documented.
+Member blur (variable) of struct wb::Shadow is not documented.
+Member body() (function) of class wb::TableView is not documented.
+Member body() const (function) of class wb::TableView is not documented.
+Member border (variable) of struct wb::Style is not documented.
+Member border (variable) of struct wb::StylePatch is not documented.
+Member border (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member borderMix (variable) of struct wb::StylePatch is not documented.
+Member borderWidth (variable) of struct wb::Style is not documented.
+Member borderWidth (variable) of struct wb::StylePatch is not documented.
+Member borderWidth (variable) of struct wb::ThemeTokens is not documented.
+Member bottom (variable) of struct wb::Anchors is not documented.
+Member bottom (variable) of struct wb::Insets is not documented.
+Member bottom (variable) of struct wb::SafeAreaBleed is not documented.
+Member box (variable) of struct wb::ItemView::DropPlace is not documented.
+Member brackets (variable) of struct wb::code::LanguageConfig is not documented.
+Member branch() const (function) of class wb::ViewItem is not documented.
+Member build() (function) of class wb::AnimationBuilder is not documented.
+Member button (variable) of struct wb::GamepadEvent is not documented.
+Member button (variable) of struct wb::PointerEvent is not documented.
+Member byte (variable) of struct wb::CaretStop is not documented.
+Member byteBudget() const (function) of class wb::TextCache is not documented.
+Member bytes (variable) of struct wb::FontTrim is not documented.
+Member bytes (variable) of struct wb::IoResult is not documented.
+Member bytesLexed (variable) of struct wb::code::Highlighter::Stats is not documented.
+Member bytesPerPixel(PixelFormat f) (function) of namespace wb is not documented.
+Member c (variable) of struct wb::Affine2 is not documented.
+Member callbacksRun (variable) of struct wb::Animator::Stats is not documented.
+Member canRedo() const (function) of class wb::TextDocument is not documented.
+Member canRedo() const (function) of class wb::UndoStack is not documented.
+Member canUndo() const (function) of class wb::TextDocument is not documented.
+Member canUndo() const (function) of class wb::UndoStack is not documented.
+Member cancel() (function) of class wb::PropertyEditorContext is not documented.
+Member cancelPointers() (function) of class wb::WorldScreen is not documented.
+Member cancelled (variable) of struct wb::DragResult is not documented.
+Member capacity() const (function) of class wb::TextCache is not documented.
+Member capacity() const (function) of class wb::TransientLayer is not documented.
+Member captureStderr (variable) of struct wb::ProcessSpec is not documented.
+Member cardSize() const (function) of class wb::Dialog is not documented.
+Member caret (variable) of struct wb::TextSelection is not documented.
+Member caret() const (function) of class wb::TextEdit is not documented.
+Member caret() const (function) of class wb::TextField is not documented.
+Member caseSensitive (variable) of struct wb::SearchOptions is not documented.
+Member cellSize() const (function) of class wb::GridView is not documented.
+Member cellSpacing() const (function) of class wb::GridView is not documented.
+Member cells() const (function) of class wb::ViewItem is not documented.
+Member center() const (function) of struct wb::Rect is not documented.
+Member centre() const (function) of class wb::Minimap is not documented.
+Member changed (variable) of class wb::Command is not documented.
+Member checkIndex(std::size_t index, std::size_t limit) (function) of namespace wb::property_class_detail is not documented.
+Member checkable (variable) of struct wb::AccessStates is not documented.
+Member checkable() const (function) of class wb::Command is not documented.
+Member checked (variable) of struct wb::AccessStates is not documented.
+Member checked() const (function) of class wb::Command is not documented.
+Member child(ItemKey parent, std::size_t index) const =0 (function) of class wb::TreeModel is not documented.
+Member child(ItemKey parent, std::size_t index) const override (function) of class wb::TreeStore is not documented.
+Member childCount(ItemKey parent) const =0 (function) of class wb::TreeModel is not documented.
+Member childCount(ItemKey parent) const override (function) of class wb::TreeStore is not documented.
+Member chunksMeasured (variable) of struct wb::TextEditStats is not documented.
+Member claimedWindows() const (function) of class wb::sdl3::Renderer is not documented.
+Member cleanChanged (variable) of class wb::UndoStack is not documented.
+Member clear (variable) of struct wb::sdl3::RenderTarget is not documented.
+Member clear (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member clear() (function) of class wb::ItemSelection is not documented.
+Member clear() (function) of class wb::Signal is not documented.
+Member clear() (function) of class wb::TransientLayer is not documented.
+Member clear() (function) of class wb::UndoStack is not documented.
+Member clear() (function) of struct wb::DrawList is not documented.
+Member clearBackdrop (variable) of struct wb::StylePatch is not documented.
+Member clearBackground (variable) of struct wb::WorldScreenDesc is not documented.
+Member clearColor (variable) of struct wb::sdl3::RenderTarget is not documented.
+Member clearColor (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member clearColor (variable) of struct wb::vulkan::PresenterCreateInfo is not documented.
+Member clearColorEffect (variable) of struct wb::StylePatch is not documented.
+Member clearDeadline() (function) of class wb::GestureRecognizer is not documented.
+Member clearDeform (variable) of struct wb::StylePatch is not documented.
+Member clearEffects (variable) of struct wb::StylePatch is not documented.
+Member clearFocusRingSkin (variable) of struct wb::PartSkin is not documented.
+Member clearFocusRingSkin (variable) of struct wb::StylePatch is not documented.
+Member clearMark (variable) of struct wb::PartSkin is not documented.
+Member clearMark (variable) of struct wb::StylePatch is not documented.
+Member clearSelection() (function) of class wb::ItemView is not documented.
+Member clearShader (variable) of struct wb::StylePatch is not documented.
+Member clearShadow (variable) of struct wb::StylePatch is not documented.
+Member clearSkin (variable) of struct wb::PartSkin is not documented.
+Member clearSkin (variable) of struct wb::StylePatch is not documented.
+Member clearSpread (variable) of struct wb::StylePatch is not documented.
+Member clicked (variable) of class wb::Button is not documented.
+Member clip (variable) of struct wb::DrawCmd is not documented.
+Member closable (variable) of struct wb::TabInfo is not documented.
+Member closable() const (function) of class wb::DockPanel is not documented.
+Member closeRequested (variable) of class wb::TabBar is not documented.
+Member cls (variable) of struct wb::GutterMarker is not documented.
+Member cls (variable) of struct wb::TextDecoration is not documented.
+Member cls (variable) of struct wb::TextSpan is not documented.
+Member cluster (variable) of struct wb::text::ShapedGlyph is not documented.
+Member code (variable) of struct wb::code::Diagnostic is not documented.
+Member collapsed (variable) of class wb::TreeView is not documented.
+Member color (variable) of struct wb::AnimationKey is not documented.
+Member color (variable) of struct wb::ColorEffect is not documented.
+Member color (variable) of struct wb::Effects is not documented.
+Member color (variable) of struct wb::FocusRing is not documented.
+Member color (variable) of struct wb::LayerFx is not documented.
+Member color (variable) of struct wb::Shadow is not documented.
+Member color (variable) of struct wb::SpreadEffect is not documented.
+Member color (variable) of struct wb::Vertex is not documented.
+Member color() const (function) of class wb::ColorButton is not documented.
+Member color() const (function) of class wb::ColorPicker is not documented.
+Member color(AnimProperty p, Color from, Color to) (function) of class wb::AnimationBuilder is not documented.
+Member colorAttachmentCount (variable) of struct wb::vulkan::TargetDesc is not documented.
+Member colorEffect (variable) of struct wb::StylePatch is not documented.
+Member colorFx (variable) of struct wb::LayerFx is not documented.
+Member colorSpace() const (function) of class wb::vulkan::Presenter is not documented.
+Member colorTo(AnimProperty p, Color to) (function) of class wb::AnimationBuilder is not documented.
+Member column (variable) of struct wb::TextPosition is not documented.
+Member column (variable) of struct wb::ThemeDiagnostic is not documented.
+Member column (variable) of struct wb::ThemeFontRef is not documented.
+Member columnCount (variable) of struct wb::AccessInfo is not documented.
+Member columnCount() const (function) of class wb::TableView is not documented.
+Member columnIndex (variable) of struct wb::AccessInfo is not documented.
+Member columnMoved (variable) of class wb::TableView is not documented.
+Member columnResized (variable) of class wb::TableView is not documented.
+Member columns (variable) of struct wb::SkinFrames is not documented.
+Member columns (variable) of struct wb::code::Location is not documented.
+Member command (variable) of struct wb::code::LspServerConfig is not documented.
+Member commands (variable) of struct wb::DrawList is not documented.
+Member commit() (function) of class wb::PropertyEditorContext is not documented.
+Member complete (variable) of struct wb::SearchResult is not documented.
+Member complete(const CompletionRequest &request, Reply< CompletionResult > reply) (function) of class wb::code::LanguageService is not documented.
+Member complete(const CompletionRequest &request, Reply< CompletionResult > reply) override (function) of class wb::code::LspClient is not documented.
+Member completionBytesRead (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member completionItemsDropped (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member completionItemsScored (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member completionLabels() const (function) of class wb::code::CodeEditor is not documented.
+Member compoundKeywords (variable) of struct wb::code::LanguageConfig is not documented.
+Member config() const =0 (function) of class wb::code::Lexer is not documented.
+Member connected (variable) of struct wb::GamepadDeviceEvent is not documented.
+Member connected() const (function) of class wb::Connection is not documented.
+Member connected() const (function) of class wb::ScopedConnection is not documented.
+Member contains(Vec2 p) const (function) of struct wb::Rect is not documented.
+Member contentHash (variable) of struct wb::DrawLayer is not documented.
+Member context() (function) of class wb::PropertyRow is not documented.
+Member controlPadY (variable) of struct wb::ThemeTokens is not documented.
+Member cornerRadius (variable) of struct wb::BackdropBlur is not documented.
+Member count (variable) of struct wb::SkinFrames is not documented.
+Member count() const (function) of class wb::TabBar is not documented.
+Member count() const (function) of class wb::UndoStack is not documented.
+Member create (variable) of struct wb::ItemDelegate is not documented.
+Member create (variable) of struct wb::PropertyEditorFactory is not documented.
+Member crossAlign (variable) of struct wb::LayoutParams is not documented.
+Member ctrl (variable) of struct wb::Modifiers is not documented.
+Member ctrl (variable) of struct wb::Shortcut is not documented.
+Member current (variable) of struct wb::DockNode is not documented.
+Member current() const (function) of class wb::TabBar is not documented.
+Member current() const (function) of class wb::TableView is not documented.
+Member currentChanged (variable) of class wb::ItemView is not documented.
+Member currentChanged (variable) of class wb::TabView is not documented.
+Member currentIndex() const (function) of class wb::ItemView is not documented.
+Member cursor (variable) of struct wb::TextEditingEvent is not documented.
+Member cursorX (variable) of struct wb::TextInputArea is not documented.
+Member custom (variable) of struct wb::AnimationTrack is not documented.
+Member customTextAllowed() const (function) of class wb::ComboBox is not documented.
+Member d (variable) of struct wb::Affine2 is not documented.
+Member danger (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member data (variable) of struct wb::DragEvent is not documented.
+Member data (variable) of struct wb::OsDropEvent is not documented.
+Member deadZone() const (function) of class wb::VirtualStick is not documented.
+Member debug (variable) of struct wb::sdl3::RendererOptions is not documented.
+Member decorationsMapped (variable) of struct wb::TextEditStats is not documented.
+Member decorationsPainted (variable) of struct wb::TextEditStats is not documented.
+Member defaultExtension (variable) of struct wb::FileDialogOptions is not documented.
+Member defaultName (variable) of struct wb::FileDialogOptions is not documented.
+Member definition(const Request &request, Reply< std::vector< Location > > reply) (function) of class wb::code::LanguageService is not documented.
+Member definition(const Request &request, Reply< std::vector< Location > > reply) override (function) of class wb::code::LspClient is not documented.
+Member deform (variable) of struct wb::Effects is not documented.
+Member deform (variable) of struct wb::LayerFx is not documented.
+Member deform (variable) of struct wb::StylePatch is not documented.
+Member deformAmplitude(float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member delay (variable) of struct wb::Animation is not documented.
+Member delay (variable) of struct wb::Tween is not documented.
+Member delay(float seconds) (function) of class wb::AnimationBuilder is not documented.
+Member delegate (variable) of struct wb::TableColumn is not documented.
+Member delta (variable) of struct wb::ScrollEvent is not documented.
+Member density (variable) of struct wb::NineSlice is not documented.
+Member density (variable) of struct wb::NineSliceDraw is not documented.
+Member density (variable) of struct wb::ResolvedImage is not documented.
+Member density (variable) of struct wb::TextureRef is not documented.
+Member depth (variable) of struct wb::DrawLayer is not documented.
+Member depth() const (function) of class wb::PropertyRow is not documented.
+Member depth() const (function) of class wb::ScreenStack is not documented.
+Member depthOf(ItemKey key) const (function) of class wb::TreeView is not documented.
+Member desc() const (function) of class wb::PropertyEditorContext is not documented.
+Member desc() const (function) of class wb::PropertyRow is not documented.
+Member descent (variable) of struct wb::FontMetrics is not documented.
+Member description (variable) of struct wb::AccessInfo is not documented.
+Member descriptorPoolsCreated (variable) of struct wb::vulkan::Renderer::Stats is not documented.
+Member desktopPos (variable) of struct wb::DockFloatState is not documented.
+Member desktopPos (variable) of struct wb::DragResult is not documented.
+Member detach(WindowId id) (function) of class wb::native::Platform is not documented.
+Member detachable() const (function) of class wb::DockPanel is not documented.
+Member detached(TextEdit &) (function) of class wb::TextEditPlugin is not documented.
+Member detached(TextEdit &te) override (function) of class wb::code::AutoIndentPlugin is not documented.
+Member detached(TextEdit &te) override (function) of class wb::code::PairingPlugin is not documented.
+Member detail (variable) of struct wb::code::CompletionItem is not documented.
+Member device (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member device() const (function) of class wb::sdl3::Renderer is not documented.
+Member device() const (function) of class wb::vulkan::Device is not documented.
+Member deviceLost() const (function) of class wb::vulkan::Renderer is not documented.
+Member deviceName() const (function) of class wb::vulkan::Device is not documented.
+Member diagnostics (variable) of struct wb::ThemeParseResult is not documented.
+Member diagnosticsGutter (variable) of struct wb::code::CodeOptions is not documented.
+Member diagnosticsPushed (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member direction (variable) of struct wb::SwipeGesture is not documented.
+Member directory (variable) of struct wb::FileDialogResult is not documented.
+Member disabled (variable) of struct wb::AccessStates is not documented.
+Member disappear (variable) of struct wb::AnimationTriggers is not documented.
+Member disconnect() (function) of class wb::Connection is not documented.
+Member disconnect() (function) of class wb::KeyBinding is not documented.
+Member disconnect() (function) of class wb::ScopedConnection is not documented.
+Member displayedSpread() const (function) of class wb::Crosshair is not documented.
+Member displayedValue() const (function) of class wb::Counter is not documented.
+Member doc (variable) of struct wb::code::Request is not documented.
+Member dockLayout() const (function) of class wb::DockSpace is not documented.
+Member dockPanelAt(DockLayout &layout, std::string_view id, DockNodeId target, DockSide side, std::size_t tabIndex=static_cast< std::size_t >(-1), float fraction=0.5f) (function) of namespace wb is not documented.
+Member document (variable) of struct wb::code::DocumentInfo is not documented.
+Member document() const (function) of class wb::TextEdit is not documented.
+Member documentation (variable) of struct wb::code::CompletionItem is not documented.
+Member documentation (variable) of struct wb::code::ParameterInfo is not documented.
+Member documentation (variable) of struct wb::code::SignatureInfo is not documented.
+Member done() const (function) of struct wb::Tween is not documented.
+Member doubleTapSeconds (variable) of struct wb::GestureSettings is not documented.
+Member doubleTapSlop (variable) of struct wb::GestureSettings is not documented.
+Member down (variable) of struct wb::GamepadEvent is not documented.
+Member down (variable) of struct wb::KeyEvent is not documented.
+Member down() const (function) of class wb::TouchButton is not documented.
+Member dpiScale (variable) of struct wb::WindowDesc is not documented.
+Member dragSpeed() const (function) of class wb::NumberField is not documented.
+Member dragStarting (variable) of class wb::ItemView is not documented.
+Member drawList (variable) of struct wb::FrameOutput is not documented.
+Member driver (variable) of struct wb::sdl3::RendererOptions is not documented.
+Member drop (variable) of struct wb::DropHandler is not documented.
+Member dropped (variable) of class wb::ItemView is not documented.
+Member dst (variable) of struct wb::GlyphRun is not documented.
+Member dumpTo(std::string &out) const (function) of class wb::code::Json is not documented.
+Member duration (variable) of struct wb::AnimationTrack is not documented.
+Member duration (variable) of struct wb::Tween is not documented.
+Member duration(float seconds) (function) of class wb::AnimationBuilder is not documented.
+Member dx (variable) of struct wb::text::ShapedGlyph is not documented.
+Member dxil (variable) of struct wb::sdl3::CustomShaderDesc is not documented.
+Member dy (variable) of struct wb::text::ShapedGlyph is not documented.
+Member dynamicRendering() const (function) of class wb::vulkan::Device is not documented.
+Member ease (variable) of struct wb::Easing is not documented.
+Member ease (variable) of struct wb::ScreenTransition is not documented.
+Member ease(Easing e) (function) of class wb::AnimationBuilder is not documented.
+Member easing (variable) of struct wb::AnimationKey is not documented.
+Member easing (variable) of struct wb::Tween is not documented.
+Member edgeInset() const (function) of class wb::WorldAnchorLayer is not documented.
+Member editMenu() const (function) of class wb::TextEdit is not documented.
+Member edited(TextEdit &) (function) of class wb::TextEditPlugin is not documented.
+Member effect (variable) of struct wb::DrawCmd is not documented.
+Member effect (variable) of struct wb::GlyphRun is not documented.
+Member effectAmount(float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member effects (variable) of struct wb::PartSkin is not documented.
+Member elapsed (variable) of struct wb::Tween is not documented.
+Member elevation1 (variable) of struct wb::ThemeTokens is not documented.
+Member elevation2 (variable) of struct wb::ThemeTokens is not documented.
+Member elide (variable) of struct wb::TextOptions is not documented.
+Member empty() const (function) of class wb::ItemSelection is not documented.
+Member empty() const (function) of struct wb::Rect is not documented.
+Member empty() const (function) of struct wb::TextRange is not documented.
+Member empty() const (function) of struct wb::TextSelection is not documented.
+Member enabled() const (function) of class wb::Command is not documented.
+Member enabled() const (function) of class wb::GestureRecognizer is not documented.
+Member end (variable) of struct wb::LineMatch is not documented.
+Member end (variable) of struct wb::TextRange is not documented.
+Member end (variable) of struct wb::TextSpan is not documented.
+Member end (variable) of struct wb::code::ParameterInfo is not documented.
+Member end (variable) of struct wb::code::SnippetStop is not documented.
+Member endEdit (variable) of struct wb::PropertySet is not documented.
+Member endLayer() (function) of class wb::Painter is not documented.
+Member endLine (variable) of struct wb::FoldRegion is not documented.
+Member endMacro() (function) of class wb::UndoStack is not documented.
+Member endPosition() const (function) of class wb::TextDocument is not documented.
+Member endScrub(bool commit) (function) of class wb::NumberField is not documented.
+Member endUndoGroup() (function) of class wb::TextDocument is not documented.
+Member enter (variable) of struct wb::AnimationTriggers is not documented.
+Member enterFocus() (function) of class wb::WorldScreen is not documented.
+Member entries (variable) of struct wb::DirectoryListing is not documented.
+Member environment (variable) of struct wb::ProcessSpec is not documented.
+Member environment (variable) of struct wb::code::LspServerConfig is not documented.
+Member error (variable) of struct wb::DirectoryListing is not documented.
+Member error() const (function) of class wb::SearchPattern is not documented.
+Member event (variable) of struct wb::sdl3::Translated is not documented.
+Member expandable (variable) of struct wb::AccessStates is not documented.
+Member expanded (variable) of class wb::TreeView is not documented.
+Member expanded (variable) of struct wb::AccessStates is not documented.
+Member expanding (variable) of class wb::TreeView is not documented.
+Member extent (variable) of struct wb::vulkan::DrawTarget is not documented.
+Member extent (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member extent (variable) of struct wb::vulkan::SceneImage is not documented.
+Member extent() const (function) of class wb::vulkan::Presenter is not documented.
+Member face (variable) of struct wb::text::ShapedGlyph is not documented.
+Member fade(float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member fadeFar (variable) of struct wb::WorldAnchor is not documented.
+Member fadeTo(float to) (function) of class wb::AnimationBuilder is not documented.
+Member family (variable) of struct wb::ThemeFontRef is not documented.
+Member fieldOfView() const (function) of class wb::Compass is not documented.
+Member file (variable) of struct wb::ThemeDiagnostic is not documented.
+Member file (variable) of struct wb::ThemeFontRef is not documented.
+Member fileIcon (variable) of struct wb::FileDialogOptions is not documented.
+Member fileSystem() const (function) of class wb::PropertyGrid is not documented.
+Member files() const (function) of class wb::DragData is not documented.
+Member fill (variable) of struct wb::Animation is not documented.
+Member fill(AnimFill f) (function) of class wb::AnimationBuilder is not documented.
+Member fillFrom() const (function) of class wb::ValueBar is not documented.
+Member filter (variable) of struct wb::DrawCmd is not documented.
+Member filter (variable) of struct wb::NineSliceDraw is not documented.
+Member filter() const (function) of class wb::ComboBox is not documented.
+Member filterBox() (function) of class wb::FileDialog is not documented.
+Member filterIndex (variable) of struct wb::FileDialogOptions is not documented.
+Member filterIndex (variable) of struct wb::FileDialogResult is not documented.
+Member filterText (variable) of struct wb::code::CompletionItem is not documented.
+Member filterText() const (function) of class wb::PropertyGrid is not documented.
+Member filters (variable) of struct wb::FileDialogOptions is not documented.
+Member find(std::string_view id) const (function) of class wb::CommandRegistry is not documented.
+Member find(std::string_view key) const (function) of class wb::code::Json is not documented.
+Member findDockPanel(const DockLayout &layout, std::string_view id) (function) of namespace wb is not documented.
+Member findField() const (function) of class wb::TextFindBar is not documented.
+Member findItemsMapped (variable) of struct wb::TextEditStats is not documented.
+Member findOpen() const (function) of class wb::TextEdit is not documented.
+Member findPrevious() (function) of class wb::TextEdit is not documented.
+Member finished (variable) of struct wb::DragOptions is not documented.
+Member first (variable) of struct wb::ItemSelection::Range is not documented.
+Member firstColumn (variable) of struct wb::FindAllOptions is not documented.
+Member fit() const (function) of class wb::Image is not documented.
+Member floatCloseAction() const (function) of class wb::DockSpace is not documented.
+Member floatDockPanel(DockLayout &layout, std::string_view id, Rect rect, bool osWindow=false) (function) of namespace wb is not documented.
+Member floatIndex (variable) of struct wb::DockLocation is not documented.
+Member floatable() const (function) of class wb::DockPanel is not documented.
+Member floatingAllowed() const (function) of class wb::DockSpace is not documented.
+Member floating_ (variable) of class wb::DockArea is not documented.
+Member focus() const (function) of class wb::AccessTree is not documented.
+Member focusRing (variable) of struct wb::Style is not documented.
+Member focusRing (variable) of struct wb::StylePatch is not documented.
+Member focusRing (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member focusRingSkin (variable) of struct wb::PartSkin is not documented.
+Member focusRingSkin (variable) of struct wb::Style is not documented.
+Member focusRingSkin (variable) of struct wb::StylePatch is not documented.
+Member focusWidget (variable) of struct wb::AccessTree::WindowTree::Attached is not documented.
+Member focusable (variable) of struct wb::AccessStates is not documented.
+Member focused (variable) of struct wb::AccessStates is not documented.
+Member foldAll() (function) of class wb::TextEdit is not documented.
+Member foldLinesScanned (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member foldMarkers() const (function) of class wb::TextEdit is not documented.
+Member folderIcon (variable) of struct wb::FileDialogOptions is not documented.
+Member foldsMapped (variable) of struct wb::TextEditStats is not documented.
+Member fontFamily (variable) of struct wb::StylePatch is not documented.
+Member fontFamily (variable) of struct wb::ThemeTokens is not documented.
+Member fontScale (variable) of struct wb::ScalePreset is not documented.
+Member fontScale (variable) of struct wb::TransientKind is not documented.
+Member fontSize (variable) of struct wb::Style is not documented.
+Member fontSize (variable) of struct wb::StylePatch is not documented.
+Member fontSize (variable) of struct wb::ThemeTokens is not documented.
+Member fonts (variable) of struct wb::ThemeParseResult is not documented.
+Member foreground (variable) of struct wb::Style is not documented.
+Member foreground (variable) of struct wb::StylePatch is not documented.
+Member foreground (variable) of struct wb::TextSpanStyle is not documented.
+Member foregroundMix (variable) of struct wb::StylePatch is not documented.
+Member format (variable) of struct wb::TextureDesc is not documented.
+Member format (variable) of struct wb::sdl3::RenderTarget is not documented.
+Member format (variable) of struct wb::vulkan::TargetDesc is not documented.
+Member format() const (function) of class wb::vulkan::Presenter is not documented.
+Member format(const Request &request, Reply< std::vector< TextReplace > > reply) (function) of class wb::code::LanguageService is not documented.
+Member format(const Request &request, Reply< std::vector< TextReplace > > reply) override (function) of class wb::code::LspClient is not documented.
+Member formatDropped (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member formats() const (function) of class wb::DragData is not documented.
+Member forward() (function) of class wb::FileDialog is not documented.
+Member fps (variable) of struct wb::SkinFrames is not documented.
+Member fraction (variable) of struct wb::DockDropSpot is not documented.
+Member fraction (variable) of struct wb::DockPlacement is not documented.
+Member frame (variable) of struct wb::LayerFx is not documented.
+Member frameRect() const (function) of class wb::DockFrame is not documented.
+Member framebuffersCreated (variable) of struct wb::vulkan::Renderer::Stats is not documented.
+Member frames (variable) of struct wb::NineSlice is not documented.
+Member framesPrepared (variable) of struct wb::vulkan::Renderer::Stats is not documented.
+Member frequency (variable) of struct wb::DeformEffect is not documented.
+Member from (variable) of struct wb::Tween is not documented.
+Member fromCurrent (variable) of struct wb::AnimationKey is not documented.
+Member fromHex(std::uint32_t rrggbbaa) (function) of struct wb::Color is not documented.
+Member fromOs (variable) of struct wb::DragEvent is not documented.
+Member fx (variable) of struct wb::DrawLayer is not documented.
+Member g (variable) of struct wb::Color is not documented.
+Member g (variable) of struct wb::ColorF is not documented.
+Member gamepadId (variable) of struct wb::GamepadAxisEvent is not documented.
+Member gamepadId (variable) of struct wb::GamepadDeviceEvent is not documented.
+Member gamepadId (variable) of struct wb::GamepadEvent is not documented.
+Member gamepadStick() const (function) of class wb::VirtualStick is not documented.
+Member gap (variable) of struct wb::SkinFrames is not documented.
+Member gap() const (function) of class wb::Popup is not documented.
+Member get (variable) of struct wb::PropertyDesc is not documented.
+Member getInstanceProcAddr (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member glyph (variable) of struct wb::text::ShapedGlyph is not documented.
+Member goToDefinition(TextPosition at) (function) of class wb::code::CodeEditor is not documented.
+Member gpuDebug (variable) of struct wb::AppOptions is not documented.
+Member grid() const (function) of class wb::PropertyEditorContext is not documented.
+Member gridColumn (variable) of struct wb::LayoutParams is not documented.
+Member gridColumnSpan (variable) of struct wb::LayoutParams is not documented.
+Member gridRow (variable) of struct wb::LayoutParams is not documented.
+Member gridRowSpan (variable) of struct wb::LayoutParams is not documented.
+Member gridX (variable) of struct wb::DeformEffect is not documented.
+Member gridY (variable) of struct wb::DeformEffect is not documented.
+Member group() const (function) of class wb::Command is not documented.
+Member groupMask (variable) of struct wb::LineMatch is not documented.
+Member groups (variable) of struct wb::LineMatch is not documented.
+Member h (variable) of struct wb::Hsv is not documented.
+Member h (variable) of struct wb::IRect is not documented.
+Member h (variable) of struct wb::PreferredSize is not documented.
+Member h (variable) of struct wb::Rect is not documented.
+Member h (variable) of struct wb::Size is not documented.
+Member handle() const (function) of class wb::ScopedAnimation is not documented.
+Member handleThickness() const (function) of class wb::Splitter is not documented.
+Member haptic() const (function) of class wb::LongPressRecognizer is not documented.
+Member haptics (variable) of struct wb::GestureSettings is not documented.
+Member has(AccessAction a) const (function) of struct wb::AccessActions is not documented.
+Member has(std::string_view format) const (function) of class wb::DragData is not documented.
+Member hasChildren(ItemKey item) const (function) of class wb::TreeModel is not documented.
+Member hasFocus() const (function) of class wb::WorldScreen is not documented.
+Member hasTexture(TextureId id) const (function) of class wb::sdl3::Renderer is not documented.
+Member hdr (variable) of struct wb::PropertyMeta is not documented.
+Member hdr() const (function) of class wb::ColorPicker is not documented.
+Member hdrActive() const (function) of class wb::vulkan::Presenter is not documented.
+Member header() (function) of class wb::TableView is not documented.
+Member header() const (function) of class wb::TableView is not documented.
+Member heading() const (function) of class wb::Compass is not documented.
+Member heading() const (function) of class wb::Minimap is not documented.
+Member headless (variable) of struct wb::AppOptions is not documented.
+Member height (variable) of struct wb::DecodedImage is not documented.
+Member height (variable) of struct wb::TextureDesc is not documented.
+Member height (variable) of struct wb::sdl3::RenderTarget is not documented.
+Member held (variable) of class wb::TouchButton is not documented.
+Member hidden (variable) of struct wb::FileInfo is not documented.
+Member hitMarkerVisible() const (function) of class wb::Crosshair is not documented.
+Member hits() const (function) of class wb::TextCache is not documented.
+Member hold() const (function) of class wb::TouchButton is not documented.
+Member horizontal (variable) of struct wb::FocusGroup is not documented.
+Member hover(const Request &request, Reply< std::optional< HoverInfo > > reply) (function) of class wb::code::LanguageService is not documented.
+Member hover(const Request &request, Reply< std::optional< HoverInfo > > reply) override (function) of class wb::code::LspClient is not documented.
+Member hueRect() const (function) of class wb::ColorPicker is not documented.
+Member icon (variable) of struct wb::DragOptions is not documented.
+Member icon (variable) of struct wb::GutterMarker is not documented.
+Member icon (variable) of struct wb::TabInfo is not documented.
+Member icon (variable) of struct wb::ViewItem::Cell is not documented.
+Member icon() const (function) of class wb::Command is not documented.
+Member icon() const (function) of class wb::ToolButton is not documented.
+Member icon(ItemKey item, std::size_t column) const (function) of class wb::TreeModel is not documented.
+Member icon(ItemKey item, std::size_t column) const override (function) of class wb::TreeStore is not documented.
+Member icon(std::size_t row, std::size_t column) const (function) of class wb::ListModel is not documented.
+Member id (variable) of struct wb::AccessNode is not documented.
+Member id (variable) of struct wb::AccessTree::WindowTree::Attached is not documented.
+Member id (variable) of struct wb::CustomShader is not documented.
+Member id (variable) of struct wb::DockNode is not documented.
+Member id (variable) of struct wb::GamepadInfo is not documented.
+Member id (variable) of struct wb::GestureRecognizer::Pointer is not documented.
+Member id (variable) of struct wb::sdl3::WindowInfo is not documented.
+Member id() const (function) of class wb::Command is not documented.
+Member id() const (function) of class wb::DockPanel is not documented.
+Member idleSlices (variable) of struct wb::code::Highlighter::Stats is not documented.
+Member image (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member imageFilter (variable) of struct wb::PartSkin is not documented.
+Member imageFilter (variable) of struct wb::Style is not documented.
+Member imageFilter (variable) of struct wb::StylePatch is not documented.
+Member imagesLive (variable) of struct wb::vulkan::Renderer::Stats is not documented.
+Member inMacro() const (function) of class wb::UndoStack is not documented.
+Member incomplete (variable) of struct wb::code::CompletionResult is not documented.
+Member indent() const (function) of class wb::TreeView is not documented.
+Member indentFolding (variable) of struct wb::code::CodeOptions is not documented.
+Member indentUsingSpaces() const (function) of class wb::TextEdit is not documented.
+Member indentWidth() const (function) of class wb::TextEdit is not documented.
+Member indeterminate() const (function) of class wb::Checkbox is not documented.
+Member indeterminate() const (function) of class wb::ProgressBar is not documented.
+Member index (variable) of struct wb::DockLocation is not documented.
+Member index (variable) of struct wb::DropPosition is not documented.
+Member index (variable) of struct wb::ItemView::DropHit is not documented.
+Member indexCount (variable) of struct wb::DrawCmd is not documented.
+Member indexOf(ItemKey item) const (function) of class wb::TreeStore is not documented.
+Member indexOfKey(ItemKey key) const =0 (function) of class wb::ItemView is not documented.
+Member indexOfKey(ItemKey key) const override (function) of class wb::GridView is not documented.
+Member indexOfKey(ItemKey key) const override (function) of class wb::ListView is not documented.
+Member indexOfKey(ItemKey key) const override (function) of class wb::TableBody is not documented.
+Member indexOfKey(ItemKey key) const override (function) of class wb::TreeView is not documented.
+Member indexOffset (variable) of struct wb::DrawCmd is not documented.
+Member indicatorPart() const override (function) of class wb::Checkbox is not documented.
+Member indices (variable) of struct wb::DrawList is not documented.
+Member info (variable) of struct wb::AccessNode is not documented.
+Member initializationOptions (variable) of struct wb::code::LspServerConfig is not documented.
+Member initializeTimeoutSeconds (variable) of struct wb::code::LspServerConfig is not documented.
+Member injectSuboptimal(std::uint32_t n) (function) of class wb::vulkan::Presenter is not documented.
+Member insertIndicator() const (function) of class wb::TabBar is not documented.
+Member insertSpaces (variable) of struct wb::code::DocumentInfo is not documented.
+Member insertText (variable) of struct wb::code::CompletionItem is not documented.
+Member inserted (variable) of struct wb::TextChange is not documented.
+Member inset(Insets i) const (function) of struct wb::Rect is not documented.
+Member installText (variable) of struct wb::AppOptions is not documented.
+Member instance (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member instance() const (function) of class wb::vulkan::Device is not documented.
+Member instancesStarted (variable) of struct wb::Animator::Stats is not documented.
+Member interSemiBold() (function) of namespace wb::text is not documented.
+Member intersect(Rect o) const (function) of struct wb::Rect is not documented.
+Member isCurrent() const (function) of class wb::ViewItem is not documented.
+Member isExpanded(ItemKey key) const (function) of class wb::TreeView is not documented.
+Member isFloating() const (function) of class wb::DockArea is not documented.
+Member isIdentity() const (function) of struct wb::Affine2 is not documented.
+Member isNull() const (function) of class wb::code::Json is not documented.
+Member isOpen() const (function) of class wb::ColorButton is not documented.
+Member isOpen() const (function) of class wb::ComboBox is not documented.
+Member isOpen() const (function) of class wb::Dropdown is not documented.
+Member isOpen() const (function) of class wb::Popup is not documented.
+Member isSelected(ItemKey key) const (function) of class wb::ItemView is not documented.
+Member isolate (variable) of struct wb::StylePatch is not documented.
+Member item (variable) of struct wb::DropPosition is not documented.
+Member itemChanged (variable) of class wb::TreeModel is not documented.
+Member itemLayout() const (function) of class wb::ViewItem is not documented.
+Member itemPadX (variable) of struct wb::ThemeTokens is not documented.
+Member itemPadY (variable) of struct wb::ThemeTokens is not documented.
+Member items (variable) of struct wb::code::CompletionResult is not documented.
+Member items() const (function) of class wb::ComboBox is not documented.
+Member items() const (function) of class wb::Dropdown is not documented.
+Member itemsChanged(std::size_t first, std::size_t n) (function) of class wb::ItemView is not documented.
+Member itemsRemoved(std::size_t first, std::size_t n) (function) of class wb::ItemView is not documented.
+Member itemsReset(std::size_t newCount) (function) of class wb::ItemView is not documented.
+Member kAreaHeight (variable) of class wb::ColorPicker is not documented.
+Member kAreaWidth (variable) of class wb::ColorPicker is not documented.
+Member kArrowWidth (variable) of class wb::ComboBox is not documented.
+Member kAutoScrollMargin (variable) of class wb::ScrollArea is not documented.
+Member kAutoScrollMaxSpeed (variable) of class wb::ScrollArea is not documented.
+Member kAutoScrollMaxStep (variable) of class wb::ScrollArea is not documented.
+Member kBarInset (variable) of class wb::ScrollArea is not documented.
+Member kBarThickness (variable) of class wb::ScrollArea is not documented.
+Member kBranchSize (variable) of class wb::TreeView is not documented.
+Member kCardMaxHeight (variable) of class wb::code::CodeEditor is not documented.
+Member kCaretBlinkSeconds (variable) of class wb::TextEdit is not documented.
+Member kCaretBlinkSeconds (variable) of class wb::TextField is not documented.
+Member kCaretWidth (variable) of class wb::TextEdit is not documented.
+Member kChunkBytes (variable) of class wb::TextEdit is not documented.
+Member kDefaultByteBudget (variable) of class wb::TextCache is not documented.
+Member kDefaultCapacity (variable) of class wb::TransientLayer is not documented.
+Member kDefaultEdgeInset (variable) of class wb::WorldAnchorLayer is not documented.
+Member kDefaultFieldOfView (variable) of class wb::Compass is not documented.
+Member kDefaultFillSeconds (variable) of class wb::ValueBar is not documented.
+Member kDefaultLagDelay (variable) of class wb::ValueBar is not documented.
+Member kDefaultLagSeconds (variable) of class wb::ValueBar is not documented.
+Member kDefaultRange (variable) of class wb::Minimap is not documented.
+Member kDefaultSeconds (variable) of class wb::Counter is not documented.
+Member kDefaultSize (variable) of class wb::DockFrame is not documented.
+Member kDefaultTickStep (variable) of class wb::Compass is not documented.
+Member kDividerZone (variable) of class wb::PropertyGrid is not documented.
+Member kDoubleClickDistance (variable) of class wb::TextField is not documented.
+Member kDoubleClickSeconds (variable) of class wb::TextField is not documented.
+Member kDragOutDistance (variable) of class wb::TabBar is not documented.
+Member kEdgeFraction (variable) of class wb::DockSpace is not documented.
+Member kEdgeZone (variable) of class wb::TableHeader is not documented.
+Member kEmptyText (variable) of class wb::DockStack is not documented.
+Member kFilesFormat (variable) of namespace wb is not documented.
+Member kFindBarMargin (variable) of class wb::TextEdit is not documented.
+Member kFindBarWidth (variable) of class wb::TextEdit is not documented.
+Member kFindDebounceSeconds (variable) of class wb::TextEdit is not documented.
+Member kFindFrameSteps (variable) of class wb::TextEdit is not documented.
+Member kFlingFrame (variable) of class wb::ScrollArea is not documented.
+Member kFlingMaxSpeed (variable) of class wb::ScrollArea is not documented.
+Member kFlingMinSpeed (variable) of class wb::ScrollArea is not documented.
+Member kFlingSampleWindow (variable) of class wb::ScrollArea is not documented.
+Member kFlingStopSpeed (variable) of class wb::ScrollArea is not documented.
+Member kFlingTimeConstant (variable) of class wb::ScrollArea is not documented.
+Member kGrabOffset (variable) of class wb::DockFrame is not documented.
+Member kHitMarkerSeconds (variable) of class wb::Crosshair is not documented.
+Member kHoverSeconds (variable) of class wb::TextEdit is not documented.
+Member kIconSize (variable) of class wb::ItemView is not documented.
+Member kIndent (variable) of class wb::PropertyGrid is not documented.
+Member kKeepVisible (variable) of class wb::DockFrame is not documented.
+Member kKeyPageStep (variable) of class wb::Splitter is not documented.
+Member kKeyStep (variable) of class wb::Splitter is not documented.
+Member kLayoutCacheLines (variable) of class wb::TextEdit is not documented.
+Member kLineStep (variable) of class wb::ScrollArea is not documented.
+Member kLongPressSeconds (variable) of namespace wb is not documented.
+Member kLongPressSlop (variable) of namespace wb is not documented.
+Member kMarkerGap (variable) of class wb::DockSpace is not documented.
+Member kMarkerSize (variable) of class wb::DockSpace is not documented.
+Member kMaxCachedTextBytes (variable) of class wb::TextCache is not documented.
+Member kMaxDepth (variable) of class wb::PropertyGrid is not documented.
+Member kMaxNesting (variable) of class wb::SearchPattern is not documented.
+Member kMaxProgram (variable) of class wb::SearchPattern is not documented.
+Member kMaxRepeat (variable) of class wb::SearchPattern is not documented.
+Member kMaxTabWidth (variable) of class wb::TabBar is not documented.
+Member kMaxText (variable) of class wb::TransientLayer is not documented.
+Member kMaxVisibleRows (variable) of class wb::ComboBox is not documented.
+Member kMinContentWidth (variable) of class wb::TextEdit is not documented.
+Member kMinContentWidth (variable) of class wb::TextField is not documented.
+Member kMinDistance (variable) of class wb::SwipeRecognizer is not documented.
+Member kMinNameWidth (variable) of class wb::PropertyGrid is not documented.
+Member kMinSpeed (variable) of class wb::SwipeRecognizer is not documented.
+Member kMinTabWidth (variable) of class wb::TabBar is not documented.
+Member kMinThumb (variable) of class wb::ScrollArea is not documented.
+Member kNumberContentWidth (variable) of class wb::NumberField is not documented.
+Member kOverscan (variable) of class wb::ItemView is not documented.
+Member kOverscrollMaxFraction (variable) of class wb::ScrollArea is not documented.
+Member kOverscrollRest (variable) of class wb::ScrollArea is not documented.
+Member kPageMargin (variable) of class wb::ScrollArea is not documented.
+Member kPenPointerBit (variable) of namespace wb::sdl3 is not documented.
+Member kResizeZone (variable) of class wb::DockFrame is not documented.
+Member kRootItem (variable) of namespace wb is not documented.
+Member kSideZone (variable) of class wb::DockSpace is not documented.
+Member kSlopRadians (variable) of class wb::RotateRecognizer is not documented.
+Member kSplitFraction (variable) of class wb::DockSpace is not documented.
+Member kSpreadSeconds (variable) of class wb::Crosshair is not documented.
+Member kStretchRatio (variable) of class wb::ScrollArea is not documented.
+Member kStripHeight (variable) of class wb::ColorPicker is not documented.
+Member kSubmenuDelay (variable) of class wb::Menu is not documented.
+Member kSweepSeconds (variable) of class wb::ProgressBar is not documented.
+Member kTouchEdgeZone (variable) of class wb::TableHeader is not documented.
+Member kTouchMarkerSize (variable) of class wb::DockSpace is not documented.
+Member kTouchResizeZone (variable) of class wb::Dialog is not documented.
+Member kTouchResizeZone (variable) of class wb::DockFrame is not documented.
+Member kTouchSlop (variable) of class wb::ScrollArea is not documented.
+Member kTypeAheadSeconds (variable) of class wb::ItemView is not documented.
+Member kUndoLimit (variable) of class wb::TextField is not documented.
+Member kWheelStep (variable) of class wb::ScrollArea is not documented.
+Member kWrapBatchLines (variable) of class wb::TextEdit is not documented.
+Member key (variable) of struct wb::DrawLayer is not documented.
+Member key (variable) of struct wb::KeyEvent is not documented.
+Member key (variable) of struct wb::Shortcut is not documented.
+Member key() const (function) of class wb::ViewItem is not documented.
+Member keyAt(std::size_t index) const =0 (function) of class wb::ItemView is not documented.
+Member keyAt(std::size_t index) const override (function) of class wb::GridView is not documented.
+Member keyAt(std::size_t index) const override (function) of class wb::ListView is not documented.
+Member keyAt(std::size_t index) const override (function) of class wb::TreeView is not documented.
+Member keyDown(TextEdit &, const KeyEvent &) (function) of class wb::TextEditPlugin is not documented.
+Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::AutoIndentPlugin is not documented.
+Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::LineCommandsPlugin is not documented.
+Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::PairingPlugin is not documented.
+Member keyFromSdl(SDL_Keycode k) (function) of namespace wb::sdl3 is not documented.
+Member keyboardScroll() const (function) of class wb::ScrollArea is not documented.
+Member keys (variable) of struct wb::AnimationTrack is not documented.
+Member keys (variable) of struct wb::DraggedItems is not documented.
+Member keys(AnimProperty p, std::vector< AnimationKey > keys) (function) of class wb::AnimationBuilder is not documented.
+Member kind (variable) of struct wb::AccessEvent is not documented.
+Member kind (variable) of struct wb::ColorEffect is not documented.
+Member kind (variable) of struct wb::DeformEffect is not documented.
+Member kind (variable) of struct wb::DockNode is not documented.
+Member kind (variable) of struct wb::DropPosition is not documented.
+Member kind (variable) of struct wb::FileInfo is not documented.
+Member kind (variable) of struct wb::PropertyEdit is not documented.
+Member kind (variable) of struct wb::ScreenTransition is not documented.
+Member kind (variable) of struct wb::ShortcutScope is not documented.
+Member kind (variable) of struct wb::SpreadEffect is not documented.
+Member kind (variable) of struct wb::TextDecoration is not documented.
+Member kind (variable) of struct wb::ToastOptions is not documented.
+Member kind (variable) of struct wb::WindowDesc is not documented.
+Member kind (variable) of struct wb::code::CompletionItem is not documented.
+Member kind (variable) of struct wb::native::NativeWindow is not documented.
+Member label (variable) of struct wb::DragOptions is not documented.
+Member label (variable) of struct wb::FilePlace is not documented.
+Member label (variable) of struct wb::code::CompletionItem is not documented.
+Member label (variable) of struct wb::code::SignatureInfo is not documented.
+Member label() const (function) of class wb::Command is not documented.
+Member label() const (function) of class wb::UndoCommand is not documented.
+Member labels() const (function) of class wb::Compass is not documented.
+Member language (variable) of struct wb::code::HoverInfo is not documented.
+Member languageId (variable) of struct wb::code::CodeOptions is not documented.
+Member languageId (variable) of struct wb::code::DocumentInfo is not documented.
+Member languageIds (variable) of struct wb::code::LspServerConfig is not documented.
+Member lastLine (variable) of struct wb::FindAllOptions is not documented.
+Member layer (variable) of struct wb::DrawCmd is not documented.
+Member layers (variable) of struct wb::DrawList is not documented.
+Member layoutChanged (variable) of class wb::DockSpace is not documented.
+Member leave (variable) of struct wb::AnimationTriggers is not documented.
+Member leave (variable) of struct wb::DropHandler is not documented.
+Member leaveFocus() (function) of class wb::WorldScreen is not documented.
+Member left (variable) of class wb::WorldScreen is not documented.
+Member left (variable) of struct wb::Anchors is not documented.
+Member left (variable) of struct wb::Insets is not documented.
+Member left (variable) of struct wb::SafeAreaBleed is not documented.
+Member length (variable) of struct wb::TextEditingEvent is not documented.
+Member less (variable) of struct wb::TableColumn is not documented.
+Member level (variable) of struct wb::AccessInfo is not documented.
+Member lexer (variable) of struct wb::code::CodeOptions is not documented.
+Member lexer() const (function) of class wb::code::Highlighter is not documented.
+Member line (variable) of struct wb::DockParseError is not documented.
+Member line (variable) of struct wb::TextPosition is not documented.
+Member line (variable) of struct wb::ThemeDiagnostic is not documented.
+Member line (variable) of struct wb::ThemeFontRef is not documented.
+Member lineCommands (variable) of struct wb::code::CodeOptions is not documented.
+Member lineComment (variable) of struct wb::code::LanguageConfig is not documented.
+Member lineCount (variable) of struct wb::GlyphRun is not documented.
+Member lineEnding() const (function) of class wb::TextDocument is not documented.
+Member lineEntriesMoved (variable) of struct wb::TextEditStats is not documented.
+Member lineHeight (variable) of struct wb::FontMetrics is not documented.
+Member lineHeight() const (function) of class wb::TextEdit is not documented.
+Member lineLengthsRead (variable) of struct wb::TextEditStats is not documented.
+Member lineLimit() const (function) of class wb::TextEdit is not documented.
+Member lineNumbers (variable) of struct wb::code::CodeOptions is not documented.
+Member lineNumbers() const (function) of class wb::TextEdit is not documented.
+Member lineText(std::size_t line, std::string &out) const (function) of class wb::TextDocument is not documented.
+Member linesLaidOut (variable) of struct wb::TextEditStats is not documented.
+Member linesLexed (variable) of struct wb::code::Highlighter::Stats is not documented.
+Member linesSearched (variable) of struct wb::TextEditStats is not documented.
+Member live (variable) of struct wb::AccessEvent is not documented.
+Member live (variable) of struct wb::AccessInfo is not documented.
+Member liveCount() const (function) of class wb::TransientLayer is not documented.
+Member longPressSeconds (variable) of struct wb::GestureSettings is not documented.
+Member longPressed (variable) of class wb::LongPressRecognizer is not documented.
+Member loop (variable) of struct wb::SkinFrames is not documented.
+Member many (variable) of struct wb::native::PickerRequest is not documented.
+Member map() const (function) of class wb::Minimap is not documented.
+Member map(Vec2 p) const (function) of struct wb::Affine2 is not documented.
+Member margin (variable) of struct wb::LayoutParams is not documented.
+Member mark (variable) of struct wb::PartSkin is not documented.
+Member mark (variable) of struct wb::StylePatch is not documented.
+Member markFrom (variable) of struct wb::Style is not documented.
+Member markMix (variable) of struct wb::Style is not documented.
+Member markRendered() (function) of class wb::WorldScreen is not documented.
+Member markTint (variable) of struct wb::PartSkin is not documented.
+Member markTint (variable) of struct wb::Style is not documented.
+Member markTint (variable) of struct wb::StylePatch is not documented.
+Member marker (variable) of struct wb::DockDropSpot is not documented.
+Member markersMapped (variable) of struct wb::TextEditStats is not documented.
+Member markersSet (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member matchAnchorWidth() const (function) of class wb::Popup is not documented.
+Member matches (variable) of struct wb::SearchResult is not documented.
+Member matchesPainted (variable) of struct wb::TextEditStats is not documented.
+Member max (variable) of struct wb::AccessRange is not documented.
+Member maxMessageBytes (variable) of struct wb::code::LspServerConfig is not documented.
+Member maxPages (variable) of struct wb::text::FontSystemOptions is not documented.
+Member maxRasterPx (variable) of struct wb::text::FontSystemOptions is not documented.
+Member maxSize (variable) of struct wb::LayoutParams is not documented.
+Member maxWidth (variable) of struct wb::TextOptions is not documented.
+Member maximized() const (function) of class wb::DockSpace is not documented.
+Member maximum (variable) of struct wb::PropertyMeta is not documented.
+Member maximum() const (function) of class wb::NumberField is not documented.
+Member maximum() const (function) of class wb::Slider is not documented.
+Member maximum() const (function) of class wb::ValueBar is not documented.
+Member merge (variable) of struct wb::EditOptions is not documented.
+Member mergeId() const (function) of class wb::UndoCommand is not documented.
+Member mergeWith(const UndoCommand &) (function) of class wb::UndoCommand is not documented.
+Member message (variable) of struct wb::DockParseError is not documented.
+Member message (variable) of struct wb::ThemeDiagnostic is not documented.
+Member message (variable) of struct wb::code::Diagnostic is not documented.
+Member message (variable) of struct wb::code::JsonError is not documented.
+Member meta (variable) of struct wb::PropertyDesc is not documented.
+Member min (variable) of struct wb::AccessRange is not documented.
+Member minSize (variable) of struct wb::LayoutParams is not documented.
+Member minTargetSize (variable) of struct wb::ScalePreset is not documented.
+Member minWidth (variable) of struct wb::TableColumn is not documented.
+Member minimum() const (function) of class wb::NumberField is not documented.
+Member minimum() const (function) of class wb::Slider is not documented.
+Member minimum() const (function) of class wb::ValueBar is not documented.
+Member misses() const (function) of class wb::TextCache is not documented.
+Member mixed (variable) of struct wb::AccessStates is not documented.
+Member mixed() const (function) of class wb::ColorButton is not documented.
+Member modal (variable) of struct wb::AccessStates is not documented.
+Member modal (variable) of struct wb::AccessTree::WindowTree::Attached is not documented.
+Member mode (variable) of struct wb::FileDialogOptions is not documented.
+Member mode (variable) of struct wb::native::PickerRequest is not documented.
+Member model() const (function) of class wb::GridView is not documented.
+Member model() const (function) of class wb::ListView is not documented.
+Member model() const (function) of class wb::TableBody is not documented.
+Member model() const (function) of class wb::TableView is not documented.
+Member model() const (function) of class wb::TreeView is not documented.
+Member modelColumn (variable) of struct wb::TableColumn is not documented.
+Member modified (variable) of struct wb::FileInfo is not documented.
+Member modified() const (function) of class wb::TextDocument is not documented.
+Member mods (variable) of struct wb::DragEvent is not documented.
+Member mods (variable) of struct wb::KeyEvent is not documented.
+Member modsFromSdl(SDL_Keymod m) (function) of namespace wb::sdl3 is not documented.
+Member monochrome (variable) of struct wb::Icon is not documented.
+Member movable() const (function) of class wb::Dialog is not documented.
+Member moveElement(std::initializer_list< std::string > arrayPath, std::size_t from, std::size_t to) (function) of class wb::PropertyGrid is not documented.
+Member moveElement(std::span< const std::string > arrayPath, std::size_t from, std::size_t to) (function) of class wb::PropertyGrid is not documented.
+Member moved (variable) of class wb::VirtualStick is not documented.
+Member msl (variable) of struct wb::sdl3::CustomShaderDesc is not documented.
+Member mslEntry (variable) of struct wb::sdl3::CustomShaderDesc is not documented.
+Member multiline (variable) of struct wb::AccessStates is not documented.
+Member name (variable) of struct wb::AccessInfo is not documented.
+Member name (variable) of struct wb::Animation is not documented.
+Member name (variable) of struct wb::EnumItem is not documented.
+Member name (variable) of struct wb::FileFilter is not documented.
+Member name (variable) of struct wb::FileInfo is not documented.
+Member name (variable) of struct wb::GamepadDeviceEvent is not documented.
+Member name (variable) of struct wb::GamepadInfo is not documented.
+Member name (variable) of struct wb::NineSlice is not documented.
+Member name (variable) of struct wb::ScalePreset is not documented.
+Member name (variable) of struct wb::code::LspServerConfig is not documented.
+Member name() const (function) of class wb::PropertyCategory is not documented.
+Member nameField() (function) of class wb::FileDialog is not documented.
+Member nameFraction() const (function) of class wb::PropertyGrid is not documented.
+Member needsRender() const (function) of class wb::WorldScreen is not documented.
+Member newLayout (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member nextColumn (variable) of struct wb::SearchResult is not documented.
+Member nextId (variable) of struct wb::DockLayout is not documented.
+Member nextLine (variable) of struct wb::SearchResult is not documented.
+Member now (variable) of struct wb::AccessRange is not documented.
+Member number (variable) of struct wb::code::SnippetStop is not documented.
+Member object() (function) of class wb::code::Json is not documented.
+Member objects (variable) of struct wb::PropertySet is not documented.
+Member of(Widget &w) (function) of struct wb::ShortcutScope is not documented.
+Member of(Window &w) (function) of struct wb::ShortcutScope is not documented.
+Member ofSize (variable) of struct wb::AnimationKey is not documented.
+Member offscreen (variable) of struct wb::WorldAnchor is not documented.
+Member offset (variable) of struct wb::FocusRing is not documented.
+Member offset (variable) of struct wb::Shadow is not documented.
+Member offset (variable) of struct wb::SpreadEffect is not documented.
+Member offsets (variable) of struct wb::LayoutParams is not documented.
+Member ok (variable) of struct wb::DirectoryListing is not documented.
+Member oldLayout (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member onActivated(std::function< void(ItemKey)> fn) (function) of class wb::TableView is not documented.
+Member onActivePanelChanged(std::function< void(DockPanel *)> fn) (function) of class wb::DockSpace is not documented.
+Member onAppear (variable) of struct wb::StylePatch is not documented.
+Member onChanged(std::function< void(const TextChange &)> fn) (function) of class wb::TextDocument is not documented.
+Member onCloseRequested (variable) of class wb::sdl3::Platform is not documented.
+Member onCloseRequested(std::function< void(std::size_t)> fn) (function) of class wb::TabBar is not documented.
+Member onClosed(std::function< void()> fn) (function) of class wb::DockPanel is not documented.
+Member onCurrentChanged(std::function< void(std::optional< ItemKey >)> fn) (function) of class wb::TableView is not documented.
+Member onCurrentChanged(std::function< void(std::optional< std::size_t >)> fn) (function) of class wb::DockStack is not documented.
+Member onCurrentChanged(std::function< void(std::optional< std::size_t >)> fn) (function) of class wb::TabBar is not documented.
+Member onCurrentChanged(std::function< void(std::optional< std::size_t >)> fn) (function) of class wb::TabView is not documented.
+Member onDefinitionRequested(std::function< void(const Location &)> fn) (function) of class wb::code::CodeEditor is not documented.
+Member onDefinitionsFound(std::function< void(const std::vector< Location > &)> fn) (function) of class wb::code::CodeEditor is not documented.
+Member onDiagnosticsChanged(std::function< void()> fn) (function) of class wb::code::CodeEditor is not documented.
+Member onDisappear (variable) of struct wb::StylePatch is not documented.
+Member onDragStarting(std::function< void(std::size_t, DragData &, DragOptions &)> fn) (function) of class wb::TabBar is not documented.
+Member onEnter (variable) of struct wb::StylePatch is not documented.
+Member onFinish(std::function< void(AnimationEnd)> fn) (function) of class wb::AnimationBuilder is not documented.
+Member onLayoutChanged(std::function< void()> fn) (function) of class wb::DockSpace is not documented.
+Member onLeave (variable) of struct wb::StylePatch is not documented.
+Member onLogged(std::function< void(int, std::string_view)> fn) (function) of class wb::code::LspClient is not documented.
+Member onMessageShown(std::function< void(int, std::string_view)> fn) (function) of class wb::code::LspClient is not documented.
+Member onModifiedChanged(std::function< void(bool)> fn) (function) of class wb::TextDocument is not documented.
+Member onOpened(std::function< void()> fn) (function) of class wb::DockPanel is not documented.
+Member onPrimary (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member onReset(std::function< void()> fn) (function) of class wb::TextDocument is not documented.
+Member onSelectionChanged(std::function< void()> fn) (function) of class wb::TableView is not documented.
+Member onStateChanged(std::function< void(LspState)> fn) (function) of class wb::code::LspClient is not documented.
+Member onTabDoubleClicked(std::function< void(std::size_t)> fn) (function) of class wb::TabBar is not documented.
+Member onTabMoved(std::function< void(std::size_t, std::size_t)> fn) (function) of class wb::TabBar is not documented.
+Member onToggle(std::function< void(bool)> fn) (function) of class wb::Radio is not documented.
+Member onWindowDestroying (variable) of class wb::sdl3::Platform is not documented.
+Member opacity (variable) of struct wb::LayerFx is not documented.
+Member opened (variable) of class wb::DockPanel is not documented.
+Member operator bool() const (function) of class wb::ImageAsset is not documented.
+Member operator()(T value) const (function) of class wb::code::Reply is not documented.
+Member operator*(Vec2 a, float s) (friend) of struct wb::Vec2 is not documented.
+Member operator*(const Affine2 &l, const Affine2 &r) (friend) of struct wb::Affine2 is not documented.
+Member operator+(Vec2 a, Vec2 b) (friend) of struct wb::Vec2 is not documented.
+Member operator-(Vec2 a, Vec2 b) (friend) of struct wb::Vec2 is not documented.
+Member operator<=>(const AccessNodeId &) const =default (function) of struct wb::AccessNodeId is not documented.
+Member operator<=>(const TextPosition &, const TextPosition &)=default (friend) of struct wb::TextPosition is not documented.
+Member operator[](std::size_t index) const (function) of class wb::code::Json is not documented.
+Member operator=(Frame &&) noexcept (function) of class wb::vulkan::Frame is not documented.
+Member operator=(ImageAsset &&other) noexcept (function) of class wb::ImageAsset is not documented.
+Member operator=(KeyBinding &&o) noexcept (function) of class wb::KeyBinding is not documented.
+Member operator=(LexContext &&) noexcept (function) of class wb::code::LexContext is not documented.
+Member operator=(ScopedAnimation &&o) noexcept (function) of class wb::ScopedAnimation is not documented.
+Member operator=(ScopedConnection &&o) noexcept (function) of class wb::ScopedConnection is not documented.
+Member operator=(Signal &&o) noexcept (function) of class wb::Signal is not documented.
+Member operator=(UndoBinding &&) noexcept=default (function) of class wb::UndoBinding is not documented.
+Member operator==(Color, Color)=default (friend) of struct wb::Color is not documented.
+Member operator==(Insets, Insets)=default (friend) of struct wb::Insets is not documented.
+Member operator==(Rect, Rect)=default (friend) of struct wb::Rect is not documented.
+Member operator==(Size, Size)=default (friend) of struct wb::Size is not documented.
+Member operator==(Vec2, Vec2)=default (friend) of struct wb::Vec2 is not documented.
+Member operator==(Vec3, Vec3)=default (friend) of struct wb::Vec3 is not documented.
+Member operator==(const AccessActions &) const =default (function) of struct wb::AccessActions is not documented.
+Member operator==(const AccessInfo &) const =default (function) of struct wb::AccessInfo is not documented.
+Member operator==(const AccessRange &) const =default (function) of struct wb::AccessRange is not documented.
+Member operator==(const AccessStates &) const =default (function) of struct wb::AccessStates is not documented.
+Member operator==(const Affine2 &, const Affine2 &)=default (friend) of struct wb::Affine2 is not documented.
+Member operator==(const Animation &, const Animation &)=default (friend) of struct wb::Animation is not documented.
+Member operator==(const AnimationKey &, const AnimationKey &)=default (friend) of struct wb::AnimationKey is not documented.
+Member operator==(const AnimationTrack &, const AnimationTrack &)=default (friend) of struct wb::AnimationTrack is not documented.
+Member operator==(const AnimationTriggers &, const AnimationTriggers &)=default (friend) of struct wb::AnimationTriggers is not documented.
+Member operator==(const Attached &) const =default (function) of struct wb::AccessTree::WindowTree::Attached is not documented.
+Member operator==(const BackdropBlur &, const BackdropBlur &)=default (friend) of struct wb::BackdropBlur is not documented.
+Member operator==(const ColorEffect &, const ColorEffect &)=default (friend) of struct wb::ColorEffect is not documented.
+Member operator==(const ColorF &, const ColorF &)=default (friend) of struct wb::ColorF is not documented.
+Member operator==(const ColorMix &, const ColorMix &)=default (friend) of struct wb::ColorMix is not documented.
+Member operator==(const CustomShader &, const CustomShader &)=default (friend) of struct wb::CustomShader is not documented.
+Member operator==(const DeformEffect &, const DeformEffect &)=default (friend) of struct wb::DeformEffect is not documented.
+Member operator==(const Diagnostic &, const Diagnostic &)=default (friend) of struct wb::code::Diagnostic is not documented.
+Member operator==(const Easing &, const Easing &)=default (friend) of struct wb::Easing is not documented.
+Member operator==(const Effects &, const Effects &)=default (friend) of struct wb::Effects is not documented.
+Member operator==(const FocusRing &, const FocusRing &)=default (friend) of struct wb::FocusRing is not documented.
+Member operator==(const FoldRegion &, const FoldRegion &)=default (friend) of struct wb::FoldRegion is not documented.
+Member operator==(const GestureSettings &, const GestureSettings &)=default (friend) of struct wb::GestureSettings is not documented.
+Member operator==(const GutterMarker &, const GutterMarker &)=default (friend) of struct wb::GutterMarker is not documented.
+Member operator==(const IRect &, const IRect &)=default (friend) of struct wb::IRect is not documented.
+Member operator==(const Icon &, const Icon &)=default (friend) of struct wb::Icon is not documented.
+Member operator==(const ItemSelection &, const ItemSelection &)=default (friend) of class wb::ItemSelection is not documented.
+Member operator==(const Json &a, const Json &b) (friend) of class wb::code::Json is not documented.
+Member operator==(const LayerFx &, const LayerFx &)=default (friend) of struct wb::LayerFx is not documented.
+Member operator==(const NineSlice &, const NineSlice &)=default (friend) of struct wb::NineSlice is not documented.
+Member operator==(const PartSkin &, const PartSkin &)=default (friend) of struct wb::PartSkin is not documented.
+Member operator==(const Range &, const Range &)=default (friend) of struct wb::ItemSelection::Range is not documented.
+Member operator==(const RenderTransform &, const RenderTransform &)=default (friend) of struct wb::RenderTransform is not documented.
+Member operator==(const SafeAreaBleed &, const SafeAreaBleed &)=default (friend) of struct wb::SafeAreaBleed is not documented.
+Member operator==(const Shadow &, const Shadow &)=default (friend) of struct wb::Shadow is not documented.
+Member operator==(const Shortcut &, const Shortcut &)=default (friend) of struct wb::Shortcut is not documented.
+Member operator==(const ShortcutScope &, const ShortcutScope &)=default (friend) of struct wb::ShortcutScope is not documented.
+Member operator==(const SkinFrames &, const SkinFrames &)=default (friend) of struct wb::SkinFrames is not documented.
+Member operator==(const Snippet &, const Snippet &)=default (friend) of struct wb::code::Snippet is not documented.
+Member operator==(const SnippetStop &, const SnippetStop &)=default (friend) of struct wb::code::SnippetStop is not documented.
+Member operator==(const SpreadEffect &, const SpreadEffect &)=default (friend) of struct wb::SpreadEffect is not documented.
+Member operator==(const Style &, const Style &)=default (friend) of struct wb::Style is not documented.
+Member operator==(const T &a, const T &b) noexcept (friend) of struct wb::OptionalFloat is not documented.
+Member operator==(const TextDecoration &, const TextDecoration &)=default (friend) of struct wb::TextDecoration is not documented.
+Member operator==(const TextRange &, const TextRange &)=default (friend) of struct wb::TextRange is not documented.
+Member operator==(const TextScaleSettings &, const TextScaleSettings &)=default (friend) of struct wb::TextScaleSettings is not documented.
+Member operator==(const TextSelection &, const TextSelection &)=default (friend) of struct wb::TextSelection is not documented.
+Member operator==(const TextSpan &, const TextSpan &)=default (friend) of struct wb::TextSpan is not documented.
+Member operator==(const TextureRef &, const TextureRef &)=default (friend) of struct wb::TextureRef is not documented.
+Member operator==(const TooltipSpot &, const TooltipSpot &)=default (friend) of struct wb::TooltipSpot is not documented.
+Member operator|(DropAction a, DropAction b) (function) of namespace wb is not documented.
+Member operator|(I a, WidgetState b) (function) of namespace wb is not documented.
+Member operator|(WidgetState a, I b) (function) of namespace wb is not documented.
+Member operator|(std::uint8_t a, DropAction b) (function) of namespace wb is not documented.
+Member options() const (function) of class wb::SearchPattern is not documented.
+Member orientation() const (function) of class wb::Separator is not documented.
+Member orientation() const (function) of class wb::Slider is not documented.
+Member orientation() const (function) of class wb::Splitter is not documented.
+Member orientation() const (function) of class wb::Toolbar is not documented.
+Member origin (variable) of struct wb::RenderTransform is not documented.
+Member origin(Vec2 fraction) (function) of class wb::AnimationBuilder is not documented.
+Member original() const (function) of class wb::ColorPicker is not documented.
+Member osWindow (variable) of struct wb::DockFloatState is not documented.
+Member over (variable) of struct wb::DropHandler is not documented.
+Member overscan (variable) of struct wb::ScalePreset is not documented.
+Member overscroll (variable) of struct wb::GestureSettings is not documented.
+Member overscroll (variable) of struct wb::StylePatch is not documented.
+Member owner() const (function) of class wb::Popup is not documented.
+Member owning() const (function) of class wb::sdl3::Renderer is not documented.
+Member packABGR() const (function) of struct wb::Color is not documented.
+Member padding (variable) of struct wb::Style is not documented.
+Member padding (variable) of struct wb::StylePatch is not documented.
+Member padding_ (variable) of class wb::BoxLayout is not documented.
+Member page(std::size_t index) const (function) of class wb::TabView is not documented.
+Member pageCount() const (function) of class wb::TabView is not documented.
+Member pageSize (variable) of struct wb::text::FontSystemOptions is not documented.
+Member pages (variable) of struct wb::FontTrim is not documented.
+Member pages() const (function) of class wb::text::FontSystem is not documented.
+Member paintIndicator(Painter &p, Rect box, const Style &part) override (function) of class wb::Checkbox is not documented.
+Member paintIndicator(Painter &p, Rect box, const Style &part) override (function) of class wb::Radio is not documented.
+Member pairing (variable) of struct wb::code::CodeOptions is not documented.
+Member palette (variable) of struct wb::ThemeTokens is not documented.
+Member panel(std::string_view id) const (function) of class wb::DockSpace is not documented.
+Member panelAt(std::size_t index) const (function) of class wb::DockStack is not documented.
+Member panelPad (variable) of struct wb::ThemeTokens is not documented.
+Member panels (variable) of struct wb::DockDragData is not documented.
+Member panned (variable) of class wb::PanRecognizer is not documented.
+Member parameters (variable) of struct wb::code::SignatureInfo is not documented.
+Member params (variable) of struct wb::CustomShader is not documented.
+Member parent (variable) of struct wb::DrawLayer is not documented.
+Member parent (variable) of struct wb::DropPosition is not documented.
+Member parentOf(ItemKey item) const (function) of class wb::TreeStore is not documented.
+Member parse(std::string_view text) (function) of struct wb::Shortcut is not documented.
+Member part (variable) of struct wb::AccessNodeId is not documented.
+Member passThrough() const (function) of class wb::Popup is not documented.
+Member password (variable) of struct wb::AccessStates is not documented.
+Member password() const (function) of class wb::TextField is not documented.
+Member path (variable) of struct wb::FilePlace is not documented.
+Member path (variable) of struct wb::ThemeFontRef is not documented.
+Member path() const (function) of class wb::PropertyEditorContext is not documented.
+Member path() const (function) of class wb::PropertyRow is not documented.
+Member path() const (function) of class wb::ThemeFile is not documented.
+Member pathField() (function) of class wb::FileDialog is not documented.
+Member pathMode (variable) of struct wb::PropertyMeta is not documented.
+Member paths (variable) of struct wb::FileDialogResult is not documented.
+Member pattern() const (function) of class wb::SearchPattern is not documented.
+Member patterns (variable) of struct wb::FileFilter is not documented.
+Member paused() const (function) of class wb::AnimationHandle is not documented.
+Member paused() const (function) of class wb::sdl3::Renderer is not documented.
+Member paused() const (function) of class wb::vulkan::Presenter is not documented.
+Member perform(HapticFeedback f)=0 (function) of class wb::HapticsBackend is not documented.
+Member performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs &args) (function) of class wb::ItemView is not documented.
+Member performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs &args) override (function) of class wb::TreeView is not documented.
+Member phase (variable) of struct wb::DeformEffect is not documented.
+Member physicalDevice (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member physicalDevice() const (function) of class wb::vulkan::Device is not documented.
+Member pinched (variable) of class wb::PinchRecognizer is not documented.
+Member pipelineCache (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member pipelinesCreated (variable) of struct wb::sdl3::Renderer::Stats is not documented.
+Member pipelinesCreated (variable) of struct wb::vulkan::Renderer::Stats is not documented.
+Member placeholder() const (function) of class wb::Dropdown is not documented.
+Member placeholder() const (function) of class wb::TextEdit is not documented.
+Member placeholder() const (function) of class wb::TextField is not documented.
+Member placesView() (function) of class wb::FileDialog is not documented.
+Member plainLabel() const (function) of class wb::Command is not documented.
+Member pointerButton(bool down, int button=0, std::uint64_t pointerId=0, PointerType type=PointerType::Mouse) (function) of class wb::WorldScreen is not documented.
+Member pointerDown(TextEdit &, const PointerEvent &, TextPosition) (function) of class wb::TextEditPlugin is not documented.
+Member pointerId (variable) of struct wb::PointerEvent is not documented.
+Member pointerMove(std::optional< Vec2 > uv, std::uint64_t pointerId=0, PointerType type=PointerType::Mouse) (function) of class wb::WorldScreen is not documented.
+Member pointerType (variable) of struct wb::DragEvent is not documented.
+Member pointers() const (function) of class wb::GestureRecognizer is not documented.
+Member pollSeconds (variable) of struct wb::ThemeFileOptions is not documented.
+Member popClip() (function) of class wb::Painter is not documented.
+Member popOpacity() (function) of class wb::Painter is not documented.
+Member popScale (variable) of struct wb::TransientKind is not documented.
+Member popTransform() (function) of class wb::Painter is not documented.
+Member pos (variable) of struct wb::DragEvent is not documented.
+Member pos (variable) of struct wb::DragResult is not documented.
+Member pos (variable) of struct wb::OsDropEvent is not documented.
+Member pos (variable) of struct wb::PointerEvent is not documented.
+Member pos (variable) of struct wb::ScrollEvent is not documented.
+Member pos (variable) of struct wb::Vertex is not documented.
+Member position (variable) of struct wb::ItemView::DropPlace is not documented.
+Member position (variable) of struct wb::WorldAnchor is not documented.
+Member position (variable) of struct wb::code::Request is not documented.
+Member prepare(Frame &frame, VkCommandBuffer cmd, std::uint32_t slot) (function) of class wb::vulkan::Renderer is not documented.
+Member pressed (variable) of class wb::TouchButton is not documented.
+Member preview (variable) of struct wb::DockDropSpot is not documented.
+Member preview(const PropertyValue &v) (function) of class wb::PropertyEditorContext is not documented.
+Member previewEach(const std::function< PropertyValue(const PropertyValue &before, std::size_t object)> &fn) (function) of class wb::PropertyEditorContext is not documented.
+Member primary (variable) of struct wb::Shortcut is not documented.
+Member primary (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member primary() const (function) of class wb::TextEdit is not documented.
+Member properties (variable) of struct wb::PropertySet is not documented.
+Member property (variable) of struct wb::AnimationTrack is not documented.
+Member property(std::string name, float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member propertyTo(std::string name, float to) (function) of class wb::AnimationBuilder is not documented.
+Member proposed (variable) of struct wb::DragEvent is not documented.
+Member publish(std::vector< Diagnostic > diagnostics, std::uint64_t revision)=0 (function) of class wb::code::DiagnosticSink is not documented.
+Member push(std::string label, std::function< void()> redo, std::function< void()> undo, int mergeId=-1) (function) of class wb::UndoStack is not documented.
+Member push(std::unique_ptr< UndoCommand > c) (function) of class wb::UndoStack is not documented.
+Member pushClip(Rect r) (function) of class wb::Painter is not documented.
+Member pushTransform(const Affine2 &m) (function) of class wb::Painter is not documented.
+Member queue() const (function) of class wb::vulkan::Device is not documented.
+Member queueFamily() const (function) of class wb::vulkan::Device is not documented.
+Member quotes (variable) of struct wb::code::LanguageConfig is not documented.
+Member r (variable) of struct wb::Color is not documented.
+Member r (variable) of struct wb::ColorF is not documented.
+Member radius (variable) of struct wb::BackdropBlur is not documented.
+Member radius (variable) of struct wb::SpreadEffect is not documented.
+Member radius (variable) of struct wb::Style is not documented.
+Member radius (variable) of struct wb::StylePatch is not documented.
+Member radius() const (function) of class wb::VirtualStick is not documented.
+Member radius(float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member radiusLg (variable) of struct wb::ThemeTokens is not documented.
+Member radiusMd (variable) of struct wb::ThemeTokens is not documented.
+Member radiusSm (variable) of struct wb::ThemeTokens is not documented.
+Member radiusTo(float to) (function) of class wb::AnimationBuilder is not documented.
+Member range (variable) of struct wb::AccessInfo is not documented.
+Member range (variable) of struct wb::TextDecoration is not documented.
+Member range (variable) of struct wb::TextReplace is not documented.
+Member range (variable) of struct wb::code::CompletionItem is not documented.
+Member range (variable) of struct wb::code::Diagnostic is not documented.
+Member range (variable) of struct wb::code::HoverInfo is not documented.
+Member range (variable) of struct wb::code::Location is not documented.
+Member range() const (function) of class wb::Minimap is not documented.
+Member range() const (function) of struct wb::TextSelection is not documented.
+Member ranges() const (function) of class wb::ItemSelection is not documented.
+Member readOnly (variable) of struct wb::AccessStates is not documented.
+Member readOnly() const (function) of class wb::TextEdit is not documented.
+Member recordUndo (variable) of struct wb::EditOptions is not documented.
+Member rect (variable) of struct wb::DockFloatState is not documented.
+Member rect (variable) of struct wb::DrawLayer is not documented.
+Member rect (variable) of struct wb::TextInputArea is not documented.
+Member redo() (function) of class wb::TextEdit is not documented.
+Member redo() (function) of class wb::UndoStack is not documented.
+Member redo()=0 (function) of class wb::UndoCommand is not documented.
+Member redoCount() const (function) of class wb::TextDocument is not documented.
+Member redoLabel() const (function) of class wb::UndoStack is not documented.
+Member ref (variable) of struct wb::DrawCmd is not documented.
+Member refresh (variable) of struct wb::PropertyEditorFactory is not documented.
+Member regex (variable) of struct wb::SearchOptions is not documented.
+Member region (variable) of struct wb::NineSlice is not documented.
+Member region (variable) of struct wb::TextureRef is not documented.
+Member regionPx (variable) of struct wb::NineSliceDraw is not documented.
+Member registerShaderAs(ShaderId id, const CustomShaderDesc &desc, std::string *error=nullptr) (function) of class wb::sdl3::Renderer is not documented.
+Member registerShaderAs(ShaderId id, std::span< const std::uint32_t > spirv, std::string *error=nullptr) (function) of class wb::vulkan::Renderer is not documented.
+Member reject() (function) of class wb::Dialog is not documented.
+Member relativeTo (variable) of struct wb::DockPlacement is not documented.
+Member releaseShader(ShaderId id) (function) of class wb::sdl3::Renderer is not documented.
+Member releaseShader(ShaderId id) (function) of class wb::vulkan::Renderer is not documented.
+Member released (variable) of class wb::TouchButton is not documented.
+Member released (variable) of class wb::VirtualStick is not documented.
+Member remember (variable) of struct wb::FocusGroup is not documented.
+Member remove (variable) of struct wb::PropertyArray is not documented.
+Member remove(AccessAction a) (function) of struct wb::AccessActions is not documented.
+Member remove(ItemKey first, ItemKey last) (function) of class wb::ItemSelection is not documented.
+Member removeElement(std::initializer_list< std::string > arrayPath, std::size_t index) (function) of class wb::PropertyGrid is not documented.
+Member removeElement(std::span< const std::string > arrayPath, std::size_t index) (function) of class wb::PropertyGrid is not documented.
+Member removed (variable) of struct wb::TextChange is not documented.
+Member renderPassesCreated (variable) of struct wb::vulkan::Renderer::Stats is not documented.
+Member repeat (variable) of struct wb::Animation is not documented.
+Member repeat (variable) of struct wb::GamepadEvent is not documented.
+Member repeat (variable) of struct wb::KeyEvent is not documented.
+Member repeat(int count) (function) of class wb::AnimationBuilder is not documented.
+Member repeated (variable) of class wb::TouchButton is not documented.
+Member replaceField() const (function) of class wb::TextFindBar is not documented.
+Member replaceShown() const (function) of class wb::TextFindBar is not documented.
+Member requestTimeoutSeconds (variable) of struct wb::code::LspServerConfig is not documented.
+Member requests (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member reset (variable) of class wb::TreeModel is not documented.
+Member resetStats() (function) of class wb::TextEdit is not documented.
+Member resetStats() (function) of class wb::code::CodeEditor is not documented.
+Member resetStats() (function) of class wb::code::Highlighter is not documented.
+Member resizable (variable) of struct wb::TableColumn is not documented.
+Member resizable() const (function) of class wb::Dialog is not documented.
+Member restore (variable) of struct wb::PropertyArray is not documented.
+Member resume() (function) of class wb::AnimationHandle is not documented.
+Member revision (variable) of struct wb::TextChange is not documented.
+Member revision (variable) of struct wb::code::Request is not documented.
+Member rgba (variable) of struct wb::DecodedImage is not documented.
+Member right (variable) of struct wb::Anchors is not documented.
+Member right (variable) of struct wb::Insets is not documented.
+Member right (variable) of struct wb::SafeAreaBleed is not documented.
+Member role (variable) of struct wb::AccessInfo is not documented.
+Member root (variable) of struct wb::DockFloatState is not documented.
+Member root(WindowId w) const (function) of class wb::AccessTree is not documented.
+Member rootPath (variable) of struct wb::code::LspServerConfig is not documented.
+Member rotate (variable) of struct wb::RenderTransform is not documented.
+Member rotate(float fromDegrees, float toDegrees) (function) of class wb::AnimationBuilder is not documented.
+Member rotateTo(float degrees) (function) of class wb::AnimationBuilder is not documented.
+Member rotateWithHeading() const (function) of class wb::Minimap is not documented.
+Member rotated (variable) of class wb::RotateRecognizer is not documented.
+Member rowCount (variable) of struct wb::AccessInfo is not documented.
+Member rowCount() const =0 (function) of class wb::ListModel is not documented.
+Member rowCount() const override (function) of class wb::StringListModel is not documented.
+Member rowFor(std::initializer_list< std::string > path) const (function) of class wb::PropertyGrid is not documented.
+Member rowIndex (variable) of struct wb::AccessInfo is not documented.
+Member s (variable) of struct wb::Hsv is not documented.
+Member safeArea() const (function) of class wb::Canvas is not documented.
+Member safeMargin (variable) of struct wb::ScalePreset is not documented.
+Member samples (variable) of struct wb::vulkan::TargetDesc is not documented.
+Member scale (variable) of struct wb::LayerFx is not documented.
+Member scale (variable) of struct wb::RenderTransform is not documented.
+Member scale (variable) of struct wb::ScalePreset is not documented.
+Member scale(float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member scaleFar (variable) of struct wb::WorldAnchor is not documented.
+Member scaleTo(float to) (function) of class wb::AnimationBuilder is not documented.
+Member scaling(Vec2 s) (function) of struct wb::Affine2 is not documented.
+Member sceneTexture (variable) of struct wb::sdl3::RenderTarget is not documented.
+Member scenes (variable) of struct wb::vulkan::PrepareInfo is not documented.
+Member scope() const (function) of class wb::Command is not documented.
+Member scrim (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member scroll(Vec2 delta) (function) of class wb::WorldScreen is not documented.
+Member scrollArea() (function) of class wb::PropertyGrid is not documented.
+Member scrollsHorizontally() const (function) of class wb::ScrollArea is not documented.
+Member scrollsVertically() const (function) of class wb::ScrollArea is not documented.
+Member scrubBy(float dxLayout, Modifiers mods) (function) of class wb::NumberField is not documented.
+Member sdlWindow(WindowId id) const (function) of class wb::sdl3::Platform is not documented.
+Member searchOptions() const (function) of class wb::TextEdit is not documented.
+Member searchPattern() const (function) of class wb::TextEdit is not documented.
+Member searchSteps (variable) of struct wb::TextEditStats is not documented.
+Member seconds (variable) of struct wb::ScreenTransition is not documented.
+Member seconds (variable) of struct wb::TransientKind is not documented.
+Member seconds() const (function) of class wb::Counter is not documented.
+Member seed (variable) of struct wb::ColorEffect is not documented.
+Member segmentsBuilt (variable) of struct wb::TextEditStats is not documented.
+Member segmentsShaped (variable) of struct wb::TextEditStats is not documented.
+Member selectAll() (function) of class wb::TextEdit is not documented.
+Member selectAll() (function) of class wb::TextField is not documented.
+Member selectable (variable) of struct wb::AccessStates is not documented.
+Member selected (variable) of struct wb::AccessStates is not documented.
+Member selected() const (function) of class wb::Dropdown is not documented.
+Member selected() const (function) of class wb::ViewItem is not documented.
+Member selection() const (function) of class wb::ItemView is not documented.
+Member selection() const (function) of class wb::TableView is not documented.
+Member selectionChanged (variable) of class wb::ItemView is not documented.
+Member selectionChanged(TextEdit &) (function) of class wb::TextEditPlugin is not documented.
+Member selectionChanged(TextEdit &te) override (function) of class wb::code::AutoIndentPlugin is not documented.
+Member selectionChanged(TextEdit &te) override (function) of class wb::code::PairingPlugin is not documented.
+Member selectionEnd (variable) of struct wb::AccessArgs is not documented.
+Member selectionEnd (variable) of struct wb::AccessInfo is not documented.
+Member selectionHandles (variable) of struct wb::GestureSettings is not documented.
+Member selectionMode() const (function) of class wb::ItemView is not documented.
+Member selectionStart (variable) of struct wb::AccessArgs is not documented.
+Member selectionStart (variable) of struct wb::AccessInfo is not documented.
+Member selections() const (function) of class wb::TextEdit is not documented.
+Member selectionsAfter (variable) of struct wb::EditOptions is not documented.
+Member selectionsBefore (variable) of struct wb::EditOptions is not documented.
+Member selectionsMapped (variable) of struct wb::TextEditStats is not documented.
+Member setCheckable(bool on) (function) of class wb::Command is not documented.
+Member setEnabled(bool on) (function) of class wb::Command is not documented.
+Member setFit(ImageFit f) (function) of class wb::Image is not documented.
+Member setGamepadButton(std::optional< GamepadButton > b) (function) of class wb::Command is not documented.
+Member setIcon(ItemKey item, std::optional< Icon > icon) (function) of class wb::TreeStore is not documented.
+Member setIcon(std::optional< Icon > icon) (function) of class wb::Command is not documented.
+Member setLabel(std::string label) (function) of class wb::Command is not documented.
+Member setLineEnding(LineEnding ending) (function) of class wb::TextDocument is not documented.
+Member setPlaces(std::vector< FilePlace > places) (function) of class wb::MemoryFileSystem is not documented.
+Member setShape(Shape s) (function) of class wb::Crosshair is not documented.
+Member setShortcut(std::optional< Shortcut > s) (function) of class wb::Command is not documented.
+Member setSystemPicker(std::unique_ptr< detail::PickerImpl > picker) (function) of class wb::sdl3::FileSystem is not documented.
+Member setTarget(WindowId window, const RenderTarget &target) (function) of class wb::sdl3::Renderer is not documented.
+Member setText(ItemKey item, std::string text) (function) of class wb::TreeStore is not documented.
+Member setText(std::string format, std::string text) (function) of class wb::DragData is not documented.
+Member setText(std::string t) (function) of class wb::Button is not documented.
+Member setText(std::string t) (function) of class wb::Checkbox is not documented.
+Member setText(std::string t) (function) of class wb::Label is not documented.
+Member setText(std::string t) (function) of class wb::Radio is not documented.
+Member setValue(std::string format, T value) (function) of class wb::DragData is not documented.
+Member settings (variable) of struct wb::code::LspServerConfig is not documented.
+Member severity (variable) of struct wb::ThemeDiagnostic is not documented.
+Member severity (variable) of struct wb::code::Diagnostic is not documented.
+Member shader (variable) of struct wb::Effects is not documented.
+Member shader (variable) of struct wb::LayerFx is not documented.
+Member shader (variable) of struct wb::StylePatch is not documented.
+Member shaderParam(int index, float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member shaderParams (variable) of struct wb::LayerFx is not documented.
+Member shaderTextures (variable) of struct wb::LayerFx is not documented.
+Member shadow (variable) of struct wb::Style is not documented.
+Member shadow (variable) of struct wb::StylePatch is not documented.
+Member shadowParams (variable) of struct wb::DrawCmd is not documented.
+Member shadowRect (variable) of struct wb::DrawCmd is not documented.
+Member shape() const (function) of class wb::Crosshair is not documented.
+Member shape() const (function) of class wb::Minimap is not documented.
+Member sharedDocument() const (function) of class wb::TextEdit is not documented.
+Member shift (variable) of struct wb::Modifiers is not documented.
+Member shift (variable) of struct wb::Shortcut is not documented.
+Member shortcut() const (function) of class wb::Command is not documented.
+Member shoulderSwitching() const (function) of class wb::TabView is not documented.
+Member showHidden (variable) of struct wb::FileDialogOptions is not documented.
+Member showText() const (function) of class wb::ToolButton is not documented.
+Member shownFamily() const (function) of class wb::ButtonPrompt is not documented.
+Member side (variable) of struct wb::DockDropSpot is not documented.
+Member side (variable) of struct wb::DockPlacement is not documented.
+Member side (variable) of struct wb::ItemView::DropHit is not documented.
+Member signatureHelp(const Request &request, Reply< std::optional< SignatureHelpInfo > > reply) (function) of class wb::code::LanguageService is not documented.
+Member signatureHelp(const Request &request, Reply< std::optional< SignatureHelpInfo > > reply) override (function) of class wb::code::LspClient is not documented.
+Member signatureOpen() const (function) of class wb::code::CodeEditor is not documented.
+Member signatureTriggers(const DocumentInfo &doc) const (function) of class wb::code::LanguageService is not documented.
+Member signatureTriggers(const DocumentInfo &doc) const override (function) of class wb::code::LspClient is not documented.
+Member signatures (variable) of struct wb::code::SignatureHelpInfo is not documented.
+Member size (variable) of struct wb::AppOptions is not documented.
+Member size (variable) of struct wb::CompassMarker is not documented.
+Member size (variable) of struct wb::FileInfo is not documented.
+Member size (variable) of struct wb::GlyphRun is not documented.
+Member size (variable) of struct wb::Icon is not documented.
+Member size (variable) of struct wb::MinimapMarker is not documented.
+Member size (variable) of struct wb::PropertyVector is not documented.
+Member size() const (function) of class wb::Signal is not documented.
+Member size() const (function) of class wb::TreeStore is not documented.
+Member skin (variable) of struct wb::PartSkin is not documented.
+Member skin (variable) of struct wb::Style is not documented.
+Member skin (variable) of struct wb::StylePatch is not documented.
+Member skinFit (variable) of struct wb::PartSkin is not documented.
+Member skinFit (variable) of struct wb::Style is not documented.
+Member skinFit (variable) of struct wb::StylePatch is not documented.
+Member skinFrame(float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member skinMix (variable) of struct wb::Style is not documented.
+Member skinTint (variable) of struct wb::PartSkin is not documented.
+Member skinTint (variable) of struct wb::StylePatch is not documented.
+Member skinTint(Color from, Color to) (function) of class wb::AnimationBuilder is not documented.
+Member slice (variable) of struct wb::NineSlice is not documented.
+Member slicePx (variable) of struct wb::NineSliceDraw is not documented.
+Member slideFrom(Edge edge) (function) of class wb::AnimationBuilder is not documented.
+Member slideFrom(Edge edge, float distance) (function) of class wb::AnimationBuilder is not documented.
+Member slideTo(Edge edge) (function) of class wb::AnimationBuilder is not documented.
+Member slot (variable) of struct wb::vulkan::DrawTarget is not documented.
+Member slot (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member snippet (variable) of struct wb::code::CompletionItem is not documented.
+Member snippetStopsVisited (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member sortChanged (variable) of class wb::TableView is not documented.
+Member sortOrder() const (function) of class wb::TableView is not documented.
+Member sortText (variable) of struct wb::code::CompletionItem is not documented.
+Member sortable (variable) of struct wb::TableColumn is not documented.
+Member sortingEnabled() const (function) of class wb::TableView is not documented.
+Member source (variable) of struct wb::DragEvent is not documented.
+Member source (variable) of struct wb::code::Diagnostic is not documented.
+Member space (variable) of struct wb::DockDragData is not documented.
+Member space_ (variable) of class wb::DockArea is not documented.
+Member spacing_ (variable) of class wb::BoxLayout is not documented.
+Member spanCompactions (variable) of struct wb::TextEditStats is not documented.
+Member spansMapped (variable) of struct wb::TextEditStats is not documented.
+Member spawnIcon(Vec2 pos, TextureId tex, Rect uv, Size size, TransientKindId k={}) (function) of class wb::TransientLayer is not documented.
+Member spawnIcon(Vec3 world, TextureId tex, Rect uv, Size size, TransientKindId k={}) (function) of class wb::TransientLayer is not documented.
+Member spawnText(Vec2 pos, std::string_view text, TransientKindId k={}) (function) of class wb::TransientLayer is not documented.
+Member spawnText(Vec3 world, std::string_view text, TransientKindId k={}) (function) of class wb::TransientLayer is not documented.
+Member speed (variable) of struct wb::ColorEffect is not documented.
+Member speed (variable) of struct wb::DeformEffect is not documented.
+Member spirv (variable) of struct wb::sdl3::CustomShaderDesc is not documented.
+Member spread (variable) of struct wb::Effects is not documented.
+Member spread (variable) of struct wb::LayerFx is not documented.
+Member spread (variable) of struct wb::StylePatch is not documented.
+Member spread() const (function) of class wb::Crosshair is not documented.
+Member spreadFx (variable) of struct wb::LayerFx is not documented.
+Member spreadRadius(float from, float to) (function) of class wb::AnimationBuilder is not documented.
+Member stack (variable) of struct wb::DockLocation is not documented.
+Member stagger (variable) of struct wb::Animation is not documented.
+Member stagingBytesPerSlot (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member staleReplies (variable) of struct wb::code::CodeEditor::Stats is not documented.
+Member start (variable) of struct wb::AnimationTrack is not documented.
+Member start (variable) of struct wb::GestureRecognizer::Pointer is not documented.
+Member start (variable) of struct wb::TextRange is not documented.
+Member start() (function) of class wb::AnimationBuilder is not documented.
+Member start(Widget &target, std::shared_ptr< const Animation > animation) (function) of class wb::Animator is not documented.
+Member startDelay(float seconds) (function) of class wb::AnimationBuilder is not documented.
+Member startDirectory (variable) of struct wb::FileDialogOptions is not documented.
+Member startLine (variable) of struct wb::FoldRegion is not documented.
+Member state (variable) of struct wb::LongPressGesture is not documented.
+Member state (variable) of struct wb::PanGesture is not documented.
+Member state (variable) of struct wb::PinchGesture is not documented.
+Member state (variable) of struct wb::RotateGesture is not documented.
+Member state (variable) of struct wb::SearchResult is not documented.
+Member state() const (function) of class wb::GestureRecognizer is not documented.
+Member state() const (function) of class wb::code::LspClient is not documented.
+Member stateRestorer() const (function) of class wb::DockPanel is not documented.
+Member stateSaver() const (function) of class wb::DockPanel is not documented.
+Member states (variable) of struct wb::AccessInfo is not documented.
+Member stats() const (function) of class wb::Animator is not documented.
+Member stats() const (function) of class wb::TextEdit is not documented.
+Member stats() const (function) of class wb::code::CodeEditor is not documented.
+Member stats() const (function) of class wb::code::Highlighter is not documented.
+Member stats() const (function) of class wb::code::LspClient is not documented.
+Member stats() const (function) of class wb::sdl3::Renderer is not documented.
+Member stats() const (function) of class wb::vulkan::Presenter is not documented.
+Member status (variable) of struct wb::IoResult is not documented.
+Member status() const (function) of class wb::TextFindBar is not documented.
+Member stencilFormat (variable) of struct wb::vulkan::TargetDesc is not documented.
+Member step (variable) of struct wb::AccessRange is not documented.
+Member step() const (function) of class wb::NumberField is not documented.
+Member step() const (function) of class wb::Slider is not documented.
+Member steps (variable) of struct wb::SearchResult is not documented.
+Member stopFling() (function) of class wb::ScrollArea is not documented.
+Member stops (variable) of struct wb::code::Snippet is not documented.
+Member strength (variable) of struct wb::SpreadEffect is not documented.
+Member stretch (variable) of struct wb::LayoutParams is not documented.
+Member stringPrefixes (variable) of struct wb::code::LanguageConfig is not documented.
+Member subpass (variable) of struct wb::vulkan::TargetDesc is not documented.
+Member success (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member super (variable) of struct wb::Modifiers is not documented.
+Member super (variable) of struct wb::Shortcut is not documented.
+Member supported() const =0 (function) of class wb::ProcessLauncher is not documented.
+Member supported() const override (function) of class wb::sdl3::ProcessLauncher is not documented.
+Member surface (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member surfaceRaised (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member swapchainsCreated (variable) of struct wb::vulkan::Presenter::Stats is not documented.
+Member swatches() const (function) of class wb::ColorPicker is not documented.
+Member swiped (variable) of class wb::SwipeRecognizer is not documented.
+Member tabDoubleClicked (variable) of class wb::TabBar is not documented.
+Member tabIndex (variable) of struct wb::DockDropSpot is not documented.
+Member tabMovesFocus() const (function) of class wb::TextEdit is not documented.
+Member tabSize (variable) of struct wb::code::DocumentInfo is not documented.
+Member tabStop() const (function) of class wb::Splitter is not documented.
+Member tabWidth() const (function) of class wb::TextEdit is not documented.
+Member table() (function) of class wb::FileDialog is not documented.
+Member table() const (function) of class wb::FileDialog is not documented.
+Member tag (variable) of struct wb::code::CodeOptions is not documented.
+Member tapped (variable) of class wb::TapRecognizer is not documented.
+Member target (variable) of struct wb::AnimationTrack is not documented.
+Member target (variable) of struct wb::DockDropSpot is not documented.
+Member target (variable) of struct wb::vulkan::DrawTarget is not documented.
+Member target (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member targets (variable) of struct wb::vulkan::RendererCreateInfo is not documented.
+Member text (variable) of struct wb::AccessArgs is not documented.
+Member text (variable) of struct wb::GutterMarker is not documented.
+Member text (variable) of struct wb::TabInfo is not documented.
+Member text (variable) of struct wb::TextReplace is not documented.
+Member text (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member text (variable) of struct wb::TooltipSpot is not documented.
+Member text (variable) of struct wb::ViewItem::Cell is not documented.
+Member text (variable) of struct wb::code::HoverInfo is not documented.
+Member text (variable) of struct wb::code::Snippet is not documented.
+Member text() const (function) of class wb::Button is not documented.
+Member text() const (function) of class wb::Label is not documented.
+Member text() const (function) of class wb::TextDocument is not documented.
+Member text() const (function) of class wb::TextEdit is not documented.
+Member text() const (function) of class wb::TextField is not documented.
+Member text() const (function) of class wb::Toast is not documented.
+Member text(ItemKey item, std::size_t column) const (function) of class wb::TreeModel is not documented.
+Member text(ItemKey item, std::size_t column) const override (function) of class wb::TreeStore is not documented.
+Member text(TextRange r) const (function) of class wb::TextDocument is not documented.
+Member text(std::size_t row, std::size_t column) const (function) of class wb::ListModel is not documented.
+Member text(std::size_t row, std::size_t column) const override (function) of class wb::StringListModel is not documented.
+Member text(std::string_view format) const (function) of class wb::DragData is not documented.
+Member textBytesRead (variable) of struct wb::TextEditStats is not documented.
+Member textInput(TextEdit &, std::string_view) (function) of class wb::TextEditPlugin is not documented.
+Member textInput(TextEdit &te, std::string_view text) override (function) of class wb::code::AutoIndentPlugin is not documented.
+Member textInput(TextEdit &te, std::string_view text) override (function) of class wb::code::PairingPlugin is not documented.
+Member textMuted (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member texture (variable) of struct wb::DrawCmd is not documented.
+Member texture (variable) of struct wb::Icon is not documented.
+Member texture (variable) of struct wb::NineSlice is not documented.
+Member texture (variable) of struct wb::NineSliceDraw is not documented.
+Member texture (variable) of struct wb::ResolvedImage is not documented.
+Member texture (variable) of struct wb::TextureRef is not documented.
+Member texture (variable) of struct wb::sdl3::RenderTarget is not documented.
+Member texture() const (function) of class wb::Image is not documented.
+Member texture() const (function) of class wb::ImageAsset is not documented.
+Member textureCount() const (function) of class wb::sdl3::Renderer is not documented.
+Member textureSize (variable) of struct wb::NineSlice is not documented.
+Member textureSize (variable) of struct wb::NineSliceDraw is not documented.
+Member textureSize (variable) of struct wb::ResolvedImage is not documented.
+Member textureSize (variable) of struct wb::TextureRef is not documented.
+Member textures (variable) of struct wb::CustomShader is not documented.
+Member then() (function) of class wb::AnimationBuilder is not documented.
+Member tickStep() const (function) of class wb::Compass is not documented.
+Member time (variable) of struct wb::LayerFx is not documented.
+Member timeScale() const (function) of class wb::Animator is not documented.
+Member tint (variable) of struct wb::BackdropBlur is not documented.
+Member tint (variable) of struct wb::CompassMarker is not documented.
+Member tint (variable) of struct wb::MinimapMarker is not documented.
+Member tint (variable) of struct wb::NineSliceDraw is not documented.
+Member tint() const (function) of class wb::Image is not documented.
+Member title (variable) of struct wb::AppOptions is not documented.
+Member title (variable) of struct wb::FileDialogOptions is not documented.
+Member title (variable) of struct wb::TableColumn is not documented.
+Member title (variable) of struct wb::WindowDesc is not documented.
+Member title (variable) of struct wb::WorldScreenDesc is not documented.
+Member to (variable) of struct wb::Tween is not documented.
+Member toValue(const M &m) (function) of namespace wb::property_class_detail is not documented.
+Member toggle(ItemKey key) (function) of class wb::ItemSelection is not documented.
+Member toggle(ItemKey key) (function) of class wb::TreeView is not documented.
+Member tooltip (variable) of struct wb::GutterMarker is not documented.
+Member tooltip (variable) of struct wb::PropertyMeta is not documented.
+Member tooltip (variable) of struct wb::TabInfo is not documented.
+Member tooltip (variable) of struct wb::TextDecoration is not documented.
+Member top (variable) of struct wb::Anchors is not documented.
+Member top (variable) of struct wb::Insets is not documented.
+Member top (variable) of struct wb::SafeAreaBleed is not documented.
+Member touchSlop (variable) of struct wb::GestureSettings is not documented.
+Member toward (variable) of struct wb::ColorMix is not documented.
+Member trackEvaluations (variable) of struct wb::Animator::Stats is not documented.
+Member tracks (variable) of struct wb::Animation is not documented.
+Member trailingValue() const (function) of class wb::ValueBar is not documented.
+Member transition() const (function) of class wb::ScreenStack is not documented.
+Member transitionEase (variable) of struct wb::StylePatch is not documented.
+Member transitionSeconds (variable) of struct wb::Style is not documented.
+Member transitionSeconds (variable) of struct wb::StylePatch is not documented.
+Member transitionSeconds (variable) of struct wb::ThemeTokens is not documented.
+Member translate (variable) of struct wb::RenderTransform is not documented.
+Member translate(Vec2 from, Vec2 to) (function) of class wb::AnimationBuilder is not documented.
+Member translateTo(Vec2 to) (function) of class wb::AnimationBuilder is not documented.
+Member translation(Vec2 t) (function) of struct wb::Affine2 is not documented.
+Member treeHeight() const (function) of class wb::TextDocument is not documented.
+Member trigger (variable) of struct wb::code::CompletionRequest is not documented.
+Member triggerCharacter (variable) of struct wb::code::CompletionRequest is not documented.
+Member triggered (variable) of class wb::Command is not documented.
+Member tripleQuotes (variable) of struct wb::code::LanguageConfig is not documented.
+Member tx (variable) of struct wb::Affine2 is not documented.
+Member ty (variable) of struct wb::Affine2 is not documented.
+Member type (variable) of struct wb::GamepadDeviceEvent is not documented.
+Member type (variable) of struct wb::GamepadInfo is not documented.
+Member type (variable) of struct wb::GestureRecognizer::Pointer is not documented.
+Member type (variable) of struct wb::PointerEvent is not documented.
+Member type (variable) of struct wb::PropertyDesc is not documented.
+Member type() const (function) of class wb::code::Json is not documented.
+Member undo() (function) of class wb::UndoStack is not documented.
+Member undo()=0 (function) of class wb::UndoCommand is not documented.
+Member undoByteLimit() const (function) of class wb::TextDocument is not documented.
+Member undoCount() const (function) of class wb::TextDocument is not documented.
+Member undoLimit() const (function) of class wb::TextDocument is not documented.
+Member undoStack() const (function) of class wb::PropertyGrid is not documented.
+Member unfold(std::size_t startLine) (function) of class wb::TextEdit is not documented.
+Member unfoldAll() (function) of class wb::TextEdit is not documented.
+Member unmapped (variable) of namespace wb::property_class_detail is not documented.
+Member up() (function) of class wb::FileDialog is not documented.
+Member update() (function) of class wb::Command is not documented.
+Member updates (variable) of struct wb::Animator::Stats is not documented.
+Member uri (variable) of struct wb::code::CodeOptions is not documented.
+Member uri (variable) of struct wb::code::DocumentInfo is not documented.
+Member uri (variable) of struct wb::code::Location is not documented.
+Member utf8 (variable) of struct wb::TextEditingEvent is not documented.
+Member utf8 (variable) of struct wb::TextInputEvent is not documented.
+Member uv (variable) of struct wb::CompassMarker is not documented.
+Member uv (variable) of struct wb::GlyphRun is not documented.
+Member uv (variable) of struct wb::Icon is not documented.
+Member uv (variable) of struct wb::MinimapMarker is not documented.
+Member uv (variable) of struct wb::Vertex is not documented.
+Member v (variable) of struct wb::Hsv is not documented.
+Member v (variable) of struct wb::PropertyVector is not documented.
+Member valid() const (function) of class wb::SearchPattern is not documented.
+Member value (variable) of struct wb::AccessInfo is not documented.
+Member value (variable) of struct wb::AnimationKey is not documented.
+Member value (variable) of struct wb::EnumItem is not documented.
+Member value (variable) of struct wb::GamepadAxisEvent is not documented.
+Member value (variable) of struct wb::PropertyCustom is not documented.
+Member value() const (function) of class wb::Counter is not documented.
+Member value() const (function) of class wb::NumberField is not documented.
+Member value() const (function) of class wb::ProgressBar is not documented.
+Member value() const (function) of class wb::Slider is not documented.
+Member value() const (function) of class wb::ValueBar is not documented.
+Member value() const (function) of class wb::VirtualStick is not documented.
+Member vertical (variable) of struct wb::FocusGroup is not documented.
+Member vertices (variable) of struct wb::DrawList is not documented.
+Member view (variable) of struct wb::DraggedItems is not documented.
+Member view (variable) of struct wb::vulkan::ImageTarget is not documented.
+Member view (variable) of struct wb::vulkan::SceneImage is not documented.
+Member viewportSize() const (function) of class wb::ScrollArea is not documented.
+Member visible (variable) of struct wb::TableColumn is not documented.
+Member w (variable) of struct wb::IRect is not documented.
+Member w (variable) of struct wb::PreferredSize is not documented.
+Member w (variable) of struct wb::Rect is not documented.
+Member w (variable) of struct wb::Size is not documented.
+Member w (variable) of struct wb::ViewItem::Cell is not documented.
+Member wakeEventType() const (function) of class wb::sdl3::Platform is not documented.
+Member warning (variable) of struct wb::DockParseError is not documented.
+Member warning (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
+Member weights (variable) of struct wb::DockNode is not documented.
+Member wholeStack (variable) of struct wb::DockDragData is not documented.
+Member wholeWord (variable) of struct wb::SearchOptions is not documented.
+Member widget (variable) of struct wb::AccessNodeId is not documented.
+Member widget (variable) of struct wb::ShortcutScope is not documented.
+Member widget (variable) of struct wb::ViewItem::Cell is not documented.
+Member width (variable) of struct wb::ColorEffect is not documented.
+Member width (variable) of struct wb::DecodedImage is not documented.
+Member width (variable) of struct wb::FocusRing is not documented.
+Member width (variable) of struct wb::TableColumn is not documented.
+Member width (variable) of struct wb::TextureDesc is not documented.
+Member width (variable) of struct wb::sdl3::RenderTarget is not documented.
+Member window (variable) of struct wb::AccessEvent is not documented.
+Member window (variable) of struct wb::DragResult is not documented.
+Member window (variable) of struct wb::FrameOutput is not documented.
+Member window (variable) of struct wb::ShortcutScope is not documented.
+Member window (variable) of struct wb::sdl3::Translated is not documented.
+Member window (variable) of struct wb::vulkan::SceneImage is not documented.
+Member window() (function) of class wb::WorldScreen is not documented.
+Member windowId(SDL_WindowID id) const (function) of class wb::sdl3::Platform is not documented.
+Member with(Widget &other) (function) of class wb::AnimationBuilder is not documented.
+Member workingDirectory (variable) of struct wb::ProcessSpec is not documented.
+Member world (variable) of struct wb::MinimapMarker is not documented.
+Member wrap (variable) of struct wb::TextOptions is not documented.
+Member wrapLinesMeasured (variable) of struct wb::TextEditStats is not documented.
+Member wrapMode() const (function) of class wb::TextEdit is not documented.
+Member x (variable) of struct wb::CaretStop is not documented.
+Member x (variable) of struct wb::IRect is not documented.
+Member x (variable) of struct wb::Rect is not documented.
+Member x (variable) of struct wb::Vec2 is not documented.
+Member x (variable) of struct wb::Vec3 is not documented.
+Member x (variable) of struct wb::ViewItem::Cell is not documented.
+Member x2 (variable) of struct wb::Easing is not documented.
+Member y (variable) of struct wb::IRect is not documented.
+Member y (variable) of struct wb::Rect is not documented.
+Member y (variable) of struct wb::Vec2 is not documented.
+Member y (variable) of struct wb::Vec3 is not documented.
+Member y1 (variable) of struct wb::Easing is not documented.
+Member y2 (variable) of struct wb::Easing is not documented.
+Member yoyo (variable) of struct wb::Animation is not documented.
+Member yoyo(bool on=true) (function) of class wb::AnimationBuilder is not documented.
+Member z (variable) of struct wb::Vec3 is not documented.

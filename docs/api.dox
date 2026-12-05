@@ -1,0 +1,56 @@
+/// @defgroup widgets Widgets
+/// The widget tree and the built-in widgets: Label, Button, Checkbox, Slider, TextField,
+/// Dropdown, ScrollArea, Image, Panel, tabs, popups and tooltips.
+
+/// @defgroup layout Layout
+/// Geometry, the box and grid layouts, the canvas and the splitter.
+
+/// @defgroup theming Theming and skins
+/// Colours, themes, styles, theme files and image skins.
+
+/// @defgroup text Text
+/// Fonts, shaping and the multi-line text editor with its document, search and extension hooks.
+
+/// @defgroup editor Editor kit
+/// Commands and undo, menus, toolbars, dialogs, toasts, data views, docking, the editing widgets,
+/// file dialogs, the property grid and the code module (`widgetbox::code`).
+
+/// @defgroup game Game kit
+/// Screens, button prompts, scale presets, touch controls, the HUD and world UI.
+
+/// @defgroup animation Animation and effects
+/// Render transforms, easing, animations and layer effects.
+
+/// @defgroup input Input and gestures
+/// Events, shortcuts, drag and drop, and gesture recognisers.
+
+/// @defgroup mobile Mobile
+/// The native module (`widgetbox::native`): phone services, system settings such as the text size,
+/// and the screen-reader bridges.
+
+/// @defgroup accessibility Accessibility
+/// How widgets describe themselves to screen readers.
+
+/// @defgroup app App and backends
+/// The Context, the standalone App, the platform and renderer interfaces, the SDL3 and Vulkan
+/// backends, draw data and the Painter.
+
+/// @namespace wb
+/// Everything WidgetBox declares. The core library (`widgetbox::core`) is in this namespace.
+
+/// @namespace wb::sdl3
+/// The SDL3 platform and SDL_GPU renderer (`widgetbox::sdl3`).
+
+/// @namespace wb::vulkan
+/// The Vulkan renderer for hosts that own a Vulkan device (`widgetbox::vulkan`).
+
+/// @namespace wb::code
+/// The optional code module (`widgetbox::code`): lexers, highlighting, editing plug-ins, language
+/// services, the LSP client and CodeEditor.
+
+/// @namespace wb::text
+/// The FreeType and HarfBuzz font provider (`widgetbox::text`).
+
+/// @namespace wb::native
+/// The native module (`widgetbox::native`): what the operating system knows that SDL does not
+/// report.

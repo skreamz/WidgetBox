@@ -119,10 +119,10 @@ Each frame, draw every window in `ctx.windows()` that you have a target for. The
 
 ### Tear-off: what a platform adapter implements
 
-`wb::sdl3::Platform` provides everything below, so a host that embeds it gets the dock's full tear-off (on Wayland, which reports no window positions, the degraded mode of the second item). A host that writes its own `PlatformBackend` adapter gets as much as it implements; every member past the 2c-1 interface has a default (capabilities all off; `moveWindow` and `setPointerCapture` answer `false`, `globalPointerPos` `nullopt`, `displays` empty, and `raiseWindow` does nothing), so an adapter that implements none of them compiles and behaves as before. What each piece buys:
+`wb::sdl3::Platform` provides everything below, so a host that embeds it gets the dock's full tear-off (on Wayland, which reports no window positions, the degraded mode of the second item). A host that writes its own `PlatformBackend` adapter gets as much as it implements; every optional member has a default (capabilities all off; `moveWindow` and `setPointerCapture` answer `false`, `globalPointerPos` `nullopt`, `displays` empty, and `raiseWindow` does nothing), so an adapter that implements none of them compiles and behaves as before. What each piece buys:
 
 - `supportsMultipleWindows()` true and `createWindow` honouring `WindowDesc::detached`: detachable panels (`DockPanel::setDetachable(true)`) float in their own OS windows. Without it they float in frames inside the main window, as on phones.
-- `windowOrigin`, `windowScale` and `windowAt` (the 2b-2 desktop space; `windowAt` answers the topmost window where windows overlap and never a `WindowKind::Preview` window): a tear-off opens where the pointer was released, tabs drag back across windows, and saved layouts record desktop positions. Positions are known for a window exactly when `windowOrigin` answers for it; `capabilities().windowPositions` documents this and gates nothing. Without them the platform places a torn-off window, and a tab dragged out of an OS float continues as the pick mode (`DockSpace::beginDockTo`, "Dock To..."), as on Wayland.
+- `windowOrigin`, `windowScale` and `windowAt` (the desktop space; `windowAt` answers the topmost window where windows overlap and never a `WindowKind::Preview` window): a tear-off opens where the pointer was released, tabs drag back across windows, and saved layouts record desktop positions. Positions are known for a window exactly when `windowOrigin` answers for it; `capabilities().windowPositions` documents this and gates nothing. Without them the platform places a torn-off window, and a tab dragged out of an OS float continues as the pick mode (`DockSpace::beginDockTo`, "Dock To..."), as on Wayland.
 - `capabilities()`, reporting what the adapter implements, plus the five optional calls it names:
   - `moveWindows`: `moveWindow(id, desktopTopLeft)` and `WindowDesc::desktopPos` at creation (where a torn-off or restored window opens; a whole float dragged over nothing moves).
   - `previewWindows` (with `moveWindows`): `createWindow` with `WindowKind::Preview` gives a borderless, always-on-top window that never takes focus, shown at once. The drag's ghost follows the pointer in it outside every window; without it the preview stays inside the windows.
@@ -219,7 +219,7 @@ auto client = wb::code::LspClient::start(ctx, launcher, wb::code::clangdServer("
 
 A host that does not use the SDL backend implements `wb::ProcessLauncher` and `wb::ChildProcess` itself (non-blocking `read`, `readError`, `write`, `closeInput`, `kill`, `exitCode`, and the bytes-with-`Closed` rule of `IoResult`), or gives the LSP client an `LspTransport` of its own. Either must stay valid if it outlives the client, the Context and the platform library.
 
-## 11. Memory and haptics (Layer 4d)
+## 11. Memory and haptics
 
 `wb::App` does two things for you that an embedded host does itself, and one it cannot do yet.
 
@@ -237,9 +237,9 @@ ctx.setHaptics(nullptr);
 
 `haptics()` lives as long as the `Platform`, so detach it first. It records at most one request per kind and sends them from `poll()`, so a host that never polls feels nothing. Requests made while the Context is suspended or before a window is attached are dropped. Any other `HapticsBackend` works the same way.
 
-**File pickers on phones.** An embedded host gets the WidgetBox dialog on Android and iOS, not the system picker. `sdl3::FileSystem::showSystemPicker` posts its answer to a Context through a link that only `wb::App` wires (it is internal), so a `FileSystem` the host makes declines every request and `openFileDialog` draws the WidgetBox dialog, as on the desktop. A public way to bind a `FileSystem` to a Context is a follow-up. See the [mobile guide](mobile.md), section 19.
+**File pickers on phones.** An embedded host gets the WidgetBox dialog on Android and iOS, not the system picker. `sdl3::FileSystem::showSystemPicker` posts its answer to a Context through a link that only `wb::App` wires (it is internal), so a `FileSystem` the host makes declines every request and `openFileDialog` draws the WidgetBox dialog, as on the desktop. There is no public way to bind a `FileSystem` to a Context. See the [mobile guide](mobile.md), section 19.
 
-## 12. Screen readers (Layer 4e)
+## 12. Screen readers
 
 `wb::App` installs the native module's accessibility bridge itself. An embedded host does it after attaching its window to the native module (the same `wb::native::Platform` as for haptics, section 11), and clears it before destroying that `Platform`:
 
@@ -254,7 +254,7 @@ native.poll();                                      // the reader's state and th
 ctx.setAccessibilityBridge(nullptr);
 ```
 
-- `native::Platform::accessibility()` is the bridge on Android, iOS, Windows, macOS and Linux (Layer 4f), and null elsewhere, so the same code runs everywhere.
+- `native::Platform::accessibility()` is the bridge on Android, iOS, Windows, macOS and Linux, and null elsewhere, so the same code runs everywhere.
 - The Context builds its accessibility tree only while a bridge is set and a screen reader is active, which the native module learns from the OS and applies in `poll()`. A host that never polls never builds a tree, and with no tree the cost is one null check per update.
 - The bridge lives as long as the `Platform`: clear it from the Context first, as with `setHaptics(nullptr)`.
 - A world screen is reachable through its host window; give it `WorldScreen::setAccessibilityProjection` so its rects are right ([HUD guide](hud.md), section 6b).

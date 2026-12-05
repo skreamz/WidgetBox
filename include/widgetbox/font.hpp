@@ -12,6 +12,9 @@
 
 namespace wb {
 
+/// @addtogroup text
+/// @{
+
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
 /// with `wrap`, maxWidth <= 0 gives one cluster per line. `elide` is ignored when
 /// `wrap` is set.
@@ -26,20 +29,20 @@ struct FontMetrics {
     float ascent = 0, descent = 0, lineHeight = 0;
 };
 
-// `dst` rects are relative to the top-left of the text box (line 0 top), in layout units.
+/// `dst` rects are relative to the top-left of the text box (line 0 top), in layout units.
 struct GlyphRun {
     TextureId atlas{TextureId::Invalid};
     Effect effect{Effect::Textured};
     std::vector<Rect> dst;
     std::vector<Rect> uv;
-    std::vector<TextureId> pages;         // per glyph; empty means every glyph uses `atlas`
-    // Per glyph: byte offset of the glyph's cluster start in the input. For ligatures many bytes
-    // map to one glyph; for combining marks many glyphs map to one cluster. Spaces have no quad.
-    // The ellipsis glyph's cluster is the byte offset of the first dropped character.
+    std::vector<TextureId> pages;         ///< per glyph; empty means every glyph uses `atlas`
+    /// Per glyph: byte offset of the glyph's cluster start in the input. For ligatures many bytes
+    /// map to one glyph; for combining marks many glyphs map to one cluster. Spaces have no quad.
+    /// The ellipsis glyph's cluster is the byte offset of the first dropped character.
     std::vector<std::uint32_t> clusters;
     Size size{};
     int lineCount = 0;
-    bool elided = false;  // text was truncated, even if the ellipsis did not fit and was omitted
+    bool elided = false;  ///< text was truncated, even if the ellipsis did not fit and was omitted
 };
 
 /// A caret position between clusters: `byte` is a code-point boundary in the input, `x` is in
@@ -49,20 +52,24 @@ struct CaretStop {
     float x;
 };
 
-// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes.
+/// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes.
 struct FontTrim {
     std::size_t pages = 0, bytes = 0;
 };
 
-// Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
-// painter scale (dpiScale * userScale), so the physical size is size * scale and an
-// implementation can rasterize at it. All returned geometry stays in layout units.
+/// Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
+/// painter scale (dpiScale * userScale), so the physical size is size * scale and an
+/// implementation can rasterize at it. All returned geometry stays in layout units.
 class FontProvider {
 public:
     virtual ~FontProvider() = default;
+    /// The ascent, descent and line height of `family` at `size`.
     virtual FontMetrics metrics(std::string_view family, float size, float scale) = 0;
+    /// The size of the laid-out text, the GlyphRun::size shape() would give, without building
+    /// its glyphs.
     virtual Size measure(std::string_view utf8, std::string_view family, float size, float scale,
                          const TextOptions& opts) = 0;
+    /// Lays out `utf8` and returns its glyph quads, ready to draw.
     virtual GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                            const TextOptions& opts) = 0;
     /// Caret positions in one line of `utf8` (no wrapping; a newline is treated as any other
@@ -71,8 +78,6 @@ public:
     /// and tabs. In a right-to-left run a cluster's stop is its right edge, and the stop after it
     /// is its left edge. Empty text gives {{0, 0}}; a size or scale that is not a positive finite
     /// number gives the same bytes with every x 0.
-    /// Pure virtual since Layer 1e: a provider written for an earlier layer no longer compiles
-    /// until it implements this (MonoTestFont's, one stop per code point, is the minimal form).
     virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) = 0;
     /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas
@@ -101,11 +106,11 @@ public:
     }
 };
 
-// Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
-// (ascent 0.8, descent 0.2), atlas TextureId{1}, every glyph uv {0, 0, 1, 1}. Spaces have no
-// quad. A tab is blank and advances to the next multiple of four cells strictly greater than the
-// pen x, measured from the line start; other control characters (Cc) have no advance and no
-// quad, as with FontSystem. The ellipsis is one cell. There is a caret stop at every code point.
+/// Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
+/// (ascent 0.8, descent 0.2), atlas TextureId{1}, every glyph uv {0, 0, 1, 1}. Spaces have no
+/// quad. A tab is blank and advances to the next multiple of four cells strictly greater than the
+/// pen x, measured from the line start; other control characters (Cc) have no advance and no
+/// quad, as with FontSystem. The ellipsis is one cell. There is a caret stop at every code point.
 class MonoTestFont : public FontProvider {
 public:
     FontMetrics metrics(std::string_view family, float size, float scale) override;
@@ -116,5 +121,7 @@ public:
     std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                       float scale) override;
 };
+
+/// @}
 
 }  // namespace wb

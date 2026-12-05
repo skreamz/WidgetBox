@@ -1,0 +1,72 @@
+# Doxygen configuration for the WidgetBox API reference, configured by cmake/WidgetBoxDocs.cmake.
+# Only settings that differ from Doxygen's defaults are listed.
+
+PROJECT_NAME           = WidgetBox
+OUTPUT_DIRECTORY       = @WB_DOCS_OUTPUT_DIR@
+# The README (the main page), the guides, docs/api.dox (the groups and namespace pages) and the
+# public headers.
+INPUT                  = @WB_DOCS_INPUT@
+USE_MDFILE_AS_MAINPAGE = @WB_DOCS_SOURCE_DIR@/README.md
+RECURSIVE              = YES
+FILE_PATTERNS          = *.hpp *.md *.dox
+STRIP_FROM_PATH        = @WB_DOCS_SOURCE_DIR@
+STRIP_FROM_INC_PATH    = @WB_DOCS_SOURCE_DIR@/include
+FULL_PATH_NAMES        = YES
+
+# Nothing internal or private reaches the site.
+# docs/guides/ci.md is for contributors (the project's own CI rules), not the site.
+EXCLUDE                = @WB_DOCS_SOURCE_DIR@/docs/guides/ci.md
+EXCLUDE_PATTERNS       = */detail/*
+EXCLUDE_SYMBOLS        = wb::detail wb::detail::* wb::*::detail wb::*::detail::*
+EXTRACT_ALL            = NO
+HIDE_UNDOC_CLASSES     = NO
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+EXTRACT_LOCAL_CLASSES  = NO
+
+# Only "///" (and "///<") comments document; a plain "//" comment stays off the site. The first
+# sentence of a documented entry is its brief.
+JAVADOC_AUTOBRIEF      = YES
+INHERIT_DOCS           = YES
+DISTRIBUTE_GROUP_DOC   = YES
+MARKDOWN_SUPPORT       = YES
+# Headings get GitHub's anchors, so a guide link such as mobile.md#16-system-settings resolves on
+# the site as it does on GitHub.
+MARKDOWN_ID_STYLE      = GITHUB
+
+# The headers are parsed on their own, with every optional feature on, so wb::sdl3, wb::vulkan,
+# wb::code and the platform parts are all documented.
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED             = WB_CODE_HAS_LSP=1 \
+                         __ANDROID__ \
+                         __APPLE__ \
+                         TARGET_OS_IOS=1
+
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_AS_ERROR          = NO
+WARN_LOGFILE           = @WB_DOCS_WARN_LOG@
+QUIET                  = YES
+
+GENERATE_HTML          = YES
+# No raw header listings: they would publish maintainer comments and the detail code.
+SOURCE_BROWSER         = NO
+VERBATIM_HEADERS       = NO
+GENERATE_LATEX         = NO
+HTML_OUTPUT            = html
+GENERATE_TREEVIEW      = YES
+DISABLE_INDEX          = NO
+FULL_SIDEBAR           = NO
+SEARCHENGINE           = YES
+
+# doxygen-awesome-css: the sidebar-only layout, with its dark-mode toggle (header.html initialises it).
+HTML_COLORSTYLE        = LIGHT
+HTML_HEADER            = @WB_DOCS_SOURCE_DIR@/docs/header.html
+LAYOUT_FILE            = @WB_DOCS_SOURCE_DIR@/docs/DoxygenLayout.xml
+HTML_EXTRA_STYLESHEET  = @WB_DOCS_AWESOME_DIR@/doxygen-awesome.css \
+                         @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only.css \
+                         @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only-darkmode-toggle.css
+HTML_EXTRA_FILES       = @WB_DOCS_AWESOME_DIR@/doxygen-awesome-darkmode-toggle.js \
+                         @WB_DOCS_AWESOME_DIR@/LICENSE

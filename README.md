@@ -1,5 +1,7 @@
 # WidgetBox
 
+**MADE WITH CLAUDE**
+
 WidgetBox is a professional, open-source C++ GUI library that works with any graphics backend and has the same look and feel on every platform. It is a retained-mode widget tree with lambda callbacks, designed for engine editors, in-game UI and standalone cross-platform apps. It draws its own widgets instead of using OS-native controls.
 
 ## Build
@@ -10,7 +12,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_BACKEND_VULKAN` (ON by default) and `WIDGETBOX_VULKAN_HEADERS_TARGET` (see Vulkan renderer, below), `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below), and `WIDGETBOX_INSTALL` (ON when top-level; see Installing and find_package, below).
+Options: `WIDGETBOX_BUILD_TESTS`, `WIDGETBOX_BUILD_EXAMPLES` (both ON when top-level), `WIDGETBOX_BACKEND_SDL3` (ON by default), `WIDGETBOX_SDL3_TARGET`, `WIDGETBOX_BACKEND_VULKAN` (ON by default) and `WIDGETBOX_VULKAN_HEADERS_TARGET` (see Vulkan renderer, below), `WIDGETBOX_TEXT` (ON by default), `WIDGETBOX_USE_SYSTEM_DEPS`, `WIDGETBOX_FREETYPE_TARGET` and `WIDGETBOX_HARFBUZZ_TARGET` (see Text, below), `WIDGETBOX_INSTALL` (ON when top-level; see Installing and find_package, below), and `WIDGETBOX_BUILD_DOCS` (OFF by default; builds the Doxygen API reference as the `widgetbox_docs` target and needs Doxygen 1.10 or newer).
 
 ## Quick start
 
@@ -41,11 +43,11 @@ int main() try {
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-Five runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme), `build/examples/widgetbox_editor_shell` (the Layer 2a editor chrome: a menu bar, a context menu, a toolbar, splitters, a confirmation dialog, toasts and undo, at the editor density; later layers add docking, the property grid and TextEdits) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). A fifth, `widgetbox_game_ui` (the game UI example), is mobile-ready like `widgetbox_hello_world` (icons, Android and iOS packages); `widgetbox_editor_shell` has an icon and is desktop-only (`DESKTOP_ONLY`). Each has a smoke test (`ctest -R example_`): the first three of those are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
+Five runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`: `build/examples/widgetbox_hello_world` (a card, a counter, a second window), `build/examples/widgetbox_theme_switcher` (dark and light themes, UI zoom and a scoped theme), `build/examples/widgetbox_editor_shell` (the editor chrome: a menu bar, a context menu, a toolbar, splitters, a confirmation dialog, toasts and undo, at the editor density, with docking, the property grid and TextEdits) and `build/examples/widgetbox_embedded` (a host that owns its window, device and loop and embeds WidgetBox with the borrowing renderer). A fifth, `widgetbox_game_ui` (the game UI example), is mobile-ready like `widgetbox_hello_world` (icons, Android and iOS packages); `widgetbox_editor_shell` has an icon and is desktop-only (`DESKTOP_ONLY`). Each has a smoke test (`ctest -R example_`): the first three of those are headless, and the embedded one draws real frames on a GPU device (label `gpu`, skipped without one).
 
 ## Widgets
 
-Layer 1 has Label, Button, Checkbox, Radio, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel (`panel.setTag("frame")` makes it a frame: a border and no fill), Spacer and Separator, and tooltips on any widget through `Widget::setTooltip` (not a widget of their own: the window shows them in its overlay). `<widgetbox/widgetbox.hpp>` includes them all. Every widget is themeable per type, tag, part and state (see `wb::Theme`). The interactive ones take the mouse, touch, pen and keyboard, and gamepad focus navigation reaches them.
+WidgetBox has Label, Button, Checkbox, Radio, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel (`panel.setTag("frame")` makes it a frame: a border and no fill), Spacer and Separator, and tooltips on any widget through `Widget::setTooltip` (not a widget of their own: the window shows them in its overlay). `<widgetbox/widgetbox.hpp>` includes them all. Every widget is themeable per type, tag, part and state (see `wb::Theme`). The interactive ones take the mouse, touch, pen and keyboard, and gamepad focus navigation reaches them.
 
 **Checkbox** (and **Radio**, whose siblings under one parent form a group):
 
@@ -79,7 +81,7 @@ size.setSelected(1);
 size.onChange([&](int i) { std::printf("%s\n", size.items()[i].c_str()); });
 ```
 
-**ScrollArea** (a vertical column by default; the wheel, touch drags (with a kinetic fling when released fast), the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view; one with nothing focusable inside becomes a Tab stop whose arrow keys scroll it, see Layer 2b-1 below):
+**ScrollArea** (a vertical column by default; the wheel, touch drags (with a kinetic fling when released fast), the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view; one with nothing focusable inside becomes a Tab stop whose arrow keys scroll it, see Virtualized views below):
 
 ```cpp
 auto& list = root.add<wb::ScrollArea>();
@@ -91,22 +93,22 @@ for (int i = 0; i < 100; ++i) list.add<wb::Label>("Row " + std::to_string(i));
 
 Popups, the Dropdown's list and tooltips live in each window's overlay (`Window::overlay()`), above the root. A `wb::Popup` opens next to an anchor (`popup.open(anchor, wb::Placement::Below)`), flips to the other side when it does not fit, and closes on `close()`, a press outside, Escape, Back or gamepad B. A tooltip is one call: `button.setTooltip("Saves the file")` shows it after the pointer rests on the widget. Popups and tooltips stay inside their window: they are clamped into it and never become OS windows of their own, so a popup near the edge of a small window is shortened or moved rather than drawn outside it.
 
-### Layer 2a: editor chrome and services
+### Editor chrome and services
 
-Layer 2a adds the pieces an editor's frame needs. Every one of them lives in `widgetbox::core` (headers in `include/widgetbox/`, no new CMake target): core's input and focus routing calls into menus and the modal stack, so they cannot sit in a library above it. The `widgetbox::editor` target named in the design is retired: docking (Layer 2c-1) and the editing widgets and file dialogs (Layer 2d-1) went into core too, so the whole editor kit is in `widgetbox::core`.
+WidgetBox has the pieces an editor's frame needs. Every one of them lives in `widgetbox::core` (headers in `include/widgetbox/`, no new CMake target): core's input and focus routing calls into menus and the modal stack, so they cannot sit in a library above it. Docking and the editing widgets and file dialogs are in core too, so the whole editor kit is in `widgetbox::core`.
 
-Services (2a-1):
+Services:
 
 - **Commands** (`<widgetbox/command.hpp>`): `ctx.commands().add("file.save", "&Save", wb::Shortcut::parse("Primary+S"))` makes a `Command` with a label, a shortcut, enabled, checked and radio-group state and an icon, which menus, toolbars and key bindings share. `Primary` is Ctrl, or Cmd on Apple. Shortcuts and raw `bindKey` bindings are scoped to the application, a window or a widget subtree.
 - **Undo** (`<widgetbox/undo.hpp>`): `UndoStack` with merging, macros, a limit and a clean state; `bindUndoCommands(stack, undo, redo)` keeps two commands' enabled state and labels ("Undo New document") in step with it.
 - **Editor density**: `themes::editorDark()` and `themes::editorLight()` (smaller type, radii and padding; the density tokens are in the [theming guide](docs/guides/theming.md)).
 - **Layout and text performance**: a change re-measures only the changed widget's ancestors (`measureCached`/`arrangeCached`), and painting the same labels again reuses their shaped text (`TextCache`). `Widget::insert` and `moveTo` reparent widgets.
 
-Widgets (2a-2):
+Widgets:
 
-- **Menu** and **MenuBar** (`<widgetbox/menu.hpp>`): menus of command items, plain actions, submenus, checkable and radio items and separators, with shortcuts shown, `&` mnemonics and full keyboard navigation. The bar opens its menus by click, F10 or Alt plus a title's mnemonic, and switches menus by hover or Left/Right. The mnemonics fire while a TextField has focus (the field does not consume Alt+A, C, V, X, Z or Space, nor other Alt letters), and are off in Apple modifier mode (`Context::appleModifiers()`, Cmd as Primary). On some platforms the letter may also arrive as typed text in the field: that is unchecked for SDL3 on Linux, pending a hardware check (see "From Layer 2a" in the [follow-up notes](docs/superpowers/notes/2026-10-21-layer1a-followups.md)); while a menu has focus Alt plus a mnemonic does not switch bar menus (Left and Right do). A context menu is `widget.setContextMenu(&menu)`: it opens on the right-button press, or the Menu key or Shift+F10 on the focused widget (with nothing focused those two keys do nothing), and its `aboutToOpen` target is the clicked (or focused) widget.
-- **Toolbar** and **ToolButton** (`<widgetbox/toolbar.hpp>`): buttons bound to commands (icon, text or both; the tooltip shows the shortcut), one Tab stop with arrow-key roving, wrapped when it runs out of room, or (Layer 2c-1) with an overflow chevron at its end whose menu lists the tool buttons that do not fit.
-- **Splitter** (`<widgetbox/splitter.hpp>`): horizontal or vertical panes with draggable handles, minimum sizes and stretch-weighted resizing; it remembers the desired proportions, so shrinking the window below the minimums and growing it back restores them. Keyboard resizing came with docking (Layer 2c-1).
+- **Menu** and **MenuBar** (`<widgetbox/menu.hpp>`): menus of command items, plain actions, submenus, checkable and radio items and separators, with shortcuts shown, `&` mnemonics and full keyboard navigation. The bar opens its menus by click, F10 or Alt plus a title's mnemonic, and switches menus by hover or Left/Right. The mnemonics fire while a TextField has focus (the field does not consume Alt+A, C, V, X, Z or Space, nor other Alt letters), and are off in Apple modifier mode (`Context::appleModifiers()`, Cmd as Primary). On some platforms the letter may also arrive as typed text in the field: that is unchecked for SDL3 on Linux, pending a hardware check; while a menu has focus Alt plus a mnemonic does not switch bar menus (Left and Right do). A context menu is `widget.setContextMenu(&menu)`: it opens on the right-button press, or the Menu key or Shift+F10 on the focused widget (with nothing focused those two keys do nothing), and its `aboutToOpen` target is the clicked (or focused) widget.
+- **Toolbar** and **ToolButton** (`<widgetbox/toolbar.hpp>`): buttons bound to commands (icon, text or both; the tooltip shows the shortcut), one Tab stop with arrow-key roving, wrapped when it runs out of room, or with an overflow chevron at its end whose menu lists the tool buttons that do not fit.
+- **Splitter** (`<widgetbox/splitter.hpp>`): horizontal or vertical panes with draggable handles, minimum sizes and stretch-weighted resizing; it remembers the desired proportions, so shrinking the window below the minimums and growing it back restores them. Keyboard resizing came with docking.
 - **Dialog** (`<widgetbox/dialog.hpp>`): a modal card over a scrim in the window's overlay, with a default button, Escape to reject, a focus trap and a `finished(result)` signal; `showMessage(window, title, text, buttons, done)` builds one in a call. While a modal is open, application- and window-scoped key bindings (with them F10 and the menu bar's Alt mnemonics) do not fire; widget-scoped bindings inside the dialog do. Enter in a TextField inside a dialog submits the field only (the field consumes it); with focus on the dialog itself Enter clicks the default button, and a focused button, checkbox, radio, dropdown or tool button activates as usual.
 - **Toasts** (`<widgetbox/toast.hpp>`): `notify(window, "Saved", {.kind = wb::ToastKind::Success})` stacks a timed notification at the bottom right, paused while hovered, with an optional action button. Toasts stay clickable above an open dialog but never take focus. A press on a toast while a menu is open closes the menu and is consumed, as a press anywhere outside the menu is.
 
@@ -117,9 +119,9 @@ auto& bar = win.root().add<wb::Column>().add<wb::MenuBar>();
 bar.addMenu("&File").addCommand(save);
 ```
 
-### Layer 2b-1: virtualized views
+### Virtualized views
 
-Layer 2b-1 adds the data views' virtualization core with a list and a tree that stay smooth at 100 000 rows. Like 2a, it all lives in `widgetbox::core`. The table, the thumbnail grid and drag and drop came in Layer 2b-2 (below).
+The data views' virtualization core has a list and a tree that stay smooth at 100 000 rows. It all lives in `widgetbox::core`. The table, the thumbnail grid and drag and drop are below.
 
 - **Models** (`<widgetbox/item_model.hpp>`): abstract `ListModel` and `TreeModel` classes that a host derives from. They are held by `std::shared_ptr`, so a view keeps its model alive and several views can share one. They emit incremental change signals (rows inserted, removed or changed, and reset). Two models are ready-made: `StringListModel`, and `TreeStore` (stable ids). An `ItemKey` names a row: the row index in a list (it shifts on insert and remove), the model's id in a tree. `ItemSelection` (`<widgetbox/item_selection.hpp>`) stores keys as ranges, so selecting 100 000 rows is cheap.
 - **ListView** and **TreeView** (`<widgetbox/list_view.hpp>`, `<widgetbox/tree_view.hpp>`, on `ItemView` in `<widgetbox/item_view.hpp>`):
@@ -144,21 +146,21 @@ list.setModel(names).setSelectionMode(wb::SelectionMode::Multi);
 list.onActivated([&](wb::ItemKey row) { std::printf("open %s\n", names->at(row).c_str()); });
 ```
 
-The `widgetbox_data_views` example (an asset browser, see Layer 2b-2) keeps a list of 100 000 rows with a context menu bound to commands. Known limits:
+The `widgetbox_data_views` example (an asset browser, see [Tables, thumbnail grids, drag and drop](#tables-thumbnail-grids-drag-and-drop)) keeps a list of 100 000 rows with a context menu bound to commands. Known limits:
 
 - Rows have one height per view; variable row heights are out of scope.
 - Offsets are floats in layout units, so a list beyond about 400 000 rows of 20 units loses sub-unit row placement.
 - A tree `reset` keeps the remembered expansion, because its ids are stable; `setModel` forgets it.
 
-### Layer 2b-2: tables, thumbnail grids, drag and drop
+### Tables, thumbnail grids, drag and drop
 
-Layer 2b-2 completes the data views and adds one drag-and-drop framework, again all in `widgetbox::core`.
+The data views are completed by tables and thumbnail grids, with one drag-and-drop framework, again all in `widgetbox::core`.
 
 - **TableView** (`<widgetbox/table_view.hpp>`): a sticky `TableHeader` above a virtualized `TableBody` (siblings, so the header never scrolls away), showing a `ListModel`'s columns. Columns are `TableColumn` descriptions (title, width, minimum width, alignment, the model column, an optional `less` comparator and an optional per-cell `ItemDelegate`). Drag a section's edge to resize it (a double click fits it), drag a section to move the column, click it to sort. Sorting is a view-side permutation: keys stay model rows, so the selection and current row follow their data, and rows inserted while sorted land in sorted position. Without a comparator a column sorts by `naturalLess` ("file2" before "file10"). The last column stretches to the viewport by default; wider columns scroll horizontally with the header in step. `body()` gives the rest of the `ItemView` API.
 - **GridView** (`<widgetbox/grid_view.hpp>`): a virtualized thumbnail grid of a `ListModel`'s column 0 (icon above, text below), flowing `setCellSize` cells `setCellSpacing` apart into as many columns as fit, with 2D keyboard navigation and marquee (rubber-band) selection in `Multi` mode. A resize keeps the first visible row at the top. Icons with `monochrome = false` draw in their own colours, so `Context::createTexture` thumbnails work as they are.
 - **Drag and drop** (`<widgetbox/drag_drop.hpp>`): one session per Context. `widget.setDragSource(prepare)` makes any widget a source (a mouse or pen press that moves 4 units; on touch a long press, so a quick swipe still pans), `widget.setDropHandler({over, leave, drop})` makes any widget a target, and subclasses use the protected `dragOver`, `dragLeave`, `drop` and `startDrag`. A `DragData` carries text by format, in-app values (`std::any`) and files. The proposed action is Move, Copy with Ctrl, Link with Ctrl+Shift; on Apple, Option copies and Option+Cmd links. A preview follows the pointer and the cursor shows `NotAllowed` where nothing accepts; Escape (Back on Android, B on a gamepad) cancels; scroll areas auto-scroll near their edges (`ScrollArea::autoScroll`). The source's `DragOptions::finished` gets a `DragResult`: the action taken, the window the drag ended over (null outside every window) and, where the platform reports window positions, that point on the desktop.
 - **Item views as sources and targets**: `setDragEnabled(true)` drags a view's selected rows (`kItemsFormat`, a `DraggedItems` value, plus their texts), and `setDropEnabled(true)` shows a drop indicator between rows or on an item and emits `dropped` with a `DropPosition` (a tree's parent and child index); the host changes the model. A tree host moves items with `TreeStore::move`, which keeps their expansion and selection. While a drag runs, the source view keeps its `DraggedItems` keys on the same data when the model changes (rows inserted or removed above shift them, removed rows leave; a model reset cancels the drag). A sorted table refuses reorders of its own rows by default (the sort would put them back); drops on its rows and a host's own filter still work.
-- **Between windows and from the OS**: where the platform reports window positions (`PlatformBackend::windowOrigin`, `windowScale` and `windowAt`, in one global desktop space; implemented by the SDL3 backend except on Wayland), a drag crosses into another window of the same Context, also between displays of different scales. Files and text dropped from other apps arrive as `OsDropEvent`s and run the same session (`DragEvent::fromOs`). Dragging out to other apps is not in Layer 2.
+- **Between windows and from the OS**: where the platform reports window positions (`PlatformBackend::windowOrigin`, `windowScale` and `windowAt`, in one global desktop space; implemented by the SDL3 backend except on Wayland), a drag crosses into another window of the same Context, also between displays of different scales. Files and text dropped from other apps arrive as `OsDropEvent`s and run the same session (`DragEvent::fromOs`). Dragging out to other apps is not supported.
 
 ```cpp
 auto& table = root.add<wb::TableView>();
@@ -173,19 +175,13 @@ field.setDropHandler({
 
 The `widgetbox_data_views` example is an asset browser built only from these blocks: a folder tree (folders reorder by drag, assets dropped on a folder move into it, and the status line counts the current folder's assets), a grid or table of 100 000 assets with colour thumbnails, and an inspector field that takes asset drags and files from the OS.
 
-Release notes (source changes for code written against Layer 2b-1):
+### Docking in a window
 
-- `wb::Event` gained `OsDropEvent`. Code that `std::visit`s an `Event` exhaustively must handle it; widgets never receive it (the drag session does).
-- `ItemView::keysAreIndices()` became two protected hooks: `keysShiftWithRows()` (a model insert or remove shifts the keys after it) and `contiguousKeys()` (the Shift-range fast path). A subclass that overrode `keysAreIndices` overrides both; one whose keys move independently of its rows books shifts with `shiftKeys(first, delta)` and announces a reorder with `itemsReordered(count)`. The new public `keyOfIndex(index)` maps a view index to its key (a sorted table's drop index).
-- `TreeStore::move` emits `TreeModel::childMoved` once, after the move, instead of `childrenRemoved` followed by `childrenInserted`. Handlers that watched the pair for moves connect to `childMoved`; a `TreeView` keeps a moved item's expansion and selection. A host model that still emits remove plus insert works as before (the view forgets the item's expansion and selection).
-
-### Layer 2c-1: docking in a window
-
-Layer 2c-1 adds Unity-like docking inside one window, again all in `widgetbox::core` (the reserved `widgetbox::editor` target was ruled out for it: the dock drag runs through core's drag session and input routing). Tear-off into OS windows and re-docking across them follow in Layer 2c-2.
+WidgetBox has Unity-like docking inside one window, again all in `widgetbox::core` (the dock drag runs through core's drag session and input routing). Tear-off into OS windows and re-docking across them are below.
 
 - **TabBar** and **TabView** (`<widgetbox/tab_bar.hpp>`): general tabs, usable without docking. Tabs with an icon, a close button and a tooltip; reorder by dragging, drag-out (`dragStarting`), shrinking towards a minimum width, then a scrolling strip with an overflow menu listing every tab; a touch long press drags, a swipe scrolls. A `TabView` pairs a bar with pages; Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp cycle them (physical Ctrl on every platform).
 - **Dock layout model** (`<widgetbox/dock_layout.hpp>`): `DockLayout` is plain data (a main tree of horizontal and vertical splits with weights and tab stacks, floating areas, closed panels with their state, the maximised panel) with pure operations (`dockPanelsAt`, `floatDockPanels`, `normalizeDock`, ...) and a text format, `serializeDockLayout` and `parseDockLayout`.
-- **DockSpace, DockArea, DockStack, DockPanel, DockFrame** (`<widgetbox/dock.hpp>`): `space.addPanel("scene", "Scene", {"hierarchy", wb::DockSide::Right, 0.75f})` makes a `DockPanel` (a vertical box: add its content to it) docked beside another panel. The DockSpace rebuilds its stacks and `Splitter`s (tagged `dock`) from the model after every change, moving panels with `moveTo`, so their content, state and focus survive. Drag a tab (or a stack's empty tab-strip area, for the whole stack) onto a tab bar, a stack's centre or sides, the area's edge or the explicit markers, with a live preview; release it over no target to float it in a `DockFrame` (moved by its empty tab strip, resized by its edges and corners, docked back by dropping on a marker while it moves, or by "Dock Back"). Escape cancels a drag, a move or a resize. A double click on a tab maximises its panel; the tab menu offers Maximize/Restore, Float, Dock Back, Dock To... (Layer 2c-2) and Close (`setTabMenuBuilder` replaces it). Panels can be closed (`setCanClose` may refuse), shown again where they were (`showPanel`), made non-closable or non-floatable.
+- **DockSpace, DockArea, DockStack, DockPanel, DockFrame** (`<widgetbox/dock.hpp>`): `space.addPanel("scene", "Scene", {"hierarchy", wb::DockSide::Right, 0.75f})` makes a `DockPanel` (a vertical box: add its content to it) docked beside another panel. The DockSpace rebuilds its stacks and `Splitter`s (tagged `dock`) from the model after every change, moving panels with `moveTo`, so their content, state and focus survive. Drag a tab (or a stack's empty tab-strip area, for the whole stack) onto a tab bar, a stack's centre or sides, the area's edge or the explicit markers, with a live preview; release it over no target to float it in a `DockFrame` (moved by its empty tab strip, resized by its edges and corners, docked back by dropping on a marker while it moves, or by "Dock Back"). Escape cancels a drag, a move or a resize. A double click on a tab maximises its panel; the tab menu offers Maximize/Restore, Float, Dock Back, Dock To... and Close (`setTabMenuBuilder` replaces it). Panels can be closed (`setCanClose` may refuse), shown again where they were (`showPanel`), made non-closable or non-floatable.
 - **Layouts as text**: `space.saveLayout()` returns the layout with each panel's `setStateSaver` output; `space.restoreLayout(text, &errors)` applies it, reusing the widgets of unchanged parts, or refuses it with line-numbered errors and changes nothing. Ids with no registered panel are kept as placeholders (a panel added later with that id lands there); `setDefaultPlacement` says where a closed panel with no remembered place goes back.
 - **Toolbar overflow** (`<widgetbox/toolbar.hpp>`): without wrap, a `ToolbarOverflow` chevron replaces the tool buttons that do not fit and opens a menu of their commands (Enter, Space, Down or a click).
 - **Press-drag-release menus**: a press on a menu bar title (or a right press opening a context menu) can be dragged into the menu and released on an item to activate it.
@@ -224,22 +220,13 @@ space.addPanel("console", "Console", {"scene", wb::DockSide::Bottom, 0.3f}).add<
 std::string saved = space.saveLayout();  // later: space.restoreLayout(saved);
 ```
 
-The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console; Notes since 2e-1), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
+The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console, and a Notes panel), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
 
-Release notes (source changes for code written against Layer 2b-2):
+### Tear-off into OS windows
 
-- `DragResult` gained `cancelled` (Escape, Back, gamepad B, a pointer Cancel, `cancelDrag`, the window closing) and `pos` (the end point, always set: in `window`'s layout units, or the origin window's when `window` is null), so a source tells a release over nothing from a cancel.
-- `PlatformBackend::Cursor` gained `ResizeNWSE` and `ResizeNESW` (appended); exhaustive switches on `Cursor` must handle them. A custom backend maps them to its diagonal resize cursors.
-- `Role` gained six roles: `TabBar`, `TabView`, `DockArea`, `DockStack`, `DockPanel` and `DockFrame` (appended); exhaustive switches on `Role` must handle them.
-- `Widget::childDetached(Widget& child)` is a new protected virtual, called on the old parent after a child left it by `moveTo` or removal (no user code); `Widget::focusOnPress()` lets a focusable widget keep focus where it is on a press.
-- The capturing widget owns the cursor while a mouse or pen press is captured; before, the hovered widget's cursor showed. A widget whose cursor depends on the pointer calls `refreshCursor()`, which now applies to the capturer even when it is not hovered.
-- Any `Menu` opened from a pointer Down handler now takes that press (press-drag-release), not only menu bar titles and context menus. The pressed widget then gets `PointerAction::Cancel` instead of its Up and click, so a widget that opens a Menu on Down and expected its own click afterwards must act on the Down (or open the menu on the click).
+Panels can leave the main window, Unity-style, again all in `widgetbox::core` (only `src/sdl3/` touches SDL). It works in embedded mode too, through optional platform capabilities with documented fallbacks.
 
-### Layer 2c-2: tear-off into OS windows
-
-Layer 2c-2 lets panels leave the main window, Unity-style, again all in `widgetbox::core` (only `src/sdl3/` touches SDL). It works in embedded mode too, through optional platform capabilities with documented fallbacks.
-
-- **Tear-off** (`<widgetbox/dock.hpp>`): `DockPanel::setDetachable(true)` opts a panel in. A dock drag released over no target (inside the window or outside it), `floatPanel` and the tab menu's Float put detachable panels in their own OS window: a detached `Window` (`DockSpace::floatWindows()`) whose root holds a floating `DockArea` (`DockArea::osWindow()`), titled after its current panel, opened where the pointer was released. The focused widget keeps focus in the new window, which is raised. Outside every window the drag's ghost is a window-sized borderless OS window that follows the cursor. A panel that is not detachable, or a platform without extra windows, floats in a `DockFrame` as in 2c-1.
+- **Tear-off** (`<widgetbox/dock.hpp>`): `DockPanel::setDetachable(true)` opts a panel in. A dock drag released over no target (inside the window or outside it), `floatPanel` and the tab menu's Float put detachable panels in their own OS window: a detached `Window` (`DockSpace::floatWindows()`) whose root holds a floating `DockArea` (`DockArea::osWindow()`), titled after its current panel, opened where the pointer was released. The focused widget keeps focus in the new window, which is raised. Outside every window the drag's ghost is a window-sized borderless OS window that follows the cursor. A panel that is not detachable, or a platform without extra windows, floats in a `DockFrame`.
 - **Re-docking across windows**: a tab (or a float's whole tab strip) drags into the stacks of any window of the Context, each window showing its own drop overlay; resting over a window for `DockSpace::kDockRaiseDelay` (0.4 s) raises it; a float window emptied by a drop goes. "Dock To..." in the tab menu (`DockSpace::beginDockTo`) is a pick mode: move into any window and click a target (Escape or a click on nothing changes nothing). "Dock Back" works from OS floats.
 - **Closing a float window** runs `DockSpace::floatCloseAction()`: `FloatClose::ClosePanels` (the default, as in Unity: each closable panel is closed, asking its `setCanClose`; a panel that is not closable, or whose `canClose` refuses, docks back instead, and the window goes) or `FloatClose::DockBack`. Destroying a float window directly (`ctx.destroyWindow`) parks its panels as closed without asking `canClose` (each emits `closed` at the next update; `showPanel` brings it back), so references to them stay valid.
 - **Layouts with OS windows**: an OS float saves as `float x=<x> y=<y> w=<w> h=<h> os desktop=<dx>,<dy>`, read from the live window (where the user moved and resized it). `restoreLayout` re-creates it at its desktop point, moved onto the nearest display (inset by `DockSpace::kRestoreInset`) when the saved one is gone; restoring the same layout again keeps the same windows. Without extra windows the same text restores as frames and saves back unchanged.
@@ -255,18 +242,9 @@ Layer 2c-2 lets panels leave the main window, Unity-style, again all in `widgetb
 
 The `widgetbox_editor_shell` example makes Inspector, Console and Project detachable and adds "Dock To..." to its Window menu.
 
-Release notes (source changes for code written against Layer 2c-1):
+### Editing widgets and file dialogs
 
-- `PlatformBackend` gained `capabilities()` and five optional calls (`moveWindow`, `raiseWindow`, `globalPointerPos`, `setPointerCapture`, `displays`), all defaulted (capabilities all off; `moveWindow` and `setPointerCapture` answer `false`, `globalPointerPos` `nullopt`, `displays` empty, and `raiseWindow` does nothing), so a custom or embedded backend compiles and behaves as in 2c-1.
-- `WindowDesc` gained `kind` (`WindowKind::Normal` by default, or `Preview`) and `desktopPos`, appended after `clearBackground`, so designated initializers keep compiling.
-- Detached windows close through `Window::requestClose()`, which runs the window's close handler (`Window::setCloseHandler`; the dock's OS floats set one). `wb::App` calls it for a detached window's close request and destroys the window only when it has no handler. An embedded host that called `ctx.destroyWindow` on a close request should route it through `requestClose()` the same way ([embedding guide](docs/guides/embedding-sdl3.md#5-detached-windows-on-the-host-device)); destroying the window directly skips the dock's close action: its panels are parked as closed without asking `canClose` (they survive, and `showPanel` brings them back).
-- The built-in tab menu gained "Dock To..." between "Dock Back" and "Close"; code that finds the built-in items by index shifts by one from Close on.
-- `wb::sdl3::Platform::windowAt` answers the most recently raised window (created, shown, focused or `raiseWindow`) where windows overlap, instead of preferring the keyboard-focused one.
-- `DragPreview` gained the tag `window` (the preview in a Preview OS window); a custom theme styles it with a `DragPreview.window` rule (see [theming](docs/guides/theming.md)).
-
-### Layer 2d-1: editing widgets and file dialogs
-
-Layer 2d-1 adds the widgets an inspector and a desktop tool edit values with, each usable on its own, and file dialogs drawn by WidgetBox. Like 2a-2c it all lives in `widgetbox::core`; only `wb::sdl3::FileSystem` and `wb::App::fileSystem()` (which call SDL) are in `widgetbox::sdl3`. The [editing widgets guide](docs/guides/editing-widgets.md) covers edit sessions, scrubbing, number text, the ComboBox's rules, the colour model, paths and writing a `FileSystem`.
+WidgetBox has the widgets an inspector and a desktop tool edit values with, each usable on its own, and file dialogs drawn by WidgetBox. It all lives in `widgetbox::core`; only `wb::sdl3::FileSystem` and `wb::App::fileSystem()` (which call SDL) are in `widgetbox::sdl3`. The [editing widgets guide](docs/guides/editing-widgets.md) covers edit sessions, scrubbing, number text, the ComboBox's rules, the colour model, paths and writing a `FileSystem`.
 
 - **Edit sessions**: every value widget reports a gesture as `editBegun`, its value signals, then `editEnded(bool committed)`, so a scrub, a typed entry or a colour drag is one undo entry; Escape cancels it and restores the value.
 - **NumberField** and **DragLabel** (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields. Drag the field (or a `DragLabel` beside it) sideways to scrub it (Shift faster, Alt slower; touch scrubs on a horizontal drag and leaves vertical ones to the scroll area), click it to type a number or an expression (`2*8`); a range, a step, integers, decimals, a prefix ("X") and a mixed state for multi-object editing. Numbers are parsed and written locale-free (a ',' is a decimal point), and a field never holds NaN or infinity.
@@ -287,24 +265,14 @@ wb::openFileDialog(win, app.fileSystem(),
                    [](const wb::FileDialogResult& r) { if (r.accepted) save(r.paths.front()); });
 ```
 
-The `widgetbox_editor_shell` example's File > Open... and Save As... show the file dialog, and its Inspector (a property grid since 2d-2) is built from these widgets; the `widgetbox_theme_switcher` example shows one of each in both colour schemes.
+The `widgetbox_editor_shell` example's File > Open... and Save As... show the file dialog, and its Inspector (a property grid) is built from these widgets; the `widgetbox_theme_switcher` example shows one of each in both colour schemes.
 
-Release notes (source changes for code written against Layer 2c-2):
+### The property grid and inspector adapters
 
-- `Widget` gained `virtual std::optional<TooltipSpot> tooltipAt(Vec2 windowPoint) const` (default `nullopt`) and `struct TooltipSpot { std::string text; Rect anchor; }`: a widget can answer a tooltip per position (it must not throw or change the widget tree). `TabBar` answers per tab through it, so `TabBar::tooltip()` is now only the bar's own tooltip (it no longer follows the hovered tab); item views answer the full text of an elided row or cell.
-- `Popup::openNear(anchor, windowRect, placement)` places a popup against a rect instead of the anchor's bounds; `Popup` gained the protected virtual `dismissByKey()` (Escape, Back and gamepad B call it instead of `close()`).
-- `TreeModel::hasItem(key)` (default `nullopt`, answered by `TreeStore`): a `TreeView` whose model answers drops removed items from its expansion and selection even while hidden, and a tree drag drops them from its keys. `TreeView` now overrides `afterLayout` and `windowChanged`: a subclass overriding them calls the base.
-- `TextField::reservedInsets()` (protected virtual) keeps room inside the padding for a subclass's own drawing; `TextField::setPassword(bool)`.
-- `ThemeParseOptions::pathStyle` (default `nativePathStyle()`): theme roots are confined by `isPathWithin` under that style's rules. With Windows rules (the default on Windows) roots compare case-insensitively and refuse device names, streams, 8.3 short names and device or NT namespace paths; with Posix rules (the default elsewhere) a drive `C:` is an ordinary name and `\` an ordinary character.
-- `ItemView` gained the protected virtual `rowsActive()`, and its press, tap and long-press paths focus the view only when `focusOnPress()` is true.
-- `PlatformBackend` is unchanged: 2d-1 adds no backend member, so custom and embedded backends need no change.
-
-### Layer 2d-2: the property grid and inspector adapters
-
-Layer 2d-2 adds an inspector that grows with the host's engine, in `widgetbox::core`. WidgetBox owns no reflection system: the host describes its types, by hand or with a small optional helper. The [inspector guide](docs/guides/inspector.md) covers descriptors, multi-object editing, edit transactions and undo, custom editors, drops, arrays and `PropertyClass`.
+WidgetBox has an inspector that grows with the host's engine, in `widgetbox::core`. WidgetBox owns no reflection system: the host describes its types, by hand or with a small optional helper. The [inspector guide](docs/guides/inspector.md) covers descriptors, multi-object editing, edit transactions and undo, custom editors, drops, arrays and `PropertyClass`.
 
 - **The model** (`<widgetbox/property.hpp>`): a `PropertySet` of `PropertyDesc`s, each a name, a type (Bool, Int, Float, String, Enum, Flags, Color, Vector, Path, Object, Array, Custom), a getter and a setter over the objects of a selection (by index), and metadata (category, tooltip, range, step, enum items, file filters, HDR, suggestions, a default value, ...). Values travel as a `PropertyValue` variant, with text forms for Copy and Paste.
-- **PropertyGrid** (`<widgetbox/property_grid.hpp>`): a search field above collapsible categories of rows, each the name (a `DragLabel` that scrubs numbers) and a fitting 2d-1 editor. Several objects at once, with mixed values shown where they differ (per vector component and per flag bit); nested objects and arrays with add, remove, reorder by dragging a grip, and paging; custom editors for host types (`setEditor`), which can also replace any built-in one; drops onto fields (an asset onto a reference, `meta.acceptDrop`); a row menu with Copy, Paste and Reset to Default. Each gesture (a scrub, a typed entry, a colour session, an array change) is one edit transaction, and one entry of an `UndoStack` given with `setUndoStack`. Host callbacks may throw, re-enter or remove the grid.
+- **PropertyGrid** (`<widgetbox/property_grid.hpp>`): a search field above collapsible categories of rows, each the name (a `DragLabel` that scrubs numbers) and a fitting editor. Several objects at once, with mixed values shown where they differ (per vector component and per flag bit); nested objects and arrays with add, remove, reorder by dragging a grip, and paging; custom editors for host types (`setEditor`), which can also replace any built-in one; drops onto fields (an asset onto a reference, `meta.acceptDrop`); a row menu with Copy, Paste and Reset to Default. Each gesture (a scrub, a typed entry, a colour session, an array change) is one edit transaction, and one entry of an `UndoStack` given with `setUndoStack`. Host callbacks may throw, re-enter or remove the grid.
 - **PropertyClass<T>** (`<widgetbox/property_class.hpp>`): registers a C++ type member by member (`field`, `property`, `object`, `array`, `editor`) and binds objects of it as a `PropertySet`.
 
 ```cpp
@@ -328,16 +296,9 @@ grid.setProperties({.objects = selected.size(), .properties = {speed}});
 
 The `widgetbox_editor_shell` example's Inspector is a property grid of the objects selected in its Hierarchy (Multi selection), described with `PropertyClass<SceneObject>`: a host `Vec3`, an enum, flags, tags, a nested light and an array of lights, a mesh path that takes assets dragged from the Project panel, and a host "curve" editor; every edit is one entry of the shell's undo stack.
 
-Release notes (source changes for code written against Layer 2d-1):
+### The text editor
 
-- `Role` gained `PropertyGrid`, `PropertyRow` and `PropertyCategory` (appended); exhaustive switches on `Role` must handle them.
-- `UndoStack` gained `Signal<> destroyed`, emitted first in its destructor (handlers may read the stack but not change it), and `historyRevision()`, which counts the moves through the history (each `undo()` and `redo()` that acted, and each `clear()`; pushes, merges, macros and limit drops leave it), so an observer tells an undo or redo from a push.
-- `UndoBinding` fixes: a command removed from its registry while bound gets its bind-time label back (rebinding it no longer stacks the "Undo" prefix), and releasing a binding restores each command's label and enabled state in its own try, so a throwing `changed` handler on Undo no longer leaves Redo with a stale label.
-- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for `PropertyGrid`, `PropertyCategory`, `PropertyRow` and the `Label` tags `property-error` and `property-note` ([theming](docs/guides/theming.md)).
-
-### Layer 2e-1: the text editor
-
-Layer 2e-1 adds a general multi-line text editor, usable on its own for logs, consoles, notes and descriptions, in `widgetbox::core`. The [TextEdit guide](docs/guides/text-edit.md) covers the document model, undo, the keys and gestures, read-only logs, wrapping, search syntax and its limits, the find bar and the statistics.
+WidgetBox has a general multi-line text editor, usable on its own for logs, consoles, notes and descriptions, in `widgetbox::core`. The [TextEdit guide](docs/guides/text-edit.md) covers the document model, undo, the keys and gestures, read-only logs, wrapping, search syntax and its limits, the find bar and the statistics.
 
 - **TextDocument** (`<widgetbox/text_document.hpp>`): the text, stored in a piece table (a balanced tree of pieces over the loaded text and an append-only buffer, with line-start indexes), so edits cost O(log pieces) plus the bytes touched, also in large files. Positions are a line and a byte column in that line's UTF-8; lines end in `'\n'` (CR and CRLF are normalised on the way in, invalid UTF-8 becomes U+FFFD, and `textWithLineEndings()` writes the file's line ending back). Edits are batches of non-overlapping replacements (`applyEdits`), announced by `adjusting` (views map their selections) and then `changed`. It holds the undo history, with typing and deleting runs merged, explicit groups, a group limit and a byte limit; several views may share one document (`std::shared_ptr`) and its history.
 - **TextEdit** (`<widgetbox/text_edit.hpp>`): a virtual `ScrollArea` view of a document that lays out and paints only the rows in view. IME composition, the clipboard, multiple cursors (Alt+click, Primary+D, Shift+Alt+Up/Down) and column selection (Alt+Shift+drag), undo and redo restoring the selections, Tab indenting (Primary+Tab leaves the editor), soft wrapping at the viewport's width with a tailored UAX #14 subset (`setWrapMode(wb::WrapMode::Viewport)`), a configurable tab width, a placeholder, and read-only mode. For logs, `appendText` adds at the end without touching the undo history and follows the tail, and `setLineLimit` drops the oldest lines.
@@ -357,20 +318,11 @@ notes.setSearch("line", {.wholeWord = true});  // highlights the matches; Primar
 
 The `widgetbox_editor_shell` example's Console is a read-only TextEdit that receives its status messages, and its Notes panel (tabbed with Scene) is an editable one with the find bar; the `widgetbox_theme_switcher` example shows a TextEdit with its find bar open in both colour schemes, and the mobile smoke app builds and paints one on the device.
 
-Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. On touch, `TextEdit` and `TextField` select on a long press (a touch hold), with drag handles and the edit bar (Layer 4b, [gestures guide](docs/guides/gestures.md#9-long-press-context-menus-and-text)); a field that cannot take focus, such as a read-only log, does not take the hold. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor came in Layer 2e-2 (below).
+Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. On touch, `TextEdit` and `TextField` select on a long press (a touch hold), with drag handles and the edit bar ([gestures guide](docs/guides/gestures.md#9-long-press-context-menus-and-text)); a field that cannot take focus, such as a read-only log, does not take the hold. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor are below.
 
-Release notes (source changes for code written against Layer 2d-2):
+### TextEdit's extension hooks
 
-- `Role` gained `TextEdit` (appended); exhaustive switches on `Role` must handle it.
-- `ScrollArea` gained the protected virtual `offsetRequested()` (called by `setScrollOffset` before it stores its request, so a subclass drops state the explicit offset replaces; it must run no user code). `Widget` gained the protected `refreshTextInput()`, for a widget whose `acceptsTextInput()` answer changes while it is focused.
-- TextField's word classes (what Primary+Left/Right and double clicks treat as a word) moved to the internal `src/core/text_segment.hpp`, shared with TextEdit and search, with no change in behaviour.
-- TextField: an IME commit is now an undo step of its own (typing right after it no longer merges into it), also when the commit arrives right after an empty composition.
-- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for `TextEdit` (parts `thumb`, `selection`, `placeholder`, `current-line`, `find-match`, `find-current`), `TextFindBar`, `FindToggle` and the `Label` tag `find-error` ([theming](docs/guides/theming.md)).
-- `PlatformBackend` is unchanged: custom and embedded backends need no change.
-
-### Layer 2e-2: TextEdit's extension hooks
-
-Layer 2e-2 adds the public hooks a code editor is built from, on `TextEdit`, in `widgetbox::core`; Layer 2f's `widgetbox::code` (lexers, completion, diagnostics; below) is built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
+`TextEdit` has the public hooks a code editor is built from, in `widgetbox::core`; `widgetbox::code` (lexers, completion, diagnostics; below) is built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
 
 - **Push, not pull.** The host pushes data; the TextEdit stores it, moves it through every document change (before `changed`) and paints it. No host code runs in layout or paint. Everything is themed by class through the virtual types `TextSpan.<class>`, `TextDecoration.<class>` and `GutterMarker.<class>`.
 - **Styled ranges** (`spanClass`, `spanLayer`, `setLineSpans`, `setSpanStyle`): foreground, background and font family (weight) per span, in prioritised layers; `visibleLines()` and `visibleLinesChanged` let a highlighter lex what is shown first.
@@ -391,28 +343,16 @@ edit.addPlugin(std::make_shared<BracketPairer>());  // a wb::TextEditPlugin of t
 
 The `widgetbox_editor_shell` example's Notes panel shows line numbers, a bookmarks gutter (with a host rule `GutterMarker.bookmark`), indentation folding refreshed after edits, and a highlighted, coloured TODO with a tooltip; its inspector's Description is the `"text"` editor. The `widgetbox_theme_switcher` example's TextEdit shows line numbers, gutter markers, a squiggle of each diagnostic class, a highlight, a box and a folded region in both colour schemes.
 
-Known gaps: the line being composed by an IME is painted without spans (kept so by Layer 2f-1: it is drawn plain and underlined, as TextField draws it); inline widgets and hints between characters (inlay hints, code lens), a minimap, per-span font sizes and italics, sticky scroll and split views inside one TextEdit are out of scope.
+Known gaps: the line being composed by an IME is painted without spans (it is drawn plain and underlined, as TextField draws it); inline widgets and hints between characters (inlay hints, code lens), a minimap, per-span font sizes and italics, sticky scroll and split views inside one TextEdit are out of scope.
 
-Release notes (source changes for code written against Layer 2e-1):
+### The code module
 
-- `Painter::glyphRun` gained an overload taking one colour per glyph (`std::span<const Color>`, of `run.dst.size()`; an alpha-0 colour skips its glyph). A call passing `{}` as the colour is now ambiguous: name the type.
-- The property grid's `"text"` editor key is built in: a host that registered its own `"text"` key now replaces the built-in editor, and an empty `create` restores the built-in instead of removing the key.
-- `Widget` gained the protected virtual `contextMenuFor(target, windowPoint)` (the window asks the target and its ancestors which menu a context click or key opens; the default answers `contextMenu()`, so nothing changes unless overridden) and the protected `tooltipSpotsChanged()` (a widget whose `tooltipAt` answers changed without the pointer moving hides the shown tooltip).
-- `Popup` gained `moveNear(windowRect)`: re-places a popup opened with `openNear` without raising it or emitting anything.
-- `TextEdit` now keeps its own context menu (a right click on the text opens it; a menu the host sets with `setContextMenu` still wins). A context menu set on an ancestor no longer opens over a TextEdit's text unless the TextEdit calls `setEditMenu(false)`, which turns its own menu off. Its `styleParts()` gained `gutter`, `line-number`, `line-number-current`, `fold-marker` and `fold`. `TextEdit::rectAt` gained a defaulted second parameter, `rectAt(p, bool trailing = false)`: calls compile unchanged, but code taking `&TextEdit::rectAt` sees a new member-function pointer type. `TextEditStats` gained `spansMapped`, `decorationsMapped`, `decorationsPainted`, `markersMapped` and `foldsMapped` (appended).
-- `EditMerge::Join` is documented to join across `breakUndoMerge` and `beginUndoGroup`; `TextEdit::applyEdits(..., Join)` outside an input event records as `Never`.
-- `<widgetbox/widgetbox.hpp>` includes the new `<widgetbox/text_edit_hooks.hpp>`.
-- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for TextEdit's new parts and for `TextDecoration.error`, `.warning`, `.info`, `.hint`, `.highlight`, `.box` and `GutterMarker.error`, `.warning`, `.info`, `.breakpoint` ([theming](docs/guides/theming.md)).
-- `PlatformBackend` is unchanged: custom and embedded backends need no change.
-
-### Layer 2f-1: the code module
-
-Layer 2f-1 adds `widgetbox::code`, an optional library (`option(WIDGETBOX_CODE ... ON)`, the package component `code`) that turns a `TextEdit` into a code editor, built from Layer 2e-2's public hooks alone; the toolkit is complete without it. The [code module guide](docs/guides/code.md) covers the lexers, the highlighter's algorithm and budgets, the editing plug-ins, the language-service interface (with a host service walked through), `CodeEditor`, snippets, theming and the limits.
+`widgetbox::code` is an optional library (`option(WIDGETBOX_CODE ... ON)`, the package component `code`) that turns a `TextEdit` into a code editor, built from TextEdit's public hooks alone; the toolkit is complete without it. The [code module guide](docs/guides/code.md) covers the lexers, the highlighter's algorithm and budgets, the editing plug-ins, the language-service interface (with a host service walked through), `CodeEditor`, snippets, theming and the limits.
 
 - **Lexers** (`<widgetbox/code/lexer.hpp>`): hand-written, incremental, one line at a time (`lexLine(line, inState) -> outState`), for Lua 5.4, Python 3.12, C and C++26, and C# 12 (`luaLexer()`, `lexerForName("python")`, `lexerForPath("main.cpp")`); a public interface, so a variant such as Luau is the host's. No tree-sitter.
 - **Highlighter**: re-lexes from an edited line until the lexer state matches again, the view first and the rest in idle slices of bounded lines and bytes, so typing in a 100 000-line file lexes a line.
 - **Editing plug-ins**: auto-indent (with electric dedent), bracket and quote pairing, and line commands (Alt+Up/Down move, Primary+Shift+D duplicate, Primary+/ and Primary+Shift+/ comment toggles), each one undo step at every caret.
-- **Language services** (`<widgetbox/code/language_service.hpp>`): the host's own completion, diagnostics, hover, signature help, go-to-definition and formatting sources (engine API symbols, say), asynchronous through `Reply<T>` callbacks that go stale and never stall the UI thread. Layer 2f-2's LSP client plugs into the same interface.
+- **Language services** (`<widgetbox/code/language_service.hpp>`): the host's own completion, diagnostics, hover, signature help, go-to-definition and formatting sources (engine API symbols, say), asynchronous through `Reply<T>` callbacks that go stale and never stall the UI thread. The LSP client plugs into the same interface.
 - **`CodeEditor`**: composes the above on a TextEdit with line numbers, folding by indentation, a completion list with LSP snippets and tab stops, squiggles and gutter markers, hover cards, a signature hint and the keys (Primary+Space, F12, Shift+Alt+F, F8). It embeds the monospace JetBrains Mono (SIL OFL 1.1) and registers it, so code looks right out of the box.
 
 ```cpp
@@ -425,19 +365,11 @@ code.addService(std::make_shared<EngineApiService>(ctx));  // a wb::code::Langua
 
 The `widgetbox_editor_shell` example's Script panel is a Lua editor with a host service for a game's Engine API (completion with snippets, hover, signature help, go-to-definition and an unknown-member warning), driven by its smoke run through real input. The `widgetbox_theme_switcher` example's TextEdit is a C++ sample coloured by the theme files, and the mobile smoke app highlights a line of Lua on the phone (`WB_SMOKE code-ready`). Everything here runs on Android and iOS.
 
-Known gaps: no semantic tokens, server folding ranges, code actions, rename, references, symbols, inlay hints or code lens (the hooks exist); no built-in formatter per language (formatting is a service's); the line being composed by an IME is drawn plain (as TextField draws it) and coloured again at the commit. The LSP client is Layer 2f-2 (below).
+Known gaps: no semantic tokens, server folding ranges, code actions, rename, references, symbols, inlay hints or code lens (the hooks exist); no built-in formatter per language (formatting is a service's); the line being composed by an IME is drawn plain (as TextField draws it) and coloured again at the commit. The LSP client is below.
 
-Release notes (source changes for code written against Layer 2e-2):
+### The LSP client
 
-- `TextChange` gained `remaining` (appended): the changes still to come in the same `applyEdits`, undo or redo call, so a `changed` handler can batch per call.
-- `TextEdit` gained `spanGeneration()` (changes whenever every span is dropped: `setDocument`, the document's reset), `runAsInputEvent(fn)` (runs host code as an input event), `spanMemoryBytes()` (the span layers' storage), `kMaxSpansPerLine` (65 535 spans a line per layer; the rest are dropped after sorting) and the `pointerMoved` signal (from the pointer handler, the cluster under a hovering mouse or pen each time it changes; nullopt off the clusters). Span layers now keep their spans in one pool per layer (at most 26 bytes a line for one span, 90 for five), so the span `lineSpans` returns is valid only until the layer's spans or the document next change. `TextEditStats` gained `spanCompactions` (appended).
-- `wb::text::FontSystem` gained `hasFamily(family)`.
-- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained rules for the eleven syntax classes (`TextSpan.keyword` ... `TextSpan.decorator`; `$syntax-*` custom tokens in the example files), `TextEdit.code` and `Label.code-hover-code` (`"JetBrains Mono"`), `TextDecoration.snippet`, `Label.active-parameter` and `Label.code-signature-doc` ([theming](docs/guides/theming.md)). A TextEdit tagged `code` now uses JetBrains Mono when `widgetbox::code` registered it, and the default family otherwise.
-- `PlatformBackend` is unchanged: custom and embedded backends need no change.
-
-### Layer 2f-2: the LSP client
-
-Layer 2f-2 adds a Language Server Protocol client to `widgetbox::code`, as a language service: a `CodeEditor` that adds it gets a language server's completion, diagnostics, hover, signature help, go-to-definition and whole-document formatting through the same lists, squiggles and cards as a host service. It works with clangd, Pyright, lua-language-server and the stdio C# servers (csharp-ls, OmniSharp); the user installs them. The [code module guide](docs/guides/code.md), section 13, covers starting a client, the presets, states and failures, restarting, the lifetime rule, the threading model, the limits and how a host writes another transport.
+`widgetbox::code` has a Language Server Protocol client, as a language service: a `CodeEditor` that adds it gets a language server's completion, diagnostics, hover, signature help, go-to-definition and whole-document formatting through the same lists, squiggles and cards as a host service. It works with clangd, Pyright, lua-language-server and the stdio C# servers (csharp-ls, OmniSharp); the user installs them. The [code module guide](docs/guides/code.md), section 13, covers starting a client, the presets, states and failures, restarting, the lifetime rule, the threading model, the limits and how a host writes another transport.
 
 - **`LspClient`** (`<widgetbox/code/lsp_client.hpp>`): `LspClient::start(ctx, *app.processLauncher(), config)` launches the server and returns at once; one I/O thread per server talks JSON-RPC over the server's standard input and output, and every result is posted to the UI thread (at most 64 messages per update). A server that fails to start, crashes, hangs, floods, stops reading or writes malformed data never crashes or stalls the app: the client reports `Failed` with the cause and the server's last stderr line, answers its pending requests empty and clears its diagnostics. `shutdown()` stops it politely; the destructor never waits on the server for more than a bounded time.
 - **Presets** (`<widgetbox/code/lsp_servers.hpp>`): `clangdServer`, `pyrightServer`, `luaLanguageServer`, `csharpLsServer`, `omniSharpServer`, and `serversForLanguage(id, root)` in the order to try them.
@@ -458,17 +390,9 @@ Desktop only: on Android and iOS `WIDGETBOX_CODE_LSP` is forced OFF and `WB_CODE
 
 Known gaps: no named-pipe transport yet; no automatic restarts, multi-root workspaces, `didSave`, file watching, semantic tokens, code actions, rename, references, symbols, inlay hints, progress UI, `completionItem/resolve`, range formatting or pull diagnostics. Two TextEdits with different documents under one uri are not both served (the second waits until the first closes it).
 
-Release notes (source changes for code written against Layer 2f-1):
+### Animation
 
-- New core header `<widgetbox/process.hpp>` (`IoStatus`, `IoResult`, `ProcessSpec`, `ChildProcess`, `ProcessLauncher`), included by `<widgetbox/widgetbox.hpp>`. `wb::sdl3::ProcessLauncher` and `App::processLauncher()` are new. `ChildProcess::releaseThreadResources()` (a no-op by default): a host that uses `wb::sdl3` children on a thread of its own calls it before the thread ends, and wrappers forward it.
-- The SDL backend's first child-process launch sets `SIGPIPE` to ignored for the whole process when it was still the default (a host handler is kept). The host must not ignore `SIGCHLD` or reap children it did not start. Only the direct child is killed, so a server started through a wrapper script must `exec` it.
-- `wb::App` now runs `SDL_Init` under a lock shared with child processes, and closes the pipes of every child still alive right before `SDL_Quit` (a child may outlive the App). A host that calls `SDL_Quit` itself must destroy its children first.
-- New option `WIDGETBOX_CODE_LSP` (ON; forced OFF on Android and iOS) and the public definition `WB_CODE_HAS_LSP`. With it, `widgetbox::code` links `Threads::Threads` publicly and the installed package calls `find_dependency(Threads)` for the `code` component. `<widgetbox/code.hpp>` now also includes `json.hpp` and `uri.hpp`, and with the client `lsp_client.hpp` and `lsp_servers.hpp`.
-- `CodeEditor`: when a superseded reply's `onStale` callback edits the document, the next request is rebuilt at the document's current revision (completion and signature help) or the round ends (hover, definition, formatting), so no service receives a request older than the document.
-
-### Layer 3a: animation
-
-Layer 3a adds motion for game UI and polished tools, with no relayout: a moving value repaints and nothing else. The [animation guide](docs/guides/animation.md) covers it all; the theme-file grammar is in the [theming guide](docs/guides/theming.md), section 6.
+WidgetBox has motion for game UI and polished tools, with no relayout: a moving value repaints and nothing else. The [animation guide](docs/guides/animation.md) covers it all; the theme-file grammar is in the [theming guide](docs/guides/theming.md), section 6.
 
 - **Transforms and opacity** on every widget (`setRenderTransform`, `setOpacity`; `<widgetbox/transform.hpp>`), applied at paint time around the layout. Drawing stays crisp: primitives and text are generated at the transformed scale (up to 16x), slides stay pixel-aligned and rotated edges are anti-aliased. Input follows the drawing: a click lands on a rotated or scaled button where it is drawn.
 - **Animations** (`<widgetbox/animation.hpp>`, `<widgetbox/easing.hpp>`): keyframe tracks as plain data, an `Animator` driven by `Context::update(dt)` (time scale, redraw on demand, zero allocation per frame), handles, and a builder: `wb::animate(panel).slideFrom(wb::Edge::Left).fade(0, 1);`. The newest animation of a property wins. Style colours, radius and host properties (`setAnimatableProperty`) animate too; `Tween` and widget ticks serve custom widgets.
@@ -487,20 +411,9 @@ Panel.menu { on-appear: pop-in }
 
 The `widgetbox_hud_demo` example is a game HUD: a health bar and a score counter driven by buttons, an icon spun by the builder, a menu that staggers in and a pause panel that fades out, from `examples/hud_demo/hud.wbtheme` (edit it while the demo runs). Its smoke test (`example_hud_demo_smoke`) presses Damage and checks the bar. Desktop only, like the other examples except the hello world.
 
-Known limits: above a transform scale of 16 the drawing stretches by `s / 16`; rotated text from `wb::text`'s `FontSystem` is resampled (it has no SDF glyphs yet); a clip under rotation clips to its bounding box, and a translucent parent's overlapping children show through each other (3c's layers add exact clipping and group opacity); an open popup follows a moving anchor only at the next layout. Toast, Dialog, Popup and Menu closes do not play exits yet.
+Known limits: above a transform scale of 16 the drawing stretches by `s / 16`; rotated text from `wb::text`'s `FontSystem` is resampled (it has no SDF glyphs yet); a clip under rotation clips to its bounding box, and a translucent parent's overlapping children show through each other (layers add exact clipping and group opacity); an open popup follows a moving anchor only at the next layout. Toast, Dialog, Popup and Menu closes do not play exits yet.
 
-Release notes (source changes for code written against Layer 2f-2):
-
-- **`Widget::remove()` now takes `Transition`, defaulting to `Transition::Animated`**, and `setVisible(bool)` means `setVisible(bool, Transition::Animated)`: on a widget whose style has an `on-disappear` animation, both play it before the widget goes. Nothing changes until a theme or style sets that trigger. The toolkit's own removals and hides pass `Transition::Immediate`; code that removes or hides widgets and needs them gone at once under such a theme does the same. New: `Widget::exiting()`, and `setVisible(true, Transition::Immediate)` shows without the appear animation.
-- **Positions are in the widget's own frame.** Every `PointerEvent`, `ScrollEvent` and `DragEvent` a widget receives, `tooltipAt`'s point and `contextMenuFor`'s point are in the frame of its `bounds()`, which is the window's whenever nothing in its chain is transformed (so existing code sees no change). `visibleBounds()` is in that frame too; window-space checks use the new `visibleAt(windowPoint)`. A widget that passes a handler position or own rect to a window API (`Popup::openAt`, `openNear`, `showContextMenuAt`) maps it with `mapToWindow`/`mapRectToWindow` (both identity without transforms).
-- **The `Effect::Shadow` `uv` contract** (`draw.hpp`, `backend.hpp`): each Shadow vertex's `uv` is its offset from the shadow rect's centre in the shadow's own frame, and backends evaluate the blurred rounded rect at `uv` against a rect of `shadowRect`'s size centred at 0, so shadows rotate with their widget. The SDL3 renderer's `ui.frag` (and its SPIR-V, MSL and DXIL) implement it; a custom backend that drew shadows from vertex positions must follow it.
-- `Painter` gained `pushTransform`/`popTransform`, `pushOpacity`/`popOpacity`, `transform()`, `opacity()`, `baseScale()`, `degenerate()` and `rasterStep`; `scale()` is now the raster scale under a transform (the base scale otherwise, as before). A Painter is move-only.
-- `Style` gained `transitionEase` (default `Ease::Smoothstep`, the previous curve) and `triggers`; `StylePatch` gained `transitionEase`, `onAppear`, `onDisappear`, `onEnter` and `onLeave`; `Theme` gained `setAnimation`, `animation(name)` and `animationNames()`.
-- `Context` gained `animator()`; `timeUntilNextTimer()` also reports delayed animation starts and sleeping ticks. `Widget` gained the transform, opacity and mapping functions, `setAnimatableProperty`, `clearAnimatedStyle`, and the protected `startTicking`, `tick`, `sleepTicking` and `wakeTicking`.
-- New public headers `transform.hpp`, `easing.hpp`, `animation.hpp` and `hud.hpp`, all included by `<widgetbox/widgetbox.hpp>`. No enumerator is named `None` (X11 defines it): `Ease::Linear`, `AnimFill::Hold`, `Transition::Immediate`.
-- The built-in themes, and the theme switcher's `widgets.wbtheme`, gained the `ValueBar` rules (track, `fill`, `lag`, `gain`). The built-in themes define no animations or triggers.
-
-### Layer 3c: layers and effects
+### Layers and effects
 
 Any widget subtree can render into an offscreen layer and be composited back with an effect, set from code or a theme file and animated like any style value. The [effects guide](docs/guides/effects.md) covers it all.
 
@@ -521,18 +434,11 @@ Button:hover { glow: $primary 10; shine: alpha(white, 60%) 30 24 0.8 }
 
 The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_effects_gallery_smoke`, headless, and `example_effects_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a pixel of a glow's halo on the device.
 
-Release notes (source changes for code written against Layer 3b):
+### Full skinning
 
-- New public header `effects.hpp` (in the umbrella), and `texture_id.hpp`, which now holds `TextureId`. `Style` gained `effects`; `StylePatch` gained `spread`, `colorEffect`, `deform`, `backdrop`, `shader`, `isolate`, `clearEffects` and the per-slot `clearSpread`, `clearColorEffect`, `clearDeform`, `clearBackdrop` and `clearShader`. `Widget` gained `setEffects`, `effects`, `serial` and `isTicking`. `AnimProperty` gained `EffectAmount` (13) to `EffectColor` (20).
-- **Draw data:** `Effect` gained `Layer` and `Backdrop`, `DrawCmd` gained `layer` and `ref`, and `DrawList` gained `layers`. A custom `RendererBackend` that does not composite layers must skip the two new kinds; drawing the rest in order is the plain content. Lists without effects are unchanged.
-- `RendererBackend` gained a defaulted virtual `prepareFrame(frames)`, called by `Context::prepareFrame` before the host's command buffer is open. `Painter` gained `beginLayer`, `endLayer` and `backdrop`; inside a layer, `Painter::opacity()` is relative to the layer.
-- `Context` gained `registerShaderName` and `shaderByName`; `ThemeParseOptions` gained `resolveShader` (`ThemeFile` fills it). `wb::sdl3`: `RenderTarget::sceneTexture`, `CustomShaderDesc`, `registerShader`, `registerShaderAs`, `releaseShader`, `stats()` and `injectLayerExtentLimit`. `wb::vulkan`: `PrepareInfo` and `SceneImage` (a 4-argument `prepare`), `registerShader`, `registerShaderAs`, `releaseShader`, and the effect counters in `Stats`. Both renderers now need a device that renders to and samples `R16G16B16A16` float.
+Every part of every widget can be drawn from an image, including the parts drawn as shapes: a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring. The [skinning guide](docs/guides/skinning.md) covers it all, with the full catalogue of parts.
 
-### Layer 3d: full skinning
-
-Every part of every widget can be drawn from an image, including the parts drawn as shapes until now: a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring. The [skinning guide](docs/guides/skinning.md) covers it all, with the full catalogue of parts.
-
-- **Skins, marks and ring skins** (`<widgetbox/skin.hpp>`): a part's box takes a nine-slice `skin`, its glyph a `mark`, its focus ring a `focus-ring-skin`; `skin-tint`, `mark-tint`, `skin-fit: reveal` (a fill uncovers its image) and `image-rendering: pixelated` (nearest sampling) cascade on their own. The scroll views gained a `track` part.
+- **Skins, marks and ring skins** (`<widgetbox/skin.hpp>`): a part's box takes a nine-slice `skin`, its glyph a `mark`, its focus ring a `focus-ring-skin`; `skin-tint`, `mark-tint`, `skin-fit: reveal` (a fill uncovers its image) and `image-rendering: pixelated` (nearest sampling) cascade on their own. The scroll views have a `track` part.
 - **Per state, cross-faded**: a skin per state rule, cross-faded over the state's transition (the old image, then the new one over it).
 - **In code**: `Widget::setSkin(part, states, PartSkin)` wins over the theme, per part and per state; `clearSkins()`.
 - **Animated**: sprite sheets (`frames(image, count, fps, columns, gap, loop | once)`) on the unscaled frame clock, redrawn only when a frame changes; `skin-tint` and `skin-frame` animate like other style values.
@@ -557,16 +463,7 @@ play.setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 
 
 The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.
 
-Release notes (source changes for code written against Layer 3c):
-
-- New public header `skin.hpp` (in the umbrella): `TextureName`, `TextureRef`, `TextureResolver`, `SkinFrames`, `SkinFit`, `PartSkin`, and `NineSlice`, which moved there from `theme.hpp` (which includes it) and gained `name`, `density` and `frames` after its four fields, so aggregate code compiles unchanged. `TextureFilter` is in `texture_id.hpp`.
-- `Style` gained `mark`, `focusRingSkin`, `skinTint`, `markTint`, `imageFilter`, `skinFit` and the cross-fade state `skinFrom`, `markFrom`, `skinMix` and `markMix`; `StylePatch` gained `mark`, `focusRingSkin`, `clearMark`, `clearFocusRingSkin`, `skinTint`, `markTint`, `imageFilter` and `skinFit`. `Widget` gained `setSkin`, `clearSkins`, `slotStyle`, `resolvePartIn` and `codeSkinVersion`. `AnimProperty` gained `SkinTint` (21) and `SkinFrame` (22), the builder `skinTint` and `skinFrame`.
-- **New parts:** `track` is appended to `ScrollArea`, `TextEdit`, `ItemView` and `GridView`'s parts (no existing index moves); the built-in rules leave it transparent.
-- **Draw data:** `DrawCmd` gained `filter` (a renderer must sample `Nearest` commands with a nearest sampler; `planDraws` never merges across it). `Painter` gained `NineSliceDraw` and `nineSlice(dst, NineSliceDraw)` (with a density and the inset rule), and `image` a trailing filter. A cell edge inside the texture is now inset by half a texel when its cell is scaled.
-- `Context` gained the texture names (`setTextureResolver`, `textureName`, `resolveTextureName`, `refreshTextureNames`, `refreshTextureName`, `lookupTexture`, `textureNameText`, `textureNameUnresolved`), `largestWindowScale` and `windowScalesChanged`; `Window` gained `paintCount`. `ThemeParseOptions` gained `resolveTextureName` and `imageScale`, `ThemeParseResult` `scaleDependent` and `ResolvedImage` `density`. A ThemeFile now rasterises SVG images at the largest window scale (it was 1 pixel per layout unit) and reloads when that scale changes; SVGs that a host `ThemeFileOptions::imageLoader` decodes are not rasterised at the window's scale (they come back at density 1).
-- **Layer caches:** `detail::TextureGenerations` and `detail::layerTextureKeys` replace the single texture generation; `LayerCacheState::generation` became `textures`, and `planEffects` takes the layers' texture keys. Both renderers gained `Stats::samplersCreated`; the Vulkan renderer allocates a second (nearest) descriptor set per texture and external binding.
-
-### Layer 3e: game navigation and input
+### Game navigation and input
 
 WidgetBox is now usable with a gamepad, a D-pad and a touch screen as well as a keyboard and mouse. The [game input guide](docs/guides/game-input.md) covers it all.
 
@@ -582,7 +479,7 @@ WidgetBox is now usable with a gamepad, a D-pad and a touch screen as well as a 
 
 The `widgetbox_game_menu` example (`examples/game_menu`) is a game menu with a screen stack, tabs, prompts and a touch layer, run with a keyboard, a pad or a touch screen.
 
-### Layer 3f: HUD and world UI
+### HUD and world UI
 
 WidgetBox can now place UI on 3D points and in the 3D world. The [HUD and world UI guide](docs/guides/hud.md) covers it all; the library knows nothing of your camera or scene, you give it a projection callback and, for world screens, a texture and a ray hit.
 
@@ -600,16 +497,9 @@ numbers.spawnNumber(enemy.pos, 42);                                  // floats u
 
 The World tab of the `widgetbox_hud_demo` example shows it all: six targets under an orbiting camera with named anchors and two edge indicators, Space for damage numbers, a minimap, a compass and a terminal `WorldScreen` clicked through uv. `example_hud_demo_smoke` also checks the world (`hud-world-ready`).
 
-Release notes (source changes for code written against Layer 3e):
+### An example game UI
 
-- `Window::contentHash()` is new: a 64-bit hash of the last painted draw data (0 before the first paint), cached per paint.
-- `Context::redirectInput(Window*)`, `inputRedirect()` and the `inputRedirectChanged` signal are new: while a redirect is set, keyboard, text-input events and gamepad events go to that window instead of the one the platform addressed (pointer events are unchanged, and the platform's own text input still follows each window's focus). The redirect is a routing overlay: a release whose press was routed before a redirect change goes to the newly addressed window, and a gamepad's held directions stay with the window their events were addressed to. Nothing changes until something sets it (a focused `WorldScreen`).
-- `Canvas::setSafeArea(bool)` is new (default off); `Vec3` joined `<widgetbox/geometry.hpp>`; `Painter::imagePolygon` is new.
-- New built-in theme rules for `WorldAnchorLayer::arrow`, `TransientLayer`, `Minimap` (whose Circle shape paints its background and border round itself), and `Compass`, mirrored in `examples/theme_switcher/themes/widgets.wbtheme`. A theme that restyles those types by name sees them; others see no change.
-
-### Layer 3g: an example game UI
-
-Layer 3g puts Layers 3a to 3f together in `widgetbox_game_ui` (`examples/game_ui`), and adds the two pieces a game needed that the library lacked. The [game UI guide](docs/guides/game-ui.md) explains the choices.
+`widgetbox_game_ui` puts animation, effects, skinning, game input and the HUD together (`examples/game_ui`), and adds the two pieces a game needed that the library lacked. The [game UI guide](docs/guides/game-ui.md) explains the choices.
 
 - **The example**: a main menu, a lobby table, settings with scale presets, a loading screen, an in-game HUD over a 3D scene (name plates, edge indicator, minimap, compass, damage numbers, bars, chat, prompts and touch controls), an inventory with drag and drop, and a pause menu whose card floats over the blurred scene. A terminal in the world is a `WorldScreen` rendered to a texture and clicked through a camera ray. The look is one theme file, `examples/game_ui/assets/game_ui.wbtheme` (skins, animations, triggers and effects). On the desktop it reloads when saved: the file that reloads is the one the app loaded, the working directory's `game_ui.wbtheme` if there is one, else the copy beside the executable, which the source tree's file refreshes only when the target relinks (the guide's section 7).
 - **Run it**: `build/examples/widgetbox_game_ui` (SDL_GPU), `--vulkan` (the same game on `wb::vulkan`, in a build that has `widgetbox::vulkan`; otherwise it logs `game-ui no-vulkan` and exits with 77), `--tour` (a scripted walkthrough that logs `game-tour <step>`), `--exit` (stop when the tour ends), `--headless`. Its core links `widgetbox::core` alone; only `host/` touches SDL, SDL_GPU or Vulkan. It runs on Android (SDL_GPU and Vulkan) and iOS (SDL_GPU; Vulkan on iOS is compile-only), and CI plays the tour on the Android emulator and the iOS simulator.
@@ -620,7 +510,7 @@ Layer 3g puts Layers 3a to 3f together in `widgetbox_game_ui` (`examples/game_ui
 wb_add_app(my_game SOURCES main.cpp ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/assets)
 ```
 
-### Layer 4a: gestures
+### Gestures
 
 Recognisers for tap, long press, double tap, pan, swipe, pinch and rotate attach to any widget and compete under fixed rules: the innermost wins, a control keeps its click, a scroll view beats an outer pan along its axis, and a pinch never scrolls. The [gestures guide](docs/guides/gestures.md) has the rules, the platform defaults (`GestureSettings`, from `PlatformBackend::gestureDefaults()`), a haptics hook and how to test with an injected clock.
 
@@ -640,15 +530,15 @@ map.addGesture<wb::PinchRecognizer>().pinched.connect([&map, last](const wb::Pin
 - Positions in recogniser signals are in the frame `handleEvent` receives (window-relative layout units for an untransformed widget).
 - Touch double taps are counted per finger, and the game UI example has a look-and-zoom camera built on a pan and a pinch.
 
-### Layer 3 at a glance
+### Game UI and rendering at a glance
 
-- [Animation](docs/guides/animation.md) (3a): render transforms, tweens, animations as data and triggers in theme files.
-- [The Vulkan renderer](docs/guides/vulkan.md) (3b): a renderer for engines that own a Vulkan device.
-- [Effects](docs/guides/effects.md) (3c): glow, blur, shine, dissolve and the layer cache.
-- [Skinning](docs/guides/skinning.md) (3d): nine-slices, flipbooks and a skin for every part.
-- [Game input and navigation](docs/guides/game-input.md) (3e): gamepads, input families, focus maps, screens, prompts, presets and touch controls.
-- [HUD and world UI](docs/guides/hud.md) (3f): anchors, damage numbers, the minimap, the compass and world screens.
-- [Building a game UI](docs/guides/game-ui.md) (3g): all of it in one example, plus the crosshair and shipped assets.
+- [Animation](docs/guides/animation.md): render transforms, tweens, animations as data and triggers in theme files.
+- [The Vulkan renderer](docs/guides/vulkan.md): a renderer for engines that own a Vulkan device.
+- [Effects](docs/guides/effects.md): glow, blur, shine, dissolve and the layer cache.
+- [Skinning](docs/guides/skinning.md): nine-slices, flipbooks and a skin for every part.
+- [Game input and navigation](docs/guides/game-input.md): gamepads, input families, focus maps, screens, prompts, presets and touch controls.
+- [HUD and world UI](docs/guides/hud.md): anchors, damage numbers, the minimap, the compass and world screens.
+- [Building a game UI](docs/guides/game-ui.md): all of it in one example, plus the crosshair and shipped assets.
 
 ## Theming
 
@@ -711,18 +601,18 @@ cmake --build build-ios --config Debug --target widgetbox_hello_world -- -sdk ip
 
 See [WidgetBox on phones](docs/guides/mobile.md) for the Gradle and Xcode projects, the app lifecycle (save state on `Lifecycle::DidEnterBackground`), GPU device loss, safe areas, Back, the on-screen keyboard, docking on phones and the device smoke tests.
 
-## Layer 4b: long press and touch selection
+## Long press and touch selection
 
 A touch long press opens the context menu of the widget under the finger, or hands the finger to a widget that overrides `Widget::acceptsTouchHold`/`touchHeld`. On `TextField`, `TextEdit` and `CodeEditor` it selects the word under the finger, with drag handles (teardrop on Android and desktop, lollipop on iOS, from `GestureSettings::selectionHandles`) and an edit bar of Cut, Copy, Paste, Select All and More.
 `SelectionHandle` and `EditBar` are themeable types; `PlatformBackend::hasClipboardText()` lets the bar check Paste without reading the clipboard.
-See [Gestures, section 9](docs/guides/gestures.md#9-long-press-context-menus-and-text) and [WidgetBox on phones, section 14](docs/guides/mobile.md#14-touch-selection-layer-4b).
+See [Gestures, section 9](docs/guides/gestures.md#9-long-press-context-menus-and-text) and [WidgetBox on phones, section 14](docs/guides/mobile.md#14-touch-selection).
 
-## Layer 4c: keyboard, safe areas and system settings
+## Keyboard, safe areas and system settings
 
 On Android and iOS the on-screen keyboard no longer covers the field being typed in: `Window::keyboardRect()` is reported by the new `widgetbox::native` module, and the Context scrolls the nearest `ScrollArea`, then lifts the content (`Window::keyboardLift()`), to keep the caret above it. `Widget::setSafeAreaBleed` lets one widget's background reach under the notch and the bars (`Widget::backgroundRect()`) while its content stays inside. The Context follows the system text size (`TextScaleSettings`, on by default on phones), reduced motion (`Context::reducedMotion()`: non-essential animations, state transitions and overscroll stand down; `Animator::StartOptions::essential` opts out) and the dark or light appearance (`App::followSystemAppearance`, `Context::setTheme(theme, seconds)` for the blend).
-See [WidgetBox on phones, sections 5, 7, 16 and 17](docs/guides/mobile.md#16-system-settings-layer-4c) and [Theming, section 4](docs/guides/theming.md#4-focus-ring-fonts-and-transitions).
+See [WidgetBox on phones, sections 5, 7, 16 and 17](docs/guides/mobile.md#16-system-settings) and [Theming, section 4](docs/guides/theming.md#4-focus-ring-fonts-and-transitions).
 
-## Layer 4d: haptics, idle, memory and phone files
+## Haptics, idle, memory and phone files
 
 - Real haptics on Android, iOS and macOS (`native::Platform::haptics()`, installed by `wb::App` wherever the native module is built; it does nothing on other platforms), with a tick for each caret stop a touch selection handle moves over.
 - A still window draws no frames (`needsRedraw()` false, no timer); a test holds every built-in widget to it, and the exceptions are documented.
@@ -730,19 +620,19 @@ See [WidgetBox on phones, sections 5, 7, 16 and 17](docs/guides/mobile.md#16-sys
 - Android activity re-creation (an overlay, a display-size change) keeps the app, its `Context` and its widgets running.
 - System file pickers on Android (Open, OpenMultiple, Save, with `content://` paths) and iOS (also SelectFolder), plus `sdl3::writeFile` and the app's own storage in `FileSystem::places()`.
 
-See [WidgetBox on phones, sections 3, 18 and 19](docs/guides/mobile.md#18-haptics-idle-pacing-and-memory-layer-4d).
+See [WidgetBox on phones, sections 3, 18 and 19](docs/guides/mobile.md#18-haptics-idle-pacing-and-memory).
 
-## Layer 4e: screen readers
+## Screen readers
 
 Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), UI Automation screen readers such as Narrator and NVDA (Windows) and Orca (Linux, AT-SPI), which `wb::App` wires through the native module at no cost while no screen reader is on; custom widgets override `describeAccessibility`, and `WIDGETBOX_APP_A11Y_CHECK=1` lists nameless controls. See [Accessibility](docs/guides/accessibility.md).
 
-## Layer 4g: packaging
+## Packaging
 
 `wb_add_app` takes `ICON` (one PNG or SVG, turned into the Android adaptive icon, the iOS app icon set and the desktop window icon and Windows resource), `BUILD_NUMBER`, `ORIENTATIONS`, `PERMISSIONS`, `ANDROID_SOFT_INPUT`, the Android signing key and the iOS team and profile. A desktop configure of a source build generates each app's Android Gradle project and the targets `<app>_apk_debug`, `<app>_apk` and `<app>_aab`; the Xcode generator adds `<app>_xcarchive` and `<app>_ipa`. A nightly workflow builds the store packages (signed with a throwaway key, for inspection only). See [Packaging an app](docs/guides/packaging.md).
 
-## Layer 4h: examples and guides, and Layer 4 closed
+## Examples and guides
 
-The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). With that, Layer 4 (mobile polish and accessibility, 4a to 4h) is complete. The guides: [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
+The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). The guides: [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
 
 ## SDL3 backend
 
@@ -754,15 +644,15 @@ The hello world and the game UI have icons and are packaged by the nightly store
 
 **Alpha and colour:** vertex colours and RGBA8 texture data are straight (non-premultiplied) alpha and sRGB-encoded, as in CSS. The backend premultiplies RGBA8 on upload and blends with `ONE, ONE_MINUS_SRC_ALPHA`, which is source-over in sRGB-encoded space. R8 textures are coverage or SDF distance. A borrowed target with an `_SRGB` format is supported, but it blends in linear space: opaque colours match, translucent ones do not (50 % white over black reads 188, not 128).
 
-**Clipboard:** `PlatformBackend::hasClipboardText()` (new in 4b; default `!clipboardText().empty()`) answers whether there is text to paste without copying it; the SDL3 platform uses `SDL_HasClipboardText`.
+**Clipboard:** `PlatformBackend::hasClipboardText()` (default `!clipboardText().empty()`) answers whether there is text to paste without copying it; the SDL3 platform uses `SDL_HasClipboardText`.
 
 **Threading:** the UI is single-threaded. Only `Context::post` may be called from other threads. It queues the job and calls the wake hook, which pushes one coalesced SDL event, so a blocked loop wakes within milliseconds. From a worker thread, stop the app with `app.context().post([&] { app.quit(); })`.
 
-**Shaders:** the shader sources and their compiled bytecode live in `src/shaders/` (moved from `src/sdl3/shaders/` in Layer 3b), shared by the SDL3 and Vulkan renderers; the bytecode is committed in `src/shaders/compiled/`, so builds never need shader tools. Maintainers regenerate it with `cmake -P tools/compile_shaders.cmake` (add `-DCHECK=ON` to verify the committed files). The tools are pinned: glslang 16.6.0 (tag `vulkan-sdk-1.4.363.0`), SPIRV-Cross (the same tag) and DXC v1.9.2609. It runs on Linux x86_64 and Windows x64.
+**Shaders:** the shader sources and their compiled bytecode live in `src/shaders/`, shared by the SDL3 and Vulkan renderers; the bytecode is committed in `src/shaders/compiled/`, so builds never need shader tools. Maintainers regenerate it with `cmake -P tools/compile_shaders.cmake` (add `-DCHECK=ON` to verify the committed files). The tools are pinned: glslang 16.6.0 (tag `vulkan-sdk-1.4.363.0`), SPIRV-Cross (the same tag) and DXC v1.9.2609. It runs on Linux x86_64 and Windows x64.
 
 ## Vulkan renderer
 
-`widgetbox::vulkan` (`<widgetbox/vulkan.hpp>`, namespace `wb::vulkan`, Layer 3b) is a second renderer for engines that already have a Vulkan device. It draws the same draw data with the same SPIR-V and the same draw planner as the SDL3 renderer, and matches it within 1 per channel. It is built by default (`WIDGETBOX_BACKEND_VULKAN`) and needs only the Vulkan headers: WidgetBox never links or loads the Vulkan loader. The host passes `vkGetInstanceProcAddr`. The headers come from `WIDGETBOX_VULKAN_HEADERS_TARGET`, an existing `Vulkan::Headers`, the VulkanHeaders or Vulkan packages, or the pinned Vulkan-Headers `vulkan-sdk-1.4.363.0` tarball.
+`widgetbox::vulkan` (`<widgetbox/vulkan.hpp>`, namespace `wb::vulkan`) is a second renderer for engines that already have a Vulkan device. It draws the same draw data with the same SPIR-V and the same draw planner as the SDL3 renderer, and matches it within 1 per channel. It is built by default (`WIDGETBOX_BACKEND_VULKAN`) and needs only the Vulkan headers: WidgetBox never links or loads the Vulkan loader. The host passes `vkGetInstanceProcAddr`. The headers come from `WIDGETBOX_VULKAN_HEADERS_TARGET`, an existing `Vulkan::Headers`, the VulkanHeaders or Vulkan packages, or the pinned Vulkan-Headers `vulkan-sdk-1.4.363.0` tarball.
 
 - **Embedded:** WidgetBox records into the engine's command buffers and render passes and never submits. Per frame: `ctx.render()` and `takeFrame()` on the UI thread; `prepare(frame, cmd, slot)` outside any render pass (texture uploads), then `draw(frame, window, cmd, target)` inside the engine's pass (a `VkRenderPass` subpass or dynamic rendering), on the render thread. Frames are immutable snapshots, so the UI and render threads can differ.
 - **Render to image and external images:** `renderToImage` draws a window into an image the engine owns (an in-world screen), and `registerExternal` shows an engine image in a widget.
@@ -829,7 +719,7 @@ find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`), `sdl3` (`widgetbox::sdl3`, which links `text` when it was built), `code` (`widgetbox::code`, the optional code-editing module, which links `text` when it was built, for its embedded font, and `Threads::Threads` when it was built with the LSP client) and `vulkan` (`widgetbox::vulkan`, which needs the consumer's Vulkan headers: the package finds `VulkanHeaders`, else FindVulkan's `Vulkan::Headers`, and fails the component without them; it never needs the loader). The editor kit (Layer 2: menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`; the `widgetbox::editor` target the design once reserved is retired. The optional code-editing module (Layer 2f) is the separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
+- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`), `sdl3` (`widgetbox::sdl3`, which links `text` when it was built), `code` (`widgetbox::code`, the optional code-editing module, which links `text` when it was built, for its embedded font, and `Threads::Threads` when it was built with the LSP client) and `vulkan` (`widgetbox::vulkan`, which needs the consumer's Vulkan headers: the package finds `VulkanHeaders`, else FindVulkan's `Vulkan::Headers`, and fails the component without them; it never needs the loader). The editor kit (menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`. The optional code-editing module is the separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
 - WidgetBox libraries are always static, also with `BUILD_SHARED_LIBS` ON.
 - A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
 - A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.
@@ -844,7 +734,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - Apple Clang 17
 - Android NDK r30 (Clang 21)
 
-CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. Each job and what it proves, how to reproduce one locally, and how to read the status of `main`'s latest run (`cmake -DWAIT=ON -P tools/ci/main_status.cmake`) are in [docs/guides/ci.md](docs/guides/ci.md).
+CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. Each job and what it proves, how to reproduce one locally, and how to read the status of `main`'s latest run (`cmake -DWAIT=ON -P tools/ci/main_status.cmake`) are in the repository's docs/guides/ci.md.
 
 ## Third-party notices
 

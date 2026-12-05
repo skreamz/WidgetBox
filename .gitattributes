@@ -10,3 +10,5 @@ gradlew text eol=lf
 tests/assets/** -text
 # The mobile smoke asset: the smoke checks its byte count (a CRLF checkout adds one).
 tests/mobile/assets/** -text
+# Gate fixtures: byte-compared.
+tests/docs/undoc/** -text

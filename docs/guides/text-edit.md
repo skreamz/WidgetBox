@@ -1,12 +1,12 @@
 # TextEdit and TextDocument
 
-Layer 2e-1 adds a general multi-line text editor, usable on its own for logs, consoles, notes and descriptions:
+WidgetBox has a general multi-line text editor, usable on its own for logs, consoles, notes and descriptions:
 
 - `TextDocument` (`<widgetbox/text_document.hpp>`): the text, its changes and its undo history. It has no widget and no `Context`.
 - `TextEdit` (`<widgetbox/text_edit.hpp>`): a view of a document. It keeps the selections, the layout and the find state, and has a find and replace bar (`TextFindBar`).
 - Search (`<widgetbox/text_search.hpp>`): `SearchPattern`, `findAll` and `findNext`, for literal text and regular expressions, with or without a view.
 
-All of it lives in `widgetbox::core`. The `widgetbox_editor_shell` example's Console (read-only, a log) and Notes (editable, with the find bar) panels are TextEdits. The theme parts (`TextEdit`, `TextFindBar`, `FindToggle`, `Label.find-error`) are in the [theming guide](theming.md), section 2. Layer 2e-2 adds the extension hooks a code editor is built from (sections 8 to 15): styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins; the editor shell's Notes panel shows line numbers, a bookmarks gutter, indentation folding and TODO marks, and its inspector's Description is the property grid's multi-line `"text"` editor ([inspector guide](inspector.md), section 5). Their theme classes are in the theming guide too.
+All of it lives in `widgetbox::core`. The `widgetbox_editor_shell` example's Console (read-only, a log) and Notes (editable, with the find bar) panels are TextEdits. The theme parts (`TextEdit`, `TextFindBar`, `FindToggle`, `Label.find-error`) are in the [theming guide](theming.md), section 2. TextEdit also has the extension hooks a code editor is built from (sections 8 to 15): styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins; the editor shell's Notes panel shows line numbers, a bookmarks gutter, indentation folding and TODO marks, and its inspector's Description is the property grid's multi-line `"text"` editor ([inspector guide](inspector.md), section 5). Their theme classes are in the theming guide too.
 
 ```cpp
 auto& notes = panel.add<wb::TextEdit>("first line\nsecond line");
@@ -50,7 +50,7 @@ So the document always holds valid UTF-8 with `'\n'` line breaks. `setText` reme
 
 Each change is announced twice:
 
-1. `adjusting`: views map their selections (and, in 2e-2, their anchored data) here, so every `changed` handler sees every view consistent.
+1. `adjusting`: views map their selections (and their anchored data) here, so every `changed` handler sees every view consistent.
 2. `changed`: host code (a highlighter, a dirty flag) uses this one.
 
 A `TextChange` holds the replaced range before the change, the inserted range after it, views of the removed and inserted text (valid during the emission only), the document's new `revision()`, and `remaining`: how many changes the same `applyEdits`, `undo` or `redo` call emits after this one (0 on its last). A handler whose work is per line, not per change (a highlighter re-lexing a line that 500 carets edited), collects what the changes touch and does the work once at `remaining == 0`. `setText` emits `reset` instead (no `changed`). An edit, `setText`, `undo`, `redo` or `compact` from inside an `adjusting`, `changed` or `reset` handler throws `std::logic_error`. A handler may throw (the change is still applied and emitted; the first exception is rethrown at the end of the call) or destroy the document (the call stops touching it and returns an empty result).
@@ -397,7 +397,7 @@ Keys while the bar has focus:
 
 ## 8. Extension hooks: the common rules
 
-Layer 2e-2 adds the hooks a code editor builds on: styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins. Their types are in `<widgetbox/text_edit_hooks.hpp>`, which `text_edit.hpp` includes. The `widgetbox::code` module (Layer 2f) is built from these public hooks alone; a contract test (`tests/core/test_text_code_contract.cpp`) proves that before 2f starts (section 15).
+TextEdit has the hooks a code editor builds on: styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins. Their types are in `<widgetbox/text_edit_hooks.hpp>`, which `text_edit.hpp` includes. The `widgetbox::code` module is built from these public hooks alone; a contract test (`tests/core/test_text_code_contract.cpp`) proves that (section 15).
 
 Four rules hold for every hook:
 
@@ -567,7 +567,7 @@ The TextEdit tracks every popup it opened this way until the popup closes or is 
 
 **viewChanged** is emitted from `afterLayout()` after a layout in which positions on screen may have moved: a scroll, an edit, a fold, wrapping, a resize, a font change, and the first layout. It may fire more often than strictly needed; treat it as "check your placements".
 
-**The context menu.** In a window, the TextEdit keeps its own `Menu` in the overlay and installs it with `setContextMenu`. Each time it opens it is refilled: Undo, Redo, a separator, Cut, Copy, Paste, a separator, Select All and Find..., each enabled per state (read-only leaves out Undo, Redo, Cut, Paste and the first separator). Then `contextMenuOpening(menu, caret)` lets the host add items, such as 2f's "Go to Definition". The items run as input, so `selectionChanged` and `edited` follow.
+**The context menu.** In a window, the TextEdit keeps its own `Menu` in the overlay and installs it with `setContextMenu`. Each time it opens it is refilled: Undo, Redo, a separator, Cut, Copy, Paste, a separator, Select All and Find..., each enabled per state (read-only leaves out Undo, Redo, Cut, Paste and the first separator). Then `contextMenuOpening(menu, caret)` lets the host add items, such as the code module's "Go to Definition". The items run as input, so `selectionChanged` and `edited` follow.
 
 - A secondary press on the text outside every non-empty selection first moves the caret there (one caret).
 - The menu opens only for the text itself. A right click in the gutter opens no menu (`gutterPressed` reports it), and one on the find bar goes to the TextEdit's parents.
@@ -629,12 +629,12 @@ Edits made inside an input event (from a hook, or a handler the event runs) are 
 
 ## 15. Building a code module
 
-`widgetbox::code` (Layer 2f) adds lexers, highlighting, completion, diagnostics and the rest from these hooks: the [code module guide](code.md) covers what it delivers and how to use it (its Highlighter, plug-ins, language services and `CodeEditor`). This section is the recipe for building such a module, and the contract it was built against. The contract test (`tests/core/test_text_code_contract.cpp`, with a toy lexer, highlighter and completion plug-in in `tests/core/text_code_toy.hpp` built from public headers only) builds each need below; a counted test types with every hook loaded on a 10 000-line file.
+`widgetbox::code` adds lexers, highlighting, completion, diagnostics and the rest from these hooks: the [code module guide](code.md) covers what it delivers and how to use it (its Highlighter, plug-ins, language services and `CodeEditor`). This section is the recipe for building such a module, and the contract it was built against. The contract test (`tests/core/test_text_code_contract.cpp`, with a toy lexer, highlighter and completion plug-in in `tests/core/text_code_toy.hpp` built from public headers only) builds each need below; a counted test types with every hook loaded on a 10 000-line file.
 
-| 2f need | Hook |
+| Code-module need | Hook |
 |---|---|
 | Highlighters with incremental re-lex from the changed line until the lexer state matches | `TextDocument::changed` (`before`/`after` give the first changed line and the line delta; the host keeps per-line lexer state, shifted by the delta), `spanLayer` + `setLineSpans`, `visibleLines`/`visibleLinesChanged` to lex the shown lines first and the rest in idle slices (a Context timer) |
-| Built-in lexers for Lua, Python, C++, C# and their colours | span classes themed as `TextSpan.<class>` (2f adds the built-in rules for its classes) |
+| Built-in lexers for Lua, Python, C++, C# and their colours | span classes themed as `TextSpan.<class>` (the code module adds the built-in rules for its classes) |
 | Auto-indent and bracket and quote pairing plug-ins | `TextEditPlugin::keyDown` (Enter, Backspace between a pair), `textInput` (an opening character, typing over an auto-inserted closer), `applyEdits`/`insertText` with `EditMerge::Typing` (the pair is one undo step with the typing) |
 | Completion lists | `textInput`/`keyDown` triggers, `openPopupAt(list, wordStart)`, `keyDown` routing Up/Down/PageUp/PageDown/Enter/Tab while open, Escape through the popup's dismissal, `applyEdits` to accept, `viewChanged` and the tracked re-placement, `closePopups` |
 | Diagnostics (error and warning squiggles) | `decorationLayer` + `setDecorations` (Squiggle, classes `error`, `warning`, `info`, `hint`, tooltips), gutter markers (`addGutter`, `setGutterMarker`) |
@@ -657,7 +657,7 @@ Edits made inside an input event (from a hook, or a handler the event runs) are 
 
 Typing with every hook loaded (spans on every line, 2 000 decorations, 1 000 markers, 500 folds, a re-lexing highlighter and a completion plug-in) costs the visible rows plus the re-lexed lines, with or without the completion list open (`tests/core/test_text_hooks_perf.cpp`).
 
-**Out of scope** in 2e-2: inline widgets and hints drawn between characters (inlay hints, code lens), a minimap, per-span font sizes and italics, sticky scroll, a breakpoint UI (markers and `gutterPressed` are its parts), and split views inside one TextEdit (two TextEdits sharing a document do it).
+**Out of scope**: inline widgets and hints drawn between characters (inlay hints, code lens), a minimap, per-span font sizes and italics, sticky scroll, a breakpoint UI (markers and `gutterPressed` are its parts), and split views inside one TextEdit (two TextEdits sharing a document do it).
 
 ## 16. Statistics
 

@@ -1,0 +1,60 @@
+# The API reference (Doxygen): builds on every push to main and every pull request, and gates the
+# result against docs/undocumented.txt through tools/ci/run.cmake (JOB=docs, also runnable locally).
+# The deploy job publishes to GitHub Pages only on main and only when the repository variable
+# WB_PAGES_ENABLED is 'true', so this workflow can land while Pages is off. See docs/guides/ci.md.
+name: docs
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # The exact Doxygen release: the apt version drifts and would change the warning set under
+  # WARN_AS_ERROR. A change here is a deliberate step (docs/guides/ci.md).
+  DOXYGEN_VERSION: 1.18.0
+  DOXYGEN_SHA256: 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Doxygen ${{ env.DOXYGEN_VERSION }}
+        run: |
+          tarball="doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${tarball}" \
+            "https://github.com/doxygen/doxygen/releases/download/Release_${DOXYGEN_VERSION//./_}/${tarball}"
+          echo "${DOXYGEN_SHA256}  ${RUNNER_TEMP}/${tarball}" | sha256sum --check -
+          mkdir "${RUNNER_TEMP}/doxygen"
+          tar -xzf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}/doxygen" --strip-components=1
+          echo "${RUNNER_TEMP}/doxygen/bin" >> "${GITHUB_PATH}"
+      - name: Build, gate and test the docs
+        run: cmake -DJOB=docs -P tools/ci/run.cmake
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: build-ci-docs/docs/html
+
+  deploy:
+    needs: build
+    timeout-minutes: 30
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.WB_PAGES_ENABLED == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

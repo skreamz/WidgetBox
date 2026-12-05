@@ -1,7 +1,8 @@
 #pragma once
-// widgetbox::code: the optional code module for TextEdit (link widgetbox::code). It uses only
-// TextEdit's public hooks; widgetbox.hpp does not include it, and the toolkit is complete without
-// it.
+/// @file
+/// widgetbox::code: the optional code module for TextEdit (link widgetbox::code). It uses only
+/// TextEdit's public hooks; widgetbox.hpp does not include it, and the toolkit is complete without
+/// it.
 
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/code/code_font.hpp"

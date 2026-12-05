@@ -27,6 +27,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 class Context;
 class Window;
 class Painter;
@@ -90,9 +93,9 @@ enum WidgetState : std::uint8_t {
     Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16
 };
 
-// Combining flags yields a std::uint8_t mask (as Selector::states takes), never a narrowing int.
-// An integer operand is truncated to its low 8 bits first (Hovered | 256 == Hovered): combine
-// WidgetState values, not arbitrary integers.
+/// Combining flags yields a std::uint8_t mask (as Selector::states takes), never a narrowing int.
+/// An integer operand is truncated to its low 8 bits first (Hovered | 256 == Hovered): combine
+/// WidgetState values, not arbitrary integers.
 constexpr std::uint8_t operator|(WidgetState a, WidgetState b) {
     return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
 }
@@ -107,27 +110,25 @@ constexpr std::uint8_t operator|(WidgetState a, I b) {
 
 enum class Align { Start, Center, End, Fill };
 
-// Fractions of the parent rect (as in Godot).
+/// Fractions of the parent rect (as in Godot).
 struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
 
-// A per-axis size preference. An unset axis is measured. Built implicitly from a Size, so
-// `layout().preferred = Size{w, h}` sets both axes. Before Layer 1e, LayoutParams::preferred was
-// an std::optional<Size>: code that tested it (`if (lp.preferred)`), dereferenced it or called
-// reset() no longer compiles; test or reset `.w` and `.h` instead.
+/// A per-axis size preference. An unset axis is measured. Built implicitly from a Size, so
+/// `layout().preferred = Size{w, h}` sets both axes.
 struct PreferredSize {
     OptionalFloat w, h;
     PreferredSize() = default;
     PreferredSize(Size s) : w(s.w), h(s.h) {}
 };
 
-// Non-finite or negative sizes, margins and stretch are treated as 0 by the layouts
-// (maxSize: NaN means unbounded).
+/// Non-finite or negative sizes, margins and stretch are treated as 0 by the layouts
+/// (maxSize: NaN means unbounded).
 struct LayoutParams {
     Size minSize{};
     Size maxSize{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
-    // Both axes set: the widget is not measured. One axis set: it is measured with that axis's
-    // available size equal to the preference, then that axis is overridden. A preference, not a
-    // cap: Align::Fill and stretch still size the widget.
+    /// Both axes set: the widget is not measured. One axis set: it is measured with that axis's
+    /// available size equal to the preference, then that axis is overridden. A preference, not a
+    /// cap: Align::Fill and stretch still size the widget.
     PreferredSize preferred;
     float stretch = 0;
     Align crossAlign = Align::Fill;
@@ -137,54 +138,56 @@ struct LayoutParams {
     int gridColumn = 0, gridRow = 0, gridColumnSpan = 1, gridRowSpan = 1;
 };
 
-// Where text input happens, for the platform's input method (the caret rectangle). Layout units:
-// `rect` is in the widget's own frame (the window maps it through render transforms before the
-// platform sees it), `cursorX` is relative to rect.x.
+/// Where text input happens, for the platform's input method (the caret rectangle). Layout units:
+/// `rect` is in the widget's own frame (the window maps it through render transforms before the
+/// platform sees it), `cursorX` is relative to rect.x.
 struct TextInputArea {
     Rect rect;
     float cursorX;
 };
 
-// A per-position tooltip (Widget::tooltipAt): the text, and the rect the tooltip opens below,
-// centred, in the answering widget's own frame (window layout units when it is not transformed).
-// An empty text means "no tooltip here".
+/// A per-position tooltip (Widget::tooltipAt): the text, and the rect the tooltip opens below,
+/// centred, in the answering widget's own frame (window layout units when it is not transformed).
+/// An empty text means "no tooltip here".
 struct TooltipSpot {
     std::string text;
     Rect anchor;
     friend bool operator==(const TooltipSpot&, const TooltipSpot&) = default;
 };
 
-// How a show, hide or removal treats the widget's appear and disappear animations
-// (Style::triggers.appear and .disappear; not the theme's state transitions): Animated plays
-// them (setVisible(true) plays appear; setVisible(false) and remove() play the exit as a ghost
-// first), Immediate skips them. The toolkit's own removals, hides and re-shows of its internal
-// parts are Immediate.
+/// How a show, hide or removal treats the widget's appear and disappear animations
+/// (Style::triggers.appear and .disappear; not the theme's state transitions): Animated plays
+/// them (setVisible(true) plays appear; setVisible(false) and remove() play the exit as a ghost
+/// first), Immediate skips them. The toolkit's own removals, hides and re-shows of its internal
+/// parts are Immediate.
 enum class Transition : std::uint8_t { Animated, Immediate };
 
-// A direction of spatial focus navigation (arrow keys, the D-pad and the stick).
+/// A direction of spatial focus navigation (arrow keys, the D-pad and the stick).
 enum class NavDirection : std::uint8_t { Up, Down, Left, Right };
 
-// What spatial navigation does at a focus group's edge on one axis, when the group's own search
-// finds nothing in that direction (and the group's neighbour for it, if any, does not apply):
-// Escape searches the next group out (the window last), Stop keeps focus where it is (the move is
-// consumed), Wrap goes to the far end of the group in the focused widget's row or column.
+/// What spatial navigation does at a focus group's edge on one axis, when the group's own search
+/// finds nothing in that direction (and the group's neighbour for it, if any, does not apply):
+/// Escape searches the next group out (the window last), Stop keeps focus where it is (the move is
+/// consumed), Wrap goes to the far end of the group in the focused widget's row or column.
 enum class FocusWrap : std::uint8_t { Escape, Stop, Wrap };
 
-// Widget::setFocusGroup. remember: the group records the widget last focused inside it, and
-// entering it (Widget::enterFocus, or navigation into it from outside) returns there.
+/// Widget::setFocusGroup. remember: the group records the widget last focused inside it, and
+/// entering it (Widget::enterFocus, or navigation into it from outside) returns there.
 struct FocusGroup {
     FocusWrap horizontal = FocusWrap::Escape, vertical = FocusWrap::Escape;
     bool remember = true;
 };
 
-// Which sides of a widget's background bleed out to the window's edge. See
-// Widget::backgroundRect().
+/// Which sides of a widget's background bleed out to the window's edge. See
+/// Widget::backgroundRect().
 struct SafeAreaBleed {
     bool left = false, top = false, right = false, bottom = false;
     static constexpr SafeAreaBleed all() { return {true, true, true, true}; }
     friend bool operator==(const SafeAreaBleed&, const SafeAreaBleed&) = default;
 };
 
+/// The base of every widget: a node of a window's tree that owns its children, is laid out,
+/// painted and styled by the theme, and receives input.
 class Widget {
 public:
     Widget() = default;
@@ -192,15 +195,16 @@ public:
     Widget& operator=(const Widget&) = delete;
     virtual ~Widget();
 
+    /// "Not a child" from indexOf; as an insert() index it means "last".
     static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
-    // Creates a child of type T owned by this widget, last among the children.
+    /// Creates a child of type T owned by this widget, last among the children.
     template <class T, class... A>
     T& add(A&&... args) {
         return insert<T>(npos, std::forward<A>(args)...);
     }
-    // Creates a child of type T at position min(index, children().size()). Children order is
-    // paint, hit-test and Tab order.
+    /// Creates a child of type T at position min(index, children().size()). Children order is
+    /// paint, hit-test and Tab order.
     template <class T, class... A>
     T& insert(std::size_t index, A&&... args) {
         assert(!dying_ && "do not add children from a destroyed handler");
@@ -226,59 +230,60 @@ public:
         attach(std::move(child), index);
         return ref;
     }
-    // child's position among children(), or npos when it is not a child of this widget.
+    /// child's position among children(), or npos when it is not a child of this widget.
     std::size_t indexOf(const Widget& child) const;
 
-    // Moves this live subtree under newParent, at position min(index, number of newParent's
-    // other children); the same parent reorders. Immediate, also while dispatching.
-    // - Within one window, focus, hover, pointer captures, popups anchored inside and pending
-    //   afterLayout requests are kept, and an event being bubbled continues along the new
-    //   ancestors. Focus and hover kept inside update focusWithinChanged and hoverWithinChanged
-    //   on the old and new ancestor chains. Under a hidden or disabled new parent (or
-    //   ancestor), the subtree is released as setVisible(false) / setEnabled(false) would:
-    //   focus (blurred fires), hover and captures drop.
-    // - To another window of the same Context, it first closes (Popup::close) every open popup
-    //   of the old window that lies in the subtree or is anchored in it, then runs the old
-    //   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
-    //   A modal in the subtree leaves the old window's modal stack; an open Dialog is rejected
-    //   there (focus returns in the old window, then finished(Rejected) runs; its handlers may
-    //   moveTo or re-open the dialog, which is not a nested move). When the move then no longer
-    //   applies (or becomes a same-window move), each such Dialog that is still closed is hidden
-    //   (setVisible(false); no second finished), one a handler re-opened stays open.
-    //   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
-    //   every widget of the subtree, top-down, in a dispatch scope. An event being bubbled
-    //   (a move from handleEvent) stops: it belongs to the old window.
-    // Returns false, changing nothing, when this widget, newParent or an ancestor of either is
-    // dying or awaiting a deferred removal; and when a handler run by a cross-window move
-    // (closed, blurred) changed the tree so that the move no longer applies (this widget's
-    // parent or window changed, or a refusal below now holds), or left focus, a capture, an
-    // open popup or a modal in the subtree. Throws std::logic_error for a widget with no parent (a window
-    // root, an overlay, a detached top), a newParent that is this widget or inside it, a widget
-    // or newParent that is not in a window of the same Context, and for a moveTo of a widget
-    // that is already being moved (from a handler the move runs).
-    // The old parent's childDetached runs when the parent changes (not for a reorder).
+    /// Moves this live subtree under newParent, at position min(index, number of newParent's
+    /// other children); the same parent reorders. Immediate, also while dispatching.
+    /// - Within one window, focus, hover, pointer captures, popups anchored inside and pending
+    ///   afterLayout requests are kept, and an event being bubbled continues along the new
+    ///   ancestors. Focus and hover kept inside update focusWithinChanged and hoverWithinChanged
+    ///   on the old and new ancestor chains. Under a hidden or disabled new parent (or
+    ///   ancestor), the subtree is released as setVisible(false) / setEnabled(false) would:
+    ///   focus (blurred fires), hover and captures drop.
+    /// - To another window of the same Context, it first closes (Popup::close) every open popup
+    ///   of the old window that lies in the subtree or is anchored in it, then runs the old
+    ///   window's unavailable path (blurred fires, hover and captures drop, the tooltip hides).
+    ///   A modal in the subtree leaves the old window's modal stack; an open Dialog is rejected
+    ///   there (focus returns in the old window, then finished(Rejected) runs; its handlers may
+    ///   moveTo or re-open the dialog, which is not a nested move). When the move then no longer
+    ///   applies (or becomes a same-window move), each such Dialog that is still closed is hidden
+    ///   (setVisible(false); no second finished), one a handler re-opened stays open.
+    ///   Pending afterLayout requests move to the new window. Then windowChanged(old) runs on
+    ///   every widget of the subtree, top-down, in a dispatch scope. An event being bubbled
+    ///   (a move from handleEvent) stops: it belongs to the old window.
+    /// Returns false, changing nothing, when this widget, newParent or an ancestor of either is
+    /// dying or awaiting a deferred removal; and when a handler run by a cross-window move
+    /// (closed, blurred) changed the tree so that the move no longer applies (this widget's
+    /// parent or window changed, or a refusal below now holds), or left focus, a capture, an
+    /// open popup or a modal in the subtree. Throws std::logic_error for a widget with no parent (a window
+    /// root, an overlay, a detached top), a newParent that is this widget or inside it, a widget
+    /// or newParent that is not in a window of the same Context, and for a moveTo of a widget
+    /// that is already being moved (from a handler the move runs).
+    /// The old parent's childDetached runs when the parent changes (not for a reorder).
     bool moveTo(Widget& newParent, std::size_t index = npos);
 
-    // Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
-    // Transition::Animated (the default), on a widget that is effectively visible in a window and
-    // whose style has a disappear trigger: it is hidden at once as setVisible(false) hides it,
-    // plays the exit as a ghost (exiting()), and counts as awaiting removal (removalPendingFor is
-    // true, moveTo refuses); the removal follows when the exit ends, at most
-    // Animator::kMaxExitSeconds of animation time later. Calling remove() again, remove(Immediate),
-    // setVisible(true), removing an ancestor, or destroying its window or the Context removes it
-    // at once (showing a widget whose removal waits for its exit does not keep it). An exit with
-    // nothing to animate is a plain removal. Focus, hover and captures leave (blurred fires)
-    // before the exit's first values are applied; if a host setter throws there, the widget is
-    // removed as if the exit had finished and the error comes out of the next Context::update().
-    // Transition::Immediate never plays the exit.
+    /// Deferred while the context is dispatching, immediate otherwise. No-op for a window root.
+    /// Transition::Animated (the default), on a widget that is effectively visible in a window and
+    /// whose style has a disappear trigger: it is hidden at once as setVisible(false) hides it,
+    /// plays the exit as a ghost (exiting()), and counts as awaiting removal (removalPendingFor is
+    /// true, moveTo refuses); the removal follows when the exit ends, at most
+    /// Animator::kMaxExitSeconds of animation time later. Calling remove() again, remove(Immediate),
+    /// setVisible(true), removing an ancestor, or destroying its window or the Context removes it
+    /// at once (showing a widget whose removal waits for its exit does not keep it). An exit with
+    /// nothing to animate is a plain removal. Focus, hover and captures leave (blurred fires)
+    /// before the exit's first values are applied; if a host setter throws there, the widget is
+    /// removed as if the exit had finished and the error comes out of the next Context::update().
+    /// Transition::Immediate never plays the exit.
     void remove(Transition mode = Transition::Animated);
 
-    // Gesture recognisers (gesture.hpp), in attach order: the order they are offered a pointer
-    // within this widget. addGesture<R>(args...) creates an R owned by this widget; the
-    // unique_ptr overload takes one (std::invalid_argument for null). removeGesture ignores a
-    // recogniser that is not this widget's; it stops it silently at once and destroys it when the
-    // outermost dispatch ends (at once outside one). A widget without recognisers stores one null
-    // pointer for them.
+    /// Gesture recognisers (gesture.hpp), in attach order: the order they are offered a pointer
+    /// within this widget. addGesture<R>(args...) creates an R owned by this widget; the
+    /// unique_ptr overload takes one (std::invalid_argument for null). removeGesture ignores a
+    /// recogniser that is not this widget's; it stops it silently at once and destroys it when the
+    /// outermost dispatch ends (at once outside one). A widget without recognisers stores one null
+    /// pointer for them.
+    ///@{
     template <class R, class... A>
     R& addGesture(A&&... args) {
         static_assert(std::is_base_of_v<GestureRecognizer, R>, "R must derive from wb::GestureRecognizer");
@@ -289,673 +294,730 @@ public:
     }
     GestureRecognizer& addGesture(std::unique_ptr<GestureRecognizer> r);
     void removeGesture(GestureRecognizer& r);
-    // Empty without any.
+    ///@}
+    /// Empty without any.
     std::span<const std::unique_ptr<GestureRecognizer>> gestures() const;
 
+    /// The widget's place in the tree. parent() is null for a window's root and a detached
+    /// widget; window() and context() are null outside a window.
+    ///@{
     Widget* parent() const { return parent_; }
     std::span<const std::unique_ptr<Widget>> children() const { return children_; }
     Window* window() const { return window_; }
     Context* context() const;
+    ///@}
 
-    // Layout units, window-relative, as laid out. This is the widget's own frame: render
-    // transforms (setRenderTransform) of the widget or its ancestors move where it is drawn, not
-    // its bounds. Widget APIs that speak of window points or window layout units for a widget's
-    // own geometry (a row under a point, a part's rect) mean this frame, which is the window's
-    // when nothing in the chain is transformed; mapToWindow and mapFromWindow convert.
+    /// Layout units, window-relative, as laid out. This is the widget's own frame: render
+    /// transforms (setRenderTransform) of the widget or its ancestors move where it is drawn, not
+    /// its bounds. Widget APIs that speak of window points or window layout units for a widget's
+    /// own geometry (a row under a point, a part's rect) mean this frame, which is the window's
+    /// when nothing in the chain is transformed; mapToWindow and mapFromWindow convert.
     Rect bounds() const { return bounds_; }
-    // The part of bounds() that can show, in the widget's own frame (the frame of bounds() and
-    // of the positions its handleEvent receives): the bounds intersected with the childClipRect()
-    // of every ancestor whose clipsChildren() is true and, in a window, with the window's rect
-    // ({0, 0, layoutSize()}). Clips above a render transform are mapped down as bounding boxes
-    // (exact for translation and scale; under rotation visibleAt is exact). Empty when nothing
-    // shows (clipped away, past the window edge, the widget or an ancestor is hidden, or a
-    // transform of the chain is singular). Without transforms, the frame is the window's.
+    /// The part of bounds() that can show, in the widget's own frame (the frame of bounds() and
+    /// of the positions its handleEvent receives): the bounds intersected with the childClipRect()
+    /// of every ancestor whose clipsChildren() is true and, in a window, with the window's rect
+    /// ({0, 0, layoutSize()}). Clips above a render transform are mapped down as bounding boxes
+    /// (exact for translation and scale; under rotation visibleAt is exact). Empty when nothing
+    /// shows (clipped away, past the window edge, the widget or an ancestor is hidden, or a
+    /// transform of the chain is singular). Without transforms, the frame is the window's.
     Rect visibleBounds() const;
-    // Whether the window point (layout units) lands on the widget where it is drawn: inside the
-    // window, inside every clipping ancestor's childClipRect() and inside bounds(), each tested
-    // in its own frame through the render transforms, with nothing hidden and no singular
-    // transform on the way. Pointer inside tests (hover while captured, a click's release) and
-    // light dismiss use it. Opacity plays no part.
+    /// Whether the window point (layout units) lands on the widget where it is drawn: inside the
+    /// window, inside every clipping ancestor's childClipRect() and inside bounds(), each tested
+    /// in its own frame through the render transforms, with nothing hidden and no singular
+    /// transform on the way. Pointer inside tests (hover while captured, a click's release) and
+    /// light dismiss use it. Opacity plays no part.
     bool visibleAt(Vec2 windowPoint) const;
 
-    // visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
-    // Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
-    // capture state for it and its descendants.
-    // setVisible(v) is setVisible(v, Transition::Animated). Hiding a widget that is effectively
-    // visible in a window and whose style has a disappear trigger plays that animation: visible()
-    // is false at once, the subtree becomes unavailable as above and leaves the layout, and the
-    // widget is painted (never hit, focused or laid out) at its last bounds while exiting(); the
-    // exit restores the values it changed when it ends. setVisible(true) during the exit stops it
-    // (values restored) and plays the appear trigger again; setVisible(false, Immediate) ends it.
-    // An exit with nothing to animate is a plain hide; the subtree is released before the exit's
-    // first values are applied, and a host setter that throws there leaves a plain hide, its
-    // error rethrown by the next Context::update().
-    // A widget that becomes effectively visible plays its appear trigger, and every newly visible
-    // descendant its own (see AnimationTriggers). setVisible(true, Transition::Immediate) shows
-    // without playing them: the virtualized views (ListView, TreeView, TableView, GridView) re-show
-    // recycled rows and cells that way, so scrolling never replays on-appear; a TabView page
-    // switch uses setVisible(true) and plays the page's appear.
+    /// visible() is the widget's own flag; hit-testing also skips widgets under a hidden ancestor.
+    /// Hiding or disabling a widget immediately clears its window's hover, pressed and pointer
+    /// capture state for it and its descendants.
+    /// setVisible(v) is setVisible(v, Transition::Animated). Hiding a widget that is effectively
+    /// visible in a window and whose style has a disappear trigger plays that animation: visible()
+    /// is false at once, the subtree becomes unavailable as above and leaves the layout, and the
+    /// widget is painted (never hit, focused or laid out) at its last bounds while exiting(); the
+    /// exit restores the values it changed when it ends. setVisible(true) during the exit stops it
+    /// (values restored) and plays the appear trigger again; setVisible(false, Immediate) ends it.
+    /// An exit with nothing to animate is a plain hide; the subtree is released before the exit's
+    /// first values are applied, and a host setter that throws there leaves a plain hide, its
+    /// error rethrown by the next Context::update().
+    /// A widget that becomes effectively visible plays its appear trigger, and every newly visible
+    /// descendant its own (see AnimationTriggers). setVisible(true, Transition::Immediate) shows
+    /// without playing them: the virtualized views (ListView, TreeView, TableView, GridView) re-show
+    /// recycled rows and cells that way, so scrolling never replays on-appear; a TabView page
+    /// switch uses setVisible(true) and plays the page's appear.
+    ///@{
     void setVisible(bool v);
     void setVisible(bool v, Transition mode);
     bool visible() const { return visible_; }
-    // Whether an exit animation (remove() or setVisible(false)) is playing.
+    ///@}
+    /// Whether an exit animation (remove() or setVisible(false)) is playing.
     bool exiting() const;
-    // enabled() is effective: false if any ancestor is disabled.
+    /// enabled() is effective: false if any ancestor is disabled.
+    ///@{
     void setEnabled(bool e);
     bool enabled() const;
+    ///@}
 
-    // Hit-testing skips a widget that is not hit-test visible, but still tests its children.
-    // Row, Column, Grid and Canvas start not hit-test visible; other widgets start visible.
-    // A change re-hit-tests the hover after the next layout; the same value is a no-op.
+    /// Hit-testing skips a widget that is not hit-test visible, but still tests its children.
+    /// Row, Column, Grid and Canvas start not hit-test visible; other widgets start visible.
+    /// A change re-hit-tests the hover after the next layout; the same value is a no-op.
+    ///@{
     void setHitTestVisible(bool v);
     bool hitTestVisible() const { return hitTestVisible_; }
+    ///@}
 
-    // A different tag re-resolves the style without animating.
+    /// A different tag re-resolves the style without animating.
+    ///@{
     void setTag(std::string t);
     const std::string& tag() const { return tag_; }
+    ///@}
 
+    /// The type name theme rules match (Selector::type), such as "Button"; "Widget" by default.
     virtual std::string_view typeName() const { return "Widget"; }
+    /// The kind of widget, which gives its default accessible role (defaultAccessRole).
     virtual Role role() const { return Role::Generic; }
+    /// The widget's name for screen readers, unless setAccessibleName overrides it. Some widgets
+    /// set it themselves (a Dialog from its title); setLabel repaints.
+    ///@{
     std::string_view label() const { return label_; }
     void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
+    ///@}
 
-    // Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
-    // without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
-    // text hides the tooltip (and cancels a pending one) when the hovered widget it is for is
-    // this widget or a descendant; it shows again from the next hover change. The same text is
-    // a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
-    // `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
-    // with a one-line forwarding overload.
+    /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
+    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
+    /// text hides the tooltip (and cancels a pending one) when the hovered widget it is for is
+    /// this widget or a descendant; it shows again from the next hover change. The same text is
+    /// a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
+    /// `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
+    /// with a one-line forwarding overload.
+    ///@{
     Widget& setTooltip(std::string text);
     const std::string& tooltip() const { return tooltip_; }
-    // A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
-    // On every mouse or pen hover change, and on every Move over the same hovered widget, the
-    // window asks the hovered widget and then its ancestors, innermost first, with the pointer's
-    // window point: the first answer wins, and an answer with an empty text means "no tooltip
-    // here" (the walk ends). With no answer, the tooltip() chain applies, anchored at the hovered
-    // widget, as above. An answer that differs from the pending or shown one (text or anchor)
-    // hides the tooltip and restarts the Window::kTooltipDelay timer; the same answer changes
-    // nothing (a tooltip hidden by a key-down or press stays hidden). The tooltip opens below the
-    // spot's anchor, centred (Popup::openNear, the hovered widget as anchor). The point is in the
-    // asked widget's own frame and the anchor is read in it too (the window maps it to the drawn
-    // box with mapRectToWindow); both are window units when nothing is transformed. Default:
-    // nullopt.
-    // It runs during pointer routing: it must not change the widget tree and must not throw (a
-    // throw counts as no answer).
+    ///@}
+    /// A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
+    /// On every mouse or pen hover change, and on every Move over the same hovered widget, the
+    /// window asks the hovered widget and then its ancestors, innermost first, with the pointer's
+    /// window point: the first answer wins, and an answer with an empty text means "no tooltip
+    /// here" (the walk ends). With no answer, the tooltip() chain applies, anchored at the hovered
+    /// widget, as above. An answer that differs from the pending or shown one (text or anchor)
+    /// hides the tooltip and restarts the Window::kTooltipDelay timer; the same answer changes
+    /// nothing (a tooltip hidden by a key-down or press stays hidden). The tooltip opens below the
+    /// spot's anchor, centred (Popup::openNear, the hovered widget as anchor). The point is in the
+    /// asked widget's own frame and the anchor is read in it too (the window maps it to the drawn
+    /// box with mapRectToWindow); both are window units when nothing is transformed. Default:
+    /// nullopt.
+    /// It runs during pointer routing: it must not change the widget tree and must not throw (a
+    /// throw counts as no answer).
     virtual std::optional<TooltipSpot> tooltipAt(Vec2 /*point*/) const { return std::nullopt; }
 
-    // The Menu shown for a context click on this widget or a descendant (null: none, and clears).
-    // A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's
-    // nearest ancestor-or-self whose context menu (contextMenuFor: a widget may pass a target or a
-    // point on, or open nothing) is in the same window shows it with its
-    // top-left at the pointer (Menu::showAt, the hit widget as target). A touch held
-    // GestureSettings::longPressSeconds within touchSlop opens it the same way, at the finger
-    // (lifting that finger activates no item; see docs/guides/gestures.md). The Menu key or
-    // Shift+F10, when the focused widget and its ancestors decline it, shows the focused widget's
-    // nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings; with
-    // nothing focused those keys open nothing. A right press while another button of the same
-    // pointer holds its capture (mid-drag) is delivered to the capturer and opens nothing. Every
-    // open Menu chain of the window (a menu bar's menu, another context menu) closes before the
-    // menu opens, unless the target is inside it. A menu in another window, or one the widget
-    // is inside, is skipped. Destroying the menu clears it. Returns Widget&.
+    /// The Menu shown for a context click on this widget or a descendant (null: none, and clears).
+    /// A secondary-button (button 2) mouse or pen Down is routed as usual, then the hit widget's
+    /// nearest ancestor-or-self whose context menu (contextMenuFor: a widget may pass a target or a
+    /// point on, or open nothing) is in the same window shows it with its
+    /// top-left at the pointer (Menu::showAt, the hit widget as target). A touch held
+    /// GestureSettings::longPressSeconds within touchSlop opens it the same way, at the finger
+    /// (lifting that finger activates no item; see docs/guides/gestures.md). The Menu key or
+    /// Shift+F10, when the focused widget and its ancestors decline it, shows the focused widget's
+    /// nearest such menu below it, from the keyboard (Menu::showBelow), before key bindings; with
+    /// nothing focused those keys open nothing. A right press while another button of the same
+    /// pointer holds its capture (mid-drag) is delivered to the capturer and opens nothing. Every
+    /// open Menu chain of the window (a menu bar's menu, another context menu) closes before the
+    /// menu opens, unless the target is inside it. A menu in another window, or one the widget
+    /// is inside, is skipped. Destroying the menu clears it. Returns Widget&.
+    ///@{
     Widget& setContextMenu(Menu* m);
     Menu* contextMenu() const { return contextMenu_; }
+    ///@}
 
-    // Accessibility (accessibility.hpp). What a screen reader is told about this widget comes
-    // from describeAccessibility (below); these app-set overrides are applied after it. An empty
-    // name or description, or a nullopt role, clears that override (the description's own value
-    // returns). Storage for them is allocated on the first non-empty set. Each change calls
-    // notifyAccessibilityChanged; the same value is a no-op. Runs no user code.
+    /// Accessibility (accessibility.hpp). What a screen reader is told about this widget comes
+    /// from describeAccessibility (below); these app-set overrides are applied after it. An empty
+    /// name or description, or a nullopt role, clears that override (the description's own value
+    /// returns). Storage for them is allocated on the first non-empty set. Each change calls
+    /// notifyAccessibilityChanged; the same value is a no-op. Runs no user code.
+    ///@{
     void setAccessibleName(std::string name);
     void setAccessibleDescription(std::string description);
     void setAccessibleRole(std::optional<AccessRole> r);
-    // Hides this widget and its whole subtree from screen readers (decoration, a duplicate of
-    // something already described). Default false.
+    ///@}
+    /// Hides this widget and its whole subtree from screen readers (decoration, a duplicate of
+    /// something already described). Default false.
+    ///@{
     void setAccessibilityHidden(bool h);
     bool accessibilityHidden() const { return accessHidden_; }
-    // Forces this widget's window to be described again at the next accessibility flush even
-    // when nothing repaints (a description that depends on state paint does not show). Cheap:
-    // it sets a flag, and does nothing outside a window. Runs no user code.
+    ///@}
+    /// Forces this widget's window to be described again at the next accessibility flush even
+    /// when nothing repaints (a description that depends on state paint does not show). Cheap:
+    /// it sets a flag, and does nothing outside a window. Runs no user code.
     void notifyAccessibilityChanged();
-    // Resets `out`, calls describeAccessibility, then applies the overrides (name, description,
-    // role). Strings in `out` keep their capacity; out.value is kept as it is when out.valueRevision
-    // is the nonzero accessibilityValueStamp(). Runs no user code beyond the virtuals.
+    /// Resets `out`, calls describeAccessibility, then applies the overrides (name, description,
+    /// role). Strings in `out` keep their capacity; out.value is kept as it is when out.valueRevision
+    /// is the nonzero accessibilityValueStamp(). Runs no user code beyond the virtuals.
     void describeAccessibilityInto(AccessInfo& out) const;
 
-    // Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
-    // drag source: a press on it (or on a descendant, unless a nearer one is a source too, or a
-    // descendant between the two consumed the Down) that moves past the drag threshold (a long
-    // press for touch) calls prepare(data, options), whose true starts the drag. setDropHandler gives the default drop hooks (dragOver, dragLeave,
-    // drop) their callbacks, so a plain widget accepts drops without subclassing. A null prepare
-    // and a handler with all three callbacks empty clear them. Both are kept in one block
-    // allocated on first use. Returns Widget&.
+    /// Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
+    /// drag source: a press on it (or on a descendant, unless a nearer one is a source too, or a
+    /// descendant between the two consumed the Down) that moves past the drag threshold (a long
+    /// press for touch) calls prepare(data, options), whose true starts the drag. setDropHandler gives the default drop hooks (dragOver, dragLeave,
+    /// drop) their callbacks, so a plain widget accepts drops without subclassing. A null prepare
+    /// and a handler with all three callbacks empty clear them. Both are kept in one block
+    /// allocated on first use. Returns Widget&.
+    ///@{
     Widget& setDragSource(std::function<bool(DragData&, DragOptions&)> prepare);
     Widget& setDropHandler(DropHandler handler);
     bool isDragSource() const;
+    ///@}
 
-    // Render transform and opacity: how the widget and its subtree are drawn, applied at paint
-    // time around the layout (never relayouting). The transform maps the widget's own frame
-    // (its bounds(), as laid out) into its parent's: RenderTransform::matrix(bounds()). A call
-    // with a non-finite component is ignored. A change repaints and re-hit-tests the hover
-    // after the next update. Kept in a block allocated on first use: a widget whose transform
-    // and opacity were never set costs one null pointer.
-    // Input follows the drawing: hit-testing maps the pointer through each transform, and every
-    // pointer, scroll and drag position a widget is given is in its own frame (mapFromWindow).
-    // A widget is neither drawn nor hit when any level of its chain is singular (a scale of 0);
-    // a capture it holds is dropped at its pointer's next event. Popups and menus open at their
-    // anchor's drawn box when they are placed (at layout; a transform change alone does not
-    // move an open popup). Painting still culls a subtree with its parent: a child translated
-    // outside its parent's ink is not drawn while the parent is culled (off-screen or clipped
-    // away), so slide the parent, not only the child, in from outside the view. A widget that
-    // moves its own bounds by pointer deltas (a dragged frame) should not carry a scale or
-    // rotation of its own while dragged: its frame moves with it, so the deltas drift.
+    /// Render transform and opacity: how the widget and its subtree are drawn, applied at paint
+    /// time around the layout (never relayouting). The transform maps the widget's own frame
+    /// (its bounds(), as laid out) into its parent's: RenderTransform::matrix(bounds()). A call
+    /// with a non-finite component is ignored. A change repaints and re-hit-tests the hover
+    /// after the next update. Kept in a block allocated on first use: a widget whose transform
+    /// and opacity were never set costs one null pointer.
+    /// Input follows the drawing: hit-testing maps the pointer through each transform, and every
+    /// pointer, scroll and drag position a widget is given is in its own frame (mapFromWindow).
+    /// A widget is neither drawn nor hit when any level of its chain is singular (a scale of 0);
+    /// a capture it holds is dropped at its pointer's next event. Popups and menus open at their
+    /// anchor's drawn box when they are placed (at layout; a transform change alone does not
+    /// move an open popup). Painting still culls a subtree with its parent: a child translated
+    /// outside its parent's ink is not drawn while the parent is culled (off-screen or clipped
+    /// away), so slide the parent, not only the child, in from outside the view. A widget that
+    /// moves its own bounds by pointer deltas (a dragged frame) should not carry a scale or
+    /// rotation of its own while dragged: its frame moves with it, so the deltas drift.
+    ///@{
     void setRenderTransform(const RenderTransform& t);
     RenderTransform renderTransform() const;
-    // A multiplier on every vertex alpha of the widget and its subtree, clamped to [0, 1] (NaN
-    // is ignored). Nested opacities multiply; overlapping children of a translucent parent show
-    // through each other (no group compositing). An effective opacity of 0 skips painting but
-    // not hit-testing (use setVisible(false) or setHitTestVisible(false)). A change repaints.
+    ///@}
+    /// A multiplier on every vertex alpha of the widget and its subtree, clamped to [0, 1] (NaN
+    /// is ignored). Nested opacities multiply; overlapping children of a translucent parent show
+    /// through each other (no group compositing). An effective opacity of 0 skips painting but
+    /// not hit-testing (use setVisible(false) or setHitTestVisible(false)). A change repaints.
+    ///@{
     void setOpacity(float alpha);
     float opacity() const;
-    // The product of this widget's and every ancestor's opacity().
+    ///@}
+    /// The product of this widget's and every ancestor's opacity().
     float effectiveOpacity() const;
-    // Visual effects (effects.hpp). A set value is a code override of the style's effects
-    // (Style::effects, from the theme), sanitised (detail::sanitize); std::nullopt returns to the
-    // style's. Kept in the visual block. A change repaints, never relayouts. Returns *this.
-    // A widget whose effects, or a part's (partStyle's Style::effects), are time-driven
-    // (Effects::timeDriven) ticks while it is drawn: its update requests a redraw (Widget::tick
-    // is not called for it); the tick stops when the effects are no longer time-driven, the
-    // widget is no longer drawn, or an update finds it not painted since the update before
-    // (culled by a clip or its ink bounds: scrolled out, say), and starts again when it is
-    // painted or setEffects (or setSkin) is called while it is drawn.
+    /// Visual effects (effects.hpp). A set value is a code override of the style's effects
+    /// (Style::effects, from the theme), sanitised (detail::sanitize); std::nullopt returns to the
+    /// style's. Kept in the visual block. A change repaints, never relayouts. Returns *this.
+    /// A widget whose effects, or a part's (partStyle's Style::effects), are time-driven
+    /// (Effects::timeDriven) ticks while it is drawn: its update requests a redraw (Widget::tick
+    /// is not called for it); the tick stops when the effects are no longer time-driven, the
+    /// widget is no longer drawn, or an update finds it not painted since the update before
+    /// (culled by a clip or its ink bounds: scrolled out, say), and starts again when it is
+    /// painted or setEffects (or setSkin) is called while it is drawn.
     Widget& setEffects(std::optional<Effects> e);
 
-    // Lets the widget's background reach under the window's safe-area insets (a header under the
-    // notch) while its content, children, hit testing and bounds() stay where layout put them.
-    // Default: no side bleeds. See backgroundRect().
+    /// Lets the widget's background reach under the window's safe-area insets (a header under the
+    /// notch) while its content, children, hit testing and bounds() stay where layout put them.
+    /// Default: no side bleeds. See backgroundRect().
+    ///@{
     Widget& setSafeAreaBleed(SafeAreaBleed b);
     SafeAreaBleed safeAreaBleed() const { return safeAreaBleed_; }
-    // The rect paint() draws the shadow, the fill or skin and the border on: bounds(), with each
-    // bleeding side whose edge lies on the matching edge of the window's rootRect() (the
-    // contentRect() moved up by the keyboard lift; within 0.5 layout units, in window
-    // coordinates) moved out to the window's layout edge (0 or layoutSize()). A bleed only grows
-    // the box: an edge already past the window's edge stays. So a header lifted by the keyboard
-    // less than the top inset still reaches the window's top (y 0), one lifted past it keeps its
-    // own box, and a footer lifted off the bottom reaches down to the window's bottom. Other
-    // edges stay. Computed from the current layout at paint time, so a safe-inset change shows
-    // on the next paint. It is bounds() when nothing bleeds, the widget or an ancestor is
-    // transformed, or the widget is not in a window. inkBounds() includes it. A bleed is clipped
-    // by any ancestor that clips its children: bleed works for widgets whose ancestors up to the
-    // root do not clip. The base paint() (Panel), TabBar, TableHeader and a Dialog's scrim draw
-    // on it and so bleed; other built-in widgets paint their own box from bounds() and do not.
+    ///@}
+    /// The rect paint() draws the shadow, the fill or skin and the border on: bounds(), with each
+    /// bleeding side whose edge lies on the matching edge of the window's rootRect() (the
+    /// contentRect() moved up by the keyboard lift; within 0.5 layout units, in window
+    /// coordinates) moved out to the window's layout edge (0 or layoutSize()). A bleed only grows
+    /// the box: an edge already past the window's edge stays. So a header lifted by the keyboard
+    /// less than the top inset still reaches the window's top (y 0), one lifted past it keeps its
+    /// own box, and a footer lifted off the bottom reaches down to the window's bottom. Other
+    /// edges stay. Computed from the current layout at paint time, so a safe-inset change shows
+    /// on the next paint. It is bounds() when nothing bleeds, the widget or an ancestor is
+    /// transformed, or the widget is not in a window. inkBounds() includes it. A bleed is clipped
+    /// by any ancestor that clips its children: bleed works for widgets whose ancestors up to the
+    /// root do not clip. The base paint() (Panel), TabBar, TableHeader and a Dialog's scrim draw
+    /// on it and so bleed; other built-in widgets paint their own box from bounds() and do not.
     Rect backgroundRect() const;
-    // The resolved effects: the override, else style().effects, with the values animations
-    // write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.
-    // While animated values apply, the reference is to this widget's scratch, which each call
-    // rewrites: it is valid until the next effects() call on this widget, or until its style,
-    // effects or animated values change. Copy it to keep it.
+    /// The resolved effects: the override, else style().effects, with the values animations
+    /// write (AnimProperty::EffectAmount .. EffectColor, ShaderParam) applied. Always sanitised.
+    /// While animated values apply, the reference is to this widget's scratch, which each call
+    /// rewrites: it is valid until the next effects() call on this widget, or until its style,
+    /// effects or animated values change. Copy it to keep it.
     const Effects& effects() const;
-    // Skins in code (skin.hpp), keyed by part and state: sets the entry for (part, states), or
-    // removes it with std::nullopt. `part` is a styleParts() name, or "" for the widget itself;
-    // an unknown part is ignored. The entries apply after every theme rule, each as a StylePatch
-    // of its fields (PartSkin::effects sets the part's whole Style::effects), in order of how
-    // many states they name, ties in the order they were first set (replacing an entry keeps its
-    // place). An entry matches when (state() & states) == states. A change re-resolves the
-    // styles at once without starting a transition (a running state transition heads for the
-    // new target), repaints, and never relayouts. Called from a state signal handler (focused,
-    // say), it leaves that state change to the next update, which transitions and starts its
-    // triggers as usual. Kept in the visual block; setting an entry allocates, applying one
-    // does not.
+    /// Skins in code (skin.hpp), keyed by part and state: sets the entry for (part, states), or
+    /// removes it with std::nullopt. `part` is a styleParts() name, or "" for the widget itself;
+    /// an unknown part is ignored. The entries apply after every theme rule, each as a StylePatch
+    /// of its fields (PartSkin::effects sets the part's whole Style::effects), in order of how
+    /// many states they name, ties in the order they were first set (replacing an entry keeps its
+    /// place). An entry matches when (state() & states) == states. A change re-resolves the
+    /// styles at once without starting a transition (a running state transition heads for the
+    /// new target), repaints, and never relayouts. Called from a state signal handler (focused,
+    /// say), it leaves that state change to the next update, which transitions and starts its
+    /// triggers as usual. Kept in the visual block; setting an entry allocates, applying one
+    /// does not.
     Widget& setSkin(std::string_view part, std::uint8_t states, std::optional<PartSkin> s);
-    // setSkin("", 0, s).
+    /// setSkin("", 0, s).
     Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, 0, std::move(s)); }
-    // Removes every entry.
+    /// Removes every entry.
     Widget& clearSkins();
-    // A process-unique id, never reused (so unique within a Context): a stable key for this
-    // widget's caches (an effect layer's), unlike its address. Never 0.
+    /// A process-unique id, never reused (so unique within a Context): a stable key for this
+    /// widget's caches (an effect layer's), unlike its address. Never 0.
     std::uint64_t serial() const { return serial_; }
-    // Whether the animation step ticks this widget: startTicking (until tick returns false), a
-    // time-driven effect, or an animated skin (a sprite sheet still changing frames, while it is
-    // drawn and painted).
+    /// Whether the animation step ticks this widget: startTicking (until tick returns false), a
+    /// time-driven effect, or an animated skin (a sprite sheet still changing frames, while it is
+    /// drawn and painted).
     bool isTicking() const;
-    // The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
-    // root first: maps this widget's frame to window layout units. Identity when no widget of
-    // the chain is transformed. O(depth).
+    /// The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
+    /// root first: maps this widget's frame to window layout units. Identity when no widget of
+    /// the chain is transformed. O(depth).
     Affine2 windowTransform() const;
-    // A window point (layout units) in this widget's frame; nullopt through a singular chain.
+    /// A window point (layout units) in this widget's frame; nullopt through a singular chain.
     std::optional<Vec2> mapFromWindow(Vec2 windowPoint) const;
+    /// A point in this widget's frame mapped to the window (layout units), through
+    /// windowTransform().
     Vec2 mapToWindow(Vec2 p) const;
-    // The axis-aligned box of r (this widget's frame) mapped to the window.
+    /// The axis-aligned box of r (this widget's frame) mapped to the window.
     Rect mapRectToWindow(Rect r) const;
-    // A host property animations can drive by name (AnimProperty::Custom, a theme's x-<name>):
-    // `set` receives each value (from the animation step, a start or a stop; never from layout
-    // or paint), `get` gives the value a key that starts from the current value reads (an empty
-    // `get` reads 0). Both are user code: they may remove widgets (deferred) or start and stop
-    // animations, and a throw propagates (see AnimationBuilder for the destructor's start).
-    // Registering a name again replaces it (also from inside its own setter); an empty `set`
-    // removes it, and its running tracks stop writing. Never relayouts by itself.
+    /// A host property animations can drive by name (AnimProperty::Custom, a theme's `x-<name>`):
+    /// `set` receives each value (from the animation step, a start or a stop; never from layout
+    /// or paint), `get` gives the value a key that starts from the current value reads (an empty
+    /// `get` reads 0). Both are user code: they may remove widgets (deferred) or start and stop
+    /// animations, and a throw propagates (see AnimationBuilder for the destructor's start).
+    /// Registering a name again replaces it (also from inside its own setter); an empty `set`
+    /// removes it, and its running tracks stop writing. Never relayouts by itself.
     void setAnimatableProperty(std::string name, std::function<void(float)> set, std::function<float()> get);
-    // Drops the style values animations wrote (AnimProperty::Background, Foreground,
-    // BorderColor, Radius, SkinTint, SkinFrame) and the effect values (EffectAmount ..
-    // EffectColor, ShaderParam): style() is the theme's, effects() the resolved effects and the
-    // skin's frame the frame clock's again at once. An animation
-    // still running on them writes them again at its next update. Repaints, never relayouts.
+    /// Drops the style values animations wrote (AnimProperty::Background, Foreground,
+    /// BorderColor, Radius, SkinTint, SkinFrame) and the effect values
+    /// (EffectAmount .. EffectColor, ShaderParam): style() is the theme's, effects() the resolved
+    /// effects and the skin's frame the frame clock's again at once. An animation still running on
+    /// them writes them again at its next update. Repaints, never relayouts.
     void clearAnimatedStyle();
 
-    // Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
-    // and enabled, and attached to a window. The previous holder's `blurred` fires first, then
-    // this widget's `focused`; both widgets' Focused state is already updated. It does not
-    // scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
+    /// Moves its window's focus here. A no-op unless the widget is focusable, effectively visible
+    /// and enabled, and attached to a window. The previous holder's `blurred` fires first, then
+    /// this widget's `focused`; both widgets' Focused state is already updated. It does not
+    /// scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
+    /// Whether this widget holds its window's focus (a focused descendant does not count).
     bool hasFocus() const { return (state_ & Focused) != 0; }
-    // Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
-    // window, not awaiting removal and in the modal region); otherwise, for a remembering focus
-    // group, the remembered descendant when it can; otherwise the first descendant Tab would stop
-    // at (Window::focusFirstIn). Returns whether focus is now here or inside. It does not change
-    // Window::focusVisible() or scroll anything into view.
+    /// Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
+    /// window, not awaiting removal and in the modal region); otherwise, for a remembering focus
+    /// group, the remembered descendant when it can; otherwise the first descendant Tab would stop
+    /// at (Window::focusFirstIn). Returns whether focus is now here or inside. It does not change
+    /// Window::focusVisible() or scroll anything into view.
     bool enterFocus();
 
-    // Focus maps for spatial navigation (Tab and Shift+Tab ignore them). While this widget has
-    // focus, navigating in `d` goes to `target` instead of the spatial guess: a target that can
-    // take focus gets it, a container is entered through its enterFocus(), and a target that
-    // can do neither (hidden, disabled, destroyed, awaiting removal, in another window, outside
-    // the modal region, or this widget) is ignored. On a focus group it applies when the group's
-    // own search in `d` finds nothing. Null clears the direction (also a blockFocus). A target
-    // that is an ancestor container of the focused widget acts as a block (its enterFocus()
-    // finds focus already inside and keeps it on the same widget). The target is watched: its
-    // destruction clears it. Returns *this.
+    /// Focus maps for spatial navigation (Tab and Shift+Tab ignore them). While this widget has
+    /// focus, navigating in `d` goes to `target` instead of the spatial guess: a target that can
+    /// take focus gets it, a container is entered through its enterFocus(), and a target that
+    /// can do neither (hidden, disabled, destroyed, awaiting removal, in another window, outside
+    /// the modal region, or this widget) is ignored. On a focus group it applies when the group's
+    /// own search in `d` finds nothing. Null clears the direction (also a blockFocus). A target
+    /// that is an ancestor container of the focused widget acts as a block (its enterFocus()
+    /// finds focus already inside and keeps it on the same widget). The target is watched: its
+    /// destruction clears it. Returns *this.
     Widget& setFocusNeighbor(NavDirection d, Widget* target);
-    // Navigation in `d` from this widget (or, on a group, out of its edge in `d`) stays put and is
-    // consumed. setFocusNeighbor for `d` replaces it.
+    /// Navigation in `d` from this widget (or, on a group, out of its edge in `d`) stays put and is
+    /// consumed. setFocusNeighbor for `d` replaces it.
     Widget& blockFocus(NavDirection d);
-    // Makes this widget a focus group (std::nullopt: a plain widget again, its memory dropped).
-    // Spatial navigation from a widget inside searches its innermost group first; FocusGroup's
-    // wrap rules apply at the group's edges. Every focus change records the newly focused widget
-    // in each remembering group among its ancestors; memory never moves focus by itself.
+    /// Makes this widget a focus group (std::nullopt: a plain widget again, its memory dropped).
+    /// Spatial navigation from a widget inside searches its innermost group first; FocusGroup's
+    /// wrap rules apply at the group's edges. Every focus change records the newly focused widget
+    /// in each remembering group among its ancestors; memory never moves focus by itself.
     Widget& setFocusGroup(std::optional<FocusGroup> g);
-    // Null when the widget is not a focus group.
+    /// Null when the widget is not a focus group.
     const FocusGroup* focusGroup() const;
-    // Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
-    // gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
-    // mapped through the render transforms of the widget and of the widgets between it and that
-    // ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
-    // ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
-    // focus navigation call it (and move focus by where widgets are drawn).
+    /// Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
+    /// gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
+    /// mapped through the render transforms of the widget and of the widgets between it and that
+    /// ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
+    /// ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
+    /// focus navigation call it (and move focus by where widgets are drawn).
     void scrollIntoView();
 
-    // Includes Disabled when the widget is effectively disabled.
+    /// Includes Disabled when the widget is effectively disabled.
     std::uint8_t state() const;
 
-    // Marks this widget and every ancestor for measuring and arranging again, and its window
-    // for a layout pass on the next update.
+    /// Marks this widget and every ancestor for measuring and arranging again, and its window
+    /// for a layout pass on the next update.
     void invalidateLayout();
+    /// Requests a redraw (Context::requestRedraw) without a layout pass; a no-op outside a window.
     void invalidatePaint();
 
-    // measure(available) through a cache of the last two available sizes (compared exactly;
-    // NaN counts as +inf). A miss after invalidateLayout() on this widget or a descendant, or
-    // when the window's layoutEpoch() changed (theme, scale or font changes). Layout containers
-    // measure their children with it; a container that calls measure() directly still works,
-    // uncached.
+    /// measure(available) through a cache of the last two available sizes (compared exactly;
+    /// NaN counts as +inf). A miss after invalidateLayout() on this widget or a descendant, or
+    /// when the window's layoutEpoch() changed (theme, scale or font changes). Layout containers
+    /// measure their children with it; a container that calls measure() directly still works,
+    /// uncached.
     Size measureCached(Size available);
-    // arrange(r), unless r equals the rect of the last arrangeCached and nothing in the subtree
-    // was invalidated since (and the window's layoutEpoch() is the same).
+    /// arrange(r), unless r equals the rect of the last arrangeCached and nothing in the subtree
+    /// was invalidated since (and the window's layoutEpoch() is the same).
     void arrangeCached(Rect r);
 
-    // Mutable access invalidates layout, so edits apply on the next update().
+    /// Mutable access invalidates layout, so edits apply on the next update().
+    ///@{
     LayoutParams& layout() { invalidateLayout(); return layout_; }
     const LayoutParams& layout() const { return layout_; }
+    ///@}
 
-    // Scopes a theme to this widget's subtree (null: inherit again). Re-resolves the subtree
-    // without animating and invalidates layout and paint.
+    /// Scopes a theme to this widget's subtree (null: inherit again). Re-resolves the subtree
+    /// without animating and invalidates layout and paint.
     void setTheme(std::shared_ptr<const Theme> t);
-    // The nearest scoped theme, else the context's (themes::dark() for a detached widget). The
-    // search walks up the parents, except that at a widget whose themeSource() is non-null it
-    // continues from that widget instead (a Popup continues from its anchor).
+    /// The nearest scoped theme, else the context's (themes::dark() for a detached widget). The
+    /// search walks up the parents, except that at a widget whose themeSource() is non-null it
+    /// continues from that widget instead (a Popup continues from its anchor).
     const Theme& theme() const;
-    // The current, animated style. The first call resolves it. A theme mutated in place (or
-    // a different theme object) is picked up, without animating, on the next Context::update().
-    // A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
-    // and a widget that then moves or shrinks out from under a resting pointer loses the hover,
-    // which undoes the rule, and so on: hover may flip every frame. Keep hover rules to colours,
-    // borders, radius and shadow.
+    /// The current, animated style. The first call resolves it. A theme mutated in place (or
+    /// a different theme object) is picked up, without animating, on the next Context::update().
+    /// A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
+    /// and a widget that then moves or shrinks out from under a resting pointer loses the hover,
+    /// which undoes the rule, and so on: hover may flip every frame. Keep hover rules to colours,
+    /// borders, radius and shadow.
     const Style& style() const;
 
-    // Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
-    // (offset, expanded by 1.5 * blur) and, while it shows, the focus ring; then outset by the
-    // effects' reach: a spread's (detail::spreadReach; Outline: its radius; Glow and
-    // DropShadow: radius * 3 + |offset|) plus a deform's (detail::deformReach: its amplitude;
-    // ScalePulse: (that ink's half-diagonal + the spread's reach) * amplitude / 100, as the
-    // spread pulses with the composite). Painting skips a widget whose ink bounds miss the clip, and its whole subtree with it (children are
-    // expected inside their parent's ink; one that overflows a culled, non-clipping parent is not
-    // painted). The anti-aliasing fringe (half a physical pixel outside the shapes) is not
-    // included, so at a clip edge it may be culled with its widget. Override when paint() draws
-    // further out.
+    /// Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
+    /// (offset, expanded by 1.5 * blur) and, while it shows, the focus ring; then outset by the
+    /// effects' reach: a spread's (detail::spreadReach; Outline: its radius; Glow and
+    /// DropShadow: radius * 3 + |offset|) plus a deform's (detail::deformReach: its amplitude;
+    /// ScalePulse: (that ink's half-diagonal + the spread's reach) * amplitude / 100, as the
+    /// spread pulses with the composite). Painting skips a widget whose ink bounds miss the clip, and its whole subtree with it (children are
+    /// expected inside their parent's ink; one that overflows a culled, non-clipping parent is not
+    /// painted). The anti-aliasing fringe (half a physical pixel outside the shapes) is not
+    /// included, so at a clip edge it may be culled with its widget. Override when paint() draws
+    /// further out.
     virtual Rect inkBounds() const;
 
-    // Layout containers call it through measureCached, so it must have no side effect that
-    // paint relies on: state that paint reads is recorded again in arrange().
+    /// Layout containers call it through measureCached, so it must have no side effect that
+    /// paint relies on: state that paint reads is recorded again in arrange().
     virtual Size measure(Size /*available*/) { return {0, 0}; }
-    // Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
-    // arranged subtree by shifting every bounds() without calling arrange again, so an override
-    // must keep positions it derives relative to bounds(), not as window coordinates.
+    /// Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
+    /// arranged subtree by shifting every bounds() without calling arrange again, so an override
+    /// must keep positions it derives relative to bounds(), not as window coordinates.
     virtual void arrange(Rect r) { bounds_ = r; }
-    // Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
-    // emit nothing. Children are painted afterwards by Context::paintWindow.
+    /// Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
+    /// emit nothing. Children are painted afterwards by Context::paintWindow.
     virtual void paint(Painter&);
+    /// Handles an event routed to this widget, positions in its own frame. Returning true
+    /// consumes it; false passes it on to the parent.
     virtual bool handleEvent(const Event&) { return false; }
+    /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default false.
     virtual bool focusable() const { return false; }
-    // Whether the widget takes text input while focused. Focusing such a widget starts the
-    // platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
+    /// Whether the widget takes text input while focused. Focusing such a widget starts the
+    /// platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
     virtual bool acceptsTextInput() const { return false; }
-    // The pointer cursor shown while a mouse or pen hovers this widget (the window sets it through
-    // PlatformBackend::setCursor on every mouse or pen hover change). While a mouse or pen holds a
-    // live capture (a press on this widget, until its release, a Cancel or the capture being
-    // dropped), the capturer owns the cursor: its window shows the capturer's cursor() wherever
-    // the pointer is, and hover changes do not set it; when the capture ends, the hovered
-    // widget's cursor (Arrow for none) returns. A drag session's own cursor (drag_drop.hpp:
-    // Arrow over a target, NotAllowed elsewhere) wins over both.
+    /// The pointer cursor shown while a mouse or pen hovers this widget (the window sets it through
+    /// PlatformBackend::setCursor on every mouse or pen hover change). While a mouse or pen holds a
+    /// live capture (a press on this widget, until its release, a Cancel or the capture being
+    /// dropped), the capturer owns the cursor: its window shows the capturer's cursor() wherever
+    /// the pointer is, and hover changes do not set it; when the capture ends, the hovered
+    /// widget's cursor (Arrow for none) returns. A drag session's own cursor (drag_drop.hpp:
+    /// Arrow over a target, NotAllowed elsewhere) wins over both.
     virtual PlatformBackend::Cursor cursor() const { return PlatformBackend::Cursor::Arrow; }
-    // Where text input goes (the content box and the caret), for a widget that accepts it.
+    /// Where text input goes (the content box and the caret), for a widget that accepts it.
     virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
 
-    // Fires children-first, while the widget is still fully alive (derived parts intact) and
-    // already detached from its parent. remove()/destroyWindow() calls made from a handler are
-    // deferred until the outermost dispatch scope ends. ~Widget itself runs no user code.
-    // Siblings are torn down back to front. It fires only on removal or window/context
-    // teardown (never for widgets outside a window tree). Handlers must not throw (teardown is
-    // noexcept, so a throw terminates) and must not add children to a dying widget (debug assert).
+    /// Fires children-first, while the widget is still fully alive (derived parts intact) and
+    /// already detached from its parent. remove()/destroyWindow() calls made from a handler are
+    /// deferred until the outermost dispatch scope ends. ~Widget itself runs no user code.
+    /// Siblings are torn down back to front. It fires only on removal or window/context
+    /// teardown (never for widgets outside a window tree). Handlers must not throw (teardown is
+    /// noexcept, so a throw terminates) and must not add children to a dying widget (debug assert).
     Signal<> destroyed;
-    // blurred fires when the widget loses focus: another widget is focused, or the widget is
-    // removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
-    // It is only emitted for a widget whose focused signal fired.
-    Signal<> focused, blurred;
+    /// Fires when the widget gains focus, through focus() or focus navigation. A blurred handler
+    /// that moves focus on again suppresses it for the widget that would have received it.
+    Signal<> focused;
+    /// Fires when the widget loses focus: another widget is focused, or the widget is
+    /// removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
+    /// It is only emitted for a widget whose `focused` signal fired.
+    Signal<> blurred;
 
 protected:
-    // Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
-    // animation step, inside a DispatchGuard, with dt * Animator::timeScale(); not while the
-    // time scale is 0) until it returns false, and each update in which a tick ran requests a
-    // redraw. Idempotent while ticking; call it again to tick again after tick returned false.
-    // Does nothing for a widget in no window (call it once the widget is in one). A destroyed
-    // widget is never ticked. tick is user code: it may remove widgets (deferred), start
-    // animations and throw (the exception propagates from update()).
-    // Calling it again while sleeping (see sleepTicking) wakes the widget: its next tick runs in
-    // the next update, its dt covering the time slept.
+    /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
+    /// animation step, inside a DispatchGuard, with dt * Animator::timeScale(); not while the
+    /// time scale is 0) until it returns false, and each update in which a tick ran requests a
+    /// redraw. Idempotent while ticking; call it again to tick again after tick returned false.
+    /// Does nothing for a widget in no window (call it once the widget is in one). A destroyed
+    /// widget is never ticked. tick is user code: it may remove widgets (deferred), start
+    /// animations and throw (the exception propagates from update()).
+    /// Calling it again while sleeping (see sleepTicking) wakes the widget: its next tick runs in
+    /// the next update, its dt covering the time slept.
     void startTicking();
+    /// One animation step for a widget that startTicking started: `dt` is in seconds, already
+    /// scaled by Animator::timeScale(). Return true to keep ticking.
     virtual bool tick(float /*dt*/) { return false; }
-    // For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
-    // ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
-    // a dt covering the whole wait. Meanwhile the widget requests no redraw and
-    // Context::timeUntilNextTimer reports the wake, so the frame clock can sleep. Call it from
-    // tick (returning true) or anywhere while ticking; does nothing while not ticking or for
-    // a non-positive or NaN `seconds`. startTicking wakes it early.
+    /// For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
+    /// ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
+    /// a dt covering the whole wait. Meanwhile the widget requests no redraw and
+    /// Context::timeUntilNextTimer reports the wake, so the frame clock can sleep. Call it from
+    /// tick (returning true) or anywhere while ticking; does nothing while not ticking or for
+    /// a non-positive or NaN `seconds`. startTicking wakes it early.
     void sleepTicking(float seconds);
-    // Wakes a sleeping widget (its next tick runs in the next update) and returns the animation
-    // seconds it slept, which that tick's dt then leaves out: a widget about to change its
-    // animated state applies them first. 0 when it is not sleeping.
+    /// Wakes a sleeping widget (its next tick runs in the next update) and returns the animation
+    /// seconds it slept, which that tick's dt then leaves out: a widget about to change its
+    /// animated state applies them first. 0 when it is not sleeping.
     float wakeTicking();
-    // For a widget whose tooltipAt answers changed without the pointer moving (its data was
-    // replaced or moved): when the window's tooltip, pending or shown, is a tooltipAt spot (not
-    // the tooltip() chain) for this widget or a descendant, it hides, and the next pointer Move
-    // asks again and starts afresh even at the same answer. Runs no user code.
+    /// For a widget whose tooltipAt answers changed without the pointer moving (its data was
+    /// replaced or moved): when the window's tooltip, pending or shown, is a tooltipAt spot (not
+    /// the tooltip() chain) for this widget or a descendant, it hides, and the next pointer Move
+    /// asks again and starts afresh even at the same answer. Runs no user code.
     void tooltipSpotsChanged();
+    /// Draws the widget's own content. The base paint() calls it after the background and border,
+    /// before the focus ring; the children paint afterwards.
     virtual void paintContent(Painter&) {}
-    // Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
+    /// Painted after the children, over them and outside their clip (a ScrollArea's scrollbars).
     virtual void paintOverChildren(Painter&) {}
-    // A transform pushed around the children's paint, inside their clip (a ScrollArea's
-    // overscroll stretch). Paint only: hit-testing, bounds() and windowTransform() ignore it.
-    // nullopt (default) pushes nothing; a singular one paints no children. Runs no user code.
+    /// A transform pushed around the children's paint, inside their clip (a ScrollArea's
+    /// overscroll stretch). Paint only: hit-testing, bounds() and windowTransform() ignore it.
+    /// nullopt (default) pushes nothing; a singular one paints no children. Runs no user code.
     virtual std::optional<Affine2> childrenPaintTransform() const { return std::nullopt; }
-    // Whether a point inside bounds() belongs to this widget even where a child lies there (a
-    // mouse scrollbar drawn over the content). Hit-testing then stops at this widget. `type` is
-    // the pointer's; wheel events and hover refresh test as Mouse (or the hovering pen).
+    /// Whether a point inside bounds() belongs to this widget even where a child lies there (a
+    /// mouse scrollbar drawn over the content). Hit-testing then stops at this widget. `type` is
+    /// the pointer's; wheel events and hover refresh test as Mouse (or the hovering pen).
     virtual bool claimsPointerAt(Vec2 /*p*/, PointerType /*type*/) const { return false; }
-    // For a widget that scrolls its children: moves every descendant's bounds() by `delta`
-    // without measuring or arranging anything, then marks the hover for a refresh after the
-    // next update's layout step and requests a redraw. Moves nothing and returns false when an
-    // open popup's anchor is in this subtree (popups follow their anchor only at layout), and
-    // outside a window: the caller must then arrange the children again.
+    /// For a widget that scrolls its children: moves every descendant's bounds() by `delta`
+    /// without measuring or arranging anything, then marks the hover for a refresh after the
+    /// next update's layout step and requests a redraw. Moves nothing and returns false when an
+    /// open popup's anchor is in this subtree (popups follow their anchor only at layout), and
+    /// outside a window: the caller must then arrange the children again.
     bool translateChildren(Vec2 delta);
-    // Scrolls so that windowRect (layout units) shows, when this widget scrolls its children.
-    // Returns whether anything moved. The children must be placed at once, so that an outer
-    // ancestor's reveal() sees them where they now are.
+    /// Scrolls so that windowRect (layout units) shows, when this widget scrolls its children.
+    /// Returns whether anything moved. The children must be placed at once, so that an outer
+    /// ancestor's reveal() sees them where they now are.
     virtual bool reveal(Rect /*windowRect*/) { return false; }
-    // Asks for afterLayout() once, right after the next layout pass of this widget's window
-    // (Context::update), outside every arrange and inside a dispatch scope, so it may run user
-    // code. A no-op outside a window. Whatever afterLayout() invalidates is laid out again in
-    // the same update (a second layout round), and requests made by first-round afterLayout()
-    // calls run after it; requests made by the second round's calls wait for the next update.
+    /// Asks for afterLayout() once, right after the next layout pass of this widget's window
+    /// (Context::update), outside every arrange and inside a dispatch scope, so it may run user
+    /// code. A no-op outside a window. Whatever afterLayout() invalidates is laid out again in
+    /// the same update (a second layout round), and requests made by first-round afterLayout()
+    /// calls run after it; requests made by the second round's calls wait for the next update.
     void requestAfterLayout();
+    /// Runs once after the layout pass that requestAfterLayout asked for.
     virtual void afterLayout() {}
-    // Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
-    // live mouse or pen capture (its window's, else another window's of the Context: one mouse;
-    // wherever the pointer is), or, with no such capture anywhere, it is its window's mouse or pen
-    // hover. The window asks cursor() only when the owner changes: a widget whose
-    // cursor depends on where the pointer is over it (a Splitter's handles) calls this when its
-    // answer changes. Nothing during a drag session. Runs no user code; a throwing setCursor is
-    // swallowed.
+    /// Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
+    /// live mouse or pen capture (its window's, else another window's of the Context: one mouse;
+    /// wherever the pointer is), or, with no such capture anywhere, it is its window's mouse or pen
+    /// hover. The window asks cursor() only when the owner changes: a widget whose
+    /// cursor depends on where the pointer is over it (a Splitter's handles) calls this when its
+    /// answer changes. Nothing during a drag session. Runs no user code; a throwing setCursor is
+    /// swallowed.
     void refreshCursor();
-    // For a widget whose acceptsTextInput() answer changed while it is focused (a TextEdit made
-    // read-only): starts or stops the platform's text input at once
-    // (PlatformBackend::setTextInput). Nothing when it is not the focused widget. Runs no user
-    // code.
+    /// For a widget whose acceptsTextInput() answer changed while it is focused (a TextEdit made
+    /// read-only): starts or stops the platform's text input at once
+    /// (PlatformBackend::setTextInput). Nothing when it is not the focused widget. Runs no user
+    /// code.
     void refreshTextInput();
-    // Called by the input router when a click completes (pointer Down, then Up inside this
-    // widget, with the same pointer captured throughout).
+    /// Called by the input router when a click completes (pointer Down, then Up inside this
+    /// widget, with the same pointer captured throughout).
     virtual void activate() {}
-    // Children are clipped to childClipRect() while painting, hit-testing and in visibleBounds().
+    /// Children are clipped to childClipRect() while painting, hit-testing and in visibleBounds().
     virtual bool clipsChildren() const { return false; }
-    // Where a widget that clipsChildren() clips them: bounds() by default. It must lie within
-    // bounds() and is read only after arrange (a Toolbar keeps its trailing padding clear).
+    /// Where a widget that clipsChildren() clips them: bounds() by default. It must lie within
+    /// bounds() and is read only after arrange (a Toolbar keeps its trailing padding clear).
     virtual Rect childClipRect() const { return bounds_; }
-    // Where theme() continues after this widget (instead of its parent); null means the parent.
-    // The chain must never lead back to this widget.
+    /// Where theme() continues after this widget (instead of its parent); null means the parent.
+    /// The chain must never lead back to this widget.
     virtual const Widget* themeSource() const { return nullptr; }
-    // Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
-    // and returns false), with e as this widget's handleEvent received it. If e's pointer is
-    // captured by this widget or a descendant, the capture moves to this widget, keeping its
-    // buttons, and its release can no longer be a click. The old capturer receives a
-    // PointerAction::Cancel through its own handleEvent only (no bubbling), and Pressed is
-    // refreshed on both. Returns false (changing nothing) otherwise.
+    /// Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
+    /// and returns false), with e as this widget's handleEvent received it. If e's pointer is
+    /// captured by this widget or a descendant, the capture moves to this widget, keeping its
+    /// buttons, and its release can no longer be a click. The old capturer receives a
+    /// PointerAction::Cancel through its own handleEvent only (no bubbling), and Pressed is
+    /// refreshed on both. Returns false (changing nothing) otherwise.
     bool capturePointer(const PointerEvent& e);
-    // Whether e's pointer is captured by this widget right now. False after the capture was
-    // dropped (the widget was hidden or disabled) or moved to another widget.
+    /// Whether e's pointer is captured by this widget right now. False after the capture was
+    /// dropped (the widget was hidden or disabled) or moved to another widget.
     bool holdsCapture(const PointerEvent& e) const;
-    // Drop hooks, asked by the drag session (drag_drop.hpp). dragOver answers the action this
-    // widget accepts for the event (Ignore: not a target; the session then asks the parent).
-    // Defaults: the DropHandler's over (Ignore without one), its leave, its drop (false without
-    // one). They run user code and may call Context::cancelDrag.
+    /// Drop hooks, asked by the drag session (drag_drop.hpp). dragOver answers the action this
+    /// widget accepts for the event (Ignore: not a target; the session then asks the parent).
+    /// Defaults: the DropHandler's over (Ignore without one), its leave, its drop (false without
+    /// one). They run user code and may call Context::cancelDrag.
+    ///@{
     virtual DropAction dragOver(const DragEvent& e);
     virtual void dragLeave();
     virtual bool drop(const DragEvent& e, DropAction action);
-    // Starts a drag of `data` with this widget as its source, from handleEvent while a Down or
-    // Move of e's pointer is routed and captured by this widget or a descendant (captureWithin):
-    // the capturer, unless it is this widget, gets PointerAction::Cancel and the session takes
-    // the pointer. Returns false, starting nothing, otherwise, or while a drag is active.
+    ///@}
+    /// Starts a drag of `data` with this widget as its source, from handleEvent while a Down or
+    /// Move of e's pointer is routed and captured by this widget or a descendant (captureWithin):
+    /// the capturer, unless it is this widget, gets PointerAction::Cancel and the session takes
+    /// the pointer. Returns false, starting nothing, otherwise, or while a drag is active.
+    ///@{
     bool startDrag(const PointerEvent& e, DragData data, DragOptions options);
     bool startDrag(const PointerEvent& e, DragData data);
-    // The data of the drag this widget is the source of, while that drag runs and until its
-    // drop begins (null otherwise, and for every other widget), so a source can keep what it
-    // carries current while the drag is in flight (an item view's keys when its rows shift).
-    // Targets see the changes from their next hook on.
+    ///@}
+    /// The data of the drag this widget is the source of, while that drag runs and until its
+    /// drop begins (null otherwise, and for every other widget), so a source can keep what it
+    /// carries current while the drag is in flight (an item view's keys when its rows shift).
+    /// Targets see the changes from their next hook on.
     DragData* sourceDragData();
-    // Escape (key-down, not a repeat) while this widget holds a pointer of its window: the
-    // window asks each holder, before routing the key by focus, to cancel its pointer gesture
-    // (a column drag, a resize, a marquee). True consumes the Escape. Default false. May run
-    // user code; the key event itself is never sent to a widget without focus.
+    /// Escape (key-down, not a repeat) while this widget holds a pointer of its window: the
+    /// window asks each holder, before routing the key by focus, to cancel its pointer gesture
+    /// (a column drag, a resize, a marquee). True consumes the Escape. Default false. May run
+    /// user code; the key event itself is never sent to a widget without focus.
     virtual bool cancelPointerGesture() { return false; }
-    // Named style parts (for example {"indicator"}), each with its own Style resolved as
-    // theme().resolve(typeName(), tag(), state(), part). The list must not change over the
-    // widget's life (a style first resolved in a base constructor, before the derived list
-    // exists, is resolved again on the next access).
+    /// Named style parts (for example {"indicator"}), each with its own Style resolved as
+    /// theme().resolve(typeName(), tag(), state(), part). The list must not change over the
+    /// widget's life (a style first resolved in a base constructor, before the derived list
+    /// exists, is resolved again on the next access).
     virtual std::span<const std::string_view> styleParts() const { return {}; }
-    // The current, animated style of styleParts()[i]. Resolved lazily, like style(), and
-    // snapped with it. A state change starts its transition together with the widget's, but
-    // it runs for the part's own transitionSeconds. An out-of-range i asserts and returns
-    // style().
+    /// The current, animated style of styleParts()[i]. Resolved lazily, like style(), and
+    /// snapped with it. A state change starts its transition together with the widget's, but
+    /// it runs for the part's own transitionSeconds. An out-of-range i asserts and returns
+    /// style().
     const Style& partStyle(std::size_t i) const;
-    // style() for slot 0, otherwise partStyle(slot - 1).
+    /// style() for slot 0, otherwise partStyle(slot - 1).
     const Style& slotStyle(detail::PartSlot slot) const;
-    // th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) that match: for
-    // a widget that draws a part in states other than its own (TabBar's tabs, Splitter's resting
-    // handles). A cache of these results keys on codeSkinVersion() too.
+    /// th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) that match: for
+    /// a widget that draws a part in states other than its own (TabBar's tabs, Splitter's resting
+    /// handles). A cache of these results keys on codeSkinVersion() too.
     Style resolvePartIn(const Theme& th, std::uint8_t state, std::size_t part) const {
         return resolveSlot(th, state, part + 1);
     }
-    // Changes with every setSkin or clearSkins that changes the code skins (0 before any).
+    /// Changes with every setSkin or clearSkins that changes the code skins (0 before any).
     std::uint64_t codeSkinVersion() const;
-    // Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
-    // already changed, and the focused or blurred signal follows. Unlike those signals it cannot
-    // be disconnected, so a widget keeps its own focus bookkeeping here (TextField's caret timer).
-    // It is not called on the destructor path (a focused widget destroyed without teardown), so
-    // the destructor must clean up too. It must run no user code and must not throw.
+    /// Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
+    /// already changed, and the focused or blurred signal follows. Unlike those signals it cannot
+    /// be disconnected, so a widget keeps its own focus bookkeeping here (TextField's caret timer).
+    /// It is not called on the destructor path (a focused widget destroyed without teardown), so
+    /// the destructor must clean up too. It must run no user code and must not throw.
     virtual void focusChanged(bool /*gained*/) {}
-    // Called by the window when the hovered widget (see Hovered) enters this widget's subtree
-    // (true: it is now this widget or a descendant, and was not before) or leaves it (false).
-    // On a hover change, the old hovered widget and its ancestors that are not ancestors (or
-    // self) of the new one get false first; then the new hovered widget and its ancestors that
-    // were not ancestors of the old one get true; innermost first in both. Ancestors are
-    // parents, not a popup's anchor. O(depth) per hover change. A same-window moveTo that keeps
-    // the hover inside the moved subtree gives false to the old parent and its ancestors below
-    // the nearest common ancestor of the old and new parents (before the move), then true to the
-    // new parent and its ancestors below it (after), innermost first; the moved subtree is not
-    // told (as focusWithinChanged). Like focusChanged it must run no user
-    // code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
-    // called on widgets that are being destroyed without teardown.
+    /// Called by the window when the hovered widget (see Hovered) enters this widget's subtree
+    /// (true: it is now this widget or a descendant, and was not before) or leaves it (false).
+    /// On a hover change, the old hovered widget and its ancestors that are not ancestors (or
+    /// self) of the new one get false first; then the new hovered widget and its ancestors that
+    /// were not ancestors of the old one get true; innermost first in both. Ancestors are
+    /// parents, not a popup's anchor. O(depth) per hover change. A same-window moveTo that keeps
+    /// the hover inside the moved subtree gives false to the old parent and its ancestors below
+    /// the nearest common ancestor of the old and new parents (before the move), then true to the
+    /// new parent and its ancestors below it (after), innermost first; the moved subtree is not
+    /// told (as focusWithinChanged). Like focusChanged it must run no user
+    /// code and must not throw (it runs inside setVisible, setEnabled and teardown); it is not
+    /// called on widgets that are being destroyed without teardown.
     virtual void hoverWithinChanged(bool /*inside*/) {}
-    // Called by the window when the focused widget enters this widget's subtree (true: it is
-    // now this widget or a descendant, and was not before) or leaves it (false). On a focus
-    // change, the old focused widget and its ancestors that are not ancestors (or self) of the
-    // new one get false first, then the new one and its ancestors that were not ancestors of the
-    // old one get true; innermost first in both, O(depth). Removing a subtree that holds focus
-    // tells the whole old chain (innermost first) before the subtree is detached. A same-window
-    // moveTo of a subtree that holds focus gives false to the old parent and its ancestors below
-    // the nearest common ancestor of the old and new parents (before the move), then true to the
-    // new parent and its ancestors below it (after), innermost first; the moved subtree is not
-    // told. It is not called on widgets being destroyed without teardown. It must
-    // run no user code and must not throw (it runs inside focus changes, setVisible, setEnabled
-    // and teardown).
+    /// Called by the window when the focused widget enters this widget's subtree (true: it is
+    /// now this widget or a descendant, and was not before) or leaves it (false). On a focus
+    /// change, the old focused widget and its ancestors that are not ancestors (or self) of the
+    /// new one get false first, then the new one and its ancestors that were not ancestors of the
+    /// old one get true; innermost first in both, O(depth). Removing a subtree that holds focus
+    /// tells the whole old chain (innermost first) before the subtree is detached. A same-window
+    /// moveTo of a subtree that holds focus gives false to the old parent and its ancestors below
+    /// the nearest common ancestor of the old and new parents (before the move), then true to the
+    /// new parent and its ancestors below it (after), innermost first; the moved subtree is not
+    /// told. It is not called on widgets being destroyed without teardown. It must
+    /// run no user code and must not throw (it runs inside focus changes, setVisible, setEnabled
+    /// and teardown).
     virtual void focusWithinChanged(bool /*inside*/) {}
-    // Whether Tab and Shift+Tab pass over this focusable widget. It still takes focus by click,
-    // focus(), arrow keys and the D-pad (spatial navigation ignores it), and Tab moves on from
-    // it as usual while it has focus. A Toolbar's ToolButtons skip Tab except its current item,
-    // an unchecked Radio skips Tab while an enabled, visible sibling is checked, and menu bar
-    // titles always skip it. It must run no user code and must not throw.
+    /// Whether Tab and Shift+Tab pass over this focusable widget. It still takes focus by click,
+    /// focus(), arrow keys and the D-pad (spatial navigation ignores it), and Tab moves on from
+    /// it as usual while it has focus. A Toolbar's ToolButtons skip Tab except its current item,
+    /// an unchecked Radio skips Tab while an enabled, visible sibling is checked, and menu bar
+    /// titles always skip it. It must run no user code and must not throw.
     virtual bool skipsTab() const { return false; }
-    // Whether a pointer press on this focusable widget focuses it (default true). A widget that
-    // returns false keeps focus where it was on a press and may still take it from focus(),
-    // Tab and the arrow keys. Consulted only by the press; it must run no user code.
+    /// Whether a pointer press on this focusable widget focuses it (default true). A widget that
+    /// returns false keeps focus where it was on a press and may still take it from focus(),
+    /// Tab and the arrow keys. Consulted only by the press; it must run no user code.
     virtual bool focusOnPress() const { return true; }
-    // Called when the window drops a live pointer capture this widget holds because it (or an
-    // ancestor) was hidden, disabled, moved to another window or is being removed, or because
-    // Window::pushModal left it outside the new modal region: the pointer's rest of the gesture
-    // (its Moves, its release) is ignored, and no Cancel is delivered. holdsCapture() is already
-    // false for it. It must run no user code and must not throw (it runs inside setVisible,
-    // setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
+    /// Called when the window drops a live pointer capture this widget holds because it (or an
+    /// ancestor) was hidden, disabled, moved to another window or is being removed, or because
+    /// Window::pushModal left it outside the new modal region: the pointer's rest of the gesture
+    /// (its Moves, its release) is ignored, and no Cancel is delivered. holdsCapture() is already
+    /// false for it. It must run no user code and must not throw (it runs inside setVisible,
+    /// setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
     virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
-    // Whether a live pointer capture of this widget's window is held by this widget or a
-    // descendant. O(captures * depth). Runs no user code.
+    /// Whether a live pointer capture of this widget's window is held by this widget or a
+    /// descendant. O(captures * depth). Runs no user code.
     bool captureWithin() const;
-    // Whether e's pointer is captured by this widget or a descendant right now (live, not
-    // dropped). Runs no user code.
+    /// Whether e's pointer is captured by this widget or a descendant right now (live, not
+    /// dropped). Runs no user code.
     bool captureWithin(const PointerEvent& e) const;
-    // Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching, or
-    // remove() waiting for its exit animation).
-    // False outside a context.
+    /// Whether w or one of its ancestors awaits a deferred removal (remove() while dispatching, or
+    /// remove() waiting for its exit animation).
+    /// False outside a context.
     bool removalPendingFor(const Widget& w) const;
-    // Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
+    /// Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(Checked, on); }
-    // Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
-    // Menu key does: only a menu of this window that is in the modal region's reach, after every
-    // other open menu chain closes, opened from the keyboard (the first enabled item focused,
-    // mnemonics shown), but with its top-left at windowPoint (window layout units: map a point of
-    // this widget's frame with mapToWindow; flipped and
-    // clamped into the window like a context click). For a widget that stands for many items (a
-    // list's current row). Returns whether a menu opened; false outside a window. Runs user
-    // code (the menu's aboutToOpen, closed handlers of the menus it closes).
+    /// Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
+    /// Menu key does: only a menu of this window that is in the modal region's reach, after every
+    /// other open menu chain closes, opened from the keyboard (the first enabled item focused,
+    /// mnemonics shown), but with its top-left at windowPoint (window layout units: map a point of
+    /// this widget's frame with mapToWindow; flipped and
+    /// clamped into the window like a context click). For a widget that stands for many items (a
+    /// list's current row). Returns whether a menu opened; false outside a window. Runs user
+    /// code (the menu's aboutToOpen, closed handlers of the menus it closes).
     bool showContextMenuAt(Vec2 windowPoint);
-    // Called on the old parent after `child` left it: by moveTo to another parent (not a reorder
-    // within this one; child is already under its new parent), and by removal (child already
-    // detached, before its teardown: its destroyed has not fired). Not when this widget is
-    // itself being destroyed (its children's teardown tells it nothing), nor by window or
-    // Context teardown. It must run no user code and must not throw (it runs inside moveTo and
-    // removal); a widget that owes a signal requests afterLayout().
+    /// Called on the old parent after `child` left it: by moveTo to another parent (not a reorder
+    /// within this one; child is already under its new parent), and by removal (child already
+    /// detached, before its teardown: its destroyed has not fired). Not when this widget is
+    /// itself being destroyed (its children's teardown tells it nothing), nor by window or
+    /// Context teardown. It must run no user code and must not throw (it runs inside moveTo and
+    /// removal); a widget that owes a signal requests afterLayout().
     virtual void childDetached(Widget& /*child*/) {}
-    // Called after moveTo changed window() (old is the previous window), on every widget of the
-    // moved subtree, top-down, inside a dispatch scope. It may run user code and move other
-    // widgets. Popups of the old window anchored in the subtree are already closed, so an
-    // override that owns popups moves them (closed) into the new window's overlay.
+    /// Called after moveTo changed window() (old is the previous window), on every widget of the
+    /// moved subtree, top-down, inside a dispatch scope. It may run user code and move other
+    /// widgets. Popups of the old window anchored in the subtree are already closed, so an
+    /// override that owns popups moves them (closed) into the new window's overlay.
     virtual void windowChanged(Window* /*old*/) {}
-    // The menu a context click or context-menu key on `target` (this widget or a descendant)
-    // opens, asked by the window on target and then its ancestors in turn (see setContextMenu):
-    // nullopt passes the question to the parent, a Menu opens (when it is in this window), and
-    // null opens nothing (the walk stops). `point` is the click's point in this widget's own
-    // frame (window layout units when nothing is transformed), nullopt from the keys. Besides a
-    // context click or key, it is asked at every touch Down that reaches this widget and at the
-    // touch hold's deadline (the touch hold, docs/guides/gestures.md section 9), and by the
-    // touch-selection edit bar to decide on and open More (also while a scroll moves the bar).
-    // Default: contextMenu() when set, else nullopt. It runs no user code; it may only change
-    // this widget's own setContextMenu.
+    /// The menu a context click or context-menu key on `target` (this widget or a descendant)
+    /// opens, asked by the window on target and then its ancestors in turn (see setContextMenu):
+    /// nullopt passes the question to the parent, a Menu opens (when it is in this window), and
+    /// null opens nothing (the walk stops). `point` is the click's point in this widget's own
+    /// frame (window layout units when nothing is transformed), nullopt from the keys. Besides a
+    /// context click or key, it is asked at every touch Down that reaches this widget and at the
+    /// touch hold's deadline (the touch hold, docs/guides/gestures.md section 9), and by the
+    /// touch-selection edit bar to decide on and open More (also while a scroll moves the bar).
+    /// Default: contextMenu() when set, else nullopt. It runs no user code; it may only change
+    /// this widget's own setContextMenu.
     virtual std::optional<Menu*> contextMenuFor(Widget& /*target*/, std::optional<Vec2> /*point*/) {
         return contextMenu_ ? std::optional<Menu*>(contextMenu_) : std::nullopt;
     }
-    // The touch hold (docs/guides/gestures.md). Whether a touch held still at
-    // `point` (this widget's frame) should be given to this widget at the deadline (touchHeld)
-    // instead of opening a context menu. Asked at a touch Down, target first, then each
-    // ancestor, and again at the deadline; it runs no user code and has no side effect.
-    // Default false.
+    /// The touch hold (docs/guides/gestures.md). Whether a touch held still at
+    /// `point` (this widget's frame) should be given to this widget at the deadline (touchHeld)
+    /// instead of opening a context menu. Asked at a touch Down, target first, then each
+    /// ancestor, and again at the deadline; it runs no user code and has no side effect.
+    /// Default false.
     virtual bool acceptsTouchHold(Vec2 /*point*/) const { return false; }
-    // Called at the hold's deadline on the innermost widget whose acceptsTouchHold was true,
-    // after the window gave it the finger's capture. `e` is the finger's last event (its Down or
-    // last Move) mapped to this widget's frame, with `action` as received. handleEvent then gets
-    // the finger's later Moves, its Up or its Cancel. Runs inside a dispatch scope. Default:
-    // nothing.
+    /// Called at the hold's deadline on the innermost widget whose acceptsTouchHold was true,
+    /// after the window gave it the finger's capture. `e` is the finger's last event (its Down or
+    /// last Move) mapped to this widget's frame, with `action` as received. handleEvent then gets
+    /// the finger's later Moves, its Up or its Cancel. Runs inside a dispatch scope. Default:
+    /// nothing.
     virtual void touchHeld(const PointerEvent& /*e*/) {}
-    // On a touch hold that opens a context menu: called on every widget from the hit target up
-    // to the menu's owner, innermost first, before the menu opens, with the finger's point in
-    // this widget's frame. Do here what a secondary press does in handleEvent (ItemView selects
-    // the pressed row, TextEdit puts its caret). User code may run. Default: nothing.
+    /// On a touch hold that opens a context menu: called on every widget from the hit target up
+    /// to the menu's owner, innermost first, before the menu opens, with the finger's point in
+    /// this widget's frame. Do here what a secondary press does in handleEvent (ItemView selects
+    /// the pressed row, TextEdit puts its caret). User code may run. Default: nothing.
     virtual void touchContextPress(Vec2 /*point*/) {}
 
-    // Accessibility, for custom widgets (accessibility.hpp; the tree and its bridge run these
-    // only while a screen reader is active). describeAccessibility fills `out`, which arrives
-    // reset; the default: role defaultAccessRole(role()), name label(), description tooltip(),
-    // states disabled (!enabled()), focusable, focused (hasFocus()) and checked (state() &
-    // Checked), and the actions Activate and Focus when focusable(), ShowMenu with a
-    // contextMenu(). An override usually calls the base and then adds to it. It must not change
-    // anything.
+    /// Accessibility, for custom widgets (accessibility.hpp; the tree and its bridge run these
+    /// only while a screen reader is active). describeAccessibility fills `out`, which arrives
+    /// reset; the default: role defaultAccessRole(role()), name label(), description tooltip(),
+    /// states disabled (!enabled()), focusable, focused (hasFocus()) and checked (state() &
+    /// Checked), and the actions Activate and Focus when focusable(), ShowMenu with a
+    /// contextMenu(). An override usually calls the base and then adds to it. It must not change
+    /// anything.
     virtual void describeAccessibility(AccessInfo& out) const;
-    // The stamp of the value describeAccessibility gives (AccessInfo::valueRevision), asked just
-    // before it: nonzero for a value that is costly to copy (TextEdit's document), unique to that
-    // value's content. When `out` already holds it, out.value arrives kept (not reset) and the
-    // describe leaves it. Default 0: the value arrives reset.
+    /// The stamp of the value describeAccessibility gives (AccessInfo::valueRevision), asked just
+    /// before it: nonzero for a value that is costly to copy (TextEdit's document), unique to that
+    /// value's content. When `out` already holds it, out.value arrives kept (not reset) and the
+    /// describe leaves it. Default 0: the value arrives reset.
     virtual std::uint64_t accessibilityValueStamp() const { return 0; }
-    // Runs an action a screen reader asked for, returning whether it did anything. It runs
-    // inside a dispatch scope and may run user code; it should do what the same action does by
-    // hand. Default: Activate calls activate() when enabled(), Focus calls focus(), ShowMenu
-    // opens the context menu at the centre (showContextMenuAt), anything else returns false.
+    /// Runs an action a screen reader asked for, returning whether it did anything. It runs
+    /// inside a dispatch scope and may run user code; it should do what the same action does by
+    /// hand. Default: Activate calls activate() when enabled(), Focus calls focus(), ShowMenu
+    /// opens the context menu at the centre (showContextMenuAt), anything else returns false.
     virtual bool performAccessibilityAction(AccessAction action, const AccessArgs& args);
-    // Whether the app set an accessible name (setAccessibleName), which describeAccessibilityInto
-    // applies after describeAccessibility: a description that depends on being named (an Image
-    // is decoration until it has a name) reads it.
+    /// Whether the app set an accessible name (setAccessibleName), which describeAccessibilityInto
+    /// applies after describeAccessibility: a description that depends on being named (an Image
+    /// is decoration until it has a name) reads it.
     bool hasAccessibleNameOverride() const;
-    // Accessibility parts: items of this widget that are not widgets (a list's rows, a tab bar's
-    // tabs). Node part i + 1 is part i. describeAccessibilityPart fills `out`, which arrives
-    // reset; accessibilityPartRect is the part's box in this widget's own frame (the frame of
-    // bounds()); performAccessibilityPartAction runs an action on part `index`, as
-    // performAccessibilityAction does for the widget.
-    // The index contract: the part virtuals are only ever called with
-    // 0 <= index < accessibilityPartLimit(), checked when the call is made (an id the platform
-    // kept after the parts shrank is rejected, and an action on a part gone since it was
-    // requested is a no-op). The parts in the tree are the accessibilityPartCount() parts from
-    // accessibilityFirstPart() on, [first, first + count), clipped to [0, limit);
-    // AccessTree::node describes any other index below the limit on demand. The defaults: the
-    // first part is 0 and the limit is the count. A virtualised view identifies its parts by
-    // absolute row index, so a row keeps its node id while the view scrolls: the limit is its
-    // full row count, and the first part and the count are its realised rows.
-    // accessibilityPartParent nests parts: the index of the part that holds part `index` (a
-    // table row holding its cells), or -1 (the default) for the widget itself. It must be below
-    // `index`; a parent part that is not built (outside [first, first + count), or not below
-    // `index`) puts the part under the widget in the tree.
+    /// Accessibility parts: items of this widget that are not widgets (a list's rows, a tab bar's
+    /// tabs). Node part i + 1 is part i. describeAccessibilityPart fills `out`, which arrives
+    /// reset; accessibilityPartRect is the part's box in this widget's own frame (the frame of
+    /// bounds()); performAccessibilityPartAction runs an action on part `index`, as
+    /// performAccessibilityAction does for the widget.
+    /// The index contract: the part virtuals are only ever called with
+    /// 0 <= index < accessibilityPartLimit(), checked when the call is made (an id the platform
+    /// kept after the parts shrank is rejected, and an action on a part gone since it was
+    /// requested is a no-op). The parts in the tree are the accessibilityPartCount() parts from
+    /// accessibilityFirstPart() on, [first, first + count), clipped to [0, limit);
+    /// AccessTree::node describes any other index below the limit on demand. The defaults: the
+    /// first part is 0 and the limit is the count. A virtualised view identifies its parts by
+    /// absolute row index, so a row keeps its node id while the view scrolls: the limit is its
+    /// full row count, and the first part and the count are its realised rows.
+    /// accessibilityPartParent nests parts: the index of the part that holds part `index` (a
+    /// table row holding its cells), or -1 (the default) for the widget itself. It must be below
+    /// `index`; a parent part that is not built (outside [first, first + count), or not below
+    /// `index`) puts the part under the widget in the tree.
+    ///@{
     virtual int accessibilityPartCount() const { return 0; }
     virtual int accessibilityPartLimit() const { return accessibilityPartCount(); }
     virtual int accessibilityFirstPart() const { return 0; }
@@ -966,16 +1028,17 @@ protected:
                                                 const AccessArgs& /*args*/) {
         return false;
     }
-    // Whether the parts replace the child widgets in the tree (a view whose rows are drawn by
-    // recycled child widgets): the children are then skipped, except where
-    // accessibilityPartOfChild places them. Default false.
+    ///@}
+    /// Whether the parts replace the child widgets in the tree (a view whose rows are drawn by
+    /// recycled child widgets): the children are then skipped, except where
+    /// accessibilityPartOfChild places them. Default false.
     virtual bool accessibilityHidesChildren() const { return false; }
-    // With accessibilityHidesChildren(): the part a shown descendant of this widget belongs to
-    // (a row delegate's content: its row; a column delegate's widget: its cell). The builder asks
-    // it of the children, top down: a descendant mapped to a built part becomes a node under that
-    // part, with its own description and subtree; one mapped to -1 (the default) is walked
-    // through to its children; one mapped to a part that is not built is left out, with its
-    // subtree. Hidden widgets (a parked row) are never asked. It must change nothing.
+    /// With accessibilityHidesChildren(): the part a shown descendant of this widget belongs to
+    /// (a row delegate's content: its row; a column delegate's widget: its cell). The builder asks
+    /// it of the children, top down: a descendant mapped to a built part becomes a node under that
+    /// part, with its own description and subtree; one mapped to -1 (the default) is walked
+    /// through to its children; one mapped to a part that is not built is left out, with its
+    /// subtree. Hidden widgets (a parked row) are never asked. It must change nothing.
     virtual int accessibilityPartOfChild(const Widget& /*descendant*/) const { return -1; }
 
 private:
@@ -983,111 +1046,115 @@ private:
     friend class Context;
     friend class CommandRegistry;  // rejects scope widgets that are being destroyed
     friend struct TestAccess;
+    /// @cond WB_INTERNAL
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
+    /// @endcond
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
+    /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
+    /// @endcond
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);
     detail::WidgetVisual& visual();
-    // appear: queue the child's appear trigger (a new child; moveTo decides for itself).
+    /// appear: queue the child's appear trigger (a new child; moveTo decides for itself).
     void attach(std::unique_ptr<Widget> child, std::size_t index, bool appear = true);
-    // Whether this widget and every ancestor are visible, in a window, with none dying.
+    /// Whether this widget and every ancestor are visible, in a window, with none dying.
     bool shownInWindow() const;
-    // While on, the widget and its subtree are drawn as usual but never hit-tested (pointer input
-    // passes to what lies below) and never focused (focus(), Tab and spatial navigation skip
-    // them). Focus already inside stays: the caller moves it first. Turning it on drops the
-    // pointer captures held inside (Window::dropCapturesIn: the rest of each gesture is ignored,
-    // so a held press never clicks). Re-hit-tests the hover after the next update. Runs no user
-    // code. (ScreenStack's exiting screen; a WorldAnchorLayer slot faded to opacity 0.)
+    /// While on, the widget and its subtree are drawn as usual but never hit-tested (pointer input
+    /// passes to what lies below) and never focused (focus(), Tab and spatial navigation skip
+    /// them). Focus already inside stays: the caller moves it first. Turning it on drops the
+    /// pointer captures held inside (Window::dropCapturesIn: the rest of each gesture is ignored,
+    /// so a held press never clicks). Re-hit-tests the hover after the next update. Runs no user
+    /// code. (ScreenStack's exiting screen; a WorldAnchorLayer slot faded to opacity 0.)
     void setInputExcluded(bool on);
-    // Whether something of this widget is drawn: in a window, with this widget and every
-    // ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
-    // Changes to a widget that is not drawn request no redraw. O(depth). ownTransform false
-    // leaves this widget's own transform out (an animation may be growing it from scale 0).
+    /// Whether something of this widget is drawn: in a window, with this widget and every
+    /// ancestor visible or exiting (a ghost), none dying, and no transform of the chain singular.
+    /// Changes to a widget that is not drawn request no redraw. O(depth). ownTransform false
+    /// leaves this widget's own transform out (an animation may be growing it from scale 0).
     bool drawn(bool ownTransform = true) const;
-    // Whether its window has a layout pending (bounds may change before the next paint).
+    /// Whether its window has a layout pending (bounds may change before the next paint).
     bool layoutAwaited() const;
-    // Queues this subtree's appear triggers for the next appear phase (Context::update).
+    /// Queues this subtree's appear triggers for the next appear phase (Context::update).
     void queueAppear();
-    // Whether remove() or setVisible(false) would play an exit: in a window of a live Context,
-    // shown, not exiting or awaiting removal, with a disappear trigger.
+    /// Whether remove() or setVisible(false) would play an exit: in a window of a live Context,
+    /// shown, not exiting or awaiting removal, with a disappear trigger.
     bool canExit() const;
-    // Starts the disappear trigger as an exit (remove() when `removes`). False when there is
-    // none to play (then nothing changed).
+    /// Starts the disappear trigger as an exit (remove() when `removes`). False when there is
+    /// none to play (then nothing changed).
     bool startExit(bool removes);
-    // Ends a running exit at once: stops its animation (values restored) and forgets it.
+    /// Ends a running exit at once: stops its animation (values restored) and forgets it.
     void cancelExit();
-    // Why moveTo(newParent) may not run: nullptr when it may. `refused` is set for the cases
-    // that return false (dying or awaiting removal) rather than throw.
+    /// Why moveTo(newParent) may not run: nullptr when it may. `refused` is set for the cases
+    /// that return false (dying or awaiting removal) rather than throw.
     const char* moveRefusal(const Widget& newParent, bool& refused) const;
-    // Detaches this widget from its parent and inserts it under newParent at index.
+    /// Detaches this widget from its parent and inserts it under newParent at index.
     void reparent(Widget& newParent, std::size_t index);
-    // After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled.
+    /// After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled.
     void releaseIfUnavailable();
     static void runWindowChanged(Widget& top, Window* old);
-    // invalidateLayout() for this widget and every descendant (their caches are all stale).
+    /// invalidateLayout() for this widget and every descendant (their caches are all stale).
     void invalidateLayoutTree();
-    // Clears both caches when the window's layout epoch differs from the one they were taken in.
+    /// Clears both caches when the window's layout epoch differs from the one they were taken in.
     void syncLayoutEpoch();
     void setWindow(Window* w);
     void removeNow();
     void setState(std::uint8_t s) { state_ = s; }
     void setStateFlag(std::uint8_t flag, bool on);
-    // Tells the window that this subtree can no longer be hovered, pressed or captured.
+    /// Tells the window that this subtree can no longer be hovered, pressed or captured.
     void notifyUnavailable();
-    // visibleBounds() when the chain has a render transform (widget_visual.cpp).
+    /// visibleBounds() when the chain has a render transform (widget_visual.cpp).
     Rect visibleBoundsTransformed() const;
-    // Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
+    /// Whether paint() draws the focus ring: focused, focus visible, and a visible ring style.
     bool focusRingShows() const;
-    // Starts the visual tick (WidgetVisual::effectTick) when the effects are time-driven (it then
-    // requests a redraw) or a skin image animates (a finite WidgetVisual::skinNextFrame), and the
-    // widget is drawn, in a live Context (animator.cpp). Idempotent.
+    /// Starts the visual tick (WidgetVisual::effectTick) when the effects are time-driven (it then
+    /// requests a redraw) or a skin image animates (a finite WidgetVisual::skinNextFrame), and the
+    /// widget is drawn, in a live Context (animator.cpp). Idempotent.
     void startEffectTick();
     static std::uint64_t nextSerial();
     void snapStyle() const;
     void snapStyle(const Theme& th) const;
-    // th.resolve for slot `slot` (0 the widget, i + 1 styleParts()[i]; wider than a PartSlot so
-    // that a part past the 255th never aliases another) in `state`, then the code skins
-    // (setSkin) that match.
+    /// th.resolve for slot `slot` (0 the widget, i + 1 styleParts()[i]; wider than a PartSlot so
+    /// that a part past the 255th never aliases another) in `state`, then the code skins
+    /// (setSkin) that match.
     Style resolveSlot(const Theme& th, std::uint8_t state, std::size_t slot) const;
-    // After a setSkin or clearSkins change: re-resolves without animating and repaints.
+    /// After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
-    // The code-skin re-resolve: each track's target is resolved again in the state it was
-    // resolved in (never the live state(), so a state change made before a signal handler
-    // called setSkin still transitions and starts its triggers in the next update). A running
-    // transition keeps its start and elapsed time and heads for the new target; a resting track
-    // takes it at once. A style not yet resolved, resolved against another theme or generation,
-    // or with a stale part list is left for the next snap.
+    /// The code-skin re-resolve: each track's target is resolved again in the state it was
+    /// resolved in (never the live state(), so a state change made before a signal handler
+    /// called setSkin still transitions and starts its triggers in the next update). A running
+    /// transition keeps its start and elapsed time and heads for the new target; a resting track
+    /// takes it at once. A style not yet resolved, resolved against another theme or generation,
+    /// or with a stale part list is left for the next snap.
     void reresolveSkins() const;
-    // Whether the widget's or a part's effects are time-driven.
+    /// Whether the widget's or a part's effects are time-driven.
     bool effectsTimeDriven() const;
     bool partEffectsTimeDriven() const;
-    // Animated style values (widget_visual.cpp): the overrides are written into
-    // style_.self.current after every snap and style update ("applied"), and taken out again
-    // (the theme's values restored) before an update computes the next style.
+    /// Animated style values (widget_visual.cpp): the overrides are written into
+    /// style_.self.current after every snap and style update ("applied"), and taken out again
+    /// (the theme's values restored) before an update computes the next style.
     void applyStyleOverrides() const;
     void unapplyStyleOverrides() const;
-    // field: 0 background, 1 foreground, 2 border (c), 3 radius (r).
+    /// field: 0 background, 1 foreground, 2 border (c), 3 radius (r).
     void setStyleOverride(std::uint8_t field, Color c, float r);
     void clearStyleOverride(std::uint8_t field);
     bool hasStyleOverride(std::uint8_t field) const;
-    // Starts a transition when the state changed, then advances it. Returns true while animating.
-    // `th` must be theme().
+    /// Starts a transition when the state changed, then advances it. Returns true while animating.
+    /// `th` must be theme().
     bool updateStyle(float dt, const Theme& th);
-    // `inherited` is the parent's theme() (null: look it up).
+    /// `inherited` is the parent's theme() (null: look it up).
     static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr);
     static void snapStyleTree(const Widget& w);
-    // Context::setTheme(t, seconds): every track blends from its current values to the theme's
-    // over `seconds` (OutCubic), with the layout values taken at once. `th` must be theme().
+    /// Context::setTheme(t, seconds): every track blends from its current values to the theme's
+    /// over `seconds` (OutCubic), with the layout values taken at once. `th` must be theme().
     void transitionStyle(const Theme& th, float seconds);
     static void transitionStyleTree(Widget& w, float seconds, const Theme* inherited = nullptr);
-    // The single destruction path: guard, mark dying, clear the window's focus/hover/capture for the
-    // subtree (blurred fires), children first (each detached), emit destroyed, delete.
+    /// The single destruction path: guard, mark dying, clear the window's focus/hover/capture for the
+    /// subtree (blurred fires), children first (each detached), emit destroyed, delete.
     static void teardown(std::unique_ptr<Widget> self) noexcept;
 
     Widget* parent_ = nullptr;
@@ -1099,36 +1166,36 @@ private:
     bool visible_ = true;
     bool enabled_ = true;
     bool dying_ = false;
-    bool pendingRemoval_ = false;  // queued by Context::deferRemove, cleared by its flush
-    bool appearQueued_ = false;    // in AnimatorCore::appears
-    bool moving_ = false;          // inside moveTo (a nested moveTo of this widget throws)
+    bool pendingRemoval_ = false;  ///< queued by Context::deferRemove, cleared by its flush
+    bool appearQueued_ = false;    ///< in AnimatorCore::appears
+    bool moving_ = false;          ///< inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
-    bool inputExcluded_ = false;   // setInputExcluded
-    bool accessHidden_ = false;    // setAccessibilityHidden
-    std::uint8_t state_ = Normal;  // Disabled is derived, never stored
+    bool inputExcluded_ = false;   ///< setInputExcluded
+    bool accessHidden_ = false;    ///< setAccessibilityHidden
+    std::uint8_t state_ = Normal;  ///< Disabled is derived, never stored
     std::string tag_;
     std::string label_;
     std::string tooltip_;
     Menu* contextMenu_ = nullptr;
-    ScopedConnection contextMenuGone_;  // contextMenu_->destroyed: forget it
+    ScopedConnection contextMenuGone_;  ///< contextMenu_->destroyed: forget it
     LayoutParams layout_;
     std::shared_ptr<const Theme> theme_;
-    // The drag source and drop handler (allocated on first use).
+    /// The drag source and drop handler (allocated on first use).
     std::unique_ptr<detail::DragHooks, detail::DragHooksDeleter> dragHooks_;
-    // The render transform and opacity (allocated on first use; widget_visual.cpp).
+    /// The render transform and opacity (allocated on first use; widget_visual.cpp).
     std::unique_ptr<detail::WidgetVisual, detail::WidgetVisualDeleter> visual_;
-    // Focus neighbours, the focus group and its memory (allocated on first use; focus_nav.cpp).
+    /// Focus neighbours, the focus group and its memory (allocated on first use; focus_nav.cpp).
     std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
-    // The gesture recognisers (allocated on first use; gesture.cpp).
+    /// The gesture recognisers (allocated on first use; gesture.cpp).
     std::unique_ptr<detail::GestureList, detail::GestureListDeleter> gestures_;
-    // The accessible name, description and role overrides (allocated on first use;
-    // accessibility.cpp).
+    /// The accessible name, description and role overrides (allocated on first use;
+    /// accessibility.cpp).
     std::unique_ptr<detail::AccessOverrides, detail::AccessOverridesDeleter> accessOverrides_;
-    // The focus groups that remember this widget (an intrusive list through their FocusNavs, so
-    // remembering allocates nothing): ~Widget clears each one's memory (focus_nav.cpp).
+    /// The focus groups that remember this widget (an intrusive list through their FocusNavs, so
+    /// remembering allocates nothing): ~Widget clears each one's memory (focus_nav.cpp).
     detail::FocusNav* rememberedBy_ = nullptr;
 
-    // Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
+    /// Layout caches (measureCached, arrangeCached). Entry 0 is the most recently used.
     struct MeasureEntry {
         Size available;
         Size result;
@@ -1137,15 +1204,15 @@ private:
     std::uint8_t measureEntries_ = 0;
     bool measureStale_ = true, arrangeStale_ = true;
     Rect arrangedRect_{};
-    std::uint64_t layoutEpoch_ = 0;  // the window's layoutEpoch() the caches were taken in
+    std::uint64_t layoutEpoch_ = 0;  ///< the window's layoutEpoch() the caches were taken in
 
-    // Lazily resolved (hence mutable) so style() is valid before the first update().
-    // The skin clocks: the Context::time() at which `to`'s skin, mark and focusRingSkin became
-    // the resolved image (a state change, setSkin, a theme change or the first resolve). The same
-    // image across a re-resolve keeps its clock; a changed one (changed frames included)
-    // restarts it. A restart keeps the outgoing skin's and mark's clock time in skinFromAt and
-    // markFromAt: a cross-fade draws the outgoing image (Style::skinFrom, markFrom) held at the
-    // frame it showed when the transition began.
+    /// Lazily resolved (hence mutable) so style() is valid before the first update().
+    /// The skin clocks: the Context::time() at which `to`'s skin, mark and focusRingSkin became
+    /// the resolved image (a state change, setSkin, a theme change or the first resolve). The same
+    /// image across a re-resolve keeps its clock; a changed one (changed frames included)
+    /// restarts it. A restart keeps the outgoing skin's and mark's clock time in skinFromAt and
+    /// markFromAt: a cross-fade draws the outgoing image (Style::skinFrom, markFrom) held at the
+    /// frame it showed when the transition began.
     struct StyleTrack {
         Style current, from, to;
         bool animating = false;
@@ -1154,23 +1221,25 @@ private:
     };
     struct StyleState {
         StyleTrack self;
-        std::vector<StyleTrack> parts;  // one per styleParts() entry
-        float elapsed = 0;              // shared: parts start with the widget's transition
-        const Theme* theme = nullptr;   // what it was resolved against
+        std::vector<StyleTrack> parts;  ///< one per styleParts() entry
+        float elapsed = 0;              ///< shared: parts start with the widget's transition
+        const Theme* theme = nullptr;   ///< what it was resolved against
         std::uint64_t generation = 0;
         std::uint8_t resolvedState = 0;
-        std::uint8_t fromState = 0;     // the state the latest transition left
+        std::uint8_t fromState = 0;     ///< the state the latest transition left
         bool resolved = false;
-        bool animating = false;         // any track
-        // A theme transition's duration (Context::setTheme(t, seconds)), which replaces the
-        // tracks' own transitionSeconds and ease (OutCubic) while it runs; 0: none.
+        bool animating = false;         ///< any track
+        /// A theme transition's duration (Context::setTheme(t, seconds)), which replaces the
+        /// tracks' own transitionSeconds and ease (OutCubic) while it runs; 0: none.
         float themeSeconds = 0;
     };
     mutable StyleState style_;
 
-    // Before t.to becomes `next`: restarts t's skin clocks whose image differs between t.to and
-    // `next`, or all of them on the track's first resolve.
+    /// Before t.to becomes `next`: restarts t's skin clocks whose image differs between t.to and
+    /// `next`, or all of them on the track's first resolve.
     void restartSkinClocks(StyleTrack& t, const Style& next, bool first) const;
 };
+
+/// @}
 
 }  // namespace wb

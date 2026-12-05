@@ -4,3 +4,4 @@ build*/
 platform/android/.gradle/
 platform/android/local.properties
 platform/android/app/.cxx/
+__pycache__/

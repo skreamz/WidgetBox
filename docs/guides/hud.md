@@ -1,6 +1,6 @@
 # HUD and world UI
 
-Layer 3f adds what a game HUD needs on top of 3a's animation: widgets that follow 3D points, floating damage numbers, a minimap and a compass, and windows that live in the 3D world. WidgetBox stays backend-agnostic and knows nothing of your camera, scene or engine: you give it a projection callback and, for world screens, a texture and a ray hit. The runnable `widgetbox_hud_demo` example (`examples/hud_demo`, the World tab) uses most of it.
+WidgetBox has what a game HUD needs on top of animation: widgets that follow 3D points, floating damage numbers, a minimap and a compass, and windows that live in the 3D world. WidgetBox stays backend-agnostic and knows nothing of your camera, scene or engine: you give it a projection callback and, for world screens, a texture and a ray hit. The runnable `widgetbox_hud_demo` example (`examples/hud_demo`, the World tab) uses most of it.
 
 The full game built on all of it, a menu, a HUD over a 3D scene and a terminal clicked through a camera ray, is `widgetbox_game_ui` (`examples/game_ui`), explained in the [game UI guide](game-ui.md).
 
@@ -169,7 +169,7 @@ Rendering a window into a texture needs a borrowing SDL3 renderer or the Vulkan 
 
 ## 6a. The crosshair
 
-`wb::Crosshair` (`<widgetbox/crosshair.hpp>`, Layer 3g) is the centred, screen-anchored piece every shooter HUD has. It is a plain widget, not an anchor: place it at the middle of the view and it needs no projector.
+`wb::Crosshair` (`<widgetbox/crosshair.hpp>`) is the centred, screen-anchored piece every shooter HUD has. It is a plain widget, not an anchor: place it at the middle of the view and it needs no projector.
 
 ```cpp
 auto& cross = hud.add<wb::Crosshair>();
@@ -187,7 +187,7 @@ if (hit) cross.hitMarker();                          // an X for 0.25 s
 
 The game example drives it from the HUD's per-frame sync: spread from ground speed and each shot, the marker on every damage event (`examples/game_ui/core/screens/hud_screen.cpp:99-101` and `:250-269`).
 
-## 6b. Screen readers (Layer 4e)
+## 6b. Screen readers
 
 A HUD is mostly decoration to a screen reader; what matters is spoken. The [accessibility guide](accessibility.md) has the model; for a HUD:
 
@@ -220,7 +220,7 @@ What allocates, and when:
 - A `reproject()` call hides and shows an anchor only when its on-screen state changes, which re-arranges only the anchor layer; a stable cluster costs no layout. Keep fast-moving anchors from toggling on and off each frame.
 - Prefer `setAnchorPosition` and `moveMarker` over `setAnchor` and `setMarker` in a loop.
 
-## 8. Limits and follow-ups
+## 8. Limits
 
 - Text input and IME for world screens are not routed: the redirect carries keys and gamepad events, but the platform's text input (IME, the soft keyboard) follows each window's own focused widget, so text typed into a world screen's TextField needs host support.
 - A live widget subtree has no circular mask without a texture: crop a minimap's map by texture, or use the minimap's circle shape.

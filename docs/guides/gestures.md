@@ -1,6 +1,6 @@
 # Gestures
 
-Layer 4a adds gesture recognisers, the rules that decide who gets a touch when several things want it, platform gesture defaults, overscroll for scroll views and a haptics hook. Everything is opt-in: a widget with no recogniser routes, lays out and paints exactly as before, with the three differences in section 6 and section 7 (touch settings and overscroll on a `wb::App`).
+WidgetBox has gesture recognisers, the rules that decide who gets a touch when several things want it, platform gesture defaults, overscroll for scroll views and a haptics hook. Everything is opt-in: a widget with no recogniser routes, lays out and paints exactly as before, with the three differences in section 6 and section 7 (touch settings and overscroll on a `wb::App`).
 
 Include `<widgetbox/gesture.hpp>` (the recognisers; `<widgetbox/widgets.hpp>` has it) and `<widgetbox/gesture_settings.hpp>` (the settings types).
 
@@ -130,7 +130,7 @@ protected:
 
 ## 6. Platform defaults
 
-`GestureSettings` is Context state (`Context::gestureSettings()`, `setGestureSettings()`). Its defaults equal the Layer 3 constants, so a bare `Context` behaves as before. `Context::setPlatform` copies `PlatformBackend::gestureDefaults()` in when the platform answers and `setGestureSettings` was never called: code always wins. `wb::sdl3::Platform` answers with these constants (they are not OS queries; reading the OS for them is still open):
+`GestureSettings` is Context state (`Context::gestureSettings()`, `setGestureSettings()`). `Context::setPlatform` copies `PlatformBackend::gestureDefaults()` in when the platform answers and `setGestureSettings` was never called: code always wins. `wb::sdl3::Platform` answers with these constants (they are not OS queries; reading the OS for them is still open):
 
 | Platform | longPressSeconds | doubleTapSeconds | touchSlop | doubleTapSlop | overscroll |
 |---|---|---|---|---|---|
@@ -157,7 +157,7 @@ Only a touch pan, and a fling that reaches an edge, overscroll, and only along a
 
 `HapticsBackend` (`<widgetbox/backend.hpp>`) has one method, `perform(HapticFeedback)`, with `Selection`, `Light`, `Medium` and `Heavy`. Attach one with `Context::setHaptics`; it is separate from `PlatformBackend` so a host with its own platform backend can still add one. `Context::haptic(f)` does nothing without a backend or with `GestureSettings::haptics` false, and swallows a throw.
 
-Built-in uses: a long press that opens a menu or selects text (Medium, section 9), a recognised long press (Medium, per recogniser through `setHaptic`, `nullopt` for none), a touch drag start (Medium) and a stepped `Slider` dragged by touch across a step (Selection). The mouse never ticks. A touch selection handle also ticks Selection when it is grabbed and at each caret stop it moves to (4d). `wb::App` installs `native::Platform::haptics()` wherever it is built with the native module; it performs them for real on Android, iOS and macOS and does nothing elsewhere ([mobile guide](mobile.md), section 18); a bare `Context` or another host installs its own backend.
+Built-in uses: a long press that opens a menu or selects text (Medium, section 9), a recognised long press (Medium, per recogniser through `setHaptic`, `nullopt` for none), a touch drag start (Medium) and a stepped `Slider` dragged by touch across a step (Selection). The mouse never ticks. A touch selection handle also ticks Selection when it is grabbed and at each caret stop it moves to. `wb::App` installs `native::Platform::haptics()` wherever it is built with the native module; it performs them for real on Android, iOS and macOS and does nothing elsewhere ([mobile guide](mobile.md), section 18); a bare `Context` or another host installs its own backend.
 
 ## 9. Long press: context menus and text
 
@@ -223,7 +223,7 @@ private:
 };
 ```
 
-`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection-layer-4b). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and a `TextEdit`'s own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
+`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and a `TextEdit`'s own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
 
 ## 10. Testing gestures
 

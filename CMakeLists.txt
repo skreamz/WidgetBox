@@ -21,6 +21,7 @@ option(WIDGETBOX_CODE "Build widgetbox::code (lexers, highlighting and language 
 option(WIDGETBOX_CODE_LSP "Build the LSP client in widgetbox::code (desktop only)" ON)
 option(WIDGETBOX_INSTALL "Generate install rules and the WidgetBox CMake package" ${_wb_top})
 option(WIDGETBOX_BUILD_MOBILE_SMOKE "Build the mobile smoke app" ${WIDGETBOX_BUILD_TESTS})
+option(WIDGETBOX_BUILD_DOCS "Build the API reference site (Doxygen 1.10 or newer; target widgetbox_docs)" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(WidgetBoxWarnings)
@@ -279,4 +280,8 @@ endif()
 
 if(WIDGETBOX_INSTALL)
   include(WidgetBoxInstall)
+endif()
+
+if(WIDGETBOX_BUILD_DOCS)
+  include(WidgetBoxDocs)
 endif()

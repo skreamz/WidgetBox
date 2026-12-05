@@ -1,0 +1,3 @@
+/src/include/widgetbox/color.hpp:10: warning: Compound wb::Color is not documented.
+/src/include/widgetbox/slider.hpp:42: warning: Member setX(int) (function) of class wb::Slider is not documented.
+/src/include/widgetbox/slider.hpp:50: warning: Member operator[](size_t) (function) of class wb::List is not documented.

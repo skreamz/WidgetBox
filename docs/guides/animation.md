@@ -1,6 +1,6 @@
 # Animation
 
-Layer 3a adds motion to the widget tree without touching layout:
+WidgetBox adds motion to the widget tree without touching layout:
 
 - render transforms and opacity on every widget (`<widgetbox/transform.hpp>`, `Widget::setRenderTransform`, `Widget::setOpacity`), drawn crisp and hit where they are drawn;
 - easing curves and a one-value `Tween` (`<widgetbox/easing.hpp>`);
@@ -32,11 +32,11 @@ button.setOpacity(0.5f);
 - A residual that is a pure translation is rounded to whole physical pixels: a slide stays pixel-aligned (hit-testing uses the exact value, at most half a pixel apart). An identity residual takes the untransformed path unchanged.
 - Text is shaped at the raster scale, so glyphs are rasterised at or above their drawn size.
 - Under rotation, rectangles take the anti-aliased polygon path, and gradients, images and nine-slices get a half-pixel transparent fringe around their outer edge (sampling their edge texels), so rotated edges are smooth. Shadows rotate and scale with their widget (the `Effect::Shadow` `uv` contract in `draw.hpp`).
-- Clips stay axis-aligned scissors. Under translation and scale they are exact; under rotation a clipping descendant clips to its rotated clip's bounding box (3c's layers will clip exactly).
+- Clips stay axis-aligned scissors. Under translation and scale they are exact; under rotation a clipping descendant clips to its rotated clip's bounding box (layers clip exactly).
 
-**The documented deviations** (from the design's "never stretched"): above 16x the raster step stays 16, to bound atlas and tessellation memory, so the residual stretches by `s / 16`. Rotated text is sharp only for glyph runs whose effect is `Effect::SdfText` (a font provider with distance-field glyphs). `wb::text`'s `FontSystem` produces coverage glyphs only, so its rotated text is resampled (slightly soft). Both are follow-ups (SDF glyphs in `FontSystem`; scales above 16x). Everyday UI, a 1.1x hover or a 5-degree wiggle, never reaches either.
+**The documented deviations**: above 16x the raster step stays 16, to bound atlas and tessellation memory, so the residual stretches by `s / 16`. Rotated text is sharp only for glyph runs whose effect is `Effect::SdfText` (a font provider with distance-field glyphs). `wb::text`'s `FontSystem` produces coverage glyphs only, so its rotated text is resampled (slightly soft). Both are known limitations (SDF glyphs in `FontSystem`; scales above 16x). Everyday UI, a 1.1x hover or a 5-degree wiggle, never reaches either.
 
-**Opacity** is a per-widget multiplier, clamped to [0, 1] (NaN is ignored), applied to every vertex alpha of the widget and its subtree; nested opacities multiply (`effectiveOpacity()`). There is no group compositing: the overlapping children of a translucent parent show through each other. Fade a single widget, or children that do not overlap; 3c's layers will add group opacity. An effective opacity of 0 skips painting but not hit-testing (as in CSS): use `setVisible(false)` or `setHitTestVisible(false)` for an invisible widget that must not take input.
+**Opacity** is a per-widget multiplier, clamped to [0, 1] (NaN is ignored), applied to every vertex alpha of the widget and its subtree; nested opacities multiply (`effectiveOpacity()`). There is no group compositing: the overlapping children of a translucent parent show through each other. Fade a single widget, or children that do not overlap; layers add group opacity. An effective opacity of 0 skips painting but not hit-testing (as in CSS): use `setVisible(false)` or `setHitTestVisible(false)` for an invisible widget that must not take input.
 
 **Culling.** Painting still culls a subtree with its parent: a child translated outside its parent's ink is not drawn while the parent is culled (off-screen or clipped away). Slide the parent, not only the child, in from outside the view.
 
@@ -71,7 +71,7 @@ ctx.animator().setTimeScale(0.25f);   // slow motion; 0 pauses every animation a
 
 **Redraw on demand.** While a tick or an unpaused instance past its delay runs on something drawn, the update requests a redraw. Delayed instances, paused instances and sleeping ticks do not, and neither do instances whose targets are not drawn: hidden, under a hidden ancestor, in no window, or under an ancestor's transform that draws nothing (a scale of 0); their changes request no redraw either. A target's own transform does not count: a pop-in from scale 0, or a keyframe hold at 0, redraws every frame. `Context::timeUntilNextTimer()` reports the earliest delayed start or wake in real seconds (animation time divided by the time scale; nothing while the scale is 0), and for an instance whose targets are not drawn, its end (so its `onFinish` runs on time); an endless one on hidden widgets (a spinner on a closed loading screen) lets `wb::App` sleep, and catches up from the elapsed time when something wakes it.
 
-**Skins are not scaled.** Sprite-sheet skins (Layer 3d) run on `Context::time()`, the unscaled frame clock, not on the Animator's scaled time: a paused game (time scale 0) still animates its menus' flipbooks. They redraw only when a frame changes, and `Context::timeUntilNextTimer()` includes the next change ([skinning guide](skinning.md), section 8).
+**Skins are not scaled.** Sprite-sheet skins run on `Context::time()`, the unscaled frame clock, not on the Animator's scaled time: a paused game (time scale 0) still animates its menus' flipbooks. They redraw only when a frame changes, and `Context::timeUntilNextTimer()` includes the next change ([skinning guide](skinning.md), section 8).
 
 **In tests**, drive the clock yourself: `ctx.update(1.0 / 60)` advances every animation by one 60 Hz frame, deterministically; the project's tests count frames, never wall-clock time.
 
@@ -143,7 +143,7 @@ wb::AnimationHandle h = wb::animate(toast).delay(3).slideTo(wb::Edge::Right).sta
 
 **Style values.** `Background`, `Foreground`, `BorderColor` and `Radius` animate the widget's own style (not its parts). They are overrides on top of the theme: the state transitions keep running underneath, `style()` and paint see the override, and `Widget::clearAnimatedStyle()` (or a `Revert` fill) brings the theme's values back. Padding, border width and font fields are never animated (they would relayout).
 
-**Skin values** (Layer 3d). `SkinTint` animates the widget's own `skinTint` (through the key's `color`) and `SkinFrame` the frame of its own skin's sprite sheet (floored and clamped to `[0, count - 1]`); parts' skins are not reached. Builder: `.skinTint(Color from, Color to)` and `.skinFrame(float from, float to)`; theme keyframes: `skin-tint` and `skin-frame`.
+**Skin values**. `SkinTint` animates the widget's own `skinTint` (through the key's `color`) and `SkinFrame` the frame of its own skin's sprite sheet (floored and clamped to `[0, count - 1]`); parts' skins are not reached. Builder: `.skinTint(Color from, Color to)` and `.skinFrame(float from, float to)`; theme keyframes: `skin-tint` and `skin-frame`.
 
 ```cpp
 wb::animate(heart).duration(0.4f).skinTint({255, 255, 255, 255}, {255, 80, 80, 255}).repeat(1).yoyo();  // a hit flash
@@ -203,7 +203,7 @@ Button:hover { on-enter: wiggle; on-leave: settle }
 The edge cases, as built:
 
 - `remove()` again, `remove(Transition::Immediate)`, the parent's removal, or the window's or Context's destruction during an exit removes the widget at once. `setVisible(true)` during a `remove()` exit removes it at once too (the removal wins); during a `setVisible(false)` exit it stops the exit (values restored) and plays appear again.
-- A host setter that throws while an exit's first values are applied leaves a plain hide (or removal); the error comes out of the next `update()`. The values the exit's earlier tracks had already applied stay applied (open: see the notes).
+- A host setter that throws while an exit's first values are applied leaves a plain hide (or removal); the error comes out of the next `update()`. The values the exit's earlier tracks had already applied stay applied.
 - A throwing appear start propagates from `update()` and drops that update's remaining appear starts.
 
 **Theme changes.** When a widget re-resolves against a changed theme (hot reload, `setTheme`, `setTag`, a different theme object), each running animation one of its triggers started is restarted in the next update with the new theme's animation of the same name, at the same elapsed time (so an artist retunes a looping animation live), or stopped with its values reverted when the new theme has none (unless the widget's new style still names that very animation object: it runs on). Code-started animations are never touched. The built-in themes define no animations and no triggers.

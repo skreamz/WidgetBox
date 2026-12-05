@@ -1,12 +1,12 @@
 # The inspector: property grids
 
-Layer 2d-2 adds an inspector that grows with the host's engine:
+WidgetBox has an inspector that grows with the host's engine:
 
 - the property model (`<widgetbox/property.hpp>`): descriptors with getters and setters, values, metadata and their text forms;
 - `PropertyGrid` (`<widgetbox/property_grid.hpp>`): rows of real editors under collapsible categories, multi-object editing with mixed values, nested objects and arrays, custom editors, drops onto fields, search, and one edit transaction (and one undo entry) per gesture;
 - `PropertyClass<T>` (`<widgetbox/property_class.hpp>`): an optional, header-only helper that describes a C++ type member by member.
 
-WidgetBox owns no reflection system. The host describes its types, by hand or through `PropertyClass`. Everything here is in `widgetbox::core`. The editors are the Layer 2d-1 widgets ([editing widgets](editing-widgets.md)), and their theme parts, with the grid's own, are in the [theming guide](theming.md), section 2.
+WidgetBox owns no reflection system. The host describes its types, by hand or through `PropertyClass`. Everything here is in `widgetbox::core`. The editors are the [editing widgets](editing-widgets.md), and their theme parts, with the grid's own, are in the [theming guide](theming.md), section 2.
 
 The `widgetbox_editor_shell` example inspects the objects selected in its Hierarchy with a grid bound through `PropertyClass<SceneObject>`.
 
@@ -214,7 +214,7 @@ A `create` that throws leaves the row showing "Error: <what>", and the exception
 
 Built-in editors re-apply the meta whenever they refresh. An Enum or Flags editor whose items changed, a Vector editor whose component count changed, and a String editor whose suggestions appeared or went are built again by the same built-in factory, and keep focus.
 
-**The multi-line `"text"` editor** (Layer 2e-2). A String row whose editor key is `"text"` shows a `TextEdit` instead of a TextField:
+**The multi-line `"text"` editor**. A String row whose editor key is `"text"` shows a `TextEdit` instead of a TextField:
 
 ```cpp
 obj.field("description", &SceneObject::description).editor("text");  // PropertyClass

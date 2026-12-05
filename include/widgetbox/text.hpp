@@ -1,6 +1,7 @@
 #pragma once
-// widgetbox::text: real text (FreeType + HarfBuzz) as an opt-in add-on to widgetbox::core.
-// No FreeType or HarfBuzz header is included here: FontSystem keeps them behind a pimpl.
+/// @file
+/// widgetbox::text: real text (FreeType + HarfBuzz) as an opt-in add-on to widgetbox::core.
+/// No FreeType or HarfBuzz header is included here: FontSystem keeps them behind a pimpl.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -13,7 +14,10 @@
 
 namespace wb::text {
 
-// The embedded Inter 4.1 faces (SIL OFL 1.1, see third_party/inter/OFL.txt).
+/// @addtogroup text
+/// @{
+
+/// The embedded Inter 4.1 faces (SIL OFL 1.1, see third_party/inter/OFL.txt).
 std::span<const std::byte> interRegular();
 std::span<const std::byte> interSemiBold();
 
@@ -22,7 +26,7 @@ struct FontSystemOptions {
     int pageSize = 1024;
     int maxPages = 4;
     float maxRasterPx = 256;
-    bool embeddedInter = true;  // register "Inter" (face 0) and "Inter SemiBold" (face 1)
+    bool embeddedInter = true;  ///< register "Inter" (face 0) and "Inter SemiBold" (face 1)
 };
 
 /// One shaped glyph. `advance`, `dx` and `dy` are in layout units; `dy` is y-down (HarfBuzz's
@@ -69,7 +73,7 @@ struct ShapedGlyph {
 ///   16 MiB GPU) until the Context or the FontSystem goes.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
 ///   the registry.
-/// - Context::trimMemory (4d) drops the pages no glyph of the last painted frame uses (see
+/// - Context::trimMemory drops the pages no glyph of the last painted frame uses (see
 ///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
 /// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line
@@ -152,5 +156,7 @@ private:
 /// The returned reference dangles once the Context drops this FontSystem: after
 /// Context::setFontProvider, a second install(), or the Context's destruction.
 FontSystem& install(Context& ctx, FontSystemOptions opts = {});
+
+/// @}
 
 }  // namespace wb::text

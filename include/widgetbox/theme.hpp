@@ -21,8 +21,12 @@
 
 namespace wb {
 
+/// @addtogroup theming
+/// @{
+
 struct Animation;  // animation.hpp
 
+/// A drop shadow: `offset` and `blur` are in layout units. A transparent colour draws none.
 struct Shadow {
     Vec2 offset{};
     float blur = 0;
@@ -30,67 +34,70 @@ struct Shadow {
     friend constexpr bool operator==(const Shadow&, const Shadow&) = default;
 };
 
-// A relative colour: the colour it is applied to, mixed `amount` of the way toward `toward`
-// (lerp). amount is cleaned when applied: clamped to [0, 1], NaN means 0.
+/// A relative colour: the colour it is applied to, mixed `amount` of the way toward `toward`
+/// (lerp). amount is cleaned when applied: clamped to [0, 1], NaN means 0.
 struct ColorMix {
     Color toward;
     float amount = 0;
     friend bool operator==(const ColorMix&, const ColorMix&) = default;
 };
 
-// The keyboard-focus ring. Its inner edge sits `offset` outside the widget bounds (negative
-// moves it inside) and it is stroked `width` wide. A transparent colour or a width <= 0 draws
-// no ring.
+/// The keyboard-focus ring. Its inner edge sits `offset` outside the widget bounds (negative
+/// moves it inside) and it is stroked `width` wide. A transparent colour or a width <= 0 draws
+/// no ring.
 struct FocusRing {
     Color color{0, 0, 0, 0};
     float width = 2, offset = 0;
     friend bool operator==(const FocusRing&, const FocusRing&) = default;
 };
 
+/// The values a theme is built from (themes::fromTokens): the palette, corner radii, padding,
+/// border, font and shadows. Rules keep the values they were built with (Theme::setTokens).
 struct ThemeTokens {
+    /// The palette: the colours every built-in rule is generated from.
     struct {
         Color background, surface, surfaceRaised, primary, onPrimary, text, textMuted, border,
             focusRing, danger, success, warning, scrim;
     } palette{};
     float radiusSm = 0, radiusMd = 0, radiusLg = 0;
-    // A host token: no built-in rule reads it (the pad tokens below replaced it).
+    /// A host token: no built-in rule reads it (the pad tokens below replaced it).
     float spacingUnit = 4;
-    // Layout density read by the built-in rules; the defaults reproduce the Layer 1 paddings.
+    /// Layout density read by the built-in rules.
     float controlPadX = 12, controlPadY = 6, itemPadX = 8, itemPadY = 5, panelPad = 12;
     float borderWidth = 1;
     float fontSize = 14;
     std::string fontFamily;
     Shadow elevation1, elevation2;
     float transitionSeconds = 0;
-    // Picks the built-in hover and press math in themes::fromTokens: false lightens toward white
-    // (dark themes), true darkens toward black (light themes).
+    /// Picks the built-in hover and press math in themes::fromTokens: false lightens toward white
+    /// (dark themes), true darkens toward black (light themes).
     bool isLight = false;
 };
 
-// The animations a widget's style plays (theme and code alike; see Widget::remove and
-// Theme::setAnimation):
-// - appear: when the widget becomes effectively visible in a window (added under visible
-//   ancestors, setVisible(true), moved from under a hidden parent or from another window),
-//   started after that update's layout, before anything paints.
-// - disappear: when the widget's own setVisible(false) or remove() runs while it is effectively
-//   visible in a window; it is painted as a ghost (exiting()) until the animation ends.
-// - enter, leave: on a state change, the new style's enter starts when it differs from the old
-//   style's, and the old style's leave starts when it differs from the new style's. Only state
-//   changes start them: not the state a widget is created in (its first resolve), not a change
-//   that comes with a re-resolve of the whole style (a theme change, hot reload or setTag in the
-//   same update), and never on a widget that is hidden (or under a hidden ancestor) or exiting.
-//   When the state that named an enter is left (the new style's enter differs), a repeating one
-//   (repeat other than 0, finite or -1) that is still running stops with Revert, after the old
-//   style's leave started: a leave that animates the same properties takes them first, from
-//   where the enter was. An enter that plays once plays to its end.
-// The animations a trigger started restart when the widget re-resolves its style against a
-// changed theme (see Theme::setAnimation). Code-started animations are never touched.
+/// The animations a widget's style plays (theme and code alike; see Widget::remove and
+/// Theme::setAnimation):
+/// - appear: when the widget becomes effectively visible in a window (added under visible
+///   ancestors, setVisible(true), moved from under a hidden parent or from another window),
+///   started after that update's layout, before anything paints.
+/// - disappear: when the widget's own setVisible(false) or remove() runs while it is effectively
+///   visible in a window; it is painted as a ghost (exiting()) until the animation ends.
+/// - enter, leave: on a state change, the new style's enter starts when it differs from the old
+///   style's, and the old style's leave starts when it differs from the new style's. Only state
+///   changes start them: not the state a widget is created in (its first resolve), not a change
+///   that comes with a re-resolve of the whole style (a theme change, hot reload or setTag in the
+///   same update), and never on a widget that is hidden (or under a hidden ancestor) or exiting.
+///   When the state that named an enter is left (the new style's enter differs), a repeating one
+///   (repeat other than 0, finite or -1) that is still running stops with Revert, after the old
+///   style's leave started: a leave that animates the same properties takes them first, from
+///   where the enter was. An enter that plays once plays to its end.
+/// The animations a trigger started restart when the widget re-resolves its style against a
+/// changed theme (see Theme::setAnimation). Code-started animations are never touched.
 struct AnimationTriggers {
     std::shared_ptr<const Animation> appear{}, disappear{}, enter{}, leave{};
     friend bool operator==(const AnimationTriggers&, const AnimationTriggers&) = default;
 };
 
-// The resolved look of one widget in one state.
+/// The resolved look of one widget in one state.
 struct Style {
     Color background{0, 0, 0, 0}, foreground, border{0, 0, 0, 0};
     float borderWidth = 0, radius = 0;
@@ -99,49 +106,49 @@ struct Style {
     std::optional<NineSlice> skin;
     float fontSize = 14;
     float transitionSeconds = 0;
-    // The curve of the state transitions into this style (over transitionSeconds).
+    /// The curve of the state transitions into this style (over transitionSeconds).
     Easing transitionEase{Ease::Smoothstep};
     FocusRing focusRing;
-    // The family passed to the FontProvider; empty means the theme's tokens.fontFamily.
-    // Weights are picked by family name ("Inter SemiBold").
+    /// The family passed to the FontProvider; empty means the theme's tokens.fontFamily.
+    /// Weights are picked by family name ("Inter SemiBold").
     std::string fontFamily;
-    // Read from the resolved style of the widget's state (never an interpolated one).
+    /// Read from the resolved style of the widget's state (never an interpolated one).
     AnimationTriggers triggers{};
-    // Theme::resolve sanitises them (detail::sanitize); Widget::setEffects overrides them.
+    /// Theme::resolve sanitises them (detail::sanitize); Widget::setEffects overrides them.
     Effects effects{};
-    // A part's glyph image (a checkbox's tick, a dropdown's arrow), drawn in place of its shape,
-    // and the image drawn in place of the focus ring's stroke. Theme::resolve sanitises skin,
-    // mark and focusRingSkin (detail::sanitize).
+    /// A part's glyph image (a checkbox's tick, a dropdown's arrow), drawn in place of its shape,
+    /// and the image drawn in place of the focus ring's stroke. Theme::resolve sanitises skin,
+    /// mark and focusRingSkin (detail::sanitize).
     std::optional<NineSlice> mark{}, focusRingSkin{};
-    // Multiply the skin's and the mark's texels (the vertex colour, straight alpha). Style fields,
-    // not image fields: they cascade independently of the rule that set the image.
+    /// Multiply the skin's and the mark's texels (the vertex colour, straight alpha). Style fields,
+    /// not image fields: they cascade independently of the rule that set the image.
     Color skinTint{255, 255, 255, 255}, markTint{255, 255, 255, 255};
     TextureFilter imageFilter = TextureFilter::Linear;
     SkinFit skinFit = SkinFit::Stretch;
-    // A ScrollArea's behaviour past its content's end under a touch pan or a fling (Layer 4a).
-    // Platform reads GestureSettings::overscroll (ScrollArea::overscrollStyle). No built-in rule
-    // sets it.
+    /// A ScrollArea's behaviour past its content's end under a touch pan or a fling.
+    /// Platform reads GestureSettings::overscroll (ScrollArea::overscrollStyle). No built-in rule
+    /// sets it.
     Overscroll overscroll = Overscroll::Platform;
-    // The cross-fade state, written only by lerp: below a mix of 1 the painter draws the old
-    // image (skinFrom, or the fill when there is none) at full opacity, then the new one (skin,
-    // or the fill) over it at opacity skinMix. Marks likewise.
+    /// The cross-fade state, written only by lerp: below a mix of 1 the painter draws the old
+    /// image (skinFrom, or the fill when there is none) at full opacity, then the new one (skin,
+    /// or the fill) over it at opacity skinMix. Marks likewise.
     std::optional<NineSlice> skinFrom{}, markFrom{};
     float skinMix = 1, markMix = 1;
     friend bool operator==(const Style&, const Style&) = default;
 };
 
-// Every Style field, optional. A set field overrides the style it is applied to.
-// shadow/skin/mark/focusRingSkin are removed with clearShadow/clearSkin/clearMark/
-// clearFocusRingSkin, which win over a value set in the same patch. The triggers (onAppear,
-// onDisappear, onEnter, onLeave) set that animation; an engaged null clears one a
-// lower-specificity rule set. The mixes are relative: they run after
-// every absolute field and tint the colour the style holds at that point (so a state rule's mix
-// tints whatever lower-specificity rules produced). The effect fields set their slot of
-// Style::effects (colorEffect sets effects.color); clearEffects empties the whole Effects first,
-// before the patch's own effect fields apply, and clearSpread, clearColorEffect, clearDeform,
-// clearBackdrop and clearShader each remove one slot (winning over a value set in the same
-// patch, as clearShadow does). Member initializers keep partial designated initialization
-// warning-free.
+/// Every Style field, optional. A set field overrides the style it is applied to.
+/// shadow/skin/mark/focusRingSkin are removed with clearShadow/clearSkin/clearMark/
+/// clearFocusRingSkin, which win over a value set in the same patch. The triggers (onAppear,
+/// onDisappear, onEnter, onLeave) set that animation; an engaged null clears one a
+/// lower-specificity rule set. The mixes are relative: they run after
+/// every absolute field and tint the colour the style holds at that point (so a state rule's mix
+/// tints whatever lower-specificity rules produced). The effect fields set their slot of
+/// Style::effects (colorEffect sets effects.color); clearEffects empties the whole Effects first,
+/// before the patch's own effect fields apply, and clearSpread, clearColorEffect, clearDeform,
+/// clearBackdrop and clearShader each remove one slot (winning over a value set in the same
+/// patch, as clearShadow does).
+// Member initializers keep partial designated initialization warning-free.
 struct StylePatch {
     std::optional<Color> background{}, foreground{}, border{};
     OptionalFloat borderWidth{}, radius{};
@@ -175,27 +182,33 @@ struct StylePatch {
     void applyTo(Style& s) const;
 };
 
-// Colors and floats (the focus ring's colour, width and offset included) interpolate (t clamped
-// to [0, 1], NaN means 0, as for Color's lerp and ColorMix amounts); the optionals and
-// fontFamily, transitionEase and the triggers snap at t >= 0.5. The effects lerp as
-// lerp(Effects, Effects, float) does. Images: equal skins (==) keep the skin, and the tints lerp
-// as colours; different skins (image to none and none to image included) give skin = b.skin,
-// skinFrom = a.skin and skinMix = t, and at t >= 1 skinFrom is empty and skinMix 1. Marks follow
-// the same rule. imageFilter, skinFit, overscroll and focusRingSkin snap at t >= 0.5.
+/// Colors and floats (the focus ring's colour, width and offset included) interpolate (t clamped
+/// to [0, 1], NaN means 0, as for Color's lerp and ColorMix amounts); the optionals and
+/// fontFamily, transitionEase and the triggers snap at t >= 0.5. The effects lerp as
+/// lerp(Effects, Effects, float) does. Images: equal skins (==) keep the skin, and the tints lerp
+/// as colours; different skins (image to none and none to image included) give skin = b.skin,
+/// skinFrom = a.skin and skinMix = t, and at t >= 1 skinFrom is empty and skinMix 1. Marks follow
+/// the same rule. imageFilter, skinFit, overscroll and focusRingSkin snap at t >= 0.5.
 Style lerp(const Style& a, const Style& b, float t);
 
+/// Which widgets a theme rule styles (Theme::rule). An empty type or tag matches any, every state
+/// bit in `states` must be set, and the part must match exactly.
 struct Selector {
-    std::string type{};  // empty matches any widget type
-    std::string tag{};   // empty matches any tag
-    std::uint8_t states = 0;  // WidgetState bits that must all be set
-    // The style part this rule styles (Widget::styleParts); empty means the widget itself.
-    // A part must match exactly, so part rules and widget rules never mix. It does not
-    // count toward specificity.
+    std::string type{};  ///< empty matches any widget type
+    std::string tag{};   ///< empty matches any tag
+    std::uint8_t states = 0;  ///< WidgetState bits that must all be set
+    /// The style part this rule styles (Widget::styleParts); empty means the widget itself.
+    /// A part must match exactly, so part rules and widget rules never mix. It does not
+    /// count toward specificity.
     std::string part{};
 
+    /// The rule's rank: 100 per required state, 10 for a tag, 1 for a type. Rules apply in
+    /// ascending specificity (Theme::resolve).
     int specificity() const {
         return (type.empty() ? 0 : 1) + (tag.empty() ? 0 : 10) + std::popcount(states) * 100;
     }
+    /// Whether the selector picks a widget of this type and tag in this state, for this style
+    /// part (empty: the widget itself).
     bool matches(std::string_view widgetType, std::string_view widgetTag, std::uint8_t state,
                  std::string_view widgetPart = {}) const {
         return (type.empty() || type == widgetType) && (tag.empty() || tag == widgetTag) &&
@@ -203,57 +216,65 @@ struct Selector {
     }
 };
 
-// Widgets record the Theme object and generation they resolved against, and re-resolve
-// (without animating) on the next Context::update() when either differs. So a theme can be
-// mutated in place after setTheme, and the change shows on the next update.
+/// Widgets record the Theme object and generation they resolved against, and re-resolve
+/// (without animating) on the next Context::update() when either differs. So a theme can be
+/// mutated in place after setTheme, and the change shows on the next update.
 class Theme {
 public:
+    /// A theme with these tokens and no rules (themes::fromTokens also adds the built-in ones).
     explicit Theme(ThemeTokens tokens);
-    // Copies take the content and a fresh generation.
+    /// Copies take the content and a fresh generation.
     Theme(const Theme& other);
+    /// assign(other): takes the content and keeps this object's identity.
     Theme& operator=(const Theme& other);
     ~Theme() = default;
 
+    /// The tokens the theme was made with, or the last setTokens.
     const ThemeTokens& tokens() const { return tokens_; }
-    // Process-unique. Renewed by construction, copying, rule(), setTokens(), clearRules(),
-    // setAnimation() and assign().
+    /// Process-unique. Renewed by construction, copying, rule(), setTokens(), clearRules(),
+    /// setAnimation() and assign().
     std::uint64_t generation() const { return generation_; }
 
+    /// Adds a rule: the widgets `sel` picks get `patch` (see resolve). Renews the generation and
+    /// returns *this, so rules chain.
     Theme& rule(Selector sel, StylePatch patch);
-    // Replaces the tokens. Rules already added (themes::fromTokens' built-in ones included)
-    // keep the values they were built with.
+    /// Replaces the tokens. Rules already added (themes::fromTokens' built-in ones included)
+    /// keep the values they were built with.
     void setTokens(ThemeTokens tokens);
+    /// Removes every rule; the tokens, animations and prompt icons stay. Renews the generation.
     void clearRules();
-    // Every rule's selector, in insertion order (read-only; for tools and tests).
+    /// Every rule's selector, in insertion order (read-only; for tools and tests).
     std::vector<Selector> selectors() const;
 
-    // Named animations (a theme file's @animation blocks). Keyed by a->name; a null animation or
-    // an empty name is ignored; the same name replaces. Renews the generation. When the theme a
-    // widget resolves against changes (hot reload, setTheme, setTag), each running animation one
-    // of its triggers started is restarted, in the next update, with this theme's animation of
-    // the same name at the same elapsed time; without one it stops with its values reverted
-    // (unless the widget's new style still names that very animation: it runs on). Code-started
-    // animations are untouched.
+    /// Named animations (a theme file's `@animation` blocks). Keyed by a->name; a null animation or
+    /// an empty name is ignored; the same name replaces. Renews the generation. When the theme a
+    /// widget resolves against changes (hot reload, setTheme, setTag), each running animation one
+    /// of its triggers started is restarted, in the next update, with this theme's animation of
+    /// the same name at the same elapsed time; without one it stops with its values reverted
+    /// (unless the widget's new style still names that very animation: it runs on). Code-started
+    /// animations are untouched.
     Theme& setAnimation(std::shared_ptr<const Animation> a);
-    // Null when there is none.
+    /// Null when there is none.
     std::shared_ptr<const Animation> animation(std::string_view name) const;
-    // Sorted.
+    /// Sorted.
     std::vector<std::string> animationNames() const;
-    // Button prompt icons (ButtonPrompt; a theme file's @prompts blocks): the image shown for a
-    // gamepad button in an input family, or for a key in KeyboardMouse. The same (family, button)
-    // or key replaces. Renews the generation. promptIcon(Key) is the KeyboardMouse table. Null
-    // when there is none (the prompt draws its built-in glyph).
+    /// Button prompt icons (ButtonPrompt; a theme file's `@prompts` blocks): the image shown for a
+    /// gamepad button in an input family, or for a key in KeyboardMouse. The same (family, button)
+    /// or key replaces. Renews the generation. promptIcon(Key) is the KeyboardMouse table. Null
+    /// when there is none (the prompt draws its built-in glyph).
+    ///@{
     Theme& setPromptIcon(InputFamily f, GamepadButton b, NineSlice icon);
     Theme& setPromptIcon(Key k, NineSlice icon);
     const NineSlice* promptIcon(InputFamily f, GamepadButton b) const;
     const NineSlice* promptIcon(Key k) const;
-    // Replaces the tokens, rules, animations and prompt icons with `other`'s, keeping this object's identity, so every
-    // widget that uses this theme re-resolves (hot reload).
+    ///@}
+    /// Replaces the tokens, rules, animations and prompt icons with `other`'s, keeping this object's identity, so every
+    /// widget that uses this theme re-resolves (hot reload).
     void assign(const Theme& other);
 
-    // Starts from the token defaults (foreground palette.text, border palette.border,
-    // fontSize and fontFamily, focus ring {palette.focusRing, 2, 0}), then applies the rules
-    // matching (type, tag, state, part) in ascending specificity (ties by insertion order).
+    /// Starts from the token defaults (foreground palette.text, border palette.border,
+    /// fontSize and fontFamily, focus ring {palette.focusRing, 2, 0}), then applies the rules
+    /// matching (type, tag, state, part) in ascending specificity (ties by insertion order).
     Style resolve(std::string_view type, std::string_view tag, std::uint8_t state,
                   std::string_view part = {}) const;
 
@@ -262,32 +283,34 @@ private:
     ThemeTokens tokens_;
     std::vector<Rule> rules_;
     std::map<std::string, std::shared_ptr<const Animation>, std::less<>> animations_;
-    // Keyed by (family, button) packed as family * 256 + button, and by key.
+    /// Keyed by (family, button) packed as family * 256 + button, and by key.
     std::map<std::uint32_t, NineSlice> buttonIcons_;
     std::map<Key, NineSlice> keyIcons_;
     std::uint64_t generation_;
 };
 
 namespace themes {
-// The tokens of the built-in themes, as a starting point for edits.
+/// The tokens of the built-in themes, as a starting point for edits.
 ThemeTokens darkTokens();
 ThemeTokens lightTokens();
-// The dark and light tokens at editor density: smaller type, radii and padding.
+/// The dark and light tokens at editor density: smaller type, radii and padding.
 ThemeTokens editorDarkTokens();
 ThemeTokens editorLightTokens();
-// A new, mutable theme with every built-in rule generated from `tokens` (hover, pressed and
-// tag colours derive from its palette; tokens.isLight picks the hover math). Add or override
-// rules with ->rule(...).
+/// A new, mutable theme with every built-in rule generated from `tokens` (hover, pressed and
+/// tag colours derive from its palette; tokens.isLight picks the hover math). Add or override
+/// rules with ->rule(...).
 std::shared_ptr<Theme> fromTokens(ThemeTokens tokens);
-// fromTokens(darkTokens()) and fromTokens(lightTokens()); each returns the same shared
-// instance on every call. To customise one, copy it:
-//     auto t = std::make_shared<Theme>(*themes::dark());
-//     t->rule({"Button"}, {.radius = 8});
+/// fromTokens(darkTokens()) and fromTokens(lightTokens()); each returns the same shared
+/// instance on every call. To customise one, copy it:
+///     auto t = std::make_shared<Theme>(*themes::dark());
+///     t->rule({"Button"}, {.radius = 8});
 std::shared_ptr<const Theme> dark();
 std::shared_ptr<const Theme> light();
-// fromTokens(editorDarkTokens()) and fromTokens(editorLightTokens()); shared instances too.
+/// fromTokens(editorDarkTokens()) and fromTokens(editorLightTokens()); shared instances too.
 std::shared_ptr<const Theme> editorDark();
 std::shared_ptr<const Theme> editorLight();
 }  // namespace themes
+
+/// @}
 
 }  // namespace wb

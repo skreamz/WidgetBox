@@ -1,6 +1,6 @@
 # Effects and layers
 
-Layer 3c draws a widget's subtree into an offscreen **layer** and composites it back with an effect: glow, outline, a drop shadow from the content's shape, tint, desaturate, dissolve, a shine sweep, the mesh deformations wobble, ripple and scale pulse, true group opacity, or your own fragment shader. A **backdrop blur** blurs what lies behind a widget, the host's 3D scene included. Everything here:
+WidgetBox draws a widget's subtree into an offscreen **layer** and composites it back with an effect: glow, outline, a drop shadow from the content's shape, tint, desaturate, dissolve, a shine sweep, the mesh deformations wobble, ripple and scale pulse, true group opacity, or your own fragment shader. A **backdrop blur** blurs what lies behind a widget, the host's 3D scene included. Everything here:
 
 - is set from code (`Widget::setEffects`) or a theme file, and animates like any other style value;
 - renders the same on `wb::sdl3` and `wb::vulkan` (section 9), and stays crisp at every scale (section 7);
@@ -120,7 +120,7 @@ Label.plain           { glow: none }
 - **Shader names.** `shader:` resolves the name through `Context::shaderByName` when the theme is **parsed** (`ThemeFile` passes it as `ThemeParseOptions::resolveShader`). Register the shader and its name (`ctx.registerShaderName("crackle", id)`) before loading the theme: a name registered after the theme was parsed takes effect only when the theme is parsed again (a hot reload, or loading it again). An unknown name is the Warning `unknown shader '<name>'` at the name, and that declaration is ignored (the rest of the rule applies). More than 16 parameters is an Error.
 - Malformed values are Errors, as for every property. Hot reload applies effects like every other property.
 
-### Effects on parts (Layer 3d)
+### Effects on parts
 
 A part rule's effects apply to that part's drawing alone, through the same layers. So a skin part can glow, wobble or run your shader while the rest of its widget does not:
 
@@ -229,7 +229,7 @@ widget.setEffects(wb::Effects{.shader = wb::CustomShader{.id = id, .params = {1,
 - An owning SDL3 renderer and `wb::vulkan::Renderer::recreate` register their shaders again after a device loss; a borrowing SDL3 host registers them on its new renderer with `registerShaderAs`.
 - `Stats::customShadersLive` counts the shaders registered now.
 
-**What the shader replaces.** The layer's built-in composite: its spread and colour effects are not drawn (the spread passes still run, a known cost: leave the spread unset on a shader layer). A deform set alongside still displaces the mesh, which your shader shades. A backdrop never uses it. The vertex shader is WidgetBox's own `ui.vert`; custom vertex shaders are a recorded follow-up.
+**What the shader replaces.** The layer's built-in composite: its spread and colour effects are not drawn (the spread passes still run, a known cost: leave the spread unset on a shader layer). A deform set alongside still displaces the mesh, which your shader shades. A backdrop never uses it. The vertex shader is WidgetBox's own `ui.vert`; custom vertex shaders are not supported.
 
 ### The ABI (version 1)
 
@@ -324,7 +324,7 @@ Why overlapping translucency gets 2: the plain drawing rounds every blend to 8 b
 ## 8. Reuse and caching
 
 - Each renderer keeps a layer cache per (window, key): the texture, the content hash, the size and the layer's **texture key**. A layer whose hash, size and texture key match is drawn from its cached texture with no pass (`Stats::layerCacheHits`). The hash is rebased to the layer's origin, so a whole-pixel move keeps it.
-- **Per-texture generations** (Layer 3d; `wb::detail::TextureGenerations` in `detail/effect_plan.hpp`). Each renderer keeps a generation per texture id: creating, updating or binding an id bumps it, and destroying one forgets it (its generation becomes 0; generations come from one sequence, so an id created again never repeats a generation a cached key was made with). A layer's texture key (`layerTextureKeys`) hashes the id and generation of every texture its content samples, nested layers and custom-shader bindings included. So a cached layer renders again only when a texture **it samples** changes: a new glyph-atlas page, a skin's texture replaced, or a flipbook inside the layer moving to another frame (a frame change changes the content hash). No context-wide counter invalidates every layer.
+- **Per-texture generations** (`wb::detail::TextureGenerations` in `detail/effect_plan.hpp`). Each renderer keeps a generation per texture id: creating, updating or binding an id bumps it, and destroying one forgets it (its generation becomes 0; generations come from one sequence, so an id created again never repeats a generation a cached key was made with). A layer's texture key (`layerTextureKeys`) hashes the id and generation of every texture its content samples, nested layers and custom-shader bindings included. So a cached layer renders again only when a texture **it samples** changes: a new glyph-atlas page, a skin's texture replaced, or a flipbook inside the layer moving to another frame (a frame change changes the content hash). No context-wide counter invalidates every layer.
 - Spread results are cached with their layer: the blur or dilate passes run only when the content pass runs or the spread's kind or radius changed. A static glow does not blur every frame; an animated radius does.
 - Never cached: a layer containing a backdrop (its hash cannot see what is behind it), and a layer that samples an external texture (the host can change it without telling WidgetBox; its texture key is `kUncacheableTextures`). Backdrop captures run every frame.
 - Colour amounts, shine, deforms, opacity and shader params apply at the composite, so animating them renders no layer content again.
@@ -339,7 +339,7 @@ Why overlapping translucency gets 2: the plain drawing rounds every blend to 8 b
 
 ## 10. Performance budget
 
-Counted, never timed, on a reference effect screen of 12 widgets, all animating: 4 with glow, 2 with shine, 2 with wobble, 1 with a backdrop, 1 with dissolve and 2 isolated (Task 7's `buildEffectScreen`, and the gallery has the same mix and more):
+Counted, never timed, on a reference effect screen of 12 widgets, all animating: 4 with glow, 2 with shine, 2 with wobble, 1 with a backdrop, 1 with dissolve and 2 isolated (`buildEffectScreen` in the tests, and the gallery has the same mix and more):
 
 - When nothing changes but time-driven parameters, a frame renders 0 `layerPasses` beyond the time-driven ones: a wobble or a shine animates its composite only.
 - Offscreen passes per frame are at most `layers + 2 * blurred spreads + outline passes + 3 * backdrops`, where a glow or drop shadow is 2 passes and an outline `radius` px wide is 1 pass up to 8 px and `ceil((radius + 1) / 8)` beyond (at most 9). No pass reads more than 289 texels per pixel for a dilate, or 97 for a blur.

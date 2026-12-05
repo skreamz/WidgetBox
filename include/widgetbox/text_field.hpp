@@ -21,99 +21,102 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 namespace detail {
 class TouchSelection;
 }  // namespace detail
 
-// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
-// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
-// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
-// between clusters); movement is in logical (byte) order. The text scrolls horizontally to keep
-// the caret inside the content box.
-//
-// Text: setText and pasted text have CR, LF and tab turned into spaces, the other control
-// characters (U+0000..U+001F, U+007F..U+009F) dropped and invalid UTF-8 replaced by U+FFFD;
-// typed text (TextInputEvent) is cleaned the same way.
-//
-// Keys (while focused; the shortcut modifier is ctrl or super/Cmd, without alt: ctrl+alt is
-// AltGr, which types text):
-// - Left/Right move one stop (the shortcut: one word), Home/End to the ends; Shift extends the
-//   selection. Without Shift, Left/Right on a selection collapse it to its start/end.
-// - Backspace/Delete remove the selection, else one stop (the shortcut: one word).
-// - Shortcut+A selects all; +C copies, +X cuts and +V pastes through the context's
-//   PlatformBackend clipboard (without a platform none of the three does anything); +Z undoes,
-//   +Shift+Z redoes. Pasting empty text, or exactly the selected text, is no edit (the latter
-//   moves the caret to the selection's end).
-// - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
-// - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
-//   navigates). Gamepad input is not consumed either.
-// - A, C, V, X, Z and Space with Alt and neither Ctrl nor Super are not consumed either (a menu
-//   bar mnemonic or an Alt binding may use them); the text they type, if any, still arrives as
-//   a TextInputEvent. Plain, Shift and shortcut presses of them are consumed.
-// Undo keeps kUndoLimit steps; a run of consecutive typed insertions is one step. Any other edit,
-// a caret move or a click ends the run.
-//
-// Pointer:
-// - Mouse and pen: a press puts the caret at the nearest stop and a drag selects. A second press
-//   within kDoubleClickSeconds and kDoubleClickDistance of the first selects the word under it.
-// - Touch: a touch Down is never consumed, so an enclosing ScrollArea always sees it. When this
-//   Down gave the field its focus, the Moves are not consumed either (an enclosing ScrollArea
-//   pans) and the caret goes where the finger lifts, unless the gesture became a pan. When the
-//   field already had focus, the drag moves the caret and the Moves are consumed. Focus given
-//   while focus is not visible (a pointer Down, or Widget::focus() then) counts as given by the
-//   next Down. A tap that places the caret in the focused, enabled field shows a caret handle
-//   below it (Teardrop handles only, GestureSettings::selectionHandles): dragging it moves the
-//   caret, tapping it toggles the edit bar, and it hides a few seconds later.
-// - Touch hold (a finger held still for GestureSettings::longPressSeconds while enabled): the
-//   field takes focus and selects the word under the finger (the double-click word; all of a
-//   password field), then shows two selection handles and the edit bar (Cut, Copy, Paste,
-//   Select All and More, those that apply; a password field offers no Cut or Copy, More opens
-//   the context menu of the field or an ancestor). On whitespace, past the text or in empty
-//   text the caret goes to the nearest stop and the bar alone shows (Paste; Select All when
-//   there is text). The same finger's drag then extends the selection by words; the handles
-//   drag the ends. In Lollipop mode a hold on the caret (no selection) drags the caret instead.
-//   The bar's items run as the shortcut keys do (changed follows Cut and Paste). Escape and
-//   Back while the bar shows are consumed and hide it. Typing, any key, a mouse or pen press on
-//   the field, blur, hiding, disabling, removal, setText and setSelection hide the handles, the
-//   caret handle and the bar at once, with no signal.
-// - Focus by keyboard or gamepad (focus visible) selects all; a click does not.
-//
-// IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
-// selection (at the caret when there is none), underlined, with the caret at the composition's
-// cursor (its end when unset). It is never part of text(), and `changed` never fires for it.
-// textInputArea() reports the caret inside the preedit. An empty composition and a TextInputEvent
-// (the commit, which then replaces the selection as an undo step of its own: typing before and
-// after it are separate steps, also when the commit arrives in the event right after an empty
-// composition) clear it. Blur and a press in the field abandon it: the preedit is cleared and the
-// platform is told to drop the composition (PlatformBackend::clearComposition). While composing,
-// keys belong to the input method: every key-down is consumed without effect except Tab, Escape,
-// Back, PageUp and PageDown, which bubble as usual. Escape and Back reach the field only when no
-// dismissible popup is open: otherwise the window closes the topmost one first (so Escape while
-// composing in a field inside a dismissible popup closes the popup, and blur then drops the
-// composition). Context::setPlatform ends a composition (an empty TextEditingEvent).
-//
-// While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
-// glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
-// again. The timer is cancelled on blur (including hide, disable and removal) and in the
-// destructor. Idle: the blink is one of the exceptions to the rest rule (a still window has
-// needsRedraw() false and Context::timeUntilNextTimer() nullopt): while focused, the field wakes
-// the host every kCaretBlinkSeconds. The selection is filled with the background of the part "selection" (built-in:
-// the theme's primary at alpha 0x66), and the placeholder, while the text is empty, is drawn in
-// the foreground of the part "placeholder" (built-in: textMuted). It accepts text input while
-// enabled and shows the IBeam cursor.
-//
-// Password mode (setPassword(true)): the field shows one U+2022 (a bullet) per caret stop of the
-// text, the preedit included, and the caret stops, scrolling and hit-testing use that masked
-// string. Shortcut+C and Shortcut+X are consumed and copy (and cut) nothing; the double-click
-// word selection selects all, and the shortcut's word movement and word deletion go to the
-// ends, so nothing reveals where the words are. Undo is kept. text() and selectedText() still
-// return the real text. A platform "secure input" hint (no IME, a password keyboard) is not
-// sent (Layer 4).
-//
-// Subclasses: reservedInsets() keeps room inside the padding (a prefix, an arrow) that the
-// field leaves alone: the text box (caret, selection, scrolling, the text-input area and
-// hit-testing) is the content box inset by it, and measure() adds its left and right. A subclass
-// that handles keys before the field asks composing() first, so it leaves them to the input method.
+/// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
+/// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
+/// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
+/// between clusters); movement is in logical (byte) order. The text scrolls horizontally to keep
+/// the caret inside the content box.
+///
+/// Text: setText and pasted text have CR, LF and tab turned into spaces, the other control
+/// characters (U+0000..U+001F, U+007F..U+009F) dropped and invalid UTF-8 replaced by U+FFFD;
+/// typed text (TextInputEvent) is cleaned the same way.
+///
+/// Keys (while focused; the shortcut modifier is ctrl or super/Cmd, without alt: ctrl+alt is
+/// AltGr, which types text):
+/// - Left/Right move one stop (the shortcut: one word), Home/End to the ends; Shift extends the
+///   selection. Without Shift, Left/Right on a selection collapse it to its start/end.
+/// - Backspace/Delete remove the selection, else one stop (the shortcut: one word).
+/// - Shortcut+A selects all; +C copies, +X cuts and +V pastes through the context's
+///   PlatformBackend clipboard (without a platform none of the three does anything); +Z undoes,
+///   +Shift+Z redoes. Pasting empty text, or exactly the selected text, is no edit (the latter
+///   moves the caret to the selection's end).
+/// - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
+/// - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
+///   navigates). Gamepad input is not consumed either.
+/// - A, C, V, X, Z and Space with Alt and neither Ctrl nor Super are not consumed either (a menu
+///   bar mnemonic or an Alt binding may use them); the text they type, if any, still arrives as
+///   a TextInputEvent. Plain, Shift and shortcut presses of them are consumed.
+/// Undo keeps kUndoLimit steps; a run of consecutive typed insertions is one step. Any other edit,
+/// a caret move or a click ends the run.
+///
+/// Pointer:
+/// - Mouse and pen: a press puts the caret at the nearest stop and a drag selects. A second press
+///   within kDoubleClickSeconds and kDoubleClickDistance of the first selects the word under it.
+/// - Touch: a touch Down is never consumed, so an enclosing ScrollArea always sees it. When this
+///   Down gave the field its focus, the Moves are not consumed either (an enclosing ScrollArea
+///   pans) and the caret goes where the finger lifts, unless the gesture became a pan. When the
+///   field already had focus, the drag moves the caret and the Moves are consumed. Focus given
+///   while focus is not visible (a pointer Down, or Widget::focus() then) counts as given by the
+///   next Down. A tap that places the caret in the focused, enabled field shows a caret handle
+///   below it (Teardrop handles only, GestureSettings::selectionHandles): dragging it moves the
+///   caret, tapping it toggles the edit bar, and it hides a few seconds later.
+/// - Touch hold (a finger held still for GestureSettings::longPressSeconds while enabled): the
+///   field takes focus and selects the word under the finger (the double-click word; all of a
+///   password field), then shows two selection handles and the edit bar (Cut, Copy, Paste,
+///   Select All and More, those that apply; a password field offers no Cut or Copy, More opens
+///   the context menu of the field or an ancestor). On whitespace, past the text or in empty
+///   text the caret goes to the nearest stop and the bar alone shows (Paste; Select All when
+///   there is text). The same finger's drag then extends the selection by words; the handles
+///   drag the ends. In Lollipop mode a hold on the caret (no selection) drags the caret instead.
+///   The bar's items run as the shortcut keys do (changed follows Cut and Paste). Escape and
+///   Back while the bar shows are consumed and hide it. Typing, any key, a mouse or pen press on
+///   the field, blur, hiding, disabling, removal, setText and setSelection hide the handles, the
+///   caret handle and the bar at once, with no signal.
+/// - Focus by keyboard or gamepad (focus visible) selects all; a click does not.
+///
+/// IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
+/// selection (at the caret when there is none), underlined, with the caret at the composition's
+/// cursor (its end when unset). It is never part of text(), and `changed` never fires for it.
+/// textInputArea() reports the caret inside the preedit. An empty composition and a TextInputEvent
+/// (the commit, which then replaces the selection as an undo step of its own: typing before and
+/// after it are separate steps, also when the commit arrives in the event right after an empty
+/// composition) clear it. Blur and a press in the field abandon it: the preedit is cleared and the
+/// platform is told to drop the composition (PlatformBackend::clearComposition). While composing,
+/// keys belong to the input method: every key-down is consumed without effect except Tab, Escape,
+/// Back, PageUp and PageDown, which bubble as usual. Escape and Back reach the field only when no
+/// dismissible popup is open: otherwise the window closes the topmost one first (so Escape while
+/// composing in a field inside a dismissible popup closes the popup, and blur then drops the
+/// composition). Context::setPlatform ends a composition (an empty TextEditingEvent).
+///
+/// While focused, the caret (1 unit wide, at least 1 px, snapped to physical pixels like the
+/// glyphs) blinks every kCaretBlinkSeconds on a Context timer, and any edit or caret move shows it
+/// again. The timer is cancelled on blur (including hide, disable and removal) and in the
+/// destructor. Idle: the blink is one of the exceptions to the rest rule (a still window has
+/// needsRedraw() false and Context::timeUntilNextTimer() nullopt): while focused, the field wakes
+/// the host every kCaretBlinkSeconds. The selection is filled with the background of the part "selection" (built-in:
+/// the theme's primary at alpha 0x66), and the placeholder, while the text is empty, is drawn in
+/// the foreground of the part "placeholder" (built-in: textMuted). It accepts text input while
+/// enabled and shows the IBeam cursor.
+///
+/// Password mode (setPassword(true)): the field shows one U+2022 (a bullet) per caret stop of the
+/// text, the preedit included, and the caret stops, scrolling and hit-testing use that masked
+/// string. Shortcut+C and Shortcut+X are consumed and copy (and cut) nothing; the double-click
+/// word selection selects all, and the shortcut's word movement and word deletion go to the
+/// ends, so nothing reveals where the words are. Undo is kept. text() and selectedText() still
+/// return the real text. A platform "secure input" hint (no IME, a password keyboard) is not
+/// sent.
+///
+/// Subclasses: reservedInsets() keeps room inside the padding (a prefix, an arrow) that the
+/// field leaves alone: the text box (caret, selection, scrolling, the text-input area and
+/// hit-testing) is the content box inset by it, and measure() adds its left and right. A subclass
+/// that handles keys before the field asks composing() first, so it leaves them to the input method.
 class TextField : public Widget {
 public:
     static constexpr float kMinContentWidth = 160;
@@ -122,32 +125,33 @@ public:
     static constexpr float kDoubleClickDistance = 4;
     static constexpr std::size_t kUndoLimit = 64;
 
+    /// Starts with `text`, as setText(text) leaves it.
     explicit TextField(std::string text = {});
     ~TextField() override;
 
-    // Cleans the text, puts the caret at the end with no selection, and clears the undo history.
-    // Emits nothing.
+    /// Cleans the text, puts the caret at the end with no selection, and clears the undo history.
+    /// Emits nothing.
     TextField& setText(std::string text);
     const std::string& text() const { return text_; }
-    // Shown while the text is empty (default empty).
+    /// Shown while the text is empty (default empty).
     TextField& setPlaceholder(std::string text);
     const std::string& placeholder() const { return placeholder_; }
 
     std::size_t caret() const { return caret_; }
     std::size_t anchor() const { return anchor_; }
-    // Each end is clamped to the text and snapped to the nearest stop at or before it. Emits
-    // nothing.
+    /// Each end is clamped to the text and snapped to the nearest stop at or before it. Emits
+    /// nothing.
     TextField& setSelection(std::size_t anchor, std::size_t caret);
     TextField& selectAll();
-    // The text between the anchor and the caret.
+    /// The text between the anchor and the caret.
     std::string_view selectedText() const;
 
-    // Connects fn to changed.
+    /// Connects fn to changed.
     TextField& onChange(std::function<void(const std::string&)> fn) {
         changed.connect(std::move(fn));
         return *this;
     }
-    // Connects fn to submitted.
+    /// Connects fn to submitted.
     TextField& onSubmit(std::function<void(const std::string&)> fn) {
         submitted.connect(std::move(fn));
         return *this;
@@ -159,137 +163,137 @@ public:
     bool focusable() const override { return true; }
     bool acceptsTextInput() const override { return enabled(); }
     PlatformBackend::Cursor cursor() const override { return PlatformBackend::Cursor::IBeam; }
-    // The content box and the caret's x in it (after the horizontal scroll; inside the preedit
-    // while composing).
+    /// The content box and the caret's x in it (after the horizontal scroll; inside the preedit
+    /// while composing).
     std::optional<TextInputArea> textInputArea() const override;
-    // Turns password mode on or off (default off). Emits nothing; the text is kept.
+    /// Turns password mode on or off (default off). Emits nothing; the text is kept.
     TextField& setPassword(bool on);
     bool password() const { return password_; }
 
-    // Widget::setTooltip, returning this type for fluent chains.
+    /// Widget::setTooltip, returning this type for fluent chains.
     TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "TextField"; }
     Role role() const override { return Role::TextField; }
 
-    // Fires with the new text after each user edit (typing, deletion, cut, paste, undo, redo),
-    // never from setText.
+    /// Fires with the new text after each user edit (typing, deletion, cut, paste, undo, redo),
+    /// never from setText.
     Signal<const std::string&> changed;
-    // Fires with the text when Enter is pressed.
+    /// Fires with the text when Enter is pressed.
     Signal<const std::string&> submitted;
 
 protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
     std::span<const std::string_view> styleParts() const override;
-    // Room kept inside the padding for a subclass's own drawing (default none): the text box is
-    // bounds() inset by the padding, then by this. It must be cheap, run no user code and not
-    // throw (measure, arrange, paint and hit-testing ask it).
+    /// Room kept inside the padding for a subclass's own drawing (default none): the text box is
+    /// bounds() inset by the padding, then by this. It must be cheap, run no user code and not
+    /// throw (measure, arrange, paint and hit-testing ask it).
     virtual Insets reservedInsets() const { return {}; }
-    // The text box: bounds() inset by the padding and reservedInsets().
+    /// The text box: bounds() inset by the padding and reservedInsets().
     Rect contentBox() const;
-    // Whether an IME composition is in progress (the keys then belong to the input method).
+    /// Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const { return !preedit_.empty(); }
-    // The touch hold (Widget): accepted while enabled and focusable() anywhere on the field but
-    // the room reservedInsets() keeps (a field that cannot take focus does not select by touch).
+    /// The touch hold (Widget): accepted while enabled and focusable() anywhere on the field but
+    /// the room reservedInsets() keeps (a field that cannot take focus does not select by touch).
     bool acceptsTouchHold(Vec2 point) const override;
-    // Hides the touch selection (handles, caret handle, edit bar) at once, with no signal. A
-    // subclass that handles a press before the field calls it first.
+    /// Hides the touch selection (handles, caret handle, edit bar) at once, with no signal. A
+    /// subclass that handles a press before the field calls it first.
     void dismissTouchSelection();
-    // The same for a key-down a subclass handles before the field: returns true when the key
-    // is Escape or Back and the edit bar was shown (the key is then consumed: return true).
+    /// The same for a key-down a subclass handles before the field: returns true when the key
+    /// is Escape or Back and the edit bar was shown (the key is then consumed: return true).
     bool dismissTouchSelection(const KeyEvent& k);
     void touchHeld(const PointerEvent& e) override;
-    // Touch selection follows the field: windowChanged hides it (its overlay widgets move along)
-    // and afterLayout re-places the handles and the edit bar. A subclass that overrides either
-    // calls TextField::windowChanged(old) or TextField::afterLayout() (not Widget's), or loses
-    // touch selection.
+    /// Touch selection follows the field: windowChanged hides it (its overlay widgets move along)
+    /// and afterLayout re-places the handles and the edit bar. A subclass that overrides either
+    /// calls TextField::windowChanged(old) or TextField::afterLayout() (not Widget's), or loses
+    /// touch selection.
     void windowChanged(Window* old) override;
     void afterLayout() override;
-    // AccessRole TextField, named by label(), else the placeholder; the value text() with the
-    // selection (anchor, caret). A password field gives no value and no selection, only
-    // states.password. Focus focuses it; SetText replaces the whole text as Shortcut+A then a
-    // paste of it would (one undo step, changed; empty text clears the field); SetSelection
-    // calls setSelection(start, end), clamped to the text. No Activate.
+    /// AccessRole TextField, named by label(), else the placeholder; the value text() with the
+    /// selection (anchor, caret). A password field gives no value and no selection, only
+    /// states.password. Focus focuses it; SetText replaces the whole text as Shortcut+A then a
+    /// paste of it would (one undo step, changed; empty text clears the field); SetSelection
+    /// calls setSelection(start, end), clamped to the text. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
-    struct TouchHost;  // the touch selection's host (detail::TouchSelectionHost), text_field.cpp
+    struct TouchHost;  ///< the touch selection's host (detail::TouchSelectionHost), text_field.cpp
     struct Snapshot {
         std::string text;
         std::size_t anchor, caret;
     };
     enum class EditKind { Idle, Typing, Other };
 
-    // Caret stops for the current text, cached per (provider, text, family, size, scale).
+    /// Caret stops for the current text, cached per (provider, text, family, size, scale).
     const std::vector<CaretStop>& stops() const;
-    // The text as shown: text_, with the selection replaced by the preedit while composing.
+    /// The text as shown: text_, with the selection replaced by the preedit while composing.
     std::string displayText() const;
-    // Caret stops for displayText() (stops() while not composing). In password mode their x are
-    // those of the masked string (one bullet per stop).
+    /// Caret stops for displayText() (stops() while not composing). In password mode their x are
+    /// those of the masked string (one bullet per stop).
     const std::vector<CaretStop>& displayStops() const;
-    // Fills stops for `shown` (the real string) from the provider, falling back to code points
-    // when the provider breaks the contract; in password mode, replaces their x with the
-    // masked string's.
+    /// Fills stops for `shown` (the real string) from the provider, falling back to code points
+    /// when the provider breaks the contract; in password mode, replaces their x with the
+    /// masked string's.
     void computeStops(std::vector<CaretStop>& out, std::string_view shown) const;
-    // The string painted for displayText(): itself, or one bullet per stop in password mode.
+    /// The string painted for displayText(): itself, or one bullet per stop in password mode.
     std::string paintedText() const;
-    // The caret's x in displayText() (inside the preedit while composing).
+    /// The caret's x in displayText() (inside the preedit while composing).
     float caretDisplayX() const;
-    // Clears the preedit (a no-op without one).
+    /// Clears the preedit (a no-op without one).
     void clearPreedit();
-    // With a preedit: tells the platform to drop the composition (PlatformBackend::
-    // clearComposition, a throw swallowed), then clears the preedit.
+    /// With a preedit: tells the platform to drop the composition (PlatformBackend::
+    /// clearComposition, a throw swallowed), then clears the preedit.
     void abandonComposition();
-    // The index of the stop at byte b (b must be a stop), or of the last stop before it.
+    /// The index of the stop at byte b (b must be a stop), or of the last stop before it.
     std::size_t stopIndex(std::size_t byte) const;
     float stopX(std::size_t byte) const;
     std::size_t snapBack(std::size_t byte) const;
     std::size_t snapForward(std::size_t byte) const;
-    // The stop nearest to window x.
+    /// The stop nearest to window x.
     std::size_t stopAtX(float x) const;
     std::size_t wordLeft(std::size_t byte) const;
     std::size_t wordRight(std::size_t byte) const;
     void selectWordAt(std::size_t byte);
-    // The run of one class around the cluster after `byte` (the one before it at the end), as
-    // stops [lo, hi] (selectWordAt's word).
+    /// The run of one class around the cluster after `byte` (the one before it at the end), as
+    /// stops [lo, hi] (selectWordAt's word).
     std::pair<std::size_t, std::size_t> wordAt(std::size_t byte) const;
-    // Sets the selection without hiding the touch selection (setSelection's body).
+    /// Sets the selection without hiding the touch selection (setSelection's body).
     void select(std::size_t anchor, std::size_t caret);
     float scale() const;
     float lineHeight() const;
 
-    // Moves the caret (keeping the anchor when extending), ends the typing run and restarts the
-    // blink.
+    /// Moves the caret (keeping the anchor when extending), ends the typing run and restarts the
+    /// blink.
     void moveCaret(std::size_t to, bool extend);
-    // Replaces the selection with `insert` (already clean), recording undo as `kind`, then emits
-    // changed. Returns false when nothing changed.
+    /// Replaces the selection with `insert` (already clean), recording undo as `kind`, then emits
+    /// changed. Returns false when nothing changed.
     bool replaceSelection(std::string_view insert, EditKind kind);
     void pushUndo(EditKind kind);
     void restore(const Snapshot& s);
     void undo();
     void redo();
     void copy();
-    // Shortcut+X and Shortcut+V (also the edit bar's Cut and Paste).
+    /// Shortcut+X and Shortcut+V (also the edit bar's Cut and Paste).
     void cut();
     void paste();
-    // The accessibility SetText: selects all and replaces it with `text` (cleaned) as a paste.
+    /// The accessibility SetText: selects all and replaces it with `text` (cleaned) as a paste.
     void replaceAllAsPaste(std::string_view text);
-    // Scrolls to keep display x visible (ensureCaretVisible for the caret's x).
+    /// Scrolls to keep display x visible (ensureCaretVisible for the caret's x).
     void ensureVisible(float x);
-    // The touch selection, created at its first use.
+    /// The touch selection, created at its first use.
     detail::TouchSelection& touchSelection();
-    // Hides the handles, the caret handle and the bar (no signal; a no-op before the first use).
+    /// Hides the handles, the caret handle and the bar (no signal; a no-op before the first use).
     void hideTouchSelection();
-    // Whether the touch selection shows anything (a handle, the caret handle or the bar).
+    /// Whether the touch selection shows anything (a handle, the caret handle or the bar).
     bool touchSelectionShown() const;
-    // A tap placed the caret: the caret handle shows (Teardrop mode, focused and enabled).
+    /// A tap placed the caret: the caret handle shows (Teardrop mode, focused and enabled).
     void showCaretHandle();
-    // The drag after a hold: extends by words from the held word (or moves the caret).
+    /// The drag after a hold: extends by words from the held word (or moves the caret).
     void holdDragTo(float x);
-    // The hold's finger lifted or left: what the drag left shows, then stopHoldDrag().
+    /// The hold's finger lifted or left: what the drag left shows, then stopHoldDrag().
     void endHoldDrag();
-    // Ends the hold's drag where it is (no show); the one place holdDrag_ is cleared.
+    /// Ends the hold's drag where it is (no show); the one place holdDrag_ is cleared.
     void stopHoldDrag();
     void emitChanged();
     void ensureCaretVisible();
@@ -306,8 +310,8 @@ private:
 
     std::vector<Snapshot> undo_, redo_;
     EditKind lastEdit_ = EditKind::Idle;
-    // An empty TextEditingEvent ended a composition (imeEnded_, set by that event), so a
-    // TextInputEvent in the next event is its commit (imeJustEnded_, set for that event).
+    /// An empty TextEditingEvent ended a composition (imeEnded_, set by that event), so a
+    /// TextInputEvent in the next event is its commit (imeJustEnded_, set for that event).
     bool imeEnded_ = false, imeJustEnded_ = false;
 
     struct StopCache {
@@ -322,10 +326,10 @@ private:
     mutable StopCache cache_;
     std::uint64_t textRevision_ = 1;
 
-    // The IME composition in progress (empty: none), and the caret in it as a byte offset.
+    /// The IME composition in progress (empty: none), and the caret in it as a byte offset.
     std::string preedit_;
     std::size_t preeditCursor_ = 0;
-    // displayStops()' cache while composing, keyed on the display string itself.
+    /// displayStops()' cache while composing, keyed on the display string itself.
     struct DisplayCache {
         const FontProvider* provider = nullptr;
         std::string text, family;
@@ -339,37 +343,39 @@ private:
     TimerId blinkTimer_ = TimerId::Invalid;
     bool caretOn_ = true;
 
-    // The drag in progress (mouse or pen: selects; touch: moves the caret).
+    /// The drag in progress (mouse or pen: selects; touch: moves the caret).
     bool dragging_ = false;
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
-    // The last mouse or pen press, for double-click detection (time from Context::time()).
+    /// The last mouse or pen press, for double-click detection (time from Context::time()).
     std::optional<double> lastPressTime_;
     Vec2 lastPressPos_{};
-    // Ruling N4: set by focusChanged(true) only while focus is not visible (focus given by a
-    // pointer Down, or programmatically then), read and cleared by the next pointer Down, and
-    // cleared by any other event and by blur.
+    /// Ruling N4: set by focusChanged(true) only while focus is not visible (focus given by a
+    /// pointer Down, or programmatically then), read and cleared by the next pointer Down, and
+    /// cleared by any other event and by blur.
     bool focusedByThisDown_ = false;
-    // A touch whose Down focused the field: the caret goes where it lifts (cleared by Cancel).
+    /// A touch whose Down focused the field: the caret goes where it lifts (cleared by Cancel).
     bool tapPending_ = false;
     PointerType tapType_ = PointerType::Touch;
     std::uint64_t tapId_ = 0;
-    // The caret, and whether there was a selection, before the last touch Down on the already
-    // focused field moved the caret (a Lollipop hold on the caret drags it); unset (-1) after a
-    // Down that focused the field, a hold and a blur.
+    /// The caret, and whether there was a selection, before the last touch Down on the already
+    /// focused field moved the caret (a Lollipop hold on the caret drags it); unset (-1) after a
+    /// Down that focused the field, a hold and a blur.
     std::size_t touchDownCaret_ = static_cast<std::size_t>(-1);
     bool touchDownSelection_ = false;
-    // The finger a touch hold gave the field (touchHeld) until its Up or Cancel: its drag extends
-    // the selection by words from the held word [holdLo_, holdHi_], or moves the caret
-    // (holdCaret_). holdMoved_: it has moved past the touch slop from holdPos_.
+    /// The finger a touch hold gave the field (touchHeld) until its Up or Cancel: its drag extends
+    /// the selection by words from the held word [holdLo_, holdHi_], or moves the caret
+    /// (holdCaret_). holdMoved_: it has moved past the touch slop from holdPos_.
     bool holdDrag_ = false, holdMoved_ = false, holdCaret_ = false;
     std::uint64_t holdId_ = 0;
     Vec2 holdPos_{};
     std::size_t holdLo_ = 0, holdHi_ = 0;
-    // The touch selection's host and controller, created at the first use. The controller is
-    // declared last, so it is destroyed first, while the host and the state it reads are alive.
+    /// The touch selection's host and controller, created at the first use. The controller is
+    /// declared last, so it is destroyed first, while the host and the state it reads are alive.
     std::unique_ptr<TouchHost> touchHost_;
     std::unique_ptr<detail::TouchSelection> touchSel_;
 };
+
+/// @}
 
 }  // namespace wb
