@@ -21,6 +21,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 namespace detail {
 class TouchSelection;
 }  // namespace detail
@@ -371,5 +374,7 @@ private:
     std::unique_ptr<TouchHost> touchHost_;
     std::unique_ptr<detail::TouchSelection> touchSel_;
 };
+
+/// @}
 
 }  // namespace wb

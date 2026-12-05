@@ -13,6 +13,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// The family name the face is registered under (and the themes' rules name).
 inline constexpr std::string_view kCodeFontFamily = "JetBrains Mono";
 
@@ -24,5 +27,7 @@ std::span<const std::byte> codeFontData();
 /// whether it registered it now: false when the family is already there, when the provider is
 /// another one (a test font, a host's), or without the font.
 bool installCodeFont(Context& ctx);
+
+/// @}
 
 }  // namespace wb::code

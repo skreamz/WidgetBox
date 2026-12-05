@@ -8,6 +8,9 @@
 
 namespace wb {
 
+/// @addtogroup app
+/// @{
+
 struct TestAccess;
 
 /// Copyable, non-owning handle to a connected slot. Safe to use after the
@@ -137,5 +140,7 @@ private:
 
     std::shared_ptr<Block> block_;
 };
+
+/// @}
 
 } // namespace wb

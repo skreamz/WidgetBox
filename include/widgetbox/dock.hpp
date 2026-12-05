@@ -24,6 +24,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class DockFrame;
 class DockSpace;
 class DockStack;
@@ -925,5 +928,7 @@ private:
     std::vector<DockNodeId> freshOs_;
     std::vector<DockNodeId> osFailed_;
 };
+
+/// @}
 
 }  // namespace wb

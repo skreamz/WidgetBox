@@ -36,6 +36,9 @@
 // stick and directions held for that window are forgotten, so nothing reaches another window.
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 enum class GamepadStick : std::uint8_t { Left, Right };
 
 /// A thumb stick. typeName "VirtualStick"; style parts {"base", "knob"}: each draws its part
@@ -199,5 +202,7 @@ private:
     const Context* followed_ = nullptr;  ///< the Context familyConn_ listens to
     ScopedConnection familyConn_;
 };
+
+/// @}
 
 }  // namespace wb

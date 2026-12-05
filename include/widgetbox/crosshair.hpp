@@ -8,6 +8,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// A game crosshair: the screen-anchored HUD piece at the centre of the view. Shapes: Cross (four
 /// arms around a gap), Dot, CrossDot (arms and a dot) and Circle (a ring just outside the gap).
 ///
@@ -71,5 +74,7 @@ private:
     Tween spread_{};
     float hitLeft_ = 0;
 };
+
+/// @}
 
 }  // namespace wb

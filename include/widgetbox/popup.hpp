@@ -12,6 +12,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 namespace detail {
 class Overlay;
 }
@@ -213,5 +216,7 @@ private:
     Widget* passThrough_ = nullptr;
     ScopedConnection passGone_;    ///< passThrough_->destroyed: forget it
 };
+
+/// @}
 
 }  // namespace wb

@@ -23,6 +23,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// LSP's severities (and numbering).
 enum class Severity : std::uint8_t { Error = 1, Warning, Information, Hint };
 
@@ -245,5 +248,7 @@ public:
     virtual void definition(const Request& request, Reply<std::vector<Location>> reply);
     virtual void format(const Request& request, Reply<std::vector<TextReplace>> reply);
 };
+
+/// @}
 
 }  // namespace wb::code

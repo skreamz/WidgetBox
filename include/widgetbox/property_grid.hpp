@@ -27,6 +27,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// The format an array element's grip drag carries (a value private to the grid). Element rows of
 /// the same array accept it.
 inline constexpr std::string_view kPropertyElementFormat = "widgetbox/property-element";
@@ -843,5 +846,7 @@ private:
     int undoQuiet_ = 0;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
+
+/// @}
 
 }  // namespace wb

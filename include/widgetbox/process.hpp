@@ -10,6 +10,9 @@
 
 namespace wb {
 
+/// @addtogroup app
+/// @{
+
 /// The outcome class of one non-blocking read or write.
 ///   Ok       the call moved `bytes` bytes (possibly 0 for an empty buffer).
 ///   NotReady nothing could move right now (no output yet, or the input pipe is full): try later.
@@ -77,5 +80,7 @@ public:
     /// Null on failure, with a message in `*error` when given. May be called from any thread.
     virtual std::unique_ptr<ChildProcess> start(const ProcessSpec& spec, std::string* error = nullptr) = 0;
 };
+
+/// @}
 
 }  // namespace wb

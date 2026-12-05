@@ -18,6 +18,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// A virtualized tree of a TreeModel's column 0 (text and icon): the shown items (the top-level
 /// ones and the children of every shown, expanded item) flattened into rows, depth first. Keys
 /// are the model's ids, so the selection survives rows moving. typeName "TreeView",
@@ -329,5 +332,7 @@ private:
     float indent_ = 16;
     bool expandOnDoubleClick_ = true;
 };
+
+/// @}
 
 }  // namespace wb

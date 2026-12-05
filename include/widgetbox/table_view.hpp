@@ -20,6 +20,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class TableView;
 
 /// A table column's sort order.
@@ -532,5 +535,7 @@ private:
     TableHeader* header_;
     TableBody* body_;
 };
+
+/// @}
 
 }  // namespace wb

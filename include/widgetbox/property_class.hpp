@@ -39,6 +39,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 namespace property_class_detail {
 
 template <class M>
@@ -387,5 +390,7 @@ private:
         return a;
     }
 };
+
+/// @}
 
 }  // namespace wb

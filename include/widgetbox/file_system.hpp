@@ -15,6 +15,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Context;
 
 enum class FileKind { File, Directory, Other };
@@ -169,5 +172,7 @@ private:
     Context* deferred_ = nullptr;
     std::size_t listCount_ = 0;
 };
+
+/// @}
 
 }  // namespace wb

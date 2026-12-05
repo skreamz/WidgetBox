@@ -3,10 +3,12 @@
 
 PROJECT_NAME           = WidgetBox
 OUTPUT_DIRECTORY       = @WB_DOCS_OUTPUT_DIR@
+# The README (the main page), the guides, docs/api.dox (the groups and namespace pages) and the
+# public headers.
 INPUT                  = @WB_DOCS_INPUT@
 USE_MDFILE_AS_MAINPAGE = @WB_DOCS_SOURCE_DIR@/README.md
 RECURSIVE              = YES
-FILE_PATTERNS          = *.hpp *.md
+FILE_PATTERNS          = *.hpp *.md *.dox
 STRIP_FROM_PATH        = @WB_DOCS_SOURCE_DIR@
 STRIP_FROM_INC_PATH    = @WB_DOCS_SOURCE_DIR@/include
 FULL_PATH_NAMES        = YES
@@ -24,6 +26,9 @@ EXTRACT_LOCAL_CLASSES  = NO
 JAVADOC_AUTOBRIEF      = YES
 INHERIT_DOCS           = YES
 MARKDOWN_SUPPORT       = YES
+# Headings get GitHub's anchors, so a guide link such as mobile.md#16-system-settings resolves on
+# the site as it does on GitHub.
+MARKDOWN_ID_STYLE      = GITHUB
 
 # The headers are parsed on their own, with every optional feature on, so wb::sdl3, wb::vulkan,
 # wb::code and the platform parts are all documented.
@@ -55,6 +60,7 @@ SEARCHENGINE           = YES
 # doxygen-awesome-css: the sidebar-only layout, with its dark-mode toggle (header.html initialises it).
 HTML_COLORSTYLE        = LIGHT
 HTML_HEADER            = @WB_DOCS_SOURCE_DIR@/docs/header.html
+LAYOUT_FILE            = @WB_DOCS_SOURCE_DIR@/docs/DoxygenLayout.xml
 HTML_EXTRA_STYLESHEET  = @WB_DOCS_AWESOME_DIR@/doxygen-awesome.css \
                          @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only.css \
                          @WB_DOCS_AWESOME_DIR@/doxygen-awesome-sidebar-only-darkmode-toggle.css

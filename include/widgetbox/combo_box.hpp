@@ -18,6 +18,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Popup;
 class StringListModel;
 namespace detail {
@@ -219,5 +222,7 @@ private:
     ScopedConnection popupGone_;
     std::shared_ptr<StringListModel> model_;
 };
+
+/// @}
 
 }  // namespace wb

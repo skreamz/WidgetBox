@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup layout
+/// @{
+
 /// Panes side by side (Horizontal) or stacked (Vertical), with a draggable handle between each
 /// two visible panes. typeName "Splitter", Role::Splitter, part "handle". The panes are its
 /// children; a hidden pane takes no space and drops its handle.
@@ -234,5 +237,7 @@ private:
     bool focusing_ = false;  ///< inside focusHandle
     const Widget* currentPane_ = nullptr;  ///< the pane before the current handle (compared only)
 };
+
+/// @}
 
 }  // namespace wb

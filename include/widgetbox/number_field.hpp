@@ -19,6 +19,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// A TextField showing a number (typeName "NumberField", Role::TextField), scrubbed by dragging
 /// it or a DragLabel, Unity-style. Numbers are parsed, evaluated and formatted locale-free: a ','
 /// is a decimal point in any locale, and nothing depends on the C locale.
@@ -318,5 +321,7 @@ private:
     ScopedConnection targetGone_;
     std::optional<Press> press_;
 };
+
+/// @}
 
 }  // namespace wb

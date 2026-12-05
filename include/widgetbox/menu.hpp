@@ -20,6 +20,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Menu;
 class MenuBar;
 class MenuBarItem;
@@ -448,5 +451,7 @@ private:
     Widget* savedFocus_ = nullptr;     ///< the focus from before F10
     ScopedConnection savedGone_;
 };
+
+/// @}
 
 }  // namespace wb

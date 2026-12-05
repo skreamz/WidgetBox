@@ -15,6 +15,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// A virtualized list of a ListModel's column 0 (text and icon), one row per model row. Keys
 /// are the row indices (they shift on insert and remove). typeName "ListView", Role::ListView,
 /// rows "ListRow". The view keeps its model alive; a model may be shared by several views.
@@ -100,5 +103,7 @@ private:
     std::shared_ptr<ListModel> model_;
     ScopedConnection inserted_, removed_, changed_, reset_;
 };
+
+/// @}
 
 }  // namespace wb

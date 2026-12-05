@@ -5,6 +5,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// Lexical path helpers. Nothing here asks the OS anything: no file is opened, no symbolic link
 /// or short name is resolved, and the current directory is never consulted. Every helper takes
 /// the rules to apply, so Windows rules work (and are tested) on every host.
@@ -93,5 +96,7 @@ bool isPathWithin(std::string_view root, std::string_view path, PathStyle style)
 /// (also none) and '?' exactly one UTF-8 character; every other byte matches itself, ASCII
 /// case-insensitively on every platform (`"*.png"` matches "SHOT.PNG"). The whole name must match.
 bool matchesFilePattern(std::string_view name, std::string_view pattern);
+
+/// @}
 
 }  // namespace wb

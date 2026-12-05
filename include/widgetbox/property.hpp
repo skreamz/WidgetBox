@@ -24,6 +24,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 struct DragEvent;
 
 enum class PropertyType { Bool, Int, Float, String, Enum, Flags, Color, Vector, Path, Object, Array, Custom };
@@ -194,5 +197,7 @@ std::optional<PropertyValue> propertyValueFromText(const PropertyDesc& d, std::s
 /// colour channels and vector components are also equal when both are NaN, and Custom values are
 /// equal only when d.meta.equals says so.
 bool propertyValuesEqual(const PropertyDesc& d, const PropertyValue& a, const PropertyValue& b);
+
+/// @}
 
 }  // namespace wb

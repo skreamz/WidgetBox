@@ -4,6 +4,9 @@
 
 namespace wb {
 
+/// @addtogroup theming
+/// @{
+
 struct Color {
     std::uint8_t r{}, g{}, b{}, a{255};
 
@@ -35,5 +38,7 @@ struct ColorF {
     Color toColor() const;
     friend bool operator==(const ColorF&, const ColorF&) = default;
 };
+
+/// @}
 
 }  // namespace wb

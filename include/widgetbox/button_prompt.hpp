@@ -12,6 +12,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// The icon of a gamepad button (or a keyboard key) in the input family in use, with an optional
 /// label after it ("Confirm"). typeName "ButtonPrompt", Role::Image; its label is its accessible
 /// name (accessibleName() falls back to the shown control's display text).
@@ -89,5 +92,7 @@ private:
     mutable int keyTextApple_ = -1;
     mutable Shortcut keyTextFor_;  ///< the shortcut keyText_ was built from
 };
+
+/// @}
 
 }  // namespace wb

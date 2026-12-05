@@ -19,6 +19,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Context;
 
 /// A virtualized thumbnail grid of a ListModel's column 0 (text and icon): cells of cellSize()
@@ -220,5 +223,7 @@ private:
     TimerId timer_{};
     double lastStep_ = 0;
 };
+
+/// @}
 
 }  // namespace wb

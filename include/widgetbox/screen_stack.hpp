@@ -13,6 +13,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// How ScreenStack moves between screens.
 /// - Theme plays only the screens' own appear and disappear triggers (Style::triggers): the
 ///   incoming screen is shown with setVisible(true), the outgoing one hidden with
@@ -172,5 +175,7 @@ private:
     /// Watched by the animations' onFinish: the stack may be gone when one runs.
     std::shared_ptr<ScreenStack*> self_;
 };
+
+/// @}
 
 }  // namespace wb

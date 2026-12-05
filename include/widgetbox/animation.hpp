@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup animation
+/// @{
+
 class Context;
 class Widget;
 namespace detail {
@@ -403,5 +406,7 @@ private:
     explicit AnimationBuilder(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 }  // namespace wb

@@ -13,6 +13,9 @@
 
 namespace wb {
 
+/// @addtogroup text
+/// @{
+
 /// A least-recently-used cache of FontProvider::shape and FontProvider::measure results.
 /// An entry is keyed on its kind (shape or measure), the text, the family, the bit patterns of
 /// `size`, `scale` and `opts.maxWidth`, and `opts.wrap` and `opts.elide`. Shape and measure
@@ -100,5 +103,7 @@ private:
     std::uint64_t hits_ = 0;
     std::uint64_t misses_ = 0;
 };
+
+/// @}
 
 }  // namespace wb

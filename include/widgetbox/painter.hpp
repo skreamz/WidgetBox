@@ -12,6 +12,9 @@
 
 namespace wb {
 
+/// @addtogroup app
+/// @{
+
 struct GlyphRun;
 class Context;
 
@@ -259,5 +262,7 @@ private:
     std::unique_ptr<detail::PainterScratch, detail::PainterScratchDeleter> owned_;
     detail::PainterScratch* scratch_;
 };
+
+/// @}
 
 }  // namespace wb

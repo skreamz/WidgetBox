@@ -37,6 +37,9 @@
 
 namespace wb {
 
+/// @addtogroup app
+/// @{
+
 class Context;
 class Popup;
 class ScrollArea;
@@ -1633,5 +1636,7 @@ struct FollowedThemeHook {
     static void apply(Context& c) { c.applyFollowedTheme(); }
 };
 }  // namespace detail
+
+/// @}
 
 }  // namespace wb

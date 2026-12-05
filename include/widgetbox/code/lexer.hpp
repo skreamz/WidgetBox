@@ -20,6 +20,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// A lexer's state between lines. 0 is the start state (the first line, and any line outside
 /// every multi-line construct); a lexer packs its own kind, depth and level bits, and the high 32
 /// bits may hold a LexContext id (below 2^31: bit 63 is kLexStateLossy).
@@ -160,5 +163,7 @@ std::shared_ptr<const Lexer> csharpLexer();
 std::shared_ptr<const Lexer> lexerForName(std::string_view name);
 /// The built-in lexer for a file path by its extension (ASCII case-insensitive), or null.
 std::shared_ptr<const Lexer> lexerForPath(std::string_view path);
+
+/// @}
 
 }  // namespace wb::code

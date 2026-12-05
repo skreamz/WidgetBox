@@ -23,6 +23,9 @@
 
 namespace wb {
 
+/// @addtogroup accessibility
+/// @{
+
 /// What a node is, for a screen reader. Separate from wb::Role, which the widgets' own logic reads.
 enum class AccessRole : std::uint8_t {
     Generic, Group, Text, Button, Checkbox, Radio, Slider, SpinButton, ProgressBar, TextField,
@@ -267,5 +270,7 @@ public:
     /// Host thread, at the end of update(), inside a DispatchGuard. Must not change widgets.
     virtual void accessibilityEvents(AccessTree& tree, std::span<const AccessEvent> events) = 0;
 };
+
+/// @}
 
 }  // namespace wb

@@ -11,6 +11,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// Placeholders nest at most this deep; a deeper placeholder (or variable default) is literal text.
 inline constexpr std::size_t kMaxSnippetDepth = 8;
 /// A mirror ($n of a number with a placeholder) copies the placeholder's text while the copies
@@ -58,5 +61,7 @@ struct Snippet {
 /// - At most kMaxSnippetStops stops; later ones are plain text.
 /// O(source size).
 Snippet parseSnippet(std::string_view source);
+
+/// @}
 
 }  // namespace wb::code

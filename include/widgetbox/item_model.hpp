@@ -12,6 +12,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// Names an item: the model row for a ListModel (keys shift on insert and remove), the host's
 /// stable id for a TreeModel. kRootItem is the invisible root of a tree, never a real item.
 using ItemKey = std::uint64_t;
@@ -165,5 +168,7 @@ private:
     ItemKey next_ = 1;
     mutable std::size_t renumbered_ = 0;  ///< nodes re-indexed by indexOf (tests)
 };
+
+/// @}
 
 }  // namespace wb

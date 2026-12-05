@@ -7,6 +7,9 @@
 
 namespace wb {
 
+/// @addtogroup layout
+/// @{
+
 /// @file
 /// Layout containers (Row, Column, Grid, Canvas) are not hit-test visible: a click on their empty
 /// space reaches whatever is underneath. Panel, a styled card, stays hit-test visible.
@@ -79,5 +82,7 @@ public:
 private:
     bool safeArea_ = false;
 };
+
+/// @}
 
 }  // namespace wb

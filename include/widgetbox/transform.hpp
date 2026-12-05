@@ -6,6 +6,9 @@
 
 namespace wb {
 
+/// @addtogroup animation
+/// @{
+
 /// A 2D affine map in layout units: x' = a x + c y + tx, y' = b x + d y + ty. `l * r` applies `r`
 /// first. The predicates and operator== compare exactly.
 struct Affine2 {
@@ -49,5 +52,7 @@ struct RenderTransform {
 
     friend bool operator==(const RenderTransform&, const RenderTransform&) = default;
 };
+
+/// @}
 
 }  // namespace wb

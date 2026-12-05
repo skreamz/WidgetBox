@@ -12,6 +12,9 @@
 
 namespace wb {
 
+/// @addtogroup text
+/// @{
+
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
 /// with `wrap`, maxWidth <= 0 gives one cluster per line. `elide` is ignored when
 /// `wrap` is set.
@@ -114,5 +117,7 @@ public:
     std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                       float scale) override;
 };
+
+/// @}
 
 }  // namespace wb

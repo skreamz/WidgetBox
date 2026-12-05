@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// A marker on a Minimap (and a Compass). Ids start at 1 and are never reused within one widget.
 enum class MarkerId : std::uint32_t {};
 
@@ -271,5 +274,7 @@ private:
     std::uint32_t nextId_ = 1;
     std::vector<Entry> markers_;  ///< in insertion order, so ids ascend
 };
+
+/// @}
 
 }  // namespace wb

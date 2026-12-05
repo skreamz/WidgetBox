@@ -16,6 +16,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// A JSON value. Objects keep insertion order. Reads never throw: a missing key, a wrong type or an
 /// index out of range reads as a shared null (operator[]) or the given fallback.
 class Json {
@@ -120,5 +123,7 @@ struct JsonError {
 /// Cost is O(bytes); recursion is bounded by maxDepth.
 std::optional<Json> parseJson(std::string_view text, JsonError* error = nullptr,
                               const JsonLimits& limits = {});
+
+/// @}
 
 }  // namespace wb::code

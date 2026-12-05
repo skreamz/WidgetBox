@@ -21,6 +21,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class ItemView;
 
 /// One materialised row of an ItemView: a pooled widget the view binds to a row and rebinds as
@@ -769,5 +772,7 @@ private:
     std::uint64_t gen_ = 0;  ///< bumped by every bookkeeping change and pool reset
     bool binding_ = false;
 };
+
+/// @}
 
 }  // namespace wb

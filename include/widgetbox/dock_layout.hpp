@@ -14,6 +14,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// @file
 /// The plain-data model of a dock space: a tree of splits and tab stacks for the main area,
 /// floating areas, closed panels and per-panel state strings. Panels are named by string ids
@@ -79,20 +82,20 @@ struct DockParseError {
 };
 
 /// The layout as text (UTF-8, one item per line, two spaces of indentation per tree level):
+///   ```{.unparsed}
 ///   dock 1
 ///   main
 ///     split horizontal|vertical <weight> ...     (one weight per child, four decimals)
-///   ```{.unparsed}
 ///       tabs [current=<id>]
 ///         panel <id> [state=<string>]
 ///   float x=<int> y=<int> w=<int> h=<int> [os] [desktop=<int>,<int>]
 ///     <one node>
 ///   closed <id> [state=<string>]
 ///   maximized <id>
+///   ```
 /// Ids and strings are bare when they are non-empty runs of [A-Za-z0-9_.:/-], else
 /// double-quoted with the escapes \\\" \\\\ and \\n. Floats are written back to front.
 std::string serializeDockLayout(const DockLayout& layout);
-///   ```
 
 /// Parses serializeDockLayout's format. `#` comments (a line or the rest of one, outside quotes)
 /// and blank lines are ignored, a UTF-8 BOM and CR before LF are accepted. Unknown keys
@@ -168,5 +171,7 @@ bool floatDockPanel(DockLayout& layout, std::string_view id, Rect rect, bool osW
 /// result deeper than kMaxDockDepth.
 bool dockFloatAt(DockLayout& layout, std::size_t floatIndex, DockNodeId target, DockSide side,
                  float fraction = 0.5f);
+
+/// @}
 
 }  // namespace wb

@@ -15,6 +15,9 @@
 
 namespace wb {
 
+/// @addtogroup app
+/// @{
+
 enum class WindowId : std::uint32_t {};
 
 /// What a window is for. Normal: an ordinary window. Preview: a drag's ghost that follows the
@@ -233,5 +236,7 @@ public:
     /// Context::textScaleSettings unless code has set its own. The default answers nothing.
     virtual std::optional<TextScaleSettings> textScaleDefaults() const { return std::nullopt; }
 };
+
+/// @}
 
 }  // namespace wb

@@ -14,6 +14,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// One undoable edit. redo() applies it (push() calls it once), undo() reverts it.
 ///
 /// Merging: when a pushed command has the same mergeId() (not -1) as the entry on top of the
@@ -198,5 +201,7 @@ private:
 /// stack. Triggering a command calls the stack's undo()/redo(). The stack must outlive the
 /// binding or be destroyed first (then the binding does nothing).
 [[nodiscard]] UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo);
+
+/// @}
 
 }  // namespace wb

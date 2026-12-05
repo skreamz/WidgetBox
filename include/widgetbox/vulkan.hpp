@@ -25,6 +25,9 @@ class Context;
 
 namespace wb::vulkan {
 
+/// @addtogroup app
+/// @{
+
 namespace detail {
 struct FrameData;
 struct FramePool;
@@ -620,5 +623,7 @@ class Presenter {
     explicit Presenter(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 }  // namespace wb::vulkan

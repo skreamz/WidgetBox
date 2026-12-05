@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 class Context;
 class Window;
 class WorldScreen;
@@ -211,5 +214,7 @@ private:
     WindowId accessHost_{};        ///< setAccessibilityProjection
     std::function<std::optional<Rect>(Rect)> accessProject_;
 };
+
+/// @}
 
 }  // namespace wb

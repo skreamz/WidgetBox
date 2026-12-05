@@ -4,6 +4,9 @@
 
 namespace wb {
 
+/// @addtogroup animation
+/// @{
+
 /// The easing curves. Penner's forms (back overshoot 1.70158, elastic period 0.3); Smoothstep is
 /// t * t * (3 - 2 t), the curve style transitions have always used; CubicBezier uses the
 /// control points of an Easing made by Easing::cubicBezier.
@@ -55,5 +58,7 @@ struct Tween {
     /// Jumps to v and finishes (from = to = v).
     void snap(float v);
 };
+
+/// @}
 
 }  // namespace wb

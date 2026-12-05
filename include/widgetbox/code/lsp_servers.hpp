@@ -23,6 +23,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// clangd: {"clangd"}, for "c" and "cpp".
 LspServerConfig clangdServer(std::string rootPath);
 /// Pyright: {"pyright-langserver", "--stdio"}, for "python", with the settings
@@ -38,5 +41,7 @@ LspServerConfig omniSharpServer(std::string rootPath);
 /// The presets serving `languageId`, in the order to try them ("csharp": csharp-ls, then
 /// OmniSharp); empty for a language without one.
 std::vector<LspServerConfig> serversForLanguage(std::string_view languageId, std::string rootPath);
+
+/// @}
 
 }  // namespace wb::code

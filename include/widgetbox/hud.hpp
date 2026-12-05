@@ -17,6 +17,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// A game-style value bar: a health or mana bar whose fill eases to each new value, with a
 /// second bar that shows what a change took or gave.
 ///
@@ -166,5 +169,7 @@ private:
     std::size_t digitCount_ = 0;
     std::string text_;
 };
+
+/// @}
 
 }  // namespace wb

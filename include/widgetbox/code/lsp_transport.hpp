@@ -12,6 +12,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// A duplex byte stream to one language server plus its lifetime. After the client is constructed
 /// with it, every call (the destructor included) is made on the client's I/O thread only, one call
 /// at a time. Every call is non-blocking, except terminate(), which may wait for the reap.
@@ -54,5 +57,7 @@ public:
 /// after its launcher and backend went (wb::sdl3's does).
 std::unique_ptr<LspTransport> stdioTransport(ProcessLauncher& launcher, const ProcessSpec& spec,
                                              std::string* error = nullptr);
+
+/// @}
 
 }  // namespace wb::code

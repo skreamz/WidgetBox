@@ -132,6 +132,9 @@
 
 namespace wb {
 
+/// @addtogroup input
+/// @{
+
 class Widget;
 class Window;
 
@@ -276,5 +279,7 @@ struct DropPosition {
 inline constexpr float kDragThreshold = 4;
 inline constexpr double kLongPressSeconds = 0.5;
 inline constexpr float kLongPressSlop = 8;
+
+/// @}
 
 }  // namespace wb

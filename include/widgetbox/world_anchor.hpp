@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// What the host's camera makes of a 3D position.
 struct Projection {
     /// The point as a fraction of the WidgetBox window: (0, 0) is the top-left, (1, 1) the
@@ -211,5 +214,7 @@ private:
     float edgeInset_ = kDefaultEdgeInset;
     bool togglePending_ = false;
 };
+
+/// @}
 
 }  // namespace wb

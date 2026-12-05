@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Checkbox;
 class ComboBox;
 class Dropdown;
@@ -280,5 +283,7 @@ private:
 /// must not be null (std::invalid_argument).
 FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialogOptions options,
                            std::function<void(const FileDialogResult&)> done);
+
+/// @}
 
 }  // namespace wb

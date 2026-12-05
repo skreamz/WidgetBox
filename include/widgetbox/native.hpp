@@ -105,6 +105,9 @@ class Window;
 
 namespace wb::native {
 
+/// @addtogroup mobile
+/// @{
+
 enum class HandleKind : std::uint8_t { Win32, Cocoa, UIKit, Android, X11, Wayland };
 
 struct NativeWindow {
@@ -235,5 +238,7 @@ bool showDocumentPicker(void* uiView, const PickerRequest& r,
 /// rootViewController.view (UIKit; null without a root view controller). Other kinds return
 /// `window` unchanged. Apple's are read on the main thread. A null window gives null.
 void* viewOfWindow(HandleKind kind, void* window);
+
+/// @}
 
 }  // namespace wb::native

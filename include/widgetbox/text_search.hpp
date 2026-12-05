@@ -14,6 +14,9 @@
 
 namespace wb {
 
+/// @addtogroup text
+/// @{
+
 /// How a SearchPattern reads its pattern. Case-insensitive search folds ASCII letters only
 /// (non-ASCII text matches exactly). Whole word: neither edge of a match may lie inside a word
 /// (between two word characters, TextField's word class 1), so a needle may begin or end with
@@ -180,5 +183,7 @@ SearchResult findAll(const TextDocument& doc, const SearchPattern& p, const Find
 std::optional<TextRange> findNext(const TextDocument& doc, const SearchPattern& p,
                                   TextPosition from, bool forward = true, bool wrapAround = true,
                                   std::uint64_t budget = SearchPattern::kStepBudget);
+
+/// @}
 
 } // namespace wb

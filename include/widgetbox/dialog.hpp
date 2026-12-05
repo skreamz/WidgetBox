@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Window;
 
 /// A modal dialog: an overlay child that fills its window (layout anchors 0 to 1) with a scrim
@@ -257,5 +260,7 @@ private:
 Dialog& showMessage(Window& w, std::string title, std::string text,
                     std::vector<std::pair<std::string, int>> buttons = {{"OK", Dialog::Accepted}},
                     std::function<void(int)> done = {});
+
+/// @}
 
 }  // namespace wb

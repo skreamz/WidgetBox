@@ -9,6 +9,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// A file: URI for an absolute path. Backslashes become '/' in a drive path, in a path starting
 /// with two backslashes and, on Windows, in every path (elsewhere '\' is an ordinary file-name
 /// byte, encoded as %5C). A drive path "C:/x" becomes "file:///C:/x", a UNC path "//server/share"
@@ -27,5 +30,7 @@ std::string pathToUri(std::string_view absolutePath);
 /// UTF-8. ".." segments are kept as they are (not resolved): a host that must stay inside a
 /// folder checks the path itself.
 std::optional<std::string> uriToPath(std::string_view uri);
+
+/// @}
 
 }  // namespace wb::code

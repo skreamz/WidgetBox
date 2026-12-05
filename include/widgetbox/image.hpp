@@ -11,6 +11,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 class Context;
 
 /// Decoded pixels: straight (non-premultiplied) alpha, sRGB-encoded RGBA8, row-major, top row
@@ -93,5 +96,7 @@ private:
 /// Returns nullopt when decoding or the upload fails.
 std::optional<ImageAsset> loadImage(Context& ctx, std::span<const std::byte> data,
                                     float svgScale = 1);
+
+/// @}
 
 }  // namespace wb

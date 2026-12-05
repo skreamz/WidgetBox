@@ -20,6 +20,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// What a CodeEditor sets up. `languageId` empty means the lexer's name(); `tag` is set on the
 /// TextEdit only when its tag is empty (the built-in themes give TextEdit.code the code font).
 struct CodeOptions {
@@ -349,5 +352,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 }  // namespace wb::code

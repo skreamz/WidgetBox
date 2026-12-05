@@ -24,6 +24,9 @@
 
 namespace wb::sdl3 {
 
+/// @addtogroup app
+/// @{
+
 /// Factor that converts SDL window coordinates to platform logical units
 /// (physical pixels / dpiScale): pixelDensity / displayScale. Returns 1 if either value is
 /// not finite and > 0.
@@ -821,5 +824,7 @@ public:
     bool supported() const override;
     std::unique_ptr<wb::ChildProcess> start(const wb::ProcessSpec& spec, std::string* error = nullptr) override;
 };
+
+/// @}
 
 }  // namespace wb::sdl3

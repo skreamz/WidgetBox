@@ -8,6 +8,9 @@
 
 namespace wb {
 
+/// @addtogroup input
+/// @{
+
 /// A key plus modifiers, as written in menus and key bindings.
 ///
 /// Text grammar: "Mod+Mod+Key", case-insensitive. Modifiers: Primary, Ctrl (Control), Alt
@@ -38,5 +41,7 @@ struct Shortcut {
     /// True when Ctrl, Alt or Super is set after resolving Primary.
     bool hasCommandModifier(bool apple) const;
 };
+
+/// @}
 
 }  // namespace wb

@@ -20,6 +20,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 class Menu;
 class TabView;
 
@@ -406,5 +409,7 @@ private:
     bool emitPending_ = false;
     bool shoulders_ = true;
 };
+
+/// @}
 
 }  // namespace wb

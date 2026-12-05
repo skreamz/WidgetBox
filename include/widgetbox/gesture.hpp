@@ -14,6 +14,9 @@
 
 namespace wb {
 
+/// @addtogroup input
+/// @{
+
 class Context;
 class Widget;
 enum class TimerId : std::uint64_t;
@@ -430,5 +433,7 @@ private:
     Vec2 focus_{};
     float radians_ = 0, velocity_ = 0;
 };
+
+/// @}
 
 }  // namespace wb

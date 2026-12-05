@@ -24,6 +24,9 @@
 
 namespace wb {
 
+/// @addtogroup text
+/// @{
+
 class Button;
 class Label;
 class Menu;
@@ -1011,5 +1014,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 }  // namespace wb

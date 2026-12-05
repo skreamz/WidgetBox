@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 class ImageAsset;
 class Popup;
 enum class TimerId : std::uint64_t;
@@ -523,5 +526,7 @@ private:
     Popup* popup_ = nullptr;
     ScopedConnection popupGone_;
 };
+
+/// @}
 
 }  // namespace wb

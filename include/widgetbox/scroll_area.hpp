@@ -19,6 +19,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 class Context;
 enum class TimerId : std::uint64_t;
 namespace detail {
@@ -363,5 +366,7 @@ private:
     Vec2 overscroll_{};
     Vec2 springVelocity_{};  ///< d overscroll / dt, layout units per second
 };
+
+/// @}
 
 }  // namespace wb

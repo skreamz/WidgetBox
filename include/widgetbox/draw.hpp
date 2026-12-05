@@ -10,6 +10,9 @@
 
 namespace wb {
 
+/// @addtogroup app
+/// @{
+
 /// Textured with an R8 texture: the texel is coverage. Backends sample it as (1, 1, 1, r) * vertex
 /// color (tinting is via the vertex color). Glyph atlases are R8. The backend chooses coverage or
 /// RGBA sampling from the texture's registered format (PixelFormat), so there is no separate
@@ -145,5 +148,7 @@ struct DrawList {
         layers.clear();
     }
 };
+
+/// @}
 
 }  // namespace wb

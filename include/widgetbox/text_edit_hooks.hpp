@@ -17,6 +17,9 @@
 
 namespace wb {
 
+/// @addtogroup text
+/// @{
+
 class TextEdit;
 
 /// A styled range of one line: the byte columns [begin, end) and a span class from
@@ -134,5 +137,7 @@ public:
     virtual void edited(TextEdit&) {}
     virtual void selectionChanged(TextEdit&) {}
 };
+
+/// @}
 
 }  // namespace wb

@@ -23,6 +23,9 @@
 
 namespace wb {
 
+/// @addtogroup theming
+/// @{
+
 /// One problem found while parsing a theme file. Lines and columns are 1-based; columns count
 /// bytes (after a leading UTF-8 BOM).
 struct ThemeDiagnostic {
@@ -297,5 +300,7 @@ private:
     /// Set false by the destructor: a callback that destroyed this ThemeFile is detected.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
+
+/// @}
 
 }  // namespace wb

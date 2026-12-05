@@ -17,6 +17,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Column;
 class DragLabel;
 class Dropdown;
@@ -394,5 +397,7 @@ private:
     ColorF atOpen_{};
     bool mixedAtOpen_ = false;
 };
+
+/// @}
 
 }  // namespace wb

@@ -21,6 +21,9 @@
 
 namespace wb {
 
+/// @addtogroup theming
+/// @{
+
 struct Animation;  ///< animation.hpp
 
 struct Shadow {
@@ -289,5 +292,7 @@ std::shared_ptr<const Theme> light();
 std::shared_ptr<const Theme> editorDark();
 std::shared_ptr<const Theme> editorLight();
 }  // namespace themes
+
+/// @}
 
 }  // namespace wb

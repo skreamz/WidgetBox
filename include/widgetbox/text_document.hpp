@@ -16,6 +16,9 @@
 
 namespace wb {
 
+/// @addtogroup text
+/// @{
+
 /// A position in a TextDocument: a line index and a byte offset (column) in that line's UTF-8.
 struct TextPosition {
     std::size_t line = 0, column = 0;
@@ -280,5 +283,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 } // namespace wb

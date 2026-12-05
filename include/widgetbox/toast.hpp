@@ -11,6 +11,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Window;
 
 /// The kind of a toast: its tag ("info", "success", "warning", "error"), which colours the accent
@@ -132,5 +135,7 @@ private:
 /// raises the stack above the other overlay children, and returns the toast. It shows at once,
 /// or waits while 4 others show.
 Toast& notify(Window& w, std::string text, ToastOptions o = {});
+
+/// @}
 
 }  // namespace wb

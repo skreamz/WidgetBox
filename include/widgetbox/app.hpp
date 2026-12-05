@@ -13,6 +13,9 @@
 
 namespace wb {
 
+/// @addtogroup app
+/// @{
+
 class FileSystem;
 class ProcessLauncher;
 
@@ -274,5 +277,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 }  // namespace wb

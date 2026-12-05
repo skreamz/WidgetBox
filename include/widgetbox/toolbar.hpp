@@ -13,6 +13,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Menu;
 class Toolbar;
 
@@ -237,5 +240,7 @@ private:
     std::vector<Widget*> overflowItems_;  ///< as of the last arrange
     bool overflowNeeded_ = false;         ///< the last arrange hid items
 };
+
+/// @}
 
 }  // namespace wb

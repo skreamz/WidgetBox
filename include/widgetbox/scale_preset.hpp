@@ -6,6 +6,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// A device-class scaling preset. Context::setScalePreset applies one; the default
 /// is presets::desktop(), the identity.
 /// - scale multiplies the host's setUserScale value (Context::userScale() is the product).
@@ -36,5 +39,7 @@ ScalePreset tv();        ///< 1.5, 1.25, 48, overscan 0.05, no margin
 ScalePreset handheld();  ///< 1.25, 1.1, 40, no overscan, margin 8
 ScalePreset phone();     ///< 1, 1, 48, no overscan, margin 8
 }  // namespace presets
+
+/// @}
 
 }  // namespace wb

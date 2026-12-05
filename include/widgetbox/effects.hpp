@@ -10,6 +10,9 @@
 
 namespace wb {
 
+/// @addtogroup animation
+/// @{
+
 /// @file
 /// Per-widget visual effects: drawn by rendering the widget's subtree into an offscreen layer and
 /// compositing it (spread, colour, deform, custom shader, isolate), or by blurring what is behind
@@ -149,5 +152,7 @@ float spreadReach(const SpreadEffect& s);
 /// pulsing composite. `scale` converts Wobble's and Ripple's logical amplitude to those units.
 float deformReach(const DeformEffect& d, float halfDiagonal, float spread, float scale = 1);
 }  // namespace detail
+
+/// @}
 
 }  // namespace wb

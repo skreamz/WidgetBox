@@ -15,6 +15,9 @@
 
 namespace wb {
 
+/// @addtogroup game
+/// @{
+
 /// How a family of transient elements moves, pops and fades. Times are animation seconds.
 /// addKind and setKind sanitise a kind: a non-finite field takes TransientKind{}'s value, a
 /// negative spread counts as its magnitude, fadeFrom is clamped to [0, 1], and a non-positive
@@ -169,5 +172,7 @@ private:
     bool reprojecting_ = false;
     bool paused_ = false;  ///< stopped ticking while hidden: the next paint resumes
 };
+
+/// @}
 
 }  // namespace wb

@@ -14,6 +14,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// Colours a TextEdit with a Lexer. The host owns it; it uses only TextEdit's public hooks and
 /// runs nothing in layout or paint.
 ///
@@ -111,5 +114,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 }  // namespace wb::code

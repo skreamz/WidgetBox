@@ -4,6 +4,9 @@
 
 namespace wb {
 
+/// @addtogroup input
+/// @{
+
 /// How a scroll container behaves at the end of its content under a touch pan.
 /// Platform: in a Style, read GestureSettings::overscroll; in the settings themselves, Off.
 enum class Overscroll : std::uint8_t { Platform, Off, Bounce, Stretch };
@@ -29,5 +32,7 @@ struct GestureSettings {
 
     friend bool operator==(const GestureSettings&, const GestureSettings&) = default;
 };
+
+/// @}
 
 }  // namespace wb

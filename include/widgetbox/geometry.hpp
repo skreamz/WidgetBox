@@ -6,6 +6,9 @@
 
 namespace wb {
 
+/// @addtogroup layout
+/// @{
+
 struct Vec2 {
     float x{}, y{};
     friend constexpr Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
@@ -69,5 +72,7 @@ struct OptionalFloat : std::optional<float> {
         return static_cast<const std::optional<float>&>(a) == static_cast<const std::optional<float>&>(b);
     }
 };
+
+/// @}
 
 }  // namespace wb

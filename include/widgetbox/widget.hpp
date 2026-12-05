@@ -27,6 +27,9 @@
 
 namespace wb {
 
+/// @addtogroup widgets
+/// @{
+
 class Context;
 class Window;
 class Painter;
@@ -1170,5 +1173,7 @@ private:
     /// `next`, or all of them on the track's first resolve.
     void restartSkinClocks(StyleTrack& t, const Style& next, bool first) const;
 };
+
+/// @}
 
 }  // namespace wb

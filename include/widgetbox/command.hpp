@@ -17,6 +17,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 class Window;
 class Widget;
 class Command;
@@ -284,5 +287,7 @@ private:
     std::vector<std::shared_ptr<detail::BindingEntry>> entries_;
     std::uint64_t nextSeq_ = 1;
 };
+
+/// @}
 
 }  // namespace wb

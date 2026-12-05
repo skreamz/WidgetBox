@@ -13,6 +13,9 @@
 
 namespace wb {
 
+/// @addtogroup theming
+/// @{
+
 /// @file
 /// Skins: images drawn in place of a part's fill (Style::skin), in place of its shape-drawn glyph
 /// (Style::mark) or in place of its focus ring (Style::focusRingSkin).
@@ -114,5 +117,7 @@ SkinFrameAt skinFrame(const SkinFrames& f, double elapsed);
 Rect frameRegion(const NineSlice& n, std::uint16_t index);
 
 }  // namespace detail
+
+/// @}
 
 }  // namespace wb

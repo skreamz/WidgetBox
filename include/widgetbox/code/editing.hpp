@@ -27,6 +27,9 @@
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// Enter (plain or with Shift) at every selection inserts "\n" plus the line's leading whitespace
 /// (up to the caret), one indent unit more when the lexer's indentChange of the text before the
 /// caret is > 0 and one less (not below none) when it is < 0; one undo step. Between a bracket
@@ -147,5 +150,7 @@ bool toggleLineComment(TextEdit& te, const LanguageConfig& config);
 /// Every selection is unwrapped when every one is wrapped, else every one not wrapped is wrapped.
 /// False without a block comment.
 bool toggleBlockComment(TextEdit& te, const LanguageConfig& config);
+
+/// @}
 
 }  // namespace wb::code

@@ -8,6 +8,9 @@
 
 namespace wb {
 
+/// @addtogroup input
+/// @{
+
 enum class PointerType { Mouse, Touch, Pen };
 enum class PointerAction { Down, Up, Move, Cancel, Leave };
 
@@ -141,5 +144,7 @@ struct OsDropEvent {
 /// Code that std::visits an Event exhaustively must handle every alternative.
 using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent, TextEditingEvent,
                            OsDropEvent, GamepadAxisEvent>;
+
+/// @}
 
 }  // namespace wb

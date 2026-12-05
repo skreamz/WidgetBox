@@ -8,6 +8,9 @@
 
 namespace wb {
 
+/// @addtogroup editor
+/// @{
+
 /// `NoSelection` (not `None`): X11 defines a `None` macro.
 enum class SelectionMode { NoSelection, Single, Multi };
 
@@ -49,5 +52,7 @@ public:
 private:
     std::vector<Range> ranges_;
 };
+
+/// @}
 
 }  // namespace wb

@@ -43,6 +43,9 @@ class Context;
 
 namespace wb::code {
 
+/// @addtogroup editor
+/// @{
+
 /// What to start and how to talk to it. `command[0]` is the program (looked up on PATH);
 /// `languageIds` empty serves every document; `rootPath` (an absolute path, or empty) is the
 /// workspace root and the server's working directory; `environment` holds NAME=value entries added
@@ -191,5 +194,7 @@ public:
 private:
     std::unique_ptr<Impl> impl_;
 };
+
+/// @}
 
 }  // namespace wb::code
