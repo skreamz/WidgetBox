@@ -254,6 +254,12 @@ endif()
 # wb_no_real_dbus_discovered and wb_no_real_dbus_directory: no test reaches the real D-Bus.
 include(WidgetBoxTestEnv)
 
+# Before the test directories: find_package(Doxygen) runs here, and tests/docs reads DOXYGEN_EXECUTABLE
+# when it registers its tests. Needs only PROJECT_SOURCE_DIR and CMAKE_BINARY_DIR, no library target.
+if(WIDGETBOX_BUILD_DOCS)
+  include(WidgetBoxDocs)
+endif()
+
 if(WIDGETBOX_BUILD_TESTS)
   enable_testing()
   # TSan builds: every test that initialises SDL (tests/, tests/mobile, examples/) appends this to
@@ -280,8 +286,4 @@ endif()
 
 if(WIDGETBOX_INSTALL)
   include(WidgetBoxInstall)
-endif()
-
-if(WIDGETBOX_BUILD_DOCS)
-  include(WidgetBoxDocs)
 endif()
