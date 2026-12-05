@@ -1,3 +1,4 @@
+cmake_minimum_required(VERSION 3.30)
 # Checks a built Doxygen site (cmake -DHTML=<dir> [-DEXPECT=<semicolon list of files under HTML>] -P):
 # the entry page exists, every expected page exists, every top-level page carries the note, no
 # page is a "detail" page, and the main page is the README.
@@ -43,8 +44,9 @@ endforeach()
 
 if(EXISTS "${HTML}/index.html")
   file(READ "${HTML}/index.html" _index)
-  if(NOT _index MATCHES "WidgetBox")
-    _fail("index.html does not contain the README heading \"WidgetBox\"")
+  # A phrase only the README has: the project name alone is on every page.
+  if(NOT _index MATCHES "retained-mode widget tree")
+    _fail("index.html is not the README (no \"retained-mode widget tree\")")
   endif()
 endif()
 

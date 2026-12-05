@@ -10,12 +10,14 @@
 
 namespace wb {
 
-// Per-widget visual effects: drawn by rendering the widget's subtree into an offscreen layer and
-// compositing it (spread, colour, deform, custom shader, isolate), or by blurring what is behind
-// it (backdrop). Units are logical pixels unless stated. Out-of-range values are cleaned by
-// detail::sanitize (Widget::effects() is always sanitised): a non-finite value becomes the field's
-// default, radii clamp to [0, 64], amounts to [0, 1], strength to [0, 4] and grids to [1, 64]
-// cells per axis. Member initializers keep partial designated initialization warning-free.
+/// @file
+/// Per-widget visual effects: drawn by rendering the widget's subtree into an offscreen layer and
+/// compositing it (spread, colour, deform, custom shader, isolate), or by blurring what is behind
+/// it (backdrop). Units are logical pixels unless stated. Out-of-range values are cleaned by
+/// detail::sanitize (Widget::effects() is always sanitised): a non-finite value becomes the field's
+/// default, radii clamp to [0, 64], amounts to [0, 1], strength to [0, 4] and grids to [1, 64]
+/// cells per axis.
+// Member initializers keep partial designated initialization warning-free.
 
 enum class SpreadKind : std::uint8_t { Glow, Outline, DropShadow };
 

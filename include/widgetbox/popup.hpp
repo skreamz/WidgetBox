@@ -186,7 +186,7 @@ protected:
 
 private:
     friend class detail::Overlay;
-    friend class Window;  ///< the purge in onSubtreeUnavailable closes it
+    friend class Window;  // the purge in onSubtreeUnavailable closes it
     /// Called by the overlay's arrange with the overlay rect.
     void place(Rect area);
     /// close(): only the popup close() was called on returns focus, not those in its cascade.

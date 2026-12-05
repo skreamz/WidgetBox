@@ -1,14 +1,15 @@
 #pragma once
-// widgetbox::code: configurations for the standard language servers (clangd, Pyright,
-// lua-language-server, csharp-ls and OmniSharp), to pass to LspClient::start.
-//
-// A preset sets the name, the command, the language ids and (Pyright) the settings only. The
-// user installs the server; the host finds out whether it is available by starting it: a missing
-// program makes the client Failed ("could not start '<program>': ..."), and the host may then try
-// the next config serversForLanguage returned. `rootPath` is the workspace root (an absolute
-// path, or empty), also the server's working directory.
-//
-// Desktop only: with WIDGETBOX_CODE_LSP off (forced on Android and iOS) this header is an error.
+/// @file
+/// widgetbox::code: configurations for the standard language servers (clangd, Pyright,
+/// lua-language-server, csharp-ls and OmniSharp), to pass to LspClient::start.
+///
+/// A preset sets the name, the command, the language ids and (Pyright) the settings only. The
+/// user installs the server; the host finds out whether it is available by starting it: a missing
+/// program makes the client Failed ("could not start '<program>': ..."), and the host may then try
+/// the next config serversForLanguage returned. `rootPath` is the workspace root (an absolute
+/// path, or empty), also the server's working directory.
+///
+/// Desktop only: with WIDGETBOX_CODE_LSP off (forced on Android and iOS) this header is an error.
 
 #if !defined(WB_CODE_HAS_LSP) || !WB_CODE_HAS_LSP
 #error "widgetbox/code/lsp_servers.hpp needs the LSP client: configure with -DWIDGETBOX_CODE_LSP=ON (desktop only)"

@@ -253,7 +253,7 @@ private:
     friend class Command;
     friend class KeyBinding;
     friend class Window;
-    friend class Context;  ///< the only owner: routing reaches no other registry
+    friend class Context;  // the only owner: routing reaches no other registry
     CommandRegistry() = default;
 
     /// Throws std::logic_error for a Widget scope whose widget is not in a window or is being

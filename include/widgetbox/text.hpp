@@ -1,6 +1,7 @@
 #pragma once
-// widgetbox::text: real text (FreeType + HarfBuzz) as an opt-in add-on to widgetbox::core.
-// No FreeType or HarfBuzz header is included here: FontSystem keeps them behind a pimpl.
+/// @file
+/// widgetbox::text: real text (FreeType + HarfBuzz) as an opt-in add-on to widgetbox::core.
+/// No FreeType or HarfBuzz header is included here: FontSystem keeps them behind a pimpl.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -69,7 +70,7 @@ struct ShapedGlyph {
 ///   16 MiB GPU) until the Context or the FontSystem goes.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
 ///   the registry.
-/// - Context::trimMemory (4d) drops the pages no glyph of the last painted frame uses (see
+/// - Context::trimMemory drops the pages no glyph of the last painted frame uses (see
 ///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
 /// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line

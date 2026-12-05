@@ -6,7 +6,7 @@
 
 namespace wb {
 
-/// A device-class scaling preset (Layer 3e). Context::setScalePreset applies one; the default
+/// A device-class scaling preset. Context::setScalePreset applies one; the default
 /// is presets::desktop(), the identity.
 /// - scale multiplies the host's setUserScale value (Context::userScale() is the product).
 /// - fontScale multiplies the fontSize of every resolved widget and part style (Widget::style(),

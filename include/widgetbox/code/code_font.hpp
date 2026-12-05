@@ -1,8 +1,9 @@
 #pragma once
-// widgetbox::code's monospace font: JetBrains Mono Regular 2.304 (SIL OFL 1.1, see
-// third_party/jetbrains-mono/OFL.txt), embedded when widgetbox::text is built
-// (WB_CODE_HAS_FONT). The built-in themes give TextEdit.code and Label.code-hover-code this
-// family; CodeEditor registers it automatically.
+/// @file
+/// widgetbox::code's monospace font: JetBrains Mono Regular 2.304 (SIL OFL 1.1, see
+/// third_party/jetbrains-mono/OFL.txt), embedded when widgetbox::text is built
+/// (WB_CODE_HAS_FONT). The built-in themes give TextEdit.code and Label.code-hover-code this
+/// family; CodeEditor registers it automatically.
 
 #include <cstddef>
 #include <span>

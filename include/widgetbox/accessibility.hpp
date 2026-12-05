@@ -1,10 +1,11 @@
 #pragma once
 
-// The accessibility model (Layer 4e): what a widget tells a screen reader about itself. Pure
-// data and logic, no OS calls. A widget describes itself through Widget::describeAccessibility
-// (and, for a view whose items are not widgets, its accessibility parts); the app can override
-// the name, description and role with Widget::setAccessibleName, setAccessibleDescription and
-// setAccessibleRole, and hide a subtree with setAccessibilityHidden.
+/// @file
+/// The accessibility model: what a widget tells a screen reader about itself. Pure
+/// data and logic, no OS calls. A widget describes itself through Widget::describeAccessibility
+/// (and, for a view whose items are not widgets, its accessibility parts); the app can override
+/// the name, description and role with Widget::setAccessibleName, setAccessibleDescription and
+/// setAccessibleRole, and hide a subtree with setAccessibilityHidden.
 
 #include <cstddef>
 #include <cstdint>

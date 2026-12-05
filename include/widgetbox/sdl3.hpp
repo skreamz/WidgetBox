@@ -113,7 +113,7 @@ GamepadType gamepadTypeFromSdl(SDL_GamepadType t);
 /// the existing contents are loaded and drawn over.
 /// A format ending in _SRGB is supported, but it blends in linear space: opaque colours match a
 /// non-sRGB target, translucent ones do not (50% white over black reads 188, not 128).
-/// `sceneTexture` (3c, optional) is what lies behind the window's WidgetBox content, the host's 3D
+/// `sceneTexture` (optional) is what lies behind the window's WidgetBox content, the host's 3D
 /// scene say, for backdrop blurs: a texture on the renderer's device with
 /// SDL_GPU_TEXTUREUSAGE_SAMPLER, the same size as the target (width x height), sampled 1:1 in window
 /// pixels, premultiplied and sRGB-encoded in a non-sRGB format (like an external texture). A
@@ -135,7 +135,7 @@ struct RendererOptions {
     const char* driver = nullptr;
 };
 
-/// A custom effect shader (3c) for Renderer::registerShader: a fragment shader written against
+/// A custom effect shader for Renderer::registerShader: a fragment shader written against
 /// include/widgetbox/shaders/custom_effect.glsl, compiled by the developer to each format. The
 /// renderer uses the format its device takes (SPIR-V, else DXIL, else MSL, as for its built-in
 /// shaders); only that one needs bytes. MSL is source text (no NUL needed) with the entry point
@@ -151,7 +151,7 @@ struct CustomShaderDesc {
 /// Borrowing mode (createBorrowing): the host owns the device, the command buffer and the frame.
 /// Per frame the host calls beginFrame(cmd) and setTarget() for each window to draw, then
 /// Context::render(), which calls render(). render() records one copy pass (texture uploads and
-/// geometry), then per targeted window its offscreen effect passes (3c: layers, spreads and
+/// geometry), then per targeted window its offscreen effect passes (layers, spreads and
 /// backdrop captures, each a render pass of its own into a pooled texture) and one render pass
 /// into its target, all into `cmd`; it never acquires a swapchain
 /// texture or submits. No pass may be open on `cmd` when render() runs. Afterwards the command
@@ -345,7 +345,7 @@ public:
     /// SDL_SetError, leaving the renderer in the failed state.
     void injectRecreateFailure();
 
-    /// Custom shaders (3c, custom_effect.glsl). registerShader registers `desc` under a new id
+    /// Custom shaders (custom_effect.glsl). registerShader registers `desc` under a new id
     /// from wb::detail::nextShaderId() and builds its pipelines at once: one for the offscreen
     /// layer format and one per target format the renderer has seen (setTarget, claimWindow);
     /// a format first seen later gets its pipeline with its built-in ones. Returns the id, or
@@ -362,14 +362,14 @@ public:
     ShaderId registerShaderAs(ShaderId id, const CustomShaderDesc& desc, std::string* error = nullptr);
     void releaseShader(ShaderId id);
 
-    /// Effects (3c): counters since the device was created (recreateDevice starts them again from
+    /// Effects: counters since the device was created (recreateDevice starts them again from
     /// zero; the failed state reports zeros). Pipelines are created with the renderer (the
     /// R16G16B16A16_FLOAT layer format) and for each target format at setTarget(), claimWindow() and
     /// device re-creation, and for each custom shader at registerShader; render() creates them
     /// only for a format first seen there (a host that never calls setTarget for it).
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
-        std::uint64_t samplersCreated = 0;   ///< linear and nearest, with the renderer (3d)
+        std::uint64_t samplersCreated = 0;   ///< linear and nearest, with the renderer
         std::uint64_t layerPasses = 0;       ///< offscreen layer content passes
         std::uint64_t layerCacheHits = 0;    ///< layer composites drawn from a cached texture, no pass
         std::uint64_t blurPasses = 0;        ///< blur and dilate passes (spreads and backdrops)

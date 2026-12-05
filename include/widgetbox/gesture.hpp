@@ -22,7 +22,7 @@ class GestureArena;
 struct VelocityTracker;
 }
 
-/// Gesture recognisers (Layer 4a). A recogniser is attached to a widget (Widget::addGesture) and
+/// Gesture recognisers. A recogniser is attached to a widget (Widget::addGesture) and
 /// lives exactly as long as it, or until Widget::removeGesture.
 ///
 /// Participation. A pointer Down of an accepted type (touch and pen always, the mouse only with

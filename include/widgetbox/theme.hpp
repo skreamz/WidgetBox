@@ -55,7 +55,7 @@ struct ThemeTokens {
     float radiusSm = 0, radiusMd = 0, radiusLg = 0;
     /// A host token: no built-in rule reads it (the pad tokens below replaced it).
     float spacingUnit = 4;
-    /// Layout density read by the built-in rules; the defaults reproduce the Layer 1 paddings.
+    /// Layout density read by the built-in rules.
     float controlPadX = 12, controlPadY = 6, itemPadX = 8, itemPadY = 5, panelPad = 12;
     float borderWidth = 1;
     float fontSize = 14;
@@ -118,7 +118,7 @@ struct Style {
     Color skinTint{255, 255, 255, 255}, markTint{255, 255, 255, 255};
     TextureFilter imageFilter = TextureFilter::Linear;
     SkinFit skinFit = SkinFit::Stretch;
-    /// A ScrollArea's behaviour past its content's end under a touch pan or a fling (Layer 4a).
+    /// A ScrollArea's behaviour past its content's end under a touch pan or a fling.
     /// Platform reads GestureSettings::overscroll (ScrollArea::overscrollStyle). No built-in rule
     /// sets it.
     Overscroll overscroll = Overscroll::Platform;
@@ -140,8 +140,8 @@ struct Style {
 /// Style::effects (colorEffect sets effects.color); clearEffects empties the whole Effects first,
 /// before the patch's own effect fields apply, and clearSpread, clearColorEffect, clearDeform,
 /// clearBackdrop and clearShader each remove one slot (winning over a value set in the same
-/// patch, as clearShadow does). Member initializers keep partial designated initialization
-/// warning-free.
+/// patch, as clearShadow does).
+// Member initializers keep partial designated initialization warning-free.
 struct StylePatch {
     std::optional<Color> background{}, foreground{}, border{};
     OptionalFloat borderWidth{}, radius{};

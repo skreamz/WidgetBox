@@ -13,9 +13,10 @@
 
 namespace wb {
 
-// Skins: images drawn in place of a part's fill (Style::skin), in place of its shape-drawn glyph
-// (Style::mark) or in place of its focus ring (Style::focusRingSkin). Member initializers keep
-// partial designated initialization warning-free.
+/// @file
+/// Skins: images drawn in place of a part's fill (Style::skin), in place of its shape-drawn glyph
+/// (Style::mark) or in place of its focus ring (Style::focusRingSkin).
+// Member initializers keep partial designated initialization warning-free.
 
 /// A texture name interned by one Context (Context::textureName), meaningless in another.
 /// `Invalid` (not `None`): X11 defines a `None` macro.
@@ -51,7 +52,7 @@ struct SkinFrames {
 /// Stretch lays it over the extent, Reveal lays it over the whole box and clips to the extent.
 enum class SkinFit : std::uint8_t { Stretch, Reveal };
 
-/// A nine-slice image. The first four fields keep their meaning and order from earlier layers.
+/// A nine-slice image.
 /// `slice` and `region` are in texture pixels; `density` is texture pixels per layout unit, so the
 /// corners measure slice / density layout units. An empty `region` means {0, 0, textureSize}.
 /// A set `name` wins over `texture`: the textureSize and the base region then come from the

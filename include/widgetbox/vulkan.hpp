@@ -131,7 +131,7 @@ struct ImageTarget {
     std::uint32_t slot = 0;
 };
 
-/// The host's scene image for one window (3c backdrops): what lies under WidgetBox's drawing, so
+/// The host's scene image for one window: what lies under WidgetBox's drawing, so
 /// a backdrop blur captures it. A view of the window's own pixels (`extent`, drawn 1:1 from the
 /// window's origin), sampled in SHADER_READ_ONLY_OPTIMAL when prepare's commands run; a non-sRGB
 /// format holding premultiplied, sRGB-encoded colour, like an external image. Without one, a
@@ -164,7 +164,7 @@ struct PrepareInfo {
 /// work) then draw, as for a new frame: the renderer's memory stays flat however often it is
 /// redrawn.
 ///
-/// Effects (3c): prepare also records the frame's offscreen passes (layer contents, spreads,
+/// Effects: prepare also records the frame's offscreen passes (layer contents, spreads,
 /// backdrop captures and blurs) into pooled R16G16B16A16_SFLOAT images (premultiplied,
 /// sRGB-encoded colour), sized from each window's pixel size in the frame; draw and renderToImage
 /// composite them. A layer whose content is unchanged is not rendered again (a cache per window
@@ -252,7 +252,7 @@ class Renderer final : public RendererBackend {
     /// prepare on a redraw (the buffers would grow without bound). Not allowed: a prepare again
     /// after a draw in the same command buffer, and mixing two slots within one frame.
     /// Skipping prepare on a new frame is supported: draw then uses the textures of the last prepare.
-    /// Effects (3c) composite only in draws of the frame and slot of the latest prepare: a draw of a
+    /// Effects composite only in draws of the frame and slot of the latest prepare: a draw of a
     /// frame that was not prepared, or prepared with another slot, or whose prepare was followed by
     /// another prepare (frame N prepared on slot 0, N + 1 on slot 1, then N drawn on slot 0), draws
     /// every layer's content plainly, since its offscreen images may have been re-rendered or reused.
@@ -323,7 +323,7 @@ class Renderer final : public RendererBackend {
     /// recreate may succeed.
     bool recreate(const RendererCreateInfo& info, std::string* error = nullptr);
 
-    /// Render thread. Custom shaders (3c, include/widgetbox/shaders/custom_effect.glsl).
+    /// Render thread. Custom shaders (include/widgetbox/shaders/custom_effect.glsl).
     /// registerShader registers a fragment shader's SPIR-V under a new id from
     /// wb::detail::nextShaderId() and builds its pipelines at once: one for the offscreen layer
     /// pass and one per live target (a target added or rebuilt later gets its own with its
@@ -343,7 +343,7 @@ class Renderer final : public RendererBackend {
 
     struct Stats {
         std::uint64_t pipelinesCreated = 0;
-        /// Linear and nearest (3d): two per device creation (create and each recreate), never in
+        /// Linear and nearest: two per device creation (create and each recreate), never in
         /// a frame; cumulative across recreate.
         std::uint64_t samplersCreated = 0;
         std::uint64_t imagesCreated = 0;  ///< texture images (not the built-in fallback)
@@ -357,7 +357,7 @@ class Renderer final : public RendererBackend {
         std::uint64_t drawCalls = 0;  ///< vkCmdDrawIndexed calls
         std::uint64_t framesAllocated = 0;  ///< frames allocated past the pool
         std::uint64_t queuedOpBytes = 0;  ///< pixel bytes of texture ops not yet prepared
-        /// 3c effects.
+        // 3c effects.
         std::uint64_t layerPasses = 0;           ///< offscreen layer content passes
         std::uint64_t layerCacheHits = 0;        ///< layer composites drawn from a cached image, no pass
         std::uint64_t blurPasses = 0;            ///< blur and dilate passes (spreads and backdrops)

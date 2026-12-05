@@ -15,9 +15,9 @@ enum class HapticFeedback : std::uint8_t { Selection, Light, Medium, Heavy };
 /// Android look. Lollipop: a stem with a knob, the iOS look.
 enum class SelectionHandles : std::uint8_t { Teardrop, Lollipop };
 
-/// Context-level gesture tuning (Context::gestureSettings). The defaults equal the Layer 3
-/// constants (kLongPressSeconds, ScrollArea::kTouchSlop, Window::kDoubleClickTouchSlop), so a bare
-/// Context behaves as before. A platform's defaults come from PlatformBackend::gestureDefaults().
+/// Context-level gesture tuning (Context::gestureSettings). The defaults equal the constants
+/// kLongPressSeconds, ScrollArea::kTouchSlop and Window::kDoubleClickTouchSlop. A platform's
+/// defaults come from PlatformBackend::gestureDefaults().
 struct GestureSettings {
     double longPressSeconds = 0.5;
     double doubleTapSeconds = 0.3;

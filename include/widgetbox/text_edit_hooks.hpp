@@ -1,6 +1,7 @@
 #pragma once
-// The data hosts push into a TextEdit through its extension hooks (styled ranges, decorations,
-// gutter markers and folding regions), and its input plug-ins (TextEditPlugin).
+/// @file
+/// The data hosts push into a TextEdit through its extension hooks (styled ranges, decorations,
+/// gutter markers and folding regions), and its input plug-ins (TextEditPlugin).
 
 #include <cstddef>
 #include <cstdint>

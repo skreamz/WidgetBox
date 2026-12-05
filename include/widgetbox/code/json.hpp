@@ -1,6 +1,7 @@
 #pragma once
-// widgetbox::code JSON: a small reader and writer for the LSP client (and any host that wants one).
-// No dependency and no OS; numbers are parsed locale-independently by the module's own routine.
+/// @file
+/// widgetbox::code JSON: a small reader and writer for the LSP client (and any host that wants one).
+/// No dependency and no OS; numbers are parsed locale-independently by the module's own routine.
 
 #include <concepts>
 #include <cstddef>

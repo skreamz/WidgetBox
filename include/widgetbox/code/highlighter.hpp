@@ -1,7 +1,8 @@
 #pragma once
-// widgetbox::code highlighter: keeps a TextEdit's "syntax" span layer coloured by a Lexer,
-// incrementally (re-lexing from an edited line until the lexer state matches again) and lazily
-// (far jumps and the tail of a file are lexed by an idle timer within a per-update budget).
+/// @file
+/// widgetbox::code highlighter: keeps a TextEdit's "syntax" span layer coloured by a Lexer,
+/// incrementally (re-lexing from an edited line until the lexer state matches again) and lazily
+/// (far jumps and the tail of a file are lexed by an idle timer within a per-update budget).
 
 #include <cstddef>
 #include <cstdint>

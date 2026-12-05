@@ -1,8 +1,9 @@
 #pragma once
 
-// PropertyGrid: an inspector that shows the properties a host describes (property.hpp) as rows
-// of real editors, under collapsible categories, edits every object of a selection at once
-// (mixed values show as such), and turns each editing gesture into one edit transaction.
+/// @file
+/// PropertyGrid: an inspector that shows the properties a host describes (property.hpp) as rows
+/// of real editors, under collapsible categories, edits every object of a selection at once
+/// (mixed values show as such), and turns each editing gesture into one edit transaction.
 
 #include <cstddef>
 #include <cstdint>
@@ -718,7 +719,7 @@ private:
     /// The row `w` is in, or null.
     PropertyRow* rowOf(Widget* w) const;
 
-    /// Undo (property_edit.cpp).
+    // Undo (property_edit.cpp).
     struct Structural;  ///< below (Arrays)
     /// Counts the grid's own commits and pushes, during which stack changes are not history moves.
     struct HistoryQuiet;
@@ -736,7 +737,7 @@ private:
     /// expansion moves first when `remap`: the grid still shows the set the entry was made on).
     void refreshForHistory(const Path& path, const Structural* op, bool remap) noexcept;
 
-    /// Arrays (property_arrays.cpp).
+    // Arrays (property_arrays.cpp).
     /// The structural operations a structural edit runs.
     struct Structural {
         PropertyEdit::Kind kind;

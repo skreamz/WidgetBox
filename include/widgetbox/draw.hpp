@@ -14,7 +14,7 @@ namespace wb {
 /// color (tinting is via the vertex color). Glyph atlases are R8. The backend chooses coverage or
 /// RGBA sampling from the texture's registered format (PixelFormat), so there is no separate
 /// Effect for coverage.
-/// Layer and Backdrop (3c, appended) are composites: Layer draws the layer DrawList::layers[ref - 1]
+/// Layer and Backdrop are composites: Layer draws the layer DrawList::layers[ref - 1]
 /// with its effects, Backdrop draws the blurred window behind it (see the ordering contract on
 /// DrawList). A renderer that knows no layers skips both kinds.
 enum class Effect : std::uint8_t { Solid, Textured, SdfText, Shadow, Layer, Backdrop };
@@ -122,7 +122,7 @@ struct DrawLayer {
     LayerFx fx{};
 };
 
-/// Ordering contract (3c):
+/// Ordering contract:
 /// - A layer's content commands are contiguous and come before its Layer command.
 /// - The Layer command belongs to the parent layer (its `layer` is the DrawLayer's `parent`).
 /// - Nested layers nest their ranges, and `layers` records them deepest first (a layer is added

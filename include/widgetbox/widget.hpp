@@ -82,7 +82,7 @@ enum class Role {
     TabBar, TabView, DockArea, DockStack, DockPanel, DockFrame,
     // The property grid (Layer 2d-2).
     PropertyGrid, PropertyRow, PropertyCategory,
-    /// The text editor (Layer 2e).
+    // The text editor (Layer 2e).
     TextEdit
 };
 
@@ -111,9 +111,7 @@ enum class Align { Start, Center, End, Fill };
 struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
 
 /// A per-axis size preference. An unset axis is measured. Built implicitly from a Size, so
-/// `layout().preferred = Size{w, h}` sets both axes. Before Layer 1e, LayoutParams::preferred was
-/// an std::optional<Size>: code that tested it (`if (lp.preferred)`), dereferenced it or called
-/// reset() no longer compiles; test or reset `.w` and `.h` instead.
+/// `layout().preferred = Size{w, h}` sets both axes.
 struct PreferredSize {
     OptionalFloat w, h;
     PreferredSize() = default;
@@ -981,15 +979,15 @@ protected:
 private:
     friend class Window;
     friend class Context;
-    friend class CommandRegistry;  ///< rejects scope widgets that are being destroyed
+    friend class CommandRegistry;  // rejects scope widgets that are being destroyed
     friend struct TestAccess;
-    friend struct detail::AnimatorCore;  ///< tracks, ticks and the visual block's owners
-    friend struct detail::SkinClocks;    ///< the skin paint helpers' frame clocks (skin_paint.cpp)
-    friend class ScreenStack;            ///< setInputExcluded on a screen leaving in a transition
-    friend class Minimap;                ///< focusRingShows() for its Circle paint
-    friend class WorldAnchorLayer;       ///< setInputExcluded on a slot faded to opacity 0
-    friend struct detail::FocusNav;      ///< links itself into rememberedBy_
-    friend class detail::AccessTreeBuilder;  ///< describes widgets and their parts, runs actions
+    friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
+    friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
+    friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
+    friend class Minimap;                // focusRingShows() for its Circle paint
+    friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
+    friend struct detail::FocusNav;      // links itself into rememberedBy_
+    friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
     static void paintChildren(Widget& w, Painter& p, Rect clip);

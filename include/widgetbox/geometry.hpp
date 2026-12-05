@@ -52,10 +52,10 @@ struct Rect {
 };
 
 /// An std::optional<float> that is also built from an integer, so `preferred.w = 96` and
-/// `{.fontSize = 24}` convert in this constructor, in the caller's code. Through
-/// std::optional<float>'s own converting template the int would become a float inside <optional>,
-/// which MSVC /W4 reports there (C4244) even for a constant. It is an std::optional<float> in every
-/// other way; two disengaged values compare equal.
+/// `{.fontSize = 24}` convert in this constructor, in the caller's code. It is an
+/// std::optional<float> in every other way; two disengaged values compare equal.
+// Through std::optional<float>'s own converting template the int would become a float inside
+// <optional>, which MSVC /W4 reports there (C4244) even for a constant.
 struct OptionalFloat : std::optional<float> {
     constexpr OptionalFloat() noexcept = default;
     constexpr OptionalFloat(std::nullopt_t) noexcept {}

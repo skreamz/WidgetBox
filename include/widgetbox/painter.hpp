@@ -31,9 +31,9 @@ struct NineSliceDraw {
 };
 
 namespace detail {
-/// The Painter's stacks and tessellation scratch (src/core/animation_detail.hpp).
+// The Painter's stacks and tessellation scratch (src/core/animation_detail.hpp).
 struct PainterScratch;
-struct PainterLayer;  ///< an open beginLayer (src/core/animation_detail.hpp)
+struct PainterLayer;  // an open beginLayer (src/core/animation_detail.hpp)
 struct PainterScratchDeleter {
     void operator()(PainterScratch* s) const noexcept;
 };
@@ -164,7 +164,7 @@ public:
     /// True while a singular transform is pushed: every primitive emits nothing.
     bool degenerate() const { return degenerate_; }
 
-    /// Layers (3c; the ordering contract is in draw.hpp). beginLayer starts drawing into an
+    /// Layers (the ordering contract is in draw.hpp). beginLayer starts drawing into an
     /// offscreen layer keyed by `key` (a widget's serial()): the commands that follow are its
     /// content (DrawCmd::layer) until the matching endLayer, which records the DrawLayer and emits
     /// the Effect::Layer composite into the enclosing layer (or the window). `fx` gives the

@@ -14,10 +14,11 @@
 
 namespace wb {
 
-// The plain-data model of a dock space: a tree of splits and tab stacks for the main area,
-// floating areas, closed panels and per-panel state strings. Panels are named by string ids
-// (the model keeps ids no panel is registered for: placeholders). Every change goes through the
-// operations below, which leave the layout normalised; DockSpace rebuilds its widgets from it.
+/// @file
+/// The plain-data model of a dock space: a tree of splits and tab stacks for the main area,
+/// floating areas, closed panels and per-panel state strings. Panels are named by string ids
+/// (the model keeps ids no panel is registered for: placeholders). Every change goes through the
+/// operations below, which leave the layout normalised; DockSpace rebuilds its widgets from it.
 
 /// Where a panel goes relative to a target node: into it as a tab (Center, stacks only) or
 /// beside it.
@@ -46,8 +47,7 @@ struct DockNode {
 };
 
 /// A floating area: its tree and rect in main-window layout units. osWindow and desktopPos are
-/// Layer 2c-2's (an OS-window float and its desktop position); 2c-1 keeps them through parse,
-/// serialise and operations.
+/// an OS-window float and its desktop position, kept through parse, serialise and operations.
 struct DockFloatState {
     DockNode root;
     Rect rect;

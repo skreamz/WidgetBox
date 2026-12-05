@@ -509,8 +509,8 @@ private:
 /// selectionChanged). Each time it opens,
 /// the menu is refilled: Undo, Redo, a separator, Cut, Copy, Paste, a separator, Select All and
 /// Find... (each enabled per state; read-only leaves out Undo, Redo, Cut, Paste and the first
-/// separator), then contextMenuOpening(menu, primary caret) lets the host add items (2f's "Go to
-/// Definition"). The items run as input: selectionChanged and edited follow their changes. A
+/// separator), then contextMenuOpening(menu, primary caret) lets the host add items ("Go to
+/// Definition", say). The items run as input: selectionChanged and edited follow their changes. A
 /// host that sets its own menu with setContextMenu gets neither the refill nor the signal. A touch
 /// hold on the text opens the edit bar instead of the menu (see "Pointer"); its More opens this
 /// menu, refilled and with contextMenuOpening as a context click opens it (with setEditMenu(false),
@@ -672,7 +672,7 @@ public:
     /// read-only mode.
     std::size_t replaceAll(std::string_view replacement);
 
-    /// ---- styled ranges (see "Styled ranges" above) ----
+    // ---- styled ranges (see "Styled ranges" above) ----
     /// The most spans a line keeps in one layer: setLineSpans keeps the first ones after sorting,
     /// and a line join the first ones in line order.
     static constexpr std::size_t kMaxSpansPerLine = 65535;
@@ -707,7 +707,7 @@ public:
     /// that pushes spans records it and starts over when it differs (setDocument emits nothing).
     std::uint64_t spanGeneration() const;
 
-    /// ---- gutters (see "Gutters" above) ----
+    // ---- gutters (see "Gutters" above) ----
     /// Shows or hides the line numbers' column (default false). Emits nothing.
     TextEdit& setLineNumbers(bool on);
     bool lineNumbers() const;
@@ -728,7 +728,7 @@ public:
     /// The gutter's width in layout units (0 without columns).
     float gutterWidth() const;
 
-    /// ---- folding (see "Folding" above) ----
+    // ---- folding (see "Folding" above) ----
     /// Replaces the regions (normalised, see "Folding"); regions starting on a folded region's
     /// start line stay folded, selection ends the new folds hide move out. Emits nothing.
     TextEdit& setFoldRegions(std::vector<FoldRegion> regions);
@@ -751,7 +751,7 @@ public:
     TextEdit& setFoldMarkers(bool on);
     bool foldMarkers() const;
 
-    /// ---- decorations (see "Decorations" above) ----
+    // ---- decorations (see "Decorations" above) ----
     /// Creates the layer `name`, or finds it and sets its priority. Higher priorities paint later
     /// (over lower ones) and come first in decorationsAt (ties: the later-created layer). Ids are
     /// never reused. At most 65536 layers; past that it throws std::length_error.
@@ -780,7 +780,7 @@ public:
     /// rectAt of the primary caret with its affinity: under the drawn caret.
     std::optional<Rect> caretRect() const;
 
-    /// ---- anchored pop-ups, hover and the context menu (see above) ----
+    // ---- anchored pop-ups, hover and the context menu (see above) ----
     /// Opens `popup` next to the rect of `at` (clamped to the document; with the primary caret's
     /// affinity when `at` is that caret) through Popup::openNear, whose refusals and throws apply,
     /// and tracks it. Returns &popup, or null, opening nothing, when `at` is not on a laid-out
@@ -796,7 +796,7 @@ public:
     TextEdit& setEditMenu(bool on);
     bool editMenu() const;
 
-    /// ---- input plug-ins and the edit API (see "Input plug-ins" above) ----
+    // ---- input plug-ins and the edit API (see "Input plug-ins" above) ----
     /// Adds a plug-in at `priority` (higher first; ties in the order added) and runs its attached
     /// hook. Throws std::logic_error when it is already added and std::invalid_argument for null.
     /// If attached throws, the plug-in is not added and the exception propagates.

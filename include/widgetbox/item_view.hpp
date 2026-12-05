@@ -608,7 +608,7 @@ protected:
 
 private:
     friend class ViewItem;
-    friend class detail::GestureArena;  ///< rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
+    friend class detail::GestureArena;  // rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
     /// Whether a touch press of this pointer on a row may still start a row drag
     /// (setDragEnabled): before its first Move past the slop. No side effect. (A mouse or pen
     /// press on a row is consumed, so no recogniser above the view tracks it.)

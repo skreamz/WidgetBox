@@ -1,10 +1,11 @@
 #pragma once
-// widgetbox::code lexers: the public interface of a line-at-a-time incremental lexer, the
-// per-language editing configuration, and the built-in lexer lookup.
-//
-// A Lexer is a stateless const object. lexLine lexes one line from the state the line is entered
-// with and returns the state the next line is entered with, so a highlighter re-lexes from an
-// edited line only until a line's entering state matches the one it was lexed with before.
+/// @file
+/// widgetbox::code lexers: the public interface of a line-at-a-time incremental lexer, the
+/// per-language editing configuration, and the built-in lexer lookup.
+///
+/// A Lexer is a stateless const object. lexLine lexes one line from the state the line is entered
+/// with and returns the state the next line is entered with, so a highlighter re-lexes from an
+/// edited line only until a line's entering state matches the one it was lexed with before.
 
 #include <cstddef>
 #include <cstdint>

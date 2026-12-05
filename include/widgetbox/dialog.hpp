@@ -39,7 +39,7 @@ class Window;
 /// them on that axis from afterLayout() (laid out again in the same update), never from
 /// arrange; growth leaves it where it is. Children are clipped to the card.
 ///
-/// Moving and resizing (both off by default: a dialog that sets neither behaves as before).
+/// Moving and resizing (both off by default).
 /// - setMovable(true): a mouse, pen or touch press (button 0) on the title band (the card from
 ///   its top edge to the top of the content below the title) that moves more than
 ///   kDragThreshold (drag_drop.hpp) moves the card with the pointer; the cursor over the band
@@ -189,8 +189,8 @@ protected:
     void afterLayout() override;
 
 private:
-    friend class Window;  ///< modalLost
-    friend class Widget;  ///< modalLost (a cross-window moveTo)
+    friend class Window;  // modalLost
+    friend class Widget;  // modalLost (a cross-window moveTo)
     friend Dialog& showMessage(Window&, std::string, std::string, std::vector<std::pair<std::string, int>>,
                                std::function<void(int)>);
     /// The title's size (its part padding included), or {0, 0} without a title.

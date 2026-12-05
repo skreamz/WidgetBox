@@ -248,8 +248,8 @@ public:
     /// has a Revert fill) and applies the first values through the host setters: an exception
     /// either throws ends the instance without calling back (no revert) and propagates from
     /// start().
-    /// (Two overloads rather than `StartOptions options = {}`: GCC rejects a default argument of
-    /// a nested class with member initialisers inside its enclosing class.)
+    // (Two overloads rather than `StartOptions options = {}`: GCC rejects a default argument of
+    // a nested class with member initialisers inside its enclosing class.)
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation, StartOptions options);
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation);
     /// Stops (AnimationEnd::Stopped) every running instance that has `target` among its targets

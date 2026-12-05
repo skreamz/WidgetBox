@@ -1,12 +1,13 @@
 #pragma once
-// widgetbox::code language services: the interface through which a host (or 2f-2's LSP client)
-// adds completion, hover, signature help, go-to-definition, formatting and diagnostics to a
-// CodeEditor, and the data they exchange.
-//
-// Services are asynchronous: each request carries a Reply the service calls later (or never, or
-// from inside the request), on the UI thread. A Reply goes stale when its answer can no longer
-// be used (see Reply), and a stale or second call does nothing, so a service never needs to know
-// what the editor did meanwhile.
+/// @file
+/// widgetbox::code language services: the interface through which a host (or LspClient)
+/// adds completion, hover, signature help, go-to-definition, formatting and diagnostics to a
+/// CodeEditor, and the data they exchange.
+///
+/// Services are asynchronous: each request carries a Reply the service calls later (or never, or
+/// from inside the request), on the UI thread. A Reply goes stale when its answer can no longer
+/// be used (see Reply), and a stale or second call does nothing, so a service never needs to know
+/// what the editor did meanwhile.
 
 #include <cstddef>
 #include <cstdint>

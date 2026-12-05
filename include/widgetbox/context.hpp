@@ -302,14 +302,14 @@ private:
     friend class Widget;
     friend class Popup;
     friend class Dialog;
-    friend class Menu;  ///< press-drag-release: hit-tests and takes the press's capture
-    friend struct detail::DockHitTest;  ///< a moving DockFrame finds the dock area under it
-    friend struct detail::TouchHook;    ///< a held touch control stays silent in teardown
-    friend struct detail::ContextMenuHook;  ///< the edit bar's More resolves and opens the context menu
-    friend struct detail::HoldHook;     ///< a continuous drag control's Down arms no touch hold
-    friend class WorldScreen;           ///< enterFocus shows the focus ring
-    friend class detail::GestureArena;  ///< the muted Cancel, hit targets and the modal region
-    friend class detail::AccessTreeBuilder;  ///< the modal region, accessibilityChanged_
+    friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
+    friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
+    friend struct detail::TouchHook;    // a held touch control stays silent in teardown
+    friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
+    friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
+    friend class WorldScreen;           // enterFocus shows the focus ring
+    friend class detail::GestureArena;  // the muted Cancel, hit targets and the modal region
+    friend class detail::AccessTreeBuilder;  // the modal region, accessibilityChanged_
     friend struct TestAccess;
     Window(Context& ctx, WindowId id, const WindowDesc& desc);
 
@@ -319,7 +319,7 @@ private:
     /// requests a redraw.
     void bumpLayoutEpoch();
 
-    /// Popups (popup.cpp).
+    // Popups (popup.cpp).
     /// Puts p last among the overlay's children and on top of the popup stack.
     void raisePopup(Popup& p);
     /// Queues p to close after the current layout pass (Context::layoutWindows).
@@ -365,7 +365,7 @@ private:
     /// Whether theme() starting at `from` would pass through `target`.
     static bool themeChainReaches(const Widget& from, const Widget& target);
 
-    /// Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
+    // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
     /// Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
     struct PointerKey {
         PointerType type;
@@ -391,7 +391,7 @@ private:
     /// same pointer and button inside the interval and slop).
     int countClick(const PointerEvent& e);
 
-    /// Tooltips (popup.cpp).
+    // Tooltips (popup.cpp).
     /// Hides the tooltip (without emitting closed) and cancels the pending timer. Runs no user
     /// code, so the destruction path may call it.
     void hideTooltip();
@@ -474,11 +474,11 @@ private:
     /// (onSubtreeUnavailable, and Widget::setInputExcluded(true).)
     void dropCapturesIn(Widget& w, bool silent = false);
 
-    /// Focus and navigation (focus.cpp).
+    // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
     /// A GamepadAxisEvent (value already clamped): the focused widget, bubbling; with nothing
-    /// focused, the modal. Returns whether a widget consumed it. Layer 3e Task 3 feeds the stick
-    /// and trigger synthesis from the unconsumed case.
+    /// focused, the modal. Returns whether a widget consumed it. The stick and trigger synthesis
+    /// is fed from the unconsumed case.
     bool routeGamepadAxis(const GamepadAxisEvent& e);
     /// Offers a key-down that nothing consumed to Context::commands() (see CommandRegistry for the
     /// order). Returns whether a binding consumed it.
@@ -506,7 +506,7 @@ private:
     /// neighbour, then its focus groups' searches and edge rules, innermost first (focus_nav.cpp
     /// has the helpers). Returns false when nothing used the move.
     bool navigateSpatial(Vec2 direction);
-    /// Focus neighbours, groups and memory (focus_nav.cpp).
+    // Focus neighbours, groups and memory (focus_nav.cpp).
     /// Whether w could take focus from navigation now: in this window, drawn, focusable, enabled,
     /// visible, not dying or awaiting removal, and in the modal region.
     bool navEligible(const Widget& w) const;
@@ -647,7 +647,7 @@ private:
     /// After a button-0 Down's dispatch (routePointer): the arena joins the recognisers from
     /// target up to consumer (the root when null), when any of them has one or the arena is busy.
     void gestureDown(const PointerEvent& e, Widget& target, Widget* consumer);
-    /// The built-in touch hold (Layer 4b D2): one per touch finger whose Down's path wants it (a
+    /// The built-in touch hold: one per touch finger whose Down's path wants it (a
     /// widget's acceptsTouchHold, or a context menu), with one Context timer at
     /// GestureSettings::longPressSeconds. The vector keeps its capacity.
     struct TouchHold {
@@ -828,7 +828,7 @@ public:
     void setDoubleClickInterval(double seconds) {
         if (seconds >= 0) doubleClickInterval_ = seconds;  // false for NaN
     }
-    /// Gesture tuning (gesture_settings.hpp). The defaults equal the Layer 3 constants. setPlatform
+    /// Gesture tuning (gesture_settings.hpp). setPlatform
     /// copies PlatformBackend::gestureDefaults() in while setGestureSettings has never been called:
     /// code always wins. Sanitised: a non-finite or non-positive longPressSeconds, and a non-finite
     /// or negative doubleTapSeconds, touchSlop or doubleTapSlop, take the default value.
@@ -1129,7 +1129,7 @@ public:
     /// re-attached). Returns TextureId::Invalid (registering nothing) for a non-positive size.
     TextureId createExternalTexture(TextureDesc desc);
 
-    /// Memory trimming (4d; wb::App calls trimMemory on Lifecycle::LowMemory).
+    /// Memory trimming (wb::App calls trimMemory on Lifecycle::LowMemory).
     /// - setTextureReloader lets trimMemory drop the texture's CPU copy: `reload` gives the pixels
     ///   back whenever something needs them (resume() after deviceLost(), resume() replaying a
     ///   texture changed while suspended, setRenderer, and an updateTexture that does not cover
@@ -1153,7 +1153,7 @@ public:
     MemoryTrimReport trimMemory();
     Signal<TextureId> textureReloadFailed;
 
-    /// Custom shader names (3c): a theme file's `shader:` property names a shader, resolved
+    /// Custom shader names: a theme file's `shader:` property names a shader, resolved
     /// through shaderByName. registerShaderName binds `name` to `id`, replacing an earlier binding;
     /// ShaderId::Invalid removes it, and an empty name is ignored. The id is one the renderers'
     /// registerShader returned (the Context never checks it: an id no renderer knows composites
@@ -1161,7 +1161,7 @@ public:
     void registerShaderName(std::string name, ShaderId id);
     ShaderId shaderByName(std::string_view name) const;
 
-    /// Texture names (3d, texture_names.cpp; UI thread only). A skin may name its image
+    /// Texture names (UI thread only). A skin may name its image
     /// (NineSlice::name) instead of holding a TextureId; the host's resolver maps the name to a
     /// TextureRef.
     /// - textureName interns `name` without resolving it (the same text gives the same id; empty
@@ -1297,9 +1297,9 @@ private:
     friend struct detail::TouchHook;
     friend struct detail::PressHook;
     friend struct detail::ScrollMotionHook;
-    friend struct detail::FollowedThemeHook;  ///< wb::App::unloadTheme keeps the following
-    friend class detail::GestureArena;  ///< the drag press's turn and its pending source (rule 7)
-    friend class detail::AccessTreeBuilder;  ///< removalPending, the redraw generation, timers
+    friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
+    friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
+    friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
 
     struct Texture {
         TextureDesc desc;
@@ -1347,7 +1347,7 @@ private:
     /// its removal (O(depth): reads the flags).
     bool removalPending(const Widget& w) const;
 
-    /// The drag session (drag_drop.cpp). Input routing calls these.
+    // The drag session (drag_drop.cpp). Input routing calls these.
     struct DragSession;
     struct DragPress;
     /// A button-0 press captured by `capturer` (routePointer's Down) and handled by `consumer`

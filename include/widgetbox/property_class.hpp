@@ -1,22 +1,23 @@
 #pragma once
 
-// PropertyClass<T>: an optional helper that describes a C++ type by hand, member by member, and
-// binds objects of it as a PropertySet, so a host gets a PropertyGrid for its own structs without
-// writing a getter and a setter per field. It is not reflection: every property is registered.
-//
-//     PropertyClass<Light> light;
-//     light.field("intensity", &Light::intensity).field("color", &Light::color);
-//     PropertyClass<Obj> obj;
-//     obj.field("name", &Obj::name)
-//         .field("layer", &Obj::layer, layerMeta)     // an enumeration with meta.enumItems: Enum
-//         .object("light", &Obj::light, light)        // a nested struct
-//         .array("tags", &Obj::tags)                  // a std::vector of a field type
-//         .array("lights", &Obj::lights, light);      // a std::vector of a registered type
-//     grid.setProperties(obj.bind({&a, &b}));
-//
-// The functions of a bound set hold the object pointers: the objects must outlive the set (and
-// every PropertyGrid or undo entry using it). The set does not refer to the PropertyClass, which
-// may be destroyed after bind().
+/// @file
+/// PropertyClass<T>: an optional helper that describes a C++ type by hand, member by member, and
+/// binds objects of it as a PropertySet, so a host gets a PropertyGrid for its own structs without
+/// writing a getter and a setter per field. It is not reflection: every property is registered.
+///
+///     PropertyClass<Light> light;
+///     light.field("intensity", &Light::intensity).field("color", &Light::color);
+///     PropertyClass<Obj> obj;
+///     obj.field("name", &Obj::name)
+///         .field("layer", &Obj::layer, layerMeta)     // an enumeration with meta.enumItems: Enum
+///         .object("light", &Obj::light, light)        // a nested struct
+///         .array("tags", &Obj::tags)                  // a std::vector of a field type
+///         .array("lights", &Obj::lights, light);      // a std::vector of a registered type
+///     grid.setProperties(obj.bind({&a, &b}));
+///
+/// The functions of a bound set hold the object pointers: the objects must outlive the set (and
+/// every PropertyGrid or undo entry using it). The set does not refer to the PropertyClass, which
+/// may be destroyed after bind().
 
 #include <algorithm>
 #include <any>

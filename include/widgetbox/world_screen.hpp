@@ -179,7 +179,7 @@ public:
 
 private:
     friend class detail::WorldScreenRoot;
-    friend class detail::AccessTreeBuilder;  ///< reads the projection
+    friend class detail::AccessTreeBuilder;  // reads the projection
     static constexpr int kMaxPointers = 4;
     struct Ray {
         bool used = false;

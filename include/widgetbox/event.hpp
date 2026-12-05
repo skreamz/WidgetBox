@@ -11,13 +11,14 @@ namespace wb {
 enum class PointerType { Mouse, Touch, Pen };
 enum class PointerAction { Down, Up, Move, Cancel, Leave };
 
-// Conventions for platform backends that produce pointer and scroll events:
-// - button follows DOM numbering: 0 primary, 1 middle, 2 secondary, 3 back, 4 forward.
-// - pointerId 0 is the mouse. Touch is kTouchPointerBit | fingerId and pen is
-//   kPenPointerBit | penId (two reserved high bits, defined by the backend that uses them). Touch and pen contact is button 0; a pen's barrel button is
-//   button 2.
-// - ScrollEvent::delta is in wheel notches: +y scrolls content away from the user (up) and +x
-//   scrolls to the right, regardless of the platform's "natural scrolling" flag.
+/// @file
+/// Conventions for platform backends that produce pointer and scroll events:
+/// - button follows DOM numbering: 0 primary, 1 middle, 2 secondary, 3 back, 4 forward.
+/// - pointerId 0 is the mouse. Touch is kTouchPointerBit | fingerId and pen is
+///   kPenPointerBit | penId (two reserved high bits, defined by the backend that uses them). Touch and pen contact is button 0; a pen's barrel button is
+///   button 2.
+/// - ScrollEvent::delta is in wheel notches: +y scrolls content away from the user (up) and +x
+///   scrolls to the right, regardless of the platform's "natural scrolling" flag.
 
 /// pos is window-relative: platform logical units when queued, layout units (divided by
 /// userScale) when a widget's handleEvent sees it, in that widget's own frame: mapped through the
@@ -137,8 +138,7 @@ struct OsDropEvent {
     std::string data;
 };
 
-/// Code that std::visits an Event exhaustively must handle every alternative (OsDropEvent came
-/// in Layer 2b-2, GamepadAxisEvent in Layer 3e).
+/// Code that std::visits an Event exhaustively must handle every alternative.
 using Event = std::variant<PointerEvent, KeyEvent, TextInputEvent, GamepadEvent, ScrollEvent, TextEditingEvent,
                            OsDropEvent, GamepadAxisEvent>;
 

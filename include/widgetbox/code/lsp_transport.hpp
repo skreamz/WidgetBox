@@ -1,6 +1,7 @@
 #pragma once
-// widgetbox::code: the byte stream an LSP client talks over. The stdio adapter over a ChildProcess
-// is one implementation; a named-pipe transport can be another, with no change to the client.
+/// @file
+/// widgetbox::code: the byte stream an LSP client talks over. The stdio adapter over a ChildProcess
+/// is one implementation; a named-pipe transport can be another, with no change to the client.
 
 #include <memory>
 #include <optional>

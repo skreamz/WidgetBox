@@ -224,7 +224,7 @@ private:
     friend class MenuItem;
     friend class MenuBar;
     friend class MenuBarItem;
-    friend class Window;  ///< hands a press to the menu it opened (pressTaken)
+    friend class Window;  // hands a press to the menu it opened (pressTaken)
     enum class FocusOnOpen { Keep, Self, FirstItem };
 
     /// A press handed to this chain root (press-drag-release).
@@ -413,7 +413,7 @@ protected:
 
 private:
     friend class MenuBarItem;
-    friend class Menu;  ///< a held press switching titles (openMenu)
+    friend class Menu;  // a held press switching titles (openMenu)
     /// The visible, enabled titles that have a menu, in order.
     std::vector<MenuBarItem*> titles() const;
     /// The title whose menu is open, or null.

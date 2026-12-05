@@ -108,7 +108,7 @@ class TouchSelection;
 /// word selection selects all, and the shortcut's word movement and word deletion go to the
 /// ends, so nothing reveals where the words are. Undo is kept. text() and selectedText() still
 /// return the real text. A platform "secure input" hint (no IME, a password keyboard) is not
-/// sent (Layer 4).
+/// sent.
 ///
 /// Subclasses: reservedInsets() keeps room inside the padding (a prefix, an arrow) that the
 /// field leaves alone: the text box (caret, selection, scrolling, the text-input area and

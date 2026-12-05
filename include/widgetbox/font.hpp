@@ -71,8 +71,6 @@ public:
     /// and tabs. In a right-to-left run a cluster's stop is its right edge, and the stop after it
     /// is its left edge. Empty text gives {{0, 0}}; a size or scale that is not a positive finite
     /// number gives the same bytes with every x 0.
-    /// Pure virtual since Layer 1e: a provider written for an earlier layer no longer compiles
-    /// until it implements this (MonoTestFont's, one stop per code point, is the minimal form).
     virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) = 0;
     /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas

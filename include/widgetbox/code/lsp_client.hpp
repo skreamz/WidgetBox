@@ -1,21 +1,22 @@
 #pragma once
-// widgetbox::code: a Language Server Protocol client, as a LanguageService. It starts a language
-// server (a child process through a ProcessLauncher, or any LspTransport), runs one I/O thread
-// for it and posts every answer to the UI thread, so a CodeEditor that adds it gets the server's
-// completion, hover, signature help, definitions, formatting and diagnostics.
-//
-// Desktop only: with WIDGETBOX_CODE_LSP off (forced on Android and iOS) this header is an error.
-//
-// Lifetime: destroy the client before its Context, or let a CodeEditor own it (a CodeEditor
-// releases its services when its TextEdit is destroyed, which ~Context does while it tears down
-// its windows, before it drops its timers and posted jobs). Destroying a client after its Context
-// is undefined. Destruction never waits on the server for long: the server is told to exit, its
-// input is closed, it is killed, and a server that cannot be reaped at once is finished on the
-// I/O thread after the destructor returned.
-//
-// Threads: every member is for the UI thread (the Context's). Signals are emitted from posted
-// jobs (Context::update), never from inside start(), shutdown() or another call; a handler may
-// throw (it leaves through Context::update) and may destroy the client.
+/// @file
+/// widgetbox::code: a Language Server Protocol client, as a LanguageService. It starts a language
+/// server (a child process through a ProcessLauncher, or any LspTransport), runs one I/O thread
+/// for it and posts every answer to the UI thread, so a CodeEditor that adds it gets the server's
+/// completion, hover, signature help, definitions, formatting and diagnostics.
+///
+/// Desktop only: with WIDGETBOX_CODE_LSP off (forced on Android and iOS) this header is an error.
+///
+/// Lifetime: destroy the client before its Context, or let a CodeEditor own it (a CodeEditor
+/// releases its services when its TextEdit is destroyed, which ~Context does while it tears down
+/// its windows, before it drops its timers and posted jobs). Destroying a client after its Context
+/// is undefined. Destruction never waits on the server for long: the server is told to exit, its
+/// input is closed, it is killed, and a server that cannot be reaped at once is finished on the
+/// I/O thread after the destructor returned.
+///
+/// Threads: every member is for the UI thread (the Context's). Signals are emitted from posted
+/// jobs (Context::update), never from inside start(), shutdown() or another call; a handler may
+/// throw (it leaves through Context::update) and may destroy the client.
 
 #if !defined(WB_CODE_HAS_LSP) || !WB_CODE_HAS_LSP
 #error "widgetbox/code/lsp_client.hpp needs the LSP client: configure with -DWIDGETBOX_CODE_LSP=ON (desktop only)"
@@ -157,7 +158,7 @@ public:
     /// revision are dropped. Signature help keeps at most 100 signatures and 256 parameters per
     /// signature (cut on the I/O thread, counted in LspStats::truncated); each trigger list keeps
     /// at most 64 characters. Every Reply's on-stale callback sends $/cancelRequest for its
-    /// request, so the requests 2f-1 makes stale (superseded, ended sessions, moved carets, edits,
+    /// request, so the requests made stale (superseded, ended sessions, moved carets, edits,
     /// a removed service, a destroyed editor) are cancelled. Signature help has no trigger in its
     /// Request: a server trigger character just before the position is sent as TriggerCharacter,
     /// else a retrigger (ContentChange, isRetrigger) while the last answer for the document

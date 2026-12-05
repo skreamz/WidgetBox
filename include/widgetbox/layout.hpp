@@ -7,8 +7,9 @@
 
 namespace wb {
 
-// Layout containers (Row, Column, Grid, Canvas) are not hit-test visible: a click on their empty
-// space reaches whatever is underneath. Panel, a styled card, stays hit-test visible.
+/// @file
+/// Layout containers (Row, Column, Grid, Canvas) are not hit-test visible: a click on their empty
+/// space reaches whatever is underneath. Panel, a styled card, stays hit-test visible.
 
 /// Shared implementation of Row and Column; not meant to be used directly.
 class BoxLayout : public Widget {

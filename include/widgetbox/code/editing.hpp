@@ -1,21 +1,22 @@
 #pragma once
-// widgetbox::code editing plug-ins: auto-indent, bracket and quote pairing, and the line commands
-// (move, duplicate, comment toggles), as TextEditPlugins built on TextEdit's public hooks.
-//
-// Common rules:
-// - Each plug-in takes the Lexer whose config() and indent rules it follows (null: the plug-in
-//   does nothing) and an optional Highlighter on the same TextEdit and lexer, through which it
-//   knows strings and comments and the state a line is entered with. Without one (or while a
-//   line is not lexed yet) auto-indent lexes from state 0 with a context of its own, and pairing
-//   applies everywhere.
-// - One TextEdit per plug-in. A plug-in drops its Highlighter pointer on TextEdit::destroyed;
-//   while the TextEdit is alive the Highlighter must outlive the plug-in's use (CodeEditor
-//   destroys its plug-ins' Highlighter only after removing them).
-// - Every command applies at every selection as one undo step that restores the selections it
-//   began with, and does nothing in read-only mode (its key then bubbles). Keys never reach a
-//   plug-in while an IME composition is in progress, and text of more than one character (an IME
-//   commit, a paste through typeText) is never paired or dedented: it is typed as given.
-// - Default priorities (CodeEditor's): pairing 50, auto-indent 40, line commands 30.
+/// @file
+/// widgetbox::code editing plug-ins: auto-indent, bracket and quote pairing, and the line commands
+/// (move, duplicate, comment toggles), as TextEditPlugins built on TextEdit's public hooks.
+///
+/// Common rules:
+/// - Each plug-in takes the Lexer whose config() and indent rules it follows (null: the plug-in
+///   does nothing) and an optional Highlighter on the same TextEdit and lexer, through which it
+///   knows strings and comments and the state a line is entered with. Without one (or while a
+///   line is not lexed yet) auto-indent lexes from state 0 with a context of its own, and pairing
+///   applies everywhere.
+/// - One TextEdit per plug-in. A plug-in drops its Highlighter pointer on TextEdit::destroyed;
+///   while the TextEdit is alive the Highlighter must outlive the plug-in's use (CodeEditor
+///   destroys its plug-ins' Highlighter only after removing them).
+/// - Every command applies at every selection as one undo step that restores the selections it
+///   began with, and does nothing in read-only mode (its key then bubbles). Keys never reach a
+///   plug-in while an IME composition is in progress, and text of more than one character (an IME
+///   commit, a paste through typeText) is never paired or dedented: it is typed as given.
+/// - Default priorities (CodeEditor's): pairing 50, auto-indent 40, line commands 30.
 
 #include <memory>
 

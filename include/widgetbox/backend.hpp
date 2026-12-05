@@ -36,7 +36,7 @@ struct WindowDesc {
     /// for a window that got an OS window from PlatformBackend::createWindow, and false for any
     /// other. Resolved once, when the window is created; a later setPlatform does not change it.
     std::optional<bool> clearBackground{};
-    /// Appended after clearBackground: designated initializers follow declaration order.
+    // Appended after clearBackground: designated initializers follow declaration order.
     WindowKind kind = WindowKind::Normal;
     /// The OS window's content top-left in the global desktop space of windowOrigin (see
     /// PlatformBackend). Empty: the platform places it. A platform without
@@ -81,7 +81,7 @@ struct PlatformCapabilities {
 ///   guaranteed to match a non-sRGB target there; translucent pixels differ.
 /// - Effect::Shadow is evaluated in the shadow's own frame, from each vertex's `uv` and
 ///   DrawCmd::shadowRect's size, never from vertex positions (see DrawCmd in draw.hpp).
-/// - Layers (3c, draw.hpp): a layer's content commands are contiguous and come before its
+/// - Layers (draw.hpp): a layer's content commands are contiguous and come before its
 ///   Effect::Layer command, which belongs to the parent layer (DrawCmd::layer is the DrawLayer's
 ///   parent); nested layers nest their ranges. Drawing every command except Effect::Layer and
 ///   Effect::Backdrop in order is the plain content, so a backend that knows no layers skips those
@@ -112,7 +112,7 @@ struct FrameOutput {
 };
 
 /// Turns draw lists into pixels. Never owned by the Context; the backend decides whether it owns
-/// or borrows the host's GPU submission (spec 6.2).
+/// or borrows the host's GPU submission.
 class RendererBackend {
 public:
     virtual ~RendererBackend() = default;
@@ -123,7 +123,7 @@ public:
     virtual void destroyTexture(TextureId) = 0;
     /// Context::prepareFrame() calls it after painting, with the frame render() will draw (the draw
     /// lists are valid only during the call): a renderer may create what the frame needs (offscreen
-    /// layer textures, 3c) before the host acquires its command buffer. The default does nothing.
+    /// layer textures) before the host acquires its command buffer. The default does nothing.
     virtual void prepareFrame(std::span<const FrameOutput>) {}
     virtual void render(std::span<const FrameOutput>) = 0;
     /// Frees what the renderer can rebuild by itself (Context::trimMemory calls it on the host
@@ -146,9 +146,8 @@ public:
 
 class PlatformBackend {
 public:
-    /// NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW (the diagonal
-    /// resize cursors of a DockFrame's corners) were appended in Layer 2c-1: exhaustive switches
-    /// on Cursor must handle them.
+    /// NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW: the diagonal
+    /// resize cursors of a DockFrame's corners.
     enum class Cursor {
         Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW
     };
@@ -207,7 +206,7 @@ public:
     virtual std::optional<WindowId> windowAt(Vec2 /*desktop*/) { return std::nullopt; }
 
     /// Optional capabilities (PlatformCapabilities). Every one has a default, so custom and
-    /// embedded backends compile and behave as before. Callers treat a throwing call as
+    /// embedded backends need not implement them. Callers treat a throwing call as
     /// unsupported (false or nullopt) and never propagate it out of a drag or the dock. Unknown
     /// window ids must be ignored (false, nothing done).
     virtual PlatformCapabilities capabilities() const { return {}; }

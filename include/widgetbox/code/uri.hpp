@@ -1,6 +1,7 @@
 #pragma once
-// widgetbox::code file URIs: what the LSP client names documents and the workspace root with
-// (and what a host converts a definition's uri back with). No OS calls: paths are strings.
+/// @file
+/// widgetbox::code file URIs: what the LSP client names documents and the workspace root with
+/// (and what a host converts a definition's uri back with). No OS calls: paths are strings.
 
 #include <optional>
 #include <string>

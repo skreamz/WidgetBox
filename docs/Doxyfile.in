@@ -19,8 +19,8 @@ EXTRACT_PRIVATE        = NO
 EXTRACT_STATIC         = NO
 EXTRACT_LOCAL_CLASSES  = NO
 
-# A comment starting "//" followed by prose stays a plain comment until the headers are converted;
-# the first sentence of a documented entry is its brief.
+# Only "///" (and "///<") comments document; a plain "//" comment stays off the site. The first
+# sentence of a documented entry is its brief.
 JAVADOC_AUTOBRIEF      = YES
 INHERIT_DOCS           = YES
 MARKDOWN_SUPPORT       = YES

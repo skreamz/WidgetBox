@@ -1,8 +1,9 @@
 #pragma once
-// widgetbox::code's composition helper: CodeEditor turns a TextEdit into a code editor
-// (highlighting, the editing plug-ins, line numbers, indentation folding, the code font) and
-// connects it to language services (diagnostics, completion, hover, signature help,
-// go-to-definition, formatting).
+/// @file
+/// widgetbox::code's composition helper: CodeEditor turns a TextEdit into a code editor
+/// (highlighting, the editing plug-ins, line numbers, indentation folding, the code font) and
+/// connects it to language services (diagnostics, completion, hover, signature help,
+/// go-to-definition, formatting).
 
 #include <cstddef>
 #include <cstdint>
@@ -226,7 +227,7 @@ struct CodeOptions {
 ///   the TextEdit; every call holds a Context::DispatchGuard (when the TextEdit is in a Context)
 ///   and checks it is still alive after host code. An exception propagates with the editor
 ///   consistent.
-/// - Accessibility (Layer 4e): the TextEdit describes itself (a TextArea, see TextEdit). The
+/// - Accessibility: the TextEdit describes itself (a TextArea, see TextEdit). The
 ///   completion list, while open, is a List whose rows in view are its parts (ListItem, named by
 ///   the item's label, selected while it is the highlighted, current, item). The hover card and
 ///   the signature hint are Tooltip nodes, read through their Labels. The gutter columns

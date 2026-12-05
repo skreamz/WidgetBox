@@ -1,9 +1,10 @@
 #pragma once
 
-// The property model a PropertyGrid shows: descriptors with getters and setters over the objects
-// of a selection, their values and metadata, and the values' text forms (Copy and Paste).
-// WidgetBox owns no reflection system: the host describes its types by hand (or through
-// PropertyClass<T>, property_class.hpp).
+/// @file
+/// The property model a PropertyGrid shows: descriptors with getters and setters over the objects
+/// of a selection, their values and metadata, and the values' text forms (Copy and Paste).
+/// WidgetBox owns no reflection system: the host describes its types by hand (or through
+/// PropertyClass<T>, property_class.hpp).
 
 #include <any>
 #include <array>

@@ -1,87 +1,88 @@
-// widgetbox::native: what the operating system knows that SDL does not report. It reads the
-// system text size and reduced motion (and, on phones, the keyboard rectangle) and hands them to
-// the Context through its setters. Includes no OS header: handles are void* plus a kind.
-//
-// What each platform reports (4c):
-//   - Windows: the text scale ("Make text bigger", HKCU\Software\Microsoft\Accessibility
-//     TextScaleFactor) and reduced motion (SPI_GETCLIENTAREAANIMATION off), re-read on refresh().
-//     Windows pushes no notification the module can observe (WM_SETTINGCHANGE is sent straight
-//     to the window procedure), so a change is picked up at the host's next refresh: wb::App
-//     refreshes when a window gains focus and when the app returns to the foreground, so a
-//     setting changed while the app keeps focus shows at the next focus or foreground.
-//   - macOS: reduced motion (NSWorkspace accessibilityDisplayShouldReduceMotion, observed). macOS
-//     has no system text size: the text scale stays 1.
-//   - iOS: reduced motion (UIAccessibilityIsReduceMotionEnabled) and the text scale (Dynamic
-//     Type, through textScaleFromContentSizeCategory), both observed, and the keyboard rectangle
-//     (UIKeyboardWillChangeFrameNotification's end frame converted into the attached view,
-//     keyboardRectInBounds; none on UIKeyboardWillHideNotification). The sdl3 backend sends SDL a
-//     zero-height text input area there, so SDL does not shift its view itself.
-//   - Android: the text scale (the configuration's fontScale), reduced motion
-//     (animator_duration_scale 0, observed) and the keyboard rectangle (keyboardRectFromScreen,
-//     re-read when the activity's layout or the keyboard's inset animation changes), through the
-//     Java class org.widgetbox.app.WidgetBoxNative (platform/android), whose natives attach
-//     registers. With the manifest's adjustResize a window that is not edge to edge (API 26-34)
-//     is shrunk above the keyboard, so its rectangle starts at the window's bottom edge.
-//     When WidgetBoxActivity is re-created (a configuration change configChanges does not
-//     list), the host thread waits inside poll() from the old activity's onPause (or onDestroy)
-//     to the new one's onCreate; that poll() then returns true and the host re-attaches its
-//     window with the new activity (SDL_GetAndroidActivity) and draws no frame before its next
-//     SDL event pump (wb::App does both).
-//   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
-//     which arrives with the runtime-loaded D-Bus of Layer 4f.
-//
-// Haptics (4d): Platform::haptics() is a HapticsBackend for Context::setHaptics (wb::App installs
-// it). perform records at most one pending request per kind; poll() sends them to the OS in the
-// order Selection, Light, Medium, Heavy, so the OS sees at most one request per kind per host
-// iteration. Requests made while the Context is suspended, or while no window is attached, are
-// dropped, and pending ones are dropped instead of sent when poll() finds the Context suspended.
-//   - Android: View.performHapticFeedback(androidHapticConstant(f, SDK_INT)) on the SDL surface's
-//     view, on the UI thread (WidgetBoxNative.haptic; a debuggable build logs
-//     "WidgetBoxNative: haptic <constant> -> <result>").
-//   - iOS: UISelectionFeedbackGenerator and UIImpactFeedbackGenerator (light, medium, heavy),
-//     created lazily and kept, prepared again after each use.
-//   - macOS: NSHapticFeedbackManager.defaultPerformer, the alignment pattern for Selection and the
-//     generic one for the impacts. Hardware without a Force Touch trackpad ignores it.
-//   - Windows, Linux and others: nothing.
-//
-// Accessibility (4e): Platform::accessibility() is an AccessibilityBridge for
-// Context::setAccessibilityBridge (wb::App installs it unless the app set its own), on Android,
-// iOS, Windows, macOS and Linux; null on every other platform. On Linux it is there even when
-// libdbus-1.so.3 does not load (or no bus address is set): it then never reports a reader, so no
-// tree is built. Whether a screen reader is active is the platform's report, posted from any thread and applied by poll() (Context::setScreenReaderActive),
-// as are the actions a screen reader asks for (Context::requestAccessibilityAction).
-//   - Android: at each accessibility flush the host thread publishes an immutable snapshot of
-//     each window's tree (pixel rects, stable virtual ids), which the Java node provider reads.
-//   - iOS: the flush's events go to the UIKit side on the host (main) thread.
-//   - Windows (4f): UI Automation providers on each attached HWND (subclassed) read the same kind
-//     of snapshot on UIA's threads; a reader is active while SPI_GETSCREENREADER is set (refresh)
-//     or once a client asks a window for its tree (WM_GETOBJECT). Events are raised at flush time
-//     while UIA clients listen.
-//   - macOS (4f): NSAccessibilityElements on each attached NSView, read live from the tree on the
-//     host (main) thread; a reader is active while NSWorkspace.voiceOverEnabled is set or once a
-//     client asks an attached view for its accessibilityChildren (a class-wide wrap of that getter
-//     on the view's class, undone when its last view is detached). Notifications are posted at
-//     flush time.
-//   - Linux (4f): an AT-SPI bridge on its own thread, over libdbus-1.so.3 loaded with dlopen (no
-//     header, no link); it serves the application on the accessibility bus while the session's
-//     org.a11y.Status says a reader is on (or AT_SPI_BUS_ADDRESS is set). A reader is active while
-//     ScreenReaderEnabled is true or once any method call arrives on a node. Signals are emitted
-//     from that thread after a flush. Screen coordinates equal window coordinates. Destroying the
-//     Platform can wait up to 5 s if it lands during a blocking bus call (each is bounded at 5 s).
-//
-// Threads: OS notifications may arrive on any thread. They are stored as pending values under
-// one mutex (the latest value wins), and the wake callback (setWake) tells the host to call
-// poll(), which applies them on the host's thread. Nothing else touches the Context, and nothing
-// polls on a timer.
-//
-// wb::App (widgetbox::sdl3) creates one and wires it itself. An embedded host:
-//   1. constructs a Platform for its Context and calls setWake with something that makes its
-//      loop run poll() soon (any thread may call it; it must be cheap and thread-safe);
-//   2. calls attach once per OS window (and detach before destroying the window);
-//   3. calls refresh() at startup and whenever its own toolkit reports a settings change
-//      (the app returning to the foreground, a window gaining focus; on Windows also
-//      WM_SETTINGCHANGE if the host's window procedure sees it);
-//   4. calls poll() in its loop, after its events and before Context::update.
+/// @file
+/// widgetbox::native: what the operating system knows that SDL does not report. It reads the
+/// system text size and reduced motion (and, on phones, the keyboard rectangle) and hands them to
+/// the Context through its setters. Includes no OS header: handles are void* plus a kind.
+///
+/// What each platform reports:
+///   - Windows: the text scale ("Make text bigger", HKCU\Software\Microsoft\Accessibility
+///     TextScaleFactor) and reduced motion (SPI_GETCLIENTAREAANIMATION off), re-read on refresh().
+///     Windows pushes no notification the module can observe (WM_SETTINGCHANGE is sent straight
+///     to the window procedure), so a change is picked up at the host's next refresh: wb::App
+///     refreshes when a window gains focus and when the app returns to the foreground, so a
+///     setting changed while the app keeps focus shows at the next focus or foreground.
+///   - macOS: reduced motion (NSWorkspace accessibilityDisplayShouldReduceMotion, observed). macOS
+///     has no system text size: the text scale stays 1.
+///   - iOS: reduced motion (UIAccessibilityIsReduceMotionEnabled) and the text scale (Dynamic
+///     Type, through textScaleFromContentSizeCategory), both observed, and the keyboard rectangle
+///     (UIKeyboardWillChangeFrameNotification's end frame converted into the attached view,
+///     keyboardRectInBounds; none on UIKeyboardWillHideNotification). The sdl3 backend sends SDL a
+///     zero-height text input area there, so SDL does not shift its view itself.
+///   - Android: the text scale (the configuration's fontScale), reduced motion
+///     (animator_duration_scale 0, observed) and the keyboard rectangle (keyboardRectFromScreen,
+///     re-read when the activity's layout or the keyboard's inset animation changes), through the
+///     Java class org.widgetbox.app.WidgetBoxNative (platform/android), whose natives attach
+///     registers. With the manifest's adjustResize a window that is not edge to edge (API 26-34)
+///     is shrunk above the keyboard, so its rectangle starts at the window's bottom edge.
+///     When WidgetBoxActivity is re-created (a configuration change configChanges does not
+///     list), the host thread waits inside poll() from the old activity's onPause (or onDestroy)
+///     to the new one's onCreate; that poll() then returns true and the host re-attaches its
+///     window with the new activity (SDL_GetAndroidActivity) and draws no frame before its next
+///     SDL event pump (wb::App does both).
+///   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
+///     which the module does not read yet.
+///
+/// Haptics: Platform::haptics() is a HapticsBackend for Context::setHaptics (wb::App installs
+/// it). perform records at most one pending request per kind; poll() sends them to the OS in the
+/// order Selection, Light, Medium, Heavy, so the OS sees at most one request per kind per host
+/// iteration. Requests made while the Context is suspended, or while no window is attached, are
+/// dropped, and pending ones are dropped instead of sent when poll() finds the Context suspended.
+///   - Android: View.performHapticFeedback(androidHapticConstant(f, SDK_INT)) on the SDL surface's
+///     view, on the UI thread (WidgetBoxNative.haptic; a debuggable build logs
+///     "WidgetBoxNative: haptic <constant> -> <result>").
+///   - iOS: UISelectionFeedbackGenerator and UIImpactFeedbackGenerator (light, medium, heavy),
+///     created lazily and kept, prepared again after each use.
+///   - macOS: NSHapticFeedbackManager.defaultPerformer, the alignment pattern for Selection and the
+///     generic one for the impacts. Hardware without a Force Touch trackpad ignores it.
+///   - Windows, Linux and others: nothing.
+///
+/// Accessibility: Platform::accessibility() is an AccessibilityBridge for
+/// Context::setAccessibilityBridge (wb::App installs it unless the app set its own), on Android,
+/// iOS, Windows, macOS and Linux; null on every other platform. On Linux it is there even when
+/// libdbus-1.so.3 does not load (or no bus address is set): it then never reports a reader, so no
+/// tree is built. Whether a screen reader is active is the platform's report, posted from any thread and applied by poll() (Context::setScreenReaderActive),
+/// as are the actions a screen reader asks for (Context::requestAccessibilityAction).
+///   - Android: at each accessibility flush the host thread publishes an immutable snapshot of
+///     each window's tree (pixel rects, stable virtual ids), which the Java node provider reads.
+///   - iOS: the flush's events go to the UIKit side on the host (main) thread.
+///   - Windows: UI Automation providers on each attached HWND (subclassed) read the same kind
+///     of snapshot on UIA's threads; a reader is active while SPI_GETSCREENREADER is set (refresh)
+///     or once a client asks a window for its tree (WM_GETOBJECT). Events are raised at flush time
+///     while UIA clients listen.
+///   - macOS: NSAccessibilityElements on each attached NSView, read live from the tree on the
+///     host (main) thread; a reader is active while NSWorkspace.voiceOverEnabled is set or once a
+///     client asks an attached view for its accessibilityChildren (a class-wide wrap of that getter
+///     on the view's class, undone when its last view is detached). Notifications are posted at
+///     flush time.
+///   - Linux: an AT-SPI bridge on its own thread, over libdbus-1.so.3 loaded with dlopen (no
+///     header, no link); it serves the application on the accessibility bus while the session's
+///     org.a11y.Status says a reader is on (or AT_SPI_BUS_ADDRESS is set). A reader is active while
+///     ScreenReaderEnabled is true or once any method call arrives on a node. Signals are emitted
+///     from that thread after a flush. Screen coordinates equal window coordinates. Destroying the
+///     Platform can wait up to 5 s if it lands during a blocking bus call (each is bounded at 5 s).
+///
+/// Threads: OS notifications may arrive on any thread. They are stored as pending values under
+/// one mutex (the latest value wins), and the wake callback (setWake) tells the host to call
+/// poll(), which applies them on the host's thread. Nothing else touches the Context, and nothing
+/// polls on a timer.
+///
+/// wb::App (widgetbox::sdl3) creates one and wires it itself. An embedded host:
+///   1. constructs a Platform for its Context and calls setWake with something that makes its
+///      loop run poll() soon (any thread may call it; it must be cheap and thread-safe);
+///   2. calls attach once per OS window (and detach before destroying the window);
+///   3. calls refresh() at startup and whenever its own toolkit reports a settings change
+///      (the app returning to the foreground, a window gaining focus; on Windows also
+///      WM_SETTINGCHANGE if the host's window procedure sees it);
+///   4. calls poll() in its loop, after its events and before Context::update.
 #pragma once
 
 #include <cstdint>
@@ -117,7 +118,7 @@ struct NativeWindow {
 
 namespace detail {
 class Shared;
-struct PlatformAccess;  ///< test access (native_detail.hpp)
+struct PlatformAccess;  // test access (native_detail.hpp)
 }
 
 /// Host thread only, except that OS callbacks it registered run wherever the OS calls them. The
@@ -205,7 +206,7 @@ int androidHapticConstant(HapticFeedback f, int sdkInt);
 enum class AppleHaptic : std::uint8_t { Selection, ImpactLight, ImpactMedium, ImpactHeavy };
 AppleHaptic appleHaptic(HapticFeedback f);
 
-/// The system document picker (4d; iOS only). sdl3::FileSystem::showSystemPicker uses it on iOS.
+/// The system document picker (iOS only). sdl3::FileSystem::showSystemPicker uses it on iOS.
 struct PickerRequest {
     FileDialogMode mode = FileDialogMode::Open;
     std::vector<std::string> extensions;  ///< pickerExtensions(); empty = any

@@ -1,7 +1,8 @@
 #pragma once
-// widgetbox::code snippets: LSP's snippet syntax (a subset), expanded to text and tab stops. A
-// CodeEditor expands completion items marked `snippet` with it and walks their stops with Tab
-// (see CodeEditor "Snippets").
+/// @file
+/// widgetbox::code snippets: LSP's snippet syntax (a subset), expanded to text and tab stops. A
+/// CodeEditor expands completion items marked `snippet` with it and walks their stops with Tab
+/// (see CodeEditor "Snippets").
 
 #include <cstddef>
 #include <string>

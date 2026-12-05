@@ -104,7 +104,7 @@ protected:
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
 
 private:
-    friend class ToastAccess;  ///< toast.cpp: the stack and the action button
+    friend class ToastAccess;  // toast.cpp: the stack and the action button
 
     /// Starts the count (with the time left) unless it runs, the toast is closed, waiting,
     /// hovered, not showing, or keeps forever. Runs no user code.

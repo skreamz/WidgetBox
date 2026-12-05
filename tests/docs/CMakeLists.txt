@@ -9,7 +9,7 @@ if(WIDGETBOX_BUILD_DOCS)
 
   # EXPECT lists the pages the site must have (later stages extend it).
   add_test(NAME widgetbox_docs_site
-    COMMAND ${CMAKE_COMMAND} -DHTML=${CMAKE_BINARY_DIR}/docs/html "-DEXPECT="
+    COMMAND ${CMAKE_COMMAND} -DHTML=${CMAKE_BINARY_DIR}/docs/html "-DEXPECT=classwb_1_1Button.html;classwb_1_1Panel.html"
       -P ${CMAKE_CURRENT_SOURCE_DIR}/check_site.cmake)
   set_tests_properties(widgetbox_docs_site PROPERTIES
     FIXTURES_REQUIRED widgetbox_docs_built LABELS docs)
