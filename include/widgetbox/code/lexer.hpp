@@ -92,7 +92,7 @@ struct LanguageConfig {
     std::vector<std::string> compoundKeywords{};
 };
 
-/// A language's lexer. The common span classes, themed as TextSpan.<class> by the built-in
+/// A language's lexer. The common span classes, themed as `TextSpan.<class>` by the built-in
 /// themes, are keyword, type, builtin, constant, function, number, string, escape, comment,
 /// preprocessor and decorator; a lexer may use any subset, and a host lexer any names (classes no
 /// theme rule styles paint as plain text).

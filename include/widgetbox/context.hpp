@@ -962,12 +962,12 @@ public:
     /// Down, to Touch; a mouse button Down, a wheel, 8 layout units of mouse travel since the
     /// family last left KeyboardMouse, or a key down (not a repeat), to KeyboardMouse. Key::Back,
     /// Key::Unknown (headset, media and OEM keys), text and composition events and the virtual
-    /// pad never switch; while the family is Touch
-    /// and a text-input widget is focused, keys are the soft keyboard's and do not switch. A pad
-    /// disconnecting does not switch. A real change releases every held touch control when the
-    /// new family is not Touch (touch_controls.hpp), then emits inputFamilyChanged and requests a
-    /// redraw (of every window); the same family again is silent. wb::App starts mobile apps in
-    /// Touch; embedded hosts set the family themselves.
+    /// pad never switch; while the family is Touch and a text-input widget is focused, keys are
+    /// the soft keyboard's and do not switch. A pad disconnecting does not switch. A real change
+    /// releases every held touch control when the new family is not Touch (touch_controls.hpp),
+    /// then emits inputFamilyChanged and requests a redraw (of every window); the same family
+    /// again is silent. wb::App starts mobile apps in Touch; embedded hosts set the family
+    /// themselves.
     InputFamily inputFamily() const { return inputFamily_; }
     void setInputFamily(InputFamily f);
     Signal<InputFamily> inputFamilyChanged;

@@ -96,8 +96,8 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// accessibility tree at each accessibility flush that has events, and once more at the end:
 /// after the smoke iterations, or when iterate() first returns false. Every node that is
 /// focusable or lists an action must have a name and a role other than Generic; each one that
-/// does not is logged once with SDL_LogError as "wb::App: a11y: <role> at <path> has no name"
-/// ("has no role" for a named Generic node; <path> is the role and name, or [index], of each
+/// does not is logged once with SDL_LogError as `"wb::App: a11y: <role> at <path> has no name"`
+/// ("has no role" for a named Generic node; `<path>` is the role and name, or [index], of each
 /// node from the window's root), and the exit code becomes 3 (run() returns it; an app driving
 /// iterate() itself must read the log).
 ///
@@ -224,7 +224,7 @@ public:
     ///     assets and iOS bundle resources by relative path (putting the files there is the app's
     ///     job);
     ///   - loadFont: FontSystem::addFont when wb::text is the Context's font provider (checked at
-    ///     each call); otherwise, or when the font is rejected, a Warning is logged at the @font.
+    ///     each call); otherwise, or when the font is rejected, a Warning is logged at the `@font`.
     /// The diagnostics are logged (SDL_LogError for an Error, SDL_LogWarn for a Warning, in
     /// SDL_LOG_CATEGORY_APPLICATION, as ThemeDiagnostic::format()) each time onDiagnostics would
     /// fire (once per distinct content), then options.onDiagnostics is called if set. On phones (mobile()) watch is forced off: there is no hot reload.

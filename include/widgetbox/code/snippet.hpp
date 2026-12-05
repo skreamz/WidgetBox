@@ -49,9 +49,9 @@ struct Snippet {
 /// - Variables $name, ${name} and ${name:default} (name: a letter or '_', then letters, digits and
 ///   '_') expand to their default, else to nothing (TM_SELECTED_TEXT and every other variable are
 ///   empty). A variable with a transform (${name/.../.../}) is literal.
-/// - Escapes: \$, \} and \\ insert the character; inside a choice \, and \| too. A backslash before
-///   anything else is literal. An unescaped '}' inside a choice ends the ${ there, so the choice is
-///   malformed and literal (${1|a},b|} is the text "${1|a}" then ",b|}").
+/// - Escapes: `\$`, `\}` and `\\` insert the character; inside a choice `\,` and `\|` too. A
+///   backslash before anything else is literal. An unescaped '}' inside a choice ends the ${ there,
+///   so the choice is malformed and literal (${1|a},b|} is the text "${1|a}" then ",b|}").
 /// - Anything malformed is literal text: a '$' not starting one of the above, an unterminated
 ///   ${...}, or a ${...} that does not fit the grammar (inserted as written, up to its matching
 ///   '}').

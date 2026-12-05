@@ -228,7 +228,7 @@ Button.primary { color: $on-primary }
 - An identifier is `[A-Za-z_][A-Za-z0-9_-]*`.
 - A number is `-?[0-9]+(\.[0-9]+)?`: no exponent and no units (`12px` is an error). A percent is a number followed by `%`, and converts as `float(n) / 100.0f`, so `6%` is exactly `0.06f` and `12%` is `0.12f`. Numbers are parsed by hand and do not depend on the C locale.
 - A colour is `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` (any case), `white`, `black` or `transparent` (`#00000000`). These three names always lex as colours.
-- A string is `"..."` with the escapes `\"` and `\\` only.
+- A string is `"..."` with only two escapes: a backslash before `"` or before another backslash.
 - `$name` refers to a token. A reference is accepted anywhere a literal of its type is, function arguments included.
 
 ### Statements

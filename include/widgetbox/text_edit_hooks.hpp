@@ -28,7 +28,7 @@ struct TextSpan {
 };
 
 /// A span class's look set in code (TextEdit::setSpanStyle), overriding the theme's
-/// TextSpan.<class> rule field by field: a set field wins, an unset one leaves the theme's.
+/// TextSpan\.\<class\> rule field by field: a set field wins, an unset one leaves the theme's.
 struct TextSpanStyle {
     std::optional<Color> foreground{}, background{};
     /// Weights by family name, as everywhere ("Inter SemiBold").

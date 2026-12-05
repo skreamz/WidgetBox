@@ -89,9 +89,9 @@ bool pathsEqual(std::string_view a, std::string_view b, PathStyle style);
 /// lacks its server or share. Symbolic links are not resolved: confine a directory you control.
 bool isPathWithin(std::string_view root, std::string_view path, PathStyle style);
 
-/// Whether the file name `name` matches `pattern`, where '*' matches any run of characters
+/// Whether the file name `name` matches `pattern`, where `'*'` matches any run of characters
 /// (also none) and '?' exactly one UTF-8 character; every other byte matches itself, ASCII
-/// case-insensitively on every platform ("*.png" matches "SHOT.PNG"). The whole name must match.
+/// case-insensitively on every platform (`"*.png"` matches "SHOT.PNG"). The whole name must match.
 bool matchesFilePattern(std::string_view name, std::string_view pattern);
 
 }  // namespace wb

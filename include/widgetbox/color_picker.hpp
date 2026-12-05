@@ -45,11 +45,11 @@ Hsv toHsv(ColorF c);
 /// The colour of hsv with `alpha`: h is taken modulo 360 (360 is red again), s and v are clamped
 /// to [0, 1], alpha to [0, 1] (NaN as 0).
 ColorF fromHsv(Hsv hsv, float alpha = 1);
-/// Reads #RGB, #RGBA, #RRGGBB and #RRGGBBAA: the '#' is optional, the digits any case, and
-/// surrounding spaces are allowed. A short form repeats each digit (#f80 is #ff8800). Without an
+/// Reads `#RGB`, `#RGBA`, `#RRGGBB` and `#RRGGBBAA`: the '#' is optional, the digits any case, and
+/// surrounding spaces are allowed. A short form repeats each digit (`#f80` is `#ff8800`). Without an
 /// alpha part, alpha is 1. Anything else is nullopt.
 std::optional<ColorF> parseHexColor(std::string_view text);
-/// Upper case #RRGGBB, or #RRGGBBAA with alpha, from the colour clamped to [0, 1] and rounded to
+/// Upper case `#RRGGBB`, or `#RRGGBBAA` with alpha, from the colour clamped to [0, 1] and rounded to
 /// the nearest of 0..255 (0.5 is 0x80).
 std::string formatHexColor(ColorF c, bool withAlpha);
 

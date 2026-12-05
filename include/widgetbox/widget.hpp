@@ -525,7 +525,7 @@ public:
     Vec2 mapToWindow(Vec2 p) const;
     /// The axis-aligned box of r (this widget's frame) mapped to the window.
     Rect mapRectToWindow(Rect r) const;
-    /// A host property animations can drive by name (AnimProperty::Custom, a theme's x-<name>):
+    /// A host property animations can drive by name (AnimProperty::Custom, a theme's `x-<name>`):
     /// `set` receives each value (from the animation step, a start or a stop; never from layout
     /// or paint), `get` gives the value a key that starts from the current value reads (an empty
     /// `get` reads 0). Both are user code: they may remove widgets (deferred) or start and stop
@@ -534,10 +534,10 @@ public:
     /// removes it, and its running tracks stop writing. Never relayouts by itself.
     void setAnimatableProperty(std::string name, std::function<void(float)> set, std::function<float()> get);
     /// Drops the style values animations wrote (AnimProperty::Background, Foreground,
-    /// BorderColor, Radius, SkinTint, SkinFrame) and the effect values (EffectAmount ..
-    /// EffectColor, ShaderParam): style() is the theme's, effects() the resolved effects and the
-    /// skin's frame the frame clock's again at once. An animation
-    /// still running on them writes them again at its next update. Repaints, never relayouts.
+    /// BorderColor, Radius, SkinTint, SkinFrame) and the effect values
+    /// (EffectAmount .. EffectColor, ShaderParam): style() is the theme's, effects() the resolved
+    /// effects and the skin's frame the frame clock's again at once. An animation still running on
+    /// them writes them again at its next update. Repaints, never relayouts.
     void clearAnimatedStyle();
 
     /// Moves its window's focus here. A no-op unless the widget is focusable, effectively visible

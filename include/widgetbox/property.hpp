@@ -151,12 +151,13 @@ struct PropertySet {
     std::function<void(const PropertyEdit&, bool committed)> endEdit{};
 };
 
-/// A label from an identifier: a leading "m_" is dropped, words split at '_' and spaces, between a
-/// lower case letter and an upper case one, between a letter and a digit, and before a capital
-/// that starts a lower case word when an upper case letter or a digit precedes it; then each word
-/// is capitalised (ASCII letters only; other bytes stay inside their word). "castShadows" and
-/// "m_cast_shadows" give "Cast Shadows", "HDRColor" "HDR Color", "position2D" "Position 2D",
-/// "vec3Length" "Vec 3 Length", "x1y2" "X 1y 2". An id with no word ("m_", "_") is returned as is.
+/// A label from an identifier: a leading `"m_"` is dropped, words split at `'_'` and spaces,
+/// between a lower case letter and an upper case one, between a letter and a digit, and before a
+/// capital that starts a lower case word when an upper case letter or a digit precedes it; then
+/// each word is capitalised (ASCII letters only; other bytes stay inside their word). "castShadows"
+/// and `"m_cast_shadows"` give "Cast Shadows", "HDRColor" "HDR Color", "position2D" "Position 2D",
+/// "vec3Length" "Vec 3 Length", "x1y2" "X 1y 2". An id with no word (`"m_"`, `"_"`) is returned as
+/// is.
 std::string nicifyPropertyName(std::string_view id);
 
 /// The text form of a value (Copy):

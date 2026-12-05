@@ -34,7 +34,7 @@ namespace wb::code {
 /// own line at the line's indent, the caret on an indented line between. A line that holds only
 /// whitespace keeps none when Enter leaves it, and the whitespace Enter inserts on a line that
 /// stays blank is removed once no caret is on it (with the event's edit). The indent unit is the
-/// TextEdit's ('\t', or indentWidth() spaces after setIndentUsingSpaces); an indent holding the
+/// TextEdit's (`'\t'`, or indentWidth() spaces after setIndentUsingSpaces); an indent holding the
 /// other kind of blank is rebuilt in the unit's style when a unit is added, so they never mix;
 /// removing one unit removes a trailing tab, or up to indentWidth() trailing spaces.
 ///

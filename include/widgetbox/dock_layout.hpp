@@ -46,8 +46,8 @@ struct DockNode {
     std::string current;
 };
 
-/// A floating area: its tree and rect in main-window layout units. osWindow and desktopPos are
-/// an OS-window float and its desktop position, kept through parse, serialise and operations.
+/// A floating area: its tree and rect in main-window layout units. osWindow and desktopPos: an
+/// OS-window float and its desktop position, kept through parse, serialise and operations.
 struct DockFloatState {
     DockNode root;
     Rect rect;
@@ -82,6 +82,7 @@ struct DockParseError {
 ///   dock 1
 ///   main
 ///     split horizontal|vertical <weight> ...     (one weight per child, four decimals)
+///   ```{.unparsed}
 ///       tabs [current=<id>]
 ///         panel <id> [state=<string>]
 ///   float x=<int> y=<int> w=<int> h=<int> [os] [desktop=<int>,<int>]
@@ -89,8 +90,9 @@ struct DockParseError {
 ///   closed <id> [state=<string>]
 ///   maximized <id>
 /// Ids and strings are bare when they are non-empty runs of [A-Za-z0-9_.:/-], else
-/// double-quoted with the escapes \" \\ and \n. Floats are written back to front.
+/// double-quoted with the escapes \\\" \\\\ and \\n. Floats are written back to front.
 std::string serializeDockLayout(const DockLayout& layout);
+///   ```
 
 /// Parses serializeDockLayout's format. `#` comments (a line or the rest of one, outside quotes)
 /// and blank lines are ignored, a UTF-8 BOM and CR before LF are accepted. Unknown keys

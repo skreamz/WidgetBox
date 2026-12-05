@@ -255,14 +255,14 @@ Anything malformed is literal text, and a snippet keeps at most `kMaxSnippetStop
 
 | Class | Dark | Light | Theme-file token |
 |---|---|---|---|
-| `keyword`, `constant` | #569CD6 | #0000FF | `$syntax-keyword`, `$syntax-constant` |
-| `type` | #4EC9B0 | #247A93 | `$syntax-type` |
-| `builtin`, `function`, `decorator` | #DCDCAA | #795E26 | `$syntax-builtin`, `$syntax-function`, `$syntax-decorator` |
-| `number` | #B5CEA8 | #098155 | `$syntax-number` |
-| `string` | #CE9178 | #A31515 | `$syntax-string` |
-| `escape` | #D7BA7D | #E40000 | `$syntax-escape` |
-| `comment` | #6A9955 | #008000 | `$syntax-comment` |
-| `preprocessor` | #C586C0 | #AF00DB | `$syntax-preprocessor` |
+| `keyword`, `constant` | \#569CD6 | \#0000FF | `$syntax-keyword`, `$syntax-constant` |
+| `type` | \#4EC9B0 | \#247A93 | `$syntax-type` |
+| `builtin`, `function`, `decorator` | \#DCDCAA | \#795E26 | `$syntax-builtin`, `$syntax-function`, `$syntax-decorator` |
+| `number` | \#B5CEA8 | \#098155 | `$syntax-number` |
+| `string` | \#CE9178 | \#A31515 | `$syntax-string` |
+| `escape` | \#D7BA7D | \#E40000 | `$syntax-escape` |
+| `comment` | \#6A9955 | \#008000 | `$syntax-comment` |
+| `preprocessor` | \#C586C0 | \#AF00DB | `$syntax-preprocessor` |
 
 Every class is at least 4.5:1 against the code TextEdit's background in the built-in dark and light themes (a code test checks it). In a theme file, `TextSpan.<class> { color: ... }` restyles a class (the example themes set the `syntax-*` custom tokens and `widgets.wbtheme` reads them); a host lexer's own classes get rules the same way, and `TextEdit::setSpanStyle` overrides one in code. The rest of the module's look:
 

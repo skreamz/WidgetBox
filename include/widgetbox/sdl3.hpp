@@ -733,9 +733,9 @@ private:
 ///     open), and delivers `done` through Context::post on the Context wb::App gave it; an answer
 ///     that comes after that Context is gone is dropped. A FileSystem made outside wb::App has no
 ///     Context and declines. On iOS (widgetbox::native's showDocumentPicker) Save and
-///     SelectFolder pick a folder. Save answers <folder>/<defaultName>; with confirmOverwrite (the
-///     default) a name already in the folder becomes the first free "<stem> (1)<ext>",
-///     "<stem> (2)<ext>", ... (the extension from the last '.', unless the name starts with it),
+///     SelectFolder pick a folder. Save answers `<folder>/<defaultName>`; with confirmOverwrite
+///     (the default) a name already in the folder becomes the first free `"<stem> (1)<ext>"`,
+///     `"<stem> (2)<ext>"`, ... (the extension from the last '.', unless the name starts with it),
 ///     so nothing is overwritten; without it an existing file is replaced. Save is declined when
 ///     defaultName is not a plain name (empty or blank, "." or "..", or with '/' or '\\'). Picked
 ///     paths stay readable and writable with plain file I/O until the process exits.

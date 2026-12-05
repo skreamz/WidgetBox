@@ -4,7 +4,7 @@
 /// the Context through its setters. Includes no OS header: handles are void* plus a kind.
 ///
 /// What each platform reports:
-///   - Windows: the text scale ("Make text bigger", HKCU\Software\Microsoft\Accessibility
+///   - Windows: the text scale ("Make text bigger", `HKCU\Software\Microsoft\Accessibility`
 ///     TextScaleFactor) and reduced motion (SPI_GETCLIENTAREAANIMATION off), re-read on refresh().
 ///     Windows pushes no notification the module can observe (WM_SETTINGCHANGE is sent straight
 ///     to the window procedure), so a change is picked up at the host's next refresh: wb::App
@@ -220,7 +220,7 @@ struct PickerRequest {
 ///     a dynamic "dyn." type; UTTypeItem when UTType answers nil, and for an empty list); `many`
 ///     sets allowsMultipleSelection.
 ///   - Save and SelectFolder: the same picker for one folder (UTTypeFolder). The caller builds a
-///     Save's file path in it (sdl3: <folder>/<defaultName>).
+///     Save's file path in it (sdl3: `<folder>/<defaultName>`).
 ///   - The paths are each picked URL's path. Each URL gets startAccessingSecurityScopedResource and
 ///     is kept in a list for the life of the process (access is never stopped), so plain file I/O
 ///     (sdl3::readFile and writeFile) works on its path, and inside a picked folder, until the

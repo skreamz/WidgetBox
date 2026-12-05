@@ -47,7 +47,7 @@ struct DecodedImage {
 /// result with ImageAsset on the UI thread. The residual risk: the SVG estimate is calibrated, not
 /// proven, so an unknown pathological input may still take seconds (up to a few times the
 /// budget, or more on a slow device) or a few hundred MB of memory; and the vendored decoders are
-/// not fuzzed beyond our own runs.
+/// not fuzzed beyond the project's own runs.
 ///
 /// Reads no files.
 std::optional<DecodedImage> decodeImage(std::span<const std::byte> data, float svgScale = 1);

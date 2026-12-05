@@ -50,7 +50,7 @@ struct ResolvedImage {
 /// nullopt when the image cannot be loaded.
 using ImageResolver = std::function<std::optional<ResolvedImage>(const std::string& path)>;
 
-/// An @font statement: the family name and the font file's path (joined to the theme file's
+/// An `@font` statement: the family name and the font file's path (joined to the theme file's
 /// directory), and where the statement names it: the theme file and the 1-based line and column
 /// of the path string (diagnostics about the font point there). The parser only records it;
 /// loading is the caller's.
@@ -64,7 +64,7 @@ struct ThemeParseOptions {
     /// The name of the source text, used in diagnostics and to resolve relative imports and
     /// images. A name in angle brackets (the default) is not a file.
     std::string path = "<memory>";
-    /// Reads @import files. Empty: an @import is an error.
+    /// Reads `@import` files. Empty: an `@import` is an error.
     FileReader read{};
     /// Loads skin images. Empty: an image() is an error.
     ImageResolver resolveImage{};
@@ -86,7 +86,7 @@ struct ThemeParseOptions {
     /// A value that is not a positive finite number counts as 1. ThemeFile passes
     /// Context::largestWindowScale().
     float imageScale = 1;
-    /// Confines the files a theme names. When set, an @import, image() or @font path that,
+    /// Confines the files a theme names. When set, an `@import`, image() or `@font` path that,
     /// joined and normalised (joinThemePath), is not inside this directory is the Error
     /// "'<path>' is outside the theme root '<root>'" and is neither read nor resolved. The test
     /// is isPathWithin(root, path, pathStyle) (path.hpp): lexical, on normalised paths, so give
@@ -160,8 +160,8 @@ struct ThemeFileOptions {
     /// `read`. Change detection still hashes each image path through `read`, so an image the
     /// host loader finds but `read` cannot open is not watched (edits to it need reload()).
     ImageLoader imageLoader{};
-    /// Registers an @font: the family, the joined path and the file's bytes. Called once per
-    /// (family, path) for the ThemeFile's life. Empty: each @font gives the Warning
+    /// Registers an `@font`: the family, the joined path and the file's bytes. Called once per
+    /// (family, path) for the ThemeFile's life. Empty: each `@font` gives the Warning
     /// "fonts need a loader: '<path>' is not loaded".
     std::function<void(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
     /// Called after a parse that produced diagnostics (Errors or Warnings), once per distinct
@@ -183,7 +183,7 @@ struct ThemeFileOptions {
 /// value). A changed set of hashes is applied only once the same set has been seen on two
 /// consecutive polls, so a half-saved file is never applied; the parse then uses exactly the
 /// bytes that poll read. A file the parse reads for the first time (such as a newly added
-/// @import) is read then and is not stability-checked: if it is mid-save the parse may fail or
+/// `@import`) is read then and is not stability-checked: if it is mid-save the parse may fail or
 /// apply it, and the next stable content of it is applied by later polls. A change shows 0.25 to
 /// 0.5 s after the save.
 ///
@@ -201,7 +201,7 @@ struct ThemeFileOptions {
 /// the same content. Inside poll() a throwing read counts as a missing file. No exception from
 /// these callbacks leaves the constructor, reload(), poll() or Context::update().
 ///
-/// Font diagnostics are located at the @font's path in the theme file (ThemeFontRef::file, line
+/// Font diagnostics are located at the `@font`'s path in the theme file (ThemeFontRef::file, line
 /// and column) and name the font file in the message.
 ///
 /// Scale: every parse uses imageScale = ctx.largestWindowScale() (image-set() chooses by it) and
@@ -228,7 +228,7 @@ struct ThemeFileOptions {
 /// also re-resolves every widget before anything paints again, so no frame, painted or prepared,
 /// draws a destroyed texture. The destructor destroys every texture it owns.
 ///
-/// Trust: a theme file can read any file the process can. Its @import, image() and @font paths
+/// Trust: a theme file can read any file the process can. Its `@import`, image() and `@font` paths
 /// may be absolute or climb with "..", and its diagnostics quote up to 64 bytes of what they
 /// parsed. Load theme files you trust, or set options.root to confine them. Only regular files
 /// are read (never a FIFO or a device), each up to options.maxFileBytes.

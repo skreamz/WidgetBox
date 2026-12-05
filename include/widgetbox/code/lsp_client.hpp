@@ -45,11 +45,11 @@ namespace wb::code {
 
 /// What to start and how to talk to it. `command[0]` is the program (looked up on PATH);
 /// `languageIds` empty serves every document; `rootPath` (an absolute path, or empty) is the
-/// workspace root and the server's working directory; `environment` holds NAME=value entries
-/// added to ours; `settings` answers the server's workspace/configuration requests. A timeout of
+/// workspace root and the server's working directory; `environment` holds NAME=value entries added
+/// to the client's; `settings` answers the server's workspace/configuration requests. A timeout of
 /// zero or less (or NaN, or over 1e9 s) means no deadline; `maxMessageBytes` 0 means the default,
-/// 64 MiB (a larger frame fails the client; our queued output is bounded by twice it, and past
-/// twice it of queued server messages, its notifications are dropped).
+/// 64 MiB (a larger frame fails the client; the client's queued output is bounded by twice it, and
+/// past twice it of queued server messages, its notifications are dropped).
 struct LspServerConfig {
     std::string name{};
     std::vector<std::string> command{};
@@ -68,7 +68,7 @@ enum class LspState : std::uint8_t { Starting, Running, Stopping, Stopped, Faile
 
 /// Counters, as a snapshot.
 struct LspStats {
-    std::uint64_t sent = 0;         ///< messages queued for the server (ours and our answers)
+    std::uint64_t sent = 0;         ///< messages queued for the server (the client's and its answers)
     std::uint64_t received = 0;     ///< messages read from it (malformed ones included)
     std::uint64_t malformed = 0;    ///< bodies that were not JSON objects (skipped)
     std::uint64_t dropped = 0;      ///< notifications dropped past the inbox capacity (count or bytes)

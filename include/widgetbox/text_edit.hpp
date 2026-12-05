@@ -216,8 +216,8 @@ private:
 ///   the caret, joining lines at a line's ends (Primary: to the word's edge); with nothing to
 ///   remove they still reveal the caret. A run of plain
 ///   Backspaces, or of plain Deletes, is one undo step (EditMerge::Deleting).
-/// - Enter (plain or with Shift) inserts "\n"; with Ctrl, Cmd or Alt it is left to the host.
-/// - Tab inserts the indent unit ('\t', or indentWidth() spaces after setIndentUsingSpaces);
+/// - Enter (plain or with Shift) inserts `"\n"`; with Ctrl, Cmd or Alt it is left to the host.
+/// - Tab inserts the indent unit (`'\t'`, or indentWidth() spaces after setIndentUsingSpaces);
 ///   when a selection spans lines it indents every line the selections touch (a selection ending
 ///   at a line's start does not touch that line) and the selections stay over them. Shift+Tab
 ///   removes a tab, or up to indentWidth() leading spaces, from each line the selections touch.
@@ -568,8 +568,8 @@ public:
     /// input at once (acceptsTextInput).
     TextEdit& setReadOnly(bool on);
     bool readOnly() const;
-    /// The unit Tab inserts and indents by: '\t' (default), or `width` spaces (clamped to [1, 16],
-    /// default 4; Shift+Tab removes up to that many leading spaces in both modes).
+    /// The unit Tab inserts and indents by: `'\t'` (default), or `width` spaces (clamped to
+    /// [1, 16], default 4; Shift+Tab removes up to that many leading spaces in both modes).
     TextEdit& setIndentUsingSpaces(bool on, int width = 4);
     bool indentUsingSpaces() const;
     int indentWidth() const;

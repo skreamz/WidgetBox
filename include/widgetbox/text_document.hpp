@@ -90,8 +90,8 @@ struct EditOptions {
 /// breaks, with a line-start index per buffer. Lookups and edits cost O(log pieces) plus the bytes
 /// touched; text() is O(bytes).
 ///
-/// Text is normalised on the way in (setText and every inserted text): "\r\n" and a lone '\r'
-/// become '\n', each byte that does not start a valid UTF-8 sequence becomes U+FFFD, and every
+/// Text is normalised on the way in (setText and every inserted text): `"\r\n"` and a lone `'\r'`
+/// become `'\n'`, each byte that does not start a valid UTF-8 sequence becomes U+FFFD, and every
 /// other byte (NUL and the other control characters included) is kept. The document therefore
 /// always holds valid UTF-8 with '\n' line breaks; lineEnding() remembers how setText's text broke
 /// its first line, and textWithLineEndings() writes that back.

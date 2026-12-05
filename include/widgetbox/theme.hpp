@@ -227,7 +227,7 @@ public:
     /// Every rule's selector, in insertion order (read-only; for tools and tests).
     std::vector<Selector> selectors() const;
 
-    /// Named animations (a theme file's @animation blocks). Keyed by a->name; a null animation or
+    /// Named animations (a theme file's `@animation` blocks). Keyed by a->name; a null animation or
     /// an empty name is ignored; the same name replaces. Renews the generation. When the theme a
     /// widget resolves against changes (hot reload, setTheme, setTag), each running animation one
     /// of its triggers started is restarted, in the next update, with this theme's animation of
@@ -239,7 +239,7 @@ public:
     std::shared_ptr<const Animation> animation(std::string_view name) const;
     /// Sorted.
     std::vector<std::string> animationNames() const;
-    /// Button prompt icons (ButtonPrompt; a theme file's @prompts blocks): the image shown for a
+    /// Button prompt icons (ButtonPrompt; a theme file's `@prompts` blocks): the image shown for a
     /// gamepad button in an input family, or for a key in KeyboardMouse. The same (family, button)
     /// or key replaces. Renews the generation. promptIcon(Key) is the KeyboardMouse table. Null
     /// when there is none (the prompt draws its built-in glyph).
