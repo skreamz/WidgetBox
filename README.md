@@ -146,7 +146,7 @@ list.setModel(names).setSelectionMode(wb::SelectionMode::Multi);
 list.onActivated([&](wb::ItemKey row) { std::printf("open %s\n", names->at(row).c_str()); });
 ```
 
-The `widgetbox_data_views` example (an asset browser, see Tables, thumbnail grids, drag and drop) keeps a list of 100 000 rows with a context menu bound to commands. Known limits:
+The `widgetbox_data_views` example (an asset browser, see [Tables, thumbnail grids, drag and drop](#tables-thumbnail-grids-drag-and-drop)) keeps a list of 100 000 rows with a context menu bound to commands. Known limits:
 
 - Rows have one height per view; variable row heights are out of scope.
 - Offsets are floats in layout units, so a list beyond about 400 000 rows of 20 units loses sub-unit row placement.
@@ -220,7 +220,7 @@ space.addPanel("console", "Console", {"scene", wb::DockSide::Bottom, 0.3f}).add<
 std::string saved = space.saveLayout();  // later: space.restoreLayout(saved);
 ```
 
-The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console; Notes), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
+The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console, and a Notes panel), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
 
 ### Tear-off into OS windows
 
@@ -438,7 +438,7 @@ The `widgetbox_effects_gallery` example shows every effect, a backdrop over a mo
 
 Every part of every widget can be drawn from an image, including the parts drawn as shapes: a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring. The [skinning guide](docs/guides/skinning.md) covers it all, with the full catalogue of parts.
 
-- **Skins, marks and ring skins** (`<widgetbox/skin.hpp>`): a part's box takes a nine-slice `skin`, its glyph a `mark`, its focus ring a `focus-ring-skin`; `skin-tint`, `mark-tint`, `skin-fit: reveal` (a fill uncovers its image) and `image-rendering: pixelated` (nearest sampling) cascade on their own. The scroll views gained a `track` part.
+- **Skins, marks and ring skins** (`<widgetbox/skin.hpp>`): a part's box takes a nine-slice `skin`, its glyph a `mark`, its focus ring a `focus-ring-skin`; `skin-tint`, `mark-tint`, `skin-fit: reveal` (a fill uncovers its image) and `image-rendering: pixelated` (nearest sampling) cascade on their own. The scroll views have a `track` part.
 - **Per state, cross-faded**: a skin per state rule, cross-faded over the state's transition (the old image, then the new one over it).
 - **In code**: `Widget::setSkin(part, states, PartSkin)` wins over the theme, per part and per state; `clearSkins()`.
 - **Animated**: sprite sheets (`frames(image, count, fps, columns, gap, loop | once)`) on the unscaled frame clock, redrawn only when a frame changes; `skin-tint` and `skin-frame` animate like other style values.
@@ -734,7 +734,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - Apple Clang 17
 - Android NDK r30 (Clang 21)
 
-CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. Each job and what it proves, how to reproduce one locally, and how to read the status of `main`'s latest run (`cmake -DWAIT=ON -P tools/ci/main_status.cmake`) are in `docs/guides/ci.md`.
+CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clang 23 as current compilers. MSVC and Apple Clang are tested at the runner images' versions (Visual Studio 2026 and Xcode 26.6), not at the minimums listed here. CI builds with Android NDK r30 and runs the Android emulator smoke tests (also verified locally on an API 33 emulator). The CI iOS job is meant to build the iOS apps with the runner's Xcode and run them on the iOS simulator; it runs only in CI, and runs the apps headless (no renderer), because the runner's simulator has no GPU that SDL_GPU Metal accepts. Metal rendering on iOS is not verified by CI; the manual checklist (docs/guides/mobile.md, section 10) has not been run yet. Each job and what it proves, how to reproduce one locally, and how to read the status of `main`'s latest run (`cmake -DWAIT=ON -P tools/ci/main_status.cmake`) are in the repository's docs/guides/ci.md.
 
 ## Third-party notices
 

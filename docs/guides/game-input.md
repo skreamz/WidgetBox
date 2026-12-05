@@ -8,7 +8,7 @@ Everything here is opt-in. With no preset, no focus group, no neighbour and no s
 
 `wb::sdl3::Platform` already feeds all of this. A host that owns its input (an engine, a console layer) queues the events itself, on the UI thread, through `Context::queueEvent(window, event)`.
 
-- **Buttons.** `GamepadEvent{button, down, gamepadId, repeat}`. `GamepadButton` gained `LeftStick, RightStick, Guide, Misc, Touchpad, LeftTrigger, RightTrigger`.
+- **Buttons.** `GamepadEvent{button, down, gamepadId, repeat}`. `GamepadButton` also has `LeftStick, RightStick, Guide, Misc, Touchpad, LeftTrigger, RightTrigger`.
 - **Names are positions.** `A`, `B`, `X` and `Y` name the position on the pad (south, east, west, north), not the label printed on it. The built-in **activate is A (south) and back is B (east) in every family**, so on a Nintendo pad the button labelled B (south) activates. Button prompts show each family's own labels (section 8).
 - **Axes.** `GamepadAxisEvent{axis, value, gamepadId}` with `GamepadAxis::{LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger}`. Sticks run from -1 to 1 with +Y down (SDL's convention); triggers run from 0 to 1. The Context clamps the value and turns NaN into 0. An axis routes like a button: to the focused widget, bubbling, then to the modal. Only an axis nobody consumed reaches the stick-to-D-pad synthesis (section 3).
 - **Triggers as buttons.** The Context synthesises `LeftTrigger` and `RightTrigger` button events from the trigger axes. A host with digital triggers queues those `GamepadEvent`s directly, and must not do both for one pad.

@@ -395,7 +395,7 @@ A long press on text selects it. `TextField`, `TextEdit` and `CodeEditor` take t
 - **The code gutter:** a hold on the line numbers selects that line and does not emit `gutterPressed`; a hold on another gutter column emits `gutterPressed` with `button == 2`, so a host's gutter menu opens on touch.
 - There is **no magnifier** by design. The handles and bar are themed as `SelectionHandle` and `EditBar` ([theming guide](theming.md), section 2, "Touch selection handles and the edit bar").
 
-`PlatformBackend::hasClipboardText()` is new: it defaults to `!clipboardText().empty()`, and the SDL3 platform answers with `SDL_HasClipboardText`, so the bar's Paste check allocates nothing. A custom backend should override it when reading the clipboard is costly.
+`PlatformBackend::hasClipboardText()` defaults to `!clipboardText().empty()`, and the SDL3 platform answers with `SDL_HasClipboardText`, so the bar's Paste check allocates nothing. A custom backend should override it when reading the clipboard is costly.
 
 ## 15. Mobile polish
 
@@ -404,7 +404,7 @@ WidgetBox runs correctly on phones. Mobile polish adds:
 - long-press context menus and touch text selection (section 14)
 - gestures ([gestures guide](gestures.md)): tap, long press, double tap, pan, swipe, pinch and rotate recognisers with arbitration, platform gesture defaults, overscroll bounce and stretch, a haptics hook, and the per-finger double-tap count.
 - per-widget safe-area bleed (section 5)
-- keyboard avoidance (section 7); IME polish beyond the caret rectangle and inline composition is not done
+- keyboard avoidance and inline composition (section 7); IME polish beyond the caret rectangle is not done
 - following the system text size, dark or light and reduced motion (sections 16 and 17)
 - a launcher icon, store signing and store-ready packaging ([packaging guide](packaging.md)): `wb_add_app` takes `ICON`, `BUILD_NUMBER`, `ORIENTATIONS`, `PERMISSIONS` and the signing keywords; Android gets a generated Gradle project with `_apk_debug`, `_apk` and `_aab` targets, iOS the `_xcarchive` and `_ipa` targets, desktop apps a window icon; a nightly CI workflow builds the store packages. Run-time permission requests are not provided.
 - pausing the display while idle, and trimming caches on `LowMemory` (section 18)

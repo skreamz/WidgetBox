@@ -251,7 +251,7 @@ A name that contains a `.` is a raw Android permission (`android.permission.WAKE
 
 ## 7. CI
 
-Pushes to `main` run the twelve jobs of CI and cost what they always did. The store builds are separate:
+Pushes to `main` run the twelve jobs of CI and cost the usual CI minutes. The store builds are separate:
 
 - **`nightly.yml`** runs every night at 03:17 UTC, and does nothing when `main` has not changed since the last completed nightly run, whatever that run's conclusion (the `gate` job). It calls `ci.yml` with `jobs: android,ios,android-store,ios-store` and the extended device steps on. **A failed nightly is not retried automatically** (that would repeat it every night on the same commit). Dispatch it by hand: `gh workflow run nightly.yml --ref main`. A dispatch always runs.
 - **Dispatching the store jobs by name.** `ci.yml`'s `workflow_dispatch` takes a `jobs` input, a comma-separated list of job ids with no spaces. The store jobs run only when named, never for `all`:

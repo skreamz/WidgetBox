@@ -78,7 +78,7 @@ Report the verdict and the per-job lines to the user. Treat `RED`, `NOT STARTED`
 
 `.github/workflows/docs.yml` builds the Doxygen API reference on every push to `main` and every pull request (and on `workflow_dispatch`). It is separate from `ci.yml`, so the 12-job matrix does not run for it. The `build` job downloads the exact Doxygen release pinned in the workflow (`DOXYGEN_VERSION`, with its tarball's SHA-256 in `DOXYGEN_SHA256`), puts it first on `PATH`, and runs `cmake -DJOB=docs -P tools/ci/run.cmake`. That job configures `build-ci-docs` with only the docs on (no backends, examples, text, code or native module), builds `widgetbox_docs_check` (the site, then the undocumented-entry gate) and runs `ctest -R widgetbox_docs` (site, links, build and the gate's own tests). The site, `build-ci-docs/docs/html`, is uploaded as a Pages artifact. Locally the job uses whatever `doxygen` is on `PATH` and prints its version; a different version from the pinned one can show a different warning set.
 
-The pin matters because the docs build treats warnings as errors. To move to a new Doxygen: download the release tarball once, compute its SHA-256, change both values in `docs.yml`, run the local job with that version first on `PATH`, and fix any new warnings in the same commit.
+The pin matters because the gate fails on any warning other than the baselined undocumented entries. To move to a new Doxygen: download the release tarball once, compute its SHA-256, change both values in `docs.yml`, run the local job with that version first on `PATH`, and fix any new warnings in the same commit.
 
 ### The baseline
 
