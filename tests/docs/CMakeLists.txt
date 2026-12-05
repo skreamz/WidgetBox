@@ -21,6 +21,14 @@ if(WIDGETBOX_BUILD_DOCS)
     COMMAND ${CMAKE_COMMAND} -DHTML=${CMAKE_BINARY_DIR}/docs/html -P ${CMAKE_CURRENT_SOURCE_DIR}/check_links.cmake)
   set_tests_properties(widgetbox_docs_links PROPERTIES
     FIXTURES_REQUIRED widgetbox_docs_built LABELS docs)
+
+  # The gate must be able to see an undocumented class (HIDE_UNDOC_CLASSES = YES would hide it).
+  add_test(NAME widgetbox_docs_gate_sees_undocumented_class
+    COMMAND ${CMAKE_COMMAND} -DDOXYGEN=${DOXYGEN_EXECUTABLE} -DDOXYFILE=${CMAKE_BINARY_DIR}/docs/Doxyfile
+      -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixture/undocumented_class.hpp
+      -DWORK=${CMAKE_CURRENT_BINARY_DIR}/gate_fixture -P ${CMAKE_CURRENT_SOURCE_DIR}/check_gate_sees_class.cmake)
+  set_tests_properties(widgetbox_docs_gate_sees_undocumented_class PROPERTIES
+    FIXTURES_REQUIRED widgetbox_docs_built LABELS docs)
 endif()
 
 # The undocumented-entry gate (cmake/docs/check_undocumented.cmake), on hand-written logs; no

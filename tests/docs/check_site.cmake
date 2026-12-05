@@ -34,7 +34,11 @@ foreach(_page IN LISTS _pages)
     _fail("${_page} lacks the <b>MADE WITH CLAUDE</b> note")
   endif()
   # A detail:: class is bold in hierarchy lists and Friends sections.
-  if(_text MATCHES "<b>(wb::)?detail::")
+  # The one exception: Checkbox and Radio derive from the undocumented wb::detail::Toggle, so the
+  # class hierarchy lists it as a bare, unlinked row with no description (hiding undocumented
+  # classes would also hide them from the undocumented-entry gate). Nothing else may name detail::.
+  string(REPLACE "<b>wb::detail::Toggle</b></td><td class=\"desc\"></td>" "" _scan "${_text}")
+  if(_scan MATCHES "<b>(wb::([A-Za-z_]+::)*)?detail::")
     _fail("${_page} names a detail:: class (spec section 4)")
   endif()
 endforeach()
