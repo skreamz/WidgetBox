@@ -1,0 +1,2 @@
+Compound wb::Plain is not documented.
+Member f(@BASELINE@, ${_keys}) (function) of class wb::X<@_text@> is not documented.

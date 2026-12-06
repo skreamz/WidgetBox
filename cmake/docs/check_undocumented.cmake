@@ -76,12 +76,23 @@ list(SORT _keys)
 list(REMOVE_DUPLICATES _keys)
 
 if(UPDATE)
+  # The baseline is LF on every platform. file(WRITE) opens the file in text mode, so on Windows it
+  # turns each \n into \r\n. file(CONFIGURE ... NEWLINE_STYLE UNIX) opens the file binary and writes
+  # a fixed "\n", so use it. The content is the single bracket-argument token @_text@ (nothing for
+  # CMake to expand); @ONLY and the one-pass substitution keep any @ or $ in a key literal.
+  # Each line gets one newline appended, so join the keys without a trailing one.
   set(_text "")
+  set(_sep "")
   foreach(_k IN LISTS _keys)
-    string(APPEND _text "${_k}\n")
+    string(APPEND _text "${_sep}${_k}")
+    set(_sep "\n")
   endforeach()
   _wb_restore(_text)
-  file(WRITE "${BASELINE}" "${_text}")
+  if(_text STREQUAL "")
+    file(WRITE "${BASELINE}" "")
+  else()
+    file(CONFIGURE OUTPUT "${BASELINE}" CONTENT [=[@_text@]=] @ONLY NEWLINE_STYLE UNIX)
+  endif()
   list(LENGTH _keys _n)
   message(STATUS "Wrote ${_n} undocumented entries to ${BASELINE}")
   return()
