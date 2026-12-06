@@ -1,0 +1,2 @@
+/src/include/widgetbox/a.hpp:1: warning: Member f(@BASELINE@, ${_keys}) (function) of class wb::X<@_text@> is not documented.
+/src/include/widgetbox/a.hpp:2: warning: Compound wb::Plain is not documented.

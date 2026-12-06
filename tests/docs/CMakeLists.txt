@@ -67,3 +67,12 @@ add_test(NAME widgetbox_docs_gate_update
     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/undoc_updated.txt
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_undocumented_tests.cmake)
 set_tests_properties(widgetbox_docs_gate_update PROPERTIES LABELS docs)
+
+# A key holding @VAR@ and ${VAR} (names the gate itself defines) must come out literally: the
+# baseline write is a configure step, which must not substitute into the keys.
+add_test(NAME widgetbox_docs_gate_update_literal
+  COMMAND ${CMAKE_COMMAND} -DGATE=${_wb_gate} -DLOG=${_wb_undoc}/subst.log
+    -DEXPECTED=${_wb_undoc}/subst_expected.txt
+    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/undoc_updated_literal.txt
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_undocumented_tests.cmake)
+set_tests_properties(widgetbox_docs_gate_update_literal PROPERTIES LABELS docs)
