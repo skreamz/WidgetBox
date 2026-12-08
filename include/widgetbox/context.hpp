@@ -1171,7 +1171,9 @@ public:
     /// new one, with exceptions swallowed; the next update() sends the new platform the caret
     /// rectangle. Then each window's focused text-input widget is sent an empty
     /// TextEditingEvent (bubbling as usual, inside a dispatch scope): a composition in progress
-    /// ended with the old platform's input method. The same platform is a no-op.
+    /// ended with the old platform's input method. If a handler throws, the remaining windows are
+    /// still sent theirs, then the first exception is rethrown (the platform is already switched).
+    /// The same platform is a no-op.
     /// The old platform must still be alive when setPlatform is called: it is called for each
     /// detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     /// Throws std::logic_error when called from a handler that runs while a window is being
