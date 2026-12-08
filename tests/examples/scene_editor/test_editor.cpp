@@ -636,6 +636,18 @@ TEST_CASE("Look Both shows two canvases that share the selection") {
     CHECK(f.editor->command("look.plain").checked());
 }
 
+TEST_CASE("both looks size the title and subtitle text alike") {
+    Fixture f("looks-text");
+    for (const char* name : {"Title", "Tagline"}) {
+        const NodeId id = f.node(name).id;
+        const wb::Widget* plain = f.editor->plainView().widgetFor(id);
+        const wb::Widget* skinned = f.editor->skinnedView().widgetFor(id);
+        REQUIRE(plain);
+        REQUIRE(skinned);
+        CHECK(plain->style().fontSize == skinned->style().fontSize);
+    }
+}
+
 TEST_CASE("play mode reports activity to the console and locks editing") {
     Fixture f("play");
     f.key(Key::F5);

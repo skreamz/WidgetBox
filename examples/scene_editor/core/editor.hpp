@@ -62,8 +62,8 @@ struct EditorOptions {
 /// - Hierarchy: the scene's tree, its selection the document's (both ways). Drag rows to
 ///   reorder them or drop them on a Panel to move them into it. F2 renames the selected node in
 ///   the Inspector.
-/// - Canvas: one SceneView per look (the plain one in themes::dark(), the skinned one in the
-///   skin), sharing the document and its selection.
+/// - Canvas: one SceneView per look (the plain one in themes::dark() with the skin's title and
+///   subtitle text sizes, the skinned one in the skin), sharing the document and its selection.
 /// - Inspector: a PropertyGrid of the selected nodes, with the fields their type uses; with
 ///   several selected, an edit writes them all. Each edit is one entry of the document's undo
 ///   history.

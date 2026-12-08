@@ -27,6 +27,15 @@ namespace scene_editor {
 
 namespace {
 
+// The plain canvas's theme: the dark theme plus the title and subtitle sizes the skin uses, so
+// both looks lay out the same text and differ only in their art and colours.
+std::shared_ptr<const wb::Theme> plainSceneTheme() {
+    auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+    t->rule({"Label", "title"}, {.fontSize = 64.f});
+    t->rule({"Label", "subtitle"}, {.fontSize = 20.f});
+    return t;
+}
+
 constexpr std::string_view kAppName = "WidgetBox Scene Editor";
 
 std::string fileName(std::string_view path) {
@@ -266,7 +275,7 @@ void Editor::buildChrome() {
         return view;
     };
     plainView_ = &pane("Plain: the dark theme", "Plain canvas", plainPane_);
-    plainView_->setSceneTheme(wb::themes::dark());
+    plainView_->setSceneTheme(plainSceneTheme());
     skinnedView_ = &pane("Skinned: the skin theme", "Skinned canvas", skinnedPane_);
 
     wb::DockPanel& palette = dock_->addPanel("palette", "Palette", {"canvas", wb::DockSide::Left, 0.15f});
