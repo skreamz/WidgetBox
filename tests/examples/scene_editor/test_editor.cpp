@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -77,8 +78,10 @@ struct Fixture {
     std::string skinPath;
     std::unique_ptr<Editor> editor;
     std::vector<std::string> titles;
+    int quits = 0;
 
-    explicit Fixture(const std::string& name) {
+    // `withQuit`: File > Quit is enabled and counts in `quits`.
+    explicit Fixture(const std::string& name, bool withQuit = false) {
         ctx.setAppleModifiers(false);
         ctx.setTextureResolver(art.resolver());
         dir = std::string(WB_SCENE_EDITOR_TEST_TMP) + "/" + name;
@@ -88,7 +91,9 @@ struct Fixture {
         std::filesystem::copy_file(skinThemePath(), skinPath);
         auto files = std::make_shared<wb::MemoryFileSystem>();
         files->addDirectory("/scenes");
-        editor = std::make_unique<Editor>(win, EditorOptions{.files = files, .skinPath = skinPath, .quit = {}});
+        std::function<void()> quit;
+        if (withQuit) quit = [this] { ++quits; };
+        editor = std::make_unique<Editor>(win, EditorOptions{.files = files, .skinPath = skinPath, .quit = quit});
         editor->titleChanged.connect([this](const std::string& t) { titles.push_back(t); });
         step();
     }
@@ -170,6 +175,28 @@ struct Fixture {
         return 0;
     }
     bool consoleHas(std::string_view text) { return editor->consoleText().find(text) != std::string::npos; }
+    // The open dialogs.
+    std::vector<wb::Dialog*> dialogs() { return widgetsIn<wb::Dialog>(win.overlay()); }
+    // The text of the one open dialog's labels, joined with newlines.
+    std::string dialogText() {
+        auto open = dialogs();
+        REQUIRE(open.size() == 1);
+        std::string text;
+        for (wb::Label* l : widgetsIn<wb::Label>(*open.front())) text += l->text() + "\n";
+        return text;
+    }
+    // Clicks the button labelled `label` of the one open dialog.
+    void answer(std::string_view label) {
+        auto open = dialogs();
+        REQUIRE(open.size() == 1);
+        wb::Button* button = nullptr;
+        for (wb::Button* b : widgetsIn<wb::Button>(*open.front()))
+            if (b->text() == label) button = b;
+        REQUIRE(button);
+        button->clicked.emit();
+        step();
+        step();
+    }
 };
 
 std::size_t inspected(Editor& e) { return e.inspector().properties().objects; }
@@ -641,4 +668,201 @@ TEST_CASE("new asks before discarding unsaved changes") {
     f.step();
     CHECK(f.doc().scene().root().children.empty());
     CHECK(f.editor->title() == "Untitled — WidgetBox Scene Editor");
+}
+
+TEST_CASE("quit asks about an unsaved scene or skin and names which") {
+    Fixture f("quit", true);
+    // Nothing unsaved: quits at once.
+    f.editor->command("file.quit").trigger();
+    f.step();
+    CHECK(f.quits == 1);
+    CHECK(f.dialogs().empty());
+
+    SUBCASE("the scene") {
+        f.editor->addNode(NodeType::Button);
+        f.editor->command("file.quit").trigger();
+        f.step();
+        CHECK(f.quits == 1);
+        const std::string text = f.dialogText();
+        CHECK(text.find("The scene has unsaved changes") != std::string::npos);
+        CHECK(text.find("skin") == std::string::npos);
+        f.answer("Cancel");
+        CHECK(f.quits == 1);
+        f.editor->command("file.quit").trigger();
+        f.step();
+        f.answer("Discard");
+        CHECK(f.quits == 2);
+    }
+    SUBCASE("the skin") {
+        REQUIRE(f.editor->setSkinSource("@base dark;\n"));
+        f.editor->command("file.quit").trigger();
+        f.step();
+        CHECK(f.quits == 1);
+        CHECK(f.dialogText().find("The skin has unsaved changes") != std::string::npos);
+        f.answer("Discard");
+        CHECK(f.quits == 2);
+    }
+    SUBCASE("both") {
+        f.editor->addNode(NodeType::Button);
+        REQUIRE(f.editor->setSkinSource("@base dark;\n"));
+        f.editor->command("file.quit").trigger();
+        f.step();
+        CHECK(f.dialogText().find("The scene and the skin have unsaved changes") != std::string::npos);
+        f.answer("Cancel");
+        CHECK(f.quits == 1);
+    }
+    SUBCASE("New and Open ask about the scene only") {
+        REQUIRE(f.editor->setSkinSource("@base dark;\n"));
+        f.editor->command("file.new").trigger();
+        f.step();
+        CHECK(f.dialogs().empty());
+        CHECK(f.doc().scene().root().children.empty());
+    }
+}
+
+TEST_CASE("closing the window runs the quit question") {
+    Fixture f("close", true);
+    f.editor->addNode(NodeType::Button);
+    CHECK(f.win.requestClose());
+    f.step();
+    CHECK(f.quits == 0);
+    CHECK(f.dialogText().find("The scene has unsaved changes") != std::string::npos);
+    // A second close while the question is open asks nothing more.
+    CHECK(f.win.requestClose());
+    f.step();
+    CHECK(f.dialogs().size() == 1);
+    f.answer("Discard");
+    CHECK(f.quits == 1);
+
+    // Without a quit callback the editor leaves the window's close to its owner.
+    Fixture g("close-none");
+    CHECK_FALSE(g.win.requestClose());
+}
+
+TEST_CASE("reloading an edited skin asks first") {
+    Fixture f("skin-reload");
+    const std::string onDisk = readFile(f.skinPath);
+    REQUIRE(f.editor->setSkinSource("@base dark;\n"));
+    wb::DockPanel& skin = *f.editor->dockSpace().panel("skin");
+    CHECK(skin.title() == "Skin*");
+    REQUIRE(f.win.context().commands().find("skin.reload"));
+    f.win.context().commands().find("skin.reload")->trigger();
+    f.step();
+    CHECK(f.editor->skinEditor().text() == "@base dark;\n");
+    CHECK(f.dialogText().find("The skin has unsaved changes") != std::string::npos);
+    f.answer("Cancel");
+    CHECK(f.editor->skinEditor().text() == "@base dark;\n");
+    f.win.context().commands().find("skin.reload")->trigger();
+    f.step();
+    f.answer("Discard");
+    CHECK(f.editor->skinEditor().text() == onDisk);
+    CHECK(skin.title() == "Skin");
+    // Unedited: reloads without asking.
+    f.win.context().commands().find("skin.reload")->trigger();
+    f.step();
+    CHECK(f.dialogs().empty());
+}
+
+TEST_CASE("a document command during a canvas drag cancels the drag first") {
+    Fixture f("drag-command");
+    // Something to undo.
+    Node& title = f.node("Title");
+    const wb::Vec2 titleOffset = title.offset;
+    f.doc().setGeometry(title.id, titleOffset + wb::Vec2{8, 0}, title.size);
+    Node& play = f.node("Play");
+    const NodeId id = play.id;
+    const wb::Vec2 offset = play.offset, size = play.size;
+    const wb::Vec2 from = f.onCanvas("Play");
+    f.doc().select({id});
+    f.mouse(PointerAction::Move, from);
+    f.mouse(PointerAction::Down, from);
+    f.mouse(PointerAction::Move, from + wb::Vec2{60, 30});
+    REQUIRE(f.editor->plainView().dragging());
+    REQUIRE(f.doc().scene().find(id)->offset != offset);
+    const std::size_t entries = f.doc().undo().count();
+
+    SUBCASE("duplicate") {
+        f.key(Key::D, {.ctrl = true});
+        CHECK_FALSE(f.editor->plainView().dragging());
+        CHECK(f.doc().scene().find(id)->offset == offset);
+        CHECK(f.doc().scene().find(id)->size == size);
+        CHECK(f.doc().undo().count() == entries + 1);
+        f.mouse(PointerAction::Move, from + wb::Vec2{90, 40});
+        f.mouse(PointerAction::Up, from + wb::Vec2{90, 40});
+        CHECK(f.doc().undo().count() == entries + 1);  // the release records nothing
+        f.editor->command("edit.undo").trigger();
+        CHECK(f.doc().scene().find(id)->offset == offset);
+    }
+    SUBCASE("undo") {
+        f.key(Key::Z, {.ctrl = true});
+        CHECK_FALSE(f.editor->plainView().dragging());
+        CHECK(f.doc().scene().find(id)->offset == offset);
+        CHECK(f.node("Title").offset == titleOffset);
+        f.mouse(PointerAction::Up, from + wb::Vec2{60, 30});
+        CHECK(f.doc().scene().find(id)->offset == offset);
+        CHECK_FALSE(f.doc().modified());
+    }
+}
+
+TEST_CASE("undo and redo are off in play mode") {
+    Fixture f("play-undo");
+    const NodeId added = f.editor->addNode(NodeType::Button);
+    f.editor->command("edit.undo").trigger();
+    f.editor->command("edit.redo").trigger();
+    REQUIRE(f.doc().scene().find(added));
+    f.editor->command("edit.undo").trigger();
+    f.key(Key::F5);
+    REQUIRE(f.editor->play());
+    for (const char* cmd : {"edit.undo", "edit.redo", "edit.redo-alt"}) {
+        CAPTURE(cmd);
+        f.editor->command(cmd).update();
+        CHECK_FALSE(f.editor->command(cmd).enabled());
+    }
+    f.key(Key::Y, {.ctrl = true});
+    f.key(Key::Z, {.shift = true, .ctrl = true});
+    CHECK_FALSE(f.doc().scene().find(added));
+    f.key(Key::F5);
+    REQUIRE_FALSE(f.editor->play());
+    CHECK(f.editor->command("edit.redo").enabled());
+    f.key(Key::Y, {.ctrl = true});
+    CHECK(f.doc().scene().find(added));
+}
+
+TEST_CASE("file commands take the Inspector's uncommitted text first") {
+    Fixture f("pending-edit", true);
+    const NodeId play = f.node("Play").id;
+    const std::string path = f.dir + "/pending.wbscene";
+    REQUIRE(f.editor->saveFile(path));
+    f.doc().select({play});
+    f.step();
+    f.key(Key::F2);
+    REQUIRE(dynamic_cast<wb::TextField*>(f.win.focusedWidget()));
+    f.type("Start");
+    REQUIRE_FALSE(f.doc().modified());  // typed, not committed
+
+    SUBCASE("save writes it") {
+        f.editor->command("file.save").trigger();
+        f.step();
+        CHECK(f.doc().scene().find(play)->name == "Start");
+        CHECK(readFile(path).find("\"Start\"") != std::string::npos);
+        CHECK_FALSE(f.doc().modified());
+    }
+    SUBCASE("quit asks about it") {
+        f.editor->command("file.quit").trigger();
+        f.step();
+        CHECK(f.quits == 0);
+        CHECK(f.doc().scene().find(play)->name == "Start");
+        CHECK(f.dialogText().find("unsaved changes") != std::string::npos);
+    }
+}
+
+TEST_CASE("a scene saves to and opens from a path that is not ASCII") {
+    Fixture f("unicode");
+    const std::string path = f.dir + "/sc\xC3\xA8ne \xE6\x97\xA5\xE6\x9C\xAC.wbscene";
+    f.editor->addNode(NodeType::Button);
+    REQUIRE(f.editor->saveFile(path));
+    const std::string written = writeScene(f.doc().scene());
+    f.editor->newScene();
+    REQUIRE(f.editor->openFile(path));
+    CHECK(writeScene(f.doc().scene()) == written);
 }

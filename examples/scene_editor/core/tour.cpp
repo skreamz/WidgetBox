@@ -1,8 +1,7 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
-#include <fstream>
-#include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -10,6 +9,7 @@
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/property_grid.hpp>
 #include <widgetbox/text_edit.hpp>
+#include <widgetbox/theme_file.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "core/editor.hpp"
@@ -166,8 +166,7 @@ int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
     const std::string path = tmpDir + "/tour.wbscene";
     const std::string saved = writeScene(doc.scene());
     t.check(e.saveFile(path), "the scene saved");
-    std::ifstream in(path, std::ios::binary);
-    t.check(std::string(std::istreambuf_iterator<char>(in), {}) == saved, "the file holds the scene");
+    t.check(wb::readFileBytes(path) == saved, "the file holds the scene");
     t.check(e.title().find('*') == std::string::npos, "the title has no unsaved mark after saving");
     t.say("saved");
     t.trigger("file.new");

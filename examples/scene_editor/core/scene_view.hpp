@@ -79,6 +79,12 @@ public:
     /// Rebuilds the scene widgets from the document.
     void rebuild();
 
+    /// Whether a move or resize drag is in progress (the pointer is held).
+    bool dragging() const { return dragging_; }
+    /// Ends a drag in progress without an undo entry, putting the nodes back where it started
+    /// (as Escape does). Does nothing without one.
+    void cancelDrag();
+
     /// View units per design unit, as last laid out.
     float viewScale() const { return scale_; }
     /// Converts between design space and this view's frame, as last laid out.
@@ -121,7 +127,6 @@ private:
     void press(const wb::PointerEvent& e);
     void dragTo(wb::Vec2 viewPoint);
     void release();
-    void cancelDrag();
     void nudge(wb::Vec2 by);
     bool primaryHeld(const wb::Modifiers& m) const;
     /// The single selected node's rectangle in the view, when exactly one visible node is selected.

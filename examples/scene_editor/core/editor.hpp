@@ -44,7 +44,9 @@ struct EditorOptions {
     std::shared_ptr<wb::FileSystem> files;
     /// The skin theme the skinned canvas shows and the Skin panel edits (and saves).
     std::string skinPath;
-    /// File > Quit, once unsaved changes are confirmed. Without it Quit is disabled.
+    /// File > Quit, once unsaved changes are confirmed; the window's close handler runs the same
+    /// question (the editor sets it, and clears it when destroyed). Without it Quit is disabled
+    /// and the window's close is left to its owner.
     std::function<void()> quit;
 };
 
@@ -72,7 +74,10 @@ struct EditorOptions {
 ///   what the user did to the scene in Play mode.
 ///
 /// The window's title is "<file or Untitled>[*] — WidgetBox Scene Editor", the star while the
-/// scene has unsaved changes. New, Open... and Quit ask before discarding them.
+/// scene has unsaved changes. New and Open... ask before discarding them; Quit, and closing the
+/// window when EditorOptions::quit is set, also ask about unsaved skin edits. Every file command
+/// first commits text typed in the Inspector, and every command first cancels a canvas drag in
+/// progress.
 ///
 /// The Context's texture resolver must answer the skin's names (SkinArt) before the editor is
 /// built. The window must outlive the editor.
@@ -100,7 +105,8 @@ public:
     void setLook(Look look);
     Look look() const { return look_; }
     /// Play mode: the canvases' widgets take input as in a game and report it to the Console;
-    /// the Palette, the Hierarchy's drags, the Inspector and the edit commands are off.
+    /// the Palette, the Hierarchy's drags, the Inspector and the edit commands (undo and redo
+    /// too) are off.
     void setPlay(bool play);
     bool play() const { return play_; }
 
@@ -145,8 +151,14 @@ private:
     void buildCommands();
     void buildChrome();
     void refreshTitle();
-    /// Runs `then` now, or after the user agreed to discard the unsaved changes.
-    void confirmDiscard(std::string action, std::function<void()> then);
+    /// File > Quit, also the window's close: asks about an unsaved scene or skin, then quits.
+    void quit();
+    /// Runs `then` now, or after the user agreed to discard the scene's unsaved changes (and
+    /// the skin's, with `skinToo`). The Inspector's uncommitted text counts. Does nothing while
+    /// the question is already open.
+    void confirmDiscard(std::string action, bool skinToo, std::function<void()> then);
+    /// Ends any canvas drag in progress, putting its nodes back.
+    void cancelDrags();
     void showFileDialog(bool save);
     /// The Panel new nodes go into without a drop point: the first selected Panel, else the root.
     Node& targetPanel();
@@ -169,6 +181,7 @@ private:
     std::string folder_;     ///< where the file dialogs start
     Look look_ = Look::Plain;
     bool play_ = false;
+    bool asking_ = false;  ///< a discard question is open
     std::string lastTitle_;
 
     std::vector<std::string> commandIds_;

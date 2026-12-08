@@ -94,6 +94,9 @@ public:
     void release();
     /// Read-only in Play mode.
     void setPlay(bool play);
+    /// Commits what the grid holds uncommitted (text typed in a field, an edit in progress) to the
+    /// nodes, as one undo entry. A focused field loses the keyboard.
+    void commitPending();
     /// Puts the keyboard in the Name field with its text selected; false with nothing selected.
     bool focusName();
 
@@ -112,7 +115,8 @@ private:
 
 /// The skin theme's source in a TextEdit, parsed again 0.3 s after the last edit. A source that
 /// parses becomes the theme (given to `apply`); one that does not keeps the last good theme and
-/// writes its diagnostics to the log. Primary+S with focus in the panel saves the file.
+/// writes its diagnostics to the log. Primary+S with focus in the panel saves the file; its
+/// Reload asks before discarding unsaved edits.
 class SkinPanel {
 public:
     SkinPanel(wb::Context& ctx, wb::DockPanel& panel, std::string path,
@@ -121,8 +125,10 @@ public:
 
     wb::TextEdit& edit() { return *edit_; }
     const std::shared_ptr<const wb::Theme>& theme() const { return theme_; }
-    /// Reads the file into the panel and parses it.
+    /// Reads the file into the panel and parses it, without asking.
     bool reload();
+    /// Whether the text differs from the file as last read or saved.
+    bool modified() const;
     /// Replaces the text and parses it at once.
     bool setSource(std::string text);
     /// Writes the text to the file.
@@ -144,6 +150,8 @@ private:
     wb::Label* state_ = nullptr;
     wb::Command* saveCmd_ = nullptr;
     wb::TimerId timer_ = wb::TimerId::Invalid;
+    bool asking_ = false;  ///< the reload question is open
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  ///< for the dialog's callback
 };
 
 }  // namespace scene_editor

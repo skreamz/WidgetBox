@@ -1,10 +1,12 @@
 #include <format>
-#include <fstream>
 #include <string>
 #include <utility>
 
+#include <widgetbox/dialog.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/toolbar.hpp>
+
+#include "core/format.hpp"
 
 #include "core/panels.hpp"
 
@@ -36,7 +38,23 @@ SkinPanel::SkinPanel(wb::Context& ctx, wb::DockPanel& panel, std::string path,
     saveCmd_->setScope(wb::ShortcutScope::of(panel));
     saveCmd_->onTriggered([this] { save(); });
     wb::Command& reloadCmd = ctx_.commands().add("skin.reload", "Re&load Skin");
-    reloadCmd.onTriggered([this] { reload(); });
+    reloadCmd.onTriggered([this] {
+        wb::Window* window = panel_.window();
+        if (!modified() || !window) {
+            reload();
+            return;
+        }
+        if (asking_) return;
+        asking_ = true;
+        // Cancel, the last button, is the default.
+        wb::showMessage(*window, "Reload Skin", "The skin has unsaved changes. Discard them?",
+                        {{"Discard", wb::Dialog::Accepted}, {"Cancel", wb::Dialog::Rejected}},
+                        [this, alive = std::weak_ptr<bool>(alive_)](int result) {
+                            if (!alive.lock()) return;
+                            asking_ = false;
+                            if (result == wb::Dialog::Accepted) reload();
+                        });
+    });
 
     auto& bar = body.add<wb::Row>();
     bar.setSpacing(6);
@@ -65,6 +83,7 @@ SkinPanel::SkinPanel(wb::Context& ctx, wb::DockPanel& panel, std::string path,
 }
 
 SkinPanel::~SkinPanel() {
+    alive_.reset();
     ctx_.cancelTimer(timer_);
     ctx_.commands().remove("skin.save");
     ctx_.commands().remove("skin.reload");
@@ -85,6 +104,8 @@ bool SkinPanel::reload() {
     return ok;
 }
 
+bool SkinPanel::modified() const { return edit_->text() != saved_; }
+
 bool SkinPanel::setSource(std::string text) {
     ctx_.cancelTimer(timer_);
     edit_->setText(text);
@@ -94,10 +115,7 @@ bool SkinPanel::setSource(std::string text) {
 
 bool SkinPanel::save() {
     const std::string text = edit_->text();
-    std::ofstream out(path_, std::ios::binary | std::ios::trunc);
-    out << text;
-    out.close();
-    if (!out) {
+    if (!writeFileBytes(path_, text)) {
         log_(std::format("Could not save the skin to {}", path_));
         return false;
     }
@@ -140,7 +158,7 @@ void SkinPanel::markSaved(std::string text) {
 }
 
 void SkinPanel::refreshTitle() {
-    const std::string title = edit_->text() == saved_ ? "Skin" : "Skin*";
+    const std::string title = modified() ? "Skin*" : "Skin";
     if (panel_.title() != title) panel_.setTitle(title);
 }
 

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <format>
-#include <fstream>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -88,12 +87,15 @@ Editor::Editor(wb::Window& window, EditorOptions options)
     clean_ = doc_.undo().cleanChanged.connect([this](bool) { refreshTitle(); });
     refreshCommands();
     refreshTitle();
+    // Closing the window is File > Quit: it asks about unsaved changes first.
+    if (options_.quit) window_.setCloseHandler([this] { quit(); });
     log("Ready. Drag a widget from the Palette onto the canvas; F5 plays the screen.");
 }
 
 Editor::~Editor() {
     // Callbacks of dialogs still open find the editor gone.
     *alive_ = false;
+    if (options_.quit) window_.setCloseHandler({});
     // The widgets hold the document (the canvases) and the commands (menus, toolbars): they go
     // first, then the commands.
     for (wb::Widget* w : overlays_) w->remove(wb::Transition::Immediate);
@@ -108,6 +110,9 @@ wb::Command& Editor::addCommand(std::string id, std::string label, std::string_v
     wb::Command& c = ctx_.commands().add(id, std::move(label),
                                          keys.empty() ? std::nullopt : wb::Shortcut::parse(keys));
     commandIds_.push_back(std::move(id));
+    // Connected first, so it runs before the command's own handlers: a command (a shortcut with
+    // the pointer still held) never acts on nodes a canvas drag has moved but not recorded.
+    c.onTriggered([this] { cancelDrags(); });
     return c;
 }
 
@@ -118,31 +123,39 @@ wb::Command& Editor::command(std::string_view id) const {
 }
 
 void Editor::buildCommands() {
+    // Every file command first takes the Inspector's typed but uncommitted text into the scene,
+    // so it is saved, or asked about.
     addCommand("file.new", "&New", "Primary+N").onTriggered([this] {
-        confirmDiscard("New", [this] { newScene(); });
+        confirmDiscard("New", false, [this] { newScene(); });
     });
     addCommand("file.open", "&Open...", "Primary+O").onTriggered([this] {
-        confirmDiscard("Open", [this] { showFileDialog(false); });
+        confirmDiscard("Open", false, [this] { showFileDialog(false); });
     });
     addCommand("file.save", "&Save", "Primary+S").onTriggered([this] {
+        inspector_->commitPending();
         if (path_.empty()) showFileDialog(true);
         else saveFile(path_);
     });
-    addCommand("file.save-as", "Save &As...", "Primary+Shift+S").onTriggered([this] { showFileDialog(true); });
+    addCommand("file.save-as", "Save &As...", "Primary+Shift+S").onTriggered([this] {
+        inspector_->commitPending();
+        showFileDialog(true);
+    });
     addCommand("file.quit", "&Quit", "Primary+Q").setEnabled(static_cast<bool>(options_.quit)).onTriggered([this] {
-        confirmDiscard("Quit", [this] {
-            if (options_.quit) options_.quit();
-        });
+        quit();
     });
 
+    // Undo and redo are off in Play mode, as every edit is: the updaters keep them off there even
+    // when the history changes (the binding enables them by the history alone).
     wb::Command& undo = addCommand("edit.undo", "&Undo", "Primary+Z");
     wb::Command& redo = addCommand("edit.redo", "&Redo", "Primary+Shift+Z");
     undoBinding_ = wb::bindUndoCommands(doc_.undo(), undo, redo);
+    undo.setUpdater([this](wb::Command& c) { c.setEnabled(!play_ && doc_.undo().canUndo()); });
+    redo.setUpdater([this](wb::Command& c) { c.setEnabled(!play_ && doc_.undo().canRedo()); });
     // The other usual Redo key, without a menu entry of its own.
     addCommand("edit.redo-alt", "Redo", "Primary+Y")
-        .setUpdater([this](wb::Command& c) { c.setEnabled(doc_.undo().canRedo()); })
+        .setUpdater([this](wb::Command& c) { c.setEnabled(!play_ && doc_.undo().canRedo()); })
         .onTriggered([this] {
-            if (doc_.undo().canRedo()) doc_.undo().redo();
+            if (!play_ && doc_.undo().canRedo()) doc_.undo().redo();
         });
     addCommand("edit.cut", "Cu&t", "Primary+X").onTriggered([this] {
         copySelection();
@@ -192,6 +205,9 @@ void Editor::refreshCommands() {
         command(id).setEnabled(edit && any);
     command("edit.paste").setEnabled(edit);
     command("edit.select-all").setEnabled(edit);
+    command("edit.undo").setEnabled(edit && doc_.undo().canUndo());
+    command("edit.redo").setEnabled(edit && doc_.undo().canRedo());
+    command("edit.redo-alt").setEnabled(edit && doc_.undo().canRedo());
     if (modeLabel_) {
         const std::size_t n = doc_.selection().size();
         const std::string selection = n == 0 ? "nothing selected" : n == 1 ? "1 node selected" : std::format("{} nodes selected", n);
@@ -393,11 +409,8 @@ bool Editor::openFile(std::string path) {
 }
 
 bool Editor::saveFile(std::string path) {
-    const std::string text = writeScene(doc_.scene());
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << text;
-    out.close();
-    if (!out) {
+    inspector_->commitPending();
+    if (!writeFileBytes(path, writeScene(doc_.scene()))) {
         log(std::format("Could not save {}", path));
         return false;
     }
@@ -409,17 +422,37 @@ bool Editor::saveFile(std::string path) {
     return true;
 }
 
-void Editor::confirmDiscard(std::string action, std::function<void()> then) {
-    if (!doc_.modified()) {
+void Editor::quit() {
+    if (!options_.quit) return;
+    confirmDiscard("Quit", true, [this] { options_.quit(); });
+}
+
+void Editor::cancelDrags() {
+    for (SceneView* view : {plainView_, skinnedView_})
+        if (view && view->dragging()) view->cancelDrag();
+}
+
+void Editor::confirmDiscard(std::string action, bool skinToo, std::function<void()> then) {
+    if (asking_) return;  // the question is already open
+    inspector_->commitPending();
+    const bool scene = doc_.modified(), skin = skinToo && skin_->modified();
+    if (!scene && !skin) {
         then();
         return;
     }
     const std::string name = path_.empty() ? std::string("The scene") : fileName(path_);
+    const std::string what = scene && skin ? name + " and the skin have"
+                             : scene       ? name + " has"
+                                           : std::string("The skin has");
+    asking_ = true;
     // Cancel, the last button, is the default.
-    wb::showMessage(window_, std::move(action), name + " has unsaved changes. Discard them?",
+    wb::showMessage(window_, std::move(action), what + " unsaved changes. Discard them?",
                     {{"Discard", wb::Dialog::Accepted}, {"Cancel", wb::Dialog::Rejected}},
-                    [alive = std::weak_ptr<bool>(alive_), next = std::move(then)](int result) {
-                        if (auto a = alive.lock(); a && *a && result == wb::Dialog::Accepted) next();
+                    [this, alive = std::weak_ptr<bool>(alive_), next = std::move(then)](int result) {
+                        const auto a = alive.lock();
+                        if (!a || !*a) return;
+                        asking_ = false;
+                        if (result == wb::Dialog::Accepted) next();
                     });
 }
 

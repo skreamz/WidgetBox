@@ -175,8 +175,9 @@ SceneView::SceneView(Document& document) : doc_(document) {
     stage_ = &add<wb::Canvas>();
     stage_->setTheme(wb::themes::dark());
     changed_ = doc_.changed.connect([this] {
-        // An edit from elsewhere in the middle of a drag (an undo shortcut) ends the drag where
-        // it is; the scene is rebuilt from the document as it now is.
+        // The owner cancels a drag before it edits the document (the Editor does, for every
+        // command); an edit that arrives during one anyway ends it where it is, and the scene is
+        // rebuilt from the document as it now is.
         dragging_ = false;
         dragItems_.clear();
         rebuild();

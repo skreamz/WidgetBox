@@ -1,6 +1,7 @@
 #pragma once
 
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
@@ -28,5 +29,11 @@ std::string writeNodes(std::span<const Node* const> nodes);
 std::expected<Scene, FormatError> readScene(std::string_view text);
 /// Reads a fragment: any number of depth-0 nodes. The nodes have id 0 and no parent.
 std::expected<std::vector<std::unique_ptr<Node>>, FormatError> readNodes(std::string_view text);
+
+/// The file a UTF-8 path names. The editor's paths are UTF-8 everywhere; on Windows a narrow
+/// path given to a file stream would be read in the ANSI code page instead.
+std::filesystem::path filePath(std::string_view utf8Path);
+/// Writes `bytes` to the file a UTF-8 path names, replacing it. False when it cannot be written.
+bool writeFileBytes(std::string_view utf8Path, std::string_view bytes);
 
 }  // namespace scene_editor

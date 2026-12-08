@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <fstream>
 #include <optional>
 #include <system_error>
 #include <utility>
@@ -350,6 +351,18 @@ std::expected<Scene, FormatError> readScene(std::string_view text) {
 
 std::expected<std::vector<std::unique_ptr<Node>>, FormatError> readNodes(std::string_view text) {
     return parse(text, false);
+}
+
+std::filesystem::path filePath(std::string_view utf8Path) {
+    return std::filesystem::path(
+        std::u8string_view(reinterpret_cast<const char8_t*>(utf8Path.data()), utf8Path.size()));
+}
+
+bool writeFileBytes(std::string_view utf8Path, std::string_view bytes) {
+    std::ofstream out(filePath(utf8Path), std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    return static_cast<bool>(out);
 }
 
 }  // namespace scene_editor

@@ -32,6 +32,7 @@
 #include <widgetbox/main.hpp>
 
 #include "core/editor.hpp"
+#include "core/format.hpp"
 #include "core/skin_art.hpp"
 
 int main(int argc, char** argv) try {
@@ -58,8 +59,11 @@ int main(int argc, char** argv) try {
                                                    .skinPath = scene_editor::skinThemePath(),
                                                    .quit = [&app] { app.quit(); }});
         if (tour) {
-            if (tourDir.empty()) tourDir = std::filesystem::temp_directory_path().string();
-            std::filesystem::create_directories(tourDir);
+            if (tourDir.empty()) {
+                const std::u8string temp = std::filesystem::temp_directory_path().u8string();
+                tourDir.assign(temp.begin(), temp.end());  // UTF-8, as every path of the editor
+            }
+            std::filesystem::create_directories(scene_editor::filePath(tourDir));
             result = scene_editor::runTour(editor, ctx, tourDir);
             std::printf("scene-editor-exit code=%d\n", result);
         } else {

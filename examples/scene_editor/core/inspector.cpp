@@ -200,6 +200,20 @@ void Inspector::release() {
 
 void Inspector::setPlay(bool play) { grid_->setReadOnly(play); }
 
+void Inspector::commitPending() {
+    // A text field commits what it holds when it loses focus; the grid runs that commit, and any
+    // edit still open, before it lays its rows out again.
+    if (wb::Window* w = grid_->window()) {
+        for (const wb::Widget* f = w->focusedWidget(); f; f = f->parent()) {
+            if (f == grid_) {
+                w->clearFocus();
+                break;
+            }
+        }
+    }
+    grid_->rebuild();
+}
+
 bool Inspector::focusName() {
     if (bound_.empty()) return false;
     wb::PropertyRow* row = grid_->rowFor({"name"});
