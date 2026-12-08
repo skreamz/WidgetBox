@@ -38,7 +38,7 @@ A rule is a `Selector` plus a `StylePatch`. `Theme::resolve(type, tag, state, pa
 
 A selector has up to four pieces:
 
-- **Type**: `Button`, `Checkbox`, ... the widget's `typeName()`. `*` or an omitted type matches any widget.
+- **Type**: `Button`, `Checkbox`, ... the widget's `typeName()`. `*` or an omitted type matches any widget. Only the exact name matches, never a base class's: a subclass that overrides `typeName()` (a `Panel` subclass returning `"PauseScreen"`, say) gets the `PauseScreen` rules and no `Panel` or `Panel.<tag>` rules. Keep the base's `typeName()` when the subclass should be styled as one (the game UI example's menu screens stay `Panel` for this).
 - **Tag**: `.danger`, set with `Widget::setTag`. `Button.danger` needs both.
 - **Part**: `::indicator`, a named piece of the widget (the table below). A part rule styles only that part, and a widget rule never styles a part.
 - **States**: `:hover`, `:pressed`, `:focus`, `:disabled`, `:checked`. All listed states must be set on the widget.
