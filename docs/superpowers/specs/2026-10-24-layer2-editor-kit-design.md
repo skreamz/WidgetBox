@@ -1,6 +1,6 @@
 # WidgetBox Layer 2: Editor Kit — Design
 
-Status: draft for review. This extends the approved overall design (`docs/superpowers/specs/2026-10-21-widgetbox-design.md`, §7 "Layer 2"). That document still binds everything not changed here.
+Status: approved by the user. Implemented (2a–2f, completed before Layer 3 began on 2026-10-31). This extends the approved overall design (`docs/superpowers/specs/2026-10-21-widgetbox-design.md`, §7 "Layer 2"). That document still binds everything not changed here.
 
 ## 1. Intent
 

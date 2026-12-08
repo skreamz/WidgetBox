@@ -1,7 +1,7 @@
 # WidgetBox — Design
 
 Date: 2026-10-21
-Status: Draft, awaiting user approval
+Status: approved by the user (2026-10-21). Implemented: Layers 1–4 (Layer 4 completed 2026-12-05). The layer specs (`2026-10-24-layer2-editor-kit-design.md`, `2026-10-31-layer3-game-kit-design.md`, `2026-11-29-layer4-mobile-polish-design.md`) extend it; open items are in `docs/superpowers/notes/`.
 
 Decisions are marked **(user)** when the user made them and **(designer's call)** when they were made on the user's behalf and can still be changed.
 

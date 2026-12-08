@@ -1,6 +1,6 @@
 # API reference site: design
 
-Status: draft for review (2026-12-05). This extends the overall design
+Status: approved by the user (2026-12-05). Implemented; published to GitHub Pages on 2026-12-08. This extends the overall design
 (`docs/superpowers/specs/2026-10-21-widgetbox-design.md`, §8 Quality bar: "API reference generated
 from headers"). That document and the Layer 1–4 guarantees still bind everything not changed here.
 
