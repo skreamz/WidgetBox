@@ -26,7 +26,7 @@ wb_add_app(consumer_one SOURCES main.cpp
   PERMISSIONS internet "camera:Takes photos"
   ANDROID_SOFT_INPUT pan
   ANDROID_KEYSTORE ks.jks ANDROID_KEY_ALIAS upload
-  DISPLAY_NAME "Tom & Jerry's")
+  DISPLAY_NAME "Tom & Jerry's  %d %s")
 
 wb_add_app(consumer_two SOURCES main.cpp)
 

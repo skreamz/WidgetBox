@@ -42,8 +42,10 @@ function(_wb_plist_escape out text)
 endfunction()
 
 # A strings.xml value that is well-formed XML and that aapt2 reads back as <text>: a backslash,
-# ' and " get a backslash (aapt2's escape), & < > become entities, and a leading @ or ? is
-# escaped (it would otherwise be a resource reference or a theme attribute).
+# ' and " get a backslash (aapt2's escape), & < > become entities, a leading @ or ? is escaped
+# (it would otherwise be a resource reference or a theme attribute), and the whole is wrapped in
+# double quotes, inside which aapt2 keeps whitespace runs and leading and trailing spaces. A %
+# is left as is: the template marks the string formatted="false".
 function(_wb_android_string_escape out text)
   string(REPLACE "\\" "\\\\" text "${text}")
   string(REPLACE "&" "&amp;" text "${text}")
@@ -54,7 +56,7 @@ function(_wb_android_string_escape out text)
   if(text MATCHES "^[@?]")
     string(PREPEND text "\\")
   endif()
-  set(${out} "${text}" PARENT_SCOPE)
+  set(${out} "\"${text}\"" PARENT_SCOPE)
 endfunction()
 
 # <out> is TRUE when <path> names an existing PNG or SVG file.

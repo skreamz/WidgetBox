@@ -28,7 +28,7 @@ The keywords, with the platforms they affect:
 |---|---|---|---|
 | `SOURCES` | all | required | The sources. The one that defines `main` includes `<widgetbox/main.hpp>`. |
 | `BUNDLE_ID` | iOS, Android | `org.widgetbox.<name>` | Must be valid as an iOS bundle id and an Android package: two or more dot-separated parts, each a letter followed by letters and digits, no Java keyword. Anything else is a configure error. |
-| `DISPLAY_NAME` | iOS, Android | the target name | The name under the icon. |
+| `DISPLAY_NAME` | iOS, Android | the target name | The name under the icon, kept exactly (spaces, quotes, `@`, `%` and the like are escaped for the Info.plist and the Android string resource). |
 | `VERSION` | iOS, Android | `PROJECT_VERSION`, else `1.0` | Android `versionName` is the whole string. iOS `CFBundleShortVersionString` uses the first three numeric parts (a longer version is truncated, with a warning). |
 | `BUILD_NUMBER` | iOS, Android | 1 on Android; on iOS the short version | An integer from 1 to 2100000000 (Play's limit). Android `versionCode`; iOS `CFBundleVersion` when given. Raise it for every upload. |
 | `ASSETS <dir>` | all | none | Files reachable through `wb::sdl3::readFile`. See [mobile](mobile.md), section 2. |
