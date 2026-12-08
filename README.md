@@ -91,7 +91,7 @@ list.layout().stretch = 1;
 for (int i = 0; i < 100; ++i) list.add<wb::Label>("Row " + std::to_string(i));
 ```
 
-Scrolling moves the placed children (`Widget::translateChildren`) instead of laying them out again: their `bounds()` shift by the offset change, and no `measure` or `arrange` runs.
+By default, scrolling moves the placed children (`Widget::translateChildren`) instead of laying them out again: their `bounds()` shift by the offset change, and no `measure` or `arrange` runs. An open popup anchored inside makes the area lay out instead, and a subclass whose `translatesOnScroll()` is false places its content again.
 
 ### Popups and tooltips
 
