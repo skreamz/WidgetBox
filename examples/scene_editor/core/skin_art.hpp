@@ -30,6 +30,10 @@ private:
     std::map<std::string, Entry, std::less<>> byName_;
 };
 
+/// The face colour the button art draws behind the label: `tag` 0 is the plain button, 1 primary,
+/// 2 danger; `state` 0 is normal, 1 hover, 2 pressed.
+wb::Color buttonFaceTone(int tag, int state);
+
 /// The path of the skin theme file, scene_skin.wbtheme in the editor's assets folder.
 std::string skinThemePath();
 

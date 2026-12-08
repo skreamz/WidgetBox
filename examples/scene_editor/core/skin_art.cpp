@@ -11,6 +11,10 @@ namespace scene_editor {
 
 namespace {
 
+struct ButtonTone {
+    wb::Color face, light, shade;
+};
+
 // Each texel of the art is two layout units.
 constexpr float kArtDensity = 0.5f;
 
@@ -53,27 +57,29 @@ constexpr wb::Color kGold{232, 184, 72, 255};
 constexpr wb::Color kGoldLight{255, 228, 140, 255};
 constexpr wb::Color kGoldDark{156, 108, 36, 255};
 
+// The face, lit edge and shaded edge of every button state, by row (plain, primary, danger) and
+// column (normal, hover, pressed). The faces stay dark enough for the button's cream text to read
+// on them, even under the hover shine.
+constexpr std::array<std::array<ButtonTone, 3>, 3> kButtonTones{{
+    {{{{102, 64, 30, 255}, {208, 160, 80, 255}, {70, 42, 20, 255}},
+      {{114, 70, 32, 255}, {236, 190, 104, 255}, {80, 50, 24, 255}},
+      {{82, 50, 24, 255}, {64, 38, 18, 255}, {114, 70, 32, 255}}}},
+    {{{{34, 84, 52, 255}, {96, 170, 112, 255}, {20, 54, 34, 255}},
+      {{40, 96, 58, 255}, {120, 200, 134, 255}, {24, 62, 38, 255}},
+      {{26, 66, 42, 255}, {18, 46, 30, 255}, {40, 96, 58, 255}}}},
+    {{{{136, 44, 38, 255}, {214, 104, 88, 255}, {84, 24, 24, 255}},
+      {{150, 52, 44, 255}, {236, 130, 108, 255}, {96, 28, 28, 255}},
+      {{104, 34, 30, 255}, {72, 20, 20, 255}, {150, 52, 44, 255}}}},
+}};
+
 // A button face: three states (normal, hover, pressed) side by side, 12 x 12 texels each, in
 // three rows (the plain gold-and-bronze look, the primary green and the danger red).
 Art buttonsArt() {
-    struct Tone {
-        wb::Color face, light, shade;
-    };
-    constexpr std::array<std::array<Tone, 3>, 3> tones{{
-        {{{{176, 120, 52, 255}, {232, 184, 92, 255}, {110, 70, 30, 255}},
-          {{200, 140, 62, 255}, {255, 220, 130, 255}, {128, 82, 34, 255}},
-          {{128, 84, 36, 255}, {96, 60, 26, 255}, {176, 120, 52, 255}}}},
-        {{{{60, 140, 84, 255}, {120, 204, 132, 255}, {30, 84, 52, 255}},
-          {{76, 164, 98, 255}, {156, 232, 164, 255}, {38, 100, 60, 255}},
-          {{40, 100, 62, 255}, {26, 66, 42, 255}, {60, 140, 84, 255}}}},
-        {{{{176, 56, 48, 255}, {236, 118, 100, 255}, {104, 28, 30, 255}},
-          {{204, 70, 58, 255}, {255, 150, 124, 255}, {124, 36, 36, 255}},
-          {{124, 38, 36, 255}, {88, 24, 26, 255}, {176, 56, 48, 255}}}},
-    }};
+    constexpr auto& tones = kButtonTones;
     Art a(36, 36);
     for (int row = 0; row < 3; ++row)
         for (int s = 0; s < 3; ++s) {
-            const Tone& t = tones[static_cast<std::size_t>(row)][static_cast<std::size_t>(s)];
+            const ButtonTone& t = tones[static_cast<std::size_t>(row)][static_cast<std::size_t>(s)];
             const int x = s * 12, y = row * 12;
             a.frame(x, y, 12, 12, kInk, t.face);
             a.rect(x + 2, y + 1, 8, 1, t.light);  // the lit top edge
@@ -176,6 +182,10 @@ Art starArt() {
 }
 
 }  // namespace
+
+wb::Color buttonFaceTone(int tag, int state) {
+    return kButtonTones[static_cast<std::size_t>(tag)][static_cast<std::size_t>(state)].face;
+}
 
 SkinArt::SkinArt(wb::Context& ctx) {
     const std::array<std::pair<const char*, Art>, 9> art{{

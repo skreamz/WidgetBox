@@ -25,7 +25,7 @@ Button {
 Button:hover {
     skin: nine-slice(texture("skin/buttons", 12, 0, 12, 12), 4);
     glow: #FFD27A 6;
-    shine: #FFFFFF60 30 24 0.8;
+    shine: #FFFFFF18 30 24 0.8;
 }
 Button:pressed { skin: nine-slice(texture("skin/buttons", 24, 0, 12, 12), 4); glow: none; shine: none }
 Button:disabled { skin-tint: #808080; color: #B8A888 }
@@ -34,7 +34,7 @@ Button.primary { skin: nine-slice(texture("skin/buttons", 0, 12, 12, 12), 4) }
 Button.primary:hover {
     skin: nine-slice(texture("skin/buttons", 12, 12, 12, 12), 4);
     glow: #7CE08C 6;
-    shine: #FFFFFF60 30 24 0.8;
+    shine: #FFFFFF18 30 24 0.8;
 }
 Button.primary:pressed { skin: nine-slice(texture("skin/buttons", 24, 12, 12, 12), 4) }
 
@@ -42,7 +42,7 @@ Button.danger { skin: nine-slice(texture("skin/buttons", 0, 24, 12, 12), 4) }
 Button.danger:hover {
     skin: nine-slice(texture("skin/buttons", 12, 24, 12, 12), 4);
     glow: #FF7060 6;
-    shine: #FFFFFF60 30 24 0.8;
+    shine: #FFFFFF18 30 24 0.8;
 }
 Button.danger:pressed { skin: nine-slice(texture("skin/buttons", 24, 24, 12, 12), 4) }
 

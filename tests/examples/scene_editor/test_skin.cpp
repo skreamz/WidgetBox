@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -84,4 +87,38 @@ TEST_CASE("buttons have states, a hover effect and two tagged looks") {
     CHECK(primary != normal);
     CHECK(danger != normal);
     CHECK(primary != danger);
+}
+
+namespace {
+
+double channel(double c) {
+    c /= 255;
+    return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+double luminance(double r, double g, double b) { return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b); }
+double contrast(double a, double b) { return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05); }
+
+}  // namespace
+
+TEST_CASE("button text reads on every face, under the hover shine") {
+    Skin s;
+    REQUIRE(s.parsed.theme);
+    const char* tags[] = {"", "primary", "danger"};
+    const std::uint8_t states[] = {0, static_cast<std::uint8_t>(wb::Hovered), static_cast<std::uint8_t>(wb::Pressed)};
+    for (int tag = 0; tag < 3; ++tag)
+        for (int st = 0; st < 3; ++st) {
+            const wb::Style style = s.parsed.theme->resolve("Button", tags[tag], states[st]);
+            const wb::Color face = buttonFaceTone(tag, st);
+            const double fg = luminance(style.foreground.r, style.foreground.g, style.foreground.b);
+            // The shine adds white at its alpha to the face, so test the brightest blend.
+            double alpha = 0;
+            if (const auto& c = style.effects.color; c) alpha = c->color.a / 255.0;
+            const double add = 255 * alpha;
+            const double r = std::min(255.0, face.r + add), g = std::min(255.0, face.g + add),
+                         b = std::min(255.0, face.b + add);
+            CAPTURE(tag);
+            CAPTURE(st);
+            CHECK(contrast(fg, luminance(face.r, face.g, face.b)) >= 4.5);
+            CHECK(contrast(fg, luminance(r, g, b)) >= 4.5);
+        }
 }
