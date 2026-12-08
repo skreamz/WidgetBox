@@ -3,7 +3,7 @@
 // clears every window to its own background and lets WidgetBox draw over it in the same command
 // buffer. See docs/guides/embedding-sdl3.md.
 //
-// WIDGETBOX_EMBEDDED_SMOKE_ITERATIONS=N runs N frames, presses "Tear off" on frame 1 and exits.
+// WIDGETBOX_EMBEDDED_SMOKE_ITERATIONS=N runs N frames, presses "Open window" on frame 1 and exits.
 // Under the offscreen video driver no window can be claimed, so smoke mode draws each window into
 // an offscreen texture instead, on the same real device.
 #include <cmath>
@@ -244,14 +244,16 @@ int main() try {
   panel.add<HostView>(sceneId);
   auto& buttons = panel.add<wb::Row>();
   buttons.setSpacing(8);
-  auto& tearOff = buttons.add<wb::Button>("Tear off");
-  tearOff.onClick([&] {
+  auto& openWindow = buttons.add<wb::Button>("Open window");
+  openWindow.onClick([&] {
     try {
-      auto& w = ctx.createWindow({.title = "Torn off", .size = {360, 240}, .detached = true,
+      auto& w = ctx.createWindow({.title = "Second window", .size = {360, 240}, .detached = true,
                                   .clearBackground = false});  // the host clears it
-      w.root().add<wb::Panel>().add<wb::Label>("A detached window on the host's device");
+      w.root().add<wb::Panel>()
+          .add<wb::Label>("A second window on the host's GPU device: the host clears it, WidgetBox draws on top.")
+          .setWrap(true);
     } catch (const std::exception& e) {
-      SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Tear off failed: %s", e.what());
+      SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Opening a window failed: %s", e.what());
     }
   });
   buttons.add<wb::Button>("Quit").onClick([&] { running = false; });
@@ -265,7 +267,7 @@ int main() try {
       if (e.type == SDL_EVENT_QUIT) running = false;
       platform.processEvent(ctx, e);
     }
-    if (smoke && frame == 1) tearOff.clicked.emit();
+    if (smoke && frame == 1) openWindow.clicked.emit();
     platform.syncWindows(ctx);
     const Uint64 now = SDL_GetTicksNS();
     ctx.update(static_cast<double>(now - last) / 1e9);
