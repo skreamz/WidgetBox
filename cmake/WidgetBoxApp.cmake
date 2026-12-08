@@ -386,8 +386,21 @@ function(wb_add_app target)
     endif()
   else()
     add_executable(${target} ${_wb_SOURCES})
-    # Next to the executable, where sdl3::readFile's base-path fallback looks.
+    # Next to the executable, where sdl3::readFile's base-path fallback looks. <target>_assets
+    # copies the directory whenever an asset changes (the stamp depends on every file, and the
+    # glob re-runs when files are added or removed); the POST_BUILD copy also refreshes it on each
+    # relink, so a configuration built for the first time gets its own copy.
     if(DEFINED _wb_ASSETS)
+      file(GLOB_RECURSE _wb_asset_files LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_wb_ASSETS}/*")
+      set(_wb_assets_stamp "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}/assets.stamp")
+      add_custom_command(OUTPUT "${_wb_assets_stamp}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_wb_ASSETS}" "$<TARGET_FILE_DIR:${target}>"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_wb_assets_stamp}"
+        DEPENDS ${_wb_asset_files}
+        COMMENT "Copying the assets of ${target}"
+        VERBATIM)
+      add_custom_target(${target}_assets DEPENDS "${_wb_assets_stamp}")
+      add_dependencies(${target} ${target}_assets)
       add_custom_command(TARGET ${target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_wb_ASSETS}" "$<TARGET_FILE_DIR:${target}>"
         VERBATIM)
