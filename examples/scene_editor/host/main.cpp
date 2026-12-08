@@ -1,6 +1,23 @@
 // The scene editor: a WYSIWYG designer for game screens whose design surface is live WidgetBox
 // widgets, shown in the plain dark theme, in a pixel-art skin, or both side by side.
 //
+// - Panels in a dock space: Palette (the eight node types; drag one onto the canvas, or
+//   double-click it to add it to the selected Panel), Hierarchy (the scene's tree; drag rows to
+//   reorder or to move into a Panel; F2 renames), Canvas, Inspector (a property grid; with
+//   several nodes selected an edit writes them all), Skin and Console.
+// - Canvas: click selects (Primary+click adds or removes), dragging moves the selection, the
+//   handles of a single node resize it, Escape during a drag cancels it, the arrow keys nudge
+//   (Shift: by the grid) and Delete removes. View has Show Grid and Snap to Grid; Look chooses
+//   Plain, Skinned or Both.
+// - Skin: the skin theme's source, parsed again 0.3 s after the last edit. A theme that does not
+//   parse keeps the last good one and lists its errors, with lines, in the Console.
+//   Primary+S in it saves the file.
+// - Play (F5): the canvas widgets take input as in a game and report it to the Console; F5
+//   returns to editing.
+// - Files: Primary+N, Primary+O, Primary+S and Primary+Shift+S (.wbscene); Primary+Z undoes,
+//   Primary+Shift+Z or Primary+Y redoes; Primary+X, C, V, D and A cut, copy, paste, duplicate
+//   and select all; Primary+Q quits. Unsaved changes are asked about first.
+//
 // Usage: widgetbox_scene_editor [--tour [folder]]
 //   --tour   runs a scripted walk through the editor without a window (headless) and exits with
 //            0 when every check passed; the tour saves its scene in `folder` (default: the

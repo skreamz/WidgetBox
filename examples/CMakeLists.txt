@@ -1,6 +1,7 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
 # The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
-# and iOS. The editor shell is a desktop wb_add_app (DESKTOP_ONLY) with an icon. The others (theme
+# and iOS. The editor shell and the scene editor (a WYSIWYG game-screen editor) are desktop wb_add_apps
+# (DESKTOP_ONLY) with an icon. The others (theme
 # switcher, data views, effects, skin and game menu galleries, embedded, vulkan embedded) are
 # desktop executables.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
