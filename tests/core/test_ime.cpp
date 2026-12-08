@@ -420,12 +420,13 @@ TEST_CASE("setPlatform tells every window's text input, then rethrows the first 
     struct Input : wb::Widget {
         int editing = 0;
         bool throws = false;
+        std::string name;
         bool focusable() const override { return true; }
         bool acceptsTextInput() const override { return true; }
         bool handleEvent(const wb::Event& e) override {
             if (!std::holds_alternative<wb::TextEditingEvent>(e)) return false;
             ++editing;
-            if (throws) throw std::runtime_error("editing " + std::to_string(editing));
+            if (throws) throw std::runtime_error(name);
             return true;
         }
     };
@@ -437,13 +438,15 @@ TEST_CASE("setPlatform tells every window's text input, then rethrows the first 
     auto& a = first.root().add<Input>();
     auto& b = second.root().add<Input>();
     a.throws = b.throws = true;
+    a.name = "first";
+    b.name = "second";
     ctx.update(0);
     a.focus();
     b.focus();
     REQUIRE(first.focusedWidget() == &a);
     REQUIRE(second.focusedWidget() == &b);
     wb::test::FakePlatform other;
-    CHECK_THROWS_WITH_AS(ctx.setPlatform(&other), "editing 1", std::runtime_error);
+    CHECK_THROWS_WITH_AS(ctx.setPlatform(&other), "first", std::runtime_error);
     CHECK(a.editing == 1);
     CHECK(b.editing == 1);  // the second window was told too
     CHECK(ctx.platform() == &other);
