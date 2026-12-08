@@ -115,7 +115,14 @@ function(_wb_app_check_package_args target)
   foreach(_wb_perm IN LISTS _wb_PERMISSIONS)
     _wb_app_split_permission(_wb_name _wb_reason "${_wb_perm}")
     if(_wb_name MATCHES "\\.")
-      continue()  # A raw Android permission: passed through, any reason ignored.
+      # A raw Android permission: passed through, any reason ignored. It goes into the manifest
+      # as an attribute, so only a dotted Java-style name is accepted.
+      if(NOT _wb_name MATCHES "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$")
+        message(FATAL_ERROR "${_wb_p} PERMISSIONS '${_wb_name}' is not a valid Android permission "
+                            "name (dot-separated parts of letters, digits and '_', none starting "
+                            "with a digit)")
+      endif()
+      continue()
     endif()
     if(NOT _wb_name IN_LIST _WB_PERMISSION_NAMES)
       set(_wb_hint "")

@@ -245,7 +245,7 @@ Limits: **there is no macOS `.app` bundle or `.icns` for desktop apps, and no Li
 | `bluetooth` | `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` | `NSBluetoothAlwaysUsageDescription` | required |
 | `vibrate` | `VIBRATE` | none | no |
 
-A name that contains a `.` is a raw Android permission (`android.permission.WAKE_LOCK`): it is passed through on Android and ignored on iOS. A reason must not contain `;`, `[` or `]` (CMake lists cannot carry them); a `;` makes the rest look like another permission and fails with a hint.
+A name that contains a `.` is a raw Android permission (`android.permission.WAKE_LOCK`): it is passed through on Android and ignored on iOS. It must be dot-separated parts of ASCII letters, digits and `_`, none starting with a digit (`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`); anything else is a configure error. A reason must not contain `;`, `[` or `]` (CMake lists cannot carry them); a `;` makes the rest look like another permission and fails with a hint.
 
 **Requesting a permission at run time is the app's job.** The manifest and the `Info.plist` only declare it. Android 6 and later ask the user while the app runs, and iOS asks on first use; WidgetBox has no API for either yet.
 
