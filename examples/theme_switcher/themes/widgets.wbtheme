@@ -89,6 +89,9 @@ ValueBar::gain { background: $success; radius: 3 }
 // alpha() replaces the alpha: 50% is 0x80 and 70% is 0xB3.
 ScrollArea::thumb { background: alpha($text-muted, 50%); radius: 3 }
 ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
+// The item views are ScrollAreas of their own types: a ScrollArea rule does not reach them.
+ListView::thumb, TreeView::thumb, GridView::thumb, TableBody::thumb { background: alpha($text-muted, 50%); radius: 3 }
+ListView::thumb:hover, TreeView::thumb:hover, GridView::thumb:hover, TableBody::thumb:hover { background: alpha($text-muted, 70%) }
 // Inset, so a ScrollArea filling the window still shows its focus ring.
 ScrollArea { focus-ring: 2 -2 $focus-ring }
 // A ScreenStack takes focus only so back input reaches it: no ring around the whole screen.

@@ -857,3 +857,21 @@ TEST_CASE("every built-in theme styles the selection handle and the edit bar") {
         CHECK(th->resolve("EditBar", "", 0, "separator").background.a > 0);
     }
 }
+
+// Item views are ScrollAreas of their own types, so a ScrollArea rule does not reach them: their
+// scrollbar thumbs need rules of their own, or the bars paint transparent.
+TEST_CASE("built-in item views draw ScrollArea's scrollbar thumbs") {
+    for (auto th : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(), wb::themes::editorLight()}) {
+        for (std::uint8_t state : {std::uint8_t{0}, std::uint8_t{wb::Hovered}}) {
+            const wb::Style area = th->resolve("ScrollArea", "", state, "thumb");
+            REQUIRE(area.background.a > 0);
+            for (std::string_view view : {"ListView", "TreeView", "GridView", "TableBody"}) {
+                CAPTURE(view);
+                CAPTURE(state);
+                const wb::Style s = th->resolve(view, "", state, "thumb");
+                CHECK(s.background == area.background);
+                CHECK(s.radius == area.radius);
+            }
+        }
+    }
+}

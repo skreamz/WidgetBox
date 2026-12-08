@@ -109,11 +109,15 @@ void addRules(Theme& t) {
     t.rule({"ValueBar", "", 0, "fill"}, {.background = p.primary, .radius = 3.f});
     t.rule({"ValueBar", "", 0, "lag"}, {.background = p.warning, .radius = 3.f});
     t.rule({"ValueBar", "", 0, "gain"}, {.background = p.success, .radius = 3.f});
+    // The item views are ScrollAreas of their own types: a ScrollArea rule does not reach them.
     Color thumb = p.textMuted;
+    Color thumbHover = p.textMuted;
     thumb.a = 0x80;
-    t.rule({"ScrollArea", "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
-    thumb.a = 0xB3;
-    t.rule({"ScrollArea", "", Hovered, "thumb"}, {.background = thumb});
+    thumbHover.a = 0xB3;
+    for (const char* area : {"ScrollArea", "ListView", "TreeView", "GridView", "TableBody"}) {
+        t.rule({area, "", 0, "thumb"}, {.background = thumb, .radius = 3.f});
+        t.rule({area, "", Hovered, "thumb"}, {.background = thumbHover});
+    }
     // No rule for "track" (3d): the bars' tracks stay transparent unless a theme skins them.
     // Inset, so a ScrollArea filling the window still shows its focus ring.
     t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
