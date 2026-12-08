@@ -225,7 +225,36 @@ std::expected<std::unique_ptr<Node>, Fail> parseNodeLine(std::string_view body) 
     return node;
 }
 
-std::expected<Roots, FormatError> parse(std::string_view text, bool singleRoot) {
+// True when `s` is well-formed UTF-8 (no overlong forms, surrogates or values above U+10FFFF).
+bool validUtf8(std::string_view s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const auto b = static_cast<unsigned char>(s[i]);
+        if (b < 0x80) {
+            ++i;
+            continue;
+        }
+        std::size_t n = 0;
+        unsigned cp = 0;
+        unsigned min = 0;
+        if (b >= 0xC2 && b <= 0xDF) { n = 1; cp = b & 0x1Fu; min = 0x80; }
+        else if (b >= 0xE0 && b <= 0xEF) { n = 2; cp = b & 0x0Fu; min = 0x800; }
+        else if (b >= 0xF0 && b <= 0xF4) { n = 3; cp = b & 0x07u; min = 0x10000; }
+        else return false;
+        if (i + n >= s.size()) return false;
+        for (std::size_t k = 1; k <= n; ++k) {
+            const auto c = static_cast<unsigned char>(s[i + k]);
+            if ((c & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (c & 0x3Fu);
+        }
+        if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+        i += n + 1;
+    }
+    return true;
+}
+
+// `rootLine` receives the line of the first depth-0 node.
+std::expected<Roots, FormatError> parse(std::string_view text, bool singleRoot, int* rootLine = nullptr) {
     Roots roots;
     std::vector<Node*> path;  // the open node at each depth
     int line = 0;
@@ -246,6 +275,7 @@ std::expected<Roots, FormatError> parse(std::string_view text, bool singleRoot) 
         for (const char ch : ln)
             if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f)
                 return std::unexpected(FormatError{line, "control or non-text byte in the file"});
+        if (!validUtf8(ln)) return std::unexpected(FormatError{line, "invalid UTF-8 in the file"});
         if (!sawHeader) {
             if (ln.starts_with("wbscene ") && ln != kHeader)
                 return std::unexpected(FormatError{line, "unsupported version '" + std::string(ln.substr(8)) + "'"});
@@ -267,6 +297,7 @@ std::expected<Roots, FormatError> parse(std::string_view text, bool singleRoot) 
         Node* raw = node->get();
         if (depth == 0) {
             if (singleRoot && !roots.empty()) return std::unexpected(FormatError{line, "a scene has one root"});
+            if (roots.empty() && rootLine) *rootLine = line;
             roots.push_back(std::move(*node));
         } else {
             raw->parent = path.back();
@@ -295,11 +326,12 @@ std::string writeNodes(std::span<const Node* const> nodes) {
 }
 
 std::expected<Scene, FormatError> readScene(std::string_view text) {
-    auto roots = parse(text, true);
+    int rootLine = 1;
+    auto roots = parse(text, true, &rootLine);
     if (!roots) return std::unexpected(std::move(roots.error()));
     if (roots->empty()) return std::unexpected(FormatError{1, "the file has no root node"});
     Node& file = *roots->front();
-    if (file.type != NodeType::Panel) return std::unexpected(FormatError{2, "the root must be a Panel"});
+    if (file.type != NodeType::Panel) return std::unexpected(FormatError{rootLine, "the root must be a Panel"});
     Scene scene;
     Node& root = scene.root();
     root.name = std::move(file.name);

@@ -147,7 +147,7 @@ TEST_CASE("sampleScene is a populated main menu") {
     std::set<NodeId> ids;
     int count = 0;
     collect(s.root(), ids, count);
-    CHECK(count == ids.size());
+    CHECK(static_cast<std::size_t>(count) == ids.size());
     std::set<NodeType> types;
     std::set<Anchor> anchors;
     for (const auto& id : ids) {

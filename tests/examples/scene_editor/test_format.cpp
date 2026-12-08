@@ -110,8 +110,16 @@ TEST_CASE("readScene errors name the line") {
         CHECK(fails("wbscene 1\nPanel \"Screen").line == 2);
     }
     SUBCASE("NUL byte") {
-        const std::string text("wbscene 1\nPanel \"Scr\0een\"\n", 25);
+        std::string text = "wbscene 1\nPanel \"Screen\"\n";
+        text.insert(text.find("Scr") + 3, 1, '\0');
         CHECK(fails(text).line == 2);
+    }
+    SUBCASE("invalid UTF-8") {
+        CHECK(fails("wbscene 1\nPanel \"Screen\"\n  Label \"caf\xC3\"\n").line == 3);      // truncated
+        CHECK(fails("wbscene 1\nPanel \"Screen\"\n  Label \"\xFF\"\n").line == 3);          // bad lead
+        CHECK(fails("wbscene 1\nPanel \"Screen\"\n  Label \"\xC0\x80\"\n").line == 3);     // overlong
+        CHECK(fails("wbscene 1\nPanel \"Screen\"\n  Label \"\xED\xA0\x80\"\n").line == 3);  // surrogate
+        CHECK(readScene("wbscene 1\nPanel \"Screen\"\n  Label \"caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x99\x82\"\n"));
     }
     SUBCASE("bad values") {
         CHECK(fails("wbscene 1\nPanel \"Screen\" anchor=middle\n").line == 2);
@@ -120,7 +128,9 @@ TEST_CASE("readScene errors name the line") {
         CHECK(fails("wbscene 1\nPanel \"Screen\" value=nan\n").line == 2);
         CHECK(fails("wbscene 1\nPanel \"Screen\" tag=\"a\\q\"\n").line == 2);
     }
-    SUBCASE("a root that is not a Panel") { CHECK_FALSE(readScene("wbscene 1\nButton \"b\"\n")); }
+    SUBCASE("a root that is not a Panel") {
+        CHECK(fails("wbscene 1\n\n\nButton \"b\"\n").line == 4);
+    }
 }
 
 TEST_CASE("readNodes reads a fragment of several roots") {
