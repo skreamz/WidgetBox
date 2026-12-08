@@ -180,22 +180,37 @@ Node& add(Scene& scene, Node& parent, NodeType type, std::string name, Anchor an
 Scene sampleScene() {
     Scene s;
     Node& root = s.root();
-    add(s, root, NodeType::Label, "Title", Anchor::Top, {0, 48}, {600, 64}).text = "Starfall";
+    // The title block, centred at the top: a Top-anchored Label centres its text.
+    Node& title = add(s, root, NodeType::Label, "Title", Anchor::Top, {0, 64}, {760, 80});
+    title.text = "STARFALL";
+    title.tag = "title";
     Node& icon = add(s, root, NodeType::Image, "Icon", Anchor::TopLeft, {24, 24}, {64, 64});
     icon.tag = "logo";
-    Node& menu = add(s, root, NodeType::Panel, "Menu", Anchor::Center, {0, 40}, {320, 248});
-    add(s, menu, NodeType::Button, "Play", Anchor::Top, {0, 24}, {240, 48}).text = "Play";
+    // The main menu in the middle of the screen.
+    Node& menu = add(s, root, NodeType::Panel, "Menu", Anchor::Center, {0, 56}, {320, 248});
+    Node& play = add(s, menu, NodeType::Button, "Play", Anchor::Top, {0, 24}, {240, 48});
+    play.text = "Play";
+    play.tag = "primary";
     add(s, menu, NodeType::Button, "Options", Anchor::Top, {0, 92}, {240, 48}).text = "Options";
     Node& quit = add(s, menu, NodeType::Button, "Quit", Anchor::Top, {0, 160}, {240, 48});
     quit.text = "Quit";
-    quit.tag = "quit";
-    Node& name = add(s, root, NodeType::TextField, "PlayerName", Anchor::TopRight, {-24, 24}, {240, 36});
+    quit.tag = "danger";
+    Node& tagline = add(s, root, NodeType::Label, "Tagline", Anchor::Top, {0, 144}, {760, 32});
+    tagline.text = "A journey past the last light";
+    tagline.tag = "subtitle";
+    // The player's name in the top-right corner, under its caption.
+    add(s, root, NodeType::Label, "NameCaption", Anchor::TopRight, {-32, 28}, {240, 24}).text = "Player name";
+    Node& name = add(s, root, NodeType::TextField, "PlayerName", Anchor::TopRight, {-32, 56}, {240, 36});
     name.text = "Player 1";
-    Node& vol = add(s, root, NodeType::Slider, "Volume", Anchor::BottomLeft, {24, -96}, {240, 24});
+    // The quick settings in the bottom-left corner.
+    add(s, root, NodeType::Label, "VolumeCaption", Anchor::BottomLeft, {32, -128}, {240, 24}).text = "Volume";
+    Node& vol = add(s, root, NodeType::Slider, "Volume", Anchor::BottomLeft, {32, -100}, {240, 24});
     vol.value = 0.8f;
-    Node& full = add(s, root, NodeType::Checkbox, "Fullscreen", Anchor::BottomLeft, {24, -56}, {240, 28});
+    Node& full = add(s, root, NodeType::Checkbox, "Fullscreen", Anchor::BottomLeft, {32, -56}, {240, 28});
     full.text = "Fullscreen";
     full.checked = true;
+    // What is loading, centred at the bottom edge.
+    add(s, root, NodeType::Label, "LoadingCaption", Anchor::Bottom, {0, -48}, {400, 24}).text = "Loading the galaxy...";
     Node& load = add(s, root, NodeType::ProgressBar, "Loading", Anchor::Bottom, {0, -24}, {400, 16});
     load.value = 0.35f;
     return s;

@@ -128,25 +128,38 @@ Art tickArt() {
     return a;
 }
 
+// The groove and the fill are drawn on tracks only two texels tall (a slider's 4-unit track at
+// two units per texel), where a one-texel slice leaves nothing but the top and bottom rows: so
+// those rows carry the look. The groove is a dark line over a lit lower edge; the fill is gold
+// from its light top to its darker bottom, bright against both the groove and the wood.
 Art barArt() {
     Art a(8, 4);
-    a.frame(0, 0, 8, 4, kInk, {44, 28, 20, 255});
+    a.rect(0, 0, 8, 4, {28, 18, 12, 255});
+    a.rect(0, 0, 8, 1, {14, 8, 6, 255});
+    a.rect(0, 3, 8, 1, {138, 104, 64, 255});
+    a.rect(0, 0, 1, 4, kInk);
+    a.rect(7, 0, 1, 4, kInk);
     return a;
 }
 
 Art fillArt() {
     Art a(8, 4);
-    a.frame(0, 0, 8, 4, kInk, kGold);
-    a.rect(1, 1, 6, 1, kGoldLight);
+    a.rect(0, 0, 8, 4, kGold);
+    a.rect(0, 0, 8, 1, kGoldLight);
+    a.rect(0, 3, 8, 1, {200, 146, 52, 255});
+    a.rect(0, 0, 1, 4, kGoldDark);
+    a.rect(7, 0, 1, 4, kGoldDark);
     return a;
 }
 
+// A round gold knob with a dark rim and a highlight, lit from the top left.
 Art knobArt() {
     Art a(8, 8);
     a.disc(4, 4, 4, kInk);
-    a.disc(4, 4, 3, kGold);
-    a.disc(4.6f, 4.8f, 2, kGoldDark);
-    a.set(3, 2, kGoldLight);
+    a.disc(4, 4, 3.2f, kGold);
+    a.disc(3.4f, 3.4f, 1.8f, kGoldLight);
+    a.set(5, 6, kGoldDark);
+    a.set(6, 5, kGoldDark);
     return a;
 }
 

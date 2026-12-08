@@ -25,7 +25,8 @@ namespace scene_editor {
 /// The scene's 1280x720 design area is scaled uniformly to fit the view, centred, with the rest
 /// of the view as a letterbox. Each node becomes its widget (a Panel holds a Canvas for its
 /// children), placed by anchors and offsets so that it lands exactly where placeNode puts it, with
-/// the node's text, value, check state, tag, enabled and visible applied. Image nodes show the
+/// the node's text, value, check state, tag, enabled and visible applied. A Label anchored in the
+/// middle column (Top, Center, Bottom) centres its text in its rectangle. Image nodes show the
 /// texture named "icon/star" through the Context's texture resolver, or nothing without one. The
 /// widgets are rebuilt whenever the document changes.
 ///
@@ -35,8 +36,9 @@ namespace scene_editor {
 /// its handles resizes it. A move of several nodes snaps the first and shifts the rest by the
 /// same distance, keeping their spacing. A drag shows live and becomes one undo entry at the release; Escape
 /// during it puts everything back. With the view focused, the arrow keys move the selection by one
-/// unit (with Shift, by the grid), and Delete or Backspace removes it. The view paints the grid,
-/// the selection outline and the handles over the scene in its own (editor) theme.
+/// unit (with Shift, by the grid), and Delete or Backspace removes it. The view paints the grid
+/// (faintly, and not across the controls: every node but Panels and Labels), the selection outline and the handles
+/// over the scene in its own (editor) theme.
 ///
 /// Play mode: the scene widgets take input and focus as they would in a game, and `activity`
 /// reports what the user did to them (a TextField once per commit: Enter, or focus leaving after

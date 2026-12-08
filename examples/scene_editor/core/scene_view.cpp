@@ -10,6 +10,7 @@
 #include <widgetbox/painter.hpp>
 #include <widgetbox/skin.hpp>
 #include <widgetbox/text_field.hpp>
+#include <widgetbox/transform.hpp>
 #include <widgetbox/widgets.hpp>
 
 namespace scene_editor {
@@ -89,6 +90,43 @@ public:
 private:
     bool play_;
 };
+
+/// A Label whose text sits toward its anchor's column: centred for the anchors in the middle
+/// column (Top, Center, Bottom), at the left otherwise. Its rectangle stays the node's.
+class SceneLabel final : public wb::Label {
+public:
+    SceneLabel(std::string text, bool centred) : wb::Label(std::move(text)), centred_(centred) {}
+
+protected:
+    void paintContent(wb::Painter& p) override {
+        const wb::Rect b = bounds();
+        const float shift = centred_ ? std::max(0.f, (b.w - measure({b.w, b.h}).w) / 2) : 0.f;
+        if (shift <= 0) {
+            wb::Label::paintContent(p);
+            return;
+        }
+        p.pushTransform(wb::Affine2::translation({shift, 0}));
+        wb::Label::paintContent(p);
+        p.popTransform();
+    }
+
+private:
+    bool centred_;
+};
+
+/// The part of [from, to) that no interval of `cuts` covers, as segments.
+template <class F>
+void segmentsOutside(float from, float to, std::vector<std::pair<float, float>>& cuts, F&& draw) {
+    std::ranges::sort(cuts);
+    float at = from;
+    for (const auto& [a, b] : cuts) {
+        if (b <= at) continue;
+        if (a >= to) break;
+        if (a > at) draw(at, a);
+        at = std::max(at, b);
+    }
+    if (at < to) draw(at, to);
+}
 
 bool effectivelyVisible(const Node& n) {
     for (const Node* p = &n; p; p = p->parent)
@@ -206,7 +244,11 @@ wb::Widget& SceneView::build(wb::Widget& parent, const Node& node) {
         w = &panel;
         break;
     }
-    case NodeType::Label: w = &parent.add<wb::Label>(node.text); break;
+    case NodeType::Label: {
+        const bool middle = node.anchor == Anchor::Top || node.anchor == Anchor::Center || node.anchor == Anchor::Bottom;
+        w = &parent.add<SceneLabel>(node.text, middle);
+        break;
+    }
     case NodeType::Button: w = &parent.add<SceneWidget<wb::Button>>(play_, node.text); break;
     case NodeType::Checkbox: w = &parent.add<SceneWidget<wb::Checkbox>>(play_, node.text, node.checked); break;
     case NodeType::Slider: w = &parent.add<SceneWidget<wb::Slider>>(play_, 0.f, 1.f, node.value); break;
@@ -520,17 +562,33 @@ void SceneView::paintOverChildren(wb::Painter& p) {
     const wb::Rect area = designToView(designRect);
     if (grid_) {
         // Every grid line while they are at least 4 units apart on screen, else every second,
-        // fourth, ... line.
+        // fourth, ... line. Faint, and never across a control: the lines stop at every visible
+        // node other than a Panel or a Label (whose boxes are mostly empty space), so the
+        // widgets read clearly through the grid.
         float step = kGrid;
         while (step * scale_ < 4) step *= 2;
-        const wb::Color line = withAlpha(palette.text, 22);
+        const wb::Color line = withAlpha(palette.text, 12);
+        std::vector<wb::Rect> controls;
+        const auto collect = [&](const auto& self, const Node& n) -> void {
+            if (!n.visible) return;
+            if (n.parent && n.type != NodeType::Panel && n.type != NodeType::Label) controls.push_back(designToView(nodeRect(n)));
+            for (const auto& c : n.children) self(self, *c);
+        };
+        collect(collect, doc_.scene().root());
+        std::vector<std::pair<float, float>> cuts;
         for (float x = step; x < designRect.w; x += step) {
             const float vx = designToView(wb::Vec2{x, 0}).x;
-            p.fillRect({vx, area.y, 1, area.h}, line);
+            cuts.clear();
+            for (const wb::Rect& r : controls)
+                if (vx >= r.x && vx < r.x + r.w) cuts.emplace_back(r.y, r.y + r.h);
+            segmentsOutside(area.y, area.y + area.h, cuts, [&](float a, float b) { p.fillRect({vx, a, 1, b - a}, line); });
         }
         for (float y = step; y < designRect.h; y += step) {
             const float vy = designToView(wb::Vec2{0, y}).y;
-            p.fillRect({area.x, vy, area.w, 1}, line);
+            cuts.clear();
+            for (const wb::Rect& r : controls)
+                if (vy >= r.y && vy < r.y + r.h) cuts.emplace_back(r.x, r.x + r.w);
+            segmentsOutside(area.x, area.x + area.w, cuts, [&](float a, float b) { p.fillRect({a, vy, b - a, 1}, line); });
         }
     }
     for (NodeId id : doc_.selection()) {

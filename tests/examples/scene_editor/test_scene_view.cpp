@@ -118,10 +118,10 @@ TEST_CASE("SceneView builds a widget for every node where placeNode puts it") {
         checkRect(drawnRect(*w), v.view->designToView(nodeRect(n)));
         ++count;
     });
-    CHECK(count == 11);
+    CHECK(count == 15);
     auto* title = dynamic_cast<wb::Label*>(v.view->widgetFor(v.node("Title").id));
     REQUIRE(title);
-    CHECK(title->text() == "Starfall");
+    CHECK(title->text() == "STARFALL");
     auto* volume = dynamic_cast<wb::Slider*>(v.view->widgetFor(v.node("Volume").id));
     REQUIRE(volume);
     CHECK(volume->value() == doctest::Approx(0.8));
@@ -237,9 +237,9 @@ TEST_CASE("SceneView edit mode: a drag snaps to the grid, and Escape cancels a d
     v.mouse(PointerAction::Down, from);
     v.mouse(PointerAction::Move, from + wb::Vec2{5, 0});  // 6.4 design units: the edge snaps
     // The Play button's left edge is at 520 in design space; +6.4 snaps to 528. The drag was
-    // horizontal, so the top edge (300, off the grid) stays.
+    // horizontal, so the top edge (316, off the grid) stays.
     CHECK(nodeRect(v.node("Play")).x == doctest::Approx(528));
-    CHECK(nodeRect(v.node("Play")).y == doctest::Approx(300));
+    CHECK(nodeRect(v.node("Play")).y == doctest::Approx(316));
     v.key(Key::Escape);
     CHECK(v.node("Play").offset == wb::Vec2{0, 24});
     v.mouse(PointerAction::Move, from + wb::Vec2{60, 0});

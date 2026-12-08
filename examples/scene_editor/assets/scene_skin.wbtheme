@@ -12,6 +12,9 @@ Panel {
     padding: 8;
 }
 Label { color: #F6E3B4 }
+// A screen's title and the line under it (Label.title, Label.subtitle).
+Label.title { font-size: 64; color: #FFD27A }
+Label.subtitle { font-size: 20; color: #D8B878 }
 
 // ---- Buttons: one atlas, three states per row; the rows are the plain, primary and danger looks ----
 Button {
@@ -61,7 +64,7 @@ Checkbox::indicator:hover { skin-tint: #FFF0C0 }
 Slider { color: #E8B848 }
 Slider::track { skin: nine-slice(texture("skin/bar"), 1); image-rendering: pixelated }
 Slider::fill { skin: nine-slice(texture("skin/fill"), 1); skin-fit: reveal; image-rendering: pixelated }
-Slider::thumb { skin: texture("skin/knob"); image-rendering: pixelated }
+Slider::thumb { skin: texture("skin/knob"); image-rendering: pixelated; glow: #FFD27A60 3 }
 Slider::thumb:hover { glow: #FFD27A 5 }
 ProgressBar { skin: nine-slice(texture("skin/bar"), 1); image-rendering: pixelated }
 ProgressBar::fill { skin: nine-slice(texture("skin/fill"), 1); skin-fit: reveal; image-rendering: pixelated }

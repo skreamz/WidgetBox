@@ -174,6 +174,14 @@ void Inspector::rebind() {
         grid_->refresh();
         return;
     }
+    // With nothing selected only the hint shows: no rows of empty values.
+    grid_->setVisible(!nodes.empty(), wb::Transition::Immediate);
+    if (nodes.empty()) {
+        bound_.clear();
+        boundTypes_.clear();
+        grid_->setProperties({});
+        return;
+    }
     const wb::PropertyClass<Node>& cls = types.size() == 1 ? classes_->byType.at(types.front()) : classes_->common;
     bound_ = nodes;
     boundTypes_ = types;
@@ -186,6 +194,7 @@ void Inspector::release() {
     bound_.clear();
     boundTypes_.clear();
     grid_->setProperties({});
+    grid_->setVisible(false, wb::Transition::Immediate);
     releasing_ = false;
 }
 

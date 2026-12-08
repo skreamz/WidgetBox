@@ -139,6 +139,21 @@ struct Fixture {
         REQUIRE(item);
         return centreOf(item->bounds());
     }
+    // A point of an item view's row at `fraction` of its height (0.15: the top quarter, a drop
+    // before the row; 0.85: the bottom quarter, a drop after it).
+    wb::Vec2 rowAt(wb::ItemView& view, std::size_t index, float fraction) {
+        view.scrollToIndex(index);
+        step();
+        wb::ViewItem* item = view.itemAt(index);
+        REQUIRE(item);
+        const wb::Rect b = item->bounds();
+        return {b.x + b.w / 2, b.y + b.h * fraction};
+    }
+    std::vector<std::string> childNames(std::string_view parent) {
+        std::vector<std::string> out;
+        for (const auto& c : node(parent).children) out.push_back(c->name);
+        return out;
+    }
     std::size_t paletteIndex(std::string_view type) {
         auto* model = dynamic_cast<wb::ListModel*>(editor->palette().model());
         REQUIRE(model);
@@ -208,7 +223,7 @@ TEST_CASE("the editor builds its menus, toolbar and every panel") {
     CHECK(f.editor->skinnedView().visibleBounds().empty());
     CHECK(f.editor->command("look.plain").checked());
     // The sample scene is in the hierarchy, expanded.
-    CHECK(f.editor->hierarchy().count() == 1 + 10);
+    CHECK(f.editor->hierarchy().count() == 1 + 14);
     // The skin parsed: the skinned canvas has its theme.
     CHECK(f.editor->skinTheme());
 }
@@ -326,7 +341,7 @@ TEST_CASE("undo that removes the selected node clears the inspector and the hier
     for (std::size_t i = 0; i < f.editor->hierarchy().count(); ++i) CHECK(f.editor->hierarchy().keyOfIndex(i) != id);
     f.editor->command("edit.redo").trigger();
     f.step();
-    CHECK(f.editor->hierarchy().count() == 1 + 11);
+    CHECK(f.editor->hierarchy().count() == 1 + 15);
 }
 
 TEST_CASE("a deleted node restored by undo can be edited in the inspector and undone") {
@@ -360,6 +375,23 @@ TEST_CASE("a deleted node restored by undo can be edited in the inspector and un
     CHECK(f.node("Play").text == "Go");
     CHECK(f.node("Play").offset == wb::Vec2{0, 32});
     f.step();
+}
+
+TEST_CASE("with nothing selected the inspector shows only its hint") {
+    Fixture f("inspector-empty");
+    f.doc().select({});
+    f.step();
+    CHECK_FALSE(f.editor->inspector().visible());
+    CHECK(f.editor->inspector().rowFor({"name"}) == nullptr);
+    CHECK(widgetsIn<wb::PropertyRow>(f.editor->inspector()).empty());
+    f.doc().select({f.node("Play").id});
+    f.step();
+    CHECK(f.editor->inspector().visible());
+    REQUIRE(f.editor->inspector().rowFor({"offset"}));
+    f.doc().select({});
+    f.step();
+    CHECK_FALSE(f.editor->inspector().visible());
+    CHECK(widgetsIn<wb::PropertyRow>(f.editor->inspector()).empty());
 }
 
 TEST_CASE("the inspector edits every selected node and moves an anchored node nowhere") {
@@ -461,6 +493,68 @@ TEST_CASE("a hierarchy drag moves a node into a panel and reorders siblings") {
     CHECK(f.editor->hierarchy().parentOf(title) == f.doc().scene().root().id);
 }
 
+TEST_CASE("a hierarchy drag between rows reorders siblings downward and upward") {
+    Fixture f("hierarchy-reorder");
+    using Names = std::vector<std::string>;
+    REQUIRE(f.childNames("Menu") == Names{"Play", "Options", "Quit"});
+    const std::size_t entries = f.doc().undo().count();
+    // Play dropped after Options (the bottom quarter of its row): downward, past one sibling.
+    const NodeId play = f.node("Play").id;
+    f.click(f.row(f.editor->hierarchy(), f.treeIndex(play)));
+    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(play)),
+           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Options").id), 0.85f));
+    CHECK(f.childNames("Menu") == Names{"Options", "Play", "Quit"});
+    CHECK(f.doc().undo().count() == entries + 1);
+    CHECK(f.doc().undo().undoLabel() == "Move in Hierarchy");
+    // Quit dropped before Options (the top quarter of its row): upward, to the first place.
+    const NodeId quit = f.node("Quit").id;
+    f.click(f.row(f.editor->hierarchy(), f.treeIndex(quit)));
+    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(quit)),
+           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Options").id), 0.15f));
+    CHECK(f.childNames("Menu") == Names{"Quit", "Options", "Play"});
+    CHECK(f.doc().undo().count() == entries + 2);
+    // The rows follow the document.
+    const std::size_t menuRow = f.treeIndex(f.node("Menu").id);
+    CHECK(f.editor->hierarchy().keyOfIndex(menuRow + 1) == quit);
+    CHECK(f.editor->hierarchy().keyOfIndex(menuRow + 3) == play);
+    f.editor->command("edit.undo").trigger();
+    CHECK(f.childNames("Menu") == Names{"Options", "Play", "Quit"});
+    f.editor->command("edit.undo").trigger();
+    CHECK(f.childNames("Menu") == Names{"Play", "Options", "Quit"});
+}
+
+TEST_CASE("a hierarchy drag of several rows moves them together as one undo entry") {
+    Fixture f("hierarchy-multi");
+    using Names = std::vector<std::string>;
+    const NodeId play = f.node("Play").id, options = f.node("Options").id;
+    const std::size_t entries = f.doc().undo().count();
+    // Play and Options selected (Primary+click adds), dropped after Quit.
+    f.click(f.row(f.editor->hierarchy(), f.treeIndex(play)));
+    const wb::Vec2 o = f.row(f.editor->hierarchy(), f.treeIndex(options));
+    f.mouse(PointerAction::Down, o, 0, {.ctrl = true});
+    f.mouse(PointerAction::Up, o, 0, {.ctrl = true});
+    REQUIRE(f.doc().selection().size() == 2);
+    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(play)),
+           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Quit").id), 0.85f));
+    CHECK(f.childNames("Menu") == Names{"Quit", "Play", "Options"});
+    CHECK(f.doc().undo().count() == entries + 1);
+    CHECK(f.doc().undo().undoLabel() == "Move in Hierarchy");
+    // Both dropped before Play's old first place in the root: out of the panel, in order.
+    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(play)),
+           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Menu").id), 0.15f));
+    const auto& top = f.doc().scene().root().children;
+    REQUIRE(top.size() == 13);
+    CHECK(top[2]->name == "Play");
+    CHECK(top[3]->name == "Options");
+    CHECK(top[4]->name == "Menu");
+    CHECK(f.childNames("Menu") == Names{"Quit"});
+    CHECK(f.doc().undo().count() == entries + 2);
+    f.editor->command("edit.undo").trigger();
+    CHECK(f.childNames("Menu") == Names{"Quit", "Play", "Options"});
+    f.editor->command("edit.undo").trigger();
+    CHECK(f.childNames("Menu") == Names{"Play", "Options", "Quit"});
+}
+
 TEST_CASE("F2 renames the selected node through the inspector") {
     Fixture f("rename");
     const NodeId play = f.node("Play").id;
@@ -536,7 +630,7 @@ TEST_CASE("new asks before discarding unsaved changes") {
     f.editor->command("file.new").trigger();
     f.step();
     // The question is open and the scene is still there.
-    CHECK(f.doc().scene().root().children.size() == 8);
+    CHECK(f.doc().scene().root().children.size() == 12);
     auto dialogs = widgetsIn<wb::Dialog>(f.win.overlay());
     REQUIRE(dialogs.size() == 1);
     wb::Button* discard = nullptr;
