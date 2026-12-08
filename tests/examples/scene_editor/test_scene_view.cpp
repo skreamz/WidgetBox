@@ -311,3 +311,96 @@ TEST_CASE("SceneView applies the scene theme to the scene widgets only") {
     CHECK(&v.view->widgetFor(v.node("Play").id)->theme() == theme.get());
     CHECK(&v.view->theme() != theme.get());
 }
+
+TEST_CASE("SceneView edit mode: a grid-snapped drag of several nodes keeps their spacing") {
+    View v;
+    const NodeId icon = v.node("Icon").id;
+    v.doc.setGeometry(icon, {3, 100}, {64, 64});
+    auto box = std::make_unique<Node>();
+    box->type = NodeType::Label;
+    box->name = "Box";
+    box->offset = {10, 200};
+    box->size = {40, 40};
+    const NodeId boxId = v.doc.add(v.doc.scene().root().id, 99, std::move(box));
+    v.doc.select({icon, boxId});
+    v.step();
+    const wb::Vec2 from = v.centre("Icon");
+    const wb::Vec2 to = from + wb::Vec2{5 * 0.78125f, 0};  // 5 design units
+    v.mouse(PointerAction::Move, from);
+    v.mouse(PointerAction::Down, from);
+    v.mouse(PointerAction::Move, to);
+    v.mouse(PointerAction::Up, to);
+    // The icon's left edge snaps from 3 + 5 to 8; the box moves by the same 5 units.
+    CHECK(v.node("Icon").offset.x == doctest::Approx(8));
+    CHECK(v.node("Box").offset.x == doctest::Approx(15));
+    CHECK(v.node("Icon").offset.y == doctest::Approx(100));
+    CHECK(v.node("Box").offset.y == doctest::Approx(200));
+    CHECK(v.doc.undo().count() == 3);
+}
+
+namespace {
+
+// Whether `w` is one of the scene's widgets.
+bool isSceneWidget(View& v, const wb::Widget* w) {
+    bool found = false;
+    visit(v.doc.scene().root(), [&](Node& n) { found = found || (w && v.view->widgetFor(n.id) == w); });
+    return found;
+}
+
+}  // namespace
+
+TEST_CASE("SceneView edit mode: keyboard focus never enters the scene widgets") {
+    View v;
+    v.click({500, 590});  // empty space: focuses the view
+    CHECK(v.win.focusedWidget() == v.view);
+    for (int i = 0; i < 12; ++i) {
+        v.key(Key::Tab);
+        CHECK_FALSE(isSceneWidget(v, v.win.focusedWidget()));
+        v.key(Key::Down);
+        CHECK_FALSE(isSceneWidget(v, v.win.focusedWidget()));
+    }
+
+    // In play mode Tab reaches them.
+    v.view->setPlay(true);
+    v.step();
+    bool reached = false;
+    for (int i = 0; i < 12 && !reached; ++i) {
+        v.key(Key::Tab);
+        reached = isSceneWidget(v, v.win.focusedWidget());
+    }
+    CHECK(reached);
+
+    // Back in edit mode, focus moves from the scene widget to the view.
+    REQUIRE(isSceneWidget(v, v.win.focusedWidget()));
+    v.view->setPlay(false);
+    v.step();
+    CHECK(v.win.focusedWidget() == v.view);
+}
+
+TEST_CASE("SceneView play mode: a TextField reports its text once, on Enter or focus loss") {
+    View v;
+    v.view->setPlay(true);
+    v.step();
+    auto* field = dynamic_cast<wb::TextField*>(v.view->widgetFor(v.node("PlayerName").id));
+    REQUIRE(field);
+    v.click(v.centre("PlayerName"));
+    REQUIRE(v.win.focusedWidget() == field);
+    v.send(wb::TextInputEvent{"X"});
+    v.send(wb::TextInputEvent{"Y"});
+    CHECK(v.activity.empty());
+    v.key(Key::Enter);
+    REQUIRE(v.activity.size() == 1);
+    CHECK(v.activity[0] == "TextField 'PlayerName' " + field->text());
+    CHECK(field->text().find("XY") != std::string::npos);
+
+    v.send(wb::TextInputEvent{"Z"});
+    CHECK(v.activity.size() == 1);
+    v.click(v.centre("Play"));  // focus leaves the field
+    REQUIRE(v.activity.size() == 3);
+    CHECK(v.activity[1] == "TextField 'PlayerName' " + field->text());
+    CHECK(v.activity[2] == "Button 'Play' clicked");
+    // Focus coming back and leaving without an edit reports nothing.
+    v.click(v.centre("PlayerName"));
+    v.click(v.centre("Play"));
+    CHECK(v.activity.size() == 4);
+}

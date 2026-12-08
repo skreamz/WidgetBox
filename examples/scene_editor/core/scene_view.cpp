@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <format>
+#include <memory>
 #include <tuple>
 #include <utility>
 
@@ -65,6 +66,29 @@ void applyPlacement(wb::Widget& w, const Node& n) {
     lp.offsets = {left, top, left + n.size.x, top + n.size.y};
     lp.preferred = wb::Size{n.size.x, n.size.y};
 }
+
+// The rectangle of `n` inside `parent` with geometry `g` instead of its own.
+wb::Rect placedWith(const Node& n, wb::Rect parent, Geometry g) {
+    Node t;
+    t.anchor = n.anchor;
+    t.offset = g.offset;
+    t.size = g.size;
+    return placeNode(t, parent);
+}
+
+/// A scene widget that takes keyboard focus only in play mode: in edit mode Tab and spatial
+/// navigation pass over it, without changing how it looks. The view rebuilds its widgets when
+/// the mode changes, so the flag is fixed for the widget's life.
+template <class W>
+class SceneWidget final : public W {
+public:
+    template <class... A>
+    explicit SceneWidget(bool play, A&&... args) : W(std::forward<A>(args)...), play_(play) {}
+    bool focusable() const override { return play_ && W::focusable(); }
+
+private:
+    bool play_;
+};
 
 bool effectivelyVisible(const Node& n) {
     for (const Node* p = &n; p; p = p->parent)
@@ -130,9 +154,18 @@ void SceneView::setPlay(bool play) {
     if (dragging_) cancelDrag();
     play_ = play;
     hoverHandle_ = Handle::None;
-    // Play mode may have changed the widgets (a slider dragged, a box ticked): back in edit mode
-    // they show the document again.
-    if (!play_) rebuild();
+    // Focus inside the scene moves to the view, which edit mode keys go to.
+    if (!play_ && window()) {
+        for (const wb::Widget* f = window()->focusedWidget(); f; f = f->parent()) {
+            if (f == stage_) {
+                focus();
+                break;
+            }
+        }
+    }
+    // The widgets are built for the mode (which of them take focus). Leaving play mode also puts
+    // back what play changed (a slider dragged, a box ticked): they show the document again.
+    rebuild();
     invalidatePaint();
 }
 
@@ -166,11 +199,11 @@ wb::Widget& SceneView::build(wb::Widget& parent, const Node& node) {
         break;
     }
     case NodeType::Label: w = &parent.add<wb::Label>(node.text); break;
-    case NodeType::Button: w = &parent.add<wb::Button>(node.text); break;
-    case NodeType::Checkbox: w = &parent.add<wb::Checkbox>(node.text, node.checked); break;
-    case NodeType::Slider: w = &parent.add<wb::Slider>(0.f, 1.f, node.value); break;
+    case NodeType::Button: w = &parent.add<SceneWidget<wb::Button>>(play_, node.text); break;
+    case NodeType::Checkbox: w = &parent.add<SceneWidget<wb::Checkbox>>(play_, node.text, node.checked); break;
+    case NodeType::Slider: w = &parent.add<SceneWidget<wb::Slider>>(play_, 0.f, 1.f, node.value); break;
     case NodeType::ProgressBar: w = &parent.add<wb::ProgressBar>().setValue(node.value); break;
-    case NodeType::TextField: w = &parent.add<wb::TextField>(node.text); break;
+    case NodeType::TextField: w = &parent.add<SceneWidget<wb::TextField>>(play_, node.text); break;
     case NodeType::Image: {
         // Shows nothing until the texture resolves (afterLayout); its size is the node's.
         auto& image = parent.add<wb::Image>(wb::TextureId::Invalid, wb::Size{node.size.x, node.size.y});
@@ -206,10 +239,22 @@ void SceneView::connectActivity(wb::Widget& w, const Node& node) {
         static_cast<wb::Slider&>(w).changed.connect(
             [report, name](float v) { report(std::format("Slider '{}' {:.2f}", name, v)); });
         break;
-    case NodeType::TextField:
-        static_cast<wb::TextField&>(w).changed.connect(
-            [report, name](const std::string& t) { report(std::format("TextField '{}' {}", name, t)); });
+    case NodeType::TextField: {
+        // Reported once per commit: Enter, or focus leaving after an edit.
+        auto& field = static_cast<wb::TextField&>(w);
+        auto edited = std::make_shared<bool>(false);
+        field.changed.connect([edited](const std::string&) { *edited = true; });
+        field.submitted.connect([report, name, edited](const std::string& t) {
+            *edited = false;
+            report(std::format("TextField '{}' {}", name, t));
+        });
+        field.blurred.connect([report, name, edited, &field] {
+            if (!*edited) return;
+            *edited = false;
+            report(std::format("TextField '{}' {}", name, field.text()));
+        });
         break;
+    }
     case NodeType::Panel:
     case NodeType::Label:
     case NodeType::ProgressBar:
@@ -386,11 +431,27 @@ void SceneView::dragTo(wb::Vec2 viewPoint) {
     const wb::Vec2 delta = (viewPoint - dragStart_) * (1 / scale_);
     if (!dragMoved_ && delta == wb::Vec2{}) return;
     dragMoved_ = true;
+    // A move snaps one node (the first that can move) and shifts every node by the distance that
+    // node went, so the selection keeps its spacing. A resize has one node.
+    wb::Vec2 shift = delta;
+    float grid = snap();
+    if (dragHandle_ == Handle::Move && grid > 0) {
+        for (const DragItem& item : dragItems_) {
+            const Node* n = doc_.scene().find(item.id);
+            if (!n || !n->parent || n->anchor == Anchor::Stretch) continue;
+            const wb::Rect parent = nodeRect(*n->parent);
+            const Geometry g = dragGeometry(*n, parent, item.start, Handle::Move, delta, grid);
+            const wb::Rect from = placedWith(*n, parent, item.start), to = placedWith(*n, parent, g);
+            shift = {to.x - from.x, to.y - from.y};
+            break;
+        }
+        grid = 0;
+    }
     // Applied to the nodes directly, without an undo entry: the release records the whole drag.
     for (const DragItem& item : dragItems_) {
         Node* n = doc_.scene().find(item.id);
         if (!n || !n->parent) continue;
-        const Geometry g = dragGeometry(*n, nodeRect(*n->parent), item.start, dragHandle_, delta, snap());
+        const Geometry g = dragGeometry(*n, nodeRect(*n->parent), item.start, dragHandle_, shift, grid);
         n->offset = g.offset;
         n->size = g.size;
         place(item.id);
