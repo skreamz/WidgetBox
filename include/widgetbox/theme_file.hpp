@@ -240,9 +240,9 @@ struct ThemeFileOptions {
 /// draws a destroyed texture. The destructor destroys every texture it owns.
 ///
 /// Trust: a theme file can read any file the process can. Its `@import`, image() and `@font` paths
-/// may be absolute or climb with "..", and its diagnostics quote up to 64 bytes of what they
-/// parsed. Load theme files you trust, or set options.root to confine them. Only regular files
-/// are read (never a FIFO or a device), each up to options.maxFileBytes.
+/// may be absolute or climb with "..", and its diagnostics quote up to 64 bytes of each name they
+/// parsed (file paths in full). Load theme files you trust, or set options.root to confine them.
+/// Only regular files are read (never a FIFO or a device), each up to options.maxFileBytes.
 ///
 /// Fonts are registered once per (family, path). A changed font file gives the Warning "font files
 /// are not reloaded; restart to apply", because a FontProvider only appends faces.
