@@ -365,7 +365,8 @@ TEST_CASE("Primary+S in the Skin panel saves the skin file, not the scene") {
     REQUIRE(f.editor->setSkinSource("@base dark;\nLabel { color: #00FF00 }\n"));
     f.editor->skinEditor().focus();
     f.key(Key::S, {.ctrl = true});
-    CHECK(readFile(f.skinPath) == "@base dark;\nLabel { color: #00FF00 }\n");
+    // Saved with the file's own line endings: CRLF in a Windows checkout.
+    CHECK(withoutCr(readFile(f.skinPath)) == "@base dark;\nLabel { color: #00FF00 }\n");
     CHECK(f.editor->path().empty());
     CHECK(f.consoleHas("Saved the skin"));
     // No file dialog opened for the scene.
