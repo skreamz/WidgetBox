@@ -24,7 +24,21 @@ TEST_CASE("a sample scene round-trips to identical text") {
     auto read = readScene(text);
     REQUIRE(read);
     CHECK(writeScene(*read) == text);
-    CHECK(text.starts_with("wbscene 1\nPanel \"Screen\" anchor=stretch\n  "));
+    // The root always fills the design area: its line has no geometry.
+    CHECK(text.starts_with("wbscene 1\nPanel \"Screen\"\n  "));
+}
+
+TEST_CASE("a loaded root fills the design area whatever geometry the file gives it") {
+    for (const char* text : {"wbscene 1\nPanel \"Screen\"\n  Button \"b\"\n",
+                             "wbscene 1\nPanel \"Screen\" anchor=center offset=5,6 size=10,20\n  Button \"b\"\n"}) {
+        CAPTURE(text);
+        auto r = readScene(text);
+        REQUIRE(r);
+        CHECK(r->root().anchor == Anchor::Stretch);
+        CHECK(r->root().offset == wb::Vec2{});
+        CHECK(nodeRect(r->root()) == designRect);
+        CHECK(writeScene(*r).starts_with("wbscene 1\nPanel \"Screen\"\n  Button"));
+    }
 }
 
 TEST_CASE("defaults are omitted") {
@@ -128,13 +142,20 @@ TEST_CASE("readScene errors name the line") {
         CHECK(fails("wbscene 1\nPanel \"Screen\" value=nan\n").line == 2);
         CHECK(fails("wbscene 1\nPanel \"Screen\" tag=\"a\\q\"\n").line == 2);
     }
+    SUBCASE("children of a node that is not a Panel") {
+        auto e = fails("wbscene 1\nPanel \"Screen\"\n  Button \"b\"\n    Label \"l\"\n");
+        CHECK(e.line == 4);
+        CHECK(e.message == "only a Panel has children");
+        CHECK_FALSE(readNodes("wbscene 1\nLabel \"l\"\n  Button \"b\"\n"));
+        CHECK(readScene("wbscene 1\nPanel \"Screen\"\n  Panel \"p\"\n    Label \"l\"\n"));
+    }
     SUBCASE("a root that is not a Panel") {
         CHECK(fails("wbscene 1\n\n\nButton \"b\"\n").line == 4);
     }
 }
 
 TEST_CASE("readNodes reads a fragment of several roots") {
-    auto r = readNodes("wbscene 1\nButton \"a\"\n  Label \"inner\"\nLabel \"b\" text=\"x\"\n");
+    auto r = readNodes("wbscene 1\nPanel \"a\"\n  Label \"inner\"\nLabel \"b\" text=\"x\"\n");
     REQUIRE(r);
     REQUIRE(r->size() == 2);
     CHECK((*r)[0]->name == "a");

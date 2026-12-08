@@ -537,7 +537,7 @@ void Editor::copySelection() {
 
 void Editor::paste() {
     if (play_) return;
-    // Next to the first selected node (in its parent), else into the root.
+    // Into the parent of the first selected node, else into the root, after its other children.
     NodeId parent = doc_.scene().root().id;
     if (!doc_.selection().empty())
         if (const Node* n = doc_.scene().find(doc_.selection().front()); n && n->parent) parent = n->parent->id;

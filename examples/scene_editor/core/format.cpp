@@ -42,20 +42,21 @@ void appendString(std::string& out, std::string_view s) {
     out += '"';
 }
 
-void writeNode(std::string& out, const Node& n, int depth) {
+// `root`: the scene's root, which always fills the design area, so its geometry is not written.
+void writeNode(std::string& out, const Node& n, int depth, bool root = false) {
     out.append(static_cast<std::size_t>(depth) * 2, ' ');
     out += typeName(n.type);
     out += ' ';
     appendString(out, n.name);
-    if (n.anchor != kDefaults.anchor) {
+    if (n.anchor != kDefaults.anchor && !root) {
         out += " anchor=";
         out += anchorName(n.anchor);
     }
-    if (n.offset != kDefaults.offset) {
+    if (n.offset != kDefaults.offset && !root) {
         out += " offset=";
         appendVec(out, n.offset);
     }
-    if (n.size != kDefaults.size) {
+    if (n.size != kDefaults.size && !root) {
         out += " size=";
         appendVec(out, n.size);
     }
@@ -301,6 +302,7 @@ std::expected<Roots, FormatError> parse(std::string_view text, bool singleRoot, 
             if (roots.empty() && rootLine) *rootLine = line;
             roots.push_back(std::move(*node));
         } else {
+            if (path.back()->type != NodeType::Panel) return std::unexpected(FormatError{line, "only a Panel has children"});
             raw->parent = path.back();
             path.back()->children.push_back(std::move(*node));
         }
@@ -315,7 +317,7 @@ std::expected<Roots, FormatError> parse(std::string_view text, bool singleRoot, 
 std::string writeScene(const Scene& scene) {
     std::string out(kHeader);
     out += '\n';
-    writeNode(out, scene.root(), 0);
+    writeNode(out, scene.root(), 0, true);
     return out;
 }
 
@@ -335,10 +337,9 @@ std::expected<Scene, FormatError> readScene(std::string_view text) {
     if (file.type != NodeType::Panel) return std::unexpected(FormatError{rootLine, "the root must be a Panel"});
     Scene scene;
     Node& root = scene.root();
+    // The root keeps the new scene's geometry (Stretch, no insets): it always fills the design
+    // area, whatever the file says.
     root.name = std::move(file.name);
-    root.anchor = file.anchor;
-    root.offset = file.offset;
-    root.size = file.size;
     root.text = std::move(file.text);
     root.value = file.value;
     root.checked = file.checked;

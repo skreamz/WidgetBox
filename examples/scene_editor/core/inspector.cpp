@@ -27,12 +27,6 @@ std::vector<wb::EnumItem> anchorItems() {
     return items;
 }
 
-// The anchor's point as fractions of the parent, as placeNode uses it.
-wb::Vec2 fractions(Anchor a) {
-    const auto i = static_cast<int>(a);
-    return {static_cast<float>(i % 3) * 0.5f, static_cast<float>(i / 3) * 0.5f};
-}
-
 /// Sets the node's anchor and moves its offset so that it stays where it is in its parent. A
 /// Stretch node (or a node becoming one) keeps its offset: its insets have no fixed rectangle.
 void setAnchor(Node& n, Anchor anchor) {
@@ -42,7 +36,7 @@ void setAnchor(Node& n, Anchor anchor) {
         return;
     }
     const wb::Rect r = nodeRect(n), parent = nodeRect(*n.parent);
-    const wb::Vec2 f = fractions(anchor);
+    const wb::Vec2 f = anchorFractions(anchor);
     n.anchor = anchor;
     n.offset = {r.x - parent.x - f.x * (parent.w - r.w), r.y - parent.y - f.y * (parent.h - r.h)};
 }

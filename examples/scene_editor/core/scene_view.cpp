@@ -32,23 +32,6 @@ public:
     }
 };
 
-// The anchor point as fractions of the parent (as placeNode uses them).
-wb::Vec2 fractions(Anchor a) {
-    switch (a) {
-    case Anchor::TopLeft: return {0, 0};
-    case Anchor::Top: return {0.5f, 0};
-    case Anchor::TopRight: return {1, 0};
-    case Anchor::Left: return {0, 0.5f};
-    case Anchor::Center: return {0.5f, 0.5f};
-    case Anchor::Right: return {1, 0.5f};
-    case Anchor::BottomLeft: return {0, 1};
-    case Anchor::Bottom: return {0.5f, 1};
-    case Anchor::BottomRight: return {1, 1};
-    case Anchor::Stretch: break;
-    }
-    return {0, 0};
-}
-
 // Canvas layout params that put a widget where placeNode puts the node. A Canvas places a child
 // from anchors (fractions of its rect) plus offsets for each edge.
 void applyPlacement(wb::Widget& w, const Node& n) {
@@ -61,7 +44,7 @@ void applyPlacement(wb::Widget& w, const Node& n) {
         lp.preferred = wb::Size{0, 0};
         return;
     }
-    const wb::Vec2 f = fractions(n.anchor);
+    const wb::Vec2 f = anchorFractions(n.anchor);
     const float left = n.offset.x - f.x * n.size.x, top = n.offset.y - f.y * n.size.y;
     lp.anchors = {f.x, f.y, f.x, f.y};
     lp.offsets = {left, top, left + n.size.x, top + n.size.y};

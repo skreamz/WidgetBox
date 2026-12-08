@@ -29,23 +29,6 @@ Edges edgesOf(Handle h) {
 
 float snapTo(float v, float grid) { return grid > 0 ? std::round(v / grid) * grid : v; }
 
-// The anchor point as fractions of the parent (as placeNode uses them).
-wb::Vec2 fractions(Anchor a) {
-    switch (a) {
-    case Anchor::TopLeft: return {0, 0};
-    case Anchor::Top: return {0.5f, 0};
-    case Anchor::TopRight: return {1, 0};
-    case Anchor::Left: return {0, 0.5f};
-    case Anchor::Center: return {0.5f, 0.5f};
-    case Anchor::Right: return {1, 0.5f};
-    case Anchor::BottomLeft: return {0, 1};
-    case Anchor::Bottom: return {0.5f, 1};
-    case Anchor::BottomRight: return {1, 1};
-    case Anchor::Stretch: break;
-    }
-    return {0, 0};
-}
-
 // The rectangle of a node with this anchor and geometry inside `parent`.
 wb::Rect placed(Anchor anchor, wb::Rect parent, Geometry g) {
     Node n;
@@ -119,7 +102,7 @@ Geometry dragGeometry(const Node& node, wb::Rect parent, Geometry start, Handle 
     // Back into the anchor: placeNode puts the left edge at
     // parent.x + f.x * parent.w - f.x * w + offset.x.
     const wb::Vec2 size{x1 - x0, y1 - y0};
-    const wb::Vec2 f = fractions(node.anchor);
+    const wb::Vec2 f = anchorFractions(node.anchor);
     return {{x0 - (parent.x + f.x * parent.w - f.x * size.x), y0 - (parent.y + f.y * parent.h - f.y * size.y)},
             size};
 }

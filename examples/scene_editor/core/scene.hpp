@@ -24,6 +24,9 @@ std::optional<NodeType> parseType(std::string_view name);
 /// fraction of itself to that fraction of the parent; Stretch fills the parent.
 enum class Anchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight, Stretch };
 
+/// A preset anchor's point as fractions of a rectangle's width and height: {0, 0} top-left,
+/// {0.5, 1} bottom middle. Stretch has no point: {0, 0}.
+wb::Vec2 anchorFractions(Anchor anchor);
 /// The file-format name of an anchor, such as "top-left".
 std::string_view anchorName(Anchor anchor);
 /// The anchor with that file-format name, or nothing.

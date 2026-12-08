@@ -32,23 +32,6 @@ constexpr std::array<std::pair<Anchor, std::string_view>, 10> kAnchors{{
     {Anchor::Stretch, "stretch"},
 }};
 
-// The anchor point as fractions of the parent, for the preset anchors.
-wb::Vec2 fractions(Anchor a) {
-    switch (a) {
-    case Anchor::TopLeft: return {0, 0};
-    case Anchor::Top: return {0.5f, 0};
-    case Anchor::TopRight: return {1, 0};
-    case Anchor::Left: return {0, 0.5f};
-    case Anchor::Center: return {0.5f, 0.5f};
-    case Anchor::Right: return {1, 0.5f};
-    case Anchor::BottomLeft: return {0, 1};
-    case Anchor::Bottom: return {0.5f, 1};
-    case Anchor::BottomRight: return {1, 1};
-    case Anchor::Stretch: break;
-    }
-    return {0, 0};
-}
-
 }  // namespace
 
 std::string_view typeName(NodeType type) {
@@ -150,10 +133,26 @@ std::unique_ptr<Node> Scene::clone(const Node& node) {
     return copy;
 }
 
+wb::Vec2 anchorFractions(Anchor anchor) {
+    switch (anchor) {
+    case Anchor::TopLeft: return {0, 0};
+    case Anchor::Top: return {0.5f, 0};
+    case Anchor::TopRight: return {1, 0};
+    case Anchor::Left: return {0, 0.5f};
+    case Anchor::Center: return {0.5f, 0.5f};
+    case Anchor::Right: return {1, 0.5f};
+    case Anchor::BottomLeft: return {0, 1};
+    case Anchor::Bottom: return {0.5f, 1};
+    case Anchor::BottomRight: return {1, 1};
+    case Anchor::Stretch: break;
+    }
+    return {0, 0};
+}
+
 wb::Rect placeNode(const Node& node, wb::Rect parent) {
     if (node.anchor == Anchor::Stretch)
         return parent.inset({node.offset.x, node.offset.y, node.offset.x, node.offset.y});
-    const wb::Vec2 f = fractions(node.anchor);
+    const wb::Vec2 f = anchorFractions(node.anchor);
     return {parent.x + f.x * parent.w - f.x * node.size.x + node.offset.x,
             parent.y + f.y * parent.h - f.y * node.size.y + node.offset.y, node.size.x, node.size.y};
 }

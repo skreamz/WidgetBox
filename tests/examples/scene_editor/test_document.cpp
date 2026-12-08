@@ -253,6 +253,35 @@ TEST_CASE("duplicate puts offset copies next to the originals and selects them")
     CHECK(d.doc.selection().empty());
 }
 
+TEST_CASE("a duplicated Stretch node keeps its insets") {
+    Doc d;
+    Node& root = d.doc.scene().root();
+    Node* a = root.children[0].get();
+    a->anchor = Anchor::Stretch;
+    a->offset = {10, 20};
+    const auto copies = d.doc.duplicate({a->id});
+    REQUIRE(copies.size() == 1);
+    const Node* copy = d.doc.scene().find(copies[0]);
+    REQUIRE(copy);
+    CHECK(copy->offset == wb::Vec2{10, 20});
+    CHECK(nodeRect(*copy) == nodeRect(*a));
+}
+
+TEST_CASE("pasted nodes land 16 units down and right of the copied ones, Stretch nodes where they were") {
+    Doc d;
+    Node& root = d.doc.scene().root();
+    Node* a = root.children[0].get();
+    Node* b = root.children[1].get();
+    b->anchor = Anchor::Stretch;
+    b->offset = {4, 4};
+    const std::string fragment = d.doc.copy({a->id, b->id});
+    auto pasted = d.doc.paste(fragment, root.id);
+    REQUIRE(pasted.has_value());
+    REQUIRE(pasted->size() == 2);
+    CHECK(d.doc.scene().find((*pasted)[0])->offset == a->offset + wb::Vec2{16, 16});
+    CHECK(d.doc.scene().find((*pasted)[1])->offset == wb::Vec2{4, 4});
+}
+
 TEST_CASE("copy writes a fragment that paste reads back under a parent") {
     Doc d;
     Node& root = d.doc.scene().root();

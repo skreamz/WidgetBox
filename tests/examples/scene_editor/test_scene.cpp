@@ -101,6 +101,15 @@ TEST_CASE("insert gives ids only to nodes without one") {
     CHECK(in.id == 4242);
 }
 
+TEST_CASE("anchorFractions gives each preset anchor's point") {
+    CHECK(anchorFractions(Anchor::TopLeft) == wb::Vec2{0, 0});
+    CHECK(anchorFractions(Anchor::Top) == wb::Vec2{0.5f, 0});
+    CHECK(anchorFractions(Anchor::Right) == wb::Vec2{1, 0.5f});
+    CHECK(anchorFractions(Anchor::Bottom) == wb::Vec2{0.5f, 1});
+    CHECK(anchorFractions(Anchor::BottomRight) == wb::Vec2{1, 1});
+    CHECK(anchorFractions(Anchor::Stretch) == wb::Vec2{0, 0});
+}
+
 TEST_CASE("placeNode for every anchor") {
     Node n;
     n.size = {200, 40};

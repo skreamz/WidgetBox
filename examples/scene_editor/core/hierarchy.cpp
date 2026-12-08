@@ -121,6 +121,10 @@ wb::DropAction Hierarchy::dropAction(const wb::DragEvent& e, const wb::DropPosit
     if (!items || items->view != tree_ || items->keys.empty()) return wb::DropAction::Ignore;
     const NodeId root = doc_.scene().root().id;
     if (std::ranges::find(items->keys, root) != items->keys.end()) return wb::DropAction::Ignore;
+    // Nothing goes into a dragged node's own subtree (the tree refuses its shown rows too).
+    const NodeId into = p.kind == wb::DropPosition::Kind::OnItem ? p.item : p.parent;
+    for (const Node* a = doc_.scene().find(into); a; a = a->parent)
+        if (std::ranges::find(items->keys, a->id) != items->keys.end()) return wb::DropAction::Ignore;
     if (p.kind == wb::DropPosition::Kind::OnItem) {
         // Only a Panel holds children.
         const Node* target = doc_.scene().find(p.item);

@@ -296,7 +296,8 @@ std::vector<NodeId> Document::duplicate(std::vector<NodeId> ids) {
     std::vector<Insert::Item> items;
     for (const Node* n : topLevel(ids)) {
         std::unique_ptr<Node> copy = scene_.clone(*n);
-        copy->offset = copy->offset + wb::Vec2{16, 16};
+        // A Stretch node's offset is its inset: moving it would shrink the copy.
+        if (copy->anchor != Anchor::Stretch) copy->offset = copy->offset + wb::Vec2{16, 16};
         items.push_back({.after = n->id, .node = std::move(copy)});
     }
     if (items.empty()) return {};
@@ -317,8 +318,11 @@ std::expected<std::vector<NodeId>, FormatError> Document::paste(std::string_view
     if (nodes->empty()) return std::vector<NodeId>{};
     if (!scene_.find(parent)) parent = scene_.root().id;
     std::vector<Insert::Item> items;
-    for (auto& n : *nodes)
+    for (auto& n : *nodes) {
+        // Moved as a duplicate is, so a paste does not hide the nodes it was copied from.
+        if (n->anchor != Anchor::Stretch) n->offset = n->offset + wb::Vec2{16, 16};
         items.push_back({.parent = parent, .index = std::numeric_limits<std::size_t>::max(), .node = std::move(n)});
+    }
     std::vector<NodeId> pasted = pushInsert(std::make_unique<Insert>(scene_, "Paste", std::move(items)));
     select(pasted);
     return pasted;

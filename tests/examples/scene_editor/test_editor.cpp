@@ -866,3 +866,37 @@ TEST_CASE("a scene saves to and opens from a path that is not ASCII") {
     REQUIRE(f.editor->openFile(path));
     CHECK(writeScene(f.doc().scene()) == written);
 }
+
+TEST_CASE("a hierarchy drag shows no drop inside the dragged node's own subtree") {
+    Fixture f("hierarchy-own-subtree");
+    using Names = std::vector<std::string>;
+    // A Panel inside Menu, so that the subtree has a Panel to drop on.
+    f.doc().select({f.node("Menu").id});
+    const NodeId inner = f.editor->addNode(NodeType::Panel);
+    REQUIRE(inner);
+    f.step();
+    wb::TreeView& tree = f.editor->hierarchy();
+    const NodeId menu = f.node("Menu").id;
+    tree.expand(menu);
+    tree.expand(inner);
+    f.step();
+    const std::string before = writeScene(f.doc().scene());
+    const wb::Vec2 from = f.row(tree, f.treeIndex(menu));
+    f.mouse(PointerAction::Move, from);
+    f.mouse(PointerAction::Down, from);
+    for (const auto& [target, fraction] : {std::pair{inner, 0.5f}, std::pair{f.node("Options").id, 0.85f}}) {
+        CAPTURE(target);
+        const wb::Vec2 to = f.rowAt(tree, f.treeIndex(target), fraction);
+        for (int i = 1; i <= 8; ++i) f.mouse(PointerAction::Move, from + (to - from) * (static_cast<float>(i) / 8));
+        CHECK_FALSE(tree.dropIndicator().has_value());
+    }
+    // A drop outside the subtree still shows.
+    const wb::Vec2 title = f.rowAt(tree, f.treeIndex(f.node("Title").id), 0.85f);
+    f.mouse(PointerAction::Move, title);
+    f.mouse(PointerAction::Move, title + wb::Vec2{0, 1});
+    CHECK(tree.dropIndicator().has_value());
+    f.mouse(PointerAction::Move, f.rowAt(tree, f.treeIndex(inner), 0.5f));
+    f.mouse(PointerAction::Up, f.rowAt(tree, f.treeIndex(inner), 0.5f));
+    CHECK(writeScene(f.doc().scene()) == before);
+    CHECK(f.childNames("Menu") == Names{"Play", "Options", "Quit", "Panel 1"});
+}
