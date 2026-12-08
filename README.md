@@ -2,6 +2,8 @@
 
 **MADE WITH CLAUDE**
 
+API reference: https://skreamz.github.io/WidgetBox/
+
 WidgetBox is a professional, open-source C++ GUI library that works with any graphics backend and has the same look and feel on every platform. It is a retained-mode widget tree with lambda callbacks, designed for engine editors, in-game UI and standalone cross-platform apps. It draws its own widgets instead of using OS-native controls.
 
 ## Build
