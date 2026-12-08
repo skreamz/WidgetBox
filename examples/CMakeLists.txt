@@ -85,9 +85,12 @@ endif()
 
 # The scene editor's GPU-free core: the scene model and the .wbscene format (desktop only).
 add_library(widgetbox_scene_editor_core STATIC scene_editor/core/scene.cpp scene_editor/core/format.cpp
-  scene_editor/core/document.cpp scene_editor/core/geometry.cpp scene_editor/core/scene_view.cpp)
+  scene_editor/core/document.cpp scene_editor/core/geometry.cpp scene_editor/core/scene_view.cpp
+  scene_editor/core/skin_art.cpp)
 target_include_directories(widgetbox_scene_editor_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/scene_editor")
 target_link_libraries(widgetbox_scene_editor_core PUBLIC widgetbox::core)
+target_compile_definitions(widgetbox_scene_editor_core PRIVATE
+  WB_SCENE_EDITOR_ASSETS="${CMAKE_CURRENT_SOURCE_DIR}/scene_editor/assets")
 wb_set_warnings(widgetbox_scene_editor_core)
 
 if(WIDGETBOX_BUILD_TESTS)

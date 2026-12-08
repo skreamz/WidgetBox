@@ -1,0 +1,80 @@
+// The skinned canvas's theme: a warm gold-and-bronze fantasy look drawn from the pixel art
+// SkinArt generates at startup. texture("skin/<name>") names that art; each texture is resolved
+// whole at density 0.5 (two layout units per texel), so slices are counted in texels, and the
+// art is sampled nearest to keep it crisp. Anything not styled here falls back to the dark theme.
+@base dark;
+
+// ---- Panels and text ----
+Panel {
+    skin: nine-slice(texture("skin/panel"), 4);
+    image-rendering: pixelated;
+    border-width: 0;
+    padding: 8;
+}
+Label { color: #F6E3B4 }
+
+// ---- Buttons: one atlas, three states per row; the rows are the plain, primary and danger looks ----
+Button {
+    skin: nine-slice(texture("skin/buttons", 0, 0, 12, 12), 4);
+    image-rendering: pixelated;
+    border-width: 0;
+    color: #FFF4D6;
+    padding: 8 16;
+    transition: 0.15;
+}
+Button:hover {
+    skin: nine-slice(texture("skin/buttons", 12, 0, 12, 12), 4);
+    glow: #FFD27A 6;
+    shine: #FFFFFF60 30 24 0.8;
+}
+Button:pressed { skin: nine-slice(texture("skin/buttons", 24, 0, 12, 12), 4); glow: none; shine: none }
+Button:disabled { skin-tint: #808080; color: #B8A888 }
+
+Button.primary { skin: nine-slice(texture("skin/buttons", 0, 12, 12, 12), 4) }
+Button.primary:hover {
+    skin: nine-slice(texture("skin/buttons", 12, 12, 12, 12), 4);
+    glow: #7CE08C 6;
+    shine: #FFFFFF60 30 24 0.8;
+}
+Button.primary:pressed { skin: nine-slice(texture("skin/buttons", 24, 12, 12, 12), 4) }
+
+Button.danger { skin: nine-slice(texture("skin/buttons", 0, 24, 12, 12), 4) }
+Button.danger:hover {
+    skin: nine-slice(texture("skin/buttons", 12, 24, 12, 12), 4);
+    glow: #FF7060 6;
+    shine: #FFFFFF60 30 24 0.8;
+}
+Button.danger:pressed { skin: nine-slice(texture("skin/buttons", 24, 24, 12, 12), 4) }
+
+// ---- Toggles: a carved box with a gold tick ----
+Checkbox { color: #F6E3B4 }
+Checkbox::indicator {
+    skin: nine-slice(texture("skin/box"), 3);
+    image-rendering: pixelated;
+    border-width: 0;
+}
+Checkbox::indicator:checked { mark: texture("skin/tick"); border-width: 0 }
+Checkbox::indicator:hover { skin-tint: #FFF0C0 }
+
+// ---- Ranges: a dark groove, a gold fill revealed over it and a round knob ----
+// The slider itself draws only its parts; its foreground is the gold of the fill.
+Slider { color: #E8B848 }
+Slider::track { skin: nine-slice(texture("skin/bar"), 1); image-rendering: pixelated }
+Slider::fill { skin: nine-slice(texture("skin/fill"), 1); skin-fit: reveal; image-rendering: pixelated }
+Slider::thumb { skin: texture("skin/knob"); image-rendering: pixelated }
+Slider::thumb:hover { glow: #FFD27A 5 }
+ProgressBar { skin: nine-slice(texture("skin/bar"), 1); image-rendering: pixelated }
+ProgressBar::fill { skin: nine-slice(texture("skin/fill"), 1); skin-fit: reveal; image-rendering: pixelated }
+
+// ---- Fields ----
+TextField {
+    skin: nine-slice(texture("skin/field"), 3);
+    image-rendering: pixelated;
+    border-width: 0;
+    color: #FFF0C8;
+}
+TextField:focus { skin-tint: #FFF0D0 }
+TextField::selection { background: #C8963C80 }
+
+// ---- Pictures ----
+Image { image-rendering: pixelated }

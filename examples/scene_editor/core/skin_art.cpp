@@ -1,0 +1,209 @@
+#include "core/skin_art.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace scene_editor {
+
+namespace {
+
+// Each texel of the art is two layout units.
+constexpr float kArtDensity = 0.5f;
+
+// An RGBA8 image drawn texel by texel.
+struct Art {
+    int w = 0, h = 0;
+    std::vector<std::byte> px;
+
+    Art(int width, int height) : w(width), h(height), px(static_cast<std::size_t>(width * height * 4)) {}
+
+    void set(int x, int y, wb::Color c) {
+        if (x < 0 || y < 0 || x >= w || y >= h) return;
+        const auto i = static_cast<std::size_t>((y * w + x) * 4);
+        px[i] = std::byte{c.r};
+        px[i + 1] = std::byte{c.g};
+        px[i + 2] = std::byte{c.b};
+        px[i + 3] = std::byte{c.a};
+    }
+    void rect(int x, int y, int rw, int rh, wb::Color c) {
+        for (int j = y; j < y + rh; ++j)
+            for (int i = x; i < x + rw; ++i) set(i, j, c);
+    }
+    // A one-texel outline with the corners cut, filled with `fill`.
+    void frame(int x, int y, int rw, int rh, wb::Color line, wb::Color fill) {
+        rect(x + 1, y + 1, rw - 2, rh - 2, fill);
+        rect(x + 1, y, rw - 2, 1, line);
+        rect(x + 1, y + rh - 1, rw - 2, 1, line);
+        rect(x, y + 1, 1, rh - 2, line);
+        rect(x + rw - 1, y + 1, 1, rh - 2, line);
+    }
+    void disc(float cx, float cy, float r, wb::Color c) {
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i)
+                if (std::hypot(static_cast<float>(i) + 0.5f - cx, static_cast<float>(j) + 0.5f - cy) <= r) set(i, j, c);
+    }
+};
+
+constexpr wb::Color kInk{36, 22, 14, 255};
+constexpr wb::Color kGold{232, 184, 72, 255};
+constexpr wb::Color kGoldLight{255, 228, 140, 255};
+constexpr wb::Color kGoldDark{156, 108, 36, 255};
+
+// A button face: three states (normal, hover, pressed) side by side, 12 x 12 texels each, in
+// three rows (the plain gold-and-bronze look, the primary green and the danger red).
+Art buttonsArt() {
+    struct Tone {
+        wb::Color face, light, shade;
+    };
+    constexpr std::array<std::array<Tone, 3>, 3> tones{{
+        {{{{176, 120, 52, 255}, {232, 184, 92, 255}, {110, 70, 30, 255}},
+          {{200, 140, 62, 255}, {255, 220, 130, 255}, {128, 82, 34, 255}},
+          {{128, 84, 36, 255}, {96, 60, 26, 255}, {176, 120, 52, 255}}}},
+        {{{{60, 140, 84, 255}, {120, 204, 132, 255}, {30, 84, 52, 255}},
+          {{76, 164, 98, 255}, {156, 232, 164, 255}, {38, 100, 60, 255}},
+          {{40, 100, 62, 255}, {26, 66, 42, 255}, {60, 140, 84, 255}}}},
+        {{{{176, 56, 48, 255}, {236, 118, 100, 255}, {104, 28, 30, 255}},
+          {{204, 70, 58, 255}, {255, 150, 124, 255}, {124, 36, 36, 255}},
+          {{124, 38, 36, 255}, {88, 24, 26, 255}, {176, 56, 48, 255}}}},
+    }};
+    Art a(36, 36);
+    for (int row = 0; row < 3; ++row)
+        for (int s = 0; s < 3; ++s) {
+            const Tone& t = tones[static_cast<std::size_t>(row)][static_cast<std::size_t>(s)];
+            const int x = s * 12, y = row * 12;
+            a.frame(x, y, 12, 12, kInk, t.face);
+            a.rect(x + 2, y + 1, 8, 1, t.light);  // the lit top edge
+            a.rect(x + 1, y + 2, 1, 7, t.light);
+            a.rect(x + 2, y + 9, 8, 2, t.shade);  // the shaded bottom edge
+        }
+    return a;
+}
+
+// A carved wooden panel with a gold rim, 12 x 12.
+Art panelArt() {
+    Art a(12, 12);
+    a.frame(0, 0, 12, 12, kInk, {70, 46, 30, 255});
+    a.frame(1, 1, 10, 10, kGoldDark, {70, 46, 30, 255});
+    a.rect(3, 2, 6, 1, {96, 66, 42, 255});
+    a.rect(2, 3, 1, 6, {96, 66, 42, 255});
+    for (const auto [x, y] : std::array<std::pair<int, int>, 4>{{{1, 1}, {10, 1}, {1, 10}, {10, 10}}})
+        a.set(x, y, kGold);  // rivets in the corners
+    return a;
+}
+
+// A dark inset field, 8 x 8.
+Art fieldArt() {
+    Art a(8, 8);
+    a.frame(0, 0, 8, 8, kInk, {30, 20, 16, 255});
+    a.rect(1, 1, 6, 1, {16, 10, 8, 255});
+    a.rect(1, 6, 6, 1, {92, 64, 40, 255});
+    return a;
+}
+
+Art boxArt() {
+    Art a(8, 8);
+    a.frame(0, 0, 8, 8, kInk, {52, 34, 24, 255});
+    a.rect(1, 1, 6, 1, {24, 14, 10, 255});
+    a.rect(1, 6, 6, 1, kGoldDark);
+    return a;
+}
+
+Art tickArt() {
+    Art a(8, 8);
+    constexpr std::array<std::pair<int, int>, 7> stroke{{{1, 4}, {2, 5}, {3, 6}, {4, 5}, {5, 4}, {6, 3}, {7, 2}}};
+    for (const auto& [x, y] : stroke) {
+        a.set(x, y, kGold);
+        a.set(x, y - 1, kGoldLight);
+    }
+    return a;
+}
+
+Art barArt() {
+    Art a(8, 4);
+    a.frame(0, 0, 8, 4, kInk, {44, 28, 20, 255});
+    return a;
+}
+
+Art fillArt() {
+    Art a(8, 4);
+    a.frame(0, 0, 8, 4, kInk, kGold);
+    a.rect(1, 1, 6, 1, kGoldLight);
+    return a;
+}
+
+Art knobArt() {
+    Art a(8, 8);
+    a.disc(4, 4, 4, kInk);
+    a.disc(4, 4, 3, kGold);
+    a.disc(4.6f, 4.8f, 2, kGoldDark);
+    a.set(3, 2, kGoldLight);
+    return a;
+}
+
+// A five-pointed star, 16 x 16, which every Image node shows.
+Art starArt() {
+    Art a(16, 16);
+    constexpr float pi = 3.14159265f;
+    std::array<std::pair<float, float>, 10> pts{};
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        const float r = i % 2 == 0 ? 7.5f : 3.2f;
+        const float ang = -pi / 2 + static_cast<float>(i) * pi / 5;
+        pts[i] = {8 + r * std::cos(ang), 8 + r * std::sin(ang)};
+    }
+    // Even-odd fill of the outline polygon, with a darker rim.
+    auto inside = [&](float px, float py, float shrink) {
+        bool in = false;
+        for (std::size_t i = 0, j = pts.size() - 1; i < pts.size(); j = i++) {
+            const auto [xi, yi] = pts[i];
+            const auto [xj, yj] = pts[j];
+            const float xi2 = 8 + (xi - 8) * shrink, yi2 = 8 + (yi - 8) * shrink;
+            const float xj2 = 8 + (xj - 8) * shrink, yj2 = 8 + (yj - 8) * shrink;
+            if ((yi2 > py) != (yj2 > py) && px < (xj2 - xi2) * (py - yi2) / (yj2 - yi2) + xi2) in = !in;
+        }
+        return in;
+    };
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) {
+            const float px = static_cast<float>(x) + 0.5f, py = static_cast<float>(y) + 0.5f;
+            if (!inside(px, py, 1.0f)) continue;
+            a.set(x, y, !inside(px, py, 0.8f) ? kInk : py < 8 ? kGoldLight : kGold);
+        }
+    return a;
+}
+
+}  // namespace
+
+SkinArt::SkinArt(wb::Context& ctx) {
+    const std::array<std::pair<const char*, Art>, 9> art{{
+        {"skin/buttons", buttonsArt()},
+        {"skin/panel", panelArt()},
+        {"skin/field", fieldArt()},
+        {"skin/box", boxArt()},
+        {"skin/tick", tickArt()},
+        {"skin/bar", barArt()},
+        {"skin/fill", fillArt()},
+        {"skin/knob", knobArt()},
+        {"icon/star", starArt()},
+    }};
+    for (const auto& [name, a] : art) {
+        const wb::TextureId id = ctx.createTexture({a.w, a.h, wb::PixelFormat::RGBA8}, a.px);
+        if (id == wb::TextureId::Invalid) throw std::runtime_error(std::string("cannot create ") + name);
+        byName_[name] = {id, {static_cast<float>(a.w), static_cast<float>(a.h)}, kArtDensity};
+    }
+}
+
+wb::TextureResolver SkinArt::resolver() const {
+    return [this](std::string_view name) -> std::optional<wb::TextureRef> {
+        const auto it = byName_.find(name);
+        if (it == byName_.end()) return std::nullopt;
+        return wb::TextureRef{.texture = it->second.id, .textureSize = it->second.size, .density = it->second.density};
+    };
+}
+
+std::string skinThemePath() { return std::string(WB_SCENE_EDITOR_ASSETS) + "/scene_skin.wbtheme"; }
+
+}  // namespace scene_editor
