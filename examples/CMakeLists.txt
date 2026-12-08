@@ -83,6 +83,25 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
 endif()
 
+# The scene editor's GPU-free core: the scene model and the .wbscene format (desktop only).
+add_library(widgetbox_scene_editor_core STATIC scene_editor/core/scene.cpp scene_editor/core/format.cpp)
+target_include_directories(widgetbox_scene_editor_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/scene_editor")
+target_link_libraries(widgetbox_scene_editor_core PUBLIC widgetbox::core)
+wb_set_warnings(widgetbox_scene_editor_core)
+
+if(WIDGETBOX_BUILD_TESTS)
+  file(GLOB _wb_se_test_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/examples/scene_editor/test_*.cpp")
+  add_executable(widgetbox_scene_editor_tests ${_wb_se_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
+  target_link_libraries(widgetbox_scene_editor_tests PRIVATE widgetbox_scene_editor_core doctest::doctest)
+  target_include_directories(widgetbox_scene_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests/common")
+  wb_set_warnings(widgetbox_scene_editor_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(widgetbox_scene_editor_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_scene_editor_tests TEST_PREFIX "scene_editor: ")
+  add_test(NAME widgetbox_scene_editor_all COMMAND widgetbox_scene_editor_tests)
+endif()
+
 # Every Layer 1 widget and one of each Layer 2d-1 editing widget, styled by hot-reloaded
 # .wbtheme files.
 add_executable(widgetbox_theme_switcher theme_switcher/main.cpp)
