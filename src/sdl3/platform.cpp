@@ -165,9 +165,12 @@ std::optional<std::string> readFileAt(const std::string& path, std::size_t maxBy
   std::optional<std::string> out;
   const Sint64 size = SDL_GetIOSize(io);
   if (size >= 0 && static_cast<Uint64>(size) <= maxBytes) {
-    // The size only screens the file: it is read to its real end in chunks, still capped.
+    // The size only screens the file: it is read to its real end in chunks, still capped. The
+    // reserve is capped too (a sparse file can claim far more than memory holds); past it the
+    // string grows as usual.
+    constexpr Uint64 kMaxReserve = 1024 * 1024;
     std::string bytes;
-    bytes.reserve(static_cast<std::size_t>(size));
+    bytes.reserve(static_cast<std::size_t>(std::min(static_cast<Uint64>(size), kMaxReserve)));
     char buffer[64 * 1024];
     bool over = false;
     for (;;) {
