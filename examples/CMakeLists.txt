@@ -84,7 +84,8 @@ if(WIDGETBOX_BUILD_TESTS)
 endif()
 
 # The scene editor's GPU-free core: the scene model and the .wbscene format (desktop only).
-add_library(widgetbox_scene_editor_core STATIC scene_editor/core/scene.cpp scene_editor/core/format.cpp)
+add_library(widgetbox_scene_editor_core STATIC scene_editor/core/scene.cpp scene_editor/core/format.cpp
+  scene_editor/core/document.cpp)
 target_include_directories(widgetbox_scene_editor_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/scene_editor")
 target_link_libraries(widgetbox_scene_editor_core PUBLIC widgetbox::core)
 wb_set_warnings(widgetbox_scene_editor_core)
