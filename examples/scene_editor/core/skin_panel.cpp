@@ -98,7 +98,8 @@ bool SkinPanel::reload() {
     }
     ctx_.cancelTimer(timer_);
     edit_->setText(*text);
-    markSaved(*text);
+    fileEnding_ = edit_->document().lineEnding();
+    markSaved(edit_->text());
     const bool ok = parse(false);
     if (ok) log_(std::format("Loaded the skin {}", path_));
     return ok;
@@ -115,7 +116,17 @@ bool SkinPanel::setSource(std::string text) {
 
 bool SkinPanel::save() {
     const std::string text = edit_->text();
-    if (!writeFileBytes(path_, text)) {
+    std::string bytes;
+    if (fileEnding_ == wb::LineEnding::CrLf) {
+        bytes.reserve(text.size() + text.size() / 16);
+        for (char c : text) {
+            if (c == '\n') bytes.push_back('\r');
+            bytes.push_back(c);
+        }
+    } else {
+        bytes = text;
+    }
+    if (!writeFileBytes(path_, bytes)) {
         log_(std::format("Could not save the skin to {}", path_));
         return false;
     }

@@ -145,7 +145,10 @@ private:
     std::function<void(std::shared_ptr<const wb::Theme>)> apply_;
     std::function<void(std::string)> log_;
     std::shared_ptr<const wb::Theme> theme_;
+    // The text as last loaded or saved, with '\n' breaks like the editor's text() (a CRLF file's
+    // '\r' dropped), and the line ending save() writes: the loaded file's.
     std::string saved_;
+    wb::LineEnding fileEnding_ = wb::LineEnding::Lf;
     wb::TextEdit* edit_ = nullptr;
     wb::Label* state_ = nullptr;
     wb::Command* saveCmd_ = nullptr;

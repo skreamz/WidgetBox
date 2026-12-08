@@ -4,7 +4,9 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <random>
 #include <string>
+#include <system_error>
 #include <string_view>
 #include <vector>
 
@@ -37,6 +39,20 @@ namespace {
 std::string readFile(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// ctest runs each case on its own and all of them again in one process
+// (widgetbox_scene_editor_all), at the same time: a folder per process keeps one run from
+// deleting the files of another.
+const std::string& processSuffix() {
+    static const std::string suffix = std::to_string(std::random_device{}());
+    return suffix;
+}
+
+// The text with every '\r' dropped: what a TextEdit holds of a CRLF file.
+std::string withoutCr(std::string text) {
+    std::erase(text, '\r');
+    return text;
 }
 
 void writeFile(const std::string& path, std::string_view text) {
@@ -84,7 +100,7 @@ struct Fixture {
     explicit Fixture(const std::string& name, bool withQuit = false) {
         ctx.setAppleModifiers(false);
         ctx.setTextureResolver(art.resolver());
-        dir = std::string(WB_SCENE_EDITOR_TEST_TMP) + "/" + name;
+        dir = std::string(WB_SCENE_EDITOR_TEST_TMP) + "/" + name + "-" + processSuffix();
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         skinPath = dir + "/skin.wbtheme";
@@ -100,6 +116,8 @@ struct Fixture {
     ~Fixture() {
         editor.reset();
         ctx.setTextureResolver({});
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
     }
 
     Document& doc() { return editor->document(); }
@@ -768,12 +786,48 @@ TEST_CASE("reloading an edited skin asks first") {
     f.win.context().commands().find("skin.reload")->trigger();
     f.step();
     f.answer("Discard");
-    CHECK(f.editor->skinEditor().text() == onDisk);
+    CHECK(f.editor->skinEditor().text() == withoutCr(onDisk));  // a CRLF checkout's file holds '\r'
     CHECK(skin.title() == "Skin");
     // Unedited: reloads without asking.
     f.win.context().commands().find("skin.reload")->trigger();
     f.step();
     CHECK(f.dialogs().empty());
+}
+
+TEST_CASE("a skin file with CRLF line endings loads unedited and saves with CRLF") {
+    Fixture f("skin-crlf", true);
+    std::string crlf;
+    for (char c : readFile(f.skinPath)) {
+        if (c == '\r') continue;
+        if (c == '\n') crlf += '\r';
+        crlf += c;
+    }
+    writeFile(f.skinPath, crlf);
+    f.win.context().commands().find("skin.reload")->trigger();
+    f.step();
+    wb::DockPanel& skin = *f.editor->dockSpace().panel("skin");
+    CHECK(f.dialogs().empty());
+    CHECK(skin.title() == "Skin");
+    CHECK(f.editor->skinEditor().text().find('\r') == std::string::npos);
+
+    // Edited and saved, the file keeps its CRLF line endings.
+    REQUIRE(f.editor->setSkinSource(f.editor->skinEditor().text() + "// note\n"));
+    CHECK(skin.title() == "Skin*");
+    f.win.context().commands().find("skin.save")->trigger();
+    f.step();
+    CHECK(skin.title() == "Skin");
+    const std::string saved = readFile(f.skinPath);
+    CHECK(saved.ends_with("// note\r\n"));
+    CHECK(saved.find("\r\n") != std::string::npos);
+    std::size_t bare = 0;
+    for (std::size_t i = 0; i < saved.size(); ++i)
+        if (saved[i] == '\n' && (i == 0 || saved[i - 1] != '\r')) ++bare;
+    CHECK(bare == 0);
+
+    // Nothing unsaved: quit does not ask.
+    f.editor->command("file.quit").trigger();
+    f.step();
+    CHECK(f.quits == 1);
 }
 
 TEST_CASE("a document command during a canvas drag cancels the drag first") {
