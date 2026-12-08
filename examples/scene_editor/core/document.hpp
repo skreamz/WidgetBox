@@ -73,12 +73,14 @@ public:
     /// leaves the node where it is.
     bool reparent(NodeId id, NodeId newParent, std::size_t index);
     /// Copies the nodes (with their subtrees) next to each original, moved by +16,+16 (a Stretch
-    /// node, whose offset is an inset, is not moved), and selects the copies. Ids are filtered as for remove(). Returns the copies' ids.
+    /// node, whose offset is an inset, is not moved), and selects the copies. Ids are filtered as
+    /// for remove(). Returns the copies' ids.
     std::vector<NodeId> duplicate(std::vector<NodeId> ids);
     /// The .wbscene fragment of the nodes (filtered as for remove()), for the clipboard.
     std::string copy(std::vector<NodeId> ids) const;
     /// Adds the nodes of a .wbscene fragment at the end of `parent` (the root when unknown), moved
-    /// by +16,+16 as duplicate() moves them, and selects them. Text that is not a fragment changes nothing and returns the error.
+    /// by +16,+16 as duplicate() moves them, and selects them. Text that is not a fragment changes
+    /// nothing and returns the error.
     std::expected<std::vector<NodeId>, FormatError> paste(std::string_view text, NodeId parent);
     /// Called after an edit that pushed its own undo entry (the Inspector's PropertyGrid): emits
     /// `changed`. The label names the edit for the caller's records; nothing is pushed.

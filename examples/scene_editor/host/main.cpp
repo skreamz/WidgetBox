@@ -7,8 +7,8 @@
 //   several nodes selected an edit writes them all), Skin and Console.
 // - Canvas: click selects (Primary+click adds or removes), dragging moves the selection, the
 //   handles of a single node resize it, Escape during a drag cancels it, the arrow keys nudge
-//   (Shift: by the grid) and Delete removes. View has Show Grid and Snap to Grid; Look chooses
-//   Plain, Skinned or Both.
+//   (Shift: by 8 units, a grid step) and Delete removes. View has Show Grid and Snap to Grid;
+//   Look chooses Plain, Skinned or Both (the start).
 // - Skin: the skin theme's source, parsed again 0.3 s after the last edit. A theme that does not
 //   parse keeps the last good one and lists its errors, with lines, in the Console.
 //   Primary+S in it saves the file.
@@ -16,7 +16,8 @@
 //   returns to editing.
 // - Files: Primary+N, Primary+O, Primary+S and Primary+Shift+S (.wbscene); Primary+Z undoes,
 //   Primary+Shift+Z or Primary+Y redoes; Primary+X, C, V, D and A cut, copy, paste, duplicate
-//   and select all; Primary+Q quits. Unsaved changes are asked about first.
+//   and select all; Primary+Q (or closing the window) quits. Unsaved changes to the scene or the
+//   skin are asked about first.
 //
 // Usage: widgetbox_scene_editor [--tour [folder]]
 //   --tour   runs a scripted walk through the editor without a window (headless) and exits with

@@ -31,14 +31,16 @@ namespace scene_editor {
 /// widgets are rebuilt whenever the document changes.
 ///
 /// Edit mode (the default): the view takes every pointer event over it, and Tab and spatial
-/// navigation pass over the scene widgets, so no scene widget reacts. A press selects the topmost node under it (Primary, Ctrl or Cmd, adds or removes it
-/// instead), and dragging moves the selection; with exactly one node selected, dragging one of
-/// its handles resizes it. A move of several nodes snaps the first and shifts the rest by the
-/// same distance, keeping their spacing. A drag shows live and becomes one undo entry at the release; Escape
-/// during it puts everything back. With the view focused, the arrow keys move the selection by one
-/// unit (with Shift, by the grid), and Delete or Backspace removes it. The view paints the grid
-/// (faintly, and not across the controls: every node but Panels and Labels), the selection outline and the handles
-/// over the scene in its own (editor) theme.
+/// navigation pass over the scene widgets, so no scene widget reacts. A press selects the topmost
+/// node under it (with Primary, Ctrl or Cmd, it adds or removes that node instead), and dragging
+/// moves the selection; with exactly one node selected, dragging one of its handles resizes it.
+/// A move of several nodes snaps the first and shifts the rest by the same distance, keeping
+/// their spacing. A drag shows live and becomes one undo entry at the release; Escape during it
+/// (or cancelDrag()) puts everything back. With the view focused, the arrow keys move the
+/// selection by one unit (with Shift, by kGrid units, snapping or not), and Delete or Backspace
+/// removes it. The view paints the grid (faintly, and not across the controls: every node but
+/// Panels and Labels), the selection outline and the handles over the scene in its own (editor)
+/// theme.
 ///
 /// Play mode: the scene widgets take input and focus as they would in a game, and `activity`
 /// reports what the user did to them (a TextField once per commit: Enter, or focus leaving after
@@ -62,13 +64,13 @@ public:
     void setPlay(bool play);
     bool play() const { return play_; }
 
-    /// Shows the grid and snaps drags and Shift+arrow moves to it. On by default.
+    /// Shows the grid and snaps drags to it. On by default.
     void setGrid(bool on);
     bool grid() const { return grid_ && snap_; }
     /// Shows or hides the grid alone.
     void setGridVisible(bool on);
     bool gridVisible() const { return grid_; }
-    /// Snaps drags and Shift+arrow moves to the grid, whether it shows or not.
+    /// Snaps drags to the grid, whether it shows or not.
     void setSnap(bool on);
     bool snapping() const { return snap_; }
 

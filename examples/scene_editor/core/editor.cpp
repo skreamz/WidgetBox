@@ -196,7 +196,7 @@ void Editor::buildCommands() {
         c.setGroup("look");
         c.onTriggered([this, l = look] { setLook(l); });
     }
-    command("look.plain").setChecked(true);
+    command("look.both").setChecked(true);
 }
 
 void Editor::refreshCommands() {
@@ -268,7 +268,6 @@ void Editor::buildChrome() {
     plainView_ = &pane("Plain: the dark theme", "Plain canvas", plainPane_);
     plainView_->setSceneTheme(wb::themes::dark());
     skinnedView_ = &pane("Skinned: the skin theme", "Skinned canvas", skinnedPane_);
-    skinnedPane_->setVisible(false, wb::Transition::Immediate);
 
     wb::DockPanel& palette = dock_->addPanel("palette", "Palette", {"canvas", wb::DockSide::Left, 0.15f});
     wb::DockPanel& hierarchy = dock_->addPanel("hierarchy", "Hierarchy", {"palette", wb::DockSide::Bottom, 0.62f});

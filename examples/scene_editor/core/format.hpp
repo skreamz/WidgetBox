@@ -22,7 +22,8 @@ struct FormatError {
 /// per depth. A node line is `<Type> "<name>" key=value ...`; only values that differ from a
 /// fresh node's are written. Only a Panel has children. The root's geometry is not written.
 std::string writeScene(const Scene& scene);
-/// The same format for a fragment: the header, then the given nodes (and their subtrees) at depth 0.
+/// The same format for a fragment: the header, then the given nodes (and their subtrees) at
+/// depth 0.
 std::string writeNodes(std::span<const Node* const> nodes);
 
 /// Reads a whole scene: one root Panel, whose children follow. The root fills the design area

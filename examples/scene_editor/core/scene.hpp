@@ -54,6 +54,10 @@ struct Node {
 };
 
 /// A tree of nodes under a root Panel named "Screen" that stretches over the design area.
+///
+/// A Label anchored in the middle column (Top, Center, Bottom) shows its text centred in the
+/// editor's canvases; wb::Label has no text alignment, so a game that builds the scene with plain
+/// wb::Label widgets shows that text left-aligned.
 class Scene {
 public:
     Scene();

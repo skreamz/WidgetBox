@@ -35,7 +35,7 @@ class SceneView;
 class SkinPanel;
 
 /// Which canvases the Canvas panel shows: the scene in the plain dark theme, in the skin, or
-/// both side by side.
+/// both side by side (the editor starts with Both).
 enum class Look { Plain, Skinned, Both };
 
 struct EditorOptions {
@@ -179,7 +179,7 @@ private:
     std::string console_;
     std::string clipboard_;  ///< without a platform clipboard (headless)
     std::string folder_;     ///< where the file dialogs start
-    Look look_ = Look::Plain;
+    Look look_ = Look::Both;
     bool play_ = false;
     bool asking_ = false;  ///< a discard question is open
     std::string lastTitle_;

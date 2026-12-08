@@ -245,10 +245,11 @@ TEST_CASE("the editor builds its menus, toolbar and every panel") {
     CHECK(titles == std::vector<std::string>{"File", "Edit", "View", "Look"});
 
     CHECK(f.editor->title() == "Untitled — WidgetBox Scene Editor");
-    CHECK(f.editor->look() == Look::Plain);
+    // It starts with both looks, so the skin shows at once.
+    CHECK(f.editor->look() == Look::Both);
     CHECK(f.editor->plainView().visibleBounds().w > 0);
-    CHECK(f.editor->skinnedView().visibleBounds().empty());
-    CHECK(f.editor->command("look.plain").checked());
+    CHECK(f.editor->skinnedView().visibleBounds().w > 0);
+    CHECK(f.editor->command("look.both").checked());
     // The sample scene is in the hierarchy, expanded.
     CHECK(f.editor->hierarchy().count() == 1 + 14);
     // The skin parsed: the skinned canvas has its theme.

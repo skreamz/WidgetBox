@@ -1,9 +1,8 @@
 # Runnable examples. Each one has a smoke ctest that runs a few headless frames (no GPU, no window).
 # The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
-# and iOS. The editor shell and the scene editor (a WYSIWYG game-screen editor) are desktop wb_add_apps
-# (DESKTOP_ONLY) with an icon. The others (theme
-# switcher, data views, effects, skin and game menu galleries, embedded, vulkan embedded) are
-# desktop executables.
+# and iOS. The editor shell and the scene editor (a WYSIWYG game-screen editor) are desktop
+# wb_add_apps (DESKTOP_ONLY) with an icon. The others (theme switcher, data views, effects, skin and
+# game menu galleries, embedded, vulkan embedded) are desktop executables.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   DISPLAY_NAME "WidgetBox Hello" ICON hello_world/icon.svg ICON_BACKGROUND "#1E2A38"
   _WB_INTERNAL_WARNINGS)
@@ -221,7 +220,7 @@ WIDGETBOX_APP_A11Y_CHECK=1;WB_SHELL_LSP=$<TARGET_FILE:widgetbox_fake_lsp>;WB_SHE
   add_test(NAME example_scene_editor_smoke COMMAND widgetbox_scene_editor)
   set_tests_properties(example_scene_editor_smoke PROPERTIES ENVIRONMENT
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3;WIDGETBOX_APP_A11Y_CHECK=1"
-    FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
+    FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" TIMEOUT 120 ${_wb_sdl3_tsan_env})
   add_test(NAME example_scene_editor_tour
     COMMAND widgetbox_scene_editor --tour "${CMAKE_BINARY_DIR}/tests/tmp/scene_editor_tour")
   set_tests_properties(example_scene_editor_tour PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=offscreen" TIMEOUT 120
