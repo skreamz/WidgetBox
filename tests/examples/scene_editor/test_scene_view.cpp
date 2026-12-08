@@ -1,0 +1,313 @@
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include "core/document.hpp"
+#include "core/geometry.hpp"
+#include "core/scene_view.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/skin.hpp"
+#include "widgetbox/theme.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/widgets.hpp"
+
+using namespace scene_editor;
+using wb::Key;
+using wb::PointerAction;
+
+namespace {
+
+// The first node named `name` under `n`, depth first.
+Node* named(Node& n, const std::string& name) {
+    if (n.name == name) return &n;
+    for (auto& c : n.children)
+        if (Node* f = named(*c, name)) return f;
+    return nullptr;
+}
+
+// A 1000 x 600 window filled by a SceneView of the sample scene: the design area is scaled by
+// 0.78125 and letterboxed 18.75 units from the top and the bottom.
+struct View {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{1000, 600}});
+    Document doc;
+    SceneView* view = nullptr;
+    std::vector<std::string> activity;
+
+    View() {
+        ctx.setAppleModifiers(false);
+        doc.load(sampleScene());
+        view = &win.root().add<SceneView>(doc);
+        view->activity.connect([this](const std::string& s) { activity.push_back(s); });
+        step();
+    }
+    void step() { ctx.update(1.0 / 60); }
+    void send(const wb::Event& e) {
+        ctx.queueEvent(win.id(), e);
+        step();
+    }
+    void mouse(PointerAction a, wb::Vec2 p, wb::Modifiers mods = {}) {
+        send(wb::PointerEvent{.action = a, .pos = p, .mods = mods});
+    }
+    void click(wb::Vec2 p, wb::Modifiers mods = {}) {
+        mouse(PointerAction::Move, p);
+        mouse(PointerAction::Down, p, mods);
+        mouse(PointerAction::Up, p, mods);
+    }
+    void key(Key k, wb::Modifiers mods = {}) {
+        send(wb::KeyEvent{.key = k, .down = true, .mods = mods});
+        send(wb::KeyEvent{.key = k, .down = false, .mods = mods});
+    }
+    Node& node(const std::string& name) {
+        Node* n = named(doc.scene().root(), name);
+        REQUIRE(n);
+        return *n;
+    }
+    // The centre of a node's rectangle in the window.
+    wb::Vec2 centre(const std::string& name) {
+        const wb::Rect r = view->designToView(nodeRect(node(name)));
+        return {r.x + r.w / 2, r.y + r.h / 2};
+    }
+};
+
+void checkRect(wb::Rect a, wb::Rect b) {
+    CHECK(a.x == doctest::Approx(b.x).epsilon(1e-4));
+    CHECK(a.y == doctest::Approx(b.y).epsilon(1e-4));
+    CHECK(a.w == doctest::Approx(b.w).epsilon(1e-4));
+    CHECK(a.h == doctest::Approx(b.h).epsilon(1e-4));
+}
+
+// The rectangle `w` is drawn in, in window units.
+wb::Rect drawnRect(const wb::Widget& w) {
+    const wb::Rect b = w.bounds();
+    const wb::Vec2 a = w.mapToWindow({b.x, b.y});
+    const wb::Vec2 z = w.mapToWindow({b.x + b.w, b.y + b.h});
+    return {a.x, a.y, z.x - a.x, z.y - a.y};
+}
+
+void visit(Node& n, auto&& fn) {
+    fn(n);
+    for (auto& c : n.children) visit(*c, fn);
+}
+
+}  // namespace
+
+TEST_CASE("SceneView fits the design area into the view, centred") {
+    View v;
+    CHECK(v.view->viewScale() == doctest::Approx(0.78125));
+    checkRect(v.view->designToView(designRect), {0, 18.75f, 1000, 562.5f});
+    const wb::Vec2 d = v.view->viewToDesign({500, 300});
+    CHECK(d.x == doctest::Approx(640));
+    CHECK(d.y == doctest::Approx(360));
+}
+
+TEST_CASE("SceneView builds a widget for every node where placeNode puts it") {
+    View v;
+    int count = 0;
+    visit(v.doc.scene().root(), [&](Node& n) {
+        CAPTURE(n.name);
+        wb::Widget* w = v.view->widgetFor(n.id);
+        REQUIRE(w);
+        CHECK(w->typeName() == typeName(n.type));
+        CHECK(w->tag() == n.tag);
+        checkRect(drawnRect(*w), v.view->designToView(nodeRect(n)));
+        ++count;
+    });
+    CHECK(count == 11);
+    auto* title = dynamic_cast<wb::Label*>(v.view->widgetFor(v.node("Title").id));
+    REQUIRE(title);
+    CHECK(title->text() == "Starfall");
+    auto* volume = dynamic_cast<wb::Slider*>(v.view->widgetFor(v.node("Volume").id));
+    REQUIRE(volume);
+    CHECK(volume->value() == doctest::Approx(0.8));
+    auto* full = dynamic_cast<wb::Checkbox*>(v.view->widgetFor(v.node("Fullscreen").id));
+    REQUIRE(full);
+    CHECK(full->checked());
+    auto* name = dynamic_cast<wb::TextField*>(v.view->widgetFor(v.node("PlayerName").id));
+    REQUIRE(name);
+    CHECK(name->text() == "Player 1");
+    // No texture resolver: the Image is there, at its size, showing nothing.
+    auto* icon = dynamic_cast<wb::Image*>(v.view->widgetFor(v.node("Icon").id));
+    REQUIRE(icon);
+    CHECK(icon->texture() == wb::TextureId::Invalid);
+}
+
+TEST_CASE("SceneView rebuilds when the document changes") {
+    View v;
+    Node& quit = v.node("Quit");
+    const NodeId id = quit.id;
+    v.doc.setGeometry(id, {40, 200}, {100, 30});
+    v.step();
+    wb::Widget* w = v.view->widgetFor(id);
+    REQUIRE(w);
+    checkRect(drawnRect(*w), v.view->designToView(nodeRect(v.node("Quit"))));
+    Node& play = v.node("Play");
+    play.enabled = false;
+    play.visible = true;
+    v.doc.edited("Disable");
+    v.step();
+    CHECK_FALSE(v.view->widgetFor(play.id)->enabled());
+    v.doc.remove({id});
+    v.step();
+    CHECK(v.view->widgetFor(id) == nullptr);
+}
+
+TEST_CASE("SceneView edit mode: a press selects and the scene widget does not react") {
+    View v;
+    auto* play = dynamic_cast<wb::Button*>(v.view->widgetFor(v.node("Play").id));
+    REQUIRE(play);
+    int clicks = 0;
+    play->clicked.connect([&] { ++clicks; });
+    v.click(v.centre("Play"));
+    CHECK(clicks == 0);
+    CHECK(v.doc.selection() == std::vector<NodeId>{v.node("Play").id});
+    CHECK(v.activity.empty());
+    CHECK(v.doc.undo().count() == 0);  // a click without a drag edits nothing
+
+    // Primary adds and toggles.
+    v.click(v.centre("Options"), {.ctrl = true});
+    CHECK(v.doc.selection() == std::vector<NodeId>{v.node("Play").id, v.node("Options").id});
+    v.click(v.centre("Play"), {.ctrl = true});
+    CHECK(v.doc.selection() == std::vector<NodeId>{v.node("Options").id});
+    // A press on empty space clears it.
+    v.click({500, 590});
+    CHECK(v.doc.selection().empty());
+}
+
+TEST_CASE("SceneView play mode: the scene widgets react and report activity") {
+    View v;
+    v.view->setPlay(true);
+    v.step();
+    auto* play = dynamic_cast<wb::Button*>(v.view->widgetFor(v.node("Play").id));
+    REQUIRE(play);
+    int clicks = 0;
+    play->clicked.connect([&] { ++clicks; });
+    v.click(v.centre("Play"));
+    CHECK(clicks == 1);
+    REQUIRE(v.activity.size() == 1);
+    CHECK(v.activity[0] == "Button 'Play' clicked");
+    CHECK(v.doc.selection().empty());
+
+    // A press at a quarter of the slider's track.
+    const wb::Rect sr = v.view->designToView(nodeRect(v.node("Volume")));
+    v.click({sr.x + sr.w / 4, sr.y + sr.h / 2});
+    REQUIRE(v.activity.size() == 2);
+    CHECK(v.activity[1].starts_with("Slider 'Volume' 0."));
+    CHECK(v.activity[1].size() == std::string("Slider 'Volume' 0.25").size());
+
+    v.click(v.centre("Fullscreen"));
+    REQUIRE(v.activity.size() == 3);
+    CHECK(v.activity[2] == "Checkbox 'Fullscreen' off");
+    CHECK(v.doc.undo().count() == 0);
+}
+
+TEST_CASE("SceneView edit mode: a drag moves the node live and one undo restores it") {
+    View v;
+    v.view->setGrid(false);
+    const NodeId id = v.node("Play").id;
+    const wb::Vec2 from = v.centre("Play");
+    v.mouse(PointerAction::Move, from);
+    v.mouse(PointerAction::Down, from);
+    v.mouse(PointerAction::Move, from + wb::Vec2{40, 0});
+    v.mouse(PointerAction::Move, from + wb::Vec2{78.125f, 15.625f});
+    // Live: the node and its widget have moved, nothing is pushed yet.
+    CHECK(v.doc.undo().count() == 0);
+    CHECK(v.node("Play").offset.x == doctest::Approx(100));
+    checkRect(drawnRect(*v.view->widgetFor(id)), v.view->designToView(nodeRect(v.node("Play"))));
+    v.mouse(PointerAction::Up, from + wb::Vec2{78.125f, 15.625f});
+    CHECK(v.doc.undo().count() == 1);
+    CHECK(v.node("Play").offset.x == doctest::Approx(100));
+    CHECK(v.node("Play").offset.y == doctest::Approx(44));
+    checkRect(drawnRect(*v.view->widgetFor(id)), v.view->designToView(nodeRect(v.node("Play"))));
+    v.doc.undo().undo();
+    v.step();
+    CHECK(v.node("Play").offset == wb::Vec2{0, 24});
+    checkRect(drawnRect(*v.view->widgetFor(id)), v.view->designToView(nodeRect(v.node("Play"))));
+}
+
+TEST_CASE("SceneView edit mode: a drag snaps to the grid, and Escape cancels a drag") {
+    View v;
+    const wb::Vec2 from = v.centre("Play");
+    v.mouse(PointerAction::Move, from);
+    v.mouse(PointerAction::Down, from);
+    v.mouse(PointerAction::Move, from + wb::Vec2{5, 0});  // 6.4 design units: the edge snaps
+    // The Play button's left edge is at 520 in design space; +6.4 snaps to 528. The drag was
+    // horizontal, so the top edge (300, off the grid) stays.
+    CHECK(nodeRect(v.node("Play")).x == doctest::Approx(528));
+    CHECK(nodeRect(v.node("Play")).y == doctest::Approx(300));
+    v.key(Key::Escape);
+    CHECK(v.node("Play").offset == wb::Vec2{0, 24});
+    v.mouse(PointerAction::Move, from + wb::Vec2{60, 0});
+    v.mouse(PointerAction::Up, from + wb::Vec2{60, 0});
+    CHECK(v.node("Play").offset == wb::Vec2{0, 24});
+    CHECK(v.doc.undo().count() == 0);
+}
+
+TEST_CASE("SceneView edit mode: dragging a handle resizes the selected node") {
+    View v;
+    v.view->setGrid(false);
+    const NodeId id = v.node("Menu").id;
+    v.doc.select({id});
+    v.step();
+    const wb::Rect before = nodeRect(v.node("Menu"));
+    const wb::Rect r = v.view->designToView(before);
+    const wb::Vec2 e{r.x + r.w, r.y + r.h / 2};
+    v.mouse(PointerAction::Move, e);
+    v.mouse(PointerAction::Down, e);
+    v.mouse(PointerAction::Move, e + wb::Vec2{-1000, 0});
+    v.mouse(PointerAction::Up, e + wb::Vec2{-1000, 0});
+    CHECK(v.doc.undo().count() == 1);
+    const wb::Rect after = nodeRect(v.node("Menu"));
+    CHECK(after.x == doctest::Approx(before.x));
+    CHECK(after.w == doctest::Approx(8));
+    CHECK(v.doc.selection() == std::vector<NodeId>{id});
+}
+
+TEST_CASE("SceneView edit mode: arrows nudge the selection and Delete removes it") {
+    View v;
+    v.click(v.centre("Quit"));
+    const NodeId id = v.node("Quit").id;
+    REQUIRE(v.doc.selection() == std::vector<NodeId>{id});
+    v.key(Key::Right);
+    CHECK(v.node("Quit").offset == wb::Vec2{1, 160});
+    v.key(Key::Down, {.shift = true});
+    CHECK(v.node("Quit").offset == wb::Vec2{1, 168});
+    CHECK(v.doc.undo().count() == 2);
+    v.key(Key::Delete);
+    CHECK(v.doc.scene().find(id) == nullptr);
+    CHECK(v.view->widgetFor(id) == nullptr);
+    v.doc.undo().undo();
+    v.step();
+    CHECK(v.view->widgetFor(id) != nullptr);
+}
+
+TEST_CASE("SceneView shows the resolver's icon/star texture in Image nodes") {
+    View v;
+    std::vector<std::string> asked;
+    v.ctx.setTextureResolver([&](std::string_view name) -> std::optional<wb::TextureRef> {
+        asked.emplace_back(name);
+        if (name != "icon/star") return std::nullopt;
+        return wb::TextureRef{.texture = wb::TextureId{7}, .textureSize = {64, 64}, .region = {}, .density = 1};
+    });
+    v.view->rebuild();
+    v.step();
+    auto* icon = dynamic_cast<wb::Image*>(v.view->widgetFor(v.node("Icon").id));
+    REQUIRE(icon);
+    CHECK(icon->texture() == wb::TextureId{7});
+    checkRect(drawnRect(*icon), v.view->designToView(nodeRect(v.node("Icon"))));
+    v.ctx.setTextureResolver({});
+}
+
+TEST_CASE("SceneView applies the scene theme to the scene widgets only") {
+    View v;
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::light());
+    v.view->setSceneTheme(theme);
+    v.step();
+    CHECK(&v.view->widgetFor(v.node("Play").id)->theme() == theme.get());
+    CHECK(&v.view->theme() != theme.get());
+}
