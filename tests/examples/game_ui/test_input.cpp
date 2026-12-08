@@ -694,3 +694,49 @@ TEST_CASE("fifty play sessions leave no growth") {
     }
     f.ctx.setRenderer(nullptr);
 }
+
+TEST_CASE("a right-button mouse drag looks around and the left button still fires") {
+    GameFixture f;
+    f.start();
+    f.toHud();
+    const GameWorld& w = f.ui.world();
+    const float yaw = w.camera().yaw, pitch = w.camera().pitch;
+    const int ammo = w.ammo();
+    const wb::Vec2 a{400, 300}, b{500, 340};
+    f.send(wb::PointerEvent{PointerAction::Move, wb::PointerType::Mouse, a, 0});
+    f.send(wb::PointerEvent{PointerAction::Down, wb::PointerType::Mouse, a, 2});
+    f.send(wb::PointerEvent{PointerAction::Move, wb::PointerType::Mouse, b, 2});
+    f.run(0.1);
+    CHECK(w.camera().yaw == doctest::Approx(yaw + 100 * HudScreen::kLookRadiansPerUnit));
+    CHECK(w.camera().pitch < pitch);  // dragged down: looks down
+    CHECK(w.ammo() == ammo);          // looking does not fire
+    f.send(wb::PointerEvent{PointerAction::Up, wb::PointerType::Mouse, b, 2});
+    const float after = w.camera().yaw;
+    f.send(wb::PointerEvent{PointerAction::Move, wb::PointerType::Mouse, a, 0});
+    f.run(0.1);
+    CHECK(w.camera().yaw == after);  // released: plain motion does not look
+
+    f.mouse(PointerAction::Down, a);
+    f.run(0.5);
+    f.mouse(PointerAction::Up, a);
+    CHECK(w.ammo() < ammo);
+}
+
+TEST_CASE("the left and right arrow keys turn") {
+    GameFixture f;
+    f.start();
+    f.toHud();
+    const GameWorld& w = f.ui.world();
+    const float yaw = w.camera().yaw;
+    f.keyDown(Key::Right);
+    f.run(0.3);
+    f.keyUp(Key::Right);
+    f.run(0.1);
+    const float right = w.camera().yaw;
+    CHECK(right > yaw);
+    f.keyDown(Key::Left);
+    f.run(0.3);
+    f.keyUp(Key::Left);
+    f.run(0.1);
+    CHECK(w.camera().yaw < right);
+}

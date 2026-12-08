@@ -69,8 +69,8 @@ void useFixedTextSize(wb::Context& ctx);
 // Input ownership: the game reads input only while gameInputActive(): the HUD is the top screen,
 // the chat is closed and the terminal does not have the focus. Then the HUD is the main window's
 // modal (so nothing is focused and the D-pad moves no invisible focus) and its key handler holds
-// WASD, Space, the left mouse button and the sticks; these commands are bound to the HUD
-// (CommandRegistry::bindButton and bindKey):
+// WASD, the arrows, Space, the mouse's left and right buttons and the sticks; these commands are
+// bound to the HUD (CommandRegistry::bindButton and bindKey):
 //   Start, Escape     pause          Back or I     inventory     (from the HUD, chat open or not)
 //   or Key::Back (Android's back button; the HUD does not pop)
 //   Y or T            chat           RT or A       fire          (only while gameInputActive())

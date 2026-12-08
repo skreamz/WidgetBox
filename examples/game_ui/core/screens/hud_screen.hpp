@@ -31,8 +31,8 @@ class ChatPanel;
 //
 // No widget of the HUD takes focus (the input ownership rule): it hears the game's keys as the
 // window's modal (GameUi pushes it while it is the top screen), so nothing is focused and the
-// D-pad moves no invisible focus. The key handler keeps WASD, Space and the left mouse button;
-// the sticks of any pad (the touch stick is the virtual pad, kVirtualGamepadId) arrive as axis
+// D-pad moves no invisible focus. The key handler keeps WASD, the left and right arrows, Space,
+// the left mouse button and a right-button drag (a look); the sticks of any pad (the touch stick is the virtual pad, kVirtualGamepadId) arrive as axis
 // events. heldInput() is what they hold now; the input gate (GameUi::gameInputActive) decides
 // whether the HUD takes them at all.
 //
@@ -149,6 +149,10 @@ private:
     // Held input.
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyJump_ = false;
     bool mouseFire_ = false, touchJump_ = false;
+    // The right mouse button held: mouse motion looks around (from lastMouse_).
+    bool mouseLook_ = false;
+    wb::Vec2 lastMouse_{};
+    bool keyTurnLeft_ = false, keyTurnRight_ = false;
     wb::Vec2 stick_{};
     float turn_ = 0;
 

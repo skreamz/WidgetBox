@@ -59,7 +59,8 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
     });
 
     // Under everything: the camera's surface. A finger on empty HUD space pans the view (a drag
-    // down looks down) and two spread or pinch the field of view; the mouse stays on WASD.
+    // down looks down) and two spread or pinch the field of view. The mouse looks with its right
+    // button held (handleEvent), so its left button stays free to fire and to click the terminal.
     camera_ = &add<wb::Panel>();
     camera_->setTag("camera");
     place(*camera_, {0, 0, 1, 1}, {});
@@ -305,7 +306,8 @@ PlayerInput HudScreen::heldInput() {
     const float ky = (keyW_ ? 1.f : 0.f) - (keyS_ ? 1.f : 0.f);
     // A pad's stick y grows downward: forward is -y.
     in.move = {std::clamp(kx + stick_.x, -1.f, 1.f), std::clamp(ky - stick_.y, -1.f, 1.f)};
-    in.turn = turn_;
+    const float keyTurn = (keyTurnRight_ ? 1.f : 0.f) - (keyTurnLeft_ ? 1.f : 0.f);
+    in.turn = std::clamp(turn_ + keyTurn, -1.f, 1.f);
     in.fire = mouseFire_;
     in.jump = keyJump_ || touchJump_;
     in.look = look_;
@@ -317,7 +319,8 @@ PlayerInput HudScreen::heldInput() {
 
 void HudScreen::releaseInput() {
     keyW_ = keyA_ = keyS_ = keyD_ = keyJump_ = false;
-    mouseFire_ = touchJump_ = false;
+    mouseFire_ = touchJump_ = mouseLook_ = false;
+    keyTurnLeft_ = keyTurnRight_ = false;
     stick_ = {};
     turn_ = 0;
     look_ = {};
@@ -336,6 +339,8 @@ bool HudScreen::handleEvent(const wb::Event& e) {
             case wb::Key::S: flag = &keyS_; break;
             case wb::Key::D: flag = &keyD_; break;
             case wb::Key::Space: flag = &keyJump_; break;
+            case wb::Key::Left: flag = &keyTurnLeft_; break;
+            case wb::Key::Right: flag = &keyTurnRight_; break;
             default: break;
         }
         if (!flag) return wb::Canvas::handleEvent(e);
@@ -348,6 +353,24 @@ bool HudScreen::handleEvent(const wb::Event& e) {
             case wb::PointerAction::Up:
             case wb::PointerAction::Cancel: mouseFire_ = false; return true;
             default: break;
+        }
+    }
+    // The right button held: the mouse looks around, at the touch pan's rate.
+    if (const auto* p = std::get_if<wb::PointerEvent>(&e); p && p->type == wb::PointerType::Mouse) {
+        if (p->button == 2 && p->action == wb::PointerAction::Down) {
+            mouseLook_ = true;
+            lastMouse_ = p->pos;
+            return true;
+        }
+        if (mouseLook_ && p->action == wb::PointerAction::Move) {
+            look_.x += (p->pos.x - lastMouse_.x) * kLookRadiansPerUnit;
+            look_.y -= (p->pos.y - lastMouse_.y) * kLookRadiansPerUnit;
+            lastMouse_ = p->pos;
+            return true;
+        }
+        if (p->button == 2 && (p->action == wb::PointerAction::Up || p->action == wb::PointerAction::Cancel)) {
+            mouseLook_ = false;
+            return true;
         }
     }
     if (const auto* a = std::get_if<wb::GamepadAxisEvent>(&e)) {
