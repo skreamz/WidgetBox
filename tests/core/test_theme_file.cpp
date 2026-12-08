@@ -895,8 +895,10 @@ TEST_CASE("a loadFont that returns a message gives a Warning at the @font, nullo
     files["fonts/y.ttf"] = "FONT";
     files["theme.wbtheme"] = "@base dark;\n@font \"Brand\" \"fonts/x.ttf\";\n@font \"Other\" \"fonts/y.ttf\";";
     std::vector<wb::ThemeDiagnostic> reported;
+    int calls = 0;
     auto opts = optionsFor(files);
     opts.loadFont = [&](const wb::ThemeFontRef& ref, std::span<const std::byte>) -> std::optional<std::string> {
+        ++calls;
         if (ref.family == "Brand") return "the font file '" + ref.path + "' was rejected";
         return std::nullopt;
     };
@@ -908,6 +910,16 @@ TEST_CASE("a loadFont that returns a message gives a Warning at the @font, nullo
     CHECK(f.diagnostics()[0].format() == "theme.wbtheme:2:15: warning: the font file 'fonts/x.ttf' was rejected");
     REQUIRE(reported.size() == 1);
     CHECK(reported[0].format() == f.diagnostics()[0].format());
+
+    CHECK(calls == 2);
+    // The loader is not called again, but a later parse still reports its Warning.
+    files["theme.wbtheme"] =
+        "@base dark;\n@font \"Brand\" \"fonts/x.ttf\";\n@font \"Other\" \"fonts/y.ttf\";\nButton { radius: 3; }";
+    CHECK_FALSE(f.poll());
+    CHECK(f.poll());
+    CHECK(calls == 2);
+    REQUIRE(f.diagnostics().size() == 1);
+    CHECK(f.diagnostics()[0].format() == "theme.wbtheme:2:15: warning: the font file 'fonts/x.ttf' was rejected");
 }
 
 TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes are recorded") {

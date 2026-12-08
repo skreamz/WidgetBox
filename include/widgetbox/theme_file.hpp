@@ -172,7 +172,8 @@ struct ThemeFileOptions {
     /// Registers an `@font`: the family, the joined path and the file's bytes. Called once per
     /// (family, path) for the ThemeFile's life. Returns std::nullopt when the font is registered,
     /// or a message, which becomes a Warning at the `@font` (in diagnostics() and onDiagnostics);
-    /// either way it is not called again for that font. Empty: each `@font` gives the Warning
+    /// either way it is not called again for that font (a later parse repeats the Warning while
+    /// the font file is unchanged). Empty: each `@font` gives the Warning
     /// "fonts need a loader: '<path>' is not loaded".
     std::function<std::optional<std::string>(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
     /// Called after a parse that produced diagnostics (Errors or Warnings), once per distinct
@@ -295,8 +296,14 @@ private:
     std::vector<std::string> lastGood_;  ///< the last successful parse's files
     std::optional<Hashes> pending_;      ///< a changed set seen once, waiting for a second poll
     std::optional<std::uint64_t> lastKey_;  ///< the last parse's content (see onDiagnostics)
-    /// The registered fonts, (family, path), with the hash of the file registered.
-    std::map<std::pair<std::string, std::string>, std::optional<std::uint64_t>> fonts_;
+    /// A font loadFont was called for: the hash of the file it got, and its Warning (repeated by
+    /// later parses), if it returned one.
+    struct FontRecord {
+        std::optional<std::uint64_t> hash;
+        std::optional<std::string> warning;
+    };
+    /// The fonts loadFont was called for, by (family, path).
+    std::map<std::pair<std::string, std::string>, FontRecord> fonts_;
     std::vector<ImageAsset> textures_;
     std::vector<ImageAsset> retired_;
     TimerId pollTimer_ = TimerId::Invalid;
