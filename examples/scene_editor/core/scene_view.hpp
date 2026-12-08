@@ -62,7 +62,13 @@ public:
 
     /// Shows the grid and snaps drags and Shift+arrow moves to it. On by default.
     void setGrid(bool on);
-    bool grid() const { return grid_; }
+    bool grid() const { return grid_ && snap_; }
+    /// Shows or hides the grid alone.
+    void setGridVisible(bool on);
+    bool gridVisible() const { return grid_; }
+    /// Snaps drags and Shift+arrow moves to the grid, whether it shows or not.
+    void setSnap(bool on);
+    bool snapping() const { return snap_; }
 
     /// The theme of the scene's widgets (themes::dark() by default). The selection overlay and
     /// the letterbox keep the view's own theme.
@@ -90,6 +96,7 @@ public:
     void arrange(wb::Rect r) override;
     bool handleEvent(const wb::Event& e) override;
     bool focusable() const override { return !play_; }
+    wb::Role role() const override { return wb::Role::Panel; }
     bool claimsPointerAt(wb::Vec2 p, wb::PointerType type) const override;
     wb::PlatformBackend::Cursor cursor() const override;
 
@@ -117,7 +124,7 @@ private:
     bool primaryHeld(const wb::Modifiers& m) const;
     /// The single selected node's rectangle in the view, when exactly one visible node is selected.
     std::optional<wb::Rect> handleRect() const;
-    float snap() const { return grid_ ? kGrid : 0; }
+    float snap() const { return snap_ ? kGrid : 0; }
 
     Document& doc_;
     wb::Canvas* stage_ = nullptr;
@@ -126,6 +133,7 @@ private:
     bool texturePending_ = false;
     bool play_ = false;
     bool grid_ = true;
+    bool snap_ = true;
     float scale_ = 1;
     wb::Vec2 origin_{};  ///< where the design area's top-left is, in the view's frame
 

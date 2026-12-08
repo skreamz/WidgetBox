@@ -83,10 +83,13 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
 endif()
 
-# The scene editor's GPU-free core: the scene model and the .wbscene format (desktop only).
+# The scene editor's GPU-free core (desktop only): the scene model, the .wbscene format, the
+# canvas, the skin art and the editor itself (its panels and the --tour walkthrough).
 add_library(widgetbox_scene_editor_core STATIC scene_editor/core/scene.cpp scene_editor/core/format.cpp
   scene_editor/core/document.cpp scene_editor/core/geometry.cpp scene_editor/core/scene_view.cpp
-  scene_editor/core/skin_art.cpp)
+  scene_editor/core/skin_art.cpp scene_editor/core/editor.cpp
+  scene_editor/core/palette.cpp scene_editor/core/hierarchy.cpp scene_editor/core/inspector.cpp
+  scene_editor/core/skin_panel.cpp scene_editor/core/tour.cpp)
 target_include_directories(widgetbox_scene_editor_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/scene_editor")
 target_link_libraries(widgetbox_scene_editor_core PUBLIC widgetbox::core)
 target_compile_definitions(widgetbox_scene_editor_core PRIVATE
@@ -98,6 +101,9 @@ if(WIDGETBOX_BUILD_TESTS)
   add_executable(widgetbox_scene_editor_tests ${_wb_se_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
   target_link_libraries(widgetbox_scene_editor_tests PRIVATE widgetbox_scene_editor_core doctest::doctest)
   target_include_directories(widgetbox_scene_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests/common")
+  # Each case that writes files gets a folder of its own below this one.
+  target_compile_definitions(widgetbox_scene_editor_tests PRIVATE
+    WB_SCENE_EDITOR_TEST_TMP="${CMAKE_BINARY_DIR}/tests/tmp/scene_editor")
   wb_set_warnings(widgetbox_scene_editor_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(widgetbox_scene_editor_tests PRIVATE "-Wno-#warnings")
@@ -105,6 +111,13 @@ if(WIDGETBOX_BUILD_TESTS)
   doctest_discover_tests(widgetbox_scene_editor_tests TEST_PREFIX "scene_editor: ")
   add_test(NAME widgetbox_scene_editor_all COMMAND widgetbox_scene_editor_tests)
 endif()
+
+# The scene editor: a WYSIWYG designer for game screens (Palette, Hierarchy, the canvases,
+# Inspector, Skin, Console in a DockSpace) built on the core library above.
+wb_add_app(widgetbox_scene_editor SOURCES scene_editor/host/main.cpp DESKTOP_ONLY
+  BUNDLE_ID org.widgetbox.sceneeditor DISPLAY_NAME "WidgetBox Scene Editor"
+  ICON scene_editor/icon.svg _WB_INTERNAL_WARNINGS)
+target_link_libraries(widgetbox_scene_editor PRIVATE widgetbox_scene_editor_core)
 
 # Every Layer 1 widget and one of each Layer 2d-1 editing widget, styled by hot-reloaded
 # .wbtheme files.
@@ -199,6 +212,20 @@ if(WIDGETBOX_BUILD_TESTS)
 WIDGETBOX_APP_A11Y_CHECK=1;WB_SHELL_LSP=$<TARGET_FILE:widgetbox_fake_lsp>;WB_SHELL_LSP_ARGS=--mode normal"
       FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" TIMEOUT 120 ${_wb_sdl3_tsan_env})
   endif()
+  # The scene editor: a few headless frames of the whole editor (every focusable or actionable
+  # widget named), and --tour, its scripted walk through the user's paths, which saves its scene
+  # in the build tree. The tour's pass regex needs its last step and its exit code in order; a
+  # pass regex makes ctest ignore the exit code, so failed checks and sanitizer reports fail it
+  # through the fail regex.
+  add_test(NAME example_scene_editor_smoke COMMAND widgetbox_scene_editor)
+  set_tests_properties(example_scene_editor_smoke PROPERTIES ENVIRONMENT
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3;WIDGETBOX_APP_A11Y_CHECK=1"
+    FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
+  add_test(NAME example_scene_editor_tour
+    COMMAND widgetbox_scene_editor --tour "${CMAKE_BINARY_DIR}/tests/tmp/scene_editor_tour")
+  set_tests_properties(example_scene_editor_tour PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=offscreen" TIMEOUT 120
+    FAIL_REGULAR_EXPRESSION "scene-editor-tour-check-failed|runtime error|AddressSanitizer|LeakSanitizer|ThreadSanitizer"
+    PASS_REGULAR_EXPRESSION "scene-editor-tour done.*scene-editor-exit code=0" ${_wb_sdl3_tsan_env})
 endif()
 
 # The Layer 3c effects gallery: every built-in effect, a backdrop blur over a moving pattern and

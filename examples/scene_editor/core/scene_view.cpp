@@ -171,8 +171,16 @@ void SceneView::setPlay(bool play) {
 
 void SceneView::setGrid(bool on) {
     grid_ = on;
+    snap_ = on;
     invalidatePaint();
 }
+
+void SceneView::setGridVisible(bool on) {
+    grid_ = on;
+    invalidatePaint();
+}
+
+void SceneView::setSnap(bool on) { snap_ = on; }
 
 void SceneView::setSceneTheme(std::shared_ptr<const wb::Theme> theme) { stage_->setTheme(std::move(theme)); }
 
@@ -213,6 +221,7 @@ wb::Widget& SceneView::build(wb::Widget& parent, const Node& node) {
     }
     }
     w->setTag(node.tag);
+    w->setAccessibleName(node.name);
     w->setEnabled(node.enabled);
     w->setVisible(node.visible, wb::Transition::Immediate);
     applyPlacement(*w, node);
@@ -333,7 +342,8 @@ std::optional<wb::Rect> SceneView::handleRect() const {
     const auto& sel = doc_.selection();
     if (sel.size() != 1) return std::nullopt;
     const Node* n = doc_.scene().find(sel.front());
-    if (!n || !effectivelyVisible(*n)) return std::nullopt;
+    // The root fills the design area and cannot be moved or resized: it has no handles.
+    if (!n || !n->parent || !effectivelyVisible(*n)) return std::nullopt;
     return designToView(nodeRect(*n));
 }
 
