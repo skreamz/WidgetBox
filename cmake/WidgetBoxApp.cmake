@@ -49,6 +49,12 @@
 # Included by WidgetBox's own build and by the installed WidgetBoxConfig.cmake (with the sdl3
 # component), so consumers get it from find_package(WidgetBox).
 
+# wb_add_app and its helpers keep WidgetBox's policies whatever the including project's
+# cmake_minimum_required (include() scopes this; functions record the policies they are defined
+# under). Among them CMP0112: without it, the assets target's $<TARGET_FILE_DIR:app> would make
+# it depend on the app, which depends on it, a cycle.
+cmake_policy(VERSION 3.20...3.30)
+
 include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppPackage.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/WidgetBoxAppIcon.cmake")
 # The generated Android Gradle projects of a host build: from WidgetBox's source tree only (the module
@@ -389,10 +395,13 @@ function(wb_add_app target)
     # Next to the executable, where sdl3::readFile's base-path fallback looks. <target>_assets
     # copies the directory whenever an asset changes (the stamp depends on every file, and the
     # glob re-runs when files are added or removed); the POST_BUILD copy also refreshes it on each
-    # relink, so a configuration built for the first time gets its own copy.
+    # relink, so a configuration built for the first time gets its own copy. One stamp per
+    # configuration, since each has its own executable directory. The stamp's directory is
+    # made here: the Makefile generator does not create an output's directory.
     if(DEFINED _wb_ASSETS)
       file(GLOB_RECURSE _wb_asset_files LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_wb_ASSETS}/*")
-      set(_wb_assets_stamp "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}/assets.stamp")
+      file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}")
+      set(_wb_assets_stamp "${CMAKE_CURRENT_BINARY_DIR}/wb-app/${target}/assets-$<CONFIG>.stamp")
       add_custom_command(OUTPUT "${_wb_assets_stamp}"
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_wb_ASSETS}" "$<TARGET_FILE_DIR:${target}>"
         COMMAND "${CMAKE_COMMAND}" -E touch "${_wb_assets_stamp}"
