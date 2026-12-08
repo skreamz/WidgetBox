@@ -477,10 +477,72 @@ TEST_CASE("without a handler it is destroyed as before") {
   CHECK(app.iterate(false));
   CHECK_FALSE(hasWindow(app.context(), id));
   CHECK(app.platform().sdlWindow(id) == nullptr);
-  // The main window still quits, with or without a handler on it.
-  app.window().setCloseHandler([] {});
+  // The main window without a handler quits.
   pushCloseRequest(app.platform().sdlWindow(app.window().id()));
   CHECK_FALSE(app.iterate(false));
+}
+
+TEST_CASE("closing the main window with a close handler runs it and quits only if it does") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  SDL_Window* s = app.platform().sdlWindow(app.window().id());
+  REQUIRE(s != nullptr);
+  int calls = 0;
+  bool dispatching = false;
+  app.window().setCloseHandler([&] {
+    ++calls;
+    dispatching = app.context().dispatching();
+  });
+  pushCloseRequest(s);
+  CHECK(app.iterate(false));  // the handler kept the app running
+  CHECK(calls == 1);
+  CHECK(dispatching);
+  CHECK(hasWindow(app.context(), app.window().id()));
+
+  SUBCASE("SDL_EVENT_QUIT goes through the handler too") {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_QUIT;
+    REQUIRE(SDL_PushEvent(&e));
+    CHECK(app.iterate(false));
+    CHECK(calls == 2);
+  }
+  SUBCASE("a close request and SDL_EVENT_QUIT in one drain run it once") {
+    // SDL sends both when the last window's close button is pressed.
+    pushCloseRequest(s);
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_QUIT;
+    REQUIRE(SDL_PushEvent(&e));
+    CHECK(app.iterate(false));
+    CHECK(calls == 2);
+    pushCloseRequest(s);  // a later close runs it again
+    CHECK(app.iterate(false));
+    CHECK(calls == 3);
+  }
+  SUBCASE("a handler that quits ends run with its code") {
+    app.window().setCloseHandler([&] {
+      ++calls;
+      app.quit(4);
+    });
+    pushCloseRequest(s);
+    CHECK(app.run() == 4);
+    CHECK(calls == 2);
+  }
+  SUBCASE("a cleared handler quits as before") {
+    app.window().setCloseHandler(nullptr);
+    pushCloseRequest(s);
+    CHECK_FALSE(app.iterate(false));
+    CHECK(calls == 1);
+  }
+  SUBCASE("after a quit the handler is not run") {
+    app.quit(2);
+    pushCloseRequest(s);
+    CHECK_FALSE(app.iterate(false));
+    CHECK(calls == 1);
+    CHECK(app.run() == 2);
+  }
 }
 
 TEST_CASE("destroying an App with detached windows tears down cleanly") {

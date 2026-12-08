@@ -255,6 +255,7 @@ struct App::Impl {
   SDL_Window* mainSdl = nullptr;
   bool shown = false;  // the main window has been shown once (it is created hidden)
   bool quitRequested = false;
+  bool mainClosedThisDrain = false;  // see closeMain
   int exitCode = 0;
   std::uint64_t frames = 0;
   Uint64 lastTicks = 0;
@@ -427,7 +428,7 @@ struct App::Impl {
     };
     platform->onCloseRequested = [this](WindowId id) {
       if (id == mainId) {
-        requestQuit(0);
+        closeMain();
         return;
       }
       // A detached window: its close handler decides (Window::requestClose); without one it is
@@ -578,6 +579,21 @@ struct App::Impl {
     for (WindowId id : std::exchange(backPending, {}))
       for (Window* w : ctx->windows())
         if (w->id() == id) connectBack(*w);
+  }
+
+  // Closing the main window (its close request, or SDL_EVENT_QUIT on the desktop): its close
+  // handler decides; without one the App quits with 0. SDL sends SDL_EVENT_QUIT right after the
+  // close request of the last window, so the handler runs at most once per drain of the event
+  // queue. After a quit was requested nothing more is asked.
+  void closeMain() {
+    if (quitRequested || mainClosedThisDrain) return;
+    mainClosedThisDrain = true;
+    for (Window* w : ctx->windows())
+      if (w->id() == mainId) {
+        if (!w->requestClose()) requestQuit(0);
+        return;
+      }
+    requestQuit(0);
   }
 
   // The first quit wins: a later one never overwrites the exit code.
@@ -794,6 +810,7 @@ struct App::Impl {
     // never with an event dequeued but unprocessed (a lost wake event would stall every later
     // post, a lost SDL_EVENT_QUIT the exit).
     SDL_Event e;
+    mainClosedThisDrain = false;
     for (;;) {
       bool got;
       {
@@ -803,7 +820,11 @@ struct App::Impl {
       if (!got) break;
       // The watch applied it: only a push (tests) queues a copy, which must not apply twice.
       if (detail::lifecycleOf(e.type)) continue;
-      if (e.type == SDL_EVENT_QUIT) requestQuit(0);
+      if (e.type == SDL_EVENT_QUIT) {
+        // On a phone the OS ends the app (the activity is finishing): no handler can keep it.
+        if (isMobilePlatform()) requestQuit(0);
+        else closeMain();
+      }
       platform->processEvent(*ctx, e);
       if (detail::refreshesSettings(e.type)) refreshNative();
     }

@@ -62,7 +62,8 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///   2. If mayBlock and no quit was requested, wait for an event, up to waitTimeoutMs(needsRedraw,
 ///      any window visible, timeUntilNextTimer). A window not yet shown counts as visible; a
 ///      minimized, occluded or hidden one does not. The wait never consumes the event.
-///   3. Drain every pending SDL event through Platform::processEvent. SDL_EVENT_QUIT calls quit(0).
+///   3. Drain every pending SDL event through Platform::processEvent. SDL_EVENT_QUIT closes the
+///      main window (see below) on the desktop and calls quit(0) on phones.
 ///   4. Context::update with the real elapsed time, then Platform::syncWindows again, so a
 ///      window created during update has the display's scale before its first frame (if that
 ///      changed anything, one more frame is requested to lay it out).
@@ -86,9 +87,13 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// if no iterate() follows. Elsewhere (Linux) nothing changes: there is no modal loop and data1 is
 /// never 1.
 ///
-/// Closing the main window calls quit(0) (its close handler, if any, is not run). Closing a
-/// detached window calls Window::requestClose(): its close handler decides what closing means
-/// (and an exception from it propagates out of iterate()); a window without a handler is
+/// Closing a window calls Window::requestClose(): its close handler decides what closing means
+/// (and an exception from it propagates out of iterate()). The main window without a handler
+/// calls quit(0); with one, the App quits only when the handler calls quit() (an editor asks
+/// about unsaved changes first, say). SDL_EVENT_QUIT (macOS's Quit menu item, SIGINT, and the
+/// close of the last window, which SDL reports right after its close request) on the desktop
+/// closes the main window the same way; the handler runs at most once per drain of the event
+/// queue, and not at all once a quit was requested. A detached window without a handler is
 /// destroyed. Creating a detached window throws std::runtime_error (and Context rolls it back)
 /// if the renderer cannot claim it.
 ///
