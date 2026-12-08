@@ -530,8 +530,9 @@ TEST_CASE("a font is loaded once and a changed font file only warns") {
     };
     std::vector<Call> calls;
     auto opts = optionsFor(files);
-    opts.loadFont = [&](const wb::ThemeFontRef& ref, std::span<const std::byte> bytes) {
+    opts.loadFont = [&](const wb::ThemeFontRef& ref, std::span<const std::byte> bytes) -> std::optional<std::string> {
         calls.push_back({ref.family, ref.path, std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size())});
+        return std::nullopt;
     };
     wb::ThemeFile f(ctx, "t/theme.wbtheme", opts);
     REQUIRE(f.ok());
@@ -771,7 +772,10 @@ TEST_CASE("a theme whose imports, images and fonts name a FIFO or a device canno
     const std::string fontTheme = wb::test::scratchPath("special-font.wbtheme");
     writeBytes(fontTheme, "@font \"Brand\" \"" + device + "\";\n");
     int fontCalls = 0;
-    wb::ThemeFile g(ctx, fontTheme, {.loadFont = [&](const wb::ThemeFontRef&, std::span<const std::byte>) { ++fontCalls; }});
+    wb::ThemeFile g(ctx, fontTheme, {.loadFont = [&](const wb::ThemeFontRef&, std::span<const std::byte>) -> std::optional<std::string> {
+                        ++fontCalls;
+                        return std::nullopt;
+                    }});
     CHECK(g.ok());
     CHECK(fontCalls == 0);
     REQUIRE(g.diagnostics().size() == 1);
@@ -884,6 +888,28 @@ TEST_CASE("a read that throws is an Error, also inside the poll timer, and is no
     CHECK(hasMessagePart(*g, "reading 'theme.wbtheme' threw: disk on fire"));
 }
 
+TEST_CASE("a loadFont that returns a message gives a Warning at the @font, nullopt gives none") {
+    wb::Context ctx;
+    Files files;
+    files["fonts/x.ttf"] = "FONT";
+    files["fonts/y.ttf"] = "FONT";
+    files["theme.wbtheme"] = "@base dark;\n@font \"Brand\" \"fonts/x.ttf\";\n@font \"Other\" \"fonts/y.ttf\";";
+    std::vector<wb::ThemeDiagnostic> reported;
+    auto opts = optionsFor(files);
+    opts.loadFont = [&](const wb::ThemeFontRef& ref, std::span<const std::byte>) -> std::optional<std::string> {
+        if (ref.family == "Brand") return "the font file '" + ref.path + "' was rejected";
+        return std::nullopt;
+    };
+    opts.onDiagnostics = [&](std::span<const wb::ThemeDiagnostic> d) { reported.assign(d.begin(), d.end()); };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    CHECK(f.ok());
+    REQUIRE(f.diagnostics().size() == 1);
+    CHECK(f.diagnostics()[0].severity == wb::ThemeDiagnostic::Severity::Warning);
+    CHECK(f.diagnostics()[0].format() == "theme.wbtheme:2:15: warning: the font file 'fonts/x.ttf' was rejected");
+    REQUIRE(reported.size() == 1);
+    CHECK(reported[0].format() == f.diagnostics()[0].format());
+}
+
 TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes are recorded") {
     wb::Context ctx;
     Files files;
@@ -891,7 +917,7 @@ TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes ar
     files["theme.wbtheme"] = "@base dark;\n@font \"Brand\" \"fonts/x.ttf\";\nButton { radius: 4; }";
     int fontCalls = 0, reports = 0;
     auto opts = optionsFor(files);
-    opts.loadFont = [&](const wb::ThemeFontRef&, std::span<const std::byte>) {
+    opts.loadFont = [&](const wb::ThemeFontRef&, std::span<const std::byte>) -> std::optional<std::string> {
         ++fontCalls;
         throw std::runtime_error("bad font");
     };

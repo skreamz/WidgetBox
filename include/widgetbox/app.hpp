@@ -239,7 +239,8 @@ public:
     ///     assets and iOS bundle resources by relative path (putting the files there is the app's
     ///     job);
     ///   - loadFont: FontSystem::addFont when wb::text is the Context's font provider (checked at
-    ///     each call); otherwise, or when the font is rejected, a Warning is logged at the `@font`.
+    ///     each call); otherwise, or when the font is rejected, it returns a Warning, which is
+    ///     located at the `@font` and reaches ThemeFile::diagnostics() and onDiagnostics.
     /// The diagnostics are logged (SDL_LogError for an Error, SDL_LogWarn for a Warning, in
     /// SDL_LOG_CATEGORY_APPLICATION, as ThemeDiagnostic::format()) each time onDiagnostics would
     /// fire (once per distinct content), then options.onDiagnostics is called if set. On phones (mobile()) watch is forced off: there is no hot reload.

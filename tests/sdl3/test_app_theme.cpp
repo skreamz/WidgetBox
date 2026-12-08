@@ -141,6 +141,9 @@ TEST_CASE("App::loadTheme reports a font file that is not a font") {
 #else
   CHECK(warnings[0] == path + ":2:15: warning: fonts need a loader: '" + font + "' is not loaded");
 #endif
+  // The loader's Warning is in the file's diagnostics too, not only in the log.
+  REQUIRE(file.diagnostics().size() == 1);
+  CHECK(file.diagnostics()[0].format() == warnings[0]);
 }
 
 TEST_CASE("App::loadTheme without wb::text installed says fonts need a loader") {
@@ -154,6 +157,8 @@ TEST_CASE("App::loadTheme without wb::text installed says fonts need a loader") 
   const auto warnings = warningsAbout(log, "Inter-Regular.ttf");
   REQUIRE(warnings.size() == 1);
   CHECK(warnings[0] == path + ":2:15: warning: fonts need a loader: '" WB_TEST_INTER_FONT "' is not loaded");
+  REQUIRE(file.diagnostics().size() == 1);
+  CHECK(file.diagnostics()[0].format() == warnings[0]);
 }
 
 #if WB_SDL3_HAS_TEXT

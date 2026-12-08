@@ -170,9 +170,11 @@ struct ThemeFileOptions {
     /// host loader finds but `read` cannot open is not watched (edits to it need reload()).
     ImageLoader imageLoader{};
     /// Registers an `@font`: the family, the joined path and the file's bytes. Called once per
-    /// (family, path) for the ThemeFile's life. Empty: each `@font` gives the Warning
+    /// (family, path) for the ThemeFile's life. Returns std::nullopt when the font is registered,
+    /// or a message, which becomes a Warning at the `@font` (in diagnostics() and onDiagnostics);
+    /// either way it is not called again for that font. Empty: each `@font` gives the Warning
     /// "fonts need a loader: '<path>' is not loaded".
-    std::function<void(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
+    std::function<std::optional<std::string>(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
     /// Called after a parse that produced diagnostics (Errors or Warnings), once per distinct
     /// content: polling the same broken content again does not call it again.
     std::function<void(std::span<const ThemeDiagnostic>)> onDiagnostics{};

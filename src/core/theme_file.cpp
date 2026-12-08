@@ -330,7 +330,9 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
                 continue;
             }
             try {
-                options_.loadFont(font, asBytes(*bytes));
+                // A message is a Warning; the font still counts as tried, so it is not retried.
+                if (std::optional<std::string> problem = options_.loadFont(font, asBytes(*bytes)))
+                    fontDiagnostic(Warning, font, std::move(*problem));
             } catch (...) {
                 // Not registered either; the theme is not applied (an Error).
                 fontDiagnostic(Error, font,
