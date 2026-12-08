@@ -256,7 +256,9 @@ public:
     /// following. A widget scoped with Widget::setTheme(file.theme()) keeps that theme,
     /// whose skins then name destroyed textures (they draw nothing): replace it first. Returns
     /// false, doing nothing, when `file` is not one this App owns. May be called from the file's
-    /// own `reloaded` slots and onDiagnostics (`file` is destroyed on return).
+    /// own `reloaded` slots and onDiagnostics (`file` is destroyed on return), except during the
+    /// first parse inside loadTheme: the App does not own the file until loadTheme returns, so
+    /// unloadTheme returns false there.
     bool unloadTheme(ThemeFile& file);
     /// Follows the system dark or light appearance with two loaded theme files:
     /// Context::followSystemAppearance({dark.theme(), light.theme(), transitionSeconds}). A
