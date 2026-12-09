@@ -201,7 +201,7 @@ bool DockPanel::isOpen() const {
 bool DockPanel::isFloating() const {
     if (!space_) return false;
     const auto loc = findDockPanel(space_->dockLayout(), id_);
-    return loc && loc->floatIndex >= 0;
+    return loc && loc->floatIndex;
 }
 
 void DockPanel::activate() {
@@ -423,14 +423,14 @@ bool DockSpace::place(DockPanel& p, const DockPlacement& where) {
 DockNodeId DockSpace::maximizedStack() const {
     if (layout_.maximized.empty()) return 0;
     const auto loc = findDockPanel(layout_, layout_.maximized);
-    return loc && loc->floatIndex < 0 ? loc->stack : 0;
+    return loc && !loc->floatIndex ? loc->stack : 0;
 }
 
 void DockSpace::unmaximizeFor(const std::vector<std::string>& ids, DockNodeId maxStack) {
     if (layout_.maximized.empty()) return;
     for (const auto& id : ids) {
         const auto loc = findDockPanel(layout_, id);
-        if (loc && loc->floatIndex < 0 && loc->stack != maxStack) {
+        if (loc && !loc->floatIndex && loc->stack != maxStack) {
             layout_.maximized.clear();  // a dock un-maximises (Unity), so the panels show
             return;
         }
@@ -741,7 +741,7 @@ DockSpace& DockSpace::setMaximized(DockPanel* p) {
     std::string id;
     if (p && panel(p->id()) == p) {
         const auto loc = findDockPanel(layout_, p->id());
-        if (loc && loc->floatIndex < 0) id = p->id();
+        if (loc && !loc->floatIndex) id = p->id();
     }
     if (id == layout_.maximized) return *this;
     layout_.maximized = std::move(id);

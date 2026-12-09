@@ -1147,7 +1147,7 @@ void DockSpace::recordDocked() {
 bool DockSpace::dockBack(DockPanel& p) {
     if (panel(p.id()) != &p) return false;
     const auto loc = findDockPanel(layout_, p.id());
-    if (!loc || loc->floatIndex < 0) return false;
+    if (!loc || !loc->floatIndex) return false;
     const std::string id = p.id();
     const DockNodeId maxStack = maximizedStack();
     bool done = false;
@@ -1157,7 +1157,7 @@ bool DockSpace::dockBack(DockPanel& p) {
         if (n && n->kind == DockNode::Kind::Tabs)
             done = dockPanelAt(layout_, id, pl.stack, DockSide::Center, pl.index);
         for (std::size_t i = 0; !done && i < pl.neighbours.size(); ++i)
-            if (const auto nl = findDockPanel(layout_, pl.neighbours[i]); nl && nl->floatIndex < 0)
+            if (const auto nl = findDockPanel(layout_, pl.neighbours[i]); nl && !nl->floatIndex)
                 done = dockPanelAt(layout_, id, nl->stack, DockSide::Center);
     }
     if (!done) {

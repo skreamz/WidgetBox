@@ -198,7 +198,7 @@ struct Fixture {
     }
     bool inMainTree(const DockPanel& p) const {
         const auto loc = wb::findDockPanel(space.dockLayout(), p.id());
-        return loc && loc->floatIndex < 0;
+        return loc && !loc->floatIndex;
     }
 };
 

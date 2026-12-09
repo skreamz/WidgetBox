@@ -521,7 +521,7 @@ TEST_CASE("dockPanelsAt and floatDockPanels move a whole stack keeping order and
     CHECK(f.root.current == "game");
     CHECK(f.osWindow);
     CHECK(f.rect == wb::Rect{40, 50, 300, 200});
-    CHECK(wb::findDockPanel(l, "game")->floatIndex == 1);
+    CHECK(wb::findDockPanel(l, "game")->floatIndex == 1u);
     CHECK(l.main.children.size() == 3);
 }
 
@@ -618,8 +618,8 @@ TEST_CASE("floatDockPanel and dockFloatAt move panels out and back") {
     REQUIRE(wb::floatDockPanel(l, "fresh", {0, 0, 10, 10}));
     REQUIRE(wb::floatDockPanel(l, "animator", {0, 0, 10, 10}));
     CHECK(l.closed.empty());
-    CHECK(wb::findDockPanel(l, "fresh")->floatIndex == 1);
-    CHECK(wb::findDockPanel(l, "animator")->floatIndex == 2);
+    CHECK(wb::findDockPanel(l, "fresh")->floatIndex == 1u);
+    CHECK(wb::findDockPanel(l, "animator")->floatIndex == 2u);
 }
 
 TEST_CASE("weights are written with four decimals and rects as integers") {

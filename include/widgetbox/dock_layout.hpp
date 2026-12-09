@@ -129,9 +129,10 @@ void normalizeDock(DockLayout& layout);
 /// The node with that id in the main tree or a float; nullptr when there is none.
 const DockNode* findDockNode(const DockLayout& layout, DockNodeId id);
 
-/// Where a panel is: the float (-1: the main tree), its stack's id and its tab index.
+/// Where a panel is: the float (an index into DockLayout::floats; nullopt: the main tree), its
+/// stack's id and its tab index.
 struct DockLocation {
-    int floatIndex = -1;
+    std::optional<std::size_t> floatIndex{};
     DockNodeId stack = 0;
     std::size_t index = 0;
 };

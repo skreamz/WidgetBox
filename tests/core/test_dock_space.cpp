@@ -91,7 +91,7 @@ bool consistent(const DockSpace& s) {
         if (const auto m = wb::findDockPanel(l, l.maximized)) maxStack = m->stack;
     for (DockPanel* p : s.panels()) {
         const auto loc = wb::findDockPanel(l, p->id());
-        const bool shown = loc && loc->floatIndex < 0 && (!maxStack || *maxStack == loc->stack);
+        const bool shown = loc && !loc->floatIndex && (!maxStack || *maxStack == loc->stack);
         DockStack* st = stackOfPanel(*p);
         if (shown != (st != nullptr)) return false;
         if (st && (st->node() != loc->stack || st->indexOfPage(*p) == wb::Widget::npos)) return false;
