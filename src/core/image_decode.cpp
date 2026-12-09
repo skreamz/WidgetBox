@@ -141,15 +141,6 @@ bool startsWith(std::span<const std::byte> data, std::string_view prefix) {
     return true;
 }
 
-// The first byte after an optional UTF-8 byte order mark and white space is '<': "<svg", an XML
-// declaration, a comment or a DOCTYPE. PNG starts with 0x89 and JPEG with 0xFF.
-bool isSvg(std::span<const std::byte> data) {
-    if (startsWith(data, "\xEF\xBB\xBF")) data = data.subspan(3);
-    std::size_t i = 0;
-    while (i < data.size() && isSpace(data[i])) ++i;
-    return startsWith(data.subspan(i), "<");
-}
-
 // nanosvg's rasteriser does work that its input does not bound:
 // - every shape's fill and its stroke are each a pass over every row of the whole image (a
 //   scanline clear per row), painting the span its edges cover;
@@ -478,9 +469,19 @@ std::optional<DecodedImage> decodeRaster(std::span<const std::byte> data) {
 
 }  // namespace
 
+// The first byte after an optional UTF-8 byte order mark and white space is '<': "<svg", an XML
+// declaration, a comment or a DOCTYPE. PNG starts with 0x89 and JPEG with 0xFF.
+bool isSvgImage(std::span<const std::byte> data) {
+    if (startsWith(data, "\xEF\xBB\xBF")) data = data.subspan(3);
+    std::size_t i = 0;
+    while (i < data.size() && isSpace(data[i])) ++i;
+    return startsWith(data.subspan(i), "<");
+}
+
+
 std::optional<DecodedImage> decodeImage(std::span<const std::byte> data, float svgScale) {
     if (data.empty()) return std::nullopt;
-    return isSvg(data) ? decodeSvg(data, svgScale) : decodeRaster(data);
+    return isSvgImage(data) ? decodeSvg(data, svgScale) : decodeRaster(data);
 }
 
 ImageAsset::ImageAsset(Context& ctx, const DecodedImage& img, float pixelsPerUnit) {
@@ -524,7 +525,7 @@ void ImageAsset::release() noexcept {
 std::optional<ImageAsset> loadImage(Context& ctx, std::span<const std::byte> data, float svgScale) {
     const auto img = decodeImage(data, svgScale);
     if (!img) return std::nullopt;
-    ImageAsset asset(ctx, *img, isSvg(data) ? svgScale : 1.f);
+    ImageAsset asset(ctx, *img, isSvgImage(data) ? svgScale : 1.f);
     if (!asset) return std::nullopt;
     return std::optional<ImageAsset>(std::move(asset));
 }

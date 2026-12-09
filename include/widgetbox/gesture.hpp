@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <vector>
@@ -430,7 +431,7 @@ struct RotateGesture {
 class RotateRecognizer final : public GestureRecognizer {
 public:
     /// The turn, in degrees, a rotate must pass before it begins (0.1 radians).
-    static constexpr float kSlopDegrees = 5.73f;
+    static constexpr float kSlopDegrees = 0.1f * 180 / std::numbers::pi_v<float>;
     RotateRecognizer();
     ~RotateRecognizer() override;
     Signal<const RotateGesture&> rotated;

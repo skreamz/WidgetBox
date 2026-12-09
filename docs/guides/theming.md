@@ -445,8 +445,8 @@ opts.imageLoader = [](const wb::ImageRequest& req) -> std::expected<wb::LoadedIm
     if (!bytes) return std::unexpected("not in the asset pack");
     std::optional<wb::DecodedImage> img = wb::decodeImage(*bytes, req.svgScale);
     if (!img) return std::unexpected("cannot decode");
-    const bool svg = req.path.ends_with(".svg");
-    return wb::LoadedImage{std::move(*img), svg ? req.svgScale : 1.f};
+    // decodeImage rasterised an SVG (detected by content, not name) at svgScale.
+    return wb::LoadedImage{std::move(*img), wb::isSvgImage(*bytes) ? req.svgScale : 1.f};
 };
 ```
 

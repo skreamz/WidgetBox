@@ -76,6 +76,10 @@ struct LoadedImage {
     float density = 1;
 };
 
+/// Whether decodeImage reads `data` as SVG: its first byte after an optional UTF-8 byte order mark
+/// and white space is '<'. A host image loader uses it to report an SVG's density.
+bool isSvgImage(std::span<const std::byte> data);
+
 /// A host's own image loading: decodes the image the request names, or returns a message saying
 /// why it cannot (the message is reported to the user, for example as a theme diagnostic).
 using ImageLoader = std::function<std::expected<LoadedImage, std::string>(const ImageRequest&)>;

@@ -563,8 +563,8 @@ private:
     /// acceptsTextInput() differs from textInputActive_, or its textInputOptions() differ from
     /// textInputOptions_ while active. `silent` (destruction path) swallows a throwing platform.
     void syncTextInput(bool silent);
-    /// While text input is active, sends setTextInput(textInputOptions_) again (a pointer Down on the focused
-    /// text-input widget: the user may have hidden the on-screen keyboard meanwhile).
+    /// While text input is active, sends setTextInput(textInputOptions_) again (a pointer Down on
+    /// the focused text-input widget: the user may have hidden the on-screen keyboard meanwhile).
     void reassertTextInput();
     /// After layout (Context::update): while text input is active, asks the focused widget (only
     /// that one) for its textInputArea() and sends it, scaled to platform logical units, through

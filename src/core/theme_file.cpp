@@ -62,14 +62,6 @@ std::optional<std::string> readCaught(const FileReader& read, const std::string&
     }
 }
 
-// Whether decodeImage reads these bytes as SVG: the first byte after an optional UTF-8 byte order
-// mark and white space is '<' (image.hpp).
-bool looksLikeSvg(std::string_view bytes) {
-    std::size_t i = bytes.starts_with("\xEF\xBB\xBF") ? 3 : 0;
-    while (i < bytes.size() && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) ++i;
-    return i < bytes.size() && bytes[i] == '<';
-}
-
 // A problem with a whole file: no line or column.
 ThemeDiagnostic fileDiagnostic(ThemeDiagnostic::Severity severity, const std::string& file, std::string message) {
     return {severity, file, 0, 0, std::move(message)};
@@ -280,7 +272,7 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
                     density = loaded->density;
                 } else if (bytes) {
                     // An SVG is rasterised at the parse's scale, so it draws at its own density.
-                    const bool isSvg = looksLikeSvg(*bytes);
+                    const bool isSvg = isSvgImage(asBytes(*bytes));
                     density = isSvg ? scale : 1.f;
                     img = decodeImage(asBytes(*bytes), density);
                     usedScale = usedScale || (img && isSvg);
