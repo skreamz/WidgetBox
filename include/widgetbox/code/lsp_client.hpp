@@ -134,7 +134,7 @@ public:
     Signal<LspMessageType, std::string_view> messageShown;
     /// window/logMessage: the message's type and text.
     Signal<LspMessageType, std::string_view> logged;
-    /// Connect fn to stateChanged, messageShown and logged.
+    /// Connects fn to stateChanged, messageShown and logged.
     ///@{
     LspClient& onStateChanged(std::function<void(LspState)> fn);
     LspClient& onMessageShown(std::function<void(LspMessageType, std::string_view)> fn);

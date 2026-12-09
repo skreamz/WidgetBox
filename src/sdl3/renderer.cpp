@@ -109,7 +109,6 @@ std::uint32_t Renderer::consecutiveFrameFailures() const { return frameFailures_
 
 std::uint64_t Renderer::submittedFrames() const { return submittedFrames_; }
 
-
 bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   if (!owning_) return SDL_SetError("wb::sdl3: claimWindow needs an owning renderer");
   if (!window) return SDL_SetError("wb::sdl3: claimWindow needs a window");
@@ -239,7 +238,6 @@ void Renderer::releaseShader(ShaderId id) {
 }
 
 Renderer::Stats Renderer::stats() const { return core_ ? core_->stats() : Stats{}; }
-
 
 void Renderer::prepareFrame(std::span<const FrameOutput> frames) {
   if (core_ && !paused_) core_->prepareEffects(frames);
