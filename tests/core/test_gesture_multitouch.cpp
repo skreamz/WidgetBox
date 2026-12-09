@@ -20,6 +20,8 @@ using wb::GestureState;
 using wb::PointerType;
 
 constexpr double kFrame = 1.0 / 60;
+/// Radians to degrees, for the rotate checks (the gesture reports degrees).
+constexpr double deg(double radians) { return radians * 180 / std::numbers::pi; }
 
 void touch(wb::Context& ctx, wb::Window& win, A a, wb::Vec2 p, std::uint64_t id) {
     ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, p, 0, id});
@@ -251,7 +253,7 @@ TEST_CASE("a velocity on Ended") {
 
 // ---- Rotate ----
 
-TEST_CASE("a rotate begins past kSlopRadians and reports radians since the second finger landed") {
+TEST_CASE("a rotate begins past kSlopDegrees and reports degrees since the second finger landed") {
     Rig f;
     auto& p = f.panel({0, 0, 400, 300});
     auto& rot = p.addGesture<wb::RotateRecognizer>();
@@ -265,7 +267,7 @@ TEST_CASE("a rotate begins past kSlopRadians and reports radians since the secon
     turnTo(f, c, 80, 0.3f);
     REQUIRE(!log.got.empty());
     CHECK(log.got[0].state == GestureState::Began);
-    CHECK(log.got.back().radians == doctest::Approx(0.3).epsilon(0.01));
+    CHECK(log.got.back().degrees == doctest::Approx(deg(0.3)).epsilon(0.01));
     CHECK(log.got.back().focus.x == doctest::Approx(200));
     CHECK(log.got.back().focus.y == doctest::Approx(150));
 }
@@ -284,7 +286,7 @@ TEST_CASE("fingers landing all but together turn only once they are a layout uni
     CHECK(log.got.empty());
     turnTo(f, {200, 150}, 40, std::numbers::pi_v<float> / 2 + 0.3f);
     REQUIRE(!log.got.empty());
-    CHECK(log.got.back().radians == doctest::Approx(0.3).epsilon(0.01));
+    CHECK(log.got.back().degrees == doctest::Approx(deg(0.3)).epsilon(0.01));
     f.up({0, 0}, 1);
     f.up({0, 0}, 2);
     CHECK(rot.state() == GestureState::Possible);
@@ -302,10 +304,10 @@ TEST_CASE("a rotate is clockwise positive and unwraps across pi") {
     // Clockwise on screen (y down): finger 2 heads up, through atan2's +-pi seam.
     for (int i = 1; i <= 8; ++i) turnTo(f, c, 80, std::numbers::pi_v<float> + 0.1f * static_cast<float>(i));
     REQUIRE(!log.got.empty());
-    CHECK(log.got.back().radians == doctest::Approx(0.8).epsilon(0.01));
+    CHECK(log.got.back().degrees == doctest::Approx(deg(0.8)).epsilon(0.01));
     // And back past the start, counter-clockwise.
     for (int i = 7; i >= -4; --i) turnTo(f, c, 80, std::numbers::pi_v<float> + 0.1f * static_cast<float>(i));
-    CHECK(log.got.back().radians == doctest::Approx(-0.4).epsilon(0.01));
+    CHECK(log.got.back().degrees == doctest::Approx(deg(-0.4)).epsilon(0.01));
 }
 
 TEST_CASE("a rotate velocity on Ended") {
@@ -323,7 +325,7 @@ TEST_CASE("a rotate velocity on Ended") {
     f.up(at(c, 80, 0.6f, 1), 2);
     REQUIRE(!log.got.empty());
     REQUIRE(log.got.back().state == GestureState::Ended);
-    CHECK(std::abs(log.got.back().velocity - 3.f) < 0.15f);
+    CHECK(std::abs(log.got.back().velocity - deg(3)) < deg(0.15));
 }
 
 TEST_CASE("pinch and rotate are exclusive unless recognizeWith links them") {
@@ -363,7 +365,7 @@ TEST_CASE("pinch and rotate are exclusive unless recognizeWith links them") {
         REQUIRE(!rl.got.empty());
         CHECK(pl.got[0].state == GestureState::Began);
         CHECK(rl.got[0].state == GestureState::Began);
-        CHECK(rl.got.back().radians == doctest::Approx(0.5).epsilon(0.01));
+        CHECK(rl.got.back().degrees == doctest::Approx(deg(0.5)).epsilon(0.01));
         CHECK(std::abs(pl.got.back().scale - 1.4f) < 1e-3f);
     }
 }

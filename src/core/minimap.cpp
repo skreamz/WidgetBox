@@ -49,10 +49,10 @@ Minimap& Minimap::setMap(TextureId tex, Rect worldBounds) {
     return *this;
 }
 
-Minimap& Minimap::setView(Vec2 centre, float headingDegrees) {
+Minimap& Minimap::setView(Vec2 center, float headingDegrees) {
     bool changed = false;
-    if (finite(centre) && !(centre == centre_)) {
-        centre_ = centre;
+    if (finite(center) && !(center == center_)) {
+        center_ = center;
         changed = true;
     }
     if (std::isfinite(headingDegrees) && headingDegrees != heading_) {
@@ -152,8 +152,8 @@ Minimap::Frame Minimap::frame() const {
 
 Minimap::DVec Minimap::toLocal(const Frame& f, Vec2 world) const {
     // Turning by -heading brings the heading's direction (sin h, -cos h) to up (0, -1).
-    const double dx = static_cast<double>(world.x) - static_cast<double>(centre_.x);
-    const double dy = static_cast<double>(world.y) - static_cast<double>(centre_.y);
+    const double dx = static_cast<double>(world.x) - static_cast<double>(center_.x);
+    const double dy = static_cast<double>(world.y) - static_cast<double>(center_.y);
     const double rx = dx * f.cosA + dy * f.sinA, ry = -dx * f.sinA + dy * f.cosA;
     return {static_cast<double>(f.c.x) + f.k * rx, static_cast<double>(f.c.y) + f.k * ry};
 }
@@ -162,8 +162,8 @@ Vec2 Minimap::toWorld(const Frame& f, Vec2 local) const {
     // Only called with a radius (so k > 0).
     const double lx = (static_cast<double>(local.x) - static_cast<double>(f.c.x)) / f.k;
     const double ly = (static_cast<double>(local.y) - static_cast<double>(f.c.y)) / f.k;
-    return {static_cast<float>(static_cast<double>(centre_.x) + lx * f.cosA - ly * f.sinA),
-            static_cast<float>(static_cast<double>(centre_.y) + lx * f.sinA + ly * f.cosA)};
+    return {static_cast<float>(static_cast<double>(center_.x) + lx * f.cosA - ly * f.sinA),
+            static_cast<float>(static_cast<double>(center_.y) + lx * f.sinA + ly * f.cosA)};
 }
 
 Vec2 Minimap::worldToLocal(Vec2 world) const {
@@ -224,7 +224,7 @@ void Minimap::paintContent(Painter& p) {
         // The map's world rect cut to a box around the view twice the distance to the content's
         // corners, so a huge map stays in float range (and its quad keeps a finite area).
         const double reach = std::hypot(static_cast<double>(f.content.w), static_cast<double>(f.content.h)) / f.k;
-        const double cx = centre_.x, cy = centre_.y;
+        const double cx = center_.x, cy = center_.y;
         const double x0 = std::max(static_cast<double>(b.x), cx - reach);
         const double y0 = std::max(static_cast<double>(b.y), cy - reach);
         const double x1 = std::min(static_cast<double>(b.x) + static_cast<double>(b.w), cx + reach);

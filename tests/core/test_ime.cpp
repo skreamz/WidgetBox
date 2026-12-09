@@ -387,7 +387,7 @@ TEST_CASE("removing a composing field drops the composition and is clean") {
 
 TEST_CASE("a deferred error wins over a throwing setTextInputArea") {
     struct Throwing : wb::test::FakePlatform {
-        void setTextInputArea(wb::WindowId, wb::Rect, float) override { throw std::logic_error("area"); }
+        void setTextInputArea(wb::WindowId, const wb::TextInputArea&) override { throw std::logic_error("area"); }
     } p;
     wb::Context ctx;
     ctx.setPlatform(&p);

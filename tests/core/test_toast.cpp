@@ -135,7 +135,7 @@ TEST_CASE("a toast closes after its seconds and a hover pauses the timer") {
     f.ctx.update(0);
     f.ctx.update(3);
     move(f.ctx, f.win, t.bounds().center());  // hovered at 3 s, with 1 s left
-    CHECK((t.state() & wb::Hovered) != 0);
+    CHECK(t.state().has(wb::WidgetState::Hovered));
     // Paused through hoverWithinChanged: no timer is pending (no polling).
     CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
     f.ctx.update(5);
@@ -325,7 +325,7 @@ TEST_CASE("a dialog opened while a toast shows keeps the toast above it, and its
     CHECK(d.isOpen());
     // A hover over the toast reaches it.
     move(f.ctx, f.win, {t.bounds().x + 40, t.bounds().y + t.bounds().h * 0.5f});
-    CHECK((t.state() & wb::Hovered) != 0);
+    CHECK(t.state().has(wb::WidgetState::Hovered));
     click(f.ctx, f.win, closeAt(t));
     CHECK(closed == 1);
     CHECK(toastCount(f.win) == 0);
@@ -381,11 +381,11 @@ TEST_CASE("kind tags style the accent bar") {
     wb::Toast& e = wb::notify(f.win, "x", {.kind = wb::ToastKind::Error});
     const auto& pal = e.theme().tokens().palette;
     CHECK(e.theme().resolve("Toast", e.tag(), e.state(), "accent").background == pal.danger);
-    CHECK(e.theme().resolve("Toast", "success", 0, "accent").background == pal.success);
-    CHECK(e.theme().resolve("Toast", "warning", 0, "accent").background == pal.warning);
-    CHECK(e.theme().resolve("Toast", "info", 0, "accent").background == pal.primary);
-    CHECK(e.theme().resolve("Toast", "info", 0, "close").foreground == pal.textMuted);
-    CHECK(e.theme().resolve("Toast", "info", wb::Hovered, "close").foreground == pal.text);
+    CHECK(e.theme().resolve("Toast", "success", {}, "accent").background == pal.success);
+    CHECK(e.theme().resolve("Toast", "warning", {}, "accent").background == pal.warning);
+    CHECK(e.theme().resolve("Toast", "info", {}, "accent").background == pal.primary);
+    CHECK(e.theme().resolve("Toast", "info", {}, "close").foreground == pal.textMuted);
+    CHECK(e.theme().resolve("Toast", "info", wb::WidgetState::Hovered, "close").foreground == pal.text);
     CHECK(e.style().background == pal.surfaceRaised);
 }
 
@@ -506,7 +506,7 @@ TEST_CASE("hoverWithinChanged fires false when the hovered widget is hidden or r
     ctx.update(0);
     move(ctx, win, other.bounds().center());
     CHECK(outer.calls == std::vector<bool>{true});
-    CHECK((other.state() & wb::Hovered) != 0);
+    CHECK(other.state().has(wb::WidgetState::Hovered));
     outer.calls.clear();
     other.remove();
     CHECK(outer.calls == std::vector<bool>{false});

@@ -41,8 +41,8 @@ struct Fixture {
     static wb::Window& makeWindow(wb::Context& c, float dpi) {
         auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
         t->rule({"Crosshair"}, {.foreground = kFg});
-        t->rule({"Crosshair", "", 0, "hit"}, {.foreground = kHit});
-        t->rule({"Crosshair", "", 0, "outline"}, {.background = kOutline});
+        t->rule({"Crosshair", "", {}, "hit"}, {.foreground = kHit});
+        t->rule({"Crosshair", "", {}, "outline"}, {.background = kOutline});
         c.setTheme(t);
         return c.createWindow({.size = kWindow, .dpiScale = dpi});
     }

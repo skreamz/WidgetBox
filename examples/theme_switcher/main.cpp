@@ -242,8 +242,8 @@ int main() try {
     header.add<wb::Dropdown>(std::vector<std::string>{"90 %", "100 %", "125 %", "150 %"})
         .setSelected(1)
         .setTooltip("UI zoom")
-        .onChange([&ctx](int i) {
-            if (i >= 0 && static_cast<std::size_t>(i) < std::size(kZoom)) ctx.setUserScale(kZoom[i]);
+        .onChange([&ctx](std::size_t i) {
+            if (i < std::size(kZoom)) ctx.setUserScale(kZoom[i]);
         })
         .setAccessibleName("UI zoom");
 

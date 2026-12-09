@@ -75,7 +75,7 @@ struct ClientHarness {
     std::shared_ptr<const std::atomic<bool>> terminated;
     std::shared_ptr<LspClient> client;
     std::vector<LspState> states;
-    std::vector<std::pair<int, std::string>> shown, logs;
+    std::vector<std::pair<wb::code::LspMessageType, std::string>> shown, logs;
 
     explicit ClientHarness(FakeLspServer::Options o, LspServerConfig cfg = fakeConfig())
         : ClientHarness(std::make_unique<FakeTransport>(std::move(o)), std::move(cfg)) {}
@@ -83,8 +83,12 @@ struct ClientHarness {
         : server(t->link()), terminated(t->terminatedFlag()) {
         client = LspClient::start(ctx, std::move(t), std::move(cfg));
         client->onStateChanged([this](LspState s) { states.push_back(s); })
-            .onMessageShown([this](int type, std::string_view text) { shown.emplace_back(type, std::string(text)); })
-            .onLogged([this](int type, std::string_view text) { logs.emplace_back(type, std::string(text)); });
+            .onMessageShown([this](wb::code::LspMessageType type, std::string_view text) {
+                shown.emplace_back(type, std::string(text));
+            })
+            .onLogged([this](wb::code::LspMessageType type, std::string_view text) {
+                logs.emplace_back(type, std::string(text));
+            });
     }
     ~ClientHarness() { client.reset(); }
 
@@ -439,10 +443,25 @@ TEST_CASE("showMessage and logMessage reach the signals") {
                                  {"method", "window/showMessageRequest"},
                                  {"params", obj({{"type", 2}, {"message", "a question"}})}}));
     REQUIRE(pumpUntil(h.ctx, [&] { return h.shown.size() == 2 && h.logs.size() == 2; }));
-    CHECK(h.shown[0] == std::pair<int, std::string>{1, "an error"});
-    CHECK(h.shown[1] == std::pair<int, std::string>{2, "a question"});
-    CHECK(h.logs[0] == std::pair<int, std::string>{3, "some info"});
-    CHECK(h.logs[1] == std::pair<int, std::string>{4, "a log line"});
+    using Shown = std::pair<wb::code::LspMessageType, std::string>;
+    CHECK(h.shown[0] == Shown{wb::code::LspMessageType::Error, "an error"});
+    CHECK(h.shown[1] == Shown{wb::code::LspMessageType::Warning, "a question"});
+    CHECK(h.logs[0] == Shown{wb::code::LspMessageType::Info, "some info"});
+    CHECK(h.logs[1] == Shown{wb::code::LspMessageType::Log, "a log line"});
+}
+
+TEST_CASE("a message type outside LSP's range, or none, is Log, and 5 is Debug") {
+    ClientHarness h(mode("hang"));
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 5}, {"message", "debug"}})));
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 0}, {"message", "zero"}})));
+    h.server.sendFromServer(note("window/logMessage", obj({{"type", 300}, {"message", "big"}})));
+    h.server.sendFromServer(note("window/showMessage", obj({{"message", "untyped"}})));
+    REQUIRE(pumpUntil(h.ctx, [&] { return h.shown.size() == 1 && h.logs.size() == 3; }));
+    using Shown = std::pair<wb::code::LspMessageType, std::string>;
+    CHECK(h.logs[0] == Shown{wb::code::LspMessageType::Debug, "debug"});
+    CHECK(h.logs[1] == Shown{wb::code::LspMessageType::Log, "zero"});
+    CHECK(h.logs[2] == Shown{wb::code::LspMessageType::Log, "big"});
+    CHECK(h.shown[0] == Shown{wb::code::LspMessageType::Log, "untyped"});
 }
 
 TEST_CASE("destroying the client from its own stateChanged handler is safe") {
@@ -471,8 +490,8 @@ TEST_CASE("a client destroyed before its Context leaves nothing posted behind") 
     auto client = LspClient::start(*ctx, std::move(t), fakeConfig());
     int states = 0, shown = 0, logs = 0;
     client->onStateChanged([&](LspState) { ++states; })
-        .onMessageShown([&](int, std::string_view) { ++shown; })
-        .onLogged([&](int, std::string_view) { ++logs; });
+        .onMessageShown([&](wb::code::LspMessageType, std::string_view) { ++shown; })
+        .onLogged([&](wb::code::LspMessageType, std::string_view) { ++logs; });
     for (int i = 0; i < 50; ++i) {
         server.sendFromServer(note("window/logMessage", obj({{"type", 4}, {"message", "x"}})));
         server.sendFromServer(note("window/showMessage", obj({{"type", 4}, {"message", "y"}})));

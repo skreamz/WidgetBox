@@ -247,7 +247,7 @@ TEST_CASE("App::unloadTheme destroys a loaded theme file and resets the context 
   CHECK(&app.context().theme() == themes::dark().get());
   CHECK_FALSE(app.context().timeUntilNextTimer());  // both poll timers cancelled
   app.context().update(0);
-  CHECK(b.style().radius == themes::dark()->resolve("Button", "", 0).radius);
+  CHECK(b.style().radius == themes::dark()->resolve("Button", "", {}).radius);
 
   // A file the App does not own (or no longer owns) is left alone.
   Context other;

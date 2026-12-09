@@ -338,8 +338,8 @@ private:
 /// Styled ranges: hosts push spans per line into layers (setLineSpans); the TextEdit stores them,
 /// moves them through every document change and paints them. A span class's look is the theme's
 /// rule for the virtual type "TextSpan" with the class as its tag (TextSpan.keyword), resolved as
-/// theme().resolve("TextSpan", class, 0); a field equal to that of the class-less
-/// resolve("TextSpan", "", 0) counts as unset (the TextEdit's own applies). Fields used:
+/// theme().resolve("TextSpan", class, {}); a field equal to that of the class-less
+/// resolve("TextSpan", "", {}) counts as unset (the TextEdit's own applies). Fields used:
 /// foreground, background and fontFamily (weights by family name); setSpanStyle overrides them in
 /// code. While the TextEdit is disabled, span foregrounds are ignored. Where spans overlap, each
 /// field comes from the highest layer priority (ties: the later-created layer), and within a layer
@@ -357,7 +357,7 @@ private:
 ///
 /// Decorations: hosts push decorated ranges per layer (setDecorations replaces a layer's); the
 /// TextEdit stores them, moves them through every document change and paints them. A decoration's
-/// look is theme().resolve("TextDecoration", cls, 0) (a class without a rule gets the theme's
+/// look is theme().resolve("TextDecoration", cls, {}) (a class without a rule gets the theme's
 /// defaults: the text colour, the border colour, no background): Highlight fills `background`;
 /// Underline (1 unit, at least 1 px, along the row's bottom), Squiggle (a zigzag of period 4 and
 /// amplitude 1.5 units along the row's bottom, stroked 1 unit wide) and Strike (1 unit at
@@ -402,7 +402,7 @@ private:
 /// the "line-number" part's foreground, or the "line-number-current" part's for a line holding a
 /// selection's caret. A marker (setGutterMarker; one per line and column) is drawn centred in its
 /// line's first row's cell (the column's width by the line height): its icon at the icon's size
-/// (scaled down to fit the cell; tinted with theme().resolve("GutterMarker", cls, 0).foreground
+/// (scaled down to fit the cell; tinted with theme().resolve("GutterMarker", cls, {}).foreground
 /// when monochrome), else its text in that foreground, else a filled circle 0.6 of the smaller of
 /// the column's width and the line height across, in that foreground. A marker's non-empty tooltip
 /// answers tooltipAt over its cell. Mapping (before the document's changed is emitted): markers on
@@ -689,7 +689,8 @@ public:
     /// The class's name (empty for 0 or an unknown id).
     std::string_view spanClassName(std::uint16_t cls) const;
     /// Creates the layer `name`, or finds it and sets its priority. Higher priorities win where
-    /// layers overlap (ties: the later-created layer). Ids are never reused.
+    /// layers overlap (ties: the later-created layer). Ids are never reused and never Invalid. At
+    /// most 65535 layers; past that it throws std::length_error.
     SpanLayerId spanLayer(std::string_view name, int priority = 0);
     /// Replaces a line's spans in a layer: clamped to the line, snapped outward to code-point
     /// boundaries, empty ones and those of class 0 or an unknown class dropped, then sorted by
@@ -761,7 +762,7 @@ public:
     // ---- decorations (see "Decorations" above) ----
     /// Creates the layer `name`, or finds it and sets its priority. Higher priorities paint later
     /// (over lower ones) and come first in decorationsAt (ties: the later-created layer). Ids are
-    /// never reused. At most 65536 layers; past that it throws std::length_error.
+    /// never reused and never Invalid. At most 65535 layers; past that it throws std::length_error.
     DecorationLayerId decorationLayer(std::string_view name, int priority = 0);
     /// Replaces a layer's decorations (normalised and sorted, see "Decorations"). An unknown layer
     /// does nothing. Emits nothing.

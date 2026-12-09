@@ -269,7 +269,7 @@ TEST_CASE("a second finger cannot steal an active stick but presses a button at 
     f.ctx.update(0);
     CHECK(f.button.down());
     CHECK(blog.pressed == 1);
-    CHECK((f.button.state() & wb::Pressed) != 0);
+    CHECK(f.button.state().has(wb::WidgetState::Pressed));
     touch(f.ctx, f.win, A::Up, {250, 550}, 2);
     CHECK(f.stick.active());
     CHECK(log.releases == 0);
@@ -339,11 +339,11 @@ TEST_CASE("a touch button stays down when the finger slides off and releases on 
     CHECK(log.pressed == 1);
     touch(f.ctx, f.win, A::Move, {700, 300}, 4);
     CHECK(f.button.down());
-    CHECK((f.button.state() & wb::Pressed) != 0);
+    CHECK(f.button.state().has(wb::WidgetState::Pressed));
     CHECK(log.released == 0);
     touch(f.ctx, f.win, A::Up, {700, 300}, 4);
     CHECK_FALSE(f.button.down());
-    CHECK((f.button.state() & wb::Pressed) == 0);
+    CHECK(!f.button.state().has(wb::WidgetState::Pressed));
     CHECK(log.pressed == 1);
     CHECK(log.released == 1);
     // A Cancel releases too.

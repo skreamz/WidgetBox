@@ -186,7 +186,7 @@ TEST_CASE("a ColorPicker names its fields") {
     f.key(wb::Key::Enter);
     f.key(wb::Key::Down);
     f.key(wb::Key::Enter);
-    REQUIRE(mode->selected() == 1);
+    REQUIRE(mode->selected() == 1u);
     f.frame();
     CHECK(nameOf<wb::Widget>(picker, wb::AccessRole::SpinButton, 0) == "Hue");
     CHECK(nameOf<wb::Widget>(picker, wb::AccessRole::SpinButton, 2) == "Value");

@@ -131,7 +131,7 @@ Toast::accent             { shine: alpha(white, 60%) 30 12 0.8 }
 Checkbox::indicator       { shader: "crackle" 1 0.5 0.2 1 }
 ```
 
-- In code, `PartSkin::effects` sets a part's whole `Style::effects` (`widget.setSkin("thumb", wb::Pressed, wb::PartSkin{.effects = ...})`, the [skinning guide](skinning.md), section 7).
+- In code, `PartSkin::effects` sets a part's whole `Style::effects` (`widget.setSkin("thumb", wb::WidgetState::Pressed, wb::PartSkin{.effects = ...})`, the [skinning guide](skinning.md), section 7).
 - A part's layer covers the part's box (its skin, fill and mark) and is keyed by the widget's `serial()` with the part's slot in the top byte. A part backdrop blurs behind the part's box, with the part's `radius` as its corner unless `cornerRadius` is set.
 - The layer, cache, degrade and crispness rules are the widget's (sections 6 to 8). A part's time-driven effects tick the widget like its own.
 - `Widget::inkBounds()` grows by the largest reach among the parts' effects: conservative, since the parts' rects are not known there.

@@ -346,7 +346,7 @@ TEST_CASE("settings apply the preset live and keep the ui scale") {
     f.press(GamepadButton::B);
     f.ui.openSettings();
     f.run(0.5);
-    CHECK(f.ui.settingsScreen()->preset().selected() == 1);
+    CHECK(f.ui.settingsScreen()->preset().selected() == 1u);
     CHECK(f.ui.settingsScreen()->uiScale().value() == doctest::Approx(1.25f));
     // LB and RB switch the tabs.
     wb::TabView& tabs = f.ui.settingsScreen()->tabs();

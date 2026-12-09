@@ -36,7 +36,7 @@ void key(wb::Context& c, wb::Window& w, wb::Key k, wb::Modifiers m = {}) {
 
 constexpr wb::Modifiers kShift{.shift = true};
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::Checked) != 0; }
+bool checked(const wb::Widget& w) { return w.state().has(wb::WidgetState::Checked); }
 
 wb::Icon icon16() { return wb::Icon{wb::TextureId{1}, {16, 16}}; }
 

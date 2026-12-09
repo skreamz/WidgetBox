@@ -361,7 +361,7 @@ TEST_CASE("too many tabs shrink to the minimum width, then the strip scrolls and
     collect(*menu, items);
     REQUIRE(items.size() == 30);
     CHECK(items[25]->text() == "Tab number 25");
-    for (wb::MenuItem* it : items) CHECK((it->state() & wb::Checked) == 0);  // no check mark
+    for (wb::MenuItem* it : items) CHECK(!it->state().has(wb::WidgetState::Checked));  // no check mark
     items[25]->focus();
     key(f.ctx, f.win, wb::Key::Enter);
     CHECK_FALSE(menu->isOpen());

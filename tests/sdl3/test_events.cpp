@@ -552,7 +552,7 @@ TEST_CASE("close requests and expose events") {
   SDL_Window* s = p.openWindow(w);
   REQUIRE(s != nullptr);
   std::optional<WindowId> closed;
-  p.onCloseRequested = [&](WindowId id) { closed = id; };
+  p.setCloseRequestHandler([&](WindowId id) { closed = id; });
   SDL_Event c = ev(SDL_EVENT_WINDOW_CLOSE_REQUESTED);
   c.window.windowID = SDL_GetWindowID(s);
   CHECK(p.processEvent(ctx, c));

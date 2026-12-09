@@ -39,7 +39,7 @@ struct AppOptions {
 };
 
 /// An app lifecycle event: SDL's six lifecycle events, plus DeviceReset, reported after the App
-/// re-created a lost GPU device. See App::onLifecycle.
+/// re-created a lost GPU device. See App::setLifecycleHandler.
 enum class Lifecycle {
     WillEnterBackground,
     DidEnterBackground,
@@ -68,7 +68,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///      window created during update has the display's scale before its first frame (if that
 ///      changed anything, one more frame is requested to lay it out).
 ///   5. Context::render if a redraw is needed. The main window and detached windows
-///      (Platform::createHidden) are created hidden and shown after their first rendered frame.
+///      (Platform::setCreateHidden) are created hidden and shown after their first rendered frame.
 ///      With a renderer that frame was not presented (a hidden window has no swapchain image),
 ///      so showing requests one more frame.
 ///   6. The device-loss step (see "GPU device loss" below).
@@ -129,7 +129,8 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// Back button: on Android the App sets SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1 before SDL_Init, so
 /// Back arrives as Key::Back. A Back that no widget handles emits Window::backRequested; the App
 /// listens on the main window and on every detached window with its own OS window (floating
-/// fallback windows get no SDL key events) and calls the onBack handler. With no handler, or one
+/// fallback windows get no SDL key events) and calls the Back handler (setBackHandler) with the
+/// window the Back came from. With no handler, or one
 /// that returns false, it runs the system action: on Android SDL_SendAndroidBackButton(), which
 /// either finishes the activity (then SDL_EVENT_QUIT arrives) or, on Android 12+ for a root
 /// activity, moves the task to the background (then the lifecycle events arrive and the App stays
@@ -138,7 +139,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// Lifecycle (phones): SDL delivers its lifecycle events only to event watches
 /// (SDL_SendAppEvent runs the watches and never queues the event), so the App's event watch
 /// handles them; the loop's drain ignores any queued copy, and the App sets
-/// Platform::manageLifecycle to false, so each event is applied exactly once:
+/// Platform::setManageLifecycle(false), so each event is applied exactly once:
 ///   - DID_ENTER_BACKGROUND: Context::suspend(), the renderer is paused (it acquires, records
 ///     and submits nothing) and the App waits for the GPU to go idle. On the UI thread, while
 ///     the App is idle, all of this is done before the watch returns, which iOS requires: no GPU
@@ -152,10 +153,11 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///     fails is logged once as a WARN ("wb::App: texture <id> could not be reloaded; it is blank").
 ///     On Android SDL 3.4.18 reports every onTrimMemory as LOW_MEMORY, whatever its level,
 ///     including the UI_HIDDEN of each trip to the background (HOME): the App trims every time.
-///   - WILL_ENTER_BACKGROUND (iOS: Control Centre, an incoming call): only onLifecycle is called;
-///     rendering stays allowed.
-/// Then onLifecycle runs, and for WILL_ENTER_FOREGROUND, DID_ENTER_FOREGROUND and TERMINATING the
-/// wake event is pushed, so a blocking iterate() returns to draw or quit.
+///   - WILL_ENTER_BACKGROUND (iOS: Control Centre, an incoming call): only the lifecycle
+///     handler is called; rendering stays allowed.
+/// Then the lifecycle handler (setLifecycleHandler) runs, and for WILL_ENTER_FOREGROUND,
+/// DID_ENTER_FOREGROUND and TERMINATING the wake event is pushed, so a blocking iterate() returns
+/// to draw or quit.
 /// Such an event raised while the App is busy (inside its own processEvent, update, render or
 /// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND),
 /// pushes the wake event and is applied at the end of that iterate() (or by the next one, when
@@ -169,9 +171,9 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// frames (Renderer::consecutiveFrameFailures(), see "Device loss" in sdl3.hpp) on every
 /// iterate(). While the count rises it requests a redraw, so an idle UI keeps detecting. After 3
 /// failed frames it calls Context::deviceLost() and Renderer::recreateDevice(); on success
-/// Context::resume() re-creates every texture (the font atlas included) and onLifecycle receives
-/// DeviceReset. A failed attempt is retried 1 s later, also while the UI is idle (the loop's wait
-/// is capped at the next attempt). After 5 attempts with no frame submitted on a new device
+/// Context::resume() re-creates every texture (the font atlas included) and the lifecycle handler
+/// receives DeviceReset. A failed attempt is retried 1 s later, also while the UI is idle (the
+/// loop's wait is capped at the next attempt). After 5 attempts with no frame submitted on a new device
 /// (failed re-creations, or devices that fail every frame) iterate() throws std::runtime_error
 /// ("wb::App: the GPU device was lost and could not be re-created: " + SDL_GetError()). While
 /// suspended (or the renderer is paused) no attempt is made and the loop is not woken for one;
@@ -216,16 +218,18 @@ public:
     /// wins.
     void quit(int exitCode = 0);
 
-    /// The handler for an unhandled Back (see above); returns whether it handled it. Null
-    /// removes it.
-    void onBack(std::function<bool()> handler);
-    /// Called on the UI thread exactly once per lifecycle event, after the App applied it (see
-    /// above); null removes it. On the synchronous path it runs inside SDL's event watch, holding
-    /// SDL's watch lock: it must not block on (wait for) a thread that calls context().post() or
-    /// pushes SDL events, because that thread waits for the watch lock, which is a deadlock. Save
-    /// state synchronously, or hand the work off without waiting for it. An exception from it
-    /// never unwinds through SDL: the next iterate() rethrows it (or ~App logs it).
-    void onLifecycle(std::function<void(Lifecycle)> handler);
+    /// Sets the one handler for an unhandled Back (see above), replacing any earlier one; null
+    /// removes it. It receives the window the Back came from (the main window or a detached one)
+    /// and returns whether it handled it.
+    App& setBackHandler(std::function<bool(Window&)> handler);
+    /// Sets the one handler called on the UI thread exactly once per lifecycle event, after the
+    /// App applied it (see above), replacing any earlier one; null removes it. On the synchronous
+    /// path it runs inside SDL's event watch, holding SDL's watch lock: it must not block on (wait
+    /// for) a thread that calls context().post() or pushes SDL events, because that thread waits
+    /// for the watch lock, which is a deadlock. Save state synchronously, or hand the work off
+    /// without waiting for it. An exception from it never unwinds through SDL: the next iterate()
+    /// rethrows it (or ~App logs it).
+    App& setLifecycleHandler(std::function<void(Lifecycle)> handler);
     /// Whether SDL_GetPlatform() is "Android" or "iOS". On a phone the App starts with the Touch
     /// input family (Context::inputFamily); elsewhere it starts as KeyboardMouse.
     bool mobile() const;
@@ -243,7 +247,8 @@ public:
     ///     located at the `@font` and reaches ThemeFile::diagnostics() and onDiagnostics.
     /// The diagnostics are logged (SDL_LogError for an Error, SDL_LogWarn for a Warning, in
     /// SDL_LOG_CATEGORY_APPLICATION, as ThemeDiagnostic::format()) each time onDiagnostics would
-    /// fire (once per distinct content), then options.onDiagnostics is called if set. On phones (mobile()) watch is forced off: there is no hot reload.
+    /// fire (once per distinct content), then options.onDiagnostics is called if set.
+    /// On phones (mobile()) watch is forced off: there is no hot reload.
     /// The App owns the ThemeFile until unloadTheme, or destroys it right before the Context.
     /// Each call loads another file; the last one loaded is the Context's theme.
     ThemeFile& loadTheme(std::string path, ThemeFileOptions options = {});
@@ -285,7 +290,7 @@ public:
     /// a hidden or minimized window, a paused or failing renderer).
     std::uint64_t frameCount() const;
     /// What the last LOW_MEMORY's Context::trimMemory() freed (all zero before the first). Set
-    /// before onLifecycle receives LowMemory.
+    /// before the lifecycle handler receives LowMemory.
     MemoryTrimReport lastTrim() const;
 
 private:

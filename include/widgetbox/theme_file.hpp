@@ -165,9 +165,12 @@ struct ThemeFileOptions {
     /// is the caller's and is not checked.
     /// Unset (the default): a theme file can read any file the process can.
     std::optional<std::string> root{};
-    /// Replaces decoding for theme images: gets the joined path. Empty means decodeImage over
-    /// `read`. Change detection still hashes each image path through `read`, so an image the
-    /// host loader finds but `read` cannot open is not watched (edits to it need reload()).
+    /// Replaces decoding for theme images. The request has the joined path and svgScale =
+    /// Context::largestWindowScale(); the loaded image draws at the density it reports. A message
+    /// becomes an Error at the image (with "cannot load image"), so the theme is not applied.
+    /// Empty means decodeImage over `read`. Change detection still hashes each image path through
+    /// `read`, so an image the host loader finds but `read` cannot open is not watched (edits to
+    /// it need reload()).
     ImageLoader imageLoader{};
     /// Registers an `@font`: the family, the joined path and the file's bytes. Called once per
     /// (family, path) for the ThemeFile's life. Returns std::nullopt when the font is registered,
@@ -218,9 +221,10 @@ struct ThemeFileOptions {
 ///
 /// Scale: every parse uses imageScale = ctx.largestWindowScale() (image-set() chooses by it) and
 /// rasterises SVG images at that scale, with ResolvedImage::density = that scale, so they draw
-/// texel-exact at it (PNG and JPEG, and every image from options.imageLoader, have density 1).
-/// When Context::windowScalesChanged is emitted (inside update(), before styles) and the last
-/// applied parse used an SVG or an image-set at another scale, the ThemeFile parses again: a
+/// texel-exact at it (PNG and JPEG have density 1). options.imageLoader is asked with svgScale =
+/// that scale, and its images have the density it reports. When Context::windowScalesChanged is
+/// emitted (inside update(), before styles) and the last applied parse used an SVG, an image-set
+/// or an image from options.imageLoader at another scale, the ThemeFile parses again: a
 /// reload with the retire rule below and `reloaded` emitted, so the same update paints crisp.
 ///
 /// Texture names: each parse resolves its texture() names through Context::resolveTextureName,

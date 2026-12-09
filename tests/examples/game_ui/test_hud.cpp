@@ -78,8 +78,8 @@ TEST_CASE("the hud mirrors the world") {
     CHECK(m->bearing == doctest::Approx(want).epsilon(1e-3));
     CHECK(m->bearing > 0);
     CHECK(m->bearing < 90);
-    CHECK(hud.minimap().centre().x == doctest::Approx(p.x));
-    CHECK(hud.minimap().centre().y == doctest::Approx(p.z));
+    CHECK(hud.minimap().center().x == doctest::Approx(p.x));
+    CHECK(hud.minimap().center().y == doctest::Approx(p.z));
 }
 
 TEST_CASE("name plates sit on their enemies") {

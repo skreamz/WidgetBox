@@ -17,6 +17,24 @@ if(DEFINED CHILD_ID)
   return()
 endif()
 
+# An app without BUNDLE_ID in one setting: "<keystore>|<team>|<global team>|<system>|<android>|
+# <android project>" (empty fields unset).
+if(DEFINED CHILD_DEFAULT)
+  string(REPLACE "|" ";" _wb_fields "${CHILD_DEFAULT}")
+  list(GET _wb_fields 0 _wb_ANDROID_KEYSTORE)
+  list(GET _wb_fields 1 _wb_IOS_TEAM)
+  list(GET _wb_fields 2 WIDGETBOX_IOS_TEAM)
+  list(GET _wb_fields 3 CMAKE_SYSTEM_NAME)
+  list(GET _wb_fields 4 ANDROID)
+  list(GET _wb_fields 5 _wb_project)
+  if(_wb_project STREQUAL "")
+    set(_wb_project FALSE)
+  endif()
+  _wb_app_check_default_bundle_id(child org.widgetbox.child ${_wb_project})
+  message(STATUS "child-done")
+  return()
+endif()
+
 set(_wb_errors "")
 
 # Default ids: target -> expected.
@@ -100,6 +118,43 @@ if(_wb_rc EQUAL 0)
 elseif(NOT _wb_out MATCHES "wb_add_app\\(child_app\\): ASSETS '[^']*no_such_assets_dir' is not an existing directory")
   list(APPEND _wb_errors "a missing ASSETS directory failed without the message:\n${_wb_out}")
 endif()
+
+# No BUNDLE_ID: signing for a store is a FATAL_ERROR naming the signing input; otherwise a
+# WARNING where the default becomes the app's identity, and nothing on a plain desktop build.
+# "<case>#<FATAL|WARNING|NONE>#<text the message must contain>".
+foreach(_wb_case IN ITEMS
+    "k.jks|||Linux||#FATAL#ANDROID_KEYSTORE signs the app for a store"
+    "|ABCDE12345||Linux||#FATAL#IOS_TEAM signs the app for a store"
+    "||ABCDE12345|iOS||#FATAL#WIDGETBOX_IOS_TEAM signs the app for a store"
+    "k.jks|||Android|1|#FATAL#ANDROID_KEYSTORE signs the app for a store"
+    "||ABCDE12345|Linux|||#NONE#"
+    "|||iOS||#WARNING#are org.widgetbox.child"
+    "|||Android|1|#WARNING#are org.widgetbox.child"
+    "|||Linux||TRUE#WARNING#are org.widgetbox.child"
+    "|||Windows|||#NONE#")
+  string(REPLACE "#" ";" _wb_case "${_wb_case}")
+  list(GET _wb_case 0 _wb_setting)
+  list(GET _wb_case 1 _wb_want)
+  list(GET _wb_case 2 _wb_text)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -DMODULE=${MODULE} "-DCHILD_DEFAULT=${_wb_setting}"
+    -P "${CMAKE_CURRENT_LIST_FILE}"
+    RESULT_VARIABLE _wb_rc OUTPUT_VARIABLE _wb_out ERROR_VARIABLE _wb_out)
+  string(REGEX REPLACE "[ \t\r\n]+" " " _wb_out "${_wb_out}")
+  string(FIND "${_wb_out}" "${_wb_text}" _wb_at)
+  if(_wb_want STREQUAL "FATAL")
+    if(_wb_rc EQUAL 0)
+      list(APPEND _wb_errors "no BUNDLE_ID with '${_wb_setting}' was accepted")
+    elseif(_wb_at EQUAL -1 OR NOT _wb_out MATCHES "needs an explicit BUNDLE_ID")
+      list(APPEND _wb_errors "no BUNDLE_ID with '${_wb_setting}' failed without the message:\n${_wb_out}")
+    endif()
+  elseif(NOT _wb_rc EQUAL 0 OR NOT _wb_out MATCHES "child-done")
+    list(APPEND _wb_errors "no BUNDLE_ID with '${_wb_setting}' failed:\n${_wb_out}")
+  elseif(_wb_want STREQUAL "WARNING" AND (_wb_at EQUAL -1 OR NOT _wb_out MATCHES "CMake Warning"))
+    list(APPEND _wb_errors "no BUNDLE_ID with '${_wb_setting}' did not warn:\n${_wb_out}")
+  elseif(_wb_want STREQUAL "NONE" AND _wb_out MATCHES "CMake Warning")
+    list(APPEND _wb_errors "no BUNDLE_ID with '${_wb_setting}' warned:\n${_wb_out}")
+  endif()
+endforeach()
 
 if(_wb_errors)
   list(JOIN _wb_errors "\n  " _wb_text)

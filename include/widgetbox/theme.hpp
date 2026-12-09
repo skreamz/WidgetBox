@@ -18,6 +18,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/skin.hpp"
+#include "widgetbox/widget_state.hpp"
 
 namespace wb {
 
@@ -196,7 +197,7 @@ Style lerp(const Style& a, const Style& b, float t);
 struct Selector {
     std::string type{};  ///< empty matches any widget type
     std::string tag{};   ///< empty matches any tag
-    std::uint8_t states = 0;  ///< WidgetState bits that must all be set
+    WidgetStates states{};  ///< WidgetState bits that must all be set
     /// The style part this rule styles (Widget::styleParts); empty means the widget itself.
     /// A part must match exactly, so part rules and widget rules never mix. It does not
     /// count toward specificity.
@@ -205,14 +206,14 @@ struct Selector {
     /// The rule's rank: 100 per required state, 10 for a tag, 1 for a type. Rules apply in
     /// ascending specificity (Theme::resolve).
     int specificity() const {
-        return (type.empty() ? 0 : 1) + (tag.empty() ? 0 : 10) + std::popcount(states) * 100;
+        return (type.empty() ? 0 : 1) + (tag.empty() ? 0 : 10) + std::popcount(states.bits()) * 100;
     }
     /// Whether the selector picks a widget of this type and tag in this state, for this style
     /// part (empty: the widget itself).
-    bool matches(std::string_view widgetType, std::string_view widgetTag, std::uint8_t state,
+    bool matches(std::string_view widgetType, std::string_view widgetTag, WidgetStates state,
                  std::string_view widgetPart = {}) const {
         return (type.empty() || type == widgetType) && (tag.empty() || tag == widgetTag) &&
-               (state & states) == states && part == widgetPart;
+               state.hasAll(states) && part == widgetPart;
     }
 };
 
@@ -275,7 +276,7 @@ public:
     /// Starts from the token defaults (foreground palette.text, border palette.border,
     /// fontSize and fontFamily, focus ring {palette.focusRing, 2, 0}), then applies the rules
     /// matching (type, tag, state, part) in ascending specificity (ties by insertion order).
-    Style resolve(std::string_view type, std::string_view tag, std::uint8_t state,
+    Style resolve(std::string_view type, std::string_view tag, WidgetStates state,
                   std::string_view part = {}) const;
 
 private:

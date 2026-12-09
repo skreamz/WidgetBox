@@ -472,7 +472,7 @@ TEST_CASE("the documented exceptions are the only things awake") {
     }
     SUBCASE("an animated skin on screen") {
         auto& b = r.page->add<wb::Button>("skinned");
-        b.setSkin("", wb::Normal, loopingSkin());
+        b.setSkin("", wb::WidgetState::Normal, loopingSkin());
         CHECK(r.settle() < 0);
         b.setVisible(false, wb::Transition::Immediate);
         CHECK(r.restsAndStays());

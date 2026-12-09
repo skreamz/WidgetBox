@@ -410,9 +410,8 @@ class PropertyEnumDropdown final : public Dropdown {
 public:
     explicit PropertyEnumDropdown(PropertyEditorContext& ctx)
         : Dropdown(itemNames(ctx.desc().meta.enumItems)), items_(ctx.desc().meta.enumItems) {
-        onChange([this, &ctx](int i) {
-            if (i >= 0 && static_cast<std::size_t>(i) < items_.size())
-                ctx.apply(PropertyValue(items_[static_cast<std::size_t>(i)].value));
+        onChange([this, &ctx](std::size_t i) {
+            if (i < items_.size()) ctx.apply(PropertyValue(items_[i].value));
         });
     }
     const std::vector<EnumItem>& enumItems() const { return items_; }
@@ -421,15 +420,15 @@ public:
         const PropertyValue v = ctx.value();
         const auto* n = std::get_if<std::int64_t>(&v);
         if (ctx.mixed() || !n) {
-            setSelected(-1);
+            setSelected(std::nullopt);
             setPlaceholder(ctx.mixed() ? kMixedPlaceholder : "");
             return;
         }
-        int found = -1;
-        for (std::size_t i = 0; i < items_.size() && found < 0; ++i)
-            if (items_[i].value == *n) found = static_cast<int>(i);
+        std::optional<std::size_t> found;
+        for (std::size_t i = 0; i < items_.size() && !found; ++i)
+            if (items_[i].value == *n) found = i;
         setSelected(found);
-        setPlaceholder(found < 0 ? "(" + std::to_string(*n) + ")" : "");
+        setPlaceholder(found ? "" : "(" + std::to_string(*n) + ")");
     }
 
 private:

@@ -492,7 +492,7 @@ TableView& TableView::fitColumn(std::size_t index) {
     const std::uint64_t id = ids_[index];
     const std::size_t modelColumn = columns_[index].modelColumn;
     const bool delegated = static_cast<bool>(columns_[index].delegate.create);
-    const Style& sec = header_->sectionStyle(0);
+    const Style& sec = header_->sectionStyle({});
     float w = detail::measureText(*header_, sec, columns_[index].title, {}).w;
     // The materialised rows, read by the column (not by cell position, which may be stale right
     // after a move or a hide): the model's text and icon, or the row's widget for the column.

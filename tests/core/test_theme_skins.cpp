@@ -65,7 +65,7 @@ bool hasDiagnostic(const wb::ThemeParseResult& r, Severity sev, std::string_view
     return false;
 }
 
-wb::Style button(const wb::ThemeParseResult& r, std::uint8_t states = 0, std::string_view tag = {}) {
+wb::Style button(const wb::ThemeParseResult& r, wb::WidgetStates states = {}, std::string_view tag = {}) {
     return r.theme->resolve("Button", tag, states);
 }
 
@@ -87,18 +87,18 @@ TEST_CASE("every skin property parses into its field") {
         CHECK(s->slice == wb::Insets{4, 2, 4, 2});
         CHECK(s->density == 1);
         CHECK(s->name == wb::TextureName::Invalid);
-        CHECK_FALSE(button(r, 0, "off").skin);
+        CHECK_FALSE(button(r, {}, "off").skin);
     }
     SUBCASE("mark") {
         auto r = parseOk(R"(Checkbox::indicator { mark: image("2.png") }
                             Checkbox.off::indicator { mark: none })",
                          opts);
-        const auto m = r.theme->resolve("Checkbox", "", 0, "indicator").mark;
+        const auto m = r.theme->resolve("Checkbox", "", {}, "indicator").mark;
         REQUIRE(m);
         CHECK(m->texture == tex(2));
         CHECK(m->textureSize == wb::Size{128, 128});
         CHECK(m->slice == wb::Insets{});
-        CHECK_FALSE(r.theme->resolve("Checkbox", "off", 0, "indicator").mark);
+        CHECK_FALSE(r.theme->resolve("Checkbox", "off", {}, "indicator").mark);
     }
     SUBCASE("focus-ring-skin") {
         auto r = parseOk(R"(Button { focus-ring-skin: nine-slice(image("3.png"), 6) }
@@ -108,24 +108,24 @@ TEST_CASE("every skin property parses into its field") {
         REQUIRE(f);
         CHECK(f->texture == tex(3));
         CHECK(f->slice == wb::Insets::all(6));
-        CHECK_FALSE(button(r, 0, "off").focusRingSkin);
+        CHECK_FALSE(button(r, {}, "off").focusRingSkin);
     }
     SUBCASE("skin-tint") {
         auto r = parseOk("Button { skin-tint: #ff0000 } Button.off { skin-tint: none }", opts);
         CHECK(button(r).skinTint == kRed);
-        CHECK(button(r, 0, "off").skinTint == kWhite);
+        CHECK(button(r, {}, "off").skinTint == kWhite);
     }
     SUBCASE("mark-tint") {
         auto r = parseOk("Button { mark-tint: #00ff00 } Button.off { mark-tint: none }", opts);
         CHECK(button(r).markTint == kGreen);
-        CHECK(button(r, 0, "off").markTint == kWhite);
+        CHECK(button(r, {}, "off").markTint == kWhite);
     }
     SUBCASE("skin-fit") {
         auto r = parseOk("Button { skin-fit: reveal } Button.s { skin-fit: stretch } Button.off { skin-fit: none }",
                          opts);
         CHECK(button(r).skinFit == wb::SkinFit::Reveal);
-        CHECK(button(r, 0, "s").skinFit == wb::SkinFit::Stretch);
-        CHECK(button(r, 0, "off").skinFit == wb::SkinFit::Stretch);
+        CHECK(button(r, {}, "s").skinFit == wb::SkinFit::Stretch);
+        CHECK(button(r, {}, "off").skinFit == wb::SkinFit::Stretch);
         CHECK(hasDiagnostic(parse("Button { skin-fit: cover }", opts), Severity::Error,
                             "expected stretch, reveal or none"));
     }
@@ -135,8 +135,8 @@ TEST_CASE("every skin property parses into its field") {
             "Button.off { image-rendering: none }",
             opts);
         CHECK(button(r).imageFilter == wb::TextureFilter::Nearest);
-        CHECK(button(r, 0, "s").imageFilter == wb::TextureFilter::Linear);
-        CHECK(button(r, 0, "off").imageFilter == wb::TextureFilter::Linear);
+        CHECK(button(r, {}, "s").imageFilter == wb::TextureFilter::Linear);
+        CHECK(button(r, {}, "off").imageFilter == wb::TextureFilter::Linear);
         CHECK(hasDiagnostic(parse("Button { image-rendering: crisp }", opts), Severity::Error,
                             "expected smooth, pixelated or none"));
     }
@@ -163,7 +163,7 @@ TEST_CASE("image density scales the slices") {
     REQUIRE(s);
     CHECK(s->slice == wb::Insets::all(16));
     CHECK(s->density == 2);
-    s = button(r, 0, "r").skin;
+    s = button(r, {}, "r").skin;
     REQUIRE(s);
     CHECK(s->region == wb::Rect{0, 0, 48, 48});
     CHECK(s->slice == wb::Insets{6, 3, 6, 3});
@@ -243,14 +243,14 @@ TEST_CASE("frames parses its counts and rejects fractions") {
     CHECK(s->texture == tex(50));
     CHECK(s->region == wb::Rect{0, 0, 32, 32});
     CHECK(s->frames == wb::SkinFrames{.count = 8, .columns = 4, .gap = 2, .fps = 12, .loop = false});
-    s = button(r, 0, "loop").skin;
+    s = button(r, {}, "loop").skin;
     REQUIRE(s);
     CHECK(s->frames.count == 3);
     CHECK(s->frames.fps == 24.5f);
     CHECK(s->frames.loop);
     CHECK(s->slice == wb::Insets::all(4));
     // Bounded before narrowing to 16 bits: a million is the cap, not a wrapped value.
-    s = button(r, 0, "far").skin;
+    s = button(r, {}, "far").skin;
     REQUIRE(s);
     CHECK(s->frames.gap == 4096);
 
@@ -264,10 +264,10 @@ TEST_CASE("frames parses its counts and rejects fractions") {
     REQUIRE(s);
     CHECK(s->region == wb::Rect{0, 0, 16, 16});
     CHECK(s->frames.gap == 6);
-    s = button(d, 0, "big").skin;
+    s = button(d, {}, "big").skin;
     REQUIRE(s);
     CHECK(s->frames.gap == 4096);  // re-clamped after scaling
-    s = button(d, 0, "t").skin;
+    s = button(d, {}, "t").skin;
     REQUIRE(s);
     CHECK(s->region == wb::Rect{0, 0, 8, 8});
     CHECK(s->frames.gap == 3);
@@ -302,10 +302,10 @@ TEST_CASE("texture resolves through the option and an unknown name is a Warning 
     CHECK(s->texture == wb::TextureId::Invalid);
     CHECK(s->density == 2);
     CHECK(s->slice == wb::Insets::all(8));
-    s = button(r, wb::Hovered).skin;
+    s = button(r, wb::WidgetState::Hovered).skin;
     REQUIRE(s);
     CHECK(s->region == wb::Rect{1, 2, 3, 4});
-    const auto m = r.theme->resolve("Checkbox", "", 0, "indicator").mark;
+    const auto m = r.theme->resolve("Checkbox", "", {}, "indicator").mark;
     REQUIRE(m);
     CHECK(m->name == name(6));
 
@@ -446,14 +446,14 @@ TEST_CASE("skin-tint, mark-tint, skin-fit and image-rendering cascade across rul
                         Button:hover { skin: image("2.png") }
                         Button:pressed { skin-tint: #0000ff })",
                      {.resolveImage = images.resolver()});
-    const wb::Style hover = button(r, wb::Hovered);
+    const wb::Style hover = button(r, wb::WidgetState::Hovered);
     REQUIRE(hover.skin);
     CHECK(hover.skin->texture == tex(2));
     CHECK(hover.skinTint == kRed);
     CHECK(hover.markTint == kGreen);
     CHECK(hover.skinFit == wb::SkinFit::Reveal);
     CHECK(hover.imageFilter == wb::TextureFilter::Nearest);
-    const wb::Style both = button(r, wb::Hovered | wb::Pressed);
+    const wb::Style both = button(r, wb::WidgetState::Hovered | wb::WidgetState::Pressed);
     CHECK(both.skin->texture == tex(2));
     CHECK(both.skinTint == kBlue);
     CHECK(both.markTint == kGreen);

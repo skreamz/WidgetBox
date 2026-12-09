@@ -96,8 +96,8 @@ std::size_t lastFrameIndex(const Widget& layer, const Widget* skip) {
 
 // ---- DockFrame.
 
-DockFrame::DockFrame() {
-    area_ = &add<DockArea>();
+DockFrame::DockFrame(Passkey) {
+    area_ = &add<DockArea>(DockArea::Passkey{});
     area_->floating_ = true;
 }
 
@@ -754,7 +754,7 @@ std::unique_ptr<DockSpace::OsFloat> DockSpace::createOsFloat(const DockFloatStat
     o->window = w;
     o->root = fl.root.id;
     o->serial = nextOsSerial_++;
-    DockArea& a = w->root().add<DockArea>();
+    DockArea& a = w->root().add<DockArea>(DockArea::Passkey{});
     a.space_ = this;
     a.floating_ = true;
     o->area = &a;
@@ -1147,7 +1147,7 @@ void DockSpace::recordDocked() {
 bool DockSpace::dockBack(DockPanel& p) {
     if (panel(p.id()) != &p) return false;
     const auto loc = findDockPanel(layout_, p.id());
-    if (!loc || loc->floatIndex < 0) return false;
+    if (!loc || !loc->floatIndex) return false;
     const std::string id = p.id();
     const DockNodeId maxStack = maximizedStack();
     bool done = false;
@@ -1157,7 +1157,7 @@ bool DockSpace::dockBack(DockPanel& p) {
         if (n && n->kind == DockNode::Kind::Tabs)
             done = dockPanelAt(layout_, id, pl.stack, DockSide::Center, pl.index);
         for (std::size_t i = 0; !done && i < pl.neighbours.size(); ++i)
-            if (const auto nl = findDockPanel(layout_, pl.neighbours[i]); nl && nl->floatIndex < 0)
+            if (const auto nl = findDockPanel(layout_, pl.neighbours[i]); nl && !nl->floatIndex)
                 done = dockPanelAt(layout_, id, nl->stack, DockSide::Center);
     }
     if (!done) {

@@ -115,7 +115,7 @@ private:
 };
 
 /// A button for a finger. typeName "TouchButton" (the built-in themes style it like a Button);
-/// its skin and label paint like a Button's (the label centred), and it has the Pressed state
+/// its skin and text paint like a Button's (the text centred), and it has the Pressed state
 /// while it holds its pointer's capture. Not focusable.
 ///
 /// A press inside it (by a pointer it accepts) makes it down() and emits pressed; it stays down
@@ -129,15 +129,17 @@ private:
 /// update, go to the focused widget, and otherwise trigger the button's bindings.
 class TouchButton : public Widget {
 public:
-    explicit TouchButton(std::string label = {});
+    /// A button that draws `text` (setText).
+    explicit TouchButton(std::string text = {});
     ~TouchButton() override;
     TouchButton(const TouchButton&) = delete;
     TouchButton& operator=(const TouchButton&) = delete;
 
-    /// The text drawn on the button. Screen readers use Widget::label() first.
+    /// The text drawn on the button. Screen readers use Widget::label() (the accessible name)
+    /// first, then this text.
     ///@{
-    TouchButton& setLabel(std::string label);
-    const std::string& label() const;
+    TouchButton& setText(std::string text);
+    const std::string& text() const;
     ///@}
     /// The virtual pad button it presses (see the class description); nullopt (default) presses
     /// none. A press already down still releases the button it pressed.
@@ -160,14 +162,14 @@ public:
 
     Signal<> pressed, released, held, repeated;
 
-    /// The label's size plus the padding.
+    /// The text's size plus the padding.
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
     std::string_view typeName() const override { return "TouchButton"; }
     Role role() const override { return Role::Button; }
 
 protected:
-    /// AccessRole Button, named by Widget::label(), else label(). While enabled and not down,
+    /// AccessRole Button, named by Widget::label(), else text(). While enabled and not down,
     /// Activate taps it: pressed, then released (with a gamepad button, its down and up are
     /// queued as a finger's tap queues them).
     void describeAccessibility(AccessInfo& out) const override;

@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "renderer_detail.hpp"
 #include "vk_support.hpp"
 #include "widgetbox/effects.hpp"
 #include "widgetbox/skin.hpp"
@@ -357,7 +358,7 @@ TEST_CASE("a cross-fade at 0.5 matches the reference blend within 1") {
     auto& w = ctx.createWindow({.size{64, 64}});
     auto& canvas = w.root().add<wb::Canvas>();
     auto& box = boxAt(canvas, edgesOf({8, 8, kArt, kArt}), wb::PartSkin{.skin = skinOf(from, {kArt, kArt})});
-    box.setSkin("", wb::Disabled, wb::PartSkin{.skin = skinOf(to, {kArt, kArt})});
+    box.setSkin("", wb::WidgetState::Disabled, wb::PartSkin{.skin = skinOf(to, {kArt, kArt})});
     ctx.update(0);
     box.setEnabled(false);
     ctx.update(0);
@@ -494,7 +495,7 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
         CHECK(registrations == 1);
         CHECK(count(before, kGreen, 0) == 32 * 32);
 
-        dev.injectDeviceLost();
+        wb::vulkan::detail::DeviceAccess::injectDeviceLost(dev);
         CHECK(dev.lost());
         CHECK_FALSE(dev.waitIdle());
         renderer->setDeviceLost();  // the host saw VK_ERROR_DEVICE_LOST
@@ -521,7 +522,7 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
     CHECK(calls == 2);  // resume() asked again
     CHECK(registrations == 2);
     CHECK(bound != stale);
-    CHECK(renderer->hasExternal(bound));
+    CHECK(renderer->hasExternalTexture(bound));
     const vt::PixelDiff d = vt::maxDiff(before, after, kExtent.width);
     CHECK_MESSAGE(d.diff == 0, vt::str(d));
     ctx.destroyTexture(stale);

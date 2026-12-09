@@ -27,7 +27,7 @@ void pointer(wb::Context& c, wb::Window& w, wb::PointerAction a, wb::Vec2 p,
     c.update(0);
 }
 
-bool has(const wb::Widget& w, std::uint8_t flag) { return (w.state() & flag) != 0; }
+bool has(const wb::Widget& w, wb::WidgetState flag) { return w.state().has(flag); }
 
 // Places a Canvas child at the window-relative rect (x0, y0)-(x1, y1).
 template <class T>
@@ -107,9 +107,9 @@ TEST_CASE("hover state set and cleared, disabling hovered clears it") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
     ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {5,5}}); ctx.update(0);
-    CHECK((b.state() & wb::Hovered) != 0);
+    CHECK(b.state().has(wb::WidgetState::Hovered));
     b.setEnabled(false);
-    CHECK((b.state() & wb::Hovered) == 0);
+    CHECK(!b.state().has(wb::WidgetState::Hovered));
 }
 TEST_CASE("events are per window") {
     wb::Context ctx; auto& w1 = ctx.createWindow({.size{100,100}}); auto& w2 = ctx.createWindow({.size{100,100}});
@@ -214,14 +214,14 @@ TEST_CASE("disabled widget blocks the widget underneath and receives no events")
     click(ctx, w, {5,5});
     pointer(ctx, w, A::Move, {6,6});
     CHECK(over.got.empty()); CHECK(under.got.empty());
-    CHECK_FALSE(has(over, wb::Hovered)); CHECK_FALSE(has(under, wb::Hovered));
+    CHECK_FALSE(has(over, wb::WidgetState::Hovered)); CHECK_FALSE(has(under, wb::WidgetState::Hovered));
 }
 TEST_CASE("clicking empty space hits nothing (the window root is not a target)") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     ctx.update(0);
     click(ctx, w, {5,5});
-    CHECK_FALSE(has(w.root(), wb::Hovered));
-    CHECK_FALSE(has(w.root(), wb::Pressed));
+    CHECK_FALSE(has(w.root(), wb::WidgetState::Hovered));
+    CHECK_FALSE(has(w.root(), wb::WidgetState::Pressed));
 }
 
 // ---- Hover / capture / pressed ----
@@ -233,21 +233,21 @@ TEST_CASE("Down presses and captures, Up releases, Move and Up go to the capture
     auto& b = place(canvas.add<Probe>(), 100, 0, 150, 50);
     ctx.update(0);
     pointer(ctx, w, A::Down, {10,10});
-    CHECK(has(a, wb::Pressed)); CHECK(has(a, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Pressed)); CHECK(has(a, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Move, {110,10});
     CHECK(b.got.empty());
-    CHECK_FALSE(has(b, wb::Hovered));   // hover only applies to the capturer while captured
-    CHECK_FALSE(has(a, wb::Hovered));   // pointer is outside the capturer
-    CHECK(has(a, wb::Pressed));
+    CHECK_FALSE(has(b, wb::WidgetState::Hovered));   // hover only applies to the capturer while captured
+    CHECK_FALSE(has(a, wb::WidgetState::Hovered));   // pointer is outside the capturer
+    CHECK(has(a, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Move, {20,20});
-    CHECK(has(a, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {20,20});
-    CHECK_FALSE(has(a, wb::Pressed)); CHECK(has(a, wb::Hovered));
+    CHECK_FALSE(has(a, wb::WidgetState::Pressed)); CHECK(has(a, wb::WidgetState::Hovered));
     CHECK(a.got == std::vector{A::Down, A::Move, A::Move, A::Up});
     CHECK(a.activations == 1);
     // A plain move now goes to the widget under the pointer.
     pointer(ctx, w, A::Move, {110,10});
-    CHECK(has(b, wb::Hovered)); CHECK_FALSE(has(a, wb::Hovered));
+    CHECK(has(b, wb::WidgetState::Hovered)); CHECK_FALSE(has(a, wb::WidgetState::Hovered));
     CHECK(b.got == std::vector{A::Move});
 }
 TEST_CASE("Cancel releases capture without a click") {
@@ -255,7 +255,7 @@ TEST_CASE("Cancel releases capture without a click") {
     auto& p = w.root().add<Probe>(); ctx.update(0);
     pointer(ctx, w, A::Down, {5,5});
     pointer(ctx, w, A::Cancel, {5,5});
-    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed));
     CHECK(p.activations == 0);
     CHECK(p.got == std::vector{A::Down, A::Cancel});
     pointer(ctx, w, A::Up, {5,5});   // no capture: an ordinary Up, no click
@@ -265,9 +265,9 @@ TEST_CASE("Leave clears hover") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
     pointer(ctx, w, A::Move, {5,5});
-    REQUIRE(has(b, wb::Hovered));
+    REQUIRE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Leave, {});
-    CHECK_FALSE(has(b, wb::Hovered));
+    CHECK_FALSE(has(b, wb::WidgetState::Hovered));
 }
 TEST_CASE("hover changes drive the Button's style transition") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -304,15 +304,15 @@ TEST_CASE("hiding an ancestor of the captured widget clears pressed/hover and dr
     auto& p = place(box.add<Probe>(), 0, 0, 100, 100);
     ctx.update(0);
     pointer(ctx, w, A::Down, {5,5});
-    REQUIRE(has(p, wb::Pressed)); REQUIRE(has(p, wb::Hovered));
+    REQUIRE(has(p, wb::WidgetState::Pressed)); REQUIRE(has(p, wb::WidgetState::Hovered));
     box.setVisible(false);
-    CHECK_FALSE(has(p, wb::Pressed)); CHECK_FALSE(has(p, wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed)); CHECK_FALSE(has(p, wb::WidgetState::Hovered));
     box.setVisible(true); ctx.update(0);
     pointer(ctx, w, A::Move, {6,6});
     pointer(ctx, w, A::Up, {6,6});
     CHECK(p.got == std::vector{A::Down});   // dropped until the next Down
     CHECK(p.activations == 0);
-    CHECK(has(p, wb::Hovered));  // the release that ends the dropped capture re-hovers (2c-1)
+    CHECK(has(p, wb::WidgetState::Hovered));  // the release that ends the dropped capture re-hovers (2c-1)
     click(ctx, w, {5,5});
     CHECK(p.activations == 1);
 }
@@ -323,7 +323,7 @@ TEST_CASE("disabling an ancestor of the captured widget drops the capture") {
     ctx.update(0);
     pointer(ctx, w, A::Down, {5,5});
     box.setEnabled(false);
-    CHECK_FALSE(has(p, wb::Pressed)); CHECK_FALSE(has(p, wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed)); CHECK_FALSE(has(p, wb::WidgetState::Hovered));
     box.setEnabled(true);
     pointer(ctx, w, A::Up, {5,5});
     CHECK(p.activations == 0);
@@ -342,7 +342,7 @@ TEST_CASE("destroying the captured, hovered widget mid-drag is safe, its pointer
     CHECK(other.got.empty());   // the dropped capture swallows Move and Up
     CHECK(other.activations == 0);
     pointer(ctx, w, A::Move, {150,5});
-    CHECK(has(other, wb::Hovered));
+    CHECK(has(other, wb::WidgetState::Hovered));
     click(ctx, w, {150,5});
     CHECK(other.activations == 1);
 }
@@ -378,7 +378,7 @@ TEST_CASE("disabling the widget from its Up handler suppresses the click") {
     ctx.update(0);
     click(ctx, w, {5,5});
     CHECK(p.activations == 0);
-    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed));
 }
 TEST_CASE("destroying the window from onClick is safe, later events for it are dropped") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -421,13 +421,13 @@ TEST_CASE("each pointerId has its own capture") {
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Down, {10,10}, T, 1);
     pointer(ctx, w, A::Down, {110,10}, T, 2);
-    CHECK(has(a, wb::Pressed)); CHECK(has(b, wb::Pressed));
+    CHECK(has(a, wb::WidgetState::Pressed)); CHECK(has(b, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Up, {110,10}, T, 2);
     CHECK(b.activations == 1); CHECK(a.activations == 0);
-    CHECK(has(a, wb::Pressed)); CHECK_FALSE(has(b, wb::Pressed));
+    CHECK(has(a, wb::WidgetState::Pressed)); CHECK_FALSE(has(b, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Up, {10,10}, T, 1);
     CHECK(a.activations == 1);
-    CHECK_FALSE(has(a, wb::Pressed));
+    CHECK_FALSE(has(a, wb::WidgetState::Pressed));
 }
 TEST_CASE("a widget captured by two pointers stays pressed until both release") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -436,9 +436,9 @@ TEST_CASE("a widget captured by two pointers stays pressed until both release") 
     pointer(ctx, w, A::Down, {10,10}, T, 1);
     pointer(ctx, w, A::Down, {20,20}, T, 2);
     pointer(ctx, w, A::Up, {10,10}, T, 1);
-    CHECK(has(p, wb::Pressed));
+    CHECK(has(p, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Up, {20,20}, T, 2);
-    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed));
     CHECK(p.activations == 2);
 }
 TEST_CASE("touch sets hover only while down, touch moves without contact do not hover") {
@@ -446,14 +446,14 @@ TEST_CASE("touch sets hover only while down, touch moves without contact do not 
     auto& p = w.root().add<Probe>(); ctx.update(0);
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Move, {10,10}, T, 7);
-    CHECK_FALSE(has(p, wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Down, {10,10}, T, 7);
-    CHECK(has(p, wb::Hovered));
+    CHECK(has(p, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {10,10}, T, 7);
-    CHECK_FALSE(has(p, wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Hovered));
     CHECK(p.activations == 1);
     pointer(ctx, w, A::Move, {10,10}, wb::PointerType::Pen, 3);
-    CHECK(has(p, wb::Hovered));
+    CHECK(has(p, wb::WidgetState::Hovered));
 }
 
 TEST_CASE("a second touch never steals hover from a pointer that holds a capture") {
@@ -464,20 +464,20 @@ TEST_CASE("a second touch never steals hover from a pointer that holds a capture
     ctx.update(0);
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Down, {10,10}, T, 1);
-    CHECK(has(a, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Down, {110,10}, T, 2);
-    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
-    CHECK(has(b, wb::Pressed));
+    CHECK(has(a, wb::WidgetState::Hovered)); CHECK_FALSE(has(b, wb::WidgetState::Hovered));
+    CHECK(has(b, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Move, {120,20}, T, 2);
-    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Hovered)); CHECK_FALSE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {10,10}, T, 1);
-    CHECK_FALSE(has(a, wb::Hovered));
+    CHECK_FALSE(has(a, wb::WidgetState::Hovered));
     CHECK(a.activations == 1);
     pointer(ctx, w, A::Move, {130,30}, T, 2);
-    CHECK(has(b, wb::Hovered));
+    CHECK(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {130,30}, T, 2);
     CHECK(b.activations == 1);
-    CHECK_FALSE(has(b, wb::Hovered));
+    CHECK_FALSE(has(b, wb::WidgetState::Hovered));
 }
 TEST_CASE("mouse moves do not steal hover from a captured touch") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -488,11 +488,11 @@ TEST_CASE("mouse moves do not steal hover from a captured touch") {
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Down, {10,10}, T, 7);
     pointer(ctx, w, A::Move, {110,10});
-    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Hovered)); CHECK_FALSE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {10,10}, T, 7);
-    CHECK_FALSE(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    CHECK_FALSE(has(a, wb::WidgetState::Hovered)); CHECK_FALSE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Move, {110,10});
-    CHECK(has(b, wb::Hovered));
+    CHECK(has(b, wb::WidgetState::Hovered));
 }
 TEST_CASE("a touch with pointerId 0 and the mouse keep separate captures and hover") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -503,16 +503,16 @@ TEST_CASE("a touch with pointerId 0 and the mouse keep separate captures and hov
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Down, {10,10});
     pointer(ctx, w, A::Down, {110,10}, T, 0);
-    CHECK(has(a, wb::Pressed)); CHECK(has(b, wb::Pressed));
+    CHECK(has(a, wb::WidgetState::Pressed)); CHECK(has(b, wb::WidgetState::Pressed));
     // The mouse owns hover and holds its capture: the touch with the same id does not take it.
-    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Hovered)); CHECK_FALSE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {110,10}, T, 0);
     CHECK(b.activations == 1);
-    CHECK(has(a, wb::Pressed));
-    CHECK(has(a, wb::Hovered)); CHECK_FALSE(has(b, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Pressed));
+    CHECK(has(a, wb::WidgetState::Hovered)); CHECK_FALSE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {10,10});
     CHECK(a.activations == 1);
-    CHECK(has(a, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Hovered));
 }
 TEST_CASE("Cancel from the touch that owns hover releases it for another pointer") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -523,13 +523,13 @@ TEST_CASE("Cancel from the touch that owns hover releases it for another pointer
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Down, {10,10}, T, 1);
     pointer(ctx, w, A::Down, {110,10}, T, 2);
-    REQUIRE(has(a, wb::Hovered)); REQUIRE_FALSE(has(b, wb::Hovered));
+    REQUIRE(has(a, wb::WidgetState::Hovered)); REQUIRE_FALSE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Cancel, {10,10}, T, 1);
-    CHECK_FALSE(has(a, wb::Hovered));
-    CHECK_FALSE(has(a, wb::Pressed));
+    CHECK_FALSE(has(a, wb::WidgetState::Hovered));
+    CHECK_FALSE(has(a, wb::WidgetState::Pressed));
     CHECK(a.activations == 0);
     pointer(ctx, w, A::Move, {120,20}, T, 2);  // the other touch now owns hover
-    CHECK(has(b, wb::Hovered));
+    CHECK(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {120,20}, T, 2);
     CHECK(b.activations == 1);
 }
@@ -541,19 +541,19 @@ TEST_CASE("removing the captured widget mid-capture drops the capture until the 
     ctx.update(0);
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Down, {10,10}, T, 1);
-    REQUIRE(has(a, wb::Pressed));
+    REQUIRE(has(a, wb::WidgetState::Pressed));
     a.remove();
     ctx.update(0);
     // The rest of the gesture goes nowhere: b is neither hovered, pressed nor activated.
     pointer(ctx, w, A::Move, {120,20}, T, 1);
     CHECK(b.got.empty());
-    CHECK_FALSE(has(b, wb::Hovered));
+    CHECK_FALSE(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {120,20}, T, 1);
     CHECK(b.got.empty());
     CHECK(b.activations == 0);
     // The next gesture of the same touch starts fresh.
     pointer(ctx, w, A::Down, {120,20}, T, 1);
-    CHECK(has(b, wb::Pressed)); CHECK(has(b, wb::Hovered));
+    CHECK(has(b, wb::WidgetState::Pressed)); CHECK(has(b, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {120,20}, T, 1);
     CHECK(b.activations == 1);
 }
@@ -564,7 +564,7 @@ TEST_CASE("Leave from a pointer that does not own hover changes nothing") {
     ctx.update(0);
     pointer(ctx, w, A::Down, {10,10}, wb::PointerType::Touch, 3);
     pointer(ctx, w, A::Leave, {});
-    CHECK(has(a, wb::Hovered));
+    CHECK(has(a, wb::WidgetState::Hovered));
 }
 
 // ---- Pointer buttons ----
@@ -581,7 +581,7 @@ TEST_CASE("only the primary button activates, a right click does not") {
     auto& p = w.root().add<Probe>(); ctx.update(0);
     button(ctx, w, A::Down, 1, {5,5}); button(ctx, w, A::Up, 1, {5,5});
     CHECK(p.activations == 0);
-    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed));
     button(ctx, w, A::Down, 0, {5,5}); button(ctx, w, A::Up, 0, {5,5});
     CHECK(p.activations == 1);
 }
@@ -593,10 +593,10 @@ TEST_CASE("left-down, right-down, right-up, left-up inside activates once") {
     button(ctx, w, A::Down, 1, {5,5});
     button(ctx, w, A::Up, 1, {5,5});
     CHECK(p.activations == 0);
-    CHECK(has(p, wb::Pressed));      // the right release did not end the capture
+    CHECK(has(p, wb::WidgetState::Pressed));      // the right release did not end the capture
     button(ctx, w, A::Up, 0, {5,5});
     CHECK(p.activations == 1);
-    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed));
 }
 
 TEST_CASE("a left drag with a right chord does not move the capture") {
@@ -608,13 +608,13 @@ TEST_CASE("a left drag with a right chord does not move the capture") {
     button(ctx, w, A::Down, 0, {10,10});
     button(ctx, w, A::Down, 1, {120,10});    // chord lands over b: must not capture b
     CHECK(b.got.empty());
-    CHECK_FALSE(has(b, wb::Pressed));
+    CHECK_FALSE(has(b, wb::WidgetState::Pressed));
     button(ctx, w, A::Move, 0, {120,10});
     CHECK(b.got.empty());
     button(ctx, w, A::Up, 1, {120,10});
     button(ctx, w, A::Up, 0, {120,10});      // released outside a: no click
     CHECK(a.activations == 0); CHECK(b.activations == 0);
-    CHECK_FALSE(has(a, wb::Pressed));
+    CHECK_FALSE(has(a, wb::WidgetState::Pressed));
 }
 
 TEST_CASE("a chorded press alone never produces a click") {
@@ -623,7 +623,7 @@ TEST_CASE("a chorded press alone never produces a click") {
     button(ctx, w, A::Down, 1, {5,5}); button(ctx, w, A::Down, 2, {5,5});
     button(ctx, w, A::Up, 2, {5,5}); button(ctx, w, A::Up, 1, {5,5});
     CHECK(p.activations == 0);
-    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed));
 }
 
 TEST_CASE("a primary release outside the capturer is not a click, even if a chord releases inside") {
@@ -635,7 +635,7 @@ TEST_CASE("a primary release outside the capturer is not a click, even if a chor
     button(ctx, w, A::Up, 0, {150,5});   // primary released outside
     button(ctx, w, A::Up, 1, {5,5});     // chord released inside
     CHECK(p.activations == 0);
-    CHECK_FALSE(has(p, wb::Pressed));
+    CHECK_FALSE(has(p, wb::WidgetState::Pressed));
 }
 
 TEST_CASE("pointer and scroll positions are divided by userScale before routing") {
@@ -714,11 +714,11 @@ TEST_CASE("hover under a capture ignores the clipped part") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     ClippedButton cb(ctx, w);
     pointer(ctx, w, A::Down, {75,20});
-    REQUIRE(has(*cb.button, wb::Hovered));
+    REQUIRE(has(*cb.button, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Move, {125,20});
-    CHECK_FALSE(has(*cb.button, wb::Hovered));
+    CHECK_FALSE(has(*cb.button, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Move, {90,20});
-    CHECK(has(*cb.button, wb::Hovered));
+    CHECK(has(*cb.button, wb::WidgetState::Hovered));
 }
 
 // ---- Hover refresh after layout, hide and disable ----
@@ -730,20 +730,20 @@ TEST_CASE("hiding the hovered widget hovers what is underneath on the next updat
     auto& top = place(canvas.add<Probe>(), 0, 0, 100, 100);
     ctx.update(0);
     pointer(ctx, w, A::Move, {5,5});
-    REQUIRE(has(top, wb::Hovered));
+    REQUIRE(has(top, wb::WidgetState::Hovered));
     top.setVisible(false); ctx.update(0);
-    CHECK(has(bottom, wb::Hovered));
+    CHECK(has(bottom, wb::WidgetState::Hovered));
 }
 TEST_CASE("re-enabling restores hover without a pointer move") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& p = w.root().add<Probe>();
     ctx.update(0);
     pointer(ctx, w, A::Move, {5,5});
-    REQUIRE(has(p, wb::Hovered));
+    REQUIRE(has(p, wb::WidgetState::Hovered));
     p.setEnabled(false); ctx.update(0);
-    CHECK_FALSE(has(p, wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Hovered));
     p.setEnabled(true); ctx.update(0);
-    CHECK(has(p, wb::Hovered));
+    CHECK(has(p, wb::WidgetState::Hovered));
 }
 TEST_CASE("a layout move updates hover") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -751,15 +751,15 @@ TEST_CASE("a layout move updates hover") {
     auto& p = place(canvas.add<Probe>(), 0, 0, 50, 50);
     ctx.update(0);
     pointer(ctx, w, A::Move, {5,5});
-    REQUIRE(has(p, wb::Hovered));
+    REQUIRE(has(p, wb::WidgetState::Hovered));
     place(p, 100, 0, 150, 50);
     ctx.update(0);
-    CHECK_FALSE(has(p, wb::Hovered));
-    CHECK_FALSE(has(canvas, wb::Hovered));
-    CHECK_FALSE(has(w.root(), wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Hovered));
+    CHECK_FALSE(has(canvas, wb::WidgetState::Hovered));
+    CHECK_FALSE(has(w.root(), wb::WidgetState::Hovered));
     place(p, 0, 0, 50, 50);
     ctx.update(0);
-    CHECK(has(p, wb::Hovered));
+    CHECK(has(p, wb::WidgetState::Hovered));
 }
 TEST_CASE("refresh never gives hover to a touch") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -771,18 +771,18 @@ TEST_CASE("refresh never gives hover to a touch") {
     pointer(ctx, w, A::Up, {5,5}, T, 1);
     place(a, 0, 0, 50, 50);   // now under the touch's last position
     ctx.update(0);
-    CHECK_FALSE(has(a, wb::Hovered));
+    CHECK_FALSE(has(a, wb::WidgetState::Hovered));
     // A touch that owns hover through its capture keeps it: the mouse's stored position does not
     // take it back on refresh.
     auto& b = place(canvas.add<Probe>(), 150, 0, 200, 50);
     ctx.update(0);
     pointer(ctx, w, A::Move, {5,5});
-    REQUIRE(has(a, wb::Hovered));
+    REQUIRE(has(a, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Down, {160,5}, T, 2);
-    REQUIRE(has(b, wb::Hovered));
+    REQUIRE(has(b, wb::WidgetState::Hovered));
     a.layout();   // invalidates layout
     ctx.update(0);
-    CHECK(has(b, wb::Hovered)); CHECK_FALSE(has(a, wb::Hovered));
+    CHECK(has(b, wb::WidgetState::Hovered)); CHECK_FALSE(has(a, wb::WidgetState::Hovered));
 }
 TEST_CASE("refresh leaves hover alone while the owner holds a capture, live or dropped") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -792,53 +792,53 @@ TEST_CASE("refresh leaves hover alone while the owner holds a capture, live or d
     ctx.update(0);
     // Live: the capturer moves away from the pointer, and stays hovered until a Move.
     pointer(ctx, w, A::Down, {5,5});
-    REQUIRE(has(p, wb::Hovered));
+    REQUIRE(has(p, wb::WidgetState::Hovered));
     place(p, 100, 0, 150, 50);
     ctx.update(0);
-    CHECK(has(p, wb::Hovered)); CHECK_FALSE(has(under, wb::Hovered));
+    CHECK(has(p, wb::WidgetState::Hovered)); CHECK_FALSE(has(under, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {5,5});
-    CHECK(has(under, wb::Hovered));
+    CHECK(has(under, wb::WidgetState::Hovered));
     // Dropped: hiding the capturer drops the capture, and nothing is re-hovered (refresh skips
     // the dropped entry) until its release, which re-hovers (2c-1).
     place(p, 0, 0, 50, 50);
     ctx.update(0);
     pointer(ctx, w, A::Down, {5,5});
-    REQUIRE(has(p, wb::Hovered));
+    REQUIRE(has(p, wb::WidgetState::Hovered));
     p.setVisible(false);
     ctx.update(0);
-    CHECK_FALSE(has(under, wb::Hovered));
+    CHECK_FALSE(has(under, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Up, {5,5});
-    CHECK(has(under, wb::Hovered));
+    CHECK(has(under, wb::WidgetState::Hovered));
     // Once the release ends the dropped entry, a layout change refreshes hover again.
     under.layout();
     ctx.update(0);
-    CHECK(has(under, wb::Hovered));
+    CHECK(has(under, wb::WidgetState::Hovered));
 }
 TEST_CASE("an unchanged setHitTestVisible does not refresh hover, a change does") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& p = w.root().add<Probe>();
     ctx.update(0);
     pointer(ctx, w, A::Move, {5,5});
-    REQUIRE(has(p, wb::Hovered));
+    REQUIRE(has(p, wb::WidgetState::Hovered));
     p.arrange({100, 0, 50, 50});   // moved away without invalidating layout
     p.setHitTestVisible(true);     // unchanged: no refresh
     ctx.update(0);
-    CHECK(has(p, wb::Hovered));
+    CHECK(has(p, wb::WidgetState::Hovered));
     p.setHitTestVisible(false);
     ctx.update(0);
-    CHECK_FALSE(has(p, wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Hovered));
 }
 TEST_CASE("after a Leave, a layout change hovers nothing") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& p = w.root().add<Probe>();
     ctx.update(0);
     pointer(ctx, w, A::Move, {5,5});
-    REQUIRE(has(p, wb::Hovered));
+    REQUIRE(has(p, wb::WidgetState::Hovered));
     pointer(ctx, w, A::Leave, {});
-    REQUIRE_FALSE(has(p, wb::Hovered));
+    REQUIRE_FALSE(has(p, wb::WidgetState::Hovered));
     p.layout();
     ctx.update(0);
-    CHECK_FALSE(has(p, wb::Hovered));
+    CHECK_FALSE(has(p, wb::WidgetState::Hovered));
 }
 
 // ---- Pass-through containers ----
@@ -891,19 +891,19 @@ TEST_CASE("capturePointer moves a touch capture to an ancestor") {
     child.arrange({0, 0, 50, 50});
     const auto T = wb::PointerType::Touch;
     pointer(ctx, w, A::Down, {5,5}, T, 1);
-    REQUIRE(has(child, wb::Pressed));
+    REQUIRE(has(child, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Move, {30,5}, T, 1);
     CHECK(parent.took);
     REQUIRE_FALSE(child.got.empty());
     CHECK(child.got.back() == A::Cancel);
-    CHECK_FALSE(has(child, wb::Pressed));
-    CHECK(has(parent, wb::Pressed));
+    CHECK_FALSE(has(child, wb::WidgetState::Pressed));
+    CHECK(has(parent, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Up, {30,5}, T, 1);
     CHECK(child.got == std::vector{A::Down, A::Move, A::Cancel});
     CHECK(parent.got.back() == A::Up);
     CHECK(child.activations == 0);
     CHECK(parent.activations == 0);
-    CHECK_FALSE(has(parent, wb::Pressed));
+    CHECK_FALSE(has(parent, wb::WidgetState::Pressed));
 }
 TEST_CASE("capturePointer returns false when the pointer is not captured inside the widget") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
@@ -915,7 +915,7 @@ TEST_CASE("capturePointer returns false when the pointer is not captured inside 
     CHECK(grabber.got == std::vector{A::Move});
     CHECK_FALSE(grabber.took);
     pointer(ctx, w, A::Down, {150,5});
-    REQUIRE(has(other, wb::Pressed));
+    REQUIRE(has(other, wb::WidgetState::Pressed));
     // Captured by a widget outside the grabber: asked while a touch Move is routed to it.
     std::optional<bool> result;
     grabber.onPointer = [&](const wb::PointerEvent& p) {
@@ -925,7 +925,7 @@ TEST_CASE("capturePointer returns false when the pointer is not captured inside 
     pointer(ctx, w, A::Move, {5,5}, wb::PointerType::Touch, 3);
     REQUIRE(result);
     CHECK_FALSE(*result);
-    CHECK(has(other, wb::Pressed));
+    CHECK(has(other, wb::WidgetState::Pressed));
     CHECK(other.got == std::vector{A::Down});
     pointer(ctx, w, A::Up, {150,5});
     CHECK(other.activations == 1);
@@ -942,12 +942,12 @@ TEST_CASE("capturePointer moves a mouse capture, and the release is no click") {
     pointer(ctx, w, A::Move, {6,5});
     CHECK(parent.took);
     CHECK(child.got == std::vector{A::Down, A::Move, A::Cancel});
-    CHECK(has(parent, wb::Pressed));
+    CHECK(has(parent, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Up, {6,5});
     CHECK(parent.got.back() == A::Up);
     CHECK(parent.activations == 0);
     CHECK(child.activations == 0);
-    CHECK_FALSE(has(parent, wb::Pressed));
+    CHECK_FALSE(has(parent, wb::WidgetState::Pressed));
 }
 
 TEST_CASE("capturePointer during the Up moves the capture and nothing clicks") {
@@ -967,10 +967,10 @@ TEST_CASE("capturePointer during the Up moves the capture and nothing clicks") {
     CHECK(child.got == std::vector{A::Down, A::Up, A::Cancel});
     CHECK(child.activations == 0);
     CHECK(parent.activations == 0);
-    CHECK_FALSE(has(parent, wb::Pressed));
-    CHECK_FALSE(has(child, wb::Pressed));
+    CHECK_FALSE(has(parent, wb::WidgetState::Pressed));
+    CHECK_FALSE(has(child, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Down, {5,5});  // the next press starts afresh
-    CHECK(has(child, wb::Pressed));
+    CHECK(has(child, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Up, {5,5});
 }
 
@@ -983,10 +983,10 @@ TEST_CASE("capturePointer by the capturer itself keeps the capture but ends the 
     pointer(ctx, w, A::Move, {6,5});
     CHECK(g.took);
     CHECK(g.got == std::vector{A::Down, A::Move});  // no Cancel to itself
-    CHECK(has(g, wb::Pressed));
+    CHECK(has(g, wb::WidgetState::Pressed));
     pointer(ctx, w, A::Up, {6,5});
     CHECK(g.activations == 0);
-    CHECK_FALSE(has(g, wb::Pressed));
+    CHECK_FALSE(has(g, wb::WidgetState::Pressed));
 }
 
 TEST_CASE("a user scale change keeps the hover under the resting mouse") {
@@ -996,11 +996,11 @@ TEST_CASE("a user scale change keeps the hover under the resting mouse") {
     auto& below = place(canvas.add<Probe>(), 0, 30, 200, 60);
     ctx.update(0);
     pointer(ctx, w, A::Move, {10, 40});  // platform units: layout (10, 40) at scale 1
-    REQUIRE(has(below, wb::Hovered));
+    REQUIRE(has(below, wb::WidgetState::Hovered));
     ctx.setUserScale(2);  // the same platform point is layout (5, 20)
     ctx.update(0);
-    CHECK(has(top, wb::Hovered));
-    CHECK_FALSE(has(below, wb::Hovered));
+    CHECK(has(top, wb::WidgetState::Hovered));
+    CHECK_FALSE(has(below, wb::WidgetState::Hovered));
 }
 
 namespace {
@@ -1240,14 +1240,14 @@ TEST_CASE("a captured drag keeps the capturer's cursor outside its bounds") {
     CHECK(f.plat.cursor == Cursor::ResizeH);
     f.ptr(A::Down, {50, 30});
     f.ptr(A::Move, {250, 30});
-    CHECK_FALSE(has(f.hand, wb::Hovered));  // the hover still only applies to the capturer
-    CHECK_FALSE(has(f.box, wb::Hovered));
+    CHECK_FALSE(has(f.hand, wb::WidgetState::Hovered));  // the hover still only applies to the capturer
+    CHECK_FALSE(has(f.box, wb::WidgetState::Hovered));
     CHECK(f.plat.cursor == Cursor::ResizeH);
     f.ptr(A::Move, {380, 150});  // over nothing
     CHECK(f.plat.cursor == Cursor::ResizeH);
     f.ptr(A::Move, {250, 30});
     f.ptr(A::Up, {250, 30});
-    CHECK(has(f.hand, wb::Hovered));
+    CHECK(has(f.hand, wb::WidgetState::Hovered));
     CHECK(f.plat.cursor == Cursor::Hand);
     // A release inside the capturer keeps its cursor (it is hovered).
     f.ptr(A::Move, {50, 30});
@@ -1285,20 +1285,20 @@ TEST_CASE("a dropped capture hands the cursor back to the hover") {
         f.ptr(A::Move, {50, 30});
         f.ptr(A::Down, {50, 30});
         f.ptr(A::Move, {60, 30});
-        REQUIRE(has(f.box, wb::Hovered));
+        REQUIRE(has(f.box, wb::WidgetState::Hovered));
         REQUIRE(f.plat.cursor == Cursor::ResizeH);
     }
     f.box.setVisible(false);
     // Nothing is hovered (the hover only applied to the capturer): Arrow.
-    CHECK_FALSE(has(f.box, wb::Hovered));
-    CHECK_FALSE(has(f.hand, wb::Hovered));
+    CHECK_FALSE(has(f.box, wb::WidgetState::Hovered));
+    CHECK_FALSE(has(f.hand, wb::WidgetState::Hovered));
     CHECK(f.plat.cursor == Cursor::Arrow);
     // The rest of the gesture is ignored; its release re-hovers, so the hover and its cursor
     // catch up with where it ended (no Move needed).
     f.ptr(A::Move, {250, 30});
     CHECK(f.plat.cursor == Cursor::Arrow);
     f.ptr(A::Up, {250, 30});
-    CHECK(has(f.hand, wb::Hovered));
+    CHECK(has(f.hand, wb::WidgetState::Hovered));
     CHECK(f.plat.cursor == Cursor::Hand);
 }
 
@@ -1309,10 +1309,10 @@ TEST_CASE("a capture dropped by pushModal hands the cursor back and its release 
     f.ptr(A::Move, {250, 30});
     REQUIRE(f.plat.cursor == Cursor::ResizeH);
     f.win.pushModal(f.hand);  // the box is outside the modal region: its capture drops
-    CHECK_FALSE(has(f.box, wb::Pressed));
+    CHECK_FALSE(has(f.box, wb::WidgetState::Pressed));
     CHECK(f.plat.cursor == Cursor::Arrow);  // nothing hovered
     f.ptr(A::Up, {250, 30});
-    CHECK(has(f.hand, wb::Hovered));
+    CHECK(has(f.hand, wb::WidgetState::Hovered));
     CHECK(f.plat.cursor == Cursor::Hand);
     f.win.popModal(f.hand);
 }
@@ -1339,13 +1339,13 @@ TEST_CASE("a capture taken over by an ancestor gives it the cursor") {
     REQUIRE(parent.bounds().contains(c));
     f.ptr(A::Move, c);
     f.ptr(A::Down, c);
-    REQUIRE(has(child, wb::Pressed));
+    REQUIRE(has(child, wb::WidgetState::Pressed));
     REQUIRE(f.plat.cursor == Cursor::ResizeH);
     const wb::Vec2 inParent{parent.bounds().x + parent.bounds().w - 5, parent.bounds().y + parent.bounds().h - 5};
     REQUIRE_FALSE(child.bounds().contains(inParent));
     f.ptr(A::Move, inParent);  // over the parent only: it takes the capture
     REQUIRE(parent.took);
-    CHECK(has(parent, wb::Pressed));
+    CHECK(has(parent, wb::WidgetState::Pressed));
     CHECK(f.plat.cursor == Cursor::Move);
     f.ptr(A::Move, {250, 30});  // outside it: still its cursor
     CHECK(f.plat.cursor == Cursor::Move);

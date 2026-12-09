@@ -157,7 +157,7 @@ public:
   virtual bool recreate() = 0;           // re-creates the device; false on failure
   virtual void deviceLost() = 0;
   virtual void resume() = 0;
-  virtual void notifyReset() = 0;  // onLifecycle(DeviceReset)
+  virtual void notifyReset() = 0;  // the lifecycle handler, with DeviceReset
   virtual void requestRedraw() = 0;
   virtual std::string error() = 0;  // why the last re-creation failed
 };

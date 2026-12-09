@@ -479,7 +479,7 @@ TEST_CASE("the fill part follows the value's fraction") {
     Fixture f;
     f.nf.setRange(0, 10).setValue(2.5);
     f.ctx.update(0);
-    const wb::Color fill = f.nf.theme().resolve("NumberField", "", 0, "fill").background;
+    const wb::Color fill = f.nf.theme().resolve("NumberField", "", {}, "fill").background;
     REQUIRE(fill.a > 0);
     std::vector<wb::Rect> rects = solidRects(f.ctx.paintWindow(f.win), fill);
     REQUIRE(rects.size() == 1);
@@ -895,4 +895,18 @@ TEST_CASE("a press on the field during its DragLabel scrub is ignored") {
     CHECK(f.rec.begun == 1);
     CHECK(f.rec.ended == std::vector<bool>{true});
     CHECK_FALSE(f.nf.editing());
+}
+
+TEST_CASE("a NumberField asks for a numeric keypad when its values cannot be negative") {
+    Fixture f;
+    CHECK(f.nf.textInputOptions() == wb::TextInputOptions{.kind = wb::TextInputKind::Text, .autocorrect = false});
+    f.nf.focus();
+    REQUIRE(f.platform.textInputOptions.size() == 1);
+    CHECK(f.platform.textInputOptions.back() == f.nf.textInputOptions());
+    f.nf.setRange(0, 100);
+    REQUIRE(f.platform.textInputOptions.size() == 2);
+    CHECK(f.platform.textInputOptions.back() == wb::TextInputOptions{.kind = wb::TextInputKind::Number, .autocorrect = false});
+    f.nf.setRange(-1, 100);
+    REQUIRE(f.platform.textInputOptions.size() == 3);
+    CHECK(f.platform.textInputOptions.back()->kind == wb::TextInputKind::Text);
 }

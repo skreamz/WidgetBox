@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <expected>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -61,7 +62,7 @@ std::string svg(const char* fill, int size = 4) {
 const std::string kRadius4 = "@base dark;\nButton { radius: 4; }";
 const std::string kRadius9 = "@base dark;\nButton { radius: 9; }";
 
-float buttonRadius(const wb::ThemeFile& f) { return f.theme()->resolve("Button", "", 0).radius; }
+float buttonRadius(const wb::ThemeFile& f) { return f.theme()->resolve("Button", "", {}).radius; }
 
 // Every texture the last rendered frame draws (other than Invalid) still exists in the renderer.
 bool drawnTexturesLive(const wb::test::RecordingRenderer& rr) {
@@ -351,7 +352,7 @@ TEST_CASE("a first parse failure leaves the dark theme in place") {
     files["theme.wbtheme"] = "@base light;\nButton { radius: ; }";
     wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
     CHECK_FALSE(f.ok());
-    CHECK(f.theme()->resolve("Button", "", 0) == wb::themes::dark()->resolve("Button", "", 0));
+    CHECK(f.theme()->resolve("Button", "", {}) == wb::themes::dark()->resolve("Button", "", {}));
     CHECK_FALSE(f.theme()->tokens().isLight);
 
     // A missing file too; it is applied once it appears.
@@ -359,7 +360,7 @@ TEST_CASE("a first parse failure leaves the dark theme in place") {
     CHECK_FALSE(g.ok());
     REQUIRE(g.diagnostics().size() == 1);
     CHECK(g.diagnostics()[0].format() == "gone.wbtheme: error: cannot read 'gone.wbtheme'");
-    CHECK(g.theme()->resolve("Button", "", 0) == wb::themes::dark()->resolve("Button", "", 0));
+    CHECK(g.theme()->resolve("Button", "", {}) == wb::themes::dark()->resolve("Button", "", {}));
     files["gone.wbtheme"] = kRadius9;
     CHECK_FALSE(g.poll());
     CHECK(g.poll());
@@ -381,7 +382,7 @@ TEST_CASE("a skin image is uploaded, replaced on reload and destroyed with the T
         wb::ThemeFile f(ctx, "t/theme.wbtheme", optionsFor(files));
         REQUIRE(f.ok());
         CHECK(rr.createCalls == baseCreates + 1);
-        const auto skin = f.theme()->resolve("Button", "", 0).skin;
+        const auto skin = f.theme()->resolve("Button", "", {}).skin;
         REQUIRE(skin);
         const wb::TextureId first = skin->texture;
         CHECK(rr.textures.contains(first));
@@ -391,7 +392,7 @@ TEST_CASE("a skin image is uploaded, replaced on reload and destroyed with the T
         CHECK_FALSE(f.poll());
         CHECK(f.poll());
         CHECK(rr.createCalls == baseCreates + 2);
-        const auto skin2 = f.theme()->resolve("Button", "", 0).skin;
+        const auto skin2 = f.theme()->resolve("Button", "", {}).skin;
         REQUIRE(skin2);
         second = skin2->texture;
         CHECK(second != first);
@@ -425,7 +426,7 @@ TEST_CASE("a reload between frames never leaves a frame drawing a destroyed text
         w.root().add<wb::Button>("x");
         ctx.update(0);
         ctx.render();
-        const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+        const wb::TextureId first = f.theme()->resolve("Button", "", {}).skin->texture;
         CHECK(drawsTexture(rr, first));
 
         // Reloaded outside update(), then a frame before any update: the widget still holds the
@@ -441,7 +442,7 @@ TEST_CASE("a reload between frames never leaves a frame drawing a destroyed text
         // The next update re-resolves and only then drops the old texture.
         ctx.update(0);
         ctx.render();
-        const wb::TextureId second = f.theme()->resolve("Button", "", 0).skin->texture;
+        const wb::TextureId second = f.theme()->resolve("Button", "", {}).skin->texture;
         CHECK(drawsTexture(rr, second));
         CHECK_FALSE(rr.textures.contains(first));
         CHECK(drawnTexturesLive(rr));
@@ -469,7 +470,7 @@ TEST_CASE("a missing image keeps the previous theme") {
     files["skin.svg"] = svg("#ff0000");
     files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
     wb::ThemeFile f(ctx, "theme.wbtheme", optionsFor(files));
-    const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+    const wb::TextureId first = f.theme()->resolve("Button", "", {}).skin->texture;
     const std::size_t textures = wb::test::registeredTextures(ctx);
 
     // One image loads, the other is missing: the parse fails and the loaded one is destroyed.
@@ -482,7 +483,7 @@ TEST_CASE("a missing image keeps the previous theme") {
     CHECK_FALSE(f.ok());
     REQUIRE_FALSE(f.diagnostics().empty());
     CHECK(f.diagnostics()[0].message.find("gone.svg") != std::string::npos);
-    CHECK(f.theme()->resolve("Button", "", 0).skin->texture == first);
+    CHECK(f.theme()->resolve("Button", "", {}).skin->texture == first);
     CHECK(wb::test::registeredTextures(ctx) == textures);
     CHECK(rr.textures.contains(first));
 
@@ -503,17 +504,17 @@ TEST_CASE("a host image loader is used, and its paths are still watched through 
     files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
     std::vector<std::string> loaded;
     auto opts = optionsFor(files);
-    opts.imageLoader = [&](const std::string& path) -> std::optional<wb::DecodedImage> {
-        loaded.push_back(path);
-        wb::DecodedImage img;
-        img.width = img.height = 2;
-        img.rgba.assign(16, std::byte{255});
-        return img;
+    opts.imageLoader = [&](const wb::ImageRequest& req) -> std::expected<wb::LoadedImage, std::string> {
+        loaded.push_back(req.path);
+        wb::LoadedImage out;
+        out.image.width = out.image.height = 2;
+        out.image.rgba.assign(16, std::byte{255});
+        return out;
     };
     wb::ThemeFile f(ctx, "theme.wbtheme", opts);
     REQUIRE(f.ok());
     CHECK(loaded == std::vector<std::string>{"skin.png"});
-    CHECK(f.theme()->resolve("Button", "", 0).skin->textureSize == wb::Size{2, 2});
+    CHECK(f.theme()->resolve("Button", "", {}).skin->textureSize == wb::Size{2, 2});
     files["skin.png"] = "v2";
     CHECK_FALSE(f.poll());
     CHECK(f.poll());
@@ -922,6 +923,59 @@ TEST_CASE("a loadFont that returns a message gives a Warning at the @font, nullo
     CHECK(f.diagnostics()[0].format() == "theme.wbtheme:2:15: warning: the font file 'fonts/x.ttf' was rejected");
 }
 
+TEST_CASE("a host image loader is asked at the window scale and its images draw at the density it reports") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    std::vector<float> scales;
+    auto opts = optionsFor(files);
+    // Decodes through the same reader, as a host with its own packaging would.
+    opts.imageLoader = [&, read = files.reader()](const wb::ImageRequest& req) -> std::expected<wb::LoadedImage, std::string> {
+        scales.push_back(req.svgScale);
+        const std::optional<std::string> bytes = read(req.path);
+        if (!bytes) return std::unexpected("not packaged");
+        std::optional<wb::DecodedImage> img = wb::decodeImage(std::as_bytes(std::span(*bytes)), req.svgScale);
+        if (!img) return std::unexpected("not an image");
+        return wb::LoadedImage{std::move(*img), wb::isSvgImage(std::as_bytes(std::span(*bytes))) ? req.svgScale : 1.f};
+    };
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+        REQUIRE(f.ok());
+        CHECK(scales == std::vector<float>{1});
+        auto skin = f.theme()->resolve("Button", "", {}).skin;
+        REQUIRE(skin);
+        CHECK(skin->density == 1);
+
+        w.setDpiScale(2);
+        ctx.update(0);
+        CHECK(scales == std::vector<float>{1, 2});
+        skin = f.theme()->resolve("Button", "", {}).skin;
+        REQUIRE(skin);
+        CHECK(skin->textureSize == wb::Size{8, 8});
+        CHECK(skin->density == 2);
+        CHECK(skin->slice == wb::Insets::all(2));  // still 1 layout unit
+    }
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a host image loader's message is an Error at the image") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
+    auto opts = optionsFor(files);
+    opts.imageLoader = [](const wb::ImageRequest&) -> std::expected<wb::LoadedImage, std::string> {
+        return std::unexpected("not in the asset pack");
+    };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    CHECK_FALSE(f.ok());
+    CHECK(hasMessage(f, "loading image 'skin.png': not in the asset pack"));
+    CHECK(hasMessage(f, "cannot load image 'skin.png'"));
+}
+
 TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes are recorded") {
     wb::Context ctx;
     Files files;
@@ -953,7 +1007,7 @@ TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes ar
     files["skin.png"] = "PNG";
     files["img.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
     auto iopts = optionsFor(files);
-    iopts.imageLoader = [](const std::string&) -> std::optional<wb::DecodedImage> {
+    iopts.imageLoader = [](const wb::ImageRequest&) -> std::expected<wb::LoadedImage, std::string> {
         throw std::runtime_error("bad image");
     };
     std::optional<wb::ThemeFile> g;
@@ -977,14 +1031,14 @@ TEST_CASE("a reload while suspended reaches the renderer on resume") {
         w.root().add<wb::Button>("x");
         ctx.update(0);
         ctx.render();
-        const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+        const wb::TextureId first = f.theme()->resolve("Button", "", {}).skin->texture;
         REQUIRE(drawsTexture(rr, first));
 
         ctx.suspend();
         const int calls = rr.textureCalls();
         files["skin.svg"] = svg("#00ff00");
         CHECK(f.reload());
-        const wb::TextureId second = f.theme()->resolve("Button", "", 0).skin->texture;
+        const wb::TextureId second = f.theme()->resolve("Button", "", {}).skin->texture;
         CHECK(second != first);
         ctx.update(0);  // re-resolves and retires the old texture: registry only
         ctx.render();   // no renderer calls while suspended
@@ -1019,7 +1073,7 @@ TEST_CASE("a reload after device loss is uploaded with every texture on resume")
         w.root().add<wb::Button>("x");
         ctx.update(0);
         ctx.render();
-        const wb::TextureId first = f.theme()->resolve("Button", "", 0).skin->texture;
+        const wb::TextureId first = f.theme()->resolve("Button", "", {}).skin->texture;
         REQUIRE(drawsTexture(rr, first));
 
         ctx.deviceLost();
@@ -1027,7 +1081,7 @@ TEST_CASE("a reload after device loss is uploaded with every texture on resume")
         files["skin.svg"] = svg("#00ff00");
         CHECK_FALSE(f.poll());
         CHECK(f.poll());
-        const wb::TextureId second = f.theme()->resolve("Button", "", 0).skin->texture;
+        const wb::TextureId second = f.theme()->resolve("Button", "", {}).skin->texture;
         ctx.update(0);
         CHECK(rr.textures.empty());
 
@@ -1063,7 +1117,7 @@ TEST_CASE("SVG skins rasterise at the largest window scale and re-rasterise when
         int reloads = 0, plainReloads = 0;
         f.reloaded.connect([&] { ++reloads; });
         plain.reloaded.connect([&] { ++plainReloads; });
-        auto skin = f.theme()->resolve("Button", "", 0).skin;
+        auto skin = f.theme()->resolve("Button", "", {}).skin;
         REQUIRE(skin);
         const wb::TextureId first = skin->texture;
         CHECK(skin->textureSize == wb::Size{4, 4});
@@ -1074,7 +1128,7 @@ TEST_CASE("SVG skins rasterise at the largest window scale and re-rasterise when
         ctx.update(0);
         CHECK(reloads == 1);
         CHECK(plainReloads == 0);  // no SVG and no image-set: nothing to re-rasterise
-        skin = f.theme()->resolve("Button", "", 0).skin;
+        skin = f.theme()->resolve("Button", "", {}).skin;
         REQUIRE(skin);
         CHECK(skin->texture != first);
         CHECK(skin->textureSize == wb::Size{8, 8});
@@ -1106,7 +1160,7 @@ TEST_CASE("an SVG skin region picks the same art at every window scale") {
     REQUIRE(f.ok());
     // The skin's uv rect (the region over the texture size) and its corners in layout units.
     const auto uvs = [&] {
-        const auto s = f.theme()->resolve("Button", "", 0).skin;
+        const auto s = f.theme()->resolve("Button", "", {}).skin;
         REQUIRE(s);
         CHECK(s->slice.left / s->density == 1);
         return wb::Rect{s->region.x / s->textureSize.w, s->region.y / s->textureSize.h,
@@ -1116,7 +1170,7 @@ TEST_CASE("an SVG skin region picks the same art at every window scale") {
     CHECK(at1 == wb::Rect{0.5f, 0, 0.5f, 0.5f});
     w.setDpiScale(2);
     ctx.update(0);
-    CHECK(f.theme()->resolve("Button", "", 0).skin->textureSize == wb::Size{16, 16});
+    CHECK(f.theme()->resolve("Button", "", {}).skin->textureSize == wb::Size{16, 16});
     CHECK(uvs() == at1);
     w.setDpiScale(1);
     ctx.update(0);
@@ -1142,11 +1196,11 @@ TEST_CASE("a ThemeFile reload asks the resolver again for every texture name it 
     CHECK(f.diagnostics()[0].severity == wb::ThemeDiagnostic::Severity::Warning);
     CHECK(f.diagnostics()[0].message == "unknown texture 'gone'");
     CHECK(calls == std::map<std::string, int>{{"gone", 1}, {"ui/a", 1}, {"ui/b", 1}});
-    const auto skin = f.theme()->resolve("Button", "", 0).skin;
+    const auto skin = f.theme()->resolve("Button", "", {}).skin;
     REQUIRE(skin);
     CHECK(skin->name == ctx.textureName("ui/a"));
     CHECK(ctx.lookupTexture(skin->name));
-    CHECK(f.theme()->resolve("Label", "", 0).skin);
+    CHECK(f.theme()->resolve("Label", "", {}).skin);
 
     CHECK(f.reload());
     CHECK(calls == std::map<std::string, int>{{"gone", 2}, {"ui/a", 2}, {"ui/b", 2}});
@@ -1186,13 +1240,13 @@ TEST_CASE("a hot reload changes a widget's mark on the next frame") {
         w.root().add<wb::Checkbox>("x").setChecked(true);
         ctx.update(0);
         ctx.render();
-        const wb::TextureId first = f.theme()->resolve("Checkbox", "", 0, "indicator").mark->texture;
+        const wb::TextureId first = f.theme()->resolve("Checkbox", "", {}, "indicator").mark->texture;
         CHECK(drawsTexture(rr, first));
 
         files["tick.svg"] = svg("#00ff00");
         CHECK_FALSE(f.poll());
         CHECK(f.poll());
-        const wb::TextureId second = f.theme()->resolve("Checkbox", "", 0, "indicator").mark->texture;
+        const wb::TextureId second = f.theme()->resolve("Checkbox", "", {}, "indicator").mark->texture;
         CHECK(second != first);
         ctx.update(0);
         ctx.render();
@@ -1220,7 +1274,7 @@ TEST_CASE("a reload between prepareFrame and render draws the prepared frame and
         ctx.setTheme(f.theme());
         w.root().add<wb::Checkbox>("x").setChecked(true);
         ctx.update(0);
-        const wb::Style before = f.theme()->resolve("Checkbox", "", 0, "indicator");
+        const wb::Style before = f.theme()->resolve("Checkbox", "", {}, "indicator");
         const int destroys = rr.destroyCalls;
 
         ctx.prepareFrame();

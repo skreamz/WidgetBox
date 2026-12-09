@@ -2,6 +2,7 @@
 // the visible lines for lazy producers.
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 #include "text_edit_detail.hpp"
 
@@ -128,11 +129,11 @@ bool TextEdit::Impl::refreshLooks() {
     const Theme& th = self.theme();
     if (looksValid && lookTheme == &th && lookGeneration == th.generation() && spanLooks.size() == spanClasses.size())
         return false;
-    const Style base = th.resolve("TextSpan", "", 0);
+    const Style base = th.resolve("TextSpan", "", {});
     std::vector<SpanLook> next(spanClasses.size());
     bool families = false;
     for (std::size_t cls = 1; cls < spanClasses.size(); ++cls) {
-        const Style st = th.resolve("TextSpan", spanClasses[cls], 0);
+        const Style st = th.resolve("TextSpan", spanClasses[cls], {});
         SpanLook& lk = next[cls];
         // A field equal to the class-less rule's counts as unset.
         if (st.foreground != base.foreground) lk.foreground = st.foreground;
@@ -174,8 +175,8 @@ void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, 
     std::vector<Ref> refs;
     std::vector<std::uint32_t> cuts;
     // In ascending precedence: the later a span here, the more it wins.
-    for (const SpanLayerId id : layerOrder) {
-        const SpanLayer& layer = spanLayers[id];
+    for (const std::uint16_t index : layerOrder) {
+        const SpanLayer& layer = spanLayers[index];
         if (line >= layer.spans.size()) continue;
         for (const TextSpan& sp : layer.spans.line(line)) {
             if (sp.cls >= spanLooks.size()) continue;
@@ -334,12 +335,18 @@ std::string_view TextEdit::spanClassName(std::uint16_t cls) const {
     return cls < d.spanClasses.size() ? std::string_view(d.spanClasses[cls]) : std::string_view{};
 }
 
+namespace {
+// Layer ids are the index plus one, so Invalid (0) names no layer (it maps to SIZE_MAX).
+std::size_t spanLayerIndex(SpanLayerId id) { return static_cast<std::size_t>(std::to_underlying(id)) - 1; }
+SpanLayerId spanLayerIdAt(std::size_t index) { return static_cast<SpanLayerId>(index + 1); }
+}  // namespace
+
 SpanLayerId TextEdit::spanLayer(std::string_view name, int priority) {
     Impl& d = *impl_;
     auto order = [&d] {
         d.layerOrder.resize(d.spanLayers.size());
-        for (std::size_t i = 0; i < d.layerOrder.size(); ++i) d.layerOrder[i] = static_cast<SpanLayerId>(i);
-        std::stable_sort(d.layerOrder.begin(), d.layerOrder.end(), [&d](SpanLayerId a, SpanLayerId b) {
+        for (std::size_t i = 0; i < d.layerOrder.size(); ++i) d.layerOrder[i] = static_cast<std::uint16_t>(i);
+        std::stable_sort(d.layerOrder.begin(), d.layerOrder.end(), [&d](std::uint16_t a, std::uint16_t b) {
             return d.spanLayers[a].priority < d.spanLayers[b].priority;
         });
     };
@@ -356,22 +363,23 @@ SpanLayerId TextEdit::spanLayer(std::string_view name, int priority) {
             }
             invalidatePaint();
         }
-        return static_cast<SpanLayerId>(i);
+        return spanLayerIdAt(i);
     }
-    if (d.spanLayers.size() > 0xFFFF) throw std::length_error("TextEdit::spanLayer: more than 65536 layers");
+    if (d.spanLayers.size() >= 0xFFFF) throw std::length_error("TextEdit::spanLayer: more than 65535 layers");
     Impl::SpanLayer& layer = d.spanLayers.emplace_back();
     layer.name.assign(name);
     layer.priority = priority;
     for (Impl::SpanLayer& l : d.spanLayers) l.spans.setCounters(&d.stats.lineEntriesMoved, &d.stats.spanCompactions);
     order();
-    return static_cast<SpanLayerId>(d.spanLayers.size() - 1);
+    return spanLayerIdAt(d.spanLayers.size() - 1);
 }
 
 TextEdit& TextEdit::setLineSpans(SpanLayerId layerId, std::size_t line, std::span<const TextSpan> spans) {
     Impl& d = *impl_;
     const std::size_t lines = d.doc->lineCount();
-    if (layerId >= d.spanLayers.size() || line >= lines) return *this;
-    Impl::SpanLayer& layer = d.spanLayers[layerId];
+    const std::size_t index = spanLayerIndex(layerId);
+    if (index >= d.spanLayers.size() || line >= lines) return *this;
+    Impl::SpanLayer& layer = d.spanLayers[index];
     if (layer.spans.size() != lines) layer.spans.reset(lines);
     const std::size_t len = d.doc->lineLength(line);
     // The next code-point boundary at or after col (col <= len).
@@ -402,8 +410,9 @@ TextEdit& TextEdit::setLineSpans(SpanLayerId layerId, std::size_t line, std::spa
 
 TextEdit& TextEdit::clearSpans(SpanLayerId layerId, std::size_t firstLine, std::size_t lastLine) {
     Impl& d = *impl_;
-    if (layerId >= d.spanLayers.size()) return *this;
-    Impl::SpanLayer& layer = d.spanLayers[layerId];
+    const std::size_t index = spanLayerIndex(layerId);
+    if (index >= d.spanLayers.size()) return *this;
+    Impl::SpanLayer& layer = d.spanLayers[index];
     if (layer.spans.empty()) return *this;
     lastLine = std::min(lastLine, layer.spans.size());
     d.ensureLooks();
@@ -421,8 +430,9 @@ TextEdit& TextEdit::clearSpans(SpanLayerId layerId, std::size_t firstLine, std::
 
 std::span<const TextSpan> TextEdit::lineSpans(SpanLayerId layerId, std::size_t line) const {
     const Impl& d = *impl_;
-    if (layerId >= d.spanLayers.size()) return {};
-    const Impl::SpanLayer& layer = d.spanLayers[layerId];
+    const std::size_t index = spanLayerIndex(layerId);
+    if (index >= d.spanLayers.size()) return {};
+    const Impl::SpanLayer& layer = d.spanLayers[index];
     if (line >= layer.spans.size()) return {};
     return layer.spans.line(line);
 }

@@ -239,14 +239,14 @@ TEST_CASE("a filter hides files that do not match and never folders") {
     FileDialog& d = f.open({.filters = {{"Images", {"*.png"}}, {"Text", {"*.txt"}}}});
     CHECK(names(d.entries()) == Names{"art", "code", "shot2.png", "Shot10.PNG"});
     CHECK(d.filterBox().items() == Names{"Images", "Text"});
-    CHECK(d.filterBox().selected() == 0);
+    CHECK(d.filterBox().selected() == 0u);
     // Choosing the second filter from the list.
     f.click(d.filterBox().bounds().center());
     REQUIRE(d.filterBox().isOpen());
     f.key(Key::Down);  // to the selected item
     f.key(Key::Down);
     f.key(Key::Enter);
-    CHECK(d.filterBox().selected() == 1);
+    CHECK(d.filterBox().selected() == 1u);
     CHECK(names(d.entries()) == Names{"art", "code", "notes.txt"});
 }
 
@@ -479,7 +479,7 @@ TEST_CASE("the name field completes from the listed names") {
     f.ctx.update(0);
     f.type("sh");
     Names shown;
-    for (int i : d.nameField().shownItems()) shown.push_back(d.nameField().items()[static_cast<std::size_t>(i)]);
+    for (std::size_t i : d.nameField().shownItems()) shown.push_back(d.nameField().items()[i]);
     CHECK(shown == Names{"shot2.png", "Shot10.PNG"});
 }
 

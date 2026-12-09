@@ -105,11 +105,11 @@ TEST_CASE("clearEffects clears the effects before the patch's own fields") {
     wb::Theme t(wb::themes::darkTokens());
     t.rule({"Widget"}, {.spread = wb::SpreadEffect{.radius = 4}, .isolate = true});
     t.rule({"Widget", "x"}, {.deform = wb::DeformEffect{}, .clearEffects = true});
-    const wb::Style s = t.resolve("Widget", "x", 0);
+    const wb::Style s = t.resolve("Widget", "x", {});
     CHECK_FALSE(s.effects.spread);
     CHECK_FALSE(s.effects.isolate);
     CHECK(s.effects.deform);
-    const wb::Style plain = t.resolve("Widget", "", 0);
+    const wb::Style plain = t.resolve("Widget", "", {});
     CHECK(plain.effects.spread);
     CHECK(plain.effects.isolate);
     CHECK_FALSE(plain.effects.deform);
@@ -118,18 +118,18 @@ TEST_CASE("clearEffects clears the effects before the patch's own fields") {
 TEST_CASE("a hover rule's glow applies only while hovered") {
     wb::Context ctx;
     auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
-    t->rule({"Widget", "", wb::Hovered}, {.spread = wb::SpreadEffect{.color = {255, 0, 0, 255}, .radius = 6}});
+    t->rule({"Widget", "", wb::WidgetState::Hovered}, {.spread = wb::SpreadEffect{.color = {255, 0, 0, 255}, .radius = 6}});
     ctx.setTheme(t);
     auto& win = ctx.createWindow({.size{200, 100}});
     auto& x = win.root().add<wb::Widget>();
     ctx.update(0);
     CHECK_FALSE(x.effects().spread);
-    wb::test::setState(x, wb::Hovered);
+    wb::test::setState(x, wb::WidgetState::Hovered);
     ctx.update(1);
     REQUIRE(x.effects().spread);
     CHECK(x.effects().spread->kind == wb::SpreadKind::Glow);
     CHECK(x.effects().spread->radius == 6);
-    wb::test::setState(x, wb::Normal);
+    wb::test::setState(x, wb::WidgetState::Normal);
     ctx.update(1);
     CHECK_FALSE(x.effects().spread);
 }

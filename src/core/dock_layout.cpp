@@ -863,7 +863,7 @@ bool commit(DockLayout& layout, DockLayout& work, std::string_view panel) {
     const auto loc = findDockPanel(work, panel);
     if (!loc) return false;
     const DockNode& root =
-        loc->floatIndex < 0 ? work.main : work.floats[static_cast<std::size_t>(loc->floatIndex)].root;
+        loc->floatIndex ? work.floats[*loc->floatIndex].root : work.main;
     if (maxDepth(root) > kMaxDockDepth) return false;
     layout = std::move(work);
     return true;
@@ -948,7 +948,9 @@ std::optional<DockLocation> findDockPanel(const DockLayout& l, std::string_view 
             if (out || n.kind != Kind::Tabs) return;
             for (std::size_t i = 0; i < n.panels.size(); ++i)
                 if (n.panels[i] == id) {
-                    out = DockLocation{floatIndex, n.id, i};
+                    std::optional<std::size_t> fi;
+                    if (floatIndex >= 0) fi = static_cast<std::size_t>(floatIndex);
+                    out = DockLocation{fi, n.id, i};
                     return;
                 }
         });

@@ -120,7 +120,7 @@ namespace detail {
 // drawn by the widget in style().foreground.
 class Toggle : public Widget {
 public:
-    bool checked() const { return (state() & Checked) != 0; }
+    bool checked() const { return state().has(WidgetState::Checked); }
     const std::string& text() const { return text_; }
     // {16 + 8 + text width, max(16, text height)} plus the padding.
     Size measure(Size available) override;
@@ -457,9 +457,11 @@ public:
     /// Replaces the entries and clears the selection, emitting nothing. An open list closes.
     Dropdown& setItems(std::vector<std::string> items);
     const std::vector<std::string>& items() const { return items_; }
-    /// An index outside items() means -1 (nothing selected). Emits nothing.
-    Dropdown& setSelected(int index);
-    int selected() const { return selected_; }
+    /// The selected entry's index; nullopt (or an index outside items()) selects nothing. Emits
+    /// nothing.
+    Dropdown& setSelected(std::optional<std::size_t> index);
+    /// The selected entry's index, or nullopt when nothing is selected.
+    std::optional<std::size_t> selected() const { return selected_; }
     /// The selected entry, or empty when nothing is selected.
     std::string_view selectedText() const;
     /// Shown while nothing is selected (default empty).
@@ -473,7 +475,7 @@ public:
     bool isOpen() const;
 
     /// Connects fn to changed.
-    Dropdown& onChange(std::function<void(int)> fn) { changed.connect(std::move(fn)); return *this; }
+    Dropdown& onChange(std::function<void(std::size_t)> fn) { changed.connect(std::move(fn)); return *this; }
 
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
@@ -484,7 +486,8 @@ public:
     Role role() const override { return Role::Dropdown; }
 
     /// Fires with the new index when the user chooses a different item (not from setSelected).
-    Signal<int> changed;
+    /// A choice always selects an item, so the index is never "none".
+    Signal<std::size_t> changed;
 
 protected:
     /// Opens the list, or closes it when open.
@@ -504,19 +507,19 @@ private:
     friend class detail::DropdownItem;
     /// @endcond
     /// An item was chosen (by its activation).
-    void choose(int index);
+    void choose(std::size_t index);
     void buildList(Window& win);
     /// Removes the list (closing it first), so the next open() builds a new one.
     void discardList();
     void syncChecked();
     /// The list's ScrollArea and its i-th item, or null.
     Widget* listArea() const;
-    Widget* listItem(int i) const;
+    Widget* listItem(std::size_t i) const;
     /// Moves focus to the selected item (or the first) and scrolls it into view.
     void focusList();
 
     std::vector<std::string> items_;
-    int selected_ = -1;
+    std::optional<std::size_t> selected_;
     std::string placeholder_;
     /// measure()'s text size (the widest item or placeholder) and what it was measured with.
     /// setItems and setPlaceholder invalidate it.

@@ -249,7 +249,7 @@ TEST_CASE("a state rule's skin-tint survives a more specific rule's new skin") {
     const wb::NineSlice skinA = sheet(wb::TextureId{1}, {32, 32});
     const wb::NineSlice skinB = sheet(wb::TextureId{2}, {32, 32});
     const wb::Color red{255, 0, 0, 255};
-    const auto hovered = static_cast<std::uint8_t>(wb::Hovered);
+    const wb::WidgetStates hovered = wb::WidgetState::Hovered;
     wb::Theme t(wb::themes::darkTokens());
     t.rule({.type = "Button"}, {.skin = skinA});
     t.rule({.type = "Button", .states = hovered}, {.skinTint = red});
@@ -257,8 +257,8 @@ TEST_CASE("a state rule's skin-tint survives a more specific rule's new skin") {
     const wb::Style s = t.resolve("Button", "big", hovered);
     CHECK(s.skin == sanitized(skinB));
     CHECK(s.skinTint == red);
-    CHECK(t.resolve("Button", "big", 0).skin == sanitized(skinA));
-    CHECK(t.resolve("Button", "big", 0).skinTint == wb::Color{255, 255, 255, 255});
+    CHECK(t.resolve("Button", "big", {}).skin == sanitized(skinA));
+    CHECK(t.resolve("Button", "big", {}).skinTint == wb::Color{255, 255, 255, 255});
 }
 
 TEST_CASE("clearMark and clearFocusRingSkin win over a value in the same patch") {
@@ -291,7 +291,7 @@ TEST_CASE("resolve sanitises every skin, mark and ring skin it returns") {
     bad.slice = {-1, 40, 40, 40};
     wb::Theme t(wb::themes::darkTokens());
     t.rule({.type = "Button"}, {.skin = bad, .mark = bad, .focusRingSkin = bad});
-    const wb::Style s = t.resolve("Button", "", 0);
+    const wb::Style s = t.resolve("Button", "", {});
     const wb::NineSlice want = sanitized(bad);
     CHECK(want.region == wb::Rect{60, 60, 4, 4});
     CHECK(want.density == 1);

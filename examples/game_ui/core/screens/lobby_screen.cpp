@@ -87,7 +87,7 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
     region_->setSelected(0);
     region_->setAccessibleName("Region");
     filter_->onChange([this](const std::string&) { applyFilter(); });
-    region_->onChange([this](int) { applyFilter(); });
+    region_->onChange([this](std::size_t) { applyFilter(); });
 
     // The table, and the buttons in a column beside it: a D-pad cannot leave a long table
     // downwards, but Right reaches them.
@@ -145,8 +145,8 @@ const ServerRow& LobbyScreen::shownRow(std::size_t displayIndex) const {
 }
 
 void LobbyScreen::applyFilter() {
-    const int sel = region_->selected();
-    model_->setFilter(filter_->text(), sel > 0 ? std::string(region_->selectedText()) : std::string());
+    const std::optional<std::size_t> sel = region_->selected();
+    model_->setFilter(filter_->text(), sel.value_or(0) > 0 ? std::string(region_->selectedText()) : std::string());
     join_->setEnabled(model_->rowCount() > 0);
 }
 

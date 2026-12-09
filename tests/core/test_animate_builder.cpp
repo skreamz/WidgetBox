@@ -275,7 +275,7 @@ TEST_CASE("animate over targets staggers them") {
 TEST_CASE("style colours and radius override the theme until cleared") {
     wb::Context ctx;
     auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
-    t->rule({"Button", "", wb::Hovered}, {.border = kBlue, .transitionSeconds = 0});
+    t->rule({"Button", "", wb::WidgetState::Hovered}, {.border = kBlue, .transitionSeconds = 0});
     ctx.setTheme(t);
     auto& win = ctx.createWindow({.size{400, 300}});
     auto& button = win.root().add<wb::Button>("OK");
@@ -289,7 +289,7 @@ TEST_CASE("style colours and radius override the theme until cleared") {
     ctx.update(0.5);
     CHECK(button.style().background == kRed);
     CHECK(button.style().radius == 9);
-    wb::test::setState(button, wb::Hovered);
+    wb::test::setState(button, wb::WidgetState::Hovered);
     ctx.update(0);
     CHECK(button.style().border == kBlue);
     CHECK(button.style().background == kRed);

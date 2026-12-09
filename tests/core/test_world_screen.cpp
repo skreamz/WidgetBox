@@ -55,7 +55,7 @@ struct PointerButton : wb::Button {
     }
 };
 
-bool hovered(const wb::Widget& w) { return (w.state() & wb::Hovered) != 0; }
+bool hovered(const wb::Widget& w) { return w.state().has(wb::WidgetState::Hovered); }
 
 // A main window (400x300) whose Recorder holds focus, and a 200x100 world screen with "OK" at
 // (20, 20, 80, 30) and a TextField below it.
@@ -141,8 +141,8 @@ TEST_CASE("needsRender until markRendered") {
 TEST_CASE("ray input clicks at uv") {
     Fixture f;
     f.screen->pointerMove(wb::Vec2{0.3f, 0.35f});  // (60, 35)
-    f.screen->pointerButton(true);
-    f.screen->pointerButton(false);
+    f.screen->pointerDown();
+    f.screen->pointerUp();
     f.ctx.update(0);
     CHECK(f.clicks == 1);
     CHECK(hovered(*f.ok));
@@ -152,9 +152,9 @@ TEST_CASE("ray input clicks at uv") {
 
 TEST_CASE("a button down with no known position is ignored") {
     Fixture f;
-    f.screen->pointerButton(true);
+    f.screen->pointerDown();
     f.screen->pointerMove(wb::Vec2{0.3f, 0.35f});
-    f.screen->pointerButton(false);  // its down was never sent
+    f.screen->pointerUp();  // its down was never sent
     f.ctx.update(0);
     CHECK(f.clicks == 0);
     CHECK(f.ok->actions == std::vector{wb::PointerAction::Move});
@@ -162,7 +162,7 @@ TEST_CASE("a button down with no known position is ignored") {
     f.screen->pointerMove(wb::Vec2{1.5f, 0.35f});
     f.ctx.update(0);
     CHECK_FALSE(hovered(*f.ok));
-    f.screen->pointerButton(true);
+    f.screen->pointerDown();
     f.ctx.update(0);
     CHECK(f.ok->actions.size() == 1);
 }
@@ -170,13 +170,13 @@ TEST_CASE("a button down with no known position is ignored") {
 TEST_CASE("a press keeps its release when the ray leaves") {
     Fixture f;
     f.screen->pointerMove(wb::Vec2{0.3f, 0.35f});
-    f.screen->pointerButton(true);
+    f.screen->pointerDown();
     f.ctx.update(0);
     REQUIRE(hovered(*f.ok));
     f.screen->pointerMove(std::nullopt);  // the ray misses mid-press: nothing is sent
     f.ctx.update(0);
     CHECK(hovered(*f.ok));
-    f.screen->pointerButton(false);  // at the last position
+    f.screen->pointerUp();  // at the last position
     f.ctx.update(0);
     CHECK(f.clicks == 1);
     CHECK(f.ok->actions == std::vector{wb::PointerAction::Move, wb::PointerAction::Down, wb::PointerAction::Up});
@@ -187,7 +187,7 @@ TEST_CASE("a press keeps its release when the ray leaves") {
     CHECK(wb::test::queuedPointers(f.ctx, sid, wb::PointerAction::Leave) == 1);
     f.ctx.update(0);
     CHECK_FALSE(hovered(*f.ok));
-    f.screen->pointerButton(true);  // the position is forgotten
+    f.screen->pointerDown();  // the position is forgotten
     CHECK(wb::test::queuedPointers(f.ctx, sid, wb::PointerAction::Down) == 0);
     f.ctx.update(0);
     CHECK(f.ok->actions.size() == 3);
@@ -207,10 +207,10 @@ TEST_CASE("a drag passes uv outside the screen while held") {
     auto& d = place(s.content().add<Drag>(), 0, 0, 100, 100);
     ctx.update(0);
     s.pointerMove(wb::Vec2{0.25f, 0.5f});
-    s.pointerButton(true);
+    s.pointerDown();
     s.pointerMove(wb::Vec2{1.5f, -0.25f});  // off the screen while held
     s.pointerMove(std::nullopt);
-    s.pointerButton(false);
+    s.pointerUp();
     ctx.update(0);
     REQUIRE(d.moves.size() == 2);
     CHECK(d.moves[0].x == doctest::Approx(50));
@@ -234,15 +234,15 @@ TEST_CASE("up to 4 pointers are tracked, a fifth is ignored") {
     ctx.update(0);
     for (std::uint64_t id = 1; id <= 5; ++id) {
         s.pointerMove(wb::Vec2{0.1f * static_cast<float>(id), 0.5f}, id, wb::PointerType::Touch);
-        s.pointerButton(true, 0, id, wb::PointerType::Touch);
+        s.pointerDown(0, id);
     }
     ctx.update(0);
     CHECK(c.downs == std::vector<std::uint64_t>{1, 2, 3, 4});
     // Releasing and forgetting one frees a slot for the fifth.
-    s.pointerButton(false, 0, 2, wb::PointerType::Touch);
+    s.pointerUp(0, 2);
     s.pointerMove(std::nullopt, 2, wb::PointerType::Touch);
     s.pointerMove(wb::Vec2{0.5f, 0.5f}, 5, wb::PointerType::Touch);
-    s.pointerButton(true, 0, 5, wb::PointerType::Touch);
+    s.pointerDown(0, 5);
     ctx.update(0);
     CHECK(c.downs == std::vector<std::uint64_t>{1, 2, 3, 4, 5});
 }
@@ -250,7 +250,7 @@ TEST_CASE("up to 4 pointers are tracked, a fifth is ignored") {
 TEST_CASE("cancelPointers cancels held buttons and leaves hovers") {
     Fixture f;
     f.screen->pointerMove(wb::Vec2{0.3f, 0.35f});
-    f.screen->pointerButton(true);
+    f.screen->pointerDown();
     f.ctx.update(0);
     f.screen->cancelPointers();
     f.ctx.update(0);
@@ -258,8 +258,8 @@ TEST_CASE("cancelPointers cancels held buttons and leaves hovers") {
     CHECK(f.ok->actions ==
           std::vector{wb::PointerAction::Move, wb::PointerAction::Down, wb::PointerAction::Cancel});
     CHECK_FALSE(hovered(*f.ok));
-    CHECK_FALSE((f.ok->state() & wb::Pressed) != 0);
-    f.screen->pointerButton(false);  // nothing is held any more
+    CHECK_FALSE(f.ok->state().has(wb::WidgetState::Pressed));
+    f.screen->pointerUp();  // nothing is held any more
     f.ctx.update(0);
     CHECK(f.ok->actions.size() == 3);
 }

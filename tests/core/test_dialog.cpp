@@ -48,7 +48,7 @@ constexpr wb::Modifiers kShift{.shift = true};
 constexpr wb::Modifiers kCtrl{.ctrl = true};
 constexpr wb::Modifiers kAlt{.alt = true};
 
-bool hovered(const wb::Widget& w) { return (w.state() & wb::Hovered) != 0; }
+bool hovered(const wb::Widget& w) { return w.state().has(wb::WidgetState::Hovered); }
 
 void collectButtons(const wb::Widget& w, std::vector<wb::Button*>& out) {
     for (auto& c : w.children()) {
@@ -357,7 +357,7 @@ TEST_CASE("a dropdown inside a dialog opens above it and works") {
     while (list->parent() != &f.win.overlay()) list = list->parent();
     CHECK(indexIn(f.win.overlay(), *list) > indexIn(f.win.overlay(), d));
     click(f.ctx, f.win, items[1]->bounds().center());
-    CHECK(dd.selected() == 1);
+    CHECK(dd.selected() == 1u);
     CHECK_FALSE(dd.isOpen());
     CHECK(d.isOpen());
     CHECK(f.win.modal() == &d);

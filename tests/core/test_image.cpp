@@ -122,6 +122,14 @@ TEST_CASE("an SVG rasterises at its scale") {
     CHECK(pixel(*xml, 1, 1) == Rgba{0, 0, 255, 255});
 }
 
+TEST_CASE("isSvgImage detects SVG by content, as decodeImage does") {
+    CHECK(wb::isSvgImage(bytesOf("<svg/>")));
+    CHECK(wb::isSvgImage(bytesOf("\xEF\xBB\xBF \n\t<?xml version=\"1.0\"?><svg/>")));
+    CHECK_FALSE(wb::isSvgImage(bytesOf("\x89PNG\r\n")));
+    CHECK_FALSE(wb::isSvgImage(bytesOf("   ")));
+    CHECK_FALSE(wb::isSvgImage({}));
+}
+
 TEST_CASE("corrupt, truncated, empty and oversized inputs give nullopt") {
     const auto png = readAsset("quadrants.png");
     CHECK_FALSE(wb::decodeImage(bytesOf("this is not an image at all")));

@@ -110,8 +110,8 @@ class TouchSelection;
 /// string. Shortcut+C and Shortcut+X are consumed and copy (and cut) nothing; the double-click
 /// word selection selects all, and the shortcut's word movement and word deletion go to the
 /// ends, so nothing reveals where the words are. Undo is kept. text() and selectedText() still
-/// return the real text. A platform "secure input" hint (no IME, a password keyboard) is not
-/// sent.
+/// return the real text. textInputOptions() asks the platform for a password keyboard
+/// (TextInputKind::Password: no input method, autocorrect or suggestions).
 ///
 /// Subclasses: reservedInsets() keeps room inside the padding (a prefix, an arrow) that the
 /// field leaves alone: the text box (caret, selection, scrolling, the text-input area and
@@ -166,7 +166,10 @@ public:
     /// The content box and the caret's x in it (after the horizontal scroll; inside the preedit
     /// while composing).
     std::optional<TextInputArea> textInputArea() const override;
-    /// Turns password mode on or off (default off). Emits nothing; the text is kept.
+    /// TextInputKind::Password in password mode, else ordinary text.
+    TextInputOptions textInputOptions() const override;
+    /// Turns password mode on or off (default off). Emits nothing; the text is kept. A focused
+    /// field sends the platform its new textInputOptions() at once.
     TextField& setPassword(bool on);
     bool password() const { return password_; }
 

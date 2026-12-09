@@ -480,12 +480,12 @@ bool isReservedColorName(std::string_view n) {
     return n == "white" || n == "black" || n == "transparent";
 }
 
-std::optional<std::uint8_t> stateBit(std::string_view n) {
-    if (n == "hover") return std::uint8_t{Hovered};
-    if (n == "pressed") return std::uint8_t{Pressed};
-    if (n == "focus") return std::uint8_t{Focused};
-    if (n == "disabled") return std::uint8_t{Disabled};
-    if (n == "checked") return std::uint8_t{Checked};
+std::optional<WidgetState> stateBit(std::string_view n) {
+    if (n == "hover") return WidgetState::Hovered;
+    if (n == "pressed") return WidgetState::Pressed;
+    if (n == "focus") return WidgetState::Focused;
+    if (n == "disabled") return WidgetState::Disabled;
+    if (n == "checked") return WidgetState::Checked;
     return std::nullopt;
 }
 
@@ -1076,7 +1076,7 @@ private:
                 error(name, "unknown state ':" + clip(*state) + "' (hover, pressed, focus, disabled, checked)");
                 return false;
             }
-            sel.states = static_cast<std::uint8_t>(sel.states | *bit);
+            sel.states |= *bit;
         }
         if (at(Tok::DoubleColon) && !peek().spaceBefore) {
             error(peek(), "the ::part comes before the :states");

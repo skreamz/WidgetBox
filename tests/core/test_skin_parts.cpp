@@ -530,19 +530,19 @@ struct Entry {
     std::string_view type, part;
     Kind kind;
     wb::Widget& (*make)(Scene&);
-    std::uint8_t states = 0;  // the rules' states (a built-in rule in that state would win)
+    wb::WidgetStates states{};  // the rules' states (a built-in rule in that state would win)
     ShapeIn shape = ShapeIn::Foreground;
 };
 
 // The game-facing rows of the catalogue (Task 6).
 const std::vector<Entry>& catalogue() {
     static const std::vector<Entry> entries{
-        {"Checkbox", "indicator", Kind::Box, checkedBox, wb::Checked},
-        {"Checkbox", "indicator", Kind::Mark, checkedBox, wb::Checked},
+        {"Checkbox", "indicator", Kind::Box, checkedBox, wb::WidgetState::Checked},
+        {"Checkbox", "indicator", Kind::Mark, checkedBox, wb::WidgetState::Checked},
         {"Checkbox", "mixed", Kind::Box, mixedBox},
         {"Checkbox", "mixed", Kind::Mark, mixedBox},
-        {"Radio", "indicator", Kind::Box, checkedRadio, wb::Checked},
-        {"Radio", "indicator", Kind::Mark, checkedRadio, wb::Checked},
+        {"Radio", "indicator", Kind::Box, checkedRadio, wb::WidgetState::Checked},
+        {"Radio", "indicator", Kind::Mark, checkedRadio, wb::WidgetState::Checked},
         {"Slider", "track", Kind::Box, slider},
         {"Slider", "fill", Kind::Box, slider},
         {"Slider", "thumb", Kind::Box, slider},
@@ -574,7 +574,7 @@ const std::vector<Entry>& catalogue() {
         {"Dialog", "card", Kind::Box, dialog},
         {"Dialog", "grip", Kind::Mark, dialog},
         {"Splitter", "handle", Kind::Box, splitter},
-        {"Splitter", "handle", Kind::Mark, splitter, 0, ShapeIn::Border},
+        {"Splitter", "handle", Kind::Mark, splitter, {}, ShapeIn::Border},
         // The editor rows (Task 7). ItemView's parts are a ListView's here (every ItemView lists
         // them), ViewItem's a TreeRow's.
         {"ListView", "thumb", Kind::Box, list},
@@ -593,7 +593,7 @@ const std::vector<Entry>& catalogue() {
         {"PropertyCategory", "arrow", Kind::Mark, propertyCategory},
         {"ColorPicker", "preview", Kind::Box, colorPicker},
         {"ColorPicker", "checker", Kind::Box, colorPicker},
-        {"ColorArea", "marker", Kind::Mark, colorArea, 0, ShapeIn::Border},
+        {"ColorArea", "marker", Kind::Mark, colorArea, {}, ShapeIn::Border},
         {"ColorStrip", "thumb", Kind::Box, alphaStrip},
         {"ColorStrip", "checker", Kind::Box, alphaStrip},
         {"ColorButton", "swatch", Kind::Box, colorButton},
@@ -855,7 +855,7 @@ bool drawsInside(const wb::DrawList& dl, wb::Rect r, wb::TextureId except) {
 
 TEST_CASE("the built-in themes leave ScrollArea's track transparent") {
     for (const auto& th : {wb::themes::dark(), wb::themes::light()}) {
-        const wb::Style st = th->resolve("ScrollArea", "", 0, "track");
+        const wb::Style st = th->resolve("ScrollArea", "", {}, "track");
         CHECK(st.background.a == 0);
         CHECK_FALSE(st.skin);
     }
@@ -957,8 +957,8 @@ TEST_CASE("a part flipbook and a mark flipbook advance on the frame clock throug
     marks.texture = tex(61);
     auto& sl = slider(s);
     auto& box = checkedBox(s);
-    sl.setSkin("thumb", 0, wb::PartSkin{.skin = sheet});
-    box.setSkin("indicator", 0, wb::PartSkin{.mark = marks});
+    sl.setSkin("thumb", {}, wb::PartSkin{.skin = sheet});
+    box.setSkin("indicator", {}, wb::PartSkin{.mark = marks});
     auto frameOf = [](const wb::DrawList& dl, wb::TextureId id) {
         const auto cmds = commandsWith(dl, id);
         REQUIRE(cmds.size() == 1);
@@ -1299,7 +1299,7 @@ void checkMarkFades(Scene& s, std::string_view type, std::string_view partName,
                     const std::function<void(bool)>& setChecked) {
     s.theme->rule({.type = std::string(type), .part = std::string(partName)},
                   {.foreground = kShape, .transitionSeconds = 0.2f});
-    s.theme->rule({.type = std::string(type), .states = wb::Checked, .part = std::string(partName)},
+    s.theme->rule({.type = std::string(type), .states = wb::WidgetState::Checked, .part = std::string(partName)},
                   {.foreground = kShape, .mark = nine(81)});
     s.ctx.update(0);
     CHECK(textureAlpha(s.paint(), tex(81)) == -1);
@@ -1373,7 +1373,7 @@ TEST_CASE("a drop indicator's skin fading out on an item never fills the item") 
     // Focused: a skin. Otherwise none, over a fill the outline-only indicator never draws.
     const wb::Color fill{4, 5, 6, 255};
     s.theme->rule({.type = "ListView", .part = "dropIndicator"}, {.background = fill, .transitionSeconds = 0.2f});
-    s.theme->rule({.type = "ListView", .states = wb::Focused, .part = "dropIndicator"}, {.skin = nine(72)});
+    s.theme->rule({.type = "ListView", .states = wb::WidgetState::Focused, .part = "dropIndicator"}, {.skin = nine(72)});
     s.ctx.update(1);
     CHECK(textureAlpha(s.paint(), tex(72)) == 255);
     other.focus();
@@ -1397,15 +1397,15 @@ TEST_CASE("a checker skin fading out keeps the checkerboard's squares") {
     const wb::Color back{7, 8, 9, 255}, squares{10, 11, 12, 255};
     s.theme->rule({.type = "ColorButton", .part = "checker"},
                   {.background = back, .foreground = squares, .transitionSeconds = 0.2f});
-    s.theme->rule({.type = "ColorButton", .states = wb::Hovered, .part = "checker"}, {.skin = nine(73)});
+    s.theme->rule({.type = "ColorButton", .states = wb::WidgetState::Hovered, .part = "checker"}, {.skin = nine(73)});
     s.ctx.update(0);
     const wb::Rect r = b.bounds();
     s.ptr(wb::PointerAction::Move, r.center());
     s.ctx.update(1);
-    REQUIRE((b.state() & wb::Hovered) != 0);
+    REQUIRE(b.state().has(wb::WidgetState::Hovered));
     CHECK(textureAlpha(s.paint(), tex(73)) == 255);
     s.ptr(wb::PointerAction::Move, {r.x + r.w + 50, r.y + r.h + 50});
-    REQUIRE((b.state() & wb::Hovered) == 0);
+    REQUIRE(!b.state().has(wb::WidgetState::Hovered));
     s.ctx.update(0.1);
     // The old skin at full opacity, the squares over it at the mix.
     const wb::DrawList& out = s.paint();

@@ -587,11 +587,11 @@ TEST_CASE("a finger held on a popped screen's button cannot click it during the 
     constexpr auto T = wb::PointerType::Touch;
     f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, T, spot, 0, 7});
     f.ctx.update(0);
-    REQUIRE((b.items[1]->state() & wb::Pressed) != 0);
+    REQUIRE(b.items[1]->state().has(wb::WidgetState::Pressed));
     CHECK(f.stack.pop());  // b exits while the finger is still down on its button
     f.ctx.update(0.1f);
     REQUIRE(b.visible());
-    CHECK((b.items[1]->state() & wb::Pressed) == 0);
+    CHECK(!b.items[1]->state().has(wb::WidgetState::Pressed));
     f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, T, spot, 0, 7});
     f.ctx.update(0);
     CHECK(b.clicks == 0);

@@ -80,7 +80,7 @@ name.onChange([](const std::string& s) { /* every edit */ }).onSubmit([](const s
 ```cpp
 auto& size = root.add<wb::Dropdown>(std::vector<std::string>{"Small", "Medium", "Large"});
 size.setSelected(1);
-size.onChange([&](int i) { std::printf("%s\n", size.items()[i].c_str()); });
+size.onChange([&](std::size_t i) { std::printf("%s\n", size.items()[i].c_str()); });
 ```
 
 **ScrollArea** (a vertical column by default; the wheel, touch drags (with a kinetic fling when released fast), the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view; one with nothing focusable inside becomes a Tab stop whose arrow keys scroll it, see Virtualized views below):
@@ -464,7 +464,7 @@ ctx.setTextureResolver([&](std::string_view name) -> std::optional<wb::TextureRe
     if (const Asset* a = assets.find(name)) return wb::TextureRef{.texture = a->id, .textureSize = a->size};
     return std::nullopt;
 });
-play.setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
+play.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
 ```
 
 The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.
@@ -492,7 +492,7 @@ WidgetBox can now place UI on 3D points and in the 3D world. The [HUD and world 
 - **`WorldAnchorLayer`** (`<widgetbox/hud.hpp>`): `addAnchored<Label>({.position = p, .fadeNear = 20, .fadeFar = 40}, "Goblin")` follows a 3D point through your `WorldProjector`, with pivot, offset, distance fade and scale, and `Offscreen::Edge` indicators (an arrow at the layer's edge, correct for targets behind the camera). Call `reproject()` each frame; moving anchors never relayout.
 - **`TransientLayer`**: damage numbers, short texts and icons that rise, pop and fade, from a fixed pool painted from cached glyph runs, in layout or world coordinates.
 - **`Minimap`**: a round or rectangular view of a host map texture, rotating with the heading, with markers and a player arrow. **`Compass`**: a heading strip with ticks, labels and markers. `Painter::imagePolygon` draws the clipped map.
-- **`WorldScreen`** (`<widgetbox/world_screen.hpp>`): a window the host renders into a texture and draws on a surface in the world. The host feeds ray hits as uv (`pointerMove`, `pointerButton`, `scroll`); `enterFocus()` redirects keyboard and gamepad input to it, `needsRender()` skips re-rendering an unchanged screen.
+- **`WorldScreen`** (`<widgetbox/world_screen.hpp>`): a window the host renders into a texture and draws on a surface in the world. The host feeds ray hits as uv (`pointerMove`, `pointerDown`, `pointerUp`, `scroll`); `enterFocus()` redirects keyboard and gamepad input to it, `needsRender()` skips re-rendering an unchanged screen.
 - **Allocation-free in a steady frame**: reprojecting anchors, transient spawns, minimap and compass paint, world-screen pointer input and `contentHash()`. The reference HUD (1280 x 720, 20 anchors, a minimap, a compass and about 100 live numbers) takes 75 us a frame on the CPU in the local benchmark, against a 1 ms budget.
 
 ```cpp
@@ -574,7 +574,7 @@ The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Me
 - **Android:** an Android SDK with NDK r30 (`30.0.16248370`), platform `android-36`, JDK 17, Ninja, CMake 3.28+ on `PATH`, and CMake 3.30+ as `cmake.dir`. Add WidgetBox as source (`add_subdirectory` or FetchContent), not with `find_package`.
 - **iOS:** macOS with Xcode and CMake 3.30+.
 
-Include `<widgetbox/main.hpp>` in the file that defines `main` (it makes `main` SDL's entry point on phones), and build the app with `wb_add_app` instead of `add_executable`:
+Include `<widgetbox/main.hpp>` in the file that defines `main` (it makes `main` SDL's entry point on phones and supplies `WinMain` on Windows), and build the app with `wb_add_app` instead of `add_executable`:
 
 ```cpp
 #include <widgetbox/app.hpp>
@@ -590,6 +590,8 @@ int main(int, char**) {
 ```cmake
 wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp)
 ```
+
+On Windows the app is a GUI-subsystem executable (no console window; `CONSOLE` opts out). `BUNDLE_ID` is the app's store identity: without it, debug builds use `org.widgetbox.<name>` with a warning, and signing and the store targets fail. See [packaging](docs/guides/packaging.md).
 
 Build the hello world for Android (with `sdk.dir` and `cmake.dir` in `platform/android/local.properties`; the APK lands in `platform/android/app/build/outputs/apk/debug/`):
 

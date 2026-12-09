@@ -314,8 +314,8 @@ TEST_CASE("the bar paints track, lag and fill from the fill edge") {
     const wb::Rect cb = f.bar.bounds().inset(f.bar.style().padding);
     const std::uint32_t kRgb = 0x00FFFFFFu;
     const std::uint32_t track = f.bar.style().background.packABGR() & kRgb;
-    const std::uint32_t fill = f.bar.theme().resolve("ValueBar", "", 0, kParts[0]).background.packABGR() & kRgb;
-    const std::uint32_t lag = f.bar.theme().resolve("ValueBar", "", 0, kParts[1]).background.packABGR() & kRgb;
+    const std::uint32_t fill = f.bar.theme().resolve("ValueBar", "", {}, kParts[0]).background.packABGR() & kRgb;
+    const std::uint32_t lag = f.bar.theme().resolve("ValueBar", "", {}, kParts[1]).background.packABGR() & kRgb;
     REQUIRE(track != fill);
     REQUIRE(track != lag);
     REQUIRE(fill != lag);
@@ -365,8 +365,8 @@ TEST_CASE("a heal paints the gain span") {
     f.bar.setValue(70);
     f.ctx.update(0.1);
     const std::uint32_t kRgb = 0x00FFFFFFu;
-    const std::uint32_t gain = f.bar.theme().resolve("ValueBar", "", 0, kParts[2]).background.packABGR() & kRgb;
-    const std::uint32_t lag = f.bar.theme().resolve("ValueBar", "", 0, kParts[1]).background.packABGR() & kRgb;
+    const std::uint32_t gain = f.bar.theme().resolve("ValueBar", "", {}, kParts[2]).background.packABGR() & kRgb;
+    const std::uint32_t lag = f.bar.theme().resolve("ValueBar", "", {}, kParts[1]).background.packABGR() & kRgb;
     const wb::DrawList dl = f.ctx.paintWindow(f.win);
     int gains = 0, lags = 0;
     for (const auto& v : dl.vertices) {
@@ -391,8 +391,8 @@ TEST_CASE("a hit during a heal paints the lost health as lag") {
     CHECK(f.bar.displayedValue() < 50);
     CHECK(f.bar.trailingValue() == 70);
     const std::uint32_t kRgb = 0x00FFFFFFu;
-    const std::uint32_t gain = f.bar.theme().resolve("ValueBar", "", 0, kParts[2]).background.packABGR() & kRgb;
-    const std::uint32_t lag = f.bar.theme().resolve("ValueBar", "", 0, kParts[1]).background.packABGR() & kRgb;
+    const std::uint32_t gain = f.bar.theme().resolve("ValueBar", "", {}, kParts[2]).background.packABGR() & kRgb;
+    const std::uint32_t lag = f.bar.theme().resolve("ValueBar", "", {}, kParts[1]).background.packABGR() & kRgb;
     const wb::DrawList dl = f.ctx.paintWindow(f.win);
     float gainHi = -1e9f, lagLo = 1e9f, lagHi = -1e9f;
     for (const auto& v : dl.vertices) {
@@ -423,8 +423,8 @@ TEST_CASE("vertical bars fill from the top or the bottom") {
     bar.setValue(60);
     for (int i = 0; i < 17; ++i) ctx.update(0.05);  // 0.85 s: fill 60, trail 80
     const std::uint32_t kRgb = 0x00FFFFFFu;
-    const std::uint32_t fill = bar.theme().resolve("ValueBar", "", 0, kParts[0]).background.packABGR() & kRgb;
-    const std::uint32_t lag = bar.theme().resolve("ValueBar", "", 0, kParts[1]).background.packABGR() & kRgb;
+    const std::uint32_t fill = bar.theme().resolve("ValueBar", "", {}, kParts[0]).background.packABGR() & kRgb;
+    const std::uint32_t lag = bar.theme().resolve("ValueBar", "", {}, kParts[1]).background.packABGR() & kRgb;
     auto check = [&](float fillLo, float fillHi, float lagLo, float lagHi) {
         const wb::DrawList dl = ctx.paintWindow(win);
         float fl = 1e9f, fh = -1e9f, ll = 1e9f, lh = -1e9f;

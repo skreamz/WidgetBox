@@ -111,12 +111,12 @@ The queue and the pool share one mutex, held only to move or swap vectors. Pixel
 
 | Thread | Calls |
 |---|---|
-| UI thread | `createTexture`, `updateTexture`, `destroyTexture`, `render`, `takeFrame`, `registerExternal`, `setExternal` |
-| Render thread (one at a time) | `prepare`, `draw`, `renderToImage`, `hasTexture`, `hasExternal`, `forgetImageView`, `stats` |
+| UI thread | `createTexture`, `updateTexture`, `destroyTexture`, `render`, `takeFrame`, `registerExternal`, `setExternalTexture` |
+| Render thread (one at a time) | `prepare`, `draw`, `renderToImage`, `hasTexture`, `hasExternalTexture`, `forgetImageView`, `stats` |
 | Either, while no `prepare` or `draw` runs | `addTarget`, `releaseDevice`, `recreate` (these two also while the Context makes no calls, as after `ctx.deviceLost()`) |
 | Any thread | `setDeviceLost`, `deviceLost` |
 
-`hasTexture` and `hasExternal` see the GPU side, so a texture operation shows in them after the next `prepare`. The UI and the Context stay single-threaded: only `Context::post` may be called from other threads.
+`hasTexture` and `hasExternalTexture` see the GPU side, so a texture operation shows in them after the next `prepare`. The UI and the Context stay single-threaded: only `Context::post` may be called from other threads.
 
 ## 6. Colour encodings
 
@@ -144,11 +144,11 @@ A window that only goes to an image is an ordinary Context window with no OS win
 
 - **Format and contents.** The image is sampled like WidgetBox's own RGBA8 textures after upload. So the view must have a non-sRGB format, and the contents must be premultiplied and sRGB-encoded.
 - **Layout.** The image must be in `layout` whenever a submitted frame samples it. Your barriers make sure of that; `renderToImage`'s `newLayout` can be one of them.
-- **Lifetime.** The renderer never destroys an external view. Keep it alive until the frames that sampled it have completed. Before you destroy it, call `ctx.destroyTexture(id)` or `setExternal(id, VK_NULL_HANDLE, ...)`.
-- **Rebinding.** `setExternal(id, view, layout)` binds another view under the same id. It applies from the next `prepare` whose frame includes it, and the old descriptor sets are freed when the slot whose `prepare` applied the change retires. `createTexture` and `destroyTexture` on the id unbind it. `TextureId::Invalid` and `TextureId{1}` (the built-in white) are ignored.
-- **Descriptor sets.** Every texture and every external binding has two descriptor sets: one with the linear sampler and one with the nearest sampler (`image-rendering: pixelated`, `TextureFilter::Nearest`). Both are allocated together when `prepare` applies the texture's creation or the `setExternal` binding, never in `draw`, which only picks one per command. Bindings take sets from pools of 256 sets each. A new pool is made when one is full (`Stats::descriptorPoolsCreated`).
-- **As skins.** An external id works wherever a texture id does: in a `NineSlice` (a skin, a mark or a focus-ring skin), a `PartSkin`, or a `TextureRef` your `Context::setTextureResolver` callback returns. The resolver is how a theme file names an engine image (`skin: texture("engine/minimap")`). A rebind with `setExternal` shows in the next frame, with no relayout. A layer that samples an external image is never cached ([effects guide](effects.md), section 8). The [skinning guide](skinning.md), section 10, has the whole story.
-- **After device loss,** `recreate` forgets every binding, and the id is skipped until you bind it again with `setExternal`. The Context keeps the id: `ctx.resume()` never re-creates external textures. It does mark every texture name pending, so a resolver that returns the externals you registered again (under the same ids or new ones) rebinds every skin that names them in the next `update()`.
+- **Lifetime.** The renderer never destroys an external view. Keep it alive until the frames that sampled it have completed. Before you destroy it, call `ctx.destroyTexture(id)` or `setExternalTexture(id, VK_NULL_HANDLE, ...)`.
+- **Rebinding.** `setExternalTexture(id, view, layout)` binds another view under the same id. It applies from the next `prepare` whose frame includes it, and the old descriptor sets are freed when the slot whose `prepare` applied the change retires. `createTexture` and `destroyTexture` on the id unbind it. `TextureId::Invalid` and `TextureId{1}` (the built-in white) are ignored.
+- **Descriptor sets.** Every texture and every external binding has two descriptor sets: one with the linear sampler and one with the nearest sampler (`image-rendering: pixelated`, `TextureFilter::Nearest`). Both are allocated together when `prepare` applies the texture's creation or the `setExternalTexture` binding, never in `draw`, which only picks one per command. Bindings take sets from pools of 256 sets each. A new pool is made when one is full (`Stats::descriptorPoolsCreated`).
+- **As skins.** An external id works wherever a texture id does: in a `NineSlice` (a skin, a mark or a focus-ring skin), a `PartSkin`, or a `TextureRef` your `Context::setTextureResolver` callback returns. The resolver is how a theme file names an engine image (`skin: texture("engine/minimap")`). A rebind with `setExternalTexture` shows in the next frame, with no relayout. A layer that samples an external image is never cached ([effects guide](effects.md), section 8). The [skinning guide](skinning.md), section 10, has the whole story.
+- **After device loss,** `recreate` forgets every binding, and the id is skipped until you bind it again with `setExternalTexture`. The Context keeps the id: `ctx.resume()` never re-creates external textures. It does mark every texture name pending, so a resolver that returns the externals you registered again (under the same ids or new ones) rebinds every skin that names them in the next `update()`.
 
 ## 9. Standalone presentation (`Presenter`)
 
@@ -187,7 +187,7 @@ Vulkan reports a loss from submits, waits and presents. In embedded mode those a
 4. Make the new device.
 5. `renderer->recreate(newInfo)`. The renderer object stays the same, so the Context keeps its pointer.
 6. `ctx.resume()`, which re-creates every registry texture.
-7. `setExternal` again for each external image (or register new ones: the texture resolver is asked again for every name in the next `update()`).
+7. `setExternalTexture` again for each external image (or register new ones: the texture resolver is asked again for every name in the next `update()`).
 
 `newInfo.targets` lists **every live target you declared**, in id order: those from `create` and those from `addTarget`, each with its render pass on the new device. Leave out the targets a Presenter declared: `Presenter::recreate` declares them again. Each target must match the one it stands for in format, sample count, subpass, attachment count, depth and stencil formats, white scale and whether the render pass is null. If one is missing or does not match, `recreate` returns false with the reason and changes nothing.
 
@@ -203,10 +203,10 @@ device->recreateDevice();                       // false, with the reason, while
 renderer->recreate(device->rendererInfo(2));    // plus your own live targets, if you declared any
 presenter->recreate(*device, *renderer);
 ctx.resume();
-// then setExternal again for each external image
+// then setExternalTexture again for each external image
 ```
 
-`Device::recreateDevice` keeps the instance and the surfaces. `Device::injectDeviceLost`, `Renderer::injectRecreateFailure` and `Presenter::injectOutOfDate`/`injectSuboptimal` are test hooks. The tests prove recovery with injected loss, which waits for the device to be idle first. A real loss cannot be produced on demand, so the validation layer's behaviour after one is unverified.
+`Device::recreateDevice` keeps the instance and the surfaces. The library's own tests inject device loss, re-creation failures and out-of-date or suboptimal swapchains through internal hooks (`detail::DeviceAccess`, `RendererAccess` and `PresenterAccess` in `src/vulkan/renderer_detail.hpp`); they are not public API. The tests prove recovery with injected loss, which waits for the device to be idle first. A real loss cannot be produced on demand, so the validation layer's behaviour after one is unverified.
 
 ## 11. The Android lifecycle
 

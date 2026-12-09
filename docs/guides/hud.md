@@ -131,7 +131,7 @@ compass.addMarker({.bearing = wb::Compass::bearing(player.xy, quest.xy)});
 
 - Bearings are degrees clockwise from north. A bearing is drawn at `centre + wrap180(bearing - heading) / fieldOfView * width`, so labels move continuously across north, and with a 360 field of view each label shows once. `Compass::bearing(from, to)` computes a bearing between two world points.
 - Ticks (part `"tick"`, every `tickStep` degrees, 15 by default) and the eight labels N to NW (`setLabels` replaces them; part `"label"`). A labelled major tick is capped under its label so it never runs into the glyphs.
-- Markers are icons or 6-unit dots (part `"marker"`); `clampToEdge` pins one that left the field of view to its nearest end. Part `"centre"` draws the centre line.
+- Markers are icons or 6-unit dots (part `"marker"`); `clampToEdge` pins one that left the field of view to its nearest end. Part `"center"` draws the centre line.
 
 Both widgets repaint on any change without relayout, and paint allocates nothing once their scratch has grown (adding markers may allocate).
 
@@ -156,7 +156,7 @@ The screen owns an ordinary window of the context, `size` logical units at `dpiS
 
 Rendering a window into a texture needs a borrowing SDL3 renderer or the Vulkan renderer: `wb::App`'s owning renderer ignores `setTarget` (the texture stays blank, and `markRendered()` still clears `needsRender()`), so a `wb::App` host cannot show a live screen yet. See the [embedding guide](embedding-sdl3.md), `examples/embedded` and `examples/vulkan_embedded`; the `hud_demo` terminal is a host-drawn plate that only demonstrates the ray input.
 
-**Ray input**: `pointerMove(uv)`, `pointerButton(down, button)`, `scroll(delta)`, with `uv` in `Projection::viewport`'s convention over the screen. Each call queues an event at `uv * window().size()`, routed at the next `update()`.
+**Ray input**: `pointerMove(uv)`, `pointerDown(button)`, `pointerUp(button)`, `scroll(delta)`, with `uv` in `Projection::viewport`'s convention over the screen. Each call queues an event at `uv * window().size()`, routed at the next `update()`.
 
 - A move inside [0, 1] sends a Move; a miss (`nullopt`, or uv outside [0, 1]) sends one `Leave`. While a button is held a finite uv is passed through, so a drag can run off the screen's edge; a miss while a button is down sends nothing and the press still gets its release, at the last position.
 - Up to 4 pointers at once (give each a pointer id); `cancelPointers()` when the ray source goes away sends a Cancel for each held button and a Leave for each position. `scroll()` goes at the mouse's last position. Pointer input allocates nothing.

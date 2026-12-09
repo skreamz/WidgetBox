@@ -25,6 +25,7 @@
 #   <t>_apk_debug  packages/<t>-debug.apk  (assembleDebug)
 #   <t>_apk        packages/<t>.apk        (assembleRelease)
 #   <t>_aab        packages/<t>.aab        (bundleRelease)
+# Without an explicit BUNDLE_ID, <t>_apk and <t>_aab only fail, naming it (store packages need one).
 # Each runs tools/android/gradle.cmake, which runs platform/android/gradlew -p <project> (with
 # $ENV{WB_GRADLE_ARGS}). They use the terminal (USES_TERMINAL: Ninja's console pool, one job at a
 # time), which also keeps two Gradle builds from racing on the shared SDL download (wb-android/_sdl).
@@ -254,6 +255,11 @@ function(_wb_app_android_project target)
   endif()
   set(_wb_outputs "${_wb_dir}/app/build/outputs")
   foreach(_wb_kind IN ITEMS apk_debug apk aab)
+    # The release (store) packages need an explicit BUNDLE_ID (wb_add_app's _wb_default_bundle_id).
+    if(_wb_default_bundle_id AND NOT _wb_kind STREQUAL "apk_debug")
+      _wb_app_store_target_needs_bundle_id(${target}_${_wb_kind} ${target})
+      continue()
+    endif()
     if(_wb_kind STREQUAL "apk_debug")
       set(_wb_task assembleDebug)
       set(_wb_output "${_wb_outputs}/apk/debug/app-debug.apk")

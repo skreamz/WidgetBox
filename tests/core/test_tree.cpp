@@ -86,20 +86,20 @@ TEST_CASE("disabled ancestor disables descendants") {
     auto& p = w.root().add<wb::Widget>(); auto& c = p.add<wb::Widget>();
     p.setEnabled(false);
     CHECK_FALSE(c.enabled());
-    CHECK((c.state() & wb::Disabled) != 0);
+    CHECK(c.state().has(wb::WidgetState::Disabled));
     p.setEnabled(true);
     CHECK(c.enabled());
-    CHECK((c.state() & wb::Disabled) == 0);
+    CHECK(!c.state().has(wb::WidgetState::Disabled));
 }
 TEST_CASE("state flags and simple properties") {
     wb::Context ctx; auto& w = ctx.createWindow({});
     auto& a = w.root().add<wb::Widget>();
-    CHECK(a.state() == wb::Normal);
-    wb::test::setState(a, wb::Hovered | wb::Checked);
-    CHECK((a.state() & wb::Hovered) != 0);
+    CHECK(a.state() == wb::WidgetState::Normal);
+    wb::test::setState(a, wb::WidgetState::Hovered | wb::WidgetState::Checked);
+    CHECK(a.state().has(wb::WidgetState::Hovered));
     a.setEnabled(false);
-    CHECK((a.state() & wb::Hovered) != 0);
-    CHECK((a.state() & wb::Disabled) != 0);
+    CHECK(a.state().has(wb::WidgetState::Hovered));
+    CHECK(a.state().has(wb::WidgetState::Disabled));
     a.setTag("x"); CHECK(a.tag() == "x");
     a.setLabel("hi"); CHECK(a.label() == "hi");
     CHECK(a.visible());
@@ -404,7 +404,7 @@ TEST_CASE("moveTo keeps focus and a pointer capture within the same window") {
     CHECK(btn.bounds().x > before.x);  // after the filler (row1, now empty, collapsed)
     CHECK(btn.hasFocus());
     CHECK(w.focusedWidget() == &btn);
-    CHECK((btn.state() & wb::Pressed) != 0);
+    CHECK(btn.state().has(wb::WidgetState::Pressed));
     pointer(ctx, w, wb::PointerAction::Up, btn.bounds().center());
     CHECK(clicks == 1);
     CHECK(btn.hasFocus());
@@ -427,8 +427,8 @@ TEST_CASE("moveTo to another window clears focus, hover and captures and closes 
     pop.open(btn);
     ctx.update(0);
     REQUIRE(pop.isOpen());
-    REQUIRE((btn.state() & wb::Hovered) != 0);
-    REQUIRE((btn.state() & wb::Pressed) != 0);
+    REQUIRE(btn.state().has(wb::WidgetState::Hovered));
+    REQUIRE(btn.state().has(wb::WidgetState::Pressed));
     std::string order;
     int closed = 0, blurred = 0;
     pop.closed.connect([&] { order += 'c'; ++closed; });
@@ -443,7 +443,7 @@ TEST_CASE("moveTo to another window clears focus, hover and captures and closes 
     CHECK_FALSE(btn.hasFocus());
     CHECK(btn.window() == &w2);
     CHECK(btn.parent() == &w2.root());
-    CHECK((btn.state() & (wb::Hovered | wb::Pressed)) == 0);
+    CHECK_FALSE((btn.state() & (wb::WidgetState::Hovered | wb::WidgetState::Pressed)).any());
     // The dropped capture's release is ignored: no click in either window.
     pointer(ctx, w1, wb::PointerAction::Up, {10, 5});
     CHECK(clicks == 0);
@@ -651,7 +651,7 @@ TEST_CASE("a pressed button moved into a disabled Row does not click on release"
     ctx.update(0);
     CHECK_FALSE(btn.hasFocus());
     CHECK(blurred == 1);
-    CHECK((btn.state() & wb::Pressed) == 0);
+    CHECK(!btn.state().has(wb::WidgetState::Pressed));
     pointer(ctx, w, wb::PointerAction::Up, btn.bounds().center());
     CHECK(clicks == 0);
 }
@@ -816,14 +816,14 @@ TEST_CASE("a same-window moveTo that keeps the hover inside updates hoverWithinC
     b2.add<TreeProbe>("filler");
     ctx.update(0);
     pointer(ctx, w, wb::PointerAction::Move, leaf.bounds().center());
-    REQUIRE((leaf.state() & wb::Hovered) != 0);
+    REQUIRE(leaf.state().has(wb::WidgetState::Hovered));
     CHECK(log == "S+ A2+ A+ ");
     log.clear();
     REQUIRE(s.moveTo(b2));
     // The old chain below the common ancestor R loses it, then the new one gains it, innermost
     // first in both; S (the moved subtree) and R are not told.
     CHECK(log == "A2- A- B2+ B+ ");
-    CHECK((leaf.state() & wb::Hovered) != 0);
+    CHECK(leaf.state().has(wb::WidgetState::Hovered));
     log.clear();
     // The chain is consistent: moving back tells the reverse.
     REQUIRE(s.moveTo(a2));

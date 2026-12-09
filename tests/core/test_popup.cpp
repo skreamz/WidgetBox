@@ -499,8 +499,8 @@ TEST_CASE("a popup uses its anchor's scoped theme, animates and snaps on theme c
     // A hovered Button inside the popup animates: updateStyles reaches the overlay.
     const wb::Color rest = inner.style().background;
     pointer(ctx, w, wb::PointerAction::Move, inner.bounds().center());
-    REQUIRE((inner.state() & wb::Hovered) != 0);
-    const wb::Color hovered = light->resolve("Button", "", wb::Hovered).background;
+    REQUIRE(inner.state().has(wb::WidgetState::Hovered));
+    const wb::Color hovered = light->resolve("Button", "", wb::WidgetState::Hovered).background;
     REQUIRE(hovered != rest);
     ctx.update(0.05);
     CHECK(inner.style().background != rest);

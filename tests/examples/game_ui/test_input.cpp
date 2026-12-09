@@ -209,7 +209,7 @@ TEST_CASE("touch controls follow the input family") {
     const wb::Widget* fire = nullptr;
     for (const auto& c : hud.touchControls().children()) {
         if (c->typeName() == "VirtualStick") stick = c.get();
-        if (auto* b = dynamic_cast<const wb::TouchButton*>(c.get()); b && b->label() == "Fire") fire = c.get();
+        if (auto* b = dynamic_cast<const wb::TouchButton*>(c.get()); b && b->text() == "Fire") fire = c.get();
     }
     REQUIRE(stick);
     REQUIRE(fire);
@@ -351,7 +351,7 @@ TEST_CASE("a touch control over the terminal takes the press, not the terminal")
     REQUIRE(hud.touchControls().visible());
     const wb::Widget* fire = nullptr;
     for (const auto& c : hud.touchControls().children())
-        if (auto* b = dynamic_cast<const wb::TouchButton*>(c.get()); b && b->label() == "Fire") fire = c.get();
+        if (auto* b = dynamic_cast<const wb::TouchButton*>(c.get()); b && b->text() == "Fire") fire = c.get();
     REQUIRE(fire);
     const wb::Vec2 p = fire->mapRectToWindow(fire->bounds()).center();
 

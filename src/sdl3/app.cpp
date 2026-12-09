@@ -264,7 +264,7 @@ struct App::Impl {
   SDL_ThreadID owner = 0;
   bool busy = false;     // inside iterate, except in its SDL wait and polls
   bool inWatch = false;  // inside a watch frame or a lifecycle event applied by the watch
-  std::exception_ptr watchError;  // thrown in the watch (or by onLifecycle), rethrown by iterate
+  std::exception_ptr watchError;  // thrown in the watch (or by the lifecycle handler), rethrown by iterate
   const char* watchErrorSource = "";  // what threw it, for ~Impl's log
   std::function<void()> wake;         // the Platform's wake hook
   // Lifecycle (see app.hpp). Events deferred on the owner thread wait in pendingLifecycle; those
@@ -275,10 +275,11 @@ struct App::Impl {
   std::deque<Lifecycle> pendingLifecycle;
   std::mutex lifecycleMutex;
   std::vector<Lifecycle> offThreadLifecycle;
-  std::function<bool()> backHandler;
+  std::function<bool(Window&)> backHandler;
   MemoryTrimReport lastTrim;  // the last LowMemory's (App::lastTrim)
-  // OS windows created since the last frame: onWindowCreated fires before Context registers the
-  // Window, so their backRequested is connected at the start of the next frame.
+  // OS windows created since the last frame: the Platform's window-created handler fires before
+  // Context registers the Window, so their backRequested is connected at the start of the next
+  // frame.
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
@@ -352,12 +353,12 @@ struct App::Impl {
       if (auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv())) env->DeleteGlobalRef(androidActivity);
 #endif
 #endif
-    // ~Platform fires onWindowDestroying for its windows after the renderer is gone: clear the
-    // callbacks first so nothing reaches a destroyed renderer or Context.
+    // ~Platform fires the window-destroying handler for its windows after the renderer is gone:
+    // clear the handlers first so nothing reaches a destroyed renderer or Context.
     if (platform) {
-      platform->onWindowCreated = nullptr;
-      platform->onWindowDestroying = nullptr;
-      platform->onCloseRequested = nullptr;
+      platform->setWindowCreatedHandler(nullptr);
+      platform->setWindowDestroyingHandler(nullptr);
+      platform->setCloseRequestHandler(nullptr);
     }
     themeFiles.clear();
     if (contextLink) contextLink->detach();
@@ -393,9 +394,9 @@ struct App::Impl {
     if (!initialized) throwSdlError();
     sdlUp = true;
     platform = std::make_unique<sdl3::Platform>();
-    platform->createHidden = true;  // detached windows are shown after their first frame
+    platform->setCreateHidden(true);  // detached windows are shown after their first frame
     // Before another thread can push: the App's watch applies the lifecycle events itself.
-    platform->manageLifecycle = false;
+    platform->setManageLifecycle(false);
     ctx = std::make_unique<Context>();
     contextLink = std::make_shared<sdl3::detail::ContextLink>(*ctx);
     // Emitted once per texture, on its first failed reload only (later failures are silent).
@@ -417,16 +418,16 @@ struct App::Impl {
       ctx->setRenderer(renderer.get());
     }
     // A throw makes Platform::createWindow destroy the SDL window and Context roll back.
-    platform->onWindowCreated = [this](WindowId id, SDL_Window* s) {
+    platform->setWindowCreatedHandler([this](WindowId id, SDL_Window* s) {
       if (renderer && !renderer->claimWindow(id, s)) throwSdlError();
       backPending.push_back(id);
       attachNative(id, s);
-    };
-    platform->onWindowDestroying = [this](WindowId id, SDL_Window*) {
+    });
+    platform->setWindowDestroyingHandler([this](WindowId id, SDL_Window*) {
       detachNative(id);
       if (renderer) renderer->releaseWindow(id);
-    };
-    platform->onCloseRequested = [this](WindowId id) {
+    });
+    platform->setCloseRequestHandler([this](WindowId id) {
       if (id == mainId) {
         closeMain();
         return;
@@ -439,7 +440,7 @@ struct App::Impl {
           return;
         }
       }
-    };
+    });
     ctx->setWakeHook(platform->wakeHook());
     wake = platform->wakeHook();
     // SDL reports dark or light everywhere (Platform::processEvent follows later changes).
@@ -567,10 +568,10 @@ struct App::Impl {
 
   // The Window owns the connection: it ends with the window, which never outlives the Impl.
   void connectBack(Window& w) {
-    w.backRequested.connect([this] {
-      // A copy: the handler may replace itself through onBack.
-      const std::function<bool()> handler = backHandler;
-      if (!handler || !handler()) detail::systemBack();
+    w.backRequested.connect([this, &w] {
+      // A copy: the handler may replace itself through setBackHandler.
+      const std::function<bool(Window&)> handler = backHandler;
+      if (!handler || !handler(w)) detail::systemBack();
     });
   }
 
@@ -714,7 +715,7 @@ struct App::Impl {
     }
     bool wakes = detail::lifecycleWakes(l);
     {
-      ScopedFlag watching(inWatch, true);  // an event raised by onLifecycle is deferred
+      ScopedFlag watching(inWatch, true);  // an event raised by the lifecycle handler is deferred
       takeOffThreadLifecycle();
       for (const Lifecycle earlier : pendingLifecycle) wakes = wakes || detail::lifecycleWakes(earlier);
       applyPending();
@@ -723,7 +724,7 @@ struct App::Impl {
     if (wakes) wake();
   }
 
-  // Applies one event on the owner thread, then calls onLifecycle. Never throws: an exception
+  // Applies one event on the owner thread, then calls the lifecycle handler. Never throws: an exception
   // is kept for iterate (this also runs inside the watch).
   void applyLifecycle(Lifecycle l) {
     try {
@@ -750,14 +751,14 @@ struct App::Impl {
         case Lifecycle::WillEnterBackground:
         case Lifecycle::DeviceReset: break;  // notify only
       }
-      // A copy: the handler may replace itself through onLifecycle.
+      // A copy: the handler may replace itself through setLifecycleHandler.
       if (const std::function<void(Lifecycle)> handler = lifecycleHandler) handler(l);
     } catch (...) {
-      keepWatchError("onLifecycle");
+      keepWatchError("the lifecycle handler");
     }
   }
 
-  // LowMemory: frees what can be rebuilt, before onLifecycle (which reads it via lastTrim()).
+  // LowMemory: frees what can be rebuilt, before the lifecycle handler (which reads it via lastTrim()).
   // Only from applyLifecycle: never inside a frame's layout, paint or render (the events wait
   // while the App is busy, see lifecycleOnOwner).
   void trimMemory() {
@@ -922,9 +923,15 @@ bool App::iterate(bool mayBlock) { return impl_->iterate(mayBlock); }
 
 void App::quit(int exitCode) { impl_->requestQuit(exitCode); }
 
-void App::onBack(std::function<bool()> handler) { impl_->backHandler = std::move(handler); }
+App& App::setBackHandler(std::function<bool(Window&)> handler) {
+  impl_->backHandler = std::move(handler);
+  return *this;
+}
 
-void App::onLifecycle(std::function<void(Lifecycle)> handler) { impl_->lifecycleHandler = std::move(handler); }
+App& App::setLifecycleHandler(std::function<void(Lifecycle)> handler) {
+  impl_->lifecycleHandler = std::move(handler);
+  return *this;
+}
 
 bool App::mobile() const { return isMobilePlatform(); }
 

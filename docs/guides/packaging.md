@@ -12,13 +12,13 @@ wb_add_app(my_app SOURCES main.cpp
   IOS_TEAM ABCDE12345)
 ```
 
-Every keyword is optional. An existing call keeps building unchanged, and without `ICON` no icon tool is built or needed.
+Every keyword but `SOURCES` is optional, and without `ICON` no icon tool is built or needed. A store build needs `BUNDLE_ID` (section 1).
 
 ## 1. What `wb_add_app` produces per platform
 
 | Platform | Result |
 |---|---|
-| Desktop | An executable. With `ICON`: a window icon, and on Windows the executable's icon resource. On a host build of WidgetBox's source tree it also generates the app's Android Gradle project and the targets below (section 3). |
+| Desktop | An executable; on Windows a GUI-subsystem one (`WIN32_EXECUTABLE`) unless `CONSOLE` (section 5). With `ICON`: a window icon, and on Windows the executable's icon resource. On a host build of WidgetBox's source tree it also generates the app's Android Gradle project and the targets below (section 3). |
 | Android (cross build) | A shared library `lib<target>.so` that the Gradle project's native build compiles. |
 | iOS | A `MACOSX_BUNDLE` app for iPhone and iPad (iOS 15.0 and later). With the Xcode generator also `<target>_xcarchive` and `<target>_ipa`. |
 
@@ -27,7 +27,7 @@ The keywords, with the platforms they affect:
 | Keyword | Platforms | Default | Rule |
 |---|---|---|---|
 | `SOURCES` | all | required | The sources. The one that defines `main` includes `<widgetbox/main.hpp>`. |
-| `BUNDLE_ID` | iOS, Android | `org.widgetbox.<name>` | Must be valid as an iOS bundle id and an Android package: two or more dot-separated parts, each a letter followed by letters and digits, no Java keyword. Anything else is a configure error. |
+| `BUNDLE_ID` | iOS, Android | `org.widgetbox.<name>`, with a warning | Must be valid as an iOS bundle id and an Android package: two or more dot-separated parts, each a letter followed by letters and digits, no Java keyword. Anything else is a configure error. It is the app's store identity, so store builds need your own (below). |
 | `DISPLAY_NAME` | iOS, Android | the target name | The name under the icon, kept exactly (spaces, quotes, `@`, `%` and the like are escaped for the Info.plist and the Android string resource). |
 | `VERSION` | iOS, Android | `PROJECT_VERSION`, else `1.0` | Android `versionName` is the whole string. iOS `CFBundleShortVersionString` uses the first three numeric parts (a longer version is truncated, with a warning). |
 | `BUILD_NUMBER` | iOS, Android | 1 on Android; on iOS the short version | An integer from 1 to 2100000000 (Play's limit). Android `versionCode`; iOS `CFBundleVersion` when given. Raise it for every upload. |
@@ -39,7 +39,16 @@ The keywords, with the platforms they affect:
 | `ANDROID_SOFT_INPUT <resize\|pan>` | Android | `resize` | The activity's `windowSoftInputMode`: `adjustResize` or `adjustPan`. A game that pans instead of shrinking its window uses `pan`. |
 | `ANDROID_KEYSTORE <path>` and `ANDROID_KEY_ALIAS <alias>` | Android | none | The release signing key (section 3). Each needs the other. |
 | `IOS_TEAM <id>` and `IOS_PROFILE <name>` | iOS | `WIDGETBOX_IOS_TEAM`, none | The development team, and a provisioning profile for manual signing (section 4). `IOS_PROFILE` needs a team. |
+| `CONSOLE` | Windows | off | A console-subsystem executable instead of a GUI one (section 5). No effect elsewhere. |
 | `DESKTOP_ONLY` | desktop | off | A desktop tool built in the same tree as phone apps (an editor, a converter). It is the same executable and icon as without it, but a host build generates no Android project and no `<target>_apk_debug`, `<target>_apk` or `<target>_aab`, and an Android or iOS build of it is a `FATAL_ERROR`: guard the call (`if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")`) to skip the app on phones. |
+
+**`BUNDLE_ID` and the stores.** An Android package name and an iOS bundle id are global identities: an update with another id is another app, and the default `org.widgetbox.<name>` is WidgetBox's namespace (two developers with a target called `game` would both get `org.widgetbox.game`). So without `BUNDLE_ID`:
+
+- signing for a store is a configure error: `ANDROID_KEYSTORE`, `IOS_TEAM`, or `WIDGETBOX_IOS_TEAM` in an iOS build;
+- the store targets `<target>_apk`, `<target>_aab`, `<target>_xcarchive` and `<target>_ipa` exist but fail when built, naming the missing `BUNDLE_ID`;
+- the desktop executable, `<target>_apk_debug` and phone debug builds use the default, and Android and iOS builds (and a host build that generates the app's Android project) print a warning.
+
+The default is `org.widgetbox.<name>`: the target without a leading `widgetbox_`, lowercased, with every character but `a`-`z` and `0`-`9` removed, prefixed with `app` when it then starts with a digit, is empty or is a Java keyword.
 
 Orientation: on Android the manifest gets `sensorPortrait` or `sensorLandscape` (and the app tells SDL the same), on iOS the `Info.plist` arrays. When not every orientation is allowed the iOS app is `UIRequiresFullScreen`, because iPad multitasking demands all four.
 
@@ -137,7 +146,7 @@ CI checks the closest case it has: the `android-store` job builds `tests/packagi
 
 ### Signing
 
-A debug build (`<t>_apk_debug`) needs no signing settings. A release build (`_apk`, `_aab`) is signed like this:
+A debug build (`<t>_apk_debug`) needs no signing settings. A release build (`_apk`, `_aab`) needs an explicit `BUNDLE_ID` (section 1) and is signed like this:
 
 - With no keystore at all, it is signed with the debug key. It builds and installs, and is not accepted by Google Play.
 - With a keystore, all of it must be set, or Gradle fails naming what is missing (never a value).
@@ -200,6 +209,7 @@ Notes:
 - `wb_add_app` sets the project-wide `CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL=YES` (deferred to the end of the top-level directory), unless your project set it, and each app sets its own back to NO: an archive that holds anything but the app is a generic archive that cannot be exported. **A project that archives its own plain `MACOSX_BUNDLE` target, not made by `wb_add_app`, must set `CMAKE_XCODE_ATTRIBUTE_SKIP_INSTALL` itself.**
 - The nested `xcodebuild archive` writes its products into the outer build tree (`<build>/wb-ios-archive/<t>`). **Do not run two `_xcarchive` targets in parallel.**
 - Other generators (Makefiles, Ninja) can build the app, but get no `_xcarchive` and `_ipa`.
+- An app without `BUNDLE_ID` gets both targets, but they fail when built (section 1).
 
 ### Unsigned and signed
 
@@ -224,6 +234,19 @@ No such step exists yet (see the known limits).
 CI never signs. Before each release, on a Mac with the account: build `<t>_ipa` with the team and profile, check that `codesign -dvv` of the app inside the archive shows the right team and `Apple Distribution`, that `xcodebuild -exportArchive` produced an `.ipa`, and upload it with Transporter or `xcrun altool` to App Store Connect, then install the TestFlight build on a device. The device checklist ([mobile](mobile.md), section 10) applies to that build.
 
 ## 5. Desktop
+
+**Windows: a GUI app by default.** `wb_add_app` sets `WIN32_EXECUTABLE`, so starting the app opens no console window of its own. `<widgetbox/main.hpp>` (which exactly one source, the one that defines `main(int, char**)`, includes) supplies SDL's `WinMain`, which calls your `main(argc, argv)`; without it the link fails (MSVC: LNK2019 unresolved external symbol `WinMain`; MinGW: undefined reference to `WinMain`). Output still works where it is captured:
+
+- `printf` and `std::cout`/`std::cerr` reach a pipe or file the app was started with (a script's redirection, `ctest`, CI); from Explorer or a shortcut they go nowhere.
+- `SDL_Log` (and the App's own log lines) always goes to the debugger (`OutputDebugString`), and to stderr when the process that started the app has a console: a terminal, or `ctest` or `cmake -P` running in one. A launcher without a console gets nothing on stderr from `SDL_Log`.
+
+**Console child processes.** A console program the app starts (a language server such as clangd through `ProcessLauncher` and `LspClient`) opens a console window of its own when the app has no console, which is the case when a GUI-subsystem app is started from Explorer or a shortcut (started from a terminal, the child shares that terminal's console). This is a known limit for 1.0. To avoid it, build the app with `CONSOLE` (then the app and its children share one console window), or start a child that is not a console program.
+
+Pass `CONSOLE` for a console-subsystem executable: a command-line tool, or an app that should log to a console of its own (Windows opens one when it is started from Explorer). `CONSOLE` has no effect on other platforms.
+
+```cmake
+wb_add_app(my_converter SOURCES main.cpp DESKTOP_ONLY CONSOLE)
+```
 
 `ICON` also gives the desktop app an icon:
 
@@ -281,5 +304,7 @@ To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `and
 - The nested `xcodebuild archive` shares the outer build tree: do not run two `_xcarchive` targets in parallel.
 - The store artifacts CI uploads are throwaway-signed (Android) or unsigned (iOS).
 - Run-time permission requests are not provided.
+- On Windows, a console child process (a language server) of a GUI-subsystem app started from Explorer opens its own console window (section 5).
+- The `BUNDLE_ID` guard is on the CMake store targets: running `gradlew bundleRelease` on a generated project by hand still builds a release under the default id (unsigned for a store, since a keystore without `BUNDLE_ID` is a configure error).
 
 See also: [phones guide](mobile.md), [gestures guide](gestures.md), [accessibility guide](accessibility.md) and [theming guide](theming.md).

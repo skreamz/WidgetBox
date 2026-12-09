@@ -234,12 +234,12 @@ TEST_CASE("built-in themes colour every syntax class") {
     for (const bool light : {false, true}) {
         CAPTURE(light);
         const auto theme = light ? wb::themes::light() : wb::themes::dark();
-        const wb::Color plain = theme->resolve("TextSpan", "", 0).foreground;
-        const wb::Color editorBackground = theme->resolve("TextEdit", "code", 0).background;
+        const wb::Color plain = theme->resolve("TextSpan", "", {}).foreground;
+        const wb::Color editorBackground = theme->resolve("TextEdit", "code", {}).background;
         for (const Expected& e : kTable) {
             const std::string cls{e.cls};
             CAPTURE(cls);
-            const wb::Color got = theme->resolve("TextSpan", cls, 0).foreground;
+            const wb::Color got = theme->resolve("TextSpan", cls, {}).foreground;
             CHECK(got != plain);
             CHECK(got == wb::Color::fromHex(light ? e.light : e.dark));
             // WCAG AA for body text against the editor's background.
@@ -250,10 +250,10 @@ TEST_CASE("built-in themes colour every syntax class") {
 
 TEST_CASE("built-in themes give code the embedded monospace family") {
     for (const auto& theme : {wb::themes::dark(), wb::themes::light()}) {
-        CHECK(theme->resolve("TextEdit", "code", 0).fontFamily == "JetBrains Mono");
-        CHECK(theme->resolve("Label", "code-hover-code", 0).fontFamily == "JetBrains Mono");
+        CHECK(theme->resolve("TextEdit", "code", {}).fontFamily == "JetBrains Mono");
+        CHECK(theme->resolve("Label", "code-hover-code", {}).fontFamily == "JetBrains Mono");
         // Untagged TextEdits and Labels keep the theme's family.
-        CHECK(theme->resolve("TextEdit", "", 0).fontFamily != "JetBrains Mono");
-        CHECK(theme->resolve("Label", "", 0).fontFamily != "JetBrains Mono");
+        CHECK(theme->resolve("TextEdit", "", {}).fontFamily != "JetBrains Mono");
+        CHECK(theme->resolve("Label", "", {}).fontFamily != "JetBrains Mono");
     }
 }

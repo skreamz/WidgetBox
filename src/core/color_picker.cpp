@@ -626,7 +626,7 @@ ColorPicker::ColorPicker() {
     modeBox_ = &top.add<Dropdown>(std::vector<std::string>{"RGB", "HSV"});
     modeBox_->setSelected(0);
     modeBox_->setAccessibleName("Color model");
-    modeBox_->onChange([this](int i) { setMode(i); });
+    modeBox_->onChange([this](std::size_t i) { setMode(static_cast<int>(i)); });
 
     auto& channels = root_->add<Row>();
     channels.setSpacing(4);

@@ -43,9 +43,9 @@ namespace detail {
 // through the list popup's anchor, so either may be destroyed first.
 class DropdownItem final : public Widget {
 public:
-    DropdownItem(std::string text, int index) : text_(std::move(text)), index_(index) {}
+    DropdownItem(std::string text, std::size_t index) : text_(std::move(text)), index_(index) {}
     void setChosen(bool on) { setCheckedState(on); }
-    int index() const { return index_; }
+    std::size_t index() const { return index_; }
 
     Size measure(Size) override {
         const Insets pad = style().padding;
@@ -150,7 +150,7 @@ private:
     }
 
     std::string text_;
-    int index_;
+    std::size_t index_;
 };
 
 }  // namespace detail
@@ -171,21 +171,21 @@ Dropdown& Dropdown::setItems(std::vector<std::string> items) {
     if (Context* c = context()) guard.emplace(*c);
     discardList();
     items_ = std::move(items);
-    selected_ = -1;
+    selected_.reset();
     measured_.valid = false;
     invalidateLayout();
     return *this;
 }
 
-Dropdown& Dropdown::setSelected(int index) {
-    selected_ = index >= 0 && index < static_cast<int>(items_.size()) ? index : -1;
+Dropdown& Dropdown::setSelected(std::optional<std::size_t> index) {
+    selected_ = index && *index < items_.size() ? index : std::nullopt;
     syncChecked();
     invalidatePaint();
     return *this;
 }
 
 std::string_view Dropdown::selectedText() const {
-    return selected_ >= 0 ? std::string_view{items_[static_cast<std::size_t>(selected_)]} : std::string_view{};
+    return selected_ ? std::string_view{items_[*selected_]} : std::string_view{};
 }
 
 Dropdown& Dropdown::setPlaceholder(std::string text) {
@@ -202,10 +202,10 @@ Widget* Dropdown::listArea() const {
     return popup_->children().front().get();
 }
 
-Widget* Dropdown::listItem(int i) const {
+Widget* Dropdown::listItem(std::size_t i) const {
     Widget* area = listArea();
-    if (!area || i < 0 || static_cast<std::size_t>(i) >= area->children().size()) return nullptr;
-    return area->children()[static_cast<std::size_t>(i)].get();
+    if (!area || i >= area->children().size()) return nullptr;
+    return area->children()[i].get();
 }
 
 void Dropdown::buildList(Window& win) {
@@ -214,7 +214,7 @@ void Dropdown::buildList(Window& win) {
     p.layout().maxSize.h = kListMaxHeight;
     auto& area = p.add<ScrollArea>();
     for (std::size_t i = 0; i < items_.size(); ++i)
-        area.add<detail::DropdownItem>(items_[i], static_cast<int>(i)).setChosen(static_cast<int>(i) == selected_);
+        area.add<detail::DropdownItem>(items_[i], i).setChosen(i == selected_);
     popup_ = &p;
     popupGone_ = p.destroyed.connect([this] { popup_ = nullptr; });
 }
@@ -246,7 +246,7 @@ void Dropdown::open() {
     Popup& p = *popup_;
     p.open(*this, Placement::Below);
     if (!p.isOpen()) return;  // refused: the window or this Dropdown is being torn down
-    Widget* target = listItem(selected_ >= 0 ? selected_ : 0);
+    Widget* target = listItem(selected_.value_or(0));
     if (!target) return;
     if (auto* area = dynamic_cast<ScrollArea*>(listArea())) area->scrollToChild(*target);
     if (win->focusVisible()) target->focus();  // last: focus handlers are user code
@@ -267,7 +267,7 @@ void Dropdown::close() {
 }
 
 void Dropdown::focusList() {
-    Widget* target = listItem(selected_ >= 0 ? selected_ : 0);
+    Widget* target = listItem(selected_.value_or(0));
     if (!target) return;
     target->focus();
     if (target->hasFocus()) target->scrollIntoView();
@@ -307,8 +307,8 @@ bool Dropdown::handleEvent(const Event& e) {
     return true;
 }
 
-void Dropdown::choose(int index) {
-    if (index < 0 || index >= static_cast<int>(items_.size())) return;
+void Dropdown::choose(std::size_t index) {
+    if (index >= items_.size()) return;
     // Handlers below may remove this Dropdown: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
@@ -354,8 +354,8 @@ std::span<const std::string_view> Dropdown::styleParts() const { return kParts; 
 
 void Dropdown::paintContent(Painter& p) {
     const Rect content = bounds().inset(style().padding);
-    if (selected_ >= 0)
-        detail::paintText(p, *this, items_[static_cast<std::size_t>(selected_)], content, style().foreground, {});
+    if (selected_)
+        detail::paintText(p, *this, items_[*selected_], content, style().foreground, {});
     else if (!placeholder_.empty())
         detail::paintText(p, *this, placeholder_, content, partStyle(1).foreground, {});
     const Rect b = bounds();

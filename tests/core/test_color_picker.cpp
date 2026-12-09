@@ -444,7 +444,7 @@ TEST_CASE("the RGB fields edit the channels and HSV mode shows H S V") {
     REQUIRE(drops[0]->isOpen());
     f.key(Key::Down);
     f.key(Key::Enter);
-    CHECK(drops[0]->selected() == 1);
+    CHECK(drops[0]->selected() == 1u);
     f.ctx.update(0);
     CHECK(labels[0]->text() == "H");
     CHECK(labels[1]->text() == "S");
@@ -935,7 +935,7 @@ TEST_CASE("the hue stays below 360") {
     f.key(Key::Enter);
     f.key(Key::Down);
     f.key(Key::Enter);
-    REQUIRE(drops[0]->selected() == 1);
+    REQUIRE(drops[0]->selected() == 1u);
     f.enter(*fields(f.picker)[0], "400");
     CHECK(f.picker.hue() < 360);
     CHECK(fields(f.picker)[0]->maximum() < 360);

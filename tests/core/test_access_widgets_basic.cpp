@@ -351,7 +351,7 @@ TEST_CASE("Dropdown's internal items expose role name value states and actions")
     CHECK(f.act(*blue, AccessAction::Activate));
     REQUIRE(changes.size() == 2);
     CHECK(changes[1] == 2);
-    CHECK(d.selected() == 2);
+    CHECK(d.selected() == 2u);
     CHECK_FALSE(d.isOpen());
 }
 

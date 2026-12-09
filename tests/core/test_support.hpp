@@ -34,7 +34,7 @@ std::uint64_t animatorSlotVisits();
 std::uint64_t measureCalls();
 }  // namespace detail
 struct TestAccess {
-    static void setState(Widget& w, std::uint8_t s) { w.setState(s); }
+    static void setState(Widget& w, WidgetStates s) { w.setState(s); }
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
     static std::size_t ownedWindows(const Context& c) { return c.windows_.size(); }
     static std::size_t textureCount(const Context& c) { return c.textures_.size(); }
@@ -89,7 +89,7 @@ inline std::size_t hostPropertyCount(const Widget& w) { return ::wb::detail::hos
 inline std::uint64_t animatorSlotVisits() { return ::wb::detail::animatorSlotVisits(); }
 inline std::uint64_t measureCalls() { return ::wb::detail::measureCalls(); }
 // Reaches Widget's private state setter via `friend struct TestAccess`.
-inline void setState(Widget& w, std::uint8_t s) { TestAccess::setState(w, s); }
+inline void setState(Widget& w, WidgetStates s) { TestAccess::setState(w, s); }
 inline auto transientAt(const TransientLayer& l, std::size_t i) {
     return TestAccess::transientAt(l, i);
 }
@@ -208,7 +208,8 @@ struct FakePlatform : PlatformBackend {
     std::vector<WindowDesc> createdDescs;
     std::string clipboard;
     Cursor cursor = Cursor::Arrow;
-    std::vector<std::pair<WindowId, bool>> textInput;  // every setTextInput call, in order
+    std::vector<std::pair<WindowId, bool>> textInput;  // every setTextInput call (started?), in order
+    std::vector<std::optional<TextInputOptions>> textInputOptions;  // and its options, in order
     struct TextArea {
         WindowId id;
         Rect rect;
@@ -258,8 +259,11 @@ struct FakePlatform : PlatformBackend {
     std::string clipboardText() override { return clipboard; }
     bool hasClipboardText() override { return !clipboard.empty(); }
     void setCursor(Cursor c) override { cursor = c; }
-    void setTextInput(WindowId id, bool active) override { textInput.emplace_back(id, active); }
-    void setTextInputArea(WindowId id, Rect r, float offset) override { textAreas.push_back({id, r, offset}); }
+    void setTextInput(WindowId id, const std::optional<TextInputOptions>& options) override {
+        textInput.emplace_back(id, options.has_value());
+        textInputOptions.push_back(options);
+    }
+    void setTextInputArea(WindowId id, const TextInputArea& a) override { textAreas.push_back({id, a.rect, a.cursorX}); }
     void clearComposition(WindowId id) override { clearedCompositions.push_back(id); }
     std::optional<Vec2> windowOrigin(WindowId id) override {
         auto it = origins.find(id);

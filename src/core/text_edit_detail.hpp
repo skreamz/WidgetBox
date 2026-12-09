@@ -738,7 +738,7 @@ struct TextEdit::Impl {
     };
     std::vector<SpanLayer> spanLayers;           // by id
     std::uint64_t spanGeneration = 0;            // clearAllSpans calls (TextEdit::spanGeneration)
-    std::vector<SpanLayerId> layerOrder;         // ids by ascending precedence (priority, then id)
+    std::vector<std::uint16_t> layerOrder;       // indices by ascending precedence (priority, then index)
     std::vector<std::string> spanClasses{""};   // by class id; 0 is "no class"
     std::unordered_map<std::string, std::uint16_t> classIds;
     std::vector<std::optional<TextSpanStyle>> spanOverrides{std::nullopt};  // by class id
@@ -790,7 +790,7 @@ struct TextEdit::Impl {
         std::vector<std::size_t> multi;
     };
     std::vector<DecorationLayer> decoLayers;          // by id
-    std::vector<DecorationLayerId> decoOrder;         // ids by ascending precedence (priority, then id)
+    std::vector<std::uint16_t> decoOrder;             // indices by ascending precedence (priority, then index)
     // Each class's resolved look, for the theme object and generation it was resolved against.
     struct DecorationLook {
         Color background{0, 0, 0, 0}, foreground{0, 0, 0, 0}, border{0, 0, 0, 0};

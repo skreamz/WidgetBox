@@ -1142,7 +1142,7 @@ TEST_CASE("the insertion line shows where the element lands") {
     f.ctx.setRenderer(&rr);
     auto theme = std::make_shared<wb::Theme>(f.ctx.theme());
     const wb::Color magenta{0xFF, 0x00, 0xFF, 0xFF};
-    theme->rule({"PropertyRow", "", 0, "insert"}, {.background = magenta});
+    theme->rule({"PropertyRow", "", {}, "insert"}, {.background = magenta});
     f.ctx.setTheme(theme);
     f.show();
     f.expand(path("lights"));

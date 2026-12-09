@@ -15,7 +15,7 @@ Write an ordinary `int main(int argc, char* argv[])` and include `<widgetbox/mai
 
 ```cpp
 #include <widgetbox/app.hpp>
-#include <widgetbox/main.hpp>  // SDL's entry point on Android and iOS; harmless on the desktop
+#include <widgetbox/main.hpp>  // SDL's entry point on Android and iOS; WinMain on Windows
 #include <widgetbox/widgets.hpp>
 
 int main(int, char**) {
@@ -25,7 +25,7 @@ int main(int, char**) {
 }
 ```
 
-`main.hpp` only includes `<SDL3/SDL_main.h>`. On Android it turns `main` into the `SDL_main` that SDL's Java activity calls on its own thread; on iOS SDL renames it and runs it from `UIApplicationMain` (`SDL_RunApp`). The same `main` runs unchanged on the desktop.
+`main.hpp` only includes `<SDL3/SDL_main.h>`. On Android it turns `main` into the `SDL_main` that SDL's Java activity calls on its own thread; on iOS SDL renames it and runs it from `UIApplicationMain` (`SDL_RunApp`). On Windows it supplies the `WinMain` that `wb_add_app`'s GUI-subsystem executable starts from, so leaving it out is a link error there (MSVC: LNK2019 unresolved external symbol `WinMain`; MinGW: undefined reference to `WinMain`); see [packaging](packaging.md), section 5. On Linux and macOS the same `main` stays the entry point. Include it in exactly one source file, and give `main` the `(int, char**)` parameters: SDL renames it to `SDL_main(int, char**)`.
 
 **Why not SDL's main callbacks** (`SDL_MAIN_USE_CALLBACKS`)? They were considered and not used:
 
@@ -49,7 +49,7 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 - **Android:** a shared library `libmy_app.so`, linked with `-Wl,--no-undefined`, with SDL3 linked statically into it (the app has one `.so`).
 - **iOS:** an app bundle with an `Info.plist` generated from `platform/ios/Info.plist.in` (all orientations unless `ORIENTATIONS` says otherwise, `UILaunchScreen`, Metal required) and, with `ICON`, an asset catalog app icon. It is unsigned for the simulator. For a device, pass `IOS_TEAM <team id>` (or configure with `-DWIDGETBOX_IOS_TEAM=<team id>`), plus `IOS_PROFILE <name>` for manual App Store signing. With the Xcode generator each app also gets `<app>_xcarchive` and `<app>_ipa`, which write `<build>/packages/<app>.xcarchive` and `<app>.ipa` (exported for the App Store with a team, an unsigned zip without one). The packaging guide (`docs/guides/packaging.md`) covers icons, signing and the store builds.
 - `ASSETS <dir>`: the files under `<dir>` are reachable by relative path through `wb::sdl3::readFile` and `App::loadTheme`. On the desktop the whole directory is copied next to the executable by the target `<t>_assets`, which the app depends on and which runs again whenever a file under `<dir>` changes (an added or removed file is seen too: the file list is re-globbed at build time), and by a POST_BUILD step on each relink. Apps built into one output directory share that directory, so two of them with a same-named asset overwrite each other's copy (the last copy wins): give each app's assets distinct names or a subdirectory of their own. There is no install rule; an installed app's assets are yours to install beside it. `readFile` tries the working directory first and, for a relative path it does not find there, then the executable's directory (`SDL_GetBasePath`). On Android and iOS a relative path that SDL does not know as a file is tried as an APK asset or a bundle resource, so one `readFile("game_ui.wbtheme")` works on every platform. On iOS they are bundle resources keeping their relative paths. On Android they are APK assets: the generated Gradle project takes them from `ASSETS`, and a copied `platform/android` declares them in its `wbApps` map (the old way, below). A missing `<dir>` is a configure error.
-- `BUNDLE_ID` must be valid both as an iOS bundle id and as an Android package (dot-separated parts, each a letter followed by letters and digits, no Java keywords). It defaults to `org.widgetbox.<name>`. See `cmake/WidgetBoxApp.cmake` for every rule.
+- `BUNDLE_ID` must be valid both as an iOS bundle id and as an Android package (dot-separated parts, each a letter followed by letters and digits, no Java keywords). Without it the app is `org.widgetbox.<name>`, with a warning, for desktop, simulator and Android debug builds only (an iOS device build needs a team, which needs a `BUNDLE_ID`): signing and the store targets need your own `BUNDLE_ID` ([packaging](packaging.md), section 1). See `cmake/WidgetBoxApp.cmake` for every rule.
 
 **Android: the generated project.** A desktop (host) configure of a project that includes WidgetBox's source tree (`add_subdirectory` or FetchContent) writes each app's Gradle project in `<build>/wb-android/<app>` and adds the targets `<app>_apk_debug`, `<app>_apk` and `<app>_aab`, which write `<build>/packages/<app>-debug.apk`, `<app>.apk` and `<app>.aab`:
 
@@ -114,7 +114,7 @@ A phone app is backgrounded, resumed and sometimes killed at the OS's discretion
 Then your handler runs:
 
 ```cpp
-app.onLifecycle([&](wb::Lifecycle e) {
+app.setLifecycleHandler([&](wb::Lifecycle e) {
     if (e == wb::Lifecycle::DidEnterBackground)
         saveState();  // synchronously: the process may be killed at any time from now on
 });
@@ -122,8 +122,8 @@ app.onLifecycle([&](wb::Lifecycle e) {
 
 The rules:
 
-- **Save your state in `onLifecycle(DidEnterBackground)`.** After that the OS may kill the process without another event. `Terminating` is not guaranteed to arrive. On Android the activity can also be destroyed and the app ended for configuration changes (below).
-- `onLifecycle` runs on the UI thread. On the synchronous path (the event arrives while the App is idle on its UI thread, as on devices) it runs inside SDL's event watch, holding SDL's watch lock. That includes a deferred event: when a later UI-thread event arrives while the App is idle, the deferred ones are applied first, inside the watch. Only an event drained by `iterate()` runs from the loop. **In any case it must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
+- **Save your state in the lifecycle handler, on `DidEnterBackground`.** After that the OS may kill the process without another event. `Terminating` is not guaranteed to arrive. On Android the activity can also be destroyed and the app ended for configuration changes (below).
+- The lifecycle handler (`setLifecycleHandler`, one per App: a second call replaces the first) runs on the UI thread. On the synchronous path (the event arrives while the App is idle on its UI thread, as on devices) it runs inside SDL's event watch, holding SDL's watch lock. That includes a deferred event: when a later UI-thread event arrives while the App is idle, the deferred ones are applied first, inside the watch. Only an event drained by `iterate()` runs from the loop. **In any case it must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
 - While suspended, no frame is rendered or counted (`frameCount()`), and device-loss recovery waits for the foreground.
 - `LowMemory` trims before your handler runs: `Context::trimMemory()` frees the text layouts, the glyph pages no window draws, the CPU copies of textures that have a reloader and the renderer's offscreen layer textures, and requests a redraw (unless suspended). `App::lastTrim()` returns what it freed. The next frame looks the same; it lays out text and renders its layers again.
 - An event raised while the App is busy, or on another thread, is applied at the end of that `iterate()` or at the start of the next one. Only `DidEnterBackground` acts at once: it pauses the renderer before it is deferred. App never calls the Context from another thread.
@@ -167,7 +167,7 @@ SDL_GPU reports no device loss. A lost Vulkan surface is re-created by SDL_GPU i
 **With `wb::App`** (an owning renderer):
 
 - After 3 consecutive frames fail to acquire or submit a command buffer, the App calls `Context::deviceLost()`, then `Renderer::recreateDevice()`.
-- On success it calls `Context::resume()`, which re-creates every texture, the font atlas included, and then `onLifecycle(Lifecycle::DeviceReset)`.
+- On success it calls `Context::resume()`, which re-creates every texture, the font atlas included, and then calls the lifecycle handler with `Lifecycle::DeviceReset`.
 - A failed attempt is retried 1 s later, also while the UI is idle. After 5 attempts, `iterate()` throws `std::runtime_error("wb::App: the GPU device was lost and could not be re-created: ...")`.
 - External textures (`setExternalTexture`) were created on the destroyed device. On `DeviceReset`, drop the old handles (never `SDL_ReleaseGPUTexture` them), create new textures on `renderer()->device()` and bind them again.
 
@@ -205,11 +205,11 @@ Every orientation is allowed. On Android the manifest sets no `screenOrientation
 On Android the App sets `SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1`, so the system Back (the button or the back gesture) arrives as `Key::Back`. The manifest sets `android:enableOnBackInvokedCallback="false"`. Without it, predictive back on `targetSdk 36` keeps the gesture from ever reaching the app.
 
 - Back is routed like any key: the focused widget and its ancestors see it first.
-- A Back that no widget handles emits `Window::backRequested`, and the App calls your handler:
+- A Back that no widget handles emits `Window::backRequested`, and the App calls your Back handler (one per App: a second `setBackHandler` replaces the first):
 
 ```cpp
-app.onBack([&] {
-    if (dialogOpen) { closeDialog(); return true; }  // handled: nothing else happens
+app.setBackHandler([&](wb::Window& from) {  // the window the Back came from
+    if (&from == &app.window() && dialogOpen) { closeDialog(); return true; }  // handled: nothing else happens
     return false;                                    // the system action runs
 });
 ```
@@ -229,6 +229,7 @@ A widget that takes text returns true from `Widget::acceptsTextInput()`. When fo
 - The user can close the keyboard while the field keeps focus (on Android, Back with the keyboard up). A tap on the focused field asks for text input again, which brings the keyboard back. A Back that closes the keyboard is normally taken by the keyboard itself. If one does reach the app, it first closes the topmost open dismissible popup (a Dropdown list, for example), if any, before the focused field sees it; otherwise the focused field sees it first.
 - Return false for keys you do not use, so Back still reaches `backRequested`.
 - `wb::TextField` is such a widget. It does not consume Back, so Back still reaches `backRequested` when the keyboard is closed.
+- **Keyboard kind.** The focused widget's `Widget::textInputOptions()` (a `TextInputOptions`: `kind` Text, Number or Password, and `autocorrect`) goes with `PlatformBackend::setTextInput`, and the SDL platform passes it to `SDL_StartTextInputWithProperties`. A password `TextField` asks for a password keyboard (no IME, autocorrect or suggestions); a `NumberField` whose minimum is 0 or more asks for a numeric keypad with a decimal point. When focus moves between fields with other options, or a focused field's options change (`setPassword`, `NumberField::setRange`), the new options are sent at once; the SDL platform then stops and restarts text input, so the on-screen keyboard is shown again in the new kind (Android reads the kind only when it shows the keyboard). A custom text widget overrides `textInputOptions()`, which must not throw (it runs during focus changes), and calls `refreshTextInput()` when its answer changes. There is no multiline hint yet: every field gets SDL's default, so a phone's Return key on a single-line `TextField` does not show "Done", and every `TextEdit`, the code editor included, keeps autocorrect on.
 - **Caret rectangle.** After each layout while text input is active, the Context asks the focused widget (only that one) for `Widget::textInputArea()`: the content box and the caret's x, in layout units. It sends them, scaled to platform logical units, through `PlatformBackend::setTextInputArea`, which the SDL platform passes on as `SDL_SetTextInputArea` in window coordinates. The IME uses it to place its candidate list next to the caret, and the system to know where the text is. It is sent when text input starts and again whenever the rect or the caret moves by more than half a logical unit (typing, caret moves, scrolling, layout changes). A custom text widget returns its own area from `textInputArea()`; with none, nothing is sent.
 - **Composition.** An input method's text in progress (the preedit, for example Japanese kana before conversion) arrives as `TextEditingEvent`s; the committed text still arrives as a `TextInputEvent`. TextField draws the preedit inline, underlined, and never puts it in `text()`. `wb::App` asks SDL for this (`SDL_HINT_IME_IMPLEMENTED_UI=composition`, so the OS draws only the candidate list); an embedded host sets that hint itself before `SDL_Init`, or the OS draws the composition. The App's `SDL_SetHint` replaces a value the host set earlier with `SDL_SetHint`; the `SDL_IME_IMPLEMENTED_UI` environment variable still wins. How much the hint does depends on the platform: Windows honours it fully, on X11 and Wayland it depends on the IME framework, and on Android and iOS the soft keyboard decides whether it reports a composition at all (many keyboards commit word by word instead). While composing, TextField leaves the keys to the input method, and moving focus away or pressing in the field drops the composition.
 - **Keyboard avoidance.** On Android and iOS the native module (section 17) reports the keyboard's rectangle to the window: `Window::keyboardRect()` (platform logical units, empty while it is hidden, never set on the desktop), `keyboardLayoutRect()` (layout units) and the `keyboardChanged` signal. While text input is active and the keyboard covers the focused widget's `textInputArea()` plus `Window::kKeyboardMargin` (8 layout units), the Context first scrolls the nearest `ScrollArea` that can scroll vertically (the focused widget itself, or an ancestor) so the area lands above the keyboard, then lifts the root and the overlay by what is still covered, at most the keyboard's height (`Window::keyboardLift()`, `rootRect()` is `contentRect()` moved up by it). Hit testing, the IME rectangle, popups placed relative to an anchor and overlay children placed in canvas coordinates follow the lift; popups opened with `openAt` or `openNear` do not. It runs again only when the keyboard rectangle, the focused widget, the caret's place in it, the content rect or the layout changed, so a list the user scrolls afterwards stays where they put it. When the keyboard hides, the lift goes to zero and each scrolled `ScrollArea` gets its earlier offset back, unless the user scrolled it since. `Window::setKeyboardAvoidance(false)` turns it off (the rectangle is still reported), for an app that places its own fields. Moves are instant, not animated.

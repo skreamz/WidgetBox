@@ -69,8 +69,8 @@ void Window::setFocus(Widget* w) {
     Widget* old = std::exchange(focused_, w);
     // blurred is only owed to a widget whose focused signal was emitted.
     const bool owed = std::exchange(focusAnnounced_, false);
-    if (old) old->setStateFlag(Focused, false);
-    if (w) w->setStateFlag(Focused, true);
+    if (old) old->setStateFlag(WidgetState::Focused, false);
+    if (w) w->setStateFlag(WidgetState::Focused, true);
     // The internal hooks: no user code, so both run before either signal.
     if (old) old->focusChanged(false);
     if (w) w->focusChanged(true);
@@ -135,23 +135,26 @@ void Window::focusWithinMoved(Widget* old, Widget* now, const Widget* dying) noe
 
 void Window::syncTextInput(bool silent) {
     const bool want = focused_ && focused_->acceptsTextInput();
-    if (want == textInputActive_) return;
+    const TextInputOptions options = want ? focused_->textInputOptions() : TextInputOptions{};
+    if (want == textInputActive_ && (!want || options == textInputOptions_)) return;
+    if (want != textInputActive_) sentArea_.reset();  // a new start sends the area again
     textInputActive_ = want;
-    sentArea_.reset();  // a new start sends the area again
+    textInputOptions_ = options;
     if (!ctx_->platform_) return;
+    const std::optional<TextInputOptions> sent = want ? std::optional(options) : std::nullopt;
     if (!silent) {
-        ctx_->platform_->setTextInput(id_, want);
+        ctx_->platform_->setTextInput(id_, sent);
         return;
     }
     try {
-        ctx_->platform_->setTextInput(id_, want);
+        ctx_->platform_->setTextInput(id_, sent);
     } catch (...) {
         // The destruction path runs no user code and must not throw.
     }
 }
 
 void Window::reassertTextInput() {
-    if (textInputActive_ && ctx_->platform_) ctx_->platform_->setTextInput(id_, true);
+    if (textInputActive_ && ctx_->platform_) ctx_->platform_->setTextInput(id_, textInputOptions_);
 }
 
 void Window::sendTextInputArea() {
@@ -173,7 +176,7 @@ void Window::sendTextInputArea() {
                            std::abs(scaled.cursorX - o.cursorX) > kSlop;
         if (!moved) return;
     }
-    ctx_->platform_->setTextInputArea(id_, scaled.rect, scaled.cursorX);
+    ctx_->platform_->setTextInputArea(id_, scaled);
     sentArea_ = scaled;
 }
 

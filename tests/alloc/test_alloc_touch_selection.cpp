@@ -40,8 +40,8 @@ constexpr std::string_view kWord = "supercalifragilisticexpialidocious";
 // FakePlatform without its call logs (they grow without bound, which is the test double's cost,
 // not the library's). The clipboard stays: reading it is what the edit bar does at each show.
 struct QuietPlatform final : wb::test::FakePlatform {
-    void setTextInput(wb::WindowId, bool) override {}
-    void setTextInputArea(wb::WindowId, wb::Rect, float) override {}
+    void setTextInput(wb::WindowId, const std::optional<wb::TextInputOptions>&) override {}
+    void setTextInputArea(wb::WindowId, const wb::TextInputArea&) override {}
     void clearComposition(wb::WindowId) override {}
     bool setPointerCapture(wb::WindowId, bool) override { return false; }
 };

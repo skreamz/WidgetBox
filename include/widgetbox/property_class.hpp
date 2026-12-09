@@ -42,7 +42,7 @@ namespace wb {
 /// @addtogroup editor
 /// @{
 
-namespace property_class_detail {
+namespace detail::property_class {
 
 template <class M>
 inline constexpr bool unmapped = false;
@@ -154,7 +154,7 @@ inline void checkIndex(std::size_t index, std::size_t limit) {
     if (index >= limit) throw std::out_of_range("PropertyClass: element index out of range");
 }
 
-}  // namespace property_class_detail
+}  // namespace detail::property_class
 
 /// Describes the properties of a class T, member by member, and binds objects of it as a
 /// PropertySet (see the file overview).
@@ -177,7 +177,7 @@ public:
     template <class M, class B>
         requires std::is_convertible_v<T*, B*>
     PropertyClass& field(std::string id, M B::*member, PropertyMeta meta = {}, std::string label = {}) {
-        using namespace property_class_detail;
+        using namespace detail::property_class;
         static_assert(!std::is_const_v<M>,
                       "PropertyClass::field: a const member cannot be written; declare it with "
                       "PropertyClass::property() and no setter (read-only)");
@@ -237,7 +237,7 @@ public:
     template <class E, class B>
         requires std::is_convertible_v<T*, B*>
     PropertyClass& array(std::string id, std::vector<E> B::*member, PropertyMeta meta = {}, std::string label = {}) {
-        using namespace property_class_detail;
+        using namespace detail::property_class;
         static_assert(std::is_copy_constructible_v<E>,
                       "PropertyClass::array: the element type must be copyable (save and restore copy "
                       "the vector); declare the array with PropertyClass::property() instead");
@@ -363,7 +363,7 @@ private:
     /// size, insert, remove, move, save and restore over the vector `member` of each object.
     template <class E, class B>
     static std::shared_ptr<PropertyArray> arrayOps(const Access& at, std::vector<E> B::*member) {
-        using property_class_detail::checkIndex;
+        using detail::property_class::checkIndex;
         auto a = std::make_shared<PropertyArray>();
         a->size = [at, member](std::size_t o) { return (at(o).*member).size(); };
         a->insert = [at, member](std::size_t o, std::size_t i) {

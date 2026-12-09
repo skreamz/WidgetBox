@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <vector>
@@ -413,22 +414,24 @@ private:
     float scale_ = 1, velocity_ = 0;
 };
 
-/// Two fingers turning. radians is the turn of the vector from the first finger to the second
-/// since the second finger landed (atan2, unwrapped across +-pi; while the fingers are less than
-/// a layout unit apart the turn holds), clockwise positive on screen
-/// (y down). Began when |radians| passes kSlopRadians; Changed per Move; Ended when either finger
+/// Two fingers turning. degrees is the turn of the vector from the first finger to the second
+/// since the second finger landed (unwrapped across a half turn, so it can pass 180; while the
+/// fingers are less than a layout unit apart the turn holds), clockwise positive on screen
+/// (y down), in degrees like every other angle in the API (RenderTransform::rotate takes it as
+/// it is). Began when |degrees| passes kSlopDegrees; Changed per Move; Ended when either finger
 /// lifts; Cancelled on a Cancel. focus is the fingers' centroid. Two pointers exactly, as the
 /// pinch. A PanRecognizer on the same widget is linked with it (rule 6).
 struct RotateGesture {
     GestureState state;
     Vec2 focus;      ///< the centroid now, widget frame
-    float radians;   ///< clockwise positive
-    float velocity;  ///< radians per second
+    float degrees;   ///< clockwise positive
+    float velocity;  ///< degrees per second
 };
 /// Recognises a RotateGesture and emits `rotated` at each state.
 class RotateRecognizer final : public GestureRecognizer {
 public:
-    static constexpr float kSlopRadians = 0.1f;
+    /// The turn, in degrees, a rotate must pass before it begins (0.1 radians).
+    static constexpr float kSlopDegrees = 0.1f * 180 / std::numbers::pi_v<float>;
     RotateRecognizer();
     ~RotateRecognizer() override;
     Signal<const RotateGesture&> rotated;
@@ -449,7 +452,7 @@ private:
     bool measuring_ = false;  ///< the angle is known (two fingers a layout unit apart)
     float last_ = 0;          ///< the raw atan2 at the last sample
     Vec2 focus_{};
-    float radians_ = 0, velocity_ = 0;
+    float degrees_ = 0, velocity_ = 0;
 };
 
 /// @}

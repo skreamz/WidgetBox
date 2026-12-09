@@ -21,7 +21,7 @@ tap.tapped.connect([](const wb::TapGesture& g) { /* g.pos */ });
 | `PanRecognizer` | `panned(PanGesture{state, pos, translation, velocity, pointers})` | the centroid moves past `touchSlop` along an allowed axis. `setDirections(h, v)`, `setPointers(min, max)` |
 | `SwipeRecognizer` | `swiped(SwipeGesture{direction, pos, velocity})` | a fast flick: at least `kMinSpeed` (500 units/s) and `kMinDistance` (30) along its dominant axis |
 | `PinchRecognizer` | `pinched(PinchGesture{state, focus, scale, velocity})` | two fingers whose span changes past `touchSlop` |
-| `RotateRecognizer` | `rotated(RotateGesture{state, focus, radians, velocity})` | two fingers turning past `kSlopRadians` (0.1) |
+| `RotateRecognizer` | `rotated(RotateGesture{state, focus, degrees, velocity})` | two fingers turning past `kSlopDegrees` (0.1 radians, about 5.73 degrees) |
 
 A discrete recogniser (tap, double tap, swipe) goes Possible to Ended or Failed. A continuous one (long press, pan, pinch, rotate) goes Possible, Began, Changed (many times), then Ended or Cancelled. Failing, and losing to another recogniser, is silent. A recogniser goes back to Possible when its last pointer ends.
 
@@ -42,7 +42,7 @@ A discrete recogniser (tap, double tap, swipe) goes Possible to Ended or Failed.
       *last = g.scale;
   });
   ```
-- `RotateGesture::radians` is clockwise-positive on screen (y down).
+- `RotateGesture::degrees` is clockwise-positive on screen (y down), and `velocity` is in degrees per second. Degrees match `RenderTransform::rotate`, so `setRenderTransform({.rotate = start + g.degrees})` turns a widget with the fingers.
 - Up to `kMaxGesturePointers` (5) pointers are tracked per recogniser.
 
 ## 2. Who wins: the arbitration rules

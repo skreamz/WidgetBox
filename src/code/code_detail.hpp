@@ -361,7 +361,7 @@ struct CodeEditor::Impl {
     // those spanning lines (the mapping's few to visit for a change below their start).
     std::vector<DiagRecord> diags;
     std::vector<std::size_t> multi;
-    DecorationLayerId diagLayer = 0;
+    DecorationLayerId diagLayer = DecorationLayerId::Invalid;
     bool registered = false;  // this editor holds its TextEdit's entry in the one-editor registry
     bool installed = false;  // setUp got past the gutter column (the point a second editor fails)
     bool gutterAdded = false;
@@ -399,7 +399,7 @@ struct CodeEditor::Impl {
     // reopenOwed: a reset or a replacement seen inside the document's signals owes finishReopen
     // (run by the posted job or the next sync).
     bool flushPosted = false, diagOwed = false, reopenOwed = false;
-    DecorationLayerId snippetLayer = 0;
+    DecorationLayerId snippetLayer = DecorationLayerId::Invalid;
     ScopedConnection adjustingConn, changedConn, resetConn, visibleConn, viewConn, editedConn, goneConn, blurConn,
         restedConn, hoverEndedConn, pointerConn, menuConn, scrollConn;
 

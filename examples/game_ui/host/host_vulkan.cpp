@@ -251,7 +251,7 @@ public:
             if (!dev_.waitIdle()) throw std::runtime_error("vkDeviceWaitIdle failed");
             for (Slot& s : slots_) s.submitted = false;
             renderer.forgetImageView(terminal_.view);
-            renderer.setExternal(terminalId_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            renderer.setExternalTexture(terminalId_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             destroyVkImage(vk_, d_, terminal_);
         }
         // A new view may reuse the old handle: the scene's sets must not take it for the old one.
@@ -264,7 +264,7 @@ public:
                                                     static_cast<int>(size.width), static_cast<int>(size.height));
             if (terminalId_ == wb::TextureId::Invalid) throw std::runtime_error("registerExternal failed");
         } else {
-            renderer.setExternal(terminalId_, terminal_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            renderer.setExternalTexture(terminalId_, terminal_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
         return true;
     }
@@ -786,7 +786,7 @@ int run(const Options& o) {
 
     // 5. The Context, its platform and the game. Destroyed first (reverse order).
     wb::sdl3::Platform platform;
-    platform.manageLifecycle = false;  // the host applies the lifecycle itself (below)
+    platform.setManageLifecycle(false);  // the host applies the lifecycle itself (below)
     wb::Context ctx;
     wb::Window& main = ctx.createWindow({.title = "WidgetBox game UI", .size{kWindowW, kWindowH}});
     platform.attachWindow(main, sdl.window);
@@ -814,7 +814,7 @@ int run(const Options& o) {
     });
 
     bool running = true;
-    platform.onCloseRequested = [&running](wb::WindowId) { running = false; };
+    platform.setCloseRequestHandler([&running](wb::WindowId) { running = false; });
 
     // The GPU counters of the last frame, for the tour's lines and the pause check.
     wb::vulkan::Renderer::Stats statsBefore = renderer->stats(), lastFrame{};
@@ -1033,7 +1033,7 @@ int run(const Options& o) {
             return 1;
         }
     }
-    platform.onCloseRequested = nullptr;
+    platform.setCloseRequestHandler(nullptr);
     return ui.exitCode();
 }
 

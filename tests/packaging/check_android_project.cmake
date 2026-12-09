@@ -105,7 +105,8 @@ expect_contains("${_one}/local.properties" "sdk.dir=/nonexistent sdk\n" "cmake.d
 
 set(_g1 "${_one}/app/build.gradle")
 set(_g2 "${_two}/app/build.gradle")
-# The default-id rule (consumer_one -> consumerone), the build number and the full version.
+# consumer_one's explicit BUNDLE_ID and consumer_two's default (consumer_two -> consumertwo), the
+# build number and the full version.
 expect_matches("${_g1}" "applicationId =? *'org\\.widgetbox\\.consumerone'")
 expect_matches("${_g1}" "versionCode =? *42\n")
 expect_matches("${_g1}" "versionName =? *'2\\.3\\.4'")
@@ -150,6 +151,34 @@ endif()
 if(EXISTS "${_bin}/wb-android/consumer_desk")
   fail("${_bin}/wb-android/consumer_desk exists: a DESKTOP_ONLY app got an Android project")
 endif()
+
+# consumer_two has no BUNDLE_ID: the configure warns about it (and not about consumer_one), and its
+# store targets fail when built, naming the missing keyword.
+string(REGEX REPLACE "[ \t\r\n]+" " " _log1_flat "${_log1}")
+if(NOT _log1_flat MATCHES "wb_add_app\\(consumer_two\\): no BUNDLE_ID, so the app's Android package and iOS bundle id are org\\.widgetbox\\.consumertwo")
+  fail("the configure did not warn that consumer_two has no BUNDLE_ID:\n${_log1}")
+endif()
+if(_log1_flat MATCHES "wb_add_app\\(consumer_one\\): no BUNDLE_ID")
+  fail("the configure warned about consumer_one, which has a BUNDLE_ID:\n${_log1}")
+endif()
+foreach(_target IN ITEMS consumer_two_aab consumer_two_apk)
+  execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_bin}" --target ${_target}
+    RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+  string(REGEX REPLACE "[ \t\r\n]+" " " _flat "${_out}${_err}")
+  if(_rc EQUAL 0)
+    fail("${_target} built although consumer_two has no BUNDLE_ID:\n${_out}${_err}")
+  elseif(NOT _flat MATCHES "wb_add_app\\(consumer_two\\): ${_target} packages the app for a store, which needs an explicit BUNDLE_ID")
+    fail("${_target} failed without naming the missing BUNDLE_ID:\n${_out}${_err}")
+  endif()
+endforeach()
+
+# Windows: wb_add_app makes GUI-subsystem executables, CONSOLE (consumer_desk) a console one.
+# Elsewhere neither sets WIN32_EXECUTABLE.
+set(_want_gui "")
+if(CMAKE_HOST_WIN32)
+  set(_want_gui ON)
+endif()
+expect_contains("${_bin}/win32_executable.txt" "consumer_one=${_want_gui}\n" "consumer_desk=\n")
 
 # The secret lands nowhere: not in the configure output, not in any file of the tree (the cache
 # included). Files over 1 MB are binaries the configure did not write.

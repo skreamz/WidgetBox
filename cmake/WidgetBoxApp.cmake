@@ -1,9 +1,16 @@
 # wb_add_app: one call that builds a WidgetBox app for the desktop, Android or iOS.
 #
-#   wb_add_app(<target> SOURCES <src>... [BUNDLE_ID <id>] [DISPLAY_NAME <name>] [VERSION <x.y.z>])
+#   wb_add_app(<target> SOURCES <src>... [BUNDLE_ID <id>] [DISPLAY_NAME <name>] [VERSION <x.y.z>]
+#              [ASSETS <dir>] [CONSOLE] [packaging keywords, below])
 #
 # The source that defines `int main(int argc, char* argv[])` includes <widgetbox/main.hpp>.
-#   - Desktop: an executable.
+#   - Desktop: an executable. On Windows it is a GUI-subsystem executable (WIN32_EXECUTABLE: no
+#     console window opens beside it; <widgetbox/main.hpp> supplies SDL's WinMain, which calls
+#     main). Its stdout and stderr still reach a pipe or file it is started with, and SDL_Log
+#     writes to stderr when the process that started it has a console (a terminal, ctest); from
+#     Explorer the log goes to the debugger only. CONSOLE makes a console-subsystem executable
+#     instead (a command-line tool, or an app that logs to the console it opens). CONSOLE has no
+#     effect elsewhere.
 #   - Android: a SHARED library lib<target>.so, linked with -Wl,--no-undefined, for an
 #     SDLActivity whose getLibraries() returns {"<target>"}. SDL3 is linked statically into it.
 #   - iOS: a MACOSX_BUNDLE app with the Info.plist from Info.plist.in, for iPhone and iPad
@@ -35,13 +42,22 @@
 # Details, signing, the store targets and the known limits: docs/guides/packaging.md.
 # It links widgetbox::sdl3 and adds no compile flags of its own.
 #
+# ASSETS <dir>: the files under <dir> are reachable by relative path through wb::sdl3::readFile
+# on every platform (next to the executable, bundle resources, APK assets); see
+# docs/guides/mobile.md, section 2.
+#
 # BUNDLE_ID must be valid both as an iOS bundle id and as an Android package: two or more
 # dot-separated parts, each a letter followed by letters and digits (no '-', no '_'), and no part
-# a Java keyword (new, class, int, ...). Anything else is a FATAL_ERROR. The default is
-# org.widgetbox.<name>, where <name> is the target without a leading "widgetbox_", lowercased,
-# with every character other than a-z and 0-9 removed, prefixed with "app" when it then starts
-# with a digit, is empty or is a Java keyword (my-app -> myapp, 2048game -> app2048game,
-# new -> appnew).
+# a Java keyword (new, class, int, ...). Anything else is a FATAL_ERROR. It is the app's store
+# identity, so a store build needs your own: with ANDROID_KEYSTORE, IOS_TEAM, or (in an iOS build)
+# WIDGETBOX_IOS_TEAM but no BUNDLE_ID, configuring is a FATAL_ERROR, and the store targets
+# (<target>_apk, <target>_aab, <target>_xcarchive, <target>_ipa) of an app without one fail when
+# built, naming the missing BUNDLE_ID. Without BUNDLE_ID the desktop and debug phone builds use
+# org.widgetbox.<name>, with a WARNING in Android and iOS builds and in a host build that
+# generates the app's Android project. <name> is the target without a leading "widgetbox_",
+# lowercased, with every character other than a-z and 0-9 removed, prefixed with "app" when it
+# then starts with a digit, is empty or is a Java keyword (my-app -> myapp,
+# 2048game -> app2048game, new -> appnew).
 # DISPLAY_NAME defaults to <target>. VERSION defaults to ${PROJECT_VERSION}, or 1.0 when that is
 # empty. Its first three numeric parts are both CFBundleVersion and CFBundleShortVersionString,
 # which allow at most three (a longer version is truncated, with a warning).
@@ -198,6 +214,42 @@ function(_wb_app_check_bundle_id target id)
   endif()
 endfunction()
 
+# An app without BUNDLE_ID (<id> is the default): signing it for a store (ANDROID_KEYSTORE,
+# IOS_TEAM, or WIDGETBOX_IOS_TEAM in an iOS build) is a FATAL_ERROR; otherwise a WARNING where
+# the default becomes the app's identity: an Android or iOS build, or a host build that generates
+# the app's Android project (<android_project> TRUE). Reads _wb_ANDROID_KEYSTORE and _wb_IOS_TEAM
+# from the caller (wb_add_app's parsed arguments).
+function(_wb_app_check_default_bundle_id target id android_project)
+  set(_wb_signing "")
+  if(DEFINED _wb_ANDROID_KEYSTORE AND NOT _wb_ANDROID_KEYSTORE STREQUAL "")
+    set(_wb_signing ANDROID_KEYSTORE)
+  elseif(DEFINED _wb_IOS_TEAM AND NOT _wb_IOS_TEAM STREQUAL "")
+    set(_wb_signing IOS_TEAM)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND DEFINED WIDGETBOX_IOS_TEAM
+      AND NOT WIDGETBOX_IOS_TEAM STREQUAL "")
+    set(_wb_signing WIDGETBOX_IOS_TEAM)
+  endif()
+  if(NOT _wb_signing STREQUAL "")
+    message(FATAL_ERROR "wb_add_app(${target}): ${_wb_signing} signs the app for a store, which "
+                        "needs an explicit BUNDLE_ID (your own reverse domain, such as "
+                        "com.example.app); the default ${id} is WidgetBox's namespace")
+  endif()
+  if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR android_project)
+    message(WARNING "wb_add_app(${target}): no BUNDLE_ID, so the app's Android package and iOS "
+                    "bundle id are ${id}; give BUNDLE_ID <your reverse domain>.<app> before it is "
+                    "published (the store targets need one)")
+  endif()
+endfunction()
+
+# The store target <name> of an app without BUNDLE_ID: building it fails, naming what is missing.
+function(_wb_app_store_target_needs_bundle_id name target)
+  add_custom_target(${name}
+    COMMAND "${CMAKE_COMMAND}" -E echo
+      "wb_add_app(${target}): ${name} packages the app for a store, which needs an explicit BUNDLE_ID (your own reverse domain, such as com.example.app)"
+    COMMAND "${CMAKE_COMMAND}" -E false
+    VERBATIM)
+endfunction()
+
 # CFBundleVersion and CFBundleShortVersionString: the first three numeric parts of <version>,
 # with a warning when more are dropped.
 function(_wb_app_short_version out target version)
@@ -231,7 +283,7 @@ endfunction()
 
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
-  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS;DESKTOP_ONLY" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
+  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS;DESKTOP_ONLY;CONSOLE" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
     "SOURCES;ORIENTATIONS;PERMISSIONS")
   if(_wb_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "wb_add_app(${target}): unexpected arguments: ${_wb_UNPARSED_ARGUMENTS}")
@@ -239,8 +291,11 @@ function(wb_add_app target)
   if(NOT _wb_SOURCES)
     message(FATAL_ERROR "wb_add_app(${target}): SOURCES is required")
   endif()
+  # Read by the store targets (here and in _wb_app_android_project).
+  set(_wb_default_bundle_id FALSE)
   if(NOT DEFINED _wb_BUNDLE_ID OR _wb_BUNDLE_ID STREQUAL "")
     _wb_app_default_bundle_id(_wb_BUNDLE_ID "${target}")
+    set(_wb_default_bundle_id TRUE)
   endif()
   _wb_app_check_bundle_id("${target}" "${_wb_BUNDLE_ID}")
   if(NOT DEFINED _wb_DISPLAY_NAME OR _wb_DISPLAY_NAME STREQUAL "")
@@ -269,6 +324,14 @@ function(wb_add_app target)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
       message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an iOS build; guard the call with if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL \"iOS\")")
     endif()
+  endif()
+  if(_wb_default_bundle_id)
+    set(_wb_android_project FALSE)
+    if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND WIDGETBOX_ANDROID_PACKAGING
+        AND NOT _wb_DESKTOP_ONLY AND COMMAND _wb_app_android_project)
+      set(_wb_android_project TRUE)
+    endif()
+    _wb_app_check_default_bundle_id("${target}" "${_wb_BUNDLE_ID}" ${_wb_android_project})
   endif()
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
   _wb_app_plist_template(_wb_plist)
@@ -386,12 +449,23 @@ function(wb_add_app target)
         XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-"
         XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED NO)
     endif()
-    # The store targets need the Xcode project (the iOS builds this repository supports).
+    # The store targets need the Xcode project (the iOS builds this repository supports), and an
+    # explicit BUNDLE_ID: without one they only fail, saying so.
     if(CMAKE_GENERATOR STREQUAL "Xcode")
-      _wb_app_ios_archive_targets(${target} "${_wb_team}" "${_wb_profile}" "${_wb_BUNDLE_ID}")
+      if(_wb_default_bundle_id)
+        _wb_app_store_target_needs_bundle_id(${target}_xcarchive ${target})
+        _wb_app_store_target_needs_bundle_id(${target}_ipa ${target})
+      else()
+        _wb_app_ios_archive_targets(${target} "${_wb_team}" "${_wb_profile}" "${_wb_BUNDLE_ID}")
+      endif()
     endif()
   else()
     add_executable(${target} ${_wb_SOURCES})
+    # Windows: a GUI-subsystem executable (no console window) unless CONSOLE; <widgetbox/main.hpp>
+    # supplies SDL's WinMain, which calls main.
+    if(WIN32 AND NOT _wb_CONSOLE)
+      set_target_properties(${target} PROPERTIES WIN32_EXECUTABLE ON)
+    endif()
     # Next to the executable, where sdl3::readFile's base-path fallback looks. <target>_assets
     # copies the directory whenever an asset changes (the stamp depends on every file, and the
     # glob re-runs when files are added or removed); the POST_BUILD copy also refreshes it on each

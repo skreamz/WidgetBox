@@ -487,19 +487,19 @@ void RotateRecognizer::sample() {
             constexpr float pi = std::numbers::pi_v<float>;
             if (step > pi) step -= 2 * pi;
             else if (step < -pi) step += 2 * pi;
-            radians_ += step;
+            degrees_ += step * (180.f / pi);
         }
         measuring_ = true;
         last_ = raw;
     }
-    tracker_->set(now(), Vec2{radians_, 0});
+    tracker_->set(now(), Vec2{degrees_, 0});
     velocity_ = tracker_->velocity(now()).x;
 }
 
 void RotateRecognizer::pointerDown(const Pointer&) {
     if (pointerCount() != 2) return;
     measuring_ = false;
-    radians_ = 0;
+    degrees_ = 0;
     tracker_->reset();
     sample();
 }
@@ -511,7 +511,7 @@ void RotateRecognizer::pointerMoved(const Pointer&) {
         change();
         return;
     }
-    if (std::abs(radians_) > kSlopRadians) begin();
+    if (std::abs(degrees_) > kSlopDegrees) begin();
 }
 
 void RotateRecognizer::pointerUp(const Pointer&) {
@@ -526,11 +526,11 @@ void RotateRecognizer::pointerUp(const Pointer&) {
 void RotateRecognizer::sequenceReset() {
     tracker_->reset();
     measuring_ = false;
-    last_ = radians_ = velocity_ = 0;
+    last_ = degrees_ = velocity_ = 0;
     focus_ = Vec2{};
 }
 
-void RotateRecognizer::notify(GestureState s) { rotated.emit(RotateGesture{s, focus_, radians_, velocity_}); }
+void RotateRecognizer::notify(GestureState s) { rotated.emit(RotateGesture{s, focus_, degrees_, velocity_}); }
 
 // ---- Widget's recognisers ----
 

@@ -116,7 +116,7 @@ A `ComboBox` is a `TextField` with a drop-down list of items:
 auto& layer = form.add<wb::ComboBox>(
     std::vector<std::string>{"Default", "Enemy", "Player", "UI", "Water"}, "Default");
 layer.setCustomTextAllowed(false);
-layer.onItemChosen([](int i) { /* a row was chosen */ })
+layer.onItemChosen([](std::size_t i) { /* a row was chosen */ })
      .onCommit([](const std::string& text) { /* the text was committed */ });
 ```
 
@@ -192,7 +192,7 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 
 ## 5. Form additions
 
-- **Password fields.** `TextField::setPassword(true)` shows one bullet per character and makes Copy and Cut copy nothing. A double click selects all. `text()` still returns the real text. A platform "secure input" hint, such as a password keyboard or no IME, is not sent.
+- **Password fields.** `TextField::setPassword(true)` shows one bullet per character and makes Copy and Cut copy nothing. A double click selects all. `text()` still returns the real text. The field asks the platform for a password keyboard (`TextInputKind::Password` in `textInputOptions()`), which on phones turns off the IME, autocorrect and suggestions.
 - **Indeterminate Checkbox.** `Checkbox::setIndeterminate(true)` draws the part `mixed`, a dash, for a boolean shared by objects that differ. Activating the box checks it.
 - **Indeterminate ProgressBar.** `ProgressBar::setIndeterminate(true)` sweeps a segment across the track. It repaints from a timer that runs only while the bar is shown.
 - **Vertical Slider.** `Slider::setOrientation(wb::Orientation::Vertical)` puts the minimum at the bottom. Up and Down step the value.

@@ -525,9 +525,14 @@ bool Device::recreateDevice(std::string* error) {
 
 bool Device::lost() const { return impl_->lost.load(std::memory_order_relaxed); }
 
-void Device::injectDeviceLost() {
-  if (impl_->device) impl_->dfn.vkDeviceWaitIdle(impl_->device);
-  impl_->lost.store(true, std::memory_order_relaxed);
+}  // namespace wb::vulkan
+
+namespace wb::vulkan::detail {
+
+void DeviceAccess::injectDeviceLost(Device& device) {
+  Device::Impl& d = *device.impl_;
+  if (d.device) d.dfn.vkDeviceWaitIdle(d.device);
+  d.lost.store(true, std::memory_order_relaxed);
 }
 
-}  // namespace wb::vulkan
+}  // namespace wb::vulkan::detail

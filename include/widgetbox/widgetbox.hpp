@@ -67,5 +67,6 @@
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/undo.hpp"
 #include "widgetbox/widget.hpp"
+#include "widgetbox/widget_state.hpp"
 #include "widgetbox/widgets.hpp"
 #include "widgetbox/world_screen.hpp"

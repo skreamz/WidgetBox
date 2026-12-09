@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <expected>
 #include <fstream>
 #include <ios>
 #include <optional>
@@ -59,14 +60,6 @@ std::optional<std::string> readCaught(const FileReader& read, const std::string&
         problem = describe(std::current_exception());
         return std::nullopt;
     }
-}
-
-// Whether decodeImage reads these bytes as SVG: the first byte after an optional UTF-8 byte order
-// mark and white space is '<' (image.hpp).
-bool looksLikeSvg(std::string_view bytes) {
-    std::size_t i = bytes.starts_with("\xEF\xBB\xBF") ? 3 : 0;
-    while (i < bytes.size() && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) ++i;
-    return i < bytes.size() && bytes[i] == '<';
 }
 
 // A problem with a whole file: no line or column.
@@ -249,7 +242,7 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
     std::vector<ImageAsset> created;
     ThemeParseResult result;
     const float scale = ctx_.largestWindowScale();
-    bool usedSvg = false;
+    bool usedScale = false;
     if (const std::optional<std::string>& root = read(path_)) {
         ThemeParseOptions po;
         po.path = path_;
@@ -265,23 +258,39 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
             const std::optional<std::string>& bytes = read(p);
             try {
                 std::optional<DecodedImage> img;
-                // An SVG is rasterised at the parse's scale, so it draws at its own density.
-                const bool isSvg = !options_.imageLoader && bytes && looksLikeSvg(*bytes);
-                const float density = isSvg ? scale : 1.f;
-                if (options_.imageLoader) img = options_.imageLoader(p);
-                else if (bytes) img = decodeImage(asBytes(*bytes), density);
+                float density = 1.f;
+                if (options_.imageLoader) {
+                    // The host loader is asked at the parse's scale, so its images (an SVG it
+                    // rasterises) may depend on it: a scale change parses again.
+                    usedScale = true;
+                    std::expected<LoadedImage, std::string> loaded = options_.imageLoader(ImageRequest{p, scale});
+                    if (!loaded) {
+                        thrown.push_back(fileDiagnostic(Error, p, "loading image '" + p + "': " + loaded.error()));
+                        return std::nullopt;
+                    }
+                    img = std::move(loaded->image);
+                    density = loaded->density;
+                } else if (bytes) {
+                    // An SVG is rasterised at the parse's scale, so it draws at its own density.
+                    const bool isSvg = isSvgImage(asBytes(*bytes));
+                    density = isSvg ? scale : 1.f;
+                    img = decodeImage(asBytes(*bytes), density);
+                    usedScale = usedScale || (img && isSvg);
+                }
                 if (!img) return std::nullopt;
-                usedSvg = usedSvg || isSvg;
+                if (!(std::isfinite(density) && density > 0)) density = 1.f;
                 ImageAsset asset(ctx_, *img, density);
                 if (!asset) return std::nullopt;
                 // Context::trimMemory may drop the CPU copy: the same path, read and decoded the
                 // same way, gives it back (a host loader's image through the loader).
                 ctx_.setTextureReloader(
                     asset.texture(), [reader = options_.read, loader = options_.imageLoader, imagePath = p,
-                                      svgScale = density]() -> std::optional<std::vector<std::byte>> {
+                                      svgScale = density, requestScale = scale]() -> std::optional<std::vector<std::byte>> {
                         std::optional<DecodedImage> again;
-                        if (loader) again = loader(imagePath);
-                        else if (const std::optional<std::string> fresh = reader(imagePath))
+                        if (loader) {
+                            if (std::expected<LoadedImage, std::string> loaded = loader(ImageRequest{imagePath, requestScale}))
+                                again = std::move(loaded->image);
+                        } else if (const std::optional<std::string> fresh = reader(imagePath))
                             again = decodeImage(asBytes(*fresh), svgScale);
                         if (!again) return std::nullopt;
                         return std::move(again->rgba);
@@ -369,7 +378,7 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
     // Every member is updated before any user callback runs.
     if (applied) {
         theme_->assign(*result.theme);
-        scaleDependent_ = usedSvg || result.scaleDependent;
+        scaleDependent_ = usedScale || result.scaleDependent;
         parsedScale_ = scale;
         retire(std::exchange(textures_, std::move(created)));
         lastGood_.clear();

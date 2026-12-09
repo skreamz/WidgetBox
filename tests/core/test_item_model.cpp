@@ -122,8 +122,8 @@ TEST_CASE("TreeStore add inserts at an index and emits childrenInserted") {
     CHECK(t.child(kRootItem, 0) == a);
     CHECK(t.child(kRootItem, 1) == c);
     CHECK(t.child(kRootItem, 2) == b);
-    CHECK(t.indexOf(b) == 2);
-    CHECK(t.indexOf(c) == 1);
+    CHECK(t.indexOf(b) == 2u);
+    CHECK(t.indexOf(c) == 1u);
     CHECK(t.parentOf(c) == kRootItem);
     CHECK(t.text(c, 0) == "c");
     CHECK(t.text(c, 1).empty());
@@ -143,7 +143,7 @@ TEST_CASE("removing a TreeStore item removes its subtree and emits childrenRemov
     CHECK_FALSE(t.contains(b));
     CHECK_FALSE(t.contains(c));
     CHECK(t.size() == 1);
-    CHECK(t.indexOf(d) == 0);
+    CHECK(t.indexOf(d) == 0u);
 }
 
 TEST_CASE("TreeStore ignores unknown keys in remove setText and setIcon") {
@@ -156,8 +156,10 @@ TEST_CASE("TreeStore ignores unknown keys in remove setText and setIcon") {
     t.setIcon(kRootItem, wb::Icon{});
     CHECK(l.log.empty());
     CHECK(t.size() == 1);
-    CHECK(t.parentOf(99) == kRootItem);
-    CHECK(t.indexOf(99) == 0);
+    CHECK_FALSE(t.parentOf(99));
+    CHECK_FALSE(t.indexOf(99));
+    CHECK_FALSE(t.parentOf(kRootItem));
+    CHECK_FALSE(t.indexOf(kRootItem));
     CHECK_FALSE(t.move(99, kRootItem, 0));
     CHECK(t.child(kRootItem, 5) == kRootItem);
     CHECK(t.childCount(99) == 0);
@@ -208,7 +210,7 @@ TEST_CASE("move emits childMoved once with the old and new places") {
     CHECK(moves == decltype(moves){{a, 0, b, 0}});
     CHECK(l.log.empty());  // no removed or inserted
     CHECK(t.parentOf(c) == b);
-    CHECK(t.indexOf(d) == 0);
+    CHECK(t.indexOf(d) == 0u);
     CHECK(t.childCount(a) == 1);
     // Within one parent the index counts after the item left.
     const ItemKey e = t.add(a, "e");
@@ -289,7 +291,7 @@ TEST_CASE("a childMoved handler that removes the moved item leaves a consistent 
     CHECK_FALSE(t.contains(x));
     CHECK_FALSE(t.contains(sub));
     CHECK(t.childCount(a) == 1);
-    CHECK(t.indexOf(y) == 0);
+    CHECK(t.indexOf(y) == 0u);
     CHECK(t.childCount(b) == 0);
     CHECK(t.size() == 3);
     // The handler's removal is signalled from the new place.
@@ -311,11 +313,11 @@ TEST_CASE("a handler that adds a sibling under the old parent keeps indices corr
     CHECK(t.move(x, b, 0));
     CHECK(t.childCount(a) == 3);
     CHECK(t.child(a, 0) == added);
-    CHECK(t.indexOf(added) == 0);
-    CHECK(t.indexOf(c0) == 1);
-    CHECK(t.indexOf(c2) == 2);
+    CHECK(t.indexOf(added) == 0u);
+    CHECK(t.indexOf(c0) == 1u);
+    CHECK(t.indexOf(c2) == 2u);
     CHECK(t.parentOf(x) == b);
-    CHECK(t.indexOf(x) == 0);
+    CHECK(t.indexOf(x) == 0u);
 }
 
 TEST_CASE("a throwing childMoved handler leaves the item moved") {
@@ -329,7 +331,7 @@ TEST_CASE("a throwing childMoved handler leaves the item moved") {
     TreeLog l(t);
     CHECK_THROWS_AS(t.move(x, b, 0), std::runtime_error);
     CHECK(t.parentOf(x) == b);
-    CHECK(t.indexOf(x) == 0);
+    CHECK(t.indexOf(x) == 0u);
     CHECK(t.childCount(a) == 0);
     CHECK(l.log.empty());
     CHECK(t.size() == 3);

@@ -870,7 +870,7 @@ int SmokeApp::run() {
     if (!renderer_) throw std::runtime_error("Renderer::create: " + error);
     probeTarget_ = TargetId{0};
 
-    platform_.manageLifecycle = false;  // the watch below applies the lifecycle itself
+    platform_.setManageLifecycle(false);  // the watch below applies the lifecycle itself
     wb::Window& w = ctx_.createWindow({.title = "WidgetBox Vulkan smoke", .size = {480, 800},
                                        .clearBackground = true});
     window_ = &w;

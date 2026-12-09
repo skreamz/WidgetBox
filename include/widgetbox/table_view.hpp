@@ -143,7 +143,7 @@ private:
     void dropTouchDrag(PointerType type, std::uint64_t id);
     /// A section's style for a state, the code skins included (cached per theme, generation and
     /// codeSkinVersion).
-    const Style& sectionStyle(std::uint8_t state) const;
+    const Style& sectionStyle(WidgetStates state) const;
     /// The column whose resize edge holds p for that pointer type, or npos.
     std::size_t edgeAt(Vec2 p, PointerType type) const;
     /// The column whose section holds p, or npos.

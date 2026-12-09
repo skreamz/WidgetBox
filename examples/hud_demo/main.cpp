@@ -17,8 +17,8 @@
 // grid of the screen's two buttons) and not the screen's own window: a borrowing SDL3 renderer
 // or the Vulkan renderer can render a window into a texture (examples/embedded,
 // examples/vulkan_embedded). The plate
-// forwards clicks as uv to the screen (WorldScreen::pointerMove and pointerButton), which is the
-// host's own hit test for ray input.
+// forwards clicks as uv to the screen (WorldScreen::pointerMove, pointerDown and pointerUp),
+// which is the host's own hit test for ray input.
 //
 // The smoke test (WIDGETBOX_APP_HEADLESS) presses Damage once and, after its frames, checks that
 // the HUD animated: it returns 1 (hud-check-failed) unless the value is 83, the fill has moved
@@ -160,10 +160,10 @@ public:
             case wb::PointerAction::Move: screen_.pointerMove(uv, pe->pointerId, pe->type); return true;
             case wb::PointerAction::Down:
                 screen_.pointerMove(uv, pe->pointerId, pe->type);
-                screen_.pointerButton(true, pe->button, pe->pointerId, pe->type);
+                screen_.pointerDown(pe->button, pe->pointerId);
                 return true;
             case wb::PointerAction::Up:
-                screen_.pointerButton(false, pe->button, pe->pointerId, pe->type);
+                screen_.pointerUp(pe->button, pe->pointerId);
                 return true;
             case wb::PointerAction::Cancel:
             case wb::PointerAction::Leave: screen_.pointerMove(std::nullopt, pe->pointerId, pe->type); return true;

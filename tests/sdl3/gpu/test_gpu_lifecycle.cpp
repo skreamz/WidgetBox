@@ -8,6 +8,7 @@
 
 #include "app_detail.hpp"
 #include "gpu_support.hpp"
+#include "renderer_access.hpp"
 #if defined(WB_SDL3_HAS_TEXT) && WB_SDL3_HAS_TEXT
 #include <widgetbox/text.hpp>
 #endif
@@ -151,7 +152,7 @@ TEST_CASE("injected failures are counted and a successful submit resets the coun
   renderFrame(s.ctx);
   CHECK(s.renderer->consecutiveFrameFailures() == 0);
   CHECK(s.renderer->submittedFrames() == 1);
-  s.renderer->injectFrameFailures(2);
+  wb::sdl3::detail::RendererAccess::injectFrameFailures(*s.renderer, 2);
   renderFrame(s.ctx);
   CHECK(s.renderer->consecutiveFrameFailures() == 1);
   renderFrame(s.ctx);
@@ -160,7 +161,7 @@ TEST_CASE("injected failures are counted and a successful submit resets the coun
   CHECK(s.renderer->consecutiveFrameFailures() == 0);
 
   // A paused renderer acquires nothing, so it counts nothing.
-  s.renderer->injectFrameFailures(1);
+  wb::sdl3::detail::RendererAccess::injectFrameFailures(*s.renderer, 1);
   s.renderer->setPaused(true);
   renderFrame(s.ctx);
   CHECK(s.renderer->consecutiveFrameFailures() == 0);
@@ -176,7 +177,7 @@ TEST_CASE("recreateDevice and Context deviceLost/resume re-upload every texture 
   const std::size_t n = s.renderer->textureCount();
   CHECK(n >= kSceneTextures);
 
-  s.renderer->injectFrameFailures(3);
+  wb::sdl3::detail::RendererAccess::injectFrameFailures(*s.renderer, 3);
   for (int i = 0; i < 3; ++i) renderFrame(s.ctx);
   REQUIRE(s.renderer->consecutiveFrameFailures() == 3);
 
@@ -214,7 +215,7 @@ TEST_CASE("a renderer whose re-creation failed is inert and destructs cleanly") 
   r->createTexture(wb::TextureId{5}, {1, 1, wb::PixelFormat::RGBA8}, red);
   REQUIRE(r->textureCount() == 1);
 
-  r->injectRecreateFailure();
+  wb::sdl3::detail::RendererAccess::injectRecreateFailure(*r);
   SDL_ClearError();
   CHECK_FALSE(r->recreateDevice());
   CHECK(std::string(SDL_GetError()) != "");
@@ -231,7 +232,7 @@ TEST_CASE("a renderer whose re-creation failed is inert and destructs cleanly") 
   r->setExternalTexture(wb::TextureId{7}, nullptr);
   CHECK_FALSE(r->hasExternalTexture(wb::TextureId{7}));
   CHECK(r->textureCount() == 0);
-  r->injectFrameFailures(1);
+  wb::sdl3::detail::RendererAccess::injectFrameFailures(*r, 1);
   wb::DrawList dl;
   const wb::FrameOutput fo{wb::WindowId{1}, {64.f, 64.f}, 1, &dl};
   r->render({&fo, 1});
@@ -258,7 +259,7 @@ TEST_CASE("a renderer whose re-creation failed is inert and destructs cleanly") 
     CHECK(r->claimedWindows() == std::vector<wb::WindowId>{wb::WindowId{2}});
     // A driver with VK_EXT_headless_surface (RADV, lavapipe) lets the offscreen driver claim
     // windows, so the failure is injected rather than left to the re-claim.
-    r->injectRecreateFailure();
+    wb::sdl3::detail::RendererAccess::injectRecreateFailure(*r);
     CHECK_FALSE(r->recreateDevice());
     CHECK(r->device() == nullptr);
     r.reset();  // ASan: no device or core is touched
@@ -278,7 +279,7 @@ TEST_CASE("App's device-loss host recovers a Context and an owning renderer thro
   const std::size_t n = s.renderer->textureCount();
 
   // Each failed frame requests the next one, so detection never waits for an input event.
-  s.renderer->injectFrameFailures(3);
+  wb::sdl3::detail::RendererAccess::injectFrameFailures(*s.renderer, 3);
   for (int i = 0; i < 2; ++i) {
     renderFrame(s.ctx);
     CHECK_FALSE(wb::detail::stepDeviceLoss(policy, host, last, 0).has_value());
@@ -287,7 +288,7 @@ TEST_CASE("App's device-loss host recovers a Context and an owning renderer thro
   CHECK(seen.empty());
 
   // The third failure re-creates; the first attempt fails, the context stays device-lost.
-  s.renderer->injectRecreateFailure();
+  wb::sdl3::detail::RendererAccess::injectRecreateFailure(*s.renderer);
   renderFrame(s.ctx);
   const auto wait = wb::detail::stepDeviceLoss(policy, host, last, 0);
   REQUIRE(wait.has_value());

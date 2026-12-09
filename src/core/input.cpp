@@ -312,9 +312,9 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     hoverOwner_ = w ? std::optional(k) : std::nullopt;
     if (hover_ == w) return;
     Widget* const old = hover_;
-    if (hover_) hover_->setStateFlag(Hovered, false);
+    if (hover_) hover_->setStateFlag(WidgetState::Hovered, false);
     hover_ = w;
-    if (hover_) hover_->setStateFlag(Hovered, true);
+    if (hover_) hover_->setStateFlag(WidgetState::Hovered, true);
     // hoverWithinChanged on the two ancestor-or-self chains below their nearest common ancestor,
     // innermost first. No allocation: the destruction path reaches this.
     {
@@ -472,7 +472,7 @@ bool Window::capturedBy(const Widget& w, const PointerEvent& e) const {
 void Window::refreshPressed(Widget& w) {
     bool pressed = std::any_of(captures_.begin(), captures_.end(),
                                [&](const PointerCapture& c) { return c.widget == &w; });
-    w.setStateFlag(Pressed, pressed);
+    w.setStateFlag(WidgetState::Pressed, pressed);
 }
 
 void Window::dropCapturesIn(Widget& w, bool silent) {
@@ -571,7 +571,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
             setFocus(nullptr);
         } else {  // the widget is being destroyed: no user code may run
             focusWithinMoved(focused_, nullptr, &w);
-            focused_->setStateFlag(Focused, false);
+            focused_->setStateFlag(WidgetState::Focused, false);
             focused_ = nullptr;
             focusAnnounced_ = false;
             ctx_->requestRedraw();

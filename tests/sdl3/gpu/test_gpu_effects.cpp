@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "gpu_support.hpp"
+#include "renderer_access.hpp"
 #include "shaders.hpp"
 #include "widgetbox/detail/effect_plan.hpp"
 #include "widgetbox/effects.hpp"
@@ -971,7 +972,7 @@ TEST_CASE("a layer whose offscreen pass cannot begin draws plain content") {
   // must not show, nor any glow.
   const Image cached = render(f, squareWith(glow, red));
   WB_CHECK_PX(f.px(cached, 64, 64), (Px{255, 0, 0, 255}), 0);
-  f.renderer->injectEffectPassFailures(1);
+  wb::sdl3::detail::RendererAccess::injectEffectPassFailures(*f.renderer, 1);
   const Image failed = render(f, squareWith(glow, blue));
   CHECK(diff(failed, render(f, plainSquare(blue))).max == 0);
   // The next frame renders the layer again.
@@ -982,14 +983,14 @@ TEST_CASE("a layer whose offscreen pass cannot begin draws plain content") {
   // A blur pass failing after the content pass ran: plain content, no glow (never a blur of the
   // white fallback).
   GpuFixture g;
-  g.renderer->injectEffectPassFailures(1, 1);
+  wb::sdl3::detail::RendererAccess::injectEffectPassFailures(*g.renderer, 1, 1);
   const Image noGlow = render(g, squareWith(glow, blue, {40, 40, 32, 32}));
   CHECK(diff(noGlow, render(g, plainSquare(blue, {40, 40, 32, 32}))).max == 0);
 }
 
 TEST_CASE("a layer larger than the cap draws plain content") {
   GpuFixture f;
-  f.renderer->injectLayerExtentLimit(32);
+  wb::sdl3::detail::RendererAccess::injectLayerExtentLimit(*f.renderer, 32);
   wb::DrawList plain, layered;
   {
     wb::Painter p(plain, 1, viewport(1));
@@ -1106,7 +1107,7 @@ TEST_CASE("a target format whose pipelines fail is not tried again every frame")
   if (!SDL_GPUTextureSupportsFormat(f.device, kOther, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET))
     return;
   // The new format's ui pipeline is made, its layer pipeline fails: the set is refused.
-  f.renderer->injectPipelineFailures(1, 1);
+  wb::sdl3::detail::RendererAccess::injectPipelineFailures(*f.renderer, 1, 1);
   const Image first = f.renderList(plainSquare(), kOther, kBlack, kSize, kSize);
   CHECK(f.px(first, 64, 64) == Px{0, 0, 0, 255});  // a target without pipelines is cleared only
   const std::uint64_t created = f.renderer->stats().pipelinesCreated;

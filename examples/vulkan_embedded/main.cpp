@@ -720,7 +720,7 @@ int run(int iterations) {
   runButton.onClick([&] { lines.add<wb::Label>("[100%] built target game (" + std::to_string(++runs) + ")"); });
   bool running = true;
   buttons.add<wb::Button>("Quit").onClick([&] { running = false; });
-  platform.onCloseRequested = [&running](wb::WindowId) { running = false; };
+  platform.setCloseRequestHandler([&running](wb::WindowId) { running = false; });
 
   // 6. The host's loop. UI and render work share this thread here; a render-thread host calls
   //    takeFrame on the UI thread and hands the Frame over (docs/guides/vulkan.md, section 5).

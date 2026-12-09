@@ -77,7 +77,7 @@ wb::ScrollArea* listOf(wb::Window& w) {
     return nullptr;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::Checked) != 0; }
+bool checked(const wb::Widget& w) { return w.state().has(wb::WidgetState::Checked); }
 
 // A 300 x 300 window with a Dropdown at the top-left of a Column.
 struct Fixture {
@@ -85,14 +85,14 @@ struct Fixture {
     wb::Window& win;
     wb::Column& col;
     wb::Dropdown& dd;
-    std::vector<int> changes;
+    std::vector<std::size_t> changes;
 
     explicit Fixture(std::vector<std::string> list = {"alpha", "beta", "gamma"}, wb::Size size = {300, 300})
         : win(ctx.createWindow({.size = size})),
           col(win.root().add<wb::Column>()),
           dd(col.add<wb::Dropdown>(std::move(list))) {
         dd.layout().crossAlign = wb::Align::Start;
-        dd.onChange([this](int i) { changes.push_back(i); });
+        dd.onChange([this](std::size_t i) { changes.push_back(i); });
         ctx.update(0);
     }
     wb::Widget& item(int i) { return *items(win).at(static_cast<std::size_t>(i)); }
@@ -105,7 +105,7 @@ TEST_CASE("a Dropdown is focusable, with Role::Dropdown, a placeholder and the B
     CHECK(f.dd.typeName() == "Dropdown");
     CHECK(f.dd.role() == wb::Role::Dropdown);
     CHECK(f.dd.focusable());
-    CHECK(f.dd.selected() == -1);
+    CHECK(f.dd.selected() == std::nullopt);
     CHECK(f.dd.selectedText().empty());
     CHECK(f.dd.items().size() == 3);
     const wb::Style& s = f.dd.style();
@@ -150,10 +150,10 @@ TEST_CASE("choosing an item selects it, closes the list and emits changed once")
     click(f.ctx, f.win, f.dd.bounds().center());
     REQUIRE(f.dd.isOpen());
     click(f.ctx, f.win, f.item(2).bounds().center());
-    CHECK(f.dd.selected() == 2);
+    CHECK(f.dd.selected() == 2u);
     CHECK(f.dd.selectedText() == "gamma");
     CHECK_FALSE(f.dd.isOpen());
-    CHECK(f.changes == std::vector<int>{2});
+    CHECK(f.changes == std::vector<std::size_t>{2});
     CHECK(f.dd.hasFocus());
     // Re-opening shows the new selection Checked.
     click(f.ctx, f.win, f.dd.bounds().center());
@@ -168,7 +168,7 @@ TEST_CASE("choosing the selected item emits nothing") {
     f.ctx.update(0);
     click(f.ctx, f.win, f.dd.bounds().center());
     click(f.ctx, f.win, f.item(1).bounds().center());
-    CHECK(f.dd.selected() == 1);
+    CHECK(f.dd.selected() == 1u);
     CHECK_FALSE(f.dd.isOpen());
     CHECK(f.changes.empty());
 }
@@ -201,10 +201,10 @@ TEST_CASE("Enter opens with focus on the selected item, Down moves, Enter choose
     key(f.ctx, f.win, wb::Key::Up);
     CHECK(f.item(1).hasFocus());
     key(f.ctx, f.win, wb::Key::Enter);
-    CHECK(f.dd.selected() == 1);
+    CHECK(f.dd.selected() == 1u);
     CHECK_FALSE(f.dd.isOpen());
     CHECK(f.dd.hasFocus());
-    CHECK(f.changes == std::vector<int>{1});
+    CHECK(f.changes == std::vector<std::size_t>{1});
 }
 
 TEST_CASE("with no selection, a keyboard open focuses the first item, and Space chooses") {
@@ -215,9 +215,9 @@ TEST_CASE("with no selection, a keyboard open focuses the first item, and Space 
     CHECK(f.item(0).hasFocus());
     key(f.ctx, f.win, wb::Key::Down);
     key(f.ctx, f.win, wb::Key::Space);
-    CHECK(f.dd.selected() == 1);
+    CHECK(f.dd.selected() == 1u);
     CHECK_FALSE(f.dd.isOpen());
-    CHECK(f.changes == std::vector<int>{1});
+    CHECK(f.changes == std::vector<std::size_t>{1});
 }
 
 TEST_CASE("gamepad A opens, the D-pad moves and A chooses") {
@@ -234,10 +234,10 @@ TEST_CASE("gamepad A opens, the D-pad moves and A chooses") {
     CHECK(f.item(0).hasFocus());
     pad(f.ctx, f.win, wb::GamepadButton::DPadDown);
     pad(f.ctx, f.win, wb::GamepadButton::A);
-    CHECK(f.dd.selected() == 1);
+    CHECK(f.dd.selected() == 1u);
     CHECK_FALSE(f.dd.isOpen());
     CHECK(f.dd.hasFocus());
-    CHECK(f.changes == std::vector<int>{1});
+    CHECK(f.changes == std::vector<std::size_t>{1});
 }
 
 TEST_CASE("Down on a Dropdown opened by the pointer moves focus into the list") {
@@ -268,7 +268,7 @@ TEST_CASE("Escape and gamepad B close without changing the selection") {
         pad(f.ctx, f.win, wb::GamepadButton::B);
     }
     CHECK_FALSE(f.dd.isOpen());
-    CHECK(f.dd.selected() == 0);
+    CHECK(f.dd.selected() == 0u);
     CHECK(f.changes.empty());
     CHECK(f.dd.hasFocus());
 }
@@ -293,8 +293,8 @@ TEST_CASE("a long list scrolls inside a popup that stays inside the window") {
     CHECK(f.dd.isOpen());
     // The last item can be chosen where it now shows.
     click(f.ctx, f.win, its.back()->bounds().center());
-    CHECK(f.dd.selected() == 49);
-    CHECK(f.changes == std::vector<int>{49});
+    CHECK(f.dd.selected() == 49u);
+    CHECK(f.changes == std::vector<std::size_t>{49});
 }
 
 TEST_CASE("the list is at most 320 high in a tall window") {
@@ -375,7 +375,7 @@ TEST_CASE("removing the popup directly leaves the Dropdown usable") {
     CHECK(popups(f.win).size() == 1);
     CHECK(items(f.win).size() == 3);
     click(f.ctx, f.win, f.item(1).bounds().center());
-    CHECK(f.dd.selected() == 1);
+    CHECK(f.dd.selected() == 1u);
     f.dd.remove();
     CHECK(popups(f.win).empty());
 }
@@ -397,7 +397,7 @@ TEST_CASE("a list closed by hiding the overlay is no longer open and opens again
 
 TEST_CASE("removing a Dropdown from its changed handler while its list is open is safe") {
     Fixture f;
-    f.dd.onChange([&](int) { f.dd.remove(); });
+    f.dd.onChange([&](std::size_t) { f.dd.remove(); });
     click(f.ctx, f.win, f.dd.bounds().center());
     REQUIRE(f.dd.isOpen());
     SUBCASE("click") { click(f.ctx, f.win, f.item(2).bounds().center()); }
@@ -415,7 +415,7 @@ TEST_CASE("removing a Dropdown from its changed handler while its list is open i
 
 TEST_CASE("a changed handler may replace the items and re-open the list") {
     Fixture f;
-    f.dd.onChange([&](int) {
+    f.dd.onChange([&](std::size_t) {
         f.dd.setItems({"x", "y"});
         f.dd.open();
     });
@@ -423,23 +423,23 @@ TEST_CASE("a changed handler may replace the items and re-open the list") {
     click(f.ctx, f.win, f.item(1).bounds().center());
     f.ctx.update(0);
     CHECK(f.dd.isOpen());
-    CHECK(f.dd.selected() == -1);  // setItems clears it
+    CHECK(f.dd.selected() == std::nullopt);  // setItems clears it
     CHECK(popups(f.win).size() == 1);
     CHECK(items(f.win).size() == 2);
 }
 
-TEST_CASE("setSelected out of range and setItems clear the selection") {
+TEST_CASE("setSelected out of range or nullopt, and setItems, clear the selection") {
     Fixture f;
     f.dd.setSelected(1);
-    CHECK(f.dd.selected() == 1);
+    CHECK(f.dd.selected() == 1u);
     f.dd.setSelected(3);
-    CHECK(f.dd.selected() == -1);
+    CHECK(f.dd.selected() == std::nullopt);
     f.dd.setSelected(2);
-    f.dd.setSelected(-5);
-    CHECK(f.dd.selected() == -1);
+    f.dd.setSelected(std::nullopt);
+    CHECK(f.dd.selected() == std::nullopt);
     f.dd.setSelected(2);
     f.dd.setItems({"one", "two", "three", "four"});
-    CHECK(f.dd.selected() == -1);
+    CHECK(f.dd.selected() == std::nullopt);
     CHECK(f.dd.items().size() == 4);
     CHECK(f.changes.empty());  // neither emits
     // Changing the items of an open list closes it; the next open shows the new entries.
@@ -656,9 +656,9 @@ TEST_CASE("a touch tap on an item selects it and closes the list") {
     f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, at, 0, 5});
     f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, at, 0, 5});
     f.ctx.update(0);
-    CHECK(f.dd.selected() == 1);
+    CHECK(f.dd.selected() == 1u);
     CHECK_FALSE(f.dd.isOpen());
-    CHECK(f.changes == std::vector<int>{1});
+    CHECK(f.changes == std::vector<std::size_t>{1});
 }
 
 TEST_CASE("a touch drag on the list scrolls it without selecting") {
@@ -677,7 +677,7 @@ TEST_CASE("a touch drag on the list scrolls it without selecting") {
     touch(PointerAction::Move, start + wb::Vec2{0, -60});
     touch(PointerAction::Up, start + wb::Vec2{0, -60});
     CHECK(sa->scrollOffset().y == doctest::Approx(60));
-    CHECK(f.dd.selected() == -1);
+    CHECK(f.dd.selected() == std::nullopt);
     CHECK(f.dd.isOpen());
     CHECK(f.changes.empty());
 }
@@ -686,7 +686,7 @@ TEST_CASE("the Dropdown placeholder colour comes from the part placeholder") {
     Fixture f;
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
     const wb::Color kHint{200, 20, 120, 255};
-    th->rule({"Dropdown", "", 0, "placeholder"}, {.foreground = kHint});
+    th->rule({"Dropdown", "", {}, "placeholder"}, {.foreground = kHint});
     f.ctx.setTheme(th);
     f.dd.setPlaceholder("Pick");
     f.ctx.update(0);
@@ -781,7 +781,7 @@ TEST_CASE("a wheel step over a long open list measures no item and moves the ite
     // The hover follows the content under the resting mouse.
     int hovered = -1;
     for (int i = 0; i < 200; ++i)
-        if ((f.item(i).state() & wb::Hovered) != 0) hovered = i;
+        if (f.item(i).state().has(wb::WidgetState::Hovered)) hovered = i;
     REQUIRE(hovered >= 0);
     CHECK(f.item(hovered).bounds().contains(at));
 }

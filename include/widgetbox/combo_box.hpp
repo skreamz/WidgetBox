@@ -93,11 +93,11 @@ public:
     /// Whether a commit may leave text that is not an item (default true).
     ComboBox& setCustomTextAllowed(bool on);
     bool customTextAllowed() const { return customText_; }
-    /// The first item equal to the text (exact, case-sensitive), else -1.
-    int currentIndex() const;
-    /// Sets the text to that item's (an index outside items(), -1 included, clears it). Emits
+    /// The index of the first item equal to the text (exact, case-sensitive), else nullopt.
+    std::optional<std::size_t> currentIndex() const;
+    /// Sets the text to that item's (nullopt, or an index outside items(), clears it). Emits
     /// nothing; the text is the new commit baseline.
-    ComboBox& setCurrentIndex(int index);
+    ComboBox& setCurrentIndex(std::optional<std::size_t> index);
 
     /// Opens the list unfiltered, highlighting currentIndex()'s row, else row 0. A no-op without a
     /// window, without items, or while disabled.
@@ -106,9 +106,9 @@ public:
     void close();
     bool isOpen() const;
     /// The item indices the open list shows, in row order (empty while closed).
-    std::vector<int> shownItems() const;
+    std::vector<std::size_t> shownItems() const;
     /// The highlighted row's item index (none while closed or with nothing highlighted).
-    std::optional<int> highlighted() const;
+    std::optional<std::size_t> highlighted() const;
 
     /// TextField::setText, returning this type: emits nothing, and the text is the new commit
     /// baseline. An open list showing typed matches is filtered again. It hides TextField::setText,
@@ -138,7 +138,7 @@ public:
         return *this;
     }
     /// Connects fn to itemChosen.
-    ComboBox& onItemChosen(std::function<void(int)> fn) {
+    ComboBox& onItemChosen(std::function<void(std::size_t)> fn) {
         itemChosen.connect(std::move(fn));
         return *this;
     }
@@ -155,7 +155,7 @@ public:
     Role role() const override { return Role::Dropdown; }
 
     /// An item was chosen from the list (its index in items()); committed follows.
-    Signal<int> itemChosen;
+    Signal<std::size_t> itemChosen;
     /// The text was committed: an item chosen, or typed text committed by Enter, Tab-away or
     /// blur when it differs from the last commit.
     Signal<const std::string&> committed;
@@ -192,9 +192,9 @@ private:
     /// Closes an open list, else opens it unfiltered.
     void toggle();
     /// The item indices matching the text under the filter (every item when unfiltered).
-    std::vector<int> matches(bool filtered) const;
+    std::vector<std::size_t> matches(bool filtered) const;
     /// Shows `rows` (item indices, not empty) in the list, opening it when closed.
-    void showRows(std::vector<int> rows, bool filtered);
+    void showRows(std::vector<std::size_t> rows, bool filtered);
     /// Filters the list again for the text (typing): opens it, or closes it when nothing matches.
     void refilter();
     /// The highlighted row (none while closed or with nothing highlighted).
@@ -217,7 +217,7 @@ private:
     /// The last committed text (or the text set from code).
     std::string baseline_;
     /// What the open list shows (item indices), and whether it is filtered by the text.
-    std::vector<int> shown_;
+    std::vector<std::size_t> shown_;
     bool filtered_ = false;
     bool blurOwed_ = false;  ///< a blur's commit and close, from afterLayout()
     std::optional<ArrowPress> arrowPress_;

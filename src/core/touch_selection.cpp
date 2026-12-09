@@ -262,7 +262,7 @@ std::size_t EditBar::itemAt(Vec2 p) const {
 }
 
 void EditBar::paintContent(Painter& p) {
-    const std::uint8_t restState = state() & static_cast<std::uint8_t>(~(Hovered | Pressed));
+    const WidgetStates restState = state() & ~(WidgetState::Hovered | WidgetState::Pressed);
     // The items rest in the bar's state without its hover and press: only the lit item shows them.
     std::optional<Style> restOwned;
     const Style* rest = &partStyle(0);
@@ -272,7 +272,7 @@ void EditBar::paintContent(Painter& p) {
         const bool lit = i == pressed_ || (pressed_ == npos && !pressing_ && i == hot_);
         std::optional<Style> litOwned;
         const Style* st = rest;
-        if (lit) st = &litOwned.emplace(resolvePartIn(theme(), restState | (i == pressed_ ? Pressed : Hovered), 0));
+        if (lit) st = &litOwned.emplace(resolvePartIn(theme(), restState | (i == pressed_ ? WidgetState::Pressed : WidgetState::Hovered), 0));
         const Rect box = rects_[i];
         detail::paintSkinOrFill(p, *this, 1, box, *st, st->radius);
         paintText(p, *this, *st, labels_[i], box, st->foreground, TextOptions{}, Align::Center);

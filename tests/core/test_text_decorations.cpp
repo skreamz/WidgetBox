@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -164,7 +165,7 @@ TEST_CASE("a squiggle draws a zigzag under its range in the class colour") {
 
 TEST_CASE("each kind paints in its place in the order") {
     Fixture f("abcdef");
-    const wb::Color selection = f.theme->resolve("TextEdit", "", 0, "selection").background;
+    const wb::Color selection = f.theme->resolve("TextEdit", "", {}, "selection").background;
     const auto layer = f.te.decorationLayer("all");
     f.te.setDecorations(layer, {
                                    deco({0, 1}, {0, 4}, "strike", DecorationKind::Strike),
@@ -392,8 +393,14 @@ TEST_CASE("decorations with reversed or out-of-range ranges are normalised") {
                                        {{1, 5}, {1, 5}},
                                    });
     // Unknown layers do nothing and hold nothing.
-    f.te.setDecorations(static_cast<wb::DecorationLayerId>(layer + 7), {deco({0, 0}, {0, 1}, "error", DecorationKind::Box)});
-    CHECK(f.te.decorations(static_cast<wb::DecorationLayerId>(layer + 7)).empty());
+    const auto unknown = static_cast<wb::DecorationLayerId>(std::to_underlying(layer) + 7);
+    f.te.setDecorations(unknown, {deco({0, 0}, {0, 1}, "error", DecorationKind::Box)});
+    CHECK(f.te.decorations(unknown).empty());
+    // Invalid (the value-initialised id) names no layer, even though "lsp" was the first one created.
+    CHECK(layer != wb::DecorationLayerId::Invalid);
+    f.te.setDecorations(wb::DecorationLayerId::Invalid, {deco({0, 0}, {0, 1}, "error", DecorationKind::Box)});
+    CHECK(f.te.decorations(wb::DecorationLayerId::Invalid).empty());
+    CHECK(rangesOf(f.te, layer).size() == 5);
     // The same name finds the same layer; setText drops the decorations and keeps the layer.
     CHECK(f.te.decorationLayer("lsp") == layer);
     f.te.setText("new");
@@ -503,7 +510,7 @@ TEST_CASE("multi-line highlights, boxes and underlines cover blank lines and lin
         return v;
     };
     const auto marks = byY(solidFills(dl, kGreen));
-    const auto sels = byY(solidFills(dl, f.theme->resolve("TextEdit", "", 0, "selection").background));
+    const auto sels = byY(solidFills(dl, f.theme->resolve("TextEdit", "", {}, "selection").background));
     REQUIRE(marks.size() == 3);
     REQUIRE(sels.size() == 3);
     for (std::size_t i = 0; i < 3; ++i) {
@@ -710,8 +717,8 @@ TEST_CASE("Highlight decorations paint under span backgrounds and find matches")
     f.ctx.update(0);
     f.ctx.update(0);
     const wb::DrawList& dl = f.paint();
-    const wb::Color current = f.theme->resolve("TextEdit", "", 0, "current-line").background;
-    const wb::Color match = f.theme->resolve("TextEdit", "", 0, "find-match").background;
+    const wb::Color current = f.theme->resolve("TextEdit", "", {}, "current-line").background;
+    const wb::Color match = f.theme->resolve("TextEdit", "", {}, "find-match").background;
     const std::size_t cur = firstDrawOf(dl, current), mark = firstDrawOf(dl, kGreen), span = firstDrawOf(dl, kCyan),
                       found = firstDrawOf(dl, match);
     REQUIRE(cur != kNever);

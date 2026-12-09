@@ -559,11 +559,12 @@ private:
     std::vector<Widget*> focusOrder() const;
     /// focusOrder() into `out` (cleared first; its capacity is kept).
     void focusOrderInto(std::vector<Widget*>& out) const;
-    /// Starts or stops the platform's text input when the focused widget's acceptsTextInput()
-    /// differs from textInputActive_. `silent` (destruction path) swallows a throwing platform.
+    /// Starts, changes or stops the platform's text input when the focused widget's
+    /// acceptsTextInput() differs from textInputActive_, or its textInputOptions() differ from
+    /// textInputOptions_ while active. `silent` (destruction path) swallows a throwing platform.
     void syncTextInput(bool silent);
-    /// While text input is active, sends setTextInput(true) again (a pointer Down on the focused
-    /// text-input widget: the user may have hidden the on-screen keyboard meanwhile).
+    /// While text input is active, sends setTextInput(textInputOptions_) again (a pointer Down on
+    /// the focused text-input widget: the user may have hidden the on-screen keyboard meanwhile).
     void reassertTextInput();
     /// After layout (Context::update): while text input is active, asks the focused widget (only
     /// that one) for its textInputArea() and sends it, scaled to platform logical units, through
@@ -741,6 +742,8 @@ private:
     /// Whether text input is on for this window: the focused widget accepted text input at the
     /// last sync. Kept with or without a platform; setPlatform sends it to a new one.
     bool textInputActive_ = false;
+    /// The options sent with the last start (meaningful while textInputActive_).
+    TextInputOptions textInputOptions_{};
     /// The last area sent by sendTextInputArea, in platform logical units. Reset when text input
     /// stops and by Context::setPlatform, so the next active frame sends again.
     std::optional<TextInputArea> sentArea_;
@@ -1171,15 +1174,15 @@ public:
     /// swallowed: a throwing destroyWindow on the old platform is ignored and the window is
     /// re-homed anyway, and a throwing createWindow on the new one leaves that window floating.
     /// WindowDesc::clearBackground is not re-resolved. Active text input (a focused widget that
-    /// accepts it) moves too: setTextInput(id, false) on the old platform, then (id, true) on the
-    /// new one, with exceptions swallowed; the next update() sends the new platform the caret
+    /// accepts it) moves too: setTextInput(id, nullopt) on the old platform, then (id, its
+    /// options) on the new one, with exceptions swallowed; the next update() sends the new platform the caret
     /// rectangle. Then each window's focused text-input widget is sent an empty
     /// TextEditingEvent (bubbling as usual, inside a dispatch scope): a composition in progress
     /// ended with the old platform's input method. If a handler throws, the remaining windows are
     /// still sent theirs, then the first exception is rethrown (the platform is already switched).
     /// The same platform is a no-op.
     /// The old platform must still be alive when setPlatform is called: it is called for each
-    /// detached window (destroyWindow) and for active text input (setTextInput(id, false)).
+    /// detached window (destroyWindow) and for active text input (setTextInput(id, nullopt)).
     /// Throws std::logic_error when called from a handler that runs while a window is being
     /// destroyed (its blurred, popup-closed or drag hooks): that window's OS window belongs to the
     /// platform it was created on.

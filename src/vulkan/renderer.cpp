@@ -337,6 +337,10 @@ namespace detail {
 
 const RendererState& RendererAccess::state(const Renderer& renderer) { return renderer.impl_->state; }
 RendererState& RendererAccess::state(Renderer& renderer) { return renderer.impl_->state; }
+void RendererAccess::injectRecreateFailure(Renderer& renderer) { renderer.impl_->failNextRecreate = true; }
+void RendererAccess::injectLayerExtentLimit(Renderer& renderer, int px) {
+  renderer.impl_->state.injectedExtentLimit = std::max(px, 0);
+}
 
 }  // namespace detail
 
@@ -524,7 +528,7 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
   impl_->exchange.reset();
   if (impl_->failNextRecreate) {
     impl_->failNextRecreate = false;
-    return fail("wb::vulkan: recreate: injected failure (injectRecreateFailure)");
+    return fail("wb::vulkan: recreate: injected failure (RendererAccess::injectRecreateFailure)");
   }
   if (!s.initDevice(info, why)) {
     s.releaseObjects();
@@ -552,8 +556,6 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
   impl_->lost.store(false, std::memory_order_relaxed);
   return true;
 }
-
-void Renderer::injectRecreateFailure() { impl_->failNextRecreate = true; }
 
 ShaderId Renderer::registerShader(std::span<const std::uint32_t> spirv, std::string* error) {
   return registerShaderAs(wb::detail::nextShaderId(), spirv, error);
@@ -583,8 +585,6 @@ ShaderId Renderer::registerShaderAs(ShaderId id, std::span<const std::uint32_t> 
 }
 
 void Renderer::releaseShader(ShaderId id) { impl_->state.releaseCustomShader(id); }
-
-void Renderer::injectLayerExtentLimit(int px) { impl_->state.injectedExtentLimit = std::max(px, 0); }
 
 std::optional<TargetId> Renderer::addTarget(const TargetDesc& desc, std::string* error) {
   detail::RendererState& s = impl_->state;
@@ -681,17 +681,17 @@ bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, co
 TextureId Renderer::registerExternal(Context& ctx, VkImageView view, VkImageLayout layout, int width, int height) {
   if (view == VK_NULL_HANDLE || width <= 0 || height <= 0) return TextureId::Invalid;
   const TextureId id = ctx.createExternalTexture({width, height, PixelFormat::RGBA8});
-  if (id != TextureId::Invalid) setExternal(id, view, layout);
+  if (id != TextureId::Invalid) setExternalTexture(id, view, layout);
   return id;
 }
 
-void Renderer::setExternal(TextureId id, VkImageView view, VkImageLayout layout) {
+void Renderer::setExternalTexture(TextureId id, VkImageView view, VkImageLayout layout) {
   // The built-in white (Context's TextureId{1}) is never replaced.
   if (id == TextureId::Invalid || id == TextureId{1}) return;
   impl_->exchange.bindExternal(id, view, layout);
 }
 
-bool Renderer::hasExternal(TextureId id) const { return impl_->state.externals.contains(id); }
+bool Renderer::hasExternalTexture(TextureId id) const { return impl_->state.externals.contains(id); }
 
 bool Renderer::hasTexture(TextureId id) const { return impl_->state.textures.contains(id); }
 

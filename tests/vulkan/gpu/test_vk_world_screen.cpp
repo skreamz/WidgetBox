@@ -158,7 +158,7 @@ TEST_CASE("an unchanged world screen needs no render") {
     s.screen->pointerMove(wb::Vec2{0.75f, 0.375f});
     s.ctx.update(1);
     s.ctx.prepareFrame();
-    REQUIRE((s.button->state() & wb::Hovered) != 0);
+    REQUIRE(s.button->state().has(wb::WidgetState::Hovered));
     CHECK(s.screen->needsRender());
     (void)s.frame();
     CHECK_FALSE(s.screen->needsRender());

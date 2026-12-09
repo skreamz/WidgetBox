@@ -34,6 +34,7 @@ struct FramePool;
 struct FrameAccess;
 struct RendererAccess;
 struct PresenterAccess;
+struct DeviceAccess;
 }  // namespace detail
 
 /// A declared target: RendererCreateInfo::targets get TargetId{0..n-1} in order, and each
@@ -192,7 +193,8 @@ struct PrepareInfo {
 /// after upload), and the image must be in the bound layout whenever a submitted frame samples it
 /// (the host's barriers; renderToImage's newLayout is one). The renderer never creates or
 /// destroys an external view: the host keeps it alive until the frames that sampled it have
-/// completed, and before destroying it calls ctx.destroyTexture(id) or setExternal(id, null).
+/// completed, and before destroying it calls ctx.destroyTexture(id) or
+/// setExternalTexture(id, null).
 /// A binding applies from the next prepare whose frame includes it; a replaced binding's
 /// descriptor set is freed when the slot whose prepare applied the change retires.
 ///
@@ -203,10 +205,10 @@ struct PrepareInfo {
 /// its externals again. The old VkDevice stays alive until recreate (or releaseDevice) returns.
 ///
 /// Threads: the UI thread calls createTexture, updateTexture, destroyTexture, render, takeFrame,
-/// registerExternal and setExternal; the render thread (any one thread at a time) calls prepare,
-/// draw, renderToImage, hasTexture, hasExternal, forgetImageView and stats (these see the GPU
-/// side, so a texture op shows in hasTexture and hasExternal after the next prepare); addTarget,
-/// releaseDevice and recreate may be called from either while no prepare or draw runs (and, for
+/// registerExternal and setExternalTexture; the render thread (any one thread at a time) calls
+/// prepare, draw, renderToImage, hasTexture, hasExternalTexture, forgetImageView and stats (these
+/// see the GPU side, so a texture op shows in hasTexture and hasExternalTexture after the next
+/// prepare); addTarget, releaseDevice and recreate may be called from either while no prepare or draw runs (and, for
 /// releaseDevice and recreate, no UI-thread call either: after ctx.deviceLost() the Context makes
 /// none); setDeviceLost and deviceLost from any thread. The destructor never waits for the GPU:
 /// the host does that first; it is validation clean on a lost device.
@@ -291,15 +293,15 @@ class Renderer final : public RendererBackend {
     /// renderer created under `id` or an earlier binding; a null view unbinds. Ignores
     /// TextureId::Invalid and TextureId{1} (the built-in white). destroyTexture(id) and
     /// createTexture(id, ...) unbind it.
-    void setExternal(TextureId id, VkImageView view, VkImageLayout layout);
+    void setExternalTexture(TextureId id, VkImageView view, VkImageLayout layout);
     /// Render thread: a host view is bound under `id` (after the prepare that bound it).
-    bool hasExternal(TextureId id) const;
+    bool hasExternalTexture(TextureId id) const;
     /// Render thread: the host is about to destroy `view`; the framebuffer cached for it (render
     /// to image without dynamic rendering) is released when the slot that last used it retires.
     void forgetImageView(VkImageView view);
 
     /// Render thread: the texture exists on the GPU side (after the prepare that created it).
-    /// External bindings are not textures (hasExternal).
+    /// External bindings are not textures (hasExternalTexture).
     bool hasTexture(TextureId id) const;
 
     /// Any thread. From now on prepare, draw and renderToImage return false and record nothing,
@@ -375,14 +377,6 @@ class Renderer final : public RendererBackend {
     };
     /// Render thread.
     const Stats& stats() const;
-
-    /// Test hook: the next recreate fails after destroying the old device's objects, as if a
-    /// Vulkan object could not be built on the new device.
-    void injectRecreateFailure();
-    /// Test hook: layers (and backdrop captures) wider or taller than `px` pixels draw as plain
-    /// content, as one whose image cannot be created does. The default is the smaller of
-    /// kMaxLayerExtent and the device's image and framebuffer limits.
-    void injectLayerExtentLimit(int px);
 
    private:
     /// @cond WB_INTERNAL
@@ -476,16 +470,14 @@ class Device {
     /// cannot be made (device() is then null and a later call may succeed). Never concurrently
     /// with a call on a Renderer or Presenter made on this device.
     bool recreateDevice(std::string* error = nullptr);
-    /// The device is lost: injectDeviceLost was called, or waitIdle reported VK_ERROR_DEVICE_LOST,
-    /// since it was created or recreated. A Presenter on it then returns DeviceLost.
+    /// The device is lost: waitIdle reported VK_ERROR_DEVICE_LOST (or the test suite injected a
+    /// loss) since it was created or recreated. A Presenter on it then returns DeviceLost.
     bool lost() const;
-    /// Test hook: waits for the device to be idle (a lost device runs nothing more), then reports
-    /// it lost (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle
-    /// needs every queue of the device externally synchronised: call it on the render thread, or
-    /// while no thread submits.
-    void injectDeviceLost();
 
    private:
+    /// @cond WB_INTERNAL
+    friend struct detail::DeviceAccess;
+    /// @endcond
     struct Impl;
     explicit Device(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
@@ -621,11 +613,6 @@ class Presenter {
         std::uint64_t fenceWaits = 0;  ///< waits on a slot's fence from an earlier present
     };
     const Stats& stats() const;
-
-    /// Test hooks: the next n acquires report VK_ERROR_OUT_OF_DATE_KHR; the next n presents
-    /// report VK_SUBOPTIMAL_KHR.
-    void injectOutOfDate(std::uint32_t n);
-    void injectSuboptimal(std::uint32_t n);
 
    private:
     /// @cond WB_INTERNAL

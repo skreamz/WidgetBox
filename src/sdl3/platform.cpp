@@ -213,7 +213,7 @@ Platform::Platform() : wake_(std::make_shared<WakeState>()) {
 // queues the event being watched, so the wake event is queued ahead of a pushed copy.
 bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
   auto* self = static_cast<Platform*>(userdata);
-  if (!self->manageLifecycle) return true;
+  if (!self->manageLifecycle_) return true;
   if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
     self->lifecycle_ = kBackground;
   else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
@@ -274,14 +274,14 @@ SDL_Window* Platform::openWindow(Window& w) {
   SDL_Window* s = makeWindow(WindowDesc{.title = w.title(), .size = w.size()}, false, factor);
   if (!s) return nullptr;
   if (windows_.count(w.id())) detachWindow(w.id());
-  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false, WindowKind::Normal, 0});
+  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false, WindowKind::Normal, 0, std::nullopt});
   return s;
 }
 
 void Platform::attachWindow(Window& w, SDL_Window* host) {
   if (!host) return;
   if (windows_.count(w.id())) detachWindow(w.id());
-  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false, WindowKind::Normal, 0});
+  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false, WindowKind::Normal, 0, std::nullopt});
 }
 
 void Platform::map(WindowId id, const Entry& e) {
@@ -299,7 +299,7 @@ void Platform::forget(std::map<WindowId, Entry>::iterator it, bool swallow) {
   // A throwing callback still gets the SDL window destroyed: rethrown, or swallowed when
   // swallow is set (destructor).
   try {
-    if (onWindowDestroying) onWindowDestroying(id, e.window);
+    if (windowDestroying_) windowDestroying_(id, e.window);
   } catch (...) {
     if (e.owned) SDL_DestroyWindow(e.window);
     if (swallow) return;
@@ -357,16 +357,34 @@ bool Platform::syncWindows(Context& ctx) {
   return changed;
 }
 
-void Platform::setTextInput(WindowId id, bool active) {
-  SDL_Window* s = sdlWindow(id);
-  if (!s) return;
-  if (active)
-    SDL_StartTextInput(s);
-  else
+void Platform::setTextInput(WindowId id, const std::optional<TextInputOptions>& options) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || !it->second.window) return;
+  SDL_Window* s = it->second.window;
+  std::optional<TextInputOptions>& last = it->second.textInput;
+  if (!options) {
     SDL_StopTextInput(s);
+    last.reset();
+    return;
+  }
+  // Changed hints while it runs: restart, so the keyboard is shown again with them.
+  if (detail::sdlTextInputNeedsRestart(SDL_TextInputActive(s), last, *options)) SDL_StopTextInput(s);
+  last = *options;
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  if (!props) {
+    SDL_StartTextInput(s);  // out of memory: text input without the hints
+    return;
+  }
+  const detail::SdlTextInputProps p = detail::sdlTextInputProps(*options);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_TYPE_NUMBER, p.type);
+  SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, p.autocorrect);
+  if (p.androidInputType != 0)
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER, p.androidInputType);
+  SDL_StartTextInputWithProperties(s, props);
+  SDL_DestroyProperties(props);
 }
 
-void Platform::setTextInputArea(WindowId id, Rect areaLogical, float cursorOffset) {
+void Platform::setTextInputArea(WindowId id, const TextInputArea& area) {
   auto it = windows_.find(id);
   if (it == windows_.end()) return;
 #if defined(SDL_PLATFORM_IOS)
@@ -377,7 +395,7 @@ void Platform::setTextInputArea(WindowId id, Rect areaLogical, float cursorOffse
   constexpr bool zeroHeight = false;
 #endif
   const detail::SdlTextInputArea a =
-      detail::sdlTextInputArea(areaLogical, cursorOffset, it->second.factor, zeroHeight);
+      detail::sdlTextInputArea(area.rect, area.cursorX, it->second.factor, zeroHeight);
   const SDL_Rect r{a.rect.x, a.rect.y, a.rect.w, a.rect.h};
   SDL_SetTextInputArea(it->second.window, &r, a.cursor);
 }
@@ -433,17 +451,17 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
   }
   switch (e.type) {
     case SDL_EVENT_DID_ENTER_BACKGROUND:
-      if (!manageLifecycle) return false;
+      if (!manageLifecycle_) return false;
       applyLifecycle(ctx, kBackground);
       return true;
     case SDL_EVENT_WILL_ENTER_FOREGROUND:
-      if (!manageLifecycle) return false;
+      if (!manageLifecycle_) return false;
       applyLifecycle(ctx, kForeground);
       return true;
     case SDL_EVENT_WINDOW_DESTROYED:
       // Only a window destroyed behind the Platform's back is still mapped (a host window
       // destroyed without detachWindow). Its handle is gone, so drop the mapping without
-      // onWindowDestroying.
+      // the window-destroying handler.
       if (auto it = bySdlId_.find(e.window.windowID); it != bySdlId_.end()) {
         windows_.erase(it->second);
         bySdlId_.erase(it);
@@ -473,7 +491,7 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
         });
       break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-      if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);
+      if (auto id = windowId(e.window.windowID); id && closeRequested_) closeRequested_(*id);
       return true;
     case SDL_EVENT_GAMEPAD_ADDED:
       if (!gamepads_.count(e.gdevice.which))
@@ -557,16 +575,27 @@ PlatformCapabilities Platform::capabilities() const {
   return c;
 }
 
+void Platform::setManageLifecycle(bool on) { manageLifecycle_ = on; }
+bool Platform::manageLifecycle() const { return manageLifecycle_; }
+
+void Platform::setWindowCreatedHandler(std::function<void(WindowId, SDL_Window*)> handler) {
+  windowCreated_ = std::move(handler);
+}
+void Platform::setWindowDestroyingHandler(std::function<void(WindowId, SDL_Window*)> handler) {
+  windowDestroying_ = std::move(handler);
+}
+void Platform::setCloseRequestHandler(std::function<void(WindowId)> handler) { closeRequested_ = std::move(handler); }
+
 void Platform::createWindow(WindowId id, const WindowDesc& desc) {
   float factor = 1.0f;
   // A Preview window follows the pointer from its first Move: never pending.
-  const bool hidden = createHidden && desc.kind != WindowKind::Preview;
+  const bool hidden = createHidden_ && desc.kind != WindowKind::Preview;
   SDL_Window* s = makeWindow(desc, !hidden, factor);
   if (!s) throw std::runtime_error(SDL_GetError());
   if (windows_.count(id)) detachWindow(id);
-  map(id, Entry{s, SDL_GetWindowID(s), true, factor, hidden, desc.kind, 0});
+  map(id, Entry{s, SDL_GetWindowID(s), true, factor, hidden, desc.kind, 0, std::nullopt});
   try {
-    if (onWindowCreated) onWindowCreated(id, s);
+    if (windowCreated_) windowCreated_(id, s);
   } catch (...) {
     // Context rolls the window back, so the SDL window must not outlive the throw.
     forget(windows_.find(id), true);

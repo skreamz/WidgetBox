@@ -41,8 +41,8 @@ struct Host {
   SDL_Window* window = nullptr;
   SDL_GPUDevice* device = nullptr;
   SDL_GPUTexture* scene = nullptr;
-  // Keyed by SDL window. ~Platform empties it through onWindowDestroying; whatever is left (an
-  // error before the Platform existed) is released here.
+  // Keyed by SDL window. ~Platform empties it through the window-destroying handler; whatever
+  // is left (an error before the Platform existed) is released here.
   std::map<SDL_Window*, HostWindow> windows;
 
   Host() = default;
@@ -189,16 +189,16 @@ int main() try {
   // the renderer, then the platform. Its callbacks stay set: they capture only the host, so
   // ~Platform releases every window still mapped. Then ~Host releases the rest.
   wb::sdl3::Platform platform;
-  platform.onWindowCreated = [&](wb::WindowId, SDL_Window* s) {
+  platform.setWindowCreatedHandler([&](wb::WindowId, SDL_Window* s) {
     host.windows[s] = attachToDevice(host.device, s, smoke);  // a throw rolls the window back
-  };
-  platform.onWindowDestroying = [&](wb::WindowId, SDL_Window* s) {
+  });
+  platform.setWindowDestroyingHandler([&](wb::WindowId, SDL_Window* s) {
     const auto it = host.windows.find(s);
     if (it == host.windows.end()) return;
     SDL_WaitForGPUIdle(host.device);  // no frame in flight still uses its swapchain or target
     host.release(s, it->second);
     host.windows.erase(it);
-  };
+  });
 
   // 2. WidgetBox setup.
   std::unique_ptr<wb::sdl3::Renderer> renderer = wb::sdl3::Renderer::createBorrowing(host.device);
@@ -217,10 +217,10 @@ int main() try {
 #endif
   bool running = true;
   // It captures the Context, which is destroyed before the Platform. That is safe: only
-  // processEvent calls onCloseRequested, never ~Platform. A detached window's close goes through
-  // its close handler (Window::requestClose; a dock's OS float closes its panels), and a window
+  // processEvent calls the close-request handler, never ~Platform. A detached window's close
+  // goes through its close handler (Window::requestClose; a dock's OS float closes its panels), and a window
   // without one is destroyed. Nothing touches w after requestClose() returned true.
-  platform.onCloseRequested = [&running, mainId = main.id(), &ctx](wb::WindowId id) {
+  platform.setCloseRequestHandler([&running, mainId = main.id(), &ctx](wb::WindowId id) {
     if (id == mainId) {
       running = false;
       return;
@@ -230,7 +230,7 @@ int main() try {
         if (!w->requestClose()) ctx.destroyWindow(*w);
         return;
       }
-  };
+  });
 
   // 3. The host scene: a texture the host renders and WidgetBox samples.
   const wb::TextureId sceneId = renderer->registerExternal(ctx, host.scene, kSceneSize, kSceneSize);

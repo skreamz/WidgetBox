@@ -116,7 +116,7 @@ struct GpuTexture {
   TextureDesc desc{0, 0, PixelFormat::RGBA8};
 };
 
-// A host image view bound under a texture id (Renderer::setExternal): sampled in `layout`
+// A host image view bound under a texture id (Renderer::setExternalTexture): sampled in `layout`
 // through its own set-2 descriptor sets, linear (`set`) and nearest (`nearestSet`).
 struct External {
   VkImageView view = VK_NULL_HANDLE;
@@ -339,7 +339,7 @@ struct RendererState {
   std::uint64_t effectFrame = 0;        // prepares that recorded effects (ages the pool and cache)
   std::uint64_t effectStamp = 0;        // planning runs
   int layerExtentLimit = 0;             // initDevice: kMaxLayerExtent capped by the device's limits
-  int injectedExtentLimit = 0;          // injectLayerExtentLimit (0: none)
+  int injectedExtentLimit = 0;          // RendererAccess::injectLayerExtentLimit (0: none)
   // Test hooks: the next n custom-shader pipelines buildTarget makes fail; warn() appends to
   // `warnings` instead of writing to stderr while it is set.
   std::uint32_t injectedCustomPipelineFailures = 0;
@@ -516,14 +516,35 @@ struct RendererState {
                bool uniform, Reservation& out);
 };
 
-// A renderer's internals for the test suite and the Presenter (Renderer befriends it).
+// A renderer's internals for the test suite and the Presenter (Renderer befriends it). The
+// inject* hooks are for the test suite only, not public API.
 struct RendererAccess {
   static const RendererState& state(const Renderer& renderer);
   static RendererState& state(Renderer& renderer);
+  // The next recreate fails after destroying the old device's objects, as if a Vulkan object
+  // could not be built on the new device.
+  static void injectRecreateFailure(Renderer& renderer);
+  // Layers (and backdrop captures) wider or taller than `px` pixels draw as plain content, as one
+  // whose image cannot be created does. The default is the smaller of kMaxLayerExtent and the
+  // device's image and framebuffer limits.
+  static void injectLayerExtentLimit(Renderer& renderer, int px);
 };
 
-// Test hooks of a Presenter beyond its public inject* ones (Presenter befriends it).
+// Fault-injection hooks of a Device for the test suite (Device befriends it).
+struct DeviceAccess {
+  // Waits for the device to be idle (a lost device runs nothing more), then reports it lost
+  // (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle needs every
+  // queue of the device externally synchronised: call it on the render thread, or while no
+  // thread submits.
+  static void injectDeviceLost(Device& device);
+};
+
+// Fault-injection hooks of a Presenter for the test suite (Presenter befriends it).
 struct PresenterAccess {
+  // The next n acquires report VK_ERROR_OUT_OF_DATE_KHR.
+  static void injectOutOfDate(Presenter& presenter, std::uint32_t n);
+  // The next n presents report VK_SUBOPTIMAL_KHR.
+  static void injectSuboptimal(Presenter& presenter, std::uint32_t n);
   // The next n presents report VK_ERROR_OUT_OF_DATE_KHR (after presenting).
   static void injectPresentOutOfDate(Presenter& presenter, std::uint32_t n);
   // The next n frame submits fail with VK_ERROR_OUT_OF_HOST_MEMORY without reaching the queue.
@@ -591,7 +612,7 @@ struct Renderer::Impl {
   std::uint64_t lastPrepared = 0;  // 0: no frame prepared yet (frame numbers start at 1)
   // setDeviceLost, releaseDevice or a failed recreate: prepare, draw and renderToImage refuse.
   std::atomic<bool> lost{false};
-  bool failNextRecreate = false;  // injectRecreateFailure
+  bool failNextRecreate = false;  // RendererAccess::injectRecreateFailure
 };
 
 }  // namespace wb::vulkan

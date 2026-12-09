@@ -79,7 +79,7 @@ TEST_CASE("setChecked sets the Checked state without emitting") {
     cb.onToggle([&](bool) { ++n; });
     cb.setChecked(true);
     CHECK(cb.checked());
-    CHECK((cb.state() & wb::Checked) != 0);
+    CHECK(cb.state().has(wb::WidgetState::Checked));
     CHECK(n == 0);
     wb::Checkbox start("x", true);
     CHECK(start.checked());

@@ -2,6 +2,12 @@
 /// @file
 /// widgetbox::code: the byte stream an LSP client talks over. The stdio adapter over a ChildProcess
 /// is one implementation; a named-pipe transport can be another, with no change to the client.
+/// Part of the LSP client: like lsp_client.hpp it needs WB_CODE_HAS_LSP (stdioTransport is built
+/// only with the client).
+
+#if !defined(WB_CODE_HAS_LSP) || !WB_CODE_HAS_LSP
+#error "widgetbox/code/lsp_transport.hpp needs the LSP client: configure with -DWIDGETBOX_CODE_LSP=ON (desktop only)"
+#endif
 
 #include <memory>
 #include <optional>

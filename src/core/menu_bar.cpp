@@ -44,8 +44,8 @@ MenuBarItem::MenuBarItem(Passkey, std::string text, Menu& menu) : menu_(&menu) {
         menuGone_.disconnect();
         setCheckedState(false);
     });
-    outConn_ = menu.navigateOut.connect([this](int dir) {
-        if (MenuBar* b = bar()) b->navigateOut(*this, dir);
+    outConn_ = menu.navigateOut.connect([this](NavDirection dir) {
+        if (MenuBar* b = bar()) b->navigateOut(*this, dir == NavDirection::Left ? -1 : 1);
     });
 }
 

@@ -294,7 +294,7 @@ TEST_CASE("restoring a layout without a float closes that float's window and its
         CHECK(f.inspector.window() == &f.win);
         const auto loc = wb::findDockPanel(f.space.dockLayout(), "inspector");
         REQUIRE(loc);
-        CHECK(loc->floatIndex < 0);
+        CHECK_FALSE(loc->floatIndex);
     }
     SUBCASE("not named: closed") {
         int closed = 0;
