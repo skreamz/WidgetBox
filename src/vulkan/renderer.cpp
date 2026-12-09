@@ -337,6 +337,10 @@ namespace detail {
 
 const RendererState& RendererAccess::state(const Renderer& renderer) { return renderer.impl_->state; }
 RendererState& RendererAccess::state(Renderer& renderer) { return renderer.impl_->state; }
+void RendererAccess::injectRecreateFailure(Renderer& renderer) { renderer.impl_->failNextRecreate = true; }
+void RendererAccess::injectLayerExtentLimit(Renderer& renderer, int px) {
+  renderer.impl_->state.injectedExtentLimit = std::max(px, 0);
+}
 
 }  // namespace detail
 
@@ -524,7 +528,7 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
   impl_->exchange.reset();
   if (impl_->failNextRecreate) {
     impl_->failNextRecreate = false;
-    return fail("wb::vulkan: recreate: injected failure (injectRecreateFailure)");
+    return fail("wb::vulkan: recreate: injected failure (RendererAccess::injectRecreateFailure)");
   }
   if (!s.initDevice(info, why)) {
     s.releaseObjects();
@@ -552,8 +556,6 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
   impl_->lost.store(false, std::memory_order_relaxed);
   return true;
 }
-
-void Renderer::injectRecreateFailure() { impl_->failNextRecreate = true; }
 
 ShaderId Renderer::registerShader(std::span<const std::uint32_t> spirv, std::string* error) {
   return registerShaderAs(wb::detail::nextShaderId(), spirv, error);
@@ -583,8 +585,6 @@ ShaderId Renderer::registerShaderAs(ShaderId id, std::span<const std::uint32_t> 
 }
 
 void Renderer::releaseShader(ShaderId id) { impl_->state.releaseCustomShader(id); }
-
-void Renderer::injectLayerExtentLimit(int px) { impl_->state.injectedExtentLimit = std::max(px, 0); }
 
 std::optional<TargetId> Renderer::addTarget(const TargetDesc& desc, std::string* error) {
   detail::RendererState& s = impl_->state;

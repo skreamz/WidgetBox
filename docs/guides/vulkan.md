@@ -206,7 +206,7 @@ ctx.resume();
 // then setExternal again for each external image
 ```
 
-`Device::recreateDevice` keeps the instance and the surfaces. `Device::injectDeviceLost`, `Renderer::injectRecreateFailure` and `Presenter::injectOutOfDate`/`injectSuboptimal` are test hooks. The tests prove recovery with injected loss, which waits for the device to be idle first. A real loss cannot be produced on demand, so the validation layer's behaviour after one is unverified.
+`Device::recreateDevice` keeps the instance and the surfaces. The library's own tests inject device loss, re-creation failures and out-of-date or suboptimal swapchains through internal hooks (`detail::DeviceAccess`, `RendererAccess` and `PresenterAccess` in `src/vulkan/renderer_detail.hpp`); they are not public API. The tests prove recovery with injected loss, which waits for the device to be idle first. A real loss cannot be produced on demand, so the validation layer's behaviour after one is unverified.
 
 ## 11. The Android lifecycle
 

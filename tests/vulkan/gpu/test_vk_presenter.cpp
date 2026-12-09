@@ -218,12 +218,13 @@ TEST_CASE("a zero extent skips frames until resized") {
 
 namespace {
 
-// injectOutOfDate(50) on `dev`: 50 OutOfDate, then Presented, and 51 swapchains. Returns the
-// allocations counted around present over the last 40 out-of-date frames.
+// PresenterAccess::injectOutOfDate(50) on `dev`: 50 OutOfDate, then Presented, and 51
+// swapchains. Returns the allocations counted around present over the last 40 out-of-date
+// frames.
 std::size_t outOfDateStorm(wb::vulkan::Device& dev) {
     PresentFixture f(dev);
     REQUIRE(f.presenter != nullptr);
-    f.presenter->injectOutOfDate(50);
+    PresenterAccess::injectOutOfDate(*f.presenter, 50);
     std::size_t counted = 0;
     for (int i = 0; i < 50; ++i) {
         f.step(i);
@@ -264,7 +265,7 @@ TEST_CASE("a suboptimal present at an unchanged extent does not recreate") {
     if (!f.run()) return;
     CHECK(f.frame(0) == Status::Presented);
     const std::uint64_t swapchains = f.presenter->stats().swapchainsCreated;
-    f.presenter->injectSuboptimal(10);
+    PresenterAccess::injectSuboptimal(*f.presenter, 10);
     for (int i = 1; i <= 10; ++i) CHECK(f.frame(i) == Status::Presented);
     CHECK(f.presenter->stats().swapchainsCreated == swapchains);
     CHECK(f.presenter->stats().framesPresented == 11);
@@ -411,7 +412,7 @@ TEST_CASE("a failed submit leaves no fence or semaphore waiting and presenting r
         CHECK(f.frame(3) == Status::Failed);
     }
     SUBCASE("the submit after an out-of-date acquire fails") {
-        f.presenter->injectOutOfDate(1);
+        PresenterAccess::injectOutOfDate(*f.presenter, 1);
         PresenterAccess::injectSubmitFailure(*f.presenter, 1);
         CHECK(f.frame(3) == Status::Failed);
     }
@@ -440,7 +441,7 @@ TEST_CASE("texture work of a frame whose submits fail is applied again by a late
         CHECK(f.frame(3) == Status::Failed);
     }
     SUBCASE("the submit after an out-of-date acquire fails") {
-        f.presenter->injectOutOfDate(1);
+        PresenterAccess::injectOutOfDate(*f.presenter, 1);
         PresenterAccess::injectSubmitFailure(*f.presenter, 1);
         CHECK(f.frame(3) == Status::Failed);
     }
@@ -606,7 +607,7 @@ TEST_CASE("a format change found during recreation declares a new target") {
     const std::uint64_t pipelines = f.renderer->stats().pipelinesCreated;
     PresenterAccess::setFormatFilter(*f.presenter,
                                      [first](const VkSurfaceFormatKHR& sf) { return sf.format != first; });
-    f.presenter->injectOutOfDate(1);
+    PresenterAccess::injectOutOfDate(*f.presenter, 1);
     CHECK(f.frame(1) == Status::OutOfDate);
     CHECK(f.presenter->format() == other);
     REQUIRE(f.presenter->target().has_value());
@@ -615,7 +616,7 @@ TEST_CASE("a format change found during recreation declares a new target") {
     CHECK(f.frame(2) == Status::Presented);
     // Back to the first format: its target is reused, no pipeline is built.
     PresenterAccess::setFormatFilter(*f.presenter, {});
-    f.presenter->injectOutOfDate(1);
+    PresenterAccess::injectOutOfDate(*f.presenter, 1);
     CHECK(f.frame(3) == Status::OutOfDate);
     CHECK(f.presenter->format() == first);
     CHECK(f.presenter->target() == firstTarget);

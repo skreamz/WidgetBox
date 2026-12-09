@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "gpu_core.hpp"
+#include "renderer_access.hpp"
 #include "shaders.hpp"
 #include "widgetbox/sdl3.hpp"
 
@@ -100,7 +101,7 @@ bool Renderer::recreateDevice() {
   frameFailures_ = 0;
   submittedFrames_ = 0;
   if (std::exchange(injectedRecreateFailure_, false))
-    return SDL_SetError("wb::sdl3: re-creation failure injected by injectRecreateFailure()");
+    return SDL_SetError("wb::sdl3: re-creation failure injected by RendererAccess::injectRecreateFailure()");
   return createDevice();
 }
 
@@ -108,9 +109,6 @@ std::uint32_t Renderer::consecutiveFrameFailures() const { return frameFailures_
 
 std::uint64_t Renderer::submittedFrames() const { return submittedFrames_; }
 
-void Renderer::injectFrameFailures(std::uint32_t n) { injectedFrameFailures_ = n; }
-
-void Renderer::injectRecreateFailure() { injectedRecreateFailure_ = true; }
 
 bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   if (!owning_) return SDL_SetError("wb::sdl3: claimWindow needs an owning renderer");
@@ -242,18 +240,6 @@ void Renderer::releaseShader(ShaderId id) {
 
 Renderer::Stats Renderer::stats() const { return core_ ? core_->stats() : Stats{}; }
 
-void Renderer::injectLayerExtentLimit(int px) {
-  extentLimit_ = px;
-  if (core_) core_->setLayerExtentLimit(px);
-}
-
-void Renderer::injectEffectPassFailures(std::uint32_t n, std::uint32_t after) {
-  if (core_) core_->injectEffectPassFailures(n, after);
-}
-
-void Renderer::injectPipelineFailures(std::uint32_t n, std::uint32_t after) {
-  if (core_) core_->injectPipelineFailures(n, after);
-}
 
 void Renderer::prepareFrame(std::span<const FrameOutput> frames) {
   if (core_ && !paused_) core_->prepareEffects(frames);
@@ -393,3 +379,24 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
 }
 
 }  // namespace wb::sdl3
+
+namespace wb::sdl3::detail {
+
+void RendererAccess::injectFrameFailures(Renderer& renderer, std::uint32_t n) { renderer.injectedFrameFailures_ = n; }
+
+void RendererAccess::injectRecreateFailure(Renderer& renderer) { renderer.injectedRecreateFailure_ = true; }
+
+void RendererAccess::injectLayerExtentLimit(Renderer& renderer, int px) {
+  renderer.extentLimit_ = px;
+  if (renderer.core_) renderer.core_->setLayerExtentLimit(px);
+}
+
+void RendererAccess::injectEffectPassFailures(Renderer& renderer, std::uint32_t n, std::uint32_t after) {
+  if (renderer.core_) renderer.core_->injectEffectPassFailures(n, after);
+}
+
+void RendererAccess::injectPipelineFailures(Renderer& renderer, std::uint32_t n, std::uint32_t after) {
+  if (renderer.core_) renderer.core_->injectPipelineFailures(n, after);
+}
+
+}  // namespace wb::sdl3::detail

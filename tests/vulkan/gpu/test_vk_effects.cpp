@@ -1051,7 +1051,7 @@ TEST_CASE("vk a moved layer re-renders") {
 
 TEST_CASE("vk a layer larger than the cap draws plain content") {
     RenderFixture f;
-    f.renderer->injectLayerExtentLimit(32);
+    RendererAccess::injectLayerExtentLimit(*f.renderer, 32);
     wb::DrawList plain, layered;
     {
         wb::Painter p(plain, 1, viewport(1));

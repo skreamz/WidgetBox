@@ -913,10 +913,10 @@ std::optional<TargetId> Presenter::target() const {
 }
 const Presenter::Stats& Presenter::stats() const { return impl_->stats; }
 
-void Presenter::injectOutOfDate(std::uint32_t n) { impl_->injectedOutOfDate += n; }
-void Presenter::injectSuboptimal(std::uint32_t n) { impl_->injectedSuboptimal += n; }
-
 namespace detail {
+
+void PresenterAccess::injectOutOfDate(Presenter& presenter, std::uint32_t n) { presenter.impl_->injectedOutOfDate += n; }
+void PresenterAccess::injectSuboptimal(Presenter& presenter, std::uint32_t n) { presenter.impl_->injectedSuboptimal += n; }
 
 void PresenterAccess::injectPresentOutOfDate(Presenter& presenter, std::uint32_t n) {
   presenter.impl_->injectedPresentOutOfDate += n;

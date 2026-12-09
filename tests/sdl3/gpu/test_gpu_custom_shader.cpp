@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "gpu_support.hpp"
+#include "renderer_access.hpp"
 #include "shaders.hpp"
 #include "widgetbox/effects.hpp"
 #include "widgetbox/painter.hpp"
@@ -284,7 +285,7 @@ TEST_CASE("a custom shader whose pipeline fails for a later format logs once, na
   SDL_GetLogOutputFunction(&capture.prev, &capture.prevData);
   SDL_SetLogOutputFunction(&Capture::log, &capture);
   // The new format's ui, layer and blur pipelines are made; the shader's fails.
-  f.renderer->injectPipelineFailures(1, 3);
+  wb::sdl3::detail::RendererAccess::injectPipelineFailures(*f.renderer, 1, 3);
   wb::DrawList dl;
   {
     wb::Painter p(dl, 1, {0, 0, 128, 128});

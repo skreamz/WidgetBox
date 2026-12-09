@@ -29,6 +29,7 @@ using wb::vulkan::Renderer;
 using wb::vulkan::RendererCreateInfo;
 using wb::vulkan::TargetDesc;
 using wb::vulkan::TargetId;
+using wb::vulkan::detail::DeviceAccess;
 using wb::vulkan::detail::PresenterAccess;
 using wb::vulkan::detail::RendererAccess;
 using Status = wb::vulkan::Presenter::Status;
@@ -419,7 +420,7 @@ TEST_CASE("a failed recreate leaves the renderer failed and a later recreate suc
 
     f.renderer->setDeviceLost();
     ctx.deviceLost();
-    f.renderer->injectRecreateFailure();
+    RendererAccess::injectRecreateFailure(*f.renderer);
     std::string error;
     CHECK_FALSE(f.renderer->recreate(withImageTarget(f.dev.rendererInfo(2)), &error));
     CHECK_FALSE(error.empty());
@@ -449,7 +450,7 @@ TEST_CASE("addTarget on a released or failed renderer is refused until a recreat
     SUBCASE("after releaseDevice") { f.renderer->releaseDevice(); }
     SUBCASE("after a failed recreate") {
         f.renderer->setDeviceLost();
-        f.renderer->injectRecreateFailure();
+        RendererAccess::injectRecreateFailure(*f.renderer);
         CHECK_FALSE(f.renderer->recreate(f.dev.rendererInfo(2)));
     }
     TargetDesc desc;
@@ -561,7 +562,7 @@ TEST_CASE("destroying a renderer and a Context after device loss is validation c
         vt::VkFixture f(dev);
         CHECK(countNear(renderWindow(*renderer, f, *ctx, window, imageTarget(*renderer)), kRedPx) >= 32 * 32);
     }
-    dev.injectDeviceLost();
+    DeviceAccess::injectDeviceLost(dev);
     CHECK(dev.lost());
     CHECK_FALSE(dev.waitIdle());
     renderer->setDeviceLost();
@@ -661,7 +662,7 @@ TEST_CASE("an injected device loss is recovered and redraws the same pixels") {
         CHECK(countNear(a, kGreenPx) >= 32 * 32);
         live = r.stats().imagesLive;
 
-        lf.dev.injectDeviceLost();
+        DeviceAccess::injectDeviceLost(lf.dev);
         CHECK(lf.frame() == Status::DeviceLost);
         CHECK(r.deviceLost());
         CHECK(lf.frame() == Status::DeviceLost);
@@ -916,7 +917,7 @@ TEST_CASE("a surface lost while querying its formats returns SurfaceLost, not Fa
     // creation: the same path as a lost surface at the capabilities query, acquire or present.
     PresenterAccess::injectFormatsSurfaceLost(*lf.presenter, 1);
     if (inPresent) {
-        lf.presenter->injectOutOfDate(1);  // the acquire's recreation queries the formats
+        PresenterAccess::injectOutOfDate(*lf.presenter, 1);  // the acquire's recreation queries the formats
         CHECK(lf.frame() == Status::SurfaceLost);
     } else {
         CHECK_FALSE(lf.presenter->setSurface(lf.surface.surface));

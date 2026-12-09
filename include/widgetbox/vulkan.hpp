@@ -34,6 +34,7 @@ struct FramePool;
 struct FrameAccess;
 struct RendererAccess;
 struct PresenterAccess;
+struct DeviceAccess;
 }  // namespace detail
 
 /// A declared target: RendererCreateInfo::targets get TargetId{0..n-1} in order, and each
@@ -376,14 +377,6 @@ class Renderer final : public RendererBackend {
     /// Render thread.
     const Stats& stats() const;
 
-    /// Test hook: the next recreate fails after destroying the old device's objects, as if a
-    /// Vulkan object could not be built on the new device.
-    void injectRecreateFailure();
-    /// Test hook: layers (and backdrop captures) wider or taller than `px` pixels draw as plain
-    /// content, as one whose image cannot be created does. The default is the smaller of
-    /// kMaxLayerExtent and the device's image and framebuffer limits.
-    void injectLayerExtentLimit(int px);
-
    private:
     /// @cond WB_INTERNAL
     friend struct detail::RendererAccess;
@@ -476,16 +469,14 @@ class Device {
     /// cannot be made (device() is then null and a later call may succeed). Never concurrently
     /// with a call on a Renderer or Presenter made on this device.
     bool recreateDevice(std::string* error = nullptr);
-    /// The device is lost: injectDeviceLost was called, or waitIdle reported VK_ERROR_DEVICE_LOST,
-    /// since it was created or recreated. A Presenter on it then returns DeviceLost.
+    /// The device is lost: waitIdle reported VK_ERROR_DEVICE_LOST (or the test suite injected a
+    /// loss) since it was created or recreated. A Presenter on it then returns DeviceLost.
     bool lost() const;
-    /// Test hook: waits for the device to be idle (a lost device runs nothing more), then reports
-    /// it lost (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle
-    /// needs every queue of the device externally synchronised: call it on the render thread, or
-    /// while no thread submits.
-    void injectDeviceLost();
 
    private:
+    /// @cond WB_INTERNAL
+    friend struct detail::DeviceAccess;
+    /// @endcond
     struct Impl;
     explicit Device(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
@@ -621,11 +612,6 @@ class Presenter {
         std::uint64_t fenceWaits = 0;  ///< waits on a slot's fence from an earlier present
     };
     const Stats& stats() const;
-
-    /// Test hooks: the next n acquires report VK_ERROR_OUT_OF_DATE_KHR; the next n presents
-    /// report VK_SUBOPTIMAL_KHR.
-    void injectOutOfDate(std::uint32_t n);
-    void injectSuboptimal(std::uint32_t n);
 
    private:
     /// @cond WB_INTERNAL

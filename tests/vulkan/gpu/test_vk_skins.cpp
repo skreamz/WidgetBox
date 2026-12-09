@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "renderer_detail.hpp"
 #include "vk_support.hpp"
 #include "widgetbox/effects.hpp"
 #include "widgetbox/skin.hpp"
@@ -494,7 +495,7 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
         CHECK(registrations == 1);
         CHECK(count(before, kGreen, 0) == 32 * 32);
 
-        dev.injectDeviceLost();
+        wb::vulkan::detail::DeviceAccess::injectDeviceLost(dev);
         CHECK(dev.lost());
         CHECK_FALSE(dev.waitIdle());
         renderer->setDeviceLost();  // the host saw VK_ERROR_DEVICE_LOST

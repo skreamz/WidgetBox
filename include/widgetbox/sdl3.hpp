@@ -75,6 +75,7 @@ namespace detail {
 class GpuCore;
 class ContextLink;
 class PickerImpl;
+struct RendererAccess;  // test hooks (src/sdl3/renderer_access.hpp)
 }  // namespace detail
 
 /// Pointer id bits for touch and pen streams (see the conventions in event.hpp).
@@ -343,13 +344,6 @@ public:
     /// failed state): one window that cannot be claimed fails the whole re-creation, even if every
     /// other window could be. UI thread only; the Renderer object stays the same.
     bool recreateDevice();
-    /// For tests only: the next `n` owning render() calls that would acquire a command buffer
-    /// (not paused, not in the failed state) behave as if SDL_AcquireGPUCommandBuffer returned
-    /// null (each counts as a failed frame).
-    void injectFrameFailures(std::uint32_t n);
-    /// For tests only: the next recreateDevice() tears the device down, then fails with
-    /// SDL_SetError, leaving the renderer in the failed state.
-    void injectRecreateFailure();
 
     /// Custom shaders (custom_effect.glsl). registerShader registers `desc` under a new id
     /// from wb::detail::nextShaderId() and builds its pipelines at once: one for the offscreen
@@ -385,17 +379,6 @@ public:
         std::uint64_t customShadersLive = 0;     ///< custom shaders registered now
     };
     Stats stats() const;
-    /// For tests only: layers (and backdrop captures) wider or taller than `px` pixels degrade to
-    /// plain content, as one whose texture cannot be created does. The default is kMaxLayerExtent.
-    void injectLayerExtentLimit(int px);
-    /// For tests only: of the offscreen effect passes render() records from now on, the `n`
-    /// after the next `after` behave as if SDL_BeginGPURenderPass failed (their layers draw as
-    /// plain content). The device's current core only: recreateDevice clears it.
-    void injectEffectPassFailures(std::uint32_t n, std::uint32_t after = 0);
-    /// For tests only: of the graphics pipelines the renderer creates from now on, the `n` after
-    /// the next `after` fail as if SDL_CreateGPUGraphicsPipeline returned null. The device's
-    /// current core only: recreateDevice clears it.
-    void injectPipelineFailures(std::uint32_t n, std::uint32_t after = 0);
 
     void createTexture(TextureId id, const TextureDesc& desc, std::span<const std::byte> pixels) override;
     void updateTexture(TextureId id, int x, int y, int w, int h, std::span<const std::byte> pixels) override;
@@ -411,6 +394,9 @@ public:
     void render(std::span<const FrameOutput> frames) override;
 
 private:
+    /// @cond WB_INTERNAL
+    friend struct detail::RendererAccess;
+    /// @endcond
     /// RendererOptions with an owned driver name: re-creation never reads the caller's pointer.
     struct StoredOptions {
         bool debug;
@@ -439,7 +425,7 @@ private:
     bool injectedRecreateFailure_ = false;
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     bool warnedLateTexture_ = false;  ///< the frame-order message is logged once
-    int extentLimit_ = kMaxLayerExtent;  ///< injectLayerExtentLimit, kept across device re-creation
+    int extentLimit_ = kMaxLayerExtent;  ///< RendererAccess::injectLayerExtentLimit, kept across re-creation
     /// This frame's targets (borrowing: setTarget; owning: the acquired swapchain textures),
     /// cleared after each render() and kept at capacity, so a frame allocates nothing.
     std::vector<std::pair<WindowId, RenderTarget>> targets_;
