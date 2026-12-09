@@ -237,7 +237,7 @@ int runSdl3(const Options& o) {
     } forgetRenderer{host.life};
     wb::sdl3::Platform platform;
     // The host applies the lifecycle itself (below).
-    platform.manageLifecycle = false;
+    platform.setManageLifecycle(false);
     host.life.device = host.device;
     host.life.owner = SDL_GetCurrentThreadID();
     host.watching = SDL_AddEventWatch(&lifecycleWatch, &host.life);
@@ -269,7 +269,7 @@ int runSdl3(const Options& o) {
     });
 
     bool running = true;
-    platform.onCloseRequested = [&running](wb::WindowId) { running = false; };
+    platform.setCloseRequestHandler([&running](wb::WindowId) { running = false; });
 
     // The GPU counters of the last frame drawn, for the tour's lines and the pause check.
     wb::sdl3::Renderer::Stats statsBefore = renderer->stats(), lastFrame{};
@@ -530,7 +530,7 @@ int runSdl3(const Options& o) {
         SDL_Log("game-ui-check-failed gpu %d SDL_GPU warnings", g_gpuWarnings.load());
         return 1;
     }
-    platform.onCloseRequested = nullptr;
+    platform.setCloseRequestHandler(nullptr);
     return ui.exitCode();
 }
 

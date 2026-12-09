@@ -466,7 +466,7 @@ private:
 //     SDL_WaitForGPUIdle(device) (or Renderer::waitIdle()) before returning; it also stops
 //     acquiring command buffers itself. On WILL_ENTER_FOREGROUND it calls ctx.resume(). From
 //     any other thread a watch must not call the Context: record the event and wake the UI
-//     thread instead (Platform's own watch does that; see Platform::manageLifecycle).
+//     thread instead (Platform's own watch does that; see Platform::manageLifecycle()).
 //   - A watch runs holding SDL's watch lock: it must not wait for a thread that calls
 //     Context::post() or pushes SDL events (that thread waits for the watch lock: a deadlock).
 
@@ -483,29 +483,29 @@ private:
 /// wb::App's live-resize watch).
 /// ~Platform must run before SDL_Quit (it destroys windows and cursors).
 ///
-/// Callbacks: onWindowDestroying fires BEFORE SDL_DestroyWindow whenever a mapped window (owned or
-/// attached) is forgotten: detachWindow, destroyWindow, syncWindows, a replaced mapping, a
-/// createWindow rollback and ~Platform. So an owning renderer can releaseWindow() while the SDL
+/// Handlers: the window-destroying handler (setWindowDestroyingHandler) fires BEFORE
+/// SDL_DestroyWindow whenever a mapped window (owned or attached) is forgotten: detachWindow,
+/// destroyWindow, syncWindows, a replaced mapping, a createWindow rollback and ~Platform. So an owning renderer can releaseWindow() while the SDL
 /// window is still alive. Exception: a host window destroyed without detachWindow is dropped on
-/// SDL_EVENT_WINDOW_DESTROYED without onWindowDestroying (see attachWindow). The Platform calls
-/// its callbacks for as long as it lives: clear onWindowCreated and onWindowDestroying (set them
-/// to nullptr) before destroying anything they capture.
+/// SDL_EVENT_WINDOW_DESTROYED without the window-destroying handler (see attachWindow). The
+/// Platform calls its handlers for as long as it lives: clear the window-created and
+/// window-destroying handlers (set them to nullptr) before destroying anything they capture.
 ///
-/// Teardown with an owning Renderer wired to these callbacks (destroy the Context first; it
+/// Teardown with an owning Renderer wired to these handlers (destroy the Context first; it
 /// calls neither backend), either:
-///   - clear the callbacks, destroy the Renderer (it releases the windows it still claims, which
+///   - clear the handlers, destroy the Renderer (it releases the windows it still claims, which
 ///     are alive), then the Platform (this is what wb::App does); or
-///   - destroy the Platform first, callbacks still set: ~Platform releases each window through
-///     onWindowDestroying while the Renderer is alive, then destroys it. Destroy the Renderer
-///     after.
-/// Never destroy the Renderer while a callback that captures it is still set: ~Platform would
-/// call into it. Never destroy the Platform before the Renderer with the callbacks cleared: the
+///   - destroy the Platform first, handlers still set: ~Platform releases each window through
+///     the window-destroying handler while the Renderer is alive, then destroys it. Destroy the
+///     Renderer after.
+/// Never destroy the Renderer while a handler that captures it is still set: ~Platform would
+/// call into it. Never destroy the Platform before the Renderer with the handlers cleared: the
 /// Renderer would still claim destroyed windows.
 class Platform final : public PlatformBackend {
 public:
     /// Registers the wake event type with SDL_RegisterEvents(1).
     Platform();
-    /// Fires onWindowDestroying for each mapped window, destroys the owned ones, closes open
+    /// Fires the window-destroying handler for each mapped window, destroys the owned ones, closes open
     /// gamepads and frees cached cursors. Host windows from attachWindow are never destroyed.
     ~Platform() override;
     Platform(const Platform&) = delete;
@@ -513,15 +513,16 @@ public:
 
     /// Creates an owned SDL window (HIDDEN | RESIZABLE | HIGH_PIXEL_DENSITY) for `w`, titled
     /// w.title(), sized w.size() converted with the primary display's content scale. Null (with
-    /// the SDL error kept) on failure. Does not fire onWindowCreated.
+    /// the SDL error kept) on failure. Does not fire the window-created handler.
     SDL_Window* openWindow(Window& w);
     /// Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping.
-    /// Call detachWindow before SDL_DestroyWindow(host): that fires onWindowDestroying while the
-    /// window is alive, so a renderer can release it. A host window destroyed without detaching
+    /// Call detachWindow before SDL_DestroyWindow(host): that fires the window-destroying handler
+    /// while the window is alive, so a renderer can release it. A host window destroyed without detaching
     /// is dropped from the mapping when processEvent sees its SDL_EVENT_WINDOW_DESTROYED, without
-    /// onWindowDestroying (the handle is already gone).
+    /// the window-destroying handler (the handle is already gone).
     void attachWindow(Window& w, SDL_Window* host);
-    /// Forgets the mapping (firing onWindowDestroying first) and destroys the window if owned.
+    /// Forgets the mapping (firing the window-destroying handler first) and destroys the window if
+    /// owned.
     void detachWindow(WindowId id);
     SDL_Window* sdlWindow(WindowId id) const;
     std::optional<WindowId> windowId(SDL_WindowID id) const;
@@ -576,8 +577,8 @@ public:
     /// Handles one SDL event. Returns true if it was consumed. The wake event clears the pending
     /// flag so the next post pushes a new one. Window and display events re-sync (syncWindows: pixel
     /// size, display scale, resized, safe area, display orientation, display content scale),
-    /// request a redraw (exposed) or call onCloseRequested; gamepad added/removed open/close the
-    /// gamepad (a failed open is ignored); everything translateEvent maps is queued with
+    /// request a redraw (exposed) or call the close-request handler; gamepad added/removed
+    /// open/close the gamepad (a failed open is ignored); everything translateEvent maps is queued with
     /// ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
     /// SDL_EVENT_SYSTEM_THEME_CHANGED sets the Context's system appearance (appearanceFromSdl).
     /// SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
@@ -588,30 +589,44 @@ public:
     /// Posted, not done here, so a dropping click already queued is routed first; focus moving
     /// to another window of this Platform does not cancel. Embedded hosts that do not call
     /// processEvent call Context::cancelDrag on focus loss while dragSticky() is true.
-    /// Lifecycle (while manageLifecycle is true): DID_ENTER_BACKGROUND suspends and
+    /// Lifecycle (while manageLifecycle() is true): DID_ENTER_BACKGROUND suspends and
     /// WILL_ENTER_FOREGROUND resumes the context. An SDL event watch also records those two
     /// events (it must not touch the Context) and pushes the wake event, and the next
     /// processEvent call, for any event, applies the recorded state first. While
-    /// manageLifecycle is false both ignore the lifecycle events (processEvent returns false).
+    /// manageLifecycle() is false both ignore the lifecycle events (processEvent returns false).
     bool processEvent(Context& ctx, const SDL_Event& e);
 
     /// Whether the Platform applies DID_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND (see
     /// processEvent). Default true, for embedded hosts; wb::App sets it to false because it
-    /// handles the lifecycle in its own watch. Atomic: the watch reads it on whatever thread
-    /// pushes an event, so it may be set at any time; an event already in the watch may still
-    /// see the old value, so set it right after construction for a guarantee. On iOS the
-    /// deferred apply comes too late for DID_ENTER_BACKGROUND (see "Lifecycle on phones" above).
-    std::atomic<bool> manageLifecycle{true};
+    /// handles the lifecycle in its own watch. Safe to call from any thread: the watch reads it on
+    /// whatever thread pushes an event, so it may be set at any time; an event already in the
+    /// watch may still see the old value, so set it right after construction for a guarantee. On
+    /// iOS the deferred apply comes too late for DID_ENTER_BACKGROUND (see "Lifecycle on phones"
+    /// above).
+    ///@{
+    void setManageLifecycle(bool on);
+    bool manageLifecycle() const;
+    ///@}
 
-    /// onWindowCreated may throw (a renderer that cannot claim the window, say): createWindow then
-    /// destroys the new SDL window and rethrows, so Context rolls the window back.
-    std::function<void(WindowId, SDL_Window*)> onWindowCreated, onWindowDestroying;
-    std::function<void(WindowId)> onCloseRequested;
+    /// The one handler called after createWindow created and mapped an owned SDL window (not for
+    /// openWindow or attachWindow), replacing any earlier one; null removes it. It may throw (a
+    /// renderer that cannot claim the window, say): createWindow then destroys the new SDL window
+    /// and rethrows, so Context rolls the window back.
+    void setWindowCreatedHandler(std::function<void(WindowId, SDL_Window*)> handler);
+    /// The one handler called before SDL_DestroyWindow whenever a mapped window is forgotten (see
+    /// "Handlers" above), replacing any earlier one; null removes it.
+    void setWindowDestroyingHandler(std::function<void(WindowId, SDL_Window*)> handler);
+    /// The one handler processEvent calls for SDL_EVENT_WINDOW_CLOSE_REQUESTED on a mapped window
+    /// (never ~Platform), replacing any earlier one; null removes it.
+    void setCloseRequestHandler(std::function<void(WindowId)> handler);
 
     /// When true, createWindow creates its windows hidden and showPendingWindows() shows them, so
     /// a host can show a window only after its first frame was rendered at the right scale
     /// (wb::App sets it). Default false: createWindow windows are shown at once.
-    bool createHidden = false;
+    ///@{
+    void setCreateHidden(bool on) { createHidden_ = on; }
+    bool createHidden() const { return createHidden_; }
+    ///@}
     /// Whether `id` was created hidden by createWindow and not shown yet.
     bool isPendingShow(WindowId id) const;
     /// Shows every window still pending; returns whether there was any.
@@ -630,13 +645,13 @@ public:
     /// selectionHandles is Lollipop on iOS, Teardrop on Android and the desktop.
     std::optional<GestureSettings> gestureDefaults() const override;
     std::optional<TextScaleSettings> textScaleDefaults() const override;
-    /// Creates an owned window (shown, or hidden when createHidden is set) with
-    /// SDL_CreateWindowWithProperties and fires onWindowCreated. The size is desc.size converted
+    /// Creates an owned window (shown, or hidden when createHidden() is set) with
+    /// SDL_CreateWindowWithProperties and fires the window-created handler. The size is desc.size converted
     /// with the real display scale; desc.dpiScale is ignored (syncWindows applies the display's).
     /// desc.desktopPos, when set, is the window's position in SDL's global window coordinates
     /// (as windowOrigin), rounded; Wayland ignores it. A WindowKind::Preview window is borderless,
     /// always on top, a utility window, not focusable and not resizable, and is shown at once
-    /// without activation: never pending under createHidden. Throws std::runtime_error with
+    /// without activation: never pending under createHidden(). Throws std::runtime_error with
     /// SDL_GetError() if SDL cannot create the window, so Context rolls back or floats the window.
     void createWindow(WindowId id, const WindowDesc& desc) override;
     void destroyWindow(WindowId id) override;
@@ -720,6 +735,11 @@ private:
     bool ownsKeyboardFocus() const;
     /// Latest lifecycle state seen by the event watch: 0 none, kBackground or kForeground.
     std::atomic<int> lifecycle_{0};
+    /// Read by the event watch on whatever thread pushes an event.
+    std::atomic<bool> manageLifecycle_{true};
+    std::function<void(WindowId, SDL_Window*)> windowCreated_, windowDestroying_;
+    std::function<void(WindowId)> closeRequested_;
+    bool createHidden_ = false;
 };
 
 /// The desktop file system through SDL3: SDL_EnumerateDirectory with SDL_GetPathInfo per entry

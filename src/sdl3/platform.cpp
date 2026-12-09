@@ -213,7 +213,7 @@ Platform::Platform() : wake_(std::make_shared<WakeState>()) {
 // queues the event being watched, so the wake event is queued ahead of a pushed copy.
 bool SDLCALL Platform::lifecycleWatch(void* userdata, SDL_Event* e) {
   auto* self = static_cast<Platform*>(userdata);
-  if (!self->manageLifecycle) return true;
+  if (!self->manageLifecycle_) return true;
   if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
     self->lifecycle_ = kBackground;
   else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
@@ -299,7 +299,7 @@ void Platform::forget(std::map<WindowId, Entry>::iterator it, bool swallow) {
   // A throwing callback still gets the SDL window destroyed: rethrown, or swallowed when
   // swallow is set (destructor).
   try {
-    if (onWindowDestroying) onWindowDestroying(id, e.window);
+    if (windowDestroying_) windowDestroying_(id, e.window);
   } catch (...) {
     if (e.owned) SDL_DestroyWindow(e.window);
     if (swallow) return;
@@ -445,17 +445,17 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
   }
   switch (e.type) {
     case SDL_EVENT_DID_ENTER_BACKGROUND:
-      if (!manageLifecycle) return false;
+      if (!manageLifecycle_) return false;
       applyLifecycle(ctx, kBackground);
       return true;
     case SDL_EVENT_WILL_ENTER_FOREGROUND:
-      if (!manageLifecycle) return false;
+      if (!manageLifecycle_) return false;
       applyLifecycle(ctx, kForeground);
       return true;
     case SDL_EVENT_WINDOW_DESTROYED:
       // Only a window destroyed behind the Platform's back is still mapped (a host window
       // destroyed without detachWindow). Its handle is gone, so drop the mapping without
-      // onWindowDestroying.
+      // the window-destroying handler.
       if (auto it = bySdlId_.find(e.window.windowID); it != bySdlId_.end()) {
         windows_.erase(it->second);
         bySdlId_.erase(it);
@@ -485,7 +485,7 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
         });
       break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-      if (auto id = windowId(e.window.windowID); id && onCloseRequested) onCloseRequested(*id);
+      if (auto id = windowId(e.window.windowID); id && closeRequested_) closeRequested_(*id);
       return true;
     case SDL_EVENT_GAMEPAD_ADDED:
       if (!gamepads_.count(e.gdevice.which))
@@ -569,16 +569,27 @@ PlatformCapabilities Platform::capabilities() const {
   return c;
 }
 
+void Platform::setManageLifecycle(bool on) { manageLifecycle_ = on; }
+bool Platform::manageLifecycle() const { return manageLifecycle_; }
+
+void Platform::setWindowCreatedHandler(std::function<void(WindowId, SDL_Window*)> handler) {
+  windowCreated_ = std::move(handler);
+}
+void Platform::setWindowDestroyingHandler(std::function<void(WindowId, SDL_Window*)> handler) {
+  windowDestroying_ = std::move(handler);
+}
+void Platform::setCloseRequestHandler(std::function<void(WindowId)> handler) { closeRequested_ = std::move(handler); }
+
 void Platform::createWindow(WindowId id, const WindowDesc& desc) {
   float factor = 1.0f;
   // A Preview window follows the pointer from its first Move: never pending.
-  const bool hidden = createHidden && desc.kind != WindowKind::Preview;
+  const bool hidden = createHidden_ && desc.kind != WindowKind::Preview;
   SDL_Window* s = makeWindow(desc, !hidden, factor);
   if (!s) throw std::runtime_error(SDL_GetError());
   if (windows_.count(id)) detachWindow(id);
   map(id, Entry{s, SDL_GetWindowID(s), true, factor, hidden, desc.kind, 0});
   try {
-    if (onWindowCreated) onWindowCreated(id, s);
+    if (windowCreated_) windowCreated_(id, s);
   } catch (...) {
     // Context rolls the window back, so the SDL window must not outlive the throw.
     forget(windows_.find(id), true);

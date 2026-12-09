@@ -277,8 +277,9 @@ struct App::Impl {
   std::vector<Lifecycle> offThreadLifecycle;
   std::function<bool(Window&)> backHandler;
   MemoryTrimReport lastTrim;  // the last LowMemory's (App::lastTrim)
-  // OS windows created since the last frame: onWindowCreated fires before Context registers the
-  // Window, so their backRequested is connected at the start of the next frame.
+  // OS windows created since the last frame: the Platform's window-created handler fires before
+  // Context registers the Window, so their backRequested is connected at the start of the next
+  // frame.
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
@@ -352,12 +353,12 @@ struct App::Impl {
       if (auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv())) env->DeleteGlobalRef(androidActivity);
 #endif
 #endif
-    // ~Platform fires onWindowDestroying for its windows after the renderer is gone: clear the
-    // callbacks first so nothing reaches a destroyed renderer or Context.
+    // ~Platform fires the window-destroying handler for its windows after the renderer is gone:
+    // clear the handlers first so nothing reaches a destroyed renderer or Context.
     if (platform) {
-      platform->onWindowCreated = nullptr;
-      platform->onWindowDestroying = nullptr;
-      platform->onCloseRequested = nullptr;
+      platform->setWindowCreatedHandler(nullptr);
+      platform->setWindowDestroyingHandler(nullptr);
+      platform->setCloseRequestHandler(nullptr);
     }
     themeFiles.clear();
     if (contextLink) contextLink->detach();
@@ -393,9 +394,9 @@ struct App::Impl {
     if (!initialized) throwSdlError();
     sdlUp = true;
     platform = std::make_unique<sdl3::Platform>();
-    platform->createHidden = true;  // detached windows are shown after their first frame
+    platform->setCreateHidden(true);  // detached windows are shown after their first frame
     // Before another thread can push: the App's watch applies the lifecycle events itself.
-    platform->manageLifecycle = false;
+    platform->setManageLifecycle(false);
     ctx = std::make_unique<Context>();
     contextLink = std::make_shared<sdl3::detail::ContextLink>(*ctx);
     // Emitted once per texture, on its first failed reload only (later failures are silent).
@@ -417,16 +418,16 @@ struct App::Impl {
       ctx->setRenderer(renderer.get());
     }
     // A throw makes Platform::createWindow destroy the SDL window and Context roll back.
-    platform->onWindowCreated = [this](WindowId id, SDL_Window* s) {
+    platform->setWindowCreatedHandler([this](WindowId id, SDL_Window* s) {
       if (renderer && !renderer->claimWindow(id, s)) throwSdlError();
       backPending.push_back(id);
       attachNative(id, s);
-    };
-    platform->onWindowDestroying = [this](WindowId id, SDL_Window*) {
+    });
+    platform->setWindowDestroyingHandler([this](WindowId id, SDL_Window*) {
       detachNative(id);
       if (renderer) renderer->releaseWindow(id);
-    };
-    platform->onCloseRequested = [this](WindowId id) {
+    });
+    platform->setCloseRequestHandler([this](WindowId id) {
       if (id == mainId) {
         closeMain();
         return;
@@ -439,7 +440,7 @@ struct App::Impl {
           return;
         }
       }
-    };
+    });
     ctx->setWakeHook(platform->wakeHook());
     wake = platform->wakeHook();
     // SDL reports dark or light everywhere (Platform::processEvent follows later changes).

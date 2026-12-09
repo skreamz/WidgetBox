@@ -68,7 +68,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///      window created during update has the display's scale before its first frame (if that
 ///      changed anything, one more frame is requested to lay it out).
 ///   5. Context::render if a redraw is needed. The main window and detached windows
-///      (Platform::createHidden) are created hidden and shown after their first rendered frame.
+///      (Platform::setCreateHidden) are created hidden and shown after their first rendered frame.
 ///      With a renderer that frame was not presented (a hidden window has no swapchain image),
 ///      so showing requests one more frame.
 ///   6. The device-loss step (see "GPU device loss" below).
@@ -139,7 +139,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// Lifecycle (phones): SDL delivers its lifecycle events only to event watches
 /// (SDL_SendAppEvent runs the watches and never queues the event), so the App's event watch
 /// handles them; the loop's drain ignores any queued copy, and the App sets
-/// Platform::manageLifecycle to false, so each event is applied exactly once:
+/// Platform::setManageLifecycle(false), so each event is applied exactly once:
 ///   - DID_ENTER_BACKGROUND: Context::suspend(), the renderer is paused (it acquires, records
 ///     and submits nothing) and the App waits for the GPU to go idle. On the UI thread, while
 ///     the App is idle, all of this is done before the watch returns, which iOS requires: no GPU

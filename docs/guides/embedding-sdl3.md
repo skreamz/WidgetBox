@@ -2,7 +2,7 @@
 
 This guide is for a host that already owns its SDL window, its `SDL_GPUDevice` and its main loop (a game, an editor, a tool) and wants WidgetBox to draw its UI into the host's frames. The working example is `examples/embedded/main.cpp`, built as `widgetbox_embedded`. The headers are the reference: `widgetbox/sdl3.hpp` (Renderer, Platform) and `widgetbox/context.hpp` (Context).
 
-If you do not need to own the loop, use `wb::App` instead (see the last section). If your engine renders with Vulkan itself, with its own `VkDevice`, render passes and command buffers, embed `wb::vulkan` instead: see [The Vulkan renderer](vulkan.md) and the `widgetbox_vulkan_embedded` example. The `wb::sdl3::Platform` parts of this guide apply there too: sections 4, 6 and 8, and section 5's window callbacks, with your own swapchain in place of the window claim.
+If you do not need to own the loop, use `wb::App` instead (see the last section). If your engine renders with Vulkan itself, with its own `VkDevice`, render passes and command buffers, embed `wb::vulkan` instead: see [The Vulkan renderer](vulkan.md) and the `widgetbox_vulkan_embedded` example. The `wb::sdl3::Platform` parts of this guide apply there too: sections 4, 6 and 8, and section 5's window handlers, with your own swapchain in place of the window claim.
 
 ## 1. Objects and ownership
 
@@ -84,23 +84,23 @@ A host that renders continuously (as the example does) does not need to wait, bu
 
 ## 5. Detached windows on the host device
 
-`ctx.createWindow({.detached = true, ...})` asks the platform for a new OS window, which the Platform creates and owns. In borrowing mode the host must put that window on its device, through the Platform callbacks:
+`ctx.createWindow({.detached = true, ...})` asks the platform for a new OS window, which the Platform creates and owns. In borrowing mode the host must put that window on its device, through the Platform's handlers (one of each; setting one again replaces it, `nullptr` removes it):
 
-- `onWindowCreated(id, sdlWindow)`: claim it (`SDL_ClaimWindowForGPUDevice(device, sdlWindow)`) and remember it. If it throws, `createWindow` destroys the new SDL window and rethrows, so Context rolls the window back.
-- `onWindowDestroying(id, sdlWindow)`: called before `SDL_DestroyWindow` whenever a mapped window is forgotten (`detachWindow`, `destroyWindow`, `syncWindows`, a replaced mapping, a rollback, `~Platform`). Wait for the GPU (`SDL_WaitForGPUIdle`, so no frame in flight still uses its swapchain) and release the claim.
-- `onCloseRequested(id)`: the user clicked a window's close button. The example stops its loop for the main window and routes the others through `w.requestClose()`, destroying a window that has no close handler (below).
+- `setWindowCreatedHandler`, called as `(id, sdlWindow)`: claim it (`SDL_ClaimWindowForGPUDevice(device, sdlWindow)`) and remember it. If it throws, `createWindow` destroys the new SDL window and rethrows, so Context rolls the window back.
+- `setWindowDestroyingHandler`, called as `(id, sdlWindow)` before `SDL_DestroyWindow` whenever a mapped window is forgotten (`detachWindow`, `destroyWindow`, `syncWindows`, a replaced mapping, a rollback, `~Platform`). Wait for the GPU (`SDL_WaitForGPUIdle`, so no frame in flight still uses its swapchain) and release the claim.
+- `setCloseRequestHandler`, called as `(id)`: the user clicked a window's close button. The example stops its loop for the main window and routes the others through `w.requestClose()`, destroying a window that has no close handler (below).
 
 A window may have a close handler (`Window::setCloseHandler`) that decides what closing it means: it may destroy the window, hide it, move its content elsewhere or keep it open. The dock's torn-off OS windows set one. A host routes its close events through `w.requestClose()`: it runs the handler inside a dispatch scope, so removals and window destruction the handler asks for happen when it returns, and it returns true. It returns false, and does nothing, when the window has no handler; then the host applies its own default. `wb::App` does this for detached windows:
 
 ```cpp
-platform.onCloseRequested = [&](wb::WindowId id) {
+platform.setCloseRequestHandler([&](wb::WindowId id) {
   if (id == mainId) { running = false; return; }
   for (wb::Window* w : ctx.windows())
     if (w->id() == id) {
       if (!w->requestClose()) ctx.destroyWindow(*w);  // no handler: close it
       return;
     }
-};
+});
 ```
 
 Do not touch `w` after `requestClose()` returns true: the handler may have destroyed it.
@@ -113,9 +113,9 @@ A sticky drag (`Context::startStickyDrag`, the dock's pick mode where window pos
 if (lostFocusToAnotherApp && ctx.dragSticky()) ctx.cancelDrag();
 ```
 
-Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); `onWindowDestroying` releases only what the record says it holds, so a window that was never claimed is never released.
+Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); the window-destroying handler releases only what the record says it holds, so a window that was never claimed is never released.
 
-`onWindowDestroying` is not called for a host window you destroy without `detachWindow` first: `processEvent` drops it on `SDL_EVENT_WINDOW_DESTROYED`, when the handle is already gone. So call `platform.detachWindow(id)` before `SDL_DestroyWindow` on a window you attached.
+The window-destroying handler is not called for a host window you destroy without `detachWindow` first: `processEvent` drops it on `SDL_EVENT_WINDOW_DESTROYED`, when the handle is already gone. So call `platform.detachWindow(id)` before `SDL_DestroyWindow` on a window you attached.
 
 ### Tear-off: what a platform adapter implements
 
@@ -135,25 +135,25 @@ Each frame, draw every window in `ctx.windows()` that you have a target for. The
 
 A throwing capability call, or a throwing `createWindow` for a torn-off or Preview window, is treated as unsupported: the dock floats a frame instead, and the drag shows no OS preview.
 
-## 6. Teardown and callback rules
+## 6. Teardown and handler rules
 
 From `sdl3.hpp` and `context.hpp`:
 
 - Destroy the Context first. It calls neither backend in its destructor.
-- The Platform calls its callbacks for as long as it lives. Clear `onWindowCreated` and `onWindowDestroying` (set them to `nullptr`) before destroying anything they capture.
-- `~Platform` fires `onWindowDestroying` for each mapped window (attached ones included), destroys the windows it owns and never destroys attached host windows. It must run before `SDL_Quit`.
+- The Platform calls its handlers for as long as it lives. Clear the window-created and window-destroying handlers (`setWindowCreatedHandler(nullptr)`, `setWindowDestroyingHandler(nullptr)`) before destroying anything they capture.
+- `~Platform` fires the window-destroying handler for each mapped window (attached ones included), destroys the windows it owns and never destroys attached host windows. It must run before `SDL_Quit`.
 
-With a renderer wired to the callbacks, the two valid orders after the Context are:
+With a renderer wired to the handlers, the two valid orders after the Context are:
 
-1. Clear the callbacks, destroy the Renderer, then the Platform (what `wb::App` does with its owning renderer); or
-2. Destroy the Platform first with the callbacks still set: `~Platform` releases each window through `onWindowDestroying` while everything the callbacks use is alive. Then destroy the Renderer.
+1. Clear the handlers, destroy the Renderer, then the Platform (what `wb::App` does with its owning renderer); or
+2. Destroy the Platform first with the handlers still set: `~Platform` releases each window through the window-destroying handler while everything the handlers use is alive. Then destroy the Renderer.
 
 And never:
 
-- destroy the Renderer (or whatever else a callback captures) while a callback that captures it is still set: `~Platform` would call into it;
-- destroy the Platform before the Renderer with the callbacks cleared, when the Renderer claims the windows: it would still claim destroyed windows.
+- destroy the Renderer (or whatever else a handler captures) while a handler that captures it is still set: `~Platform` would call into it;
+- destroy the Platform before the Renderer with the handlers cleared, when the Renderer claims the windows: it would still claim destroyed windows.
 
-In borrowing mode the claims belong to the host. When no callback captures the Renderer, the order between the Renderer and the Platform does not matter; keep the callbacks set while the Platform is destroyed, so that `~Platform` releases the host's claims through `onWindowDestroying`. The example's callbacks capture only the host's device and its window records, which outlive the Platform. So it destroys the Context, then the Renderer, then the Platform with the callbacks still set (`~Platform` releases every claim), then releases its own textures, destroys the device, destroys its main window and calls `SDL_Quit`. Its `onCloseRequested` captures the Context, which goes first; that is safe because only `processEvent` calls `onCloseRequested`, never `~Platform`. The example keeps everything it owns in one `Host` object, declared before the WidgetBox objects, whose destructor does this host teardown on the normal path and when something throws; a command buffer that a throwing frame never submitted is cancelled (or submitted, once a swapchain texture was acquired on it, because SDL cannot cancel those).
+In borrowing mode the claims belong to the host. When no handler captures the Renderer, the order between the Renderer and the Platform does not matter; keep the handlers set while the Platform is destroyed, so that `~Platform` releases the host's claims through the window-destroying handler. The example's handlers capture only the host's device and its window records, which outlive the Platform. So it destroys the Context, then the Renderer, then the Platform with the handlers still set (`~Platform` releases every claim), then releases its own textures, destroys the device, destroys its main window and calls `SDL_Quit`. Its close-request handler captures the Context, which goes first; that is safe because only `processEvent` calls it, never `~Platform`. The example keeps everything it owns in one `Host` object, declared before the WidgetBox objects, whose destructor does this host teardown on the normal path and when something throws; a command buffer that a throwing frame never submitted is cancelled (or submitted, once a swapchain texture was acquired on it, because SDL cannot cancel those).
 
 ## 7. External textures
 

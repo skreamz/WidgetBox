@@ -786,7 +786,7 @@ int run(const Options& o) {
 
     // 5. The Context, its platform and the game. Destroyed first (reverse order).
     wb::sdl3::Platform platform;
-    platform.manageLifecycle = false;  // the host applies the lifecycle itself (below)
+    platform.setManageLifecycle(false);  // the host applies the lifecycle itself (below)
     wb::Context ctx;
     wb::Window& main = ctx.createWindow({.title = "WidgetBox game UI", .size{kWindowW, kWindowH}});
     platform.attachWindow(main, sdl.window);
@@ -814,7 +814,7 @@ int run(const Options& o) {
     });
 
     bool running = true;
-    platform.onCloseRequested = [&running](wb::WindowId) { running = false; };
+    platform.setCloseRequestHandler([&running](wb::WindowId) { running = false; });
 
     // The GPU counters of the last frame, for the tour's lines and the pause check.
     wb::vulkan::Renderer::Stats statsBefore = renderer->stats(), lastFrame{};
@@ -1033,7 +1033,7 @@ int run(const Options& o) {
             return 1;
         }
     }
-    platform.onCloseRequested = nullptr;
+    platform.setCloseRequestHandler(nullptr);
     return ui.exitCode();
 }
 

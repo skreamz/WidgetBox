@@ -55,15 +55,15 @@ TEST_CASE("a detached context window gets an SDL window and destroyWindow destro
   Context ctx;
   sdl3::Platform p;
   std::vector<WindowId> created, destroying;
-  p.onWindowCreated = [&](WindowId id, SDL_Window* s) {
+  p.setWindowCreatedHandler([&](WindowId id, SDL_Window* s) {
     CHECK(s != nullptr);
     created.push_back(id);
-  };
-  p.onWindowDestroying = [&](WindowId id, SDL_Window* s) {
+  });
+  p.setWindowDestroyingHandler([&](WindowId id, SDL_Window* s) {
     // The SDL window must still be alive when the callback runs.
     CHECK(SDL_GetWindowID(s) != 0);
     destroying.push_back(id);
-  };
+  });
   ctx.setPlatform(&p);
   CHECK(p.supportsMultipleWindows());
   const int before = windowCount();
@@ -127,7 +127,7 @@ TEST_CASE("attachWindow never destroys a host window") {
   int destroying = 0;
   {
     sdl3::Platform p;
-    p.onWindowDestroying = [&](WindowId, SDL_Window*) { ++destroying; };
+    p.setWindowDestroyingHandler([&](WindowId, SDL_Window*) { ++destroying; });
     Window& w = ctx.createWindow({.title = "H", .size{100, 100}});
     p.attachWindow(w, host);
     CHECK(p.sdlWindow(w.id()) == host);
@@ -146,7 +146,7 @@ TEST_CASE("syncWindows applies scale and size and drops windows the context dest
   Context ctx;
   sdl3::Platform p;
   std::vector<WindowId> destroying;
-  p.onWindowDestroying = [&](WindowId id, SDL_Window*) { destroying.push_back(id); };
+  p.setWindowDestroyingHandler([&](WindowId id, SDL_Window*) { destroying.push_back(id); });
   Window& w = ctx.createWindow({.title = "M", .size{320, 200}, .dpiScale = 3.0f});
   SDL_Window* s = p.openWindow(w);
   REQUIRE(s != nullptr);
@@ -318,7 +318,7 @@ TEST_CASE("Platform records a lifecycle event from its watch and pushes a wake e
   SDL_PumpEvents();
   SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 
-  SUBCASE("manageLifecycle true") {
+  SUBCASE("manageLifecycle() true") {
     // SDL_PollEvent returns false once at the end of each pump (its poll sentinel), so a second
     // poll may be needed to reach an event queued after that.
     const auto poll = [](SDL_Event& e) { return SDL_PollEvent(&e) || SDL_PollEvent(&e); };
@@ -337,8 +337,8 @@ TEST_CASE("Platform records a lifecycle event from its watch and pushes a wake e
     CHECK(p.processEvent(ctx, e));
     CHECK(!ctx.suspended());
   }
-  SUBCASE("manageLifecycle false") {
-    p.manageLifecycle = false;
+  SUBCASE("manageLifecycle() false") {
+    p.setManageLifecycle(false);
     sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
     CHECK(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, t, t) == 0);
     SDL_Event e{};
@@ -349,8 +349,8 @@ TEST_CASE("Platform records a lifecycle event from its watch and pushes a wake e
   SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 }
 
-TEST_CASE("manageLifecycle may change while another thread raises lifecycle events") {
-  // The watch reads manageLifecycle on the pushing thread (a data race under TSan unless atomic).
+TEST_CASE("setManageLifecycle may be called while another thread raises lifecycle events") {
+  // The watch reads manageLifecycle() on the pushing thread (a data race under TSan unless atomic).
   sdl3::test::SdlVideo v;
   sdl3::Platform p;
   std::atomic<bool> stop{false};
@@ -364,11 +364,11 @@ TEST_CASE("manageLifecycle may change while another thread raises lifecycle even
       ++pushes;
     }
   });
-  for (int i = 0; i < 2000 || pushes.load() < 200; ++i) p.manageLifecycle = (i % 2) == 0;
+  for (int i = 0; i < 2000 || pushes.load() < 200; ++i) p.setManageLifecycle((i % 2) == 0);
   stop = true;
   raiser.join();
-  p.manageLifecycle = false;
-  CHECK_FALSE(p.manageLifecycle);
+  p.setManageLifecycle(false);
+  CHECK_FALSE(p.manageLifecycle());
   SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 }
 
@@ -403,8 +403,8 @@ TEST_CASE("setPlatform re-homes a detached window onto a second real Platform") 
   sdl3::Platform a, b;
   std::vector<WindowId> aDestroying;
   std::vector<std::pair<WindowId, SDL_Window*>> bCreated;
-  a.onWindowDestroying = [&](WindowId id, SDL_Window*) { aDestroying.push_back(id); };
-  b.onWindowCreated = [&](WindowId id, SDL_Window* s) { bCreated.emplace_back(id, s); };
+  a.setWindowDestroyingHandler([&](WindowId id, SDL_Window*) { aDestroying.push_back(id); });
+  b.setWindowCreatedHandler([&](WindowId id, SDL_Window* s) { bCreated.emplace_back(id, s); });
   ctx.setPlatform(&a);
   Window& w = ctx.createWindow({.title = "Orig", .size{320, 200}, .detached = true});
   w.setTitle("Kept");
@@ -427,13 +427,13 @@ TEST_CASE("setPlatform re-homes a detached window onto a second real Platform") 
   ctx.setPlatform(nullptr);
 }
 
-TEST_CASE("a throwing onWindowDestroying still destroys the SDL window") {
+TEST_CASE("a throwing window-destroying handler still destroys the SDL window") {
   sdl3::test::SdlVideo v;
   Context ctx;
   const int before = windowCount();
   {
     sdl3::Platform p;
-    p.onWindowDestroying = [](WindowId, SDL_Window*) { throw std::runtime_error("boom"); };
+    p.setWindowDestroyingHandler([](WindowId, SDL_Window*) { throw std::runtime_error("boom"); });
     Window& w = ctx.createWindow({.title = "T", .size{100, 100}});
     REQUIRE(p.openWindow(w) != nullptr);
     CHECK(windowCount() == before + 1);
@@ -446,15 +446,15 @@ TEST_CASE("a throwing onWindowDestroying still destroys the SDL window") {
   CHECK(windowCount() == before);
 }
 
-TEST_CASE("a throwing onWindowCreated destroys the new SDL window and the context rolls back") {
+TEST_CASE("a throwing window-created handler destroys the new SDL window and the context rolls back") {
   sdl3::test::SdlVideo v;
   Context ctx;
   sdl3::Platform p;
   SDL_Window* created = nullptr;
-  p.onWindowCreated = [&](WindowId, SDL_Window* s) {
+  p.setWindowCreatedHandler([&](WindowId, SDL_Window* s) {
     created = s;
     throw std::runtime_error("claim failed");
-  };
+  });
   ctx.setPlatform(&p);
   const int before = windowCount();
   const auto contextBefore = ctx.windows().size();
@@ -471,7 +471,7 @@ TEST_CASE("a host window destroyed without detachWindow is forgotten on its DEST
   Context ctx;
   sdl3::Platform p;
   int destroying = 0;
-  p.onWindowDestroying = [&](WindowId, SDL_Window*) { ++destroying; };
+  p.setWindowDestroyingHandler([&](WindowId, SDL_Window*) { ++destroying; });
   SDL_Window* host = SDL_CreateWindow("host", 100, 100, SDL_WINDOW_HIDDEN);
   REQUIRE(host != nullptr);
   const SDL_WindowID hostId = SDL_GetWindowID(host);
@@ -536,11 +536,11 @@ TEST_CASE("an unavailable system cursor is cached as null and leaves the cursor 
   CHECK(SDL_GetCursor() == before);
 }
 
-TEST_CASE("windows created with createHidden stay hidden until showPendingWindows") {
+TEST_CASE("windows created with setCreateHidden(true) stay hidden until showPendingWindows") {
   sdl3::test::SdlVideo v;
   Context ctx;
   sdl3::Platform p;
-  p.createHidden = true;
+  p.setCreateHidden(true);
   ctx.setPlatform(&p);
   Window& w = ctx.createWindow({.title = "Tool", .size{200, 100}, .detached = true});
   SDL_Window* s = p.sdlWindow(w.id());
@@ -900,7 +900,7 @@ TEST_CASE("createWindow honours desktopPos") {
   Context ctx;
   sdl3::Platform p;
   ctx.setPlatform(&p);
-  REQUIRE_FALSE(p.createHidden);  // offscreen keeps the position only of a window created shown
+  REQUIRE_FALSE(p.createHidden());  // offscreen keeps the position only of a window created shown
   Window& w = ctx.createWindow({.title = "At", .size{200, 100}, .detached = true, .desktopPos = Vec2{70.4f, 90.6f}});
   SDL_Window* s = p.sdlWindow(w.id());
   REQUIRE(s != nullptr);
@@ -922,7 +922,7 @@ TEST_CASE("moveWindow places the window at a desktop point") {
   ctx.setPlatform(&p);
   // The offscreen driver ignores moves of a shown window, so the move is checked on a hidden one,
   // as the setScreenRect test does; the platform path is the same.
-  p.createHidden = true;
+  p.setCreateHidden(true);
   Window& w = ctx.createWindow({.title = "M", .size{200, 100}, .detached = true});
   SDL_Window* s = p.sdlWindow(w.id());
   REQUIRE(s != nullptr);
@@ -943,12 +943,12 @@ TEST_CASE("moveWindow places the window at a desktop point") {
   ctx.setPlatform(nullptr);
 }
 
-TEST_CASE("a preview window is shown at once under createHidden") {
+TEST_CASE("a preview window is shown at once under setCreateHidden(true)") {
   sdl3::test::SdlVideo v;
   Context ctx;
   sdl3::Platform p;
   ctx.setPlatform(&p);
-  p.createHidden = true;
+  p.setCreateHidden(true);
   Window& normal = ctx.createWindow({.title = "N", .size{200, 100}, .detached = true});
   Window& ghost = ctx.createWindow({.title = "G", .size{120, 80}, .detached = true, .kind = WindowKind::Preview});
   CHECK(p.isPendingShow(normal.id()));
@@ -1075,7 +1075,7 @@ TEST_CASE("huge coordinates are clamped to the int range before rounding") {
   Context ctx;
   sdl3::Platform p;
   ctx.setPlatform(&p);
-  p.createHidden = true;
+  p.setCreateHidden(true);
   Window& w = ctx.createWindow({.title = "H", .size{200, 100}, .detached = true, .desktopPos = Vec2{1e30f, -1e30f}});
   REQUIRE(p.sdlWindow(w.id()) != nullptr);
   p.moveWindow(w.id(), {1e30f, -1e30f});
@@ -1169,7 +1169,7 @@ TEST_CASE("windowAt skips hidden and minimised windows") {
     }  // else: the driver cannot minimise (offscreen); the hidden case covers the same check
   }
   // A created-hidden window (wb::App's pending windows) is skipped too.
-  p.createHidden = true;
+  p.setCreateHidden(true);
   Window& c = ctx.createWindow({.title = "C", .size{400, 400}, .detached = true, .desktopPos = Vec2{0, 0}});
   REQUIRE(p.isPendingShow(c.id()));
   CHECK(p.windowAt({10, 10}) != std::optional<WindowId>{c.id()});
