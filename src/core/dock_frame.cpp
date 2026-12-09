@@ -96,8 +96,8 @@ std::size_t lastFrameIndex(const Widget& layer, const Widget* skip) {
 
 // ---- DockFrame.
 
-DockFrame::DockFrame() {
-    area_ = &add<DockArea>();
+DockFrame::DockFrame(Passkey) {
+    area_ = &add<DockArea>(DockArea::Passkey{});
     area_->floating_ = true;
 }
 
@@ -754,7 +754,7 @@ std::unique_ptr<DockSpace::OsFloat> DockSpace::createOsFloat(const DockFloatStat
     o->window = w;
     o->root = fl.root.id;
     o->serial = nextOsSerial_++;
-    DockArea& a = w->root().add<DockArea>();
+    DockArea& a = w->root().add<DockArea>(DockArea::Passkey{});
     a.space_ = this;
     a.floating_ = true;
     o->area = &a;

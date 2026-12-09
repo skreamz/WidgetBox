@@ -221,7 +221,7 @@ bool DockPanel::close() {
 
 // ---- DockStack.
 
-DockStack::DockStack() {
+DockStack::DockStack(Passkey) {
     // Dock drags: a tab dragged off the bar carries its panel, a press-drag on the empty strip
     // area the whole stack (dock_drag.cpp).
     bar().setDragOutEnabled(true);
@@ -341,7 +341,7 @@ struct DockSpace::Built {
     std::vector<float> weights;
 };
 
-DockSpace::DockSpace() {
+DockSpace::DockSpace() : DockArea(DockArea::Passkey{}) {
     space_ = this;
     parking_ = &add<detail::DockParking>(*this);
     normalizeDock(layout_);  // the empty main stack gets its id
@@ -1076,7 +1076,7 @@ void DockSpace::buildFrames(const std::function<std::optional<Built>(const DockN
         DockFrame* f = chosen[i];
         if (!f) {
             const std::size_t last = lastFrameIndex(layer);
-            f = &layer.insert<DockFrame>(last == kNpos ? 0 : last + 1);
+            f = &layer.insert<DockFrame>(last == kNpos ? 0 : last + 1, DockFrame::Passkey{});
             f->space_ = this;
             f->area_->space_ = this;
             f->place(floats[i].rect);
@@ -1121,7 +1121,7 @@ Widget* DockSpace::build(const Built& b, Widget& parent, std::size_t index, std:
             put(*it->second);
             return it->second;
         }
-        DockStack& s = parent.insert<DockStack>(index);
+        DockStack& s = parent.insert<DockStack>(index, DockStack::Passkey{});
         s.space_ = this;
         s.node_ = id;
         stacks_[id] = &s;

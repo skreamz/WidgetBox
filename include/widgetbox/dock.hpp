@@ -192,7 +192,12 @@ private:
 /// is its DockSpace's tab menu (DockSpace::setTabMenuBuilder), the one of its window.
 class DockStack : public TabView {
 public:
-    DockStack();
+    /// Only DockSpace can make one, so a host cannot add a stack outside its DockSpace.
+    class Passkey {
+        Passkey() = default;
+        friend class DockSpace;
+    };
+    explicit DockStack(Passkey);
     ~DockStack() override;
 
     /// The current page as a panel (null when empty).
@@ -272,6 +277,15 @@ private:
 /// panel's stack ends the maximise (DockSpace).
 class DockArea : public Widget {
 public:
+    /// Only DockSpace and DockFrame can make one: an area outside a DockSpace accepts nothing.
+    /// (DockSpace, itself a DockArea, is made by hosts as usual.)
+    class Passkey {
+        Passkey() = default;
+        friend class DockSpace;
+        friend class DockFrame;
+    };
+    explicit DockArea(Passkey) {}
+
     /// The DockSpace this area belongs to (set by the DockSpace, not an ancestor walk).
     DockSpace* space() const { return space_; }
     bool isFloating() const { return floating_; }
@@ -312,12 +326,11 @@ protected:
     bool drop(const DragEvent& e, DropAction action) override;
     void windowChanged(Window* old) override;
 
-    DockSpace* space_ = nullptr;
-    bool floating_ = false;
-
 private:
     friend class DockSpace;
     friend class DockFrame;
+    DockSpace* space_ = nullptr;
+    bool floating_ = false;
     struct DropScan;
     /// The spot at p and the markers to show (no user code). With `frameFloat` (a frame being
     /// moved: the float at that index), only the markers count and the spots are those
@@ -360,7 +373,12 @@ class DockDropOverlay;
 /// goes into the layout at the release (layoutChanged).
 class DockFrame : public Widget {
 public:
-    DockFrame();
+    /// Only DockSpace can make one.
+    class Passkey {
+        Passkey() = default;
+        friend class DockSpace;
+    };
+    explicit DockFrame(Passkey);
     ~DockFrame() override;
 
     static constexpr float kResizeZone = 6, kTouchResizeZone = 12, kKeepVisible = 32;
