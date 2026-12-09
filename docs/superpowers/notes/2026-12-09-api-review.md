@@ -63,3 +63,6 @@ Each finding is graded:
 - P6: `wb_add_app` builds a GUI-subsystem executable on Windows by default; a `CONSOLE` keyword opts into a console.
 - P7: `BUNDLE_ID` is required for store packaging and signing; desktop and debug phone builds keep the default with a warning.
 - E2: ItemView keeps protected members; a doc line says subclassing ItemView is outside the 1.0 compatibility promise.
+
+## Follow-ups after 1.0
+- Windows console children: a GUI-subsystem app (P6's default) started from Explorer has no console, so a console child it starts through `sdl3::ProcessLauncher` (an LSP server) opens a visible console window (src/sdl3/process.cpp starts children with SDL_CreateProcessWithProperties without the background flag; SDL adds CREATE_NO_WINDOW only for background processes, and its background flag also forces the exit code to 0). Documented as a known limit in packaging.md section 5 and code.md. Fix (additive): start Windows children with CREATE_NO_WINDOW without SDL's background semantics (our own CreateProcess path, or an SDL property upstream).

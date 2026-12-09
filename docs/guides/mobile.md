@@ -15,7 +15,7 @@ Write an ordinary `int main(int argc, char* argv[])` and include `<widgetbox/mai
 
 ```cpp
 #include <widgetbox/app.hpp>
-#include <widgetbox/main.hpp>  // SDL's entry point on Android and iOS; harmless on the desktop
+#include <widgetbox/main.hpp>  // SDL's entry point on Android and iOS; WinMain on Windows
 #include <widgetbox/widgets.hpp>
 
 int main(int, char**) {
@@ -25,7 +25,7 @@ int main(int, char**) {
 }
 ```
 
-`main.hpp` only includes `<SDL3/SDL_main.h>`. On Android it turns `main` into the `SDL_main` that SDL's Java activity calls on its own thread; on iOS SDL renames it and runs it from `UIApplicationMain` (`SDL_RunApp`). The same `main` runs unchanged on the desktop.
+`main.hpp` only includes `<SDL3/SDL_main.h>`. On Android it turns `main` into the `SDL_main` that SDL's Java activity calls on its own thread; on iOS SDL renames it and runs it from `UIApplicationMain` (`SDL_RunApp`). On Windows it supplies the `WinMain` that `wb_add_app`'s GUI-subsystem executable starts from, so leaving it out is a link error there (MSVC: LNK2019 unresolved external symbol `WinMain`; MinGW: undefined reference to `WinMain`); see [packaging](packaging.md), section 5. On Linux and macOS the same `main` stays the entry point. Include it in exactly one source file, and give `main` the `(int, char**)` parameters: SDL renames it to `SDL_main(int, char**)`.
 
 **Why not SDL's main callbacks** (`SDL_MAIN_USE_CALLBACKS`)? They were considered and not used:
 
@@ -49,7 +49,7 @@ wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp DISPLAY_NAME "My 
 - **Android:** a shared library `libmy_app.so`, linked with `-Wl,--no-undefined`, with SDL3 linked statically into it (the app has one `.so`).
 - **iOS:** an app bundle with an `Info.plist` generated from `platform/ios/Info.plist.in` (all orientations unless `ORIENTATIONS` says otherwise, `UILaunchScreen`, Metal required) and, with `ICON`, an asset catalog app icon. It is unsigned for the simulator. For a device, pass `IOS_TEAM <team id>` (or configure with `-DWIDGETBOX_IOS_TEAM=<team id>`), plus `IOS_PROFILE <name>` for manual App Store signing. With the Xcode generator each app also gets `<app>_xcarchive` and `<app>_ipa`, which write `<build>/packages/<app>.xcarchive` and `<app>.ipa` (exported for the App Store with a team, an unsigned zip without one). The packaging guide (`docs/guides/packaging.md`) covers icons, signing and the store builds.
 - `ASSETS <dir>`: the files under `<dir>` are reachable by relative path through `wb::sdl3::readFile` and `App::loadTheme`. On the desktop the whole directory is copied next to the executable by the target `<t>_assets`, which the app depends on and which runs again whenever a file under `<dir>` changes (an added or removed file is seen too: the file list is re-globbed at build time), and by a POST_BUILD step on each relink. Apps built into one output directory share that directory, so two of them with a same-named asset overwrite each other's copy (the last copy wins): give each app's assets distinct names or a subdirectory of their own. There is no install rule; an installed app's assets are yours to install beside it. `readFile` tries the working directory first and, for a relative path it does not find there, then the executable's directory (`SDL_GetBasePath`). On Android and iOS a relative path that SDL does not know as a file is tried as an APK asset or a bundle resource, so one `readFile("game_ui.wbtheme")` works on every platform. On iOS they are bundle resources keeping their relative paths. On Android they are APK assets: the generated Gradle project takes them from `ASSETS`, and a copied `platform/android` declares them in its `wbApps` map (the old way, below). A missing `<dir>` is a configure error.
-- `BUNDLE_ID` must be valid both as an iOS bundle id and as an Android package (dot-separated parts, each a letter followed by letters and digits, no Java keywords). Without it the app is `org.widgetbox.<name>`, with a warning, for debug builds only: signing and the store targets need your own `BUNDLE_ID` ([packaging](packaging.md), section 1). See `cmake/WidgetBoxApp.cmake` for every rule.
+- `BUNDLE_ID` must be valid both as an iOS bundle id and as an Android package (dot-separated parts, each a letter followed by letters and digits, no Java keywords). Without it the app is `org.widgetbox.<name>`, with a warning, for desktop, simulator and Android debug builds only (an iOS device build needs a team, which needs a `BUNDLE_ID`): signing and the store targets need your own `BUNDLE_ID` ([packaging](packaging.md), section 1). See `cmake/WidgetBoxApp.cmake` for every rule.
 
 **Android: the generated project.** A desktop (host) configure of a project that includes WidgetBox's source tree (`add_subdirectory` or FetchContent) writes each app's Gradle project in `<build>/wb-android/<app>` and adds the targets `<app>_apk_debug`, `<app>_apk` and `<app>_aab`, which write `<build>/packages/<app>-debug.apk`, `<app>.apk` and `<app>.aab`:
 
@@ -208,8 +208,8 @@ On Android the App sets `SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1`, so the system Bac
 - A Back that no widget handles emits `Window::backRequested`, and the App calls your Back handler (one per App: a second `setBackHandler` replaces the first):
 
 ```cpp
-app.setBackHandler([&](wb::Window& from) {  // from: the window the Back came from
-    if (dialogOpen) { closeDialog(); return true; }  // handled: nothing else happens
+app.setBackHandler([&](wb::Window& from) {  // the window the Back came from
+    if (&from == &app.window() && dialogOpen) { closeDialog(); return true; }  // handled: nothing else happens
     return false;                                    // the system action runs
 });
 ```

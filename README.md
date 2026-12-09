@@ -574,7 +574,7 @@ The same app targets Android (8.0 and later, Vulkan) and iOS (15.0 and later, Me
 - **Android:** an Android SDK with NDK r30 (`30.0.16248370`), platform `android-36`, JDK 17, Ninja, CMake 3.28+ on `PATH`, and CMake 3.30+ as `cmake.dir`. Add WidgetBox as source (`add_subdirectory` or FetchContent), not with `find_package`.
 - **iOS:** macOS with Xcode and CMake 3.30+.
 
-Include `<widgetbox/main.hpp>` in the file that defines `main` (it makes `main` SDL's entry point on phones), and build the app with `wb_add_app` instead of `add_executable`:
+Include `<widgetbox/main.hpp>` in the file that defines `main` (it makes `main` SDL's entry point on phones and supplies `WinMain` on Windows), and build the app with `wb_add_app` instead of `add_executable`:
 
 ```cpp
 #include <widgetbox/app.hpp>

@@ -235,10 +235,12 @@ CI never signs. Before each release, on a Mac with the account: build `<t>_ipa` 
 
 ## 5. Desktop
 
-**Windows: a GUI app by default.** `wb_add_app` sets `WIN32_EXECUTABLE`, so starting the app opens no console window beside it. `<widgetbox/main.hpp>` (which the source that defines `main` includes) supplies SDL's `WinMain`, which calls your `main(argc, argv)`. Output still works where it is captured:
+**Windows: a GUI app by default.** `wb_add_app` sets `WIN32_EXECUTABLE`, so starting the app opens no console window of its own. `<widgetbox/main.hpp>` (which exactly one source, the one that defines `main(int, char**)`, includes) supplies SDL's `WinMain`, which calls your `main(argc, argv)`; without it the link fails (MSVC: LNK2019 unresolved external symbol `WinMain`; MinGW: undefined reference to `WinMain`). Output still works where it is captured:
 
 - `printf` and `std::cout`/`std::cerr` reach a pipe or file the app was started with (a script's redirection, `ctest`, CI); from Explorer or a shortcut they go nowhere.
 - `SDL_Log` (and the App's own log lines) always goes to the debugger (`OutputDebugString`), and to stderr when the process that started the app has a console: a terminal, or `ctest` or `cmake -P` running in one. A launcher without a console gets nothing on stderr from `SDL_Log`.
+
+**Console child processes.** A console program the app starts (a language server such as clangd through `ProcessLauncher` and `LspClient`) opens a console window of its own when the app has no console, which is the case when a GUI-subsystem app is started from Explorer or a shortcut (started from a terminal, the child shares that terminal's console). This is a known limit for 1.0. To avoid it, build the app with `CONSOLE` (then the app and its children share one console window), or start a child that is not a console program.
 
 Pass `CONSOLE` for a console-subsystem executable: a command-line tool, or an app that should log to a console of its own (Windows opens one when it is started from Explorer). `CONSOLE` has no effect on other platforms.
 
@@ -302,5 +304,7 @@ To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `and
 - The nested `xcodebuild archive` shares the outer build tree: do not run two `_xcarchive` targets in parallel.
 - The store artifacts CI uploads are throwaway-signed (Android) or unsigned (iOS).
 - Run-time permission requests are not provided.
+- On Windows, a console child process (a language server) of a GUI-subsystem app started from Explorer opens its own console window (section 5).
+- The `BUNDLE_ID` guard is on the CMake store targets: running `gradlew bundleRelease` on a generated project by hand still builds a release under the default id (unsigned for a store, since a keystore without `BUNDLE_ID` is a configure error).
 
 See also: [phones guide](mobile.md), [gestures guide](gestures.md), [accessibility guide](accessibility.md) and [theming guide](theming.md).
