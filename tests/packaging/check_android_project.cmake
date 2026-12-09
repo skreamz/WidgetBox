@@ -151,6 +151,14 @@ if(EXISTS "${_bin}/wb-android/consumer_desk")
   fail("${_bin}/wb-android/consumer_desk exists: a DESKTOP_ONLY app got an Android project")
 endif()
 
+# Windows: wb_add_app makes GUI-subsystem executables, CONSOLE (consumer_desk) a console one.
+# Elsewhere neither sets WIN32_EXECUTABLE.
+set(_want_gui "")
+if(CMAKE_HOST_WIN32)
+  set(_want_gui ON)
+endif()
+expect_contains("${_bin}/win32_executable.txt" "consumer_one=${_want_gui}\n" "consumer_desk=\n")
+
 # The secret lands nowhere: not in the configure output, not in any file of the tree (the cache
 # included). Files over 1 MB are binaries the configure did not write.
 function(expect_no_sentinel)

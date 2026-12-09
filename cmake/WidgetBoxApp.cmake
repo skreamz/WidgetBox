@@ -1,9 +1,16 @@
 # wb_add_app: one call that builds a WidgetBox app for the desktop, Android or iOS.
 #
-#   wb_add_app(<target> SOURCES <src>... [BUNDLE_ID <id>] [DISPLAY_NAME <name>] [VERSION <x.y.z>])
+#   wb_add_app(<target> SOURCES <src>... [BUNDLE_ID <id>] [DISPLAY_NAME <name>] [VERSION <x.y.z>]
+#              [ASSETS <dir>] [CONSOLE] [packaging keywords, below])
 #
 # The source that defines `int main(int argc, char* argv[])` includes <widgetbox/main.hpp>.
-#   - Desktop: an executable.
+#   - Desktop: an executable. On Windows it is a GUI-subsystem executable (WIN32_EXECUTABLE: no
+#     console window opens beside it; <widgetbox/main.hpp> supplies SDL's WinMain, which calls
+#     main). Its stdout and stderr still reach a pipe or file it is started with, and SDL_Log
+#     writes to stderr when the process that started it has a console (a terminal, ctest); from
+#     Explorer the log goes to the debugger only. CONSOLE makes a console-subsystem executable
+#     instead (a command-line tool, or an app that logs to the console it opens). CONSOLE has no
+#     effect elsewhere.
 #   - Android: a SHARED library lib<target>.so, linked with -Wl,--no-undefined, for an
 #     SDLActivity whose getLibraries() returns {"<target>"}. SDL3 is linked statically into it.
 #   - iOS: a MACOSX_BUNDLE app with the Info.plist from Info.plist.in, for iPhone and iPad
@@ -34,6 +41,10 @@
 # '[' or ']' (CMake lists cannot carry them).
 # Details, signing, the store targets and the known limits: docs/guides/packaging.md.
 # It links widgetbox::sdl3 and adds no compile flags of its own.
+#
+# ASSETS <dir>: the files under <dir> are reachable by relative path through wb::sdl3::readFile
+# on every platform (next to the executable, bundle resources, APK assets); see
+# docs/guides/mobile.md, section 2.
 #
 # BUNDLE_ID must be valid both as an iOS bundle id and as an Android package: two or more
 # dot-separated parts, each a letter followed by letters and digits (no '-', no '_'), and no part
@@ -231,7 +242,7 @@ endfunction()
 
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
-  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS;DESKTOP_ONLY" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
+  cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS;DESKTOP_ONLY;CONSOLE" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
     "SOURCES;ORIENTATIONS;PERMISSIONS")
   if(_wb_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "wb_add_app(${target}): unexpected arguments: ${_wb_UNPARSED_ARGUMENTS}")
@@ -392,6 +403,11 @@ function(wb_add_app target)
     endif()
   else()
     add_executable(${target} ${_wb_SOURCES})
+    # Windows: a GUI-subsystem executable (no console window) unless CONSOLE; <widgetbox/main.hpp>
+    # supplies SDL's WinMain, which calls main.
+    if(WIN32 AND NOT _wb_CONSOLE)
+      set_target_properties(${target} PROPERTIES WIN32_EXECUTABLE ON)
+    endif()
     # Next to the executable, where sdl3::readFile's base-path fallback looks. <target>_assets
     # copies the directory whenever an asset changes (the stamp depends on every file, and the
     # glob re-runs when files are added or removed); the POST_BUILD copy also refreshes it on each

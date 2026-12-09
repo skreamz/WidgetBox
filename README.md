@@ -591,6 +591,8 @@ int main(int, char**) {
 wb_add_app(my_app SOURCES main.cpp BUNDLE_ID com.example.myapp)
 ```
 
+On Windows the app is a GUI-subsystem executable (no console window; `CONSOLE` opts out). See [packaging](docs/guides/packaging.md).
+
 Build the hello world for Android (with `sdk.dir` and `cmake.dir` in `platform/android/local.properties`; the APK lands in `platform/android/app/build/outputs/apk/debug/`):
 
 ```sh

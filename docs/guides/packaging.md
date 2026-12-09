@@ -18,7 +18,7 @@ Every keyword is optional. An existing call keeps building unchanged, and withou
 
 | Platform | Result |
 |---|---|
-| Desktop | An executable. With `ICON`: a window icon, and on Windows the executable's icon resource. On a host build of WidgetBox's source tree it also generates the app's Android Gradle project and the targets below (section 3). |
+| Desktop | An executable; on Windows a GUI-subsystem one (`WIN32_EXECUTABLE`) unless `CONSOLE` (section 5). With `ICON`: a window icon, and on Windows the executable's icon resource. On a host build of WidgetBox's source tree it also generates the app's Android Gradle project and the targets below (section 3). |
 | Android (cross build) | A shared library `lib<target>.so` that the Gradle project's native build compiles. |
 | iOS | A `MACOSX_BUNDLE` app for iPhone and iPad (iOS 15.0 and later). With the Xcode generator also `<target>_xcarchive` and `<target>_ipa`. |
 
@@ -39,6 +39,7 @@ The keywords, with the platforms they affect:
 | `ANDROID_SOFT_INPUT <resize\|pan>` | Android | `resize` | The activity's `windowSoftInputMode`: `adjustResize` or `adjustPan`. A game that pans instead of shrinking its window uses `pan`. |
 | `ANDROID_KEYSTORE <path>` and `ANDROID_KEY_ALIAS <alias>` | Android | none | The release signing key (section 3). Each needs the other. |
 | `IOS_TEAM <id>` and `IOS_PROFILE <name>` | iOS | `WIDGETBOX_IOS_TEAM`, none | The development team, and a provisioning profile for manual signing (section 4). `IOS_PROFILE` needs a team. |
+| `CONSOLE` | Windows | off | A console-subsystem executable instead of a GUI one (section 5). No effect elsewhere. |
 | `DESKTOP_ONLY` | desktop | off | A desktop tool built in the same tree as phone apps (an editor, a converter). It is the same executable and icon as without it, but a host build generates no Android project and no `<target>_apk_debug`, `<target>_apk` or `<target>_aab`, and an Android or iOS build of it is a `FATAL_ERROR`: guard the call (`if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")`) to skip the app on phones. |
 
 Orientation: on Android the manifest gets `sensorPortrait` or `sensorLandscape` (and the app tells SDL the same), on iOS the `Info.plist` arrays. When not every orientation is allowed the iOS app is `UIRequiresFullScreen`, because iPad multitasking demands all four.
@@ -224,6 +225,17 @@ No such step exists yet (see the known limits).
 CI never signs. Before each release, on a Mac with the account: build `<t>_ipa` with the team and profile, check that `codesign -dvv` of the app inside the archive shows the right team and `Apple Distribution`, that `xcodebuild -exportArchive` produced an `.ipa`, and upload it with Transporter or `xcrun altool` to App Store Connect, then install the TestFlight build on a device. The device checklist ([mobile](mobile.md), section 10) applies to that build.
 
 ## 5. Desktop
+
+**Windows: a GUI app by default.** `wb_add_app` sets `WIN32_EXECUTABLE`, so starting the app opens no console window beside it. `<widgetbox/main.hpp>` (which the source that defines `main` includes) supplies SDL's `WinMain`, which calls your `main(argc, argv)`. Output still works where it is captured:
+
+- `printf` and `std::cout`/`std::cerr` reach a pipe or file the app was started with (a script's redirection, `ctest`, CI); from Explorer or a shortcut they go nowhere.
+- `SDL_Log` (and the App's own log lines) always goes to the debugger (`OutputDebugString`), and to stderr when the process that started the app has a console: a terminal, or `ctest` or `cmake -P` running in one. A launcher without a console gets nothing on stderr from `SDL_Log`.
+
+Pass `CONSOLE` for a console-subsystem executable: a command-line tool, or an app that should log to a console of its own (Windows opens one when it is started from Explorer). `CONSOLE` has no effect on other platforms.
+
+```cmake
+wb_add_app(my_converter SOURCES main.cpp DESKTOP_ONLY CONSOLE)
+```
 
 `ICON` also gives the desktop app an icon:
 

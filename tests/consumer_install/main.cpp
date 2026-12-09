@@ -4,6 +4,7 @@
 #include <exception>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/main.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/widgets.hpp>
 #if WB_CONSUMER_TEXT
@@ -20,7 +21,7 @@ static_assert(WB_CODE_HAS_FONT == WB_CONSUMER_TEXT,
               "widgetbox::code embeds the code font exactly when it links the text component");
 #endif
 
-int main() try {
+int main(int, char*[]) try {
 #if !defined(_WIN32)
     // A test: its App's AT-SPI bridge (Linux) stays off the developer's real D-Bus.
     ::unsetenv("DBUS_SESSION_BUS_ADDRESS");

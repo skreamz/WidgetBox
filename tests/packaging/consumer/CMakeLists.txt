@@ -33,7 +33,11 @@ wb_add_app(consumer_two SOURCES main.cpp)
 # A desktop-only app in the same tree: no Android project, no apk/aab targets. A phone build of
 # the tree (the native configure Gradle runs for consumer_one) must not see it: DESKTOP_ONLY
 # there is an error.
+# CONSOLE: a console-subsystem executable on Windows (the others are GUI ones); the check reads
+# each desktop app's WIN32_EXECUTABLE from win32_executable.txt.
 if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  wb_add_app(consumer_desk SOURCES main.cpp DESKTOP_ONLY
+  wb_add_app(consumer_desk SOURCES main.cpp DESKTOP_ONLY CONSOLE
     ICON "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg")
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/win32_executable.txt" CONTENT
+    "consumer_one=$<TARGET_PROPERTY:consumer_one,WIN32_EXECUTABLE>\nconsumer_desk=$<TARGET_PROPERTY:consumer_desk,WIN32_EXECUTABLE>\n")
 endif()
