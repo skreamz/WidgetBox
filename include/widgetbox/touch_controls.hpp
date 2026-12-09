@@ -129,6 +129,7 @@ private:
 /// update, go to the focused widget, and otherwise trigger the button's bindings.
 class TouchButton : public Widget {
 public:
+    /// A button that draws `text` (setText).
     explicit TouchButton(std::string text = {});
     ~TouchButton() override;
     TouchButton(const TouchButton&) = delete;

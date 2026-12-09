@@ -99,6 +99,7 @@ public:
     Minimap& setShape(MinimapShape s);
 
     TextureId map() const { return mapTex_; }
+    /// The world point at the map's center (setView).
     Vec2 center() const { return center_; }
     float heading() const { return heading_; }
     float range() const { return range_; }

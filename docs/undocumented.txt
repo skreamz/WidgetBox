@@ -96,7 +96,6 @@ Member Toast(Passkey, std::string text, ToastOptions o) (function) of class wb::
 Member ToolButton(Command &c) (function) of class wb::ToolButton is not documented.
 Member Toolbar(Orientation o=Orientation::Horizontal) (function) of class wb::Toolbar is not documented.
 Member ToolbarOverflow(Passkey) (function) of class wb::ToolbarOverflow is not documented.
-Member TouchButton(std::string label={}) (function) of class wb::TouchButton is not documented.
 Member Type (enumeration) of class wb::code::Json is not documented.
 Member UndoBinding(UndoBinding &&) noexcept=default (function) of class wb::UndoBinding is not documented.
 Member ViewItem(Passkey, std::string_view type) (function) of class wb::ViewItem is not documented.
@@ -241,7 +240,6 @@ Member cellSize() const (function) of class wb::GridView is not documented.
 Member cellSpacing() const (function) of class wb::GridView is not documented.
 Member cells() const (function) of class wb::ViewItem is not documented.
 Member center() const (function) of struct wb::Rect is not documented.
-Member centre() const (function) of class wb::Minimap is not documented.
 Member changed (variable) of class wb::Command is not documented.
 Member checkable (variable) of struct wb::AccessStates is not documented.
 Member checkable() const (function) of class wb::Command is not documented.
@@ -687,7 +685,6 @@ Member indices (variable) of struct wb::DrawList is not documented.
 Member info (variable) of struct wb::AccessNode is not documented.
 Member initializationOptions (variable) of struct wb::code::LspServerConfig is not documented.
 Member initializeTimeoutSeconds (variable) of struct wb::code::LspServerConfig is not documented.
-Member injectSuboptimal(std::uint32_t n) (function) of class wb::vulkan::Presenter is not documented.
 Member insertIndicator() const (function) of class wb::TabBar is not documented.
 Member insertSpaces (variable) of struct wb::code::DocumentInfo is not documented.
 Member insertText (variable) of struct wb::code::CompletionItem is not documented.
@@ -1007,7 +1004,6 @@ Member onActivated(std::function< void(ItemKey)> fn) (function) of class wb::Tab
 Member onActivePanelChanged(std::function< void(DockPanel *)> fn) (function) of class wb::DockSpace is not documented.
 Member onAppear (variable) of struct wb::StylePatch is not documented.
 Member onChanged(std::function< void(const TextChange &)> fn) (function) of class wb::TextDocument is not documented.
-Member onCloseRequested (variable) of class wb::sdl3::Platform is not documented.
 Member onCloseRequested(std::function< void(std::size_t)> fn) (function) of class wb::TabBar is not documented.
 Member onClosed(std::function< void()> fn) (function) of class wb::DockPanel is not documented.
 Member onCurrentChanged(std::function< void(std::optional< ItemKey >)> fn) (function) of class wb::TableView is not documented.
@@ -1023,18 +1019,14 @@ Member onEnter (variable) of struct wb::StylePatch is not documented.
 Member onFinish(std::function< void(AnimationEnd)> fn) (function) of class wb::AnimationBuilder is not documented.
 Member onLayoutChanged(std::function< void()> fn) (function) of class wb::DockSpace is not documented.
 Member onLeave (variable) of struct wb::StylePatch is not documented.
-Member onLogged(std::function< void(int, std::string_view)> fn) (function) of class wb::code::LspClient is not documented.
-Member onMessageShown(std::function< void(int, std::string_view)> fn) (function) of class wb::code::LspClient is not documented.
 Member onModifiedChanged(std::function< void(bool)> fn) (function) of class wb::TextDocument is not documented.
 Member onOpened(std::function< void()> fn) (function) of class wb::DockPanel is not documented.
 Member onPrimary (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
 Member onReset(std::function< void()> fn) (function) of class wb::TextDocument is not documented.
 Member onSelectionChanged(std::function< void()> fn) (function) of class wb::TableView is not documented.
-Member onStateChanged(std::function< void(LspState)> fn) (function) of class wb::code::LspClient is not documented.
 Member onTabDoubleClicked(std::function< void(std::size_t)> fn) (function) of class wb::TabBar is not documented.
 Member onTabMoved(std::function< void(std::size_t, std::size_t)> fn) (function) of class wb::TabBar is not documented.
 Member onToggle(std::function< void(bool)> fn) (function) of class wb::Radio is not documented.
-Member onWindowDestroying (variable) of class wb::sdl3::Platform is not documented.
 Member opacity (variable) of struct wb::LayerFx is not documented.
 Member opened (variable) of class wb::DockPanel is not documented.
 Member operator bool() const (function) of class wb::ImageAsset is not documented.
@@ -1181,7 +1173,6 @@ Member placeholder() const (function) of class wb::TextEdit is not documented.
 Member placeholder() const (function) of class wb::TextField is not documented.
 Member placesView() (function) of class wb::FileDialog is not documented.
 Member plainLabel() const (function) of class wb::Command is not documented.
-Member pointerButton(bool down, int button=0, std::uint64_t pointerId=0, PointerType type=PointerType::Mouse) (function) of class wb::WorldScreen is not documented.
 Member pointerDown(TextEdit &, const PointerEvent &, TextPosition) (function) of class wb::TextEditPlugin is not documented.
 Member pointerId (variable) of struct wb::PointerEvent is not documented.
 Member pointerMove(std::optional< Vec2 > uv, std::uint64_t pointerId=0, PointerType type=PointerType::Mouse) (function) of class wb::WorldScreen is not documented.
@@ -1348,7 +1339,6 @@ Member selectAll() (function) of class wb::TextEdit is not documented.
 Member selectAll() (function) of class wb::TextField is not documented.
 Member selectable (variable) of struct wb::AccessStates is not documented.
 Member selected (variable) of struct wb::AccessStates is not documented.
-Member selected() const (function) of class wb::Dropdown is not documented.
 Member selection() const (function) of class wb::ItemView is not documented.
 Member selection() const (function) of class wb::TableView is not documented.
 Member selectionChanged (variable) of class wb::ItemView is not documented.

@@ -134,9 +134,12 @@ public:
     Signal<LspMessageType, std::string_view> messageShown;
     /// window/logMessage: the message's type and text.
     Signal<LspMessageType, std::string_view> logged;
+    /// Connect fn to stateChanged, messageShown and logged.
+    ///@{
     LspClient& onStateChanged(std::function<void(LspState)> fn);
     LspClient& onMessageShown(std::function<void(LspMessageType, std::string_view)> fn);
     LspClient& onLogged(std::function<void(LspMessageType, std::string_view)> fn);
+    ///@}
 
     /// LanguageService. features() is 0 until Running, then what the server offers (Diagnostics
     /// always); the trigger strings are the server's. handles() matches config.languageIds.
