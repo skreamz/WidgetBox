@@ -19,7 +19,7 @@ set(CONSUMER_BUILD_NUMBER 42 CACHE STRING "consumer_one's BUILD_NUMBER")
 # An icon path with a space.
 configure_file(icon.svg "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg" COPYONLY)
 
-wb_add_app(consumer_one SOURCES main.cpp
+wb_add_app(consumer_one SOURCES main.cpp BUNDLE_ID org.widgetbox.consumerone
   ICON "${CMAKE_CURRENT_BINARY_DIR}/my icon.svg" ICON_BACKGROUND "#102030"
   VERSION 2.3.4 BUILD_NUMBER ${CONSUMER_BUILD_NUMBER}
   ORIENTATIONS landscape
@@ -28,6 +28,8 @@ wb_add_app(consumer_one SOURCES main.cpp
   ANDROID_KEYSTORE ks.jks ANDROID_KEY_ALIAS upload
   DISPLAY_NAME "Tom & Jerry's  %d %s")
 
+# No BUNDLE_ID: the default org.widgetbox.consumertwo with a WARNING, and its store targets
+# (_apk, _aab) fail when built.
 wb_add_app(consumer_two SOURCES main.cpp)
 
 # A desktop-only app in the same tree: no Android project, no apk/aab targets. A phone build of

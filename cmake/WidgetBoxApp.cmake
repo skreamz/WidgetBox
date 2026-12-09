@@ -48,11 +48,16 @@
 #
 # BUNDLE_ID must be valid both as an iOS bundle id and as an Android package: two or more
 # dot-separated parts, each a letter followed by letters and digits (no '-', no '_'), and no part
-# a Java keyword (new, class, int, ...). Anything else is a FATAL_ERROR. The default is
-# org.widgetbox.<name>, where <name> is the target without a leading "widgetbox_", lowercased,
-# with every character other than a-z and 0-9 removed, prefixed with "app" when it then starts
-# with a digit, is empty or is a Java keyword (my-app -> myapp, 2048game -> app2048game,
-# new -> appnew).
+# a Java keyword (new, class, int, ...). Anything else is a FATAL_ERROR. It is the app's store
+# identity, so a store build needs your own: with ANDROID_KEYSTORE, IOS_TEAM, or (in an iOS build)
+# WIDGETBOX_IOS_TEAM but no BUNDLE_ID, configuring is a FATAL_ERROR, and the store targets
+# (<target>_apk, <target>_aab, <target>_xcarchive, <target>_ipa) of an app without one fail when
+# built, naming the missing BUNDLE_ID. Without BUNDLE_ID the desktop and debug phone builds use
+# org.widgetbox.<name>, with a WARNING in Android and iOS builds and in a host build that
+# generates the app's Android project. <name> is the target without a leading "widgetbox_",
+# lowercased, with every character other than a-z and 0-9 removed, prefixed with "app" when it
+# then starts with a digit, is empty or is a Java keyword (my-app -> myapp,
+# 2048game -> app2048game, new -> appnew).
 # DISPLAY_NAME defaults to <target>. VERSION defaults to ${PROJECT_VERSION}, or 1.0 when that is
 # empty. Its first three numeric parts are both CFBundleVersion and CFBundleShortVersionString,
 # which allow at most three (a longer version is truncated, with a warning).
@@ -209,6 +214,42 @@ function(_wb_app_check_bundle_id target id)
   endif()
 endfunction()
 
+# An app without BUNDLE_ID (<id> is the default): signing it for a store (ANDROID_KEYSTORE,
+# IOS_TEAM, or WIDGETBOX_IOS_TEAM in an iOS build) is a FATAL_ERROR; otherwise a WARNING where
+# the default becomes the app's identity: an Android or iOS build, or a host build that generates
+# the app's Android project (<android_project> TRUE). Reads _wb_ANDROID_KEYSTORE and _wb_IOS_TEAM
+# from the caller (wb_add_app's parsed arguments).
+function(_wb_app_check_default_bundle_id target id android_project)
+  set(_wb_signing "")
+  if(DEFINED _wb_ANDROID_KEYSTORE AND NOT _wb_ANDROID_KEYSTORE STREQUAL "")
+    set(_wb_signing ANDROID_KEYSTORE)
+  elseif(DEFINED _wb_IOS_TEAM AND NOT _wb_IOS_TEAM STREQUAL "")
+    set(_wb_signing IOS_TEAM)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND DEFINED WIDGETBOX_IOS_TEAM
+      AND NOT WIDGETBOX_IOS_TEAM STREQUAL "")
+    set(_wb_signing WIDGETBOX_IOS_TEAM)
+  endif()
+  if(NOT _wb_signing STREQUAL "")
+    message(FATAL_ERROR "wb_add_app(${target}): ${_wb_signing} signs the app for a store, which "
+                        "needs an explicit BUNDLE_ID (your own reverse domain, such as "
+                        "com.example.app); the default ${id} is WidgetBox's namespace")
+  endif()
+  if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR android_project)
+    message(WARNING "wb_add_app(${target}): no BUNDLE_ID, so the app's Android package and iOS "
+                    "bundle id are ${id}; give BUNDLE_ID <your reverse domain>.<app> before it is "
+                    "published (the store targets need one)")
+  endif()
+endfunction()
+
+# The store target <name> of an app without BUNDLE_ID: building it fails, naming what is missing.
+function(_wb_app_store_target_needs_bundle_id name target)
+  add_custom_target(${name}
+    COMMAND "${CMAKE_COMMAND}" -E echo
+      "wb_add_app(${target}): ${name} packages the app for a store, which needs an explicit BUNDLE_ID (your own reverse domain, such as com.example.app)"
+    COMMAND "${CMAKE_COMMAND}" -E false
+    VERBATIM)
+endfunction()
+
 # CFBundleVersion and CFBundleShortVersionString: the first three numeric parts of <version>,
 # with a warning when more are dropped.
 function(_wb_app_short_version out target version)
@@ -250,8 +291,11 @@ function(wb_add_app target)
   if(NOT _wb_SOURCES)
     message(FATAL_ERROR "wb_add_app(${target}): SOURCES is required")
   endif()
+  # Read by the store targets (here and in _wb_app_android_project).
+  set(_wb_default_bundle_id FALSE)
   if(NOT DEFINED _wb_BUNDLE_ID OR _wb_BUNDLE_ID STREQUAL "")
     _wb_app_default_bundle_id(_wb_BUNDLE_ID "${target}")
+    set(_wb_default_bundle_id TRUE)
   endif()
   _wb_app_check_bundle_id("${target}" "${_wb_BUNDLE_ID}")
   if(NOT DEFINED _wb_DISPLAY_NAME OR _wb_DISPLAY_NAME STREQUAL "")
@@ -280,6 +324,14 @@ function(wb_add_app target)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
       message(FATAL_ERROR "wb_add_app(${target}): DESKTOP_ONLY app in an iOS build; guard the call with if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL \"iOS\")")
     endif()
+  endif()
+  if(_wb_default_bundle_id)
+    set(_wb_android_project FALSE)
+    if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND WIDGETBOX_ANDROID_PACKAGING
+        AND NOT _wb_DESKTOP_ONLY AND COMMAND _wb_app_android_project)
+      set(_wb_android_project TRUE)
+    endif()
+    _wb_app_check_default_bundle_id("${target}" "${_wb_BUNDLE_ID}" ${_wb_android_project})
   endif()
   # Resolved on every platform, so a broken install fails everywhere, not only on iOS.
   _wb_app_plist_template(_wb_plist)
@@ -397,9 +449,15 @@ function(wb_add_app target)
         XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-"
         XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED NO)
     endif()
-    # The store targets need the Xcode project (the iOS builds this repository supports).
+    # The store targets need the Xcode project (the iOS builds this repository supports), and an
+    # explicit BUNDLE_ID: without one they only fail, saying so.
     if(CMAKE_GENERATOR STREQUAL "Xcode")
-      _wb_app_ios_archive_targets(${target} "${_wb_team}" "${_wb_profile}" "${_wb_BUNDLE_ID}")
+      if(_wb_default_bundle_id)
+        _wb_app_store_target_needs_bundle_id(${target}_xcarchive ${target})
+        _wb_app_store_target_needs_bundle_id(${target}_ipa ${target})
+      else()
+        _wb_app_ios_archive_targets(${target} "${_wb_team}" "${_wb_profile}" "${_wb_BUNDLE_ID}")
+      endif()
     endif()
   else()
     add_executable(${target} ${_wb_SOURCES})
