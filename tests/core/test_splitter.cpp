@@ -320,7 +320,7 @@ TEST_CASE("the hovered handle uses the hover part style and the others the resti
     f.ctx.update(0);
     const wb::Theme& th = f.ctx.theme();
     const wb::Style rest = th.resolve("Splitter", "", 0, "handle");
-    const wb::Style hover = th.resolve("Splitter", "", wb::Hovered, "handle");
+    const wb::Style hover = th.resolve("Splitter", "", wb::WidgetState::Hovered, "handle");
     CHECK(rest.background.a == 0);
     CHECK(rest.borderWidth == 1);
     CHECK(hover.background.a == 0x66);
@@ -352,7 +352,7 @@ TEST_CASE("the hovered handle uses the hover part style and the others the resti
     // Pressing it shows the pressed style on that handle.
     pointer(f.ctx, f.win, PointerAction::Down, {209, 50});
     f.ctx.update(1);
-    const wb::Style pressed = th.resolve("Splitter", "", wb::Hovered | wb::Pressed, "handle");
+    const wb::Style pressed = th.resolve("Splitter", "", wb::WidgetState::Hovered | wb::WidgetState::Pressed, "handle");
     auto pf = xs(pressed.background);
     REQUIRE_FALSE(pf.empty());
     for (float x : pf) CHECK((x >= 205.5f && x <= 212.5f));
@@ -711,8 +711,8 @@ TEST_CASE("a pointer in the gap beside a non-hit-test-visible pane clears the ha
     f.sp.setSizes({100, 200});
     f.ctx.update(0);
     const wb::Theme& th = f.ctx.theme();
-    const wb::Color hover = th.resolve("Splitter", "", wb::Hovered, "handle").background;
-    const wb::Color pressed = th.resolve("Splitter", "", wb::Hovered | wb::Pressed, "handle").background;
+    const wb::Color hover = th.resolve("Splitter", "", wb::WidgetState::Hovered, "handle").background;
+    const wb::Color pressed = th.resolve("Splitter", "", wb::WidgetState::Hovered | wb::WidgetState::Pressed, "handle").background;
     auto count = [&](wb::Color c) {
         const wb::DrawList& dl = f.ctx.paintWindow(f.win);
         int n = 0;
@@ -791,12 +791,12 @@ TEST_CASE("a drag that lost its capture ends while another pointer stays pressed
     const wb::Vec2 lp = leaf.bounds().center();
     ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, lp, 0, 7});
     ctx.update(0);
-    REQUIRE((leaf.state() & wb::Pressed) != 0);
+    REQUIRE((leaf.state() & wb::WidgetState::Pressed) != 0);
     sp.setEnabled(false);
     sp.setEnabled(true);
     ctx.update(0);
     CHECK(changed == 1);
-    CHECK((leaf.state() & wb::Pressed) != 0);
+    CHECK((leaf.state() & wb::WidgetState::Pressed) != 0);
     ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, lp, 0, 7});
     ctx.update(0);
     CHECK(changed == 1);
@@ -1121,7 +1121,7 @@ TEST_CASE("an un-hovered handle fades out") {
     f.sp.setSizes({200, 200});
     f.ctx.update(0);
     const wb::Theme& th = f.ctx.theme();
-    const wb::Style hover = th.resolve("Splitter", "", wb::Hovered, "handle");
+    const wb::Style hover = th.resolve("Splitter", "", wb::WidgetState::Hovered, "handle");
     const float T = th.resolve("Splitter", "", 0, "handle").transitionSeconds;
     REQUIRE(T > 0);
     const wb::Color border = th.resolve("Splitter", "", 0, "handle").border;
@@ -1153,7 +1153,7 @@ TEST_CASE("a focused handle uses the Focused part style") {
     setMins(p);
     f.sp.setSizes({200, 200});
     f.ctx.update(0);
-    const wb::Style focus = f.ctx.theme().resolve("Splitter", "", wb::Focused, "handle");
+    const wb::Style focus = f.ctx.theme().resolve("Splitter", "", wb::WidgetState::Focused, "handle");
     CHECK(focus.background.a == 0x66);
     auto fill = [&](wb::Color c) {
         const wb::DrawList& dl = f.ctx.paintWindow(f.win);

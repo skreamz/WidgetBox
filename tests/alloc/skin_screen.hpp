@@ -112,7 +112,7 @@ struct SkinScreen {
             grid.add<Dropdown>(std::vector<std::string>{"One", "Two"}).setSkin("arrow", 0, mark(kArrowMark));
         for (int i = 0; i < 4; ++i) {
             auto& b = grid.add<Button>("Fade");
-            b.setSkin("", 0, skin(kFadeRest)).setSkin("", Hovered, skin(kFadeHover));
+            b.setSkin("", 0, skin(kFadeRest)).setSkin("", WidgetState::Hovered, skin(kFadeHover));
             fading.push_back(&b);
         }
         for (int i = 0; i < 2; ++i)
@@ -138,7 +138,7 @@ struct SkinScreen {
     // frames), then the frame count. Call once per frame, before update().
     void toggle() {
         if (frame % 10 == 0) {
-            const std::uint8_t s = (frame / 10) % 2 == 0 ? Hovered : Normal;
+            const WidgetStates s = (frame / 10) % 2 == 0 ? WidgetState::Hovered : WidgetState::Normal;
             for (Button* b : fading) setState(*b, s);
         }
         ++frame;

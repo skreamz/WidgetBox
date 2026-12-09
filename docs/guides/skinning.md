@@ -23,12 +23,12 @@ ctx.setTextureResolver([&assets](std::string_view name) -> std::optional<wb::Tex
     if (const Asset* a = assets.find(name)) return wb::TextureRef{.texture = a->id, .textureSize = a->size};
     return std::nullopt;                        // unresolved: the skin draws nothing
 });
-save.setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
+save.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
 ```
 
 ## 1. Parts and their names
 
-A part is a named piece of a widget. The names are the widget's `Widget::styleParts()`, the same strings theme selectors use (`Slider::thumb:hover`) and code uses (`setSkin("thumb", wb::Hovered, ...)`). `""` is the widget itself: every widget's own skin covers its bounds.
+A part is a named piece of a widget. The names are the widget's `Widget::styleParts()`, the same strings theme selectors use (`Slider::thumb:hover`) and code uses (`setSkin("thumb", wb::WidgetState::Hovered, ...)`). `""` is the widget itself: every widget's own skin covers its bounds.
 
 - **`track`.** It is appended to the parts of `ScrollArea`, `TextEdit`, `ItemView` (`ListView`, `TreeView`, `TableBody`) and `GridView`: the scrollbar's track, drawn under the thumb only while the bar shows. The built-in rules leave it transparent, and appending it shifts no existing part's index.
 - **A shape-drawn glyph is not a part.** It is the part's **mark** (`Style::mark`), so `Checkbox::indicator { skin: ...; mark: ... }` covers the box and the tick. A mark is drawn over its part's box (or over the shape's own square, see the catalogue), stretched, in `mark-tint`.
@@ -89,7 +89,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `TextEdit` | `thumb`, `track`, `selection`, `current-line`, `find-match`, `find-current`, `gutter`, `fold` | box | scrollbars, each selection rect, the caret's row, each match, the current match, the gutter strip, a folded line's box |
 | `TextEdit` | `fold-marker` | mark | the folding column's arrows |
 
-- **3e touch controls.** `VirtualStick` has the parts `base` and `knob` (circles drawn through the skin helpers: with no skin, `base` is a circle in `palette.surface` at 60% alpha and `knob` one in `palette.primary`; a skin is stretched over the circle's square). `TouchButton` has only its own box (`""`), painted like a Button's with the `Pressed` state while down, plus its label. `ButtonPrompt` icons are marks set through `@prompts` (see the theming guide), not parts.
+- **3e touch controls.** `VirtualStick` has the parts `base` and `knob` (circles drawn through the skin helpers: with no skin, `base` is a circle in `palette.surface` at 60% alpha and `knob` one in `palette.primary`; a skin is stretched over the circle's square). `TouchButton` has only its own box (`""`), painted like a Button's with the `WidgetState::Pressed` state while down, plus its label. `ButtonPrompt` icons are marks set through `@prompts` (see the theming guide), not parts.
 
 - The colour is still drawn over a `preview` or `swatch` skin, inset by the part's padding. A `ColorPicker::preview` background paints over the checker pattern (give the preview a transparent background to see the squares through a translucent colour).
 - The row, cell and tab focus rings (a view's current row, a grid's current cell, a focused tab bar's current tab) draw `focus-ring-skin` like every other ring (section 4).
@@ -166,16 +166,16 @@ A state change transitions over the style's `transition` seconds, as every style
 play.setSkin(wb::PartSkin{.skin = wb::NineSlice{.slice = wb::Insets::all(4), .name = ctx.textureName("ui/panel")},
                           .imageFilter = wb::TextureFilter::Nearest});
 // Hovered only: a gold tint over whatever image applies.
-play.setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
+play.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
 // A slider's thumb when pressed, with a glow (section 12).
-volume.setSkin("thumb", wb::Pressed, wb::PartSkin{.skin = knobPressed,
+volume.setSkin("thumb", wb::WidgetState::Pressed, wb::PartSkin{.skin = knobPressed,
     .effects = wb::Effects{.spread = wb::SpreadEffect{.color = {255, 200, 80, 255}, .radius = 6}}});
-volume.setSkin("thumb", wb::Pressed, std::nullopt);   // removes that entry
+volume.setSkin("thumb", wb::WidgetState::Pressed, std::nullopt);   // removes that entry
 volume.clearSkins();                                  // removes every entry
 ```
 
 - `PartSkin` has optional `skin`, `mark`, `focusRingSkin`, `skinTint`, `markTint`, `imageFilter`, `skinFit` and `effects`, and the flags `clearSkin`, `clearMark` and `clearFocusRingSkin` (which win over a value in the same entry). Each set field applies like the theme property of the same name; `effects` sets the part's whole `Style::effects`.
-- **Precedence.** Entries apply after every theme rule, so they win over the theme. An entry matches when `(state & states) == states`. Among themselves they apply in order of how many states they name, ties in the order first set (replacing an entry keeps its place). So `setSkin("", wb::Hovered | wb::Pressed, ...)` beats `setSkin("", wb::Hovered, ...)` while both match.
+- **Precedence.** Entries apply after every theme rule, so they win over the theme. An entry matches when `(state & states) == states`. Among themselves they apply in order of how many states they name, ties in the order first set (replacing an entry keeps its place). So `setSkin("", wb::WidgetState::Hovered | wb::WidgetState::Pressed, ...)` beats `setSkin("", wb::WidgetState::Hovered, ...)` while both match.
 - A theme hot reload keeps code skins on top.
 - **No snap.** A change re-resolves at once without starting a transition: the widget's styles are resolved again in the state they were last resolved in, and a running state transition heads for the new target instead of snapping. A change repaints and never relayouts.
 - Called from a state signal handler (`focused`, say), `setSkin` leaves that state change to the next update, which transitions and starts its triggers as usual.

@@ -287,7 +287,7 @@ TEST_CASE("a blurred handler that hides the clicked popup swallows the Down") {
     CHECK(item.downs == 0);
     CHECK(item.activations == 0);
     CHECK_FALSE(item.hasFocus());
-    CHECK((item.state() & wb::Pressed) == 0);
+    CHECK((item.state() & wb::WidgetState::Pressed) == 0);
     CHECK(w.focusedWidget() == nullptr);
 }
 

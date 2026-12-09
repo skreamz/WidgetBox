@@ -641,7 +641,7 @@ void Widget::notifyUnavailable() {
     if (window_) window_->onSubtreeUnavailable(*this);
 }
 
-void Widget::setStateFlag(std::uint8_t flag, bool on) {
+void Widget::setStateFlag(WidgetState flag, bool on) {
     auto next = static_cast<std::uint8_t>(on ? state_ | flag : state_ & ~flag);
     if (next == state_) return;
     state_ = next;
@@ -655,8 +655,8 @@ bool Widget::enabled() const {
 }
 
 std::uint8_t Widget::state() const {
-    return enabled() ? static_cast<std::uint8_t>(state_ & ~Disabled)
-                     : static_cast<std::uint8_t>(state_ | Disabled);
+    return enabled() ? static_cast<std::uint8_t>(state_ & ~WidgetState::Disabled)
+                     : static_cast<std::uint8_t>(state_ | WidgetState::Disabled);
 }
 
 void Widget::setTheme(std::shared_ptr<const Theme> t) {

@@ -167,7 +167,7 @@ TEST_CASE("none unsets a slot and effects: none clears them all") {
     CHECK(noGlow == full);  // the hover rule does not apply to state 0
     auto r = parse(std::string(base) + "Widget:hover { glow: none; tint: none; shader: none }");
     REQUIRE(r.ok());
-    const wb::Effects hovered = r.theme->resolve("Widget", "", wb::Hovered).effects;
+    const wb::Effects hovered = r.theme->resolve("Widget", "", wb::WidgetState::Hovered).effects;
     CHECK_FALSE(hovered.spread);
     CHECK_FALSE(hovered.color);
     CHECK_FALSE(hovered.shader);
@@ -178,7 +178,7 @@ TEST_CASE("none unsets a slot and effects: none clears them all") {
     auto r2 = parse(std::string(base) + "Widget:hover { wobble: none; pulse: none; backdrop-blur: none; isolate: none }");
     // wobble and pulse share the deform slot: reported, still fine.
     REQUIRE(r2.ok());
-    const wb::Effects h2 = r2.theme->resolve("Widget", "", wb::Hovered).effects;
+    const wb::Effects h2 = r2.theme->resolve("Widget", "", wb::WidgetState::Hovered).effects;
     CHECK_FALSE(h2.deform);
     CHECK_FALSE(h2.backdrop);
     CHECK_FALSE(h2.isolate);
@@ -186,12 +186,12 @@ TEST_CASE("none unsets a slot and effects: none clears them all") {
 
     auto cleared = parse(std::string(base) + "Widget:hover { effects: none }");
     REQUIRE(cleared.ok());
-    CHECK(cleared.theme->resolve("Widget", "", wb::Hovered).effects == wb::Effects{});
+    CHECK(cleared.theme->resolve("Widget", "", wb::WidgetState::Hovered).effects == wb::Effects{});
 
     // effects: none clears what came before it in the same rule; what follows it applies.
     auto mixed = parse(std::string(base) + "Widget:hover { desaturate: 1; effects: none; outline: #0000ff 2 }");
     REQUIRE(mixed.ok());
-    const wb::Effects m = mixed.theme->resolve("Widget", "", wb::Hovered).effects;
+    const wb::Effects m = mixed.theme->resolve("Widget", "", wb::WidgetState::Hovered).effects;
     CHECK_FALSE(m.color);
     CHECK_FALSE(m.deform);
     REQUIRE(m.spread);

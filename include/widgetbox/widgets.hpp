@@ -120,7 +120,7 @@ namespace detail {
 // drawn by the widget in style().foreground.
 class Toggle : public Widget {
 public:
-    bool checked() const { return (state() & Checked) != 0; }
+    bool checked() const { return (state() & WidgetState::Checked) != 0; }
     const std::string& text() const { return text_; }
     // {16 + 8 + text width, max(16, text height)} plus the padding.
     Size measure(Size available) override;

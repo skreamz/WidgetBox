@@ -297,7 +297,7 @@ TEST_CASE("a cross-fade at 0.5 matches the reference blend within 1") {
   auto& w = ctx.createWindow({.size{64, 64}});
   auto& canvas = w.root().add<wb::Canvas>();
   auto& box = boxAt(canvas, edgesOf({8, 8, kArt, kArt}), wb::PartSkin{.skin = skinOf(from, {kArt, kArt})});
-  box.setSkin("", wb::Disabled, wb::PartSkin{.skin = skinOf(to, {kArt, kArt})});
+  box.setSkin("", wb::WidgetState::Disabled, wb::PartSkin{.skin = skinOf(to, {kArt, kArt})});
   ctx.update(0);
   box.setEnabled(false);
   ctx.update(0);

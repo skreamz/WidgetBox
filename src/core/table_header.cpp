@@ -147,7 +147,7 @@ std::size_t TableHeader::edgeAt(Vec2 p, PointerType type) const {
 }
 
 PlatformBackend::Cursor TableHeader::cursor() const {
-    if (resize_ || ((state() & Hovered) && hoverEdge_ != npos)) return PlatformBackend::Cursor::ResizeH;
+    if (resize_ || ((state() & WidgetState::Hovered) && hoverEdge_ != npos)) return PlatformBackend::Cursor::ResizeH;
     return PlatformBackend::Cursor::Arrow;
 }
 
@@ -425,17 +425,17 @@ void TableHeader::paint(Painter& p) {
     const Rect b = bounds();
     detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);
     const TableView& t = *table_;
-    const std::uint8_t base = state() & Disabled;
-    const bool hovered = (state() & Hovered) != 0 && !resize_;
+    const std::uint8_t base = state() & WidgetState::Disabled;
+    const bool hovered = (state() & WidgetState::Hovered) != 0 && !resize_;
     const std::size_t pressed = press_ && !press_->swiped ? t.indexOfId(press_->column) : npos;
     const bool dragging = pressed != npos && press_->dragging;
     const std::size_t sorted = t.sortColumn().value_or(npos);
     auto section = [&](std::size_t i, Rect r) {
         if (!(r.w > 0) || r.x >= b.x + b.w || r.x + r.w <= b.x) return;
         std::uint8_t st = base;
-        if (hovered && !dragging && i == hoverSection_) st |= Hovered;
-        if (i == pressed) st |= Pressed;
-        if (i == sorted) st |= Checked;
+        if (hovered && !dragging && i == hoverSection_) st |= WidgetState::Hovered;
+        if (i == pressed) st |= WidgetState::Pressed;
+        if (i == sorted) st |= WidgetState::Checked;
         // The parts' slots: section 1, sortArrow 2.
         const Style& ss = sectionStyle(st);
         {

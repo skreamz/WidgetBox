@@ -289,13 +289,13 @@ TEST_CASE("Label measure is the border box and paints inside its padding") {
 TEST_CASE("a state change that alters padding re-lays out") {
     auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
     t->rule({"Label"}, {.padding = wb::Insets::all(2)});
-    t->rule({"Label", "", wb::Hovered}, {.padding = wb::Insets::all(10)});
+    t->rule({"Label", "", wb::WidgetState::Hovered}, {.padding = wb::Insets::all(10)});
     wb::Context ctx; ctx.setTheme(t);
     auto& w = ctx.createWindow({.size{400,100}});
     auto& l = w.root().add<wb::Row>().add<wb::Label>("A");
     ctx.update(0);
     float before = l.bounds().w;
-    wb::test::setState(l, wb::Hovered);
+    wb::test::setState(l, wb::WidgetState::Hovered);
     ctx.update(0);
     CHECK(l.bounds().w == doctest::Approx(before + 16));
 }

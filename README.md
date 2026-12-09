@@ -464,7 +464,7 @@ ctx.setTextureResolver([&](std::string_view name) -> std::optional<wb::TextureRe
     if (const Asset* a = assets.find(name)) return wb::TextureRef{.texture = a->id, .textureSize = a->size};
     return std::nullopt;
 });
-play.setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
+play.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
 ```
 
 The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.

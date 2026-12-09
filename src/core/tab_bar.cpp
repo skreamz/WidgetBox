@@ -760,8 +760,8 @@ void TabBar::paint(Painter& p) {
     const Rect b = bounds();
     detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);
     const Rect strip = stripRect();
-    const std::uint8_t base = state() & Disabled;
-    const bool hovered = (state() & Hovered) != 0;
+    const std::uint8_t base = state() & WidgetState::Disabled;
+    const bool hovered = (state() & WidgetState::Hovered) != 0;
     const std::size_t pressed = press_ && !press_->swiped && press_->button == 0 && !press_->onClose
                                     ? indexOfId(press_->tab)
                                     : npos;
@@ -771,9 +771,9 @@ void TabBar::paint(Painter& p) {
     auto drawTab = [&](std::size_t i, Rect r) {
         if (!(r.w > 0) || r.x >= strip.x + strip.w || r.x + r.w <= strip.x) return;
         std::uint8_t st = base;
-        if (hovered && dragged == npos && hoverTab_ == i) st |= Hovered;
-        if (i == pressed) st |= Pressed;
-        if (current_ == i) st |= Checked;
+        if (hovered && dragged == npos && hoverTab_ == i) st |= WidgetState::Hovered;
+        if (i == pressed) st |= WidgetState::Pressed;
+        if (current_ == i) st |= WidgetState::Checked;
         // The parts' slots: tab 1, close 2, indicator 3, overflow 4, insert 5.
         const Style& ts = tabPartStyle(0, st);
         {
@@ -790,7 +790,7 @@ void TabBar::paint(Painter& p) {
         if (info.closable && in.w > kCloseSize) {
             const Rect c{in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize};
             const bool overClose = hovered && dragged == npos && hoverTab_ == i && hoverClose_;
-            const Style& cs = tabPartStyle(1, static_cast<std::uint8_t>(base | (overClose ? Hovered : 0)));
+            const Style& cs = tabPartStyle(1, overClose ? base | WidgetState::Hovered : base);
             detail::PartEffects fx(p, *this, 2, c, cs);
             detail::paintSkinOrFill(p, *this, 2, c, cs, cs.radius);
             const Vec2 m = c.center();

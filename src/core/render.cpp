@@ -32,7 +32,7 @@ bool drawsShadow(const Style& s) {
 bool Widget::focusRingShows() const {
     const Style& s = style();
     const FocusRing& fr = s.focusRing;
-    return (state() & Focused) && window() && window()->focusVisible() && (fr.color.a > 0 || s.focusRingSkin) &&
+    return (state() & WidgetState::Focused) && window() && window()->focusVisible() && (fr.color.a > 0 || s.focusRingSkin) &&
            fr.width > 0.f && std::isfinite(fr.width) && std::isfinite(fr.offset);
 }
 

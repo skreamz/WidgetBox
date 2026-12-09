@@ -347,7 +347,7 @@ TEST_CASE("a skin broken while typing keeps the last good theme until it is fixe
     f.type(" color: #FF0000 }");
     f.step(0.35);
     CHECK(f.editor->skinTheme() != good);
-    CHECK(f.editor->skinTheme()->resolve("Button", "", wb::Normal).foreground == wb::Color{0xFF, 0, 0, 0xFF});
+    CHECK(f.editor->skinTheme()->resolve("Button", "", wb::WidgetState::Normal).foreground == wb::Color{0xFF, 0, 0, 0xFF});
     CHECK(f.consoleHas("Skin applied"));
 
     // setSkinSource takes the same path at once.

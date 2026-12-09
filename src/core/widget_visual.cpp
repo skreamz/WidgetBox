@@ -172,7 +172,7 @@ bool Widget::partEffectsTimeDriven() const {
 
 // ---- Code skins ----
 
-Widget& Widget::setSkin(std::string_view part, std::uint8_t states, std::optional<PartSkin> s) {
+Widget& Widget::setSkin(std::string_view part, WidgetStates states, std::optional<PartSkin> s) {
     detail::PartSlot slot = 0;
     if (!part.empty()) {
         const auto names = styleParts();

@@ -215,7 +215,7 @@ void Theme::clearRules() {
     generation_ = nextGeneration();
 }
 
-Style Theme::resolve(std::string_view type, std::string_view tag, std::uint8_t state,
+Style Theme::resolve(std::string_view type, std::string_view tag, WidgetStates state,
                      std::string_view part) const {
     Style s;
     s.foreground = tokens_.palette.text;

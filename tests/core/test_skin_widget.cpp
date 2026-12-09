@@ -76,7 +76,7 @@ wb::TextureId tex(std::uint32_t id) { return static_cast<wb::TextureId>(id); }
 
 std::shared_ptr<wb::Theme> probeTheme() { return std::make_shared<wb::Theme>(*wb::themes::dark()); }
 
-wb::Selector part(std::string_view name, std::uint8_t states = 0) {
+wb::Selector part(std::string_view name, wb::WidgetStates states = {}) {
     return {.type = "SkinProbe", .states = states, .part = std::string(name)};
 }
 
@@ -182,28 +182,28 @@ TEST_CASE("a per-state code skin applies only in its state in specificity order"
     f.theme->rule(part("box"), {.skin = nine(50)});
     f.ctx.update(0);
     // The more specific entry first: the order is by state count, not by when it was set.
-    f.probe.setSkin("box", wb::Hovered | wb::Pressed, skinOf(62));
-    f.probe.setSkin("box", wb::Hovered, skinOf(61));
+    f.probe.setSkin("box", wb::WidgetState::Hovered | wb::WidgetState::Pressed, skinOf(62));
+    f.probe.setSkin("box", wb::WidgetState::Hovered, skinOf(61));
     CHECK(f.probe.partStyle(0).skin->texture == tex(50));
 
-    wb::test::setState(f.probe, wb::Hovered | wb::Pressed);
+    wb::test::setState(f.probe, wb::WidgetState::Hovered | wb::WidgetState::Pressed);
     f.ctx.update(0);
     CHECK(f.probe.partStyle(0).skin->texture == tex(62));
-    wb::test::setState(f.probe, wb::Hovered);
+    wb::test::setState(f.probe, wb::WidgetState::Hovered);
     f.ctx.update(0);
     CHECK(f.probe.partStyle(0).skin->texture == tex(61));
-    wb::test::setState(f.probe, wb::Pressed);
+    wb::test::setState(f.probe, wb::WidgetState::Pressed);
     f.ctx.update(0);
     CHECK(f.probe.partStyle(0).skin->texture == tex(50));
-    wb::test::setState(f.probe, wb::Normal);
+    wb::test::setState(f.probe, wb::WidgetState::Normal);
     f.ctx.update(0);
     CHECK(f.probe.partStyle(0).skin->texture == tex(50));
 
     // Ties go in first-set order: the later entry applies over the earlier one. Replacing an
     // entry (Hovered, set above) keeps its place.
-    f.probe.setSkin("box", wb::Pressed, wb::PartSkin{.skinTint = wb::Color{1, 1, 1, 255}});
-    f.probe.setSkin("box", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{2, 2, 2, 255}});
-    wb::test::setState(f.probe, wb::Hovered | wb::Pressed);
+    f.probe.setSkin("box", wb::WidgetState::Pressed, wb::PartSkin{.skinTint = wb::Color{1, 1, 1, 255}});
+    f.probe.setSkin("box", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{2, 2, 2, 255}});
+    wb::test::setState(f.probe, wb::WidgetState::Hovered | wb::WidgetState::Pressed);
     f.ctx.update(0);
     // The Hovered entry was first set before the Pressed one, so Pressed applies over it.
     CHECK(f.probe.partStyle(0).skinTint == wb::Color{1, 1, 1, 255});
@@ -215,7 +215,7 @@ TEST_CASE("setSkin on an unknown part is ignored") {
     const wb::Style box = f.probe.partStyle(0), glyph = f.probe.partStyle(1), self = f.probe.style();
     wb::test::clearRedraw(f.ctx);
     f.probe.setSkin("nope", 0, skinOf(60));
-    f.probe.setSkin("Box", wb::Hovered, skinOf(60));
+    f.probe.setSkin("Box", wb::WidgetState::Hovered, skinOf(60));
     CHECK_FALSE(wb::TestAccess::hasVisual(f.probe));
     CHECK_FALSE(f.ctx.needsRedraw());
     CHECK(f.probe.partStyle(0) == box);
@@ -267,9 +267,9 @@ TEST_CASE("a theme hot reload keeps code skins on top") {
 TEST_CASE("a hover skin cross-fades over the transition") {
     Fixture f;
     f.theme->rule(part("box"), {.skin = nine(50), .transitionSeconds = 0.2f});
-    f.theme->rule(part("box", wb::Hovered), {.skin = nine(51)});
+    f.theme->rule(part("box", wb::WidgetState::Hovered), {.skin = nine(51)});
     f.ctx.update(0);
-    wb::test::setState(f.probe, wb::Hovered);
+    wb::test::setState(f.probe, wb::WidgetState::Hovered);
     f.ctx.update(0);
     f.ctx.update(0.1f);
     const wb::DrawList& dl = f.paint();
@@ -290,9 +290,9 @@ TEST_CASE("a hover skin cross-fades over the transition") {
 TEST_CASE("a skin to plain fill transition draws the fill over the old skin") {
     Fixture f;
     f.theme->rule(part("box"), {.background = kRed, .skin = nine(50), .transitionSeconds = 0.2f});
-    f.theme->rule(part("box", wb::Hovered), {.clearSkin = true});
+    f.theme->rule(part("box", wb::WidgetState::Hovered), {.clearSkin = true});
     f.ctx.update(0);
-    wb::test::setState(f.probe, wb::Hovered);
+    wb::test::setState(f.probe, wb::WidgetState::Hovered);
     f.ctx.update(0);
     f.ctx.update(0.1f);
     const wb::DrawList& dl = f.paint();
@@ -315,9 +315,9 @@ TEST_CASE("a skin to plain fill transition draws the fill over the old skin") {
 TEST_CASE("a skin to no skin transition over a transparent background fades the old skin out") {
     Fixture f;
     f.theme->rule(part("box"), {.background = wb::Color{0, 0, 0, 0}, .skin = nine(50), .transitionSeconds = 0.2f});
-    f.theme->rule(part("box", wb::Hovered), {.clearSkin = true});
+    f.theme->rule(part("box", wb::WidgetState::Hovered), {.clearSkin = true});
     f.ctx.update(0);
-    wb::test::setState(f.probe, wb::Hovered);
+    wb::test::setState(f.probe, wb::WidgetState::Hovered);
     f.ctx.update(0);
     f.ctx.update(0.1f);
     const wb::DrawList& dl = f.paint();
@@ -517,9 +517,9 @@ TEST_CASE("setSkin in a state signal handler keeps that state's transition and t
     a->name = "lift";
     a->tracks = {{.property = wb::AnimProperty::TranslateY, .duration = 1,
                   .keys = {wb::AnimationKey{.at = 0, .value = 3}, wb::AnimationKey{.at = 1, .value = 3}}}};
-    f.theme->rule({.type = "SkinProbe", .states = wb::Focused}, {.onEnter = a});
+    f.theme->rule({.type = "SkinProbe", .states = wb::WidgetState::Focused}, {.onEnter = a});
     f.theme->rule(part("box"), {.background = kRed, .transitionSeconds = 1.f, .transitionEase = wb::Ease::Linear});
-    f.theme->rule(part("box", wb::Focused), {.background = wb::Color{0, 0, 200, 255}});
+    f.theme->rule(part("box", wb::WidgetState::Focused), {.background = wb::Color{0, 0, 200, 255}});
     f.ctx.update(0);
     int calls = 0;
     f.probe.focused.connect([&] {
@@ -541,12 +541,12 @@ TEST_CASE("setSkin in a state signal handler keeps that state's transition and t
 TEST_CASE("setSkin during a running transition retargets it without cutting it short") {
     Fixture f;
     f.theme->rule(part("box"), {.background = kRed, .transitionSeconds = 1.f, .transitionEase = wb::Ease::Linear});
-    f.theme->rule(part("box", wb::Hovered), {.background = wb::Color{0, 0, 200, 255}});
+    f.theme->rule(part("box", wb::WidgetState::Hovered), {.background = wb::Color{0, 0, 200, 255}});
     f.ctx.update(0);
-    wb::test::setState(f.probe, wb::Hovered);
+    wb::test::setState(f.probe, wb::WidgetState::Hovered);
     f.ctx.update(0);
     f.ctx.update(0.25f);
-    f.probe.setSkin("box", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{0, 255, 0, 255}});
+    f.probe.setSkin("box", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{0, 255, 0, 255}});
     f.ctx.update(0.25f);
     // Half way, as before the setSkin, now toward the new target too.
     CHECK(f.probe.partStyle(0).background == wb::lerp(kRed, wb::Color{0, 0, 200, 255}, 0.5f));

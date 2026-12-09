@@ -65,7 +65,7 @@ bool hasDiagnostic(const wb::ThemeParseResult& r, Severity sev, std::string_view
     return false;
 }
 
-wb::Style button(const wb::ThemeParseResult& r, std::uint8_t states = 0, std::string_view tag = {}) {
+wb::Style button(const wb::ThemeParseResult& r, wb::WidgetStates states = {}, std::string_view tag = {}) {
     return r.theme->resolve("Button", tag, states);
 }
 
@@ -302,7 +302,7 @@ TEST_CASE("texture resolves through the option and an unknown name is a Warning 
     CHECK(s->texture == wb::TextureId::Invalid);
     CHECK(s->density == 2);
     CHECK(s->slice == wb::Insets::all(8));
-    s = button(r, wb::Hovered).skin;
+    s = button(r, wb::WidgetState::Hovered).skin;
     REQUIRE(s);
     CHECK(s->region == wb::Rect{1, 2, 3, 4});
     const auto m = r.theme->resolve("Checkbox", "", 0, "indicator").mark;
@@ -446,14 +446,14 @@ TEST_CASE("skin-tint, mark-tint, skin-fit and image-rendering cascade across rul
                         Button:hover { skin: image("2.png") }
                         Button:pressed { skin-tint: #0000ff })",
                      {.resolveImage = images.resolver()});
-    const wb::Style hover = button(r, wb::Hovered);
+    const wb::Style hover = button(r, wb::WidgetState::Hovered);
     REQUIRE(hover.skin);
     CHECK(hover.skin->texture == tex(2));
     CHECK(hover.skinTint == kRed);
     CHECK(hover.markTint == kGreen);
     CHECK(hover.skinFit == wb::SkinFit::Reveal);
     CHECK(hover.imageFilter == wb::TextureFilter::Nearest);
-    const wb::Style both = button(r, wb::Hovered | wb::Pressed);
+    const wb::Style both = button(r, wb::WidgetState::Hovered | wb::WidgetState::Pressed);
     CHECK(both.skin->texture == tex(2));
     CHECK(both.skinTint == kBlue);
     CHECK(both.markTint == kGreen);

@@ -76,11 +76,11 @@ TEST_CASE("buttons have states, a hover effect and two tagged looks") {
     REQUIRE(s.parsed.theme);
     const auto& t = *s.parsed.theme;
     const auto normal = t.resolve("Button", "", 0);
-    const auto hover = t.resolve("Button", "", static_cast<std::uint8_t>(wb::Hovered));
+    const auto hover = t.resolve("Button", "", static_cast<std::uint8_t>(wb::WidgetState::Hovered));
     CHECK(hover != normal);
     CHECK(hover.effects != normal.effects);
-    CHECK(t.resolve("Button", "", static_cast<std::uint8_t>(wb::Pressed)) != hover);
-    CHECK(t.resolve("Button", "", static_cast<std::uint8_t>(wb::Disabled)) != normal);
+    CHECK(t.resolve("Button", "", static_cast<std::uint8_t>(wb::WidgetState::Pressed)) != hover);
+    CHECK(t.resolve("Button", "", static_cast<std::uint8_t>(wb::WidgetState::Disabled)) != normal);
     CHECK(normal.transitionSeconds > 0);
     const auto primary = t.resolve("Button", "primary", 0);
     const auto danger = t.resolve("Button", "danger", 0);
@@ -104,7 +104,7 @@ TEST_CASE("button text reads on every face, under the hover shine") {
     Skin s;
     REQUIRE(s.parsed.theme);
     const char* tags[] = {"", "primary", "danger"};
-    const std::uint8_t states[] = {0, static_cast<std::uint8_t>(wb::Hovered), static_cast<std::uint8_t>(wb::Pressed)};
+    const std::uint8_t states[] = {0, static_cast<std::uint8_t>(wb::WidgetState::Hovered), static_cast<std::uint8_t>(wb::WidgetState::Pressed)};
     for (int tag = 0; tag < 3; ++tag)
         for (int st = 0; st < 3; ++st) {
             const wb::Style style = s.parsed.theme->resolve("Button", tags[tag], states[st]);

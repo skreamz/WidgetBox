@@ -481,11 +481,11 @@ bool isReservedColorName(std::string_view n) {
 }
 
 std::optional<std::uint8_t> stateBit(std::string_view n) {
-    if (n == "hover") return std::uint8_t{Hovered};
-    if (n == "pressed") return std::uint8_t{Pressed};
-    if (n == "focus") return std::uint8_t{Focused};
-    if (n == "disabled") return std::uint8_t{Disabled};
-    if (n == "checked") return std::uint8_t{Checked};
+    if (n == "hover") return static_cast<std::uint8_t>(WidgetState::Hovered);
+    if (n == "pressed") return static_cast<std::uint8_t>(WidgetState::Pressed);
+    if (n == "focus") return static_cast<std::uint8_t>(WidgetState::Focused);
+    if (n == "disabled") return static_cast<std::uint8_t>(WidgetState::Disabled);
+    if (n == "checked") return static_cast<std::uint8_t>(WidgetState::Checked);
     return std::nullopt;
 }
 

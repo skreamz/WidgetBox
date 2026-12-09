@@ -69,8 +69,8 @@ void Window::setFocus(Widget* w) {
     Widget* old = std::exchange(focused_, w);
     // blurred is only owed to a widget whose focused signal was emitted.
     const bool owed = std::exchange(focusAnnounced_, false);
-    if (old) old->setStateFlag(Focused, false);
-    if (w) w->setStateFlag(Focused, true);
+    if (old) old->setStateFlag(WidgetState::Focused, false);
+    if (w) w->setStateFlag(WidgetState::Focused, true);
     // The internal hooks: no user code, so both run before either signal.
     if (old) old->focusChanged(false);
     if (w) w->focusChanged(true);

@@ -254,21 +254,21 @@ TEST_CASE("on-enter and on-leave follow the state cascade") {
     auto t = darkCopy();
     const auto a = anim("wiggle", {track(AnimProperty::Rotate, 5, 5, 1)});
     const auto b = anim("settle", {track(AnimProperty::TranslateY, 7, 7, 1)});
-    t->rule({"Button", "", wb::Hovered}, {.onEnter = a, .onLeave = b});
+    t->rule({"Button", "", wb::WidgetState::Hovered}, {.onEnter = a, .onLeave = b});
     Scene s(t);
     auto& button = s.add<wb::Button>({0, 0, 100, 20}, "go");
     s.ctx.update(0);
     const auto& stats = s.ctx.animator().stats();
     const auto started = stats.instancesStarted;
-    wb::test::setState(button, wb::Hovered);
+    wb::test::setState(button, wb::WidgetState::Hovered);
     s.ctx.update(0);
     CHECK(stats.instancesStarted == started + 1);
     CHECK(button.renderTransform().rotate == 5);
     CHECK(button.renderTransform().translate.y == 0);
-    wb::test::setState(button, wb::Hovered | wb::Pressed);
+    wb::test::setState(button, wb::WidgetState::Hovered | wb::WidgetState::Pressed);
     s.ctx.update(0);
     CHECK(stats.instancesStarted == started + 1);  // the same enter and leave: neither again
-    wb::test::setState(button, wb::Normal);
+    wb::test::setState(button, wb::WidgetState::Normal);
     s.ctx.update(0);
     CHECK(stats.instancesStarted == started + 2);
     CHECK(button.renderTransform().translate.y == 7);
@@ -277,12 +277,12 @@ TEST_CASE("on-enter and on-leave follow the state cascade") {
 TEST_CASE("transition-ease shapes state transitions") {
     auto t = darkCopy();
     t->rule({"Button"}, {.background = kRed, .transitionSeconds = 1, .transitionEase = wb::Ease::Linear});
-    t->rule({"Button", "", wb::Hovered}, {.background = kBlue});
+    t->rule({"Button", "", wb::WidgetState::Hovered}, {.background = kBlue});
     Scene s(t);
     auto& button = s.add<wb::Button>({0, 0, 100, 20}, "go");
     s.ctx.update(0);
     CHECK(button.style().transitionEase == wb::Easing{wb::Ease::Linear});
-    wb::test::setState(button, wb::Hovered);
+    wb::test::setState(button, wb::WidgetState::Hovered);
     s.ctx.update(0);
     s.ctx.update(0.25);
     CHECK(button.style().background == wb::lerp(kRed, kBlue, 0.25f));
@@ -307,7 +307,7 @@ TEST_CASE("setVisible(false) plays the exit on a ghost") {
     CHECK(blurred == 1);
     CHECK_FALSE(button.hasFocus());
     ptr(s.ctx, *s.win, PointerAction::Move, {50, 10});
-    CHECK((button.state() & wb::Hovered) == 0);
+    CHECK((button.state() & wb::WidgetState::Hovered) == 0);
     CHECK(paintedAlpha(s.ctx, *s.win, kRed) == 255);  // painted at full opacity, at its bounds
     CHECK(button.bounds() == bounds);
     s.ctx.update(0.25);
@@ -614,14 +614,14 @@ TEST_CASE("a theme change restarts a running theme animation by name") {
     const auto pulse =
         anim("pulse", {track(AnimProperty::Opacity, 1, 0.5f, 1), track(AnimProperty::Custom, 0, 1, 1, "glow")}, -1);
     t->setAnimation(pulse);
-    t->rule({"Button", "", wb::Hovered}, {.onEnter = pulse});
+    t->rule({"Button", "", wb::WidgetState::Hovered}, {.onEnter = pulse});
     Scene s(t);
     auto& button = s.add<wb::Button>({0, 0, 100, 20}, "go");
     int sets = 0;
     float glow = 0;
     button.setAnimatableProperty("glow", [&](float v) { ++sets, glow = v; }, [&] { return glow; });
     s.ctx.update(0);
-    wb::test::setState(button, wb::Hovered);
+    wb::test::setState(button, wb::WidgetState::Hovered);
     s.ctx.update(0);
     s.ctx.update(0.3);
     REQUIRE(button.opacity() == Approx(0.85));
@@ -634,7 +634,7 @@ TEST_CASE("a theme change restarts a running theme animation by name") {
     const auto pulse2 =
         anim("pulse", {track(AnimProperty::Opacity, 1, 0, 1), track(AnimProperty::Custom, 0, 2, 1, "glow")}, -1);
     t2->setAnimation(pulse2);
-    t2->rule({"Button", "", wb::Hovered}, {.onEnter = pulse2});
+    t2->rule({"Button", "", wb::WidgetState::Hovered}, {.onEnter = pulse2});
     t->assign(*t2);
     const int setsBefore = sets;
     const float opacityBefore = button.opacity();
@@ -656,12 +656,12 @@ TEST_CASE("a theme without the animation stops it with revert") {
     auto t = darkCopy();
     const auto pulse = anim("pulse", {track(AnimProperty::Opacity, 1, 0.5f, 1)}, -1);
     t->setAnimation(pulse);
-    t->rule({"Button", "", wb::Hovered}, {.onEnter = pulse});
+    t->rule({"Button", "", wb::WidgetState::Hovered}, {.onEnter = pulse});
     Scene s(t);
     auto& button = s.add<wb::Button>({0, 0, 100, 20}, "go");
     button.setOpacity(0.9f);
     s.ctx.update(0);
-    wb::test::setState(button, wb::Hovered);
+    wb::test::setState(button, wb::WidgetState::Hovered);
     s.ctx.update(0);
     s.ctx.update(0.3);
     REQUIRE(button.opacity() == Approx(0.85));
@@ -674,11 +674,11 @@ TEST_CASE("a theme without the animation stops it with revert") {
 TEST_CASE("a theme change keeps an animation the new style still names") {
     auto t = darkCopy();
     const auto pulse = anim("", {track(AnimProperty::Opacity, 1, 0.5f, 1)}, -1);  // unnamed
-    t->rule({"Button", "", wb::Hovered}, {.onEnter = pulse});
+    t->rule({"Button", "", wb::WidgetState::Hovered}, {.onEnter = pulse});
     Scene s(t);
     auto& button = s.add<wb::Button>({0, 0, 100, 20}, "go");
     s.ctx.update(0);
-    wb::test::setState(button, wb::Hovered);
+    wb::test::setState(button, wb::WidgetState::Hovered);
     s.ctx.update(0);
     s.ctx.update(0.3);
     t->rule({"Label"}, {.background = kRed});  // a generation change that keeps the trigger
@@ -695,7 +695,7 @@ TEST_CASE("an appear under a resting pointer is hovered in the same update") {
     auto& button = s.add<wb::Button>({0, 0, 100, 20}, "go");
     s.ctx.update(0);
     CHECK(button.renderTransform().translate.x == 100);
-    CHECK((button.state() & wb::Hovered) != 0);
+    CHECK((button.state() & wb::WidgetState::Hovered) != 0);
 }
 
 TEST_CASE("an exit setter that removes or re-shows its widget is safe") {
@@ -744,7 +744,7 @@ TEST_CASE("a throwing exit setter still releases the widget and hides or removes
     CHECK_THROWS_AS(s.ctx.update(0), std::runtime_error);  // the deferred error
     // remove(): pressed (captured) by the mouse, then removed.
     ptr(s.ctx, *s.win, PointerAction::Down, {50, 40});
-    REQUIRE((b.state() & wb::Pressed) != 0);
+    REQUIRE((b.state() & wb::WidgetState::Pressed) != 0);
     bool destroyed = false;
     b.destroyed.connect([&] { destroyed = true; });
     CHECK_NOTHROW(b.remove());
@@ -781,10 +781,10 @@ TEST_CASE("an exit's pointer capture and hover are released at its start") {
     b.onClick([&] { ++clicks; });
     ptr(s.ctx, *s.win, PointerAction::Move, {50, 10});
     ptr(s.ctx, *s.win, PointerAction::Down, {50, 10});
-    REQUIRE((b.state() & (wb::Pressed | wb::Hovered)) == (wb::Pressed | wb::Hovered));
+    REQUIRE((b.state() & (wb::WidgetState::Pressed | wb::WidgetState::Hovered)) == (wb::WidgetState::Pressed | wb::WidgetState::Hovered));
     b.setVisible(false);
     CHECK(b.exiting());
-    CHECK((b.state() & (wb::Pressed | wb::Hovered)) == 0);
+    CHECK((b.state() & (wb::WidgetState::Pressed | wb::WidgetState::Hovered)) == 0);
     ptr(s.ctx, *s.win, PointerAction::Up, {50, 10});
     CHECK(clicks == 0);
 }

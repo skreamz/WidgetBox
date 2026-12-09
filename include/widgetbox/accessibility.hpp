@@ -43,8 +43,7 @@ enum class AccessAction : std::uint8_t {
 /// How a change of a node's name or value is announced.
 enum class AccessLive : std::uint8_t { Off, Polite, Assertive };
 
-/// A struct of flags, not a bit mask: WidgetState's unscoped Disabled, Focused and Checked live
-/// in namespace wb.
+/// A struct of flags, not a bit mask like WidgetState, so each reads as a named field.
 struct AccessStates {
     bool disabled = false, focusable = false, focused = false, checkable = false, checked = false,
          mixed = false, selectable = false, selected = false, expandable = false, expanded = false,

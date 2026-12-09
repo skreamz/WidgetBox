@@ -391,7 +391,7 @@ Gallery buildGallery(wb::Context& ctx, wb::Window& window, const ArtSet& art) {
     g.coded = &buttons.add<wb::Button>("Code skin");
     const wb::NineSlice panel{.slice = wb::Insets::all(4), .name = ctx.textureName("ui/panel")};
     g.coded->setSkin(wb::PartSkin{.skin = panel, .imageFilter = wb::TextureFilter::Nearest});
-    g.coded->setSkin("", wb::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
+    g.coded->setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
     // A Tab, as a keyboard user would press it: the first button takes focus with its ring shown
     // (a focus-ring-skin; rings show while focus moves by keyboard).
     ctx.queueEvent(window.id(), wb::KeyEvent{wb::Key::Tab, true, false, {}});

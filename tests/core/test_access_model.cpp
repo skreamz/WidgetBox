@@ -137,7 +137,7 @@ TEST_CASE("the default description of a plain widget uses label tooltip and stat
     CHECK(info.selectionStart == -1);
 
     probe.focus();
-    wb::test::setState(probe, wb::Focused | wb::Checked);
+    wb::test::setState(probe, wb::WidgetState::Focused | wb::WidgetState::Checked);
     info = describe(probe);
     CHECK(info.states.focused);
     CHECK(info.states.checked);

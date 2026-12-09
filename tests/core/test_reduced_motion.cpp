@@ -188,12 +188,12 @@ TEST_CASE("style transitions snap under reduced motion") {
     auto& w = ctx.createWindow({});
     auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
     t->rule({"Widget"}, {.background = wb::Color{0, 0, 0, 255}, .transitionSeconds = 1.0f});
-    t->rule({"Widget", "", wb::Hovered}, {.background = wb::Color{200, 200, 200, 255}});
+    t->rule({"Widget", "", wb::WidgetState::Hovered}, {.background = wb::Color{200, 200, 200, 255}});
     ctx.setTheme(t);
     auto& x = w.root().add<wb::Widget>();
     ctx.update(0);
     // One mid-way when reduced motion turns on snaps in the next update.
-    wb::test::setState(x, wb::Hovered);
+    wb::test::setState(x, wb::WidgetState::Hovered);
     ctx.update(0.5);
     CHECK(x.style().background.r == 100);
     ctx.setSystemReducedMotion(true);

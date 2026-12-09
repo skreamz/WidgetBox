@@ -56,7 +56,7 @@ wb::ListView* listOf(wb::Window& w) {
     return nullptr;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::Checked) != 0; }
+bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
 
 // A ComboBox above a Button, in a key-recording Column at the window's top-left.
 struct Fixture {
@@ -136,7 +136,7 @@ TEST_CASE("a ComboBox is a TextField with Role::Dropdown, an arrow part and Text
     CHECK(f.cb.style().background == th.resolve("TextField", "", 0).background);
     CHECK(f.cb.style().padding == th.resolve("TextField", "", 0).padding);
     CHECK(th.resolve("ComboBox", "", 0, "arrow").foreground == th.tokens().palette.textMuted);
-    CHECK(th.resolve("ComboBox", "", wb::Focused).border == th.resolve("TextField", "", wb::Focused).border);
+    CHECK(th.resolve("ComboBox", "", wb::WidgetState::Focused).border == th.resolve("TextField", "", wb::WidgetState::Focused).border);
     CHECK(th.resolve("ComboList", "", 0).background == wb::Color{0, 0, 0, 0});
     // The arrow's room: 24 more than a TextField.
     auto& plain = f.col.add<wb::TextField>();

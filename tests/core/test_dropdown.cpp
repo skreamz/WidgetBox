@@ -77,7 +77,7 @@ wb::ScrollArea* listOf(wb::Window& w) {
     return nullptr;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::Checked) != 0; }
+bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
 
 // A 300 x 300 window with a Dropdown at the top-left of a Column.
 struct Fixture {
@@ -781,7 +781,7 @@ TEST_CASE("a wheel step over a long open list measures no item and moves the ite
     // The hover follows the content under the resting mouse.
     int hovered = -1;
     for (int i = 0; i < 200; ++i)
-        if ((f.item(i).state() & wb::Hovered) != 0) hovered = i;
+        if ((f.item(i).state() & wb::WidgetState::Hovered) != 0) hovered = i;
     REQUIRE(hovered >= 0);
     CHECK(f.item(hovered).bounds().contains(at));
 }

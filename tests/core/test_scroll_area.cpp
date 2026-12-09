@@ -236,10 +236,10 @@ TEST_CASE("a touch drag beyond the slop pans and cancels the child's press") {
     f.ctx.update(0);
     CHECK(f.b(1).bounds().y == doctest::Approx(40));
     ptr(f.ctx, f.win, PointerAction::Down, {50, 50}, PointerType::Touch, 1);
-    CHECK((f.b(1).state() & wb::Pressed) != 0);
+    CHECK((f.b(1).state() & wb::WidgetState::Pressed) != 0);
     ptr(f.ctx, f.win, PointerAction::Move, {50, 30}, PointerType::Touch, 1);
     CHECK(f.sa.scrollOffset().y == doctest::Approx(20));
-    CHECK((f.b(1).state() & wb::Pressed) == 0);
+    CHECK((f.b(1).state() & wb::WidgetState::Pressed) == 0);
     CHECK(f.b(1).bounds().y == doctest::Approx(20));
     // 1:1 from here on, also back past the start.
     ptr(f.ctx, f.win, PointerAction::Move, {52, 10}, PointerType::Touch, 1);
@@ -249,7 +249,7 @@ TEST_CASE("a touch drag beyond the slop pans and cancels the child's press") {
     ptr(f.ctx, f.win, PointerAction::Up, {50, 45}, PointerType::Touch, 1);
     CHECK(f.clicks[1] == 0);
     CHECK(f.clicks[0] == 0);
-    CHECK((f.b(1).state() & wb::Pressed) == 0);
+    CHECK((f.b(1).state() & wb::WidgetState::Pressed) == 0);
     CHECK(f.sa.scrollOffset().y == doctest::Approx(5));
 }
 
@@ -261,7 +261,7 @@ TEST_CASE("a touch movement within the slop still clicks") {
     CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
     ptr(f.ctx, f.win, PointerAction::Move, {50, 58}, PointerType::Touch, 1);  // 8: not more than 8
     CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
-    CHECK((f.b(1).state() & wb::Pressed) != 0);
+    CHECK((f.b(1).state() & wb::WidgetState::Pressed) != 0);
     ptr(f.ctx, f.win, PointerAction::Up, {50, 58}, PointerType::Touch, 1);
     CHECK(f.clicks[1] == 1);
 }
@@ -272,7 +272,7 @@ TEST_CASE("a touch drag across the scroll axis does not pan a vertical ScrollAre
     ptr(f.ctx, f.win, PointerAction::Down, {50, 50}, PointerType::Touch, 1);
     ptr(f.ctx, f.win, PointerAction::Move, {150, 52}, PointerType::Touch, 1);
     CHECK(f.sa.scrollOffset().y == doctest::Approx(0));
-    CHECK((f.b(1).state() & wb::Pressed) != 0);
+    CHECK((f.b(1).state() & wb::WidgetState::Pressed) != 0);
     ptr(f.ctx, f.win, PointerAction::Up, {150, 52}, PointerType::Touch, 1);
 }
 
@@ -362,7 +362,7 @@ TEST_CASE("the mouse drags the scrollbar thumb proportionally and never drags co
     const float travel = 96.f - 100.f * 100.f / 300.f;
     ptr(f.ctx, f.win, PointerAction::Down, {195, 10});  // on the button's x range but the bar
     CHECK(clicks == 1);
-    CHECK((b.state() & wb::Pressed) == 0);
+    CHECK((b.state() & wb::WidgetState::Pressed) == 0);
     ptr(f.ctx, f.win, PointerAction::Move, {195, 10 + travel / 2});
     CHECK(f.sa.scrollOffset().y == doctest::Approx(100));
     ptr(f.ctx, f.win, PointerAction::Move, {150, 10 + travel * 2});  // clamped at the end
@@ -379,8 +379,8 @@ TEST_CASE("the mouse drags the scrollbar thumb proportionally and never drags co
     ptr(f.ctx, f.win, PointerAction::Up, {195, 95});
     CHECK(f.sa.scrollOffset().y == doctest::Approx(50 + 84));
     // Hovering the bar hovers the ScrollArea (thumb:hover).
-    CHECK((f.sa.state() & wb::Hovered) != 0);
-    CHECK(f.ctx.theme().resolve("ScrollArea", "", wb::Hovered, "thumb").background.a == 0xB3);
+    CHECK((f.sa.state() & wb::WidgetState::Hovered) != 0);
+    CHECK(f.ctx.theme().resolve("ScrollArea", "", wb::WidgetState::Hovered, "thumb").background.a == 0xB3);
 }
 
 TEST_CASE("Tab to a clipped child scrolls it into view") {
@@ -431,18 +431,18 @@ TEST_CASE("hover follows content moved by scrolling") {
     Fixture f;
     f.ctx.update(0);
     ptr(f.ctx, f.win, PointerAction::Move, {50, 20});
-    CHECK((f.b(0).state() & wb::Hovered) != 0);
+    CHECK((f.b(0).state() & wb::WidgetState::Hovered) != 0);
     wheel(f.ctx, f.win, {50, 20}, {0, -1});  // offset 48: y 20 is content 68, in b1
-    CHECK((f.b(0).state() & wb::Hovered) == 0);
-    CHECK((f.b(1).state() & wb::Hovered) != 0);
+    CHECK((f.b(0).state() & wb::WidgetState::Hovered) == 0);
+    CHECK((f.b(1).state() & wb::WidgetState::Hovered) != 0);
     f.sa.setScrollOffset({0, 90});  // content 110: b2
     f.ctx.update(0);
-    CHECK((f.b(1).state() & wb::Hovered) == 0);
-    CHECK((f.b(2).state() & wb::Hovered) != 0);
+    CHECK((f.b(1).state() & wb::WidgetState::Hovered) == 0);
+    CHECK((f.b(2).state() & wb::WidgetState::Hovered) != 0);
     key(f.ctx, f.win, wb::Key::Tab);  // focus b0, scrolling to the top: b0 is under the mouse
     REQUIRE(f.b(0).hasFocus());
-    CHECK((f.b(0).state() & wb::Hovered) != 0);
-    CHECK((f.b(2).state() & wb::Hovered) == 0);
+    CHECK((f.b(0).state() & wb::WidgetState::Hovered) != 0);
+    CHECK((f.b(2).state() & wb::WidgetState::Hovered) == 0);
 }
 
 TEST_CASE("a popup anchored inside a ScrollArea closes when its anchor scrolls out") {
@@ -1393,10 +1393,10 @@ TEST_CASE("hover follows content that a scroll area places again on a wheel") {
     }
     f.ctx.update(0);
     ptr(f.ctx, f.win, PointerAction::Move, {50, 20});
-    CHECK((bs[0]->state() & wb::Hovered) != 0);
+    CHECK((bs[0]->state() & wb::WidgetState::Hovered) != 0);
     wheel(f.ctx, f.win, {50, 20}, {0, -1});  // offset 48: y 20 is content 68, in b1
-    CHECK((bs[0]->state() & wb::Hovered) == 0);
-    CHECK((bs[1]->state() & wb::Hovered) != 0);
+    CHECK((bs[0]->state() & wb::WidgetState::Hovered) == 0);
+    CHECK((bs[1]->state() & wb::WidgetState::Hovered) != 0);
 }
 
 TEST_CASE("autoScroll scrolls toward a point near the edge at a speed growing with depth") {

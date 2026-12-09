@@ -73,11 +73,11 @@ TEST_CASE("selectors, tags, parts and states map onto Selector") {
         .muted { color: #888 }
     )");
     const wb::Theme& t = *r.theme;
-    CHECK(t.resolve("Button", "danger", wb::Hovered | wb::Focused).radius == 7.f);
-    CHECK(t.resolve("Button", "danger", wb::Hovered).radius == 0.f);
-    CHECK(t.resolve("Button", "", wb::Hovered | wb::Focused).radius == 0.f);
-    CHECK(t.resolve("Checkbox", "", wb::Checked, "indicator").radius == 2.f);
-    CHECK(t.resolve("Checkbox", "", wb::Checked).radius == 0.f);
+    CHECK(t.resolve("Button", "danger", wb::WidgetState::Hovered | wb::WidgetState::Focused).radius == 7.f);
+    CHECK(t.resolve("Button", "danger", wb::WidgetState::Hovered).radius == 0.f);
+    CHECK(t.resolve("Button", "", wb::WidgetState::Hovered | wb::WidgetState::Focused).radius == 0.f);
+    CHECK(t.resolve("Checkbox", "", wb::WidgetState::Checked, "indicator").radius == 2.f);
+    CHECK(t.resolve("Checkbox", "", wb::WidgetState::Checked).radius == 0.f);
     CHECK(t.resolve("Checkbox", "", 0, "indicator").radius == 0.f);
     CHECK(t.resolve("Anything", "", 0).fontSize == 13.f);
     CHECK(t.resolve("Label", "muted", 0).foreground == wb::Color{0x88, 0x88, 0x88, 0xFF});
@@ -88,7 +88,7 @@ TEST_CASE("selectors, tags, parts and states map onto Selector") {
 TEST_CASE("a selector list applies the block to each selector") {
     auto r = parseOk("Checkbox, Radio::indicator:pressed, .x { radius: 3 }");
     CHECK(r.theme->resolve("Checkbox", "", 0).radius == 3.f);
-    CHECK(r.theme->resolve("Radio", "", wb::Pressed, "indicator").radius == 3.f);
+    CHECK(r.theme->resolve("Radio", "", wb::WidgetState::Pressed, "indicator").radius == 3.f);
     CHECK(r.theme->resolve("Label", "x", 0).radius == 3.f);
     CHECK(r.theme->resolve("Radio", "", 0).radius == 0.f);
 }
@@ -132,8 +132,8 @@ TEST_CASE("relative and absolute mix") {
     )");
     wb::Theme expected(r.theme->tokens());
     expected.rule({"Button"}, {.background = wb::Color{0x10, 0x20, 0x30, 0xFF}});
-    expected.rule({"Button", "", wb::Hovered}, {.backgroundMix = wb::ColorMix{kWhite, 0.06f}});
-    expected.rule({"Button", "", wb::Pressed}, {.foregroundMix = wb::ColorMix{kBlack, 0.12f},
+    expected.rule({"Button", "", wb::WidgetState::Hovered}, {.backgroundMix = wb::ColorMix{kWhite, 0.06f}});
+    expected.rule({"Button", "", wb::WidgetState::Pressed}, {.foregroundMix = wb::ColorMix{kBlack, 0.12f},
                                                 .borderMix = wb::ColorMix{kWhite, 0.04f}});
     checkSameStyles(*r.theme, expected, "Button");
     CHECK(r.theme->resolve("A", "", 0).background == wb::Color{128, 128, 128, 255});
@@ -252,7 +252,7 @@ TEST_CASE("a reference is accepted wherever a literal of its type is, function a
     )");
     wb::Theme expected(r.theme->tokens());
     expected.rule({"B"}, {.background = kBlack});
-    expected.rule({"B", "", wb::Pressed}, {.backgroundMix = wb::ColorMix{kWhite, 0.12f}});
+    expected.rule({"B", "", wb::WidgetState::Pressed}, {.backgroundMix = wb::ColorMix{kWhite, 0.12f}});
     checkSameStyles(*r.theme, expected, "B");
     CHECK(r.theme->resolve("C", "", 0).background == wb::Color{128, 128, 128, 255});
     CHECK(r.theme->resolve("C", "", 0).foreground == wb::Color{255, 255, 255, 128});
@@ -512,7 +512,7 @@ TEST_CASE("a later declaration of the same property wins") {
     )");
     CHECK(r.theme->resolve("A", "", 0).shadow);
     CHECK(r.theme->resolve("A", "", 0).background == wb::Color{0x10, 0x20, 0x30, 0xFF});
-    CHECK(r.theme->resolve("B", "", wb::Hovered).background == wb::Color{128, 128, 128, 255});
+    CHECK(r.theme->resolve("B", "", wb::WidgetState::Hovered).background == wb::Color{128, 128, 128, 255});
 }
 
 TEST_CASE("an unknown property warns and the rest of the block applies") {

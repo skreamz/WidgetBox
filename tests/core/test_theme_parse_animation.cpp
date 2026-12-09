@@ -272,7 +272,7 @@ TEST_CASE("rules name animations and none clears them") {
     CHECK(s.triggers.appear == t.animation("pop-in"));
     CHECK(s.triggers.disappear == t.animation("fade-out"));
     CHECK_FALSE(s.triggers.enter);
-    auto h = t.resolve("Panel", "menu", wb::Hovered);
+    auto h = t.resolve("Panel", "menu", wb::WidgetState::Hovered);
     CHECK_FALSE(h.triggers.appear);
     CHECK(h.triggers.disappear == t.animation("fade-out"));
     CHECK(h.triggers.enter == t.animation("wiggle"));
@@ -308,7 +308,7 @@ TEST_CASE("transition-ease takes every easing name and cubic-bezier") {
     for (const auto& c : cases) {
         INFO(c.name);
         auto r = parseOk(std::string("Button:hover { transition-ease: ") + c.name + " }");
-        CHECK(r.theme->resolve("Button", "", wb::Hovered).transitionEase == c.easing);
+        CHECK(r.theme->resolve("Button", "", wb::WidgetState::Hovered).transitionEase == c.easing);
         // The same names are the keys' easings.
         auto k = parseOk(std::string("@animation a { duration: 1; ease: ") + c.name + "; to { opacity: 1 } }");
         CHECK(k.theme->animation("a")->tracks[0].keys[1].easing == c.easing);

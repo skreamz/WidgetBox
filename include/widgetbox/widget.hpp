@@ -24,6 +24,7 @@
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/transform.hpp"
+#include "widgetbox/widget_state.hpp"
 
 namespace wb {
 
@@ -88,25 +89,6 @@ enum class Role {
     // The text editor (Layer 2e).
     TextEdit
 };
-
-enum WidgetState : std::uint8_t {
-    Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16
-};
-
-/// Combining flags yields a std::uint8_t mask (as Selector::states takes), never a narrowing int.
-/// An integer operand is truncated to its low 8 bits first (Hovered | 256 == Hovered): combine
-/// WidgetState values, not arbitrary integers.
-constexpr std::uint8_t operator|(WidgetState a, WidgetState b) {
-    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
-}
-template<std::integral I>
-constexpr std::uint8_t operator|(I a, WidgetState b) {
-    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
-}
-template<std::integral I>
-constexpr std::uint8_t operator|(WidgetState a, I b) {
-    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
-}
 
 enum class Align { Start, Center, End, Fill };
 
@@ -538,7 +520,7 @@ public:
     /// say), it leaves that state change to the next update, which transitions and starts its
     /// triggers as usual. Kept in the visual block; setting an entry allocates, applying one
     /// does not.
-    Widget& setSkin(std::string_view part, std::uint8_t states, std::optional<PartSkin> s);
+    Widget& setSkin(std::string_view part, WidgetStates states, std::optional<PartSkin> s);
     /// setSkin("", 0, s).
     Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, 0, std::move(s)); }
     /// Removes every entry.
@@ -582,7 +564,7 @@ public:
     /// scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
     /// Whether this widget holds its window's focus (a focused descendant does not count).
-    bool hasFocus() const { return (state_ & Focused) != 0; }
+    bool hasFocus() const { return (state_ & WidgetState::Focused) != 0; }
     /// Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
     /// window, not awaiting removal and in the modal region); otherwise, for a remembering focus
     /// group, the remembered descendant when it can; otherwise the first descendant Tab would stop
@@ -920,7 +902,7 @@ protected:
     /// False outside a context.
     bool removalPendingFor(const Widget& w) const;
     /// Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
-    void setCheckedState(bool on) { setStateFlag(Checked, on); }
+    void setCheckedState(bool on) { setStateFlag(WidgetState::Checked, on); }
     /// Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
     /// Menu key does: only a menu of this window that is in the modal region's reach, after every
     /// other open menu chain closes, opened from the keyboard (the first enabled item focused,
@@ -1099,8 +1081,8 @@ private:
     void syncLayoutEpoch();
     void setWindow(Window* w);
     void removeNow();
-    void setState(std::uint8_t s) { state_ = s; }
-    void setStateFlag(std::uint8_t flag, bool on);
+    void setState(WidgetStates s) { state_ = s; }
+    void setStateFlag(WidgetState flag, bool on);
     /// Tells the window that this subtree can no longer be hovered, pressed or captured.
     void notifyUnavailable();
     /// visibleBounds() when the chain has a render transform (widget_visual.cpp).
@@ -1168,7 +1150,7 @@ private:
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
     bool accessHidden_ = false;    ///< setAccessibilityHidden
-    std::uint8_t state_ = Normal;  ///< Disabled is derived, never stored
+    std::uint8_t state_ = 0;  ///< WidgetState bits; Disabled is derived, never stored
     std::string tag_;
     std::string label_;
     std::string tooltip_;

@@ -51,7 +51,7 @@ struct Scene {
         button = &canvas.add<wb::Button>("go");
         button->layout().offsets = {0, 0, 100, 20};
         ctx.update(0);
-        wb::test::setState(*button, wb::Hovered);
+        wb::test::setState(*button, wb::WidgetState::Hovered);
         ctx.update(0);
         ctx.update(0.3);
         REQUIRE(ctx.animator().running() == 1);
@@ -227,14 +227,14 @@ Button:hover { on-enter: pulse })"));
     auto& win = ctx.createWindow({.size{400, 300}});
     auto& b = win.root().add<wb::Button>("OK");
     ctx.update(0);
-    wb::test::setState(b, wb::Hovered);
+    wb::test::setState(b, wb::WidgetState::Hovered);
     for (int i = 0; i < 10; ++i) ctx.update(1.0 / 60);
     REQUIRE(ctx.animator().running() == 1);
     REQUIRE(b.renderTransform().scale.x > 1.01f);
-    wb::test::setState(b, wb::Hovered | wb::Pressed);  // the same enter: it runs on
+    wb::test::setState(b, wb::WidgetState::Hovered | wb::WidgetState::Pressed);  // the same enter: it runs on
     ctx.update(1.0 / 60);
     CHECK(ctx.animator().running() == 1);
-    wb::test::setState(b, wb::Normal);
+    wb::test::setState(b, wb::WidgetState::Normal);
     ctx.update(0);
     CHECK(ctx.animator().running() == 0);
     CHECK(b.renderTransform().scale.x == 1);
@@ -251,12 +251,12 @@ Button:hover { on-enter: pulse; on-leave: settle })"));
     auto& win = ctx.createWindow({.size{400, 300}});
     auto& b = win.root().add<wb::Button>("OK");
     ctx.update(0);
-    wb::test::setState(b, wb::Hovered);
+    wb::test::setState(b, wb::WidgetState::Hovered);
     ctx.update(0);
     ctx.update(0.2);
     const float mid = b.renderTransform().scale.x;
     REQUIRE(mid == Approx(1.1));
-    wb::test::setState(b, wb::Normal);
+    wb::test::setState(b, wb::WidgetState::Normal);
     ctx.update(0);
     // settle took the scale and starts where the pulse was; the pulse's other values revert.
     CHECK(b.renderTransform().scale.x == Approx(mid));
@@ -284,9 +284,9 @@ Button:hover { on-enter: pulse })"));
     ctx.update(0);
     CHECK(redrawsOver(ctx, win, 10) == 10);  // the spinner is seen spinning
     loading.setVisible(false);  // the loading screen is done
-    wb::test::setState(b, wb::Hovered);
+    wb::test::setState(b, wb::WidgetState::Hovered);
     ctx.update(1.0 / 60);
-    wb::test::setState(b, wb::Normal);  // hover left
+    wb::test::setState(b, wb::WidgetState::Normal);  // hover left
     ctx.update(1.0 / 60);
     ctx.update(1);  // the hover's style transition ends
     CHECK(redrawsOver(ctx, win, 120) == 0);
@@ -383,17 +383,17 @@ Button:pressed { on-enter: wiggle })"));
     auto& win = ctx.createWindow({.size{400, 300}});
     auto& b = win.root().add<wb::Button>("OK");
     ctx.update(0);
-    wb::test::setState(b, wb::Hovered);
+    wb::test::setState(b, wb::WidgetState::Hovered);
     for (int i = 0; i < 10; ++i) ctx.update(1.0 / 60);
     REQUIRE(b.renderTransform().scale.x > 1.01f);
-    wb::test::setState(b, wb::Normal);
+    wb::test::setState(b, wb::WidgetState::Normal);
     ctx.update(0);
     CHECK(ctx.animator().running() == 0);
     CHECK(b.renderTransform().scale.x == 1);
     // A non-repeating enter still plays to its end.
-    wb::test::setState(b, wb::Pressed);
+    wb::test::setState(b, wb::WidgetState::Pressed);
     ctx.update(0.5);
-    wb::test::setState(b, wb::Normal);
+    wb::test::setState(b, wb::WidgetState::Normal);
     ctx.update(0);
     CHECK(ctx.animator().running() == 1);
 }

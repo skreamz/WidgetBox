@@ -53,7 +53,7 @@ std::vector<wb::MenuItem*> itemsOf(const wb::Menu& m) {
     return out;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::Checked) != 0; }
+bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
 
 // Solid axis-aligned quads (Painter::fillRect) exactly 1 layout unit high in colour c: the
 // mnemonic underlines.

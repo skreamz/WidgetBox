@@ -219,7 +219,7 @@ void TextEdit::Impl::restHover(const std::weak_ptr<int>& token) {
     // Still resting on the same cluster, with nothing moved since it started.
     std::optional<Rect> r;
     // The pointer is on this TextEdit itself (not on a child such as the find bar).
-    const bool over = (self.state() & Hovered) != 0;
+    const bool over = (self.state() & WidgetState::Hovered) != 0;
     if (over && !dragging && preedit.empty() && self.scrollOffset() == hover->offset && textGen == hover->textGen &&
         clusterAt(hover->point) == hover->pos)
         r = rectAt(hover->pos);

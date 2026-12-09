@@ -459,7 +459,7 @@ void CodeEditor::Impl::onHoverEnded() {
     Guard g(te);
     hov.resting = false;
     const bool overCard = hov.card && hov.card->pointerOver();
-    if (self.hoverOpen() && !overCard && (te->state() & Hovered) != 0) {
+    if (self.hoverOpen() && !overCard && (te->state() & WidgetState::Hovered) != 0) {
         scheduleHoverClose(TextEdit::kHoverSeconds + kHoverCloseSeconds);
         return;
     }

@@ -406,16 +406,16 @@ TEST_CASE("hover follows the row under a resting mouse after a wheel scroll") {
     f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, {50, 30}, 0, 0});
     f.ctx.update(0);
     REQUIRE(f.list.itemAt(1));
-    CHECK((f.list.itemAt(1)->state() & wb::Hovered) != 0);
+    CHECK((f.list.itemAt(1)->state() & wb::WidgetState::Hovered) != 0);
     wheel(f.ctx, f.win, {50, 30}, -1);  // offset 48: y 30 is content 78, row 3
-    CHECK((f.list.itemAt(1)->state() & wb::Hovered) == 0);
+    CHECK((f.list.itemAt(1)->state() & wb::WidgetState::Hovered) == 0);
     REQUIRE(f.list.itemAt(3));
-    CHECK((f.list.itemAt(3)->state() & wb::Hovered) != 0);
+    CHECK((f.list.itemAt(3)->state() & wb::WidgetState::Hovered) != 0);
     wheel(f.ctx, f.win, {50, 30}, -5);  // offset 288: content 318, row 15, bound by this update
     REQUIRE(f.list.itemAt(15));
-    CHECK((f.list.itemAt(15)->state() & wb::Hovered) != 0);
+    CHECK((f.list.itemAt(15)->state() & wb::WidgetState::Hovered) != 0);
     int hovered = 0;
-    for (const auto& c : f.list.children()) hovered += (c->state() & wb::Hovered) != 0;
+    for (const auto& c : f.list.children()) hovered += (c->state() & wb::WidgetState::Hovered) != 0;
     CHECK(hovered == 1);
 }
 
@@ -734,7 +734,7 @@ TEST_CASE("focus and hover survive the reordering of recycled rows") {
     CHECK(kept.hasFocus());
     CHECK(f.focusedRow() == 4);
     REQUIRE(f.list.itemAt(5));  // y 50 is content 110: row 5
-    CHECK(((f.list.itemAt(5)->state() | f.field(5).state()) & wb::Hovered) != 0);
+    CHECK(((f.list.itemAt(5)->state() | f.field(5).state()) & wb::WidgetState::Hovered) != 0);
     CHECK(f.list.indexOf(*f.list.itemAt(5)) < f.list.indexOf(*f.list.itemAt(6)));
 }
 

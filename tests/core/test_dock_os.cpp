@@ -1075,7 +1075,7 @@ TEST_CASE("a Leave a sticky drag takes still clears the hover of the window it l
     REQUIRE(f.inspector.window() == &fw);
     f.ctx.update(1);  // past the tooltip delay
     f.ctx.update(0);
-    CHECK((tf.state() & wb::Hovered) == 0);
+    CHECK((tf.state() & wb::WidgetState::Hovered) == 0);
     CHECK(f.plat.cursor != Cursor::IBeam);
     std::size_t tips = 0;
     for (const auto& w : fw.overlay().children()) tips += w->typeName() == "Tooltip";

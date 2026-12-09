@@ -348,11 +348,11 @@ TEST_CASE("the source no longer gets the pointer once the drag starts") {
     });
     f.ctx.update(0);
     f.ptr(A::Down, {50, 120});
-    CHECK((btn.state() & wb::Pressed) != 0);
+    CHECK((btn.state() & wb::WidgetState::Pressed) != 0);
     f.ptr(A::Move, {60, 120});
     REQUIRE(f.ctx.dragActive());
     CHECK(btn.got == std::vector<A>{A::Down, A::Cancel});
-    CHECK((btn.state() & wb::Pressed) == 0);
+    CHECK((btn.state() & wb::WidgetState::Pressed) == 0);
     f.ptr(A::Move, {55, 120});  // back over the button
     f.ptr(A::Up, {55, 120});
     CHECK(btn.got == std::vector<A>{A::Down, A::Cancel});
@@ -411,7 +411,7 @@ TEST_CASE("the cursor shows NotAllowed over no target and is restored after the 
     CHECK(f.plat.cursor == Cursor::NotAllowed);
     f.ptr(A::Up, {50, 215});
     CHECK(f.plat.cursor == Cursor::IBeam);  // the hovered field's cursor
-    CHECK((field.state() & wb::Hovered) != 0);
+    CHECK((field.state() & wb::WidgetState::Hovered) != 0);
     // After a drop on B: B's (Arrow).
     f.dragToB();
     f.ptr(A::Up, {250, 30});
@@ -1890,10 +1890,10 @@ TEST_CASE("a sticky drag follows hover moves in any window and drops on the next
     CHECK_FALSE(f.ctx.startStickyDrag(loose, {}, {}));
     CHECK_FALSE(f.ctx.dragSticky());
     f.ptr2(A::Move, {200, 120});  // hovering T before the pick starts
-    REQUIRE((f.t.state() & wb::Hovered) != 0);
+    REQUIRE((f.t.state() & wb::WidgetState::Hovered) != 0);
     f.t.got.clear();
     REQUIRE(f.startSticky());
-    CHECK((f.t.state() & wb::Hovered) == 0);  // hover is cleared and suppressed
+    CHECK((f.t.state() & wb::WidgetState::Hovered) == 0);  // hover is cleared and suppressed
     CHECK(f.ctx.dragActive());
     CHECK(f.ctx.dragSticky());
     CHECK_FALSE(f.startSticky());  // one drag at a time
@@ -1909,7 +1909,7 @@ TEST_CASE("a sticky drag follows hover moves in any window and drops on the next
     CHECK(preview(f.win) == nullptr);
     REQUIRE(preview(f.win2) != nullptr);
     CHECK(f.plat.cursor == Cursor::Arrow);
-    CHECK((f.t.state() & wb::Hovered) == 0);
+    CHECK((f.t.state() & wb::WidgetState::Hovered) == 0);
     f.ptr2(A::Down, {200, 120});
     CHECK_FALSE(f.ctx.dragActive());
     CHECK_FALSE(f.ctx.dragSticky());

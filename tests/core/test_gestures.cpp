@@ -248,10 +248,10 @@ TEST_CASE("a recognised long press cancels the child's press with no click") {
     f.ctx.update(0);
     const wb::Vec2 c = b.bounds().center();
     f.down(c);
-    CHECK((b.state() & wb::Pressed) != 0);
+    CHECK((b.state() & wb::WidgetState::Pressed) != 0);
     hold(f.ctx, 0.6);
     CHECK(log.states == std::vector{GestureState::Began});
-    CHECK((b.state() & wb::Pressed) == 0);
+    CHECK((b.state() & wb::WidgetState::Pressed) == 0);
     f.up(c);
     CHECK(clicks == 0);
     CHECK(log.states.back() == GestureState::Ended);

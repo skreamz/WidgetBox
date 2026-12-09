@@ -44,7 +44,7 @@ bool inside(const wb::Widget* w, const wb::Widget& ancestor) {
     return false;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::Checked) != 0; }
+bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
 
 // A fixed-size spacer.
 struct Block : wb::Widget {
@@ -786,7 +786,7 @@ TEST_CASE("selected rows have the checked state and the inactive tag while the v
     CHECK(checked(*list.itemAt(2)));
     // The theme dims an inactive selection.
     const wb::Theme& th = ctx.theme();
-    CHECK(list.itemAt(2)->style().background == th.resolve("ListRow", "inactive", wb::Checked).background);
+    CHECK(list.itemAt(2)->style().background == th.resolve("ListRow", "inactive", wb::WidgetState::Checked).background);
     // Rows bound while inactive are inactive.
     list.setScrollOffset({0, 400});
     ctx.update(0);

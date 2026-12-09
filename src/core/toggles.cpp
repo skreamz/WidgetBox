@@ -64,7 +64,7 @@ void Toggle::paintContent(Painter& p) {
         // The mark shows while checked (or in the other parts): a transition into or out of
         // the checked state fades it in or out, never through a look neither end shows.
         const bool always = index != 0;
-        const MarkShown shown{.from = always || (SkinClocks::transitionFrom(*this) & Checked) != 0,
+        const MarkShown shown{.from = always || (SkinClocks::transitionFrom(*this) & WidgetState::Checked) != 0,
                               .to = always || checked()};
         paintMark(p, *this, slot, box, part, shown, [&] { paintIndicator(p, box, part); });
     }

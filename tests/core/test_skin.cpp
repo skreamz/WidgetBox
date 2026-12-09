@@ -249,7 +249,7 @@ TEST_CASE("a state rule's skin-tint survives a more specific rule's new skin") {
     const wb::NineSlice skinA = sheet(wb::TextureId{1}, {32, 32});
     const wb::NineSlice skinB = sheet(wb::TextureId{2}, {32, 32});
     const wb::Color red{255, 0, 0, 255};
-    const auto hovered = static_cast<std::uint8_t>(wb::Hovered);
+    const auto hovered = static_cast<std::uint8_t>(wb::WidgetState::Hovered);
     wb::Theme t(wb::themes::darkTokens());
     t.rule({.type = "Button"}, {.skin = skinA});
     t.rule({.type = "Button", .states = hovered}, {.skinTint = red});

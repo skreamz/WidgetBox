@@ -330,7 +330,7 @@ TEST_CASE("a container that calls arrange directly still lays out its children")
 TEST_CASE("a state change to a Separator's border width relayouts it") {
     wb::Context ctx;
     auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
-    theme->rule({"Separator", "", wb::Hovered}, {.borderWidth = 5.f, .transitionSeconds = 0.f});
+    theme->rule({"Separator", "", wb::WidgetState::Hovered}, {.borderWidth = 5.f, .transitionSeconds = 0.f});
     ctx.setTheme(theme);
     auto& win = ctx.createWindow({.size = {400, 300}});
     auto& col = win.root().add<wb::Column>();
@@ -338,7 +338,7 @@ TEST_CASE("a state change to a Separator's border width relayouts it") {
     auto& below = col.add<Leaf>();
     ctx.update(0);
     REQUIRE(sep.bounds().h != 5);
-    wb::test::setState(sep, wb::Hovered);
+    wb::test::setState(sep, wb::WidgetState::Hovered);
     ctx.update(0);
     CHECK(sep.bounds().h == 5);
     CHECK(below.bounds().y == 5);
@@ -513,7 +513,7 @@ TEST_CASE("a state set from afterLayout is styled before the second round and th
     wb::Context ctx;
     auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
     t->rule({"Widget"}, {.background = wb::Color{10, 0, 0, 255}});
-    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}, .padding = wb::Insets{8, 0, 8, 0}});
+    t->rule({"Widget", "", wb::WidgetState::Checked}, {.background = wb::Color{200, 0, 0, 255}, .padding = wb::Insets{8, 0, 8, 0}});
     ctx.setTheme(t);
     wb::Window& win = ctx.createWindow({.size = {200, 200}});
     auto& col = win.root().add<wb::Column>();
@@ -531,7 +531,7 @@ TEST_CASE("a transition started from afterLayout runs as one started on the next
     wb::Context ctx;
     auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
     t->rule({"Widget"}, {.background = wb::Color{0, 0, 0, 255}, .transitionSeconds = 1.0f});
-    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}});
+    t->rule({"Widget", "", wb::WidgetState::Checked}, {.background = wb::Color{200, 0, 0, 255}});
     ctx.setTheme(t);
     wb::Window& win = ctx.createWindow({.size = {200, 200}});
     auto& probe = win.root().add<CheckProbe>();
@@ -551,7 +551,7 @@ TEST_CASE("a state set from afterLayout without an invalidation is styled in the
     wb::Context ctx;
     auto t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
     t->rule({"Widget"}, {.background = wb::Color{10, 0, 0, 255}});
-    t->rule({"Widget", "", wb::Checked}, {.background = wb::Color{200, 0, 0, 255}});
+    t->rule({"Widget", "", wb::WidgetState::Checked}, {.background = wb::Color{200, 0, 0, 255}});
     ctx.setTheme(t);
     wb::Window& win = ctx.createWindow({.size = {200, 200}});
     auto& probe = win.root().add<CheckProbe>();

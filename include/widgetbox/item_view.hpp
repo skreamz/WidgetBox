@@ -61,7 +61,7 @@ public:
     std::size_t index() const { return index_; }
     ItemKey key() const { return key_; }
     /// Whether the row this item shows is selected.
-    bool isSelected() const { return (state() & Checked) != 0; }
+    bool isSelected() const { return (state() & WidgetState::Checked) != 0; }
     bool isCurrent() const { return current_; }
     /// The nesting depth (0 outside a tree).
     std::size_t depth() const { return depth_; }

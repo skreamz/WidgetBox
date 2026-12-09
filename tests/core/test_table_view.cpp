@@ -373,7 +373,7 @@ TEST_CASE("a per-column delegate places its widget in the cell") {
         REQUIRE(cell.widget);
         CHECK(cell.widget->parent() == row);
         CHECK(cell.widget->typeName() == "Checkbox");
-        CHECK(cell.widget->state() == (r == 1 ? wb::Checked : 0));
+        CHECK(cell.widget->state() == (r == 1 ? wb::WidgetState::Checked : wb::WidgetState::Normal));
         const wb::Rect box{row->bounds().x + cell.x, row->bounds().y, cell.w, row->bounds().h};
         const wb::Rect b = cell.widget->bounds();
         CHECK(b.w > 0);
