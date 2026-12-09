@@ -307,7 +307,7 @@ void VirtualStick::paintContent(Painter& p) {
 // ---- TouchButton -----------------------------------------------------------------------------
 
 struct TouchButton::Impl final : detail::TouchHeld {
-    explicit Impl(TouchButton& b, std::string l) : self(b), label(std::move(l)) {}
+    explicit Impl(TouchButton& b, std::string t) : self(b), text(std::move(t)) {}
     ~Impl() {
         if (ctx) detail::TouchHook::remove(*ctx, *this);
     }
@@ -315,7 +315,7 @@ struct TouchButton::Impl final : detail::TouchHeld {
     Impl& operator=(const Impl&) = delete;
 
     TouchButton& self;
-    std::string label;
+    std::string text;
     std::optional<GamepadButton> pad;
     double hold = 0.5;
     double repeatDelay = 0;  // <= 0: no repeat
@@ -402,7 +402,7 @@ struct TouchButton::Impl final : detail::TouchHeld {
     }
 };
 
-TouchButton::TouchButton(std::string label) : impl_(std::make_unique<Impl>(*this, std::move(label))) {
+TouchButton::TouchButton(std::string text) : impl_(std::make_unique<Impl>(*this, std::move(text))) {
     gone_ = destroyed.connect([this] {
         if (detail::TouchHook::dyingSilently(*this)) impl_->forget();
         else if (impl_->owed) impl_->finish();
@@ -411,13 +411,13 @@ TouchButton::TouchButton(std::string label) : impl_(std::make_unique<Impl>(*this
 
 TouchButton::~TouchButton() = default;
 
-TouchButton& TouchButton::setLabel(std::string label) {
-    impl_->label = std::move(label);
+TouchButton& TouchButton::setText(std::string text) {
+    impl_->text = std::move(text);
     invalidateLayout();
     invalidatePaint();
     return *this;
 }
-const std::string& TouchButton::label() const { return impl_->label; }
+const std::string& TouchButton::text() const { return impl_->text; }
 
 TouchButton& TouchButton::setGamepadButton(std::optional<GamepadButton> b) {
     impl_->pad = b;  // a press already down releases the button it pressed
@@ -450,7 +450,7 @@ bool TouchButton::down() const { return impl_->down; }
 
 Size TouchButton::measure(Size /*available*/) {
     const Insets pad = style().padding;
-    const Size t = context() ? detail::measureText(*this, impl_->label, {}) : Size{};
+    const Size t = context() ? detail::measureText(*this, impl_->text, {}) : Size{};
     return {t.w + pad.left + pad.right, t.h + pad.top + pad.bottom};
 }
 
@@ -488,7 +488,7 @@ void TouchButton::captureDropped(PointerType type, std::uint64_t pointerId) {
 
 void TouchButton::paintContent(Painter& p) {
     const Rect content = bounds().inset(style().padding);
-    detail::paintText(p, *this, impl_->label, content, style().foreground, {}, Align::Center, bounds());
+    detail::paintText(p, *this, impl_->text, content, style().foreground, {}, Align::Center, bounds());
 }
 
 // ---- TouchControls ---------------------------------------------------------------------------
@@ -554,7 +554,7 @@ void VirtualStick::describeAccessibility(AccessInfo& out) const {
 
 void TouchButton::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
-    if (out.name.empty()) out.name.assign(impl_->label);
+    if (out.name.empty()) out.name.assign(impl_->text);
     if (enabled() && !impl_->down) out.actions.add(AccessAction::Activate);
 }
 
