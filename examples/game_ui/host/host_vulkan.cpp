@@ -251,7 +251,7 @@ public:
             if (!dev_.waitIdle()) throw std::runtime_error("vkDeviceWaitIdle failed");
             for (Slot& s : slots_) s.submitted = false;
             renderer.forgetImageView(terminal_.view);
-            renderer.setExternal(terminalId_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            renderer.setExternalTexture(terminalId_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             destroyVkImage(vk_, d_, terminal_);
         }
         // A new view may reuse the old handle: the scene's sets must not take it for the old one.
@@ -264,7 +264,7 @@ public:
                                                     static_cast<int>(size.width), static_cast<int>(size.height));
             if (terminalId_ == wb::TextureId::Invalid) throw std::runtime_error("registerExternal failed");
         } else {
-            renderer.setExternal(terminalId_, terminal_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            renderer.setExternalTexture(terminalId_, terminal_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
         return true;
     }

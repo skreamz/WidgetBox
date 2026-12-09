@@ -522,7 +522,7 @@ TEST_CASE("a skin bound to an external survives device loss through the resolver
     CHECK(calls == 2);  // resume() asked again
     CHECK(registrations == 2);
     CHECK(bound != stale);
-    CHECK(renderer->hasExternal(bound));
+    CHECK(renderer->hasExternalTexture(bound));
     const vt::PixelDiff d = vt::maxDiff(before, after, kExtent.width);
     CHECK_MESSAGE(d.diff == 0, vt::str(d));
     ctx.destroyTexture(stale);

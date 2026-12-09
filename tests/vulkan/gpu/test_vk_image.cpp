@@ -390,7 +390,7 @@ TEST_CASE("an external image draws through Painter::image") {
     const auto img = renderWindow(f, ctx, w.id());
     CHECK(f.px(img, 32, 32) == Px{0, 128, 0, 255});
     CHECK(f.px(img, 1, 62) == Px{0, 128, 0, 255});
-    CHECK(f.renderer->hasExternal(id));
+    CHECK(f.renderer->hasExternalTexture(id));
     CHECK_FALSE(f.renderer->hasTexture(id));
     // The renderer never creates an image for it: its only one is the Context's built-in white.
     CHECK(f.renderer->stats().imagesCreated == 1);
@@ -441,7 +441,7 @@ TEST_CASE("a layer sampling an external image is never cached and shows the host
     const HostImage x = makeHostImage(f);
     clearImage(f, x.image, kGreen, kRead);
     const wb::TextureId id{40};
-    f.renderer->setExternal(id, x.view, kRead);
+    f.renderer->setExternalTexture(id, x.view, kRead);
     wb::DrawList dl;
     {
         wb::Painter p(dl, 1, {0, 0, 64, 64});
@@ -458,10 +458,10 @@ TEST_CASE("a layer sampling an external image is never cached and shows the host
     const wb::vulkan::Renderer::Stats s = f.renderer->stats();
     CHECK(s.layerPasses == 3);
     CHECK(s.layerCacheHits == 0);
-    f.renderer->setExternal(id, VK_NULL_HANDLE, kRead);
+    f.renderer->setExternalTexture(id, VK_NULL_HANDLE, kRead);
 }
 
-TEST_CASE("setExternal swaps the view for later frames only") {
+TEST_CASE("setExternalTexture swaps the view for later frames only") {
     RenderFixture f;
     wb::Context ctx;
     ctx.setRenderer(f.renderer.get());
@@ -474,7 +474,7 @@ TEST_CASE("setExternal swaps the view for later frames only") {
     const HostTarget ta = f.makeTarget(), tb = f.makeTarget();
 
     Submitted first = recordWindow(f, ctx, w.id(), ta, 0);  // samples X, submitted
-    f.renderer->setExternal(id, y.view, kRead);
+    f.renderer->setExternalTexture(id, y.view, kRead);
     Submitted second = recordWindow(f, ctx, w.id(), tb, 1);
     f.wait(first);
     f.wait(second);
@@ -501,7 +501,7 @@ TEST_CASE("rebinding an external used by a frame in flight defers the old descri
 
     Submitted first = recordWindow(f, ctx, w.id(), ta, 0);  // samples X's set, not waited on
     const std::uint64_t pools = f.renderer->stats().descriptorPoolsCreated;
-    f.renderer->setExternal(id, y.view, kRead);
+    f.renderer->setExternalTexture(id, y.view, kRead);
     Submitted second = recordWindow(f, ctx, w.id(), tb, 1);  // its prepare applies the rebind
     CHECK(f.renderer->stats().descriptorPoolsCreated == pools);
     CHECK(heldSets(1) == 2);  // X's linear and nearest sets, freed when slot 1 retires
@@ -532,25 +532,25 @@ TEST_CASE("an unbound or destroyed external id is skipped") {
     const wb::Window& w = imageWindow(ctx, id);
     CHECK(f.px(renderWindow(f, ctx, w.id()), 32, 32) == kRedPx);
 
-    f.renderer->setExternal(id, VK_NULL_HANDLE, kRead);
+    f.renderer->setExternalTexture(id, VK_NULL_HANDLE, kRead);
     CHECK(f.px(renderWindow(f, ctx, w.id()), 32, 32) == kBlackPx);
-    CHECK_FALSE(f.renderer->hasExternal(id));
+    CHECK_FALSE(f.renderer->hasExternalTexture(id));
 
-    f.renderer->setExternal(id, x.view, kRead);
+    f.renderer->setExternalTexture(id, x.view, kRead);
     CHECK(f.px(renderWindow(f, ctx, w.id()), 32, 32) == kRedPx);
-    CHECK(f.renderer->hasExternal(id));
+    CHECK(f.renderer->hasExternalTexture(id));
 
     ctx.destroyTexture(id);
     CHECK(f.px(renderWindow(f, ctx, w.id()), 32, 32) == kBlackPx);
-    CHECK_FALSE(f.renderer->hasExternal(id));
+    CHECK_FALSE(f.renderer->hasExternalTexture(id));
     CHECK(f.px(renderWindow(f, ctx, w.id()), 32, 32) == kBlackPx);
 
     // The built-in white and Invalid are never bound.
-    f.renderer->setExternal(wb::TextureId{1}, x.view, kRead);
-    f.renderer->setExternal(wb::TextureId::Invalid, x.view, kRead);
+    f.renderer->setExternalTexture(wb::TextureId{1}, x.view, kRead);
+    f.renderer->setExternalTexture(wb::TextureId::Invalid, x.view, kRead);
     renderWindow(f, ctx, w.id());
-    CHECK_FALSE(f.renderer->hasExternal(wb::TextureId{1}));
-    CHECK_FALSE(f.renderer->hasExternal(wb::TextureId::Invalid));
+    CHECK_FALSE(f.renderer->hasExternalTexture(wb::TextureId{1}));
+    CHECK_FALSE(f.renderer->hasExternalTexture(wb::TextureId::Invalid));
     ctx.setRenderer(nullptr);
 }
 
@@ -567,16 +567,16 @@ TEST_CASE("an external replaces a created texture and createTexture replaces an 
     CHECK(f.px(f.renderList(dl), 32, 32) == kGreenPx);
     const std::uint64_t live = f.renderer->stats().imagesLive;
 
-    f.renderer->setExternal(id, x.view, kRead);
+    f.renderer->setExternalTexture(id, x.view, kRead);
     CHECK(f.px(f.renderList(dl), 32, 32) == kRedPx);
-    CHECK(f.renderer->hasExternal(id));
+    CHECK(f.renderer->hasExternalTexture(id));
     CHECK_FALSE(f.renderer->hasTexture(id));
     f.renderList(dl);  // the replaced texture's slot retires: it is released
     CHECK(f.renderer->stats().imagesLive == live - 1);
 
     f.renderer->createTexture(id, {1, 1, wb::PixelFormat::RGBA8}, green);
     CHECK(f.px(f.renderList(dl), 32, 32) == kGreenPx);
-    CHECK_FALSE(f.renderer->hasExternal(id));
+    CHECK_FALSE(f.renderer->hasExternalTexture(id));
     CHECK(f.renderer->hasTexture(id));
 }
 

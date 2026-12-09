@@ -237,9 +237,9 @@ The `Context` (UI thread only) interns names and keeps their bindings:
 External textures are skins like any other. Register the engine's image and use the id in a `NineSlice`, a `PartSkin` or a `TextureRef`:
 
 - **SDL3:** `renderer->registerExternal(ctx, texture, width, height)` and `renderer->setExternalTexture(id, texture)` ([embedding guide](embedding-sdl3.md), section 7).
-- **Vulkan:** `renderer->registerExternal(ctx, view, layout, width, height)` and `renderer->setExternal(id, view, layout)` ([Vulkan guide](vulkan.md), section 8).
+- **Vulkan:** `renderer->registerExternal(ctx, view, layout, width, height)` and `renderer->setExternalTexture(id, view, layout)` ([Vulkan guide](vulkan.md), section 8).
 
-Returning the id from the resolver is how a theme names an engine image: `skin: texture("engine/minimap")`. Rebinding the id to another image (`setExternal`) shows in the next frame; returning a different id after `refreshTextureName` does too, without relayout. After device loss the host re-registers its externals under new ids, and `ctx.resume()` re-resolves every name, so the skins follow (the GPU test "a skin bound to an external survives device loss through the resolver"). A layer that samples an external texture is never cached, because the host can change the image without telling WidgetBox ([effects guide](effects.md), section 8).
+Returning the id from the resolver is how a theme names an engine image: `skin: texture("engine/minimap")`. Rebinding the id to another image (`setExternalTexture`) shows in the next frame; returning a different id after `refreshTextureName` does too, without relayout. After device loss the host re-registers its externals under new ids, and `ctx.resume()` re-resolves every name, so the skins follow (the GPU test "a skin bound to an external survives device loss through the resolver"). A layer that samples an external texture is never cached, because the host can change the image without telling WidgetBox ([effects guide](effects.md), section 8).
 
 ## 11. Crispness
 

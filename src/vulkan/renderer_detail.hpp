@@ -116,7 +116,7 @@ struct GpuTexture {
   TextureDesc desc{0, 0, PixelFormat::RGBA8};
 };
 
-// A host image view bound under a texture id (Renderer::setExternal): sampled in `layout`
+// A host image view bound under a texture id (Renderer::setExternalTexture): sampled in `layout`
 // through its own set-2 descriptor sets, linear (`set`) and nearest (`nearestSet`).
 struct External {
   VkImageView view = VK_NULL_HANDLE;

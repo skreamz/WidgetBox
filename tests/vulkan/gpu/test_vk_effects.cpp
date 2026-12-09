@@ -923,11 +923,11 @@ TEST_CASE("vk rebinding an external every frame re-renders only the layers that 
         p.fillRect({8, 64, 40, 40}, {200, 100, 50, 255});
         p.endLayer();
     }
-    f.renderer->setExternal(external, a.view, kRead);
+    f.renderer->setExternalTexture(external, a.view, kRead);
     render(f, dl);
     CHECK(f.renderer->stats().layerPasses == 3);
     for (int frame = 0; frame < 6; ++frame) {
-        f.renderer->setExternal(external, frame % 2 == 0 ? b.view : a.view, kRead);
+        f.renderer->setExternalTexture(external, frame % 2 == 0 ? b.view : a.view, kRead);
         const Stats before = f.renderer->stats();
         const Image img = render(f, dl);
         CHECK(f.px(img, 28, 28) == (frame % 2 == 0 ? Px{0, 0, 255, 255} : Px{255, 0, 0, 255}));
@@ -937,7 +937,7 @@ TEST_CASE("vk rebinding an external every frame re-renders only the layers that 
         CHECK(after.layerPasses == before.layerPasses + 1);
         CHECK(after.layerCacheHits == before.layerCacheHits + 2);
     }
-    f.renderer->setExternal(external, VK_NULL_HANDLE, kRead);
+    f.renderer->setExternalTexture(external, VK_NULL_HANDLE, kRead);
 }
 
 namespace {
@@ -998,7 +998,7 @@ TEST_CASE("nearest draws and external bindings are validation clean in RenderPas
     createQuadTexture(f, tex);
     for (int frame = 0; frame < 4; ++frame) {
         // The external rebound, with both filters, in a layer and in the window.
-        f.renderer->setExternal(external, frame % 2 == 0 ? a.view : b.view, kRead);
+        f.renderer->setExternalTexture(external, frame % 2 == 0 ? a.view : b.view, kRead);
         wb::DrawList dl = mixedFilters(frame, tex);
         {
             wb::Painter p(dl, 1, viewport(1));
@@ -1015,7 +1015,7 @@ TEST_CASE("nearest draws and external bindings are validation clean in RenderPas
         CHECK(f.px(img, 8, 8) == Px{255, 0, 0, 255});  // the quad texture's first texel
     }
     // Unbound: the id draws nothing, and the views can go.
-    f.renderer->setExternal(external, VK_NULL_HANDLE, kRead);
+    f.renderer->setExternalTexture(external, VK_NULL_HANDLE, kRead);
     const Image after = render(f, mixedFilters(0, tex), kBlack, mode);
     CHECK(f.px(after, 100, 20) == Px{0, 0, 0, 255});
 }

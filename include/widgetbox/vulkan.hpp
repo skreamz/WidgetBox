@@ -193,7 +193,8 @@ struct PrepareInfo {
 /// after upload), and the image must be in the bound layout whenever a submitted frame samples it
 /// (the host's barriers; renderToImage's newLayout is one). The renderer never creates or
 /// destroys an external view: the host keeps it alive until the frames that sampled it have
-/// completed, and before destroying it calls ctx.destroyTexture(id) or setExternal(id, null).
+/// completed, and before destroying it calls ctx.destroyTexture(id) or
+/// setExternalTexture(id, null).
 /// A binding applies from the next prepare whose frame includes it; a replaced binding's
 /// descriptor set is freed when the slot whose prepare applied the change retires.
 ///
@@ -204,10 +205,10 @@ struct PrepareInfo {
 /// its externals again. The old VkDevice stays alive until recreate (or releaseDevice) returns.
 ///
 /// Threads: the UI thread calls createTexture, updateTexture, destroyTexture, render, takeFrame,
-/// registerExternal and setExternal; the render thread (any one thread at a time) calls prepare,
-/// draw, renderToImage, hasTexture, hasExternal, forgetImageView and stats (these see the GPU
-/// side, so a texture op shows in hasTexture and hasExternal after the next prepare); addTarget,
-/// releaseDevice and recreate may be called from either while no prepare or draw runs (and, for
+/// registerExternal and setExternalTexture; the render thread (any one thread at a time) calls
+/// prepare, draw, renderToImage, hasTexture, hasExternalTexture, forgetImageView and stats (these
+/// see the GPU side, so a texture op shows in hasTexture and hasExternalTexture after the next
+/// prepare); addTarget, releaseDevice and recreate may be called from either while no prepare or draw runs (and, for
 /// releaseDevice and recreate, no UI-thread call either: after ctx.deviceLost() the Context makes
 /// none); setDeviceLost and deviceLost from any thread. The destructor never waits for the GPU:
 /// the host does that first; it is validation clean on a lost device.
@@ -292,15 +293,15 @@ class Renderer final : public RendererBackend {
     /// renderer created under `id` or an earlier binding; a null view unbinds. Ignores
     /// TextureId::Invalid and TextureId{1} (the built-in white). destroyTexture(id) and
     /// createTexture(id, ...) unbind it.
-    void setExternal(TextureId id, VkImageView view, VkImageLayout layout);
+    void setExternalTexture(TextureId id, VkImageView view, VkImageLayout layout);
     /// Render thread: a host view is bound under `id` (after the prepare that bound it).
-    bool hasExternal(TextureId id) const;
+    bool hasExternalTexture(TextureId id) const;
     /// Render thread: the host is about to destroy `view`; the framebuffer cached for it (render
     /// to image without dynamic rendering) is released when the slot that last used it retires.
     void forgetImageView(VkImageView view);
 
     /// Render thread: the texture exists on the GPU side (after the prepare that created it).
-    /// External bindings are not textures (hasExternal).
+    /// External bindings are not textures (hasExternalTexture).
     bool hasTexture(TextureId id) const;
 
     /// Any thread. From now on prepare, draw and renderToImage return false and record nothing,

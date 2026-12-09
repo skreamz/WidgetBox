@@ -681,17 +681,17 @@ bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, co
 TextureId Renderer::registerExternal(Context& ctx, VkImageView view, VkImageLayout layout, int width, int height) {
   if (view == VK_NULL_HANDLE || width <= 0 || height <= 0) return TextureId::Invalid;
   const TextureId id = ctx.createExternalTexture({width, height, PixelFormat::RGBA8});
-  if (id != TextureId::Invalid) setExternal(id, view, layout);
+  if (id != TextureId::Invalid) setExternalTexture(id, view, layout);
   return id;
 }
 
-void Renderer::setExternal(TextureId id, VkImageView view, VkImageLayout layout) {
+void Renderer::setExternalTexture(TextureId id, VkImageView view, VkImageLayout layout) {
   // The built-in white (Context's TextureId{1}) is never replaced.
   if (id == TextureId::Invalid || id == TextureId{1}) return;
   impl_->exchange.bindExternal(id, view, layout);
 }
 
-bool Renderer::hasExternal(TextureId id) const { return impl_->state.externals.contains(id); }
+bool Renderer::hasExternalTexture(TextureId id) const { return impl_->state.externals.contains(id); }
 
 bool Renderer::hasTexture(TextureId id) const { return impl_->state.textures.contains(id); }
 

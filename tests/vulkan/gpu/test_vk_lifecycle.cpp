@@ -247,15 +247,15 @@ TEST_CASE("an embedded host recovers from device loss and redraws the same pixel
     REQUIRE_MESSAGE(dev.recreateDevice(&error), error);
     REQUIRE_MESSAGE(renderer->recreate(withImageTarget(dev.rendererInfo(2)), &error), error);
     CHECK_FALSE(renderer->deviceLost());
-    CHECK_FALSE(renderer->hasExternal(external));
+    CHECK_FALSE(renderer->hasExternalTexture(external));
     ctx.resume();
 
     vt::VkFixture f(dev);
     const HostImage ext = greenImage(f);
-    renderer->setExternal(external, ext.view, kRead);
+    renderer->setExternalTexture(external, ext.view, kRead);
     const std::vector<std::uint8_t> b = renderWindow(*renderer, f, ctx, window, target);
     checkSame(a, b, "embedded-recovery");
-    CHECK(renderer->hasExternal(external));
+    CHECK(renderer->hasExternalTexture(external));
     CHECK(renderer->hasTexture(image));
     // The Context's registry textures (its built-in white, the image and any text atlas pages);
     // the external is not a renderer image and the fallback white is not counted.
@@ -525,24 +525,24 @@ TEST_CASE("external ids are skipped after recreate until rebound") {
         f.submitAndWait(cmd);
         return countNear(f.readback(out.image, kUnorm, out.extent, kRead), kGreenPx);
     };
-    f.renderer->setExternal(kExternal, ext.view, kRead);
+    f.renderer->setExternalTexture(kExternal, ext.view, kRead);
     CHECK(draw() == 64 * 64);
-    CHECK(f.renderer->hasExternal(kExternal));
+    CHECK(f.renderer->hasExternalTexture(kExternal));
     const std::uint64_t framebuffers = f.renderer->stats().framebuffersCreated;
     CHECK(RendererAccess::state(*f.renderer).framebuffers.size() == (dynamic ? 0u : 1u));
 
     std::string error;
     REQUIRE_MESSAGE(f.renderer->recreate(info, &error), error);
-    CHECK_FALSE(f.renderer->hasExternal(kExternal));
+    CHECK_FALSE(f.renderer->hasExternalTexture(kExternal));
     CHECK(RendererAccess::state(*f.renderer).externals.empty());
     CHECK(RendererAccess::state(*f.renderer).framebuffers.empty());
     CHECK(draw() == 0);  // skipped: the black clear shows
-    CHECK_FALSE(f.renderer->hasExternal(kExternal));
+    CHECK_FALSE(f.renderer->hasExternalTexture(kExternal));
     CHECK(f.renderer->stats().framebuffersCreated == framebuffers + (dynamic ? 0u : 1u));
 
-    f.renderer->setExternal(kExternal, ext.view, kRead);
+    f.renderer->setExternalTexture(kExternal, ext.view, kRead);
     CHECK(draw() == 64 * 64);
-    CHECK(f.renderer->hasExternal(kExternal));
+    CHECK(f.renderer->hasExternalTexture(kExternal));
 }
 
 TEST_CASE("destroying a renderer and a Context after device loss is validation clean") {
@@ -690,7 +690,7 @@ TEST_CASE("an injected device loss is recovered and redraws the same pixels") {
 
     vt::VkFixture f(lf.dev);
     const HostImage ext = greenImage(f);
-    r.setExternal(external, ext.view, kRead);
+    r.setExternalTexture(external, ext.view, kRead);
     CHECK(lf.frame() == Status::Presented);
     CHECK(lf.frame() == Status::Presented);
     lf.presenter->waitIdle();
