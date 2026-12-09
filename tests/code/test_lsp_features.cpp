@@ -810,7 +810,7 @@ struct Barrier {
     int seen = 0;
     wb::ScopedConnection conn;
     explicit Barrier(Features& features) : f(features) {
-        conn = f.client->logged.connect([this](int, std::string_view m) {
+        conn = f.client->logged.connect([this](wb::code::LspMessageType, std::string_view m) {
             if (m == "barrier") ++seen;
         });
     }

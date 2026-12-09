@@ -123,6 +123,12 @@ Json clientCapabilities() {
     });
 }
 
+// LSP's MessageType: 1..5 as they are; missing or anything else is Log.
+LspMessageType messageType(const Json& type) {
+    const std::int64_t t = type.asInt(4);
+    return t >= 1 && t <= 5 ? static_cast<LspMessageType>(t) : LspMessageType::Log;
+}
+
 }  // namespace
 
 struct LspClient::Impl {
@@ -340,9 +346,9 @@ struct LspClient::Ops {
         if (method == "textDocument/publishDiagnostics") {
             if (m.state == LspState::Running || m.state == LspState::Stopping) m.sync.publishDiagnostics(params);
         } else if (method == "window/showMessage") {
-            c.messageShown.emit(static_cast<int>(params["type"].asInt(4)), params["message"].asString());
+            c.messageShown.emit(messageType(params["type"]), params["message"].asString());
         } else if (method == "window/logMessage") {
-            c.logged.emit(static_cast<int>(params["type"].asInt(4)), params["message"].asString());
+            c.logged.emit(messageType(params["type"]), params["message"].asString());
         }
     }
 
@@ -584,12 +590,12 @@ LspClient& LspClient::onStateChanged(std::function<void(LspState)> fn) {
     return *this;
 }
 
-LspClient& LspClient::onMessageShown(std::function<void(int, std::string_view)> fn) {
+LspClient& LspClient::onMessageShown(std::function<void(LspMessageType, std::string_view)> fn) {
     messageShown.connect(std::move(fn));
     return *this;
 }
 
-LspClient& LspClient::onLogged(std::function<void(int, std::string_view)> fn) {
+LspClient& LspClient::onLogged(std::function<void(LspMessageType, std::string_view)> fn) {
     logged.connect(std::move(fn));
     return *this;
 }

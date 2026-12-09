@@ -450,7 +450,7 @@ TEST_CASE("a flood through a real pipe stays within the drain budget") {
     Session s("x\n", {"--mode", "flood", "--flood", std::to_string(kFlood)}, false);
     std::size_t logs = 0;
     std::size_t delivered = 0;  // logs and diagnostics changes in the current update
-    s.client->onLogged([&](int, std::string_view) {
+    s.client->onLogged([&](wb::code::LspMessageType, std::string_view) {
         ++logs;
         ++delivered;
     });

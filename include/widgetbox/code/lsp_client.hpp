@@ -69,6 +69,10 @@ struct LspServerConfig {
 /// LspClient::failure(). Stopped and Failed are final.
 enum class LspState : std::uint8_t { Starting, Running, Stopping, Stopped, Failed };
 
+/// LSP's MessageType (and numbering) of window/showMessage, window/showMessageRequest and
+/// window/logMessage. Debug is LSP 3.18's; a missing type or one outside 1..5 is Log.
+enum class LspMessageType : std::uint8_t { Error = 1, Warning, Info, Log, Debug };
+
 /// Counters, as a snapshot.
 struct LspStats {
     std::uint64_t sent = 0;         ///< messages queued for the server (the client's and its answers)
@@ -126,13 +130,13 @@ public:
     /// reaches the host from the server: no message, log or server answer (the requests still in
     /// flight are only answered empty, so the editor's rounds end).
     Signal<LspState> stateChanged;
-    /// window/showMessage (and showMessageRequest): LSP's MessageType (1 error .. 4 log) and text.
-    Signal<int, std::string_view> messageShown;
-    /// window/logMessage: type and text.
-    Signal<int, std::string_view> logged;
+    /// window/showMessage (and showMessageRequest): the message's type and text.
+    Signal<LspMessageType, std::string_view> messageShown;
+    /// window/logMessage: the message's type and text.
+    Signal<LspMessageType, std::string_view> logged;
     LspClient& onStateChanged(std::function<void(LspState)> fn);
-    LspClient& onMessageShown(std::function<void(int, std::string_view)> fn);
-    LspClient& onLogged(std::function<void(int, std::string_view)> fn);
+    LspClient& onMessageShown(std::function<void(LspMessageType, std::string_view)> fn);
+    LspClient& onLogged(std::function<void(LspMessageType, std::string_view)> fn);
 
     /// LanguageService. features() is 0 until Running, then what the server offers (Diagnostics
     /// always); the trigger strings are the server's. handles() matches config.languageIds.
