@@ -291,7 +291,7 @@ TEST_CASE("Dropdown exposes role name value states and actions") {
     CHECK_FALSE(info.actions.has(AccessAction::Collapse));
 
     int changes = 0;
-    d.changed.connect([&](int) { ++changes; });
+    d.changed.connect([&](std::size_t) { ++changes; });
     f.activate();
     CHECK(f.act(d, AccessAction::Expand));
     CHECK(d.isOpen());
@@ -333,8 +333,8 @@ TEST_CASE("Dropdown's internal items expose role name value states and actions")
     CHECK_FALSE(info.states.selected);
 
     // Enter on an item chooses it; Activate does the same.
-    std::vector<int> changes;
-    d.changed.connect([&](int i) { changes.push_back(i); });
+    std::vector<std::size_t> changes;
+    d.changed.connect([&](std::size_t i) { changes.push_back(i); });
     items[0]->focus();
     f.key(wb::Key::Enter);
     REQUIRE(changes.size() == 1);
