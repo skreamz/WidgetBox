@@ -739,12 +739,12 @@ bool Menu::handleEvent(const Event& e) {
     // Left, Right and activation, shared by the keys and the D-pad.
     auto left = [&] {
         if (dynamic_cast<Menu*>(owner())) close();  // back to the parent item
-        else navigateOut.emit(-1);
+        else navigateOut.emit(NavDirection::Left);
         return true;
     };
     auto right = [&] {
         if (cur && cur->submenu_) openSubmenu(*cur, FocusOnOpen::FirstItem, true);
-        else chainRoot()->navigateOut.emit(1);
+        else chainRoot()->navigateOut.emit(NavDirection::Right);
         return true;
     };
     auto enter = [&](bool repeat) {

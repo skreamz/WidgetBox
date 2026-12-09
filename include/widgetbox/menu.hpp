@@ -141,7 +141,7 @@ private:
 ///
 /// Keys bubbled from the focused item (or reaching the focused Menu): Right opens the item's
 /// submenu on its first item; Left in a submenu closes it and focuses its item. Left on a root
-/// menu, or Right on an item without a submenu, emits navigateOut(-1 or +1) from the chain root
+/// menu, or Right on an item without a submenu, emits navigateOut(Left or Right) from the chain root
 /// (a MenuBar switches menus). Tab closes the whole chain and is not consumed, so focus moves on
 /// from where it returned. Escape closes the topmost menu only. A letter or digit without Ctrl or
 /// Super is a mnemonic: one matching enabled item is activated (a submenu item opens), several
@@ -193,15 +193,16 @@ public:
     /// Emitted before the menu opens, with the anchor and the point (the anchor's bottom-left for
     /// showBelow, the item's top-right for a submenu).
     Signal<Widget&, Vec2> aboutToOpen;
-    /// -1 (Left on the root) or +1 (Right on an item without a submenu), emitted by the chain root.
-    Signal<int> navigateOut;
+    /// NavDirection::Left (Left on the root) or NavDirection::Right (Right on an item without a
+    /// submenu), emitted by the chain root. Never Up or Down.
+    Signal<NavDirection> navigateOut;
     /// Connects fn to aboutToOpen.
     Menu& onAboutToOpen(std::function<void(Widget&, Vec2)> fn) {
         aboutToOpen.connect(std::move(fn));
         return *this;
     }
     /// Connects fn to navigateOut.
-    Menu& onNavigateOut(std::function<void(int)> fn) {
+    Menu& onNavigateOut(std::function<void(NavDirection)> fn) {
         navigateOut.connect(std::move(fn));
         return *this;
     }

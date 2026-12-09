@@ -218,10 +218,10 @@ TEST_CASE("Tab closes an open menu") {
 
 TEST_CASE("Right on a leaf item of a submenu emits navigateOut once from the chain root") {
     Fixture f;
-    std::vector<int> rootOut, subOut;
-    f.m.navigateOut.connect([&](int d) { rootOut.push_back(d); });
+    std::vector<wb::NavDirection> rootOut, subOut;
+    f.m.navigateOut.connect([&](wb::NavDirection d) { rootOut.push_back(d); });
     wb::Menu& sub = f.m.addSubmenu("More");
-    sub.navigateOut.connect([&](int d) { subOut.push_back(d); });
+    sub.navigateOut.connect([&](wb::NavDirection d) { subOut.push_back(d); });
     sub.addAction("Leaf", [] {});
     f.m.addAction("Plain", [] {});
     f.ctx.update(0);
@@ -230,18 +230,19 @@ TEST_CASE("Right on a leaf item of a submenu emits navigateOut once from the cha
     key(f.ctx, f.win, wb::Key::Right);
     REQUIRE(sub.isOpen());
     key(f.ctx, f.win, wb::Key::Right);
-    CHECK(rootOut == std::vector<int>{1});
+    CHECK(rootOut == std::vector<wb::NavDirection>{wb::NavDirection::Right});
     CHECK(subOut.empty());
-    // Left in the submenu closes it; Left on the root emits -1.
+    // Left in the submenu closes it; Left on the root emits Left.
     key(f.ctx, f.win, wb::Key::Left);
     CHECK_FALSE(sub.isOpen());
     CHECK(itemsOf(f.m)[0]->hasFocus());
     key(f.ctx, f.win, wb::Key::Left);
-    CHECK(rootOut == std::vector<int>{1, -1});
-    // Right on a root item without a submenu emits +1.
+    CHECK(rootOut == std::vector<wb::NavDirection>{wb::NavDirection::Right, wb::NavDirection::Left});
+    // Right on a root item without a submenu emits Right.
     key(f.ctx, f.win, wb::Key::Down);
     key(f.ctx, f.win, wb::Key::Right);
-    CHECK(rootOut == std::vector<int>{1, -1, 1});
+    CHECK(rootOut ==
+          std::vector<wb::NavDirection>{wb::NavDirection::Right, wb::NavDirection::Left, wb::NavDirection::Right});
     CHECK(subOut.empty());
 }
 
@@ -963,15 +964,16 @@ TEST_CASE("a key right after hiding the focused item stays in the menu") {
 
 TEST_CASE("the onX helpers connect and chain") {
     Fixture f;
-    int about = 0, nav = 0, closed = 0;
+    int about = 0, closed = 0;
+    std::optional<wb::NavDirection> nav;
     CHECK(&f.m.onAboutToOpen([&](wb::Widget&, wb::Vec2) { ++about; }) == &f.m);
-    CHECK(&f.m.onNavigateOut([&](int d) { nav += d; }) == &f.m);
+    CHECK(&f.m.onNavigateOut([&](wb::NavDirection d) { nav = d; }) == &f.m);
     CHECK(&f.m.onClosed([&] { ++closed; }) == &f.m);
     f.m.aboutToOpen.emit(f.win.root(), wb::Vec2{0, 0});
-    f.m.navigateOut.emit(1);
+    f.m.navigateOut.emit(wb::NavDirection::Right);
     f.m.closed.emit();
     CHECK(about == 1);
-    CHECK(nav == 1);
+    CHECK(nav == wb::NavDirection::Right);
     CHECK(closed == 1);
 }
 
