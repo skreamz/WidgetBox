@@ -73,7 +73,7 @@ void TreeStore::attach(ItemKey item, ItemKey parent, std::size_t index) {
 
 void TreeStore::detach(ItemKey item) {
     Node& n = nodes_.at(item);
-    const std::size_t idx = indexOf(item);
+    const std::size_t idx = indexIn(item);
     Node& p = nodes_.at(n.parent);
     p.children.erase(p.children.begin() + static_cast<std::ptrdiff_t>(idx));
     p.validPrefix = std::min(p.validPrefix, idx);
@@ -107,14 +107,14 @@ ItemKey TreeStore::add(ItemKey parent, std::string text, std::optional<Icon> ico
         nodes_.erase(id);
         throw;
     }
-    childrenInserted.emit(parent, indexOf(id), 1);
+    childrenInserted.emit(parent, indexIn(id), 1);
     return id;
 }
 
 void TreeStore::remove(ItemKey item) {
     if (!contains(item)) return;
     const ItemKey parent = nodes_.at(item).parent;
-    const std::size_t idx = indexOf(item);
+    const std::size_t idx = indexIn(item);
     eraseSubtree(item);
     childrenRemoved.emit(parent, idx, 1);
 }
@@ -125,14 +125,14 @@ bool TreeStore::move(ItemKey item, ItemKey newParent, std::size_t index) {
         if (a == item) return false;
     }
     const ItemKey oldParent = nodes_.at(item).parent;
-    const std::size_t oldIndex = indexOf(item);
+    const std::size_t oldIndex = indexIn(item);
     // The only allocation, before anything changes: the insertion below cannot throw.
     std::vector<ItemKey>& to = nodes_.at(newParent).children;
     // Grown geometrically, so appending moves into one parent stay amortised O(1).
     if (to.size() == to.capacity()) to.reserve(std::max<std::size_t>(4, to.size() * 2));
     detach(item);
     attach(item, newParent, index);
-    const std::size_t newIndex = indexOf(item);
+    const std::size_t newIndex = indexIn(item);
     if (newParent == oldParent && newIndex == oldIndex) return true;  // already there
     childMoved.emit(oldParent, oldIndex, newParent, newIndex);
     return true;
@@ -154,12 +154,17 @@ std::optional<bool> TreeStore::hasItem(ItemKey key) const { return key == kRootI
 
 bool TreeStore::contains(ItemKey item) const { return item != kRootItem && nodes_.contains(item); }
 
-ItemKey TreeStore::parentOf(ItemKey item) const {
-    return contains(item) ? nodes_.at(item).parent : kRootItem;
+std::optional<ItemKey> TreeStore::parentOf(ItemKey item) const {
+    if (!contains(item)) return std::nullopt;
+    return nodes_.at(item).parent;
 }
 
-std::size_t TreeStore::indexOf(ItemKey item) const {
-    if (!contains(item)) return 0;
+std::optional<std::size_t> TreeStore::indexOf(ItemKey item) const {
+    if (!contains(item)) return std::nullopt;
+    return indexIn(item);
+}
+
+std::size_t TreeStore::indexIn(ItemKey item) const {
     const Node& n = nodes_.at(item);
     const Node& p = nodes_.at(n.parent);
     if (n.index >= p.validPrefix) {

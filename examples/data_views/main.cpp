@@ -366,9 +366,12 @@ int main() try {
                 break;
             }
         for (wb::ItemKey k : keys) {
-            std::size_t at = anchor ? store->indexOf(*anchor) : store->childCount(pos.parent);
-            // move counts the index after the item left its old place.
-            if (anchor && store->parentOf(k) == pos.parent && store->indexOf(k) < at) --at;
+            std::size_t at = store->childCount(pos.parent);
+            if (anchor) at = store->indexOf(*anchor).value_or(at);
+            // move counts the index after the item left its old place. A key a handler removed
+            // meanwhile has no index (move then ignores it).
+            const std::optional<std::size_t> from = store->indexOf(k);
+            if (anchor && from && store->parentOf(k) == pos.parent && *from < at) --at;
             store->move(k, pos.parent, at);
         }
     });

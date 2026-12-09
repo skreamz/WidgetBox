@@ -118,7 +118,8 @@ public:
 ///
 /// Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
 /// item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
-/// already gone is harmless); move returns false; parentOf and indexOf return kRootItem and 0.
+/// already gone is harmless); move returns false; parentOf and indexOf return nullopt (as they do
+/// for kRootItem, which has no parent).
 class TreeStore : public TreeModel {
 public:
     /// index past the end (the default) appends.
@@ -134,8 +135,10 @@ public:
     void setIcon(ItemKey item, std::optional<Icon> icon);
 
     bool contains(ItemKey item) const;  ///< false for kRootItem
-    ItemKey parentOf(ItemKey item) const;
-    std::size_t indexOf(ItemKey item) const;
+    /// The item's parent (kRootItem for a top-level item); nullopt for an unknown key or kRootItem.
+    std::optional<ItemKey> parentOf(ItemKey item) const;
+    /// The item's index among its parent's children; nullopt for an unknown key or kRootItem.
+    std::optional<std::size_t> indexOf(ItemKey item) const;
     std::size_t size() const { return nodes_.size() - 1; }  // items, not counting the root
 
     std::size_t childCount(ItemKey parent) const override;
@@ -161,12 +164,14 @@ private:
 
     void eraseSubtree(ItemKey item);  ///< detaches, then erases the nodes
 
+    /// indexOf for an item known to be in the store (re-indexes its siblings as needed).
+    std::size_t indexIn(ItemKey item) const;
     void attach(ItemKey item, ItemKey parent, std::size_t index);
     void detach(ItemKey item);
 
     std::unordered_map<ItemKey, Node> nodes_{{kRootItem, Node{}}};
     ItemKey next_ = 1;
-    mutable std::size_t renumbered_ = 0;  ///< nodes re-indexed by indexOf (tests)
+    mutable std::size_t renumbered_ = 0;  ///< nodes re-indexed by indexIn (tests)
 };
 
 /// @}

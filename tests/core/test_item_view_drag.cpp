@@ -280,7 +280,8 @@ TEST_CASE("a tree drop applied with TreeStore::move keeps the moved items select
         std::size_t index = p.index;
         for (ItemKey k : items->keys) {
             // The index counts after the item left: an item before the place shifts it down.
-            if (f.store->parentOf(k) == p.parent && f.store->indexOf(k) < index) --index;
+            const std::optional<std::size_t> from = f.store->indexOf(k);
+            if (from && f.store->parentOf(k) == p.parent && *from < index) --index;
             CHECK(f.store->move(k, p.parent, index));
             ++index;
         }
@@ -289,7 +290,7 @@ TEST_CASE("a tree drop applied with TreeStore::move keeps the moved items select
     f.ptr(A::Move, f.at(4, 0.9f));  // after c
     CHECK(same(f.tree.dropIndicator(), Kind::Between, wb::kRootItem, 3));
     f.ptr(A::Up, f.at(4, 0.9f));
-    CHECK(f.store->indexOf(f.a) == 2);
+    CHECK(f.store->indexOf(f.a) == 2u);
     CHECK(f.tree.isExpanded(f.a));
     CHECK(keysOf(f.tree.selection()) == Keys{f.a});
     CHECK(f.tree.current() == std::optional<ItemKey>{f.a});
