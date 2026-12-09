@@ -153,7 +153,7 @@ TEST_CASE("an unthemed class paints like plain text") {
     f.ctx.update(0);
     const std::uint32_t fg = f.te.style().foreground.packABGR();
     CHECK(glyphColors(f.paint()) == std::vector<std::uint32_t>{fg, fg, fg, fg});
-    CHECK(solidFills(f.paint(), f.theme->resolve("TextSpan", "", 0).background).empty());
+    CHECK(solidFills(f.paint(), f.theme->resolve("TextSpan", "", {}).background).empty());
 }
 
 TEST_CASE("setSpanStyle overrides the theme and nullopt restores it") {

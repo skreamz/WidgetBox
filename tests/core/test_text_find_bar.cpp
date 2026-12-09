@@ -118,7 +118,7 @@ wb::Vec2 centre(const wb::Widget& w) {
     return {b.x + b.w / 2, b.y + b.h / 2};
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
+bool checked(const wb::Widget& w) { return w.state().has(wb::WidgetState::Checked); }
 
 // Whether any of w shows (it and its ancestors visible, not clipped away).
 bool shows(const wb::Widget& w) {

@@ -200,7 +200,7 @@ TEST_CASE("style transitions snap under reduced motion") {
     ctx.update(0);
     CHECK(x.style().background.r == 200);
     // A new one snaps at once.
-    wb::test::setState(x, 0);
+    wb::test::setState(x, {});
     ctx.update(0);
     CHECK(x.style().background.r == 0);
     wb::test::clearRedraw(ctx);

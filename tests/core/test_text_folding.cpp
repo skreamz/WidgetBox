@@ -80,8 +80,8 @@ struct Fixture {
     explicit Fixture(std::string_view text = {}) {
         ctx.setPlatform(&platform);
         theme->rule({"TextEdit"}, {.foreground = kBlue});
-        theme->rule({"TextEdit", "", 0, "fold"}, {.background = kGreen, .foreground = kRed});
-        theme->rule({"TextEdit", "", 0, "fold-marker"}, {.foreground = kOrange});
+        theme->rule({"TextEdit", "", {}, "fold"}, {.background = kGreen, .foreground = kRed});
+        theme->rule({"TextEdit", "", {}, "fold-marker"}, {.foreground = kOrange});
         ctx.setTheme(theme);
         te.setText(text);
         te.layout().stretch = 1;

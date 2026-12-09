@@ -105,11 +105,11 @@ TEST_CASE("clearEffects clears the effects before the patch's own fields") {
     wb::Theme t(wb::themes::darkTokens());
     t.rule({"Widget"}, {.spread = wb::SpreadEffect{.radius = 4}, .isolate = true});
     t.rule({"Widget", "x"}, {.deform = wb::DeformEffect{}, .clearEffects = true});
-    const wb::Style s = t.resolve("Widget", "x", 0);
+    const wb::Style s = t.resolve("Widget", "x", {});
     CHECK_FALSE(s.effects.spread);
     CHECK_FALSE(s.effects.isolate);
     CHECK(s.effects.deform);
-    const wb::Style plain = t.resolve("Widget", "", 0);
+    const wb::Style plain = t.resolve("Widget", "", {});
     CHECK(plain.effects.spread);
     CHECK(plain.effects.isolate);
     CHECK_FALSE(plain.effects.deform);

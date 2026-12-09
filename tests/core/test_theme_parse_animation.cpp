@@ -268,7 +268,7 @@ TEST_CASE("rules name animations and none clears them") {
         Panel.menu:hover { on-appear: none; on-enter: wiggle; on-leave: pop-in }
     )");
     const auto& t = *r.theme;
-    auto s = t.resolve("Panel", "menu", 0);
+    auto s = t.resolve("Panel", "menu", {});
     CHECK(s.triggers.appear == t.animation("pop-in"));
     CHECK(s.triggers.disappear == t.animation("fade-out"));
     CHECK_FALSE(s.triggers.enter);
@@ -315,7 +315,7 @@ TEST_CASE("transition-ease takes every easing name and cubic-bezier") {
     }
     // Unset, the style keeps its default curve.
     auto r = parseOk("Button { radius: 2 }");
-    CHECK(r.theme->resolve("Button", "", 0).transitionEase == Easing{Ease::Smoothstep});
+    CHECK(r.theme->resolve("Button", "", {}).transitionEase == Easing{Ease::Smoothstep});
 }
 
 TEST_CASE("an animation defined in an import is visible after it") {
@@ -334,7 +334,7 @@ TEST_CASE("an animation defined in an import is visible after it") {
     auto r = parseOk(files["dir/main.wbtheme"], opts);
     auto spin = r.theme->animation("spin");
     REQUIRE(spin);
-    CHECK(r.theme->resolve("Button", "", 0).triggers.enter == spin);
+    CHECK(r.theme->resolve("Button", "", {}).triggers.enter == spin);
 
     // Named before the import: unknown.
     auto bad = wb::parseTheme("Button { on-enter: spin }\n@import \"anims.wbtheme\";", opts);

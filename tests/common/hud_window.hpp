@@ -163,7 +163,7 @@ inline Window& buildCrispnessWindow(Context& ctx) {
                               .border = Color{0, 0, 0, 0},
                               .borderWidth = 0.f,
                               .padding = Insets::all(0)});
-    theme->rule({"Minimap", "", 0, "player"}, {.background = Color{0, 0, 0, 0}});
+    theme->rule({"Minimap", "", {}, "player"}, {.background = Color{0, 0, 0, 0}});
     ctx.setTheme(theme);
     Window& w = ctx.createWindow({.size = kCrispWindow, .dpiScale = kCrispScale, .clearBackground = true});
     auto& canvas = w.root().add<Canvas>();

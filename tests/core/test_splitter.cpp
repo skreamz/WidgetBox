@@ -319,7 +319,7 @@ TEST_CASE("the hovered handle uses the hover part style and the others the resti
     f.sp.setSizes({100, 100, 100});
     f.ctx.update(0);
     const wb::Theme& th = f.ctx.theme();
-    const wb::Style rest = th.resolve("Splitter", "", 0, "handle");
+    const wb::Style rest = th.resolve("Splitter", "", {}, "handle");
     const wb::Style hover = th.resolve("Splitter", "", wb::WidgetState::Hovered, "handle");
     CHECK(rest.background.a == 0);
     CHECK(rest.borderWidth == 1);
@@ -791,12 +791,12 @@ TEST_CASE("a drag that lost its capture ends while another pointer stays pressed
     const wb::Vec2 lp = leaf.bounds().center();
     ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Touch, lp, 0, 7});
     ctx.update(0);
-    REQUIRE((leaf.state() & wb::WidgetState::Pressed) != 0);
+    REQUIRE(leaf.state().has(wb::WidgetState::Pressed));
     sp.setEnabled(false);
     sp.setEnabled(true);
     ctx.update(0);
     CHECK(changed == 1);
-    CHECK((leaf.state() & wb::WidgetState::Pressed) != 0);
+    CHECK(leaf.state().has(wb::WidgetState::Pressed));
     ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, lp, 0, 7});
     ctx.update(0);
     CHECK(changed == 1);
@@ -1122,9 +1122,9 @@ TEST_CASE("an un-hovered handle fades out") {
     f.ctx.update(0);
     const wb::Theme& th = f.ctx.theme();
     const wb::Style hover = th.resolve("Splitter", "", wb::WidgetState::Hovered, "handle");
-    const float T = th.resolve("Splitter", "", 0, "handle").transitionSeconds;
+    const float T = th.resolve("Splitter", "", {}, "handle").transitionSeconds;
     REQUIRE(T > 0);
-    const wb::Color border = th.resolve("Splitter", "", 0, "handle").border;
+    const wb::Color border = th.resolve("Splitter", "", {}, "handle").border;
     // The strongest fill alpha inside the handle (x 200..206), ignoring the border line.
     auto fillAlpha = [&] {
         const wb::DrawList& dl = f.ctx.paintWindow(f.win);

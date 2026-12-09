@@ -191,7 +191,7 @@ void Widget::describeAccessibility(AccessInfo& out) const {
     out.states.disabled = !enabled();
     out.states.focusable = canFocus;
     out.states.focused = hasFocus();
-    out.states.checked = (state() & WidgetState::Checked) != 0;
+    out.states.checked = state().has(WidgetState::Checked);
     if (canFocus) {
         out.actions.add(AccessAction::Activate);
         out.actions.add(AccessAction::Focus);

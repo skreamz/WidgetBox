@@ -536,8 +536,8 @@ TEST_CASE("the theme parts colour the selection and the current line") {
     // Custom part rules.
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
     const wb::Color kSel{10, 200, 30, 255}, kLineBg{200, 20, 120, 255};
-    th->rule({"TextEdit", "", 0, "selection"}, {.background = kSel});
-    th->rule({"TextEdit", "", 0, "current-line"}, {.background = kLineBg});
+    th->rule({"TextEdit", "", {}, "selection"}, {.background = kSel});
+    th->rule({"TextEdit", "", {}, "current-line"}, {.background = kLineBg});
     f.ctx.setTheme(th);
     f.te.setSelection({{0, 0}, {0, 2}});
     f.ctx.update(0);

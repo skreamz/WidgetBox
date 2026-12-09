@@ -355,7 +355,7 @@ ItemView& ItemView::setRowHeight(float h) {
 float ItemView::rowHeight() const {
     if (fixedRowHeight_ > 0) return fixedRowHeight_;
     const Theme& th = theme();
-    Style s = th.resolve(itemType_, "", 0);
+    Style s = th.resolve(itemType_, "", {});
     float line = 0;
     float minRow = 0;
     if (Context* ctx = context()) {

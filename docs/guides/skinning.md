@@ -175,7 +175,7 @@ volume.clearSkins();                                  // removes every entry
 ```
 
 - `PartSkin` has optional `skin`, `mark`, `focusRingSkin`, `skinTint`, `markTint`, `imageFilter`, `skinFit` and `effects`, and the flags `clearSkin`, `clearMark` and `clearFocusRingSkin` (which win over a value in the same entry). Each set field applies like the theme property of the same name; `effects` sets the part's whole `Style::effects`.
-- **Precedence.** Entries apply after every theme rule, so they win over the theme. An entry matches when `(state & states) == states`. Among themselves they apply in order of how many states they name, ties in the order first set (replacing an entry keeps its place). So `setSkin("", wb::WidgetState::Hovered | wb::WidgetState::Pressed, ...)` beats `setSkin("", wb::WidgetState::Hovered, ...)` while both match.
+- **Precedence.** Entries apply after every theme rule, so they win over the theme. An entry matches when `state().hasAll(states)`. Among themselves they apply in order of how many states they name, ties in the order first set (replacing an entry keeps its place). So `setSkin("", wb::WidgetState::Hovered | wb::WidgetState::Pressed, ...)` beats `setSkin("", wb::WidgetState::Hovered, ...)` while both match.
 - A theme hot reload keeps code skins on top.
 - **No snap.** A change re-resolves at once without starting a transition: the widget's styles are resolved again in the state they were last resolved in, and a running state transition heads for the new target instead of snapping. A change repaints and never relayouts.
 - Called from a state signal handler (`focused`, say), `setSkin` leaves that state change to the next update, which transitions and starts its triggers as usual.

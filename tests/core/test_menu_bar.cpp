@@ -68,7 +68,7 @@ std::vector<wb::MenuItem*> itemsOf(const wb::Menu& m) {
     return out;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
+bool checked(const wb::Widget& w) { return w.state().has(wb::WidgetState::Checked); }
 
 // A plain hit-test visible widget that records the pointer Downs it gets (and declines them).
 struct Logger : wb::Widget {

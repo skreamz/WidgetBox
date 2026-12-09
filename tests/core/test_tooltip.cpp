@@ -205,7 +205,7 @@ TEST_CASE("a hover change before the delay cancels the pending tooltip") {
 TEST_CASE("touch hover never shows a tooltip") {
     Fixture f;
     ptr(f.ctx, f.win, PointerAction::Down, f.a.bounds().center(), PointerType::Touch, 1);
-    REQUIRE((f.a.state() & wb::WidgetState::Hovered) != 0);
+    REQUIRE(f.a.state().has(wb::WidgetState::Hovered));
     f.ctx.update(1);
     CHECK_FALSE(shown(f.win));
     ptr(f.ctx, f.win, PointerAction::Move, f.a.bounds().center() + wb::Vec2{1, 0}, PointerType::Touch, 1);
@@ -247,7 +247,7 @@ TEST_CASE("a shown tooltip never takes hover or clicks") {
     const wb::Vec2 onTooltip = t->bounds().center();
     REQUIRE(f.under.bounds().contains(onTooltip));
     ptr(f.ctx, f.win, PointerAction::Move, onTooltip);
-    CHECK((f.under.state() & wb::WidgetState::Hovered) != 0);
+    CHECK(f.under.state().has(wb::WidgetState::Hovered));
     f.ctx.update(1);
     CHECK_FALSE(shown(f.win));  // under has no tooltip
     // Show it again and click straight through it.
@@ -606,7 +606,7 @@ TEST_CASE("an ancestor's tooltipAt answers for a hovered child") {
     REQUIRE(child.tooltip().empty());
     REQUIRE(f.spot.leftHalf().contains(child.bounds().center()));
     f.moveTo(child.bounds().center());
-    REQUIRE((child.state() & wb::WidgetState::Hovered) != 0);
+    REQUIRE(child.state().has(wb::WidgetState::Hovered));
     f.ctx.update(wb::Window::kTooltipDelay);
     wb::Popup* t = shown(f.win);
     REQUIRE(t);

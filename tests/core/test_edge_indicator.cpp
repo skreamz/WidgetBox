@@ -245,7 +245,7 @@ TEST_CASE("the arrow is drawn rotated at the inflated boundary") {
 
 TEST_CASE("a part skin replaces the arrow") {
     Fixture f;
-    f.layer.setSkin("arrow", 0, wb::PartSkin{.skin = wb::NineSlice{.texture = kSkinTex, .textureSize{12, 12}}});
+    f.layer.setSkin("arrow", {}, wb::PartSkin{.skin = wb::NineSlice{.texture = kSkinTex, .textureSize{12, 12}}});
     // d = (450, 450): 45 degrees; the arrow at t' = 138 / 450, so at (338, 288).
     auto& leaf = f.edgeLeaf({650, 600, 5});
     f.frame();

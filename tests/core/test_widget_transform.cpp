@@ -301,7 +301,7 @@ TEST_CASE("untouched widgets allocate no visual block") {
     ctx.paintWindow(win);
     ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Move, {}, b.bounds().center()});
     ctx.update(0);
-    REQUIRE((b.state() & wb::WidgetState::Hovered) != 0);  // the move was hit-tested
+    REQUIRE(b.state().has(wb::WidgetState::Hovered));  // the move was hit-tested
     ctx.paintWindow(win);
     // The readers and identity setters allocate nothing either.
     (void)b.windowTransform();
@@ -377,7 +377,7 @@ TEST_CASE("a transformed child inside a ScrollArea is clipped, culled and hit th
     CHECK_FALSE(sw.visibleAt({sw.bounds().x + 20, sw.bounds().y + 20}));
     ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Move, {}, inside});
     ctx.update(0);
-    CHECK((sw.state() & wb::WidgetState::Hovered) != 0);
+    CHECK(sw.state().has(wb::WidgetState::Hovered));
     // The visible part in its own frame: the viewport mapped back by the translation.
     const wb::Rect vb = sw.visibleBounds();
     CHECK(vb.y == Approx(clip.y));
@@ -431,7 +431,7 @@ TEST_CASE("painting, mapping and hit-testing share one singularity rule") {
         CHECK(extentOf(ctx.paintWindow(win), c).count > 0);
         ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Move, {}, sw.mapToWindow({1, 1})});
         ctx.update(0);
-        CHECK((sw.state() & wb::WidgetState::Hovered) != 0);
+        CHECK(sw.state().has(wb::WidgetState::Hovered));
     }
     SUBCASE("one singular level hides the subtree from all three") {
         outer.setRenderTransform({.scale = {0, 1}, .origin = {0, 0}});
@@ -442,7 +442,7 @@ TEST_CASE("painting, mapping and hit-testing share one singularity rule") {
         CHECK(extentOf(ctx.paintWindow(win), c).count == 0);
         ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {0, 10}});
         ctx.update(0);
-        CHECK((sw.state() & wb::WidgetState::Hovered) == 0);
+        CHECK(!sw.state().has(wb::WidgetState::Hovered));
     }
 }
 

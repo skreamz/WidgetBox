@@ -61,29 +61,29 @@ TEST_CASE("every node type's widget is styled differently from the dark theme") 
     const auto dark = wb::themes::dark();
     for (const char* type : {"Panel", "Label", "Button", "Checkbox", "Slider", "ProgressBar", "TextField"}) {
         CAPTURE(std::string(type));
-        CHECK(s.parsed.theme->resolve(type, "", 0) != dark->resolve(type, "", 0));
+        CHECK(s.parsed.theme->resolve(type, "", {}) != dark->resolve(type, "", {}));
     }
     // Parts carry the skin for the widgets that draw their look from parts.
-    CHECK(s.parsed.theme->resolve("Checkbox", "", 0, "indicator").skin);
-    CHECK(s.parsed.theme->resolve("Slider", "", 0, "track").skin);
-    CHECK(s.parsed.theme->resolve("Slider", "", 0, "fill").skin);
-    CHECK(s.parsed.theme->resolve("Slider", "", 0, "thumb").skin);
-    CHECK(s.parsed.theme->resolve("ProgressBar", "", 0, "fill").skin);
+    CHECK(s.parsed.theme->resolve("Checkbox", "", {}, "indicator").skin);
+    CHECK(s.parsed.theme->resolve("Slider", "", {}, "track").skin);
+    CHECK(s.parsed.theme->resolve("Slider", "", {}, "fill").skin);
+    CHECK(s.parsed.theme->resolve("Slider", "", {}, "thumb").skin);
+    CHECK(s.parsed.theme->resolve("ProgressBar", "", {}, "fill").skin);
 }
 
 TEST_CASE("buttons have states, a hover effect and two tagged looks") {
     Skin s;
     REQUIRE(s.parsed.theme);
     const auto& t = *s.parsed.theme;
-    const auto normal = t.resolve("Button", "", 0);
-    const auto hover = t.resolve("Button", "", static_cast<std::uint8_t>(wb::WidgetState::Hovered));
+    const auto normal = t.resolve("Button", "", {});
+    const auto hover = t.resolve("Button", "", wb::WidgetState::Hovered);
     CHECK(hover != normal);
     CHECK(hover.effects != normal.effects);
-    CHECK(t.resolve("Button", "", static_cast<std::uint8_t>(wb::WidgetState::Pressed)) != hover);
-    CHECK(t.resolve("Button", "", static_cast<std::uint8_t>(wb::WidgetState::Disabled)) != normal);
+    CHECK(t.resolve("Button", "", wb::WidgetState::Pressed) != hover);
+    CHECK(t.resolve("Button", "", wb::WidgetState::Disabled) != normal);
     CHECK(normal.transitionSeconds > 0);
-    const auto primary = t.resolve("Button", "primary", 0);
-    const auto danger = t.resolve("Button", "danger", 0);
+    const auto primary = t.resolve("Button", "primary", {});
+    const auto danger = t.resolve("Button", "danger", {});
     CHECK(primary != normal);
     CHECK(danger != normal);
     CHECK(primary != danger);
@@ -104,7 +104,7 @@ TEST_CASE("button text reads on every face, under the hover shine") {
     Skin s;
     REQUIRE(s.parsed.theme);
     const char* tags[] = {"", "primary", "danger"};
-    const std::uint8_t states[] = {0, static_cast<std::uint8_t>(wb::WidgetState::Hovered), static_cast<std::uint8_t>(wb::WidgetState::Pressed)};
+    const wb::WidgetStates states[] = {{}, wb::WidgetState::Hovered, wb::WidgetState::Pressed};
     for (int tag = 0; tag < 3; ++tag)
         for (int st = 0; st < 3; ++st) {
             const wb::Style style = s.parsed.theme->resolve("Button", tags[tag], states[st]);

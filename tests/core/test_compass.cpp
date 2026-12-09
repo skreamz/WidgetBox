@@ -49,10 +49,10 @@ struct Fixture {
                               .border = wb::Color{0, 0, 0, 0},
                               .borderWidth = 0.f,
                               .padding = wb::Insets::all(padding)});
-        t->rule({"Compass", "", 0, "tick"}, {.foreground = kTick});
-        t->rule({"Compass", "", 0, "label"}, {.foreground = kLabel});
-        t->rule({"Compass", "", 0, "marker"}, {.background = kMarker});
-        t->rule({"Compass", "", 0, "center"}, {.foreground = kCentre});
+        t->rule({"Compass", "", {}, "tick"}, {.foreground = kTick});
+        t->rule({"Compass", "", {}, "label"}, {.foreground = kLabel});
+        t->rule({"Compass", "", {}, "marker"}, {.background = kMarker});
+        t->rule({"Compass", "", {}, "center"}, {.foreground = kCentre});
         c.setTheme(t);
         return c.createWindow({.size = size});
     }
@@ -249,7 +249,7 @@ TEST_CASE("a label sits above its major tick, which is capped under it") {
 TEST_CASE("a part skin on marker draws a dot marker") {
     constexpr auto kSkinTex = static_cast<wb::TextureId>(7);
     Fixture f;
-    f.compass.setSkin("marker", 0, wb::PartSkin{.skin = wb::NineSlice{.texture = kSkinTex, .textureSize{6, 6}}});
+    f.compass.setSkin("marker", {}, wb::PartSkin{.skin = wb::NineSlice{.texture = kSkinTex, .textureSize{6, 6}}});
     f.compass.addMarker({.bearing = 30});
     const wb::DrawList& dl = f.paint();
     CHECK(drawsTexture(dl, kSkinTex));
@@ -458,7 +458,7 @@ TEST_CASE("compass labels use the label part's font family, else the widget's") 
         t->rule({"Compass"}, {.fontFamily = std::string("WidgetFamily")});
         // A part resolves the token family unless a rule sets one; an empty family falls back to
         // the widget's (its style's, else the theme's).
-        t->rule({"Compass", "", 0, "label"}, {.fontFamily = std::string(partFamily ? "PartFamily" : "")});
+        t->rule({"Compass", "", {}, "label"}, {.fontFamily = std::string(partFamily ? "PartFamily" : "")});
         ctx.setTheme(t);
         auto& win = ctx.createWindow({.size{240, 28}});
         auto& compass = win.root().add<wb::Canvas>().add<wb::Compass>();

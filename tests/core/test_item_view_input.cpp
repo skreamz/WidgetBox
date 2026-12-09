@@ -44,7 +44,7 @@ bool inside(const wb::Widget* w, const wb::Widget& ancestor) {
     return false;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
+bool checked(const wb::Widget& w) { return w.state().has(wb::WidgetState::Checked); }
 
 // A fixed-size spacer.
 struct Block : wb::Widget {

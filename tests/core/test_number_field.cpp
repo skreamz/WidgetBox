@@ -479,7 +479,7 @@ TEST_CASE("the fill part follows the value's fraction") {
     Fixture f;
     f.nf.setRange(0, 10).setValue(2.5);
     f.ctx.update(0);
-    const wb::Color fill = f.nf.theme().resolve("NumberField", "", 0, "fill").background;
+    const wb::Color fill = f.nf.theme().resolve("NumberField", "", {}, "fill").background;
     REQUIRE(fill.a > 0);
     std::vector<wb::Rect> rects = solidRects(f.ctx.paintWindow(f.win), fill);
     REQUIRE(rects.size() == 1);

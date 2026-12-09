@@ -154,7 +154,7 @@ TEST_CASE("a code skin wins over the theme and nullopt restores it") {
     CHECK(f.probe.partStyle(0).skin->texture == tex(50));
     CHECK(commandsWith(f.paint(), tex(50)).size() == 1);
 
-    f.probe.setSkin("box", 0, skinOf(60));
+    f.probe.setSkin("box", {}, skinOf(60));
     REQUIRE(f.probe.partStyle(0).skin);
     CHECK(f.probe.partStyle(0).skin->texture == tex(60));
     CHECK(&f.probe.slotStyle(1) == &f.probe.partStyle(0));
@@ -163,7 +163,7 @@ TEST_CASE("a code skin wins over the theme and nullopt restores it") {
     CHECK(commandsWith(dl, tex(60)).size() == 1);
     CHECK(commandsWith(dl, tex(50)).empty());
 
-    f.probe.setSkin("box", 0, std::nullopt);
+    f.probe.setSkin("box", {}, std::nullopt);
     CHECK(f.probe.partStyle(0).skin->texture == tex(50));
     CHECK(commandsWith(f.paint(), tex(50)).size() == 1);
 
@@ -171,7 +171,7 @@ TEST_CASE("a code skin wins over the theme and nullopt restores it") {
     f.probe.setSkin(skinOf(61));
     REQUIRE(f.probe.style().skin);
     CHECK(f.probe.style().skin->texture == tex(61));
-    f.probe.setSkin("box", 0, skinOf(62));
+    f.probe.setSkin("box", {}, skinOf(62));
     f.probe.clearSkins();
     CHECK_FALSE(f.probe.style().skin);
     CHECK(f.probe.partStyle(0).skin->texture == tex(50));
@@ -214,7 +214,7 @@ TEST_CASE("setSkin on an unknown part is ignored") {
     Fixture f;
     const wb::Style box = f.probe.partStyle(0), glyph = f.probe.partStyle(1), self = f.probe.style();
     wb::test::clearRedraw(f.ctx);
-    f.probe.setSkin("nope", 0, skinOf(60));
+    f.probe.setSkin("nope", {}, skinOf(60));
     f.probe.setSkin("Box", wb::WidgetState::Hovered, skinOf(60));
     CHECK_FALSE(wb::TestAccess::hasVisual(f.probe));
     CHECK_FALSE(f.ctx.needsRedraw());
@@ -229,7 +229,7 @@ TEST_CASE("setSkin repaints and never relayouts") {
     f.ctx.update(0);
     const int measures = f.probe.measures, arranges = f.probe.arranges;
     wb::test::clearRedraw(f.ctx);
-    f.probe.setSkin("glyph", 0, wb::PartSkin{.mark = nine(70), .effects = wb::Effects{.isolate = true}});
+    f.probe.setSkin("glyph", {}, wb::PartSkin{.mark = nine(70), .effects = wb::Effects{.isolate = true}});
     CHECK(f.ctx.needsRedraw());
     f.ctx.update(0);
     CHECK(commandsWith(f.paint(), tex(70)).size() == 1);
@@ -238,7 +238,7 @@ TEST_CASE("setSkin repaints and never relayouts") {
     CHECK(f.probe.arranges == arranges);
     // Setting the same entry again changes nothing.
     wb::test::clearRedraw(f.ctx);
-    f.probe.setSkin("glyph", 0, wb::PartSkin{.mark = nine(70), .effects = wb::Effects{.isolate = true}});
+    f.probe.setSkin("glyph", {}, wb::PartSkin{.mark = nine(70), .effects = wb::Effects{.isolate = true}});
     CHECK_FALSE(f.ctx.needsRedraw());
     f.probe.clearSkins();
     CHECK(f.ctx.needsRedraw());
@@ -251,7 +251,7 @@ TEST_CASE("a theme hot reload keeps code skins on top") {
     Fixture f;
     f.theme->rule(part("box"), {.skin = nine(50)});
     f.ctx.update(0);
-    f.probe.setSkin("box", 0, skinOf(60));
+    f.probe.setSkin("box", {}, skinOf(60));
     wb::Theme reloaded(*wb::themes::dark());
     reloaded.rule(part("box"), {.skin = nine(55)});
     reloaded.rule(part("glyph"), {.mark = nine(56)});
@@ -260,7 +260,7 @@ TEST_CASE("a theme hot reload keeps code skins on top") {
     CHECK(f.probe.partStyle(0).skin->texture == tex(60));
     REQUIRE(f.probe.partStyle(1).mark);
     CHECK(f.probe.partStyle(1).mark->texture == tex(56));
-    f.probe.setSkin("box", 0, std::nullopt);
+    f.probe.setSkin("box", {}, std::nullopt);
     CHECK(f.probe.partStyle(0).skin->texture == tex(55));
 }
 
@@ -331,7 +331,7 @@ TEST_CASE("a skin to no skin transition over a transparent background fades the 
 TEST_CASE("the skin tint multiplies the vertex colour") {
     Fixture f;
     const wb::Color tint{255, 128, 64, 200};
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = nine(50), .skinTint = tint});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = nine(50), .skinTint = tint});
     const wb::DrawList& dl = f.paint();
     const auto cmds = commandsWith(dl, tex(50));
     REQUIRE(cmds.size() == 1);
@@ -343,7 +343,7 @@ TEST_CASE("the skin tint multiplies the vertex colour") {
 TEST_CASE("a reveal fill draws the whole skin clipped to the span") {
     Fixture f;
     f.probe.span = {f.probe.bounds().x, f.probe.bounds().y, 10, 40};
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = nine(50), .skinFit = wb::SkinFit::Reveal});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = nine(50), .skinFit = wb::SkinFit::Reveal});
     const wb::DrawList& dl = f.paint();
     const auto cmds = commandsWith(dl, tex(50));
     REQUIRE(cmds.size() == 1);
@@ -370,7 +370,7 @@ TEST_CASE("a reveal fill draws the whole skin clipped to the span") {
 TEST_CASE("a stretch fill lays the skin over the span") {
     Fixture f;
     f.probe.span = {f.probe.bounds().x, f.probe.bounds().y, 10, 40};
-    f.probe.setSkin("box", 0, skinOf(50));
+    f.probe.setSkin("box", {}, skinOf(50));
     const wb::DrawList& dl = f.paint();
     const auto cmds = commandsWith(dl, tex(50));
     REQUIRE(cmds.size() == 1);
@@ -380,7 +380,7 @@ TEST_CASE("a stretch fill lays the skin over the span") {
     CHECK(e.pos.h == 40);
     CHECK(dl.commands[cmds[0]].clip.w == 100);
     // The fill fallback takes the span too.
-    f.probe.setSkin("box", 0, wb::PartSkin{.clearSkin = true});
+    f.probe.setSkin("box", {}, wb::PartSkin{.clearSkin = true});
     f.theme->rule(part("box"), {.background = kRed});
     f.ctx.update(0);
     const wb::DrawList& fill = f.paint();
@@ -393,7 +393,7 @@ TEST_CASE("a stretch fill lays the skin over the span") {
 TEST_CASE("a mark image replaces the shape and the shape returns without one") {
     Fixture f;
     CHECK(hasRgb(f.paint(), kShape));
-    f.probe.setSkin("glyph", 0, wb::PartSkin{.mark = nine(70), .markTint = wb::Color{10, 20, 30, 255}});
+    f.probe.setSkin("glyph", {}, wb::PartSkin{.mark = nine(70), .markTint = wb::Color{10, 20, 30, 255}});
     const wb::DrawList& dl = f.paint();
     CHECK_FALSE(hasRgb(dl, kShape));
     const auto cmds = commandsWith(dl, tex(70));
@@ -405,7 +405,7 @@ TEST_CASE("a mark image replaces the shape and the shape returns without one") {
     CHECK(e.pos.w == g.w);
     CHECK(e.pos.h == g.h);
     CHECK(hasRgb(dl, {10, 20, 30, 255}));
-    f.probe.setSkin("glyph", 0, std::nullopt);
+    f.probe.setSkin("glyph", {}, std::nullopt);
     const wb::DrawList& back = f.paint();
     CHECK(hasRgb(back, kShape));
     CHECK(commandsWith(back, tex(70)).empty());
@@ -460,7 +460,7 @@ TEST_CASE("a named skin draws its resolved texture and region-relative sub-rect"
     wb::NineSlice n;
     n.name = f.ctx.textureName("atlas");
     n.region = {4, 4, 8, 8};
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = n});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = n});
     f.ctx.update(0);
     const wb::DrawList& dl = f.paint();
     auto cmds = commandsWith(dl, tex(90));
@@ -477,7 +477,7 @@ TEST_CASE("a named skin draws its resolved texture and region-relative sub-rect"
 
     // No region: the resolved region itself (texels 16..48).
     n.region = {};
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = n});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = n});
     const wb::DrawList& whole = f.paint();
     cmds = commandsWith(whole, tex(90));
     REQUIRE(cmds.size() == 1);
@@ -496,7 +496,7 @@ TEST_CASE("a named skin's relative region is clamped to the resolved region") {
     wb::NineSlice n;
     n.name = f.ctx.textureName("entry");
     n.region = {8, 8, 32, 32};  // texels 24..56: past the entry's 16..32, into its neighbours
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = n});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = n});
     f.ctx.update(0);
     const wb::DrawList& dl = f.paint();
     const auto cmds = commandsWith(dl, tex(92));
@@ -524,7 +524,7 @@ TEST_CASE("setSkin in a state signal handler keeps that state's transition and t
     int calls = 0;
     f.probe.focused.connect([&] {
         ++calls;
-        f.probe.setSkin("glyph", 0, wb::PartSkin{.mark = nine(70)});
+        f.probe.setSkin("glyph", {}, wb::PartSkin{.mark = nine(70)});
     });
     const auto started = f.ctx.animator().stats().instancesStarted;
     f.probe.focus();
@@ -567,7 +567,7 @@ TEST_CASE("a named skin whose region exceeds the resolved texture is clamped at 
     n.name = f.ctx.textureName("sheet");
     n.region = {48, 48, 32, 32};
     n.slice = {20, 20, 20, 20};
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = n});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = n});
     REQUIRE(f.probe.partStyle(0).skin);
     CHECK(f.probe.partStyle(0).skin->region.w == 32);  // unclamped while named
     f.ctx.update(0);
@@ -596,7 +596,7 @@ TEST_CASE("an unresolved named skin draws nothing and no fallback") {
     CHECK(hasRgb(f.paint(), kRed));
     wb::NineSlice n;
     n.name = f.ctx.textureName("missing");
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = n});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = n});
     f.ctx.update(0);
     const wb::DrawList& dl = f.paint();
     CHECK_FALSE(hasRgb(dl, kRed));
@@ -608,7 +608,7 @@ TEST_CASE("a destroyed skin texture draws nothing") {
     std::vector<std::byte> px(2 * 2 * 4, std::byte{255});
     const wb::TextureId id = f.ctx.createTexture({2, 2, wb::PixelFormat::RGBA8}, px);
     REQUIRE(id != wb::TextureId::Invalid);
-    f.probe.setSkin("box", 0, wb::PartSkin{.skin = nine(static_cast<std::uint32_t>(id), {2, 2})});
+    f.probe.setSkin("box", {}, wb::PartSkin{.skin = nine(static_cast<std::uint32_t>(id), {2, 2})});
     f.ctx.update(0);
     auto formatOf = [&](wb::TextureId t) -> std::optional<wb::PixelFormat> {
         try {
@@ -644,8 +644,8 @@ TEST_CASE("part effects draw the part through its own layer") {
     // A code skin's effects set the part's whole effects (a layer needs content: the box fills).
     f.theme->rule(part("box"), {.background = kRed});
     f.ctx.update(0);
-    f.probe.setSkin("box", 0, wb::PartSkin{.effects = wb::Effects{.spread = wb::SpreadEffect{.radius = 2}}});
-    f.probe.setSkin("glyph", 0, wb::PartSkin{.effects = wb::Effects{}});
+    f.probe.setSkin("box", {}, wb::PartSkin{.effects = wb::Effects{.spread = wb::SpreadEffect{.radius = 2}}});
+    f.probe.setSkin("glyph", {}, wb::PartSkin{.effects = wb::Effects{}});
     const wb::DrawList& again = f.paint();
     CHECK(std::ranges::count_if(again.layers, [&](const wb::DrawLayer& l) { return l.key == boxKey; }) == 1);
     CHECK(std::ranges::none_of(again.layers, [&](const wb::DrawLayer& l) { return l.key == key; }));

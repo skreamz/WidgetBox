@@ -28,8 +28,8 @@ TEST_CASE("specificity: tag beats type, state beats tag") {
     t.rule({"Button"}, {.background = wb::Color{1,0,0,255}});
     t.rule({"", "danger"}, {.background = wb::Color{2,0,0,255}});
     t.rule({"Button", "", wb::WidgetState::Hovered}, {.background = wb::Color{3,0,0,255}});
-    CHECK(t.resolve("Button", "", 0).background.r == 1);
-    CHECK(t.resolve("Button", "danger", 0).background.r == 2);
+    CHECK(t.resolve("Button", "", {}).background.r == 1);
+    CHECK(t.resolve("Button", "danger", {}).background.r == 2);
     CHECK(t.resolve("Button", "danger", wb::WidgetState::Hovered).background.r == 3);
 }
 
@@ -37,8 +37,8 @@ TEST_CASE("equal specificity resolves by insertion order") {
     wb::Theme t(wb::themes::dark()->tokens());
     t.rule({"Button"}, {.background = wb::Color{1,0,0,255}});
     t.rule({"Button"}, {.background = wb::Color{9,0,0,255}});
-    CHECK(t.resolve("Button", "", 0).background.r == 9);
-    CHECK(t.resolve("Label", "", 0).background.a == 0);
+    CHECK(t.resolve("Button", "", {}).background.r == 9);
+    CHECK(t.resolve("Label", "", {}).background.a == 0);
 }
 
 TEST_CASE("selector specificity and matching") {
@@ -49,19 +49,23 @@ TEST_CASE("selector specificity and matching") {
     CHECK_FALSE(s.matches("Label", "x", wb::WidgetState::Hovered | wb::WidgetState::Pressed));
 }
 
-TEST_CASE("WidgetState flags combine into a state mask without narrowing") {
-    wb::Selector s{"Button", "", wb::WidgetState::Hovered | wb::WidgetState::Pressed};
-    CHECK(s.states == (wb::WidgetState::Hovered | wb::WidgetState::Pressed));
-    wb::WidgetState h = wb::WidgetState::Hovered;  // non-constant operands must not narrow either
-    wb::Selector t{"Button", "", h | wb::WidgetState::Pressed | wb::WidgetState::Focused};
-    CHECK(t.states == 7);
-    static_assert(std::is_same_v<decltype(wb::WidgetState::Hovered | wb::WidgetState::Pressed), std::uint8_t>);
-    static_assert(std::is_same_v<decltype(std::uint8_t{1} | wb::WidgetState::Pressed), std::uint8_t>);
-    static_assert((wb::WidgetState::Hovered | wb::WidgetState::Pressed) == 3);
-    static_assert(std::is_same_v<decltype(1 | wb::WidgetState::Pressed), std::uint8_t>);
-    static_assert((1 | wb::WidgetState::Pressed) == 3);
-    int dynamicMask = 4;
-    CHECK((dynamicMask | wb::WidgetState::Hovered) == 5);
+TEST_CASE("WidgetState flags combine into a WidgetStates mask") {
+    using wb::WidgetState;
+    using wb::WidgetStates;
+    wb::Selector s{"Button", "", WidgetState::Hovered | WidgetState::Pressed};
+    CHECK(s.states == (WidgetState::Hovered | WidgetState::Pressed));
+    WidgetState h = WidgetState::Hovered;  // non-constant operands too
+    wb::Selector t{"Button", "", h | WidgetState::Pressed | WidgetState::Focused};
+    CHECK(t.states.bits() == 7);
+    static_assert(std::is_same_v<decltype(WidgetState::Hovered | WidgetState::Pressed), WidgetStates>);
+    static_assert((WidgetState::Hovered | WidgetState::Pressed).bits() == 3);
+    // Integers convert only explicitly, keeping the defined bits.
+    static_assert(!std::is_convertible_v<int, WidgetStates>);
+    static_assert(!std::is_convertible_v<bool, WidgetStates>);
+    static_assert(!std::is_convertible_v<WidgetStates, std::uint8_t>);
+    static_assert(WidgetStates{std::uint8_t{0xFF}}.bits() == WidgetStates::kAllBits);
+    std::uint8_t dynamicMask = 4;
+    CHECK((WidgetStates{dynamicMask} | WidgetState::Hovered).bits() == 5);
 }
 
 TEST_CASE("scoped theme applies to subtree only") {
@@ -124,7 +128,7 @@ TEST_CASE("built-in button rules") {
     for (bool dark : {true, false}) {
         auto th = dark ? wb::themes::dark() : wb::themes::light();
         auto& p = th->tokens().palette;
-        auto base = th->resolve("Button", "", 0);
+        auto base = th->resolve("Button", "", {});
         CHECK(base.background == p.surfaceRaised);
         CHECK(base.padding.left == 12); CHECK(base.padding.top == 6);
         CHECK(base.shadow.has_value());
@@ -138,10 +142,10 @@ TEST_CASE("built-in button rules") {
         CHECK(pr.foreground == p.text);
         auto dis = th->resolve("Button", "", wb::WidgetState::Disabled);
         CHECK(dis.foreground == p.textMuted); CHECK_FALSE(dis.shadow.has_value());
-        CHECK(th->resolve("Button", "primary", 0).border == p.primary);
-        CHECK(th->resolve("Button", "danger", 0).background == p.danger);
-        CHECK(th->resolve("Panel", "", 0).padding.left == 12);
-        CHECK(th->resolve("Label", "", 0).background.a == 0);
+        CHECK(th->resolve("Button", "primary", {}).border == p.primary);
+        CHECK(th->resolve("Button", "danger", {}).background == p.danger);
+        CHECK(th->resolve("Panel", "", {}).padding.left == 12);
+        CHECK(th->resolve("Label", "", {}).background.a == 0);
     }
 }
 
@@ -153,8 +157,8 @@ TEST_CASE("tagged buttons keep their colour while hovered and pressed") {
         auto hoverOf = [&](wb::Color c) {
             return dark ? lerp(c, wb::Color{255, 255, 255, 255}, 0.06f) : lerp(c, wb::Color{0, 0, 0, 255}, 0.04f);
         };
-        for (std::uint8_t st : {static_cast<std::uint8_t>(wb::WidgetState::Hovered), static_cast<std::uint8_t>(wb::WidgetState::Pressed)}) {
-            CAPTURE(int{st});
+        for (wb::WidgetStates st : {wb::WidgetStates{wb::WidgetState::Hovered}, wb::WidgetStates{wb::WidgetState::Pressed}}) {
+            CAPTURE(int{st.bits()});
             auto danger = th->resolve("Button", "danger", st);
             CHECK(danger.background.r > danger.background.g);
             CHECK(danger.background.r > danger.background.b);
@@ -188,20 +192,20 @@ TEST_CASE("fromTokens builds a mutable theme from edited tokens") {
     const wb::Color brand{10, 200, 30, 255};
     tokens.palette.primary = brand;
     std::shared_ptr<wb::Theme> t = wb::themes::fromTokens(tokens);
-    CHECK(t->resolve("Button", "primary", 0).background == brand);
+    CHECK(t->resolve("Button", "primary", {}).background == brand);
     CHECK(t->resolve("Button", "primary", wb::WidgetState::Hovered).background == lerp(brand, wb::Color{255, 255, 255, 255}, 0.06f));
-    auto plain = t->resolve("Button", "", 0);
+    auto plain = t->resolve("Button", "", {});
     CHECK(plain.background.a > 0);
     CHECK(plain.padding.left > 0);
     CHECK(plain.padding.top > 0);
     // Users can extend it in place.
     t->rule({"Button", "brand"}, {.background = wb::Color{1, 2, 3, 255}});
-    CHECK(t->resolve("Button", "brand", 0).background == wb::Color{1, 2, 3, 255});
+    CHECK(t->resolve("Button", "brand", {}).background == wb::Color{1, 2, 3, 255});
     // Copying a built-in theme gives an independent, mutable theme.
     auto copy = std::make_shared<wb::Theme>(*wb::themes::dark());
     copy->rule({"Label"}, {.foreground = brand});
-    CHECK(copy->resolve("Label", "", 0).foreground == brand);
-    CHECK(wb::themes::dark()->resolve("Label", "", 0).foreground != brand);
+    CHECK(copy->resolve("Label", "", {}).foreground == brand);
+    CHECK(wb::themes::dark()->resolve("Label", "", {}).foreground != brand);
 }
 
 TEST_CASE("style lerp: floats interpolate, optionals snap at 0.5") {
@@ -325,7 +329,7 @@ TEST_CASE("relative mixes tint the colour that lower-specificity rules produced"
     t.rule({"Button", "", wb::WidgetState::Hovered}, {.backgroundMix = wb::ColorMix{kWhite, 0.5f}});
     CHECK(t.resolve("Button", "x", wb::WidgetState::Hovered).background == lerp(kBlue, kWhite, 0.5f));
     CHECK(t.resolve("Button", "", wb::WidgetState::Hovered).background == lerp(kRed, kWhite, 0.5f));
-    CHECK(t.resolve("Button", "x", 0).background == kBlue);
+    CHECK(t.resolve("Button", "x", {}).background == kBlue);
 }
 
 TEST_CASE("mixes run after every absolute field of the same patch and clean their amount") {
@@ -361,16 +365,17 @@ TEST_CASE("built-in hover and press tint every button tag") {
         const float hoverAmount = dark ? 0.06f : 0.04f;
         for (std::string_view tag : {"", "primary", "danger"}) {
             CAPTURE(tag);
-            const wb::Color base = th->resolve("Button", tag, 0).background;
+            const wb::Color base = th->resolve("Button", tag, {}).background;
             CHECK(th->resolve("Button", tag, wb::WidgetState::Hovered).background == lerp(base, hoverToward, hoverAmount));
             // Press goes the theme's own way (dark: toward white), over hover.
             CHECK(th->resolve("Button", tag, wb::WidgetState::Pressed).background == lerp(base, hoverToward, 0.12f));
             CHECK(th->resolve("Button", tag, wb::WidgetState::Hovered | wb::WidgetState::Pressed).background ==
                   lerp(lerp(base, hoverToward, hoverAmount), hoverToward, 0.12f));
             if (!tag.empty())
-                for (std::uint8_t st : {std::uint8_t{0}, static_cast<std::uint8_t>(wb::WidgetState::Hovered), static_cast<std::uint8_t>(wb::WidgetState::Pressed),
-                                        wb::WidgetState::Hovered | wb::WidgetState::Pressed}) {
-                    CAPTURE(int{st});
+                for (wb::WidgetStates st : {wb::WidgetStates{}, wb::WidgetStates{wb::WidgetState::Hovered},
+                                            wb::WidgetStates{wb::WidgetState::Pressed},
+                                            wb::WidgetState::Hovered | wb::WidgetState::Pressed}) {
+                    CAPTURE(int{st.bits()});
                     CHECK(th->resolve("Button", tag, st).foreground == p.onPrimary);
                 }
         }
@@ -381,11 +386,11 @@ TEST_CASE("resolve defaults the focus ring and font family from the tokens") {
     auto tokens = wb::themes::darkTokens();
     tokens.fontFamily = "Brand";
     wb::Theme t(tokens);
-    auto s = t.resolve("Anything", "", 0);
+    auto s = t.resolve("Anything", "", {});
     CHECK(s.fontFamily == "Brand");
     CHECK(s.focusRing == wb::FocusRing{tokens.palette.focusRing, 2, 0});
     t.rule({"Label"}, {.focusRing = wb::FocusRing{kRed, 3, 1}, .fontFamily = "Inter SemiBold"});
-    auto l = t.resolve("Label", "", 0);
+    auto l = t.resolve("Label", "", {});
     CHECK(l.fontFamily == "Inter SemiBold");
     CHECK(l.focusRing == wb::FocusRing{kRed, 3, 1});
 }
@@ -441,17 +446,17 @@ TEST_CASE("fontFamily in the style reaches the font provider") {
 
 TEST_CASE("part rules match only parts") {
     wb::Theme t(wb::themes::darkTokens());
-    t.rule({"Checkbox", "", 0, "indicator"}, {.radius = 3});
-    CHECK(t.resolve("Checkbox", "", 0, "indicator").radius == 3);
-    CHECK(t.resolve("Checkbox", "", 0).radius == 0);
+    t.rule({"Checkbox", "", {}, "indicator"}, {.radius = 3});
+    CHECK(t.resolve("Checkbox", "", {}, "indicator").radius == 3);
+    CHECK(t.resolve("Checkbox", "", {}).radius == 0);
     t.rule({"Checkbox"}, {.radius = 9});
-    CHECK(t.resolve("Checkbox", "", 0, "indicator").radius == 3);
-    CHECK(t.resolve("Checkbox", "", 0).radius == 9);
-    wb::Selector s{"Checkbox", "", 0, "indicator"};
+    CHECK(t.resolve("Checkbox", "", {}, "indicator").radius == 3);
+    CHECK(t.resolve("Checkbox", "", {}).radius == 9);
+    wb::Selector s{"Checkbox", "", {}, "indicator"};
     CHECK(s.specificity() == 1);
-    CHECK(s.matches("Checkbox", "", 0, "indicator"));
-    CHECK_FALSE(s.matches("Checkbox", "", 0));
-    CHECK_FALSE(wb::Selector{"Checkbox"}.matches("Checkbox", "", 0, "indicator"));
+    CHECK(s.matches("Checkbox", "", {}, "indicator"));
+    CHECK_FALSE(s.matches("Checkbox", "", {}));
+    CHECK_FALSE(wb::Selector{"Checkbox"}.matches("Checkbox", "", {}, "indicator"));
 }
 
 namespace {
@@ -472,7 +477,7 @@ TEST_CASE("partStyle animates with the widget state on its own duration") {
     auto t = std::make_shared<wb::Theme>(wb::themes::darkTokens());
     t->rule({"Probe"}, {.background = a, .transitionSeconds = 0});
     t->rule({"Probe", "", wb::WidgetState::Hovered}, {.background = b});
-    t->rule({"Probe", "", 0, "knob"}, {.background = a, .transitionSeconds = 0.2f});
+    t->rule({"Probe", "", {}, "knob"}, {.background = a, .transitionSeconds = 0.2f});
     t->rule({"Probe", "", wb::WidgetState::Hovered, "knob"}, {.background = b});
     ctx.setTheme(t);
     auto& x = w.root().add<PartProbe>();
@@ -489,7 +494,7 @@ TEST_CASE("partStyle animates with the widget state on its own duration") {
     CHECK(ctx.needsRedraw());
     // Snapped with the widget.
     x.setTag("other");
-    wb::test::setState(x, 0);
+    wb::test::setState(x, {});
     x.setTag("");
     CHECK(x.knob().background == a);
 }
@@ -556,7 +561,7 @@ TEST_CASE("assign keeps identity and renews the generation") {
     CHECK(t->generation() != g0);
     CHECK(t->generation() != other.generation());
     CHECK(t->tokens().isLight);
-    CHECK(t->resolve("Label", "", 0).radius == 4);
+    CHECK(t->resolve("Label", "", {}).radius == 4);
     auto g1 = t->generation();
     t->rule({"Label"}, {.radius = 6});
     auto g2 = t->generation();
@@ -567,7 +572,7 @@ TEST_CASE("assign keeps identity and renews the generation") {
     CHECK_FALSE(t->tokens().isLight);
     t->clearRules();
     CHECK(t->generation() != g3);
-    CHECK(t->resolve("Label", "", 0).radius == 0);
+    CHECK(t->resolve("Label", "", {}).radius == 0);
 }
 
 TEST_CASE("copies get a fresh generation") {
@@ -575,13 +580,13 @@ TEST_CASE("copies get a fresh generation") {
     a.rule({"Label"}, {.radius = 4});
     wb::Theme b(a);
     CHECK(b.generation() != a.generation());
-    CHECK(b.resolve("Label", "", 0).radius == 4);
+    CHECK(b.resolve("Label", "", {}).radius == 4);
     wb::Theme c(wb::themes::lightTokens());
     auto gc = c.generation();
     c = a;
     CHECK(c.generation() != gc);
     CHECK(c.generation() != a.generation());
-    CHECK(c.resolve("Label", "", 0).radius == 4);
+    CHECK(c.resolve("Label", "", {}).radius == 4);
     CHECK_FALSE(c.tokens().isLight);
 }
 
@@ -589,14 +594,6 @@ TEST_CASE("generations differ across distinct themes") {
     wb::Theme a(wb::themes::darkTokens()), b(wb::themes::darkTokens());
     CHECK(a.generation() != b.generation());
     CHECK(wb::themes::dark()->generation() != wb::themes::light()->generation());
-}
-
-TEST_CASE("WidgetState on either side of | yields a mask") {
-    static_assert(std::is_same_v<decltype(wb::WidgetState::Hovered | 1), std::uint8_t>);
-    static_assert((wb::WidgetState::Hovered | 2) == 3);
-    wb::WidgetState h = wb::WidgetState::Hovered;
-    int dynamicMask = 4;
-    CHECK((h | dynamicMask) == 5);
 }
 
 TEST_CASE("each widget reports its own Role") {
@@ -645,7 +642,7 @@ struct EagerKnob : EagerBase {
 TEST_CASE("parts resolve even when the style was first resolved in a base constructor") {
     wb::Context ctx;
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
-    th->rule({"Eager", "", 0, "knob"}, {.background = kRed});
+    th->rule({"Eager", "", {}, "knob"}, {.background = kRed});
     th->rule({"Eager", "", wb::WidgetState::Hovered, "knob"}, {.background = kWhite});
     ctx.setTheme(th);
     auto& win = ctx.createWindow({.size{100, 100}});
@@ -672,8 +669,8 @@ TEST_CASE("built-in Slider track and ProgressBar track stand out from surface an
         CAPTURE(dark);
         auto th = dark ? wb::themes::dark() : wb::themes::light();
         auto& p = th->tokens().palette;
-        const wb::Color slider = th->resolve("Slider", "", 0, "track").background;
-        const wb::Color bar = th->resolve("ProgressBar", "", 0).background;
+        const wb::Color slider = th->resolve("Slider", "", {}, "track").background;
+        const wb::Color bar = th->resolve("ProgressBar", "", {}).background;
         for (wb::Color under : {p.surface, p.background}) {
             CHECK(channelDelta(slider, under) >= kMinContrast);
             CHECK(channelDelta(bar, under) >= kMinContrast);
@@ -688,18 +685,18 @@ TEST_CASE("built-in press differs clearly from hover and from rest") {
         CAPTURE(dark);
         auto th = dark ? wb::themes::dark() : wb::themes::light();
         struct Case { const char* type; const char* tag; wb::WidgetStates extra; const char* part; };
-        const Case cases[] = {{"Button", "", 0, ""},        {"Button", "primary", 0, ""},
-                              {"Button", "danger", 0, ""},  {"Dropdown", "", 0, ""},
-                              {"Checkbox", "", 0, "indicator"}, {"Checkbox", "", wb::WidgetState::Checked, "indicator"},
-                              {"Radio", "", 0, "indicator"},    {"Radio", "", wb::WidgetState::Checked, "indicator"}};
+        const Case cases[] = {{"Button", "", {}, ""},        {"Button", "primary", {}, ""},
+                              {"Button", "danger", {}, ""},  {"Dropdown", "", {}, ""},
+                              {"Checkbox", "", {}, "indicator"}, {"Checkbox", "", wb::WidgetState::Checked, "indicator"},
+                              {"Radio", "", {}, "indicator"},    {"Radio", "", wb::WidgetState::Checked, "indicator"}};
         for (const Case& c : cases) {
             CAPTURE(c.type);
             CAPTURE(c.tag);
             CAPTURE(int{c.extra.bits()});
             auto bg = [&](wb::WidgetStates st) {
-                return th->resolve(c.type, c.tag, static_cast<std::uint8_t>(st | c.extra), c.part).background;
+                return th->resolve(c.type, c.tag, st | c.extra, c.part).background;
             };
-            const wb::Color rest = bg(0), hover = bg(wb::WidgetState::Hovered), press = bg(wb::WidgetState::Pressed),
+            const wb::Color rest = bg({}), hover = bg(wb::WidgetState::Hovered), press = bg(wb::WidgetState::Pressed),
                             both = bg(wb::WidgetState::Hovered | wb::WidgetState::Pressed);
             CHECK(channelDelta(both, hover) >= kMinPressDelta);
             CHECK(channelDelta(both, rest) >= kMinPressDelta);
@@ -737,9 +734,9 @@ TEST_CASE("built-in TextField and Dropdown placeholder and selection parts") {
         auto& p = th->tokens().palette;
         wb::Color sel = p.primary;
         sel.a = 0x66;
-        CHECK(th->resolve("TextField", "", 0, "selection").background == sel);
-        CHECK(th->resolve("TextField", "", 0, "placeholder").foreground == p.textMuted);
-        CHECK(th->resolve("Dropdown", "", 0, "placeholder").foreground == p.textMuted);
+        CHECK(th->resolve("TextField", "", {}, "selection").background == sel);
+        CHECK(th->resolve("TextField", "", {}, "placeholder").foreground == p.textMuted);
+        CHECK(th->resolve("Dropdown", "", {}, "placeholder").foreground == p.textMuted);
     }
 }
 
@@ -749,7 +746,7 @@ TEST_CASE("built-in Checkbox and Radio have a rounded focus ring") {
         for (const char* type : {"Checkbox", "Radio"}) {
             CAPTURE(type);
             CHECK(th->resolve(type, "", wb::WidgetState::Focused).radius == th->tokens().radiusSm);
-            CHECK(th->resolve(type, "", 0).background.a == 0);  // the radius only shapes the ring
+            CHECK(th->resolve(type, "", {}).background.a == 0);  // the radius only shapes the ring
         }
     }
 }
@@ -758,7 +755,7 @@ TEST_CASE("Theme::selectors lists every rule's selector in insertion order") {
     wb::Theme t{wb::ThemeTokens{}};
     CHECK(t.selectors().empty());
     t.rule({"Button", "primary", wb::WidgetState::Hovered}, {});
-    t.rule({"Slider", "", 0, "thumb"}, {});
+    t.rule({"Slider", "", {}, "thumb"}, {});
     const auto s = t.selectors();
     REQUIRE(s.size() == 2);
     CHECK(s[0].type == "Button");
@@ -769,12 +766,12 @@ TEST_CASE("Theme::selectors lists every rule's selector in insertion order") {
 
 TEST_CASE("the default tokens reproduce the Layer 1 paddings") {
     for (auto th : {wb::themes::dark(), wb::themes::light()}) {
-        CHECK(th->resolve("Button", "", 0).padding == wb::Insets{12, 6, 12, 6});
-        CHECK(th->resolve("Panel", "", 0).padding == wb::Insets::all(12));
-        CHECK(th->resolve("TextField", "", 0).padding == wb::Insets{8, 6, 8, 6});
-        CHECK(th->resolve("Dropdown", "", 0).padding == wb::Insets{12, 6, 32, 6});
-        CHECK(th->resolve("DropdownItem", "", 0).padding == wb::Insets{8, 5, 8, 5});
-        CHECK(th->resolve("Tooltip", "", 0).padding == wb::Insets{8, 4, 8, 4});
+        CHECK(th->resolve("Button", "", {}).padding == wb::Insets{12, 6, 12, 6});
+        CHECK(th->resolve("Panel", "", {}).padding == wb::Insets::all(12));
+        CHECK(th->resolve("TextField", "", {}).padding == wb::Insets{8, 6, 8, 6});
+        CHECK(th->resolve("Dropdown", "", {}).padding == wb::Insets{12, 6, 32, 6});
+        CHECK(th->resolve("DropdownItem", "", {}).padding == wb::Insets{8, 5, 8, 5});
+        CHECK(th->resolve("Tooltip", "", {}).padding == wb::Insets{8, 4, 8, 4});
     }
 }
 
@@ -788,7 +785,7 @@ TEST_CASE("the editor density preset is denser") {
     };
     CHECK(heightOf(wb::themes::dark()) == doctest::Approx(14 * 1.2 + 12));
     CHECK(heightOf(wb::themes::editorDark()) == doctest::Approx(12 * 1.2 + 6));
-    CHECK(wb::themes::editorDark()->resolve("Panel", "", 0).padding == wb::Insets::all(6));
+    CHECK(wb::themes::editorDark()->resolve("Panel", "", {}).padding == wb::Insets::all(6));
 }
 
 TEST_CASE("editorDark and editorLight are shared instances") {
@@ -839,23 +836,23 @@ TEST_CASE("lerp snaps overscroll at 0.5") {
 TEST_CASE("every built-in theme styles the selection handle and the edit bar") {
     for (const auto& th : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(), wb::themes::editorLight()}) {
         const auto& k = th->tokens();
-        const auto handle = th->resolve("SelectionHandle", "", 0);
+        const auto handle = th->resolve("SelectionHandle", "", {});
         CHECK(handle.background.a > 0);
         CHECK(handle.background == k.palette.primary);
         CHECK(handle.radius == doctest::Approx(11));
-        const auto bar = th->resolve("EditBar", "", 0);
-        const auto menu = th->resolve("Menu", "", 0);
+        const auto bar = th->resolve("EditBar", "", {});
+        const auto menu = th->resolve("Menu", "", {});
         CHECK(bar.background.a > 0);
         CHECK(bar.background == k.palette.surfaceRaised);
         CHECK(bar.radius == doctest::Approx(menu.radius));
         CHECK(bar.shadow == menu.shadow);
-        const auto item = th->resolve("EditBar", "", 0, "item");
+        const auto item = th->resolve("EditBar", "", {}, "item");
         CHECK(item.foreground == k.palette.text);
         CHECK(item.padding == wb::Insets{12, 8, 12, 8});
         const auto menuHover = th->resolve("MenuItem", "", wb::WidgetState::Hovered);
         CHECK(th->resolve("EditBar", "", wb::WidgetState::Hovered, "item").background == menuHover.background);
         CHECK(th->resolve("EditBar", "", wb::WidgetState::Pressed, "item").background == menuHover.background);
-        CHECK(th->resolve("EditBar", "", 0, "separator").background.a > 0);
+        CHECK(th->resolve("EditBar", "", {}, "separator").background.a > 0);
     }
 }
 
@@ -863,12 +860,12 @@ TEST_CASE("every built-in theme styles the selection handle and the edit bar") {
 // scrollbar thumbs need rules of their own, or the bars paint transparent.
 TEST_CASE("built-in item views draw ScrollArea's scrollbar thumbs") {
     for (auto th : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(), wb::themes::editorLight()}) {
-        for (std::uint8_t state : {std::uint8_t{0}, static_cast<std::uint8_t>(wb::WidgetState::Hovered)}) {
+        for (wb::WidgetStates state : {wb::WidgetStates{}, wb::WidgetStates{wb::WidgetState::Hovered}}) {
             const wb::Style area = th->resolve("ScrollArea", "", state, "thumb");
             REQUIRE(area.background.a > 0);
             for (std::string_view view : {"ListView", "TreeView", "GridView", "TableBody"}) {
                 CAPTURE(view);
-                CAPTURE(state);
+                CAPTURE(int{state.bits()});
                 const wb::Style s = th->resolve(view, "", state, "thumb");
                 CHECK(s.background == area.background);
                 CHECK(s.radius == area.radius);
@@ -877,20 +874,30 @@ TEST_CASE("built-in item views draw ScrollArea's scrollbar thumbs") {
     }
 }
 
-TEST_CASE("WidgetState is scoped and its masks combine, test and pass where a mask is taken") {
+TEST_CASE("WidgetState is scoped and WidgetStates is a complete flags type") {
     using wb::WidgetState;
+    using wb::WidgetStates;
     static_assert(!std::is_convertible_v<WidgetState, int>);  // scoped: no wb::Hovered
-    static_assert((WidgetState::Hovered | WidgetState::Pressed) == 3);
-    static_assert(std::is_same_v<decltype(WidgetState::Hovered | WidgetState::Pressed), std::uint8_t>);
-    constexpr std::uint8_t mask = WidgetState::Checked | WidgetState::Focused;
-    static_assert((mask & WidgetState::Checked) != 0);
-    static_assert((mask & WidgetState::Hovered) == 0);
-    static_assert((mask & ~WidgetState::Checked) == static_cast<std::uint8_t>(WidgetState::Focused));
-    static_assert(wb::WidgetStates{WidgetState::Hovered} == WidgetState::Hovered);
-    static_assert(wb::WidgetStates{} == WidgetState::Normal);
-    std::uint8_t m = 0;
+    constexpr WidgetStates mask = WidgetState::Checked | WidgetState::Focused;
+    static_assert(mask.has(WidgetState::Checked));
+    static_assert(!mask.has(WidgetState::Hovered));
+    static_assert(mask.has(WidgetState::Normal));
+    static_assert(mask.hasAll(WidgetState::Checked | WidgetState::Focused));
+    static_assert(mask.any() && !WidgetStates{}.any());
+    static_assert((mask & ~WidgetState::Checked) == WidgetState::Focused);
+    static_assert((mask & WidgetState::Hovered) == WidgetState::Normal);
+    static_assert((mask ^ WidgetState::Checked) == WidgetState::Focused);
+    static_assert((~WidgetStates{}).bits() == WidgetStates::kAllBits);  // ~ keeps the defined flags
+    static_assert(WidgetStates{} == WidgetState::Normal);
+    WidgetStates m;
     m |= WidgetState::Disabled;
+    m |= WidgetState::Hovered;
+    CHECK(m == (WidgetState::Disabled | WidgetState::Hovered));
+    m &= ~WidgetState::Hovered;
     CHECK(m == WidgetState::Disabled);
+    m ^= WidgetState::Disabled;
+    CHECK_FALSE(m.any());
+    CHECK(static_cast<std::uint8_t>(mask) == 20);
     // A single flag, a combination and a stored mask all pass as a Selector's states.
     const wb::Selector one{"Button", "", WidgetState::Hovered};
     const wb::Selector two{"Button", "", WidgetState::Hovered | WidgetState::Pressed};

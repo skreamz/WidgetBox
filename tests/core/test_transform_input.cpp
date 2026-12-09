@@ -186,7 +186,7 @@ TEST_CASE("a scale of zero is never hit and drops its capture") {
     ptr(ctx, win, PointerAction::Up, {41, 15});
     CHECK(p.clicks == 0);
     CHECK(p.acts.size() == 1);  // nothing delivered after the Down
-    CHECK((p.state() & wb::WidgetState::Pressed) == 0);
+    CHECK(!p.state().has(wb::WidgetState::Pressed));
     // Never hit: a new press at its place reaches nothing.
     ptr(ctx, win, PointerAction::Down, {40, 15});
     ptr(ctx, win, PointerAction::Up, {40, 15});
@@ -222,13 +222,13 @@ TEST_CASE("the hover follows a moving transform after the next update") {
     place(b, {0, 0, 100, 20});
     ctx.update(0);
     ptr(ctx, win, PointerAction::Move, {150, 10});
-    CHECK((b.state() & wb::WidgetState::Hovered) == 0);
+    CHECK(!b.state().has(wb::WidgetState::Hovered));
     b.setRenderTransform({.translate = {100, 0}});
     ctx.update(0);
-    CHECK((b.state() & wb::WidgetState::Hovered) != 0);
+    CHECK(b.state().has(wb::WidgetState::Hovered));
     b.setRenderTransform({});
     ctx.update(0);
-    CHECK((b.state() & wb::WidgetState::Hovered) == 0);
+    CHECK(!b.state().has(wb::WidgetState::Hovered));
 }
 
 TEST_CASE("a context click on a transformed widget opens at the pointer") {

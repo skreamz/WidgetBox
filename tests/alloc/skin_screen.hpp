@@ -88,31 +88,31 @@ struct SkinScreen {
         win = &ctx.createWindow({.size{800, 1400}, .dpiScale = 1.5f});
         auto& grid = win->root().add<Panel>();
         leaf = &grid.add<CountingLeaf>();
-        for (int i = 0; i < 4; ++i) grid.add<Checkbox>("Check", i % 2 == 0).setSkin("indicator", 0, mark(kCheckMark));
-        for (int i = 0; i < 4; ++i) grid.add<Radio>("Radio", i == 0).setSkin("indicator", 0, mark(kRadioMark));
+        for (int i = 0; i < 4; ++i) grid.add<Checkbox>("Check", i % 2 == 0).setSkin("indicator", {}, mark(kCheckMark));
+        for (int i = 0; i < 4; ++i) grid.add<Radio>("Radio", i == 0).setSkin("indicator", {}, mark(kRadioMark));
         for (int i = 0; i < 2; ++i) {
             auto& s = grid.add<Slider>(0.f, 1.f, 0.4f);
-            s.setSkin("track", 0, skin(kSliderTrack))
-                .setSkin("fill", 0, skin(kSliderFill))
-                .setSkin("thumb", 0, skin(kSliderThumb));
+            s.setSkin("track", {}, skin(kSliderTrack))
+                .setSkin("fill", {}, skin(kSliderFill))
+                .setSkin("thumb", {}, skin(kSliderThumb));
         }
         for (int i = 0; i < 2; ++i) {
             auto& b = grid.add<ProgressBar>();
             b.setValue(0.6f);
-            b.setSkin("fill", 0, PartSkin{.skin = image(kRevealFill), .skinFit = SkinFit::Reveal});
+            b.setSkin("fill", {}, PartSkin{.skin = image(kRevealFill), .skinFit = SkinFit::Reveal});
         }
         for (int i = 0; i < 2; ++i) {
             auto& a = grid.add<ScrollArea>();
             a.layout().minSize = {100, 60};
             a.layout().preferred = Size{100, 60};  // shorter than its content: the bar shows
             a.add<Label>("Line").layout().minSize = {80, 200};
-            a.setSkin("thumb", 0, skin(kScrollThumb)).setSkin("track", 0, skin(kScrollTrack));
+            a.setSkin("thumb", {}, skin(kScrollThumb)).setSkin("track", {}, skin(kScrollTrack));
         }
         for (int i = 0; i < 2; ++i)
-            grid.add<Dropdown>(std::vector<std::string>{"One", "Two"}).setSkin("arrow", 0, mark(kArrowMark));
+            grid.add<Dropdown>(std::vector<std::string>{"One", "Two"}).setSkin("arrow", {}, mark(kArrowMark));
         for (int i = 0; i < 4; ++i) {
             auto& b = grid.add<Button>("Fade");
-            b.setSkin("", 0, skin(kFadeRest)).setSkin("", WidgetState::Hovered, skin(kFadeHover));
+            b.setSkin("", {}, skin(kFadeRest)).setSkin("", WidgetState::Hovered, skin(kFadeHover));
             fading.push_back(&b);
         }
         for (int i = 0; i < 2; ++i)

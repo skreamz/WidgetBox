@@ -47,7 +47,7 @@ wb::Effects effectsOf(std::string_view src) {
     INFO(formatted(r));
     REQUIRE(r.ok());
     REQUIRE(r.diagnostics.empty());
-    return r.theme->resolve("Widget", "", 0).effects;
+    return r.theme->resolve("Widget", "", {}).effects;
 }
 
 }  // namespace
@@ -201,7 +201,7 @@ TEST_CASE("none unsets a slot and effects: none clears them all") {
     auto ar = parse("Widget { glow: none; outline: #0000ff 2 }");
     REQUIRE(ar.ok());
     CHECK(ar.diagnostics.size() == 1);
-    const wb::Effects again = ar.theme->resolve("Widget", "", 0).effects;
+    const wb::Effects again = ar.theme->resolve("Widget", "", {}).effects;
     REQUIRE(again.spread);
     CHECK(again.spread->kind == wb::SpreadKind::Outline);
 }
@@ -217,7 +217,7 @@ TEST_CASE("a slot set twice in one rule keeps the later and reports it") {
     CHECK(r.diagnostics[0].format() == "t.wbtheme:3:3: warning: effect slot spread set twice");
     CHECK(r.diagnostics[1].format() == "t.wbtheme:5:3: warning: effect slot color set twice");
     CHECK(r.diagnostics[2].format() == "t.wbtheme:7:3: warning: effect slot deform set twice");
-    const wb::Effects e = r.theme->resolve("Widget", "", 0).effects;
+    const wb::Effects e = r.theme->resolve("Widget", "", {}).effects;
     CHECK(e.spread->kind == wb::SpreadKind::Outline);
     CHECK(e.color->kind == wb::ColorEffectKind::Dissolve);
     CHECK(e.deform->kind == wb::DeformKind::ScalePulse);
@@ -234,7 +234,7 @@ TEST_CASE("an unknown theme shader is a diagnostic") {
     REQUIRE(r.ok());  // the property is ignored, the rest applies
     REQUIRE(r.diagnostics.size() == 1);
     CHECK(r.diagnostics[0].format() == "t.wbtheme:1:35: warning: unknown shader 'nope'");
-    const wb::Effects e = r.theme->resolve("Widget", "", 0).effects;
+    const wb::Effects e = r.theme->resolve("Widget", "", {}).effects;
     CHECK_FALSE(e.shader);
     CHECK(e.spread);
 
@@ -257,7 +257,7 @@ TEST_CASE("an unknown theme shader is a diagnostic") {
                                             }});
     REQUIRE(file.ok());
     CHECK(file.diagnostics().empty());
-    const wb::Effects fe = file.theme()->resolve("Widget", "", 0).effects;
+    const wb::Effects fe = file.theme()->resolve("Widget", "", {}).effects;
     REQUIRE(fe.shader);
     CHECK(fe.shader->id == wb::ShaderId{77});
     CHECK(fe.shader->params[0] == 3);

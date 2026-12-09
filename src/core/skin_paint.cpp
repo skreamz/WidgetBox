@@ -160,7 +160,7 @@ std::optional<float> SkinClocks::heldFrame(const Widget& w) {
     return v->overrideSkinFrame;
 }
 
-std::uint8_t SkinClocks::transitionFrom(const Widget& w) { return w.style_.fromState; }
+WidgetStates SkinClocks::transitionFrom(const Widget& w) { return w.style_.fromState; }
 
 void SkinClocks::noteFrameChange(const Widget& w, double at) {
     // A widget is never a const object: the helpers see it const only through paint.

@@ -58,8 +58,8 @@ void checkSameStyles(const wb::Theme& a, const wb::Theme& b, std::string_view ty
                      std::string_view tag = {}, std::string_view part = {}) {
     for (int s = 0; s < 32; ++s) {
         INFO(type, " ", tag, " ", part, " state ", s);
-        CHECK(a.resolve(type, tag, static_cast<std::uint8_t>(s), part) ==
-              b.resolve(type, tag, static_cast<std::uint8_t>(s), part));
+        CHECK(a.resolve(type, tag, wb::WidgetStates{static_cast<std::uint8_t>(s)}, part) ==
+              b.resolve(type, tag, wb::WidgetStates{static_cast<std::uint8_t>(s)}, part));
     }
 }
 
@@ -78,19 +78,19 @@ TEST_CASE("selectors, tags, parts and states map onto Selector") {
     CHECK(t.resolve("Button", "", wb::WidgetState::Hovered | wb::WidgetState::Focused).radius == 0.f);
     CHECK(t.resolve("Checkbox", "", wb::WidgetState::Checked, "indicator").radius == 2.f);
     CHECK(t.resolve("Checkbox", "", wb::WidgetState::Checked).radius == 0.f);
-    CHECK(t.resolve("Checkbox", "", 0, "indicator").radius == 0.f);
-    CHECK(t.resolve("Anything", "", 0).fontSize == 13.f);
-    CHECK(t.resolve("Label", "muted", 0).foreground == wb::Color{0x88, 0x88, 0x88, 0xFF});
-    CHECK(t.resolve("Button", "muted", 0).foreground == wb::Color{0x88, 0x88, 0x88, 0xFF});
-    CHECK(t.resolve("Label", "", 0).foreground != wb::Color{0x88, 0x88, 0x88, 0xFF});
+    CHECK(t.resolve("Checkbox", "", {}, "indicator").radius == 0.f);
+    CHECK(t.resolve("Anything", "", {}).fontSize == 13.f);
+    CHECK(t.resolve("Label", "muted", {}).foreground == wb::Color{0x88, 0x88, 0x88, 0xFF});
+    CHECK(t.resolve("Button", "muted", {}).foreground == wb::Color{0x88, 0x88, 0x88, 0xFF});
+    CHECK(t.resolve("Label", "", {}).foreground != wb::Color{0x88, 0x88, 0x88, 0xFF});
 }
 
 TEST_CASE("a selector list applies the block to each selector") {
     auto r = parseOk("Checkbox, Radio::indicator:pressed, .x { radius: 3 }");
-    CHECK(r.theme->resolve("Checkbox", "", 0).radius == 3.f);
+    CHECK(r.theme->resolve("Checkbox", "", {}).radius == 3.f);
     CHECK(r.theme->resolve("Radio", "", wb::WidgetState::Pressed, "indicator").radius == 3.f);
-    CHECK(r.theme->resolve("Label", "x", 0).radius == 3.f);
-    CHECK(r.theme->resolve("Radio", "", 0).radius == 0.f);
+    CHECK(r.theme->resolve("Label", "x", {}).radius == 3.f);
+    CHECK(r.theme->resolve("Radio", "", {}).radius == 0.f);
 }
 
 TEST_CASE("selector errors: unknown state, part after a state, descendant selectors") {
@@ -108,14 +108,14 @@ TEST_CASE("colours in every form") {
         C { background: transparent; color: #AbCdEf }
     )");
     const wb::Theme& t = *r.theme;
-    CHECK(t.resolve("A", "", 0).background == wb::Color{0xAA, 0xBB, 0xCC, 0xFF});
-    CHECK(t.resolve("A", "", 0).foreground == wb::Color{0xAA, 0xBB, 0xCC, 0xDD});
-    CHECK(t.resolve("A", "", 0).border == wb::Color{0xAA, 0xBB, 0xCC, 0xFF});
-    CHECK(t.resolve("B", "", 0).background == wb::Color{0xAA, 0xBB, 0xCC, 0xDD});
-    CHECK(t.resolve("B", "", 0).foreground == kWhite);
-    CHECK(t.resolve("B", "", 0).border == kBlack);
-    CHECK(t.resolve("C", "", 0).background == wb::Color{0, 0, 0, 0});
-    CHECK(t.resolve("C", "", 0).foreground == wb::Color{0xAB, 0xCD, 0xEF, 0xFF});
+    CHECK(t.resolve("A", "", {}).background == wb::Color{0xAA, 0xBB, 0xCC, 0xFF});
+    CHECK(t.resolve("A", "", {}).foreground == wb::Color{0xAA, 0xBB, 0xCC, 0xDD});
+    CHECK(t.resolve("A", "", {}).border == wb::Color{0xAA, 0xBB, 0xCC, 0xFF});
+    CHECK(t.resolve("B", "", {}).background == wb::Color{0xAA, 0xBB, 0xCC, 0xDD});
+    CHECK(t.resolve("B", "", {}).foreground == kWhite);
+    CHECK(t.resolve("B", "", {}).border == kBlack);
+    CHECK(t.resolve("C", "", {}).background == wb::Color{0, 0, 0, 0});
+    CHECK(t.resolve("C", "", {}).foreground == wb::Color{0xAB, 0xCD, 0xEF, 0xFF});
 
     CHECK(errorCount(wb::parseTheme("A { color: #abcde }")) == 1);
     CHECK(errorCount(wb::parseTheme("A { color: #ggg }")) == 1);
@@ -136,9 +136,9 @@ TEST_CASE("relative and absolute mix") {
     expected.rule({"Button", "", wb::WidgetState::Pressed}, {.foregroundMix = wb::ColorMix{kBlack, 0.12f},
                                                 .borderMix = wb::ColorMix{kWhite, 0.04f}});
     checkSameStyles(*r.theme, expected, "Button");
-    CHECK(r.theme->resolve("A", "", 0).background == wb::Color{128, 128, 128, 255});
+    CHECK(r.theme->resolve("A", "", {}).background == wb::Color{128, 128, 128, 255});
     // 0.7f * 255 is 178.5 in float, so 70% is exactly the literal 0.7f.
-    CHECK(r.theme->resolve("B", "", 0).background == wb::Color{179, 179, 179, 255});
+    CHECK(r.theme->resolve("B", "", {}).background == wb::Color{179, 179, 179, 255});
 
     // A relative mix is not a colour: not in @tokens, not inside alpha().
     CHECK(hasErrorContaining(wb::parseTheme("@tokens { x: mix(white, 5%); }"), "relative"));
@@ -161,12 +161,12 @@ TEST_CASE("alpha replaces a token colour's alpha") {
     )");
     const wb::Theme& t = *r.theme;
     CHECK(t.tokens().palette.textMuted == wb::Color{0x9A, 0xA0, 0xAB, 0xFF});
-    CHECK(t.resolve("A", "", 0).background == wb::Color{0x9A, 0xA0, 0xAB, 0x80});
-    CHECK(t.resolve("B", "", 0).background == wb::Color{0x9A, 0xA0, 0xAB, 0xB3});
-    CHECK(t.resolve("C", "", 0).background == wb::Color{0x9A, 0xA0, 0xAB, 0x33});
-    CHECK(t.resolve("C", "", 0).foreground == wb::Color{0x9A, 0xA0, 0xAB, 0x33});
-    CHECK(t.resolve("C", "", 0).border == wb::Color{0x4C, 0x8D, 0xFF, 0x66});
-    CHECK(t.resolve("D", "", 0).background == wb::Color{128, 128, 128, 0});
+    CHECK(t.resolve("A", "", {}).background == wb::Color{0x9A, 0xA0, 0xAB, 0x80});
+    CHECK(t.resolve("B", "", {}).background == wb::Color{0x9A, 0xA0, 0xAB, 0xB3});
+    CHECK(t.resolve("C", "", {}).background == wb::Color{0x9A, 0xA0, 0xAB, 0x33});
+    CHECK(t.resolve("C", "", {}).foreground == wb::Color{0x9A, 0xA0, 0xAB, 0x33});
+    CHECK(t.resolve("C", "", {}).border == wb::Color{0x4C, 0x8D, 0xFF, 0x66});
+    CHECK(t.resolve("D", "", {}).background == wb::Color{128, 128, 128, 0});
 }
 
 TEST_CASE("padding takes one, two or four values in CSS order") {
@@ -176,10 +176,10 @@ TEST_CASE("padding takes one, two or four values in CSS order") {
         C { padding: 5 }
         D { padding: 2 0; }
     )");
-    CHECK(r.theme->resolve("A", "", 0).padding == wb::Insets{4, 1, 2, 3});
-    CHECK(r.theme->resolve("B", "", 0).padding == wb::Insets{12, 6, 12, 6});
-    CHECK(r.theme->resolve("C", "", 0).padding == wb::Insets::all(5));
-    CHECK(r.theme->resolve("D", "", 0).padding == wb::Insets{0, 2, 0, 2});
+    CHECK(r.theme->resolve("A", "", {}).padding == wb::Insets{4, 1, 2, 3});
+    CHECK(r.theme->resolve("B", "", {}).padding == wb::Insets{12, 6, 12, 6});
+    CHECK(r.theme->resolve("C", "", {}).padding == wb::Insets::all(5));
+    CHECK(r.theme->resolve("D", "", {}).padding == wb::Insets{0, 2, 0, 2});
     CHECK(hasErrorContaining(wb::parseTheme("A { padding: 1 2 3 }"), "1, 2 or 4"));
     CHECK(errorCount(wb::parseTheme("A { padding: 1 2 3 4 5 }")) == 1);
 }
@@ -191,15 +191,15 @@ TEST_CASE("numbers convert exactly like the C++ float literals") {
         C { transition: 16777216; radius: 0.000001 }
     )");
     const wb::Theme& t = *r.theme;
-    CHECK(t.resolve("A", "", 0).transitionSeconds == 0.12f);
-    CHECK(t.resolve("A", "", 0).radius == 1.5f);
-    CHECK(t.resolve("A", "", 0).borderWidth == -2.f);
-    CHECK(t.resolve("A", "", 0).fontSize == 7.25f);
-    CHECK(t.resolve("B", "", 0).transitionSeconds == 0.1f);
-    CHECK(t.resolve("B", "", 0).radius == 123456.7f);
-    CHECK(t.resolve("B", "", 0).borderWidth == 0.3333333f);
-    CHECK(t.resolve("C", "", 0).transitionSeconds == 16777216.f);
-    CHECK(t.resolve("C", "", 0).radius == 0.000001f);
+    CHECK(t.resolve("A", "", {}).transitionSeconds == 0.12f);
+    CHECK(t.resolve("A", "", {}).radius == 1.5f);
+    CHECK(t.resolve("A", "", {}).borderWidth == -2.f);
+    CHECK(t.resolve("A", "", {}).fontSize == 7.25f);
+    CHECK(t.resolve("B", "", {}).transitionSeconds == 0.1f);
+    CHECK(t.resolve("B", "", {}).radius == 123456.7f);
+    CHECK(t.resolve("B", "", {}).borderWidth == 0.3333333f);
+    CHECK(t.resolve("C", "", {}).transitionSeconds == 16777216.f);
+    CHECK(t.resolve("C", "", {}).radius == 0.000001f);
 }
 
 TEST_CASE("tokens: known names set ThemeTokens, custom names are variables, references resolve") {
@@ -226,7 +226,7 @@ TEST_CASE("tokens: known names set ThemeTokens, custom names are variables, refe
     CHECK(t.tokens().transitionSeconds == 0.25f);
     // Untouched known tokens keep the dark defaults.
     CHECK(t.tokens().palette.surface == wb::themes::darkTokens().palette.surface);
-    wb::Style s = t.resolve("Button", "", 0);
+    wb::Style s = t.resolve("Button", "", {});
     CHECK(s.background == wb::Color{255, 0, 0, 255});
     CHECK(s.padding == wb::Insets::all(5));
     CHECK(s.radius == 9.f);
@@ -254,8 +254,8 @@ TEST_CASE("a reference is accepted wherever a literal of its type is, function a
     expected.rule({"B"}, {.background = kBlack});
     expected.rule({"B", "", wb::WidgetState::Pressed}, {.backgroundMix = wb::ColorMix{kWhite, 0.12f}});
     checkSameStyles(*r.theme, expected, "B");
-    CHECK(r.theme->resolve("C", "", 0).background == wb::Color{128, 128, 128, 255});
-    CHECK(r.theme->resolve("C", "", 0).foreground == wb::Color{255, 255, 255, 128});
+    CHECK(r.theme->resolve("C", "", {}).background == wb::Color{128, 128, 128, 255});
+    CHECK(r.theme->resolve("C", "", {}).foreground == wb::Color{255, 255, 255, 128});
     CHECK(errorCount(wb::parseTheme("@tokens { a: 12; } B { background: mix(white, $a) }")) == 1);
 }
 
@@ -265,9 +265,9 @@ TEST_CASE("tokens share one scope in inlined text order across imports") {
     m.files["late.wbtheme"] = "B { background: $z }";
     auto r = parseOk("@tokens { x: #102030; } @import \"child.wbtheme\"; C { border-color: $y }",
                      {.path = "main.wbtheme", .read = m.reader()});
-    CHECK(r.theme->resolve("A", "", 0).background == wb::Color{0x10, 0x20, 0x30, 0xFF});
-    CHECK(r.theme->resolve("A", "", 0).foreground == wb::Color{0x10, 0x20, 0x30, 0x80});
-    CHECK(r.theme->resolve("C", "", 0).border == wb::Color{0x10, 0x20, 0x30, 0x80});
+    CHECK(r.theme->resolve("A", "", {}).background == wb::Color{0x10, 0x20, 0x30, 0xFF});
+    CHECK(r.theme->resolve("A", "", {}).foreground == wb::Color{0x10, 0x20, 0x30, 0x80});
+    CHECK(r.theme->resolve("C", "", {}).border == wb::Color{0x10, 0x20, 0x30, 0x80});
 
     // A token defined after the @import is not visible inside it.
     auto bad = wb::parseTheme("@import \"late.wbtheme\"; @tokens { z: #fff; }",
@@ -278,8 +278,8 @@ TEST_CASE("tokens share one scope in inlined text order across imports") {
 
 TEST_CASE("@base dark regenerates built-in rules from the final tokens") {
     auto r = parseOk("@base dark; @tokens { primary: #E0457B; }");
-    CHECK(r.theme->resolve("Button", "primary", 0).background == wb::Color::fromHex(0xE0457BFF));
-    CHECK(r.theme->resolve("Slider", "", 0, "fill").background == wb::Color::fromHex(0xE0457BFF));
+    CHECK(r.theme->resolve("Button", "primary", {}).background == wb::Color::fromHex(0xE0457BFF));
+    CHECK(r.theme->resolve("Slider", "", {}, "fill").background == wb::Color::fromHex(0xE0457BFF));
 
     auto d = parseOk("@base dark;");
     checkSameStyles(*d.theme, *wb::themes::dark(), "Button", "danger");
@@ -288,13 +288,13 @@ TEST_CASE("@base dark regenerates built-in rules from the final tokens") {
     CHECK(l.theme->tokens().isLight);
     checkSameStyles(*l.theme, *wb::themes::light(), "Button");
     checkSameStyles(*l.theme, *wb::themes::light(), "Dropdown");
-    CHECK(l.theme->resolve("Label", "heading", 0).fontSize == 18.f);
+    CHECK(l.theme->resolve("Label", "heading", {}).fontSize == 18.f);
 
     // No @base (or none): dark tokens and no built-in rules.
     for (const char* src : {"", "@base none;"}) {
         auto n = parseOk(src);
         CHECK(n.theme->tokens().palette.primary == wb::themes::darkTokens().palette.primary);
-        CHECK(n.theme->resolve("Button", "", 0).background == wb::Color{0, 0, 0, 0});
+        CHECK(n.theme->resolve("Button", "", {}).background == wb::Color{0, 0, 0, 0});
     }
     CHECK(hasErrorContaining(wb::parseTheme("@base sepia;"), "@base"));
 }
@@ -323,7 +323,7 @@ TEST_CASE("@import inlines at its position, relative to the importing file") {
     )",
                      {.path = "a/main.wbtheme", .read = m.reader()});
     CHECK(*m.asked == std::vector<std::string>{"a/parts/x.wbtheme"});
-    wb::Style s = r.theme->resolve("Button", "", 0);
+    wb::Style s = r.theme->resolve("Button", "", {});
     CHECK(s.radius == 2.f);
     CHECK(s.fontSize == 20.f);
     CHECK(s.padding == wb::Insets::all(4));
@@ -342,7 +342,7 @@ TEST_CASE("@import inlines at its position, relative to the importing file") {
     d.files["t/two.wbtheme"] = "@import \"a/../common.wbtheme\";";
     auto dr = parseOk("@import \"a/one.wbtheme\"; @import \"two.wbtheme\";",
                       {.path = "t/root.wbtheme", .read = d.reader()});
-    CHECK(dr.theme->resolve("B", "", 0).radius == 2.f);
+    CHECK(dr.theme->resolve("B", "", {}).radius == 2.f);
     CHECK(dr.files == std::vector<std::string>{"t/root.wbtheme", "t/a/one.wbtheme",
                                                "t/common.wbtheme", "t/two.wbtheme"});
     CHECK(d.asked->size() == 3);
@@ -438,13 +438,13 @@ TEST_CASE("@font records family and path") {
     CHECK(r.fonts[1].file == "themes/sub/x.wbtheme");
     CHECK(r.fonts[1].line == 1);
     CHECK(r.fonts[1].column == 20);
-    CHECK(r.theme->resolve("Label", "", 0).fontFamily == "Brand");
+    CHECK(r.theme->resolve("Label", "", {}).fontFamily == "Brand");
     CHECK(errorCount(wb::parseTheme("@font \"Brand\";")) == 1);
 }
 
 TEST_CASE("strings take the escapes backslash-quote and backslash-backslash") {
     auto r = parseOk(R"(A { font-family: "a \"b\" \\ c" })");
-    CHECK(r.theme->resolve("A", "", 0).fontFamily == R"(a "b" \ c)");
+    CHECK(r.theme->resolve("A", "", {}).fontFamily == R"(a "b" \ c)");
     CHECK(hasErrorContaining(wb::parseTheme(R"(A { font-family: "a\n" })"), "escape"));
 }
 
@@ -463,17 +463,17 @@ TEST_CASE("skin parses nine-slice with an image region") {
                      {.path = "skins/main.wbtheme", .resolveImage = resolve});
     CHECK(asked == std::vector<std::string>{"skins/btn.png", "skins/panel.png"});
     CHECK(r.files == std::vector<std::string>{"skins/main.wbtheme", "skins/btn.png", "skins/panel.png"});
-    auto skin = r.theme->resolve("Button", "", 0).skin;
+    auto skin = r.theme->resolve("Button", "", {}).skin;
     REQUIRE(skin);
     // resolve sanitises skins, which sets columns 0 to the frame count.
     wb::NineSlice want{wb::TextureId{7}, wb::Insets::all(8), {64, 64}, {32, 0, 32, 32}};
     wb::detail::sanitize(want);
     CHECK(*skin == want);
-    auto panel = r.theme->resolve("Panel", "", 0).skin;
+    auto panel = r.theme->resolve("Panel", "", {}).skin;
     REQUIRE(panel);
     CHECK(panel->slice == wb::Insets{4, 1, 2, 3});
     CHECK(panel->region == wb::Rect{});
-    CHECK_FALSE(r.theme->resolve("Panel", "plain", 0).skin);
+    CHECK_FALSE(r.theme->resolve("Panel", "plain", {}).skin);
 
     auto none = wb::parseTheme("Button { skin: nine-slice(image(\"btn.png\"), 8) }");
     CHECK(hasErrorContaining(none, "resolver"));
@@ -493,13 +493,13 @@ TEST_CASE("shadow, focus-ring and none") {
         A.flat { shadow: none; focus-ring: none }
         B { focus-ring: 2 -1.5 white }
     )");
-    wb::Style a = r.theme->resolve("A", "", 0);
+    wb::Style a = r.theme->resolve("A", "", {});
     CHECK(a.shadow == wb::Shadow{{0, 1}, 3, wb::Color::fromHex(0x00000059)});
     CHECK(a.focusRing == wb::FocusRing{wb::Color{255, 0, 0, 255}, 3, 1});
-    wb::Style flat = r.theme->resolve("A", "flat", 0);
+    wb::Style flat = r.theme->resolve("A", "flat", {});
     CHECK_FALSE(flat.shadow);
     CHECK(flat.focusRing.color.a == 0);
-    CHECK(r.theme->resolve("B", "", 0).focusRing == wb::FocusRing{kWhite, 2, -1.5f});
+    CHECK(r.theme->resolve("B", "", {}).focusRing == wb::FocusRing{kWhite, 2, -1.5f});
     CHECK(errorCount(wb::parseTheme("A { shadow: 0 1 #000 }")) == 1);
     CHECK(errorCount(wb::parseTheme("A { focus-ring: 3 #000 }")) == 1);
 }
@@ -510,8 +510,8 @@ TEST_CASE("a later declaration of the same property wins") {
         B { background: #000000 }
         B:hover { background: #102030; background: mix(white, 50%) }
     )");
-    CHECK(r.theme->resolve("A", "", 0).shadow);
-    CHECK(r.theme->resolve("A", "", 0).background == wb::Color{0x10, 0x20, 0x30, 0xFF});
+    CHECK(r.theme->resolve("A", "", {}).shadow);
+    CHECK(r.theme->resolve("A", "", {}).background == wb::Color{0x10, 0x20, 0x30, 0xFF});
     CHECK(r.theme->resolve("B", "", wb::WidgetState::Hovered).background == wb::Color{128, 128, 128, 255});
 }
 
@@ -524,7 +524,7 @@ TEST_CASE("an unknown property warns and the rest of the block applies") {
     CHECK(r.diagnostics[0].line == 2);
     CHECK(r.diagnostics[0].column == 3);
     CHECK(r.diagnostics[0].format() == "<memory>:2:3: warning: unknown property 'colour'");
-    CHECK(r.theme->resolve("Button", "", 0).radius == 5.f);
+    CHECK(r.theme->resolve("Button", "", {}).radius == 5.f);
 }
 
 TEST_CASE("errors carry file, line and column, and parsing continues to the next block") {
@@ -566,7 +566,7 @@ TEST_CASE("a result with an error has no theme") {
 
 TEST_CASE("a BOM, CRLF line endings and tabs parse") {
     auto r = parseOk("\xEF\xBB\xBF@base dark;\r\n\tButton {\r\n\t\tradius: 3;\r\n\t}\r\n");
-    CHECK(r.theme->resolve("Button", "", 0).radius == 3.f);
+    CHECK(r.theme->resolve("Button", "", {}).radius == 3.f);
     // Columns count bytes after the BOM: a tab is one column.
     auto e = wb::parseTheme("\xEF\xBB\xBF" "A {\r\n\tradius: x;\r\n}");
     REQUIRE(e.diagnostics.size() == 1);
@@ -579,7 +579,7 @@ TEST_CASE("a BOM, CRLF line endings and tabs parse") {
 
 TEST_CASE("comments are skipped") {
     auto r = parseOk("/* a { */ A { /* x */ radius: /**/ 4; // trailing } \n } // end");
-    CHECK(r.theme->resolve("A", "", 0).radius == 4.f);
+    CHECK(r.theme->resolve("A", "", {}).radius == 4.f);
 }
 
 TEST_CASE("numbers parse the same under a decimal-comma C locale") {
@@ -594,9 +594,9 @@ TEST_CASE("numbers parse the same under a decimal-comma C locale") {
     }
     REQUIRE(std::localeconv()->decimal_point[0] == ',');
     auto r = parseOk("A { radius: 1.5; transition: 0.12 } B { background: mix(#000000, #FFFFFF, 70%) }");
-    CHECK(r.theme->resolve("A", "", 0).radius == 1.5f);
-    CHECK(r.theme->resolve("A", "", 0).transitionSeconds == 0.12f);
-    CHECK(r.theme->resolve("B", "", 0).background.r == 179);
+    CHECK(r.theme->resolve("A", "", {}).radius == 1.5f);
+    CHECK(r.theme->resolve("A", "", {}).transitionSeconds == 0.12f);
+    CHECK(r.theme->resolve("B", "", {}).background.r == 179);
 }
 
 TEST_CASE("malformed input gives diagnostics, never a crash or a hang") {
@@ -843,8 +843,8 @@ TEST_CASE("an unknown property's value is skipped with its braces") {
     CHECK(r.ok());
     CHECK(r.diagnostics.size() == 2);
     REQUIRE(r.theme);
-    CHECK(r.theme->resolve("A", "", 0).radius == 3);
-    CHECK(r.theme->resolve("B", "", 0).radius == 4);
+    CHECK(r.theme->resolve("A", "", {}).radius == 3);
+    CHECK(r.theme->resolve("B", "", {}).radius == 4);
 }
 
 TEST_CASE("an error inside @tokens skips only that definition") {
@@ -866,7 +866,7 @@ TEST_CASE("@base editor-dark starts from the editor tokens") {
     auto r = wb::parseTheme("@base editor-dark;");
     REQUIRE(r.ok());
     CHECK(r.theme->tokens().fontSize == 12);
-    CHECK(r.theme->resolve("Button", "", 0).padding == wb::Insets{8, 3, 8, 3});
+    CHECK(r.theme->resolve("Button", "", {}).padding == wb::Insets{8, 3, 8, 3});
     auto l = wb::parseTheme("@base editor-light;");
     REQUIRE(l.ok());
     CHECK(l.theme->tokens().isLight);
@@ -910,11 +910,11 @@ TEST_CASE("overscroll parses platform, none, bounce and stretch and rejects othe
         "ScrollArea { overscroll: bounce } ScrollArea.s { overscroll: stretch } "
         "ScrollArea.n { overscroll: none } ScrollArea.p { overscroll: platform }");
     const wb::Theme& t = *r.theme;
-    CHECK(t.resolve("ScrollArea", "", 0).overscroll == wb::Overscroll::Bounce);
-    CHECK(t.resolve("ScrollArea", "s", 0).overscroll == wb::Overscroll::Stretch);
-    CHECK(t.resolve("ScrollArea", "n", 0).overscroll == wb::Overscroll::Off);
-    CHECK(t.resolve("ScrollArea", "p", 0).overscroll == wb::Overscroll::Platform);
-    CHECK(t.resolve("Button", "", 0).overscroll == wb::Overscroll::Platform);  // no rule sets it
+    CHECK(t.resolve("ScrollArea", "", {}).overscroll == wb::Overscroll::Bounce);
+    CHECK(t.resolve("ScrollArea", "s", {}).overscroll == wb::Overscroll::Stretch);
+    CHECK(t.resolve("ScrollArea", "n", {}).overscroll == wb::Overscroll::Off);
+    CHECK(t.resolve("ScrollArea", "p", {}).overscroll == wb::Overscroll::Platform);
+    CHECK(t.resolve("Button", "", {}).overscroll == wb::Overscroll::Platform);  // no rule sets it
     auto bad = wb::parseTheme("ScrollArea { overscroll: wobble }");
     CHECK_FALSE(bad.ok());
     CHECK(hasErrorContaining(bad, "expected platform, none, bounce or stretch"));

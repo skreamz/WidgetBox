@@ -213,7 +213,7 @@ struct Selector {
     bool matches(std::string_view widgetType, std::string_view widgetTag, WidgetStates state,
                  std::string_view widgetPart = {}) const {
         return (type.empty() || type == widgetType) && (tag.empty() || tag == widgetTag) &&
-               (state & states) == states && part == widgetPart;
+               state.hasAll(states) && part == widgetPart;
     }
 };
 

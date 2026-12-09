@@ -55,7 +55,7 @@ struct PointerButton : wb::Button {
     }
 };
 
-bool hovered(const wb::Widget& w) { return (w.state() & wb::WidgetState::Hovered) != 0; }
+bool hovered(const wb::Widget& w) { return w.state().has(wb::WidgetState::Hovered); }
 
 // A main window (400x300) whose Recorder holds focus, and a 200x100 world screen with "OK" at
 // (20, 20, 80, 30) and a TextField below it.
@@ -258,7 +258,7 @@ TEST_CASE("cancelPointers cancels held buttons and leaves hovers") {
     CHECK(f.ok->actions ==
           std::vector{wb::PointerAction::Move, wb::PointerAction::Down, wb::PointerAction::Cancel});
     CHECK_FALSE(hovered(*f.ok));
-    CHECK_FALSE((f.ok->state() & wb::WidgetState::Pressed) != 0);
+    CHECK_FALSE(f.ok->state().has(wb::WidgetState::Pressed));
     f.screen->pointerUp();  // nothing is held any more
     f.ctx.update(0);
     CHECK(f.ok->actions.size() == 3);

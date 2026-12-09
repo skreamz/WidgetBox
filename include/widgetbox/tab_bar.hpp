@@ -235,7 +235,7 @@ private:
 
     std::size_t indexOfId(std::uint64_t id) const;
     /// A tab part's style ("tab" 0, "close" 1) for a state, cached per theme and generation.
-    const Style& tabPartStyle(std::size_t part, std::uint8_t state) const;
+    const Style& tabPartStyle(std::size_t part, WidgetStates state) const;
     /// A tab's measured width, clamped to [kMinTabWidth, kMaxTabWidth].
     float naturalWidth(const Tab& t) const;
     float tabHeight() const;

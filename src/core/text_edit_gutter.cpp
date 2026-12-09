@@ -162,7 +162,7 @@ Color TextEdit::Impl::markerColor(const std::string& cls) {
         markerGeneration = th.generation();
     }
     if (const auto it = markerLooks.find(cls); it != markerLooks.end()) return it->second;
-    return markerLooks.emplace(cls, th.resolve("GutterMarker", cls, 0).foreground).first->second;
+    return markerLooks.emplace(cls, th.resolve("GutterMarker", cls, {}).foreground).first->second;
 }
 
 void TextEdit::Impl::mapMarkers(const TextChange& c) {

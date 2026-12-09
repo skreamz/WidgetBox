@@ -262,7 +262,7 @@ std::size_t EditBar::itemAt(Vec2 p) const {
 }
 
 void EditBar::paintContent(Painter& p) {
-    const std::uint8_t restState = state() & static_cast<std::uint8_t>(~(WidgetState::Hovered | WidgetState::Pressed));
+    const WidgetStates restState = state() & ~(WidgetState::Hovered | WidgetState::Pressed);
     // The items rest in the bar's state without its hover and press: only the lit item shows them.
     std::optional<Style> restOwned;
     const Style* rest = &partStyle(0);

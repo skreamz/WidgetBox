@@ -66,8 +66,8 @@ struct Fixture {
     explicit Fixture(std::string_view text = {}, wb::Size size = {600, 400}) : win(ctx.createWindow({.size = size})) {
         ctx.setPlatform(&platform);
         theme->rule({"TextEdit"}, {.foreground = kBlue});
-        theme->rule({"TextEdit", "", 0, "line-number"}, {.foreground = kGreen});
-        theme->rule({"TextEdit", "", 0, "line-number-current"}, {.foreground = kRed});
+        theme->rule({"TextEdit", "", {}, "line-number"}, {.foreground = kGreen});
+        theme->rule({"TextEdit", "", {}, "line-number-current"}, {.foreground = kRed});
         theme->rule({"GutterMarker", "mark"}, {.foreground = kOrange});
         theme->rule({"GutterMarker", "note"}, {.foreground = kCyan});
         ctx.setTheme(theme);
@@ -352,10 +352,10 @@ TEST_CASE("a marker draws its icon, text or dot in its class colour") {
     f.ctx.update(0);
     // The built-in rules: GutterMarker.error in the palette's danger.
     const wb::Color danger = f.theme->tokens().palette.danger;
-    CHECK(f.theme->resolve("GutterMarker", "error", 0).foreground == danger);
-    CHECK(f.theme->resolve("GutterMarker", "breakpoint", 0).foreground == danger);
-    CHECK(f.theme->resolve("GutterMarker", "warning", 0).foreground == f.theme->tokens().palette.warning);
-    CHECK(f.theme->resolve("GutterMarker", "info", 0).foreground == f.theme->tokens().palette.primary);
+    CHECK(f.theme->resolve("GutterMarker", "error", {}).foreground == danger);
+    CHECK(f.theme->resolve("GutterMarker", "breakpoint", {}).foreground == danger);
+    CHECK(f.theme->resolve("GutterMarker", "warning", {}).foreground == f.theme->tokens().palette.warning);
+    CHECK(f.theme->resolve("GutterMarker", "info", {}).foreground == f.theme->tokens().palette.primary);
     // A monochrome icon tinted with the class colour, centred in its cell at its own size.
     GutterMarker icon = dot("mark");
     icon.icon = wb::Icon{wb::TextureId{77}, {10, 10}, {0, 0, 1, 1}, true};

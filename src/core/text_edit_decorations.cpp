@@ -26,7 +26,7 @@ const TextEdit::Impl::DecorationLook& TextEdit::Impl::decorationLook(const std::
         decoGeneration = th.generation();
     }
     if (const auto it = decoLooks.find(cls); it != decoLooks.end()) return it->second;
-    const Style st = th.resolve("TextDecoration", cls, 0);
+    const Style st = th.resolve("TextDecoration", cls, {});
     DecorationLook lk;
     lk.background = st.background;
     lk.foreground = st.foreground;

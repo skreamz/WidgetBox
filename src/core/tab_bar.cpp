@@ -63,7 +63,7 @@ std::size_t TabBar::indexOfId(std::uint64_t id) const {
     return npos;
 }
 
-const Style& TabBar::tabPartStyle(std::size_t part, std::uint8_t state) const {
+const Style& TabBar::tabPartStyle(std::size_t part, WidgetStates state) const {
     const Theme& th = theme();
     if (cache_.theme != &th || cache_.generation != th.generation() || cache_.skins != codeSkinVersion() ||
         cache_.tag != tag()) {
@@ -74,7 +74,7 @@ const Style& TabBar::tabPartStyle(std::size_t part, std::uint8_t state) const {
         for (auto& row : cache_.styles)
             for (auto& s : row) s.reset();
     }
-    std::optional<Style>& slot = cache_.styles[part][state & 31u];
+    std::optional<Style>& slot = cache_.styles[part][state.bits()];
     if (!slot) slot = resolvePartIn(th, state, part);  // the theme, then the code skins
     return *slot;
 }
@@ -185,7 +185,7 @@ std::optional<TooltipSpot> TabBar::tooltipAt(Vec2 p) const {
 // Geometry.
 
 float TabBar::tabHeight() const {
-    const Style& s = tabPartStyle(0, 0);
+    const Style& s = tabPartStyle(0, {});
     float line = 0;
     float minTab = 0;
     if (Context* ctx = context()) {
@@ -199,7 +199,7 @@ float TabBar::tabHeight() const {
 }
 
 float TabBar::naturalWidth(const Tab& t) const {
-    const Style& s = tabPartStyle(0, 0);
+    const Style& s = tabPartStyle(0, {});
     float w = positiveOr0(s.padding.left) + positiveOr0(s.padding.right);
     const float text = t.info.text.empty() ? 0.f : positiveOr0(detail::measureText(*this, s, t.info.text, {}).w);
     w += text;
@@ -307,7 +307,7 @@ Rect TabBar::tabRect(std::size_t index) const {
 Rect TabBar::closeRect(std::size_t index) const {
     if (index >= tabs_.size() || !tabs_[index].info.closable) return {};
     const Rect r = tabRect(index);
-    const Rect in = r.inset(tabPartStyle(0, 0).padding);
+    const Rect in = r.inset(tabPartStyle(0, {}).padding);
     return {in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize};
 }
 
@@ -760,8 +760,8 @@ void TabBar::paint(Painter& p) {
     const Rect b = bounds();
     detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);
     const Rect strip = stripRect();
-    const std::uint8_t base = state() & WidgetState::Disabled;
-    const bool hovered = (state() & WidgetState::Hovered) != 0;
+    const WidgetStates base = state() & WidgetState::Disabled;
+    const bool hovered = state().has(WidgetState::Hovered);
     const std::size_t pressed = press_ && !press_->swiped && press_->button == 0 && !press_->onClose
                                     ? indexOfId(press_->tab)
                                     : npos;
@@ -770,7 +770,7 @@ void TabBar::paint(Painter& p) {
     const Style& indicator = partStyle(2);
     auto drawTab = [&](std::size_t i, Rect r) {
         if (!(r.w > 0) || r.x >= strip.x + strip.w || r.x + r.w <= strip.x) return;
-        std::uint8_t st = base;
+        WidgetStates st = base;
         if (hovered && dragged == npos && hoverTab_ == i) st |= WidgetState::Hovered;
         if (i == pressed) st |= WidgetState::Pressed;
         if (current_ == i) st |= WidgetState::Checked;

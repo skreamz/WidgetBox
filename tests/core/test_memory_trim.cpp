@@ -302,7 +302,7 @@ TEST_CASE("a ThemeFile's file images reload through its read callback after a tr
     };
     wb::ThemeFile f(ctx, "t/theme.wbtheme", opts);
     REQUIRE(f.ok());
-    const auto skin = f.theme()->resolve("Button", "", 0).skin;
+    const auto skin = f.theme()->resolve("Button", "", {}).skin;
     REQUIRE(skin);
     const wb::TextureId id = skin->texture;
     const std::vector<std::byte> uploaded = r.textures.at(id).pixels;

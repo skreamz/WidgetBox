@@ -129,11 +129,11 @@ bool TextEdit::Impl::refreshLooks() {
     const Theme& th = self.theme();
     if (looksValid && lookTheme == &th && lookGeneration == th.generation() && spanLooks.size() == spanClasses.size())
         return false;
-    const Style base = th.resolve("TextSpan", "", 0);
+    const Style base = th.resolve("TextSpan", "", {});
     std::vector<SpanLook> next(spanClasses.size());
     bool families = false;
     for (std::size_t cls = 1; cls < spanClasses.size(); ++cls) {
-        const Style st = th.resolve("TextSpan", spanClasses[cls], 0);
+        const Style st = th.resolve("TextSpan", spanClasses[cls], {});
         SpanLook& lk = next[cls];
         // A field equal to the class-less rule's counts as unset.
         if (st.foreground != base.foreground) lk.foreground = st.foreground;

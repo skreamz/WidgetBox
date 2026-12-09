@@ -19,6 +19,7 @@
 #include "widgetbox/painter.hpp"
 #include "widgetbox/skin.hpp"
 #include "widgetbox/transform.hpp"
+#include "widgetbox/widget_state.hpp"
 
 namespace wb {
 class Context;
@@ -145,7 +146,7 @@ inline constexpr std::uint8_t kSkinFrameField = 5;
 // One Widget::setSkin entry: the part's slot (detail::PartSlot), the states it needs, and the skin.
 struct CodeSkin {
     std::uint8_t slot = 0;
-    std::uint8_t states = 0;
+    WidgetStates states{};
     PartSkin skin{};
 };
 

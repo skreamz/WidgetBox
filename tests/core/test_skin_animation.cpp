@@ -160,7 +160,7 @@ TEST_CASE("re-entering the pressed state restarts a one-shot") {
 
 TEST_CASE("the same skin across a state change keeps its clock") {
     Fixture f;
-    f.flip.setSkin("", 0, skinOf(sheet(13, 8)));
+    f.flip.setSkin("", {}, skinOf(sheet(13, 8)));
     // Hovered changes only the tint: the image is the same, so its clock runs on.
     f.flip.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{200, 200, 200, 255}});
     f.ctx.update(0.25);
@@ -174,7 +174,7 @@ TEST_CASE("the same skin across a state change keeps its clock") {
 
     // Changed frames are a changed image: the clock restarts.
     wb::NineSlice faster = sheet(13, 8, 24);
-    f.flip.setSkin("", 0, skinOf(faster));
+    f.flip.setSkin("", {}, skinOf(faster));
     CHECK(f.shown(13, 8) == 0);
 }
 
@@ -183,7 +183,7 @@ TEST_CASE("a cross-faded outgoing flipbook holds the frame it showed when the tr
     auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
     theme->rule({.type = "Flip"}, {.transitionSeconds = 1});
     f.flip.setTheme(theme);
-    f.flip.setSkin("", 0, skinOf(sheet(27, 8)));
+    f.flip.setSkin("", {}, skinOf(sheet(27, 8)));
     f.flip.setSkin("", wb::WidgetState::Hovered, skinOf(sheet(28, 8)));
     f.ctx.update(0.25);
     CHECK(f.shown(27, 8) == 3);

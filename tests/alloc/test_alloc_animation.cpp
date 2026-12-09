@@ -121,7 +121,7 @@ TEST_CASE("style colour, radius and host property tracks allocate nothing per fr
     buttons[0]->clearAnimatedStyle();
     const wb::Color mid = buttons[0]->style().border;
     CHECK(mid != wb::Color{0, 0, 255, 255});
-    CHECK(mid != theme->resolve("Button", "", 0).border);
+    CHECK(mid != theme->resolve("Button", "", {}).border);
     CHECK(ctx.animator().running() == 20);
     CHECK(sink > 0);
 }

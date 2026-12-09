@@ -51,7 +51,7 @@ struct SkinClocks {
     static std::optional<float> heldFrame(const Widget& w);
     // The widget state its latest style transition left (its resolved state before any ran):
     // while a cross-fade runs, whether a mark showed in the outgoing look.
-    static std::uint8_t transitionFrom(const Widget& w);
+    static WidgetStates transitionFrom(const Widget& w);
     // Lowers the widget's skinNextFrame to `at` (allocating its visual block if it has none).
     static void noteFrameChange(const Widget& w, double at);
 };

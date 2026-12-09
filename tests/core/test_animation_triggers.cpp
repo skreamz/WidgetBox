@@ -128,10 +128,10 @@ TEST_CASE("triggers resolve by cascade and an engaged null clears them") {
     const AnimPtr f = fade();
     t->rule({"Panel"}, {.onAppear = f, .onLeave = f});
     t->rule({"Panel", "plain"}, {.onAppear = AnimPtr{}});
-    CHECK(t->resolve("Panel", "", 0).triggers.appear == f);
-    CHECK(t->resolve("Panel", "plain", 0).triggers.appear == nullptr);
-    CHECK(t->resolve("Panel", "plain", 0).triggers.leave == f);  // only the engaged one clears
-    CHECK(t->resolve("Button", "", 0).triggers == wb::AnimationTriggers{});
+    CHECK(t->resolve("Panel", "", {}).triggers.appear == f);
+    CHECK(t->resolve("Panel", "plain", {}).triggers.appear == nullptr);
+    CHECK(t->resolve("Panel", "plain", {}).triggers.leave == f);  // only the engaged one clears
+    CHECK(t->resolve("Button", "", {}).triggers == wb::AnimationTriggers{});
     // lerp snaps the triggers and the ease at the midpoint.
     wb::Style a, b;
     b.triggers.enter = f;
@@ -307,7 +307,7 @@ TEST_CASE("setVisible(false) plays the exit on a ghost") {
     CHECK(blurred == 1);
     CHECK_FALSE(button.hasFocus());
     ptr(s.ctx, *s.win, PointerAction::Move, {50, 10});
-    CHECK((button.state() & wb::WidgetState::Hovered) == 0);
+    CHECK(!button.state().has(wb::WidgetState::Hovered));
     CHECK(paintedAlpha(s.ctx, *s.win, kRed) == 255);  // painted at full opacity, at its bounds
     CHECK(button.bounds() == bounds);
     s.ctx.update(0.25);
@@ -695,7 +695,7 @@ TEST_CASE("an appear under a resting pointer is hovered in the same update") {
     auto& button = s.add<wb::Button>({0, 0, 100, 20}, "go");
     s.ctx.update(0);
     CHECK(button.renderTransform().translate.x == 100);
-    CHECK((button.state() & wb::WidgetState::Hovered) != 0);
+    CHECK(button.state().has(wb::WidgetState::Hovered));
 }
 
 TEST_CASE("an exit setter that removes or re-shows its widget is safe") {
@@ -744,7 +744,7 @@ TEST_CASE("a throwing exit setter still releases the widget and hides or removes
     CHECK_THROWS_AS(s.ctx.update(0), std::runtime_error);  // the deferred error
     // remove(): pressed (captured) by the mouse, then removed.
     ptr(s.ctx, *s.win, PointerAction::Down, {50, 40});
-    REQUIRE((b.state() & wb::WidgetState::Pressed) != 0);
+    REQUIRE(b.state().has(wb::WidgetState::Pressed));
     bool destroyed = false;
     b.destroyed.connect([&] { destroyed = true; });
     CHECK_NOTHROW(b.remove());
@@ -784,7 +784,7 @@ TEST_CASE("an exit's pointer capture and hover are released at its start") {
     REQUIRE((b.state() & (wb::WidgetState::Pressed | wb::WidgetState::Hovered)) == (wb::WidgetState::Pressed | wb::WidgetState::Hovered));
     b.setVisible(false);
     CHECK(b.exiting());
-    CHECK((b.state() & (wb::WidgetState::Pressed | wb::WidgetState::Hovered)) == 0);
+    CHECK_FALSE((b.state() & (wb::WidgetState::Pressed | wb::WidgetState::Hovered)).any());
     ptr(s.ctx, *s.win, PointerAction::Up, {50, 10});
     CHECK(clicks == 0);
 }

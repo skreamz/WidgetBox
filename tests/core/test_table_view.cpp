@@ -241,7 +241,7 @@ TEST_CASE("a double click on an edge fits the column") {
     auto textW = [&](const wb::Widget& w, const std::string& s) {
         return f.ctx.fonts().measure(s, "", w.style().fontSize, 1, {}).w;
     };
-    const wb::Insets pad = f.table.theme().resolve("TableHeader", "", 0, "section").padding;
+    const wb::Insets pad = f.table.theme().resolve("TableHeader", "", {}, "section").padding;
     auto fitted = [&](std::size_t c) {
         float w = textW(f.table.header(), f.table.column(c).title);
         for (std::size_t r = 0; f.table.body().itemAt(r); ++r) {
@@ -603,7 +603,7 @@ TEST_CASE("fitColumn reads the column's own cells right after a move or a hide")
     f.table.setColumns({col("A", 300), col("B", 300), col("C", 300)});
     f.ctx.update(0);
     auto fitted = [&](std::size_t modelColumn) {
-        const wb::Style sec = f.table.theme().resolve("TableHeader", "", 0, "section");
+        const wb::Style sec = f.table.theme().resolve("TableHeader", "", {}, "section");
         const ViewItem& row = *f.table.body().itemAt(0);
         const float w = f.ctx.fonts().measure(std::string(5 + 6 * modelColumn, 'x'), "", row.style().fontSize, 1, {}).w;
         return w + sec.padding.left + sec.padding.right;
@@ -623,11 +623,11 @@ TEST_CASE("fitColumn reads the column's own cells right after a move or a hide")
 TEST_CASE("the header uses the section style's font for its height, titles and fit") {
     Fixture f;
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
-    th->rule({"TableHeader", "", 0, "section"}, {.fontSize = 30.f});
+    th->rule({"TableHeader", "", {}, "section"}, {.fontSize = 30.f});
     f.table.setTheme(th);
     f.table.setColumns({col("Title", 100)});
     f.ctx.update(0);
-    const wb::Style sec = f.table.theme().resolve("TableHeader", "", 0, "section");
+    const wb::Style sec = f.table.theme().resolve("TableHeader", "", {}, "section");
     REQUIRE(sec.fontSize == 30.f);
     CHECK(near(f.table.header().bounds().h,
                30.f * 1.2f + sec.padding.top + sec.padding.bottom + f.table.header().style().borderWidth));

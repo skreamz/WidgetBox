@@ -704,7 +704,7 @@ TEST_CASE("a parent's row paints its branch arrow and a leaf's none") {
     Fixture f;
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
     const wb::Color kArrow{200, 20, 120, 255};
-    th->rule({"TreeRow", "", 0, "branch"}, {.foreground = kArrow});
+    th->rule({"TreeRow", "", {}, "branch"}, {.foreground = kArrow});
     th->rule({"TreeRow", "", wb::WidgetState::Hovered, "branch"}, {.foreground = kArrow});
     f.ctx.setTheme(th);
     f.ctx.update(0);

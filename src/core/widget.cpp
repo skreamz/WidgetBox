@@ -642,7 +642,7 @@ void Widget::notifyUnavailable() {
 }
 
 void Widget::setStateFlag(WidgetState flag, bool on) {
-    auto next = static_cast<std::uint8_t>(on ? state_ | flag : state_ & ~flag);
+    const WidgetStates next = on ? state_ | flag : state_ & ~flag;
     if (next == state_) return;
     state_ = next;
     invalidatePaint();
@@ -654,9 +654,8 @@ bool Widget::enabled() const {
     return true;
 }
 
-std::uint8_t Widget::state() const {
-    return enabled() ? static_cast<std::uint8_t>(state_ & ~WidgetState::Disabled)
-                     : static_cast<std::uint8_t>(state_ | WidgetState::Disabled);
+WidgetStates Widget::state() const {
+    return enabled() ? state_ & ~WidgetState::Disabled : state_ | WidgetState::Disabled;
 }
 
 void Widget::setTheme(std::shared_ptr<const Theme> t) {
@@ -733,7 +732,7 @@ void sanitizeImage(std::optional<NineSlice>& n) {
 
 }  // namespace
 
-Style Widget::resolveSlot(const Theme& th, std::uint8_t st, std::size_t slot) const {
+Style Widget::resolveSlot(const Theme& th, WidgetStates st, std::size_t slot) const {
     const auto names = styleParts();
     const std::string_view part = slot == 0 || slot > names.size() ? std::string_view{} : names[slot - 1];
     Style s = th.resolve(typeName(), tag_, st, part);
@@ -748,7 +747,7 @@ Style Widget::resolveSlot(const Theme& th, std::uint8_t st, std::size_t slot) co
     bool applied = false;
     for (int count = 0; count <= 8; ++count)
         for (const detail::CodeSkin& e : visual_->skins) {
-            if (std::size_t{e.slot} != slot || std::popcount(e.states) != count || (st & e.states) != e.states)
+            if (std::size_t{e.slot} != slot || std::popcount(e.states.bits()) != count || !st.hasAll(e.states))
                 continue;
             patchOf(e.skin).applyTo(s);
             applied = true;
@@ -910,7 +909,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         invalidateLayout();  // also requests a redraw
         return false;
     }
-    if (std::uint8_t now = state(); now != s.resolvedState) {
+    if (WidgetStates now = state(); now != s.resolvedState) {
         s.fromState = s.resolvedState;
         s.resolvedState = now;
         s.self.from = s.self.current;

@@ -345,7 +345,7 @@ bool ComboBox::handleEvent(const Event& e) {
 
 PlatformBackend::Cursor ComboBox::cursor() const {
     // The pointer may have moved on to another widget since the last Move here (no event says so).
-    const bool over = arrowHover_ && (state() & WidgetState::Hovered) != 0;
+    const bool over = arrowHover_ && state().has(WidgetState::Hovered);
     return over ? PlatformBackend::Cursor::Arrow : TextField::cursor();
 }
 

@@ -47,8 +47,8 @@ struct Fixture {
                               .border = wb::Color{0, 0, 0, 0},
                               .borderWidth = 0.f,
                               .padding = wb::Insets::all(padding)});
-        t->rule({"Minimap", "", 0, "marker"}, {.background = kMarkerRed});
-        t->rule({"Minimap", "", 0, "player"}, {.background = kPlayerBlue});
+        t->rule({"Minimap", "", {}, "marker"}, {.background = kMarkerRed});
+        t->rule({"Minimap", "", {}, "player"}, {.background = kPlayerBlue});
         c.setTheme(t);
         return c.createWindow({.size = size});
     }

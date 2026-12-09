@@ -434,7 +434,7 @@ edit.setSpanStyle("keyword", wb::TextSpanStyle{.foreground = wb::Color{0x56, 0x9
 
 **Overlaps.** Each field (foreground, background, font family) is resolved on its own. Across layers the higher priority wins (ties: the later-created layer). Within a layer the later span in `lineSpans` order wins. So a semantic-token layer above a lexer layer can set only a foreground and keep the lexer's background.
 
-**Look.** A class resolves as `theme().resolve("TextSpan", cls, 0)`. A field equal to the same field of the class-less `resolve("TextSpan", "", 0)` counts as unset, so the TextEdit's own colour applies. The fields read are `foreground`, `background` and `fontFamily`. A weight is chosen by family name ("Inter SemiBold"), as everywhere. There are no italics and no per-span font sizes. `setSpanStyle(cls, style)` overrides the theme field by field in code; `std::nullopt` removes the override. While the TextEdit is disabled, span foregrounds are ignored.
+**Look.** A class resolves as `theme().resolve("TextSpan", cls, {})`. A field equal to the same field of the class-less `resolve("TextSpan", "", {})` counts as unset, so the TextEdit's own colour applies. The fields read are `foreground`, `background` and `fontFamily`. A weight is chosen by family name ("Inter SemiBold"), as everywhere. There are no italics and no per-span font sizes. `setSpanStyle(cls, style)` overrides the theme field by field in code; `std::nullopt` removes the override. While the TextEdit is disabled, span foregrounds are ignored.
 
 **Painting.** Span backgrounds are filled after the current line and before the find matches. Glyphs are coloured one by one, by their cluster's first byte, through `Painter::glyphRun` with per-glyph colours. A span whose font family differs splits the line's chunks there: the chunk is measured and shaped in that family, and an edge inside a grapheme cluster moves to the cluster's end. A span that changes only colours repaints without laying the line out again. The line being composed by an IME is painted without spans.
 
@@ -468,7 +468,7 @@ edit.setDecorations(lsp, {
 - `setDecorations(layer, list)` replaces the layer's decorations. Ranges are normalised: reversed ends are swapped, each end is clamped to the document (a line past the last goes to its end), the start moves back and the end forward to code-point boundaries. A layer is kept sorted by start.
 - `decorations(layer)` reads a layer as stored and mapped. `decorationsAt(p)` answers every layer's decorations at `p` (start <= p < end, plus the empty ones at p), highest priority first.
 
-**Kinds and look.** A class resolves as `theme().resolve("TextDecoration", cls, 0)`. A class with no rule gets the theme's defaults: the text colour, the border colour and no background.
+**Kinds and look.** A class resolves as `theme().resolve("TextDecoration", cls, {})`. A class with no rule gets the theme's defaults: the text colour, the border colour and no background.
 
 | Kind | Draws | Style fields |
 |---|---|---|
@@ -506,7 +506,7 @@ edit.onGutterPressed([&](std::string_view column, std::size_t line, const wb::Po
 
 **Line numbers.** The column is as wide as the digits of the line count (at least 2) times the advance of `"0"`, plus the `gutter` part's left and right padding. Each line's 1-based number is drawn on its first row only, right-aligned, in the `line-number` part's foreground, or `line-number-current`'s for a line holding a caret.
 
-**Markers.** `setGutterMarker(column, line, marker)` sets or (with `std::nullopt`) removes a line's marker; one per line and column. `GutterMarker{cls, icon, text, tooltip}` is drawn centred in its line's first row: the icon (scaled down to fit, and tinted with `resolve("GutterMarker", cls, 0).foreground` when monochrome), else the text in that foreground, else a filled circle 0.6 of the smaller of the column's width and the line height. A non-empty tooltip answers `tooltipAt` over the cell. `clearGutterMarkers(column)` empties a column, `removeGutter(id)` removes it and returns whether it existed.
+**Markers.** `setGutterMarker(column, line, marker)` sets or (with `std::nullopt`) removes a line's marker; one per line and column. `GutterMarker{cls, icon, text, tooltip}` is drawn centred in its line's first row: the icon (scaled down to fit, and tinted with `resolve("GutterMarker", cls, {}).foreground` when monochrome), else the text in that foreground, else a filled circle 0.6 of the smaller of the column's width and the line height. A non-empty tooltip answers `tooltipAt` over the cell. `clearGutterMarkers(column)` empties a column, `removeGutter(id)` removes it and returns whether it existed.
 
 Edge cases: `addGutter` throws `std::invalid_argument` for an id already added, `"line-numbers"` or `"folding"`. A width that is not a finite positive number is 0. `setGutterMarker`, `clearGutterMarkers` and `gutterMarker` do nothing (or return null) for an unknown column; a marker past the last line is ignored.
 

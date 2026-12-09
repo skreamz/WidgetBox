@@ -514,15 +514,15 @@ public:
     /// an unknown part is ignored. The entries apply after every theme rule, each as a StylePatch
     /// of its fields (PartSkin::effects sets the part's whole Style::effects), in order of how
     /// many states they name, ties in the order they were first set (replacing an entry keeps its
-    /// place). An entry matches when (state() & states) == states. A change re-resolves the
+    /// place). An entry matches when state().hasAll(states). A change re-resolves the
     /// styles at once without starting a transition (a running state transition heads for the
     /// new target), repaints, and never relayouts. Called from a state signal handler (focused,
     /// say), it leaves that state change to the next update, which transitions and starts its
     /// triggers as usual. Kept in the visual block; setting an entry allocates, applying one
     /// does not.
     Widget& setSkin(std::string_view part, WidgetStates states, std::optional<PartSkin> s);
-    /// setSkin("", 0, s).
-    Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, 0, std::move(s)); }
+    /// setSkin("", WidgetStates{}, s).
+    Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, WidgetStates{}, std::move(s)); }
     /// Removes every entry.
     Widget& clearSkins();
     /// A process-unique id, never reused (so unique within a Context): a stable key for this
@@ -564,7 +564,7 @@ public:
     /// scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
     /// Whether this widget holds its window's focus (a focused descendant does not count).
-    bool hasFocus() const { return (state_ & WidgetState::Focused) != 0; }
+    bool hasFocus() const { return state_.has(WidgetState::Focused); }
     /// Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
     /// window, not awaiting removal and in the modal region); otherwise, for a remembering focus
     /// group, the remembered descendant when it can; otherwise the first descendant Tab would stop
@@ -601,7 +601,7 @@ public:
     void scrollIntoView();
 
     /// Includes Disabled when the widget is effectively disabled.
-    std::uint8_t state() const;
+    WidgetStates state() const;
 
     /// Marks this widget and every ancestor for measuring and arranging again, and its window
     /// for a layout pass on the next update.
@@ -681,8 +681,9 @@ public:
     /// Where text input goes (the content box and the caret), for a widget that accepts it.
     virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
     /// The platform text input hints (the keyboard kind) while this widget is focused and accepts
-    /// text input. Asked when the widget gains focus and by refreshTextInput(). The default is
-    /// TextInputOptions{}: ordinary text.
+    /// text input. Asked during focus changes (also while a focused widget is being destroyed) and
+    /// by refreshTextInput(), so it must not throw and must not change the widget tree; answer from
+    /// state, as acceptsTextInput() does. The default is TextInputOptions{}: ordinary text.
     virtual TextInputOptions textInputOptions() const { return {}; }
 
     /// Fires children-first, while the widget is still fully alive (derived parts intact) and
@@ -772,7 +773,7 @@ protected:
     /// For a widget whose acceptsTextInput() or textInputOptions() answer changed while it is
     /// focused (a TextEdit made read-only, a TextField made a password field): starts, changes or
     /// stops the platform's text input at once (PlatformBackend::setTextInput). Nothing when it
-    /// is not the focused widget or nothing changed. Runs no user code.
+    /// is not the focused widget or nothing changed. Runs no user code besides those two queries.
     void refreshTextInput();
     /// Called by the input router when a click completes (pointer Down, then Up inside this
     /// widget, with the same pointer captured throughout).
@@ -837,7 +838,7 @@ protected:
     /// th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) that match: for
     /// a widget that draws a part in states other than its own (TabBar's tabs, Splitter's resting
     /// handles). A cache of these results keys on codeSkinVersion() too.
-    Style resolvePartIn(const Theme& th, std::uint8_t state, std::size_t part) const {
+    Style resolvePartIn(const Theme& th, WidgetStates state, std::size_t part) const {
         return resolveSlot(th, state, part + 1);
     }
     /// Changes with every setSkin or clearSkins that changes the code skins (0 before any).
@@ -958,8 +959,8 @@ protected:
     /// Accessibility, for custom widgets (accessibility.hpp; the tree and its bridge run these
     /// only while a screen reader is active). describeAccessibility fills `out`, which arrives
     /// reset; the default: role defaultAccessRole(role()), name label(), description tooltip(),
-    /// states disabled (!enabled()), focusable, focused (hasFocus()) and checked (state() &
-    /// Checked), and the actions Activate and Focus when focusable(), ShowMenu with a
+    /// states disabled (!enabled()), focusable, focused (hasFocus()) and checked (state().has(
+    /// WidgetState::Checked)), and the actions Activate and Focus when focusable(), ShowMenu with a
     /// contextMenu(). An override usually calls the base and then adds to it. It must not change
     /// anything.
     virtual void describeAccessibility(AccessInfo& out) const;
@@ -1099,7 +1100,7 @@ private:
     /// th.resolve for slot `slot` (0 the widget, i + 1 styleParts()[i]; wider than a PartSlot so
     /// that a part past the 255th never aliases another) in `state`, then the code skins
     /// (setSkin) that match.
-    Style resolveSlot(const Theme& th, std::uint8_t state, std::size_t slot) const;
+    Style resolveSlot(const Theme& th, WidgetStates state, std::size_t slot) const;
     /// After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
     /// The code-skin re-resolve: each track's target is resolved again in the state it was
@@ -1150,7 +1151,7 @@ private:
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
     bool accessHidden_ = false;    ///< setAccessibilityHidden
-    std::uint8_t state_ = 0;  ///< WidgetState bits; Disabled is derived, never stored
+    WidgetStates state_{};  ///< Disabled is derived, never stored
     std::string tag_;
     std::string label_;
     std::string tooltip_;
@@ -1203,8 +1204,8 @@ private:
         float elapsed = 0;              ///< shared: parts start with the widget's transition
         const Theme* theme = nullptr;   ///< what it was resolved against
         std::uint64_t generation = 0;
-        std::uint8_t resolvedState = 0;
-        std::uint8_t fromState = 0;     ///< the state the latest transition left
+        WidgetStates resolvedState{};
+        WidgetStates fromState{};       ///< the state the latest transition left
         bool resolved = false;
         bool animating = false;         ///< any track
         /// A theme transition's duration (Context::setTheme(t, seconds)), which replaces the

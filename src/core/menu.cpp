@@ -277,8 +277,8 @@ void MenuItem::paintContent(Painter& p) {
         const Style& cs = partStyle(0);
         const Color col = cs.foreground;
         const float cx = x + kCheckWidth * 0.5f;
-        const detail::MarkShown shown{.from = (detail::SkinClocks::transitionFrom(*this) & WidgetState::Checked) != 0,
-                                      .to = (state() & WidgetState::Checked) != 0};
+        const detail::MarkShown shown{.from = detail::SkinClocks::transitionFrom(*this).has(WidgetState::Checked),
+                                      .to = state().has(WidgetState::Checked)};
         if (radio_) {
             const Rect dot{cx - 3, cy - 3, 6, 6};
             detail::paintMark(p, *this, 1, detail::markBox(dot), cs, shown, [&] { p.fillRoundedRect(dot, 3, col); });

@@ -27,7 +27,7 @@ void pointer(wb::Context& c, wb::Window& w, wb::PointerAction a, wb::Vec2 p,
     c.update(0);
 }
 
-bool has(const wb::Widget& w, wb::WidgetState flag) { return (w.state() & flag) != 0; }
+bool has(const wb::Widget& w, wb::WidgetState flag) { return w.state().has(flag); }
 
 // Places a Canvas child at the window-relative rect (x0, y0)-(x1, y1).
 template <class T>
@@ -107,9 +107,9 @@ TEST_CASE("hover state set and cleared, disabling hovered clears it") {
     wb::Context ctx; auto& w = ctx.createWindow({.size{200,100}});
     auto& b = w.root().add<wb::Button>("x"); ctx.update(0);
     ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Move, {}, {5,5}}); ctx.update(0);
-    CHECK((b.state() & wb::WidgetState::Hovered) != 0);
+    CHECK(b.state().has(wb::WidgetState::Hovered));
     b.setEnabled(false);
-    CHECK((b.state() & wb::WidgetState::Hovered) == 0);
+    CHECK(!b.state().has(wb::WidgetState::Hovered));
 }
 TEST_CASE("events are per window") {
     wb::Context ctx; auto& w1 = ctx.createWindow({.size{100,100}}); auto& w2 = ctx.createWindow({.size{100,100}});

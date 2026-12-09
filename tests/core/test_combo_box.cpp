@@ -56,7 +56,7 @@ wb::ListView* listOf(wb::Window& w) {
     return nullptr;
 }
 
-bool checked(const wb::Widget& w) { return (w.state() & wb::WidgetState::Checked) != 0; }
+bool checked(const wb::Widget& w) { return w.state().has(wb::WidgetState::Checked); }
 
 // A ComboBox above a Button, in a key-recording Column at the window's top-left.
 struct Fixture {
@@ -133,11 +133,11 @@ TEST_CASE("a ComboBox is a TextField with Role::Dropdown, an arrow part and Text
     CHECK_FALSE(f.cb.highlighted());
     CHECK(popups(f.win).empty());  // the list is created on the first open
     const wb::Theme& th = f.ctx.theme();
-    CHECK(f.cb.style().background == th.resolve("TextField", "", 0).background);
-    CHECK(f.cb.style().padding == th.resolve("TextField", "", 0).padding);
-    CHECK(th.resolve("ComboBox", "", 0, "arrow").foreground == th.tokens().palette.textMuted);
+    CHECK(f.cb.style().background == th.resolve("TextField", "", {}).background);
+    CHECK(f.cb.style().padding == th.resolve("TextField", "", {}).padding);
+    CHECK(th.resolve("ComboBox", "", {}, "arrow").foreground == th.tokens().palette.textMuted);
     CHECK(th.resolve("ComboBox", "", wb::WidgetState::Focused).border == th.resolve("TextField", "", wb::WidgetState::Focused).border);
-    CHECK(th.resolve("ComboList", "", 0).background == wb::Color{0, 0, 0, 0});
+    CHECK(th.resolve("ComboList", "", {}).background == wb::Color{0, 0, 0, 0});
     // The arrow's room: 24 more than a TextField.
     auto& plain = f.col.add<wb::TextField>();
     plain.layout().crossAlign = wb::Align::Start;

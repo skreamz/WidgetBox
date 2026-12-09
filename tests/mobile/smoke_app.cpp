@@ -821,7 +821,7 @@ int runSmoke(const Flags& flags) {
     hudMap.setMap(hudProbe.map, {0, 0, 100, 100}).setView({50, 50}, 0).setRange(50);
     {
         auto mapTheme = std::make_shared<wb::Theme>(app.context().theme());
-        mapTheme->rule({"Minimap", "", 0, "player"}, {.background = wb::Color{0, 0, 0, 0}});
+        mapTheme->rule({"Minimap", "", {}, "player"}, {.background = wb::Color{0, 0, 0, 0}});
         hudMap.setTheme(mapTheme);
     }
     // The dock space, the button, the list and the probe share the spare height 1:2:1:2, so the

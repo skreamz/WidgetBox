@@ -335,7 +335,7 @@ PlatformBackend::Cursor Splitter::cursor() const {
     return orientation_ == Orientation::Horizontal ? PlatformBackend::Cursor::ResizeH : PlatformBackend::Cursor::ResizeV;
 }
 
-bool Splitter::handleLit() const { return drag_ || ((state() & WidgetState::Hovered) && hover_ != npos); }
+bool Splitter::handleLit() const { return drag_ || (state().has(WidgetState::Hovered) && hover_ != npos); }
 
 void Splitter::setHover(std::size_t h) {
     if (h != npos) active_ = h;
@@ -610,8 +610,8 @@ bool Splitter::handleEvent(const Event& e) {
 void Splitter::paintContent(Painter& p) {
     if (handles_.empty()) return;
     const bool horizontal = orientation_ == Orientation::Horizontal;
-    const std::uint8_t plain = state() & static_cast<std::uint8_t>(~(WidgetState::Hovered | WidgetState::Pressed));
-    const std::uint8_t restState = plain & static_cast<std::uint8_t>(~WidgetState::Focused);
+    const WidgetStates plain = state() & ~(WidgetState::Hovered | WidgetState::Pressed);
+    const WidgetStates restState = plain & ~WidgetState::Focused;
     // Resolved with the code skins (setSkin), like partStyle(0).
     const Style rest = resolvePartIn(theme(), restState, 0);
     const bool isFocused = hasFocus();
@@ -620,7 +620,7 @@ void Splitter::paintContent(Painter& p) {
     for (std::size_t i = 0; i < handles_.size(); ++i) {
         // The lit handle, or the one fading out after it (its animated style heads for the
         // resting look once the splitter is no longer Hovered or Pressed).
-        const bool fading = !isFocused && !(state() & (WidgetState::Hovered | WidgetState::Pressed));
+        const bool fading = !isFocused && !(state() & (WidgetState::Hovered | WidgetState::Pressed)).any();
         const Style& st = i == active_ && (handleLit() || fading) ? partStyle(0)
                           : isFocused && i == cur                 ? keyed
                                                                   : rest;

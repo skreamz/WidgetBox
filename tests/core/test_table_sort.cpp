@@ -241,8 +241,8 @@ TEST_CASE("a sort keeps the selection and current on the same model rows") {
     CHECK_FALSE(f.table.body().isSelected(1));
     REQUIRE(f.table.body().itemAt(3));
     CHECK(f.table.body().itemAt(3)->cells()[1].text == "file10");
-    CHECK((f.table.body().itemAt(3)->state() & wb::WidgetState::Checked) != 0);
-    CHECK((f.table.body().itemAt(0)->state() & wb::WidgetState::Checked) == 0);
+    CHECK(f.table.body().itemAt(3)->state().has(wb::WidgetState::Checked));
+    CHECK(!f.table.body().itemAt(0)->state().has(wb::WidgetState::Checked));
     f.clickSection(1);  // descending, from a handler
     CHECK(f.table.body().currentIndex() == std::optional<std::size_t>{1});
     CHECK(selChanged == 0);

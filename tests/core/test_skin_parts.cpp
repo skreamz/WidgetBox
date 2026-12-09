@@ -574,7 +574,7 @@ const std::vector<Entry>& catalogue() {
         {"Dialog", "card", Kind::Box, dialog},
         {"Dialog", "grip", Kind::Mark, dialog},
         {"Splitter", "handle", Kind::Box, splitter},
-        {"Splitter", "handle", Kind::Mark, splitter, 0, ShapeIn::Border},
+        {"Splitter", "handle", Kind::Mark, splitter, {}, ShapeIn::Border},
         // The editor rows (Task 7). ItemView's parts are a ListView's here (every ItemView lists
         // them), ViewItem's a TreeRow's.
         {"ListView", "thumb", Kind::Box, list},
@@ -593,7 +593,7 @@ const std::vector<Entry>& catalogue() {
         {"PropertyCategory", "arrow", Kind::Mark, propertyCategory},
         {"ColorPicker", "preview", Kind::Box, colorPicker},
         {"ColorPicker", "checker", Kind::Box, colorPicker},
-        {"ColorArea", "marker", Kind::Mark, colorArea, 0, ShapeIn::Border},
+        {"ColorArea", "marker", Kind::Mark, colorArea, {}, ShapeIn::Border},
         {"ColorStrip", "thumb", Kind::Box, alphaStrip},
         {"ColorStrip", "checker", Kind::Box, alphaStrip},
         {"ColorButton", "swatch", Kind::Box, colorButton},
@@ -855,7 +855,7 @@ bool drawsInside(const wb::DrawList& dl, wb::Rect r, wb::TextureId except) {
 
 TEST_CASE("the built-in themes leave ScrollArea's track transparent") {
     for (const auto& th : {wb::themes::dark(), wb::themes::light()}) {
-        const wb::Style st = th->resolve("ScrollArea", "", 0, "track");
+        const wb::Style st = th->resolve("ScrollArea", "", {}, "track");
         CHECK(st.background.a == 0);
         CHECK_FALSE(st.skin);
     }
@@ -957,8 +957,8 @@ TEST_CASE("a part flipbook and a mark flipbook advance on the frame clock throug
     marks.texture = tex(61);
     auto& sl = slider(s);
     auto& box = checkedBox(s);
-    sl.setSkin("thumb", 0, wb::PartSkin{.skin = sheet});
-    box.setSkin("indicator", 0, wb::PartSkin{.mark = marks});
+    sl.setSkin("thumb", {}, wb::PartSkin{.skin = sheet});
+    box.setSkin("indicator", {}, wb::PartSkin{.mark = marks});
     auto frameOf = [](const wb::DrawList& dl, wb::TextureId id) {
         const auto cmds = commandsWith(dl, id);
         REQUIRE(cmds.size() == 1);
@@ -1402,10 +1402,10 @@ TEST_CASE("a checker skin fading out keeps the checkerboard's squares") {
     const wb::Rect r = b.bounds();
     s.ptr(wb::PointerAction::Move, r.center());
     s.ctx.update(1);
-    REQUIRE((b.state() & wb::WidgetState::Hovered) != 0);
+    REQUIRE(b.state().has(wb::WidgetState::Hovered));
     CHECK(textureAlpha(s.paint(), tex(73)) == 255);
     s.ptr(wb::PointerAction::Move, {r.x + r.w + 50, r.y + r.h + 50});
-    REQUIRE((b.state() & wb::WidgetState::Hovered) == 0);
+    REQUIRE(!b.state().has(wb::WidgetState::Hovered));
     s.ctx.update(0.1);
     // The old skin at full opacity, the squares over it at the mix.
     const wb::DrawList& out = s.paint();

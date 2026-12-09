@@ -818,8 +818,8 @@ TEST_CASE("the selection and placeholder colours come from the parts selection a
     Fixture f;
     auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
     const wb::Color kSel{10, 200, 30, 255}, kHint{200, 20, 120, 255};
-    th->rule({"TextField", "", 0, "selection"}, {.background = kSel});
-    th->rule({"TextField", "", 0, "placeholder"}, {.foreground = kHint});
+    th->rule({"TextField", "", {}, "selection"}, {.background = kSel});
+    th->rule({"TextField", "", {}, "placeholder"}, {.foreground = kHint});
     f.ctx.setTheme(th);
     f.tf.setPlaceholder("Search");
     f.ctx.update(0);

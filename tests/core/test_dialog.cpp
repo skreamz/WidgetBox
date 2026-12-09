@@ -48,7 +48,7 @@ constexpr wb::Modifiers kShift{.shift = true};
 constexpr wb::Modifiers kCtrl{.ctrl = true};
 constexpr wb::Modifiers kAlt{.alt = true};
 
-bool hovered(const wb::Widget& w) { return (w.state() & wb::WidgetState::Hovered) != 0; }
+bool hovered(const wb::Widget& w) { return w.state().has(wb::WidgetState::Hovered); }
 
 void collectButtons(const wb::Widget& w, std::vector<wb::Button*>& out) {
     for (auto& c : w.children()) {
