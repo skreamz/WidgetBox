@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 #include "text_edit_detail.hpp"
 #include "widgetbox/painter.hpp"
@@ -126,8 +127,8 @@ void TextEdit::Impl::clearAllDecorations() {
 
 void TextEdit::Impl::collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownLayer>& out) {
     out.clear();
-    for (const DecorationLayerId id : decoOrder) {
-        const DecorationLayer& layer = decoLayers[id];
+    for (const std::uint16_t index : decoOrder) {
+        const DecorationLayer& layer = decoLayers[index];
         if (layer.items.empty()) continue;
         ShownLayer& sl = out.emplace_back();
         const std::size_t lo = firstStartingAt(layer, firstLine);
@@ -239,12 +240,18 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> sh
 
 // ---- public API -------------------------------------------------------------------------------
 
+namespace {
+// Layer ids are the index plus one, so `{}` names no layer (it maps to SIZE_MAX).
+std::size_t decorationLayerIndex(DecorationLayerId id) { return static_cast<std::size_t>(std::to_underlying(id)) - 1; }
+DecorationLayerId decorationLayerIdAt(std::size_t index) { return static_cast<DecorationLayerId>(index + 1); }
+}  // namespace
+
 DecorationLayerId TextEdit::decorationLayer(std::string_view name, int priority) {
     Impl& d = *impl_;
     auto order = [&d] {
         d.decoOrder.resize(d.decoLayers.size());
-        for (std::size_t i = 0; i < d.decoOrder.size(); ++i) d.decoOrder[i] = static_cast<DecorationLayerId>(i);
-        std::stable_sort(d.decoOrder.begin(), d.decoOrder.end(), [&d](DecorationLayerId a, DecorationLayerId b) {
+        for (std::size_t i = 0; i < d.decoOrder.size(); ++i) d.decoOrder[i] = static_cast<std::uint16_t>(i);
+        std::stable_sort(d.decoOrder.begin(), d.decoOrder.end(), [&d](std::uint16_t a, std::uint16_t b) {
             return d.decoLayers[a].priority < d.decoLayers[b].priority;
         });
     };
@@ -256,19 +263,20 @@ DecorationLayerId TextEdit::decorationLayer(std::string_view name, int priority)
             order();
             invalidatePaint();
         }
-        return static_cast<DecorationLayerId>(i);
+        return decorationLayerIdAt(i);
     }
-    if (d.decoLayers.size() > 0xFFFF) throw std::length_error("TextEdit::decorationLayer: more than 65536 layers");
+    if (d.decoLayers.size() >= 0xFFFF) throw std::length_error("TextEdit::decorationLayer: more than 65535 layers");
     Impl::DecorationLayer& layer = d.decoLayers.emplace_back();
     layer.name.assign(name);
     layer.priority = priority;
     order();
-    return static_cast<DecorationLayerId>(d.decoLayers.size() - 1);
+    return decorationLayerIdAt(d.decoLayers.size() - 1);
 }
 
 TextEdit& TextEdit::setDecorations(DecorationLayerId layerId, std::vector<TextDecoration> decorations) {
     Impl& d = *impl_;
-    if (layerId >= d.decoLayers.size()) return *this;
+    const std::size_t index = decorationLayerIndex(layerId);
+    if (index >= d.decoLayers.size()) return *this;
     const TextDocument& doc = *d.doc;
     // An end clamped to the document and moved forward to a code-point boundary.
     auto clampUp = [&doc](TextPosition p) {
@@ -285,7 +293,7 @@ TextEdit& TextEdit::setDecorations(DecorationLayerId layerId, std::vector<TextDe
         r.end = clampUp(r.end);
     }
     std::stable_sort(decorations.begin(), decorations.end(), startBefore);
-    Impl::DecorationLayer& layer = d.decoLayers[layerId];
+    Impl::DecorationLayer& layer = d.decoLayers[index];
     layer.items = std::move(decorations);
     layer.multi.clear();
     for (std::size_t i = 0; i < layer.items.size(); ++i)
@@ -298,8 +306,9 @@ TextEdit& TextEdit::setDecorations(DecorationLayerId layerId, std::vector<TextDe
 
 std::span<const TextDecoration> TextEdit::decorations(DecorationLayerId layerId) const {
     const Impl& d = *impl_;
-    if (layerId >= d.decoLayers.size()) return {};
-    return d.decoLayers[layerId].items;
+    const std::size_t index = decorationLayerIndex(layerId);
+    if (index >= d.decoLayers.size()) return {};
+    return d.decoLayers[index].items;
 }
 
 std::vector<const TextDecoration*> TextEdit::decorationsAt(TextPosition p) const {

@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -392,8 +393,14 @@ TEST_CASE("decorations with reversed or out-of-range ranges are normalised") {
                                        {{1, 5}, {1, 5}},
                                    });
     // Unknown layers do nothing and hold nothing.
-    f.te.setDecorations(static_cast<wb::DecorationLayerId>(layer + 7), {deco({0, 0}, {0, 1}, "error", DecorationKind::Box)});
-    CHECK(f.te.decorations(static_cast<wb::DecorationLayerId>(layer + 7)).empty());
+    const auto unknown = static_cast<wb::DecorationLayerId>(std::to_underlying(layer) + 7);
+    f.te.setDecorations(unknown, {deco({0, 0}, {0, 1}, "error", DecorationKind::Box)});
+    CHECK(f.te.decorations(unknown).empty());
+    // A value-initialised id names no layer, even though "lsp" was the first one created.
+    CHECK(layer != wb::DecorationLayerId{});
+    f.te.setDecorations(wb::DecorationLayerId{}, {deco({0, 0}, {0, 1}, "error", DecorationKind::Box)});
+    CHECK(f.te.decorations(wb::DecorationLayerId{}).empty());
+    CHECK(rangesOf(f.te, layer).size() == 5);
     // The same name finds the same layer; setText drops the decorations and keeps the layer.
     CHECK(f.te.decorationLayer("lsp") == layer);
     f.te.setText("new");

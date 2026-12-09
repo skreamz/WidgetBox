@@ -232,7 +232,7 @@ private:
 
     wb::TextEdit& te_;
     Classes k_;
-    wb::SpanLayerId layer_ = 0;
+    wb::SpanLayerId layer_{};
     std::vector<Line> lines_;
     std::size_t valid_ = 0;
     wb::TimerId timer_ = wb::TimerId::Invalid;
@@ -410,7 +410,7 @@ private:
     std::shared_ptr<wb::StringListModel> model_ = std::make_shared<wb::StringListModel>();
     wb::TextPosition start_;
     bool typed_ = false;
-    wb::SpanLayerId commentLayer_ = 0;
+    wb::SpanLayerId commentLayer_{};
     std::uint16_t comment_ = 0;
     wb::TextEdit* te_ = nullptr;
     wb::ScopedConnection activated_, popupGone_, blurred_, gone_;

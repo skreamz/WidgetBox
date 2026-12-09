@@ -94,8 +94,8 @@ struct Loaded {
     wb::Column& col;
     TextEdit& te;
     std::unique_ptr<ToyHighlighter> lexer;
-    wb::DecorationLayerId diagnostics = 0;
-    wb::SpanLayerId semantic = 0;
+    wb::DecorationLayerId diagnostics{};
+    wb::SpanLayerId semantic{};
     wb::Popup* popup = nullptr;
     CompletionList* list = nullptr;
     std::shared_ptr<Completion> completion;
@@ -363,7 +363,7 @@ struct Bare {
     wb::Column& col = win.root().add<wb::Column>();
     TextEdit& te = col.add<TextEdit>();
     std::uint16_t cls = 0;
-    wb::SpanLayerId layer = 0;
+    wb::SpanLayerId layer{};
 
     Bare(std::size_t lines, const std::string& line) {
         ctx.setPlatform(&platform);

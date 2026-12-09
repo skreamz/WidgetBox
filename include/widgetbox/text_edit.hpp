@@ -689,7 +689,8 @@ public:
     /// The class's name (empty for 0 or an unknown id).
     std::string_view spanClassName(std::uint16_t cls) const;
     /// Creates the layer `name`, or finds it and sets its priority. Higher priorities win where
-    /// layers overlap (ties: the later-created layer). Ids are never reused.
+    /// layers overlap (ties: the later-created layer). Ids are never reused and never `{}`. At
+    /// most 65535 layers; past that it throws std::length_error.
     SpanLayerId spanLayer(std::string_view name, int priority = 0);
     /// Replaces a line's spans in a layer: clamped to the line, snapped outward to code-point
     /// boundaries, empty ones and those of class 0 or an unknown class dropped, then sorted by
@@ -761,7 +762,7 @@ public:
     // ---- decorations (see "Decorations" above) ----
     /// Creates the layer `name`, or finds it and sets its priority. Higher priorities paint later
     /// (over lower ones) and come first in decorationsAt (ties: the later-created layer). Ids are
-    /// never reused. At most 65536 layers; past that it throws std::length_error.
+    /// never reused and never `{}`. At most 65535 layers; past that it throws std::length_error.
     DecorationLayerId decorationLayer(std::string_view name, int priority = 0);
     /// Replaces a layer's decorations (normalised and sorted, see "Decorations"). An unknown layer
     /// does nothing. Emits nothing.

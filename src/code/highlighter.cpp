@@ -31,7 +31,7 @@ struct LineState {
 struct Highlighter::Impl {
     TextEdit* te;  // null once the TextEdit is destroyed (inert)
     std::shared_ptr<const Lexer> lexer;
-    SpanLayerId layer = 0;
+    SpanLayerId layer{};
     // The document the states are of, by identity (TextDocument::id(): never reused, so a new
     // document at a freed one's address is not taken for it) and the revision last seen (a gap
     // means a change was missed).

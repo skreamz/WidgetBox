@@ -38,8 +38,9 @@ struct TextSpanStyle {
     std::optional<std::string> fontFamily{};
 };
 
-/// A span layer (TextEdit::spanLayer).
-using SpanLayerId = std::uint16_t;
+/// A span layer (TextEdit::spanLayer). Opaque: real layers are never `{}`, so a value-initialised
+/// id names no layer and the calls that take one do nothing with it.
+enum class SpanLayerId : std::uint16_t {};
 
 /// How a decoration is drawn (TextEdit "Decorations"): Highlight fills its class's background
 /// behind the text; Underline (1 unit at the row's bottom), Squiggle (a zigzag along the row's
@@ -57,8 +58,9 @@ struct TextDecoration {
     friend bool operator==(const TextDecoration&, const TextDecoration&) = default;
 };
 
-/// A decoration layer (TextEdit::decorationLayer).
-using DecorationLayerId = std::uint16_t;
+/// A decoration layer (TextEdit::decorationLayer). Opaque: real layers are never `{}`, so a
+/// value-initialised id names no layer and the calls that take one do nothing with it.
+enum class DecorationLayerId : std::uint16_t {};
 
 /// A mark in one line's cell of a gutter column (TextEdit::setGutterMarker), themed by the rule
 /// for the virtual type "GutterMarker" with `cls` as its tag (GutterMarker.error). Drawn centred

@@ -276,7 +276,14 @@ TEST_CASE("spans are clamped, sorted and resolved by layer priority") {
     f.te.setLineSpans(a, 7, inside);
     f.te.setLineSpans(static_cast<wb::SpanLayerId>(99), 0, inside);
     CHECK(f.te.lineSpans(a, 7).empty());
-    CHECK(f.te.lineSpans(99, 0).empty());
+    CHECK(f.te.lineSpans(static_cast<wb::SpanLayerId>(99), 0).empty());
+    // A value-initialised id names no layer, even though "a" was the first one created.
+    CHECK(a != wb::SpanLayerId{});
+    f.te.setLineSpans(wb::SpanLayerId{}, 0, inside);
+    CHECK(f.te.lineSpans(wb::SpanLayerId{}, 0).empty());
+    CHECK(sameSpans(spansOf(f.te, a, 0), {{0, 2, blue}, {3, 5, red}}));
+    f.te.clearSpans(wb::SpanLayerId{});
+    CHECK(sameSpans(spansOf(f.te, a, 0), {{0, 2, blue}, {3, 5, red}}));
 
     // Layer a red over [0, 5); layer b blue over [2, 3) and a background over [0, 5).
     const TextSpan la[] = {{0, 5, red}};
@@ -467,7 +474,7 @@ TEST_CASE("a host changed handler connected before the view sees spans already m
     auto doc = std::make_shared<wb::TextDocument>("abc def");
     std::vector<TextSpan> inHandler;
     wb::TextEdit* view = nullptr;
-    wb::SpanLayerId layer = 0;
+    wb::SpanLayerId layer{};
     doc->onChanged([&](const wb::TextChange&) {
         const auto s = view->lineSpans(layer, 0);
         inHandler.assign(s.begin(), s.end());
