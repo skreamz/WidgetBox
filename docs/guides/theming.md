@@ -428,7 +428,7 @@ Button:focus { focus-ring-skin: nine-slice(image("ring.png"), 3) }
 - Art drawn at its own density is texel-exact; give each scale its art with `image-set`, or use SVG.
 - `image-rendering: pixelated` is texel-sharp at whole-number scales and gives uneven texel widths at fractional ones.
 
-**SVG at scale.** `decodeImage(bytes, svgScale)` decodes PNG, JPEG and SVG to straight-alpha sRGB RGBA8. An input is SVG when its first byte after an optional UTF-8 byte order mark and white space is `<` (with or without an XML declaration, comment or DOCTYPE); anything else is PNG or JPEG. Inside a ThemeFile, SVGs are rasterised at `Context::largestWindowScale()` (the largest `dpiScale * userScale` over the windows, 1 without windows), with that density, so they draw texel-exact there. When that scale changes, `Context::windowScalesChanged` is emitted inside `update()` before styles, and a ThemeFile whose last parse used an SVG or an `image-set` parses again: a reload (with `reloaded` emitted and the usual retire rule), so the same update paints crisp. That reload re-reads its files inside `update()`; if decoding fails at the larger scale (an SVG past the size limits), the previous theme stays. With a host `ThemeFileOptions::imageLoader`, SVGs are **not** rasterised at the window's scale: the loader's images have density 1. `parseTheme` alone takes whatever its `resolveImage` returns. Outside a theme, load an SVG yourself with `loadImage(ctx, bytes, svgScale)`, whose `ImageAsset::size()` is in layout units, as the theme switcher does for its logo (`wb::sdl3::readFile` is declared in `<widgetbox/sdl3.hpp>`):
+**SVG at scale.** `decodeImage(bytes, svgScale)` decodes PNG, JPEG and SVG to straight-alpha sRGB RGBA8. An input is SVG when its first byte after an optional UTF-8 byte order mark and white space is `<` (with or without an XML declaration, comment or DOCTYPE); anything else is PNG or JPEG. Inside a ThemeFile, SVGs are rasterised at `Context::largestWindowScale()` (the largest `dpiScale * userScale` over the windows, 1 without windows), with that density, so they draw texel-exact there. When that scale changes, `Context::windowScalesChanged` is emitted inside `update()` before styles, and a ThemeFile whose last parse used an SVG or an `image-set` parses again: a reload (with `reloaded` emitted and the usual retire rule), so the same update paints crisp. That reload re-reads its files inside `update()`; if decoding fails at the larger scale (an SVG past the size limits), the previous theme stays. A host `ThemeFileOptions::imageLoader` is asked at that scale too (`ImageRequest::svgScale`), and its images draw at the density it reports; a theme with loader images parses again when the scale changes. `parseTheme` alone takes whatever its `resolveImage` returns. Outside a theme, load an SVG yourself with `loadImage(ctx, bytes, svgScale)`, whose `ImageAsset::size()` is in layout units, as the theme switcher does for its logo (`wb::sdl3::readFile` is declared in `<widgetbox/sdl3.hpp>`):
 
 ```cpp
 if (std::optional<std::string> svg = wb::sdl3::readFile(dir + "/logo.svg"))
@@ -437,7 +437,20 @@ if (std::optional<std::string> svg = wb::sdl3::readFile(dir + "/logo.svg"))
 
 An `ImageAsset` owns its texture: destroy it before its `Context`.
 
-**The host loader.** `ThemeFileOptions::imageLoader` (`ImageLoader`: `std::optional<DecodedImage>(const std::string& path)`) replaces decoding for theme images. It gets the joined path, so a host can read images from its own packaging. Change detection still hashes each image path through `ThemeFileOptions::read`: if `read` cannot open a path your loader resolves, that image is not watched, and edits to it need `ThemeFile::reload()`.
+**The host loader.** `ThemeFileOptions::imageLoader` (`ImageLoader`: `std::expected<LoadedImage, std::string>(const ImageRequest&)`) replaces decoding for theme images. The request has the joined path, so a host can read images from its own packaging, and `svgScale`, the raster scale for an SVG. The result is the pixels and their `density` (texture pixels per layout unit: `svgScale` for an SVG rasterised at it, 1 for a plain bitmap), or a message, which becomes an Error at the image and keeps the previous theme:
+
+```cpp
+opts.imageLoader = [](const wb::ImageRequest& req) -> std::expected<wb::LoadedImage, std::string> {
+    std::optional<std::vector<std::byte>> bytes = myPack.read(req.path);  // the host's packaging
+    if (!bytes) return std::unexpected("not in the asset pack");
+    std::optional<wb::DecodedImage> img = wb::decodeImage(*bytes, req.svgScale);
+    if (!img) return std::unexpected("cannot decode");
+    const bool svg = req.path.ends_with(".svg");
+    return wb::LoadedImage{std::move(*img), svg ? req.svgScale : 1.f};
+};
+```
+
+Change detection still hashes each image path through `ThemeFileOptions::read`: if `read` cannot open a path your loader resolves, that image is not watched, and edits to it need `ThemeFile::reload()`.
 
 **Limits and trust.**
 

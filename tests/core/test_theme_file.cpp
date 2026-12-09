@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <expected>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -503,12 +504,12 @@ TEST_CASE("a host image loader is used, and its paths are still watched through 
     files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
     std::vector<std::string> loaded;
     auto opts = optionsFor(files);
-    opts.imageLoader = [&](const std::string& path) -> std::optional<wb::DecodedImage> {
-        loaded.push_back(path);
-        wb::DecodedImage img;
-        img.width = img.height = 2;
-        img.rgba.assign(16, std::byte{255});
-        return img;
+    opts.imageLoader = [&](const wb::ImageRequest& req) -> std::expected<wb::LoadedImage, std::string> {
+        loaded.push_back(req.path);
+        wb::LoadedImage out;
+        out.image.width = out.image.height = 2;
+        out.image.rgba.assign(16, std::byte{255});
+        return out;
     };
     wb::ThemeFile f(ctx, "theme.wbtheme", opts);
     REQUIRE(f.ok());
@@ -922,6 +923,59 @@ TEST_CASE("a loadFont that returns a message gives a Warning at the @font, nullo
     CHECK(f.diagnostics()[0].format() == "theme.wbtheme:2:15: warning: the font file 'fonts/x.ttf' was rejected");
 }
 
+TEST_CASE("a host image loader is asked at the window scale and its images draw at the density it reports") {
+    wb::Context ctx;
+    wb::test::RecordingRenderer rr;
+    ctx.setRenderer(&rr);
+    auto& w = ctx.createWindow({.size = {200, 100}});
+    Files files;
+    files["skin.svg"] = svg("#ff0000");
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.svg\"), 1); }";
+    std::vector<float> scales;
+    auto opts = optionsFor(files);
+    // Decodes through the same reader, as a host with its own packaging would.
+    opts.imageLoader = [&, read = files.reader()](const wb::ImageRequest& req) -> std::expected<wb::LoadedImage, std::string> {
+        scales.push_back(req.svgScale);
+        const std::optional<std::string> bytes = read(req.path);
+        if (!bytes) return std::unexpected("not packaged");
+        std::optional<wb::DecodedImage> img = wb::decodeImage(std::as_bytes(std::span(*bytes)), req.svgScale);
+        if (!img) return std::unexpected("not an image");
+        return wb::LoadedImage{std::move(*img), req.svgScale};
+    };
+    {
+        wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+        REQUIRE(f.ok());
+        CHECK(scales == std::vector<float>{1});
+        auto skin = f.theme()->resolve("Button", "", 0).skin;
+        REQUIRE(skin);
+        CHECK(skin->density == 1);
+
+        w.setDpiScale(2);
+        ctx.update(0);
+        CHECK(scales == std::vector<float>{1, 2});
+        skin = f.theme()->resolve("Button", "", 0).skin;
+        REQUIRE(skin);
+        CHECK(skin->textureSize == wb::Size{8, 8});
+        CHECK(skin->density == 2);
+        CHECK(skin->slice == wb::Insets::all(2));  // still 1 layout unit
+    }
+    ctx.setRenderer(nullptr);
+}
+
+TEST_CASE("a host image loader's message is an Error at the image") {
+    wb::Context ctx;
+    Files files;
+    files["theme.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
+    auto opts = optionsFor(files);
+    opts.imageLoader = [](const wb::ImageRequest&) -> std::expected<wb::LoadedImage, std::string> {
+        return std::unexpected("not in the asset pack");
+    };
+    wb::ThemeFile f(ctx, "theme.wbtheme", opts);
+    CHECK_FALSE(f.ok());
+    CHECK(hasMessage(f, "loading image 'skin.png': not in the asset pack"));
+    CHECK(hasMessage(f, "cannot load image 'skin.png'"));
+}
+
 TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes are recorded") {
     wb::Context ctx;
     Files files;
@@ -953,7 +1007,7 @@ TEST_CASE("a loadFont or image loader that throws is an Error, and the hashes ar
     files["skin.png"] = "PNG";
     files["img.wbtheme"] = "@base dark;\nButton { skin: nine-slice(image(\"skin.png\"), 1); }";
     auto iopts = optionsFor(files);
-    iopts.imageLoader = [](const std::string&) -> std::optional<wb::DecodedImage> {
+    iopts.imageLoader = [](const wb::ImageRequest&) -> std::expected<wb::LoadedImage, std::string> {
         throw std::runtime_error("bad image");
     };
     std::optional<wb::ThemeFile> g;

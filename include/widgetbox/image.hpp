@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <span>
@@ -55,9 +56,28 @@ struct DecodedImage {
 /// Reads no files.
 std::optional<DecodedImage> decodeImage(std::span<const std::byte> data, float svgScale = 1);
 
-/// A host's own image loading: decodes the image at `path` (any path scheme the host knows), or
-/// returns nullopt.
-using ImageLoader = std::function<std::optional<DecodedImage>(const std::string& path)>;
+/// What an ImageLoader is asked for. Fields may be added at the end.
+struct ImageRequest {
+    /// The image's path, in any path scheme the host knows (a ThemeFile passes the theme path
+    /// joined to the theme file's directory).
+    std::string path;
+    /// The raster scale wanted for a scalable image (an SVG): pass it to decodeImage as svgScale
+    /// and report it as LoadedImage::density. A positive finite number. Bitmaps ignore it.
+    float svgScale = 1;
+};
+
+/// An image an ImageLoader decoded. Fields may be added at the end.
+struct LoadedImage {
+    DecodedImage image;
+    /// Texture pixels per layout unit: ImageRequest::svgScale for an SVG rasterised at it, 1 for
+    /// a plain bitmap, 2 for a bitmap drawn for 2x. A value that is not a positive finite number
+    /// counts as 1.
+    float density = 1;
+};
+
+/// A host's own image loading: decodes the image the request names, or returns a message saying
+/// why it cannot (the message is reported to the user, for example as a theme diagnostic).
+using ImageLoader = std::function<std::expected<LoadedImage, std::string>(const ImageRequest&)>;
 
 /// A decoded image uploaded as a Context texture, which it owns: the destructor (and assigning
 /// over it) destroys the texture. Move-only. Destroy it before its Context.
