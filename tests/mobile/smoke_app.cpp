@@ -1002,7 +1002,9 @@ int runSmoke(const Flags& flags) {
     int stickStage = 0;  // 0 not yet, 1 injected (waiting a frame), 2 done
     std::uint64_t stickInjectedAt = 0;
     constexpr std::uint64_t kStickPointer = 9001;
-    // windowOnScreen() (JNI calls on Android), asked again only when the geometry changes.
+    // windowOnScreen() (JNI calls on Android), asked again when the geometry changes and every
+    // 30 frames: Android can move the surface below the status bar after the first frames
+    // without SDL reporting a geometry change, which left a stale offset (CI run 48204411928).
     std::optional<ScreenOffset> screenAt;
     std::optional<PickerProbe> pickerProbe;
     if (flags.picker) pickerProbe.emplace(app.fileSystem(), app.context());
@@ -1182,6 +1184,7 @@ int runSmoke(const Flags& flags) {
                           static_cast<double>(w.dpiScale()), static_cast<double>(s.left),
                           static_cast<double>(s.top), static_cast<double>(s.right),
                           static_cast<double>(s.bottom));
+            if (frames % 30 == 0) screenAt.reset();
             if (lastGeometry != geometry) {
                 lastGeometry = geometry;
                 screenAt.reset();
