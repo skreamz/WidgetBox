@@ -68,6 +68,7 @@ struct ImageRequest {
 
 /// An image an ImageLoader decoded. Fields may be added at the end.
 struct LoadedImage {
+    /// The decoded pixels.
     DecodedImage image;
     /// Texture pixels per layout unit: ImageRequest::svgScale for an SVG rasterised at it, 1 for
     /// a plain bitmap, 2 for a bitmap drawn for 2x. A value that is not a positive finite number

@@ -100,7 +100,6 @@ Member TouchButton(std::string label={}) (function) of class wb::TouchButton is 
 Member Type (enumeration) of class wb::code::Json is not documented.
 Member UndoBinding(UndoBinding &&) noexcept=default (function) of class wb::UndoBinding is not documented.
 Member ViewItem(Passkey, std::string_view type) (function) of class wb::ViewItem is not documented.
-Member WidgetState (enumeration) of namespace wb is not documented.
 Member WindowId (enumeration) of namespace wb is not documented.
 Member a (variable) of struct wb::Affine2 is not documented.
 Member a (variable) of struct wb::Color is not documented.
@@ -244,7 +243,6 @@ Member cells() const (function) of class wb::ViewItem is not documented.
 Member center() const (function) of struct wb::Rect is not documented.
 Member centre() const (function) of class wb::Minimap is not documented.
 Member changed (variable) of class wb::Command is not documented.
-Member checkIndex(std::size_t index, std::size_t limit) (function) of namespace wb::property_class_detail is not documented.
 Member checkable (variable) of struct wb::AccessStates is not documented.
 Member checkable() const (function) of class wb::Command is not documented.
 Member checked (variable) of struct wb::AccessStates is not documented.
@@ -535,7 +533,6 @@ Member floatDockPanel(DockLayout &layout, std::string_view id, Rect rect, bool o
 Member floatIndex (variable) of struct wb::DockLocation is not documented.
 Member floatable() const (function) of class wb::DockPanel is not documented.
 Member floatingAllowed() const (function) of class wb::DockSpace is not documented.
-Member floating_ (variable) of class wb::DockArea is not documented.
 Member focus() const (function) of class wb::AccessTree is not documented.
 Member focusRing (variable) of struct wb::Style is not documented.
 Member focusRing (variable) of struct wb::StylePatch is not documented.
@@ -679,7 +676,6 @@ Member index (variable) of struct wb::DockLocation is not documented.
 Member index (variable) of struct wb::DropPosition is not documented.
 Member index (variable) of struct wb::ItemView::DropHit is not documented.
 Member indexCount (variable) of struct wb::DrawCmd is not documented.
-Member indexOf(ItemKey item) const (function) of class wb::TreeStore is not documented.
 Member indexOfKey(ItemKey key) const =0 (function) of class wb::ItemView is not documented.
 Member indexOfKey(ItemKey key) const override (function) of class wb::GridView is not documented.
 Member indexOfKey(ItemKey key) const override (function) of class wb::ListView is not documented.
@@ -806,7 +802,6 @@ Member kPenPointerBit (variable) of namespace wb::sdl3 is not documented.
 Member kResizeZone (variable) of class wb::DockFrame is not documented.
 Member kRootItem (variable) of namespace wb is not documented.
 Member kSideZone (variable) of class wb::DockSpace is not documented.
-Member kSlopRadians (variable) of class wb::RotateRecognizer is not documented.
 Member kSplitFraction (variable) of class wb::DockSpace is not documented.
 Member kSpreadSeconds (variable) of class wb::Crosshair is not documented.
 Member kStretchRatio (variable) of class wb::ScrollArea is not documented.
@@ -1115,8 +1110,6 @@ Member operator==(const TextSpan &, const TextSpan &)=default (friend) of struct
 Member operator==(const TextureRef &, const TextureRef &)=default (friend) of struct wb::TextureRef is not documented.
 Member operator==(const TooltipSpot &, const TooltipSpot &)=default (friend) of struct wb::TooltipSpot is not documented.
 Member operator|(DropAction a, DropAction b) (function) of namespace wb is not documented.
-Member operator|(I a, WidgetState b) (function) of namespace wb is not documented.
-Member operator|(WidgetState a, I b) (function) of namespace wb is not documented.
 Member operator|(std::uint8_t a, DropAction b) (function) of namespace wb is not documented.
 Member options() const (function) of class wb::SearchPattern is not documented.
 Member orientation() const (function) of class wb::Separator is not documented.
@@ -1155,7 +1148,6 @@ Member parameters (variable) of struct wb::code::SignatureInfo is not documented
 Member params (variable) of struct wb::CustomShader is not documented.
 Member parent (variable) of struct wb::DrawLayer is not documented.
 Member parent (variable) of struct wb::DropPosition is not documented.
-Member parentOf(ItemKey item) const (function) of class wb::TreeStore is not documented.
 Member parse(std::string_view text) (function) of struct wb::Shortcut is not documented.
 Member part (variable) of struct wb::AccessNodeId is not documented.
 Member passThrough() const (function) of class wb::Popup is not documented.
@@ -1357,7 +1349,6 @@ Member selectAll() (function) of class wb::TextField is not documented.
 Member selectable (variable) of struct wb::AccessStates is not documented.
 Member selected (variable) of struct wb::AccessStates is not documented.
 Member selected() const (function) of class wb::Dropdown is not documented.
-Member selected() const (function) of class wb::ViewItem is not documented.
 Member selection() const (function) of class wb::ItemView is not documented.
 Member selection() const (function) of class wb::TableView is not documented.
 Member selectionChanged (variable) of class wb::ItemView is not documented.
@@ -1463,7 +1454,6 @@ Member sortingEnabled() const (function) of class wb::TableView is not documente
 Member source (variable) of struct wb::DragEvent is not documented.
 Member source (variable) of struct wb::code::Diagnostic is not documented.
 Member space (variable) of struct wb::DockDragData is not documented.
-Member space_ (variable) of class wb::DockArea is not documented.
 Member spacing_ (variable) of class wb::BoxLayout is not documented.
 Member spanCompactions (variable) of struct wb::TextEditStats is not documented.
 Member spansMapped (variable) of struct wb::TextEditStats is not documented.
@@ -1603,7 +1593,6 @@ Member title (variable) of struct wb::TableColumn is not documented.
 Member title (variable) of struct wb::WindowDesc is not documented.
 Member title (variable) of struct wb::WorldScreenDesc is not documented.
 Member to (variable) of struct wb::Tween is not documented.
-Member toValue(const M &m) (function) of namespace wb::property_class_detail is not documented.
 Member toggle(ItemKey key) (function) of class wb::ItemSelection is not documented.
 Member toggle(ItemKey key) (function) of class wb::TreeView is not documented.
 Member tooltip (variable) of struct wb::GutterMarker is not documented.
@@ -1648,7 +1637,6 @@ Member undoLimit() const (function) of class wb::TextDocument is not documented.
 Member undoStack() const (function) of class wb::PropertyGrid is not documented.
 Member unfold(std::size_t startLine) (function) of class wb::TextEdit is not documented.
 Member unfoldAll() (function) of class wb::TextEdit is not documented.
-Member unmapped (variable) of namespace wb::property_class_detail is not documented.
 Member up() (function) of class wb::FileDialog is not documented.
 Member update() (function) of class wb::Command is not documented.
 Member updates (variable) of struct wb::Animator::Stats is not documented.

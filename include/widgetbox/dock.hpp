@@ -197,6 +197,7 @@ public:
         Passkey() = default;
         friend class DockSpace;
     };
+    /// An empty stack; its DockSpace fills it.
     explicit DockStack(Passkey);
     ~DockStack() override;
 
@@ -284,6 +285,7 @@ public:
         friend class DockSpace;
         friend class DockFrame;
     };
+    /// An area not yet attached to a DockSpace (the DockSpace sets it).
     explicit DockArea(Passkey) {}
 
     /// The DockSpace this area belongs to (set by the DockSpace, not an ancestor walk).
@@ -378,6 +380,7 @@ public:
         Passkey() = default;
         friend class DockSpace;
     };
+    /// A frame holding an empty floating area; its DockSpace places and fills it.
     explicit DockFrame(Passkey);
     ~DockFrame() override;
 

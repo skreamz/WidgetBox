@@ -41,10 +41,12 @@ enum class TextInputKind : std::uint8_t {
 /// defaulted, so designated initializers work; fields may be added at the end. Two options are
 /// equal when every field is.
 struct TextInputOptions {
+    /// The kind of text, which picks the keyboard.
     TextInputKind kind = TextInputKind::Text;
     /// Whether the keyboard may autocorrect and suggest words. A Password kind never does.
     bool autocorrect = true;
 
+    /// Equal when every field is.
     bool operator==(const TextInputOptions&) const = default;
 };
 

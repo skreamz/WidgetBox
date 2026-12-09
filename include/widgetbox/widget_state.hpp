@@ -22,7 +22,9 @@ enum class WidgetState : std::uint8_t {
 class WidgetStates {
 public:
     constexpr WidgetStates() = default;
+    /// The mask with one flag (Normal: the empty mask).
     constexpr WidgetStates(WidgetState s) : bits_(static_cast<std::uint8_t>(s)) {}
+    /// The mask with these bits.
     constexpr WidgetStates(std::uint8_t bits) : bits_(bits) {}
     /// The mask.
     constexpr operator std::uint8_t() const { return bits_; }
