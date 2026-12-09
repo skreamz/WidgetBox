@@ -239,14 +239,14 @@ TEST_CASE("a filter hides files that do not match and never folders") {
     FileDialog& d = f.open({.filters = {{"Images", {"*.png"}}, {"Text", {"*.txt"}}}});
     CHECK(names(d.entries()) == Names{"art", "code", "shot2.png", "Shot10.PNG"});
     CHECK(d.filterBox().items() == Names{"Images", "Text"});
-    CHECK(d.filterBox().selected() == 0);
+    CHECK(d.filterBox().selected() == 0u);
     // Choosing the second filter from the list.
     f.click(d.filterBox().bounds().center());
     REQUIRE(d.filterBox().isOpen());
     f.key(Key::Down);  // to the selected item
     f.key(Key::Down);
     f.key(Key::Enter);
-    CHECK(d.filterBox().selected() == 1);
+    CHECK(d.filterBox().selected() == 1u);
     CHECK(names(d.entries()) == Names{"art", "code", "notes.txt"});
 }
 

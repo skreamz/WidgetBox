@@ -266,11 +266,10 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     for (const FileFilter& f : options_.filters) filterNames.push_back(f.name);
     filter_ = &bottom.add<Dropdown>(std::move(filterNames));
     filter_->setAccessibleName("File type");
-    filter_->setSelected(options_.filters.empty() ? -1 : static_cast<int>(filterIndex_));
+    filter_->setSelected(options_.filters.empty() ? std::nullopt : std::optional<std::size_t>(filterIndex_));
     filter_->setVisible(!options_.filters.empty(), Transition::Immediate);
-    filter_->onChange(guarded([](FileDialog& d, int index) {
-        if (index < 0) return;
-        d.filterIndex_ = static_cast<std::size_t>(index);
+    filter_->onChange(guarded([](FileDialog& d, std::size_t index) {
+        d.filterIndex_ = index;
         d.refill();
     }));
 

@@ -77,7 +77,7 @@ struct Fixture {
         ctx.setPlatform(&platform);
         cb.layout().crossAlign = wb::Align::Start;
         other.layout().crossAlign = wb::Align::Start;
-        cb.onItemChosen([this](int i) { log.push_back("chosen:" + std::to_string(i)); })
+        cb.onItemChosen([this](std::size_t i) { log.push_back("chosen:" + std::to_string(i)); })
             .onCommit([this](const std::string& s) { log.push_back("commit:" + s); });
         cb.blurred.connect([this] { ++blurs; });
         ctx.update(0);
@@ -127,7 +127,7 @@ TEST_CASE("a ComboBox is a TextField with Role::Dropdown, an arrow part and Text
     CHECK(f.cb.items() == kItems);
     CHECK(f.cb.filter() == ComboFilter::Contains);
     CHECK(f.cb.customTextAllowed());
-    CHECK(f.cb.currentIndex() == -1);
+    CHECK(f.cb.currentIndex() == std::nullopt);
     CHECK_FALSE(f.cb.isOpen());
     CHECK(f.cb.shownItems().empty());
     CHECK_FALSE(f.cb.highlighted());
@@ -151,31 +151,31 @@ TEST_CASE("typing filters the list by substring and Down highlights the first ma
     f.type("e");
     REQUIRE(f.cb.isOpen());
     CHECK_FALSE(f.cb.highlighted());
-    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 4});  // ASCII case-insensitive: "Enemy"
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 1, 2, 4});  // ASCII case-insensitive: "Enemy"
     wb::ListView* l = listOf(f.win);
     REQUIRE(l);
     CHECK(l->typeName() == "ComboList");
     CHECK(l->count() == 4);
     f.key(Key::Down);
-    CHECK(f.cb.highlighted() == 0);
+    CHECK(f.cb.highlighted() == 0u);
     CHECK(f.cb.hasFocus());
     REQUIRE(l->itemAt(0));
     CHECK(l->itemAt(0)->typeName() == "ListRow");
     CHECK(checked(*l->itemAt(0)));
     CHECK(l->itemAt(0)->tag().empty());  // never the inactive look
     f.key(Key::Down);
-    CHECK(f.cb.highlighted() == 1);
+    CHECK(f.cb.highlighted() == 1u);
     f.key(Key::Down);
     f.key(Key::Down);
-    CHECK(f.cb.highlighted() == 4);  // the fourth row is Water
+    CHECK(f.cb.highlighted() == 4u);  // the fourth row is Water
     f.key(Key::Down);
-    CHECK(f.cb.highlighted() == 4);  // clamped
+    CHECK(f.cb.highlighted() == 4u);  // clamped
     f.key(Key::Up);
-    CHECK(f.cb.highlighted() == 2);
+    CHECK(f.cb.highlighted() == 2u);
     // Typing again refilters and highlights nothing.
     f.type("m");
     CHECK(f.cb.text() == "em");
-    CHECK(f.cb.shownItems() == std::vector<int>{1});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{1});
     CHECK_FALSE(f.cb.highlighted());
     // No match closes the list.
     f.type("q");
@@ -190,17 +190,17 @@ TEST_CASE("Prefix filters by the start of each item") {
     f.focusField();
     f.type("e");
     REQUIRE(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{1});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{1});
     f.key(Key::Backspace);
     f.type("u");
-    CHECK(f.cb.shownItems() == std::vector<int>{3});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{3});
     f.type("x");
     CHECK_FALSE(f.cb.isOpen());
     // ShowAll shows every item whatever the text.
     f.cb.setFilter(ComboFilter::ShowAll);
     f.type("y");
     REQUIRE(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 3, 4});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 1, 2, 3, 4});
 }
 
 TEST_CASE("Enter chooses the highlighted item") {
@@ -209,13 +209,13 @@ TEST_CASE("Enter chooses the highlighted item") {
     f.type("en");
     REQUIRE(f.cb.isOpen());
     f.key(Key::Down);
-    REQUIRE(f.cb.highlighted() == 1);
+    REQUIRE(f.cb.highlighted() == 1u);
     f.key(Key::Enter);
     CHECK(f.cb.text() == "Enemy");
     CHECK(f.log == std::vector<std::string>{"chosen:1", "commit:Enemy"});
     CHECK_FALSE(f.cb.isOpen());
     CHECK(f.cb.hasFocus());
-    CHECK(f.cb.currentIndex() == 1);
+    CHECK(f.cb.currentIndex() == 1u);
     // Blur commits nothing more: Enemy is the last commit.
     f.key(Key::Tab);
     CHECK_FALSE(f.cb.hasFocus());
@@ -342,13 +342,13 @@ TEST_CASE("Alt+Down and a click on the arrow open the unfiltered list") {
     f.focusField();
     f.type("pl");
     REQUIRE(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{2});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{2});
     f.key(Key::Escape);
     REQUIRE_FALSE(f.cb.isOpen());
     f.key(Key::Down, {.alt = true});
     REQUIRE(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 3, 4});
-    CHECK(f.cb.highlighted() == 0);
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 1, 2, 3, 4});
+    CHECK(f.cb.highlighted() == 0u);
     CHECK(f.cb.text() == "pl");
     f.key(Key::Escape);
     f.key(Key::F4);
@@ -358,7 +358,7 @@ TEST_CASE("Alt+Down and a click on the arrow open the unfiltered list") {
     REQUIRE_FALSE(f.cb.isOpen());
     f.click(f.arrowPoint());
     REQUIRE(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 3, 4});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 1, 2, 3, 4});
     CHECK(f.cb.hasFocus());
     CHECK(f.cb.text() == "pl");
     f.click(f.arrowPoint());  // again: closes
@@ -384,7 +384,7 @@ TEST_CASE("the list scrolls past ten rows and keeps the highlight visible") {
     f.focusField();
     for (int i = 0; i < 15; ++i) f.key(Key::Down);
     REQUIRE(f.cb.isOpen());
-    CHECK(f.cb.highlighted() == 14);
+    CHECK(f.cb.highlighted() == 14u);
     wb::ListView* l = listOf(f.win);
     REQUIRE(l);
     const float rh = l->rowHeight();
@@ -401,22 +401,22 @@ TEST_CASE("the list scrolls past ten rows and keeps the highlight visible") {
 TEST_CASE("currentIndex follows the text") {
     Fixture f;
     f.cb.setText("Player");
-    CHECK(f.cb.currentIndex() == 2);
+    CHECK(f.cb.currentIndex() == 2u);
     f.cb.setText("player");
-    CHECK(f.cb.currentIndex() == -1);
+    CHECK(f.cb.currentIndex() == std::nullopt);
     f.cb.setCurrentIndex(3);
     CHECK(f.cb.text() == "UI");
-    CHECK(f.cb.currentIndex() == 3);
-    f.cb.setCurrentIndex(-1);
+    CHECK(f.cb.currentIndex() == 3u);
+    f.cb.setCurrentIndex(std::nullopt);
     CHECK(f.cb.text().empty());
     f.cb.setCurrentIndex(99);
     CHECK(f.cb.text().empty());
-    CHECK(f.cb.currentIndex() == -1);
+    CHECK(f.cb.currentIndex() == std::nullopt);
     f.cb.setCurrentIndex(2);
     f.focusField();
     f.key(Key::Down);
     REQUIRE(f.cb.isOpen());
-    CHECK(f.cb.highlighted() == 2);
+    CHECK(f.cb.highlighted() == 2u);
     CHECK(f.log.empty());
 }
 
@@ -446,14 +446,14 @@ TEST_CASE("setItems refilters an open list") {
     f.cb.setItems({"one", "two", "three"});
     CHECK(f.cb.items().size() == 3);
     CHECK(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{0, 2});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 2});
     f.cb.setItems({"x"});
     CHECK_FALSE(f.cb.isOpen());
 }
 
 TEST_CASE("removing the ComboBox from itemChosen with its list open is safe") {
     Fixture f;
-    f.cb.onItemChosen([&](int) { f.cb.remove(); });
+    f.cb.onItemChosen([&](std::size_t) { f.cb.remove(); });
     f.focusField();
     f.key(Key::Down);
     REQUIRE(f.cb.isOpen());
@@ -522,7 +522,7 @@ TEST_CASE("keys that belong to an IME composition are left to it") {
     // The commit is typing: it filters.
     f.type("e");
     CHECK(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{0, 1, 2, 4});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 1, 2, 4});
 }
 
 TEST_CASE("the cursor is an arrow over the arrow part and an I-beam over the text") {
@@ -563,7 +563,7 @@ TEST_CASE("Shift+Up and Shift+Down are left to the field and bubble") {
 
 TEST_CASE("committed reports the chosen text even when an itemChosen handler changes it") {
     Fixture f;
-    f.cb.onItemChosen([&](int) { f.cb.setText("changed"); });
+    f.cb.onItemChosen([&](std::size_t) { f.cb.setText("changed"); });
     f.focusField();
     f.key(Key::Down);
     f.key(Key::Down);
@@ -617,7 +617,7 @@ TEST_CASE("a committed handler may remove the ComboBox") {
 
 TEST_CASE("an itemChosen handler may replace the items and re-open the list") {
     Fixture f;
-    f.cb.onItemChosen([&](int) {
+    f.cb.onItemChosen([&](std::size_t) {
         f.cb.setItems({"x", "y"});
         f.cb.open();
     });
@@ -626,7 +626,7 @@ TEST_CASE("an itemChosen handler may replace the items and re-open the list") {
     f.key(Key::Enter);
     CHECK(f.cb.text() == "Default");
     CHECK(f.cb.isOpen());
-    CHECK(f.cb.shownItems() == std::vector<int>{0, 1});
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 1});
     CHECK(f.log == std::vector<std::string>{"chosen:0", "commit:Default"});
     f.key(Key::Down);
     f.key(Key::Enter);

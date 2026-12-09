@@ -74,13 +74,13 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings) {
         wb::Row* line = nullptr;
         settingRow(video, "Scale preset", line);
         preset_ = &line->add<wb::Dropdown>(std::vector<std::string>{"Desktop", "TV", "Handheld", "Phone"});
-        preset_->setSelected(settings.preset);
+        preset_->setSelected(static_cast<std::size_t>(settings.preset));
         preset_->setAccessibleName("Scale preset");
-        preset_->onChange([&ctx, &settings](int index) {
-            if (index < 0 || index >= static_cast<int>(kPresets.size())) return;
-            settings.preset = index;
+        preset_->onChange([&ctx, &settings](std::size_t index) {
+            if (index >= kPresets.size()) return;
+            settings.preset = static_cast<int>(index);
             // The slider's value stays: Context::userScale() multiplies it by the preset's scale.
-            ctx.setScalePreset(kPresets[static_cast<std::size_t>(index)]());
+            ctx.setScalePreset(kPresets[index]());
         });
     }
     uiScale_ = &sliderRow(video, "UI scale", 0.5f, 2.f, settings.uiScale, 0.05f);

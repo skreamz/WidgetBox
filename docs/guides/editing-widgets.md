@@ -116,7 +116,7 @@ A `ComboBox` is a `TextField` with a drop-down list of items:
 auto& layer = form.add<wb::ComboBox>(
     std::vector<std::string>{"Default", "Enemy", "Player", "UI", "Water"}, "Default");
 layer.setCustomTextAllowed(false);
-layer.onItemChosen([](int i) { /* a row was chosen */ })
+layer.onItemChosen([](std::size_t i) { /* a row was chosen */ })
      .onCommit([](const std::string& text) { /* the text was committed */ });
 ```
 

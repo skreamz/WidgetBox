@@ -551,7 +551,7 @@ struct Tour::State {
             s.ops.push_back(wait(kSettle));
             s.ops.push_back(act0([&ui] {
                 ui.settingsScreen()->preset().setSelected(3);
-                ui.settingsScreen()->preset().changed.emit(3);
+                ui.settingsScreen()->preset().changed.emit(std::size_t{3});
             }));
             s.ops.push_back(wait(kSettle));
             s.ops.push_back(require([&ctx] { return ctx.scalePreset().name == wb::presets::phone().name; },
@@ -559,7 +559,7 @@ struct Tour::State {
             log(s.ops, [] { return std::string("game-tour settings preset=phone"); });
             s.ops.push_back(act0([&ui] {
                 ui.settingsScreen()->preset().setSelected(0);
-                ui.settingsScreen()->preset().changed.emit(0);
+                ui.settingsScreen()->preset().changed.emit(std::size_t{0});
             }));
             s.ops.push_back(wait(kSettle));
             padPress(s.ops, wb::GamepadButton::B);

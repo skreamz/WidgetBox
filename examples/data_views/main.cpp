@@ -245,7 +245,7 @@ int main() try {
     table.body().setAccessibleName("Assets");  // the body is the table's accessibility node
     table.setVisible(false);
 
-    viewChoice.onChange([&](int index) {
+    viewChoice.onChange([&](std::size_t index) {
         grid.setVisible(index == 0);
         table.setVisible(index == 1);
     });
@@ -565,8 +565,8 @@ int main() try {
 
         // The view choice: a click opens the Dropdown's list, Down moves focus to the chosen
         // entry, Up or Down to the wanted one, and Enter chooses it.
-        auto chooseView = [&](int index) {
-            const int from = viewChoice.selected();
+        auto chooseView = [&](std::size_t index) {
+            const std::size_t from = viewChoice.selected().value_or(0);
             click(centreOf(viewChoice.bounds()));
             sendKey(wb::Key::Down);
             if (index != from) sendKey(index > from ? wb::Key::Down : wb::Key::Up);

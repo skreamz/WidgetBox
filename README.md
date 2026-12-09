@@ -80,7 +80,7 @@ name.onChange([](const std::string& s) { /* every edit */ }).onSubmit([](const s
 ```cpp
 auto& size = root.add<wb::Dropdown>(std::vector<std::string>{"Small", "Medium", "Large"});
 size.setSelected(1);
-size.onChange([&](int i) { std::printf("%s\n", size.items()[i].c_str()); });
+size.onChange([&](std::size_t i) { std::printf("%s\n", size.items()[i].c_str()); });
 ```
 
 **ScrollArea** (a vertical column by default; the wheel, touch drags (with a kinetic fling when released fast), the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view; one with nothing focusable inside becomes a Tab stop whose arrow keys scroll it, see Virtualized views below):

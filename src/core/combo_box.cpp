@@ -111,12 +111,11 @@ detail::ComboList* ComboBox::list() const {
 ComboBox& ComboBox::setItems(std::vector<std::string> items) {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    const std::optional<int> keep = highlighted();
-    const std::optional<std::string> keepText =
-        keep ? std::optional<std::string>(items_[static_cast<std::size_t>(*keep)]) : std::nullopt;
+    const std::optional<std::size_t> keep = highlighted();
+    const std::optional<std::string> keepText = keep ? std::optional<std::string>(items_[*keep]) : std::nullopt;
     items_ = std::move(items);
     if (!isOpen()) return *this;
-    std::vector<int> rows = matches(filtered_);
+    std::vector<std::size_t> rows = matches(filtered_);
     if (rows.empty()) {
         close();
         return *this;
@@ -124,7 +123,7 @@ ComboBox& ComboBox::setItems(std::vector<std::string> items) {
     showRows(rows, filtered_);
     if (keepText)
         for (std::size_t r = 0; r < rows.size(); ++r)
-            if (items_[static_cast<std::size_t>(rows[r])] == *keepText) {
+            if (items_[rows[r]] == *keepText) {
                 highlightRow(r);
                 break;
             }
@@ -142,15 +141,15 @@ ComboBox& ComboBox::setCustomTextAllowed(bool on) {
     return *this;
 }
 
-int ComboBox::currentIndex() const {
+std::optional<std::size_t> ComboBox::currentIndex() const {
     for (std::size_t i = 0; i < items_.size(); ++i)
-        if (items_[i] == text()) return static_cast<int>(i);
-    return -1;
+        if (items_[i] == text()) return i;
+    return std::nullopt;
 }
 
-ComboBox& ComboBox::setCurrentIndex(int index) {
-    const bool valid = index >= 0 && index < static_cast<int>(items_.size());
-    return setText(valid ? items_[static_cast<std::size_t>(index)] : std::string());
+ComboBox& ComboBox::setCurrentIndex(std::optional<std::size_t> index) {
+    const bool valid = index && *index < items_.size();
+    return setText(valid ? items_[*index] : std::string());
 }
 
 ComboBox& ComboBox::setText(std::string text) {
@@ -162,7 +161,7 @@ ComboBox& ComboBox::setText(std::string text) {
 
 bool ComboBox::isOpen() const { return popup_ && popup_->isOpen(); }
 
-std::vector<int> ComboBox::shownItems() const { return isOpen() ? shown_ : std::vector<int>{}; }
+std::vector<std::size_t> ComboBox::shownItems() const { return isOpen() ? shown_ : std::vector<std::size_t>{}; }
 
 std::optional<std::size_t> ComboBox::highlightedRow() const {
     if (!isOpen()) return std::nullopt;
@@ -173,7 +172,7 @@ std::optional<std::size_t> ComboBox::highlightedRow() const {
     return c;
 }
 
-std::optional<int> ComboBox::highlighted() const {
+std::optional<std::size_t> ComboBox::highlighted() const {
     const std::optional<std::size_t> r = highlightedRow();
     if (!r) return std::nullopt;
     return shown_[*r];
@@ -183,8 +182,8 @@ void ComboBox::highlightRow(std::size_t row) {
     if (detail::ComboList* l = list()) l->highlight(row);
 }
 
-std::vector<int> ComboBox::matches(bool filtered) const {
-    std::vector<int> out;
+std::vector<std::size_t> ComboBox::matches(bool filtered) const {
+    std::vector<std::size_t> out;
     const std::string needle = lowered(text());
     for (std::size_t i = 0; i < items_.size(); ++i) {
         bool ok = true;
@@ -192,7 +191,7 @@ std::vector<int> ComboBox::matches(bool filtered) const {
             const std::string hay = lowered(items_[i]);
             ok = filter_ == ComboFilter::Prefix ? hay.starts_with(needle) : hay.find(needle) != std::string::npos;
         }
-        if (ok) out.push_back(static_cast<int>(i));
+        if (ok) out.push_back(i);
     }
     return out;
 }
@@ -207,7 +206,7 @@ void ComboBox::buildList(Window& win) {
     popupGone_ = p.destroyed.connect([this] { popup_ = nullptr; });
 }
 
-void ComboBox::showRows(std::vector<int> rows, bool filtered) {
+void ComboBox::showRows(std::vector<std::size_t> rows, bool filtered) {
     Window* win = window();
     if (!win || !enabled() || rows.empty()) return;
     // A list whose ListView was removed from outside is rebuilt.
@@ -216,7 +215,7 @@ void ComboBox::showRows(std::vector<int> rows, bool filtered) {
     detail::ComboList* l = list();
     std::vector<std::string> texts;
     texts.reserve(rows.size());
-    for (int i : rows) texts.push_back(items_[static_cast<std::size_t>(i)]);
+    for (const std::size_t i : rows) texts.push_back(items_[i]);
     shown_ = std::move(rows);
     filtered_ = filtered;
     model_->setRows(std::move(texts));  // a reset: no highlight
@@ -226,10 +225,10 @@ void ComboBox::showRows(std::vector<int> rows, bool filtered) {
 
 void ComboBox::open() {
     if (!window() || items_.empty() || !enabled()) return;
-    const int current = currentIndex();
+    const std::optional<std::size_t> current = currentIndex();
     showRows(matches(false), false);
     if (!isOpen()) return;  // refused: the window or this ComboBox is being torn down
-    highlightRow(current >= 0 ? static_cast<std::size_t>(current) : 0);
+    highlightRow(current.value_or(0));
 }
 
 void ComboBox::close() {
@@ -242,7 +241,7 @@ void ComboBox::toggle() {
 }
 
 void ComboBox::refilter() {
-    std::vector<int> rows = matches(true);
+    std::vector<std::size_t> rows = matches(true);
     if (rows.empty()) {
         close();
         return;
@@ -260,12 +259,12 @@ void ComboBox::moveHighlight(int delta) {
 
 void ComboBox::chooseRow(std::size_t row) {
     if (row >= shown_.size()) return;
-    const int index = shown_[row];
-    if (index < 0 || static_cast<std::size_t>(index) >= items_.size()) return;
+    const std::size_t index = shown_[row];
+    if (index >= items_.size()) return;
     // Handlers below may remove this ComboBox: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    TextField::setText(items_[static_cast<std::size_t>(index)]);
+    TextField::setText(items_[index]);
     baseline_ = text();
     // Read before itemChosen's handlers run: they may set another text.
     const std::string chosen = baseline_;
@@ -276,7 +275,7 @@ void ComboBox::chooseRow(std::size_t row) {
 
 void ComboBox::commitText() {
     if (text() == baseline_) return;
-    if (!customText_ && currentIndex() < 0) {
+    if (!customText_ && !currentIndex()) {
         TextField::setText(baseline_);
         return;
     }

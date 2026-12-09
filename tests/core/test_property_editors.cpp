@@ -146,7 +146,7 @@ TEST_CASE("an enum shows its item names and choosing one sets its value") {
     f.show(std::move(d));
     auto& dd = f.editor<wb::Dropdown>("layer");
     CHECK(dd.items() == std::vector<std::string>{"Default", "Enemy", "Player"});
-    CHECK(dd.selected() == 1);
+    CHECK(dd.selected() == 1u);
     dd.open();
     f.ctx.update(0);
     std::vector<wb::Widget*> items;
@@ -159,11 +159,11 @@ TEST_CASE("an enum shows its item names and choosing one sets its value") {
     CHECK(f.begins.size() == 1);
     CHECK(f.begins.at(0).label == "Edit Layer");
     CHECK(f.ends == std::vector<bool>{true});
-    CHECK(dd.selected() == 2);
+    CHECK(dd.selected() == 2u);
     // Mixed: nothing selected, the em dash.
     f.values[1] = std::int64_t{0};
     f.grid.refresh();
-    CHECK(dd.selected() == -1);
+    CHECK(dd.selected() == std::nullopt);
     CHECK(dd.placeholder() == "\u2014");
 }
 
@@ -173,7 +173,7 @@ TEST_CASE("an enum value outside the items shows its number") {
     d.meta.enumItems = layers();
     f.show(d);
     auto& dd = f.editor<wb::Dropdown>("layer");
-    CHECK(dd.selected() == -1);
+    CHECK(dd.selected() == std::nullopt);
     CHECK(dd.placeholder() == "(7)");
     // Other items on a reused row rebuild the editor.
     d.meta.enumItems = {{"Seven", 7}};
@@ -181,7 +181,7 @@ TEST_CASE("an enum value outside the items shows its number") {
     f.ctx.update(0);
     auto& again = f.editor<wb::Dropdown>("layer");
     CHECK(again.items() == std::vector<std::string>{"Seven"});
-    CHECK(again.selected() == 0);
+    CHECK(again.selected() == 0u);
 }
 
 TEST_CASE("a flag toggle changes only that bit on every object") {
@@ -310,7 +310,7 @@ TEST_CASE("a string with suggestions uses a ComboBox and its choice commits") {
     f.ctx.update(0);
     f.key(Key::Down, wb::Modifiers{.alt = true});
     REQUIRE(combo.isOpen());
-    while (combo.highlighted() != 2) f.key(Key::Down);
+    while (combo.highlighted() != 2u) f.key(Key::Down);
     f.key(Key::Enter);
     CHECK(std::get<std::string>(f.values[0]) == "Run");
     CHECK(f.sets.size() == 1);
