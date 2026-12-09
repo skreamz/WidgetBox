@@ -31,8 +31,8 @@ TEST_CASE("world screen pointer input allocates nothing") {
         else screen.pointerMove(wb::Vec2{u, 0.35f});
         if (i % 10 == 0) {
             screen.pointerMove(wb::Vec2{0.3f, 0.35f});
-            screen.pointerButton(true);
-            screen.pointerButton(false);
+            screen.pointerDown();
+            screen.pointerUp();
         }
         if (i % 5 == 2) screen.scroll({0, 1});
         ctx.update(1.0 / 60);

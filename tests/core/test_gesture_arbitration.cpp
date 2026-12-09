@@ -525,9 +525,9 @@ TEST_CASE("a world screen's injected pointers drive a pinch and cancelPointers c
     PinchLog log(surface.addGesture<wb::PinchRecognizer>());
     ctx.update(0);
     s.pointerMove(wb::Vec2{0.4f, 0.5f}, 1, PointerType::Touch);
-    s.pointerButton(true, 0, 1, PointerType::Touch);
+    s.pointerDown(0, 1);
     s.pointerMove(wb::Vec2{0.6f, 0.5f}, 2, PointerType::Touch);
-    s.pointerButton(true, 0, 2, PointerType::Touch);
+    s.pointerDown(0, 2);
     ctx.update(0);
     for (int i = 1; i <= 3; ++i) {
         const float k = 0.05f * static_cast<float>(i);

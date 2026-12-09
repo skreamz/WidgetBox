@@ -150,20 +150,23 @@ void WorldScreen::pointerMove(std::optional<Vec2> uv, std::uint64_t pointerId, P
     send(PointerAction::Move, *r, 0);
 }
 
-void WorldScreen::pointerButton(bool down, int button, std::uint64_t pointerId, PointerType type) {
-    (void)type;  // the pointer's type is the one its moves gave it
+// A pointer's type is the one its moves gave it.
+void WorldScreen::pointerDown(int button, std::uint64_t pointerId) {
     if (!window_) return;
     Ray* r = findRay(pointerId);
     const std::uint32_t bit = buttonBit(button);
-    if (down) {
-        if (!r || !r->hasPos || (r->buttons & bit)) return;
-        r->buttons |= bit;
-        send(PointerAction::Down, *r, button);
-    } else {
-        if (!r || !(r->buttons & bit)) return;
-        r->buttons &= ~bit;
-        send(PointerAction::Up, *r, button);
-    }
+    if (!r || !r->hasPos || (r->buttons & bit)) return;
+    r->buttons |= bit;
+    send(PointerAction::Down, *r, button);
+}
+
+void WorldScreen::pointerUp(int button, std::uint64_t pointerId) {
+    if (!window_) return;
+    Ray* r = findRay(pointerId);
+    const std::uint32_t bit = buttonBit(button);
+    if (!r || !(r->buttons & bit)) return;
+    r->buttons &= ~bit;
+    send(PointerAction::Up, *r, button);
 }
 
 void WorldScreen::scroll(Vec2 delta) {

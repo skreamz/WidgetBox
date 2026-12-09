@@ -74,7 +74,7 @@ private:
 ///   capture and gets its release later. Otherwise a miss sends one Leave and forgets the
 ///   position (another miss sends nothing).
 /// - A pointer's type is the one given by the move that started tracking it (a later move
-///   without a held button may change it); pointerButton's `type` is not used.
+///   without a held button may change it); pointerDown and pointerUp take none.
 /// - A button down with no known position is ignored. A button up goes, at the last position,
 ///   whenever its down was sent, whether or not the ray still hits.
 /// - cancelPointers() sends a Cancel for every held button and a Leave for every pointer with a
@@ -141,7 +141,12 @@ public:
     Size pixelSize() const;
 
     void pointerMove(std::optional<Vec2> uv, std::uint64_t pointerId = 0, PointerType type = PointerType::Mouse);
-    void pointerButton(bool down, int button = 0, std::uint64_t pointerId = 0, PointerType type = PointerType::Mouse);
+    /// Presses and releases `button` (0 primary) of the pointer `pointerId` at its last position
+    /// (see the class description).
+    ///@{
+    void pointerDown(int button = 0, std::uint64_t pointerId = 0);
+    void pointerUp(int button = 0, std::uint64_t pointerId = 0);
+    ///@}
     void scroll(Vec2 delta);
     void cancelPointers();
 

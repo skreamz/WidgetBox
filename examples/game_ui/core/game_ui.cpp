@@ -244,14 +244,14 @@ bool GameUi::routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up
         if (!holder) return false;
         // A release off the terminal still ends the press it took.
         term.pointerMove(uv);
-        term.pointerButton(false);
+        term.pointerUp();
         terminalPress_.reset();
         return true;
     }
     if (down) {
         term.pointerMove(uv);
         if (!uv) return false;
-        term.pointerButton(true);
+        term.pointerDown();
         terminalPress_ = pointer;
         if (!term.hasFocus()) {
             hud_->chat().close();

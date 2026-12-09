@@ -156,7 +156,7 @@ The screen owns an ordinary window of the context, `size` logical units at `dpiS
 
 Rendering a window into a texture needs a borrowing SDL3 renderer or the Vulkan renderer: `wb::App`'s owning renderer ignores `setTarget` (the texture stays blank, and `markRendered()` still clears `needsRender()`), so a `wb::App` host cannot show a live screen yet. See the [embedding guide](embedding-sdl3.md), `examples/embedded` and `examples/vulkan_embedded`; the `hud_demo` terminal is a host-drawn plate that only demonstrates the ray input.
 
-**Ray input**: `pointerMove(uv)`, `pointerButton(down, button)`, `scroll(delta)`, with `uv` in `Projection::viewport`'s convention over the screen. Each call queues an event at `uv * window().size()`, routed at the next `update()`.
+**Ray input**: `pointerMove(uv)`, `pointerDown(button)`, `pointerUp(button)`, `scroll(delta)`, with `uv` in `Projection::viewport`'s convention over the screen. Each call queues an event at `uv * window().size()`, routed at the next `update()`.
 
 - A move inside [0, 1] sends a Move; a miss (`nullopt`, or uv outside [0, 1]) sends one `Leave`. While a button is held a finite uv is passed through, so a drag can run off the screen's edge; a miss while a button is down sends nothing and the press still gets its release, at the last position.
 - Up to 4 pointers at once (give each a pointer id); `cancelPointers()` when the ray source goes away sends a Cancel for each held button and a Leave for each position. `scroll()` goes at the mouse's last position. Pointer input allocates nothing.
