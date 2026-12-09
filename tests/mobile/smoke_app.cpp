@@ -209,7 +209,7 @@ const char* lifecycleName(wb::Lifecycle e) {
 // The text field the scripts type into: focusing it starts text input (the on-screen keyboard on
 // phones), and every edit logs the whole text ("text=<text>", from `changed`). While it has focus
 // it consumes Back ("probe back"): Back with the keyboard up only closes the keyboard, so it
-// never counts as the app's Back (onBack).
+// never counts as the app's Back (setBackHandler).
 class TextProbe : public wb::TextField {
 public:
     TextProbe() {
@@ -942,7 +942,7 @@ int runSmoke(const Flags& flags) {
     logSettings();
 
     bool backHandled = false;
-    app.onBack([&] {
+    app.setBackHandler([&](wb::Window&) {
         if (backHandled) return false;  // the system action: Android finishes or backgrounds it
         backHandled = true;
         WB_SMOKE_LOG("back handled");
@@ -953,7 +953,7 @@ int runSmoke(const Flags& flags) {
     std::uint64_t framesAtResume = 0;
     bool awaitTrimFrame = false;
     std::uint64_t framesAtTrim = 0;
-    app.onLifecycle([&](wb::Lifecycle e) {
+    app.setLifecycleHandler([&](wb::Lifecycle e) {
         WB_SMOKE_LOG("lifecycle=%s suspended=%d", lifecycleName(e), app.context().suspended() ? 1 : 0);
         if (e == wb::Lifecycle::DidEnterForeground) {
             awaitResumeFrame = true;

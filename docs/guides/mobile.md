@@ -114,7 +114,7 @@ A phone app is backgrounded, resumed and sometimes killed at the OS's discretion
 Then your handler runs:
 
 ```cpp
-app.onLifecycle([&](wb::Lifecycle e) {
+app.setLifecycleHandler([&](wb::Lifecycle e) {
     if (e == wb::Lifecycle::DidEnterBackground)
         saveState();  // synchronously: the process may be killed at any time from now on
 });
@@ -122,8 +122,8 @@ app.onLifecycle([&](wb::Lifecycle e) {
 
 The rules:
 
-- **Save your state in `onLifecycle(DidEnterBackground)`.** After that the OS may kill the process without another event. `Terminating` is not guaranteed to arrive. On Android the activity can also be destroyed and the app ended for configuration changes (below).
-- `onLifecycle` runs on the UI thread. On the synchronous path (the event arrives while the App is idle on its UI thread, as on devices) it runs inside SDL's event watch, holding SDL's watch lock. That includes a deferred event: when a later UI-thread event arrives while the App is idle, the deferred ones are applied first, inside the watch. Only an event drained by `iterate()` runs from the loop. **In any case it must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
+- **Save your state in the lifecycle handler, on `DidEnterBackground`.** After that the OS may kill the process without another event. `Terminating` is not guaranteed to arrive. On Android the activity can also be destroyed and the app ended for configuration changes (below).
+- The lifecycle handler (`setLifecycleHandler`, one per App: a second call replaces the first) runs on the UI thread. On the synchronous path (the event arrives while the App is idle on its UI thread, as on devices) it runs inside SDL's event watch, holding SDL's watch lock. That includes a deferred event: when a later UI-thread event arrives while the App is idle, the deferred ones are applied first, inside the watch. Only an event drained by `iterate()` runs from the loop. **In any case it must not block on a thread that calls `context().post()` or pushes SDL events.** That thread waits for the watch lock, so the two threads deadlock. Save synchronously, or hand the work off without waiting for it.
 - While suspended, no frame is rendered or counted (`frameCount()`), and device-loss recovery waits for the foreground.
 - `LowMemory` trims before your handler runs: `Context::trimMemory()` frees the text layouts, the glyph pages no window draws, the CPU copies of textures that have a reloader and the renderer's offscreen layer textures, and requests a redraw (unless suspended). `App::lastTrim()` returns what it freed. The next frame looks the same; it lays out text and renders its layers again.
 - An event raised while the App is busy, or on another thread, is applied at the end of that `iterate()` or at the start of the next one. Only `DidEnterBackground` acts at once: it pauses the renderer before it is deferred. App never calls the Context from another thread.
@@ -167,7 +167,7 @@ SDL_GPU reports no device loss. A lost Vulkan surface is re-created by SDL_GPU i
 **With `wb::App`** (an owning renderer):
 
 - After 3 consecutive frames fail to acquire or submit a command buffer, the App calls `Context::deviceLost()`, then `Renderer::recreateDevice()`.
-- On success it calls `Context::resume()`, which re-creates every texture, the font atlas included, and then `onLifecycle(Lifecycle::DeviceReset)`.
+- On success it calls `Context::resume()`, which re-creates every texture, the font atlas included, and then calls the lifecycle handler with `Lifecycle::DeviceReset`.
 - A failed attempt is retried 1 s later, also while the UI is idle. After 5 attempts, `iterate()` throws `std::runtime_error("wb::App: the GPU device was lost and could not be re-created: ...")`.
 - External textures (`setExternalTexture`) were created on the destroyed device. On `DeviceReset`, drop the old handles (never `SDL_ReleaseGPUTexture` them), create new textures on `renderer()->device()` and bind them again.
 
@@ -205,10 +205,10 @@ Every orientation is allowed. On Android the manifest sets no `screenOrientation
 On Android the App sets `SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1`, so the system Back (the button or the back gesture) arrives as `Key::Back`. The manifest sets `android:enableOnBackInvokedCallback="false"`. Without it, predictive back on `targetSdk 36` keeps the gesture from ever reaching the app.
 
 - Back is routed like any key: the focused widget and its ancestors see it first.
-- A Back that no widget handles emits `Window::backRequested`, and the App calls your handler:
+- A Back that no widget handles emits `Window::backRequested`, and the App calls your Back handler (one per App: a second `setBackHandler` replaces the first):
 
 ```cpp
-app.onBack([&] {
+app.setBackHandler([&](wb::Window& from) {  // from: the window the Back came from
     if (dialogOpen) { closeDialog(); return true; }  // handled: nothing else happens
     return false;                                    // the system action runs
 });

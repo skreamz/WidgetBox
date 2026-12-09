@@ -1094,7 +1094,7 @@ wait_count 'WB_SMOKE keyboard=0' 1 "$MARKER_TIMEOUT"
 wait_count 'WB_SMOKE keyboard-rect=none' 1 "$MARKER_TIMEOUT"
 sleep 1  # let a Back that leaked past the IME reach the app
 (($(count 'WB_SMOKE probe back') == probe_backs)) || die "Back that closed the keyboard reached the probe, so the IME did not take it"
-(($(count 'WB_SMOKE back handled') == 0)) || die "Back that closed the keyboard reached App::onBack"
+(($(count 'WB_SMOKE back handled') == 0)) || die "Back that closed the keyboard reached the App's Back handler"
 app_running || die "$PACKAGE is gone after Back closed the keyboard"
 
 # 3b. A tap on the still-focused probe brings the keyboard back.

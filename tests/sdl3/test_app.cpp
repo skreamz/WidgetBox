@@ -1024,20 +1024,23 @@ TEST_CASE("a resize while suspended is laid out before the first frame after res
   CHECK(probe.rootWidth == doctest::Approx(800));
 }
 
-TEST_CASE("an unhandled Back reaches App::onBack, a handled one does not") {
+TEST_CASE("an unhandled Back reaches the App's Back handler, a handled one does not") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});
   int count = 0;
   bool result = true;
-  app.onBack([&] {
+  Window* from = nullptr;
+  CHECK(&app.setBackHandler([&](Window& w) {
     ++count;
+    from = &w;
     return result;
-  });
+  }) == &app);
   app.iterate(false);
   SDL_Window* s = app.platform().sdlWindow(app.window().id());
   pushBack(s);
   app.iterate(false);
   CHECK(count == 1);
+  CHECK(from == &app.window());
 
   auto& eater = app.window().root().add<BackEater>();
   app.iterate(false);
@@ -1056,19 +1059,21 @@ TEST_CASE("an unhandled Back reaches App::onBack, a handled one does not") {
   CHECK(app.iterate(false));
 
   // Without a handler the system action runs.
-  app.onBack(nullptr);
+  app.setBackHandler(nullptr);
   pushBack(s);
   CHECK(app.iterate(false));
   CHECK(count == 2);
 }
 
-TEST_CASE("Back from a detached OS window reaches App::onBack") {
+TEST_CASE("Back from a detached OS window reaches the App's Back handler with that window") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});
   REQUIRE(app.supportsMultipleWindows());
   int count = 0;
-  app.onBack([&] {
+  Window* from = nullptr;
+  app.setBackHandler([&](Window& w) {
     ++count;
+    from = &w;
     return true;
   });
   app.iterate(false);
@@ -1081,24 +1086,26 @@ TEST_CASE("Back from a detached OS window reaches App::onBack") {
   pushBack(s);
   app.iterate(false);
   CHECK(count == 1);
+  CHECK(from == tool);
 
   // Created outside iterate, then Back before any frame.
   Window& tool2 = app.context().createWindow({.title = "Tool 2", .size{200, 100}, .detached = true});
   pushBack(app.platform().sdlWindow(tool2.id()));
   app.iterate(false);
   CHECK(count == 2);
+  CHECK(from == &tool2);
 }
 
 namespace {
 
-// An App whose onLifecycle records every event, with the show and focus events of its first
+// An App whose lifecycle handler records every event, with the show and focus events of its first
 // frames drained, so only what a test sends is queued.
 struct LifecycleApp {
   OffscreenDriver offscreen;
   App app{AppOptions{.headless = true}};
   std::vector<Lifecycle> seen;
   LifecycleApp() {
-    app.onLifecycle([this](Lifecycle l) { seen.push_back(l); });
+    CHECK(&app.setLifecycleHandler([this](Lifecycle l) { seen.push_back(l); }) == &app);
     app.iterate(false);
     app.iterate(false);
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);  // nothing is pending: no wake flag is left set
@@ -1280,7 +1287,7 @@ TEST_CASE("TERMINATING quits and wakes, LOW_MEMORY only notifies") {
 }
 
 #if WB_SDL3_HAS_TEXT
-TEST_CASE("LowMemory trims before onLifecycle") {
+TEST_CASE("LowMemory trims before the lifecycle handler") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});
   app.window().root().add<Label>("Some text to lay out");
@@ -1289,7 +1296,7 @@ TEST_CASE("LowMemory trims before onLifecycle") {
   REQUIRE(app.context().textCache().bytes() > 0);
   LogCapture log;
   std::optional<MemoryTrimReport> seen;
-  app.onLifecycle([&](Lifecycle l) {
+  app.setLifecycleHandler([&](Lifecycle l) {
     if (l == Lifecycle::LowMemory) seen = app.lastTrim();
   });
   sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
@@ -1345,9 +1352,9 @@ TEST_CASE("WILL_ENTER_BACKGROUND only notifies, DID_ENTER_FOREGROUND requests a 
   CHECK(a.app.frameCount() == f + 1);
 }
 
-TEST_CASE("an exception from onLifecycle is rethrown by the next iterate") {
+TEST_CASE("an exception from the lifecycle handler is rethrown by the next iterate") {
   LifecycleApp a;
-  a.app.onLifecycle([](Lifecycle) { throw std::runtime_error("handler failed"); });
+  a.app.setLifecycleHandler([](Lifecycle) { throw std::runtime_error("handler failed"); });
   sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);  // never unwinds through SDL
   CHECK(a.app.context().suspended());
   CHECK_THROWS_WITH_AS(a.app.iterate(false), "handler failed", std::runtime_error);
@@ -1358,13 +1365,13 @@ TEST_CASE("a second watch error before the next iterate is logged, the first is 
   LifecycleApp a;
   LogCapture log;
   int n = 0;
-  a.app.onLifecycle([&n](Lifecycle) { throw std::runtime_error(++n == 1 ? "first" : "second"); });
+  a.app.setLifecycleHandler([&n](Lifecycle) { throw std::runtime_error(++n == 1 ? "first" : "second"); });
   sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
   sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY);
   REQUIRE(n == 2);
   bool loggedSecond = false;
   for (const auto& line : log.lines)
-    loggedSecond = loggedSecond || line == "wb::App: onLifecycle threw: second (dropped: an earlier error is pending)";
+    loggedSecond = loggedSecond || line == "wb::App: the lifecycle handler threw: second (dropped: an earlier error is pending)";
   CHECK(loggedSecond);
   CHECK_THROWS_WITH_AS(a.app.iterate(false), "first", std::runtime_error);
   CHECK(a.app.iterate(false));
