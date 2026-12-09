@@ -21,7 +21,7 @@ namespace wb {
 
 namespace {
 
-constexpr std::string_view kCompassParts[] = {"tick", "label", "marker", "centre"};
+constexpr std::string_view kCompassParts[] = {"tick", "label", "marker", "center"};
 constexpr detail::PartSlot kTickSlot = 1, kLabelSlot = 2, kMarkerSlot = 3, kCentreSlot = 4;
 constexpr float kMinFov = 10, kMaxFov = 360, kMinStep = 1, kMaxStep = 90;
 // Tick heights as fractions of the content box's height; widths in layout units.

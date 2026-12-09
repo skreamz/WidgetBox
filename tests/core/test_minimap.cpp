@@ -278,12 +278,12 @@ TEST_CASE("invalid range and heading keep the last good value") {
     f.map.setView({500, 500}, 45);
     f.map.setView({kNaN, 0}, kNaN);
     CHECK(f.map.heading() == 45);
-    CHECK(f.map.centre().x == 500);
-    CHECK(f.map.centre().y == 500);
+    CHECK(f.map.center().x == 500);
+    CHECK(f.map.center().y == 500);
     // A good centre with a NaN heading moves the centre only.
     f.map.setView({600, 500}, kNaN);
     CHECK(f.map.heading() == 45);
-    CHECK(f.map.centre().x == 600);
+    CHECK(f.map.center().x == 600);
     const wb::DrawList& dl = f.paint();
     CHECK(allFinite(dl));
     CHECK(drawsTexture(dl, kMapTex));

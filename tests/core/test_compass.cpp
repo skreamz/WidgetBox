@@ -52,7 +52,7 @@ struct Fixture {
         t->rule({"Compass", "", 0, "tick"}, {.foreground = kTick});
         t->rule({"Compass", "", 0, "label"}, {.foreground = kLabel});
         t->rule({"Compass", "", 0, "marker"}, {.background = kMarker});
-        t->rule({"Compass", "", 0, "centre"}, {.foreground = kCentre});
+        t->rule({"Compass", "", 0, "center"}, {.foreground = kCentre});
         c.setTheme(t);
         return c.createWindow({.size = size});
     }
@@ -420,7 +420,7 @@ TEST_CASE("the compass measures 240 by 28 plus the padding and names its parts")
     CHECK(parts[0] == "tick");
     CHECK(parts[1] == "label");
     CHECK(parts[2] == "marker");
-    CHECK(parts[3] == "centre");
+    CHECK(parts[3] == "center");
     // The built-in theme.
     const auto& p = ctx.theme().tokens().palette;
     wb::Color bg = p.surface;

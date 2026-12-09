@@ -87,8 +87,8 @@ public:
     /// uv 0..1 spans `worldBounds`. TextureId::Invalid, or bounds of no area or not finite,
     /// means no map.
     Minimap& setMap(TextureId tex, Rect worldBounds);
-    /// The centre and the heading in degrees; each is ignored when not finite.
-    Minimap& setView(Vec2 centre, float headingDegrees);
+    /// The center and the heading in degrees; each is ignored when not finite.
+    Minimap& setView(Vec2 center, float headingDegrees);
     /// World units from the centre to the nearest content edge (default 100); ignored when not
     /// finite or not positive.
     Minimap& setRange(float worldRadius);
@@ -99,7 +99,7 @@ public:
     Minimap& setShape(MinimapShape s);
 
     TextureId map() const { return mapTex_; }
-    Vec2 centre() const { return centre_; }
+    Vec2 center() const { return center_; }
     float heading() const { return heading_; }
     float range() const { return range_; }
     bool rotateWithHeading() const { return rotate_; }
@@ -140,7 +140,7 @@ private:
         MarkerId id;
         MinimapMarker m;
     };
-    /// The view's mapping: local = c + k * R(world - centre), R turning by -heading when rotating.
+    /// The view's mapping: local = c + k * R(world - center), R turning by -heading when rotating.
     struct Frame {
         Vec2 c{};
         float radius = 0;  ///< layout units: half the content box's smaller side (0: no area)
@@ -160,7 +160,7 @@ private:
 
     TextureId mapTex_ = TextureId::Invalid;
     Rect mapBounds_{};
-    Vec2 centre_{};
+    Vec2 center_{};
     float heading_ = 0;
     float range_ = kDefaultRange;
     bool rotate_ = true;
@@ -210,7 +210,7 @@ struct CompassMarker {
 ///      (tinted); without an icon a 6-unit round dot in part "marker"'s skin or background (built-in
 ///      $warning), multiplied by the tint. A marker whose bearing is not finite, or an icon whose
 ///      size is not positive, is skipped.
-///   4. Part "centre": a 2-unit line the content box's height at its centre, in its foreground
+///   4. Part "center": a 2-unit line the content box's height at its centre, in its foreground
 ///      (built-in $primary).
 /// A content box of no area draws only the background.
 ///
@@ -262,7 +262,7 @@ protected:
     /// AccessRole Text, named by label(), else "Compass"; value "heading N degrees", as Minimap.
     void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
-    /// {"tick", "label", "marker", "centre"}.
+    /// {"tick", "label", "marker", "center"}.
     std::span<const std::string_view> styleParts() const override;
 
 private:

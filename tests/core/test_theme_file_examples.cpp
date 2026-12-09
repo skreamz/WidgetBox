@@ -179,7 +179,7 @@ const Triples kBuiltinTriples = {
     {"PropertyRow", "", "insert"}, {"PropertyRow", "drop", ""}, {"Label", "property-error", ""},
     {"Label", "property-note", ""}, {"WorldAnchorLayer", "", "arrow"}, {"TransientLayer", "", ""},
     {"Minimap", "", ""}, {"Minimap", "", "player"}, {"Minimap", "", "marker"},
-    {"Compass", "", ""}, {"Compass", "", "tick"}, {"Compass", "", "label"}, {"Compass", "", "centre"},
+    {"Compass", "", ""}, {"Compass", "", "tick"}, {"Compass", "", "label"}, {"Compass", "", "center"},
     {"Compass", "", "marker"},
     {"Crosshair", "", ""}, {"Crosshair", "", "hit"}, {"Crosshair", "", "outline"},
     {"TextSpan", "keyword", ""}, {"TextSpan", "type", ""}, {"TextSpan", "builtin", ""},

@@ -527,7 +527,7 @@ void addRules(Theme& t) {
     t.rule({"Compass"}, {.background = compassBg, .padding = Insets{8, 4, 8, 4}});
     t.rule({"Compass", "", 0, "tick"}, {.foreground = p.textMuted});
     t.rule({"Compass", "", 0, "label"}, {.foreground = p.text, .fontSize = 11.f});
-    t.rule({"Compass", "", 0, "centre"}, {.foreground = p.primary});
+    t.rule({"Compass", "", 0, "center"}, {.foreground = p.primary});
     t.rule({"Compass", "", 0, "marker"}, {.background = p.warning});
     // HUD (3g): the crosshair (crosshair.hpp): its foreground, the X-shaped hit marker and the
     // 1 px outline drawn under the arms.

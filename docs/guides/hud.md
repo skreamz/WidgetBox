@@ -131,7 +131,7 @@ compass.addMarker({.bearing = wb::Compass::bearing(player.xy, quest.xy)});
 
 - Bearings are degrees clockwise from north. A bearing is drawn at `centre + wrap180(bearing - heading) / fieldOfView * width`, so labels move continuously across north, and with a 360 field of view each label shows once. `Compass::bearing(from, to)` computes a bearing between two world points.
 - Ticks (part `"tick"`, every `tickStep` degrees, 15 by default) and the eight labels N to NW (`setLabels` replaces them; part `"label"`). A labelled major tick is capped under its label so it never runs into the glyphs.
-- Markers are icons or 6-unit dots (part `"marker"`); `clampToEdge` pins one that left the field of view to its nearest end. Part `"centre"` draws the centre line.
+- Markers are icons or 6-unit dots (part `"marker"`); `clampToEdge` pins one that left the field of view to its nearest end. Part `"center"` draws the centre line.
 
 Both widgets repaint on any change without relayout, and paint allocates nothing once their scratch has grown (adding markers may allocate).
 
