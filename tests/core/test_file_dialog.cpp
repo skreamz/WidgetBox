@@ -479,7 +479,7 @@ TEST_CASE("the name field completes from the listed names") {
     f.ctx.update(0);
     f.type("sh");
     Names shown;
-    for (int i : d.nameField().shownItems()) shown.push_back(d.nameField().items()[static_cast<std::size_t>(i)]);
+    for (std::size_t i : d.nameField().shownItems()) shown.push_back(d.nameField().items()[i]);
     CHECK(shown == Names{"shot2.png", "Shot10.PNG"});
 }
 
