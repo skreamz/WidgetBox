@@ -241,7 +241,7 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> sh
 // ---- public API -------------------------------------------------------------------------------
 
 namespace {
-// Layer ids are the index plus one, so `{}` names no layer (it maps to SIZE_MAX).
+// Layer ids are the index plus one, so Invalid (0) names no layer (it maps to SIZE_MAX).
 std::size_t decorationLayerIndex(DecorationLayerId id) { return static_cast<std::size_t>(std::to_underlying(id)) - 1; }
 DecorationLayerId decorationLayerIdAt(std::size_t index) { return static_cast<DecorationLayerId>(index + 1); }
 }  // namespace

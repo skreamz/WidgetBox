@@ -425,7 +425,7 @@ edit.setSpanStyle("keyword", wb::TextSpanStyle{.foreground = wb::Color{0x56, 0x9
 **Data model.**
 
 - `spanClass(name)` interns a class name. Id 0 is "no class" and paints nothing. At most 65 535 classes per TextEdit; past that it throws `std::length_error`.
-- `spanLayer(name, priority)` creates a layer, or finds it and sets its priority. Layer ids are never reused. `SpanLayerId` is an opaque `enum class`; a value-initialised id (`{}`) names no layer. At most 65 535 layers.
+- `spanLayer(name, priority)` creates a layer, or finds it and sets its priority. Layer ids are never reused. `SpanLayerId` is an opaque `enum class`; `SpanLayerId::Invalid` (also the value-initialised id) names no layer. At most 65 535 layers.
 - `setLineSpans(layer, line, spans)` replaces a line's spans in a layer. Spans are clamped to the line and snapped outward to code-point boundaries. Empty spans, class 0 and unknown classes are dropped, and the rest are sorted by start (stably). An unknown layer, or a line past the document, does nothing.
 - `clearSpans(layer, first, last)` drops a layer's spans on the half-open line range `[first, last)`, the same form as `visibleLines()`. `lineSpans(layer, line)` reads them back as stored and mapped.
 - A line keeps at most `TextEdit::kMaxSpansPerLine` (65 535) spans per layer: `setLineSpans` keeps the first ones after sorting, and a line join keeps the first ones in line order.
@@ -464,7 +464,7 @@ edit.setDecorations(lsp, {
 
 **Data model.**
 
-- `decorationLayer(name, priority)` creates a layer or sets its priority. At most 65 535 layers. `DecorationLayerId` is an opaque `enum class`; a value-initialised id (`{}`) names no layer, so a member that defaults to it is safe to pass before the layer exists.
+- `decorationLayer(name, priority)` creates a layer or sets its priority. At most 65 535 layers. `DecorationLayerId` is an opaque `enum class`; `DecorationLayerId::Invalid` (also the value-initialised id) names no layer, so a member that defaults to it is safe to pass before the layer exists.
 - `setDecorations(layer, list)` replaces the layer's decorations. Ranges are normalised: reversed ends are swapped, each end is clamped to the document (a line past the last goes to its end), the start moves back and the end forward to code-point boundaries. A layer is kept sorted by start.
 - `decorations(layer)` reads a layer as stored and mapped. `decorationsAt(p)` answers every layer's decorations at `p` (start <= p < end, plus the empty ones at p), highest priority first.
 

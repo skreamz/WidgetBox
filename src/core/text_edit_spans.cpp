@@ -336,7 +336,7 @@ std::string_view TextEdit::spanClassName(std::uint16_t cls) const {
 }
 
 namespace {
-// Layer ids are the index plus one, so `{}` names no layer (it maps to SIZE_MAX).
+// Layer ids are the index plus one, so Invalid (0) names no layer (it maps to SIZE_MAX).
 std::size_t spanLayerIndex(SpanLayerId id) { return static_cast<std::size_t>(std::to_underlying(id)) - 1; }
 SpanLayerId spanLayerIdAt(std::size_t index) { return static_cast<SpanLayerId>(index + 1); }
 }  // namespace
