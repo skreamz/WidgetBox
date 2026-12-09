@@ -60,7 +60,8 @@ public:
     /// The row this item shows (Widget::npos while parked).
     std::size_t index() const { return index_; }
     ItemKey key() const { return key_; }
-    bool selected() const { return (state() & Checked) != 0; }
+    /// Whether the row this item shows is selected.
+    bool isSelected() const { return (state() & Checked) != 0; }
     bool isCurrent() const { return current_; }
     /// The nesting depth (0 outside a tree).
     std::size_t depth() const { return depth_; }
@@ -307,6 +308,10 @@ struct ItemDelegate {
 ///   on-appear only as part of their view appearing, never when the view creates, re-shows or
 ///   recycles one for another row (scrolling does not replay it); rows the view parks or removes
 ///   play no on-disappear.
+///
+/// Subclassing: the protected interface is for the built-in views (ListView, TreeView, GridView
+/// and TableBody). Subclassing ItemView is possible but not covered by the 1.0 compatibility
+/// promise: its protected members may change in a minor release.
 class ItemView : public ScrollArea {
 public:
     static constexpr std::size_t kOverscan = 2;

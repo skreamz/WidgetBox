@@ -426,8 +426,8 @@ TEST_CASE("selection keys are item ids and survive expanding above them") {
     CHECK(f.tree.currentIndex() == 5u);
     f.ctx.update(0);
     REQUIRE(f.tree.itemAt(5));
-    CHECK(f.tree.itemAt(5)->selected());
-    CHECK_FALSE(f.tree.itemAt(1)->selected());
+    CHECK(f.tree.itemAt(5)->isSelected());
+    CHECK_FALSE(f.tree.itemAt(1)->isSelected());
 }
 
 TEST_CASE("rows indent by depth") {
@@ -768,7 +768,7 @@ TEST_CASE("a TreeStore move of a shown item keeps its expansion, selection and c
     CHECK(f.tree.isExpanded(f.A3));
     CHECK(f.tree.itemAt(5)->branch() == ViewItem::Branch::Expanded);
     CHECK(f.ranges() == std::vector<ItemSelection::Range>{{f.A3, f.A3}});
-    CHECK(f.tree.itemAt(5)->selected());
+    CHECK(f.tree.itemAt(5)->isSelected());
     CHECK(f.tree.current() == f.A3);
     CHECK(f.tree.currentIndex() == std::size_t{5});
     CHECK(f.tree.itemAt(5)->isCurrent());
@@ -829,7 +829,7 @@ TEST_CASE("moving an item under a collapsed parent hides its rows and keeps it e
     CHECK(f.log.empty());
     f.tree.expand(f.B);
     CHECK(f.rows() == Rows{"A", "A1", "A2", "B", "B1", "A3", "A3a"});
-    CHECK(f.tree.itemAt(5)->selected());
+    CHECK(f.tree.itemAt(5)->isSelected());
     CHECK(f.tree.itemAt(5)->branch() == ViewItem::Branch::Expanded);
 }
 
@@ -875,7 +875,7 @@ TEST_CASE("a move to a parent above the item's old place shifts its depth and ke
     CHECK(f.tree.isExpanded(B1));
     CHECK(f.tree.current() == B1a);
     CHECK(f.tree.currentIndex() == std::size_t{5});
-    CHECK(f.tree.itemAt(5)->selected());
+    CHECK(f.tree.itemAt(5)->isSelected());
     CHECK(f.selections == 0);
     CHECK(f.currents.empty());
     CHECK(f.tree.itemAt(7)->branch() == ViewItem::Branch::Leaf);  // B lost its only child

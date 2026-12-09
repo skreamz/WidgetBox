@@ -133,7 +133,7 @@ TEST_CASE("a click selects the row and makes it current") {
     CHECK(f.currents == Currents{2});
     CHECK(f.list.hasFocus());
     REQUIRE(f.list.itemAt(2));
-    CHECK(f.list.itemAt(2)->selected());
+    CHECK(f.list.itemAt(2)->isSelected());
     CHECK(f.list.itemAt(2)->isCurrent());
     // The same click again changes nothing.
     f.in.click({50, 50});
@@ -233,8 +233,8 @@ TEST_CASE("setSelectionMode, setSelection and setCurrent keep the books") {
     CHECK(f.ranges() == Ranges{{1, 1}});
     f.ctx.update(0);
     REQUIRE(f.list.itemAt(1));
-    CHECK(f.list.itemAt(1)->selected());
-    CHECK_FALSE(f.list.itemAt(3)->selected());
+    CHECK(f.list.itemAt(1)->isSelected());
+    CHECK_FALSE(f.list.itemAt(3)->isSelected());
     CHECK(f.list.itemAt(2)->isCurrent());
 }
 
@@ -650,8 +650,8 @@ TEST_CASE("rows inserted above shift the selection and current") {
     CHECK(f.ranges() == Ranges{{8, 9}});
     f.ctx.update(0);
     REQUIRE(f.list.itemAt(8));
-    CHECK(f.list.itemAt(8)->selected());
-    CHECK_FALSE(f.list.itemAt(7)->selected());
+    CHECK(f.list.itemAt(8)->isSelected());
+    CHECK_FALSE(f.list.itemAt(7)->isSelected());
 }
 
 TEST_CASE("rows removed under the current row move current to the next row") {
@@ -668,7 +668,7 @@ TEST_CASE("rows removed under the current row move current to the next row") {
     REQUIRE(f.list.itemAt(5));
     CHECK(f.list.itemAt(5)->text() == "a6");
     CHECK(f.list.itemAt(5)->isCurrent());
-    CHECK(f.list.itemAt(5)->selected());
+    CHECK(f.list.itemAt(5)->isSelected());
     // Rows removed above shift it.
     f.model->remove(0, 2);
     CHECK(f.list.current() == ItemKey{3});

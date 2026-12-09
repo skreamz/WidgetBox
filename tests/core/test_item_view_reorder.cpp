@@ -144,9 +144,9 @@ TEST_CASE("itemsReordered keeps the selection and moves the current row with its
     f.ctx.update(0);
     REQUIRE(f.view.itemAt(6));
     CHECK(f.view.itemAt(6)->isCurrent());
-    CHECK(f.view.itemAt(6)->selected());
+    CHECK(f.view.itemAt(6)->isSelected());
     CHECK_FALSE(f.view.itemAt(3)->isCurrent());
-    CHECK_FALSE(f.view.itemAt(3)->selected());  // key 16
+    CHECK_FALSE(f.view.itemAt(3)->isSelected());  // key 16
     CHECK(f.view.keyOfIndex(0) == ItemKey{19});
     CHECK_FALSE(f.view.keyOfIndex(10));
 }
