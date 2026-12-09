@@ -533,7 +533,11 @@ public:
     /// map to SDL's text input properties: TextInputKind::Text, Number and Password to
     /// SDL_TEXTINPUT_TYPE_TEXT, SDL_TEXTINPUT_TYPE_NUMBER (on Android with a decimal point) and
     /// SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, autocorrect to SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN.
-    /// How far a platform honours them is SDL's (desktop keyboards ignore the kind).
+    /// Options that differ from the ones text input is running with stop it first and start it
+    /// again with the new ones, so the on-screen keyboard is re-created with the new kind (SDL on
+    /// Android reads the hints only when it shows the keyboard); the same options again only
+    /// start it (showing a hidden keyboard). How far a platform honours the hints is SDL's
+    /// (desktop keyboards ignore the kind).
     void setTextInput(WindowId id, const std::optional<TextInputOptions>& options) override;
     /// Calls SDL_SetTextInputArea on the window mapped to `id` (ignores unknown ids), with the
     /// logical rect and cursor offset converted by the window's cached factor (the inverse of
@@ -691,6 +695,8 @@ private:
         bool pendingShow = false;
         WindowKind kind = WindowKind::Normal;
         std::uint64_t raiseSeq = 0;  ///< see windowAt: higher means raised more recently
+        /// The options text input was last started with (setTextInput); nullopt once stopped.
+        std::optional<TextInputOptions> textInput;
     };
     static constexpr int kBackground = 1, kForeground = 2;
     struct WakeState {

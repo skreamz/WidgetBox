@@ -221,6 +221,29 @@ TEST_CASE("setTextInput starts and stops text input") {
   CHECK(!SDL_TextInputActive(s));
 }
 
+TEST_CASE("changed text input options restart text input, the same options do not") {
+  using sdl3::detail::sdlTextInputNeedsRestart;
+  const TextInputOptions text{}, password{.kind = TextInputKind::Password};
+  CHECK_FALSE(sdlTextInputNeedsRestart(false, std::nullopt, text));  // not running: just start
+  CHECK_FALSE(sdlTextInputNeedsRestart(false, text, password));      // stopped by SDL (Back): start
+  CHECK_FALSE(sdlTextInputNeedsRestart(true, text, text));           // a tap again: start shows it
+  CHECK(sdlTextInputNeedsRestart(true, text, password));              // new kind: stop, then start
+  CHECK(sdlTextInputNeedsRestart(true, std::nullopt, text));          // started by someone else
+  // Through the platform: a change of kind leaves text input running with the new options.
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "T", .size{100, 100}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  p.setTextInput(w.id(), text);
+  REQUIRE(SDL_TextInputActive(s));
+  p.setTextInput(w.id(), password);
+  CHECK(SDL_TextInputActive(s));
+  p.setTextInput(w.id(), std::nullopt);
+  CHECK_FALSE(SDL_TextInputActive(s));
+}
+
 TEST_CASE("text input options map to SDL's text input properties") {
   using sdl3::detail::sdlTextInputProps;
   const auto text = sdlTextInputProps({});

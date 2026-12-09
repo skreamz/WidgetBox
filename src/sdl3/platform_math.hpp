@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 #include <SDL3/SDL_keyboard.h>
 
@@ -68,6 +69,14 @@ inline SdlTextInputProps sdlTextInputProps(const TextInputOptions& o) {
         break;
     }
     return {SDL_TEXTINPUT_TYPE_TEXT, o.autocorrect, 0};
+}
+
+// Whether setTextInput must stop text input before starting it with `next`: it runs (`active`)
+// with other options than `last` (or with unknown ones). SDL applies new hints only when it shows
+// the keyboard (Android), so changed hints need a stop and a start.
+inline bool sdlTextInputNeedsRestart(bool active, const std::optional<TextInputOptions>& last,
+                                     const TextInputOptions& next) {
+    return active && (!last || *last != next);
 }
 
 // PlatformBackend::windowScale for a window whose logical factor (platform logical units per

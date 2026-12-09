@@ -225,7 +225,8 @@ public:
     /// one that does not (see Widget::acceptsTextInput), when focus moves between text-input
     /// widgets whose Widget::textInputOptions differ, and again with the same options when a
     /// pointer Down lands on the focused text-input widget (the user may have closed the keyboard
-    /// meanwhile): a repeated start must show the keyboard again if it is hidden. An unknown
+    /// meanwhile): a repeated start must show the keyboard again if it is hidden, and a start with
+    /// other options while text input runs must apply them (re-create the keyboard). An unknown
     /// window id must be ignored. A throw propagates out of the focus change, except on the
     /// destruction path (a focused widget being destroyed or its window going away), where Window
     /// swallows it. The default does nothing, so custom backends still compile.

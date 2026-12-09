@@ -274,14 +274,14 @@ SDL_Window* Platform::openWindow(Window& w) {
   SDL_Window* s = makeWindow(WindowDesc{.title = w.title(), .size = w.size()}, false, factor);
   if (!s) return nullptr;
   if (windows_.count(w.id())) detachWindow(w.id());
-  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false, WindowKind::Normal, 0});
+  map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false, WindowKind::Normal, 0, std::nullopt});
   return s;
 }
 
 void Platform::attachWindow(Window& w, SDL_Window* host) {
   if (!host) return;
   if (windows_.count(w.id())) detachWindow(w.id());
-  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false, WindowKind::Normal, 0});
+  map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false, WindowKind::Normal, 0, std::nullopt});
 }
 
 void Platform::map(WindowId id, const Entry& e) {
@@ -358,12 +358,18 @@ bool Platform::syncWindows(Context& ctx) {
 }
 
 void Platform::setTextInput(WindowId id, const std::optional<TextInputOptions>& options) {
-  SDL_Window* s = sdlWindow(id);
-  if (!s) return;
+  auto it = windows_.find(id);
+  if (it == windows_.end() || !it->second.window) return;
+  SDL_Window* s = it->second.window;
+  std::optional<TextInputOptions>& last = it->second.textInput;
   if (!options) {
     SDL_StopTextInput(s);
+    last.reset();
     return;
   }
+  // Changed hints while it runs: restart, so the keyboard is shown again with them.
+  if (detail::sdlTextInputNeedsRestart(SDL_TextInputActive(s), last, *options)) SDL_StopTextInput(s);
+  last = *options;
   const SDL_PropertiesID props = SDL_CreateProperties();
   if (!props) {
     SDL_StartTextInput(s);  // out of memory: text input without the hints
@@ -587,7 +593,7 @@ void Platform::createWindow(WindowId id, const WindowDesc& desc) {
   SDL_Window* s = makeWindow(desc, !hidden, factor);
   if (!s) throw std::runtime_error(SDL_GetError());
   if (windows_.count(id)) detachWindow(id);
-  map(id, Entry{s, SDL_GetWindowID(s), true, factor, hidden, desc.kind, 0});
+  map(id, Entry{s, SDL_GetWindowID(s), true, factor, hidden, desc.kind, 0, std::nullopt});
   try {
     if (windowCreated_) windowCreated_(id, s);
   } catch (...) {
