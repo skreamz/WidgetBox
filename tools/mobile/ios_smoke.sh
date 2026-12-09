@@ -5,7 +5,8 @@
 #
 # Creates its own simulator device "widgetbox-test" (newest available iOS runtime, newest iPhone
 # device type), boots it, installs <app> (a .app directory built for iphonesimulator), launches it
-# with its console attached and waits for its log markers, in the console output or, as a
+# with its console attached (a launch that never starts the app is retried, up to 3 times) and
+# waits for its log markers, in the console output or, as a
 # fallback, in the device's unified log (simctl spawn <udid> log stream, filtered to the app's
 # process). On exit it shuts down and deletes ONLY the device it created, identified by UDID, and
 # reports whether that worked. Other simulators are never listed for action, shut down, erased or
@@ -202,6 +203,55 @@ wait_for() {
     die "timed out after $2 s waiting for /$re/"
 }
 
+# launch_app [app args...]: launches the app with its console attached (LAUNCH_PID, output in
+# $LOG). simctl launch prints "<bundle-id>: <pid>" once the process exists. On a freshly booted
+# hosted runner the first launch sometimes never starts the app: simctl prints nothing and either
+# hangs or exits, and the app writes no log line (CI runs 48059333104, 48339368768 and
+# 48377848660). So the launch is retried, up to LAUNCH_ATTEMPTS times, when within
+# LAUNCH_TIMEOUT s neither the pid line nor a new line from the app's process in the unified log
+# appeared. An app that started and then crashed printed its pid and is not retried: the marker
+# waits report it.
+LAUNCH_ATTEMPTS=3
+LAUNCH_TIMEOUT=30
+launch_app() {
+    local attempt end stream_lines started bundle_re
+    bundle_re="$(sed 's/[.]/[.]/g' <<<"$BUNDLE"): [0-9]+"
+    for ((attempt = 1; attempt <= LAUNCH_ATTEMPTS; attempt++)); do
+        if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
+        stream_lines=$(wc -l <"$STREAM_LOG" | tr -d ' ')
+        : >"$LOG"
+        env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" ${1+"$@"} >"$LOG" 2>&1 &
+        LAUNCH_PID=$!
+        started=0
+        end=$((SECONDS + LAUNCH_TIMEOUT))
+        while ((SECONDS < end)); do
+            if LC_ALL=C tr -cd '\11\12\40-\176' <"$LOG" | grep -E -- "$bundle_re" >/dev/null ||
+                tail -n "+$((stream_lines + 1))" "$STREAM_LOG" | grep -F -- "$EXE[" >/dev/null; then
+                started=1
+                break
+            fi
+            launcher_alive || break
+            sleep 1
+        done
+        if ((started)); then
+            ((attempt == 1)) || say "the app started on launch attempt $attempt"
+            return 0
+        fi
+        if launcher_alive; then
+            say "launch attempt $attempt: the app did not start within $LAUNCH_TIMEOUT s (no pid line, no log line)"
+        else
+            say "launch attempt $attempt: simctl launch exited without starting the app"
+        fi
+        ((attempt == LAUNCH_ATTEMPTS)) || say "retrying the launch"
+        kill "$LAUNCH_PID" 2>/dev/null || true
+        ((attempt == LAUNCH_ATTEMPTS)) && break
+        bounded 30 xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+        sleep 2
+    done
+    dump_log
+    die "the app did not start after $LAUNCH_ATTEMPTS launch attempts"
+}
+
 # --- Boot and install --------------------------------------------------------------------------
 start=$SECONDS
 simctl boot "$UDID"
@@ -234,8 +284,7 @@ fi
 [[ $MODE == smoke ]] && args+=(--wb-smoke-continuous)
 # The game UI's flags (host/main.cpp reads WB_GAME_UI_ARGS on iOS).
 [[ $MODE == game ]] && launch_env+=("SIMCTL_CHILD_WB_GAME_UI_ARGS=--headless --tour --exit")
-env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" ${args[@]+"${args[@]}"} >"$LOG" 2>&1 &
-LAUNCH_PID=$!
+launch_app ${args[@]+"${args[@]}"}
 
 if [[ $MODE == hello ]]; then
     wait_for 'wb::App: first frame' "$MARKER_TIMEOUT"
@@ -326,10 +375,7 @@ fi
 # blocks for good it logs "idle-rest frames=<n>"; then 5 s with no frame drawn (a frame drawn
 # without input logs "idle-frame"). No tap: simctl cannot inject one.
 say "extended: idle frame count (no tap: simctl has no touch driver)"
-if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
-: >"$LOG"
-env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-idle >"$LOG" 2>&1 &
-LAUNCH_PID=$!
+launch_app --wb-smoke-idle
 REQUIRE_LAUNCHER=1
 wait_for 'WB_SMOKE idle mode' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE idle-rest frames=[0-9]+' "$MARKER_TIMEOUT"
@@ -349,10 +395,7 @@ simctl terminate "$UDID" "$BUNDLE"
 # native::detail::cancelDocumentPickerForTesting, the user's Cancel path: "picker-cancelled=1".
 # simctl cannot tap a file in the picker: the real pick and write are a manual per-release step.
 say "extended: system picker (presented, then cancelled by the app's test hook)"
-if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
-: >"$LOG"
-env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-picker >"$LOG" 2>&1 &
-LAUNCH_PID=$!
+launch_app --wb-smoke-picker
 REQUIRE_LAUNCHER=1
 wait_for 'WB_SMOKE picker-presented=1' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE picker-cancelled=1' "$MARKER_TIMEOUT"
@@ -367,10 +410,7 @@ simctl terminate "$UDID" "$BUNDLE"
 # accessibilityElements, and reads that array back: at least 3 elements, one labelled "Tap".
 # Navigating them with VoiceOver itself is manual (simctl cannot turn VoiceOver on).
 say "extended: VoiceOver elements on SDL's view (the reader forced on by the app's test hook)"
-if [[ -n $LAUNCH_PID ]]; then kill "$LAUNCH_PID" 2>/dev/null || true; fi
-: >"$LOG"
-env ${launch_env[@]+"${launch_env[@]}"} xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE" --wb-smoke-a11y >"$LOG" 2>&1 &
-LAUNCH_PID=$!
+launch_app --wb-smoke-a11y
 REQUIRE_LAUNCHER=1
 wait_for 'WB_SMOKE a11y-(elements=[0-9]+ |unavailable)' "$MARKER_TIMEOUT"
 a11y=$(markers | grep -E 'WB_SMOKE a11y-(elements=[0-9]+ |unavailable)' | tail -n 1)
