@@ -199,10 +199,11 @@ if(WIDGETBOX_BUILD_TESTS)
   # number, a plate click that reached the terminal screen) on the next line, then, later,
   # hud-demo-exit (the screen and the app destroyed). One pattern: CTest passes when ANY listed
   # pass regex matches, so the order is required by a single regex. A pass regex makes ctest
-  # ignore the exit code, so sanitizer reports fail through the fail regex.
+  # ignore the exit code, so sanitizer reports fail through the fail regex. ".*" between the
+  # markers: CMake's "." matches a newline, and "(.|\n)*" backtracks exponentially (see below).
   set_tests_properties(example_hud_demo_smoke PROPERTIES
     FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|${_wb_a11y_fail}"
-    PASS_REGULAR_EXPRESSION "hud-ready[^\n]*\n[^\n]*hud-world-ready(.|\n)*hud-demo-exit")
+    PASS_REGULAR_EXPRESSION "hud-ready[^\n]*\n[^\n]*hud-world-ready.*hud-demo-exit")
   # The editor shell's Script panel with the fake language server (tests/tools/fake_lsp_main.cpp):
   # a server squiggle, its completion, Restart Language Server, and a clean shutdown at close.
   if(TARGET widgetbox_fake_lsp)

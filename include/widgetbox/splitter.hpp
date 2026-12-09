@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -106,6 +107,11 @@ public:
     Splitter& setSizes(std::vector<float> sizes);
     /// Default 6. Non-finite or negative values count as 0.
     Splitter& setHandleThickness(float t);
+    /// Widget::setTooltip, returning this type for fluent chains.
+    Splitter& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
     float handleThickness() const { return thickness_; }
 
     /// Whether Tab stops here (default false). Without it the splitter is neither a Tab stop nor a

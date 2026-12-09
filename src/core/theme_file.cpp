@@ -319,9 +319,11 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
             if (auto it = fonts_.find(key); it != fonts_.end()) {
                 if (!bytes)
                     fontDiagnostic(Warning, font, "cannot read font file " + quoted);
-                else if (it->second != hashOf(bytes))
+                else if (it->second.hash != hashOf(bytes))
                     fontDiagnostic(Warning, font,
                                    "font file " + quoted + " changed: font files are not reloaded; restart to apply");
+                else if (it->second.warning)
+                    fontDiagnostic(Warning, font, *it->second.warning);  // still not registered
                 continue;
             }
             if (!bytes) {
@@ -329,15 +331,19 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
                 fontDiagnostic(Warning, font, "cannot read font file " + quoted);
                 continue;
             }
+            std::optional<std::string> warning;
             try {
-                options_.loadFont(font, asBytes(*bytes));
+                // A message is a Warning; the font still counts as tried, so it is not retried, and
+                // later parses of the same file repeat the Warning.
+                warning = options_.loadFont(font, asBytes(*bytes));
             } catch (...) {
                 // Not registered either; the theme is not applied (an Error).
                 fontDiagnostic(Error, font,
                                "font file " + quoted + ": the font loader threw: " + describe(std::current_exception()));
                 continue;
             }
-            fonts_.emplace(key, hashOf(bytes));
+            if (warning) fontDiagnostic(Warning, font, *warning);
+            fonts_.emplace(key, FontRecord{hashOf(bytes), std::move(warning)});
         }
     }
     // A read that threw while checking the fonts.

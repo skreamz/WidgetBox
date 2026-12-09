@@ -170,9 +170,12 @@ struct ThemeFileOptions {
     /// host loader finds but `read` cannot open is not watched (edits to it need reload()).
     ImageLoader imageLoader{};
     /// Registers an `@font`: the family, the joined path and the file's bytes. Called once per
-    /// (family, path) for the ThemeFile's life. Empty: each `@font` gives the Warning
+    /// (family, path) for the ThemeFile's life. Returns std::nullopt when the font is registered,
+    /// or a message, which becomes a Warning at the `@font` (in diagnostics() and onDiagnostics);
+    /// either way it is not called again for that font (a later parse repeats the Warning while
+    /// the font file is unchanged). Empty: each `@font` gives the Warning
     /// "fonts need a loader: '<path>' is not loaded".
-    std::function<void(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
+    std::function<std::optional<std::string>(const ThemeFontRef&, std::span<const std::byte>)> loadFont{};
     /// Called after a parse that produced diagnostics (Errors or Warnings), once per distinct
     /// content: polling the same broken content again does not call it again.
     std::function<void(std::span<const ThemeDiagnostic>)> onDiagnostics{};
@@ -238,9 +241,9 @@ struct ThemeFileOptions {
 /// draws a destroyed texture. The destructor destroys every texture it owns.
 ///
 /// Trust: a theme file can read any file the process can. Its `@import`, image() and `@font` paths
-/// may be absolute or climb with "..", and its diagnostics quote up to 64 bytes of what they
-/// parsed. Load theme files you trust, or set options.root to confine them. Only regular files
-/// are read (never a FIFO or a device), each up to options.maxFileBytes.
+/// may be absolute or climb with "..", and its diagnostics quote up to 64 bytes of each name they
+/// parsed (file paths in full). Load theme files you trust, or set options.root to confine them.
+/// Only regular files are read (never a FIFO or a device), each up to options.maxFileBytes.
 ///
 /// Fonts are registered once per (family, path). A changed font file gives the Warning "font files
 /// are not reloaded; restart to apply", because a FontProvider only appends faces.
@@ -293,8 +296,14 @@ private:
     std::vector<std::string> lastGood_;  ///< the last successful parse's files
     std::optional<Hashes> pending_;      ///< a changed set seen once, waiting for a second poll
     std::optional<std::uint64_t> lastKey_;  ///< the last parse's content (see onDiagnostics)
-    /// The registered fonts, (family, path), with the hash of the file registered.
-    std::map<std::pair<std::string, std::string>, std::optional<std::uint64_t>> fonts_;
+    /// A font loadFont was called for: the hash of the file it got, and its Warning (repeated by
+    /// later parses), if it returned one.
+    struct FontRecord {
+        std::optional<std::uint64_t> hash;
+        std::optional<std::string> warning;
+    };
+    /// The fonts loadFont was called for, by (family, path).
+    std::map<std::pair<std::string, std::string>, FontRecord> fonts_;
     std::vector<ImageAsset> textures_;
     std::vector<ImageAsset> retired_;
     TimerId pollTimer_ = TimerId::Invalid;

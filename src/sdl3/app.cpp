@@ -946,9 +946,9 @@ ThemeFile& App::loadTheme(std::string path, ThemeFileOptions options) {
   if (!options.read)
     options.read = [cap = options.maxFileBytes](const std::string& p) { return sdl3::readFile(p, cap); };
   if (!options.loadFont) {
+    // A message becomes a Warning in the diagnostics, which the onDiagnostics below logs.
     options.loadFont = [ctx = impl_->ctx.get()](const ThemeFontRef& font, std::span<const std::byte> data) {
-      if (std::optional<std::string> problem = detail::addThemeFont(*ctx, font, data))
-        logThemeDiagnostic({ThemeDiagnostic::Severity::Warning, font.file, font.line, font.column, std::move(*problem)});
+      return detail::addThemeFont(*ctx, font, data);
     };
   }
   // Always logged first, so the log shows every problem even when the app handles them too.

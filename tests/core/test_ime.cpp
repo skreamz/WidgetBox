@@ -415,6 +415,45 @@ TEST_CASE("setPlatform during a composition drops it, so keys work again") {
     f.ctx.setPlatform(nullptr);
 }
 
+TEST_CASE("setPlatform tells every window's text input, then rethrows the first handler's exception") {
+    // A text-input widget whose TextEditingEvent handler may throw.
+    struct Input : wb::Widget {
+        int editing = 0;
+        bool throws = false;
+        std::string name;
+        bool focusable() const override { return true; }
+        bool acceptsTextInput() const override { return true; }
+        bool handleEvent(const wb::Event& e) override {
+            if (!std::holds_alternative<wb::TextEditingEvent>(e)) return false;
+            ++editing;
+            if (throws) throw std::runtime_error(name);
+            return true;
+        }
+    };
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    auto& first = ctx.createWindow({.size{200, 100}});
+    auto& second = ctx.createWindow({.size{200, 100}});
+    auto& a = first.root().add<Input>();
+    auto& b = second.root().add<Input>();
+    a.throws = b.throws = true;
+    a.name = "first";
+    b.name = "second";
+    ctx.update(0);
+    a.focus();
+    b.focus();
+    REQUIRE(first.focusedWidget() == &a);
+    REQUIRE(second.focusedWidget() == &b);
+    wb::test::FakePlatform other;
+    CHECK_THROWS_WITH_AS(ctx.setPlatform(&other), "first", std::runtime_error);
+    CHECK(a.editing == 1);
+    CHECK(b.editing == 1);  // the second window was told too
+    CHECK(ctx.platform() == &other);
+    a.throws = b.throws = false;
+    ctx.setPlatform(nullptr);
+}
+
 TEST_CASE("Escape, PageUp and PageDown bubble during a composition") {
     struct Sink : wb::Column {
         std::vector<wb::Key> keys;

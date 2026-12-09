@@ -28,7 +28,7 @@ The keywords, with the platforms they affect:
 |---|---|---|---|
 | `SOURCES` | all | required | The sources. The one that defines `main` includes `<widgetbox/main.hpp>`. |
 | `BUNDLE_ID` | iOS, Android | `org.widgetbox.<name>` | Must be valid as an iOS bundle id and an Android package: two or more dot-separated parts, each a letter followed by letters and digits, no Java keyword. Anything else is a configure error. |
-| `DISPLAY_NAME` | iOS, Android | the target name | The name under the icon. |
+| `DISPLAY_NAME` | iOS, Android | the target name | The name under the icon, kept exactly (spaces, quotes, `@`, `%` and the like are escaped for the Info.plist and the Android string resource). |
 | `VERSION` | iOS, Android | `PROJECT_VERSION`, else `1.0` | Android `versionName` is the whole string. iOS `CFBundleShortVersionString` uses the first three numeric parts (a longer version is truncated, with a warning). |
 | `BUILD_NUMBER` | iOS, Android | 1 on Android; on iOS the short version | An integer from 1 to 2100000000 (Play's limit). Android `versionCode`; iOS `CFBundleVersion` when given. Raise it for every upload. |
 | `ASSETS <dir>` | all | none | Files reachable through `wb::sdl3::readFile`. See [mobile](mobile.md), section 2. |
@@ -245,7 +245,7 @@ Limits: **there is no macOS `.app` bundle or `.icns` for desktop apps, and no Li
 | `bluetooth` | `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` | `NSBluetoothAlwaysUsageDescription` | required |
 | `vibrate` | `VIBRATE` | none | no |
 
-A name that contains a `.` is a raw Android permission (`android.permission.WAKE_LOCK`): it is passed through on Android and ignored on iOS. A reason must not contain `;`, `[` or `]` (CMake lists cannot carry them); a `;` makes the rest look like another permission and fails with a hint.
+A name that contains a `.` is a raw Android permission (`android.permission.WAKE_LOCK`): it is passed through on Android and ignored on iOS. It must be dot-separated parts of ASCII letters, digits and `_`, none starting with a digit (`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`); anything else is a configure error. A reason must not contain `;`, `[` or `]` (CMake lists cannot carry them); a `;` makes the rest look like another permission and fails with a hint.
 
 **Requesting a permission at run time is the app's job.** The manifest and the `Info.plist` only declare it. Android 6 and later ask the user while the app runs, and iOS asks on first use; WidgetBox has no API for either yet.
 

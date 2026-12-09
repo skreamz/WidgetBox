@@ -230,14 +230,18 @@ public:
     /// window with its kind.
     WindowKind kind() const { return kind_; }
     /// What closing the window means (its OS close button, the host's close event). The handler
-    /// decides: it may destroy the window, hide it, dock its content back, or keep it open.
+    /// decides: it may destroy the window, hide it, dock its content back, or keep it open (under
+    /// wb::App the main window's handler keeps it open or calls App::quit(); see requestClose).
     /// Replaces any earlier handler; an empty function removes it.
     Window& setCloseHandler(std::function<void()> handler);
     /// Runs the close handler inside a dispatch scope (removals and window destruction it
     /// requests happen when it returns) and returns true; returns false when there is none, and
     /// then does nothing. wb::App calls it for a detached window's close request and destroys the
-    /// window only when it returns false; embedded hosts call it from their own close events. An
-    /// exception from the handler propagates.
+    /// window only when it returns false. It calls it for the main window's too (its close
+    /// request, and SDL_EVENT_QUIT on the desktop) and quits only when it returns false: the main
+    /// window's handler must keep the window open or call App::quit(), never destroy it.
+    /// Embedded hosts call it from their own close events. An exception from the handler
+    /// propagates.
     bool requestClose();
     /// The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
@@ -1171,7 +1175,9 @@ public:
     /// new one, with exceptions swallowed; the next update() sends the new platform the caret
     /// rectangle. Then each window's focused text-input widget is sent an empty
     /// TextEditingEvent (bubbling as usual, inside a dispatch scope): a composition in progress
-    /// ended with the old platform's input method. The same platform is a no-op.
+    /// ended with the old platform's input method. If a handler throws, the remaining windows are
+    /// still sent theirs, then the first exception is rethrown (the platform is already switched).
+    /// The same platform is a no-op.
     /// The old platform must still be alive when setPlatform is called: it is called for each
     /// detached window (destroyWindow) and for active text input (setTextInput(id, false)).
     /// Throws std::logic_error when called from a handler that runs while a window is being

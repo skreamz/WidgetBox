@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -1319,4 +1321,13 @@ TEST_CASE("a refused focusHandle leaves the current handle alone") {
     CHECK_FALSE(f.sp.focusHandle(1));
     CHECK(f.sp.currentHandle() == std::optional<std::size_t>(0));
     f.sp.setEnabled(true);
+}
+
+TEST_CASE("Splitter::setTooltip returns the Splitter for fluent chains") {
+    static_assert(std::is_same_v<decltype(std::declval<wb::Splitter&>().setTooltip("")), wb::Splitter&>);
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{200, 100}});
+    auto& split = win.root().add<wb::Splitter>();
+    CHECK(&split.setTooltip("Drag to resize").setHandleThickness(4) == &split);
+    CHECK(split.tooltip() == "Drag to resize");
 }

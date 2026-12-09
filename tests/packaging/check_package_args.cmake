@@ -60,9 +60,13 @@ foreach(_case IN ITEMS
     "ORIENTATIONS|portrait" "ORIENTATIONS|landscape" "ORIENTATIONS|portrait,landscape"
     "PERMISSIONS|internet,camera:Scans codes,android.permission.WAKE_LOCK"
     "PERMISSIONS|android.permission.WAKE_LOCK:ignored reason"
+    "PERMISSIONS|com.example_2.app.MY_PERMISSION"
     "ICON|icon.png|ICON_BACKGROUND|#0A0B0C" "ICON_BACKGROUND|icon.png" "ANDROID_SOFT_INPUT|pan"
     "ANDROID_SOFT_INPUT|resize"
-    "ANDROID_KEYSTORE|k.jks|ANDROID_KEY_ALIAS|key" "IOS_TEAM|ABCDE12345|IOS_PROFILE|p")
+    "ANDROID_KEYSTORE|k.jks|ANDROID_KEY_ALIAS|key" "IOS_TEAM|ABCDE12345|IOS_PROFILE|p"
+    # Values CMake reads as false are still given values (defined and non-empty).
+    "ANDROID_KEYSTORE|k.jks|ANDROID_KEY_ALIAS|0" "ANDROID_KEYSTORE|NO|ANDROID_KEY_ALIAS|key"
+    "IOS_TEAM|OFF|IOS_PROFILE|p")
   execute_process(COMMAND "${CMAKE_COMMAND}" -DMODULE=${MODULE} -DFIXTURE_DIR=${FIXTURE_DIR}
     "-DCHILD_CASE=${_case}" -P "${CMAKE_CURRENT_LIST_FILE}"
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
@@ -82,11 +86,15 @@ foreach(_entry IN ITEMS
     "ORIENTATIONS|#ORIENTATIONS"
     "PERMISSIONS|camera#PERMISSIONS" "PERMISSIONS|camera:#PERMISSIONS"
     "PERMISSIONS|telepathy#PERMISSIONS" "PERMISSIONS|bluetooth#PERMISSIONS"
+    "PERMISSIONS|android.permission.X\"y#PERMISSIONS" "PERMISSIONS|com.example.<x>#PERMISSIONS"
+    "PERMISSIONS|a..b#PERMISSIONS" "PERMISSIONS|.a.b#PERMISSIONS" "PERMISSIONS|a.b.#PERMISSIONS"
+    "PERMISSIONS|a.1b#PERMISSIONS" "PERMISSIONS|a.b c#PERMISSIONS"
     "ICON|missing.png#ICON" "ICON|x.jpg#ICON" "ICON_BACKGROUND|red#ICON_BACKGROUND"
     "ICON_BACKGROUND|#12345#ICON_BACKGROUND"
     "ANDROID_SOFT_INPUT|float#ANDROID_SOFT_INPUT"
     "ANDROID_KEYSTORE|k.jks#ANDROID_KEY_ALIAS" "ANDROID_KEY_ALIAS|a#ANDROID_KEYSTORE"
-    "IOS_PROFILE|p#IOS_TEAM")
+    "ANDROID_KEYSTORE|OFF#ANDROID_KEY_ALIAS" "ANDROID_KEY_ALIAS|0#ANDROID_KEYSTORE"
+    "IOS_PROFILE|p#IOS_TEAM" "IOS_PROFILE|NO#IOS_TEAM")
   string(REGEX REPLACE "#([A-Z_]+)$" ";\\1" _split "${_entry}")
   list(GET _split 0 _case)
   list(GET _split 1 _keyword)
@@ -190,15 +198,19 @@ _wb_xml_escape(_x "a&b<c>d\"e'f")
 _expect("xml escape" "${_x}" "a&amp;b&lt;c&gt;d&quot;e&apos;f")
 # aapt2 needs \' and \"; XML needs the entities; a leading @ or ? is a reference.
 _wb_android_string_escape(_x "It's \"@home\" & <b>")
-_expect("android string escape" "${_x}" "It\\'s \\\"@home\\\" &amp; &lt;b&gt;")
+_expect("android string escape" "${_x}" "\"It\\'s \\\"@home\\\" &amp; &lt;b&gt;\"")
 _wb_android_string_escape(_x "@x")
-_expect("leading @" "${_x}" "\\@x")
+_expect("leading @" "${_x}" "\"\\@x\"")
 _wb_android_string_escape(_x "?attr")
-_expect("leading ?" "${_x}" "\\?attr")
+_expect("leading ?" "${_x}" "\"\\?attr\"")
 _wb_android_string_escape(_x "a@b?c")
-_expect("inner @ and ?" "${_x}" "a@b?c")
+_expect("inner @ and ?" "${_x}" "\"a@b?c\"")
 _wb_android_string_escape(_x "a\\b")
-_expect("backslash" "${_x}" "a\\\\b")
+_expect("backslash" "${_x}" "\"a\\\\b\"")
+# Quoted, so aapt2 keeps runs of whitespace and leading and trailing spaces; % is left as is
+# (the template marks the string formatted="false").
+_wb_android_string_escape(_x " a  100% ")
+_expect("whitespace and %" "${_x}" "\" a  100% \"")
 
 if(_wb_errors)
   list(JOIN _wb_errors "\n  " _text)

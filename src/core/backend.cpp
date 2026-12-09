@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -185,10 +186,21 @@ void Context::setPlatform(PlatformBackend* p) {
     // A composition in progress died with the old platform's text input: tell each focused
     // text-input widget (an empty TextEditingEvent ends a composition), or it would keep
     // waiting for the input method. Handlers run in a dispatch scope; their removals wait.
-    DispatchGuard guard(*this);
-    auto wins = windowPtrs_;
-    for (Window* w : wins)
-        if (w->textInputActive_ && w->focused_) Window::dispatch(w->focused_, TextEditingEvent{});
+    // Every window is told even if a handler throws; the first exception is rethrown after.
+    std::exception_ptr thrown;
+    {
+        DispatchGuard guard(*this);
+        auto wins = windowPtrs_;
+        for (Window* w : wins) {
+            if (!w->textInputActive_ || !w->focused_) continue;
+            try {
+                Window::dispatch(w->focused_, TextEditingEvent{});
+            } catch (...) {
+                if (!thrown) thrown = std::current_exception();
+            }
+        }
+    }
+    if (thrown) std::rethrow_exception(thrown);
 }
 
 TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pixels) {

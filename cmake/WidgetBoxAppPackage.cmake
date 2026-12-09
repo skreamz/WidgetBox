@@ -42,8 +42,10 @@ function(_wb_plist_escape out text)
 endfunction()
 
 # A strings.xml value that is well-formed XML and that aapt2 reads back as <text>: a backslash,
-# ' and " get a backslash (aapt2's escape), & < > become entities, and a leading @ or ? is
-# escaped (it would otherwise be a resource reference or a theme attribute).
+# ' and " get a backslash (aapt2's escape), & < > become entities, a leading @ or ? is escaped
+# (it would otherwise be a resource reference or a theme attribute), and the whole is wrapped in
+# double quotes, inside which aapt2 keeps whitespace runs and leading and trailing spaces. A %
+# is left as is: the template marks the string formatted="false".
 function(_wb_android_string_escape out text)
   string(REPLACE "\\" "\\\\" text "${text}")
   string(REPLACE "&" "&amp;" text "${text}")
@@ -54,7 +56,7 @@ function(_wb_android_string_escape out text)
   if(text MATCHES "^[@?]")
     string(PREPEND text "\\")
   endif()
-  set(${out} "${text}" PARENT_SCOPE)
+  set(${out} "\"${text}\"" PARENT_SCOPE)
 endfunction()
 
 # <out> is TRUE when <path> names an existing PNG or SVG file.
@@ -115,7 +117,14 @@ function(_wb_app_check_package_args target)
   foreach(_wb_perm IN LISTS _wb_PERMISSIONS)
     _wb_app_split_permission(_wb_name _wb_reason "${_wb_perm}")
     if(_wb_name MATCHES "\\.")
-      continue()  # A raw Android permission: passed through, any reason ignored.
+      # A raw Android permission: passed through, any reason ignored. It goes into the manifest
+      # as an attribute, so only a dotted Java-style name is accepted.
+      if(NOT _wb_name MATCHES "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$")
+        message(FATAL_ERROR "${_wb_p} PERMISSIONS '${_wb_name}' is not a valid Android permission "
+                            "name (dot-separated parts of letters, digits and '_', none starting "
+                            "with a digit)")
+      endif()
+      continue()
     endif()
     if(NOT _wb_name IN_LIST _WB_PERMISSION_NAMES)
       set(_wb_hint "")
@@ -137,13 +146,31 @@ function(_wb_app_check_package_args target)
       AND NOT _wb_ANDROID_SOFT_INPUT STREQUAL "pan")
     message(FATAL_ERROR "${_wb_p} ANDROID_SOFT_INPUT '${_wb_ANDROID_SOFT_INPUT}' is not resize or pan")
   endif()
-  if(_wb_ANDROID_KEYSTORE AND NOT _wb_ANDROID_KEY_ALIAS)
+  # Given means defined and non-empty: a value CMake reads as false (0, OFF, NO) is still given.
+  set(_wb_keystore FALSE)
+  set(_wb_alias FALSE)
+  set(_wb_profile FALSE)
+  set(_wb_team FALSE)
+  if(DEFINED _wb_ANDROID_KEYSTORE AND NOT _wb_ANDROID_KEYSTORE STREQUAL "")
+    set(_wb_keystore TRUE)
+  endif()
+  if(DEFINED _wb_ANDROID_KEY_ALIAS AND NOT _wb_ANDROID_KEY_ALIAS STREQUAL "")
+    set(_wb_alias TRUE)
+  endif()
+  if(DEFINED _wb_IOS_PROFILE AND NOT _wb_IOS_PROFILE STREQUAL "")
+    set(_wb_profile TRUE)
+  endif()
+  if((DEFINED _wb_IOS_TEAM AND NOT _wb_IOS_TEAM STREQUAL "")
+      OR (DEFINED WIDGETBOX_IOS_TEAM AND NOT WIDGETBOX_IOS_TEAM STREQUAL ""))
+    set(_wb_team TRUE)
+  endif()
+  if(_wb_keystore AND NOT _wb_alias)
     message(FATAL_ERROR "${_wb_p} ANDROID_KEYSTORE needs ANDROID_KEY_ALIAS")
   endif()
-  if(_wb_ANDROID_KEY_ALIAS AND NOT _wb_ANDROID_KEYSTORE)
+  if(_wb_alias AND NOT _wb_keystore)
     message(FATAL_ERROR "${_wb_p} ANDROID_KEY_ALIAS needs ANDROID_KEYSTORE")
   endif()
-  if(_wb_IOS_PROFILE AND NOT _wb_IOS_TEAM AND NOT WIDGETBOX_IOS_TEAM)
+  if(_wb_profile AND NOT _wb_team)
     message(FATAL_ERROR "${_wb_p} IOS_PROFILE needs IOS_TEAM (or WIDGETBOX_IOS_TEAM)")
   endif()
 endfunction()

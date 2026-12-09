@@ -130,10 +130,12 @@ expect_lacks("${_m2}" "android:icon" "android:roundIcon" "screenOrientation" "us
 
 set(_s1 "${_one}/app/res/values/wb_app.xml")
 set(_s2 "${_two}/app/res/values/wb_app.xml")
-expect_contains("${_s1}" "<string name=\"app_name\">Tom &amp; Jerry\\'s</string>"
+# The label is quoted (aapt2 keeps its whitespace runs) and not a format string (aapt2 rejects
+# "%d %s" in a formatted one).
+expect_contains("${_s1}" "<string name=\"app_name\" formatted=\"false\">\"Tom &amp; Jerry\\'s  %d %s\"</string>"
   "<string name=\"wb_main_library\">consumer_one</string>"
   "<string name=\"wb_orientations\">LandscapeLeft LandscapeRight</string>")
-expect_contains("${_s2}" "<string name=\"app_name\">consumer_two</string>"
+expect_contains("${_s2}" "<string name=\"app_name\" formatted=\"false\">\"consumer_two\"</string>"
   "<string name=\"wb_orientations\"></string>")
 
 # The store targets exist in the build (not built here).

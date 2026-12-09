@@ -1353,3 +1353,67 @@ TEST_CASE("checking a checkable MenuItem fades its checked-only mark image witho
     s.ctx.update(1);
     checkMarkFades(s, "MenuItem", "check", [&](bool on) { c.setChecked(on); });
 }
+
+TEST_CASE("a drop indicator's skin fading out on an item never fills the item") {
+    Scene s;
+    auto& v = s.col.add<wb::ListView>();
+    v.layout().preferred = wb::Size{200, 200};
+    v.layout().crossAlign = wb::Align::Start;
+    v.setModel(rowsModel(8)).setRowHeight(20).setDragEnabled(true).setDropEnabled(true);
+    v.setDropOnItems(true);
+    auto& other = s.col.add<wb::Button>("Other");
+    s.ctx.update(0);
+    const wb::Rect r0 = v.itemRect(0), r3 = v.itemRect(3);
+    s.ptr(wb::PointerAction::Down, {r0.x + 50, r0.y + 10});
+    s.ptr(wb::PointerAction::Move, {r0.x + 50, r0.y + 16});
+    s.ptr(wb::PointerAction::Move, {r3.x + 50, r3.y + 10});
+    REQUIRE(v.dropIndicator());
+    REQUIRE(v.dropIndicator()->kind == wb::DropPosition::Kind::OnItem);
+    REQUIRE(v.hasFocus());
+    // Focused: a skin. Otherwise none, over a fill the outline-only indicator never draws.
+    const wb::Color fill{4, 5, 6, 255};
+    s.theme->rule({.type = "ListView", .part = "dropIndicator"}, {.background = fill, .transitionSeconds = 0.2f});
+    s.theme->rule({.type = "ListView", .states = wb::Focused, .part = "dropIndicator"}, {.skin = nine(72)});
+    s.ctx.update(1);
+    CHECK(textureAlpha(s.paint(), tex(72)) == 255);
+    other.focus();
+    REQUIRE_FALSE(v.hasFocus());
+    s.ctx.update(0);
+    s.ctx.update(0.1);
+    REQUIRE(v.dropIndicator());
+    const wb::DrawList& out = s.paint();
+    CHECK(textureAlpha(out, tex(72)) == doctest::Approx(128).epsilon(0.02));
+    CHECK_FALSE(hasRgb(out, fill));
+    s.ctx.update(0.2);
+    const wb::DrawList& off = s.paint();
+    CHECK(textureAlpha(off, tex(72)) == -1);
+    CHECK_FALSE(hasRgb(off, fill));
+}
+
+TEST_CASE("a checker skin fading out keeps the checkerboard's squares") {
+    Scene s;
+    auto& b = colorButton(s);
+    b.layout().crossAlign = wb::Align::Start;
+    const wb::Color back{7, 8, 9, 255}, squares{10, 11, 12, 255};
+    s.theme->rule({.type = "ColorButton", .part = "checker"},
+                  {.background = back, .foreground = squares, .transitionSeconds = 0.2f});
+    s.theme->rule({.type = "ColorButton", .states = wb::Hovered, .part = "checker"}, {.skin = nine(73)});
+    s.ctx.update(0);
+    const wb::Rect r = b.bounds();
+    s.ptr(wb::PointerAction::Move, r.center());
+    s.ctx.update(1);
+    REQUIRE((b.state() & wb::Hovered) != 0);
+    CHECK(textureAlpha(s.paint(), tex(73)) == 255);
+    s.ptr(wb::PointerAction::Move, {r.x + r.w + 50, r.y + r.h + 50});
+    REQUIRE((b.state() & wb::Hovered) == 0);
+    s.ctx.update(0.1);
+    // The old skin at full opacity, the squares over it at the mix.
+    const wb::DrawList& out = s.paint();
+    CHECK(textureAlpha(out, tex(73)) == 255);
+    CHECK(hasRgb(out, back));
+    CHECK(hasRgb(out, squares));
+    s.ctx.update(0.2);
+    const wb::DrawList& off = s.paint();
+    CHECK(textureAlpha(off, tex(73)) == -1);
+    CHECK(hasRgb(off, squares));
+}
