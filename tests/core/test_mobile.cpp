@@ -249,8 +249,8 @@ TEST_CASE("destroying or hiding the focused text-input widget stops text input")
 TEST_CASE("a throwing setTextInput on the destruction path is swallowed") {
     struct ThrowingPlatform : wb::test::FakePlatform {
         bool throwOnTextInput = false;
-        void setTextInput(wb::WindowId id, bool active) override {
-            FakePlatform::setTextInput(id, active);
+        void setTextInput(wb::WindowId id, const std::optional<wb::TextInputOptions>& options) override {
+            FakePlatform::setTextInput(id, options);
             if (throwOnTextInput) throw std::runtime_error("setTextInput failed");
         }
     } p;

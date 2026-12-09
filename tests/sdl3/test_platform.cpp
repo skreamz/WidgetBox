@@ -106,7 +106,7 @@ TEST_CASE("Window::setTitle and setScreenRect reach the SDL window") {
   // Unknown ids are ignored.
   p.setWindowTitle(WindowId{9999}, "x");
   p.setWindowRect(WindowId{9999}, {0, 0, 1, 1});
-  p.setTextInput(WindowId{9999}, true);
+  p.setTextInput(WindowId{9999}, TextInputOptions{});
   p.destroyWindow(WindowId{9999});
   // A shown detached window takes the size too.
   Window& d = ctx.createWindow({.title = "D", .size{200, 100}, .detached = true});
@@ -210,10 +210,30 @@ TEST_CASE("setTextInput starts and stops text input") {
   SDL_Window* s = p.openWindow(w);
   REQUIRE(s != nullptr);
   CHECK(!SDL_TextInputActive(s));
-  p.setTextInput(w.id(), true);
+  p.setTextInput(w.id(), TextInputOptions{});
   CHECK(SDL_TextInputActive(s));
-  p.setTextInput(w.id(), false);
+  p.setTextInput(w.id(), std::nullopt);
   CHECK(!SDL_TextInputActive(s));
+  // Hints start it too (the offscreen driver has no keyboard to show them on).
+  p.setTextInput(w.id(), TextInputOptions{.kind = TextInputKind::Password});
+  CHECK(SDL_TextInputActive(s));
+  p.setTextInput(w.id(), std::nullopt);
+  CHECK(!SDL_TextInputActive(s));
+}
+
+TEST_CASE("text input options map to SDL's text input properties") {
+  using sdl3::detail::sdlTextInputProps;
+  const auto text = sdlTextInputProps({});
+  CHECK(text.type == SDL_TEXTINPUT_TYPE_TEXT);
+  CHECK(text.autocorrect);
+  CHECK(text.androidInputType == 0);
+  CHECK_FALSE(sdlTextInputProps({.autocorrect = false}).autocorrect);
+  const auto number = sdlTextInputProps({.kind = TextInputKind::Number});
+  CHECK(number.type == SDL_TEXTINPUT_TYPE_NUMBER);
+  CHECK(number.androidInputType == (0x2 | 0x2000));  // TYPE_CLASS_NUMBER | TYPE_NUMBER_FLAG_DECIMAL
+  const auto password = sdlTextInputProps({.kind = TextInputKind::Password});
+  CHECK(password.type == SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN);
+  CHECK_FALSE(password.autocorrect);
 }
 
 namespace {
@@ -576,7 +596,7 @@ TEST_CASE("setTextInputArea converts to SDL window coordinates") {
   SDL_Window* s = p.openWindow(w);
   REQUIRE(s != nullptr);
   // offscreen: the cached factor is 1, so only the rounding shows.
-  p.setTextInputArea(w.id(), Rect{10.6f, 20.4f, 30.2f, 16.1f}, 5.5f);
+  p.setTextInputArea(w.id(), TextInputArea{Rect{10.6f, 20.4f, 30.2f, 16.1f}, 5.5f});
   SDL_Rect r{};
   int cursor = -1;
   REQUIRE(SDL_GetTextInputArea(s, &r, &cursor));
@@ -585,7 +605,7 @@ TEST_CASE("setTextInputArea converts to SDL window coordinates") {
   CHECK(r.w == 31);
   CHECK(r.h == 17);
   CHECK(cursor == 6);
-  CHECK_NOTHROW(p.setTextInputArea(WindowId{9999}, Rect{0, 0, 10, 10}, 0));
+  CHECK_NOTHROW(p.setTextInputArea(WindowId{9999}, TextInputArea{Rect{0, 0, 10, 10}, 0}));
 }
 
 TEST_CASE("clearComposition is safe on a mapped window and ignores unknown ids") {
@@ -595,7 +615,7 @@ TEST_CASE("clearComposition is safe on a mapped window and ignores unknown ids")
   Window& w = ctx.createWindow({.title = "T", .size{200, 100}});
   SDL_Window* s = p.openWindow(w);
   REQUIRE(s != nullptr);
-  p.setTextInput(w.id(), true);
+  p.setTextInput(w.id(), TextInputOptions{});
   CHECK_NOTHROW(p.clearComposition(w.id()));
   CHECK(SDL_TextInputActive(s));  // only the composition goes, text input stays on
   CHECK_NOTHROW(p.clearComposition(WindowId{9999}));
@@ -725,7 +745,7 @@ TEST_CASE("focusing a text-input widget starts SDL text input on its window") {
   text.remove();  // losing focus by removal stops it too
   CHECK(!SDL_TextInputActive(s));
   // An id the platform does not know is ignored.
-  CHECK_NOTHROW(p.setTextInput(WindowId{9999}, true));
+  CHECK_NOTHROW(p.setTextInput(WindowId{9999}, TextInputOptions{}));
   ctx.setPlatform(nullptr);
 }
 

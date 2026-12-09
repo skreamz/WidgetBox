@@ -4,6 +4,9 @@
 #include <cmath>
 #include <limits>
 
+#include <SDL3/SDL_keyboard.h>
+
+#include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/geometry.hpp"
 
@@ -42,6 +45,29 @@ inline SdlTextInputArea sdlTextInputArea(Rect logical, float cursorOffset, float
              static_cast<int>(std::ceil(conv(logical.w))),
              zeroHeight ? 0 : static_cast<int>(std::ceil(conv(logical.h)))},
             static_cast<int>(std::lround(conv(cursorOffset)))};
+}
+
+// SDL's text input properties for TextInputOptions (SDL_StartTextInputWithProperties).
+struct SdlTextInputProps {
+    SDL_TextInputType type;
+    bool autocorrect;
+    // SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER, or 0 to leave it unset. SDL maps
+    // SDL_TEXTINPUT_TYPE_NUMBER on Android to a keypad without a decimal point, while iOS's has one;
+    // Number asks for it on Android too (InputType.TYPE_CLASS_NUMBER | TYPE_NUMBER_FLAG_DECIMAL).
+    int androidInputType;
+};
+
+inline SdlTextInputProps sdlTextInputProps(const TextInputOptions& o) {
+    constexpr int kAndroidNumberDecimal = 0x00000002 | 0x00002000;
+    switch (o.kind) {
+    case TextInputKind::Number:
+        return {SDL_TEXTINPUT_TYPE_NUMBER, o.autocorrect, kAndroidNumberDecimal};
+    case TextInputKind::Password:
+        return {SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, false, 0};
+    case TextInputKind::Text:
+        break;
+    }
+    return {SDL_TEXTINPUT_TYPE_TEXT, o.autocorrect, 0};
 }
 
 // PlatformBackend::windowScale for a window whose logical factor (platform logical units per

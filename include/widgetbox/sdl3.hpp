@@ -537,12 +537,17 @@ public:
     /// Returns whether any window's dpi scale, size or safe insets changed.
     bool syncWindows(Context& ctx);
 
-    /// Starts or stops SDL text input (the on-screen keyboard on phones) on the window mapped
-    /// to `id`; ignores unknown ids. Context calls it when focus moves to or from a widget whose
-    /// acceptsTextInput() is true, and with true on a tap on the focused one: SDL_StartTextInput
-    /// shows a hidden keyboard again, also when SDL stopped text input itself (Android stops it
-    /// when the user closes the keyboard with Back).
-    void setTextInput(WindowId id, bool active) override;
+    /// Starts (options set) or stops (nullopt) SDL text input, the on-screen keyboard on phones,
+    /// on the window mapped to `id`; ignores unknown ids. Context calls it when focus moves to or
+    /// from a widget whose acceptsTextInput() is true, when the focused widget's
+    /// textInputOptions() change, and again on a tap on the focused one:
+    /// SDL_StartTextInputWithProperties shows a hidden keyboard again, also when SDL stopped text
+    /// input itself (Android stops it when the user closes the keyboard with Back). The options
+    /// map to SDL's text input properties: TextInputKind::Text, Number and Password to
+    /// SDL_TEXTINPUT_TYPE_TEXT, SDL_TEXTINPUT_TYPE_NUMBER (on Android with a decimal point) and
+    /// SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, autocorrect to SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN.
+    /// How far a platform honours them is SDL's (desktop keyboards ignore the kind).
+    void setTextInput(WindowId id, const std::optional<TextInputOptions>& options) override;
     /// Calls SDL_SetTextInputArea on the window mapped to `id` (ignores unknown ids), with the
     /// logical rect and cursor offset converted by the window's cached factor (the inverse of
     /// toLogical): x and y floored, w and h ceiled, the cursor rounded.
@@ -557,7 +562,7 @@ public:
     /// honours it fully; on X11 and Wayland it depends on the IME framework (IBus, Fcitx, the
     /// compositor's text-input protocol); on Android and iOS the soft keyboard decides whether
     /// and how composition is reported.
-    void setTextInputArea(WindowId id, Rect areaLogical, float cursorOffset) override;
+    void setTextInputArea(WindowId id, const TextInputArea& area) override;
     /// SDL_ClearComposition on the window mapped to `id`; ignores unknown ids.
     void clearComposition(WindowId id) override;
 

@@ -357,16 +357,28 @@ bool Platform::syncWindows(Context& ctx) {
   return changed;
 }
 
-void Platform::setTextInput(WindowId id, bool active) {
+void Platform::setTextInput(WindowId id, const std::optional<TextInputOptions>& options) {
   SDL_Window* s = sdlWindow(id);
   if (!s) return;
-  if (active)
-    SDL_StartTextInput(s);
-  else
+  if (!options) {
     SDL_StopTextInput(s);
+    return;
+  }
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  if (!props) {
+    SDL_StartTextInput(s);  // out of memory: text input without the hints
+    return;
+  }
+  const detail::SdlTextInputProps p = detail::sdlTextInputProps(*options);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_TYPE_NUMBER, p.type);
+  SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, p.autocorrect);
+  if (p.androidInputType != 0)
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER, p.androidInputType);
+  SDL_StartTextInputWithProperties(s, props);
+  SDL_DestroyProperties(props);
 }
 
-void Platform::setTextInputArea(WindowId id, Rect areaLogical, float cursorOffset) {
+void Platform::setTextInputArea(WindowId id, const TextInputArea& area) {
   auto it = windows_.find(id);
   if (it == windows_.end()) return;
 #if defined(SDL_PLATFORM_IOS)
@@ -377,7 +389,7 @@ void Platform::setTextInputArea(WindowId id, Rect areaLogical, float cursorOffse
   constexpr bool zeroHeight = false;
 #endif
   const detail::SdlTextInputArea a =
-      detail::sdlTextInputArea(areaLogical, cursorOffset, it->second.factor, zeroHeight);
+      detail::sdlTextInputArea(area.rect, area.cursorX, it->second.factor, zeroHeight);
   const SDL_Rect r{a.rect.x, a.rect.y, a.rect.w, a.rect.h};
   SDL_SetTextInputArea(it->second.window, &r, a.cursor);
 }

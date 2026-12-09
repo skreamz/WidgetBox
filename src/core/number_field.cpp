@@ -112,7 +112,12 @@ NumberField& NumberField::setRange(double min, double max) {
     max_ = max;
     value_ = normalize(value_);
     updateShown();
+    refreshTextInput();  // the minimum picks the keyboard
     return *this;
+}
+
+TextInputOptions NumberField::textInputOptions() const {
+    return {.kind = minimum() >= 0 ? TextInputKind::Number : TextInputKind::Text, .autocorrect = false};
 }
 
 NumberField& NumberField::setStep(double s) {

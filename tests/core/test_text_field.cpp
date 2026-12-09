@@ -559,6 +559,37 @@ TEST_CASE("the caret quad is snapped to physical pixels") {
     CHECK(std::abs(q->h - std::round(q->h)) < 1e-3f);
 }
 
+TEST_CASE("a password TextField asks the platform for a password keyboard, also when switched while focused") {
+    using wb::TextInputKind;
+    using wb::TextInputOptions;
+    Fixture f("t");
+    auto& secret = f.col.add<wb::TextField>();
+    secret.setPassword(true);
+    CHECK(secret.textInputOptions() == TextInputOptions{.kind = TextInputKind::Password, .autocorrect = false});
+    CHECK(f.tf.textInputOptions() == TextInputOptions{});
+    f.ctx.update(0);
+    f.tf.focus();
+    REQUIRE(f.platform.textInputOptions.size() == 1);
+    CHECK(f.platform.textInputOptions.back() == TextInputOptions{});
+    // Between two text-input widgets with other options: the new options are sent.
+    secret.focus();
+    REQUIRE(f.platform.textInputOptions.size() == 2);
+    CHECK(f.platform.textInputOptions.back() == secret.textInputOptions());
+    // The same options again send nothing.
+    secret.setPassword(true);
+    CHECK(f.platform.textInputOptions.size() == 2);
+    // Switched while focused: sent at once.
+    secret.setPassword(false);
+    REQUIRE(f.platform.textInputOptions.size() == 3);
+    CHECK(f.platform.textInputOptions.back() == TextInputOptions{});
+    // Unfocused: nothing is sent; leaving text input stops it.
+    f.tf.setPassword(true);
+    CHECK(f.platform.textInputOptions.size() == 3);
+    f.other.focus();
+    REQUIRE(f.platform.textInputOptions.size() == 4);
+    CHECK_FALSE(f.platform.textInputOptions.back());
+}
+
 TEST_CASE("focusing a TextField starts text input and a disabled one ignores text") {
     Fixture f("t");
     f.focusByClick();

@@ -117,7 +117,7 @@ void Context::setPlatform(PlatformBackend* p) {
     if (old) {
         for (Window* w : windowPtrs_) {
             if (!w->textInputActive_) continue;
-            try { old->setTextInput(w->id_, false); } catch (...) {}
+            try { old->setTextInput(w->id_, std::nullopt); } catch (...) {}
         }
     }
     platform_ = p;
@@ -178,7 +178,7 @@ void Context::setPlatform(PlatformBackend* p) {
     if (p) {
         for (Window* w : windowPtrs_) {
             if (!w->textInputActive_) continue;
-            try { p->setTextInput(w->id_, true); } catch (...) {}
+            try { p->setTextInput(w->id_, w->textInputOptions_); } catch (...) {}
         }
     }
     // A drag's preview window the new platform cannot show goes (its capture stays the old one's).

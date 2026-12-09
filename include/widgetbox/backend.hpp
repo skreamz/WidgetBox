@@ -28,6 +28,36 @@ enum class WindowId : std::uint32_t {};
 /// platform with PlatformCapabilities::previewWindows.
 enum class WindowKind { Normal, Preview };
 
+/// What kind of text a text-input widget takes: a hint for the on-screen keyboard and the input
+/// method. Platforms that have no such keyboard ignore it.
+enum class TextInputKind : std::uint8_t {
+    Text,      ///< ordinary text
+    Number,    ///< a number: a numeric keypad with a decimal point (iOS's has no minus sign)
+    Password,  ///< a secret: a password keyboard, with no input method, autocorrect or suggestions
+};
+
+/// How the platform's text input should behave for the focused widget
+/// (Widget::textInputOptions, PlatformBackend::setTextInput). An aggregate with every field
+/// defaulted, so designated initializers work; fields may be added at the end. Two options are
+/// equal when every field is.
+struct TextInputOptions {
+    TextInputKind kind = TextInputKind::Text;
+    /// Whether the keyboard may autocorrect and suggest words. A Password kind never does.
+    bool autocorrect = true;
+
+    bool operator==(const TextInputOptions&) const = default;
+};
+
+/// Where text input happens, for the platform's input method (the caret rectangle): `rect`, and
+/// `cursorX`, the caret's x relative to rect.x in the same units. From
+/// Widget::textInputArea the units are layout units in the widget's own frame (the window maps
+/// it through render transforms before the platform sees it); in
+/// PlatformBackend::setTextInputArea they are window-relative platform logical units.
+struct TextInputArea {
+    Rect rect;
+    float cursorX;
+};
+
 /// How Context::createWindow makes a window.
 struct WindowDesc {
     std::string title{};
@@ -187,23 +217,25 @@ public:
     /// Shows this pointer cursor: the cursor() of the widget that owns the cursor (see
     /// Widget::cursor), or a drag session's.
     virtual void setCursor(Cursor) = 0;
-    /// Starts or stops text input (the on-screen keyboard on phones) for a window. Window calls it
-    /// when focus moves between a widget that accepts text input and one that does not (see
-    /// Widget::acceptsTextInput), and again with true when a pointer Down lands on the focused
-    /// text-input widget (the user may have closed the keyboard meanwhile): a repeated true must
-    /// show the keyboard again if it is hidden. An unknown window id must be ignored. A throw
-    /// propagates out of the focus change, except on the destruction path (a focused widget being
-    /// destroyed or its window going away), where Window swallows it. The default does nothing, so
-    /// custom backends still compile.
-    virtual void setTextInput(WindowId, bool /*active*/) {}
+    /// Starts, changes or stops text input (the on-screen keyboard on phones) for a window:
+    /// `options` set starts it with those hints (or changes the hints while it runs), nullopt
+    /// stops it. Window calls it when focus moves between a widget that accepts text input and
+    /// one that does not (see Widget::acceptsTextInput), when focus moves between text-input
+    /// widgets whose Widget::textInputOptions differ, and again with the same options when a
+    /// pointer Down lands on the focused text-input widget (the user may have closed the keyboard
+    /// meanwhile): a repeated start must show the keyboard again if it is hidden. An unknown
+    /// window id must be ignored. A throw propagates out of the focus change, except on the
+    /// destruction path (a focused widget being destroyed or its window going away), where Window
+    /// swallows it. The default does nothing, so custom backends still compile.
+    virtual void setTextInput(WindowId, const std::optional<TextInputOptions>& /*options*/) {}
     /// Where text input happens in the window (the caret rectangle), so the input method can
     /// place its candidate list and the phone can keep the field above the on-screen keyboard.
-    /// `areaLogical` is the focused field's content box, window-relative in platform logical
-    /// units; `cursorOffset` is the caret's x relative to areaLogical.x, in the same units. Window
+    /// `area.rect` is the focused field's content box, window-relative in platform logical
+    /// units; `area.cursorX` is the caret's x relative to area.rect.x, in the same units. Window
     /// calls it after layout while text input is active, when text input has just started and
     /// whenever the rect or the caret moved by more than 0.5 logical units. An unknown window id
     /// must be ignored. A throw propagates out of Context::update. The default does nothing.
-    virtual void setTextInputArea(WindowId, Rect /*areaLogical*/, float /*cursorOffset*/) {}
+    virtual void setTextInputArea(WindowId, const TextInputArea& /*area*/) {}
     /// Drops the input method's composition in progress on a window (the user moved focus away
     /// or pressed elsewhere in the field), so the platform sends no more of it. TextField calls it
     /// when it abandons a non-empty preedit; a throw is swallowed. An unknown window id must be

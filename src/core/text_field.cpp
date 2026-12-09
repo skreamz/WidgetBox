@@ -160,7 +160,13 @@ TextField& TextField::setPassword(bool on) {
     displayCache_.valid = false;
     ensureCaretVisible();
     invalidatePaint();
+    refreshTextInput();  // a focused field switches the platform's keyboard now
     return *this;
+}
+
+TextInputOptions TextField::textInputOptions() const {
+    if (password_) return {.kind = TextInputKind::Password, .autocorrect = false};
+    return {};
 }
 
 TextField& TextField::setPlaceholder(std::string text) {

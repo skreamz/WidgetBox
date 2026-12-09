@@ -896,3 +896,17 @@ TEST_CASE("a press on the field during its DragLabel scrub is ignored") {
     CHECK(f.rec.ended == std::vector<bool>{true});
     CHECK_FALSE(f.nf.editing());
 }
+
+TEST_CASE("a NumberField asks for a numeric keypad when its values cannot be negative") {
+    Fixture f;
+    CHECK(f.nf.textInputOptions() == wb::TextInputOptions{.kind = wb::TextInputKind::Text, .autocorrect = false});
+    f.nf.focus();
+    REQUIRE(f.platform.textInputOptions.size() == 1);
+    CHECK(f.platform.textInputOptions.back() == f.nf.textInputOptions());
+    f.nf.setRange(0, 100);
+    REQUIRE(f.platform.textInputOptions.size() == 2);
+    CHECK(f.platform.textInputOptions.back() == wb::TextInputOptions{.kind = wb::TextInputKind::Number, .autocorrect = false});
+    f.nf.setRange(-1, 100);
+    REQUIRE(f.platform.textInputOptions.size() == 3);
+    CHECK(f.platform.textInputOptions.back()->kind == wb::TextInputKind::Text);
+}

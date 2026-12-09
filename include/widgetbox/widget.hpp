@@ -138,14 +138,6 @@ struct LayoutParams {
     int gridColumn = 0, gridRow = 0, gridColumnSpan = 1, gridRowSpan = 1;
 };
 
-/// Where text input happens, for the platform's input method (the caret rectangle). Layout units:
-/// `rect` is in the widget's own frame (the window maps it through render transforms before the
-/// platform sees it), `cursorX` is relative to rect.x.
-struct TextInputArea {
-    Rect rect;
-    float cursorX;
-};
-
 /// A per-position tooltip (Widget::tooltipAt): the text, and the rect the tooltip opens below,
 /// centred, in the answering widget's own frame (window layout units when it is not transformed).
 /// An empty text means "no tooltip here".
@@ -706,6 +698,10 @@ public:
     virtual PlatformBackend::Cursor cursor() const { return PlatformBackend::Cursor::Arrow; }
     /// Where text input goes (the content box and the caret), for a widget that accepts it.
     virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
+    /// The platform text input hints (the keyboard kind) while this widget is focused and accepts
+    /// text input. Asked when the widget gains focus and by refreshTextInput(). The default is
+    /// TextInputOptions{}: ordinary text.
+    virtual TextInputOptions textInputOptions() const { return {}; }
 
     /// Fires children-first, while the widget is still fully alive (derived parts intact) and
     /// already detached from its parent. remove()/destroyWindow() calls made from a handler are
@@ -791,10 +787,10 @@ protected:
     /// answer changes. Nothing during a drag session. Runs no user code; a throwing setCursor is
     /// swallowed.
     void refreshCursor();
-    /// For a widget whose acceptsTextInput() answer changed while it is focused (a TextEdit made
-    /// read-only): starts or stops the platform's text input at once
-    /// (PlatformBackend::setTextInput). Nothing when it is not the focused widget. Runs no user
-    /// code.
+    /// For a widget whose acceptsTextInput() or textInputOptions() answer changed while it is
+    /// focused (a TextEdit made read-only, a TextField made a password field): starts, changes or
+    /// stops the platform's text input at once (PlatformBackend::setTextInput). Nothing when it
+    /// is not the focused widget or nothing changed. Runs no user code.
     void refreshTextInput();
     /// Called by the input router when a click completes (pointer Down, then Up inside this
     /// widget, with the same pointer captured throughout).

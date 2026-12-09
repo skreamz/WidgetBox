@@ -111,7 +111,8 @@ public:
     NumberField& setValue(double v);
     double value() const { return value_; }
     /// NaN leaves that side unbounded; a reversed range is swapped. Re-clamps the value without
-    /// emitting. An integer field's effective range is clamped to +-2^53.
+    /// emitting. An integer field's effective range is clamped to +-2^53. A focused field sends
+    /// the platform its new textInputOptions() at once.
     NumberField& setRange(double min, double max);
     double minimum() const;
     double maximum() const;
@@ -196,6 +197,11 @@ public:
     bool handleEvent(const Event& e) override;
     PlatformBackend::Cursor cursor() const override;
     std::string_view typeName() const override { return "NumberField"; }
+    /// A numeric keypad (TextInputKind::Number, no autocorrect) when the minimum is 0 or more;
+    /// ordinary text, without autocorrect, when values may be negative, as a phone's numeric
+    /// keypad may have no minus sign. Typed expressions (+ - * /) need a hardware keyboard or a
+    /// negative range.
+    TextInputOptions textInputOptions() const override;
 
     /// A session starts.
     Signal<> editBegun;
