@@ -153,6 +153,25 @@ void SDLCALL countGpuWarnings(void*, int category, SDL_LogPriority priority, con
   SDL_GetDefaultLogOutputFunction()(nullptr, category, priority, message);
 }
 
+// SDL_GPU asks for four optional device features by default (clip distances, depth clamping,
+// indirect draws' first instance, anisotropy) and refuses a GPU without any one of them: Mali
+// GPUs have no clip distances. WidgetBox's renderer uses none of them, so a host can opt out.
+SDL_GPUDevice* createGpuDevice(SDL_GPUShaderFormat formats) {
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  if (props == 0) return nullptr;
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_MSL) != 0);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);  // SDL's default is true
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+  SDL_GPUDevice* device = SDL_CreateGPUDeviceWithProperties(props);
+  SDL_DestroyProperties(props);
+  return device;
+}
+
 }  // namespace
 
 int main() try {
@@ -171,7 +190,7 @@ int main() try {
   if (!host.window) throw std::runtime_error(SDL_GetError());
   constexpr SDL_GPUShaderFormat kFormats =
       SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL;
-  host.device = SDL_CreateGPUDevice(kFormats, false, nullptr);
+  host.device = createGpuDevice(kFormats);
   if (!host.device) {
     // Skip (77) only when no SDL_GPU backend is usable here at all, as the GPU tests do; a
     // backend that exists but fails is a real error, never reported as a skip.

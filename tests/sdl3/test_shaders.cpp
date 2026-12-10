@@ -94,3 +94,31 @@ TEST_CASE("shaderBlob prefers SPIR-V, then DXIL, then MSL, and needs one of them
     CHECK(!shaderBlob(st, SDL_GPU_SHADERFORMAT_INVALID));
   }
 }
+
+// SDL_GPU asks for clip distances, depth clamping, indirect draws' first instance and anisotropy
+// by default and refuses a device without them (Mali-G1-Ultra has no shaderClipDistance: "No
+// supported SDL_GPU backend found!"). The renderer uses none of them, so it opts out of all four.
+TEST_CASE("gpuDeviceProperties asks for no optional feature and every shader format") {
+  using wb::sdl3::detail::gpuDeviceProperties;
+  const SDL_PropertiesID props = gpuDeviceProperties(true, "vulkan");
+  REQUIRE(props != 0);
+  CHECK_FALSE(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, true));
+  CHECK_FALSE(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, true));
+  CHECK_FALSE(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN,
+                                     true));
+  CHECK_FALSE(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, true));
+  CHECK(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, false));
+  CHECK(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, false));
+  CHECK(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, false));
+  CHECK_FALSE(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN, false));
+  CHECK(SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false));
+  CHECK(std::string_view{SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "")} == "vulkan");
+  SDL_DestroyProperties(props);
+
+  // No driver name: SDL picks one (the property is absent, not empty).
+  const SDL_PropertiesID any = gpuDeviceProperties(false, nullptr);
+  REQUIRE(any != 0);
+  CHECK_FALSE(SDL_HasProperty(any, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING));
+  CHECK_FALSE(SDL_GetBooleanProperty(any, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true));
+  SDL_DestroyProperties(any);
+}

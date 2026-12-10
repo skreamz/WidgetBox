@@ -60,4 +60,23 @@ std::optional<ShaderBlob> shaderBlob(ShaderStage stage, SDL_GPUShaderFormat supp
   return std::nullopt;
 }
 
+SDL_PropertiesID gpuDeviceProperties(bool debug, const char* driver) {
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  if (props == 0) return 0;
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN,
+                         (kShaderFormats & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN,
+                         (kShaderFormats & SDL_GPU_SHADERFORMAT_DXIL) != 0);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN,
+                         (kShaderFormats & SDL_GPU_SHADERFORMAT_MSL) != 0);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
+  if (driver != nullptr) SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver);
+  // SDL before 3.4 has none of these properties and ignores them: it then still requires the four.
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+  SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+  return props;
+}
+
 }  // namespace wb::sdl3::detail

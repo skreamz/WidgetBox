@@ -45,8 +45,11 @@ void Renderer::releaseDevice() {
 // Owning mode, with no device: creates one from options_, its core, and claims every window in
 // windows_. On failure everything is undone (core_ stays null) and SDL_GetError() says why.
 bool Renderer::createDevice() {
-  SDL_GPUDevice* device = SDL_CreateGPUDevice(detail::kShaderFormats, options_.debug,
-                                              options_.driver.empty() ? nullptr : options_.driver.c_str());
+  const SDL_PropertiesID props =
+      detail::gpuDeviceProperties(options_.debug, options_.driver.empty() ? nullptr : options_.driver.c_str());
+  if (props == 0) return false;
+  SDL_GPUDevice* device = SDL_CreateGPUDeviceWithProperties(props);
+  SDL_DestroyProperties(props);
   if (!device) return false;
   auto core = detail::GpuCore::create(device);
   std::vector<SDL_Window*> claimed;

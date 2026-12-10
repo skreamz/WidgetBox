@@ -243,6 +243,9 @@ SDL_GPUGraphicsPipeline* GpuCore::makePipeline(SDL_GPUTextureFormat format, SDL_
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
   info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+  // Depth clipping on, the GPU's usual behaviour: the device is created without depth clamping
+  // (gpuDeviceProperties), and SDL then requires it. The 2D draws have no depth to clip.
+  info.rasterizer_state.enable_depth_clip = true;
   info.target_info.color_target_descriptions = &color;
   info.target_info.num_color_targets = 1;
   if (pipelineFailuresAfter_ > 0) {
