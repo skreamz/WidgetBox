@@ -4,7 +4,7 @@
 // tools/mobile/android_smoke.sh and tools/mobile/ios_smoke.sh.
 //
 // Docking: a DockSpace holds panels A and B tabbed. Once laid out (and again whenever the numbers
-// change) the app logs "dock-ready <tabX> <tabY> <dropX> <dropY>": tab B's centre and a point in
+// change) the app logs "dock-ready <tabX> <tabY> <dropX> <dropY>": a point on tab B's title (a quarter in from its left edge, clear of the close button) and a point in
 // the stack's right side zone, in the screen's physical pixels. The Android script long-presses
 // tab B and drags it there; the app logs "dock=split" (from layoutChanged) once B's stack sits
 // right of A's.
@@ -887,7 +887,10 @@ int runSmoke(const Flags& flags) {
     tap.addGesture<wb::LongPressRecognizer>().longPressed.connect([](const wb::LongPressGesture& g) {
         if (g.state == wb::GestureState::Began) WB_SMOKE_LOG("long-press");
     });
-    // A 10 000-row list the scripts swipe: "list-scrolled" once its offset passes one row.
+    // A 10 000-row list the scripts swipe: "list-scrolled" once its offset passes one row. Where to
+    // swipe it, in the screen's physical pixels (as "tap-point"): "list-swipe <x> <fromY> <toY>",
+    // up from 80% to 20% of its height at its centre. Fixed screen fractions missed it on a tall
+    // phone, where the Tap button above it reached past 55% of the screen.
     std::vector<std::string> rows;
     rows.reserve(10000);
     for (int i = 1; i <= 10000; ++i) rows.push_back("Row " + std::to_string(i));
@@ -974,7 +977,7 @@ int runSmoke(const Flags& flags) {
     std::optional<std::uint64_t> textEditLaidOutAt;
     bool loggedTextEdit = false;
     bool helloHandled = false;
-    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint, lastButtonRect;
+    std::string lastTouchSelect, lastEditBar, lastHold, lastTapPoint, lastButtonRect, lastListSwipe;
     // The same for the highlighted TextEdit, once it also holds its keyword span.
     std::optional<std::uint64_t> codeColouredAt;
     // The app's own asset (wb_add_app ASSETS): read by relative path, found through the base path on
@@ -1241,6 +1244,21 @@ int runSmoke(const Flags& flags) {
                     WB_SMOKE_LOG("%s", rect);
                 }
             }
+            if (pw > 0 && !list.bounds().empty()) {
+                const double k = static_cast<double>(app.context().userScale()) * pw /
+                                 static_cast<double>(w.size().w);
+                if (!screenAt) screenAt = windowOnScreen();
+                const wb::Rect lb = list.bounds();
+                char swipe[80];
+                std::snprintf(swipe, sizeof swipe, "list-swipe %ld %ld %ld",
+                              std::lround((lb.x + lb.w / 2.0) * k) + screenAt->x,
+                              std::lround((lb.y + lb.h * 0.8) * k) + screenAt->y,
+                              std::lround((lb.y + lb.h * 0.2) * k) + screenAt->y);
+                if (lastListSwipe != swipe) {
+                    lastListSwipe = swipe;
+                    WB_SMOKE_LOG("%s", swipe);
+                }
+            }
             const wb::DockStack* sb = stackOf(panelB);
             if (!loggedSplit && sb && pw > 0 && w.size().w > 0 && stackOf(panelA) == sb) {
                 const double k = static_cast<double>(app.context().userScale()) * pw /
@@ -1248,7 +1266,10 @@ int runSmoke(const Flags& flags) {
                 const wb::Rect tab = sb->bar().tabRect(sb->indexOfPage(panelB));
                 const wb::Rect bar = sb->bar().bounds();
                 const wb::Rect b = sb->bounds();
-                const double tabX = tab.x + tab.w / 2.0, tabY = tab.y + tab.h / 2.0;
+                // A quarter in from the tab's left edge, on its title: a closable panel's tab has its close
+                // button at the right end, and on a narrow tab the centre lands on it (a press there
+                // closes instead of dragging; seen on a 428-unit-wide phone).
+                const double tabX = tab.x + tab.w / 4.0, tabY = tab.y + tab.h / 2.0;
                 const double top = bar.y + bar.h;
                 const double dropX = b.x + b.w * 0.9, dropY = top + (b.y + b.h - top) / 2.0;
                 if (!screenAt) screenAt = windowOnScreen();

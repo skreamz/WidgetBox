@@ -1036,8 +1036,12 @@ wait_for 'WB_SMOKE long-press$' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE haptic=medium$' "$MARKER_TIMEOUT"
 wait_for 'WidgetBoxNative: haptic 0 -> true' "$MARKER_TIMEOUT"
 
-# 2a. Swipe up over the list (between the button and the probe): it scrolls past one row.
-adbx shell input swipe $((W / 2)) $((H * 55 / 100)) $((W / 2)) $((H * 45 / 100)) 300
+# 2a. Swipe up over the list (between the button and the probe): it scrolls past one row. Where:
+#     the app's newest "list-swipe <x> <fromY> <toY>" (physical pixels); fixed screen fractions
+#     missed the list on a tall phone and pressed the Tap button instead.
+wait_for 'WB_SMOKE list-swipe [0-9]+ [0-9]+ [0-9]+' "$MARKER_TIMEOUT"
+read -r SX SY1 SY2 < <(logs | tr -d '\r' | sed -n 's/.*WB_SMOKE list-swipe \([0-9]*\) \([0-9]*\) \([0-9]*\)[[:space:]]*$/\1 \2 \3/p' | tail -n 1)
+adbx shell input swipe "$SX" "$SY1" "$SX" "$SY2" 300
 wait_for 'WB_SMOKE list-scrolled' "$MARKER_TIMEOUT"
 # The long press's UP was handled long before this swipe finished: it made no click.
 (($(count 'WB_SMOKE tap$') == taps)) || die "the long press was followed by a tap"
