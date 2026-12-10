@@ -160,6 +160,8 @@ bool SceneRendererSdl3::build(SDL_GPUTextureFormat swapFormat, const SceneMesh& 
         pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_BACK;
         // Upright through sdlClip: the world's counter-clockwise faces stay counter-clockwise.
         pi.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+        // The device has no depth clamping (createGpuDevice in host_sdl3.cpp): clip instead.
+        pi.rasterizer_state.enable_depth_clip = true;
         pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
         pi.depth_stencil_state.enable_depth_test = true;
         pi.depth_stencil_state.enable_depth_write = true;

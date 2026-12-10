@@ -191,6 +191,25 @@ wb::Size pixelSizeOf(SDL_Window* w) {
     return {static_cast<float>(pw), static_cast<float>(ph)};
 }
 
+// SDL_GPU asks for four optional device features by default (clip distances, depth clamping,
+// indirect draws' first instance, anisotropy) and refuses a GPU without any one of them: Mali
+// GPUs have no clip distances. WidgetBox's renderer uses none of them, so a host can opt out.
+SDL_GPUDevice* createGpuDevice(SDL_GPUShaderFormat formats) {
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (props == 0) return nullptr;
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_MSL) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);  // SDL's default is true
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+    SDL_GPUDevice* device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    return device;
+}
+
 }  // namespace
 
 int runSdl3(const Options& o) {
@@ -203,7 +222,7 @@ int runSdl3(const Options& o) {
     host.window = SDL_CreateWindow("WidgetBox game UI", kWindowW, kWindowH,
                                    SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!host.window) throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
-    host.device = SDL_CreateGPUDevice(kShaderFormats, false, nullptr);
+    host.device = createGpuDevice(kShaderFormats);
     if (!host.device) {
         SDL_Log("game-ui no-gpu (%s)", SDL_GetError());
         const char* require = SDL_getenv("WB_REQUIRE_GPU");
