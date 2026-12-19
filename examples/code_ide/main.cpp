@@ -626,7 +626,7 @@ CodeIde::OpenFile* CodeIde::openFile(const Sample& s) {
 void CodeIde::expandTo(std::string_view path) {
     if (!tree_) return;
     for (std::size_t slash = path.find('/'); slash != std::string_view::npos; slash = path.find('/', slash + 1))
-        tree_->expand(itemOf_.at(path.substr(0, slash)));
+        tree_->expand(itemOf_.find(path.substr(0, slash))->second);  // find: at(string_view) is C++26
 }
 
 void CodeIde::toggleBreakpoint(OpenFile& f, std::size_t line) {
@@ -877,7 +877,7 @@ std::string CodeIde::check() const {
     for (const auto& f : files_)
         for (std::size_t slash = f->sample->path.find('/'); slash != std::string_view::npos;
              slash = f->sample->path.find('/', slash + 1))
-            if (!tree_->isExpanded(itemOf_.at(f->sample->path.substr(0, slash))))
+            if (!tree_->isExpanded(itemOf_.find(f->sample->path.substr(0, slash))->second))
                 return "the Explorer's folders are not expanded to " + std::string(f->sample->path);
 
     if (opts_.completion) {
