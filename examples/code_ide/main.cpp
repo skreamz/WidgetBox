@@ -27,9 +27,10 @@
 //   status bar with the problem count, the caret's line and column, the indentation, the
 //   encoding and the active file's language. View switches between a dark and a light variant of
 //   the example's own violet theme (built from themes::editorDarkTokens/editorLightTokens).
-// - Opening state: game.cpp active with its error squiggle and a breakpoint, enemy_ai.lua in the
-//   tab behind it (with a warning), the Explorer expanded to both, the Console showing the failed
-//   build and Problems listing both diagnostics.
+// - Opening state: game.cpp active, scrolled so its error line sits mid-view with the caret on it
+//   (squiggle, gutter marker, "Ln 33" in the status bar) and a breakpoint a few lines above,
+//   enemy_ai.lua in the tab behind it (with a warning), the Explorer expanded to both with
+//   game.cpp selected, the Console showing the failed build and Problems listing both diagnostics.
 //
 // Substitutions: the design mentions a command palette "if the library's popups make it cheap";
 // it is left out (the menus, the toolbar and the shortcuts cover the commands), as is an
@@ -43,10 +44,12 @@
 //                   "world_." and open the completion list there;
 //   --find          after the first frame, bring game.cpp to the front and open its find bar
 //                   searching for "world_" (not with --completion: each takes the focus);
+//   (Every run centres game.cpp's error line in its view after the first frame, caret on it.)
 //   --frames <n>    with --exit, quit after n frames (default 120);
 //   --exit          quit after the frames, then check the run: the open tabs, the active file's
-//                   language, game.cpp's error diagnostic listed in Problems, its breakpoint, a
-//                   populated Console, the Explorer's selection on the active file, and the
+//                   language, game.cpp's error diagnostic listed in Problems and in view (the
+//                   caret on its line), its breakpoint in view, a populated Console, the
+//                   Explorer expanded to the open files and selecting the active one, and the
 //                   completion list or find bar when their flag was given. A failed check prints
 //                   "code-ide-check-failed: <why>" and exits with 1.
 // An unknown flag, or --open naming no text file of the project, prints the usage and exits with 2.
@@ -245,8 +248,9 @@ public:
     CodeIde(const CodeIde&) = delete;
     CodeIde& operator=(const CodeIde&) = delete;
 
-    // --completion and --find, after the first frame.
-    void showFlagStates();
+    // After the first frame (the viewport's size is known): game.cpp's error line centred in
+    // its view, then --completion and --find.
+    void afterFirstFrame();
     // The --exit checks: empty when the run is right, else why not.
     std::string check() const;
 
@@ -271,6 +275,8 @@ private:
     const OpenFile* fileFor(std::string_view path) const;
     // Opens the file (or shows its panel again) and makes it the active tab.
     OpenFile* openFile(const Sample& s);
+    // Expands the Explorer's folders down to a file.
+    void expandTo(std::string_view path);
     void toggleBreakpoint(OpenFile& f, std::size_t line);
     void setCurrent(OpenFile* f);
     void refreshStatus();
@@ -334,7 +340,7 @@ CodeIde::CodeIde(wb::App& app, const Options& o)
     const Sample* mainSample = code_ide::findSample(kMainFile);
     OpenFile* mainFile = openFile(*mainSample);
     buildBottomPanels(*mainFile->panel);
-    buildExplorer();
+    buildExplorer();  // after game.cpp: expands the tree to it
     openFile(*code_ide::findSample(kSecondFile));
     if (const auto at = findText(mainFile->edit->document(), kBreakpointText, 0)) toggleBreakpoint(*mainFile, at->line);
 
@@ -480,6 +486,7 @@ void CodeIde::buildExplorer() {
     tree_->setAccessibleName("Project files");
     tree_->layout().stretch = 1;
     tree_->expand(root);
+    for (const auto& f : files_) expandTo(f->sample->path);
     conns_.emplace_back(tree_->activated.connect([this](wb::ItemKey key) {
         const auto it = sampleOf_.find(key);
         if (it == sampleOf_.end()) return;  // a folder: the tree expands it
@@ -610,14 +617,16 @@ CodeIde::OpenFile* CodeIde::openFile(const Sample& s) {
     // Added after the connections, so the diagnostics it publishes on open reach Problems.
     f->code->addService(std::make_shared<code_ide::StarfallService>(ctx_));
 
-    // The Explorer shows where it is.
-    if (tree_) {
-        for (std::size_t slash = s.path.find('/'); slash != std::string_view::npos; slash = s.path.find('/', slash + 1))
-            tree_->expand(itemOf_.at(s.path.substr(0, slash)));
-    }
+    expandTo(s.path);  // the Explorer shows where it is
     f->panel->activate();
     setCurrent(f);
     return f;
+}
+
+void CodeIde::expandTo(std::string_view path) {
+    if (!tree_) return;
+    for (std::size_t slash = path.find('/'); slash != std::string_view::npos; slash = path.find('/', slash + 1))
+        tree_->expand(itemOf_.at(path.substr(0, slash)));
 }
 
 void CodeIde::toggleBreakpoint(OpenFile& f, std::size_t line) {
@@ -777,11 +786,21 @@ void CodeIde::notify(std::string text, wb::ToastKind kind) {
     wb::notify(win_, std::move(text), {.kind = kind});
 }
 
-void CodeIde::showFlagStates() {
+void CodeIde::afterFirstFrame() {
     OpenFile* f = nullptr;
     for (const auto& file : files_)
         if (file->sample->path == kMainFile) f = file.get();
     if (!f) return;
+    // The opening view: the first diagnostic's line in the middle of the editor (no wrapping and
+    // nothing folded above it, so a line is lineHeight() tall), the caret at its start.
+    if (const std::vector<wb::code::Diagnostic> diagnostics = f->code->diagnostics(); !diagnostics.empty()) {
+        const wb::TextPosition at = diagnostics.front().range.start;
+        const float lh = f->edit->lineHeight();
+        const float rows = lh > 0 ? f->edit->bounds().h / lh : 0;
+        const float top = static_cast<float>(at.line) - rows / 2;
+        f->edit->setSelection({at, at});
+        f->edit->setScrollOffset({0, top > 0 ? top * lh : 0});
+    }
     if (opts_.completion) {
         f->panel->activate();
         f->edit->focus();
@@ -832,6 +851,15 @@ std::string CodeIde::check() const {
     for (const wb::code::Diagnostic& d : diagnostics)
         if (d.severity == wb::code::Severity::Error && d.message.find("findEntity") != std::string::npos) error = true;
     if (!error) return "game.cpp has no 'findEntity' error";
+    // The error is in view (afterFirstFrame centred it), and so is the breakpoint near it.
+    const auto [firstShown, endShown] = game->edit->visibleLines();
+    const std::size_t errorLine = diagnostics.front().range.start.line;
+    if (current_ == game && (errorLine < firstShown || errorLine >= endShown))
+        return "game.cpp's error line " + std::to_string(errorLine + 1) + " is not in view (lines " +
+               std::to_string(firstShown + 1) + "-" + std::to_string(endShown) + ")";
+    if (current_ == game && !opts_.completion && !opts_.find &&
+        !cursorLabel_->text().starts_with("Ln " + std::to_string(errorLine + 1) + ","))
+        return "the status bar shows '" + cursorLabel_->text() + "', not the caret on the error line";
     bool listed = false;
     for (const ProblemsModel::Row& r : problemsModel_->rows())
         if (r.path == kMainFile && r.severity == wb::code::Severity::Error) listed = true;
@@ -839,11 +867,18 @@ std::string CodeIde::check() const {
     if (problemsModel_->rowCount() < 2) return "Problems lists fewer than the two opening diagnostics";
     const auto bp = findText(game->edit->document(), kBreakpointText, 0);
     if (!bp || !game->edit->gutterMarker("breakpoints", bp->line)) return "game.cpp has no breakpoint";
+    if (current_ == game && (bp->line < firstShown || bp->line >= endShown)) return "game.cpp's breakpoint is not in view";
     if (log_->document().lineCount() < 10) return "the Console holds no build log";
 
     const auto item = itemOf_.find(expected->path);
     if (item == itemOf_.end() || !tree_->isSelected(item->second))
         return "the Explorer does not select " + std::string(expected->path);
+    // Every open file's folders are expanded, so its row is shown.
+    for (const auto& f : files_)
+        for (std::size_t slash = f->sample->path.find('/'); slash != std::string_view::npos;
+             slash = f->sample->path.find('/', slash + 1))
+            if (!tree_->isExpanded(itemOf_.at(f->sample->path.substr(0, slash))))
+                return "the Explorer's folders are not expanded to " + std::string(f->sample->path);
 
     if (opts_.completion) {
         if (!game->code->completionOpen()) return "--completion: the completion list is not open";
@@ -872,7 +907,7 @@ int run(const Options& o) {
             if (!app.iterate(true)) break;
             if (!shown && app.frameCount() >= 1) {
                 shown = true;
-                ide.showFlagStates();
+                ide.afterFirstFrame();
             }
             if (o.exitAfter && app.frameCount() >= o.frames) app.quit(0);
         }
