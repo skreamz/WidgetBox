@@ -557,8 +557,8 @@ void Dashboard::buildCards() {
     // (it overlays the rows' right edge), so the right-aligned Amount is never under it and no
     // horizontal scrollbar appears; the last column does not stretch into the scrollbar's room.
     table_->setColumns({
-        {.title = "Time", .width = 72, .less = byId},
-        {.title = "Event", .width = 104},
+        {.title = "Time", .width = 82, .less = byId},
+        {.title = "Event", .width = 94},
         {.title = "Account", .width = 138},
         {.title = "Region", .width = 108},
         {.title = "Amount", .width = 92, .align = wb::Align::End, .less = byAmount},
