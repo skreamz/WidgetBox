@@ -141,6 +141,8 @@ public:
     void setPinned(std::optional<std::size_t> index);
     // Bucket i's point on the "this period" line (window layout units), as a 1x1 rect.
     wb::Rect pointRect(std::size_t i) const;
+    // The span of the x-axis labels last painted (window layout units).
+    wb::Rect labelExtent() const { return labelExtent_; }
     // The tooltip text of bucket i: its label and both values.
     std::string pointText(std::size_t i) const;
     wb::Size measure(wb::Size) override { return {320, 200}; }
@@ -163,6 +165,7 @@ private:
     std::function<std::string(std::size_t)> axisLabel_, pointLabel_;
     std::optional<std::size_t> hover_, pinned_;
     wb::Tween slide_{};  // 1 -> 0 buckets after a shift
+    wb::Rect labelExtent_{};
     std::vector<wb::Vec2> pts_;
 };
 

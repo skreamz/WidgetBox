@@ -10,8 +10,7 @@
 //   scrolls when it does not fit.
 //   - Four KPI cards: glass (a BackdropBlur layer effect over the blobs, translucent fill), each
 //     with an animated wb::Counter, the change against the previous period and a sparkline. The
-//     Revenue card is the highlighted one: a glow spread whose radius breathes (animate() with
-//     spreadRadius, repeating).
+//     Revenue card is the highlighted one: a glow spread in the accent colour.
 //   - Traffic: a line/area chart of this period against the previous one, with a y grid, axis
 //     labels, a hover guide and per-point tooltips (Widget::tooltipAt); each new bucket slides in
 //     from the right. The date range changes its buckets and labels.
@@ -20,9 +19,12 @@
 //     hover highlights and tooltips.
 //   - Recent events: a sortable TableView (sorted newest first; click a header to sort by
 //     another column, Amount numerically), new rows arriving as the data ticks.
-// - The data ticks every 15 drawn frames (4 times a second at 60 fps): simulated time, not wall
-//   time, so a run of n frames always shows the same numbers for a seed. A live dashboard draws
-//   every frame, so the loop asks for one each pass.
+// - The data advances in fixed ticks of simulated time, 4 a second. In a normal run a Context
+//   timer wakes the loop at each tick boundary and the ticks follow the real time elapsed (so a
+//   144 Hz display ticks no faster than a 60 Hz one), and frames are drawn only while something
+//   changes or animates (counters and charts easing to a tick's values, the live marker's
+//   blink); between ticks an idle window sleeps. A --frames run instead ticks once every 15
+//   drawn frames and asks for a frame every pass, so its numbers are the same on every machine.
 //
 // Substitutions: the design names Painter::fillPolygon, which is private; the areas under the
 // lines are 2-unit columns of fillGradient (a vertical fade), and the donut's segments are thick
@@ -64,6 +66,7 @@
 #include <vector>
 
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
 
 #include <widgetbox/animation.hpp>
@@ -102,6 +105,10 @@ constexpr double kProbeAt = 0.9;
 // it started in).
 constexpr std::array<double, 2> kThemeSwitches{0.4, 0.6};
 constexpr float kThemeBlendSeconds = 0.3f;
+// A normal run's data ticks per second of real time (a --frames run: one per kFramesPerTick
+// frames, the same rate at 60 fps).
+constexpr std::uint64_t kTicksPerSecond = 4;
+constexpr std::uint64_t kTickNs = 1'000'000'000 / kTicksPerSecond;
 // The sections of the sidebar (the first is the page shown).
 constexpr std::array<std::string_view, 6> kSections{"Overview", "Audience", "Revenue", "Campaigns", "Reports",
                                                     "Settings"};
@@ -274,12 +281,15 @@ private:
 class Dashboard {
 public:
     Dashboard(wb::App& app, const Options& o);
-    ~Dashboard() { conns_.clear(); }
+    ~Dashboard() {
+        conns_.clear();
+        ctx_.cancelTimer(clock_);
+    }
     Dashboard(const Dashboard&) = delete;
     Dashboard& operator=(const Dashboard&) = delete;
 
-    // After each drawn frame: ticks the data up to the frame count, then shows it.
-    void frame(std::uint64_t frameCount);
+    // A --frames run, after each drawn frame: ticks the data up to the frame count's ticks.
+    void frame(std::uint64_t frameCount) { advanceTo(frameCount / dashboard::kFramesPerTick); }
     // After the first frame (the charts have their size): the --tooltip pin.
     void afterFirstFrame();
     // Each pass: keeps the pinned tooltip on its point and its text current.
@@ -306,6 +316,10 @@ private:
     // Shows the generator's current values in every card (`shifted`: the traffic chart moved
     // one bucket on since the last call).
     void refresh(bool shifted);
+    // Ticks the data up to `ticks` ticks in all, then shows it.
+    void advanceTo(std::uint64_t ticks);
+    // A normal run: a timer at the next tick boundary of the real time since the start.
+    void scheduleTick();
 
     wb::Context& ctx_;
     wb::Window& win_;
@@ -314,6 +328,10 @@ private:
     bool light_on_ = false;
     Metrics metrics_;
     std::uint64_t lastShifts_ = 0;
+    // A normal run's clock: the start (SDL_GetTicksNS) and the pending tick timer.
+    std::uint64_t startNs_ = 0;
+    wb::TimerId clock_ = wb::TimerId::Invalid;
+    dashboard::Dot* live_ = nullptr;
 
     std::vector<wb::Button*> nav_;
     wb::Label *title_ = nullptr, *updated_ = nullptr;
@@ -365,6 +383,10 @@ Dashboard::Dashboard(wb::App& app, const Options& o)
     buildTooltip();
     applyEffects();
     refresh(false);
+    if (!opts_.exitAfter) {
+        startNs_ = SDL_GetTicksNS();
+        scheduleTick();
+    }
 }
 
 void Dashboard::buildSidebar(wb::Widget& page) {
@@ -404,8 +426,7 @@ void Dashboard::buildHeader(wb::Widget& content) {
     status.setSpacing(8);
     auto& live = status.add<dashboard::Dot>(-1, 8);
     live.layout().crossAlign = wb::Align::Center;
-    // The live marker breathes (frozen under reduced motion, as endless animations are).
-    wb::animate(live).duration(1.1f).fade(1, 0.25f).repeat(-1).yoyo();
+    live_ = &live;  // blinks once a second, as the data ticks (advanceTo)
     updated_ = &status.add<wb::Label>("");
     updated_->setTag("muted");
     header.add<wb::Spacer>().layout().stretch = 1;
@@ -454,7 +475,7 @@ void Dashboard::buildKpi(std::size_t i) {
     name.setTag("kpi-name");
     c.counter = &c.card->add<wb::Counter>(k.value);
     c.counter->setTag("kpi");
-    c.counter->setGrouping(true).setReserveDigits(6).setSeconds(0.45f);
+    c.counter->setGrouping(true).setReserveDigits(6).setSeconds(0.18f);  // done well within a data tick (0.25 s)
     if (!k.prefix.empty()) c.counter->setPrefix(std::string(k.prefix));
     c.counter->setLabel(std::string(k.name));
     c.counter->layout().crossAlign = wb::Align::Start;
@@ -514,7 +535,7 @@ void Dashboard::buildCards() {
         g.bar = &goals.add<wb::ValueBar>();
         g.bar->setTag("goal-" + std::to_string(i));
         g.bar->setRange(0, 1).setValueImmediate(static_cast<float>(metrics_.goals()[i].fraction()));
-        g.bar->setTiming(0.3f, 0.2f, 0.6f);
+        g.bar->setTiming(0.15f, 0.04f, 0.16f);  // settles within a data tick
         g.bar->setLabel(std::string(metrics_.goals()[i].name));
         g.bar->layout().preferred.h = 8;
         g.detail = &goals.add<wb::Label>("");
@@ -532,13 +553,17 @@ void Dashboard::buildCards() {
     const auto byAmount = [m = events_](std::size_t a, std::size_t b) {
         return m->rows()[a].cents < m->rows()[b].cents;
     };
+    // Widths that fit the card at the default window size with room for the vertical scrollbar
+    // (it overlays the rows' right edge), so the right-aligned Amount is never under it and no
+    // horizontal scrollbar appears; the last column does not stretch into the scrollbar's room.
     table_->setColumns({
-        {.title = "Time", .width = 82, .less = byId},
-        {.title = "Event", .width = 112},
-        {.title = "Account", .width = 150},
-        {.title = "Region", .width = 112},
-        {.title = "Amount", .width = 96, .align = wb::Align::End, .less = byAmount},
+        {.title = "Time", .width = 72, .less = byId},
+        {.title = "Event", .width = 104},
+        {.title = "Account", .width = 138},
+        {.title = "Region", .width = 108},
+        {.title = "Amount", .width = 92, .align = wb::Align::End, .less = byAmount},
     });
+    table_->setStretchLastColumn(false);
     events_->sync(metrics_.events());
     table_->setModel(events_);
     table_->setSort(0, wb::SortOrder::Descending);
@@ -579,7 +604,7 @@ void Dashboard::setLight(bool light) {
 
 void Dashboard::applyEffects() {
     // Glass KPI cards blur the gradient and blobs behind them; the Revenue card also glows in the
-    // accent colour, its radius breathing.
+    // accent colour.
     const wb::Color accent = (light_on_ ? light_ : dark_)->tokens().palette.primary;
     for (std::size_t i = 0; i < kpis_.size(); ++i) {
         wb::Effects fx{.backdrop = wb::BackdropBlur{.radius = 18, .tint = {0, 0, 0, 0}, .cornerRadius = 16}};
@@ -590,7 +615,6 @@ void Dashboard::applyEffects() {
         }
         kpis_[i].card->setEffects(fx);
     }
-    wb::animate(*kpis_[0].card).duration(2.4f).spreadRadius(9, 18).repeat(-1).yoyo();
 }
 
 void Dashboard::refresh(bool shifted) {
@@ -633,13 +657,27 @@ void Dashboard::refresh(bool shifted) {
     if (updated_->text() != updated) updated_->setText(updated);
 }
 
-void Dashboard::frame(std::uint64_t frameCount) {
-    const std::uint64_t target = frameCount / dashboard::kFramesPerTick;
-    if (metrics_.ticks() >= target) return;
-    while (metrics_.ticks() < target) metrics_.tick();
+void Dashboard::advanceTo(std::uint64_t ticks) {
+    if (metrics_.ticks() >= ticks) return;
+    const std::uint64_t before = metrics_.ticks();
+    while (metrics_.ticks() < ticks) metrics_.tick();
     const std::uint64_t shifts = metrics_.ticks() / dashboard::kTicksPerBucket;
     refresh(shifts != lastShifts_);
     lastShifts_ = shifts;
+    // The live marker blinks once a second (every kTicksPerSecond ticks): a short animation, not
+    // an endless one, so the window can sleep between ticks.
+    if (before / kTicksPerSecond != ticks / kTicksPerSecond)
+        wb::animate(*live_).duration(0.12f).fade(1, 0.3f).repeat(1).yoyo();
+}
+
+void Dashboard::scheduleTick() {
+    const std::uint64_t elapsed = SDL_GetTicksNS() - startNs_;
+    const std::uint64_t untilNext = kTickNs - elapsed % kTickNs;
+    clock_ = ctx_.addTimer(static_cast<double>(untilNext) * 1e-9, [this] {
+        clock_ = wb::TimerId::Invalid;
+        advanceTo((SDL_GetTicksNS() - startNs_) / kTickNs);
+        scheduleTick();
+    });
 }
 
 void Dashboard::afterFirstFrame() {
@@ -722,6 +760,21 @@ std::string Dashboard::check(std::uint64_t frames) const {
         return "the grid has " + std::to_string(grid_->columns()) + " columns at width " +
                std::to_string(grid_->bounds().w) + ", not " + std::to_string(expected);
     if (win_.size().w == kWindowSize.w && expected != 4) return "the grid does not have 4 columns at the default width";
+    if (win_.size().w == kWindowSize.w) {
+        // At the default size the table's columns and the vertical scrollbar fit its width (no
+        // horizontal scrollbar, Amount clear of the vertical one).
+        float columns = 0;
+        for (std::size_t i = 0; i < table_->columnCount(); ++i)
+            if (table_->column(i).visible) columns += table_->column(i).width;
+        const float room = table_->body().bounds().w - wb::ScrollArea::kBarThickness - 2 * wb::ScrollArea::kBarInset;
+        if (columns > room)
+            return "the event table's columns are " + std::to_string(static_cast<int>(columns)) + " wide, more than its " +
+                   std::to_string(static_cast<int>(room)) + " of room";
+        // Every x-axis label of the traffic chart is inside the chart.
+        const wb::Rect b = traffic_->bounds(), labels = traffic_->labelExtent();
+        if (labels.empty() || labels.x < b.x || labels.x + labels.w > b.x + b.w + 0.5f)
+            return "a traffic chart axis label leaves the chart";
+    }
 
     // The hover the run queued: the bar is highlighted and its tooltip names it with its value.
     if (bars_->hovered() != std::optional<std::size_t>(kProbedBar)) return "the hovered bar is not highlighted";
@@ -773,11 +826,12 @@ int run(const Options& o) {
         bool probed = false;
         std::size_t nextSwitch = 0;
         for (;;) {
-            // A live dashboard draws every frame, and its data ticks per frame drawn.
-            app.context().requestRedraw();
+            // A --frames run draws every pass and ticks its data per frame drawn (deterministic);
+            // a normal run ticks on its timer and draws only what changes.
+            if (o.exitAfter) app.context().requestRedraw();
             if (!app.iterate(true)) break;
             const std::uint64_t f = app.frameCount();
-            if (f != seen) {
+            if (o.exitAfter && f != seen) {
                 seen = f;
                 d.frame(f);
             }
@@ -807,7 +861,7 @@ int run(const Options& o) {
             if (o.exitAfter && f >= o.frames) app.quit(0);
         }
         frames = app.frameCount();
-        d.frame(frames);  // a frame drawn by the last iteration, if any
+        if (o.exitAfter) d.frame(frames);  // a frame drawn by the last iteration, if any
         if (o.exitAfter && why.empty()) {
             if (frames < o.frames)
                 why = "the app quit before its frames";

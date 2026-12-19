@@ -30,13 +30,18 @@ wb::Color withAlpha(wb::Color c, float alpha) {
 
 // Text in the theme's font, positioned by `align` (0 left/top, 0.5 centre, 1 right/bottom) of
 // its box around `at`. The run is shaped through the Context's cache, as the built-in widgets do.
-void drawText(wb::Painter& p, const wb::Widget& w, std::string_view text, wb::Vec2 at, float size, wb::Color c,
-              float alignX = 0, float alignY = 0) {
+// With `keepIn`, the box is moved horizontally to stay inside [keepIn.x, keepIn.x + keepIn.w].
+// Returns the box drawn (empty when nothing was).
+wb::Rect drawText(wb::Painter& p, const wb::Widget& w, std::string_view text, wb::Vec2 at, float size, wb::Color c,
+                  float alignX = 0, float alignY = 0, std::optional<wb::Rect> keepIn = std::nullopt) {
     wb::Context* ctx = w.context();
-    if (!ctx || text.empty()) return;
+    if (!ctx || text.empty()) return {};
     const std::shared_ptr<const wb::GlyphRun> run =
         ctx->textCache().shape(ctx->fonts(), text, w.theme().tokens().fontFamily, size, p.scale(), {});
-    p.glyphRun(*run, {at.x - run->size.w * alignX, at.y - run->size.h * alignY}, c);
+    wb::Rect box{at.x - run->size.w * alignX, at.y - run->size.h * alignY, run->size.w, run->size.h};
+    if (keepIn) box.x = std::max(keepIn->x, std::min(box.x, keepIn->x + keepIn->w - box.w));
+    p.glyphRun(*run, {box.x, box.y}, c);
+    return box;
 }
 
 // A round number at or above v that splits into 4 grid steps (1, 2, 2.5 or 5 times a power of 10).
@@ -191,11 +196,13 @@ bool Chart::ease(std::vector<float>& shown, std::span<const float> target, float
         shown.assign(target.begin(), target.end());
         return false;
     }
-    const float k = 1.f - std::exp(-dt * 9.f);
+    // Fast enough to settle well within a data tick (0.25 s), so the window idles between ticks;
+    // a difference under 0.2% of the value (well under a pixel) snaps.
+    const float k = 1.f - std::exp(-dt * 24.f);
     bool moving = false;
     for (std::size_t i = 0; i < shown.size(); ++i) {
         const float d = target[i] - shown[i];
-        if (std::fabs(d) <= 1e-3f * std::max(1.f, std::fabs(target[i]))) {
+        if (std::fabs(d) <= 2e-3f * std::max(1.f, std::fabs(target[i]))) {
             shown[i] = target[i];
             continue;
         }
@@ -362,11 +369,17 @@ void LineChart::paintContent(wb::Painter& p) {
     }
     const float dx = r.w / static_cast<float>(n - 1);
     const float slide = slide_.value() * dx;
-    // The x labels: every 8th bucket, counted from the newest, sliding with the data.
-    p.pushClip({r.x - 20, r.y, r.w + 28, bounds().h});
-    for (std::size_t i = (n - 1) % 8; i < n; i += 8)
-        drawText(p, *this, axisLabel_(i), {xOf(i) + slide, r.y + r.h + 9}, 11, c.text, 0.5f, 0);
-    p.popClip();
+    // The x labels: every 8th bucket, counted from the newest, sliding with the data, each kept
+    // inside the chart (the newest, at the right edge, ends at it rather than past it).
+    const wb::Rect b = bounds();
+    float left = b.x + b.w, right = b.x;
+    for (std::size_t i = (n - 1) % 8; i < n; i += 8) {
+        const wb::Rect box = drawText(p, *this, axisLabel_(i), {xOf(i) + slide, r.y + r.h + 9}, 11, c.text, 0.5f, 0, b);
+        if (box.empty()) continue;
+        left = std::min(left, box.x);
+        right = std::max(right, box.x + box.w);
+    }
+    labelExtent_ = right > left ? wb::Rect{left, r.y + r.h + 9, right - left, 1} : wb::Rect{};
 
     p.pushClip({r.x, r.y - 8, r.w, r.h + 16});
     auto build = [&](const std::vector<float>& v) {

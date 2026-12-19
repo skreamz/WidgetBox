@@ -147,10 +147,14 @@ void Metrics::addEvent() {
 void Metrics::tick() {
     ++ticks_;
     clock_ += 7;
-    // Active users wander; the newest traffic bucket fills up.
-    kpis_[1].value += static_cast<std::int64_t>(rng_.range(-14, 18));
-    current_.back() *= static_cast<float>(rng_.range(0.995, 1.012));
-    for (float& s : sources_) s += static_cast<float>(rng_.range(0, 6));
+    // Once a second (every 4th tick), active users wander, the newest traffic bucket fills up
+    // and the sources count visits; between them only the events change things, so the window
+    // has ticks with nothing to animate.
+    if (ticks_ % 4 == 0) {
+        kpis_[1].value += static_cast<std::int64_t>(rng_.range(-56, 72));
+        current_.back() *= static_cast<float>(rng_.range(0.98, 1.048));
+        for (float& s : sources_) s += static_cast<float>(rng_.range(0, 24));
+    }
     if (rng_.uniform() < 0.3) goals_[2].value = std::min(goals_[2].target, goals_[2].value + 1);
     if (rng_.uniform() < 0.45) addEvent();
     // Each KPI's sparkline ends at its value; the previous period moves on too.
