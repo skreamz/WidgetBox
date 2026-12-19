@@ -6,6 +6,21 @@ API reference: https://skreamz.github.io/WidgetBox/
 
 WidgetBox is a professional, open-source C++ GUI library that works with any graphics backend and has the same look and feel on every platform. It is a retained-mode widget tree with lambda callbacks, designed for engine editors, in-game UI and standalone cross-platform apps. It draws its own widgets instead of using OS-native controls.
 
+<p align="center">
+  <img src="docs/images/game_ui.png" alt="The game UI example: a styled main menu over a 3D arena" width="820">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/theme_switcher.png" alt="The theme switcher: the same widgets in the dark and light themes"><br><sub><b>Themes</b>: dark and light side by side, restyled live from theme files (<code>examples/theme_switcher</code>)</sub></td>
+    <td width="50%"><img src="docs/images/effects_gallery.png" alt="The effects gallery: glow, outline, shadow, wobble, shine and backdrop blur"><br><sub><b>Effects</b>: glow, shine, wobble, ripple, custom shaders and backdrop blur (<code>examples/effects_gallery</code>)</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/scene_editor.png" alt="The scene editor: one game screen drawn plain and skinned"><br><sub><b>Scene editor</b>: one screen built from widgets, drawn plain and skinned (<code>examples/scene_editor</code>)</sub></td>
+    <td width="50%"><img src="docs/images/data_views.png" alt="Data views: a virtualized thumbnail grid of generated assets"><br><sub><b>Data views</b>: virtualized trees, lists, tables and thumbnail grids (<code>examples/data_views</code>)</sub></td>
+  </tr>
+</table>
+
 ## Build
 
 ```sh
@@ -180,6 +195,8 @@ field.setDropHandler({
 The `widgetbox_data_views` example is an asset browser built only from these blocks: a folder tree (folders reorder by drag, assets dropped on a folder move into it, and the status line counts the current folder's assets), a grid or table of 100 000 assets with colour thumbnails, and an inspector field that takes asset drags and files from the OS.
 
 ### Docking in a window
+
+<img src="docs/images/editor_shell.png" alt="The editor shell: docked hierarchy, scene, project and inspector panels" width="720">
 
 WidgetBox has Unity-like docking inside one window, again all in `widgetbox::core` (the dock drag runs through core's drag session and input routing). Tear-off into OS windows and re-docking across them are below.
 
@@ -441,6 +458,8 @@ Button:hover { glow: $primary 10; shine: alpha(white, 60%) 30 24 0.8 }
 The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_effects_gallery_smoke`, headless, and `example_effects_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a pixel of a glow's halo on the device.
 
 ### Full skinning
+
+<img src="docs/images/skin_gallery.png" alt="The skin gallery: buttons, toggles, sliders, fields and tabs drawn from images" width="640">
 
 Every part of every widget can be drawn from an image, including the parts drawn as shapes: a checkbox's tick, a radio's dot, a slider's track, fill and thumb, a scrollbar's track and thumb, a dropdown's arrow, the focus ring. The [skinning guide](docs/guides/skinning.md) covers it all, with the full catalogue of parts.
 
