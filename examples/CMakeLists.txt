@@ -2,7 +2,8 @@
 # The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
 # and iOS. The editor shell and the scene editor (a WYSIWYG game-screen editor) are desktop
 # wb_add_apps (DESKTOP_ONLY) with an icon. The others (theme switcher, data views, effects, skin and
-# game menu galleries, embedded, vulkan embedded) are desktop executables.
+# game menu galleries, embedded, vulkan embedded, and the code IDE showcase when widgetbox::code is
+# built) are desktop executables.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   DISPLAY_NAME "WidgetBox Hello" ICON hello_world/icon.svg ICON_BACKGROUND "#1E2A38"
   _WB_INTERNAL_WARNINGS)
@@ -312,6 +313,38 @@ if(WIDGETBOX_BUILD_TESTS)
       set_tests_properties(example_skin_gallery_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
         "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
     endif()
+  endif()
+endif()
+
+# The code IDE showcase: a compact code editor on a bundled invented project (C++, Lua, Python
+# and C# files compiled in as string literals), built from a DockSpace, a TreeView, TextEdits made
+# code editors by widgetbox::code with a host language service, a Problems TableView and a
+# Console. Built only with widgetbox::code (no binary and no tests without it). Its smoke tests run
+# 120 headless frames and check the opening state, and again with --completion (the completion
+# list open) and with --find (the find bar open with matches).
+if(TARGET widgetbox_code)
+  add_executable(widgetbox_code_ide code_ide/main.cpp code_ide/samples.cpp code_ide/starfall_service.cpp)
+  target_link_libraries(widgetbox_code_ide PRIVATE widgetbox::sdl3 widgetbox::code)
+  wb_set_warnings(widgetbox_code_ide)
+  if(WIDGETBOX_BUILD_TESTS)
+    foreach(_wb_case IN ITEMS smoke completion find)
+      if(_wb_case STREQUAL "smoke")
+        set(_wb_flags "")
+        set(_wb_name example_code_ide_smoke)
+      else()
+        set(_wb_flags "--${_wb_case}")
+        set(_wb_name example_code_ide_${_wb_case}_smoke)
+      endif()
+      add_test(NAME ${_wb_name} COMMAND widgetbox_code_ide ${_wb_flags} --frames 120 --exit)
+      set_tests_properties(${_wb_name} PROPERTIES ENVIRONMENT
+        "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+        FAIL_REGULAR_EXPRESSION "code-ide-check-failed|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
+    endforeach()
+    # --open with another language: the Python tool becomes the active tab.
+    add_test(NAME example_code_ide_open_smoke COMMAND widgetbox_code_ide --open pack_assets.py --frames 60 --exit)
+    set_tests_properties(example_code_ide_open_smoke PROPERTIES ENVIRONMENT
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+      FAIL_REGULAR_EXPRESSION "code-ide-check-failed|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
   endif()
 endif()
 
