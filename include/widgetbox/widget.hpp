@@ -1189,8 +1189,8 @@ private:
     /// Clears both caches when the window's layout epoch differs from the one they were taken in.
     void syncLayoutEpoch();
     /// Calls hoverWithinChanged(inside) and, when hoverChanged has a connection, queues its
-    /// emission in the window (Window::emitHoverSignals). No user code; never throws.
-    void hoverWithinNotify(bool inside) noexcept;
+    /// emission in the window (Window::emitHoverSignals). No user code; the queueing never throws.
+    void hoverWithinNotify(bool inside);
     /// findChild and findChildren: calls fn(w, out) on each candidate whose tag matches, in
     /// their order, until it returns true. Skips pending removals (see findChild).
     void visitFindable(std::string_view tag, bool recursive, bool (*fn)(Widget&, void*), void* out) const;

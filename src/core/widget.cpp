@@ -666,7 +666,7 @@ bool Widget::hasHoverWithin() const {
     return h && (h == this || isAncestorOf(*h));
 }
 
-void Widget::hoverWithinNotify(bool inside) noexcept {
+void Widget::hoverWithinNotify(bool inside) {
     hoverWithinChanged(inside);
     if (hoverChanged.size() == 0 || !window_ || dying_) return;
     try {
