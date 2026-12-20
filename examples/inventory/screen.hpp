@@ -1,0 +1,268 @@
+// The inventory's window (screen.cpp builds it and keeps it in step with the inventory; smoke.cpp
+// holds the --exit runs' scripts and checks; main.cpp the options and the loop).
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <widgetbox/app.hpp>
+#include <widgetbox/button_prompt.hpp>
+#include <widgetbox/command.hpp>
+#include <widgetbox/hud.hpp>
+#include <widgetbox/popup.hpp>
+#include <widgetbox/scroll_area.hpp>
+#include <widgetbox/skin.hpp>
+#include <widgetbox/tab_bar.hpp>
+#include <widgetbox/text_field.hpp>
+#include <widgetbox/theme_file.hpp>
+#include <widgetbox/widgets.hpp>
+
+#include "art.hpp"
+#include "items.hpp"
+#include "widgets.hpp"
+
+namespace inventory::gui {
+
+inline constexpr wb::Size kWindowSize{1440, 860};
+inline constexpr std::string_view kUsage =
+    "usage: widgetbox_inventory [--tooltip] [--pad] [--sweep] [--frames <n>] [--exit]";
+// Below this window width the character sheet moves under the paper-doll (one left column).
+inline constexpr float kCompactBelow = 1300;
+// A slot's side, the bag grid's gap and its margin (the scrollbar and the glows fit in it).
+inline constexpr float kSlot = 64, kGap = 8, kGridMargin = 14;
+// Texture texels per layout unit of the generated art: each texel is two layout units.
+inline constexpr float kArtDensity = 0.5f;
+// A --frames run's time step per drawn frame.
+inline constexpr double kFrameStep = 1.0 / 60.0;
+// The effects' lengths: a shine sweeping over an icon, an item dissolving in the bin.
+inline constexpr double kShineSeconds = 0.8, kDissolveSeconds = 0.9;
+// The attribute bars' full value.
+inline constexpr float kAttributeCap = 100;
+// The --sweep run's window sizes, in order.
+inline constexpr std::array<wb::Size, 6> kSweep{{{1440, 860}, {1299, 860}, {1100, 780}, {960, 680}, {1300, 860},
+                                                  {1440, 860}}};
+// What the vertical scrollbar of a view covers at its right edge (its inset, width and inset).
+inline constexpr float kBarRoom = wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset;
+
+struct Options {
+    bool tooltip = false, pad = false, sweep = false, exitAfter = false;
+    std::uint64_t frames = 600;
+};
+
+inline wb::Vec2 centreOf(wb::Rect r) { return {r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
+
+// One step of an --exit run: it acts (queued input, a resize) and checks what the earlier steps
+// left; it returns why it failed, or nothing.
+struct Step {
+    std::string name;
+    std::function<std::string()> run;
+};
+
+// The generated textures by the names the theme uses ("inv/<name>"), and the resolver the
+// Context asks while the theme parses.
+class ArtSet {
+public:
+    explicit ArtSet(wb::Context& ctx);
+    ~ArtSet();
+    ArtSet(const ArtSet&) = delete;
+    ArtSet& operator=(const ArtSet&) = delete;
+    wb::TextureId id(std::string_view name) const;
+    wb::TextureId icon(std::size_t item) const { return icons_.at(item); }
+    wb::TextureId glyph(Slot s) const { return glyphs_.at(static_cast<std::size_t>(s)); }
+    wb::TextureResolver resolver() const;
+
+private:
+    struct Entry {
+        wb::TextureId id{wb::TextureId::Invalid};
+        wb::Size size{};
+    };
+    wb::TextureId make(const art::Image& im);
+    wb::Context& ctx_;
+    std::map<std::string, Entry, std::less<>> byName_;
+    std::vector<wb::TextureId> icons_, glyphs_;
+};
+
+// The whole window. Built after the App and destroyed before it; connections to `this` go first.
+class Screen {
+public:
+    Screen(wb::App& app, const Options& o);
+    ~Screen();
+    Screen(const Screen&) = delete;
+    Screen& operator=(const Screen&) = delete;
+
+    // After the first frame: what the flags show (--tooltip, --pad).
+    void applyFlags();
+    // A --frames run, after each drawn frame: advances the effects a fixed step per frame up to f.
+    void frame(std::uint64_t f);
+    std::vector<Step> script();
+    std::string checkEnd() const;
+
+private:
+    // Building (screen.cpp).
+    void buildHeader(wb::Widget& parent);
+    void buildSheet();
+    void buildDoll();
+    void buildBag(wb::Widget& parent);
+    void buildPrompts(wb::Widget& parent);
+    void buildTooltip();
+    void buildCommands();
+    SlotView& makeSlot(wb::Widget& parent, SlotView::Place place, std::size_t index);
+    wb::Label& section(wb::Widget& parent, std::string text);
+    struct Meter {
+        wb::ValueBar* bar = nullptr;
+        wb::Label* value = nullptr;
+    };
+    Meter meter(wb::Widget& parent, std::string name, std::string tag);
+
+    // State.
+    SlotView& viewOf(Loc l) const;
+    void primaryAction(SlotView& s);
+    bool salvage(Loc from);
+    void setCategory(Category c);
+    void sortBag(SortKey k);
+    void changed(std::optional<Loc> landed = std::nullopt, bool animateBars = true);
+    void refreshSlot(SlotView& s);
+    void refreshSlots();
+    void refreshSheet(bool animate);
+    void refreshCounts();
+    void refreshPrimaryLabel();
+    bool matches(const Item& item) const;
+    // The tooltip: shown for the slot the pointer is over or the focused slot, whichever moved
+    // last; hidden while a drag runs or over an empty slot.
+    void onHover(SlotView& s, bool inside);
+    void onFocus(SlotView* s);
+    void updateTip();
+    void fillTip(const SlotView& s);
+    const Item* comparedWith(const SlotView& s) const;
+    // The drag and drop hooks of a slot.
+    void wireDrag(SlotView& s);
+    // Effects: a shine over an icon, the bin's dissolve, at rest otherwise.
+    void startShine(SlotView& s);
+    void startDissolve(std::size_t item);
+    bool advanceFx(double dt);
+    void applyIconFx(SlotView& s);
+    bool fxRunning() const { return !shines_.empty() || dissolve_.has_value(); }
+    void startDriver();
+    // After every layout pass: the wide or compact layout for the width.
+    void onLayout();
+    void placeLayout();
+
+    // Measuring.
+    float textWidth(const wb::Style& s, std::string_view text) const;
+
+    // The --exit runs (smoke.cpp).
+    void pointer(wb::PointerAction a, wb::Vec2 p, int button = 0, double dt = 0);
+    void click(wb::Vec2 p, int button = 0);
+    void click(const wb::Widget& w, int button = 0) { click(centreOf(w.bounds()), button); }
+    void drag(const wb::Widget& from, const wb::Widget& to);
+    void key(wb::Key k, wb::Modifiers mods = {});
+    void pad(wb::GamepadButton b);
+    void type(std::string text);
+    void settle();
+    void resizeWindow(wb::Size s);
+    std::size_t cellOf(std::string_view name) const;
+    std::string checkOpening() const;
+    std::string checkLayout() const;
+    std::string checkFit() const;
+    std::string checkSheet() const;
+    std::string checkSlots() const;
+    std::string checkTip(const SlotView& s) const;
+    std::vector<Step> tour();
+    std::vector<Step> padRun();
+
+    wb::App& app_;
+    wb::Context& ctx_;
+    wb::Window& win_;
+    const Options opts_;
+    ArtSet art_;
+    wb::ThemeFile* theme_ = nullptr;
+
+    Inventory inv_ = openingInventory();
+    Vitals vitals_;
+    std::int64_t gold_ = 1284;
+    std::size_t salvaged_ = 0, used_ = 0;
+    const std::size_t openingTotal_ = openingInventory().itemTotal();
+    Category category_ = Category::All;
+    std::string query_;
+    std::optional<SortKey> sortKey_;
+    bool compact_ = false;
+
+    // The effects' clock: a --frames run's frames advanced, the shines and the dissolve.
+    std::uint64_t advanced_ = 0;
+    double fxTime_ = 0;
+    struct Shine {
+        SlotView* slot;
+        double t;
+    };
+    std::vector<Shine> shines_;
+    std::optional<double> dissolve_;
+    std::size_t dissolving_ = 0;  // the catalogue index of the item in the bin
+
+    // The tooltip's subject.
+    SlotView* hover_ = nullptr;
+    SlotView* focus_ = nullptr;
+    bool pointerLast_ = false;
+    SlotView* tipFor_ = nullptr;
+    SlotView* dropTarget_ = nullptr;
+
+    Shell* shell_ = nullptr;
+    FxDriver* driver_ = nullptr;
+    wb::Row* body_ = nullptr;
+    wb::Label *heroName_ = nullptr, *heroLine_ = nullptr;
+    wb::Counter* goldCounter_ = nullptr;
+    // The character sheet: its panel and scrolled column, and its content (moved between the
+    // sheet panel and the doll's column).
+    wb::Panel* sheetPanel_ = nullptr;
+    wb::ScrollArea* sheetScroll_ = nullptr;
+    wb::Column* sheetBox_ = nullptr;
+    Meter health_, mana_, xp_;
+    std::array<Meter, 4> attributes_{};
+    wb::Label *attackPower_ = nullptr, *spellPower_ = nullptr, *defence_ = nullptr, *crit_ = nullptr, *dodge_ = nullptr,
+              *gearPower_ = nullptr, *xpToGo_ = nullptr;
+    // The paper-doll.
+    wb::Panel* dollPanel_ = nullptr;
+    wb::ScrollArea* dollScroll_ = nullptr;
+    wb::Column* dollColumn_ = nullptr;
+    wb::Image* figure_ = nullptr;
+    std::array<SlotView*, kSlots> equip_{};
+    std::array<wb::Label*, kStats> gearStats_{};
+    // The bag.
+    wb::Panel* bagPanel_ = nullptr;
+    wb::Label *capacity_ = nullptr, *matchCount_ = nullptr, *binHint_ = nullptr;
+    wb::TabBar* tabs_ = nullptr;
+    wb::TextField* search_ = nullptr;
+    wb::Dropdown* sort_ = nullptr;
+    wb::ScrollArea* bagScroll_ = nullptr;
+    SlotGrid* grid_ = nullptr;
+    std::array<SlotView*, kBagSlots> bag_{};
+    SlotView* bin_ = nullptr;
+    // The prompt bar.
+    wb::Panel* promptBar_ = nullptr;
+    std::vector<wb::ButtonPrompt*> prompts_;
+    wb::Label* dragHint_ = nullptr;
+    // The tooltip card.
+    wb::Popup* tip_ = nullptr;
+    wb::Label *tipName_ = nullptr, *tipType_ = nullptr, *tipLevel_ = nullptr, *tipPower_ = nullptr;
+    wb::Separator* tipRule_ = nullptr;
+    struct TipLine {
+        wb::Row* row = nullptr;
+        wb::Label *text = nullptr, *delta = nullptr;
+    };
+    std::array<TipLine, kStats> tipLines_{};
+    wb::Label *tipVersus_ = nullptr, *tipFlavour_ = nullptr, *tipValue_ = nullptr;
+    wb::Row* tipPrompts_ = nullptr;
+    // Commands (prompts, keys and pad buttons).
+    wb::Command *primary_ = nullptr, *salvageCmd_ = nullptr, *sortCmd_ = nullptr, *prevCmd_ = nullptr,
+                *nextCmd_ = nullptr;
+
+    std::vector<wb::ScopedConnection> conns_;
+};
+
+}  // namespace inventory::gui

@@ -1,0 +1,168 @@
+// The inventory's skin: the built-in dark rules regenerated from these tokens (warm stone and
+// old gold), then the example's rules. Read in place with hot reload: edit and save it while the
+// inventory runs, and it updates within half a second.
+//
+// texture("inv/<name>") names the pixel art main.cpp's ArtSet generates at startup (no image
+// files). Each resolves at density 0.5 (two layout units per texel), so the regions and slices
+// below are in texels: nine-slice(texture("inv/panel"), 8) keeps 8 texels (16 layout units) at
+// each edge. image-rendering: pixelated samples them nearest, so they stay crisp.
+@base dark;
+
+@tokens {
+    background: #120D0B;
+    surface: #1D1613;
+    surface-raised: #2A201A;
+    primary: #C9A54A;
+    on-primary: #1A1208;
+    text: #EFE3C8;
+    text-muted: #A89676;
+    border: #4A3A2A;
+    focus-ring: #FFD36B;
+    success: #6FD36B;
+    warning: #FFB04A;
+    danger: #E0584A;
+    radius-md: 4;
+    radius-lg: 6;
+    font-size: 14;
+}
+
+// ---- Surfaces ----
+Shell { background: $background }
+Panel.frame {
+    skin: nine-slice(texture("inv/panel"), 8);
+    image-rendering: pixelated;
+    background: transparent;
+    border-width: 0;
+    radius: 0;
+    padding: 22 20;
+}
+Panel.prompts {
+    skin: nine-slice(texture("inv/panel"), 8);
+    image-rendering: pixelated;
+    background: transparent;
+    border-width: 0;
+    radius: 0;
+    padding: 12 24;
+}
+Popup.item-tip {
+    skin: nine-slice(texture("inv/tooltip"), 6);
+    image-rendering: pixelated;
+    background: transparent;
+    border-width: 0;
+    radius: 0;
+    padding: 14 16;
+    shadow: 0 8 22 #000000B0;
+}
+Separator { background: $border }
+Image.pixel, Image.figure, Image.icon { image-rendering: pixelated }
+DragPreview { background: $surface-raised; border-color: $primary; border-width: 1; radius: 4; color: $text }
+DragPreview.refused { border-color: $danger; color: $text-muted }
+
+// ---- Type ----
+Label.h1 { color: #F5E7C6; font-size: 24 }
+Label.muted { color: $text-muted; font-size: 13 }
+Label.small { color: $text-muted; font-size: 12 }
+Label.strong { color: $text; font-size: 14 }
+Label.section { color: $primary; font-size: 12; padding: 2 0 2 0 }
+Label.badge { color: #E8D9B0; font-size: 12 }
+Label.meter-name, Label.stat-name { color: #CDBD9C; font-size: 13 }
+Label.meter-value, Label.stat-value { color: #F5E7C6; font-size: 13 }
+Label.count { color: #FFF4D6; font-size: 12; padding: 0 2 }
+Counter.gold { color: #FFD36B; font-size: 18 }
+ButtonPrompt { color: $text; font-size: 13 }
+
+// ---- The tooltip card ----
+Label.tip-common { color: #D9D2C4; font-size: 17 }
+Label.tip-uncommon { color: #6FD36B; font-size: 17 }
+Label.tip-rare { color: #4FA3FF; font-size: 17 }
+Label.tip-epic { color: #B86BFF; font-size: 17 }
+Label.tip-legendary { color: #FF9A2E; font-size: 17 }
+Label.tip-type { color: $text-muted; font-size: 12 }
+Label.tip-small { color: $text-muted; font-size: 12 }
+Label.tip-stat { color: $text; font-size: 13 }
+Label.tip-stat-lost { color: #7D6E5A; font-size: 13 }
+Label.tip-up { color: #6FD36B; font-size: 13 }
+Label.tip-down { color: #E0584A; font-size: 13 }
+Label.tip-same { color: $text-muted; font-size: 13 }
+Label.tip-flavour { color: #BFAF8E; font-size: 12 }
+Label.tip-value { color: #FFD36B; font-size: 12 }
+
+// ---- Slots: one frame atlas (16 x 16 texels each), a column per rarity, a row per state ----
+Slot {
+    skin: nine-slice(texture("inv/slots", 0, 0, 16, 16), 5);
+    image-rendering: pixelated;
+    background: transparent;
+    border-width: 0;
+    transition: 0.12;
+    focus-ring-skin: nine-slice(texture("inv/ring"), 3);
+}
+Slot:hover { skin: nine-slice(texture("inv/slots", 0, 16, 16, 16), 5) }
+Slot:checked { skin: nine-slice(texture("inv/slots", 0, 32, 16, 16), 5) }
+Slot.uncommon { skin: nine-slice(texture("inv/slots", 16, 0, 16, 16), 5) }
+Slot.uncommon:hover { skin: nine-slice(texture("inv/slots", 16, 16, 16, 16), 5) }
+Slot.uncommon:checked { skin: nine-slice(texture("inv/slots", 16, 32, 16, 16), 5) }
+Slot.rare { skin: nine-slice(texture("inv/slots", 32, 0, 16, 16), 5); glow: #4FA3FF 5 0.8 }
+Slot.rare:hover { skin: nine-slice(texture("inv/slots", 32, 16, 16, 16), 5) }
+Slot.rare:checked { skin: nine-slice(texture("inv/slots", 32, 32, 16, 16), 5) }
+Slot.epic { skin: nine-slice(texture("inv/slots", 48, 0, 16, 16), 5); glow: #B86BFF 6 1.0 }
+Slot.epic:hover { skin: nine-slice(texture("inv/slots", 48, 16, 16, 16), 5) }
+Slot.epic:checked { skin: nine-slice(texture("inv/slots", 48, 32, 16, 16), 5) }
+Slot.legendary { skin: nine-slice(texture("inv/slots", 64, 0, 16, 16), 5); glow: #FF9A2E 8 1.3 }
+Slot.legendary:hover { skin: nine-slice(texture("inv/slots", 64, 16, 16, 16), 5) }
+Slot.legendary:checked { skin: nine-slice(texture("inv/slots", 64, 32, 16, 16), 5) }
+Slot.empty { skin: nine-slice(texture("inv/slots", 80, 0, 16, 16), 5) }
+Slot.empty:hover { skin: nine-slice(texture("inv/slots", 80, 16, 16, 16), 5) }
+Slot.empty:checked { skin: nine-slice(texture("inv/slots", 80, 32, 16, 16), 5) }
+Slot.bin { skin: nine-slice(texture("inv/slots", 96, 0, 16, 16), 5); glow: #FF5A1F 4 0.6 }
+Slot.bin:hover { skin: nine-slice(texture("inv/slots", 96, 16, 16, 16), 5) }
+Slot.bin:checked { skin: nine-slice(texture("inv/slots", 96, 32, 16, 16), 5); glow: #FF5A1F 8 1.2 }
+
+// ---- Bars: a track and a light fill revealed over it, tinted per bar ----
+ValueBar { skin: nine-slice(texture("inv/bar"), 2); image-rendering: pixelated; background: transparent; padding: 2 }
+ValueBar::fill, ValueBar::lag, ValueBar::gain {
+    skin: nine-slice(texture("inv/fill"), 2);
+    skin-fit: reveal;
+    image-rendering: pixelated;
+}
+ValueBar.health::fill { skin-tint: #D8433A }
+ValueBar.mana::fill { skin-tint: #3F7FE0 }
+ValueBar.xp::fill { skin-tint: #C9A54A }
+ValueBar.attribute::fill { skin-tint: #8FA86B }
+ValueBar::lag { skin-tint: #FFB04A }
+ValueBar::gain { skin-tint: #FFF4D6 }
+
+// ---- Tabs, fields, the sort list, scrollbars ----
+TabBar { background: transparent; border-color: $border; border-width: 1 }
+TabBar::tab {
+    skin: nine-slice(texture("inv/tabs", 0, 0, 12, 12), 4);
+    image-rendering: pixelated;
+    background: transparent;
+    color: $text-muted;
+    padding: 8 12;
+    font-size: 13;
+}
+TabBar::tab:hover { skin: nine-slice(texture("inv/tabs", 12, 0, 12, 12), 4); color: $text }
+TabBar::tab:checked { skin: nine-slice(texture("inv/tabs", 24, 0, 12, 12), 4); color: #F5E7C6 }
+TabBar::indicator { background: $primary }
+TextField {
+    skin: nine-slice(texture("inv/field", 0, 0, 12, 12), 4);
+    image-rendering: pixelated;
+    background: transparent;
+    border-width: 0;
+    color: $text;
+    padding: 8 10;
+}
+TextField:focus { skin: nine-slice(texture("inv/field", 12, 0, 12, 12), 4) }
+TextField::placeholder { color: #7D6E5A }
+Dropdown {
+    skin: nine-slice(texture("inv/field", 0, 0, 12, 12), 4);
+    image-rendering: pixelated;
+    background: transparent;
+    border-width: 0;
+    color: $text;
+    padding: 8 10;
+}
+Dropdown:hover { skin: nine-slice(texture("inv/field", 12, 0, 12, 12), 4) }
+Dropdown::placeholder { color: #7D6E5A }
+Dropdown::arrow { mark: texture("inv/chevron"); mark-tint: $primary; image-rendering: pixelated }
+ScrollArea::thumb { skin: nine-slice(texture("inv/thumb"), 2); image-rendering: pixelated }
