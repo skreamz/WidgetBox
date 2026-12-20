@@ -31,7 +31,7 @@ struct UiSettings {
 //
 // The Controls page has a row per command in `bindings`: its label, a BindingButton showing its
 // pad button and its key (fixed). Activating the BindingButton captures the next pad button or
-// trigger (the pad's Back or Escape cancels), which becomes the command's button
+// trigger, Back included (Escape or 3 s with no press cancels), which becomes the command's button
 // (Command::setGamepadButton); a button another of the commands had moves to it from this one
 // (the two swap). Each BindingButton follows its command's button.
 class SettingsScreen : public wb::Panel {

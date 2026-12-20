@@ -257,7 +257,8 @@ wb::Window* GameUi::terminalWindow() { return hud_ ? &hud_->terminal().window() 
 bool GameUi::routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up,
                                   std::optional<wb::Vec2> windowPoint, TerminalPointer pointer) {
     if (!hud_ || top() != ScreenId::Hud) return false;
-    if (windowPoint && hud_->controlAt(*windowPoint)) uv = std::nullopt;
+    if (windowPoint && hud_->controlAt(*windowPoint, pointer.finger ? wb::PointerType::Touch : wb::PointerType::Mouse))
+        uv = std::nullopt;
     wb::WorldScreen& term = hud_->terminal();
     const bool holder = terminalPress_ == pointer;
     // While the terminal holds one pointer's press, every other pointer is the main window's.

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <string>
-#include <variant>
 
 #include "core/screens/prompt_bar.hpp"
 #include "widgetbox/scale_preset.hpp"
@@ -54,16 +53,8 @@ wb::Checkbox& checkRow(wb::Widget& parent, const char* label, bool value, wb::Pa
     return box;
 }
 
-// The pad button a capture took: a button, or a trigger pulled past half way (a command binds a
-// trigger as the button of the same name).
-std::optional<wb::GamepadButton> capturedButton(const wb::CapturedInput& r) {
-    if (const auto* b = std::get_if<wb::GamepadButton>(&r.input)) return *b;
-    if (const auto* a = std::get_if<wb::GamepadAxis>(&r.input)) {
-        if (*a == wb::GamepadAxis::LeftTrigger) return wb::GamepadButton::LeftTrigger;
-        if (*a == wb::GamepadAxis::RightTrigger) return wb::GamepadButton::RightTrigger;
-    }
-    return std::nullopt;
-}
+// A capture waits this long, then cancels: Back is bindable, so it cannot cancel.
+constexpr double kCaptureSeconds = 3;
 
 }  // namespace
 
@@ -121,15 +112,16 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings, std::span
         auto& button = line->add<wb::BindingButton>(command->gamepadButton());
         button.setAccessibleName(label);
         button.layout().minSize = {140, 0};
+        button.setCaptureOptions({.backCancels = false, .timeoutSeconds = kCaptureSeconds});
+        button.setCapturingText("Press a button (wait to cancel)");
         button.captured.connect([this, command](const wb::CapturedInput& r) {
-            if (const std::optional<wb::GamepadButton> b = capturedButton(r)) rebind(*command, *b);
+            if (const std::optional<wb::GamepadButton> b = r.button()) rebind(*command, *b);
         });
         bindingConns_.emplace_back(
             command->changed.connect([&button, command] { button.setBinding(command->gamepadButton()); }));
         bindingButtons_.push_back(&button);
         if (command->shortcut()) {
-            auto& key = line->add<wb::ButtonPrompt>(wb::GamepadButton::A);
-            key.setButton(std::nullopt).setKey(command->shortcut()).setFamily(wb::InputFamily::KeyboardMouse);
+            line->add<wb::ButtonPrompt>(*command->shortcut());
         } else {
             line->add<wb::Label>("Left click");  // fire's key is the mouse button (HudScreen)
         }

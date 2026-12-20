@@ -66,13 +66,28 @@ TEST_CASE("a binding button rebinds its command's pad button") {
     f.run(0.1);
     CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftTrigger});
 
-    // The pad's Back cancels and changes nothing.
+    // Back can be bound: the inventory, which had it, takes the left trigger.
     click(f, fire);
     REQUIRE(fire.capturing());
+    CHECK(fire.text() == "Press a button (wait to cancel)");
     f.press(GamepadButton::Back);
     CHECK_FALSE(fire.capturing());
-    CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftTrigger});
+    CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::Back});
+    CHECK(buttonOf(f, Action::Inventory) == std::optional{GamepadButton::LeftTrigger});
     CHECK(f.ui.top() == ScreenId::Settings);
+    click(f, fire);
+    f.axis(GamepadAxis::LeftTrigger, 1);
+    f.axis(GamepadAxis::LeftTrigger, 0);
+    f.run(0.1);
+    CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftTrigger});
+    CHECK(buttonOf(f, Action::Inventory) == std::optional{GamepadButton::Back});
+
+    // Waiting cancels and changes nothing.
+    click(f, fire);
+    REQUIRE(fire.capturing());
+    f.run(3.5);
+    CHECK_FALSE(fire.capturing());
+    CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftTrigger});
 
     // A reopened screen shows the command's button.
     f.press(GamepadButton::B);

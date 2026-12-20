@@ -201,16 +201,14 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
 
 HudScreen::~HudScreen() = default;
 
-bool HudScreen::controlAt(wb::Vec2 windowPoint) const {
-    for (const auto& c : touch_->children()) {
-        if (!c->hitTestVisible()) continue;
-        if (c->visibleAt(windowPoint)) return true;
-        // A press in a button's hit slop is the button's too.
-        const wb::Insets s = c->hitSlop();
-        const wb::Rect grown = c->mapRectToWindow(c->bounds()).inset({-s.left, -s.top, -s.right, -s.bottom});
-        if (touch_->visible() && c->visible() && grown.contains(windowPoint)) return true;
-    }
-    return chat_->isOpen() && chat_->visibleAt(windowPoint);
+// What the window's hit test finds there (a button's hit slop included): a touch control, or the
+// open chat.
+bool HudScreen::controlAt(wb::Vec2 windowPoint, wb::PointerType type) const {
+    const wb::Window* w = window();
+    const wb::Widget* hit = w ? w->widgetAt(windowPoint, type) : nullptr;
+    if (!hit) return false;
+    if (touch_->isAncestorOf(*hit)) return true;
+    return chat_->isOpen() && (hit == chat_ || chat_->isAncestorOf(*hit));
 }
 
 void HudScreen::buildTerminal() {
