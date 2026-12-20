@@ -27,6 +27,10 @@ FontKey fontKeyOf(const Widget& w) { return fontKeyOf(w, w.style()); }
 
 TextOptions styledOptions(const Style& font, TextOptions o) {
     o.letterSpacing = font.letterSpacing;
+    return o;
+}
+
+TextOptions multiLineOptions(const Style& font, TextOptions o) {
     o.lineHeight = font.lineHeight;
     return o;
 }

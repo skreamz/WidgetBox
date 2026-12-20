@@ -551,7 +551,7 @@ private:
         std::string family;
         int weight = 400;
         bool italic = false;
-        float letterSpacing = 0, lineHeight = 0;
+        float letterSpacing = 0;
         float fontSize = 0, scale = 0;
         Size text{};
         bool valid = false;

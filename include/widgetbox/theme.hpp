@@ -161,8 +161,11 @@ struct Style {
     int fontWeight = 400;
     /// Italic: the family's italic face, or a slanted upright one when it has none.
     bool fontItalic = false;
-    /// A multiplier of the font's line height (the line pitch of wrapped and multi-line text).
-    /// 0, a negative value or NaN means the font's own.
+    /// A multiplier of the font's line height: the line pitch, the extra room split above and below
+    /// each line. 0, a negative value or NaN means the font's own. Only widgets whose text can run
+    /// to several lines honour it (Label, TextEdit and so the code editor, the tooltip, Toast), for
+    /// every line including a single one; single-line widgets ignore it (TextField, Button,
+    /// Dropdown, TableHeader, TabBar, item view rows, menus, Dialog titles and the HUD widgets).
     float lineHeight = 0;
     /// Layout units added after each cluster but the last on a line (negative tightens). NaN
     /// counts as 0.

@@ -17,12 +17,16 @@ FontKey fontKeyOf(const Widget& w, const Style& font);
 // fontKeyOf(w, w.style()).
 FontKey fontKeyOf(const Widget& w);
 
-// `o` with the letter spacing and line height of `font` (the rest as given). Every library call
-// that measures or shapes text with a Style passes its options through here.
+// `o` with the letter spacing of `font` (the rest as given). Every library call that measures or
+// shapes text with a Style passes its options through here. The line height is not copied: only
+// a widget that lays out multi-line text (Label, the tooltip, Toast) sets o.lineHeight from its
+// style (multiLineOptions); single-line text ignores Style::lineHeight.
 TextOptions styledOptions(const Style& font, TextOptions o);
+// `o` with the line height of `font`: for the widgets whose text can run to several lines.
+TextOptions multiLineOptions(const Style& font, TextOptions o);
 
 // The text's size in layout units through the context's FontProvider, using the widget's font
-// (fontKeyOf), style().fontSize, its letter spacing and line height (styledOptions) and its
+// (fontKeyOf), style().fontSize, its letter spacing (styledOptions) and its
 // window's scale (user scale times dpi). {0, 0} outside a context. The paintText calls shape
 // the same way.
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o);

@@ -73,7 +73,7 @@ Size Label::measure(Size available) {
         opts.elide = elide_ && !wrap_;
     }
     opts.maxLines = maxLines_;
-    Size t = detail::measureText(*this, text_, opts);
+    Size t = detail::measureText(*this, text_, detail::multiLineOptions(s, opts));
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
 }
 
@@ -88,7 +88,7 @@ void Label::paintContent(Painter& p) {
     opts.maxLines = maxLines_;
     // An overflowing run clips to the bounds, not the content box. Fill draws like Start.
     const Align h = textAlign_ == Align::Fill ? Align::Start : textAlign_;
-    detail::paintText(p, *this, text_, content, textColor(), opts, h, bounds());
+    detail::paintText(p, *this, text_, content, textColor(), detail::multiLineOptions(style(), opts), h, bounds());
 }
 
 Color Label::textColor() const { return style().foreground; }

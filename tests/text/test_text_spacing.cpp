@@ -291,7 +291,7 @@ TEST_CASE("TextEdit caret positions follow the letter spacing") {
     }
 }
 
-TEST_CASE("a Dropdown's kept text size follows the weight, the letter spacing and the line height") {
+TEST_CASE("a Dropdown's kept text size follows the weight and the letter spacing, not the line height") {
     wb::test::RecordingRenderer r;
     wb::Context ctx;
     ctx.setRenderer(&r);
@@ -309,7 +309,7 @@ TEST_CASE("a Dropdown's kept text size follows the weight, the letter spacing an
     CHECK(d.bounds().w == doctest::Approx(base.w + 12));
     d.setStylePatch(wb::StylePatch{.lineHeight = 2.f});
     ctx.update(0);
-    CHECK(d.bounds().h > base.h);
+    CHECK(d.bounds() == base);  // one line: the line height does not apply
     d.setStylePatch(std::nullopt);
     ctx.update(0);
     CHECK(d.bounds() == base);
@@ -364,3 +364,94 @@ TEST_CASE("TextEdit letter spacing holds across a family span edge and a chunk e
     CHECK(bad == 0);
 }
 
+namespace {
+
+// A window over real fonts whose theme gives `type` a line height of 2.
+struct Pitched {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    wb::text::FontSystem& fs;
+    std::shared_ptr<wb::Theme> theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    wb::Window* win = nullptr;
+    explicit Pitched(const char* type) : fs((ctx.setRenderer(&r), wb::text::install(ctx))) {
+        theme->rule({type}, {.lineHeight = 2.f});
+        ctx.setTheme(theme);
+        win = &ctx.createWindow({.size{800, 600}});
+    }
+    float line(float size) { return fs.metricsFor({"Inter"}, size, 1).lineHeight; }
+};
+
+}  // namespace
+
+TEST_CASE("TextEdit rows take the line height") {
+    Pitched f("TextEdit");
+    auto& te = f.win->root().add<wb::TextEdit>("one\ntwo\nthree");
+    f.ctx.update(0);
+    const float L = f.line(te.style().fontSize);
+    const auto a = te.rectAt({0, 0}), b = te.rectAt({1, 0}), c = te.rectAt({2, 0});
+    REQUIRE(a);
+    REQUIRE(b);
+    REQUIRE(c);
+    CHECK(b->y - a->y == doctest::Approx(2 * L));
+    CHECK(c->y - b->y == doctest::Approx(2 * L));
+    CHECK(a->h == doctest::Approx(2 * L));
+    // The glyphs sit in the middle of the taller rows: half the extra room above them.
+    const wb::GlyphRun plain = f.fs.shapeFor("one", {"Inter"}, te.style().fontSize, 1, {});
+    const wb::GlyphRun tall = f.fs.shapeFor("one", {"Inter"}, te.style().fontSize, 1, pitched(2));
+    REQUIRE_FALSE(plain.dst.empty());
+    CHECK(tall.dst[0].y == plain.dst[0].y + std::floor(L / 2));
+}
+
+TEST_CASE("the tooltip takes the line height") {
+    Pitched f("Tooltip");
+    auto& cv = f.win->root().add<wb::Canvas>();
+    auto& b = cv.add<wb::Button>("A");
+    b.layout().offsets = {20, 20, 120, 50};
+    b.setTooltip("one line");
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win->id(), wb::PointerEvent{wb::PointerAction::Move, wb::PointerType::Mouse,
+                                                   b.bounds().center(), 0, 0});
+    f.ctx.update(0);
+    f.ctx.update(0.6);
+    wb::Widget* tip = nullptr;
+    for (auto& c : f.win->overlay().children())
+        if (c->typeName() == "Tooltip") tip = c.get();
+    REQUIRE(tip);
+    const wb::Style& s = tip->style();
+    CHECK(tip->bounds().h == doctest::Approx(2 * f.line(s.fontSize) + s.padding.top + s.padding.bottom));
+}
+
+TEST_CASE("a Toast's text takes the line height") {
+    auto height = [](bool withRule) {
+        wb::test::RecordingRenderer r;
+        wb::Context ctx;
+        ctx.setRenderer(&r);
+        wb::text::install(ctx);
+        auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+        if (withRule) theme->rule({"Toast"}, {.lineHeight = 2.f});
+        ctx.setTheme(theme);
+        auto& win = ctx.createWindow({.size{800, 600}});
+        wb::Toast& t = wb::notify(win, "Saved the file to disk, and then some more words to wrap it onto lines");
+        ctx.update(0);
+        return t.bounds().h - t.style().padding.top - t.style().padding.bottom;
+    };
+    const float plain = height(false), twice = height(true);
+    REQUIRE(plain > 0);
+    CHECK(twice == doctest::Approx(2 * plain));
+}
+
+TEST_CASE("single-line widgets ignore the line height") {
+    for (const char* type : {"Button", "TextField"}) {
+        CAPTURE(type);
+        Pitched f(type);
+        auto& cv = f.win->root().add<wb::Canvas>();
+        wb::Widget& w = std::string_view(type) == "Button" ? static_cast<wb::Widget&>(cv.add<wb::Button>("Hello"))
+                                                            : cv.add<wb::TextField>("Hello");
+        f.ctx.update(0);
+        const float withRule = w.bounds().h;
+        f.theme->clearRules();
+        f.ctx.setTheme(std::make_shared<wb::Theme>(*wb::themes::dark()));
+        f.ctx.update(0);
+        CHECK(w.bounds().h == doctest::Approx(withRule));
+    }
+}

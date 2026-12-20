@@ -64,7 +64,7 @@ public:
     Size measure(Size available) override {
         const Insets pad = style().padding;
         const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
-        const Size t = measureText(*this, text_, options(wrapWidthFor(available.w)));
+        const Size t = measureText(*this, text_, multiLineOptions(style(), options(wrapWidthFor(available.w))));
         return {t.w + padW, t.h + padH};
     }
     void arrange(Rect r) override {
@@ -74,8 +74,8 @@ public:
 
 protected:
     void paintContent(Painter& p) override {
-        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, options(wrapWidth_),
-                  Align::Start, bounds());
+        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground,
+                  multiLineOptions(style(), options(wrapWidth_)), Align::Start, bounds());
     }
 
 private:
