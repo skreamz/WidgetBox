@@ -748,7 +748,7 @@ void TextEdit::Impl::refreshStatus() {
         else text = count + (n == 1 && done ? " result" : " results");
     }
     Label& status = *find.bar->status_;
-    if (status.text() != text) status.setText(std::move(text));
+    status.setText(std::move(text));
     const std::string tag = error ? "find-error" : "";
     if (status.tag() != tag) status.setTag(tag);
 }

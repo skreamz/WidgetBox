@@ -67,8 +67,7 @@ public:
     int slot() const { return slot_; }
     wb::Image* icon() const { return icon_; }
     void setItem(int index) {
-        if (!icon_ || index == item_) return;
-        item_ = index;
+        if (!icon_) return;
         const GameTextures& t = screen_.textures_;
         if (index < 0) icon_->setTexture(wb::TextureId::Invalid, kIcon);
         else icon_->setTexture(t.items(), kIcon, t.itemUv(index));
@@ -99,7 +98,6 @@ private:
     int slot_;
     bool focusTarget_;
     wb::Image* icon_ = nullptr;
-    int item_ = Inventory::kEmpty;
 };
 
 void Inventory::reset() {
