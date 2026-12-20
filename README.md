@@ -21,6 +21,19 @@ WidgetBox is a professional, open-source C++ GUI library that works with any gra
   </tr>
 </table>
 
+Showcase apps, each a small finished product built only from WidgetBox widgets, with invented content:
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/code_ide.png" alt="A code IDE: a file tree, a code editor with a breakpoint and an error, and a build console"><br><sub><b>Code IDE</b>: docked editors, syntax highlighting, completion, find and a build console (<code>examples/code_ide</code>)</sub></td>
+    <td width="50%"><img src="docs/images/dashboard.png" alt="An analytics dashboard: KPI cards, a traffic chart with a tooltip, a donut, goals, a bar chart and a live table"><br><sub><b>Dashboard</b>: live KPI cards, charts painted by the app and a sortable events table (<code>examples/dashboard</code>)</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/media_player.png" alt="A music player: an album grid with generated covers, a track list, a now-playing panel and a transport bar"><br><sub><b>Media player</b>: generated covers, simulated playback, and a layout that switches live to a phone-sized one (<code>examples/media_player</code>)</sub></td>
+    <td width="50%"><img src="docs/images/inventory.png" alt="An RPG inventory: a character sheet, an equipment figure, a bag of items and a comparison tooltip"><br><sub><b>Inventory</b>: a fully skinned RPG screen with drag and drop, comparison tooltips and gamepad prompts (<code>examples/inventory</code>)</sub></td>
+  </tr>
+</table>
+
 ## Build
 
 ```sh
