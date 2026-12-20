@@ -12,6 +12,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
+#include "widgetbox/widgets.hpp"
 
 // On-screen touch controls (Layer 3e): a virtual stick, touch buttons, and a container that shows
 // them only while touch is the active input family. Each control owns the pointer that pressed
@@ -142,6 +143,21 @@ private:
 /// With setGamepadButton, the press queues GamepadEvent{b, true, kVirtualGamepadId} to its
 /// window and the release GamepadEvent{b, false, kVirtualGamepadId}: they arrive in the same
 /// update, go to the focused widget, and otherwise trigger the button's bindings.
+///
+/// value() is 1 while down and 0 otherwise, unless setAnalog makes it analog: then, while down,
+/// it is the finger's position along the axis inside the bounds, 0 at the start edge (top or
+/// left) and 1 at the end edge, clamped to the bounds (a non-finite position keeps the last
+/// value), flipped by `invert`, with a value v below the dead zone d giving 0 and v above it
+/// rescaled to (v - d) / (1 - d) (as VirtualStick). valueChanged fires once per update in which
+/// value() changed (from the touch poll, not per pointer Move); the release sets 0 and emits
+/// valueChanged(0) before released, when the last value it reported was not 0. A press handed
+/// over by Slide::Transfer starts from the finger's position on the new button. Pointer pressure
+/// is not used.
+///
+/// With setGamepadAxis, every change valueChanged reports also queues GamepadAxisEvent{axis,
+/// value, kVirtualGamepadId} to its window, and the release queues the axis at 0 (typically
+/// RightTrigger for a gas pedal and LeftTrigger for a brake). It works with or without a
+/// gamepad button. An accessibility Activate taps the button without reporting a value.
 class TouchButton : public Widget {
 public:
     /// A button that draws `text` (setText).
@@ -173,6 +189,25 @@ public:
     TouchButton& setSlide(Slide s);
     Slide slide() const;
     ///@}
+    /// Analog output (see the class description): the axis it reads along (Vertical: top 0,
+    /// bottom 1), whether the value is flipped, and the dead zone, clamped to [0, 0.9] (NaN
+    /// counts as 0).
+    struct Analog {
+        Orientation axis = Orientation::Vertical;  ///< the axis the finger's position is read along
+        bool invert = false;                       ///< value() is 1 - the position
+        float deadZone = 0.05f;                    ///< positions up to this read 0
+    };
+    /// nullopt (default): value() is 1 while down. A change applies from the next press or Move.
+    ///@{
+    TouchButton& setAnalog(std::optional<Analog> a);
+    std::optional<Analog> analog() const;
+    ///@}
+    /// The virtual pad axis value() drives (see the class description); nullopt (default)
+    /// drives none. A press already down keeps driving the axis it started with.
+    ///@{
+    TouchButton& setGamepadAxis(std::optional<GamepadAxis> a);
+    std::optional<GamepadAxis> gamepadAxis() const;
+    ///@}
     /// Seconds; default 0.5. 0 (or a negative or non-finite value) disables held.
     TouchButton& setHold(double seconds);
     double hold() const;
@@ -185,8 +220,12 @@ public:
     bool acceptsMouse() const;
 
     bool down() const;
+    /// In [0, 1]: the analog position while down, or 1 while down when not analog; 0 otherwise.
+    float value() const;
 
     Signal<> pressed, released, held, repeated;
+    /// value() changed, once per update (see the class description).
+    Signal<float> valueChanged;
 
     /// The text's size plus the padding.
     Size measure(Size available) override;

@@ -339,6 +339,9 @@ struct TouchButton::Impl final : detail::TouchHeld {
     double repeatInterval = 0.1;
     bool mouse = false;
     Slide slide = Slide::Keep;
+    std::optional<Analog> analog;
+    std::optional<GamepadAxis> axis;
+    float value = 0;
 
     bool down = false;
     bool owed = false;
@@ -348,6 +351,8 @@ struct TouchButton::Impl final : detail::TouchHeld {
     Context* ctx = nullptr;
     WindowId window{};
     std::optional<GamepadButton> padDown;  // the virtual button the press queued down
+    std::optional<GamepadAxis> axisDown;   // the virtual axis the press drives
+    float reported = 0;                    // the value valueChanged last reported (and the axis carries)
     double downAt = 0;
     double nextRepeat = 0;
 
@@ -369,25 +374,55 @@ struct TouchButton::Impl final : detail::TouchHeld {
         downAt = c->time();
         nextRepeat = repeatDelay > 0 ? downAt + repeatDelay : std::numeric_limits<double>::infinity();
         padDown = pad;
+        axisDown = axis;
+        value = analog ? 0.f : 1.f;
+        follow(e.pos);
         if (padDown) c->queueEvent(window, GamepadEvent{*padDown, true, kVirtualGamepadId});
         self.pressed.emit();
+    }
+
+    // The analog value for a finger at p (the bounds' frame); a non-finite p, or bounds empty
+    // along the axis, keep the last value.
+    void follow(Vec2 p) {
+        if (!analog || !down) return;
+        const Rect b = self.bounds();
+        const bool vertical = analog->axis == Orientation::Vertical;
+        const float len = vertical ? b.h : b.w;
+        const float at = vertical ? p.y - b.y : p.x - b.x;
+        if (!(len > 0) || !std::isfinite(at)) return;
+        float v = std::clamp(at / len, 0.f, 1.f);
+        if (analog->invert) v = 1 - v;
+        const float d = analog->deadZone;
+        value = v > d ? (v - d) / (1 - d) : 0.f;
+    }
+
+    void queueAxis(float v) {
+        if (axisDown && ctx && !detail::TouchHook::tearingDown(*ctx))
+            ctx->queueEvent(window, GamepadAxisEvent{*axisDown, v, kVirtualGamepadId});
     }
 
     void finish() {
         if (!down && !owed) return;
         down = false;
         owed = false;
+        const bool zero = reported != 0;
+        value = reported = 0;
         if (padDown && ctx && !detail::TouchHook::tearingDown(*ctx))
             ctx->queueEvent(window, GamepadEvent{*padDown, false, kVirtualGamepadId});
+        if (zero) queueAxis(0);
         padDown.reset();
+        axisDown.reset();
         if (ctx) detail::TouchHook::remove(*ctx, *this);
         ctx = nullptr;
+        if (zero) self.valueChanged.emit(0.f);
         self.released.emit();
     }
 
     void forget() {
         down = owed = false;
+        value = reported = 0;
         padDown.reset();
+        axisDown.reset();
         if (ctx) detail::TouchHook::remove(*ctx, *this);
         ctx = nullptr;
     }
@@ -429,6 +464,12 @@ struct TouchButton::Impl final : detail::TouchHeld {
             return;
         }
         if (!down) return;
+        if (value != reported) {
+            reported = value;
+            queueAxis(value);
+            self.valueChanged.emit(value);
+            if (!down) return;  // a handler let it go
+        }
         if (hold > 0 && !heldFired && now >= downAt + hold) {
             heldFired = true;
             self.held.emit();
@@ -495,6 +536,21 @@ TouchButton& TouchButton::setSlide(Slide s) {
 }
 TouchButton::Slide TouchButton::slide() const { return impl_->slide; }
 
+TouchButton& TouchButton::setAnalog(std::optional<Analog> a) {
+    if (a) a->deadZone = std::isnan(a->deadZone) ? 0.f : std::clamp(a->deadZone, 0.f, 0.9f);
+    impl_->analog = a;
+    return *this;
+}
+std::optional<TouchButton::Analog> TouchButton::analog() const { return impl_->analog; }
+
+TouchButton& TouchButton::setGamepadAxis(std::optional<GamepadAxis> a) {
+    impl_->axis = a;
+    return *this;
+}
+std::optional<GamepadAxis> TouchButton::gamepadAxis() const { return impl_->axis; }
+
+float TouchButton::value() const { return impl_->value; }
+
 TouchButton& TouchButton::setAcceptsMouse(bool on) {
     impl_->mouse = on;
     return *this;
@@ -528,6 +584,9 @@ bool TouchButton::handleEvent(const Event& e) {
         } else if (b.slide == Slide::Transfer) {
             const Vec2 at = mapToWindow(pe->pos);
             if (TouchButton* to = b.transferTarget(*pe, at)) b.handOver(*to, *pe, at);
+            else b.follow(pe->pos);
+        } else {
+            b.follow(pe->pos);
         }
         return true;
     case PointerAction::Up:
@@ -547,6 +606,7 @@ void TouchButton::captureDropped(PointerType type, std::uint64_t pointerId) {
     // No user code here: the release follows at the next poll (or in destroyed, on removal).
     b.down = false;
     b.owed = true;
+    b.value = 0;
 }
 
 void TouchButton::paintContent(Painter& p) {
