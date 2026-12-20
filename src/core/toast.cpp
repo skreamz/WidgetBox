@@ -1,4 +1,5 @@
-// Toasts: notifications in a bottom-right stack in the window's overlay.
+// Toasts: notifications in a stack in the window's overlay, placed by the window's ToastPlacement
+// (bottom right by default).
 #include "widgetbox/toast.hpp"
 
 #include <algorithm>
@@ -22,7 +23,6 @@ namespace wb {
 
 namespace {
 
-constexpr float kMargin = 16;       // the stack's inset in the overlay
 constexpr float kWidth = 360;       // a toast's width, when the stack is that wide
 constexpr float kGap = 8;           // between toasts, and between a toast's pieces
 constexpr float kAccentWidth = 3;
@@ -101,14 +101,22 @@ Widget* actionOf(const Toast& t) {
     return nullptr;
 }
 
-// The overlay child holding the toasts: it fills the overlay inset by kMargin (layout anchors and
-// offsets), is not hit-test visible, and places its visible children from the bottom right up.
+// The overlay child holding the toasts: it fills the overlay inset by its placement's cleaned
+// inset (layout anchors and offsets), is not hit-test visible, and places its visible children at
+// the placement's anchor, stacking away from the anchored edge.
 class ToastStack final : public Widget {
 public:
     ToastStack() {
         setHitTestVisible(false);
         layout().anchors = {0, 0, 1, 1};
-        layout().offsets = {kMargin, kMargin, -kMargin, -kMargin};
+        setPlacement({});
+    }
+    const ToastPlacement& placement() const { return placement_; }
+    void setPlacement(ToastPlacement p) {
+        placement_ = p;
+        const Insets i = cleanInsets(p.inset);
+        layout().offsets = {i.left, i.top, -i.right, -i.bottom};
+        invalidateLayout();
     }
     std::string_view typeName() const override { return "ToastStack"; }
 
@@ -118,6 +126,8 @@ public:
             if (auto* s = dynamic_cast<ToastStack*>(c.get()); s && !s->removalPendingFor(*s)) return s;
         return nullptr;
     }
+    // Window::overlay() has no const overload; the search changes nothing.
+    static const ToastStack* find(const Window& w) { return find(const_cast<Window&>(w)); }
 
     // Toasts holding a place: neither waiting nor closed.
     std::size_t placed() const {
@@ -145,19 +155,60 @@ public:
         Widget::arrange(r);
         const Rect b = bounds();
         const float w = std::min(kWidth, b.w);
-        float bottom = b.y + b.h;
+        const float x = placement_.horizontal == Align::Start    ? b.x
+                        : placement_.horizontal == Align::Center ? b.x + (b.w - w) * 0.5f
+                                                                 : b.x + b.w - w;  // End, Fill
         bool waiting = false;
         const auto kids = children();
-        for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
-            Widget& c = **it;
-            auto* t = dynamic_cast<Toast*>(&c);
-            if (t && ToastAccess::waiting(*t)) waiting = true;
-            if (!c.visible()) continue;
-            const float h = clean(c.measureCached({w, kInf}).h);
-            bottom -= h;
-            c.arrangeCached({b.x + b.w - w, bottom, w, h});
-            bottom -= kGap;
-            if (t) ToastAccess::resume(*t);  // shown again after a hide (no user code)
+        for (const auto& c : kids)
+            if (auto* t = dynamic_cast<Toast*>(c.get()); t && ToastAccess::waiting(*t)) waiting = true;
+        const auto place = [&](Widget& c, float y, float h) {
+            c.arrangeCached({x, y, w, h});
+            if (auto* t = dynamic_cast<Toast*>(&c)) ToastAccess::resume(*t);  // shown again after a hide (no user code)
+        };
+        switch (placement_.vertical) {
+        case Align::Start: {  // newest first, downward from the top
+            float top = b.y;
+            for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+                Widget& c = **it;
+                if (!c.visible()) continue;
+                const float h = clean(c.measureCached({w, kInf}).h);
+                place(c, top, h);
+                top += h + kGap;
+            }
+            break;
+        }
+        case Align::Center: {  // one block, centred, in child order: newest at its bottom
+            float total = 0;
+            std::size_t n = 0;
+            for (const auto& c : kids) {
+                if (!c->visible()) continue;
+                total += clean(c->measureCached({w, kInf}).h);
+                ++n;
+            }
+            if (n > 1) total += kGap * static_cast<float>(n - 1);
+            float top = b.y + (b.h - total) * 0.5f;
+            for (const auto& c : kids) {
+                if (!c->visible()) continue;
+                const float h = clean(c->measureCached({w, kInf}).h);
+                place(*c, top, h);
+                top += h + kGap;
+            }
+            break;
+        }
+        case Align::End:
+        case Align::Fill: {  // newest first, upward from the bottom
+            float bottom = b.y + b.h;
+            for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+                Widget& c = **it;
+                if (!c.visible()) continue;
+                const float h = clean(c.measureCached({w, kInf}).h);
+                bottom -= h;
+                place(c, bottom, h);
+                bottom -= kGap;
+            }
+            break;
+        }
         }
         // A shown toast was removed without closing: show the next ones after this layout.
         if (waiting && placed() < kMaxShown) requestAfterLayout();
@@ -165,6 +216,9 @@ public:
 
 protected:
     void afterLayout() override { promote(); }
+
+private:
+    ToastPlacement placement_{};
 };
 
 }  // namespace
@@ -365,6 +419,17 @@ Toast& notify(Window& w, std::string text, ToastOptions o) {
     ToastAccess::setWaiting(t);
     s->promote();
     return t;
+}
+
+void setToastPlacement(Window& w, ToastPlacement p) {
+    ToastStack* s = ToastStack::find(w);
+    if (!s) s = &w.overlay().add<ToastStack>();
+    s->setPlacement(p);
+}
+
+ToastPlacement toastPlacement(const Window& w) {
+    const ToastStack* s = ToastStack::find(w);
+    return s ? s->placement() : ToastPlacement{};
 }
 
 namespace detail {

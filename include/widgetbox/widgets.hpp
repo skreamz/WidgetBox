@@ -59,6 +59,13 @@ public:
     Label& setElide(bool on);
     bool elide() const { return elide_; }
     ///@}
+    /// Aligns the text within the content box: Start (the default), Center or End; Fill counts
+    /// as Start. With wrap on, each line is aligned on its own by its glyphs' extent, so spaces
+    /// at a line's ends do not count. Without wrap, the single line is aligned, elided or not.
+    /// Alignment never changes the measured size; setting it repaints without a re-layout.
+    Label& setTextAlign(Align a);
+    /// The alignment as set by setTextAlign (Fill is kept as Fill); defaults to Align::Start.
+    Align textAlign() const { return textAlign_; }
     /// Returns the border-box size: text size plus padding.
     Size measure(Size available) override;
     /// Widget::setTooltip, returning this type for fluent chains.
@@ -77,6 +84,7 @@ private:
     std::string text_;
     bool wrap_ = false;
     bool elide_ = false;
+    Align textAlign_ = Align::Start;
 };
 
 /// A clickable text button. It draws its own text in style().foreground. Children the user adds

@@ -46,6 +46,13 @@ Label& Label::setElide(bool on) {
     return *this;
 }
 
+Label& Label::setTextAlign(Align a) {
+    if (textAlign_ == a) return *this;
+    textAlign_ = a;
+    invalidatePaint();  // the measured size does not depend on the alignment
+    return *this;
+}
+
 Size Label::measure(Size available) {
     if (!context()) return {0, 0};
     const Style& s = style();
@@ -67,8 +74,9 @@ void Label::paintContent(Painter& p) {
         opts.wrap = wrap_;
         opts.elide = elide_ && !wrap_;
     }
-    // An overflowing run clips to the bounds, not the content box.
-    detail::paintText(p, *this, text_, content, textColor(), opts, Align::Start, bounds());
+    // An overflowing run clips to the bounds, not the content box. Fill draws like Start.
+    const Align h = textAlign_ == Align::Fill ? Align::Start : textAlign_;
+    detail::paintText(p, *this, text_, content, textColor(), opts, h, bounds());
 }
 
 Color Label::textColor() const { return style().foreground; }
