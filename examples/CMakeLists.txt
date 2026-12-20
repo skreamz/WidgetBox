@@ -376,6 +376,24 @@ if(WIDGETBOX_BUILD_TESTS)
   endforeach()
 endif()
 
+# The media player showcase's GPU-free core: its invented library, the covers generated in code,
+# the layout rule, the simulated playback clock and the spectrum, with its own doctest cases.
+add_library(widgetbox_media_player_core STATIC media_player/library.cpp)
+target_include_directories(widgetbox_media_player_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media_player")
+target_link_libraries(widgetbox_media_player_core PUBLIC widgetbox::core)
+wb_set_warnings(widgetbox_media_player_core)
+if(WIDGETBOX_BUILD_TESTS)
+  file(GLOB _wb_mp_test_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/examples/media_player/test_*.cpp")
+  add_executable(widgetbox_media_player_tests ${_wb_mp_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
+  target_link_libraries(widgetbox_media_player_tests PRIVATE widgetbox_media_player_core doctest::doctest)
+  wb_set_warnings(widgetbox_media_player_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(widgetbox_media_player_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_media_player_tests TEST_PREFIX "media_player: ")
+  add_test(NAME widgetbox_media_player_all COMMAND widgetbox_media_player_tests)
+endif()
+
 # Game menu (Layer 3e): a ScreenStack of menus driven by a pad, the keyboard or touch, with
 # button prompts and touch controls. Its smoke tests drive it headlessly after the frames (D-pad,
 # A, LB/RB, a preset, B, the touch demo and the virtual stick) through wb::App, and on a Vulkan
