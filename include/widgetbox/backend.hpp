@@ -296,6 +296,10 @@ public:
     /// The platform's text size defaults. Context::setPlatform copies them into
     /// Context::textScaleSettings unless code has set its own. The default answers nothing.
     virtual std::optional<TextScaleSettings> textScaleDefaults() const { return std::nullopt; }
+    /// Rumbles a connected pad (Context::rumble): low and high are the low- and high-frequency
+    /// motors' strengths in [0, 1], ms how long; 0 strengths stop it. Returns whether the pad
+    /// rumbles (false for an unknown id or a pad without rumble). The default returns false.
+    virtual bool rumbleGamepad(int /*id*/, float /*low*/, float /*high*/, std::uint32_t /*ms*/) { return false; }
 };
 
 /// @}

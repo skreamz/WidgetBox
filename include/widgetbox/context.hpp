@@ -1028,6 +1028,22 @@ public:
     Signal<const GamepadInfo&> gamepadConnected;
     Signal<int> gamepadDisconnected;
     ///@}
+    /// The pad used last: the one whose button down (not a repeat) or stick or trigger at 0.5 or
+    /// more (the input family's thresholds) was routed last, any id but kVirtualGamepadId, also
+    /// one not in gamepads(); nullopt before any. A change emits activeGamepadChanged with the
+    /// new id while routing, before the event is dispatched. When the active pad disconnects,
+    /// activeGamepad() becomes nullopt with no emission (gamepadDisconnected tells of it). A "press
+    /// A to join" screen assigns players from it (setGamepadPlayer).
+    ///@{
+    std::optional<int> activeGamepad() const { return activeGamepad_; }
+    Signal<int> activeGamepadChanged;
+    ///@}
+    /// Rumbles a pad in gamepads(): low and high (the low- and high-frequency motors) clamp to
+    /// [0, 1] and seconds to [0, 10] (NaN counts as 0, so 0 strength or 0 seconds stops it), and
+    /// the platform's PlatformBackend::rumbleGamepad gets the time in whole milliseconds. Returns
+    /// the platform's answer; false without a platform, for kVirtualGamepadId or an id not in
+    /// gamepads().
+    bool rumble(int gamepadId, float low, float high, double seconds);
     /// The left stick navigates like the D-pad (a direction presses at 0.5 and releases below
     /// 0.35; the dominant axis wins) and the triggers become LeftTrigger and RightTrigger buttons
     /// (same levels), for axis events no widget consumed. A held D-pad direction, real or from the
@@ -1665,6 +1681,9 @@ private:
     void routePadEvent(WindowId window, const GamepadEvent& e);
     Window* inputRedirect_ = nullptr;
     std::vector<GamepadInfo> gamepads_;
+    std::optional<int> activeGamepad_;
+    /// Makes id the active pad (activeGamepad), emitting on a change; the virtual pad never is.
+    void noteActiveGamepad(int id);
     InputFamily inputFamily_ = InputFamily::KeyboardMouse;
     float mouseTravel_ = 0;  ///< layout units since the family left KeyboardMouse
     Vec2 lastMouse_;

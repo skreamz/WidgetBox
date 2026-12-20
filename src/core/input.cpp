@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -99,10 +100,27 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
         gamepadConnected.emit(info);
     } else if (it != gamepads_.end()) {
         gamepads_.erase(it);
+        if (activeGamepad_ == e.gamepadId) activeGamepad_.reset();  // silently (activeGamepad)
         PadRouter router{*this};
         gamepadState_->release(e.gamepadId, router);  // held directions and triggers go up first
         gamepadDisconnected.emit(e.gamepadId);
     }
+}
+
+void Context::noteActiveGamepad(int id) {
+    if (id == kVirtualGamepadId || activeGamepad_ == id) return;
+    activeGamepad_ = id;
+    activeGamepadChanged.emit(id);
+}
+
+bool Context::rumble(int gamepadId, float low, float high, double seconds) {
+    if (!platform_ || gamepadId == kVirtualGamepadId) return false;
+    if (std::none_of(gamepads_.begin(), gamepads_.end(), [&](const GamepadInfo& g) { return g.id == gamepadId; }))
+        return false;
+    const auto unit = [](float v) { return std::isnan(v) ? 0.0f : std::clamp(v, 0.0f, 1.0f); };
+    const double s = std::isnan(seconds) ? 0.0 : std::clamp(seconds, 0.0, 10.0);
+    const auto ms = static_cast<std::uint32_t>(std::lround(s * 1000.0));
+    return platform_->rumbleGamepad(gamepadId, unit(low), unit(high), ms);
 }
 
 void Context::setInputFamily(InputFamily f) {
@@ -149,11 +167,15 @@ void Window::noteInputFamily(const Event& e, float toLayout) {
     std::visit([&](const auto& ev) {
         using T = std::decay_t<decltype(ev)>;
         if constexpr (std::is_same_v<T, GamepadEvent>) {
-            if (ev.down && !ev.repeat && ev.gamepadId != kVirtualGamepadId)
+            if (ev.down && !ev.repeat && ev.gamepadId != kVirtualGamepadId) {
                 c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+                c.noteActiveGamepad(ev.gamepadId);
+            }
         } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
-            if (ev.gamepadId != kVirtualGamepadId && std::fabs(ev.value) >= kStickSwitch)
+            if (ev.gamepadId != kVirtualGamepadId && std::fabs(ev.value) >= kStickSwitch) {
                 c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+                c.noteActiveGamepad(ev.gamepadId);
+            }
         } else if constexpr (std::is_same_v<T, PointerEvent>) {
             if (ev.type == PointerType::Mouse) {
                 if (ev.action == PointerAction::Down) {
