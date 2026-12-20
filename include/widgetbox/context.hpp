@@ -1151,8 +1151,16 @@ public:
     /// done runs, so done may start another. done runs inside a dispatch scope (removals it
     /// requests wait for it), and an exception from it propagates like a handler's. Destroying
     /// the Context drops the capture without calling done. An empty done is allowed.
+    /// The owner-less form belongs to no widget or window: it outlives any window it was started
+    /// from (a done that refers to that window's widgets must not outlive them). The form with
+    /// an owner is the same, except that destroying the owner (removing it, destroying its
+    /// window) drops the capture silently, without calling done; BindingButton uses it. The
+    /// owner must be in a window of this Context, else done gets a cancelled result at once and
+    /// a running capture is left alone.
     ///@{
     void captureNextInput(InputCaptureOptions options, std::function<void(const CapturedInput&)> done);
+    void captureNextInput(Widget& owner, InputCaptureOptions options,
+                          std::function<void(const CapturedInput&)> done);
     void cancelInputCapture();
     bool capturingInput() const { return capture_.has_value(); }
     ///@}
@@ -1799,6 +1807,7 @@ private:
         InputCaptureOptions options;
         std::function<void(const CapturedInput&)> done;
         double deadline = 0;  ///< time() at which it times out; 0: never
+        const Widget* owner = nullptr;  ///< destroying it drops the capture (compared only)
     };
     std::optional<InputCapture> capture_;
     /// What a capture took or cancelled that still swallows its rest: a pad button or key until
@@ -1815,6 +1824,9 @@ private:
     bool captureEvent(const Event& e);
     /// Ends the capture and calls its done with r.
     void finishCapture(const CapturedInput& r);
+    /// captureNextInput's common part: installs the capture, then cancels the one it replaces.
+    void startCapture(const Widget* owner, const InputCaptureOptions& options,
+                      std::function<void(const CapturedInput&)> done);
     /// update(): cancels a capture whose deadline has passed.
     void checkCaptureTimeout();
     /// Makes id the active pad (activeGamepad), emitting on a change; the virtual pad never is.

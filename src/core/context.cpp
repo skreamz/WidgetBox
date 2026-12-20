@@ -841,6 +841,7 @@ void Context::deferRemove(Widget& w) {
 // Called from ~Widget so neither the pending list nor the window's pointer state holds a
 // dangling pointer.
 void Context::forget(Widget& w) {
+    if (capture_ && capture_->owner == &w) capture_.reset();  // silently (captureNextInput)
     if (w.pendingRemoval_) std::erase(pendingWidgets_, &w);
     std::erase_if(retiredGestures_, [&](const std::unique_ptr<GestureRecognizer>& r) { return r->widget() == &w; });
     dragForget(w);

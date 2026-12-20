@@ -412,3 +412,50 @@ TEST_CASE("destroying the Context while a BindingButton captures is clean") {
     ctx.update(0);
     CHECK(ctx.capturingInput());
 }
+
+TEST_CASE("a capture with an owner ends silently when the owner is destroyed") {
+    Fixture f;
+    auto& owner = f.w.root().add<Probe>();
+    f.ctx.update(0);
+    int calls = 0;
+    f.ctx.captureNextInput(owner, {}, [&](const wb::CapturedInput&) { ++calls; });
+    CHECK(f.ctx.capturingInput());
+    owner.remove(wb::Transition::Immediate);
+    f.ctx.update(0);
+    CHECK(!f.ctx.capturingInput());
+    CHECK(calls == 0);
+    f.pad(B::X, true);
+    CHECK(f.probe.buttons.size() == 1);  // routed as usual
+    // Its other endings call back as the owner-less form does.
+    auto& owner2 = f.w.root().add<Probe>();
+    f.ctx.captureNextInput(owner2, {}, [&](const wb::CapturedInput& r) { calls += r.cancelled() ? 10 : 1; });
+    f.pad(B::Y, true);
+    CHECK(calls == 1);
+    f.ctx.captureNextInput(owner2, {}, [&](const wb::CapturedInput& r) { calls += r.cancelled() ? 10 : 1; });
+    f.ctx.cancelInputCapture();
+    CHECK(calls == 11);
+}
+
+TEST_CASE("a capture with an owner ends silently when the owner's window goes") {
+    Fixture f;
+    auto& other = f.ctx.createWindow({.size{100, 100}});
+    auto& owner = other.root().add<Probe>();
+    f.ctx.update(0);
+    int calls = 0;
+    f.ctx.captureNextInput(owner, {}, [&](const wb::CapturedInput&) { ++calls; });
+    f.ctx.destroyWindow(other);
+    CHECK(!f.ctx.capturingInput());
+    CHECK(calls == 0);
+}
+
+TEST_CASE("an owner-less capture outlives a window") {
+    Fixture f;
+    auto& other = f.ctx.createWindow({.size{100, 100}});
+    f.ctx.update(0);
+    f.capture();
+    f.ctx.destroyWindow(other);
+    CHECK(f.ctx.capturingInput());
+    f.pad(B::X, true);
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<B>(f.results[0].input) == B::X);
+}

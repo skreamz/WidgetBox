@@ -52,9 +52,26 @@ std::optional<GamepadButton> parseGamepadButton(std::string_view name) {
 }
 
 void Context::captureNextInput(InputCaptureOptions options, std::function<void(const CapturedInput&)> done) {
+    startCapture(nullptr, options, std::move(done));
+}
+
+void Context::captureNextInput(Widget& owner, InputCaptureOptions options,
+                               std::function<void(const CapturedInput&)> done) {
+    if (owner.context() != this || tearingDown_) {
+        if (done) {
+            DispatchGuard guard(*this);
+            done(CapturedInput{});
+        }
+        return;
+    }
+    startCapture(&owner, options, std::move(done));
+}
+
+void Context::startCapture(const Widget* owner, const InputCaptureOptions& options,
+                           std::function<void(const CapturedInput&)> done) {
     const double t = options.timeoutSeconds;
     const double deadline = std::isfinite(t) && t > 0 ? time_ + t : 0;
-    std::optional<InputCapture> old = std::exchange(capture_, InputCapture{options, std::move(done), deadline});
+    std::optional<InputCapture> old = std::exchange(capture_, InputCapture{options, std::move(done), deadline, owner});
     // The replaced capture is told after the new one is in place, so its done may start another.
     if (old && old->done) {
         DispatchGuard guard(*this);

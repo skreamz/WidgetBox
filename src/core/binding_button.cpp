@@ -1,7 +1,6 @@
 // BindingButton: a ButtonPrompt for a gamepad binding that captures a new one when activated.
 #include "widgetbox/binding_button.hpp"
 
-#include <memory>
 #include <utility>
 
 #include "gamepad_state.hpp"
@@ -20,10 +19,8 @@ BindingButton::BindingButton(std::optional<GamepadButton> binding) : Button({}),
     prompt_->setFamily(InputFamily::Gamepad);  // a pad glyph until a Context says which
 }
 
-BindingButton::~BindingButton() {
-    alive_.reset();  // the capture's callback does nothing from here on
-    if (capturing_ && captureCtx_) captureCtx_->cancelInputCapture();
-}
+// Its capture, owned by it, goes silently with it (Context::forget).
+BindingButton::~BindingButton() = default;
 
 BindingButton& BindingButton::setBinding(std::optional<GamepadButton> b) {
     if (binding_ == b) return *this;
@@ -76,18 +73,13 @@ void BindingButton::activate() {
     Context* c = context();
     if (capturing_ || !c) return;
     capturing_ = true;
-    captureCtx_ = c;
     prompt_->setVisible(false);
     setText(kCapturingText);
-    std::weak_ptr<char> alive = alive_;
-    c->captureNextInput(options_, [this, alive](const CapturedInput& r) {
-        if (!alive.expired()) finish(r);
-    });
+    c->captureNextInput(*this, options_, [this](const CapturedInput& r) { finish(r); });
 }
 
 void BindingButton::finish(const CapturedInput& r) {
     capturing_ = false;
-    captureCtx_ = nullptr;
     prompt_->setVisible(true);
     setText({});
     captured.emit(r);

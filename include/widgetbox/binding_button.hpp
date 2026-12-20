@@ -1,6 +1,5 @@
 #pragma once
 
-#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -74,10 +73,8 @@ private:
     std::optional<GamepadButton> binding_;
     InputCaptureOptions options_;
     bool capturing_ = false;
-    Context* captureCtx_ = nullptr;           ///< the Context running its capture
     const Context* followed_ = nullptr;       ///< the Context familyConn_ listens to
     ScopedConnection familyConn_, activeConn_;
-    std::shared_ptr<char> alive_ = std::make_shared<char>();  ///< the capture callback's guard
 };
 
 /// @}
