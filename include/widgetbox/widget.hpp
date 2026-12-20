@@ -633,8 +633,9 @@ public:
     /// this widget's `focused`; both widgets' Focused state is already updated. It does not
     /// scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
-    /// Whether this widget holds its window's focus (a focused descendant does not count).
-    bool hasFocus() const { return state_.has(WidgetState::Focused); }
+    /// Whether this widget holds its window's focus (a focused descendant does not count, nor
+    /// does a player's focus, Window::playerFocus, though that sets the Focused state too).
+    bool hasFocus() const;
     /// Overrides focusable() without a subclass: true makes the widget a focus target (focus(),
     /// Tab, spatial navigation, a click), false takes that away, and nullopt goes back to
     /// focusable(). Taking it away from the focused widget blurs it, as disabling does (its
@@ -678,6 +679,15 @@ public:
     Widget& setFocusGroup(std::optional<FocusGroup> g);
     /// Null when the widget is not a focus group.
     const FocusGroup* focusGroup() const;
+    /// Makes this subtree a focus area for one player's pad (Window::playerFocus has the
+    /// routing): that player's D-pad, stick, A and B act inside it with a focus of its own, while
+    /// the window's focus (keyboard, mouse, touch, accessibility) is unchanged. nullopt (the
+    /// default) or a negative player removes it. A change clears the player focus it no longer
+    /// scopes.
+    ///@{
+    Widget& setPlayerScope(std::optional<int> player);
+    std::optional<int> playerScope() const;
+    ///@}
     /// Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
     /// gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
     /// mapped through the render transforms of the widget and of the widgets between it and that

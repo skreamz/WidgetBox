@@ -250,6 +250,8 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
             }
         }
         reparent(to, index);
+        // A player's focus moved out of its scope (or a scope moved) is dropped. No user code.
+        if (win) win->prunePlayerFocus();
         if (holdsFocus || holdsHover)
             for (Widget* z = &to; z != common; z = z->parent_) {
                 if (holdsFocus) z->focusWithinChanged(true);
@@ -681,6 +683,8 @@ bool Widget::isAncestorOf(const Widget& w) const {
     return false;
 }
 
+bool Widget::hasFocus() const { return window_ && window_->focused_ == this; }
+
 bool Widget::hasFocusWithin() const {
     const Widget* f = window_ ? window_->focused_ : nullptr;
     return f && (f == this || isAncestorOf(*f));
@@ -771,6 +775,8 @@ Widget& Widget::setFocusable(std::optional<bool> f) {
     invalidateLayout();  // the preset's minTargetSize applies to focusable widgets only
     // As disabling does: the focused widget that can no longer take focus is blurred.
     if (window_ && !dying_ && hasFocus() && !isFocusable()) window_->clearFocus();
+    // And so is a player's focus on it (Window::playerFocus).
+    if (window_ && !isFocusable()) window_->dropPlayerFocusOf(*this);
     return *this;
 }
 

@@ -21,6 +21,7 @@ struct FocusNav {
     };
     std::array<Link, 4> links;  // indexed by NavDirection
     std::optional<FocusGroup> group;
+    std::optional<int> playerScope;  // Widget::setPlayerScope
     // The widget last focused inside a remembering group. This FocusNav is linked into that
     // widget's rememberedBy_ list (memPrev, memNext), so ~Widget forgets it; nothing allocates.
     Widget* memory = nullptr;

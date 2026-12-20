@@ -157,6 +157,17 @@ Widget& Widget::setFocusGroup(std::optional<FocusGroup> g) {
     return *this;
 }
 
+Widget& Widget::setPlayerScope(std::optional<int> player) {
+    if (player && *player < 0) player.reset();
+    if (playerScope() == player) return *this;
+    if (!focusNav_) focusNav_.reset(new detail::FocusNav);
+    focusNav_->playerScope = player;
+    if (window_) window_->prunePlayerFocus();
+    return *this;
+}
+
+std::optional<int> Widget::playerScope() const { return focusNav_ ? focusNav_->playerScope : std::nullopt; }
+
 const FocusGroup* Widget::focusGroup() const {
     return focusNav_ && focusNav_->group ? &*focusNav_->group : nullptr;
 }

@@ -249,6 +249,40 @@ public:
     bool requestClose();
     /// The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    /// Per-player focus (couch co-op menus). A player's scope is the first widget in tree order
+    /// (the root's tree, then the overlay's) whose Widget::playerScope() is that player and that
+    /// is visible, enabled, not input-excluded, not awaiting removal and in the modal region.
+    /// The pad the player is on (Context::setGamepadPlayer) then routes inside the scope, while
+    /// no dismissible popup is open in the window:
+    /// - its buttons and axes go to the player's focused widget (the scope itself when there is
+    ///   none), bubbling up to the scope and no further;
+    /// - an unconsumed D-pad or left-stick direction moves the player's focus spatially among the
+    ///   scope's focusable descendants (neighbours, focus groups and their wrap rules as for
+    ///   the window focus, the scope bounding the search; focus groups' memory is not used), and
+    ///   an unconsumed A (not a repeat) activates the player's focused widget; the first D-pad
+    ///   or A of a player with no focus focuses the scope's first Tab stop instead;
+    /// - every other unconsumed button down, and a move or A that did nothing, goes to the button
+    ///   bindings, whose widget scopes are the player's focused widget (else the scope) and its
+    ///   ancestors.
+    /// Pads with no player, and pads whose player has no scope in the window, route as before
+    /// (the window focus), as do keyboard, mouse, touch and accessibility, which may also focus
+    /// a widget inside a scope without changing any player's focus. A player-focused widget has
+    /// the Focused state (theme rules and the focus ring, which shows while focusVisible()) but
+    /// not Widget::hasFocus(), and gets no focused or blurred signal; focusWithinChanged follows
+    /// the window focus only. A widget focused by the window and a player, or by two players,
+    /// keeps the state until all let go.
+    /// playerFocus: the player's focused widget in this window, or null. setPlayerFocus: w must
+    /// be a focusable descendant of the player's scope that navigation could focus now
+    /// (otherwise the call is ignored); null clears it. A player's focus is cleared when its
+    /// widget is removed, hidden, disabled, made unfocusable, moved out of the scope or to
+    /// another window, or left outside a new modal's region, and when the scope is hidden,
+    /// removed or given another player. One that navigation could no longer focus for another
+    /// reason (input-excluded, or the scope no longer the player's first) is dropped at the
+    /// player's next button.
+    ///@{
+    Widget* playerFocus(int player) const;
+    void setPlayerFocus(int player, Widget* w);
+    ///@}
     /// Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
     /// another widget is focused). A no-op when nothing is focused.
     void clearFocus();
@@ -751,6 +785,36 @@ private:
     void claimHeldTouch(Widget& target, std::uint64_t id);
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  ///< focused_'s `focused` signal has been emitted
+    /// Each player's focused widget (playerFocus), at most one entry per player, never null.
+    std::vector<std::pair<int, Widget*>> playerFocus_;
+    /// The player's scope (see playerFocus), or null.
+    Widget* playerScopeOf(int player) const;
+    /// The scope the pad's player routes in now (its player has a scope, no dismissible popup is
+    /// open), or null; `player` receives the player.
+    Widget* padScope(int gamepadId, int& player) const;
+    /// Whether a player's focus holds w.
+    bool playerHolds(const Widget* w) const;
+    /// Sets the player's focus to w (null: clears it), keeping the Focused states right. No
+    /// checks, no user code.
+    void putPlayerFocus(int player, Widget* w);
+    /// Drops playerFocus_[i], clearing the widget's Focused state unless it is still held. No
+    /// user code.
+    void dropPlayerFocusAt(std::size_t i);
+    /// Drops the player focus inside w (w included), or on w alone. No user code.
+    void dropPlayerFocusIn(const Widget& w);
+    void dropPlayerFocusOf(const Widget& w);
+    /// Drops each player's focus that is no longer a descendant of the player's scope.
+    void prunePlayerFocus();
+    /// A player's pad button (padScope found scope).
+    void routePlayerButton(const GamepadEvent& g, int player, Widget& scope);
+    /// A player's D-pad move from its focused widget, inside scope; false when nothing used it.
+    bool navigatePlayer(int player, Widget& scope, Widget& from, Vec2 dir);
+    /// Focuses the scope's first Tab stop for the player; false when there is none.
+    bool focusFirstForPlayer(int player, Widget& scope);
+    /// Like dispatch, bubbling from target but stopping after `last`.
+    bool dispatchUpTo(Widget* target, const Event& e, const Widget* last);
+    /// Appends start and its binding ancestors to chain (see bindingChain).
+    void appendBindingChain(const Widget* start, std::vector<const Widget*>& chain) const;
     /// The candidate list navigation reuses (navigateSpatial, navigateTab, focusFirstIn), so a held
     /// D-pad's moves allocate nothing once it has grown (detail::NavScratch leases it; a nested
     /// navigation from a focus handler finds it leased and uses a list of its own).

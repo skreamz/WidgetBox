@@ -679,6 +679,8 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         std::erase_if(resizedQueue_, [&](const Widget* x) { return within(x, w); });
         std::erase_if(hoverQueue_, [&](const std::pair<Widget*, bool>& h) { return within(h.first, w); });
     }
+    // A player's focus inside goes first (no user code), so the window focus's state clears.
+    dropPlayerFocusIn(w);
     if (within(focused_, w)) {
         if (!silent) {
             setFocus(nullptr);
