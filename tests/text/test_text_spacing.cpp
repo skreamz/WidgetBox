@@ -314,3 +314,53 @@ TEST_CASE("a Dropdown's kept text size follows the weight, the letter spacing an
     ctx.update(0);
     CHECK(d.bounds() == base);
 }
+
+TEST_CASE("TextEdit letter spacing holds across a family span edge and a chunk edge") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    auto& fs = wb::text::install(ctx);
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TextSpan", "bold"}, {.fontFamily = std::string("Inter SemiBold")});
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{600, 400}});
+    std::string longLine;
+    while (longLine.size() < wb::TextEdit::kChunkBytes + 600) longLine += "ab ";
+    auto& te = win.root().add<wb::TextEdit>("mmmm mmmm\n" + longLine);
+    te.setStylePatch(wb::StylePatch{.letterSpacing = 3.f});
+    const wb::TextSpan sp[] = {{5, 9, te.spanClass("bold")}};
+    te.setLineSpans(te.spanLayer("s"), 0, sp);
+    ctx.update(0);
+    const float size = te.style().fontSize;
+    const wb::TextOptions o = spaced(3);
+    // Line 0: "mmmm " in Inter, then "mmmm" in Inter SemiBold, 3 units apart as one run would be.
+    const auto plain = fs.caretStopsFor("mmmm ", {"Inter"}, size, 1, o);
+    const auto bold = fs.caretStopsFor("mmmm", {"Inter SemiBold"}, size, 1, o);
+    const auto r0 = te.rectAt({0, 0});
+    REQUIRE(r0);
+    for (std::size_t k = 0; k < plain.size(); ++k) {
+        CAPTURE(k);
+        const auto rk = te.rectAt({0, k});
+        REQUIRE(rk);
+        const float want = k + 1 < plain.size() ? plain[k].x : plain.back().x + 3;  // the span edge
+        CHECK(rk->x - r0->x == doctest::Approx(want).epsilon(1e-4));
+    }
+    for (std::size_t k = 0; k < bold.size(); ++k) {
+        CAPTURE(k);
+        const auto rk = te.rectAt({0, 5 + k});
+        REQUIRE(rk);
+        CHECK(rk->x - r0->x == doctest::Approx(plain.back().x + 3 + bold[k].x).epsilon(1e-4));
+    }
+    // Line 1: longer than a chunk; every stop where the single run puts it.
+    const auto run = fs.caretStopsFor(longLine, {"Inter"}, size, 1, o);
+    const auto l0 = te.rectAt({1, 0});
+    REQUIRE(l0);
+    int bad = 0;
+    for (const wb::CaretStop& s : run) {
+        const auto rk = te.rectAt({1, s.byte});
+        REQUIRE(rk);
+        if (std::abs(rk->x - l0->x - s.x) > 0.05f) ++bad;
+    }
+    CHECK(bad == 0);
+}
+

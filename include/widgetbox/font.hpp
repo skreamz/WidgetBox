@@ -92,8 +92,11 @@ struct FontTrim {
 /// implementation can rasterize at it. All returned geometry stays in layout units.
 /// The four pure virtuals take a family name. The *For calls (metricsFor, measureFor, shapeFor,
 /// caretStopsFor) take a FontKey, which adds a weight and a slant; the library calls those. Their
-/// defaults call the family-only versions, so a provider that implements only those still works
-/// and ignores weight and slant. They have their own names, not overloads, so a provider that
+/// defaults call the family-only versions, so a provider that implements only those still works:
+/// it ignores FontKey::weight and FontKey::italic, and TextOptions::letterSpacing and
+/// TextOptions::lineHeight, and gets TextOptions::maxLines from a generic default built on its
+/// measure() and shape() (it measures prefixes to find the lines, so it is slower on long text
+/// than a provider that lays maxLines out itself, as FontSystem does). They have their own names, not overloads, so a provider that
 /// overrides the family-only calls hides nothing and a string literal never matches two calls.
 class FontProvider {
 public:

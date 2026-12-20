@@ -611,13 +611,21 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     // may continue it).
     constexpr std::size_t kToLineEnd = std::numeric_limits<std::size_t>::max();
     std::size_t scanEnd = kToLineEnd;
+    // Each chunk is measured alone, so its stops end without the letter spacing after its last
+    // cluster: where a whole non-tab chunk is followed on the same row by another chunk (a family
+    // span's edge, a long line's cut, a tab), the spacing goes between them, as one run would
+    // place it (none after a tab, which ends at its stop).
+    const float joinGap = keySpacing;
     auto scanRow = [&](Pos start) -> Pos {
         scanEnd = kToLineEnd;
         if (!wraps) return {nc, 0};
         float pen = 0;
+        bool join = false;  // the previous chunk on this row is a whole non-tab chunk
         std::optional<Pos> opp;
         for (std::size_t ci = start.ci; ci < nc; ++ci) {
             const Chunk& c = L.chunks[ci];
+            if (join) pen += joinGap;
+            join = !c.tab;
             if (c.tab) {
                 if (!(Pos{ci, 0} == start) && (c.flags[0] & Chunk::kBreak)) opp = Pos{ci, 0};
                 pen += detail::tabAdvance(pen, tabStep);
@@ -646,6 +654,7 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     Pos start{};
     std::uint32_t row = 0;
     float pen0 = 0, widest = 0;
+    bool join0 = false;  // unwrapped: the kept prefix ends a whole non-tab chunk
     if (!L.segments.empty()) {
         const Segment& g = L.segments.back();
         start = g.last + 1 < L.chunks[g.chunk].stops.size() ? Pos{g.chunk, g.last} : Pos{g.chunk + std::size_t{1}, 0};
@@ -654,6 +663,7 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
             widest = L.rowInfo.empty() ? 0.f : L.rowInfo.back().widest;
         } else {
             pen0 = g.x + g.width;
+            join0 = !g.tab && g.last + 1 == L.chunks[g.chunk].stops.size();
             L.rowInfo.clear();
         }
     } else {
@@ -662,11 +672,14 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     for (bool firstRow = true; start.ci < nc || (firstRow && !wraps && !L.segments.empty()); ++row) {
         const Pos end = scanRow(start);
         float pen = firstRow ? pen0 : 0.f;
+        bool join = firstRow && join0;
         firstRow = false;
         for (std::size_t ci = start.ci; ci < nc && (ci < end.ci || (ci == end.ci && end.si > 0)); ++ci) {
             Chunk& c = L.chunks[ci];
             std::size_t first = ci == start.ci ? start.si : 0;
             std::size_t last = ci == end.ci ? end.si : c.stops.size() - 1;
+            if (join && first == 0) pen += joinGap;
+            join = !c.tab && last + 1 == c.stops.size();
             float lo = 0, hi = 0;
             if (c.tab) {
                 // A tab advances to the next tab stop after the pen, from the row's start.
