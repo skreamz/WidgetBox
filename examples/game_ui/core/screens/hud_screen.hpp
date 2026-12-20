@@ -53,6 +53,8 @@ public:
     static constexpr std::size_t kTransientCapacity = 64;
     // Radians of look per unit of a one-finger drag; a drag down looks down.
     static constexpr float kLookRadiansPerUnit = 0.005f;
+    // The touch Fire and Jump buttons' hit slop on each edge (layout units).
+    static constexpr float kTouchSlop = 12.f;
 
     HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& textures);
     ~HudScreen() override;
@@ -64,15 +66,15 @@ public:
     // Whether the player stands within kTerminalReach of the terminal.
     bool nearTerminal() const;
     // Whether a press at `windowPoint` (layout units) lands on a control of the HUD drawn over the
-    // scene: a shown touch control (the stick, Fire, Jump) or the open chat. Such a press is the
-    // UI's, never the in-world terminal's behind it.
+    // scene: a shown touch control (the stick, Fire, Jump, a button's hit slop included) or the
+    // open chat. Such a press is the UI's, never the in-world terminal's behind it.
     bool controlAt(wb::Vec2 windowPoint) const;
     std::size_t anchorCount() const { return anchors_->anchorCount(); }
     std::size_t liveTransients() const { return transients_->liveCount(); }
     std::size_t transientCapacity() const { return transients_->capacity(); }
 
     // The input the key handler and the sticks hold now (fire: the mouse button; jump: Space or
-    // the touch Jump). A pad's fire is a GameUi command.
+    // the touch Jump). A pad's fire and the touch Fire are GameUi's fire command.
     // It also hands out the look and the zoom the camera's fingers gathered, and resets them.
     PlayerInput heldInput();
     // Forgets every held key, button and stick (the HUD stopped owning the input).
@@ -95,6 +97,9 @@ public:
     wb::Widget* plate(std::size_t i) const { return i < kPlates ? plates_[i].panel : nullptr; }
     wb::Widget& questMarker() { return *quest_; }
     wb::TouchControls& touchControls() { return *touch_; }
+    // The touch Fire button (GameUi runs the fire command on its press).
+    wb::TouchButton& fireButton() { return *fire_; }
+    // The prompt bar along the bottom; GameUi adds the commands' prompts.
     wb::Row& prompts() { return *prompts_; }
     ChatPanel& chat() { return *chat_; }
     wb::Button& terminalButton() { return *terminalButton_; }
@@ -137,6 +142,7 @@ private:
     wb::Label* quest_ = nullptr;
     std::array<Plate, kPlates> plates_{};
     wb::TouchControls* touch_ = nullptr;
+    wb::TouchButton* fire_ = nullptr;
     wb::Panel* camera_ = nullptr;
     wb::Vec2 look_{}, lastPan_{};
     float zoom_ = 1, lastScale_ = 1;

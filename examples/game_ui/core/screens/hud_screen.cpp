@@ -7,7 +7,6 @@
 
 #include "core/math.hpp"
 #include "core/screens/chat_panel.hpp"
-#include "widgetbox/button_prompt.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/gesture.hpp"
 
@@ -38,12 +37,6 @@ wb::ValueBar& bar(wb::Widget& parent, const char* tag, float height) {
     b.setRange(0, 100).setValueImmediate(100);
     b.layout().preferred.h = height;
     return b;
-}
-
-wb::ButtonPrompt& prompt(wb::Widget& parent, wb::GamepadButton b, const char* label, wb::Key key) {
-    auto& p = parent.add<wb::ButtonPrompt>(b, label);
-    p.setKey(wb::Shortcut{key});
-    return p;
 }
 
 }  // namespace
@@ -170,18 +163,17 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
     chat_ = &add<ChatPanel>();
     place(*chat_, {0, 0, 0, 0}, {16, 92, 376, 300});
 
-    // Bottom: the prompts.
+    // Bottom: the prompt bar (GameUi fills it with the commands' prompts).
     prompts_ = &add<wb::Row>();
     prompts_->setTag("prompt-bar");
     prompts_->setSpacing(24);
     place(*prompts_, {0, 1, 1, 1}, {0, -48, 0, 0});
-    prompt(*prompts_, wb::GamepadButton::Start, "Pause", wb::Key::Escape);
-    prompt(*prompts_, wb::GamepadButton::Back, "Inventory", wb::Key::I);
-    prompt(*prompts_, wb::GamepadButton::Y, "Chat", wb::Key::T);
-    prompt(*prompts_, wb::GamepadButton::X, "Use", wb::Key::E);
 
     // On top: the touch controls (shown only while touch is the input family). The stick drives
-    // the virtual pad's left stick; Fire is the virtual pad's A (GameUi's fire command).
+    // the virtual pad's left stick. It reads both axes: the player strafes as well as walks, so
+    // no axis lock. Fire (GameUi runs the fire command on its press) and Jump sit side by side
+    // under the right thumb: with Slide::Transfer a thumb slides from one to the other without
+    // lifting, and their hit slop takes a press that lands just outside them.
     touch_ = &add<wb::TouchControls>();
     place(*touch_, {0, 0, 1, 1}, {});
     auto& pad = touch_->add<wb::Panel>();
@@ -191,10 +183,13 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
     auto& stick = touch_->add<wb::VirtualStick>();
     stick.setGamepadStick(wb::GamepadStick::Left);
     place(stick, {0, 1, 0, 1}, {24, -240, 200, -64});
-    auto& fire = touch_->add<wb::TouchButton>("Fire");
-    fire.setGamepadButton(wb::GamepadButton::A);
-    place(fire, {1, 1, 1, 1}, {-136, -220, -24, -124});
+    fire_ = &touch_->add<wb::TouchButton>("Fire");
+    fire_->setSlide(wb::TouchButton::Slide::Transfer);
+    fire_->setHitSlop(wb::Insets::all(kTouchSlop));
+    place(*fire_, {1, 1, 1, 1}, {-136, -220, -24, -124});
     auto& jump = touch_->add<wb::TouchButton>("Jump");
+    jump.setSlide(wb::TouchButton::Slide::Transfer);
+    jump.setHitSlop(wb::Insets::all(kTouchSlop));
     jump.pressed.connect([this] { touchJump_ = true; });
     jump.released.connect([this] { touchJump_ = false; });
     place(jump, {1, 1, 1, 1}, {-248, -160, -152, -84});
@@ -207,8 +202,14 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
 HudScreen::~HudScreen() = default;
 
 bool HudScreen::controlAt(wb::Vec2 windowPoint) const {
-    for (const auto& c : touch_->children())
-        if (c->hitTestVisible() && c->visibleAt(windowPoint)) return true;
+    for (const auto& c : touch_->children()) {
+        if (!c->hitTestVisible()) continue;
+        if (c->visibleAt(windowPoint)) return true;
+        // A press in a button's hit slop is the button's too.
+        const wb::Insets s = c->hitSlop();
+        const wb::Rect grown = c->mapRectToWindow(c->bounds()).inset({-s.left, -s.top, -s.right, -s.bottom});
+        if (touch_->visible() && c->visible() && grown.contains(windowPoint)) return true;
+    }
     return chat_->isOpen() && chat_->visibleAt(windowPoint);
 }
 

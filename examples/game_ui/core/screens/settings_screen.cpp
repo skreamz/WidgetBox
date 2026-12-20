@@ -1,6 +1,9 @@
 #include "core/screens/settings_screen.hpp"
 
+#include <algorithm>
 #include <array>
+#include <string>
+#include <variant>
 
 #include "core/screens/prompt_bar.hpp"
 #include "widgetbox/scale_preset.hpp"
@@ -51,16 +54,21 @@ wb::Checkbox& checkRow(wb::Widget& parent, const char* label, bool value, wb::Pa
     return box;
 }
 
-// A binding row: the action, then the pad button and the key that do it.
-void bindingRow(wb::Widget& parent, const char* action, wb::GamepadButton button, wb::Key key) {
-    wb::Row* line = nullptr;
-    settingRow(parent, action, line);
-    line->add<wb::ButtonPrompt>(button).setKey(wb::Shortcut{key});
+// The pad button a capture took: a button, or a trigger pulled past half way (a command binds a
+// trigger as the button of the same name).
+std::optional<wb::GamepadButton> capturedButton(const wb::CapturedInput& r) {
+    if (const auto* b = std::get_if<wb::GamepadButton>(&r.input)) return *b;
+    if (const auto* a = std::get_if<wb::GamepadAxis>(&r.input)) {
+        if (*a == wb::GamepadAxis::LeftTrigger) return wb::GamepadButton::LeftTrigger;
+        if (*a == wb::GamepadAxis::RightTrigger) return wb::GamepadButton::RightTrigger;
+    }
+    return std::nullopt;
 }
 
 }  // namespace
 
-SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings) {
+SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings, std::span<wb::Command* const> bindings)
+    : bindings_(bindings.begin(), bindings.end()) {
     setTag("panel");
     setSpacing(8);
     auto& title = add<wb::Label>("Settings");
@@ -105,12 +113,38 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings) {
     auto& controls = page(*tabs_, "Controls");
     invertY_ = &checkRow(controls, "Invert Y", settings.invertY);
     invertY_->onToggle([&settings](bool on) { settings.invertY = on; });
-    bindingRow(controls, "Fire", wb::GamepadButton::RightTrigger, wb::Key::Space);
-    bindingRow(controls, "Pause", wb::GamepadButton::Start, wb::Key::Escape);
-    bindingRow(controls, "Inventory", wb::GamepadButton::Back, wb::Key::I);
-    bindingRow(controls, "Chat", wb::GamepadButton::Y, wb::Key::T);
+    // A row per command: the BindingButton rebinds its pad button; the key is shown, not edited.
+    for (wb::Command* command : bindings_) {
+        const std::string label = command->plainLabel();
+        wb::Row* line = nullptr;
+        settingRow(controls, label.c_str(), line);
+        auto& button = line->add<wb::BindingButton>(command->gamepadButton());
+        button.setAccessibleName(label);
+        button.layout().minSize = {140, 0};
+        button.captured.connect([this, command](const wb::CapturedInput& r) {
+            if (const std::optional<wb::GamepadButton> b = capturedButton(r)) rebind(*command, *b);
+        });
+        bindingConns_.emplace_back(
+            command->changed.connect([&button, command] { button.setBinding(command->gamepadButton()); }));
+        bindingButtons_.push_back(&button);
+        if (command->shortcut()) {
+            auto& key = line->add<wb::ButtonPrompt>(wb::GamepadButton::A);
+            key.setButton(std::nullopt).setKey(command->shortcut()).setFamily(wb::InputFamily::KeyboardMouse);
+        } else {
+            line->add<wb::Label>("Left click");  // fire's key is the mouse button (HudScreen)
+        }
+    }
 
     addPromptBar(*this, true);
+}
+
+void SettingsScreen::rebind(wb::Command& command, wb::GamepadButton b) {
+    if (std::find(bindings_.begin(), bindings_.end(), &command) == bindings_.end()) return;
+    const std::optional<wb::GamepadButton> old = command.gamepadButton();
+    if (old == b) return;
+    for (wb::Command* other : bindings_)
+        if (other != &command && other->gamepadButton() == b) other->setGamepadButton(old);
+    command.setGamepadButton(b);
 }
 
 }  // namespace game
