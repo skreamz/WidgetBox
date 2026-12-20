@@ -1,0 +1,899 @@
+// Dashboard: a live analytics dashboard for an invented product ("Pulseboard"), with fake data
+// from a seeded generator (data.cpp) and charts painted by the example's own widgets
+// (charts.cpp, on wb::Painter). Every name and number is made up.
+//
+// - A sidebar of sections (Overview selected), a header with the page title, a pulsing "live"
+//   marker and the time of the last update, a date-range Dropdown and a light/dark theme toggle
+//   (Context::setTheme with a 0.3 s blend between the example's two themes).
+// - A grid of cards over a soft gradient with blurred colour blobs (Backdrop). The grid
+//   (CardGrid) reflows from 4 columns to 2 to 1 as the window narrows, live on resize, and
+//   scrolls when it does not fit.
+//   - Four KPI cards: glass (a BackdropBlur layer effect over the blobs, translucent fill), each
+//     with an animated wb::Counter, the change against the previous period and a sparkline. The
+//     Revenue card is the highlighted one: a glow spread in the accent colour.
+//   - Traffic: a line/area chart of this period against the previous one, with a y grid, axis
+//     labels, a hover guide and per-point tooltips (Widget::tooltipAt); each new bucket slides in
+//     from the right. The date range changes its buckets and labels.
+//   - Traffic sources (a donut with its legend), Goals (three wb::ValueBars easing as the data
+//     moves, the gain bar showing each step) and Revenue by channel (a bar chart), each with
+//     hover highlights and tooltips.
+//   - Recent events: a sortable TableView (sorted newest first; click a header to sort by
+//     another column, Amount numerically), new rows arriving as the data ticks.
+// - The data advances in fixed ticks of simulated time, 4 a second. In a normal run a Context
+//   timer wakes the loop at each tick boundary and the ticks follow the real time elapsed (so a
+//   144 Hz display ticks no faster than a 60 Hz one), and frames are drawn only while something
+//   changes or animates (counters and charts easing to a tick's values, the live marker's
+//   blink); between ticks an idle window sleeps. A --frames run instead ticks once every 15
+//   drawn frames and asks for a frame every pass, so its numbers are the same on every machine.
+//
+// Substitutions: the design names Painter::fillPolygon, which is private; the areas under the
+// lines are 2-unit columns of fillGradient (a vertical fade), and the donut's segments are thick
+// strokePolyline arcs. The chart tooltip pinned by --tooltip is the example's own Popup (the
+// library's tooltip opens only on a hover).
+//
+// Flags (the smoke tests run them under the offscreen video driver):
+//   --light         open in the light theme;
+//   --tooltip       after the first frame, pin a tooltip on a point of the traffic chart (the
+//                   9th bucket before the newest), kept on it as the data moves;
+//   --seed <n>      the data generator's seed (default 7);
+//   --frames <n>    with --exit, quit after n frames (default 240);
+//   --exit          quit after the frames, then check the run. While it runs it resizes the
+//                   window twice (to 2 columns, then 1) and back, checking the grid's column
+//                   count at each, switches the theme and back with the header's button, and
+//                   queues a mouse move over a bar. Afterwards: the card count, the chart series'
+//                   lengths, the data ticks for the frames drawn and the same data as a fresh
+//                   generator with the seed, the KPI counters' values, the event table's rows and
+//                   its newest-first sort, the column count at the window's width, the hovered
+//                   bar highlighted with its tooltip text, the pinned tooltip open (only) with
+//                   --tooltip, and the theme (light only with --light). A failed check prints
+//                   "dashboard-check-failed: <why>" and exits with 1.
+// An unknown flag prints the usage and exits with 2.
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <SDL3/SDL_log.h>
+#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_video.h>
+
+#include <widgetbox/animation.hpp>
+#include <widgetbox/app.hpp>
+#include <widgetbox/context.hpp>
+#include <widgetbox/effects.hpp>
+#include <widgetbox/hud.hpp>
+#include <widgetbox/item_model.hpp>
+#include <widgetbox/layout.hpp>
+#include <widgetbox/popup.hpp>
+#include <widgetbox/scroll_area.hpp>
+#include <widgetbox/sdl3.hpp>
+#include <widgetbox/signal.hpp>
+#include <widgetbox/table_view.hpp>
+#include <widgetbox/theme.hpp>
+#include <widgetbox/widgets.hpp>
+
+#include "charts.hpp"
+#include "data.hpp"
+
+namespace {
+
+using dashboard::Metrics;
+
+constexpr wb::Size kWindowSize{1440, 900};
+constexpr std::string_view kUsage =
+    "usage: widgetbox_dashboard [--light] [--tooltip] [--seed <n>] [--frames <n>] [--exit]";
+// --tooltip's bucket, counted back from the newest.
+constexpr std::size_t kPinnedFromEnd = 9;
+constexpr std::size_t kPinned = dashboard::kHistory - 1 - kPinnedFromEnd;
+constexpr std::size_t kCards = 9;
+// The bar the --exit run hovers (Social), at this fraction of its frames.
+constexpr std::size_t kProbedBar = 2;
+constexpr double kProbeAt = 0.9;
+// The --exit run switches the theme at these fractions of its frames (and so ends in the theme
+// it started in).
+constexpr std::array<double, 2> kThemeSwitches{0.4, 0.6};
+constexpr float kThemeBlendSeconds = 0.3f;
+// A normal run's data ticks per second of real time (a --frames run: one per kFramesPerTick
+// frames, the same rate at 60 fps).
+constexpr std::uint64_t kTicksPerSecond = 4;
+constexpr std::uint64_t kTickNs = 1'000'000'000 / kTicksPerSecond;
+// The sections of the sidebar (the first is the page shown).
+constexpr std::array<std::string_view, 6> kSections{"Overview", "Audience", "Revenue", "Campaigns", "Reports",
+                                                    "Settings"};
+
+struct UsageError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct Options {
+    bool light = false, tooltip = false, exitAfter = false;
+    std::uint64_t seed = 7, frames = 240;
+};
+
+std::uint64_t parseNumber(std::string_view flag, std::string_view n, bool positive) {
+    std::uint64_t v = 0;
+    const auto [end, ec] = std::from_chars(n.data(), n.data() + n.size(), v);
+    if (ec != std::errc{} || end != n.data() + n.size() || (positive && v == 0))
+        throw UsageError(std::string(flag) + (positive ? " takes a positive whole number" : " takes a whole number"));
+    return v;
+}
+
+Options parseOptions(int argc, char* argv[]) {
+    Options o;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--light")
+            o.light = true;
+        else if (arg == "--tooltip")
+            o.tooltip = true;
+        else if (arg == "--exit")
+            o.exitAfter = true;
+        else if (arg == "--seed" && i + 1 < argc)
+            o.seed = parseNumber(arg, argv[++i], false);
+        else if (arg == "--frames" && i + 1 < argc)
+            o.frames = parseNumber(arg, argv[++i], true);
+        else
+            throw UsageError("unknown argument '" + std::string(arg) + "'");
+    }
+    return o;
+}
+
+// The example's two themes: the built-in tokens with an indigo accent and deep navy (dark) or
+// cool grey (light) surfaces, and the dashboard's own rules (cards, glass, the sidebar, the
+// type scale, the goal bars, the pinned tooltip).
+std::shared_ptr<const wb::Theme> makeTheme(bool light) {
+    wb::ThemeTokens k = light ? wb::themes::lightTokens() : wb::themes::darkTokens();
+    auto& p = k.palette;
+    if (light) {
+        p.background = wb::Color::fromHex(0xF3F5FBFF);
+        p.surface = wb::Color::fromHex(0xFFFFFFFF);
+        p.surfaceRaised = wb::Color::fromHex(0xF6F7FBFF);
+        p.border = wb::Color::fromHex(0xE3E6F0FF);
+        p.text = wb::Color::fromHex(0x1A1F36FF);
+        p.textMuted = wb::Color::fromHex(0x6B7290FF);
+        p.primary = wb::Color::fromHex(0x5B4BEAFF);
+        p.focusRing = wb::Color::fromHex(0x8C7FF2FF);
+        p.success = wb::Color::fromHex(0x0E9F6EFF);
+        p.danger = wb::Color::fromHex(0xE0435EFF);
+    } else {
+        p.background = wb::Color::fromHex(0x0D1124FF);
+        p.surface = wb::Color::fromHex(0x161B30FF);
+        p.surfaceRaised = wb::Color::fromHex(0x1F2540FF);
+        p.border = wb::Color::fromHex(0x283050FF);
+        p.text = wb::Color::fromHex(0xE8EBF5FF);
+        p.textMuted = wb::Color::fromHex(0x8E95B2FF);
+        p.primary = wb::Color::fromHex(0x8174FFFF);
+        p.focusRing = wb::Color::fromHex(0xA79EFFFF);
+        p.success = wb::Color::fromHex(0x34D399FF);
+        p.danger = wb::Color::fromHex(0xFB7185FF);
+    }
+    const std::shared_ptr<wb::Theme> t = wb::themes::fromTokens(k);
+    const wb::Color clear{0, 0, 0, 0};
+    const wb::Shadow cardShadow{.offset = {0, 10}, .blur = 28,
+                                .color = light ? wb::Color{40, 50, 110, 26} : wb::Color{0, 0, 0, 90}};
+    t->rule({"Panel", "card"}, {.background = p.surface, .border = p.border, .borderWidth = 1.f, .radius = 16.f,
+                                .padding = wb::Insets{18, 16, 18, 16}, .shadow = cardShadow});
+    // Glass: a translucent fill over the backdrop blur the code sets (Dashboard::applyEffects).
+    wb::Color glass = p.surface, glassEdge = light ? wb::Color{255, 255, 255, 230} : wb::Color{255, 255, 255, 26};
+    glass.a = static_cast<std::uint8_t>(light ? 170 : 140);
+    t->rule({"Panel", "glass"}, {.background = glass, .border = glassEdge, .borderWidth = 1.f, .radius = 16.f,
+                                 .padding = wb::Insets{18, 14, 18, 12}, .shadow = cardShadow});
+    wb::Color side = p.surface;
+    side.a = static_cast<std::uint8_t>(light ? 215 : 200);
+    t->rule({"Panel", "sidebar"}, {.background = side, .border = p.border, .borderWidth = 0.f, .radius = 0.f,
+                                   .padding = wb::Insets{16, 20, 16, 18}});
+    // Sidebar entries: flat until hovered; the selected one tinted with the accent.
+    wb::Color hover = p.text, selected = p.primary;
+    hover.a = 14;
+    selected.a = static_cast<std::uint8_t>(light ? 28 : 46);
+    t->rule({"Button", "nav"}, {.background = clear, .foreground = p.textMuted, .border = clear, .borderWidth = 0.f,
+                                .radius = 10.f, .padding = wb::Insets{14, 10, 14, 10}, .clearShadow = true});
+    t->rule({"Button", "nav", wb::WidgetState::Hovered}, {.background = hover, .foreground = p.text});
+    t->rule({"Button", "nav", wb::WidgetState::Pressed}, {.background = selected});
+    t->rule({"Button", "nav-selected"}, {.background = selected, .foreground = light ? p.primary : p.text,
+                                         .border = clear, .borderWidth = 0.f, .radius = 10.f,
+                                         .padding = wb::Insets{14, 10, 14, 10}, .clearShadow = true});
+    t->rule({"Button", "nav-selected", wb::WidgetState::Hovered}, {.background = selected});
+    t->rule({"Button", "nav-selected", wb::WidgetState::Pressed}, {.background = selected});
+    t->rule({"Button", "pill"}, {.radius = 18.f, .padding = wb::Insets{14, 7, 14, 7}});
+    // The type scale.
+    t->rule({"Label", "brand"}, {.foreground = p.text, .fontSize = 18.f});
+    t->rule({"Label", "h1"}, {.foreground = p.text, .fontSize = 26.f});
+    t->rule({"Label", "card-title"}, {.foreground = p.text, .fontSize = 15.f});
+    t->rule({"Label", "muted"}, {.foreground = p.textMuted, .fontSize = 12.f});
+    t->rule({"Label", "section"}, {.foreground = p.textMuted, .padding = wb::Insets{14, 14, 0, 4}, .fontSize = 11.f});
+    t->rule({"Label", "kpi-name"}, {.foreground = p.textMuted, .fontSize = 13.f});
+    t->rule({"Label", "strong"}, {.foreground = p.text, .fontSize = 13.f});
+    t->rule({"Label", "delta-up"}, {.foreground = p.success, .fontSize = 12.f});
+    t->rule({"Label", "delta-down"}, {.foreground = p.danger, .fontSize = 12.f});
+    t->rule({"Counter", "kpi"}, {.foreground = p.text, .fontSize = 30.f});
+    // The goal bars: a track and a fill per goal in the chart colours (gain: a lighter step).
+    const dashboard::ChartColors cc = dashboard::chartColors(*t);
+    for (std::size_t i = 0; i < dashboard::kGoals; ++i) {
+        const std::string tag = "goal-" + std::to_string(i);
+        const wb::Color fill = cc.series[i == 0 ? 0 : i == 1 ? 1 : 2];
+        t->rule({"ValueBar", tag}, {.background = cc.track, .radius = 4.f});
+        t->rule({"ValueBar", tag, {}, "fill"}, {.background = fill, .radius = 4.f});
+        t->rule({"ValueBar", tag, {}, "gain"}, {.background = wb::lerp(fill, wb::Color{255, 255, 255, 255}, 0.45f),
+                                               .radius = 4.f});
+    }
+    t->rule({"Popup", "chart-tip"}, {.background = p.surfaceRaised, .border = p.border, .borderWidth = 1.f,
+                                     .radius = 10.f, .padding = wb::Insets{12, 9, 12, 10},
+                                     .shadow = wb::Shadow{.offset = {0, 6}, .blur = 18,
+                                                          .color = wb::Color{0, 0, 0, light ? std::uint8_t{40} : std::uint8_t{120}}}});
+    // The table sits on the card: no fill of its own.
+    t->rule({"TableView"}, {.background = clear});
+    t->rule({"TableBody"}, {.background = clear});
+    return t;
+}
+
+// The event table's rows: a copy of the generator's events, newest first, kept in step by sync()
+// with row signals (so a sorted view re-sorts and keeps its place).
+class EventsModel final : public wb::ListModel {
+public:
+    std::size_t rowCount() const override { return rows_.size(); }
+    std::string text(std::size_t row, std::size_t column) const override {
+        if (row >= rows_.size()) return {};
+        const dashboard::Event& e = rows_[row];
+        switch (column) {
+        case 0: return dashboard::clockText(e.seconds);
+        case 1: return std::string(Metrics::eventKind(e.kind));
+        case 2: return std::string(Metrics::accountName(e.account));
+        case 3: return std::string(Metrics::regionName(e.region));
+        case 4: return e.cents != 0 ? dashboard::money(e.cents) : std::string("\xE2\x80\x94");
+        default: return {};
+        }
+    }
+    // Takes the events newer than its newest row, then drops the rows past kMaxEvents.
+    void sync(const std::deque<dashboard::Event>& events) {
+        const std::uint64_t newest = rows_.empty() ? 0 : rows_.front().id;
+        std::size_t fresh = 0;
+        while (fresh < events.size() && events[fresh].id > newest) ++fresh;
+        if (fresh > 0) {
+            rows_.insert(rows_.begin(), events.begin(), events.begin() + static_cast<std::ptrdiff_t>(fresh));
+            rowsInserted.emit(0, fresh);
+        }
+        if (rows_.size() > dashboard::kMaxEvents) {
+            const std::size_t extra = rows_.size() - dashboard::kMaxEvents;
+            rows_.resize(dashboard::kMaxEvents);
+            rowsRemoved.emit(dashboard::kMaxEvents, extra);
+        }
+    }
+    const std::vector<dashboard::Event>& rows() const { return rows_; }
+
+private:
+    std::vector<dashboard::Event> rows_;
+};
+
+// The whole window. Built after the App and destroyed before it; connections to `this` go first.
+class Dashboard {
+public:
+    Dashboard(wb::App& app, const Options& o);
+    ~Dashboard() {
+        conns_.clear();
+        ctx_.cancelTimer(clock_);
+    }
+    Dashboard(const Dashboard&) = delete;
+    Dashboard& operator=(const Dashboard&) = delete;
+
+    // A --frames run, after each drawn frame: ticks the data up to the frame count's ticks.
+    void frame(std::uint64_t frameCount) { advanceTo(frameCount / dashboard::kFramesPerTick); }
+    // After the first frame (the charts have their size): the --tooltip pin.
+    void afterFirstFrame();
+    // Each pass: keeps the pinned tooltip on its point and its text current.
+    void keepTooltip();
+    int columns() const { return grid_->columns(); }
+    // The --exit run's hover: a mouse move queued over the bar chart's kProbedBar.
+    void hoverProbe();
+    // The --exit run's theme switches: a click of the header's theme button.
+    void clickThemeButton() { themeButton_->clicked.emit(); }
+    // The --exit checks: empty when the run is right, else why not.
+    std::string check(std::uint64_t frames) const;
+
+private:
+    void buildSidebar(wb::Widget& page);
+    void buildHeader(wb::Widget& content);
+    void buildCards();
+    wb::Panel& addCard(std::string_view title, std::string_view subtitle, int span, float height,
+                       std::string_view tag = "card");
+    void buildKpi(std::size_t i);
+    void buildTooltip();
+    void selectSection(std::size_t i);
+    void setLight(bool light);
+    void applyEffects();
+    // Shows the generator's current values in every card (`shifted`: the traffic chart moved
+    // one bucket on since the last call).
+    void refresh(bool shifted);
+    // Ticks the data up to `ticks` ticks in all, then shows it.
+    void advanceTo(std::uint64_t ticks);
+    // A normal run: a timer at the next tick boundary of the real time since the start.
+    void scheduleTick();
+
+    wb::Context& ctx_;
+    wb::Window& win_;
+    const Options opts_;
+    std::shared_ptr<const wb::Theme> dark_ = makeTheme(false), light_ = makeTheme(true);
+    bool light_on_ = false;
+    Metrics metrics_;
+    std::uint64_t lastShifts_ = 0;
+    // A normal run's clock: the start (SDL_GetTicksNS) and the pending tick timer.
+    std::uint64_t startNs_ = 0;
+    wb::TimerId clock_ = wb::TimerId::Invalid;
+    dashboard::Dot* live_ = nullptr;
+
+    std::vector<wb::Button*> nav_;
+    wb::Label *title_ = nullptr, *updated_ = nullptr;
+    wb::Button* themeButton_ = nullptr;
+    wb::Dropdown* range_ = nullptr;
+    dashboard::CardGrid* grid_ = nullptr;
+    struct KpiCard {
+        wb::Panel* card = nullptr;
+        wb::Counter* counter = nullptr;
+        wb::Label* delta = nullptr;
+        dashboard::Sparkline* spark = nullptr;
+    };
+    std::array<KpiCard, dashboard::kKpis> kpis_{};
+    dashboard::LineChart* traffic_ = nullptr;
+    wb::Label* trafficSubtitle_ = nullptr;
+    dashboard::DonutChart* donut_ = nullptr;
+    dashboard::BarChart* bars_ = nullptr;
+    struct GoalRow {
+        wb::ValueBar* bar = nullptr;
+        wb::Label *percent = nullptr, *detail = nullptr;
+    };
+    std::array<GoalRow, dashboard::kGoals> goals_{};
+    std::shared_ptr<EventsModel> events_ = std::make_shared<EventsModel>();
+    wb::TableView* table_ = nullptr;
+    // The pinned tooltip (--tooltip).
+    wb::Popup* tip_ = nullptr;
+    wb::Label *tipTitle_ = nullptr, *tipCurrent_ = nullptr, *tipPrevious_ = nullptr;
+    wb::Rect tipRect_{};
+    std::vector<wb::ScopedConnection> conns_;
+};
+
+Dashboard::Dashboard(wb::App& app, const Options& o)
+    : ctx_(app.context()), win_(app.window()), opts_(o), metrics_(o.seed) {
+    light_on_ = o.light;
+    ctx_.setTheme(light_on_ ? light_ : dark_);
+    auto& page = win_.root().add<dashboard::Backdrop>();
+    buildSidebar(page);
+    auto& content = page.add<wb::Column>();
+    content.layout().stretch = 1;
+    content.setPadding({20, 18, 20, 0}).setSpacing(10);
+    buildHeader(content);
+    auto& scroll = content.add<wb::ScrollArea>();
+    scroll.setAccessibleName("Dashboard cards");
+    scroll.layout().stretch = 1;
+    grid_ = &scroll.add<dashboard::CardGrid>();
+    // Room for the cards' shadows and the highlighted card's glow inside the scroll clip.
+    grid_->layout().margin = {12, 10, 12, 16};
+    buildCards();
+    buildTooltip();
+    applyEffects();
+    refresh(false);
+    if (!opts_.exitAfter) {
+        startNs_ = SDL_GetTicksNS();
+        scheduleTick();
+    }
+}
+
+void Dashboard::buildSidebar(wb::Widget& page) {
+    auto& side = page.add<wb::Panel>();
+    side.setTag("sidebar");
+    side.setSpacing(4);
+    side.layout().preferred.w = 220;
+    side.layout().minSize.w = 220;
+    auto& brand = side.add<wb::Row>();
+    brand.setSpacing(10).setPadding({6, 2, 0, 18});
+    brand.layout().crossAlign = wb::Align::Start;
+    auto& logo = brand.add<dashboard::Dot>(0, 14);
+    logo.layout().crossAlign = wb::Align::Center;
+    brand.add<wb::Label>("Pulseboard").setTag("brand");
+    side.add<wb::Label>("WORKSPACE").setTag("section");
+    for (std::size_t i = 0; i < kSections.size(); ++i) {
+        if (i == 4) side.add<wb::Label>("MORE").setTag("section");
+        auto& b = side.add<wb::Button>(std::string(kSections[i]));
+        b.onClick([this, i] { selectSection(i); });
+        nav_.push_back(&b);
+    }
+    side.add<wb::Spacer>().layout().stretch = 1;
+    auto& plan = side.add<wb::Label>("Demo workspace \xC2\xB7 sample data");
+    plan.setTag("muted");
+    plan.setWrap(true);
+    selectSection(0);
+}
+
+void Dashboard::buildHeader(wb::Widget& content) {
+    auto& header = content.add<wb::Row>();
+    header.setSpacing(12).setPadding({12, 0, 12, 4});
+    auto& titles = header.add<wb::Column>();
+    titles.setSpacing(4);
+    title_ = &titles.add<wb::Label>("Overview");
+    title_->setTag("h1");
+    auto& status = titles.add<wb::Row>();
+    status.setSpacing(8);
+    auto& live = status.add<dashboard::Dot>(-1, 8);
+    live.layout().crossAlign = wb::Align::Center;
+    live_ = &live;  // blinks once a second, as the data ticks (advanceTo)
+    updated_ = &status.add<wb::Label>("");
+    updated_->setTag("muted");
+    header.add<wb::Spacer>().layout().stretch = 1;
+    std::vector<std::string> ranges;
+    for (const std::string_view r : dashboard::kRanges) ranges.emplace_back(r);
+    range_ = &header.add<wb::Dropdown>(std::move(ranges));
+    range_->setSelected(0);
+    range_->setAccessibleName("Date range");
+    range_->setTooltip("Date range of the traffic chart");
+    range_->layout().preferred.w = 170;
+    range_->layout().crossAlign = wb::Align::Center;
+    conns_.emplace_back(range_->changed.connect([this](std::size_t i) {
+        metrics_.setRange(i);
+        trafficSubtitle_->setText("Visitors per bucket \xC2\xB7 " + std::string(dashboard::kRanges[i]));
+        refresh(false);
+    }));
+    themeButton_ = &header.add<wb::Button>("");
+    themeButton_->setTag("pill");
+    themeButton_->setAccessibleName("Switch between the light and dark theme");
+    themeButton_->layout().crossAlign = wb::Align::Center;
+    themeButton_->onClick([this] { setLight(!light_on_); });
+    themeButton_->setText(light_on_ ? "Dark theme" : "Light theme");
+}
+
+wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle, int span, float height,
+                              std::string_view tag) {
+    auto& card = grid_->add<wb::Panel>();
+    card.setTag(std::string(tag));
+    card.setSpacing(10);
+    grid_->addCard(card, span, height);
+    if (!title.empty()) {
+        auto& head = card.add<wb::Column>();
+        head.setSpacing(3);
+        head.add<wb::Label>(std::string(title)).setTag("card-title");
+        if (!subtitle.empty()) head.add<wb::Label>(std::string(subtitle)).setTag("muted");
+    }
+    return card;
+}
+
+void Dashboard::buildKpi(std::size_t i) {
+    const dashboard::Kpi& k = metrics_.kpis()[i];
+    KpiCard& c = kpis_[i];
+    c.card = &addCard({}, {}, 1, 142, "glass");
+    c.card->setSpacing(4);
+    auto& name = c.card->add<wb::Label>(std::string(k.name));
+    name.setTag("kpi-name");
+    c.counter = &c.card->add<wb::Counter>(k.value);
+    c.counter->setTag("kpi");
+    c.counter->setGrouping(true).setReserveDigits(6).setSeconds(0.18f);  // done well within a data tick (0.25 s)
+    if (!k.prefix.empty()) c.counter->setPrefix(std::string(k.prefix));
+    c.counter->setLabel(std::string(k.name));
+    c.counter->layout().crossAlign = wb::Align::Start;
+    auto& row = c.card->add<wb::Row>();
+    row.setSpacing(6);
+    c.delta = &row.add<wb::Label>("");
+    row.add<wb::Label>("vs previous period").setTag("muted");
+    c.spark = &c.card->add<dashboard::Sparkline>(static_cast<int>(i % 5));
+    c.spark->setAccessibleName(std::string(k.name) + " trend");
+    c.spark->layout().stretch = 1;
+}
+
+void Dashboard::buildCards() {
+    for (std::size_t i = 0; i < dashboard::kKpis; ++i) buildKpi(i);
+
+    wb::Panel& traffic = addCard({}, {}, 2, 310);
+    {
+        // The title with the legend at the right.
+        auto& head = traffic.add<wb::Row>();
+        head.setSpacing(14);
+        auto& titles = head.add<wb::Column>();
+        titles.setSpacing(3);
+        titles.add<wb::Label>("Traffic").setTag("card-title");
+        trafficSubtitle_ = &titles.add<wb::Label>("Visitors per bucket \xC2\xB7 " + std::string(dashboard::kRanges[0]));
+        trafficSubtitle_->setTag("muted");
+        head.add<wb::Spacer>().layout().stretch = 1;
+        for (const auto& [series, text] : {std::pair{0, "This period"}, std::pair{1, "Previous period"}}) {
+            auto& item = head.add<wb::Row>();
+            item.setSpacing(6);
+            item.layout().crossAlign = wb::Align::Start;
+            item.add<dashboard::Dot>(series, 8).layout().crossAlign = wb::Align::Center;
+            item.add<wb::Label>(text).setTag("muted");
+        }
+    }
+    traffic_ = &traffic.add<dashboard::LineChart>();
+    traffic_->setAccessibleName("Traffic chart");
+    traffic_->layout().stretch = 1;
+    traffic_->setLabels([this](std::size_t i) { return metrics_.axisLabel(i); },
+                        [this](std::size_t i) { return metrics_.pointLabel(i); });
+
+    wb::Panel& sources = addCard("Traffic sources", "Share of visits", 1, 310);
+    donut_ = &sources.add<dashboard::DonutChart>();
+    donut_->setAccessibleName("Traffic sources chart");
+    donut_->layout().stretch = 1;
+
+    wb::Panel& goals = addCard("Goals", "Quarter to date", 1, 310);
+    goals.setSpacing(8);
+    for (std::size_t i = 0; i < dashboard::kGoals; ++i) {
+        GoalRow& g = goals_[i];
+        auto& top = goals.add<wb::Row>();
+        top.setSpacing(8);
+        if (i > 0) top.layout().margin = {0, 8, 0, 0};
+        top.add<wb::Label>(std::string(metrics_.goals()[i].name)).setTag("strong");
+        top.add<wb::Spacer>().layout().stretch = 1;
+        g.percent = &top.add<wb::Label>("");
+        g.percent->setTag("strong");
+        g.bar = &goals.add<wb::ValueBar>();
+        g.bar->setTag("goal-" + std::to_string(i));
+        g.bar->setRange(0, 1).setValueImmediate(static_cast<float>(metrics_.goals()[i].fraction()));
+        g.bar->setTiming(0.15f, 0.04f, 0.16f);  // settles within a data tick
+        g.bar->setLabel(std::string(metrics_.goals()[i].name));
+        g.bar->layout().preferred.h = 8;
+        g.detail = &goals.add<wb::Label>("");
+        g.detail->setTag("muted");
+    }
+
+    wb::Panel& channels = addCard("Revenue by channel", "This period, in dollars", 2, 290);
+    bars_ = &channels.add<dashboard::BarChart>();
+    bars_->setAccessibleName("Revenue by channel chart");
+    bars_->layout().stretch = 1;
+
+    wb::Panel& recent = addCard("Recent events", "Live \xC2\xB7 click a column to sort", 2, 290);
+    table_ = &recent.add<wb::TableView>();
+    const auto byId = [m = events_](std::size_t a, std::size_t b) { return m->rows()[a].id < m->rows()[b].id; };
+    const auto byAmount = [m = events_](std::size_t a, std::size_t b) {
+        return m->rows()[a].cents < m->rows()[b].cents;
+    };
+    // Widths that fit the card at the default window size with room for the vertical scrollbar
+    // (it overlays the rows' right edge), so the right-aligned Amount is never under it and no
+    // horizontal scrollbar appears; the last column does not stretch into the scrollbar's room.
+    table_->setColumns({
+        {.title = "Time", .width = 82, .less = byId},
+        {.title = "Event", .width = 94},
+        {.title = "Account", .width = 138},
+        {.title = "Region", .width = 108},
+        {.title = "Amount", .width = 92, .align = wb::Align::End, .less = byAmount},
+    });
+    table_->setStretchLastColumn(false);
+    events_->sync(metrics_.events());
+    table_->setModel(events_);
+    table_->setSort(0, wb::SortOrder::Descending);
+    table_->body().setAccessibleName("Recent events");  // the body is the table's accessibility node
+    table_->layout().stretch = 1;
+}
+
+void Dashboard::buildTooltip() {
+    tip_ = &win_.overlay().add<wb::Popup>();
+    tip_->setTag("chart-tip");
+    tip_->setDismissible(false);
+    tip_->setGap(10);
+    tip_->setAlign(wb::Align::Center);
+    tip_->setSpacing(5);
+    tip_->setAccessibleName("Traffic chart point");
+    tipTitle_ = &tip_->add<wb::Label>("");
+    tipTitle_->setTag("muted");
+    for (int series : {0, 1}) {
+        auto& row = tip_->add<wb::Row>();
+        row.setSpacing(8);
+        row.add<dashboard::Dot>(series, 8).layout().crossAlign = wb::Align::Center;
+        (series == 0 ? tipCurrent_ : tipPrevious_) = &row.add<wb::Label>("");
+        (series == 0 ? tipCurrent_ : tipPrevious_)->setTag("strong");
+    }
+}
+
+void Dashboard::selectSection(std::size_t i) {
+    for (std::size_t n = 0; n < nav_.size(); ++n) nav_[n]->setTag(n == i ? "nav-selected" : "nav");
+    if (title_) title_->setText(std::string(kSections[i]));
+}
+
+void Dashboard::setLight(bool light) {
+    light_on_ = light;
+    ctx_.setTheme(light ? light_ : dark_, kThemeBlendSeconds);
+    themeButton_->setText(light ? "Dark theme" : "Light theme");
+    applyEffects();
+}
+
+void Dashboard::applyEffects() {
+    // Glass KPI cards blur the gradient and blobs behind them; the Revenue card also glows in the
+    // accent colour.
+    const wb::Color accent = (light_on_ ? light_ : dark_)->tokens().palette.primary;
+    for (std::size_t i = 0; i < kpis_.size(); ++i) {
+        wb::Effects fx{.backdrop = wb::BackdropBlur{.radius = 18, .tint = {0, 0, 0, 0}, .cornerRadius = 16}};
+        if (i == 0) {
+            wb::Color glow = accent;
+            glow.a = static_cast<std::uint8_t>(light_on_ ? 150 : 210);
+            fx.spread = wb::SpreadEffect{.kind = wb::SpreadKind::Glow, .color = glow, .radius = 14, .strength = 0.8f};
+        }
+        kpis_[i].card->setEffects(fx);
+    }
+}
+
+void Dashboard::refresh(bool shifted) {
+    for (std::size_t i = 0; i < dashboard::kKpis; ++i) {
+        const dashboard::Kpi& k = metrics_.kpis()[i];
+        KpiCard& c = kpis_[i];
+        c.counter->setValue(k.value);
+        const double d = k.deltaPercent();
+        char buf[24];
+        std::snprintf(buf, sizeof buf, "%s%.1f%%", d >= 0 ? "\xE2\x96\xB2 +" : "\xE2\x96\xBC ", d);
+        if (c.delta->text() != buf) c.delta->setText(buf);
+        c.delta->setTag(d >= 0 ? "delta-up" : "delta-down");
+        c.spark->setData(k.spark);
+    }
+    traffic_->setData(metrics_.current(), metrics_.previous(), shifted);
+
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i < dashboard::kSources; ++i) names.emplace_back(Metrics::sourceName(i));
+    donut_->setSegments(std::move(names), metrics_.sources());
+    names.clear();
+    for (std::size_t i = 0; i < dashboard::kChannels; ++i) names.emplace_back(Metrics::channelName(i));
+    bars_->setBars(std::move(names), metrics_.channels());
+
+    for (std::size_t i = 0; i < dashboard::kGoals; ++i) {
+        const dashboard::Goal& g = metrics_.goals()[i];
+        GoalRow& row = goals_[i];
+        const auto f = static_cast<float>(g.fraction());
+        if (row.bar->value() != f) row.bar->setValue(f);
+        char pct[16];
+        std::snprintf(pct, sizeof pct, "%.0f%%", g.fraction() * 100);
+        if (row.percent->text() != pct) row.percent->setText(pct);
+        const std::string detail = i == 0 ? "$" + dashboard::grouped(std::llround(g.value)) + " of $" +
+                                                dashboard::grouped(std::llround(g.target))
+                                          : dashboard::grouped(std::llround(g.value)) + " of " +
+                                                dashboard::grouped(std::llround(g.target));
+        if (row.detail->text() != detail) row.detail->setText(detail);
+    }
+    events_->sync(metrics_.events());
+    const std::string updated = "Live \xC2\xB7 updated " + dashboard::clockText(metrics_.clock());
+    if (updated_->text() != updated) updated_->setText(updated);
+}
+
+void Dashboard::advanceTo(std::uint64_t ticks) {
+    if (metrics_.ticks() >= ticks) return;
+    const std::uint64_t before = metrics_.ticks();
+    while (metrics_.ticks() < ticks) metrics_.tick();
+    const std::uint64_t shifts = metrics_.ticks() / dashboard::kTicksPerBucket;
+    refresh(shifts != lastShifts_);
+    lastShifts_ = shifts;
+    // The live marker blinks once a second (every kTicksPerSecond ticks): a short animation, not
+    // an endless one, so the window can sleep between ticks.
+    if (before / kTicksPerSecond != ticks / kTicksPerSecond)
+        wb::animate(*live_).duration(0.12f).fade(1, 0.3f).repeat(1).yoyo();
+}
+
+void Dashboard::scheduleTick() {
+    const std::uint64_t elapsed = SDL_GetTicksNS() - startNs_;
+    const std::uint64_t untilNext = kTickNs - elapsed % kTickNs;
+    clock_ = ctx_.addTimer(static_cast<double>(untilNext) * 1e-9, [this] {
+        clock_ = wb::TimerId::Invalid;
+        advanceTo((SDL_GetTicksNS() - startNs_) / kTickNs);
+        scheduleTick();
+    });
+}
+
+void Dashboard::afterFirstFrame() {
+    if (!opts_.tooltip) return;
+    traffic_->setPinned(kPinned);
+    keepTooltip();
+}
+
+void Dashboard::keepTooltip() {
+    if (!opts_.tooltip) return;
+    const wb::Rect r = traffic_->pointRect(kPinned);
+    if (r.empty()) return;
+    const std::string title = metrics_.pointLabel(kPinned);
+    const std::string current = "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned]));
+    const std::string previous = "Previous  " + dashboard::grouped(std::llround(metrics_.previous()[kPinned]));
+    if (tipTitle_->text() != title) tipTitle_->setText(title);
+    if (tipCurrent_->text() != current) tipCurrent_->setText(current);
+    if (tipPrevious_->text() != previous) tipPrevious_->setText(previous);
+    // Reopened if it closed (its point scrolled out of view at a narrow width, say).
+    if (!tip_->isOpen()) {
+        tip_->openNear(*traffic_, r, wb::Placement::Above);
+        tipRect_ = r;
+    } else if (r != tipRect_) {
+        tip_->moveNear(r);
+        tipRect_ = r;
+    }
+}
+
+void Dashboard::hoverProbe() {
+    const wb::Vec2 at = bars_->barCentre(kProbedBar);
+    ctx_.queueEvent(win_.id(), wb::PointerEvent{.action = wb::PointerAction::Move, .type = wb::PointerType::Mouse,
+                                                .pos = at});
+}
+
+std::string Dashboard::check(std::uint64_t frames) const {
+    if (grid_->cardCount() != kCards)
+        return std::to_string(grid_->cardCount()) + " cards, not " + std::to_string(kCards);
+    for (const KpiCard& k : kpis_)
+        if (k.spark->pointCount() != dashboard::kSparkPoints) return "a sparkline does not have its points";
+    if (traffic_->pointCount() != dashboard::kHistory || traffic_->previousCount() != dashboard::kHistory)
+        return "the traffic chart has " + std::to_string(traffic_->pointCount()) + " and " +
+               std::to_string(traffic_->previousCount()) + " points, not " + std::to_string(dashboard::kHistory);
+    if (bars_->barCount() != dashboard::kChannels) return "the bar chart does not have its bars";
+    if (donut_->segmentCount() != dashboard::kSources) return "the donut does not have its segments";
+
+    // The data: one tick per kFramesPerTick frames drawn, and the same values as a fresh
+    // generator with the seed (simulated time, not wall time).
+    const std::uint64_t ticks = frames / dashboard::kFramesPerTick;
+    if (metrics_.ticks() != ticks)
+        return "the data ticked " + std::to_string(metrics_.ticks()) + " times, not " + std::to_string(ticks);
+    Metrics replay(opts_.seed);
+    for (std::uint64_t i = 0; i < ticks; ++i) replay.tick();
+    for (std::size_t i = 0; i < dashboard::kKpis; ++i) {
+        if (replay.kpis()[i].value != metrics_.kpis()[i].value) return "the data is not deterministic for the seed";
+        if (kpis_[i].counter->value() != metrics_.kpis()[i].value)
+            return std::string(metrics_.kpis()[i].name) + "'s counter does not show its value";
+    }
+    if (replay.events().size() != metrics_.events().size() ||
+        (!replay.events().empty() && replay.events().front().id != metrics_.events().front().id) ||
+        replay.current() != metrics_.current())
+        return "the data is not deterministic for the seed";
+
+    // The table: every event the generator holds, newest first.
+    const std::size_t rows = metrics_.events().size();
+    if (events_->rowCount() != rows || table_->body().count() != rows)
+        return "the event table shows " + std::to_string(table_->body().count()) + " rows, not " +
+               std::to_string(rows);
+    if (rows < dashboard::kOpeningEvents) return "the event table lost its opening rows";
+    if (table_->sortColumn() != std::optional<std::size_t>(0) || table_->sortOrder() != wb::SortOrder::Descending)
+        return "the event table is not sorted by time, newest first";
+    for (std::size_t i = 0; i + 1 < rows; ++i) {
+        const std::optional<wb::ItemKey> a = table_->body().keyOfIndex(i), b = table_->body().keyOfIndex(i + 1);
+        if (!a || !b || *a >= rows || *b >= rows) return "the event table's view order has a hole";
+        if (events_->rows()[*a].id <= events_->rows()[*b].id) return "the event table's rows are not newest first";
+    }
+
+    // The grid's columns at the window's width.
+    const int expected = dashboard::columnsFor(grid_->bounds().w);
+    if (grid_->columns() != expected)
+        return "the grid has " + std::to_string(grid_->columns()) + " columns at width " +
+               std::to_string(grid_->bounds().w) + ", not " + std::to_string(expected);
+    if (win_.size().w == kWindowSize.w && expected != 4) return "the grid does not have 4 columns at the default width";
+    if (win_.size().w == kWindowSize.w) {
+        // At the default size the table's columns and the vertical scrollbar fit its width (no
+        // horizontal scrollbar, Amount clear of the vertical one).
+        float columns = 0;
+        for (std::size_t i = 0; i < table_->columnCount(); ++i)
+            if (table_->column(i).visible) columns += table_->column(i).width;
+        const float room = table_->body().bounds().w - wb::ScrollArea::kBarThickness - 2 * wb::ScrollArea::kBarInset;
+        if (columns > room)
+            return "the event table's columns are " + std::to_string(static_cast<int>(columns)) + " wide, more than its " +
+                   std::to_string(static_cast<int>(room)) + " of room";
+        // Every x-axis label of the traffic chart is inside the chart.
+        const wb::Rect b = traffic_->bounds(), labels = traffic_->labelExtent();
+        if (labels.empty() || labels.x < b.x || labels.x + labels.w > b.x + b.w + 0.5f)
+            return "a traffic chart axis label leaves the chart";
+    }
+
+    // The hover the run queued: the bar is highlighted and its tooltip names it with its value.
+    if (bars_->hovered() != std::optional<std::size_t>(kProbedBar)) return "the hovered bar is not highlighted";
+    const std::optional<wb::TooltipSpot> spot = bars_->tooltipAt(bars_->barCentre(kProbedBar));
+    if (!spot || !spot->text.starts_with(std::string(Metrics::channelName(kProbedBar)) + ": $"))
+        return "the hovered bar's tooltip is '" + (spot ? spot->text : std::string()) + "'";
+
+    if (opts_.tooltip) {
+        if (!tip_->isOpen()) return "--tooltip: the pinned tooltip is not open";
+        const std::string want = "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned]));
+        if (tipCurrent_->text() != want) return "--tooltip: the tooltip shows '" + tipCurrent_->text() + "'";
+        const wb::Rect tip = tip_->bounds(), point = traffic_->pointRect(kPinned);
+        if (tip.y + tip.h > point.y + 1 || tip.x > point.x + point.w || tip.x + tip.w < point.x)
+            return "--tooltip: the tooltip is not above its point";
+    } else if (tip_->isOpen()) {
+        return "the pinned tooltip is open without --tooltip";
+    }
+    const wb::Theme* want = (opts_.light ? light_ : dark_).get();
+    if (&ctx_.theme() != want || ctx_.theme().tokens().isLight != opts_.light)
+        return opts_.light ? "--light: the theme is not the light one" : "the theme is not the dark one";
+    return {};
+}
+
+// The --exit run's resizes: at a fraction of the frames, the window's width and the columns the
+// grid must then have (checked just before the next step).
+struct ResizeStep {
+    double at;
+    float width;
+    int columns;
+};
+constexpr std::array<ResizeStep, 3> kResizes{{{0.25, 1100, 2}, {0.5, 720, 1}, {0.75, kWindowSize.w, 4}}};
+
+void resizeWindow(wb::App& app, float width) {
+    wb::Window& w = app.window();
+    int x = 0, y = 0;
+    if (SDL_Window* sdl = app.platform().sdlWindow(w.id())) SDL_GetWindowPosition(sdl, &x, &y);
+    w.setScreenRect({static_cast<float>(x), static_cast<float>(y), width, kWindowSize.h});
+}
+
+int run(const Options& o) {
+    wb::App app{wb::AppOptions{.title = "Pulseboard - Dashboard (WidgetBox)", .size = kWindowSize}};
+    std::string why;
+    std::uint64_t frames = 0;
+    {
+        Dashboard d(app, o);
+        bool shown = false;
+        std::uint64_t seen = 0;
+        std::size_t nextResize = 0;
+        bool probed = false;
+        std::size_t nextSwitch = 0;
+        for (;;) {
+            // A --frames run draws every pass and ticks its data per frame drawn (deterministic);
+            // a normal run ticks on its timer and draws only what changes.
+            if (o.exitAfter) app.context().requestRedraw();
+            if (!app.iterate(true)) break;
+            const std::uint64_t f = app.frameCount();
+            if (o.exitAfter && f != seen) {
+                seen = f;
+                d.frame(f);
+            }
+            if (!shown && f >= 1) {
+                shown = true;
+                d.afterFirstFrame();
+            }
+            d.keepTooltip();
+            if (o.exitAfter && nextResize < kResizes.size() &&
+                static_cast<double>(f) >= kResizes[nextResize].at * static_cast<double>(o.frames)) {
+                // The previous step's width has been laid out for a while: check its columns.
+                if (nextResize > 0 && why.empty() && d.columns() != kResizes[nextResize - 1].columns)
+                    why = "at width " + std::to_string(static_cast<int>(kResizes[nextResize - 1].width)) + " the grid has " +
+                          std::to_string(d.columns()) + " columns, not " + std::to_string(kResizes[nextResize - 1].columns);
+                resizeWindow(app, kResizes[nextResize].width);
+                ++nextResize;
+            }
+            if (o.exitAfter && nextSwitch < kThemeSwitches.size() &&
+                static_cast<double>(f) >= kThemeSwitches[nextSwitch] * static_cast<double>(o.frames)) {
+                ++nextSwitch;
+                d.clickThemeButton();
+            }
+            if (o.exitAfter && !probed && static_cast<double>(f) >= kProbeAt * static_cast<double>(o.frames)) {
+                probed = true;
+                d.hoverProbe();
+            }
+            if (o.exitAfter && f >= o.frames) app.quit(0);
+        }
+        frames = app.frameCount();
+        if (o.exitAfter) d.frame(frames);  // a frame drawn by the last iteration, if any
+        if (o.exitAfter && why.empty()) {
+            if (frames < o.frames)
+                why = "the app quit before its frames";
+            else if (nextResize < kResizes.size() || nextSwitch < kThemeSwitches.size() || !probed)
+                why = "the run ended before its resizes, theme switches and hover";
+            else
+                why = d.check(frames);
+        }
+    }
+    if (!o.exitAfter) return 0;
+    if (!why.empty()) {
+        SDL_Log("dashboard-check-failed: %s", why.c_str());
+        return 1;
+    }
+    SDL_Log("dashboard-ready (%llu frames)", static_cast<unsigned long long>(frames));
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+    Options o;
+    try {
+        o = parseOptions(argc, argv);
+    } catch (const UsageError& e) {
+        std::fprintf(stderr, "dashboard: %s\n%s\n", e.what(), kUsage.data());
+        return 2;
+    }
+    try {
+        return run(o);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "dashboard: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
+        return 1;
+    }
+}

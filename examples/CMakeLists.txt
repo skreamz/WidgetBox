@@ -2,8 +2,8 @@
 # The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
 # and iOS. The editor shell and the scene editor (a WYSIWYG game-screen editor) are desktop
 # wb_add_apps (DESKTOP_ONLY) with an icon. The others (theme switcher, data views, effects, skin and
-# game menu galleries, embedded, vulkan embedded, and the code IDE showcase when widgetbox::code is
-# built) are desktop executables.
+# game menu galleries, embedded, vulkan embedded, the dashboard showcase, and the code IDE showcase
+# when widgetbox::code is built) are desktop executables.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   DISPLAY_NAME "WidgetBox Hello" ICON hello_world/icon.svg ICON_BACKGROUND "#1E2A38"
   _WB_INTERNAL_WARNINGS)
@@ -346,6 +346,34 @@ if(TARGET widgetbox_code)
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
       FAIL_REGULAR_EXPRESSION "code-ide-check-failed|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
   endif()
+endif()
+
+# Dashboard (a showcase): a live analytics dashboard with fake data from a seeded generator, its own
+# Painter-drawn charts (line/area, bars, donut, sparklines), animated Counters and ValueBars, glass
+# cards (backdrop blur, glow) over a gradient, a sortable TableView, a light/dark toggle, and a card
+# grid that reflows 4 -> 2 -> 1 columns. Its smoke tests run 240 headless frames, resizing the
+# window between them to check the reflow, then check the data, the table and the layout; again
+# with --tooltip (a tooltip pinned on a chart point) and with --light --seed 42.
+add_executable(widgetbox_dashboard dashboard/main.cpp dashboard/charts.cpp dashboard/data.cpp)
+target_link_libraries(widgetbox_dashboard PRIVATE widgetbox::sdl3)
+wb_set_warnings(widgetbox_dashboard)
+if(WIDGETBOX_BUILD_TESTS)
+  foreach(_wb_case IN ITEMS smoke tooltip light)
+    if(_wb_case STREQUAL "smoke")
+      set(_wb_flags "")
+      set(_wb_name example_dashboard_smoke)
+    elseif(_wb_case STREQUAL "light")
+      set(_wb_flags --light --seed 42)
+      set(_wb_name example_dashboard_light_smoke)
+    else()
+      set(_wb_flags "--${_wb_case}")
+      set(_wb_name example_dashboard_${_wb_case}_smoke)
+    endif()
+    add_test(NAME ${_wb_name} COMMAND widgetbox_dashboard ${_wb_flags} --frames 240 --exit)
+    set_tests_properties(${_wb_name} PROPERTIES ENVIRONMENT
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+      FAIL_REGULAR_EXPRESSION "dashboard-check-failed|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
+  endforeach()
 endif()
 
 # Game menu (Layer 3e): a ScreenStack of menus driven by a pad, the keyboard or touch, with
