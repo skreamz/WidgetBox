@@ -2,8 +2,8 @@
 # The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
 # and iOS. The editor shell and the scene editor (a WYSIWYG game-screen editor) are desktop
 # wb_add_apps (DESKTOP_ONLY) with an icon. The others (theme switcher, data views, effects, skin and
-# game menu galleries, embedded, vulkan embedded, the dashboard and media player showcases, and the
-# code IDE showcase when widgetbox::code is built) are desktop executables.
+# game menu galleries, embedded, vulkan embedded, the dashboard, media player and inventory
+# showcases, and the code IDE showcase when widgetbox::code is built) are desktop executables.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   DISPLAY_NAME "WidgetBox Hello" ICON hello_world/icon.svg ICON_BACKGROUND "#1E2A38"
   _WB_INTERNAL_WARNINGS)
@@ -420,6 +420,50 @@ if(WIDGETBOX_BUILD_TESTS)
     set_tests_properties(${_wb_name} PROPERTIES ENVIRONMENT
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
       FAIL_REGULAR_EXPRESSION "media-player-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}"
+      ${_wb_sdl3_tsan_env})
+  endforeach()
+endif()
+
+# Inventory (a showcase): a fantasy RPG character and inventory screen for an invented hero, fully
+# skinned from inventory.wbtheme (read in place with hot reload) with nine-slice art generated in
+# code at startup: a character sheet of ValueBars, a paper-doll of equipment slots, a 48-cell bag
+# with category tabs, search and sorting, drag and drop between the bag, the slots and a salvage
+# bin, comparison tooltips, rarity glows and shines, and keyboard and pad navigation with button
+# prompts. Its GPU-free core (the items, the bag and equipment rules, the stats, the comparison and
+# the art) has doctest cases. Its smoke tests run headless frames that drive it through queued
+# input and check the state after each step: the full tour (drag and drop, keyboard, pad, tabs,
+# search, sorting, a hover tooltip, a compact window), --tooltip, --pad and a resize sweep
+# (--sweep). A theme diagnostic fails them.
+add_library(widgetbox_inventory_core STATIC inventory/items.cpp inventory/art.cpp)
+target_include_directories(widgetbox_inventory_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inventory")
+target_link_libraries(widgetbox_inventory_core PUBLIC widgetbox::core)
+wb_set_warnings(widgetbox_inventory_core)
+add_executable(widgetbox_inventory inventory/main.cpp inventory/screen.cpp inventory/smoke.cpp inventory/widgets.cpp)
+target_link_libraries(widgetbox_inventory PRIVATE widgetbox_inventory_core widgetbox::sdl3)
+target_compile_definitions(widgetbox_inventory PRIVATE WB_INVENTORY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/inventory")
+wb_set_warnings(widgetbox_inventory)
+if(WIDGETBOX_BUILD_TESTS)
+  file(GLOB _wb_inv_test_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/examples/inventory/test_*.cpp")
+  add_executable(widgetbox_inventory_tests ${_wb_inv_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
+  target_link_libraries(widgetbox_inventory_tests PRIVATE widgetbox_inventory_core doctest::doctest)
+  wb_set_warnings(widgetbox_inventory_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(widgetbox_inventory_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_inventory_tests TEST_PREFIX "inventory: ")
+  add_test(NAME widgetbox_inventory_all COMMAND widgetbox_inventory_tests)
+  foreach(_wb_case IN ITEMS smoke tooltip pad sweep)
+    if(_wb_case STREQUAL "smoke")
+      set(_wb_flags "")
+      set(_wb_name example_inventory_smoke)
+    else()
+      set(_wb_flags "--${_wb_case}")
+      set(_wb_name example_inventory_${_wb_case}_smoke)
+    endif()
+    add_test(NAME ${_wb_name} COMMAND widgetbox_inventory ${_wb_flags} --frames 600 --exit)
+    set_tests_properties(${_wb_name} PROPERTIES ENVIRONMENT
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+      FAIL_REGULAR_EXPRESSION "inventory-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}"
       ${_wb_sdl3_tsan_env})
   endforeach()
 endif()
