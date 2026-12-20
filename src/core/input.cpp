@@ -565,7 +565,10 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     }
     purgedSpare_ = std::move(purged);
     // A destroyed widget's afterLayout() request goes with it. A hidden or disabled one keeps it.
-    if (silent) std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
+    if (silent) {
+        std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
+        std::erase_if(resizedQueue_, [&](const Widget* x) { return within(x, w); });
+    }
     if (within(focused_, w)) {
         if (!silent) {
             setFocus(nullptr);

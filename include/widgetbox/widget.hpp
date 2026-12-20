@@ -677,7 +677,10 @@ public:
     /// Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
     /// arranged subtree by shifting every bounds() without calling arrange again, so an override
     /// must keep positions it derives relative to bounds(), not as window coordinates.
-    virtual void arrange(Rect r) { bounds_ = r; }
+    virtual void arrange(Rect r) {
+        bounds_ = r;
+        if (r.w != resizedSize_.w || r.h != resizedSize_.h) sizeChanged();
+    }
     /// Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
     /// emit nothing. Children are painted afterwards by Context::paintWindow.
     virtual void paint(Painter&);
@@ -719,6 +722,19 @@ public:
     /// removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
     /// It is only emitted for a widget whose `focused` signal fired.
     Signal<> blurred;
+    /// The new bounds size (layout units), when a layout pass changes it: on the first layout
+    /// (from 0 to its first size) and on every later size change, never on a move alone. A
+    /// size that changes and changes back within one update emits nothing. Emitted after the
+    /// layout pass, outside every arrange and inside a dispatch scope (the after-layout step of
+    /// Context::update, in tree order, parents first, before the afterLayout() hooks), so a
+    /// handler may run user code. Whatever a handler invalidates is laid out again in the same
+    /// update (the second layout round), and the sizes that round changes are emitted after it;
+    /// sizes changed by the second round's handlers wait for the next update. A widget whose
+    /// removal is pending is not signalled. A handler connected after the widget's first layout
+    /// gets the next change, not a replay of the current size. The root's resized is its window's
+    /// resize signal in layout units (Window::resized gives the logical size). A widget with no
+    /// connection costs a size compare per arrange.
+    Signal<Size> resized;
 
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
@@ -1123,6 +1139,14 @@ private:
     Style resolveSlot(const Theme& th, WidgetStates state, std::size_t slot) const;
     /// After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
+    /// arrange() gave bounds a size other than resizedSize_: with no `resized` connection it
+    /// takes the size, else the widget is queued for emitResized (no user code runs here).
+    void sizeChanged();
+    /// The after-layout step: emits `resized` when the size differs from the one last emitted.
+    void emitResized();
+    /// Whether a comes before b in a pre-order walk of their window (parents before children,
+    /// siblings in child order, the root's tree before the overlay's).
+    static bool treeOrderLess(const Widget* a, const Widget* b);
     /// After a setStylePatch or clearStylePatches change: as skinsChanged, and relayouts when
     /// `layout` (a removed or added entry sets a layout field).
     void stylePatchesChanged(bool layout);
@@ -1205,7 +1229,11 @@ private:
     std::array<MeasureEntry, 2> measureCache_{};
     std::uint8_t measureEntries_ = 0;
     bool measureStale_ = true, arrangeStale_ = true;
+    /// Queued in the window's resizedQueue_ (sizeChanged), until the after-layout step.
+    bool resizeQueued_ = false;
     Rect arrangedRect_{};
+    /// The size `resized` last reported, or the last arranged size while it had no connection.
+    Size resizedSize_{};
     std::uint64_t layoutEpoch_ = 0;  ///< the window's layoutEpoch() the caches were taken in
 
     /// Lazily resolved (hence mutable) so style() is valid before the first update().

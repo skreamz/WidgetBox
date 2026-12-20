@@ -348,6 +348,12 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         if (std::find(to.begin(), to.end(), x) == to.end()) to.push_back(x);
         return true;
     });
+    // Queued sizes follow too (each widget is queued at most once: resizeQueued_).
+    std::erase_if(oldWin->resizedQueue_, [&](Widget* x) {
+        if (!within(x, *this)) return false;
+        newWin->resizedQueue_.push_back(x);
+        return true;
+    });
     runWindowChanged(*this, oldWin);
     appearAfterMove(false);  // another window: it was not shown there
     return true;
@@ -618,6 +624,49 @@ void Widget::requestAfterLayout() {
     if (!window_ || dying_) return;
     auto& list = window_->afterLayout_;
     if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
+}
+
+void Widget::sizeChanged() {
+    if (resized.size() == 0) {
+        resizedSize_ = {bounds_.w, bounds_.h};
+        return;
+    }
+    // Outside a window the size stays unreported until an arrange in one.
+    if (resizeQueued_ || !window_ || dying_) return;
+    resizeQueued_ = true;
+    window_->resizedQueue_.push_back(this);
+}
+
+void Widget::emitResized() {
+    const Size now{bounds_.w, bounds_.h};
+    if (now.w == resizedSize_.w && now.h == resizedSize_.h) return;  // changed back
+    resizedSize_ = now;
+    resized.emit(now);
+}
+
+bool Widget::treeOrderLess(const Widget* a, const Widget* b) {
+    if (a == b) return false;
+    auto depth = [](const Widget* w) {
+        std::size_t d = 0;
+        for (; w->parent_; w = w->parent_) ++d;
+        return d;
+    };
+    std::size_t da = depth(a), db = depth(b);
+    const Widget* x = a;
+    const Widget* y = b;
+    for (; da > db; --da) x = x->parent_;
+    for (; db > da; --db) y = y->parent_;
+    if (x == y) return x == a;  // one is the other's ancestor
+    while (x->parent_ != y->parent_) {
+        x = x->parent_;
+        y = y->parent_;
+    }
+    if (!x->parent_) return x->window_ && x == x->window_->rootPtr_;  // two roots: the root first
+    for (const auto& c : x->parent_->children_) {
+        if (c.get() == x) return true;
+        if (c.get() == y) return false;
+    }
+    return false;
 }
 
 void Widget::refreshTextInput() {
