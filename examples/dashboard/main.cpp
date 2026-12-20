@@ -558,10 +558,10 @@ void Dashboard::buildCards() {
     // horizontal scrollbar appears; the last column does not stretch into the scrollbar's room.
     table_->setColumns({
         {.title = "Time", .width = 82, .less = byId},
-        {.title = "Event", .width = 94},
+        {.title = "Event", .width = 88},
         {.title = "Account", .width = 138},
-        {.title = "Region", .width = 108},
-        {.title = "Amount", .width = 92, .align = wb::Align::End, .less = byAmount},
+        {.title = "Region", .width = 126},
+        {.title = "Amount", .width = 90, .align = wb::Align::End, .less = byAmount},
     });
     table_->setStretchLastColumn(false);
     events_->sync(metrics_.events());
