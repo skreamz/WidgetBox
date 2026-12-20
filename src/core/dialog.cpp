@@ -14,6 +14,7 @@
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
+#include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -482,9 +483,7 @@ Size Dialog::titleSize() const {
     Size text{0, 0};
     if (Context* ctx = context()) {
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
-        const std::string_view family =
-            t.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{t.fontFamily};
-        text = ctx->textCache().measure(ctx->fonts(), title_, family, t.fontSize, scale, {});
+        text = ctx->textCache().measure(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, scale, {});
     }
     return {text.w + pad.left + pad.right, text.h + pad.top + pad.bottom};
 }
@@ -567,10 +566,8 @@ void Dialog::paint(Painter& p) {
     const Rect box{card.x + cp.left + tp.left, card.y + cp.top + tp.top,
                    std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
                    std::max(0.f, titleH_ - tp.top - tp.bottom)};
-    const std::string_view family =
-        t.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{t.fontFamily};
-    const std::shared_ptr<const GlyphRun> run = ctx->textCache().shape(ctx->fonts(), title_, family, t.fontSize,
-                                                                       p.scale(), {});
+    const std::shared_ptr<const GlyphRun> run =
+        ctx->textCache().shape(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, p.scale(), {});
     constexpr float kEps = 1e-3f;
     const bool overflow = run->size.w > box.w + kEps || run->size.h > box.h + kEps;
     if (overflow) p.pushClip(box.intersect(card));

@@ -356,7 +356,7 @@ void TransientLayer::paintContent(Painter& p) {
         startTicking();
     }
     const Style& s = style();
-    const std::string_view family = detail::fontFamilyOf(*this);
+    const FontKey font = detail::fontKeyOf(*this);
     const TextOptions o;
     TextCache& cache = ctx->textCache();
     FontProvider& fonts = ctx->fonts();
@@ -383,7 +383,7 @@ void TransientLayer::paintContent(Painter& p) {
         }
         case Type::Text: {
             if (text.empty()) break;
-            const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, family, size, p.scale(), o);
+            const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, font, size, p.scale(), o);
             p.glyphRun(*run, {c.x - run->size.w * 0.5f, c.y - run->size.h * 0.5f}, color);
             break;
         }
@@ -392,7 +392,7 @@ void TransientLayer::paintContent(Painter& p) {
             std::array<std::shared_ptr<const GlyphRun>, kMaxText> runs;
             float w = 0;
             for (std::size_t j = 0; j < text.size(); ++j) {
-                runs[j] = cache.shape(fonts, text.substr(j, 1), family, size, p.scale(), o);
+                runs[j] = cache.shape(fonts, text.substr(j, 1), font, size, p.scale(), o);
                 w += runs[j]->size.w;
             }
             float x = c.x - w * 0.5f;

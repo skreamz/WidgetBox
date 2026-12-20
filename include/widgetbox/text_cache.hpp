@@ -17,11 +17,13 @@ namespace wb {
 /// @{
 
 /// A least-recently-used cache of FontProvider::shape and FontProvider::measure results.
-/// An entry is keyed on its kind (shape or measure), the text, the family, the bit patterns of
-/// `size`, `scale` and `opts.maxWidth`, and `opts.wrap` and `opts.elide`. Shape and measure
+/// An entry is keyed on its kind (shape or measure), the text, the font (its family, weight and
+/// italic), the bit patterns of `size`, `scale` and `opts.maxWidth`, and `opts.wrap` and
+/// `opts.elide`. The FontKey calls ask the provider's shapeFor and measureFor; the family calls
+/// are the FontKey calls with FontKey{family}. Shape and measure
 /// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
 /// insertion, least recently used entries are evicted until both hold. An entry's bytes are
-/// estimated as its key (about the text and family lengths plus 30), plus for a shape entry the
+/// estimated as its key (about the text and family lengths plus 34), plus for a shape entry the
 /// glyph records (two Rects, a TextureId and a cluster per glyph), plus kEntryOverhead.
 /// Text longer than kMaxCachedTextBytes bytes is never cached: shape() and measure() call the
 /// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
@@ -52,6 +54,12 @@ public:
     /// The cached f.measure(utf8, family, size, scale, o), measuring on a miss.
     Size measure(FontProvider& f, std::string_view utf8, std::string_view family, float size, float scale,
                  const TextOptions& o);
+    /// The cached f.shapeFor(utf8, font, size, scale, o), shaping on a miss (see shape above).
+    std::shared_ptr<const GlyphRun> shape(FontProvider& f, std::string_view utf8, const FontKey& font, float size,
+                                          float scale, const TextOptions& o);
+    /// The cached f.measureFor(utf8, font, size, scale, o), measuring on a miss.
+    Size measure(FontProvider& f, std::string_view utf8, const FontKey& font, float size, float scale,
+                 const TextOptions& o);
 
     /// Sets the entry limit (0 means 1), evicting the least recently used entries above it.
     void setCapacity(std::size_t n);
@@ -81,7 +89,7 @@ private:
     /// Clears the cache when f or either of its generations differs from the entries'.
     void sync(const FontProvider& f);
     /// Builds the key for one lookup into key_.
-    void makeKey(char kind, std::string_view utf8, std::string_view family, float size, float scale,
+    void makeKey(char kind, std::string_view utf8, const FontKey& font, float size, float scale,
                  const TextOptions& o);
     /// The entry for key_, moved to the front, or null (a miss).
     Entry* find();

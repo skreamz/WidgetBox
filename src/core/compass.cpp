@@ -176,15 +176,15 @@ void Compass::paintContent(Painter& p) {
     Context* ctx = context();
     std::array<std::shared_ptr<const GlyphRun>, 8> runs;
     if (ctx && ls.foreground.a > 0 && ls.fontSize > 0) {
-        // The label part's family, else the widget's (its style's, else the theme's).
-        const std::string_view family =
-            ls.fontFamily.empty() ? detail::fontFamilyOf(*this) : std::string_view{ls.fontFamily};
+        // The label part's font; its family, else the widget's (its style's, else the theme's).
+        FontKey font = detail::fontKeyOf(*this, ls);
+        if (ls.fontFamily.empty()) font.family = detail::fontFamilyOf(*this);
         const TextOptions o;
         TextCache& cache = ctx->textCache();
         FontProvider& fonts = ctx->fonts();
         for (std::size_t i = 0; i < labels_.size(); ++i)
             if (!labels_[i].empty() && !std::isnan(offsetOf(45.0 * static_cast<double>(i))))
-                runs[i] = cache.shape(fonts, labels_[i], family, ls.fontSize, p.scale(), o);
+                runs[i] = cache.shape(fonts, labels_[i], font, ls.fontSize, p.scale(), o);
     }
     // A major tick's height: 70%, capped under its label so it never runs into the glyphs.
     auto majorHeight = [&runs, &content, majorH](std::size_t i) {

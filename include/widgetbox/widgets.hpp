@@ -541,6 +541,8 @@ private:
         const Theme* theme = nullptr;
         std::uint64_t generation = 0;
         std::string family;
+        int weight = 400;
+        bool italic = false;
         float fontSize = 0, scale = 0;
         Size text{};
         bool valid = false;

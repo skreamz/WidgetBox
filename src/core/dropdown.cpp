@@ -331,12 +331,14 @@ Size Dropdown::measure(Size) {
                      .theme = &th,
                      .generation = th.generation(),
                      .family = std::string(detail::fontFamilyOf(*this)),
+                     .weight = detail::fontKeyOf(*this).weight,
+                     .italic = style().fontItalic,
                      .fontSize = style().fontSize,
                      .scale = ctx ? ctx->userScale() * window()->dpiScale() : 1.f};
     MeasureCache& c = measured_;
     if (!(c.valid && c.provider == key.provider && c.fontsGeneration == key.fontsGeneration &&
           c.theme == key.theme && c.generation == key.generation && c.family == key.family &&
-          c.fontSize == key.fontSize && c.scale == key.scale)) {
+          c.weight == key.weight && c.italic == key.italic && c.fontSize == key.fontSize && c.scale == key.scale)) {
         // The placeholder counts even when empty, so an empty Dropdown keeps a line's height.
         Size m = detail::measureText(*this, placeholder_, {});
         for (const std::string& s : items_) {

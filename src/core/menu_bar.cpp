@@ -180,7 +180,7 @@ void MenuBarItem::paintContent(Painter& p) {
     const float w = detail::measureText(*this, t.substr(mnemonicAt_, mnemonicLen_), {}).w;
     float ascent = run.h * 0.8f;
     if (Context* ctx = context())
-        ascent = ctx->fonts().metrics(detail::fontFamilyOf(*this), st.fontSize, p.scale()).ascent;
+        ascent = ctx->fonts().metricsFor(detail::fontKeyOf(*this), st.fontSize, p.scale()).ascent;
     const float top = c.y + (c.h - run.h) * 0.5f;
     if (before < c.w) p.fillRect({c.x + before, top + ascent + 1, w, 1}, st.foreground);
 }

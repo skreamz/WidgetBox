@@ -17,11 +17,15 @@ std::string_view fontFamilyOf(const Widget& w) {
     return f.empty() ? std::string_view{w.theme().tokens().fontFamily} : std::string_view{f};
 }
 
-namespace {
-std::string_view familyOf(const Widget& w, const Style& font) {
-    return font.fontFamily.empty() ? std::string_view{w.theme().tokens().fontFamily}
-                                   : std::string_view{font.fontFamily};
+FontKey fontKeyOf(const Widget& w, const Style& font) {
+    const std::string_view family = font.fontFamily.empty() ? std::string_view{w.theme().tokens().fontFamily}
+                                                            : std::string_view{font.fontFamily};
+    return FontKey{family, std::clamp(font.fontWeight, 100, 900), font.fontItalic};
 }
+
+FontKey fontKeyOf(const Widget& w) { return fontKeyOf(w, w.style()); }
+
+namespace {
 
 // A copy of the multi-line `run` with each line's quads moved so that the line's extent (its
 // leftmost quad's left to its rightmost quad's right) sits at `f` (0.5 centre, 1 end) of `boxW`.
@@ -50,11 +54,11 @@ GlyphRun alignLines(const GlyphRun& run, float boxW, float f) {
     return out;
 }
 
-void paintRun(Painter& p, const Widget& w, std::string_view family, float size, std::string_view text, Rect box,
+void paintRun(Painter& p, const Widget& w, const FontKey& font, float size, std::string_view text, Rect box,
               Color c, const TextOptions& o, Align h, Rect overflowClip) {
     Context* ctx = w.context();
     if (!ctx || text.empty() || c.a == 0) return;
-    const std::shared_ptr<const GlyphRun> shaped = ctx->textCache().shape(ctx->fonts(), text, family, size, p.scale(), o);
+    const std::shared_ptr<const GlyphRun> shaped = ctx->textCache().shape(ctx->fonts(), text, font, size, p.scale(), o);
     const GlyphRun& run = *shaped;
     const float f = h == Align::Center ? 0.5f : h == Align::End ? 1.0f : 0.0f;
     const bool perLine = f > 0 && run.lineCount > 1;
@@ -78,12 +82,12 @@ Size measureText(const Widget& w, const Style& font, std::string_view text, cons
     Context* ctx = w.context();
     if (!ctx) return {0, 0};
     const float scale = ctx->userScale() * (w.window() ? w.window()->dpiScale() : 1.0f);
-    return ctx->textCache().measure(ctx->fonts(), text, familyOf(w, font), font.fontSize, scale, o);
+    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, font), font.fontSize, scale, o);
 }
 
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
                const TextOptions& o, Align h) {
-    paintRun(p, w, familyOf(w, font), font.fontSize, text, box, c, o, h, box);
+    paintRun(p, w, fontKeyOf(w, font), font.fontSize, text, box, c, o, h, box);
 }
 
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
@@ -93,7 +97,7 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h, Rect overflowClip) {
-    paintRun(p, w, fontFamilyOf(w), w.style().fontSize, text, box, c, o, h, overflowClip);
+    paintRun(p, w, fontKeyOf(w), w.style().fontSize, text, box, c, o, h, overflowClip);
 }
 
 }  // namespace wb::detail

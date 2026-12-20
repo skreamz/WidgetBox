@@ -190,10 +190,8 @@ float TabBar::tabHeight() const {
     float minTab = 0;
     if (Context* ctx = context()) {
         minTab = ctx->scalePreset().minTargetSize;
-        const std::string_view family =
-            s.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{s.fontFamily};
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
-        line = positiveOr0(ctx->fonts().metrics(family, s.fontSize, scale).lineHeight);
+        line = positiveOr0(ctx->fonts().metricsFor(detail::fontKeyOf(*this, s), s.fontSize, scale).lineHeight);
     }
     return std::max(line + positiveOr0(s.padding.top) + positiveOr0(s.padding.bottom), minTab);
 }

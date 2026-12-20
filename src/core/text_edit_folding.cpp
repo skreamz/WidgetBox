@@ -371,7 +371,7 @@ float TextEdit::Impl::foldBoxWidth() const {
     const Style& st = self.partStyle(kFoldPart);
     float tw = 0;
     if (Context* ctx = self.context())
-        tw = ctx->textCache().measure(ctx->fonts(), kEllipsis, keyFamily, keySize, keyScale, {}).w;
+        tw = ctx->textCache().measure(ctx->fonts(), kEllipsis, keyFont(), keySize, keyScale, {}).w;
     return st.padding.left + tw + st.padding.right;
 }
 
@@ -439,7 +439,7 @@ void TextEdit::Impl::paintFoldBoxes(Painter& p, std::size_t first, std::size_t l
             detail::paintSkinOrFill(p, self, slot, r, st, st.radius);
         }
         if (st.foreground.a > 0) {
-            const auto run = ctx->textCache().shape(ctx->fonts(), kEllipsis, keyFamily, keySize, keyScale, {});
+            const auto run = ctx->textCache().shape(ctx->fonts(), kEllipsis, keyFont(), keySize, keyScale, {});
             p.glyphRun(*run, {r.x + st.padding.left, r.y}, st.foreground);
         }
     }

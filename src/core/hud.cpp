@@ -377,7 +377,7 @@ void Counter::paintContent(Painter& p) {
     const Style& s = style();
     if (!ctx || s.foreground.a == 0) return;
     const Rect c = bounds().inset(s.padding);
-    const std::string_view family = detail::fontFamilyOf(*this);
+    const FontKey font = detail::fontKeyOf(*this);
     const TextOptions o;
     TextCache& cache = ctx->textCache();
     FontProvider& fonts = ctx->fonts();
@@ -385,7 +385,7 @@ void Counter::paintContent(Painter& p) {
     float right = c.x + c.w;
     auto draw = [&](std::string_view text) {
         if (text.empty()) return;
-        const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, family, s.fontSize, p.scale(), o);
+        const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, font, s.fontSize, p.scale(), o);
         right -= run->size.w;
         p.glyphRun(*run, {right, c.y + (c.h - run->size.h) * 0.5f}, s.foreground);
     };

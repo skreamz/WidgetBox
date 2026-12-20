@@ -482,6 +482,8 @@ struct TextEdit::Impl {
     const FontProvider* keyProvider = nullptr;
     std::uint64_t keyFonts = 0;
     std::string keyFamily;
+    int keyWeight = 400;
+    bool keyItalic = false;
     float keySize = 0, keyScale = 0;
     int keyTab = 0;
     float spaceAdvance = -1;  // lazily measured; < 0: not yet
@@ -868,6 +870,8 @@ struct TextEdit::Impl {
     mutable const FontProvider* digitProvider = nullptr;
     mutable std::uint64_t digitFonts = 0;
     mutable std::string digitFamily;
+    mutable int digitWeight = 400;
+    mutable bool digitItalic = false;
     mutable float digitSize = 0, digitScale = 0;
     float digitWidth() const;
     // The line numbers' column width (0 while they are off).
@@ -1210,6 +1214,9 @@ struct TextEdit::Impl {
     std::vector<CaretStop> measureStops(std::string_view text, std::uint16_t family = 0);
     // The family name a chunk is measured and shaped in.
     const std::string& familyName(std::uint16_t family) const;
+    // The font a chunk is measured and shaped in: familyName(family) at the TextEdit's weight and
+    // italic (as of the last syncKey).
+    FontKey keyFont(std::uint16_t family = 0) const;
     float spaceWidth();
     void shape(detail::Segment& g, std::size_t line, std::uint16_t family);
     void shapeBytes(detail::Segment& g, std::string_view bytes, std::uint16_t family);

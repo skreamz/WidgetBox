@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include FT_OUTLINE_H
+
 namespace wb::text::detail {
 namespace {
 
@@ -16,16 +18,23 @@ struct Bitmap {
     std::vector<std::byte> coverage;  // tight w*h rows
 };
 
-// Renders `glyph` at `rasterPx` with its outline shifted right by `shift26` (26.6 px). An empty
-// bitmap (w or h of 0) on any FreeType error or a non-grayscale result.
-Bitmap rasterize(FT_Face ft, std::uint32_t glyph, float rasterPx, FT_Pos shift26) {
+// Renders `glyph` at `rasterPx` with its outline shifted right by `shift26` (26.6 px), slanted
+// and emboldened as `synth` says (as HarfBuzz's synthetic bold and slant: the emboldened outline
+// keeps its left and bottom edges and grows right and up). An empty bitmap (w or h of 0) on any
+// FreeType error or a non-grayscale result.
+Bitmap rasterize(FT_Face ft, std::uint32_t glyph, float rasterPx, FT_Pos shift26, Synthesis synth) {
     Bitmap out;
     const long size26 = std::lround(rasterPx * 64.0f);
     if (size26 <= 0 || FT_Set_Char_Size(ft, 0, static_cast<FT_F26Dot6>(size26), 72, 72) != 0) return out;
     FT_Vector delta{shift26, 0};
-    FT_Set_Transform(ft, nullptr, &delta);
-    const bool ok = FT_Load_Glyph(ft, glyph, FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP) == 0 &&
-                    FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL) == 0;
+    FT_Matrix slant{0x10000, static_cast<FT_Fixed>(std::lround(kSyntheticSlant * 65536.0f)), 0, 0x10000};
+    FT_Set_Transform(ft, synth.oblique ? &slant : nullptr, &delta);
+    bool ok = FT_Load_Glyph(ft, glyph, FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP) == 0;
+    if (ok && synth.boldDelta > 0 && ft->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+        const auto strength = static_cast<FT_Pos>(std::lround(synth.embolden() * rasterPx * 64.0f));
+        ok = FT_Outline_EmboldenXY(&ft->glyph->outline, strength, strength) == 0;
+    }
+    ok = ok && FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL) == 0;
     FT_Set_Transform(ft, nullptr, nullptr);
     if (!ok) return out;
     const FT_Bitmap& bm = ft->glyph->bitmap;
@@ -67,12 +76,17 @@ void GlyphCache::forgetDroppedPages() {
 }
 
 const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket,
-                                   float maxRasterPx) {
+                                   float maxRasterPx, Synthesis synth) {
     // A glyph scaled up from a smaller raster cannot place a subpixel shift exactly anyway, so
     // all its buckets share one bitmap.
     bucket = px > maxRasterPx ? 0 : std::clamp(bucket, 0, 3);
-    const GlyphKey key{faceIndex, glyph, static_cast<std::uint32_t>(std::lround(px * 64.0f)),
-                       static_cast<std::uint8_t>(bucket)};
+    synth.boldDelta = std::clamp(synth.boldDelta, 0, 1000);
+    const GlyphKey key{faceIndex,
+                       glyph,
+                       static_cast<std::uint32_t>(std::lround(px * 64.0f)),
+                       static_cast<std::uint8_t>(bucket),
+                       static_cast<std::int16_t>(synth.boldDelta),
+                       synth.oblique};
     if (auto it = glyphs_.find(key); it != glyphs_.end()) {
         if (it->second.slot) atlas_.touch(it->second.slot->pageIndex);
         return it->second;
@@ -85,7 +99,7 @@ const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyp
     const auto shiftFor = [&](float r) {
         return static_cast<FT_Pos>(std::lround(static_cast<float>(bucket) * 16.0f * r / px));
     };
-    Bitmap bm = rasterize(face.ft(), glyph, rasterPx, shiftFor(rasterPx));
+    Bitmap bm = rasterize(face.ft(), glyph, rasterPx, shiftFor(rasterPx), synth);
 
     // Too big for a page even when empty: shrink until the padded bitmap fits. Each step aims
     // 2 px under the page so hinting and anti-aliased edges cannot push it back over.
@@ -94,7 +108,7 @@ const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyp
     for (int i = 0; i < 8 && oversized(); ++i) {
         rasterPx = snap(rasterPx * static_cast<float>(page - 4) / static_cast<float>(std::max(bm.w, bm.h) + 2));
         if (rasterPx < 1) break;
-        bm = rasterize(face.ft(), glyph, rasterPx, shiftFor(rasterPx));
+        bm = rasterize(face.ft(), glyph, rasterPx, shiftFor(rasterPx), synth);
     }
 
     CachedGlyph g;

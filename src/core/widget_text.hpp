@@ -10,6 +10,13 @@ namespace wb::detail {
 // The widget's font family: style().fontFamily, else the theme's token family.
 std::string_view fontFamilyOf(const Widget& w);
 
+// The font `font` asks for: its family (else the theme's token family), its weight clamped to
+// [100, 900] and its italic. The family views `font` or the widget's theme, so both must outlive
+// the key. Every library call that measures or shapes text with a Style builds its key here.
+FontKey fontKeyOf(const Widget& w, const Style& font);
+// fontKeyOf(w, w.style()).
+FontKey fontKeyOf(const Widget& w);
+
 // The text's size in layout units through the context's FontProvider, using the widget's font
 // family, style().fontSize and its window's scale (user scale times dpi). {0, 0} outside a
 // context.

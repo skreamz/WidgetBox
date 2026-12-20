@@ -312,7 +312,7 @@ void MenuItem::paintContent(Painter& p) {
         const float w = detail::measureText(*this, t.substr(mnemonicAt_, mnemonicLen_), {}).w;
         float ascent = run.h * 0.8f;
         if (Context* ctx = context())
-            ascent = ctx->fonts().metrics(detail::fontFamilyOf(*this), st.fontSize, p.scale()).ascent;
+            ascent = ctx->fonts().metricsFor(detail::fontKeyOf(*this), st.fontSize, p.scale()).ascent;
         const float top = label.y + (label.h - run.h) * 0.5f;
         if (label.x + before < label.x + label.w) p.fillRect({label.x + before, top + ascent + 1, w, 1}, st.foreground);
     }

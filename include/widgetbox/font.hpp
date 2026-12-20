@@ -24,6 +24,18 @@ struct TextOptions {
     bool elide = false;
 };
 
+/// A font request: a family, and the weight and slant to pick within it. `weight` is 100 to 900
+/// (400 regular, 700 bold); a provider clamps it. `family` is a view: the string it views must
+/// outlive the key. FontProvider's *For calls take one; a provider that does not override them
+/// ignores the weight and italic and uses the family alone.
+struct FontKey {
+    std::string_view family;  ///< the family name (an unknown one is the provider's default)
+    int weight = 400;         ///< 100 to 900: 400 regular, 700 bold
+    bool italic = false;      ///< italic (or a slanted upright face when the family has none)
+    /// Equal when the family's text, the weight and the slant are.
+    friend bool operator==(const FontKey&, const FontKey&) = default;
+};
+
 /// Font metrics in layout units.
 struct FontMetrics {
     float ascent = 0, descent = 0, lineHeight = 0;
@@ -60,6 +72,11 @@ struct FontTrim {
 /// Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
 /// painter scale (dpiScale * userScale), so the physical size is size * scale and an
 /// implementation can rasterize at it. All returned geometry stays in layout units.
+/// The four pure virtuals take a family name. The *For calls (metricsFor, measureFor, shapeFor,
+/// caretStopsFor) take a FontKey, which adds a weight and a slant; the library calls those. Their
+/// defaults call the family-only versions, so a provider that implements only those still works
+/// and ignores weight and slant. They have their own names, not overloads, so a provider that
+/// overrides the family-only calls hides nothing and a string literal never matches two calls.
 class FontProvider {
 public:
     virtual ~FontProvider() = default;
@@ -80,6 +97,31 @@ public:
     /// number gives the same bytes with every x 0.
     virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) = 0;
+    /// metrics() for a font with a weight and a slant. The default ignores them:
+    /// metrics(font.family, size, scale).
+    virtual FontMetrics metricsFor(const FontKey& font, float size, float scale) {
+        return metrics(font.family, size, scale);
+    }
+    /// measure() for a font with a weight and a slant. The default ignores them:
+    /// measure(utf8, font.family, size, scale, opts).
+    virtual Size measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                            const TextOptions& opts) {
+        return measure(utf8, font.family, size, scale, opts);
+    }
+    /// shape() for a font with a weight and a slant. The default ignores them:
+    /// shape(utf8, font.family, size, scale, opts).
+    virtual GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                              const TextOptions& opts) {
+        return shape(utf8, font.family, size, scale, opts);
+    }
+    /// caretStops() for a font with a weight and a slant, laid out with `opts` (only the fields
+    /// that move a caret are read; wrapping and eliding never apply). The default ignores the
+    /// weight, the slant and `opts`: caretStops(utf8, font.family, size, scale).
+    virtual std::vector<CaretStop> caretStopsFor(std::string_view utf8, const FontKey& font, float size,
+                                                 float scale, const TextOptions& opts) {
+        static_cast<void>(opts);
+        return caretStops(utf8, font.family, size, scale);
+    }
     /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas
     /// eviction, or a page trimMemory dropped). A widget that caches a GlyphRun must re-shape
     /// when this changes. 0 for a provider whose glyph data never moves. Key such a cache on the

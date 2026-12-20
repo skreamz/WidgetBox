@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -99,29 +100,97 @@ struct FontSystem::Impl {
         return it == families.end() ? nullptr : &it->second;
     }
 
-    // A request laid out at its physical px over its family's chain.
+    // The faces a FontKey shapes with: its family's chain, best match first, and the synthesis
+    // each face is drawn with. Empty when the family has no faces.
+    struct Pick {
+        std::vector<int> indices;  // face indices
+        std::vector<detail::Face*> chain;
+        std::vector<detail::Synthesis> synth;
+    };
+    Pick pick(const FontKey& key) const;
+    // pick(key), with each chain face's HarfBuzz synthesis set for it.
+    Pick prepare(const FontKey& key) const {
+        Pick p = pick(key);
+        for (std::size_t k = 0; k < p.chain.size(); ++k) p.chain[k]->setSynthesis(p.synth[k]);
+        return p;
+    }
+
+    // A request laid out at its physical px over its font's chain.
     struct Laid {
         float px;
-        const std::vector<int>* indices;
-        std::vector<detail::Face*> chain;
+        Pick pick;
         detail::TextLayoutPx layout;
     };
     // nullopt when size or scale is unusable or the family chain is empty.
-    std::optional<Laid> lay(std::string_view utf8, std::string_view family, float size, float scale,
+    std::optional<Laid> lay(std::string_view utf8, const FontKey& font, float size, float scale,
                             const TextOptions& o);
-
-    std::vector<detail::Face*> chain(const std::vector<int>& indices) const {
-        std::vector<detail::Face*> out;
-        out.reserve(indices.size());
-        for (int i : indices) out.push_back(faces[static_cast<std::size_t>(i)].face.get());
-        return out;
-    }
 };
+
+namespace {
+
+// CSS font matching's weight order for a request of `want`: 0 for an exact match, then lower is
+// better. From 400 to 500, the weights up to 500 above it come first (ascending), then those
+// below (descending), then those above 500. Below 400 the lighter ones come first (descending),
+// above 500 the heavier ones (ascending), then the other side.
+int weightRank(int want, int w) {
+    if (w == want) return 0;
+    if (want >= 400 && want <= 500) {
+        if (w > want && w <= 500) return w - want;
+        if (w < want) return 10000 + (want - w);
+        return 20000 + (w - 500);
+    }
+    if (want < 400) return w < want ? want - w : 10000 + (w - want);
+    return w > want ? w - want : 10000 + (want - w);
+}
+
+}  // namespace
+
+// CSS font matching: the faces of the requested slant if the family has any (else all of them),
+// then the nearest weight among those (weightRank). Every face of that weight and slant goes first,
+// in the order added, then the family's other faces in the order added (the fallback chain). A face
+// lighter than 600 asked for 600 or more is emboldened by the difference, and an upright face asked
+// for italic is slanted. With the defaults (400, upright) and a family of regular upright faces this
+// is the family's chain unchanged and nothing is synthesised.
+FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
+    Pick out;
+    const std::vector<int>* all = chainIndices(key.family);
+    if (!all || all->empty()) return out;
+    const int want = std::clamp(key.weight, 100, 900);
+    const auto face = [&](int i) -> const detail::Face& { return *faces[static_cast<std::size_t>(i)].face; };
+    const bool slantFound = std::ranges::any_of(*all, [&](int i) { return face(i).italic() == key.italic; });
+    const bool slant = slantFound ? key.italic : !key.italic;
+    int bestRank = INT_MAX, bestWeight = 400;
+    for (int i : *all) {
+        if (face(i).italic() != slant) continue;
+        const int r = weightRank(want, face(i).weight());
+        if (r < bestRank) {
+            bestRank = r;
+            bestWeight = face(i).weight();
+        }
+    }
+    const auto matched = [&](int i) { return face(i).italic() == slant && face(i).weight() == bestWeight; };
+    out.indices.reserve(all->size());
+    for (int i : *all)
+        if (matched(i)) out.indices.push_back(i);
+    for (int i : *all)
+        if (!matched(i)) out.indices.push_back(i);
+    out.chain.reserve(out.indices.size());
+    out.synth.reserve(out.indices.size());
+    for (int i : out.indices) {
+        detail::Face& f = *faces[static_cast<std::size_t>(i)].face;
+        out.chain.push_back(&f);
+        out.synth.push_back({want >= 600 && f.weight() < 600 ? want - f.weight() : 0, key.italic && !f.italic()});
+    }
+    return out;
+}
 
 FontSystem::FontSystem(Context& ctx, FontSystemOptions opts) : impl_(std::make_unique<Impl>(ctx, opts)) {
     if (impl_->opts.embeddedInter) {
         impl_->add("Inter", {}, interRegular());
-        impl_->add("Inter SemiBold", {}, interSemiBold());
+        const int semiBold = impl_->add("Inter SemiBold", {}, interSemiBold());
+        // Inter's weight 600 too, so FontKey{"Inter", 600} (or bold) draws the real face.
+        const auto inter = impl_->families.find(std::string_view{"Inter"});
+        if (semiBold >= 0 && inter != impl_->families.end()) inter->second.push_back(semiBold);
     }
 }
 
@@ -143,24 +212,29 @@ bool FontSystem::hasFamily(std::string_view family) const {
 std::vector<ShapedGlyph> FontSystem::shapeLine(std::string_view utf8, std::string_view family, float size,
                                                float scale) {
     const float px = sanitizePx(size, scale);
-    const std::vector<int>* indices = impl_->chainIndices(family);
-    if (px == 0 || !indices) return {};
-    const auto chain = impl_->chain(*indices);
-    const auto shaped = detail::shapeParagraph(chain, utf8, 0, utf8.size(), px);
+    if (px == 0) return {};
+    const Impl::Pick p = impl_->prepare(FontKey{family});
+    if (p.chain.empty()) return {};
+    const auto shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
     std::vector<ShapedGlyph> out;
     out.reserve(shaped.size());
     for (const auto& g : shaped) {
-        out.push_back({(*indices)[static_cast<std::size_t>(g.chainIndex)], g.glyph, g.cluster, g.advance / scale,
+        out.push_back({p.indices[static_cast<std::size_t>(g.chainIndex)], g.glyph, g.cluster, g.advance / scale,
                        g.dx / scale, g.dy / scale});
     }
     return out;
 }
 
 FontMetrics FontSystem::metrics(std::string_view family, float size, float scale) {
+    return metricsFor(FontKey{family}, size, scale);
+}
+
+FontMetrics FontSystem::metricsFor(const FontKey& font, float size, float scale) {
     const float px = sanitizePx(size, scale);
-    const std::vector<int>* indices = impl_->chainIndices(family);
-    if (px == 0 || !indices || indices->empty()) return {};
-    const auto m = detail::lineMetrics(*impl_->faces[static_cast<std::size_t>(indices->front())].face, px);
+    if (px == 0) return {};
+    const Impl::Pick p = impl_->prepare(font);
+    if (p.chain.empty()) return {};
+    const auto m = detail::lineMetrics(*p.chain.front(), px);
     return {static_cast<float>(m.ascent) / scale, static_cast<float>(m.descent) / scale,
             static_cast<float>(m.lineHeight) / scale};
 }
@@ -175,30 +249,41 @@ Size layoutSize(const detail::TextLayoutPx& l, float scale) {
 
 }  // namespace
 
-std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf8, std::string_view family,
-                                                            float size, float scale, const TextOptions& o) {
+std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf8, const FontKey& font, float size,
+                                                            float scale, const TextOptions& o) {
     const float px = sanitizePx(size, scale);
-    const std::vector<int>* indices = chainIndices(family);
-    if (px == 0 || !indices || indices->empty()) return std::nullopt;
-    Laid out{px, indices, chain(*indices), {}};
-    out.layout = detail::layoutText(out.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide);
+    if (px == 0) return std::nullopt;
+    Laid out{px, prepare(font), {}};
+    if (out.pick.chain.empty()) return std::nullopt;
+    out.layout = detail::layoutText(out.pick.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide);
     return out;
 }
 
 Size FontSystem::measure(std::string_view utf8, std::string_view family, float size, float scale,
                          const TextOptions& opts) {
-    const auto laid = impl_->lay(utf8, family, size, scale, opts);
+    return measureFor(utf8, FontKey{family}, size, scale, opts);
+}
+
+Size FontSystem::measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                            const TextOptions& opts) {
+    const auto laid = impl_->lay(utf8, font, size, scale, opts);
     return laid ? layoutSize(laid->layout, scale) : Size{};
 }
 
 GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float size, float scale,
                            const TextOptions& opts) {
-    const auto laid = impl_->lay(utf8, family, size, scale, opts);
+    return shapeFor(utf8, FontKey{family}, size, scale, opts);
+}
+
+GlyphRun FontSystem::shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                              const TextOptions& opts) {
+    const auto laid = impl_->lay(utf8, font, size, scale, opts);
     if (!laid) return {};
     const float px = laid->px;
     const auto& l = laid->layout;
-    const auto& chain = laid->chain;
-    const auto& indices = *laid->indices;
+    const auto& chain = laid->pick.chain;
+    const auto& indices = laid->pick.indices;
+    const auto& synth = laid->pick.synth;
 
     GlyphRun run;
     run.size = layoutSize(l, scale);
@@ -214,7 +299,8 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
         const float fx = oneBucket ? std::round(g.x) : std::floor(g.x);
         const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((g.x - fx) * 4.0f), 0, 3);
         const auto ci = static_cast<std::size_t>(g.chainIndex);
-        const auto& c = impl_->cache.get(*chain[ci], indices[ci], g.glyph, px, bucket, impl_->opts.maxRasterPx);
+        const auto& c =
+            impl_->cache.get(*chain[ci], indices[ci], g.glyph, px, bucket, impl_->opts.maxRasterPx, synth[ci]);
         if (!c.slot) continue;
         // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
         // (k == 1 for all but oversized glyphs, so then nothing is rounded but dy).
@@ -316,13 +402,18 @@ bool continuesGrapheme(char32_t prev, char32_t base, char32_t cp, int riBefore) 
 
 std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) {
+    return caretStopsFor(utf8, FontKey{family}, size, scale, {});
+}
+
+std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                                                 const TextOptions& opts) {
+    static_cast<void>(opts);
     const auto end = static_cast<std::uint32_t>(utf8.size());
     const float px = sanitizePx(size, scale);
-    const std::vector<int>* indices = impl_->chainIndices(family);
     std::vector<detail::ShapedGlyphPx> glyphs;
-    if (px > 0 && indices && !indices->empty()) {
-        const auto chain = impl_->chain(*indices);
-        glyphs = detail::shapeParagraph(chain, utf8, 0, utf8.size(), px);
+    if (px > 0) {
+        const Impl::Pick p = impl_->prepare(font);
+        if (!p.chain.empty()) glyphs = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
     }
     if (glyphs.empty()) {  // empty text, unusable size or scale, or no faces: every x is 0
         std::vector<CaretStop> out;

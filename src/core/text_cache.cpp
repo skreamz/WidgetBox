@@ -33,15 +33,16 @@ void TextCache::sync(const FontProvider& f) {
     fontsGeneration_ = faces;
 }
 
-void TextCache::makeKey(char kind, std::string_view utf8, std::string_view family, float size, float scale,
+void TextCache::makeKey(char kind, std::string_view utf8, const FontKey& font, float size, float scale,
                         const TextOptions& o) {
     key_.clear();
     key_.push_back(kind);
     appendU32(key_, std::bit_cast<std::uint32_t>(size));
     appendU32(key_, std::bit_cast<std::uint32_t>(scale));
     appendU32(key_, std::bit_cast<std::uint32_t>(o.maxWidth));
-    key_.push_back(static_cast<char>((o.wrap ? 1 : 0) | (o.elide ? 2 : 0)));
-    appendBytes(key_, family);
+    appendU32(key_, static_cast<std::uint32_t>(font.weight));
+    key_.push_back(static_cast<char>((o.wrap ? 1 : 0) | (o.elide ? 2 : 0) | (font.italic ? 4 : 0)));
+    appendBytes(key_, font.family);
     appendBytes(key_, utf8);
 }
 
@@ -82,24 +83,34 @@ void TextCache::evict() {
 
 std::shared_ptr<const GlyphRun> TextCache::shape(FontProvider& f, std::string_view utf8, std::string_view family,
                                                  float size, float scale, const TextOptions& o) {
-    if (utf8.size() > kMaxCachedTextBytes)
-        return std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
-    sync(f);
-    makeKey('s', utf8, family, size, scale, o);
-    if (Entry* e = find()) return e->run;
-    // Shaped before inserting: a throwing provider leaves no entry behind.
-    auto run = std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
-    insert(run, {});
-    return run;
+    return shape(f, utf8, FontKey{family}, size, scale, o);
 }
 
 Size TextCache::measure(FontProvider& f, std::string_view utf8, std::string_view family, float size, float scale,
                         const TextOptions& o) {
-    if (utf8.size() > kMaxCachedTextBytes) return f.measure(utf8, family, size, scale, o);
+    return measure(f, utf8, FontKey{family}, size, scale, o);
+}
+
+std::shared_ptr<const GlyphRun> TextCache::shape(FontProvider& f, std::string_view utf8, const FontKey& font,
+                                                 float size, float scale, const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes)
+        return std::make_shared<const GlyphRun>(f.shapeFor(utf8, font, size, scale, o));
     sync(f);
-    makeKey('m', utf8, family, size, scale, o);
+    makeKey('s', utf8, font, size, scale, o);
+    if (Entry* e = find()) return e->run;
+    // Shaped before inserting: a throwing provider leaves no entry behind.
+    auto run = std::make_shared<const GlyphRun>(f.shapeFor(utf8, font, size, scale, o));
+    insert(run, {});
+    return run;
+}
+
+Size TextCache::measure(FontProvider& f, std::string_view utf8, const FontKey& font, float size, float scale,
+                        const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes) return f.measureFor(utf8, font, size, scale, o);
+    sync(f);
+    makeKey('m', utf8, font, size, scale, o);
     if (Entry* e = find()) return e->size;
-    const Size s = f.measure(utf8, family, size, scale, o);
+    const Size s = f.measureFor(utf8, font, size, scale, o);
     insert(nullptr, s);
     return s;
 }
