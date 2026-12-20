@@ -459,3 +459,55 @@ TEST_CASE("an owner-less capture outlives a window") {
     REQUIRE(f.results.size() == 1);
     CHECK(std::get<B>(f.results[0].input) == B::X);
 }
+
+TEST_CASE("CapturedInput::button gives a button or a trigger as the button to bind") {
+    using Ax = wb::GamepadAxis;
+    CHECK(wb::CapturedInput{B::Y, 1}.button() == B::Y);
+    CHECK(wb::CapturedInput{B::RightTrigger, 1}.button() == B::RightTrigger);
+    CHECK(wb::CapturedInput{Ax::LeftTrigger, 1}.button() == B::LeftTrigger);
+    CHECK(wb::CapturedInput{Ax::RightTrigger, 1}.button() == B::RightTrigger);
+    CHECK(!wb::CapturedInput{Ax::LeftX, 1}.button());
+    CHECK(!wb::CapturedInput{wb::StickDirection{wb::GamepadStick::Left, wb::NavDirection::Up}, 1}.button());
+    CHECK(!wb::CapturedInput{wb::Key::E, 0}.button());
+    CHECK(!wb::CapturedInput{}.button());
+    // From a real capture of a trigger.
+    Fixture f;
+    f.capture();
+    f.axis(Ax::LeftTrigger, 1);
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].button() == B::LeftTrigger);
+}
+
+TEST_CASE("a BindingButton passes its capture options and shows its capturing text") {
+    Fixture f;
+    auto& bb = f.w.root().add<wb::BindingButton>(B::A);
+    CHECK(bb.capturingText() == "Press a button\u2026");
+    CHECK(&bb.setCapturingText("Press a button (wait to cancel)") == &bb);
+    bb.setCaptureOptions({.backCancels = false, .timeoutSeconds = 2});
+    CHECK(!bb.captureOptions().backCancels);
+    f.ctx.update(0);
+    std::vector<wb::CapturedInput> got;
+    auto conn = bb.captured.connect([&](const wb::CapturedInput& r) { got.push_back(r); });
+    bb.focus();
+    f.pad(B::A, true);
+    f.pad(B::A, false);
+    REQUIRE(bb.capturing());
+    CHECK(bb.text() == "Press a button (wait to cancel)");
+    bb.setCapturingText("Waiting");
+    CHECK(bb.text() == "Waiting");
+    // Back is taken, not a cancel.
+    f.pad(B::Back, true);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].button() == B::Back);
+    f.pad(B::Back, false);
+    // The timeout cancels.
+    f.key(wb::Key::Enter, true);
+    f.key(wb::Key::Enter, false);
+    REQUIRE(bb.capturing());
+    f.ctx.update(1.0);
+    CHECK(bb.capturing());
+    f.ctx.update(1.5);
+    REQUIRE(got.size() == 2);
+    CHECK(got[1].cancelled());
+    CHECK(!bb.capturing());
+}

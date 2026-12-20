@@ -30,6 +30,10 @@ struct CapturedInput {
     int gamepadId = 0;  ///< the pad it came from; 0 for a key (and most cancels)
     /// Whether nothing was captured (input holds monostate).
     bool cancelled() const { return std::holds_alternative<std::monostate>(input); }
+    /// The pad button to bind: a captured button itself, a captured trigger as the button of the
+    /// same name (GamepadAxis::LeftTrigger gives GamepadButton::LeftTrigger, as
+    /// Command::setGamepadButton takes it); nullopt for a stick direction, a key or a cancel.
+    std::optional<GamepadButton> button() const;
 };
 
 /// What a capture takes besides pad buttons (Context::captureNextInput).

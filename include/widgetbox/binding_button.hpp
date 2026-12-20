@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "widgetbox/button_prompt.hpp"
@@ -21,7 +22,8 @@ namespace wb {
 ///   KeyboardMouse and Touch it shows the active pad's family (Context::activeGamepad), else
 ///   the generic Gamepad glyphs. Nothing shows without a binding.
 /// - Activation (a click, Enter, Space, gamepad A) starts Context::captureNextInput with
-///   captureOptions(); while capturing the prompt hides and the text reads "Press a button...".
+///   captureOptions(); while capturing the prompt hides and the text reads capturingText()
+///   (default "Press a button...", with an ellipsis character).
 ///   Activating it again while it captures does nothing.
 /// - The result, cancelled or not, is emitted by `captured`. The binding is not changed: the
 ///   app applies it (setBinding, and e.g. Command::setGamepadButton) or rejects it.
@@ -45,6 +47,12 @@ public:
         return *this;
     }
     const InputCaptureOptions& captureOptions() const { return options_; }
+    ///@}
+    /// The text shown while capturing; a change shows at once when it is capturing. Say how to
+    /// cancel when captureOptions() changes it (backCancels off, a timeout).
+    ///@{
+    BindingButton& setCapturingText(std::string text);
+    const std::string& capturingText() const { return capturingText_; }
     ///@}
     /// Whether a capture it started is running.
     bool capturing() const { return capturing_; }
@@ -72,6 +80,7 @@ private:
     ButtonPrompt* prompt_ = nullptr;
     std::optional<GamepadButton> binding_;
     InputCaptureOptions options_;
+    std::string capturingText_ = "Press a button\u2026";
     bool capturing_ = false;
     const Context* followed_ = nullptr;       ///< the Context familyConn_ listens to
     ScopedConnection familyConn_, activeConn_;

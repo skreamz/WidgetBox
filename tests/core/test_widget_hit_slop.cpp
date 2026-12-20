@@ -243,3 +243,27 @@ TEST_CASE("a Slide::Release TouchButton counts its hit slop as inside") {
     CHECK_FALSE(tb.down());
     touch(A::Up, {525, 450});
 }
+
+TEST_CASE("Window::widgetAt is the routing hit test: slop, modal region and empty space") {
+    Slop f;
+    f.a.setHitSlop(Insets::all(10));
+    f.ctx.update(0);
+    CHECK(f.win.widgetAt({150, 125}) == &f.a);
+    CHECK(f.win.widgetAt({206, 125}, T) == &f.a);  // in the slop
+    CHECK(f.win.widgetAt({206, 125}) == wb::TestAccess::hitTest(f.win, {206, 125}, M));
+    CHECK(f.win.widgetAt({400, 400}) == nullptr);  // the Canvas is not hit-test visible
+    // A capture does not change the answer: it says what is there.
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, T, {150, 125}, 0, 1});
+    f.ctx.update(0);
+    Pad& b = f.add(300, 100, 400, 150);
+    f.ctx.update(0);
+    CHECK(f.win.widgetAt({350, 125}, T) == &b);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, T, {150, 125}, 0, 1});
+    f.ctx.update(0);
+    // Outside a modal's region nothing is hit.
+    f.win.pushModal(b);
+    CHECK(f.win.widgetAt({150, 125}) == nullptr);
+    CHECK(f.win.widgetAt({350, 125}) == &b);
+    f.win.popModal(b);
+    CHECK(f.win.widgetAt({150, 125}) == &f.a);
+}

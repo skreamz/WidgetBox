@@ -9,10 +9,6 @@
 
 namespace wb {
 
-namespace {
-constexpr const char* kCapturingText = "Press a button\u2026";
-}  // namespace
-
 BindingButton::BindingButton(std::optional<GamepadButton> binding) : Button({}), binding_(binding) {
     prompt_ = &add<ButtonPrompt>(binding.value_or(GamepadButton::A));
     if (!binding) prompt_->setButton(std::nullopt);
@@ -26,6 +22,13 @@ BindingButton& BindingButton::setBinding(std::optional<GamepadButton> b) {
     if (binding_ == b) return *this;
     binding_ = b;
     prompt_->setButton(b);
+    return *this;
+}
+
+BindingButton& BindingButton::setCapturingText(std::string text) {
+    if (capturingText_ == text) return *this;
+    capturingText_ = std::move(text);
+    if (capturing_) setText(capturingText_);
     return *this;
 }
 
@@ -74,7 +77,7 @@ void BindingButton::activate() {
     if (capturing_ || !c) return;
     capturing_ = true;
     prompt_->setVisible(false);
-    setText(kCapturingText);
+    setText(capturingText_);
     c->captureNextInput(*this, options_, [this](const CapturedInput& r) { finish(r); });
 }
 

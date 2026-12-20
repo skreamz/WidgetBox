@@ -28,6 +28,10 @@ ButtonPrompt::ButtonPrompt(GamepadButton button, std::string text) : button_(but
     Widget::setLabel(std::move(text));
 }
 
+ButtonPrompt::ButtonPrompt(Shortcut key, std::string text) : key_(key), family_(InputFamily::KeyboardMouse) {
+    Widget::setLabel(std::move(text));
+}
+
 ButtonPrompt::ButtonPrompt(Command& command) : command_(&command) {
     changedConn_ = command.changed.connect([this] { syncFromCommand(); });
     removedConn_ = command.removed.connect([this] { commandRemoved(); });

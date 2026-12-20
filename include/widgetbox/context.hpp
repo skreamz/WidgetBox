@@ -250,6 +250,17 @@ public:
     bool requestClose();
     /// The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    /// The widget a pointer of `type` at windowPoint (layout units, the window's frame) would hit:
+    /// the same hit test pointer routing uses, with hit slop (Widget::setHitSlop), render
+    /// transforms, clipping and Widget::claimsPointerAt. The overlay (popups, toasts) is tried
+    /// before the root. Hidden and input-excluded subtrees are never hit; a hit-test-invisible
+    /// widget is skipped (its children are still tried); with a modal set, a hit outside the
+    /// modal region gives null. It ignores any pointer capture, so it answers
+    /// "what is here", not "who gets this event". Null over empty space. It uses the last
+    /// layout's bounds and runs no user code but claimsPointerAt overrides.
+    Widget* widgetAt(Vec2 windowPoint, PointerType type = PointerType::Mouse) const {
+        return hitTest(windowPoint, type);
+    }
     /// Per-player focus (couch co-op menus). A player's scope is the first widget in tree order
     /// (the root's tree, then the overlay's) whose Widget::playerScope() is that player and that
     /// is visible, enabled, not input-excluded, not awaiting removal and in the modal region.

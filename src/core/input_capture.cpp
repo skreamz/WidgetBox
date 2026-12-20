@@ -40,6 +40,15 @@ bool isTrigger(GamepadAxis a) { return a == GamepadAxis::LeftTrigger || a == Gam
 
 }  // namespace
 
+std::optional<GamepadButton> CapturedInput::button() const {
+    if (const auto* b = std::get_if<GamepadButton>(&input)) return *b;
+    if (const auto* a = std::get_if<GamepadAxis>(&input)) {
+        if (*a == GamepadAxis::LeftTrigger) return GamepadButton::LeftTrigger;
+        if (*a == GamepadAxis::RightTrigger) return GamepadButton::RightTrigger;
+    }
+    return std::nullopt;
+}
+
 std::string_view gamepadButtonName(GamepadButton b) {
     const auto i = static_cast<std::size_t>(b);
     return i < kButtonNames.size() ? kButtonNames[i] : std::string_view{};
