@@ -743,6 +743,7 @@ Widget& Widget::setFocusable(std::optional<bool> f) {
     focusableOverride_ = f;
     if (was == isFocusable()) return *this;
     notifyAccessibilityChanged();
+    invalidateLayout();  // the preset's minTargetSize applies to focusable widgets only
     // As disabling does: the focused widget that can no longer take focus is blurred.
     if (window_ && !dying_ && hasFocus() && !isFocusable()) window_->clearFocus();
     return *this;

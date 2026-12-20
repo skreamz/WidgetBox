@@ -5,6 +5,7 @@
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
@@ -151,4 +152,28 @@ TEST_CASE("a subclass focusable() override still applies with no setter") {
     CHECK(a.isFocusable());
     tab(ctx, w);
     CHECK(a.hasFocus());
+}
+
+TEST_CASE("setFocusable relayouts for the preset's minimum target size") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{400, 300}});
+    auto& col = w.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("i");
+    l.layout().crossAlign = wb::Align::Start;
+    wb::ScalePreset p = wb::presets::desktop();
+    p.name = "targets";
+    p.minTargetSize = 44;
+    ctx.setScalePreset(p);
+    ctx.update(0);
+    const wb::Rect before = l.bounds();
+    REQUIRE(before.w < 44.f);
+    REQUIRE(before.h < 44.f);
+    l.setFocusable(true);
+    ctx.update(0);
+    CHECK(l.bounds().w >= 44.f);
+    CHECK(l.bounds().h >= 44.f);
+    l.setFocusable(false);
+    ctx.update(0);
+    CHECK(l.bounds().w == doctest::Approx(before.w));
+    CHECK(l.bounds().h == doctest::Approx(before.h));
 }
