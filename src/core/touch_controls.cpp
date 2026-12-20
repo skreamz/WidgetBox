@@ -33,6 +33,16 @@ bool detail::TouchHook::dyingSilently(const Widget& w) {
     return !win || win->tearingDown_ || win->ctx_->tearingDown_;
 }
 
+Widget* detail::TouchHook::hitTest(const Window& w, Vec2 windowPoint, PointerType type) {
+    return w.hitTest(windowPoint, type);
+}
+
+bool detail::TouchHook::moveCapture(Window& w, Widget& to, const PointerEvent& windowEvent) {
+    return w.moveCapture(to, windowEvent);
+}
+
+bool detail::TouchHook::removalPending(const Context& c, const Widget& w) { return c.removalPending(w); }
+
 bool Context::pollTouch() {
     if (touchHeld_.empty()) return false;
     // A handler may press, release or destroy controls: walk a copy, and skip what left the list.
@@ -67,6 +77,13 @@ bool accepts(const PointerEvent& e, bool mouse) {
 }
 
 const std::array<std::string_view, 2> kStickParts{"base", "knob"};
+
+// The nearest TouchControls ancestor of w, else null.
+const TouchControls* controlsOf(const Widget& w) {
+    for (const Widget* p = w.parent(); p; p = p->parent())
+        if (const auto* c = dynamic_cast<const TouchControls*>(p)) return c;
+    return nullptr;
+}
 
 // A part's circle: its skin over the circle's square, else a circle in the part's background
 // when the theme gives it one, else `fallback`.
@@ -321,6 +338,7 @@ struct TouchButton::Impl final : detail::TouchHeld {
     double repeatDelay = 0;  // <= 0: no repeat
     double repeatInterval = 0.1;
     bool mouse = false;
+    Slide slide = Slide::Keep;
 
     bool down = false;
     bool owed = false;
@@ -372,6 +390,37 @@ struct TouchButton::Impl final : detail::TouchHeld {
         padDown.reset();
         if (ctx) detail::TouchHook::remove(*ctx, *this);
         ctx = nullptr;
+    }
+
+    // The button that may take this press at a window point (Slide::Transfer, see the class
+    // description), else null. No user code.
+    TouchButton* transferTarget(const PointerEvent& e, Vec2 windowPos) const {
+        const Window* win = self.window();
+        const TouchControls* home = controlsOf(self);
+        if (!win || !home) return nullptr;
+        auto* t = dynamic_cast<TouchButton*>(detail::TouchHook::hitTest(*win, windowPos, e.type));
+        if (!t || t == &self || !t->enabled()) return nullptr;
+        const Impl& o = *t->impl_;
+        if (o.slide != Slide::Transfer || o.down || (e.type == PointerType::Mouse && !o.mouse)) return nullptr;
+        return controlsOf(*t) == home ? t : nullptr;
+    }
+
+    // Hands this press to `to`: the capture moves (its Cancel releases this button), then `to`
+    // is pressed as by a fresh Down, unless the released handlers made it unable to take it.
+    void handOver(TouchButton& to, const PointerEvent& e, Vec2 windowPos) {
+        Window* const win = self.window();
+        PointerEvent moved = e;
+        moved.pos = windowPos;
+        if (!detail::TouchHook::moveCapture(*win, to, moved)) return;
+        if (down) finish();  // the Cancel reached this button only through its own capture
+        // A handler may have hidden or disabled it (the capture is dropped then), removed it,
+        // moved it away, or pressed it with another finger.
+        const Context* c = to.context();
+        if (!c || to.window() != win || detail::TouchHook::removalPending(*c, to) || !to.enabled() ||
+            !to.holdsCapture(moved) || to.impl_->down)
+            return;
+        moved.pos = to.mapFromWindow(windowPos).value_or(to.bounds().center());
+        to.impl_->press(moved);
     }
 
     void touchPoll(double now) override {
@@ -440,6 +489,12 @@ TouchButton& TouchButton::setRepeat(double delaySeconds, double intervalSeconds)
     return *this;
 }
 
+TouchButton& TouchButton::setSlide(Slide s) {
+    impl_->slide = s;
+    return *this;
+}
+TouchButton::Slide TouchButton::slide() const { return impl_->slide; }
+
 TouchButton& TouchButton::setAcceptsMouse(bool on) {
     impl_->mouse = on;
     return *this;
@@ -466,10 +521,18 @@ bool TouchButton::handleEvent(const Event& e) {
         detail::HoldHook::continuousDrag(*this);  // a held control is never a context-menu hold
         return true;
     case PointerAction::Move:
-        return b.owns(*pe) || b.down;
+        // A finger it let go of (Slide::Release) keeps its capture: the rest is ignored.
+        if (!b.owns(*pe)) return b.down || holdsCapture(*pe);
+        if (b.slide == Slide::Release && !bounds().contains(pe->pos)) {
+            b.finish();
+        } else if (b.slide == Slide::Transfer) {
+            const Vec2 at = mapToWindow(pe->pos);
+            if (TouchButton* to = b.transferTarget(*pe, at)) b.handOver(*to, *pe, at);
+        }
+        return true;
     case PointerAction::Up:
     case PointerAction::Cancel:
-        if (!b.owns(*pe)) return b.down;
+        if (!b.owns(*pe)) return b.down || holdsCapture(*pe);
         b.finish();
         return true;
     case PointerAction::Leave:

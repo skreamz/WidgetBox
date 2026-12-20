@@ -27,7 +27,8 @@
 // Context::time() (no timers): a stick's moved, a button's held and repeated, and any release a
 // control owes. A control is released, exactly once per press, by its pointer's Up or Cancel,
 // by losing the capture (another widget takes it), by being hidden, disabled, moved to another
-// window or removed, and by a switch of Context::inputFamily() away from Touch (before
+// window or removed, by a slide (a TouchButton's Slide::Release or Slide::Transfer, at once; a
+// transfer's new button then owes its own release on the same terms), and by a switch of Context::inputFamily() away from Touch (before
 // inputFamilyChanged is emitted). Up, Cancel and a family switch release at once; the other
 // causes run no user code where they happen, so the release follows at the next poll, or at
 // once from the removal of the control (inside its destroyed signal, before the slots
@@ -118,11 +119,25 @@ private:
 /// its skin and text paint like a Button's (the text centred), and it has the Pressed state
 /// while it holds its pointer's capture. Not focusable.
 ///
-/// A press inside it (by a pointer it accepts) makes it down() and emits pressed; it stays down
-/// while the finger slides off, until the release, which emits released. While down, held fires
-/// once when the hold time has passed since the press, and with a repeat set, repeated fires
-/// after the delay and then every interval, at most once per update. A second pointer on a down
-/// button is ignored.
+/// A press inside it (by a pointer it accepts) makes it down() and emits pressed; by default
+/// (Slide::Keep) it stays down while the finger slides off, until the release, which emits
+/// released. While down, held fires once when the hold time has passed since the press, and with
+/// a repeat set, repeated fires after the delay and then every interval, at most once per update.
+/// A second pointer on a down button is ignored.
+///
+/// setSlide changes what a slide does:
+/// - Release: the finger's first Move outside the bounds releases it (released, the virtual pad's
+///   up); the rest of that finger's gesture is ignored, so sliding back does not press it again.
+/// - Transfer: a Move onto another TouchButton hands the press over when that button is the
+///   topmost widget under the finger, is enabled and not down, accepts the pointer, has
+///   Slide::Transfer too, and has the same nearest TouchControls ancestor. The capture moves to
+///   it (Window capture rules: the release is no click), this button is released (released, its
+///   virtual pad up) and then the other is pressed as by a fresh Down (pressed, its virtual pad
+///   down, its hold and repeat timing from now). A released handler that hides, disables or
+///   removes the other button, or presses it with another finger, cancels its press, and the
+///   rest of the gesture is ignored. A Move over empty space or anything else keeps this button
+///   down, and a later Move onto a Transfer button still hands it over. Sliding from GAS to
+///   BRAKE on a racing pad is the typical use.
 ///
 /// With setGamepadButton, the press queues GamepadEvent{b, true, kVirtualGamepadId} to its
 /// window and the release GamepadEvent{b, false, kVirtualGamepadId}: they arrive in the same
@@ -146,6 +161,17 @@ public:
     ///@{
     TouchButton& setGamepadButton(std::optional<GamepadButton> b);
     std::optional<GamepadButton> gamepadButton() const;
+    ///@}
+    /// What a slide off the button does (see the class description).
+    enum class Slide : std::uint8_t {
+        Keep,     ///< stays down until the finger lifts (default)
+        Release,  ///< released by the first Move outside the bounds
+        Transfer  ///< hands the press to the Transfer button the finger slides onto
+    };
+    /// Default Slide::Keep. A change applies from the next Move.
+    ///@{
+    TouchButton& setSlide(Slide s);
+    Slide slide() const;
     ///@}
     /// Seconds; default 0.5. 0 (or a negative or non-finite value) disables held.
     TouchButton& setHold(double seconds);
