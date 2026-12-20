@@ -2,8 +2,8 @@
 # The hello world and the game UI are mobile-ready: wb_add_app builds them for the desktop, Android
 # and iOS. The editor shell and the scene editor (a WYSIWYG game-screen editor) are desktop
 # wb_add_apps (DESKTOP_ONLY) with an icon. The others (theme switcher, data views, effects, skin and
-# game menu galleries, embedded, vulkan embedded, the dashboard showcase, and the code IDE showcase
-# when widgetbox::code is built) are desktop executables.
+# game menu galleries, embedded, vulkan embedded, the dashboard and media player showcases, and the
+# code IDE showcase when widgetbox::code is built) are desktop executables.
 wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widgetbox.hello
   DISPLAY_NAME "WidgetBox Hello" ICON hello_world/icon.svg ICON_BACKGROUND "#1E2A38"
   _WB_INTERNAL_WARNINGS)
@@ -376,12 +376,25 @@ if(WIDGETBOX_BUILD_TESTS)
   endforeach()
 endif()
 
-# The media player showcase's GPU-free core: its invented library, the covers generated in code,
-# the layout rule, the simulated playback clock and the spectrum, with its own doctest cases.
+# Media player (a showcase): a music player for an invented library (covers generated in code),
+# with simulated playback, its own spectrum, SVG icons skinned from media_player.wbtheme (read in
+# place with hot reload) and two layouts that switch live at a width threshold: wide (sidebar,
+# album grid, now-playing panel, transport bar) and narrow (one view at a time, a tab bar, a
+# mini-player, swipes between views). Its GPU-free core (the library, the covers, the layout rule,
+# the playback clock and the spectrum) has doctest cases. Its smoke tests run headless frames that
+# drive it through queued input, resizing the window across the threshold and back, and check the
+# layout and the state after each step: from the wide layout, from the narrow one (--narrow), from
+# Now Playing (--now-playing), and stepping the width across the threshold both ways (--sweep). A
+# theme diagnostic fails them.
 add_library(widgetbox_media_player_core STATIC media_player/library.cpp)
 target_include_directories(widgetbox_media_player_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media_player")
 target_link_libraries(widgetbox_media_player_core PUBLIC widgetbox::core)
 wb_set_warnings(widgetbox_media_player_core)
+add_executable(widgetbox_media_player media_player/main.cpp media_player/smoke.cpp media_player/widgets.cpp)
+target_link_libraries(widgetbox_media_player PRIVATE widgetbox_media_player_core widgetbox::sdl3)
+target_compile_definitions(widgetbox_media_player PRIVATE
+  WB_MEDIA_PLAYER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media_player")
+wb_set_warnings(widgetbox_media_player)
 if(WIDGETBOX_BUILD_TESTS)
   file(GLOB _wb_mp_test_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/examples/media_player/test_*.cpp")
   add_executable(widgetbox_media_player_tests ${_wb_mp_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
@@ -392,6 +405,23 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
   doctest_discover_tests(widgetbox_media_player_tests TEST_PREFIX "media_player: ")
   add_test(NAME widgetbox_media_player_all COMMAND widgetbox_media_player_tests)
+  foreach(_wb_case IN ITEMS smoke narrow now_playing sweep)
+    if(_wb_case STREQUAL "smoke")
+      set(_wb_flags "")
+      set(_wb_name example_media_player_smoke)
+    elseif(_wb_case STREQUAL "now_playing")
+      set(_wb_flags --now-playing)
+      set(_wb_name example_media_player_now_playing_smoke)
+    else()
+      set(_wb_flags "--${_wb_case}")
+      set(_wb_name example_media_player_${_wb_case}_smoke)
+    endif()
+    add_test(NAME ${_wb_name} COMMAND widgetbox_media_player ${_wb_flags} --frames 360 --exit)
+    set_tests_properties(${_wb_name} PROPERTIES ENVIRONMENT
+      "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+      FAIL_REGULAR_EXPRESSION "media-player-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}"
+      ${_wb_sdl3_tsan_env})
+  endforeach()
 endif()
 
 # Game menu (Layer 3e): a ScreenStack of menus driven by a pad, the keyboard or touch, with

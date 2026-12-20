@@ -1,0 +1,163 @@
+// The media player's theme: the built-in dark rules regenerated from these tokens (an amber
+// accent on deep plum surfaces), then the player's own rules. Read in place with hot reload: edit
+// and save it while the player runs (try another primary), and it updates within half a second.
+//
+// The icons are SVG files in icons/, drawn as skins of the example's Icon widget (one tag per
+// icon) and tinted with skin-tint, so one white glyph serves every colour. The ThemeFile
+// rasterises them at the window's scale, so they stay sharp on every display.
+@base dark;
+
+@tokens {
+    background: #110E16;
+    surface: #19151F;
+    surface-raised: #241E2D;
+    primary: #FF9F43;
+    on-primary: #1C1206;
+    text: #F4EFF8;
+    text-muted: #A398B0;
+    border: #2D2637;
+    focus-ring: #FFC285;
+    success: #5FD3A0;
+    radius-md: 8;
+    radius-lg: 14;
+    font-size: 14;
+    // The player's own: the accent at low strength, and the hover wash on dark surfaces.
+    accent-wash: #FF9F432E;
+    hover-wash: #FFFFFF12;
+    press-wash: #FFFFFF1F;
+}
+
+// ---- Surfaces ----
+Shell { background: $background }
+Panel.sidebar { background: #0C0A10; border-width: 0; radius: 0; padding: 20 16 }
+Panel.now-playing { background: $surface; border-color: $border; border-width: 1; radius: 18; padding: 20 }
+Panel.transport { background: #0C0A10; border-color: $border; border-width: 1; radius: 0; padding: 12 20 }
+Panel.mini { background: $surface-raised; border-width: 0; radius: 16; padding: 8 10 }
+Panel.tabbar { background: #0C0A10; border-color: $border; border-width: 1; radius: 0; padding: 4 8 }
+Panel.page { background: transparent; border-width: 0; radius: 0; padding: 0 }
+Panel.album-card { background: $surface; border-color: $border; border-width: 1; radius: 18; padding: 16 }
+
+// ---- Type ----
+Label.brand { color: $text; font-size: 19 }
+Label.h1 { color: $text; font-size: 26 }
+Label.h2 { color: $text; font-size: 21 }
+Label.np-title { color: $text; font-size: 20 }
+Label.np-artist { color: $primary; font-size: 15 }
+Label.strong { color: $text; font-size: 14 }
+Label.muted { color: $text-muted; font-size: 13 }
+Label.small { color: $text-muted; font-size: 12 }
+Label.section { color: $text-muted; font-size: 11; padding: 14 4 6 4 }
+Label.time { color: $text-muted; font-size: 12 }
+Label.up-next { color: $text; font-size: 13 }
+
+// ---- Buttons ----
+// Sidebar entries: flat until hovered; the current one washed with the accent.
+Button.nav, Button.nav-on {
+    background: transparent;
+    border-width: 0;
+    radius: 10;
+    padding: 10 12;
+    shadow: none;
+    color: $text-muted;
+}
+Button.nav:hover { background: $hover-wash; color: $text }
+Button.nav:pressed { background: $press-wash }
+Button.nav-on, Button.nav-on:hover, Button.nav-on:pressed { background: $accent-wash; color: $text }
+
+// The narrow layout's tab bar: tall, touch-sized entries.
+Button.tab, Button.tab-on {
+    background: transparent;
+    border-width: 0;
+    radius: 14;
+    padding: 14 12;
+    shadow: none;
+    color: $text-muted;
+    font-size: 13;
+}
+Button.tab:pressed { background: $press-wash }
+Button.tab-on, Button.tab-on:hover, Button.tab-on:pressed { background: $accent-wash; color: $text }
+
+// Icon buttons: a 24-unit glyph in 10 units of padding, 44 square (a touch-sized target).
+Button.icon {
+    background: transparent;
+    border-width: 0;
+    radius: 22;
+    padding: 10;
+    shadow: none;
+}
+Button.icon:hover { background: $hover-wash }
+Button.icon:pressed { background: $press-wash }
+
+// Play and pause: an accent disc.
+Button.play {
+    background: $primary;
+    border-width: 0;
+    radius: 26;
+    padding: 14;
+    shadow: 0 6 18 #FF9F4340;
+}
+Button.play:hover { background: mix(white, 12%) }
+Button.play:pressed { background: mix(black, 12%) }
+Button.play-small {
+    background: $primary;
+    border-width: 0;
+    radius: 22;
+    padding: 10;
+    shadow: none;
+}
+Button.play-small:pressed { background: mix(black, 12%) }
+
+// The album's Play: an accent pill with its icon.
+Button.pill {
+    background: $primary;
+    color: $on-primary;
+    border-width: 0;
+    radius: 22;
+    padding: 12 20 12 14;
+    shadow: none;
+}
+Button.pill:hover { background: mix(white, 12%) }
+Button.pill:pressed { background: mix(black, 12%) }
+
+// ---- Icons (example widget Icon: an SVG skin per tag) ----
+Icon { skin-tint: $text-muted; image-rendering: smooth }
+Icon.play { skin: image("icons/play.svg"); skin-tint: $on-primary }
+Icon.pause { skin: image("icons/pause.svg"); skin-tint: $on-primary }
+Icon.pill-play { skin: image("icons/play.svg"); skin-tint: $on-primary }
+Icon.previous { skin: image("icons/previous.svg"); skin-tint: $text }
+Icon.next { skin: image("icons/next.svg"); skin-tint: $text }
+Icon.heart { skin: image("icons/heart.svg") }
+Icon.heart-on { skin: image("icons/heart-on.svg"); skin-tint: $primary }
+Icon.volume { skin: image("icons/volume.svg") }
+Icon.muted { skin: image("icons/muted.svg"); skin-tint: $primary }
+Icon.library { skin: image("icons/library.svg") }
+Icon.library-on { skin: image("icons/library.svg"); skin-tint: $primary }
+Icon.album { skin: image("icons/album.svg") }
+Icon.album-on { skin: image("icons/album.svg"); skin-tint: $primary }
+Icon.now-playing { skin: image("icons/now-playing.svg") }
+Icon.now-playing-on { skin: image("icons/now-playing.svg"); skin-tint: $primary }
+Icon.logo { skin: image("icons/logo.svg"); skin-tint: $primary }
+
+// ---- Ranges ----
+Slider::track { background: #FFFFFF1C; radius: 2 }
+Slider::fill { background: $primary; radius: 2 }
+Slider::thumb { background: $text; border-width: 0; radius: 8; shadow: 0 2 6 #00000080 }
+ProgressBar { background: #FFFFFF1C; radius: 1.5 }
+ProgressBar::fill { background: $primary; radius: 1.5 }
+
+// ---- The album grid and the track list ----
+GridView { background: transparent; padding: 4 2 }
+GridCell { background: transparent; radius: 14; padding: 10 10 0 10; color: $text; font-size: 13 }
+GridCell:hover { background: $hover-wash }
+GridCell:checked, GridCell.inactive:checked { background: $accent-wash; color: $text }
+TableView { background: transparent }
+TableBody { background: transparent }
+TableHeader { background: transparent; border-color: $border }
+TableHeader::section { background: transparent; color: $text-muted; font-size: 12 }
+TableRow { radius: 8; color: $text }
+TableRow:hover { background: $hover-wash }
+TableRow:checked, TableRow.inactive:checked { background: $accent-wash; color: $text }
+
+// ---- Popups ----
+Toast { radius: 12 }
+Menu { radius: 12 }
