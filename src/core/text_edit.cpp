@@ -1941,7 +1941,7 @@ void TextEdit::touchContextPress(Vec2 point) {
     // An editor that cannot take focus passes a touch hold's question about its own edit menu on
     // to its ancestors (contextMenuFor): their menu opens over it and its caret stays (ruling
     // F-I2). A host menu (setContextMenu) is still this editor's, and the caret moves as usual.
-    if (!focusable() && (!contextMenu() || contextMenu() == d.menu)) return;
+    if (!isFocusable() && (!contextMenu() || contextMenu() == d.menu)) return;
     // The scrollbars and the gutter open no menu of the text (contextMenuFor).
     if (ScrollArea::claimsPointerAt(point, PointerType::Touch) || d.gutterBox().contains(point)) return;
     Context* c = context();
@@ -2351,7 +2351,7 @@ void TextEdit::Impl::stopHoldDrag() {
 bool TextEdit::acceptsTouchHold(Vec2 point) const {
     const Impl& d = *impl_;
     // A widget that cannot take focus cannot select: its finger stays a pan (ruling F-I2).
-    if (!enabled() || !focusable() || ScrollArea::claimsPointerAt(point, PointerType::Touch)) return false;
+    if (!enabled() || !isFocusable() || ScrollArea::claimsPointerAt(point, PointerType::Touch)) return false;
     // The find bar is not the document; the gutter's hold is touchHeld's (a line, or a host's).
     if (d.find.bar && d.find.bar->visible() && d.find.bar->bounds().contains(point)) return false;
     return d.textBox().contains(point) || d.gutterBox().contains(point);

@@ -18,7 +18,7 @@ namespace {
 bool hasFocusableIn(const Widget& w) {
     for (const auto& c : w.children()) {
         if (!c->visible() || !c->enabled()) continue;
-        if (c->focusable() || hasFocusableIn(*c)) return true;
+        if (c->isFocusable() || hasFocusableIn(*c)) return true;
     }
     return false;
 }
@@ -228,7 +228,7 @@ bool ScreenStack::handleEvent(const Event& e) {
 
 bool ScreenStack::focusable() const {
     const Widget* const t = top();
-    return t && t->visible() && !t->focusable() && !hasFocusableIn(*t);
+    return t && t->visible() && !t->isFocusable() && !hasFocusableIn(*t);
 }
 
 void ScreenStack::childDetached(Widget& child) {

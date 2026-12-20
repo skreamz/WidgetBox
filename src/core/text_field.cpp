@@ -890,7 +890,7 @@ void TextField::showCaretHandle() {
 // Anywhere on the field but a subclass's reserved room (a ComboBox's arrow, a prefix).
 bool TextField::acceptsTouchHold(Vec2 point) const {
     // A field that cannot take focus cannot select: the hold is not its (ruling F-I2).
-    if (!enabled() || !focusable()) return false;
+    if (!enabled() || !isFocusable()) return false;
     const Rect b = bounds();
     const Insets r = reservedInsets();
     const Insets pad = style().padding;

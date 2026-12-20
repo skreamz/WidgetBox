@@ -678,6 +678,24 @@ void Widget::refreshTextInput() {
     window_->syncTextInput(false);
 }
 
+Widget& Widget::setCursor(std::optional<PlatformBackend::Cursor> c) {
+    if (cursorOverride_ == c) return *this;
+    cursorOverride_ = c;
+    refreshCursor();  // only when this widget owns the cursor now
+    return *this;
+}
+
+Widget& Widget::setFocusable(std::optional<bool> f) {
+    if (focusableOverride_ == f) return *this;
+    const bool was = isFocusable();
+    focusableOverride_ = f;
+    if (was == isFocusable()) return *this;
+    notifyAccessibilityChanged();
+    // As disabling does: the focused widget that can no longer take focus is blurred.
+    if (window_ && !dying_ && hasFocus() && !isFocusable()) window_->clearFocus();
+    return *this;
+}
+
 void Widget::refreshCursor() {
     if (!window_ || dying_) return;
     Window& w = *window_;
@@ -1116,7 +1134,7 @@ Size Widget::measureCached(Size available) {
     detail::measureCallCount.fetch_add(1, std::memory_order_relaxed);
     Size result = measure(key);
     // The preset's minimum target: every focusable widget, on both axes.
-    if (const Context* ctx = context(); ctx && ctx->scalePreset().minTargetSize > 0 && focusable()) {
+    if (const Context* ctx = context(); ctx && ctx->scalePreset().minTargetSize > 0 && isFocusable()) {
         const float m = ctx->scalePreset().minTargetSize;
         if (!(result.w >= m)) result.w = m;
         if (!(result.h >= m)) result.h = m;

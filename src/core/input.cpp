@@ -349,7 +349,7 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     if (k.type != PointerType::Touch && ctx_->platform_ && !cursorCapturer()) {
         ctx_->cursorWindow_ = this;
         try {
-            ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
+            ctx_->platform_->setCursor(w ? w->effectiveCursor() : PlatformBackend::Cursor::Arrow);
         } catch (...) {
             // Cosmetic, and reached from the destruction path: never propagates.
         }
@@ -379,7 +379,7 @@ void Window::applyCursor() {
     if (!owner && !(hoverOwner_ && hoverOwner_->type == PointerType::Touch)) owner = hover_;
     ctx_->cursorWindow_ = this;
     try {
-        ctx_->platform_->setCursor(owner ? owner->cursor() : PlatformBackend::Cursor::Arrow);
+        ctx_->platform_->setCursor(owner ? owner->effectiveCursor() : PlatformBackend::Cursor::Arrow);
     } catch (...) {
         // Cosmetic, and reached from the destruction path: never propagates.
     }
@@ -1017,7 +1017,7 @@ void Window::routePointer(const PointerEvent& in) {
         if (!touch) applyCursor();  // the capturer owns the cursor
         // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
         const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
-        if (target->focusable() && target->focusOnPress() && !keepFocus) {
+        if (target->isFocusable() && target->focusOnPress() && !keepFocus) {
             const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.

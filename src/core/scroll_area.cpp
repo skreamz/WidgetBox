@@ -265,7 +265,7 @@ bool ScrollArea::focusable() const {
 bool ScrollArea::hasFocusableDescendant(const Widget& w) {
     for (const auto& c : w.children()) {
         if (!c->visible() || !c->enabled()) continue;
-        if (c->focusable() || hasFocusableDescendant(*c)) return true;
+        if (c->isFocusable() || hasFocusableDescendant(*c)) return true;
     }
     return false;
 }
@@ -630,7 +630,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         stopFling();  // delivered all the same
         if (p.button != 0) return false;
         // A Down that bubbled here unconsumed focuses the viewport (unless focus is already inside).
-        if (focusable()) {
+        if (isFocusable()) {
             Window* w = window();
             Widget* f = w ? w->focusedWidget() : nullptr;
             if (!f || !contains(*f)) focus();

@@ -239,7 +239,7 @@ void GestureArena::join(GestureRecognizer& r, const PointerEvent& e, Widget& tar
         return;
     }
     // Rule 5: controls keep their clicks.
-    if (r.yieldsToControls() && &target != r.widget_ && target.focusable() && target.enabled()) {
+    if (r.yieldsToControls() && &target != r.widget_ && target.isFocusable() && target.enabled()) {
         markFailed(r);
         return;
     }

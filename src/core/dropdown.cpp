@@ -81,7 +81,7 @@ public:
         // target (moving away from this one), else the available one nearest before it.
         auto available = [&](int k) {
             const Widget* w = kids[static_cast<std::size_t>(k)].get();
-            return w->visible() && w->enabled() && w->focusable();
+            return w->visible() && w->enabled() && w->isFocusable();
         };
         const int dir = target > i ? 1 : -1;
         int pick = -1;

@@ -419,7 +419,7 @@ void Toolbar::afterLayout() {
             Widget* first = nullptr;
             for (const auto& c : children()) {
                 Widget* w = c.get();
-                if (w == more || !w->visible() || !w->enabled() || !w->focusable() || removalPendingFor(*w)) continue;
+                if (w == more || !w->visible() || !w->enabled() || !w->isFocusable() || removalPendingFor(*w)) continue;
                 if (!first) first = w;
                 if (!hiddenForRoom(*w)) target = w;
             }
@@ -543,7 +543,7 @@ bool Toolbar::handleEvent(const Event& e) {
     std::size_t at = 0;
     bool fromIsItem = false;
     for (const auto& c : children()) {
-        const bool usable = c->visible() && c->enabled() && c->focusable() && !removalPendingFor(*c) &&
+        const bool usable = c->visible() && c->enabled() && c->isFocusable() && !removalPendingFor(*c) &&
                             !c->visibleBounds().empty();
         if (c.get() == from) {
             at = items.size();

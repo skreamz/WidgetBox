@@ -189,9 +189,14 @@ public:
 class PlatformBackend {
 public:
     /// NotAllowed: a drag over no target (drag_drop.hpp). ResizeNWSE and ResizeNESW: the diagonal
-    /// resize cursors of a DockFrame's corners.
+    /// resize cursors of a DockFrame's corners. Wait (busy), Progress (busy but usable),
+    /// Crosshair, Grab (an open hand, over something draggable) and Grabbing (a closed hand,
+    /// while dragging) are for apps (Widget::setCursor). A backend without one of these shows
+    /// its nearest equivalent, else Arrow; the SDL3 backend shows Grab as its pointing hand and
+    /// Grabbing as its move cursor, since SDL has no open or closed hand.
     enum class Cursor {
-        Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW
+        Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW,
+        Wait, Progress, Crosshair, Grab, Grabbing
     };
 
     virtual ~PlatformBackend() = default;

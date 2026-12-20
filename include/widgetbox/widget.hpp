@@ -584,6 +584,22 @@ public:
     void focus();
     /// Whether this widget holds its window's focus (a focused descendant does not count).
     bool hasFocus() const { return state_.has(WidgetState::Focused); }
+    /// Overrides focusable() without a subclass: true makes the widget a focus target (focus(),
+    /// Tab, spatial navigation, a click), false takes that away, and nullopt goes back to
+    /// focusable(). Taking it away from the focused widget blurs it, as disabling does (its
+    /// `blurred` fires). Updates the accessibility tree. Returns *this.
+    Widget& setFocusable(std::optional<bool> f);
+    /// Whether the library treats the widget as focusable: the setFocusable value when set,
+    /// otherwise focusable(). Everything that asks whether a widget can take focus asks this.
+    bool isFocusable() const { return focusableOverride_ ? *focusableOverride_ : focusable(); }
+    /// Overrides cursor() without a subclass: the pointer cursor shown over this widget (also
+    /// while it holds a mouse or pen capture); nullopt goes back to cursor(). When the widget owns
+    /// the cursor now (it is hovered, or the capturer), the cursor changes at once. Runs no user
+    /// code. Returns *this.
+    Widget& setCursor(std::optional<PlatformBackend::Cursor> c);
+    /// The cursor the window shows for this widget: the setCursor value when set, otherwise
+    /// cursor().
+    PlatformBackend::Cursor effectiveCursor() const { return cursorOverride_ ? *cursorOverride_ : cursor(); }
     /// Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
     /// window, not awaiting removal and in the modal region); otherwise, for a remembering focus
     /// group, the remembered descendant when it can; otherwise the first descendant Tab would stop
@@ -688,6 +704,7 @@ public:
     /// consumes it; false passes it on to the parent.
     virtual bool handleEvent(const Event&) { return false; }
     /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default false.
+    /// setFocusable overrides it; the library asks isFocusable().
     virtual bool focusable() const { return false; }
     /// Whether the widget takes text input while focused. Focusing such a widget starts the
     /// platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
@@ -698,7 +715,8 @@ public:
     /// dropped), the capturer owns the cursor: its window shows the capturer's cursor() wherever
     /// the pointer is, and hover changes do not set it; when the capture ends, the hovered
     /// widget's cursor (Arrow for none) returns. A drag session's own cursor (drag_drop.hpp:
-    /// Arrow over a target, NotAllowed elsewhere) wins over both.
+    /// Arrow over a target, NotAllowed elsewhere) wins over both. setCursor overrides it; the
+    /// window asks effectiveCursor().
     virtual PlatformBackend::Cursor cursor() const { return PlatformBackend::Cursor::Arrow; }
     /// Where text input goes (the content box and the caret), for a widget that accepts it.
     virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
@@ -1209,6 +1227,8 @@ private:
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
     bool accessHidden_ = false;    ///< setAccessibilityHidden
+    std::optional<bool> focusableOverride_;                  ///< setFocusable
+    std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor
     WidgetStates state_{};  ///< Disabled is derived, never stored
     std::string tag_;
     std::string label_;
