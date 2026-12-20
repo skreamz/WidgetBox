@@ -424,6 +424,24 @@ if(WIDGETBOX_BUILD_TESTS)
   endforeach()
 endif()
 
+# Inventory (a showcase): its GPU-free core (the items, the bag and equipment rules, the stats, the
+# comparison and the pixel art) with doctest cases.
+add_library(widgetbox_inventory_core STATIC inventory/items.cpp inventory/art.cpp)
+target_include_directories(widgetbox_inventory_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inventory")
+target_link_libraries(widgetbox_inventory_core PUBLIC widgetbox::core)
+wb_set_warnings(widgetbox_inventory_core)
+if(WIDGETBOX_BUILD_TESTS)
+  file(GLOB _wb_inv_test_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/examples/inventory/test_*.cpp")
+  add_executable(widgetbox_inventory_tests ${_wb_inv_test_sources} "${PROJECT_SOURCE_DIR}/tests/core/test_main.cpp")
+  target_link_libraries(widgetbox_inventory_tests PRIVATE widgetbox_inventory_core doctest::doctest)
+  wb_set_warnings(widgetbox_inventory_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(widgetbox_inventory_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_inventory_tests TEST_PREFIX "inventory: ")
+  add_test(NAME widgetbox_inventory_all COMMAND widgetbox_inventory_tests)
+endif()
+
 # Game menu (Layer 3e): a ScreenStack of menus driven by a pad, the keyboard or touch, with
 # button prompts and touch controls. Its smoke tests drive it headlessly after the frames (D-pad,
 # A, LB/RB, a preset, B, the touch demo and the virtual stick) through wb::App, and on a Vulkan
