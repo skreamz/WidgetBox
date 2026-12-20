@@ -60,6 +60,13 @@ public:
     Label& setElide(bool on);
     bool elide() const { return elide_; }
     ///@}
+    /// At most `lines` lines (TextOptions::maxLines); 0, the default, is unlimited and a negative
+    /// count is 0. With wrap on, the text stops after that many lines and the last ends in an
+    /// ellipsis when text was cut. Without wrap, lines come from line breaks, and 1 behaves as
+    /// setElide(true). Relayouts when it changes.
+    Label& setMaxLines(int lines);
+    /// The line limit set by setMaxLines (0: unlimited).
+    int maxLines() const { return maxLines_; }
     /// Aligns the text within the content box: Start (the default), Center or End; Fill counts
     /// as Start. With wrap on, each line is aligned on its own by its glyphs' extent, so spaces
     /// at a line's ends do not count. Without wrap, the single line is aligned, elided or not.
@@ -86,6 +93,7 @@ private:
     bool wrap_ = false;
     bool elide_ = false;
     Align textAlign_ = Align::Start;
+    int maxLines_ = 0;
 };
 
 /// A clickable text button. It draws its own text in style().foreground. Children the user adds
@@ -543,6 +551,7 @@ private:
         std::string family;
         int weight = 400;
         bool italic = false;
+        float letterSpacing = 0, lineHeight = 0;
         float fontSize = 0, scale = 0;
         Size text{};
         bool valid = false;

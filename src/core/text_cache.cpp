@@ -41,6 +41,9 @@ void TextCache::makeKey(char kind, std::string_view utf8, const FontKey& font, f
     appendU32(key_, std::bit_cast<std::uint32_t>(scale));
     appendU32(key_, std::bit_cast<std::uint32_t>(o.maxWidth));
     appendU32(key_, static_cast<std::uint32_t>(font.weight));
+    appendU32(key_, std::bit_cast<std::uint32_t>(o.letterSpacing));
+    appendU32(key_, std::bit_cast<std::uint32_t>(o.lineHeight));
+    appendU32(key_, static_cast<std::uint32_t>(o.maxLines));
     key_.push_back(static_cast<char>((o.wrap ? 1 : 0) | (o.elide ? 2 : 0) | (font.italic ? 4 : 0)));
     appendBytes(key_, font.family);
     appendBytes(key_, utf8);

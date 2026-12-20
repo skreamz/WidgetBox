@@ -361,14 +361,20 @@ Size Counter::measure(Size) {
     reservedDigits_ = digits;
     reservedSign_ = sign;
     float w = static_cast<float>(digits) * digitW;
-    if (grouping_) w += static_cast<float>((digits - 1) / 3) * detail::measureText(*this, ",", o).w;
+    const int groups = grouping_ ? (digits - 1) / 3 : 0;
+    if (grouping_) w += static_cast<float>(groups) * detail::measureText(*this, ",", o).w;
     if (sign) w += detail::measureText(*this, "-", o).w;
+    int pieces = digits + groups + (sign ? 1 : 0);
     for (const std::string* part : {&prefix_, &suffix_}) {
         if (part->empty()) continue;
         const Size t = detail::measureText(*this, *part, o);
         w += t.w;
         h = std::max(h, t.h);
+        ++pieces;
     }
+    // Each piece is drawn on its own: the letter spacing goes between them (paintContent).
+    const float spacing = std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f;
+    w += static_cast<float>(std::max(pieces - 1, 0)) * spacing;
     return {w + s.padding.left + s.padding.right, h + s.padding.top + s.padding.bottom};
 }
 
@@ -378,14 +384,19 @@ void Counter::paintContent(Painter& p) {
     if (!ctx || s.foreground.a == 0) return;
     const Rect c = bounds().inset(s.padding);
     const FontKey font = detail::fontKeyOf(*this);
-    const TextOptions o;
+    const TextOptions o = detail::styledOptions(s, {});
+    const float spacing = std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f;
     TextCache& cache = ctx->textCache();
     FontProvider& fonts = ctx->fonts();
-    // Right to left from the content box's right edge: suffix, digits, prefix.
+    // Right to left from the content box's right edge: suffix, digits, prefix, the letter spacing
+    // between pieces.
     float right = c.x + c.w;
+    bool first = true;
     auto draw = [&](std::string_view text) {
         if (text.empty()) return;
         const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, font, s.fontSize, p.scale(), o);
+        if (!first) right -= spacing;
+        first = false;
         right -= run->size.w;
         p.glyphRun(*run, {right, c.y + (c.h - run->size.h) * 0.5f}, s.foreground);
     };

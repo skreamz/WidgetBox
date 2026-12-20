@@ -176,7 +176,9 @@ void MenuBarItem::paintContent(Painter& p) {
     if (!b || !b->mnemonicsShown() || mnemonicAt_ == std::string::npos) return;
     const std::string_view t = text_;
     const Size run = detail::measureText(*this, t, {});
-    const float before = detail::measureText(*this, t.substr(0, mnemonicAt_), {}).w;
+    // The letter spacing after the text before the mnemonic (measured without it).
+    const float before = detail::measureText(*this, t.substr(0, mnemonicAt_), {}).w +
+                         (mnemonicAt_ > 0 && std::isfinite(st.letterSpacing) ? st.letterSpacing : 0.f);
     const float w = detail::measureText(*this, t.substr(mnemonicAt_, mnemonicLen_), {}).w;
     float ascent = run.h * 0.8f;
     if (Context* ctx = context())

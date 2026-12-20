@@ -179,7 +179,7 @@ void Compass::paintContent(Painter& p) {
         // The label part's font; its family, else the widget's (its style's, else the theme's).
         FontKey font = detail::fontKeyOf(*this, ls);
         if (ls.fontFamily.empty()) font.family = detail::fontFamilyOf(*this);
-        const TextOptions o;
+        const TextOptions o = detail::styledOptions(ls, {});
         TextCache& cache = ctx->textCache();
         FontProvider& fonts = ctx->fonts();
         for (std::size_t i = 0; i < labels_.size(); ++i)

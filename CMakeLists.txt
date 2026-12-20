@@ -58,6 +58,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/theme_file.cpp
   src/core/image_decode.cpp
   src/core/mono_test_font.cpp
+  src/core/font_provider.cpp
   src/core/text_layout.cpp
   src/core/text_cache.cpp
   src/core/shortcut.cpp

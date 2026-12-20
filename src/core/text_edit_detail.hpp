@@ -484,6 +484,7 @@ struct TextEdit::Impl {
     std::string keyFamily;
     int keyWeight = 400;
     bool keyItalic = false;
+    float keySpacing = 0, keyLineHeight = 0;  // the style's letter spacing and line height, cleaned
     float keySize = 0, keyScale = 0;
     int keyTab = 0;
     float spaceAdvance = -1;  // lazily measured; < 0: not yet
@@ -1217,6 +1218,12 @@ struct TextEdit::Impl {
     // The font a chunk is measured and shaped in: familyName(family) at the TextEdit's weight and
     // italic (as of the last syncKey).
     FontKey keyFont(std::uint16_t family = 0) const;
+    // The options a chunk is measured and shaped with: the TextEdit's letter spacing and line
+    // height (as of the last syncKey).
+    TextOptions keyOptions() const;
+    // keyOptions() without the letter spacing: the gutter's numbers and the fold marker sit in the
+    // rows' line pitch but are not spaced.
+    TextOptions pitchOptions() const;
     float spaceWidth();
     void shape(detail::Segment& g, std::size_t line, std::uint16_t family);
     void shapeBytes(detail::Segment& g, std::string_view bytes, std::uint16_t family);

@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -328,10 +330,13 @@ bool ViewItem::textElided(std::size_t cell, const std::string& text, float width
     const std::uint64_t epoch = window() ? window()->layoutEpoch() : 0;
     if (const ElideMemo* m = elideMemo_ ? &*elideMemo_ : nullptr;
         m && m->cell == cell && m->width == width && m->fontSize == s.fontSize && m->epoch == epoch &&
-        m->family == s.fontFamily && m->weight == s.fontWeight && m->italic == s.fontItalic && m->text == text)
+        m->family == s.fontFamily && m->weight == s.fontWeight && m->italic == s.fontItalic &&
+        std::bit_cast<std::uint32_t>(m->letterSpacing) == std::bit_cast<std::uint32_t>(s.letterSpacing) &&
+        m->text == text)
         return m->elided;
     const bool elided = detail::measureText(*this, text, TextOptions{}).w > width;
-    elideMemo_ = ElideMemo{cell, text, width, s.fontSize, s.fontFamily, epoch, elided, s.fontWeight, s.fontItalic};
+    elideMemo_ =
+        ElideMemo{cell, text, width, s.fontSize, s.fontFamily, epoch, elided, s.fontWeight, s.fontItalic, s.letterSpacing};
     return elided;
 }
 

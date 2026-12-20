@@ -22,6 +22,24 @@ struct TextOptions {
     float maxWidth = std::numeric_limits<float>::infinity();
     bool wrap = false;
     bool elide = false;
+    /// Layout units added after each cluster but the last on a line (negative tightens). A tab
+    /// still advances to its tab stop. Wrapping and eliding fit the spaced text, caret stops
+    /// include it, and text laid out at its own measured width still fits. NaN or an infinity
+    /// counts as 0. A provider that does not override the FontKey calls ignores it.
+    float letterSpacing = 0;
+    /// A multiplier of the font's line height: the line pitch, rounded to whole physical px, with
+    /// the extra room (or the overlap) split above and below each line, so the text box is
+    /// lineCount pitches tall. 0, a negative value or NaN is the font's own. A provider that does
+    /// not override the FontKey calls ignores it.
+    float lineHeight = 0;
+    /// At most this many lines; 0 or a negative count is unlimited. Without wrap, lines come from
+    /// line breaks. When text was cut after the last line kept, that line ends in an ellipsis
+    /// (clusters dropped from its end, as `elide` drops them, until it fits maxWidth; its cluster is
+    /// the first dropped byte). Without wrap the last line kept is also elided, as `elide` does,
+    /// when it overflows maxWidth, so maxLines 1 is `elide` for one line. Other lines are elided
+    /// only by `elide`. FontProvider's default measureFor and shapeFor implement it over the
+    /// family-only calls, so every provider honours it.
+    int maxLines = 0;
 };
 
 /// A font request: a family, and the weight and slant to pick within it. `weight` is 100 to 900
@@ -102,18 +120,19 @@ public:
     virtual FontMetrics metricsFor(const FontKey& font, float size, float scale) {
         return metrics(font.family, size, scale);
     }
-    /// measure() for a font with a weight and a slant. The default ignores them:
-    /// measure(utf8, font.family, size, scale, opts).
+    /// measure() for a font with a weight and a slant. The default ignores them, and
+    /// opts.letterSpacing and opts.lineHeight: measure(utf8, font.family, size, scale, opts), with
+    /// opts.maxLines applied from measure() and metrics() calls (see shapeFor).
     virtual Size measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
-                            const TextOptions& opts) {
-        return measure(utf8, font.family, size, scale, opts);
-    }
-    /// shape() for a font with a weight and a slant. The default ignores them:
-    /// shape(utf8, font.family, size, scale, opts).
+                            const TextOptions& opts);
+    /// shape() for a font with a weight and a slant. The default ignores them, and
+    /// opts.letterSpacing and opts.lineHeight: shape(utf8, font.family, size, scale, opts), with
+    /// opts.maxLines applied from shape(), measure() and metrics() calls. It finds where the lines
+    /// start by measuring prefixes (line breaking is greedy, so a prefix never has more lines than
+    /// the text), keeps the glyphs before the last line shown, and shapes that line alone (elided,
+    /// plus an ellipsis when text was cut) one line pitch (metrics().lineHeight) below the line before.
     virtual GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
-                              const TextOptions& opts) {
-        return shape(utf8, font.family, size, scale, opts);
-    }
+                              const TextOptions& opts);
     /// caretStops() for a font with a weight and a slant, laid out with `opts` (only the fields
     /// that move a caret are read; wrapping and eliding never apply). The default ignores the
     /// weight, the slant and `opts`: caretStops(utf8, font.family, size, scale).

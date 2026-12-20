@@ -483,7 +483,8 @@ Size Dialog::titleSize() const {
     Size text{0, 0};
     if (Context* ctx = context()) {
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
-        text = ctx->textCache().measure(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, scale, {});
+        text = ctx->textCache().measure(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, scale,
+                                        detail::styledOptions(t, {}));
     }
     return {text.w + pad.left + pad.right, text.h + pad.top + pad.bottom};
 }
@@ -567,7 +568,8 @@ void Dialog::paint(Painter& p) {
                    std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
                    std::max(0.f, titleH_ - tp.top - tp.bottom)};
     const std::shared_ptr<const GlyphRun> run =
-        ctx->textCache().shape(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, p.scale(), {});
+        ctx->textCache().shape(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, p.scale(),
+                               detail::styledOptions(t, {}));
     constexpr float kEps = 1e-3f;
     const bool overflow = run->size.w > box.w + kEps || run->size.h > box.h + kEps;
     if (overflow) p.pushClip(box.intersect(card));

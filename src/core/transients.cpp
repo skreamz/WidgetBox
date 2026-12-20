@@ -357,7 +357,8 @@ void TransientLayer::paintContent(Painter& p) {
     }
     const Style& s = style();
     const FontKey font = detail::fontKeyOf(*this);
-    const TextOptions o;
+    const TextOptions o = detail::styledOptions(s, {});
+    const float spacing = std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f;
     TextCache& cache = ctx->textCache();
     FontProvider& fonts = ctx->fonts();
     const std::size_t cap = entries_.size();
@@ -390,7 +391,8 @@ void TransientLayer::paintContent(Painter& p) {
         case Type::Number: {
             // One cached run per character: a few shapes cover every number.
             std::array<std::shared_ptr<const GlyphRun>, kMaxText> runs;
-            float w = 0;
+            // The letter spacing goes between the characters, as one run would place it.
+            float w = static_cast<float>(text.size() - 1) * spacing;
             for (std::size_t j = 0; j < text.size(); ++j) {
                 runs[j] = cache.shape(fonts, text.substr(j, 1), font, size, p.scale(), o);
                 w += runs[j]->size.w;
@@ -398,7 +400,7 @@ void TransientLayer::paintContent(Painter& p) {
             float x = c.x - w * 0.5f;
             for (std::size_t j = 0; j < text.size(); ++j) {
                 p.glyphRun(*runs[j], {x, c.y - runs[j]->size.h * 0.5f}, color);
-                x += runs[j]->size.w;
+                x += runs[j]->size.w + spacing;
             }
             break;
         }

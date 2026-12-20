@@ -297,7 +297,7 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
                 const Color c = std::find(carets.begin(), carets.end(), line) != carets.end() ? current : plain;
                 if (c.a == 0) continue;
                 num = std::to_string(line + 1);
-                const auto run = cache.shape(fonts, num, keyFont(), keySize, keyScale, {});
+                const auto run = cache.shape(fonts, num, keyFont(), keySize, keyScale, pitchOptions());
                 p.glyphRun(*run, {right - run->size.w, *y}, c);
             }
             continue;
@@ -332,7 +332,7 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
             } else if (fg.a == 0) {
                 continue;
             } else if (!m.text.empty()) {
-                const auto run = cache.shape(fonts, m.text, keyFont(), keySize, keyScale, {});
+                const auto run = cache.shape(fonts, m.text, keyFont(), keySize, keyScale, pitchOptions());
                 p.glyphRun(*run, {cell.x + (cell.w - run->size.w) / 2, cell.y}, fg);
             } else {
                 const float d = 0.6f * std::min(cell.w, cell.h);

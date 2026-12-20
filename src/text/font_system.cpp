@@ -241,10 +241,15 @@ FontMetrics FontSystem::metricsFor(const FontKey& font, float size, float scale)
 
 namespace {
 
-// measure() and shape() report the same size: whole px wide (ceil), lineCount lines tall.
+// measure() and shape() report the same size: whole px wide (ceil), lineCount line pitches tall.
 Size layoutSize(const detail::TextLayoutPx& l, float scale) {
-    return {std::ceil(l.width) / scale,
-            static_cast<float>(l.lineCount) * static_cast<float>(l.metrics.lineHeight) / scale};
+    return {std::ceil(l.width) / scale, static_cast<float>(l.lineCount) * static_cast<float>(l.linePitch) / scale};
+}
+
+// TextOptions::letterSpacing in px: NaN, an infinity or a product that overflows count as 0.
+float spacingPx(const TextOptions& o, float scale) {
+    const float s = o.letterSpacing * scale;
+    return std::isfinite(s) ? s : 0.0f;
 }
 
 }  // namespace
@@ -255,7 +260,8 @@ std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf
     if (px == 0) return std::nullopt;
     Laid out{px, prepare(font), {}};
     if (out.pick.chain.empty()) return std::nullopt;
-    out.layout = detail::layoutText(out.pick.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide);
+    out.layout = detail::layoutText(out.pick.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide,
+                                    {spacingPx(o, scale), o.lineHeight, o.maxLines});
     return out;
 }
 
@@ -407,7 +413,7 @@ std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string
 
 std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const FontKey& font, float size, float scale,
                                                  const TextOptions& opts) {
-    static_cast<void>(opts);
+    const float spacing = spacingPx(opts, scale);
     const auto end = static_cast<std::uint32_t>(utf8.size());
     const float px = sanitizePx(size, scale);
     std::vector<detail::ShapedGlyphPx> glyphs;
@@ -435,7 +441,11 @@ std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const Fo
     std::vector<Span> perGlyph;
     perGlyph.reserve(glyphs.size());
     float pen = 0;
+    std::uint32_t prevCluster = UINT32_MAX;
     for (const auto& g : glyphs) {
+        // The spacing between clusters, as layoutText places it (none after a tab).
+        if (prevCluster != UINT32_MAX && g.cluster != prevCluster && utf8[prevCluster] != '\t') pen += spacing;
+        prevCluster = g.cluster;
         perGlyph.push_back({g.cluster, pen, g.advance, g.rtl});
         pen += g.advance;
     }

@@ -342,8 +342,15 @@ float TextEdit::Impl::lineHeight() const {
     Context* ctx = self.context();
     const float size = self.style().fontSize;
     if (!ctx) return size * 1.2f;
-    const float lh = ctx->fonts().metricsFor(detail::fontKeyOf(self), size, scale()).lineHeight;
-    return lh > 0 && std::isfinite(lh) ? lh : size * 1.2f;
+    float lh = ctx->fonts().metricsFor(detail::fontKeyOf(self), size, scale()).lineHeight;
+    if (!(lh > 0) || !std::isfinite(lh)) lh = size * 1.2f;
+    // Style::lineHeight scales the row pitch, in whole physical px as the shaped rows are.
+    const float mult = self.style().lineHeight, sc = scale();
+    if (mult > 0 && std::isfinite(mult)) {
+        const float px = std::round(std::clamp(lh * mult * sc, 1.f, 1048576.f));
+        if (std::isfinite(px) && sc > 0) lh = px / sc;
+    }
+    return lh;
 }
 
 Insets TextEdit::Impl::padding() const {
@@ -370,11 +377,15 @@ bool TextEdit::Impl::syncKey() {
     const FontKey font = detail::fontKeyOf(self);
     const std::string_view family = font.family;
     const float size = self.style().fontSize, sc = scale();
+    const float spacing = std::isfinite(self.style().letterSpacing) ? self.style().letterSpacing : 0.f;
+    const float pitch = self.style().lineHeight > 0 && std::isfinite(self.style().lineHeight) ? self.style().lineHeight
+                                                                                              : 0.f;
     // A span class's family changed (the theme, an override or a layer's priority).
     const bool looksChanged = refreshLooks();
     const bool familiesChanged = std::exchange(familiesStale, false) || looksChanged;
     if (provider == keyProvider && fonts == keyFonts && family == keyFamily && font.weight == keyWeight &&
-        font.italic == keyItalic && size == keySize && sc == keyScale && tabWidth == keyTab && !familiesChanged)
+        font.italic == keyItalic && spacing == keySpacing && pitch == keyLineHeight && size == keySize &&
+        sc == keyScale && tabWidth == keyTab && !familiesChanged)
         return false;
     captureAnchor();  // before the rows change
     keyProvider = provider;
@@ -382,6 +393,8 @@ bool TextEdit::Impl::syncKey() {
     keyFamily.assign(family);
     keyWeight = font.weight;
     keyItalic = font.italic;
+    keySpacing = spacing;
+    keyLineHeight = pitch;
     keySize = size;
     keyScale = sc;
     keyTab = tabWidth;
@@ -428,11 +441,24 @@ const std::string& TextEdit::Impl::familyName(std::uint16_t family) const {
 
 FontKey TextEdit::Impl::keyFont(std::uint16_t family) const { return {familyName(family), keyWeight, keyItalic}; }
 
+TextOptions TextEdit::Impl::pitchOptions() const {
+    TextOptions o;
+    o.lineHeight = keyLineHeight;
+    return o;
+}
+
+TextOptions TextEdit::Impl::keyOptions() const {
+    TextOptions o;
+    o.letterSpacing = keySpacing;
+    o.lineHeight = keyLineHeight;
+    return o;
+}
+
 std::vector<CaretStop> TextEdit::Impl::measureStops(std::string_view text, std::uint16_t family) {
     Context* ctx = self.context();
     std::vector<CaretStop> out;
     if (ctx) {
-        out = ctx->fonts().caretStopsFor(text, keyFont(family), keySize, keyScale, {});
+        out = ctx->fonts().caretStopsFor(text, keyFont(family), keySize, keyScale, keyOptions());
         ++stats.chunksMeasured;
     }
     // A provider that breaks the contract (no stop at 0 or at the end) falls back to code points.
@@ -809,7 +835,7 @@ void TextEdit::Impl::shapeBytes(detail::Segment& g, std::string_view bytes, std:
     Context* ctx = self.context();
     if (!ctx || g.tab) return;
     g.atlasGeneration = ctx->fonts().atlasGeneration();
-    g.run = ctx->textCache().shape(ctx->fonts(), bytes, keyFont(family), keySize, keyScale, {});
+    g.run = ctx->textCache().shape(ctx->fonts(), bytes, keyFont(family), keySize, keyScale, keyOptions());
     ++stats.segmentsShaped;
 }
 
@@ -1369,7 +1395,7 @@ void TextEdit::Impl::paint(Painter& p) {
     auto rowY = [&](std::size_t row) { return o.y + static_cast<float>(static_cast<double>(row) * lh); };
     p.pushClip(box);
     if (doc->length() == 0 && !placeholder.empty() && hint.a > 0) {
-        const auto run = ctx->textCache().shape(ctx->fonts(), placeholder, keyFont(), keySize, keyScale, {});
+        const auto run = ctx->textCache().shape(ctx->fonts(), placeholder, keyFont(), keySize, keyScale, keyOptions());
         p.glyphRun(*run, o, hint);
     }
     const auto [first, last] = visibleRows();

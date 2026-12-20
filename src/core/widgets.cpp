@@ -47,6 +47,15 @@ Label& Label::setElide(bool on) {
     return *this;
 }
 
+Label& Label::setMaxLines(int lines) {
+    lines = std::max(lines, 0);
+    if (maxLines_ == lines) return *this;
+    maxLines_ = lines;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
 Label& Label::setTextAlign(Align a) {
     if (textAlign_ == a) return *this;
     textAlign_ = a;
@@ -58,11 +67,12 @@ Size Label::measure(Size available) {
     if (!context()) return {0, 0};
     const Style& s = style();
     TextOptions opts;
-    if ((wrap_ || elide_) && std::isfinite(available.w)) {
+    if ((wrap_ || elide_ || maxLines_ > 0) && std::isfinite(available.w)) {
         opts.maxWidth = std::max(0.f, available.w - s.padding.left - s.padding.right);
         opts.wrap = wrap_;
         opts.elide = elide_ && !wrap_;
     }
+    opts.maxLines = maxLines_;
     Size t = detail::measureText(*this, text_, opts);
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
 }
@@ -70,11 +80,12 @@ Size Label::measure(Size available) {
 void Label::paintContent(Painter& p) {
     Rect content = bounds().inset(style().padding);
     TextOptions opts;
-    if (wrap_ || elide_) {
+    if (wrap_ || elide_ || maxLines_ > 0) {
         opts.maxWidth = std::max(0.f, content.w);
         opts.wrap = wrap_;
         opts.elide = elide_ && !wrap_;
     }
+    opts.maxLines = maxLines_;
     // An overflowing run clips to the bounds, not the content box. Fill draws like Start.
     const Align h = textAlign_ == Align::Fill ? Align::Start : textAlign_;
     detail::paintText(p, *this, text_, content, textColor(), opts, h, bounds());

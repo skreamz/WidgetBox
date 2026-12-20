@@ -439,7 +439,7 @@ void TextEdit::Impl::paintFoldBoxes(Painter& p, std::size_t first, std::size_t l
             detail::paintSkinOrFill(p, self, slot, r, st, st.radius);
         }
         if (st.foreground.a > 0) {
-            const auto run = ctx->textCache().shape(ctx->fonts(), kEllipsis, keyFont(), keySize, keyScale, {});
+            const auto run = ctx->textCache().shape(ctx->fonts(), kEllipsis, keyFont(), keySize, keyScale, pitchOptions());
             p.glyphRun(*run, {r.x + st.padding.left, r.y}, st.foreground);
         }
     }

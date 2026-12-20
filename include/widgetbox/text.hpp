@@ -64,6 +64,9 @@ struct ShapedGlyph {
 ///   700), which widens its advances by as much; an upright face asked for italic is slanted
 ///   12 degrees. Line metrics never change. Glyphs are cached per synthesis.
 /// - So a family of regular upright faces asked for 400 upright is its chain as always.
+///
+/// TextOptions::letterSpacing, lineHeight and maxLines are laid out natively by measureFor,
+/// shapeFor and caretStopsFor (letterSpacing only there), as TextOptions describes them.
 /// Must not outlive the Context it was created with: its destructor destroys the atlas pages
 /// through the Context, then its HarfBuzz and FreeType objects. Not thread-safe: use it from the
 /// UI thread only (shaping mutates per-face HarfBuzz state).

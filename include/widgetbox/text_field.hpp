@@ -323,6 +323,7 @@ private:
         std::string family;
         int weight = 400;
         bool italic = false;
+        float letterSpacing = 0;
         float size = 0, scale = 0;
         bool password = false;
         bool valid = false;
@@ -340,6 +341,7 @@ private:
         std::string text, family;
         int weight = 400;
         bool italic = false;
+        float letterSpacing = 0;
         float size = 0, scale = 0;
         bool password = false;
         bool valid = false;
