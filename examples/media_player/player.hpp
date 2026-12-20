@@ -149,8 +149,14 @@ struct Step {
     std::function<std::string()> run;
 };
 
+// The window's in-process tests (tests/examples/media_player/gui_*.cpp) reach its state through
+// this, as the --exit run's steps do from inside.
+struct PlayerTest;
+
 // The whole window. Built after the App and destroyed before it; connections to `this` go first.
 class Player {
+    friend struct PlayerTest;
+
 public:
     Player(wb::App& app, const Options& o);
     ~Player();
