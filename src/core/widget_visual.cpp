@@ -88,6 +88,8 @@ void Widget::setInputExcluded(bool on) {
     if (inputExcluded_ == on) return;
     inputExcluded_ = on;
     if (!window_) return;
+    if (on) window_->scopesDirty_ = true;
+    else window_->scopesMayGain(*this);
     window_->hoverDirty_ = true;  // what is under a resting pointer may change
     // A pointer pressed inside before it was excluded cannot finish its gesture there (a finger
     // held on a popped screen's button must not click it during the exit).

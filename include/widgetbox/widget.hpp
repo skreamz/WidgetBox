@@ -373,6 +373,24 @@ public:
     bool hitTestVisible() const { return hitTestVisible_; }
     ///@}
 
+    /// Extends where a pointer finds this widget beyond its bounds, by each edge's inset (a small
+    /// button that is easy to hit). Slop is resolved per container during the top-down hit
+    /// test: a container tries its children topmost first by their real bounds, as always; when
+    /// none holds the point, its children with a slop are tried next, before the container
+    /// itself and anything painted beneath it. Among the enabled, hit-test visible ones whose
+    /// grown bounds contain the point, the nearest bounds win, and a tie goes to the topmost. So
+    /// a sibling's real bounds beat a neighbour's slop, a widget painted above (a higher sibling,
+    /// a popup) wins with its real bounds, and a TouchButton's slop inside a TouchControls beats
+    /// a full-screen game view below the TouchControls. A hidden or input-excluded subtree is
+    /// never hit, as before. Presses, hover, drag-and-drop targets and the rest of the pointer
+    /// routing use it alike; accessibility bounds do not change. Negative and NaN insets count
+    /// as 0; default none, which costs nothing. A change re-hit-tests the hover after the next
+    /// layout.
+    ///@{
+    Widget& setHitSlop(Insets slop);
+    Insets hitSlop() const;
+    ///@}
+
     /// A different tag re-resolves the style without animating.
     ///@{
     void setTag(std::string t);
@@ -615,8 +633,21 @@ public:
     /// this widget's `focused`; both widgets' Focused state is already updated. It does not
     /// scroll the widget into view (keyboard and gamepad navigation do): call scrollIntoView().
     void focus();
-    /// Whether this widget holds its window's focus (a focused descendant does not count).
-    bool hasFocus() const { return state_.has(WidgetState::Focused); }
+    /// Whether this widget holds its window's focus (a focused descendant does not count, nor
+    /// does a player's focus, Window::playerFocus, though that sets the Focused state too).
+    bool hasFocus() const;
+    /// Whether the window's focus or any player's focus (Window::playerFocus) holds this widget:
+    /// the Focused state. For painting what focus shows (an item view's current-cell ring); to
+    /// gate input, use hasInputFocus(). A widget focused by two players (or by the window and a
+    /// player) has one internal state for all of them: an item view's current item is shared.
+    bool hasAnyFocus() const { return state_.has(WidgetState::Focused); }
+    /// Whether this widget holds the focus the event being routed came through: a scoped
+    /// player's focus for that player's pad events (Window::playerFocus), else the window's
+    /// focus (keys, text, pads with no scoped player, and outside routing). Widgets gate their
+    /// own key and pad handling on it (an item view's D-pad moves, a ScrollArea's line steps),
+    /// so an event reaches them the same through either focus, and one bubbling up from a
+    /// descendant that holds the other focus is left alone.
+    bool hasInputFocus() const;
     /// Overrides focusable() without a subclass: true makes the widget a focus target (focus(),
     /// Tab, spatial navigation, a click), false takes that away, and nullopt goes back to
     /// focusable(). Taking it away from the focused widget blurs it, as disabling does (its
@@ -660,6 +691,15 @@ public:
     Widget& setFocusGroup(std::optional<FocusGroup> g);
     /// Null when the widget is not a focus group.
     const FocusGroup* focusGroup() const;
+    /// Makes this subtree a focus area for one player's pad (Window::playerFocus has the
+    /// routing): that player's D-pad, stick, A and B act inside it with a focus of its own, while
+    /// the window's focus (keyboard, mouse, touch, accessibility) is unchanged. nullopt (the
+    /// default) or a negative player removes it. A change clears the player focus it no longer
+    /// scopes.
+    ///@{
+    Widget& setPlayerScope(std::optional<int> player);
+    std::optional<int> playerScope() const;
+    ///@}
     /// Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
     /// gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
     /// mapped through the render transforms of the widget and of the widgets between it and that
@@ -903,6 +943,12 @@ protected:
     /// Whether e's pointer is captured by this widget right now. False after the capture was
     /// dropped (the widget was hidden or disabled) or moved to another widget.
     bool holdsCapture(const PointerEvent& e) const;
+    /// Lets go of e's pointer capture held by this widget, as the window does when a capturer is
+    /// hidden: Pressed is refreshed, and the window ignores the rest of that pointer's gesture
+    /// until its next Down (no widget gets its Moves or its release, so it clicks nothing).
+    /// captureDropped is not called. Nothing when this widget does not hold it. Runs no user
+    /// code.
+    void dropPointerCapture(const PointerEvent& e);
     /// Drop hooks, asked by the drag session (drag_drop.hpp). dragOver answers the action this
     /// widget accepts for the event (Ignore: not a target; the session then asks the parent).
     /// Defaults: the DropHandler's over (Ignore without one), its leave, its drop (false without
@@ -1150,6 +1196,10 @@ private:
     detail::WidgetVisual& visual();
     /// appear: queue the child's appear trigger (a new child; moveTo decides for itself).
     void attach(std::unique_ptr<Widget> child, std::size_t index, bool appear = true);
+    /// Whether setHitSlop gave this widget a slop (not all 0).
+    bool hasHitSlop() const;
+    /// Counts a child with a slop in (linked) or out of parent's WidgetVisual::slopChildren.
+    static void slopChildLinked(Widget& parent, bool linked);
     /// Whether this widget and every ancestor are visible, in a window, with none dying.
     bool shownInWindow() const;
     /// While on, the widget and its subtree are drawn as usual but never hit-tested (pointer input

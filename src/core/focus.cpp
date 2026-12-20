@@ -1,6 +1,7 @@
 // Focus: the per-window focused widget, keyboard/gamepad routing, Tab order and spatial navigation.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -8,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "focus_nav.hpp"
 #include "gesture_arena.hpp"
 #include "menu_detail.hpp"
@@ -69,7 +71,7 @@ void Window::setFocus(Widget* w) {
     Widget* old = std::exchange(focused_, w);
     // blurred is only owed to a widget whose focused signal was emitted.
     const bool owed = std::exchange(focusAnnounced_, false);
-    if (old) old->setStateFlag(WidgetState::Focused, false);
+    if (old && !playerHolds(old)) old->setStateFlag(WidgetState::Focused, false);  // a player's stays
     if (w) w->setStateFlag(WidgetState::Focused, true);
     // The internal hooks: no user code, so both run before either signal.
     if (old) old->focusChanged(false);
@@ -288,6 +290,8 @@ void Window::pushModal(Widget& w) {
     if (std::any_of(dropped.begin(), dropped.end(),
                     [](const auto& d) { return d.second.type != PointerType::Touch; }))
         applyCursor();  // the dropped capturer's cursor gives way to the hover's
+    for (std::size_t i = playerFocus_.size(); i-- > 0;)
+        if (!inModalRegion(*playerFocus_[i].second)) dropPlayerFocusAt(i);
     if (focused_ && !inModalRegion(*focused_)) setFocus(nullptr);
     ctx_->requestRedraw();
 }
@@ -423,6 +427,19 @@ const KeyEvent* detail::routedKey() { return gRoutedKey; }
 
 bool Window::routeGamepadAxis(const GamepadAxisEvent& a) {
     const Event e{a};
+    // A player's pad: its focused widget (else its scope), bubbling up to the scope.
+    int player = -1;
+    if (Widget* scope = padScope(a.gamepadId, player)) {
+        // As routePlayerButton: a focus navigation could no longer give is dropped first.
+        Widget* start = playerFocus(player);
+        if (start && (start == scope || !detail::within(start, *scope) || !navEligible(*start))) {
+            putPlayerFocus(player, nullptr);
+            start = nullptr;
+        }
+        if (!start) start = scope;
+        const RoutingPlayer routing(routingPlayer_, player);
+        return !ctx_->removalPending(*start) && dispatchUpTo(start, e, scope);
+    }
     if (focused_) return dispatch(focused_, e);
     // With nothing focused, a modal still hears it.
     if (Widget* m = modal(); m && !ctx_->removalPending(*m)) return dispatch(m, e);
@@ -464,6 +481,14 @@ void Window::routeKeyboard(const Event& e) {
         if (Popup* top = topDismissiblePopup()) {
             Context::DispatchGuard guard(*ctx_);  // dismissByKey may run user code
             top->dismissByKey();
+            return;
+        }
+    }
+    // A pad whose player has a scope here routes inside it (playerFocus).
+    if (auto* pg = std::get_if<GamepadEvent>(&e)) {
+        int player = -1;
+        if (Widget* scope = padScope(pg->gamepadId, player)) {
+            routePlayerButton(*pg, player, *scope);
             return;
         }
     }
@@ -568,13 +593,18 @@ bool Window::bindingChain(std::vector<const Widget*>& chain) const {
     const bool modal = !modals_.empty();
     // With nothing focused, the chain starts at the topmost modal, so its scoped bindings fire.
     if (!focused_ && modal && !ctx_->removalPending(*modals_.back())) start = modals_.back();
+    appendBindingChain(start, chain);
+    return true;
+}
+
+void Window::appendBindingChain(const Widget* start, std::vector<const Widget*>& chain) const {
+    const bool modal = !modals_.empty();
     for (const Widget* w = start; w;) {
         if (modal && !inModalRegion(*w)) break;
         chain.push_back(w);
         const Widget* source = w->themeSource();
         w = source ? source : w->parent();
     }
-    return true;
 }
 
 bool Window::routeShortcut(const KeyEvent& k) {
@@ -591,6 +621,254 @@ bool Window::routeButton(const GamepadEvent& g) {
     std::vector<const Widget*>& chain = scratch.list;
     if (!bindingChain(chain)) return false;
     return ctx_->commands().routeButton(*this, chain, g, !modals_.empty());
+}
+
+// Per-player focus (Window::playerFocus).
+
+void Window::rebuildScopeCache() const {
+    scopesDirty_ = false;
+    scopeCache_.clear();
+    // The first widget in tree order scoping each player and able to. A widget that cannot be a
+    // scope hides its subtree.
+    auto walk = [this](auto& self, Widget& w) -> void {
+        if (!w.visible_ || !w.enabled_ || w.inputExcluded_ || w.dying_ || w.pendingRemoval_ ||
+            (w.visual_ && w.visual_->exitRemoves))
+            return;
+        if (w.focusNav_ && w.focusNav_->playerScope) {
+            const int p = *w.focusNav_->playerScope;
+            if (std::none_of(scopeCache_.begin(), scopeCache_.end(), [p](const auto& e) { return e.first == p; }))
+                scopeCache_.emplace_back(p, &w);
+        }
+        for (auto& c : w.children_) self(self, *c);
+    };
+    walk(walk, *rootPtr_);
+    walk(walk, *overlayPtr_);
+}
+
+void Window::scopesMayGain(const Widget& sub) {
+    scopesDirty_ = true;
+    if (playerFocus_.empty() || !detail::anyPlayerScopes()) return;
+    auto holds = [](auto& self, const Widget& w) -> bool {
+        if (w.focusNav_ && w.focusNav_->playerScope) return true;
+        for (const auto& c : w.children_)
+            if (self(self, *c)) return true;
+        return false;
+    };
+    // A scope that becomes a player's first takes the player's focus away from the old one.
+    if (holds(holds, sub)) prunePlayerFocus();
+}
+
+Widget* Window::playerScopeOf(int player) const {
+    if (player < 0 || kind_ == WindowKind::Preview || !detail::anyPlayerScopes()) return nullptr;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (scopesDirty_) rebuildScopeCache();
+        Widget* s = nullptr;
+        for (const auto& [p, w] : scopeCache_)
+            if (p == player) s = w;
+        if (!s) return nullptr;
+        // An ancestor's removal was requested since (no hook for that): look again.
+        if (ctx_->removalPending(*s)) {
+            scopesDirty_ = true;
+            continue;
+        }
+        return inModalRegion(*s) ? s : nullptr;
+    }
+    return nullptr;
+}
+
+Widget* Window::padScope(int gamepadId, int& player) const {
+    player = -1;
+    if (gamepadId == kVirtualGamepadId) return nullptr;
+    for (const GamepadInfo& g : ctx_->gamepads())
+        if (g.id == gamepadId) player = g.player;
+    if (player < 0 || topDismissiblePopup()) return nullptr;
+    return playerScopeOf(player);
+}
+
+Widget* Window::playerFocus(int player) const {
+    for (const auto& [p, w] : playerFocus_)
+        if (p == player) return w;
+    return nullptr;
+}
+
+bool Window::playerHolds(const Widget* w) const {
+    return std::any_of(playerFocus_.begin(), playerFocus_.end(), [w](const auto& e) { return e.second == w; });
+}
+
+void Window::putPlayerFocus(int player, Widget* w) {
+    auto it = std::find_if(playerFocus_.begin(), playerFocus_.end(), [player](const auto& e) { return e.first == player; });
+    if (it == playerFocus_.end()) {
+        if (!w) return;
+        playerFocus_.emplace_back(player, w);
+    } else {
+        if (it->second == w) return;
+        if (!w) {
+            dropPlayerFocusAt(static_cast<std::size_t>(it - playerFocus_.begin()));
+            return;
+        }
+        Widget* const old = std::exchange(it->second, w);
+        if (old != focused_ && !playerHolds(old)) old->setStateFlag(WidgetState::Focused, false);
+    }
+    w->setStateFlag(WidgetState::Focused, true);
+    ctx_->requestRedraw();
+}
+
+void Window::dropPlayerFocusAt(std::size_t i) {
+    Widget* const w = playerFocus_[i].second;
+    playerFocus_.erase(playerFocus_.begin() + static_cast<std::ptrdiff_t>(i));
+    if (w != focused_ && !playerHolds(w)) w->setStateFlag(WidgetState::Focused, false);
+    ctx_->requestRedraw();
+}
+
+void Window::dropPlayerFocusIn(const Widget& w) {
+    for (std::size_t i = playerFocus_.size(); i-- > 0;)
+        if (detail::within(playerFocus_[i].second, w)) dropPlayerFocusAt(i);
+}
+
+void Window::dropPlayerFocusOf(const Widget& w) {
+    for (std::size_t i = playerFocus_.size(); i-- > 0;)
+        if (playerFocus_[i].second == &w) dropPlayerFocusAt(i);
+}
+
+void Window::prunePlayerFocus() {
+    for (std::size_t i = playerFocus_.size(); i-- > 0;) {
+        const auto [player, w] = playerFocus_[i];
+        const Widget* scope = playerScopeOf(player);
+        if (!scope || w == scope || !detail::within(w, *scope)) dropPlayerFocusAt(i);
+    }
+}
+
+void Window::setPlayerFocus(int player, Widget* w) {
+    if (!w) {
+        putPlayerFocus(player, nullptr);
+        return;
+    }
+    Widget* scope = playerScopeOf(player);
+    if (!scope || w == scope || !detail::within(w, *scope) || !navEligible(*w)) return;
+    putPlayerFocus(player, w);
+}
+
+bool Window::dispatchUpTo(Widget* target, const Event& e, const Widget* last) {
+    Window* const win = target ? target->window_ : nullptr;
+    const bool transformed = target && detail::chainTransformed(*target);
+    for (Widget* w = target; w; w = w->parent_) {
+        // As dispatchConsumer: a handler may move the chain away or disable the rest of it.
+        if (w->window_ != win || !w->enabled()) return false;
+        if (transformed ? detail::handleInFrame(*w, e) : w->handleEvent(e)) return true;
+        if (w == last) return false;
+    }
+    return false;
+}
+
+bool Window::focusFirstForPlayer(int player, Widget& scope) {
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
+    focusOrderInto(list);
+    for (Widget* x : list) {
+        if (x == &scope || !detail::within(x, scope) || x->skipsTab() || !x->drawn()) continue;
+        putPlayerFocus(player, x);
+        x->scrollIntoView();
+        return true;
+    }
+    return false;
+}
+
+bool Window::navigatePlayer(int player, Widget& scope, Widget& from, Vec2 dir) {
+    NavScratch scratch(navScratch_);
+    std::vector<Widget*>& list = scratch.list;
+    focusOrderInto(list);
+    std::erase_if(list, [&](const Widget* c) { return c == &scope || !detail::within(c, scope) || !c->drawn(); });
+    if (list.empty()) return false;
+    auto land = [&](Widget& to) {
+        putPlayerFocus(player, &to);
+        to.scrollIntoView();
+        return true;
+    };
+    // A neighbour link (or block), as followNeighbor: the target, or its first candidate.
+    auto neighbour = [&](const Widget& w, NavDirection d) -> int {  // 1 used, 0 none
+        if (!w.focusNav_) return 0;
+        const detail::FocusNav::Link& link = w.focusNav_->links[static_cast<std::size_t>(d)];
+        if (link.blocked) return 1;
+        Widget* t = link.target;
+        if (!t || t == &from || t->window_ != this) return 0;
+        for (Widget* c : list)
+            if (detail::within(c, *t)) return land(*c) ? 1 : 0;
+        return 0;
+    };
+    const NavDirection d = detail::navDirectionOf(dir);
+    if (neighbour(from, d)) return true;
+    const bool horizontal = dir.x != 0;
+    // The focus groups from the innermost out, the scope bounding the search (groups above it
+    // count as the window).
+    auto groupAt = [&](Widget* w) {
+        Widget* g = detail::innermostFocusGroup(w);
+        return g && detail::within(g, scope) ? g : nullptr;
+    };
+    for (Widget* g = groupAt(from.parent());; g = groupAt(g->parent())) {
+        if (Widget* best = detail::coneWinner(list, from, g, dir)) return land(*best);
+        if (!g) return false;
+        if (neighbour(*g, d)) return true;
+        const FocusGroup& rules = *g->focusGroup();
+        const FocusWrap wrap = horizontal ? rules.horizontal : rules.vertical;
+        if (wrap == FocusWrap::Stop) return true;
+        if (wrap == FocusWrap::Wrap) {
+            if (Widget* w = detail::wrapWinner(list, from, *g, dir)) land(*w);
+            return true;
+        }
+        if (g == &scope) return false;  // nothing beyond the scope
+    }
+}
+
+void Window::routePlayerButton(const GamepadEvent& g, int player, Widget& scope) {
+    // The player's focus, when navigation could still focus it there.
+    Widget* pf = playerFocus(player);
+    if (pf && (pf == &scope || !detail::within(pf, scope) || !navEligible(*pf))) {
+        putPlayerFocus(player, nullptr);
+        pf = nullptr;
+    }
+    Widget* const start = pf ? pf : &scope;
+    const Event e{g};
+    bool consumed = false;
+    {
+        const RoutingPlayer routing(routingPlayer_, player);  // hasInputFocus: this player's focus
+        consumed = dispatchUpTo(start, e, &scope);
+    }
+    if (consumed) return;
+    if (!g.down) return;
+    std::optional<Vec2> dir;
+    bool activate = false;
+    switch (g.button) {
+    case GamepadButton::DPadLeft: dir = Vec2{-1, 0}; break;
+    case GamepadButton::DPadRight: dir = Vec2{1, 0}; break;
+    case GamepadButton::DPadUp: dir = Vec2{0, -1}; break;
+    case GamepadButton::DPadDown: dir = Vec2{0, 1}; break;
+    case GamepadButton::A: activate = true; break;
+    default: break;
+    }
+    bool used = false;
+    // A handler above may have removed or moved things: look again.
+    pf = playerFocus(player);
+    if (dir || activate) {
+        if (!pf) {
+            used = !g.repeat && focusFirstForPlayer(player, scope);
+        } else if (dir) {
+            used = navigatePlayer(player, scope, *pf, *dir);
+        } else if (!g.repeat && pf->enabled() && !ctx_->removalPending(*pf)) {
+            pf->activate();
+            used = true;
+        }
+    }
+    if (used) return;
+    // The bindings, from the player's focus chain (none while it is inside an open Menu).
+    pf = playerFocus(player);
+    const Widget* from = pf ? pf : &scope;
+    if (scope.window_ != this) return;
+    for (const Widget* w = from; w; w = w->parent())
+        if (auto* m = dynamic_cast<const Menu*>(w); m && m->isOpen()) return;
+    ChainScratch scratch(bindingScratch_);
+    std::vector<const Widget*>& chain = scratch.list;
+    appendBindingChain(ctx_->removalPending(*from) ? nullptr : from, chain);
+    ctx_->commands().routeButton(*this, chain, g, !modals_.empty());
 }
 
 }  // namespace wb

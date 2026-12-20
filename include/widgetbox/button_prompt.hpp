@@ -40,6 +40,10 @@ namespace wb {
 class ButtonPrompt : public Widget {
 public:
     explicit ButtonPrompt(GamepadButton button, std::string label = {});
+    /// A key's prompt: no button, and the family pinned to KeyboardMouse, so it shows the key's
+    /// icon or keycap in every input family (a key list beside pad bindings). setFamily(nullopt)
+    /// makes it follow the family again, showing nothing in a pad or touch family.
+    explicit ButtonPrompt(Shortcut key, std::string label = {});
     /// Shows the command's gamepadButton(), shortcut() and plainLabel(), and follows its changes.
     /// Once the command is removed the prompt is blank.
     explicit ButtonPrompt(Command& command);

@@ -766,7 +766,7 @@ void TabBar::paint(Painter& p) {
                                     ? indexOfId(press_->tab)
                                     : npos;
     const std::size_t dragged = press_ && press_->dragging ? pressed : npos;
-    const bool ring = hasFocus() && window() && window()->focusVisible();
+    const bool ring = hasAnyFocus() && window() && window()->focusVisible();
     const Style& indicator = partStyle(2);
     auto drawTab = [&](std::size_t i, Rect r) {
         if (!(r.w > 0) || r.x >= strip.x + strip.w || r.x + r.w <= strip.x) return;

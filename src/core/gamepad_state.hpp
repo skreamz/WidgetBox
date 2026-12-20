@@ -2,12 +2,16 @@
 // and the repeat of held D-pad directions. Owned by the Context, polled in Context::update.
 #pragma once
 
+#include <utility>
 #include <vector>
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 
 namespace wb::detail {
+
+// The input family a pad type stands for (Generic: Gamepad).
+InputFamily padTypeFamily(GamepadType t);
 
 class GamepadState {
 public:
@@ -30,6 +34,11 @@ public:
     // One up for each held direction and trigger, then the pad is forgotten.
     void release(int gamepadId, Router& r);
     void setRepeat(double delaySeconds, double intervalSeconds);
+    // Each pad axis (the sticks and triggers, as last noted) at `level` or more.
+    std::vector<std::pair<int, GamepadAxis>> heldAxes(float level) const;
+    // The axis reads centred from now on (an input capture swallows it): the next poll releases
+    // a direction or trigger it held, with its up, and nothing repeats.
+    void neutralize(int gamepadId, GamepadAxis axis);
     // A window is going: every pad whose events went to it (the virtual pad, kVirtualGamepadId,
     // and real pads) forgets its stick, triggers and directions silently, so no synthesised
     // press, release or repeat reaches another window. A real pad's next event starts afresh in
@@ -41,6 +50,7 @@ private:
         int id = 0;
         WindowId window{};
         float x = 0, y = 0, leftTrigger = 0, rightTrigger = 0;
+        float rx = 0, ry = 0;  // the right stick: never navigates, kept for heldAxes
         unsigned real = 0;   // D-pad directions held by real events
         unsigned synth = 0;  // ... by the stick
         unsigned hold = 0;   // real | synth: one hold per direction

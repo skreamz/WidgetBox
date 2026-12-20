@@ -1,6 +1,6 @@
 # Game input and navigation
 
-WidgetBox is usable with a gamepad, a TV remote-style D-pad and a touch screen, as well as a keyboard and mouse. This guide covers the events a custom host feeds in, input families, stick navigation, focus neighbours and groups, bindings, tabs, the screen stack, button prompts, scaling presets, touch controls and the performance budget. The runnable `widgetbox_game_menu` example (`examples/game_menu`) uses most of it.
+WidgetBox is usable with a gamepad, a TV remote-style D-pad and a touch screen, as well as a keyboard and mouse. This guide covers the events a custom host feeds in, input families, stick navigation, focus neighbours and groups, bindings, tabs, the screen stack, button prompts, scaling presets, touch controls, the active pad and rumble, players, remapping and the performance budget. The runnable `widgetbox_game_menu` example (`examples/game_menu`) uses most of it.
 
 Everything here is opt-in. With no preset, no focus group, no neighbour and no screen stack, layout and painting are unchanged. Input changed in a few ways a custom host can notice (section 1, "What changed for existing hosts"); the input family is tracked on every event.
 
@@ -164,20 +164,54 @@ With `minTargetSize > 0` every focusable widget measures at least that size on b
 
 - `VirtualStick`: a Floating (default; the base appears under the finger) or Fixed stick. `setRadius` (default 64, [8, 512]), `setDeadZone` (default 0.15, [0, 0.9]). `value()` is the finger's offset over the radius in the unit disc, 0 below the dead zone and rescaled above it. `moved` fires once per update in which the value changed; Up, Cancel, hiding, removal, losing the capture or a switch away from Touch emits `moved(0)` then `released`, once. A second pointer is ignored. `setGamepadStick(Left | Right)` also queues `GamepadAxisEvent`s with `kVirtualGamepadId`, so a left virtual stick moves focus. `setAcceptsMouse(true)` is for desktop testing. Parts: `base` and `knob`.
 - `TouchButton`: a touch Down presses and the button stays down while the finger slides off. Several work at once, each with its own pointer. `setHold` (default 0.5 s; 0 disables) fires `held`; `setRepeat(delay, interval)` fires `repeated`. `setGamepadButton` queues virtual `GamepadEvent`s. It has the Pressed state while down and is not focusable.
+  - **Slide modes.** `setSlide(TouchButton::Slide::Keep)` is the default. `Release` lets go at the finger's first move outside the button, and the rest of that touch is ignored. `Transfer` hands the press to another `Transfer` button in the same `TouchControls` when the finger slides onto it (released here, pressed there), so a thumb rocks between GAS and BRAKE, or FIRE and JUMP, without lifting.
+  - **Analog.** `setAnalog(TouchButton::Analog{.axis = wb::Orientation::Vertical, .invert = true})` makes `value()` the finger's position along the button, 0 to 1, with a dead zone (default 0.05); `valueChanged` fires once per update. `setGamepadAxis(wb::GamepadAxis::RightTrigger)` also queues it as a virtual trigger, so a pedal drives a game that reads the pad's triggers. Without `setAnalog`, `value()` is 1 while down.
+- `VirtualStick::setAxes(wb::StickAxes::Horizontal)` (or `Vertical`) locks the stick to one axis: the other reads 0 and the dead zone applies to the free axis alone. Use it for steering or a side-scroller; the default `Both` is for walking in 2D.
+- **Hit slop.** `widget.setHitSlop(wb::Insets::all(12))` lets a pointer find a small widget a little outside its bounds. A neighbour's real bounds still win over the slop, and among overlapping slops the nearest widget wins. Any widget can have it; small touch buttons are the usual case. `Window::widgetAt(point, type)` runs the same hit test routing uses, slop included, for a host that must decide where a press goes before routing it (a game's in-world screen behind the HUD).
 - `TouchControls`: a `Canvas` placing its children by anchors inside `Window::safeRect()`. Empty space passes the pointer through. It shows only in the `Touch` family unless `setAlwaysVisible(true)`, and a switch away first releases every held control.
 
 Hold and repeat are polled from `Context::time()` through a Context-owned list. Window or Context teardown drops held controls silently (no `released`, no virtual events); removing a control inside a live window releases it.
 
-## 11. Lifetime notes
+## 11. The active pad and rumble
+
+`Context::activeGamepad()` is the pad used last (a button down, or a stick or trigger past 0.5), any pad but the virtual one; `activeGamepadChanged` tells of a change. It is nullopt before any pad input and after the active pad disconnects. `Context::rumble(id, low, high, seconds)` rumbles a pad's low- and high-frequency motors (strengths 0 to 1, up to 10 s; 0 stops it) and returns false without a platform, for the virtual pad or an unknown id, so a game can call it without checking:
+
+```cpp
+if (auto pad = ctx.activeGamepad()) ctx.rumble(*pad, 0.2f, 0.5f, 0.1);  // a shot's kick
+```
+
+## 12. Players and per-player focus
+
+Couch co-op gives each player a pad: `Context::setGamepadPlayer(padId, player)` (players are 0, 1, ...; a negative player clears it), shown in `GamepadInfo::player` and passed to the platform (SDL sets the pad's player index, which lights its player LED where it has one). `gamepadForPlayer(player)` finds the pad. Nothing is automatic: a "press A to join" screen assigns players from `activeGamepadChanged`.
+
+`widget.setPlayerScope(player)` makes a subtree that player's focus area. The player's pad then navigates and activates inside it with a focus of its own (`Window::playerFocus(player)`, `setPlayerFocus`), while the window's focus (keyboard, mouse, touch, screen readers) stays where it is. The player-focused widget has the Focused state and `Widget::hasAnyFocus()`, but not `hasFocus()`. Its other buttons reach bindings scoped to the player's focused widget and its ancestors. Pads with no player, or whose player has no scope, route as before.
+
+## 13. Remapping
+
+`Context::captureNextInput(options, done)` takes the next pad button, trigger (`options.triggers`, default on), stick direction (`options.sticks`) or key (`options.keys`) before any routing, from any real pad, and calls `done` with a `CapturedInput`. The pad's Back, or Escape while keys are off, cancels (`CapturedInput::cancelled()`), as does `options.timeoutSeconds` or `cancelInputCapture()`. The taken input and its release never reach the UI. The form with an owner widget drops the capture silently when the owner goes.
+
+`BindingButton` (`<widgetbox/binding_button.hpp>`) is the remapping screen's button. It shows its binding as a `ButtonPrompt` (in the active pad's family even under the mouse), captures when activated and emits `captured`. It does not apply the result: the app does, and settles conflicts its own way.
+
+```cpp
+auto& b = row.add<wb::BindingButton>(fire.gamepadButton());
+b.captured.connect([&](const wb::CapturedInput& r) {
+    if (auto button = r.button()) fire.setGamepadButton(*button);  // a button, or a trigger
+});
+fire.changed.connect([&] { b.setBinding(fire.gamepadButton()); });
+```
+
+`CapturedInput::button()` gives a captured button, or a captured trigger as the `GamepadButton` of the same name (what `Command::setGamepadButton` takes); a stick direction, a key or a cancel give nullopt. `setCaptureOptions` sets what the button's capture takes. To let Back be bound, turn `backCancels` off, give a `timeoutSeconds` as the pad's way out, and say so with `setCapturingText("Press a button (wait to cancel)")`. Show the keys beside the pad bindings with a key prompt, `ButtonPrompt(wb::Shortcut{wb::Key::E})`, which shows the key in every family. To save bindings, `wb::gamepadButtonName(b)` gives a stable name (`"LeftShoulder"`), and `wb::parseGamepadButton(name)` reads it back (ignoring case and hyphens, so the theme file's `left-shoulder` works too).
+
+## 14. Lifetime notes
 
 - Neighbours and group memory: see section 4 (an intrusive list cleared by `~Widget`).
 - A virtual stick or button holding a pointer is released when the widget is hidden or removed.
 - Nothing here focuses a widget that is hidden, disabled, pending removal, in another window or outside the modal region.
 
-## 12. Performance budget
+## 15. Performance budget
 
 These allocate nothing in a steady frame (the allocation tests count them): the gamepad poll, repeats and stick synthesis; focus moves driven by a held D-pad or stick; a held touch button's hold and repeat; a dragged stick; prompt painting; family checks. Growth may allocate: a new device, the first press of a button, a family switch that relayouts prompts, a push or a pop.
 
-## 13. Not supported
+## 16. Not supported
 
-Right-stick scrolling, per-preset rules in theme files, a second focus cursor.
+Right-stick scrolling, per-preset rules in theme files, rebinding keys through `BindingButton` (it binds pad buttons; `captureNextInput` with `keys` captures a key for your own control).

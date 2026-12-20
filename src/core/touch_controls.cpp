@@ -33,6 +33,16 @@ bool detail::TouchHook::dyingSilently(const Widget& w) {
     return !win || win->tearingDown_ || win->ctx_->tearingDown_;
 }
 
+Widget* detail::TouchHook::hitTest(const Window& w, Vec2 windowPoint, PointerType type) {
+    return w.hitTest(windowPoint, type);
+}
+
+bool detail::TouchHook::moveCapture(Window& w, Widget& to, const PointerEvent& windowEvent) {
+    return w.moveCapture(to, windowEvent);
+}
+
+bool detail::TouchHook::removalPending(const Context& c, const Widget& w) { return c.removalPending(w); }
+
 bool Context::pollTouch() {
     if (touchHeld_.empty()) return false;
     // A handler may press, release or destroy controls: walk a copy, and skip what left the list.
@@ -68,6 +78,13 @@ bool accepts(const PointerEvent& e, bool mouse) {
 
 const std::array<std::string_view, 2> kStickParts{"base", "knob"};
 
+// The nearest TouchControls ancestor of w, else null.
+const TouchControls* controlsOf(const Widget& w) {
+    for (const Widget* p = w.parent(); p; p = p->parent())
+        if (const auto* c = dynamic_cast<const TouchControls*>(p)) return c;
+    return nullptr;
+}
+
 // A part's circle: its skin over the circle's square, else a circle in the part's background
 // when the theme gives it one, else `fallback`.
 void paintCircle(Painter& p, const Widget& w, detail::PartSlot slot, const Style& s, Vec2 centre, float radius,
@@ -94,6 +111,7 @@ struct VirtualStick::Impl final : detail::TouchHeld {
     Mode mode = Mode::Floating;
     float radius = 64;
     float dead = 0.15f;
+    StickAxes axes = StickAxes::Both;
     std::optional<GamepadStick> stick;
     bool mouse = false;
 
@@ -124,6 +142,18 @@ struct VirtualStick::Impl final : detail::TouchHeld {
 
     void follow(Vec2 p) {
         Vec2 off = (p - base) * (1.0f / radius);
+        if (axes != StickAxes::Both) {
+            // One axis: the other reads 0, and the free one is kept in [-1, 1] on its own.
+            const bool h = axes == StickAxes::Horizontal;
+            float a = h ? off.x : off.y;
+            a = std::isfinite(a) ? std::clamp(a, -1.f, 1.f) : 0.f;
+            const float m = std::fabs(a);
+            const float v = m > dead ? std::copysign((m - dead) / (1 - dead), a) : 0.f;
+            knob = h ? Vec2{a, 0} : Vec2{0, a};
+            value = h ? Vec2{v, 0} : Vec2{0, v};
+            self.invalidatePaint();
+            return;
+        }
         float m = std::sqrt(off.x * off.x + off.y * off.y);
         if (!std::isfinite(m)) {
             off = {};
@@ -238,6 +268,12 @@ VirtualStick& VirtualStick::setDeadZone(float d) {
 }
 float VirtualStick::deadZone() const { return impl_->dead; }
 
+VirtualStick& VirtualStick::setAxes(StickAxes a) {
+    impl_->axes = a;
+    return *this;
+}
+StickAxes VirtualStick::axes() const { return impl_->axes; }
+
 VirtualStick& VirtualStick::setGamepadStick(std::optional<GamepadStick> s) {
     impl_->stick = s;
     return *this;
@@ -321,6 +357,10 @@ struct TouchButton::Impl final : detail::TouchHeld {
     double repeatDelay = 0;  // <= 0: no repeat
     double repeatInterval = 0.1;
     bool mouse = false;
+    Slide slide = Slide::Keep;
+    std::optional<Analog> analog;
+    std::optional<GamepadAxis> axis;
+    float value = 0;
 
     bool down = false;
     bool owed = false;
@@ -330,6 +370,8 @@ struct TouchButton::Impl final : detail::TouchHeld {
     Context* ctx = nullptr;
     WindowId window{};
     std::optional<GamepadButton> padDown;  // the virtual button the press queued down
+    std::optional<GamepadAxis> axisDown;   // the virtual axis the press drives
+    float reported = 0;                    // the value valueChanged last reported (and the axis carries)
     double downAt = 0;
     double nextRepeat = 0;
 
@@ -351,27 +393,95 @@ struct TouchButton::Impl final : detail::TouchHeld {
         downAt = c->time();
         nextRepeat = repeatDelay > 0 ? downAt + repeatDelay : std::numeric_limits<double>::infinity();
         padDown = pad;
+        axisDown = axis;
+        value = analog ? 0.f : 1.f;
+        follow(e.pos);
         if (padDown) c->queueEvent(window, GamepadEvent{*padDown, true, kVirtualGamepadId});
         self.pressed.emit();
+    }
+
+    // The analog value for a finger at p (the bounds' frame); a non-finite p, or bounds empty
+    // along the axis, keep the last value.
+    void follow(Vec2 p) {
+        if (!analog || !down) return;
+        const Rect b = self.bounds();
+        const bool vertical = analog->axis == Orientation::Vertical;
+        const float len = vertical ? b.h : b.w;
+        const float at = vertical ? p.y - b.y : p.x - b.x;
+        if (!(len > 0) || !std::isfinite(at)) return;
+        float v = std::clamp(at / len, 0.f, 1.f);
+        if (analog->invert) v = 1 - v;
+        const float d = analog->deadZone;
+        value = v > d ? (v - d) / (1 - d) : 0.f;
+    }
+
+    void queueAxis(float v) {
+        if (axisDown && ctx && !detail::TouchHook::tearingDown(*ctx))
+            ctx->queueEvent(window, GamepadAxisEvent{*axisDown, v, kVirtualGamepadId});
     }
 
     void finish() {
         if (!down && !owed) return;
         down = false;
         owed = false;
+        const bool zero = reported != 0;
+        value = reported = 0;
         if (padDown && ctx && !detail::TouchHook::tearingDown(*ctx))
             ctx->queueEvent(window, GamepadEvent{*padDown, false, kVirtualGamepadId});
+        if (zero) queueAxis(0);
         padDown.reset();
+        axisDown.reset();
         if (ctx) detail::TouchHook::remove(*ctx, *this);
         ctx = nullptr;
+        if (zero) self.valueChanged.emit(0.f);
         self.released.emit();
     }
 
     void forget() {
         down = owed = false;
+        value = reported = 0;
         padDown.reset();
+        axisDown.reset();
         if (ctx) detail::TouchHook::remove(*ctx, *this);
         ctx = nullptr;
+    }
+
+    // Whether p (the bounds' frame) is on the button: its bounds grown by its hit slop.
+    bool inside(Vec2 p) const {
+        const Rect b = self.bounds();
+        const Insets s = self.hitSlop();
+        return Rect{b.x - s.left, b.y - s.top, b.w + s.left + s.right, b.h + s.top + s.bottom}.contains(p);
+    }
+
+    // The button that may take this press at a window point (Slide::Transfer, see the class
+    // description), else null. No user code.
+    TouchButton* transferTarget(const PointerEvent& e, Vec2 windowPos) const {
+        const Window* win = self.window();
+        const TouchControls* home = controlsOf(self);
+        if (!win || !home) return nullptr;
+        auto* t = dynamic_cast<TouchButton*>(detail::TouchHook::hitTest(*win, windowPos, e.type));
+        if (!t || t == &self || !t->enabled()) return nullptr;
+        const Impl& o = *t->impl_;
+        if (o.slide != Slide::Transfer || o.down || (e.type == PointerType::Mouse && !o.mouse)) return nullptr;
+        return controlsOf(*t) == home ? t : nullptr;
+    }
+
+    // Hands this press to `to`: the capture moves (its Cancel releases this button), then `to`
+    // is pressed as by a fresh Down, unless the released handlers made it unable to take it.
+    void handOver(TouchButton& to, const PointerEvent& e, Vec2 windowPos) {
+        Window* const win = self.window();
+        PointerEvent moved = e;
+        moved.pos = windowPos;
+        if (!detail::TouchHook::moveCapture(*win, to, moved)) return;
+        if (down) finish();  // the Cancel reached this button only through its own capture
+        // A handler may have hidden or disabled it (the capture is dropped then), removed it,
+        // moved it away, or pressed it with another finger.
+        const Context* c = to.context();
+        if (!c || to.window() != win || detail::TouchHook::removalPending(*c, to) || !to.enabled() ||
+            !to.holdsCapture(moved) || to.impl_->down)
+            return;
+        moved.pos = to.mapFromWindow(windowPos).value_or(to.bounds().center());
+        to.impl_->press(moved);
     }
 
     void touchPoll(double now) override {
@@ -380,6 +490,12 @@ struct TouchButton::Impl final : detail::TouchHeld {
             return;
         }
         if (!down) return;
+        if (value != reported) {
+            reported = value;
+            queueAxis(value);
+            self.valueChanged.emit(value);
+            if (!down) return;  // a handler let it go
+        }
         if (hold > 0 && !heldFired && now >= downAt + hold) {
             heldFired = true;
             self.held.emit();
@@ -440,6 +556,27 @@ TouchButton& TouchButton::setRepeat(double delaySeconds, double intervalSeconds)
     return *this;
 }
 
+TouchButton& TouchButton::setSlide(Slide s) {
+    impl_->slide = s;
+    return *this;
+}
+TouchButton::Slide TouchButton::slide() const { return impl_->slide; }
+
+TouchButton& TouchButton::setAnalog(std::optional<Analog> a) {
+    if (a) a->deadZone = std::isnan(a->deadZone) ? 0.f : std::clamp(a->deadZone, 0.f, 0.9f);
+    impl_->analog = a;
+    return *this;
+}
+std::optional<TouchButton::Analog> TouchButton::analog() const { return impl_->analog; }
+
+TouchButton& TouchButton::setGamepadAxis(std::optional<GamepadAxis> a) {
+    impl_->axis = a;
+    return *this;
+}
+std::optional<GamepadAxis> TouchButton::gamepadAxis() const { return impl_->axis; }
+
+float TouchButton::value() const { return impl_->value; }
+
 TouchButton& TouchButton::setAcceptsMouse(bool on) {
     impl_->mouse = on;
     return *this;
@@ -466,10 +603,23 @@ bool TouchButton::handleEvent(const Event& e) {
         detail::HoldHook::continuousDrag(*this);  // a held control is never a context-menu hold
         return true;
     case PointerAction::Move:
-        return b.owns(*pe) || b.down;
+        if (!b.owns(*pe)) return b.down || holdsCapture(*pe);
+        if (b.slide == Slide::Release && !b.inside(pe->pos)) {
+            // The capture goes first, so Pressed clears and the window ignores the rest of the
+            // finger's gesture (no click from its Up). finish runs user code.
+            dropPointerCapture(*pe);
+            b.finish();
+        } else if (b.slide == Slide::Transfer) {
+            const Vec2 at = mapToWindow(pe->pos);
+            if (TouchButton* to = b.transferTarget(*pe, at)) b.handOver(*to, *pe, at);
+            else b.follow(pe->pos);
+        } else {
+            b.follow(pe->pos);
+        }
+        return true;
     case PointerAction::Up:
     case PointerAction::Cancel:
-        if (!b.owns(*pe)) return b.down;
+        if (!b.owns(*pe)) return b.down || holdsCapture(*pe);
         b.finish();
         return true;
     case PointerAction::Leave:
@@ -484,6 +634,7 @@ void TouchButton::captureDropped(PointerType type, std::uint64_t pointerId) {
     // No user code here: the release follows at the next poll (or in destroyed, on removal).
     b.down = false;
     b.owed = true;
+    b.value = 0;
 }
 
 void TouchButton::paintContent(Painter& p) {

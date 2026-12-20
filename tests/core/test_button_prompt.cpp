@@ -238,6 +238,26 @@ TEST_CASE("KeyboardMouse shows a keycap with the shortcut text and nothing witho
     CHECK(f.paint().vertices.size() == empty);  // the label is hidden too
 }
 
+TEST_CASE("a key prompt shows its key in every family until it is unpinned") {
+    Fixture f;
+    f.ctx.setAppleModifiers(false);
+    auto& p = f.prompt(wb::Shortcut{wb::Key::E}, "Use");
+    CHECK(!p.button());
+    CHECK(p.key() == wb::Shortcut{wb::Key::E});
+    CHECK(p.label() == "Use");
+    for (InputFamily fam : {InputFamily::KeyboardMouse, InputFamily::Xbox, InputFamily::Touch}) {
+        f.ctx.setInputFamily(fam);
+        f.ctx.update(0);
+        CHECK(p.shownFamily() == InputFamily::KeyboardMouse);
+        CHECK(p.bounds().w > 0);
+    }
+    // Unpinned it follows the family: a pad family has no button to show.
+    p.setFamily(std::nullopt);
+    f.ctx.update(0);
+    CHECK(p.shownFamily() == InputFamily::Touch);
+    CHECK(p.bounds().w == 0);
+}
+
 TEST_CASE("Touch shows only a theme icon and otherwise collapses") {
     Fixture f;
     auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());

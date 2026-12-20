@@ -26,6 +26,7 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture_settings.hpp"
+#include "widgetbox/input_capture.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scale_preset.hpp"
 #include "widgetbox/signal.hpp"
@@ -249,6 +250,55 @@ public:
     bool requestClose();
     /// The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    /// The widget a pointer of `type` at windowPoint (layout units, the window's frame) would hit:
+    /// the same hit test pointer routing uses, with hit slop (Widget::setHitSlop), render
+    /// transforms, clipping and Widget::claimsPointerAt. The overlay (popups, toasts) is tried
+    /// before the root. Hidden and input-excluded subtrees are never hit; a hit-test-invisible
+    /// widget is skipped (its children are still tried); with a modal set, a hit outside the
+    /// modal region gives null. It ignores any pointer capture, so it answers
+    /// "what is here", not "who gets this event". Null over empty space. It uses the last
+    /// layout's bounds and runs no user code but claimsPointerAt overrides.
+    Widget* widgetAt(Vec2 windowPoint, PointerType type = PointerType::Mouse) const {
+        return hitTest(windowPoint, type);
+    }
+    /// Per-player focus (couch co-op menus). A player's scope is the first widget in tree order
+    /// (the root's tree, then the overlay's) whose Widget::playerScope() is that player and that
+    /// is visible, enabled, not input-excluded, not awaiting removal and in the modal region.
+    /// The pad the player is on (Context::setGamepadPlayer) then routes inside the scope, while
+    /// no dismissible popup is open in the window:
+    /// - its buttons and axes go to the player's focused widget (the scope itself when there is
+    ///   none), bubbling up to the scope and no further;
+    /// - an unconsumed D-pad or left-stick direction moves the player's focus spatially among the
+    ///   scope's focusable descendants (neighbours, focus groups and their wrap rules as for
+    ///   the window focus, the scope bounding the search; focus groups' memory is not used), and
+    ///   an unconsumed A (not a repeat) activates the player's focused widget; the first D-pad
+    ///   or A of a player with no focus focuses the scope's first Tab stop instead;
+    /// - every other unconsumed button down, and a move or A that did nothing, goes to the button
+    ///   bindings, whose widget scopes are the player's focused widget (else the scope) and its
+    ///   ancestors.
+    /// Pads with no player, and pads whose player has no scope in the window, route as before
+    /// (the window focus), as do keyboard, mouse, touch and accessibility, which may also focus
+    /// a widget inside a scope without changing any player's focus. A player-focused widget has
+    /// the Focused state (theme rules and the focus ring, which shows while focusVisible()) and
+    /// Widget::hasAnyFocus(), so it handles the pad as a window-focused one does (a GridView's
+    /// D-pad moves its current item, also at its edges), but not Widget::hasFocus() (text input,
+    /// menus and accessibility stay the window focus's). It gets no focused or blurred signal.
+    /// One widget focused by two players shares its internal state (an item view's current
+    /// item). focusWithinChanged follows the window focus only. A widget focused by the window
+    /// and a player, or by two players, keeps the state until all let go.
+    /// playerFocus: the player's focused widget in this window, or null. setPlayerFocus: w must
+    /// be a focusable descendant of the player's scope that navigation could focus now
+    /// (otherwise the call is ignored); null clears it. A player's focus is cleared when its
+    /// widget is removed, hidden, disabled, made unfocusable, moved out of the scope or to
+    /// another window, or left outside a new modal's region, and when the scope is hidden,
+    /// removed, given another player, or stops being the player's first scope (an earlier one
+    /// added, shown, enabled or given the player). One that navigation could no longer focus
+    /// for another reason (input-excluded, a singular render transform) is dropped at the
+    /// player's next button or axis, and never receives it.
+    ///@{
+    Widget* playerFocus(int player) const;
+    void setPlayerFocus(int player, Widget* w);
+    ///@}
     /// Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
     /// another widget is focused). A no-op when nothing is focused.
     void clearFocus();
@@ -458,6 +508,11 @@ private:
     /// `skip`: a subtree treated as absent (a moving DockFrame looking under itself).
     Widget* hitTest(Vec2 p, PointerType type, const Widget* skip = nullptr) const;
     static Widget* hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip = nullptr);
+    /// hitTest's slop pass at w (Widget::setHitSlop), p in w's own frame: among w's children
+    /// with a slop that are visible, not input-excluded, not `skip`, hit-test visible and
+    /// enabled, the one whose grown bounds contain p and whose bounds are nearest, the topmost
+    /// on a tie. Null when none. No user code.
+    static Widget* slopChild(Widget& w, Vec2 p, const Widget* skip);
     /// Offers e to target, then to each ancestor until one returns true.
     /// Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
@@ -505,6 +560,8 @@ private:
     /// Whether e's pointer is currently captured by w itself (not dropped, not moved elsewhere).
     bool capturedBy(const Widget& w, const PointerEvent& e) const;
     void refreshPressed(Widget& w);
+    /// Widget::dropPointerCapture: drops k's capture when w holds it. No user code.
+    void dropCapture(Widget& w, PointerKey k);
     /// The single place that forgets per-window pointer state for w's subtree, called when w is
     /// hidden, disabled or destroyed.
     /// `silent` (destruction safety net) clears focus without emitting blurred.
@@ -746,6 +803,61 @@ private:
     void claimHeldTouch(Widget& target, std::uint64_t id);
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  ///< focused_'s `focused` signal has been emitted
+    /// The player whose focus routes the event being dispatched (Widget::hasInputFocus); -1:
+    /// the window focus.
+    int routingPlayer_ = -1;
+    /// Sets routingPlayer_ for a scope, restoring the old value.
+    struct RoutingPlayer {
+        int& slot;
+        int prev;
+        RoutingPlayer(int& s, int p) : slot(s), prev(std::exchange(s, p)) {}
+        ~RoutingPlayer() { slot = prev; }
+        RoutingPlayer(const RoutingPlayer&) = delete;
+        RoutingPlayer& operator=(const RoutingPlayer&) = delete;
+    };
+    /// Each player's focused widget (playerFocus), at most one entry per player, never null.
+    std::vector<std::pair<int, Widget*>> playerFocus_;
+    /// The player's scope (see playerFocus), or null. From scopeCache_, rebuilt when dirty.
+    Widget* playerScopeOf(int player) const;
+    /// Each player's first eligible scope in tree order (eligible: shown, enabled, not
+    /// input-excluded, not dying or awaiting removal; the modal region is checked on use).
+    /// Rebuilt lazily when scopesDirty_, which is set when a scope is set or cleared and when a
+    /// subtree is attached (added or moved), shown, hidden, enabled, disabled, input-excluded or
+    /// made unavailable (onSubtreeUnavailable, which also covers destruction), so it never holds
+    /// a destroyed widget. A window with no scopes in any window skips it entirely.
+    mutable std::vector<std::pair<int, Widget*>> scopeCache_;
+    mutable bool scopesDirty_ = true;
+    void rebuildScopeCache() const;
+    /// sub was attached, shown, enabled or let back into input: the cache is dirty, and when sub
+    /// holds a scope while some player has focus, each player's focus outside its (possibly
+    /// new) scope is dropped at once. No user code.
+    void scopesMayGain(const Widget& sub);
+    /// The scope the pad's player routes in now (its player has a scope, no dismissible popup is
+    /// open), or null; `player` receives the player.
+    Widget* padScope(int gamepadId, int& player) const;
+    /// Whether a player's focus holds w.
+    bool playerHolds(const Widget* w) const;
+    /// Sets the player's focus to w (null: clears it), keeping the Focused states right. No
+    /// checks, no user code.
+    void putPlayerFocus(int player, Widget* w);
+    /// Drops playerFocus_[i], clearing the widget's Focused state unless it is still held. No
+    /// user code.
+    void dropPlayerFocusAt(std::size_t i);
+    /// Drops the player focus inside w (w included), or on w alone. No user code.
+    void dropPlayerFocusIn(const Widget& w);
+    void dropPlayerFocusOf(const Widget& w);
+    /// Drops each player's focus that is no longer a descendant of the player's scope.
+    void prunePlayerFocus();
+    /// A player's pad button (padScope found scope).
+    void routePlayerButton(const GamepadEvent& g, int player, Widget& scope);
+    /// A player's D-pad move from its focused widget, inside scope; false when nothing used it.
+    bool navigatePlayer(int player, Widget& scope, Widget& from, Vec2 dir);
+    /// Focuses the scope's first Tab stop for the player; false when there is none.
+    bool focusFirstForPlayer(int player, Widget& scope);
+    /// Like dispatch, bubbling from target but stopping after `last`.
+    bool dispatchUpTo(Widget* target, const Event& e, const Widget* last);
+    /// Appends start and its binding ancestors to chain (see bindingChain).
+    void appendBindingChain(const Widget* start, std::vector<const Widget*>& chain) const;
     /// The candidate list navigation reuses (navigateSpatial, navigateTab, focusFirstIn), so a held
     /// D-pad's moves allocate nothing once it has grown (detail::NavScratch leases it; a nested
     /// navigation from a focus handler finds it leased and uses a list of its own).
@@ -1022,6 +1134,65 @@ public:
     ///@{
     Signal<const GamepadInfo&> gamepadConnected;
     Signal<int> gamepadDisconnected;
+    ///@}
+    /// The pad used last: the one whose button down (not a repeat) or stick or trigger at 0.5 or
+    /// more (the input family's thresholds) was routed last, any id but kVirtualGamepadId, also
+    /// one not in gamepads(); nullopt before any. A change emits activeGamepadChanged with the
+    /// new id while routing, before the event is dispatched. When the active pad disconnects,
+    /// activeGamepad() becomes nullopt with no emission (gamepadDisconnected tells of it). A "press
+    /// A to join" screen assigns players from it (setGamepadPlayer).
+    ///@{
+    std::optional<int> activeGamepad() const { return activeGamepad_; }
+    Signal<int> activeGamepadChanged;
+    ///@}
+    /// Rumbles a pad in gamepads(): low and high (the low- and high-frequency motors) clamp to
+    /// [0, 1] and seconds to [0, 10] (NaN counts as 0, so 0 strength or 0 seconds stops it), and
+    /// the platform's PlatformBackend::rumbleGamepad gets the time in whole milliseconds. Returns
+    /// the platform's answer; false without a platform, for kVirtualGamepadId or an id not in
+    /// gamepads().
+    bool rumble(int gamepadId, float low, float high, double seconds);
+    /// Players: a game numbers its players (0, 1, ...) and gives each a pad; nothing is
+    /// automatic (a "press A to join" screen does it from activeGamepadChanged).
+    /// setGamepadPlayer gives the pad id (one in gamepads()) the player, shown in its
+    /// GamepadInfo::player; a negative player clears it. A player already on another pad moves
+    /// to this one and that pad gets -1. Each pad whose player changes is told through
+    /// PlatformBackend::setGamepadPlayer (the old one first). The same assignment again,
+    /// kVirtualGamepadId and an id not in gamepads() are no-ops. A disconnect forgets the pad
+    /// and so its player. gamepadForPlayer: the pad the player is on, nullopt when none (or for
+    /// a negative player).
+    ///@{
+    void setGamepadPlayer(int gamepadId, int player);
+    std::optional<int> gamepadForPlayer(int player) const;
+    ///@}
+    /// Remapping: captureNextInput takes the next input of the kinds `options` allows before any
+    /// routing (before the input redirect, a modal, a drag, widgets and bindings, in any window)
+    /// and calls `done` once with it: a pad button down (not a repeat, any pad but
+    /// kVirtualGamepadId), a trigger past 0.5 (options.triggers; a host's digital LeftTrigger or
+    /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it points
+    /// along that axis (options.sticks), a key down (options.keys; Key::Unknown never). The taken
+    /// event never routes, and neither does what follows of it: the button's or key's up, its
+    /// repeats, and the axis until it falls below 0.35 (that event routes). The input family and
+    /// activeGamepad still follow it. Everything else routes as usual meanwhile.
+    /// Cancels (done gets CapturedInput::cancelled()): the pad's Back and Key::Back while
+    /// options.backCancels (otherwise Back is taken), Escape while options.keys is off (both
+    /// swallowed with their ups), options.timeoutSeconds of time() passing (> 0; checked in
+    /// update() after the events), cancelInputCapture(), and a newer captureNextInput, which
+    /// replaces this one before its done runs. One capture at a time; the capture ends before
+    /// done runs, so done may start another. done runs inside a dispatch scope (removals it
+    /// requests wait for it), and an exception from it propagates like a handler's. Destroying
+    /// the Context drops the capture without calling done. An empty done is allowed.
+    /// The owner-less form belongs to no widget or window: it outlives any window it was started
+    /// from (a done that refers to that window's widgets must not outlive them). The form with
+    /// an owner is the same, except that destroying the owner (removing it, destroying its
+    /// window) drops the capture silently, without calling done; BindingButton uses it. The
+    /// owner must be in a window of this Context, else done gets a cancelled result at once and
+    /// a running capture is left alone.
+    ///@{
+    void captureNextInput(InputCaptureOptions options, std::function<void(const CapturedInput&)> done);
+    void captureNextInput(Widget& owner, InputCaptureOptions options,
+                          std::function<void(const CapturedInput&)> done);
+    void cancelInputCapture();
+    bool capturingInput() const { return capture_.has_value(); }
     ///@}
     /// The left stick navigates like the D-pad (a direction presses at 0.5 and releases below
     /// 0.35; the dominant axis wins) and the triggers become LeftTrigger and RightTrigger buttons
@@ -1660,6 +1831,40 @@ private:
     void routePadEvent(WindowId window, const GamepadEvent& e);
     Window* inputRedirect_ = nullptr;
     std::vector<GamepadInfo> gamepads_;
+    std::optional<int> activeGamepad_;
+    /// The running input capture (captureNextInput).
+    struct InputCapture {
+        InputCaptureOptions options;
+        std::function<void(const CapturedInput&)> done;
+        double deadline = 0;  ///< time() at which it times out; 0: never
+        const Widget* owner = nullptr;  ///< destroying it drops the capture (compared only)
+    };
+    std::optional<InputCapture> capture_;
+    /// What a capture took or cancelled that still swallows its rest: a pad button or key until
+    /// its up, a pad axis until it falls below the release level.
+    struct CaptureSwallow {
+        enum class Kind : std::uint8_t { Button, Key, Axis } kind;
+        int pad = 0;
+        int code = 0;  ///< the GamepadButton, Key or GamepadAxis
+        friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
+    };
+    std::vector<CaptureSwallow> captureSwallow_;
+    /// A key was taken (or its repeat swallowed): the TextInputEvent it produces is swallowed
+    /// too. Cleared by that text, the key's up or another key's down.
+    bool swallowText_ = false;
+    /// The capture's (and its swallows') look at an event about to be routed: true when it took
+    /// or swallowed it, so it must not route. May run done (user code). With take false (an
+    /// event whose window is gone) only the swallows are kept up to date, nothing is taken.
+    bool captureEvent(const Event& e, bool take);
+    /// Ends the capture and calls its done with r.
+    void finishCapture(const CapturedInput& r);
+    /// captureNextInput's common part: installs the capture, then cancels the one it replaces.
+    void startCapture(const Widget* owner, const InputCaptureOptions& options,
+                      std::function<void(const CapturedInput&)> done);
+    /// update(): cancels a capture whose deadline has passed.
+    void checkCaptureTimeout();
+    /// Makes id the active pad (activeGamepad), emitting on a change; the virtual pad never is.
+    void noteActiveGamepad(int id);
     InputFamily inputFamily_ = InputFamily::KeyboardMouse;
     float mouseTravel_ = 0;  ///< layout units since the family left KeyboardMouse
     Vec2 lastMouse_;

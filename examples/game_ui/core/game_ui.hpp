@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -43,6 +44,12 @@ struct GameUiOptions {
     bool tour = false;
 };
 
+// The HUD's rebindable actions. Each is a wb::Command in Context::commands() that GameUi registers
+// (and removes again), with its key and its pad button; the settings screen rebinds the buttons.
+enum class Action { Fire, Use, Chat, Inventory, Pause };
+inline constexpr std::array<Action, 5> kActions{Action::Fire, Action::Use, Action::Chat, Action::Inventory,
+                                                Action::Pause};
+
 // Which pointer a ray event comes from: the mouse, or a finger by the host's id for it.
 struct TerminalPointer {
     bool finger = false;
@@ -69,12 +76,15 @@ void useFixedTextSize(wb::Context& ctx);
 // Input ownership: the game reads input only while gameInputActive(): the HUD is the top screen,
 // the chat is closed and the terminal does not have the focus. Then the HUD is the main window's
 // modal (so nothing is focused and the D-pad moves no invisible focus) and its key handler holds
-// WASD, the arrows, Space, the mouse's left and right buttons and the sticks; these commands are
-// bound to the HUD (CommandRegistry::bindButton and bindKey):
-//   Start, Escape     pause          Back or I     inventory     (from the HUD, chat open or not)
-//   or Key::Back (Android's back button; the HUD does not pop)
-//   Y or T            chat           RT or A       fire          (only while gameInputActive())
-//   X or E            the terminal, within HudScreen::kTerminalReach (only while gameInputActive())
+// WASD, the arrows, Space, the mouse's left and right buttons and the sticks. The actions are
+// commands (command(Action)), scoped to the HUD while one exists; their defaults:
+//   Pause      Start, Escape (and Key::Back, Android's back button; the HUD does not pop)
+//   Inventory  Back, I                       Chat   Y, T     (from the HUD, chat open or not)
+//   Fire       RT (and the touch Fire button) Use   X, E     (only while gameInputActive(); Use
+//                                                            within HudScreen::kTerminalReach)
+// A command's updater disables it when it does not apply, so its key or button passes on. The
+// settings screen rebinds the pad buttons (BindingButton); the keys stay fixed. A shot fired
+// while a pad is the input family rumbles the active pad (Context::rumble on activeGamepad()).
 // Otherwise the UI navigates as usual. The world is ticked while the HUD is the top screen (with
 // no input while the chat is open or the terminal is focused); the chat's bots post every
 // kBotSeconds of that time.
@@ -133,6 +143,8 @@ public:
     PauseMenu* pause() { return pause_; }
     InventoryScreen* inventory() { return inventory_; }
     ChatPanel* chat();
+    // The action's command (its id is "game.<action>"; it lives as long as the GameUi).
+    wb::Command& command(Action a) { return *commands_[static_cast<std::size_t>(a)]; }
     Inventory& items() { return items_; }
     // The input the last update() gave the world.
     const PlayerInput& input() const { return input_; }
@@ -146,6 +158,9 @@ public:
     static constexpr float kBotSeconds = 4.f;
     // A pad's fire command holds the trigger this long (one shot: the weapon's interval is 0.15 s).
     static constexpr float kFirePulseSeconds = 0.1f;
+    // A shot's rumble on the active pad: the low and high motors' strengths, and its length.
+    static constexpr float kShotRumbleLow = 0.15f, kShotRumbleHigh = 0.45f;
+    static constexpr double kShotRumbleSeconds = 0.08;
 
 private:
     void onPushed(wb::Widget& screen);
@@ -155,6 +170,11 @@ private:
     void startLoading(std::string_view subject);
     void resume();
     void bindHud(HudScreen& screen);
+    void addCommands();
+    // Whether the action may run now (the commands' updater).
+    bool actionApplies(Action a) const;
+    // Updates and triggers the action's command (a second key, the touch Fire button).
+    bool runAction(Action a);
     // The HUD is the window's modal exactly while it is the top screen.
     void syncModal();
     // Before a screen goes over the HUD: the chat closes, the terminal leaves, the held input is
@@ -192,7 +212,8 @@ private:
     std::size_t botLine_ = 0;
     std::optional<TerminalPointer> terminalPress_;  // the pointer whose press the terminal took
     wb::ScopedConnection pushedConn_, poppedConn_, pageGone_;
-    std::vector<wb::KeyBinding> hudBindings_;
+    std::array<wb::Command*, kActions.size()> commands_{};
+    wb::KeyBinding backKey_;  // Key::Back pauses too (a command has one shortcut)
 };
 
 }  // namespace game

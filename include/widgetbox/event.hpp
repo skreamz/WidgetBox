@@ -83,6 +83,9 @@ enum class GamepadButton { A, B, X, Y, DPadUp, DPadDown, DPadLeft, DPadRight, St
                            // with digital triggers (never both for one pad).
                            LeftStick, RightStick, Guide, Misc, Touchpad, LeftTrigger, RightTrigger };
 
+/// A pad's stick (VirtualStick::setGamepadStick, StickDirection).
+enum class GamepadStick : std::uint8_t { Left, Right };
+
 /// Sticks run from -1 to 1 with +Y down (SDL's convention); triggers run from 0 to 1.
 enum class GamepadAxis : std::uint8_t { LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger };
 
@@ -119,6 +122,7 @@ struct GamepadInfo {
     int id;
     GamepadType type;
     std::string name;
+    int player = -1;  ///< the player the game gave it (Context::setGamepadPlayer); -1 for none
 };
 
 /// A pad connecting (connected) or leaving. Queued with Context::queueGamepadDevice, which routes

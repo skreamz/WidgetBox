@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
 #include <type_traits>
@@ -93,15 +95,62 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
             it->name = std::move(e.name);
             return;
         }
-        gamepads_.push_back({e.gamepadId, e.type, std::move(e.name)});
+        gamepads_.push_back({e.gamepadId, e.type, std::move(e.name), -1});
         const GamepadInfo info = gamepads_.back();  // a handler may queue and change the vector
         gamepadConnected.emit(info);
     } else if (it != gamepads_.end()) {
         gamepads_.erase(it);
+        if (activeGamepad_ == e.gamepadId) activeGamepad_.reset();  // silently (activeGamepad)
+        std::erase_if(captureSwallow_, [&](const CaptureSwallow& s) {
+            return s.kind != CaptureSwallow::Kind::Key && s.pad == e.gamepadId;
+        });
         PadRouter router{*this};
         gamepadState_->release(e.gamepadId, router);  // held directions and triggers go up first
         gamepadDisconnected.emit(e.gamepadId);
     }
+}
+
+void Context::noteActiveGamepad(int id) {
+    if (id == kVirtualGamepadId || activeGamepad_ == id) return;
+    activeGamepad_ = id;
+    activeGamepadChanged.emit(id);
+}
+
+bool Context::rumble(int gamepadId, float low, float high, double seconds) {
+    if (!platform_ || gamepadId == kVirtualGamepadId) return false;
+    if (std::none_of(gamepads_.begin(), gamepads_.end(), [&](const GamepadInfo& g) { return g.id == gamepadId; }))
+        return false;
+    const auto unit = [](float v) { return std::isnan(v) ? 0.0f : std::clamp(v, 0.0f, 1.0f); };
+    const double s = std::isnan(seconds) ? 0.0 : std::clamp(seconds, 0.0, 10.0);
+    const auto ms = static_cast<std::uint32_t>(std::lround(s * 1000.0));
+    return platform_->rumbleGamepad(gamepadId, unit(low), unit(high), ms);
+}
+
+void Context::setGamepadPlayer(int gamepadId, int player) {
+    if (gamepadId == kVirtualGamepadId) return;
+    if (player < 0) player = -1;
+    auto it = std::find_if(gamepads_.begin(), gamepads_.end(), [&](const GamepadInfo& g) { return g.id == gamepadId; });
+    if (it == gamepads_.end() || it->player == player) return;
+    int moved = 0;  // the pad the player leaves, if any
+    bool hadOther = false;
+    if (player >= 0)
+        for (GamepadInfo& g : gamepads_)
+            if (g.player == player) {
+                g.player = -1;
+                moved = g.id;
+                hadOther = true;
+            }
+    it->player = player;
+    if (!platform_) return;
+    if (hadOther) platform_->setGamepadPlayer(moved, -1);
+    platform_->setGamepadPlayer(gamepadId, player);
+}
+
+std::optional<int> Context::gamepadForPlayer(int player) const {
+    if (player < 0) return std::nullopt;
+    for (const GamepadInfo& g : gamepads_)
+        if (g.player == player) return g.id;
+    return std::nullopt;
 }
 
 void Context::setInputFamily(InputFamily f) {
@@ -118,16 +167,8 @@ namespace {
 
 // The family a pad's buttons and axes stand for.
 InputFamily padFamily(std::span<const GamepadInfo> pads, int id) {
-    for (const GamepadInfo& g : pads) {
-        if (g.id != id) continue;
-        switch (g.type) {
-            case GamepadType::Xbox: return InputFamily::Xbox;
-            case GamepadType::PlayStation: return InputFamily::PlayStation;
-            case GamepadType::Nintendo: return InputFamily::Nintendo;
-            case GamepadType::Generic: break;
-        }
-        break;
-    }
+    for (const GamepadInfo& g : pads)
+        if (g.id == id) return detail::padTypeFamily(g.type);
     return InputFamily::Gamepad;
 }
 
@@ -148,11 +189,15 @@ void Window::noteInputFamily(const Event& e, float toLayout) {
     std::visit([&](const auto& ev) {
         using T = std::decay_t<decltype(ev)>;
         if constexpr (std::is_same_v<T, GamepadEvent>) {
-            if (ev.down && !ev.repeat && ev.gamepadId != kVirtualGamepadId)
+            if (ev.down && !ev.repeat && ev.gamepadId != kVirtualGamepadId) {
                 c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+                c.noteActiveGamepad(ev.gamepadId);
+            }
         } else if constexpr (std::is_same_v<T, GamepadAxisEvent>) {
-            if (ev.gamepadId != kVirtualGamepadId && std::fabs(ev.value) >= kStickSwitch)
+            if (ev.gamepadId != kVirtualGamepadId && std::fabs(ev.value) >= kStickSwitch) {
                 c.setInputFamily(padFamily(c.gamepads(), ev.gamepadId));
+                c.noteActiveGamepad(ev.gamepadId);
+            }
         } else if constexpr (std::is_same_v<T, PointerEvent>) {
             if (ev.type == PointerType::Mouse) {
                 if (ev.action == PointerAction::Down) {
@@ -199,12 +244,25 @@ void Context::routeEvents() {
                 }
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
-                if (it == windowPtrs_.end()) continue;
+                if (it == windowPtrs_.end()) {
+                    // The window is gone, but the up that ends a swallowed press (or a swallowed
+                    // axis's release, or a taken key's text) still clears its swallow.
+                    if (!captureSwallow_.empty() || swallowText_) {
+                        DispatchGuard guard(*this);
+                        captureEvent(std::get<Event>(routing_[i].event), false);
+                    }
+                    continue;
+                }
                 const Event& ev = std::get<Event>(routing_[i].event);
                 Window* const target = inputRedirect_ && redirectable(ev) ? inputRedirect_ : *it;
                 // Removals and window destruction requested by handlers apply after each event,
                 // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
+                // An input capture takes it first (captureNextInput); the family still follows it.
+                if ((capture_ || !captureSwallow_.empty() || swallowText_) && captureEvent(ev, true)) {
+                    target->noteInputFamily(ev, 1.0f / userScale());
+                    continue;
+                }
                 target->routeEvent(ev, (*it)->id());
                 // The hover signals this event caused, in its scope (removals still wait).
                 for (std::size_t k = 0; k < windowPtrs_.size(); ++k) windowPtrs_[k]->emitHoverSignals();
@@ -282,10 +340,45 @@ Widget* Window::hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip)
     const bool clips = w.clipsChildren();
     if (clips && !w.bounds_.contains(p)) return nullptr;
     if (w.hitTestVisible_ && w.bounds_.contains(p) && w.claimsPointerAt(p, type)) return &w;
-    if (!clips || w.childClipRect().contains(p))
+    if (!clips || w.childClipRect().contains(p)) {
         for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it)
             if (Widget* hit = hitTest(**it, p, type, skip)) return hit;
+        // No child holds p by its real bounds: the children with a hit slop come before w and
+        // everything beneath it (Widget::setHitSlop). Only where a child has one.
+        if (w.visual_ && w.visual_->slopChildren > 0)
+            if (Widget* hit = slopChild(w, p, skip)) return hit;
+    }
     return w.hitTestVisible_ && w.bounds_.contains(p) ? &w : nullptr;
+}
+
+Widget* Window::slopChild(Widget& w, Vec2 p, const Widget* skip) {
+    Widget* best = nullptr;
+    float bestDist = std::numeric_limits<float>::infinity();
+    // Topmost first, so only a strictly nearer one replaces it.
+    for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it) {
+        Widget& c = **it;
+        const detail::WidgetVisual* v = c.visual_.get();
+        if (!v || v->hitSlop == Insets{} || !c.visible_ || c.inputExcluded_ || &c == skip || !c.hitTestVisible_)
+            continue;
+        Vec2 q = p;
+        if (!v->transform.isIdentity()) {
+            const std::optional<Affine2> inv = detail::invertCounted(v->transform.matrix(c.bounds_));
+            if (!inv) continue;
+            q = inv->map(p);
+        }
+        const Insets s = v->hitSlop;
+        const Rect b = c.bounds_;
+        const Rect grown{b.x - s.left, b.y - s.top, b.w + s.left + s.right, b.h + s.top + s.bottom};
+        if (!grown.contains(q) || !c.enabled()) continue;
+        const float dx = std::max({b.x - q.x, 0.f, q.x - (b.x + b.w)});
+        const float dy = std::max({b.y - q.y, 0.f, q.y - (b.y + b.h)});
+        const float d = dx * dx + dy * dy;
+        if (d < bestDist) {
+            best = &c;
+            bestDist = d;
+        }
+    }
+    return best;
 }
 
 bool Window::dispatch(Widget* target, const Event& e) { return dispatchConsumer(target, e) != nullptr; }
@@ -499,6 +592,19 @@ void Window::refreshPressed(Widget& w) {
     w.setStateFlag(WidgetState::Pressed, pressed);
 }
 
+void Window::dropCapture(Widget& w, PointerKey k) {
+    for (auto& c : captures_) {
+        if (!(c.pointer == k) || c.widget != &w) continue;
+        c.widget = nullptr;  // ignored until the pointer's next Down
+        refreshPressed(w);
+        if (k.type != PointerType::Touch) {
+            rehoverOnRelease_ = k;  // its release re-hovers
+            applyCursor();
+        }
+        return;
+    }
+}
+
 void Window::dropCapturesIn(Widget& w, bool silent) {
     // Non-silent only. The spare's buffer, given back at the end, so a steady state allocates
     // nothing (a nested call finds no spare and allocates).
@@ -526,6 +632,7 @@ void Window::dropCapturesIn(Widget& w, bool silent) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    scopesDirty_ = true;  // a player scope inside may be going (never left dangling in the cache)
     // Its recognisers stop silently (no user code), and so do the touch holds inside it.
     if (gestureArena_) gestureArena_->dropIn(w, silent);
     disarmTouchHoldsIn(w);
@@ -594,6 +701,8 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         std::erase_if(resizedQueue_, [&](const Widget* x) { return within(x, w); });
         std::erase_if(hoverQueue_, [&](const std::pair<Widget*, bool>& h) { return within(h.first, w); });
     }
+    // A player's focus inside goes first (no user code), so the window focus's state clears.
+    dropPlayerFocusIn(w);
     if (within(focused_, w)) {
         if (!silent) {
             setFocus(nullptr);

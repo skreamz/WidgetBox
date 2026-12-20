@@ -73,7 +73,35 @@ void GamepadState::noteAxis(const GamepadAxisEvent& e, WindowId window) {
         case GamepadAxis::LeftY: p.y = e.value; break;
         case GamepadAxis::LeftTrigger: p.leftTrigger = e.value; break;
         case GamepadAxis::RightTrigger: p.rightTrigger = e.value; break;
-        default: break;  // the right stick never navigates
+        case GamepadAxis::RightX: p.rx = e.value; break;  // the right stick never navigates
+        case GamepadAxis::RightY: p.ry = e.value; break;
+    }
+}
+
+std::vector<std::pair<int, GamepadAxis>> GamepadState::heldAxes(float level) const {
+    std::vector<std::pair<int, GamepadAxis>> out;
+    for (const Pad& p : pads_) {
+        const std::pair<GamepadAxis, float> axes[] = {{GamepadAxis::LeftX, p.x},          {GamepadAxis::LeftY, p.y},
+                                                      {GamepadAxis::RightX, p.rx},        {GamepadAxis::RightY, p.ry},
+                                                      {GamepadAxis::LeftTrigger, p.leftTrigger},
+                                                      {GamepadAxis::RightTrigger, p.rightTrigger}};
+        for (const auto& [a, v] : axes)
+            if (std::fabs(v) >= level) out.emplace_back(p.id, a);
+    }
+    return out;
+}
+
+void GamepadState::neutralize(int gamepadId, GamepadAxis axis) {
+    for (Pad& p : pads_) {
+        if (p.id != gamepadId) continue;
+        switch (axis) {
+            case GamepadAxis::LeftX: p.x = 0; break;
+            case GamepadAxis::LeftY: p.y = 0; break;
+            case GamepadAxis::RightX: p.rx = 0; break;
+            case GamepadAxis::RightY: p.ry = 0; break;
+            case GamepadAxis::LeftTrigger: p.leftTrigger = 0; break;
+            case GamepadAxis::RightTrigger: p.rightTrigger = 0; break;
+        }
     }
 }
 
@@ -155,6 +183,16 @@ void GamepadState::release(int gamepadId, Router& r) {
 }  // namespace wb::detail
 
 namespace wb::detail {
+
+InputFamily padTypeFamily(GamepadType t) {
+    switch (t) {
+        case GamepadType::Xbox: return InputFamily::Xbox;
+        case GamepadType::PlayStation: return InputFamily::PlayStation;
+        case GamepadType::Nintendo: return InputFamily::Nintendo;
+        case GamepadType::Generic: break;
+    }
+    return InputFamily::Gamepad;
+}
 
 void GamepadState::forgetWindow(WindowId window) {
     for (Pad& p : pads_) {

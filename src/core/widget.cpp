@@ -54,10 +54,12 @@ bool Widget::removalPendingFor(const Widget& w) const {
 
 void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appear) {
     child->parent_ = this;
+    if (child->hasHitSlop()) slopChildLinked(*this, true);
     child->setWindow(window_);
     index = std::min(index, children_.size());
     Widget& c = *child;
     children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), std::move(child));
+    if (window_) window_->scopesMayGain(c);
     invalidateLayout();
     if (appear && c.shownInWindow()) c.queueAppear();
 }
@@ -165,6 +167,7 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
                            [this](const auto& u) { return u.get() == this; });
     auto self = std::move(*it);
     old->children_.erase(it);
+    if (hasHitSlop()) slopChildLinked(*old, false);
     old->invalidateLayout();
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
     if (old != &newParent) old->childDetached(*this);  // no user code
@@ -248,6 +251,8 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
             }
         }
         reparent(to, index);
+        // A player's focus moved out of its scope (or a scope moved) is dropped. No user code.
+        if (win) win->prunePlayerFocus();
         if (holdsFocus || holdsHover)
             for (Widget* z = &to; z != common; z = z->parent_) {
                 if (holdsFocus) z->focusWithinChanged(true);
@@ -423,6 +428,7 @@ void Widget::removeNow() {
     }
     auto self = std::move(*it);
     p->children_.erase(it);
+    if (hasHitSlop()) slopChildLinked(*p, false);
     parent_ = nullptr;
     p->invalidateLayout();
     // A removal requested during the parent's own teardown is deferred past it, so the parent
@@ -438,6 +444,7 @@ void Widget::removeNow() {
 void Widget::setVisible(bool v) { setVisible(v, Transition::Animated); }
 
 void Widget::setVisible(bool v, Transition mode) {
+    if (window_) window_->scopesDirty_ = true;  // a player scope may show or hide
     if (exiting()) {
         // The exit's revert runs setters (user code): removals wait for this scope.
         Context& c = *context();
@@ -454,6 +461,7 @@ void Widget::setVisible(bool v, Transition mode) {
         }
         if (visible_) return;  // a setter showed it
         visible_ = true;
+        if (window_) window_->scopesMayGain(*this);
         invalidateLayout();
         if (mode == Transition::Animated && shownInWindow()) queueAppear();  // it appears again
         return;
@@ -472,6 +480,7 @@ void Widget::setVisible(bool v, Transition mode) {
     visible_ = v;
     invalidateLayout();
     if (v) {
+        if (window_) window_->scopesMayGain(*this);
         // Immediate: a toolkit re-show (a recycled view row) that is not a new appearance.
         if (mode == Transition::Animated && shownInWindow()) queueAppear();
         return;
@@ -483,6 +492,10 @@ void Widget::setVisible(bool v, Transition mode) {
 void Widget::setEnabled(bool e) {
     if (enabled_ == e) return;
     enabled_ = e;
+    if (window_) {
+        if (e) window_->scopesMayGain(*this);
+        else window_->scopesDirty_ = true;
+    }
     if (!e) notifyUnavailable();
     if (window_) window_->hoverDirty_ = true;
     invalidatePaint();
@@ -492,6 +505,28 @@ void Widget::setHitTestVisible(bool v) {
     if (hitTestVisible_ == v) return;
     hitTestVisible_ = v;
     if (window_) window_->hoverDirty_ = true;
+}
+
+Widget& Widget::setHitSlop(Insets slop) {
+    auto edge = [](float v) { return v > 0 ? v : 0.f; };  // negative and NaN count as 0
+    const Insets clean{edge(slop.left), edge(slop.top), edge(slop.right), edge(slop.bottom)};
+    if (clean == hitSlop()) return *this;
+    const bool had = hasHitSlop();
+    visual().hitSlop = clean;
+    // The parent's count of children with a slop gates its hit test's slop pass.
+    if (parent_ && had != hasHitSlop()) slopChildLinked(*parent_, !had);
+    if (window_) window_->hoverDirty_ = true;
+    return *this;
+}
+
+Insets Widget::hitSlop() const { return visual_ ? visual_->hitSlop : Insets{}; }
+
+bool Widget::hasHitSlop() const { return visual_ && visual_->hitSlop != Insets{}; }
+
+void Widget::slopChildLinked(Widget& parent, bool linked) {
+    std::uint32_t& n = parent.visual().slopChildren;
+    if (linked) ++n;
+    else if (n > 0) --n;
 }
 
 Widget& Widget::setContextMenu(Menu* m) {
@@ -556,6 +591,10 @@ bool Widget::capturePointer(const PointerEvent& e) {
 
 bool Widget::holdsCapture(const PointerEvent& e) const {
     return window_ && window_->capturedBy(*this, e);
+}
+
+void Widget::dropPointerCapture(const PointerEvent& e) {
+    if (window_) window_->dropCapture(*this, {e.type, e.pointerId});
 }
 
 bool Widget::captureWithin(const PointerEvent& e) const {
@@ -656,6 +695,14 @@ bool Widget::isAncestorOf(const Widget& w) const {
     return false;
 }
 
+bool Widget::hasFocus() const { return window_ && window_->focused_ == this; }
+
+bool Widget::hasInputFocus() const {
+    if (!window_) return false;
+    const int p = window_->routingPlayer_;
+    return p < 0 ? window_->focused_ == this : window_->playerFocus(p) == this;
+}
+
 bool Widget::hasFocusWithin() const {
     const Widget* f = window_ ? window_->focused_ : nullptr;
     return f && (f == this || isAncestorOf(*f));
@@ -746,6 +793,8 @@ Widget& Widget::setFocusable(std::optional<bool> f) {
     invalidateLayout();  // the preset's minTargetSize applies to focusable widgets only
     // As disabling does: the focused widget that can no longer take focus is blurred.
     if (window_ && !dying_ && hasFocus() && !isFocusable()) window_->clearFocus();
+    // And so is a player's focus on it (Window::playerFocus).
+    if (window_ && !isFocusable()) window_->dropPlayerFocusOf(*this);
     return *this;
 }
 

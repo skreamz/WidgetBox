@@ -387,6 +387,42 @@ TEST_CASE("a touch control over the terminal takes the press, not the terminal")
     CHECK(f.ui.routeTerminalPointer(uvAt(q), false, true, q));
 }
 
+TEST_CASE("a press just outside Fire, in its hit slop, fires and never reaches the terminal") {
+    GameFixture f;
+    f.toHud();
+    HudScreen& hud = f.hud();
+    f.mouse(PointerAction::Down, {480, 200}, wb::PointerType::Touch, 1);
+    f.mouse(PointerAction::Up, {480, 200}, wb::PointerType::Touch, 1);
+    f.run(0.1);
+    REQUIRE(hud.touchControls().visible());
+    const wb::TouchButton& fire = hud.fireButton();
+    const wb::Rect r = fire.mapRectToWindow(fire.bounds());
+    const wb::Vec2 p{r.x + r.w + 8, r.y + r.h / 2};  // 8 units right of Fire
+    REQUIRE_FALSE(fire.visibleAt(p));
+
+    const wb::Vec3 t = f.world.terminalPos();
+    f.world.camera().position = {t.x, t.y, t.z + 0.5f};
+    f.world.camera().yaw = 0;
+    f.world.camera().pitch = 0;
+    f.step(0);
+    const wb::Size view = f.win.layoutSize();
+    const auto uv = f.world.hitTerminal(f.world.camera().rayThrough(p, view));
+    REQUIRE(uv);
+
+    const TerminalPointer finger{.finger = true, .id = 2};
+    const int ammo = f.world.ammo();
+    CHECK(hud.controlAt(p));
+    CHECK_FALSE(f.ui.routeTerminalPointer(uv, true, false, p, finger));
+    f.mouse(PointerAction::Down, p, wb::PointerType::Touch, 2);
+    f.run(0.2);
+    CHECK_FALSE(f.ui.routeTerminalPointer(uv, false, true, p, finger));
+    f.mouse(PointerAction::Up, p, wb::PointerType::Touch, 2);
+    f.run(0.1);
+    CHECK(f.world.ammo() == ammo - 1);
+    CHECK_FALSE(hud.terminal().hasFocus());
+    CHECK(hud.terminalClicks() == 0);
+}
+
 namespace {
 
 // The HUD with the touch controls shown and the camera right in front of the terminal, so every

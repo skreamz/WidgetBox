@@ -685,6 +685,11 @@ public:
     /// SDL_GetDisplays, each with SDL_GetDisplayUsableBounds; a display whose bounds SDL cannot
     /// read is left out.
     std::vector<Rect> displays() override;
+    /// SDL_RumbleGamepad on the pad this Platform opened for the id (the SDL joystick id), the
+    /// strengths scaled to 0..0xFFFF; false for a pad it did not open or when SDL fails.
+    bool rumbleGamepad(int id, float low, float high, std::uint32_t ms) override;
+    /// SDL_SetGamepadPlayerIndex on the pad this Platform opened for the id (-1 clears it).
+    void setGamepadPlayer(int id, int player) override;
 
 private:
     struct Entry {
