@@ -759,7 +759,7 @@ void Player::placePages() {
         show(*nowPage_, true);
         show(*right_, !np && mp::showsNowPlayingPanel(shell_->bounds().w > 0 ? shell_->bounds().w
                                                                                : win_.size().w / ctx_.userScale()));
-        albumPage_->layout().preferred.h = roomy_ ? 290 : 340;
+        albumPage_->layout().preferred.h = roomy_ ? 290.f : 340.f;
         albumPage_->layout().stretch = 0;
         libraryPage_->layout().preferred.h = 0;
         libraryPage_->layout().stretch = 1;
@@ -823,10 +823,10 @@ void Player::placeAlbum() {
     if (albumInfo_->parent() != &to) albumInfo_->moveTo(to, 1);
     albumHead_->setVisible(!roomy_, wb::Transition::Immediate);
     albumSide_->setVisible(roomy_, wb::Transition::Immediate);
-    albumInfo_->layout().stretch = roomy_ ? 0 : 1;
+    albumInfo_->layout().stretch = roomy_ ? 0.f : 1.f;
     const float cover = roomy_ ? 104.f : 112.f;
     albumCover_->layout().preferred = wb::Size{cover, cover};
-    if (mode_ == LayoutMode::Wide) albumPage_->layout().preferred.h = roomy_ ? 290 : 340;
+    if (mode_ == LayoutMode::Wide) albumPage_->layout().preferred.h = roomy_ ? 290.f : 340.f;
 }
 
 float Player::minCell() const {
