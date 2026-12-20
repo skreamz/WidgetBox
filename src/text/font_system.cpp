@@ -124,6 +124,9 @@ struct FontSystem::Impl {
     // nullopt when size or scale is unusable or the family chain is empty.
     std::optional<Laid> lay(std::string_view utf8, const FontKey& font, float size, float scale,
                             const TextOptions& o);
+    // shapeFor's run, each glyph drawn from its `variant` bitmap.
+    GlyphRun shapeRun(std::string_view utf8, const FontKey& font, float size, float scale, const TextOptions& o,
+                      detail::VariantQ variant);
 };
 
 namespace {
@@ -283,7 +286,24 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
 
 GlyphRun FontSystem::shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts) {
-    const auto laid = impl_->lay(utf8, font, size, scale, opts);
+    return impl_->shapeRun(utf8, font, size, scale, opts, {});
+}
+
+namespace {
+
+// A GlyphVariant radius in quarter physical px (VariantQ): NaN, an infinity, 0 or less is 0, and
+// it is capped at detail::kMaxVariantQ.
+std::uint16_t quarterPx(float v, float scale) {
+    const float q = v * scale * 4.0f;
+    if (!(q > 0)) return 0;
+    return static_cast<std::uint16_t>(std::lround(std::min(q, static_cast<float>(detail::kMaxVariantQ))));
+}
+
+}  // namespace
+
+GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, float size, float scale,
+                                    const TextOptions& o, detail::VariantQ variant) {
+    const auto laid = lay(utf8, font, size, scale, o);
     if (!laid) return {};
     const float px = laid->px;
     const auto& l = laid->layout;
@@ -301,12 +321,11 @@ GlyphRun FontSystem::shapeFor(std::string_view utf8, const FontKey& font, float 
     run.clusters.reserve(l.glyphs.size());
     for (const auto& g : l.glyphs) {
         // Above maxRasterPx every bucket shares one bitmap, so snap the pen to the nearest pixel.
-        const bool oneBucket = px > impl_->opts.maxRasterPx;
+        const bool oneBucket = px > opts.maxRasterPx;
         const float fx = oneBucket ? std::round(g.x) : std::floor(g.x);
         const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((g.x - fx) * 4.0f), 0, 3);
         const auto ci = static_cast<std::size_t>(g.chainIndex);
-        const auto& c =
-            impl_->cache.get(*chain[ci], indices[ci], g.glyph, px, bucket, impl_->opts.maxRasterPx, synth[ci]);
+        const auto& c = cache.get(*chain[ci], indices[ci], g.glyph, px, bucket, opts.maxRasterPx, synth[ci], variant);
         if (!c.slot) continue;
         // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
         // (k == 1 for all but oversized glyphs, so then nothing is rounded but dy).
@@ -322,6 +341,12 @@ GlyphRun FontSystem::shapeFor(std::string_view utf8, const FontKey& font, float 
     }
     run.atlas = run.pages.empty() ? TextureId::Invalid : run.pages.front();
     return run;
+}
+
+std::optional<GlyphRun> FontSystem::shapeVariantFor(std::string_view utf8, const FontKey& font, float size,
+                                                    float scale, const TextOptions& opts, const GlyphVariant& variant) {
+    return impl_->shapeRun(utf8, font, size, scale, opts,
+                           {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)});
 }
 
 void FontSystem::beginFrame() {

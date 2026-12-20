@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <utility>
 
 namespace wb {
@@ -116,6 +117,25 @@ Size TextCache::measure(FontProvider& f, std::string_view utf8, const FontKey& f
     const Size s = f.measureFor(utf8, font, size, scale, o);
     insert(nullptr, s);
     return s;
+}
+
+std::shared_ptr<const GlyphRun> TextCache::shapeVariant(FontProvider& f, std::string_view utf8, const FontKey& font,
+                                                        float size, float scale, const TextOptions& o,
+                                                        const GlyphVariant& variant) {
+    const auto call = [&]() -> std::shared_ptr<const GlyphRun> {
+        std::optional<GlyphRun> run = f.shapeVariantFor(utf8, font, size, scale, o, variant);
+        return run ? std::make_shared<const GlyphRun>(std::move(*run)) : nullptr;
+    };
+    if (utf8.size() > kMaxCachedTextBytes) return call();
+    sync(f);
+    makeKey('v', utf8, font, size, scale, o);
+    // After the length-prefixed text, so no other key can end the same way.
+    appendU32(key_, std::bit_cast<std::uint32_t>(variant.outline));
+    appendU32(key_, std::bit_cast<std::uint32_t>(variant.blur));
+    if (Entry* e = find()) return e->run;
+    auto run = call();
+    insert(run, {});
+    return run;
 }
 
 void TextCache::setCapacity(std::size_t n) {

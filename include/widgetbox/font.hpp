@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -54,6 +55,18 @@ struct FontKey {
     friend bool operator==(const FontKey&, const FontKey&) = default;
 };
 
+/// The decoration glyphs a run can be drawn from instead of the plain ones
+/// (FontProvider::shapeVariantFor): each glyph stroked outward by `outline`, then blurred by
+/// `blur`. Both are in layout units; 0, a negative value or NaN is none, so the default is the
+/// plain glyphs. Text outlines draw the {width, 0} variant under the glyphs, and a blurred text
+/// shadow draws {outline width or 0, blur}.
+struct GlyphVariant {
+    float outline = 0;  ///< how far each glyph's outline is stroked outside its edge
+    float blur = 0;     ///< the blur radius (Gaussian sigma = blur / 2, as CSS text-shadow)
+    /// Equal when both fields are.
+    friend bool operator==(const GlyphVariant&, const GlyphVariant&) = default;
+};
+
 /// Font metrics in layout units.
 struct FontMetrics {
     float ascent = 0, descent = 0, lineHeight = 0;
@@ -98,6 +111,10 @@ struct FontTrim {
 /// measure() and shape() (it measures prefixes to find the lines, so it is slower on long text
 /// than a provider that lays maxLines out itself, as FontSystem does). They have their own names, not overloads, so a provider that
 /// overrides the family-only calls hides nothing and a string literal never matches two calls.
+/// Style's text decorations (Style::textOutline and Style::textShadow) need stroked and blurred
+/// glyphs, which a provider offers through shapeVariantFor. The default offers none: then a text
+/// shadow is the plain glyphs drawn again at its offset (its blur is ignored) and a text outline
+/// is not drawn. FontSystem offers both.
 class FontProvider {
 public:
     virtual ~FontProvider() = default;
@@ -143,6 +160,23 @@ public:
                                                  float scale, const TextOptions& opts) {
         static_cast<void>(opts);
         return caretStops(utf8, font.family, size, scale);
+    }
+    /// shapeFor() with every glyph drawn from its `variant` (stroked, blurred, or both) instead of
+    /// the plain glyph: the same layout, size, lineCount, elided and clusters as shapeFor with the
+    /// same arguments, but quads that cover the bigger decoration bitmaps (a glyph with no plain
+    /// bitmap, such as a space, has no variant either). Its glyph data follows atlasGeneration as
+    /// shapeFor's does. nullopt when the provider has no such glyphs, which the default always
+    /// returns; a provider that renders outlines and blurs overrides it.
+    virtual std::optional<GlyphRun> shapeVariantFor(std::string_view utf8, const FontKey& font, float size,
+                                                    float scale, const TextOptions& opts,
+                                                    const GlyphVariant& variant) {
+        static_cast<void>(utf8);
+        static_cast<void>(font);
+        static_cast<void>(size);
+        static_cast<void>(scale);
+        static_cast<void>(opts);
+        static_cast<void>(variant);
+        return std::nullopt;
     }
     /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas
     /// eviction, or a page trimMemory dropped). A widget that caches a GlyphRun must re-shape

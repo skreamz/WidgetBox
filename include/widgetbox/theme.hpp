@@ -36,8 +36,10 @@ struct Shadow {
 };
 
 /// A text outline: glyphs stroked `width` layout units wide (round joins) in `color`, drawn under
-/// the fill. A width <= 0 or NaN, or a transparent colour, draws none. It never changes a
-/// measured size.
+/// the fill. The stroke grows outward from each glyph's edge, so the fill drawn on top is never
+/// thinned and `width` is the ring that shows. A width <= 0 or NaN, or a transparent colour,
+/// draws none. It never changes a measured size, and it needs a FontProvider with glyph variants
+/// (FontSystem; see FontProvider::shapeVariantFor): over any other provider it is not drawn.
 struct TextOutline {
     float width = 1;             ///< the stroke width in layout units
     Color color{0, 0, 0, 255};   ///< the stroke colour
@@ -46,8 +48,11 @@ struct TextOutline {
 };
 
 /// A text shadow: the glyphs (or their outline, when there is one) drawn again at `offset`
-/// (layout units) in `color`, blurred by `blur` layout units, under the outline and the fill. A
-/// blur < 0 or NaN counts as 0; a transparent colour draws none. It never changes a measured size.
+/// (layout units) in `color`, blurred by `blur` layout units (Gaussian sigma = blur / 2, as CSS
+/// text-shadow), under the outline and the fill. A blur < 0 or NaN counts as 0; a transparent
+/// colour or a non-finite offset draws none. It never changes a measured size. Over a
+/// FontProvider without glyph variants (see FontProvider::shapeVariantFor) the blur is ignored:
+/// the plain glyphs are drawn at the offset.
 struct TextShadow {
     Vec2 offset{1, 1};           ///< where the shadow is drawn, from the glyphs, in layout units
     float blur = 0;              ///< the blur radius in layout units
@@ -170,9 +175,16 @@ struct Style {
     /// Layout units added after each cluster but the last on a line (negative tightens). NaN
     /// counts as 0.
     float letterSpacing = 0;
-    /// Drawn around the glyphs of every widget that draws its text through Style.
+    /// Drawn around the glyphs, under them, by the widgets that draw their text through the shared
+    /// styled-text path: Label, Button, CheckBox and the other toggles, Dropdown, Menu, MenuBar,
+    /// TabBar, TableHeader, the item views (list, tree, table and grid rows), the tooltip, Toast,
+    /// ButtonPrompt, toolbar buttons, NumberField's prefix and suffix, PropertyGrid names, the drag
+    /// ghost, DockSpace's empty text, the touch controls and the touch selection bar. Text drawn
+    /// another way has no decorations: TextField, TextEdit (and the code editor), Dialog titles and
+    /// the HUD widgets (Counter, transients, Compass). Nothing is drawn when the text colour itself
+    /// is transparent. Colours take the paint opacity, as the text does.
     std::optional<TextOutline> textOutline{};
-    /// Drawn under the glyphs (and the outline) of every widget that draws its text through Style.
+    /// Drawn under the glyphs and the outline, by the same widgets as textOutline.
     std::optional<TextShadow> textShadow{};
     friend bool operator==(const Style&, const Style&) = default;
 };

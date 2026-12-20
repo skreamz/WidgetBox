@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -142,6 +143,15 @@ public:
     /// shapeFor(utf8, FontKey{family}, size, scale, opts).
     GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                       const TextOptions& opts) override;
+    /// shapeFor() drawn from stroked and blurred glyphs. The outline is the glyph outline stroked
+    /// with round joins, outside border only, at variant.outline * scale physical px; the blur is
+    /// a separable Gaussian (sigma = radius / 2) of that coverage at variant.blur * scale
+    /// physical px, padded so nothing is cut. Both are quantised to 1/4 physical px and capped at
+    /// 128 physical px, and the bitmaps are cached in the glyph atlas beside the plain glyphs (the
+    /// same eviction and atlasGeneration rules). A variant of {0, 0} is shapeFor's run. Never
+    /// nullopt.
+    std::optional<GlyphRun> shapeVariantFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                                            const TextOptions& opts, const GlyphVariant& variant) override;
     /// Caret stops from the same shaping as shapeLine: a stop at each cluster start, and inside
     /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D,
     /// U+FE00..U+FE0F or U+E0100..U+E01EF), k stops split evenly across the cluster's advance
