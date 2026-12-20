@@ -602,10 +602,11 @@ void Context::applyTheme(std::shared_ptr<const Theme> t, float transitionSeconds
 }
 
 namespace {
-// w and its subtree, parents first.
-void collectTree(Widget& w, std::vector<Widget*>& out) {
-    out.push_back(&w);
-    for (const std::unique_ptr<Widget>& c : w.children()) collectTree(*c, out);
+// w and its subtree, parents first, each that `want` picks.
+template <class Want>
+void collectTree(Widget& w, std::vector<Widget*>& out, const Want& want) {
+    if (want(w)) out.push_back(&w);
+    for (const std::unique_ptr<Widget>& c : w.children()) collectTree(*c, out, want);
 }
 }  // namespace
 
@@ -615,20 +616,46 @@ void Context::notifyThemeChanged() {
         themeFontsGeneration_ = generation;
         themeChangePending_ = true;
     }
-    if (!themeChangePending_) return;
-    // Cleared first: a setTheme or a font added from here on is heard in the next update.
-    themeChangePending_ = false;
+    if (themeChangePending_) {
+        // Every widget in a window now is owed a call (one added later is not).
+        themeChangePending_ = false;
+        auto mark = [](auto& self, Widget& w) -> void {
+            w.themeChangeDue_ = true;
+            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
+        };
+        for (Window* w : windowPtrs_) {
+            mark(mark, *w->rootPtr_);
+            mark(mark, *w->overlayPtr_);
+        }
+        themeWidgetsPending_ = themeSignalPending_ = true;
+    }
+    if (!themeWidgetsPending_ && !themeSignalPending_) return;
+    // Cleared first: a change a call makes from here on is heard in the next update.
+    themeWidgetsPending_ = themeSignalPending_ = false;
     DispatchGuard guard(*this);
     // Listed first: a call may add widgets (not called) or create windows. Removals wait for the
     // guard, so every widget listed stays alive; one removed by an earlier call is skipped.
     std::vector<Widget*>& walk = themeWalk_;
     walk.clear();
+    auto due = [](const Widget& x) { return x.themeChangeDue_; };
     for (Window* w : windowPtrs_) {
-        collectTree(*w->rootPtr_, walk);
-        collectTree(*w->overlayPtr_, walk);
+        collectTree(*w->rootPtr_, walk, due);
+        collectTree(*w->overlayPtr_, walk, due);
     }
-    for (Widget* x : walk)
-        if (!x->dying_ && !removalPending(*x)) x->themeChanged();
+    for (std::size_t i = 0; i < walk.size(); ++i) {
+        Widget* x = walk[i];
+        x->themeChangeDue_ = false;
+        if (x->dying_ || removalPending(*x)) continue;
+        try {
+            x->themeChanged();
+        } catch (...) {
+            // Like the other queued notifications: the rest (still flagged), then the signal,
+            // run in the next update.
+            themeWidgetsPending_ = themeSignalPending_ = true;
+            walk.clear();
+            throw;
+        }
+    }
     walk.clear();
     themeChanged.emit();
 }

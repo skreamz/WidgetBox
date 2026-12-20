@@ -835,6 +835,18 @@ void Widget::setTheme(std::shared_ptr<const Theme> t) {
     theme_ = std::move(t);
     snapStyleTree(*this);
     invalidateLayoutTree();
+    markThemeChanged();
+}
+
+void Widget::markThemeChanged() {
+    Context* c = context();
+    if (!c || !window_) return;
+    auto mark = [](auto& self, Widget& w) -> void {
+        w.themeChangeDue_ = true;
+        for (auto& ch : w.children_) self(self, *ch);
+    };
+    mark(mark, *this);
+    c->themeWidgetsPending_ = c->themeSignalPending_ = true;
 }
 
 void Widget::setTag(std::string t) {
@@ -962,6 +974,7 @@ void Widget::snapStyle() const { snapStyle(theme()); }
 void Widget::snapStyle(const Theme& th) const {
     StyleState& s = style_;
     const bool first = !s.resolved;
+    s.resolvedInWindow = window_ != nullptr;
     s.resolvedState = s.fromState = state();
     Style next = resolveSlot(th, s.resolvedState, 0);
     restartSkinClocks(s.self, next, first);
@@ -1092,6 +1105,12 @@ bool Widget::updateStyle(float dt, const Theme& th) {
     }
     // A different theme object, or this one mutated in place: snap, as setTheme does.
     if (&th != s.theme || th.generation() != s.generation) {
+        // Its theme changed under it (an in-place edit, a theme source's change): owed a
+        // themeChanged() call, unless it was last resolved outside a window (it is joining one).
+        if (Context* c = context(); c && s.resolvedInWindow && window_) {
+            themeChangeDue_ = true;
+            c->themeWidgetsPending_ = c->themeSignalPending_ = true;
+        }
         snapStyle(th);
         invalidateLayout();  // also requests a redraw
         return false;

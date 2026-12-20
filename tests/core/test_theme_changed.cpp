@@ -3,7 +3,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -219,4 +221,77 @@ TEST_CASE("a ThemeFile reload notifies once, with the reloaded styles resolved")
     CHECK_FALSE(file.reload());
     ctx.update(0);
     CHECK(emitted == 2);
+}
+
+TEST_CASE("a subtree's setTheme calls that subtree only, and emits the signal") {
+    Fixture f;
+    auto& col = f.win.root().add<wb::Column>();
+    auto& a = col.add<Watcher>();
+    auto& b = col.add<wb::Column>().add<Watcher>();
+    f.ctx.update(0);
+    col.setTheme(wb::themes::light());
+    f.ctx.update(0);
+    CHECK(a.calls == 1);
+    CHECK(b.calls == 1);
+    CHECK(f.w.calls == 0);  // the sibling outside the subtree
+    CHECK(f.emitted == 1);
+    f.ctx.update(0);
+    CHECK(f.emitted == 1);
+    // A subtree change and a Context-wide change in one update: one call each, one signal.
+    col.setTheme(wb::themes::dark());
+    f.ctx.setTheme(wb::themes::light());
+    f.ctx.update(0);
+    CHECK(a.calls == 2);
+    CHECK(b.calls == 2);
+    CHECK(f.w.calls == 1);
+    CHECK(f.emitted == 2);
+}
+
+TEST_CASE("an in-place edit of a theme in use calls the widgets using it") {
+    Fixture f;
+    auto global = std::make_shared<wb::Theme>(*wb::themes::dark());
+    auto local = std::make_shared<wb::Theme>(*wb::themes::light());
+    f.ctx.setTheme(global);
+    auto& col = f.win.root().add<wb::Column>();
+    col.setTheme(local);
+    auto& inner = col.add<Watcher>();
+    f.ctx.update(0);
+    const int base = f.emitted, outer = f.w.calls, in = inner.calls;
+    // The subtree's theme: only its widgets re-resolve.
+    local->rule({.type = "Widget"}, wb::StylePatch{.fontSize = 31.f});
+    f.ctx.update(0);
+    CHECK(inner.calls == in + 1);
+    CHECK(inner.seenFontSize == 31);
+    CHECK(f.w.calls == outer);
+    CHECK(f.emitted == base + 1);
+    // The Context's theme: the widgets outside the subtree.
+    global->rule({.type = "Widget"}, wb::StylePatch{.fontSize = 17.f});
+    f.ctx.update(0);
+    CHECK(f.w.calls == outer + 1);
+    CHECK(f.w.seenFontSize == 17);
+    CHECK(inner.calls == in + 1);
+    CHECK(f.emitted == base + 2);
+    f.ctx.update(0);
+    CHECK(f.emitted == base + 2);
+}
+
+TEST_CASE("a throwing themeChanged leaves the rest and the signal for the next update") {
+    Fixture f;
+    auto& later = f.win.root().add<Watcher>();
+    bool thrown = false;
+    f.w.onChange = [&] {
+        if (!std::exchange(thrown, true)) throw std::runtime_error("theme");
+    };
+    f.ctx.setTheme(wb::themes::light());
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    CHECK(f.w.calls == 1);
+    CHECK(later.calls == 0);
+    CHECK(f.emitted == 0);
+    f.ctx.update(0);
+    CHECK(f.w.calls == 1);  // not called again
+    CHECK(later.calls == 1);
+    CHECK(f.emitted == 1);
+    f.ctx.update(0);
+    CHECK(later.calls == 1);
+    CHECK(f.emitted == 1);
 }
