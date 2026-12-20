@@ -1,14 +1,18 @@
 // Widget::setHitSlop (gap batch 2): presses and hover find a widget a little outside its bounds.
 #include <doctest/doctest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 
+#include "animation_detail.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/touch_controls.hpp"
 #include "widgetbox/widgets.hpp"
+
+std::size_t wb::TestAccess::slopChildren(const Widget& w) { return w.visual_ ? w.visual_->slopChildren : 0; }
 
 namespace {
 

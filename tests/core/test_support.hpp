@@ -12,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include "animation_detail.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
@@ -84,7 +83,8 @@ struct TestAccess {
         return w.hitTest(p, type, skip);
     }
     // How many of w's direct children have a hit slop (its hit test's slop pass gate).
-    static std::size_t slopChildren(const Widget& w) { return w.visual_ ? w.visual_->slopChildren : 0; }
+    // Defined in test_widget_hit_slop.cpp (it needs the internal WidgetVisual).
+    static std::size_t slopChildren(const Widget& w);
     static void setInputExcluded(Widget& w, bool on) { w.setInputExcluded(on); }
     // Widget::styleParts (protected).
     static std::span<const std::string_view> styleParts(const Widget& w) { return w.styleParts(); }
