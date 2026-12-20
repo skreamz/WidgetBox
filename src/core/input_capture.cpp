@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <utility>
 
+#include "gamepad_state.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -81,6 +82,18 @@ void Context::startCapture(const Widget* owner, const InputCaptureOptions& optio
     const double t = options.timeoutSeconds;
     const double deadline = std::isfinite(t) && t > 0 ? time_ + t : 0;
     std::optional<InputCapture> old = std::exchange(capture_, InputCapture{options, std::move(done), deadline, owner});
+    // A stick or trigger of a kind it takes that is already held is not taken on its jitter:
+    // it is swallowed until it lets go, and the gamepad state lets go of it now (no held
+    // direction keeps repeating, no trigger stays down).
+    if (options.sticks || options.triggers) {
+        for (const auto& [pad, axis] : gamepadState_->heldAxes(kRelease)) {
+            if (isTrigger(axis) ? !options.triggers : !options.sticks) continue;
+            const CaptureSwallow s{CaptureSwallow::Kind::Axis, pad, static_cast<int>(axis)};
+            if (std::find(captureSwallow_.begin(), captureSwallow_.end(), s) == captureSwallow_.end())
+                captureSwallow_.push_back(s);
+            gamepadState_->neutralize(pad, axis);
+        }
+    }
     // The replaced capture is told after the new one is in place, so its done may start another.
     if (old && old->done) {
         DispatchGuard guard(*this);
@@ -108,7 +121,7 @@ void Context::checkCaptureTimeout() {
     if (capture_ && capture_->deadline > 0 && time_ >= capture_->deadline) finishCapture(CapturedInput{});
 }
 
-bool Context::captureEvent(const Event& e) {
+bool Context::captureEvent(const Event& e, bool take) {
     using Kind = CaptureSwallow::Kind;
     auto swallowed = [this](Kind k, int pad, int code) {
         return std::find(captureSwallow_.begin(), captureSwallow_.end(), CaptureSwallow{k, pad, code}) !=
@@ -123,7 +136,7 @@ bool Context::captureEvent(const Event& e) {
             if (!g->down) forget(Kind::Button, g->gamepadId, code);
             return true;
         }
-        if (!capture_ || !g->down || g->repeat || g->gamepadId == kVirtualGamepadId) return false;
+        if (!take || !capture_ || !g->down || g->repeat || g->gamepadId == kVirtualGamepadId) return false;
         const bool trigger = g->button == GamepadButton::LeftTrigger || g->button == GamepadButton::RightTrigger;
         if (trigger && !capture_->options.triggers) return false;
         swallow(Kind::Button, g->gamepadId, code);
@@ -137,18 +150,22 @@ bool Context::captureEvent(const Event& e) {
         const int code = static_cast<int>(k->key);
         if (swallowed(Kind::Key, 0, code)) {
             if (!k->down) forget(Kind::Key, 0, code);
+            swallowText_ = k->down;  // a swallowed repeat types too
             return true;
         }
-        if (!capture_ || !k->down || k->repeat || k->key == Key::Unknown) return false;
+        if (k->down) swallowText_ = false;  // another key: its text is its own
+        if (!take || !capture_ || !k->down || k->repeat || k->key == Key::Unknown) return false;
         const InputCaptureOptions& o = capture_->options;
         const bool cancels = (k->key == Key::Back && o.backCancels) || (!o.keys && k->key == Key::Escape);
         if (!cancels && !o.keys) return false;
         swallow(Kind::Key, 0, code);
+        swallowText_ = true;
         CapturedInput r;
         if (!cancels) r.input = k->key;
         finishCapture(r);
         return true;
     }
+    if (std::holds_alternative<TextInputEvent>(e)) return std::exchange(swallowText_, false);
     if (auto* a = std::get_if<GamepadAxisEvent>(&e)) {
         if (a->gamepadId == kVirtualGamepadId) return false;
         const int code = static_cast<int>(a->axis);
@@ -157,7 +174,7 @@ bool Context::captureEvent(const Event& e) {
             forget(Kind::Axis, a->gamepadId, code);
             return false;  // the release routes, so the axis reads centred again
         }
-        if (!capture_ || std::fabs(a->value) < kTake) return false;
+        if (!take || !capture_ || std::fabs(a->value) < kTake) return false;
         const InputCaptureOptions& o = capture_->options;
         CapturedInput r;
         r.gamepadId = a->gamepadId;
@@ -173,6 +190,7 @@ bool Context::captureEvent(const Event& e) {
             r.input = StickDirection{left ? GamepadStick::Left : GamepadStick::Right, d};
         }
         swallow(Kind::Axis, a->gamepadId, code);
+        gamepadState_->neutralize(a->gamepadId, a->axis);  // no held direction or trigger stays
         finishCapture(r);
         return true;
     }

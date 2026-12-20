@@ -16,6 +16,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/input_capture.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -510,4 +511,138 @@ TEST_CASE("a BindingButton passes its capture options and shows its capturing te
     REQUIRE(got.size() == 2);
     CHECK(got[1].cancelled());
     CHECK(!bb.capturing());
+}
+
+TEST_CASE("a taken press whose up goes to a destroyed window leaves no swallow behind") {
+    Fixture f;
+    wb::Window* second = &f.ctx.createWindow({.size{100, 100}});
+    const wb::WindowId sid = second->id();
+    f.ctx.update(0);
+    // done closes the remapping window; a quick tap puts the down and the up in one update.
+    f.ctx.captureNextInput({}, [&](const wb::CapturedInput&) { f.ctx.destroyWindow(*second); });
+    f.ctx.queueEvent(sid, wb::GamepadEvent{B::X, true, 1});
+    f.ctx.queueEvent(sid, wb::GamepadEvent{B::X, false, 1});
+    f.ctx.update(0);
+    f.pad(B::X, true);
+    CHECK(f.probe.buttons.size() == 1);  // routed, not swallowed
+    f.pad(B::X, false);
+    // The same for a key that cancels.
+    wb::Window* third = &f.ctx.createWindow({.size{100, 100}});
+    const wb::WindowId tid = third->id();
+    f.ctx.update(0);
+    f.ctx.captureNextInput({}, [&](const wb::CapturedInput&) { f.ctx.destroyWindow(*third); });
+    f.ctx.queueEvent(tid, wb::KeyEvent{wb::Key::Escape, true});
+    f.ctx.queueEvent(tid, wb::KeyEvent{wb::Key::Escape, false});
+    f.ctx.update(0);
+    f.key(wb::Key::Escape, true);
+    CHECK(f.probe.keys.size() == 1);
+}
+
+TEST_CASE("a taken key also swallows its text, and only its text") {
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{300, 300}});
+    auto& field = w.root().add<wb::TextField>();
+    ctx.update(0);
+    field.focus();
+    int done = 0;
+    ctx.captureNextInput({.keys = true}, [&](const wb::CapturedInput&) { ++done; });
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::E, true});
+    ctx.queueEvent(w.id(), wb::TextInputEvent{"e"});
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::E, false});
+    ctx.update(0);
+    CHECK(done == 1);
+    CHECK(field.text().empty());
+    // Later typing reaches the field.
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::F, true});
+    ctx.queueEvent(w.id(), wb::TextInputEvent{"f"});
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::F, false});
+    ctx.update(0);
+    CHECK(field.text() == "f");
+}
+
+namespace {
+// A column of eight buttons, the first focused, and pad 1.
+struct Column8 {
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{300, 600}});
+    std::vector<wb::Button*> bs;
+    Column8() {
+        auto& col = w.root().add<wb::Column>();
+        for (int i = 0; i < 8; ++i) bs.push_back(&col.add<wb::Button>("b"));
+        ctx.queueGamepadDevice({1, true, wb::GamepadType::Xbox, "Pad"});
+        ctx.update(0);
+        bs[0]->focus();
+    }
+    int at() const {
+        for (int i = 0; i < 8; ++i)
+            if (bs[static_cast<std::size_t>(i)] == w.focusedWidget()) return i;
+        return -1;
+    }
+    void stick(float y) {
+        ctx.queueEvent(w.id(), wb::GamepadAxisEvent{wb::GamepadAxis::LeftY, y, 1});
+        ctx.update(0);
+    }
+};
+}  // namespace
+
+TEST_CASE("a stick held into a sticks capture stops navigating and is not taken until pushed again") {
+    Column8 c;
+    c.stick(0.8f);
+    const int pushed = c.at();
+    REQUIRE(pushed == 1);
+    std::vector<wb::CapturedInput> got;
+    c.ctx.captureNextInput({.sticks = true}, [&](const wb::CapturedInput& r) { got.push_back(r); });
+    for (int i = 0; i < 10; ++i) c.ctx.update(0.2);  // held still: no repeats
+    CHECK(c.at() == pushed);
+    c.stick(0.85f);  // jitter of the same hold: not a capture
+    for (int i = 0; i < 10; ++i) c.ctx.update(0.2);
+    CHECK(got.empty());
+    CHECK(c.at() == pushed);
+    c.stick(0.1f);  // let go
+    CHECK(c.at() == pushed);
+    c.stick(0.9f);  // pushed again: taken
+    REQUIRE(got.size() == 1);
+    CHECK(std::get<wb::StickDirection>(got[0].input).dir == wb::NavDirection::Down);
+    CHECK(c.at() == pushed);
+}
+
+TEST_CASE("a stick still held when its capture ends does not repeat until pushed again") {
+    Column8 c;
+    int results = 0;
+    c.ctx.captureNextInput({.sticks = true}, [&](const wb::CapturedInput&) { ++results; });
+    c.stick(0.9f);
+    REQUIRE(results == 1);
+    c.stick(0.95f);
+    for (int i = 0; i < 10; ++i) c.ctx.update(0.2);
+    CHECK(c.at() == 0);
+    c.stick(0.1f);
+    c.stick(0.9f);  // a new push navigates once
+    CHECK(c.at() == 1);
+}
+
+TEST_CASE("a held trigger at a triggers capture's start is not taken on jitter and stops its button") {
+    Column8 c;
+    struct Rec : wb::Widget {
+        int downs = 0, ups = 0;
+        bool focusable() const override { return true; }
+        bool handleEvent(const wb::Event& e) override {
+            if (auto* g = std::get_if<wb::GamepadEvent>(&e); g && g->button == wb::GamepadButton::RightTrigger)
+                ++(g->down ? downs : ups);
+            return false;
+        }
+    };
+    auto& rec = c.w.root().add<Rec>();
+    c.ctx.update(0);
+    rec.focus();
+    c.ctx.queueEvent(c.w.id(), wb::GamepadAxisEvent{wb::GamepadAxis::RightTrigger, 0.9f, 1});
+    c.ctx.update(0);
+    REQUIRE(rec.downs == 1);
+    int results = 0;
+    c.ctx.captureNextInput({}, [&](const wb::CapturedInput&) { ++results; });
+    c.ctx.update(0);
+    CHECK(rec.ups == 1);  // the held trigger let go
+    c.ctx.queueEvent(c.w.id(), wb::GamepadAxisEvent{wb::GamepadAxis::RightTrigger, 0.95f, 1});
+    c.ctx.update(0);
+    CHECK(results == 0);
+    CHECK(rec.downs == 1);
 }

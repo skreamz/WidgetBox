@@ -244,14 +244,22 @@ void Context::routeEvents() {
                 }
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
-                if (it == windowPtrs_.end()) continue;
+                if (it == windowPtrs_.end()) {
+                    // The window is gone, but the up that ends a swallowed press (or a swallowed
+                    // axis's release, or a taken key's text) still clears its swallow.
+                    if (!captureSwallow_.empty() || swallowText_) {
+                        DispatchGuard guard(*this);
+                        captureEvent(std::get<Event>(routing_[i].event), false);
+                    }
+                    continue;
+                }
                 const Event& ev = std::get<Event>(routing_[i].event);
                 Window* const target = inputRedirect_ && redirectable(ev) ? inputRedirect_ : *it;
                 // Removals and window destruction requested by handlers apply after each event,
                 // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
                 // An input capture takes it first (captureNextInput); the family still follows it.
-                if ((capture_ || !captureSwallow_.empty()) && captureEvent(ev)) {
+                if ((capture_ || !captureSwallow_.empty() || swallowText_) && captureEvent(ev, true)) {
                     target->noteInputFamily(ev, 1.0f / userScale());
                     continue;
                 }

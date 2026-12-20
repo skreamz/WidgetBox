@@ -1830,9 +1830,13 @@ private:
         friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
     };
     std::vector<CaptureSwallow> captureSwallow_;
+    /// A key was taken (or its repeat swallowed): the TextInputEvent it produces is swallowed
+    /// too. Cleared by that text, the key's up or another key's down.
+    bool swallowText_ = false;
     /// The capture's (and its swallows') look at an event about to be routed: true when it took
-    /// or swallowed it, so it must not route. May run done (user code).
-    bool captureEvent(const Event& e);
+    /// or swallowed it, so it must not route. May run done (user code). With take false (an
+    /// event whose window is gone) only the swallows are kept up to date, nothing is taken.
+    bool captureEvent(const Event& e, bool take);
     /// Ends the capture and calls its done with r.
     void finishCapture(const CapturedInput& r);
     /// captureNextInput's common part: installs the capture, then cancels the one it replaces.
