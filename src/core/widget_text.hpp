@@ -47,8 +47,10 @@ bool drawsText(const Style& deco, Color fill);
 // provider has no variants), then the fill in `fill` (skipped when transparent). `shifts`, when
 // not empty, moves each line's quads (lineShifts of the fill run), the same for every layer.
 // Colours take the painter's opacity. Without decorations it is exactly p.glyphRun(run, ...).
+// `decoScale` (positive) multiplies the outline width and the shadow offset and blur, for text
+// drawn at a multiple of its style's font size (a TransientLayer kind's fontScale).
 void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, const GlyphRun& run,
-                      Vec2 origin, Color fill, std::span<const float> shifts = {});
+                      Vec2 origin, Color fill, std::span<const float> shifts = {}, float decoScale = 1);
 
 // The text's size in layout units through the context's FontProvider, using the widget's font
 // (fontKeyOf), style().fontSize, its letter spacing (styledOptions) and its

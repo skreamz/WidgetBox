@@ -107,7 +107,7 @@ void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view 
 bool drawsText(const Style& deco, Color fill) { return fill.a > 0 || outlineShows(deco) || shadowShows(deco); }
 
 void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, const GlyphRun& run,
-                      Vec2 origin, Color fill, std::span<const float> shifts) {
+                      Vec2 origin, Color fill, std::span<const float> shifts, float decoScale) {
     const auto draw = [&](const GlyphRun& r, Vec2 at, Color col) {
         if (!shifts.empty()) p.glyphRun(shifted(r, shifts), at, col);
         else p.glyphRun(r, at, col);
@@ -125,13 +125,14 @@ void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextSha
             // blur > 0. A provider without variants draws the plain glyphs (the blur is ignored).
             const TextShadow& sh = *deco.textShadow;
             const float width = deco.textOutline && deco.textOutline->width > 0 ? deco.textOutline->width : 0.0f;
-            const GlyphVariant v{width, sh.blur > 0 ? sh.blur : 0.0f};
+            const GlyphVariant v{width * decoScale, sh.blur > 0 ? sh.blur * decoScale : 0.0f};
             std::shared_ptr<const GlyphRun> decorated;
             if (v != GlyphVariant{}) decorated = variant(v);
-            draw(decorated ? *decorated : run, {origin.x + sh.offset.x, origin.y + sh.offset.y}, sh.color);
+            draw(decorated ? *decorated : run,
+                 {origin.x + sh.offset.x * decoScale, origin.y + sh.offset.y * decoScale}, sh.color);
         }
         if (outline) {
-            if (const auto stroked = variant(GlyphVariant{deco.textOutline->width, 0}))
+            if (const auto stroked = variant(GlyphVariant{deco.textOutline->width * decoScale, 0}))
                 draw(*stroked, origin, deco.textOutline->color);
         }
     }

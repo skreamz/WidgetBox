@@ -528,3 +528,39 @@ TEST_CASE("a Dialog title draws its part's outline and shadow") {
     s.frame();
     CHECK(s.decorated());
 }
+
+TEST_CASE("a TransientLayer kind's font scale scales its outline width") {
+    HudScene s("TransientLayer", "");
+    auto& layer = s.win->root().add<wb::Canvas>().add<wb::TransientLayer>();
+    layer.layout().anchors = {0, 0, 1, 1};
+    s.frame();
+    const wb::TransientKindId big = layer.addKind({.fontScale = 2});
+    const float size = layer.style().fontSize;
+    const auto variantUv = [&](float fontSize, float width) {
+        const auto run = s.fs->shapeVariantFor("7", {"Inter"}, fontSize, 1, {}, {width, 0});
+        REQUIRE(run);
+        REQUIRE(run->uv.size() == 1);
+        return run->uv[0];
+    };
+    const auto outlineUvs = [&] {
+        std::vector<wb::Rect> out;
+        for (const Quad& q : glyphQuads(s.r, *s.fs))
+            if (q.color == kRed.packABGR()) out.push_back(q.uv);
+        return out;
+    };
+    SUBCASE("scale 2: twice the width") {
+        REQUIRE(layer.spawnNumber(wb::Vec2{100, 100}, 7, big));
+        s.frame(0.2);  // past the pop, so the run draws at scale 1
+        const std::vector<wb::Rect> uvs = outlineUvs();
+        REQUIRE(uvs.size() == 1);
+        CHECK(uvs[0] == variantUv(2 * size, 4));
+        CHECK(uvs[0] != variantUv(2 * size, 2));
+    }
+    SUBCASE("scale 1: the style's width") {
+        REQUIRE(layer.spawnNumber(wb::Vec2{100, 100}, 7));
+        s.frame(0.2);  // past the pop, so the run draws at scale 1
+        const std::vector<wb::Rect> uvs = outlineUvs();
+        REQUIRE(uvs.size() == 1);
+        CHECK(uvs[0] == variantUv(size, 2));
+    }
+}

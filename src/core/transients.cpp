@@ -386,7 +386,7 @@ void TransientLayer::paintContent(Painter& p) {
             if (text.empty()) break;
             const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, font, size, p.scale(), o);
             detail::drawDecoratedRun(p, *ctx, s, {text, font, size, o}, *run,
-                                     {c.x - run->size.w * 0.5f, c.y - run->size.h * 0.5f}, color);
+                                     {c.x - run->size.w * 0.5f, c.y - run->size.h * 0.5f}, color, {}, k.fontScale);
             break;
         }
         case Type::Number: {
@@ -401,7 +401,7 @@ void TransientLayer::paintContent(Painter& p) {
             float x = c.x - w * 0.5f;
             for (std::size_t j = 0; j < text.size(); ++j) {
                 detail::drawDecoratedRun(p, *ctx, s, {text.substr(j, 1), font, size, o}, *runs[j],
-                                         {x, c.y - runs[j]->size.h * 0.5f}, color);
+                                         {x, c.y - runs[j]->size.h * 0.5f}, color, {}, k.fontScale);
                 x += runs[j]->size.w + spacing;
             }
             break;

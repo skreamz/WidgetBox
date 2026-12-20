@@ -31,6 +31,8 @@ struct TransientKind {
     float popScale = 1.5f, popSeconds = 0.12f;  ///< scale eases from popScale to 1 (OutCubic)
     float fadeFrom = 0.6f;  ///< fraction of the life where opacity starts falling to 0
     Color color{0, 0, 0, 0};  ///< alpha 0: the layer's style().foreground (icons: untinted)
+    /// Multiplies style().fontSize for this kind's text, and the outline width and the shadow
+    /// offset and blur of the layer's style (Style::textOutline, Style::textShadow) with it.
     float fontScale = 1;
     bool plusSign = false;  ///< spawnNumber: '+' before positive values
 };
@@ -65,7 +67,8 @@ enum class TransientKindId : std::uint16_t {};
 ///
 /// Paint: a number draws one cached run per character (as Counter does), text one cached run for
 /// the whole string, an icon Painter::image. The font is the layer's style family at
-/// style().fontSize * fontScale, in the kind's colour (alpha 0: style().foreground).
+/// style().fontSize * fontScale, in the kind's colour (alpha 0: style().foreground), with the
+/// style's text outline and shadow scaled by fontScale as well.
 ///
 /// Ticking: the layer ticks only while it has live entries and it and its ancestors are visible.
 /// Hidden, its entries neither age nor paint; its first paint once shown again resumes them where
