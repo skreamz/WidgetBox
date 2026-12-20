@@ -175,7 +175,14 @@ A ring follows the widget's `radius`, so `Checkbox` and `Radio` (which have no f
 
 A ScrollArea's ring is inset (a negative offset), so one that fills the window still shows it. It is drawn under the area's content, so opaque content covering the edges hides it. Give that content a margin, or the area a padding, if the ring must show.
 
-**Fonts.** `font-family` selects a face by family name; there are no weight axes, so a weight is a family name such as `"Inter SemiBold"`. The family is passed to the `FontProvider`; the default is the theme's `font-family` token. A theme file can register more faces with `@font "Family Name" "path.ttf";`, loaded through `ThemeFileOptions::loadFont` (`App::loadTheme` fills it in when `wb::text` is installed). A font is registered once per (family, path) for a ThemeFile's life, and font files are not hot reloaded. Without a loader every `@font` gives the Warning "fonts need a loader: '<path>' is not loaded".
+**Fonts.** `font-family` selects a family by name, and `font-weight` (100 to 900, `normal` or `bold`) and `font-style` (`normal` or `italic`) pick a face within it (`Style::fontWeight` and `fontItalic`). A family name such as `"Inter SemiBold"` still works. The family is passed to the `FontProvider`; the default is the theme's `font-family` token. A theme file can register more faces with `@font "Family Name" "path.ttf";`, loaded through `ThemeFileOptions::loadFont` (`App::loadTheme` fills it in when `wb::text` is installed). A font is registered once per (family, path) for a ThemeFile's life, and font files are not hot reloaded. Without a loader every `@font` gives the Warning "fonts need a loader: '<path>' is not loaded".
+
+**Text spacing and decorations.** `line-height` multiplies the font's line pitch for wrapped and multi-line text, and `letter-spacing` adds layout units after each cluster but the last on a line. `text-outline: width colour` strokes the glyphs and `text-shadow: x y [blur] colour` draws them again, offset and blurred, under the outline and the fill. Both can be set together, and neither changes a measured size, so a widget that needs room for them adds padding. With a `transition`, `line-height` and `letter-spacing` interpolate, an outline or a shadow set on both sides interpolates its colour and numbers, and `font-weight`, `font-style` and a decoration set on one side only snap half-way.
+
+```wbtheme
+Label.hud { font-weight: bold; letter-spacing: 0.5; text-outline: 1.5 #000000C0; text-shadow: 0 2 3 #00000080 }
+Label.note { font-style: italic; line-height: 1.4 }
+```
 
 **Font warnings.** Every font diagnostic is located at the `@font`'s path string in the theme file (`ThemeFontRef::file`, `line` and `column`) and names the font file in its message, for example `themes/dark.wbtheme:3:15: warning: cannot read font file 'themes/brand.ttf'`. `loadFont` returns `std::nullopt` when it registered the font, or a message, which becomes a Warning at the `@font` in `ThemeFile::diagnostics()` and `onDiagnostics`; either way the font is not tried again, and later parses repeat the Warning while the font file is unchanged. `App::loadTheme`'s loader returns "the font file '<path>' was rejected" when `wb::text` rejects the bytes and "fonts need a loader: '<path>' is not loaded" when `wb::text` is not the Context's font provider. The warnings `ThemeFile` produces itself (an unreadable font file, a changed font file, no `loadFont` at all) are there too. A `loadFont` that throws gives an Error, and the theme is not applied.
 
@@ -315,6 +322,12 @@ An unknown state (`Button:hovered`) is an error. Specificity and ties are sectio
 | `image-rendering` | `smooth`, `pixelated` (nearest sampling), or `none` (smooth) | imageFilter |
 | `overscroll` | `platform` (the default: `GestureSettings::overscroll`), `none`, `bounce` or `stretch`: a ScrollArea's look past its content's end under a touch pan or a fling. Snaps at the middle of a transition. An unknown word is an Error: the file is rejected and the last good theme stays. See the [gestures guide](gestures.md), section 7 | overscroll (`Overscroll::Platform`, `Off`, `Bounce`, `Stretch`) |
 | `font-family` | string | fontFamily |
+| `font-weight` | a number from 100 to 900 (clamped and rounded), `normal` (400) or `bold` (700) | fontWeight |
+| `font-style` | `normal` or `italic` | fontItalic |
+| `line-height` | a multiplier of the font's line height (below 0 counts as 0), or `normal` (0: the font's own) | lineHeight |
+| `letter-spacing` | layout units added after each cluster (negative tightens), or `normal` (0) | letterSpacing |
+| `text-outline` | `none`, or `width colour` (a width below 0 counts as 0, which draws none) | textOutline / clearTextOutline |
+| `text-shadow` | `none`, `x y [blur] colour` (a blur below 0 counts as 0), or a shadow token | textShadow / clearTextShadow |
 | `focus-ring` | `none`, or `width offset colour` | focusRing (`none` is a transparent colour) |
 | `glow`, `outline`, `shadow-shape`, `tint`, `desaturate`, `dissolve`, `shine`, `wobble`, `ripple`, `pulse`, `backdrop-blur`, `shader`, `isolate`, `effects` | Effects: see the [effects guide](effects.md), section 2, for each one's values. Every slot property also takes `none`; `effects: none` clears them all | effects (`StylePatch::spread`, `colorEffect`, `deform`, `backdrop`, `shader`, `isolate`; `clearSpread` .. `clearShader`, `clearEffects`) |
 

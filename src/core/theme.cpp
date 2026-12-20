@@ -18,6 +18,20 @@ Color applyMix(Color c, const std::optional<ColorMix>& m) {
     return m ? lerp(c, m->toward, clamp01(m->amount)) : c;
 }
 
+// The text decorations of Style's lerp: two set ones interpolate their colours and floats; a
+// decoration on one side only snaps at t >= 0.5, as the other optionals do.
+std::optional<TextOutline> lerpOutline(const std::optional<TextOutline>& a, const std::optional<TextOutline>& b,
+                                       float t) {
+    if (!a || !b) return t >= 0.5f ? b : a;
+    return TextOutline{mix(a->width, b->width, t), lerp(a->color, b->color, t)};
+}
+std::optional<TextShadow> lerpTextShadow(const std::optional<TextShadow>& a, const std::optional<TextShadow>& b,
+                                         float t) {
+    if (!a || !b) return t >= 0.5f ? b : a;
+    return TextShadow{{mix(a->offset.x, b->offset.x, t), mix(a->offset.y, b->offset.y, t)},
+                      mix(a->blur, b->blur, t), lerp(a->color, b->color, t)};
+}
+
 // The image rule of Style's lerp: an unchanged image stays; a changed one (to or from none
 // included) cross-fades from a's to b's by t, finished at t >= 1.
 void crossFade(const std::optional<NineSlice>& a, const std::optional<NineSlice>& b, float t,
@@ -83,6 +97,14 @@ void StylePatch::applyTo(Style& s) const {
     if (clearDeform) s.effects.deform.reset();
     if (clearBackdrop) s.effects.backdrop.reset();
     if (clearShader) s.effects.shader.reset();
+    if (fontWeight) s.fontWeight = *fontWeight;
+    if (fontItalic) s.fontItalic = *fontItalic;
+    if (lineHeight) s.lineHeight = *lineHeight;
+    if (letterSpacing) s.letterSpacing = *letterSpacing;
+    if (textOutline) s.textOutline = textOutline;
+    if (clearTextOutline) s.textOutline.reset();
+    if (textShadow) s.textShadow = textShadow;
+    if (clearTextShadow) s.textShadow.reset();
     // Relative: after every absolute field.
     s.background = applyMix(s.background, backgroundMix);
     s.foreground = applyMix(s.foreground, foregroundMix);
@@ -117,6 +139,12 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.fontFamily = snap.fontFamily;
     r.triggers = snap.triggers;
     r.effects = lerp(a.effects, b.effects, t);
+    r.fontWeight = snap.fontWeight;
+    r.fontItalic = snap.fontItalic;
+    r.lineHeight = mix(a.lineHeight, b.lineHeight, t);
+    r.letterSpacing = mix(a.letterSpacing, b.letterSpacing, t);
+    r.textOutline = lerpOutline(a.textOutline, b.textOutline, t);
+    r.textShadow = lerpTextShadow(a.textShadow, b.textShadow, t);
     return r;
 }
 

@@ -1023,7 +1023,9 @@ namespace {
 bool sameLayout(const Style& a, const Style& b) {
     return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
            a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
-           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth;
+           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth &&
+           a.fontWeight == b.fontWeight && a.fontItalic == b.fontItalic && a.lineHeight == b.lineHeight &&
+           a.letterSpacing == b.letterSpacing;
 }
 // Gives `to` sameLayout's fields of `from`.
 void copyLayout(Style& to, const Style& from) {
@@ -1031,6 +1033,10 @@ void copyLayout(Style& to, const Style& from) {
     to.fontSize = from.fontSize;
     to.fontFamily = from.fontFamily;
     to.borderWidth = from.borderWidth;
+    to.fontWeight = from.fontWeight;
+    to.fontItalic = from.fontItalic;
+    to.lineHeight = from.lineHeight;
+    to.letterSpacing = from.letterSpacing;
 }
 }  // namespace
 
