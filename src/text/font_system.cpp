@@ -17,6 +17,7 @@
 #include "glyph_cache.hpp"
 #include "layout.hpp"
 #include "shaper.hpp"
+#include "widgetbox/detail/rich_layout.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/text.hpp"
 
@@ -127,6 +128,13 @@ struct FontSystem::Impl {
     // shapeFor's run, each glyph drawn from its `variant` bitmap.
     GlyphRun shapeRun(std::string_view utf8, const FontKey& font, float size, float scale, const TextOptions& o,
                       detail::VariantQ variant);
+    // Rasterizes glyph `glyph` of chain face `chainIndex` (of `p`) with its pen at `gx` px and
+    // its baseline at `baseline` px (plus `dy`), and appends its quad (layout units) to `run`;
+    // nothing when it has no bitmap.
+    void place(const Pick& p, int chainIndex, std::uint32_t glyph, float px, float gx, int baseline, float dy,
+               detail::VariantQ variant, std::uint32_t cluster, float scale, GlyphRun& run);
+    // The backend of shapeRunsFor (wb::detail::layoutRuns).
+    struct RunShaper;
 };
 
 namespace {
@@ -307,9 +315,6 @@ GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, 
     if (!laid) return {};
     const float px = laid->px;
     const auto& l = laid->layout;
-    const auto& chain = laid->pick.chain;
-    const auto& indices = laid->pick.indices;
-    const auto& synth = laid->pick.synth;
 
     GlyphRun run;
     run.size = layoutSize(l, scale);
@@ -319,28 +324,32 @@ GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, 
     run.uv.reserve(l.glyphs.size());
     run.pages.reserve(l.glyphs.size());
     run.clusters.reserve(l.glyphs.size());
-    for (const auto& g : l.glyphs) {
-        // Above maxRasterPx every bucket shares one bitmap, so snap the pen to the nearest pixel.
-        const bool oneBucket = px > opts.maxRasterPx;
-        const float fx = oneBucket ? std::round(g.x) : std::floor(g.x);
-        const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((g.x - fx) * 4.0f), 0, 3);
-        const auto ci = static_cast<std::size_t>(g.chainIndex);
-        const auto& c = cache.get(*chain[ci], indices[ci], g.glyph, px, bucket, opts.maxRasterPx, synth[ci], variant);
-        if (!c.slot) continue;
-        // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
-        // (k == 1 for all but oversized glyphs, so then nothing is rounded but dy).
-        const float k = px / c.rasterPx;
-        const float x = fx + std::round(static_cast<float>(c.left) * k);
-        const float y = static_cast<float>(g.baseline) + std::round(g.dy) - std::round(static_cast<float>(c.top) * k);
-        const float w = std::max(1.0f, std::round(static_cast<float>(c.w) * k));
-        const float h = std::max(1.0f, std::round(static_cast<float>(c.h) * k));
-        run.dst.push_back({x / scale, y / scale, w / scale, h / scale});
-        run.uv.push_back(c.slot->uv);
-        run.pages.push_back(c.slot->page);
-        run.clusters.push_back(g.cluster);
-    }
+    for (const auto& g : l.glyphs)
+        place(laid->pick, g.chainIndex, g.glyph, px, g.x, g.baseline, g.dy, variant, g.cluster, scale, run);
     run.atlas = run.pages.empty() ? TextureId::Invalid : run.pages.front();
     return run;
+}
+
+void FontSystem::Impl::place(const Pick& p, int chainIndex, std::uint32_t glyph, float px, float gx, int baseline,
+                             float dy, detail::VariantQ variant, std::uint32_t cluster, float scale, GlyphRun& run) {
+    // Above maxRasterPx every bucket shares one bitmap, so snap the pen to the nearest pixel.
+    const bool oneBucket = px > opts.maxRasterPx;
+    const float fx = oneBucket ? std::round(gx) : std::floor(gx);
+    const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((gx - fx) * 4.0f), 0, 3);
+    const auto ci = static_cast<std::size_t>(chainIndex);
+    const auto& c = cache.get(*p.chain[ci], p.indices[ci], glyph, px, bucket, opts.maxRasterPx, p.synth[ci], variant);
+    if (!c.slot) return;
+    // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
+    // (k == 1 for all but oversized glyphs, so then nothing is rounded but dy).
+    const float k = px / c.rasterPx;
+    const float x = fx + std::round(static_cast<float>(c.left) * k);
+    const float y = static_cast<float>(baseline) + std::round(dy) - std::round(static_cast<float>(c.top) * k);
+    const float w = std::max(1.0f, std::round(static_cast<float>(c.w) * k));
+    const float h = std::max(1.0f, std::round(static_cast<float>(c.h) * k));
+    run.dst.push_back({x / scale, y / scale, w / scale, h / scale});
+    run.uv.push_back(c.slot->uv);
+    run.pages.push_back(c.slot->page);
+    run.clusters.push_back(cluster);
 }
 
 std::optional<GlyphRun> FontSystem::shapeVariantFor(std::string_view utf8, const FontKey& font, float size,
@@ -436,16 +445,13 @@ std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string
     return caretStopsFor(utf8, FontKey{family}, size, scale, {});
 }
 
-std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const FontKey& font, float size, float scale,
-                                                 const TextOptions& opts) {
-    const float spacing = spacingPx(opts, scale);
+namespace {
+
+// caretStopsFor's stops from the text's shaped glyphs (empty: every x is 0), `spacing` px between
+// clusters.
+std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, std::span<const detail::ShapedGlyphPx> glyphs,
+                                       float spacing, float scale) {
     const auto end = static_cast<std::uint32_t>(utf8.size());
-    const float px = sanitizePx(size, scale);
-    std::vector<detail::ShapedGlyphPx> glyphs;
-    if (px > 0) {
-        const Impl::Pick p = impl_->prepare(font);
-        if (!p.chain.empty()) glyphs = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
-    }
     if (glyphs.empty()) {  // empty text, unusable size or scale, or no faces: every x is 0
         std::vector<CaretStop> out;
         for (std::size_t i = 0; i < utf8.size();) {
@@ -521,6 +527,127 @@ std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const Fo
     const Span& last = spans.back();
     out.push_back({end, (last.rtl ? last.left : last.left + last.advance) / scale});
     return out;
+}
+
+}  // namespace
+
+std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                                                 const TextOptions& opts) {
+    const float spacing = spacingPx(opts, scale);
+    const float px = sanitizePx(size, scale);
+    std::vector<detail::ShapedGlyphPx> glyphs;
+    if (px > 0) {
+        const Impl::Pick p = impl_->prepare(font);
+        if (!p.chain.empty()) glyphs = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
+    }
+    return stopsFromGlyphs(utf8, glyphs, spacing, scale);
+}
+
+// Each segment is shaped once, in stops(); emit() places the glyphs of a range of it.
+struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
+    struct Seg {
+        float px = 0;
+        Pick pick;
+        std::vector<detail::ShapedGlyphPx> glyphs;
+        std::vector<float> pens;  // each glyph's pen x in px, letter spacing included
+    };
+
+    RunShaper(Impl& impl, FontSystem& fs, float s, detail::VariantQ v) : m(impl), fonts(fs), scale(s), variant(v) {}
+
+    FontMetrics metrics(const TextRun& run) override { return fonts.FontSystem::metricsFor(run.font, run.size, scale); }
+
+    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text,
+                                 float spacing) override {
+        if (segment >= segs.size()) segs.resize(segment + 1);
+        Seg& s = segs[segment];
+        TextOptions o;
+        o.letterSpacing = spacing;
+        const float sp = spacingPx(o, scale);
+        s.px = sanitizePx(run.size, scale);
+        if (s.px > 0) {
+            s.pick = m.prepare(run.font);
+            if (!s.pick.chain.empty()) s.glyphs = detail::shapeParagraph(s.pick.chain, text, 0, text.size(), s.px);
+        }
+        float pen = 0;
+        std::uint32_t prev = UINT32_MAX;
+        s.pens.reserve(s.glyphs.size());
+        for (const auto& g : s.glyphs) {
+            // The spacing between clusters, as caretStopsFor places it (none after a tab).
+            if (prev != UINT32_MAX && g.cluster != prev && text[prev] != '\t') pen += sp;
+            prev = g.cluster;
+            s.pens.push_back(pen);
+            pen += g.advance;
+        }
+        return stopsFromGlyphs(text, s.glyphs, sp, scale);
+    }
+
+    void emit(std::size_t segment, const TextRun&, std::string_view, std::uint32_t from, std::uint32_t to, float dx,
+              float baseline, std::uint32_t clusterBase, GlyphRun& out) override {
+        if (segment >= segs.size()) return;
+        const Seg& s = segs[segment];
+        const int base = baselinePx(baseline);
+        for (std::size_t i = 0; i < s.glyphs.size(); ++i) {
+            const auto& g = s.glyphs[i];
+            if (g.cluster < from || g.cluster >= to) continue;
+            m.place(s.pick, g.chainIndex, g.glyph, s.px, s.pens[i] + g.dx + dx * scale, base, g.dy, variant,
+                    clusterBase + g.cluster, scale, out);
+        }
+    }
+
+    float ellipsisWidth(const TextRun& run) override {
+        const Ellipsis e = ellipsis(run);
+        return stopsFromGlyphs(kEllipsisText, e.glyphs, 0, scale).back().x;
+    }
+
+    void emitEllipsis(const TextRun& run, float x, float baseline, std::uint32_t cluster, GlyphRun& out) override {
+        const Ellipsis e = ellipsis(run);
+        float pen = x * scale;
+        for (const auto& g : e.glyphs) {
+            m.place(e.pick, g.chainIndex, g.glyph, e.px, pen + g.dx, baselinePx(baseline), g.dy, variant, cluster,
+                    scale, out);
+            pen += g.advance;
+        }
+    }
+
+    static constexpr std::string_view kEllipsisText = "\xE2\x80\xA6";
+
+    struct Ellipsis {
+        float px = 0;
+        Pick pick;
+        std::vector<detail::ShapedGlyphPx> glyphs;
+    };
+    Ellipsis ellipsis(const TextRun& run) {
+        Ellipsis e;
+        e.px = sanitizePx(run.size, scale);
+        if (e.px > 0) {
+            e.pick = m.prepare(run.font);
+            if (!e.pick.chain.empty())
+                e.glyphs = detail::shapeParagraph(e.pick.chain, kEllipsisText, 0, kEllipsisText.size(), e.px);
+        }
+        return e;
+    }
+
+    int baselinePx(float baseline) const {
+        const float b = baseline * scale;
+        return std::isfinite(b) ? static_cast<int>(std::lround(std::clamp(b, -1.0e6f, 1.0e6f))) : 0;
+    }
+
+    Impl& m;
+    FontSystem& fonts;
+    float scale;
+    detail::VariantQ variant;
+    std::vector<Seg> segs;
+};
+
+GlyphRun FontSystem::shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts) {
+    Impl::RunShaper s(*impl_, *this, scale, {});
+    return wb::detail::layoutRuns(runs, scale, opts, s);
+}
+
+std::optional<GlyphRun> FontSystem::shapeRunsVariantFor(std::span<const TextRun> runs, float scale,
+                                                        const TextOptions& opts, const GlyphVariant& variant) {
+    Impl::RunShaper s(*impl_, *this, scale, {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)});
+    return wb::detail::layoutRuns(runs, scale, opts, s);
 }
 
 std::size_t FontSystem::pageCount() const { return impl_->atlas.pages().size(); }

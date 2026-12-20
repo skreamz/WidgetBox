@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <string>
@@ -21,6 +22,7 @@ namespace wb {
 
 class ImageAsset;
 class Popup;
+struct RichText;
 enum class TimerId : std::uint64_t;
 namespace detail {
 class DropdownItem;
@@ -46,12 +48,29 @@ protected:
 };
 
 /// Static text in the style's font and foreground colour (textColor()). Not focusable.
+///
+/// Rich text (setRichText) mixes styles and inline items in one label: each RichSpan takes from
+/// the style whatever it does not set (font, weight, italic, size; its colour replaces only the
+/// fill, so the style's text outline and shadow still apply), and wrapping, maxLines, elide and
+/// alignment work across spans (FontProvider::shapeRunsFor). An InlinePrompt draws what a
+/// ButtonPrompt for its button or key would show, as tall as its text's ascent (the font and
+/// size of the span before it, else after it, else the style's), and relayouts the label when
+/// the input family changes. An InlineImage draws its named texture in its box. Both sit on the
+/// baseline. Underlines are drawn after the glyphs in the span's colour.
 class Label : public Widget {
 public:
-    explicit Label(std::string text) : text_(std::move(text)) {}
-    /// Relayouts and repaints when the text changes; does nothing when it equals text().
+    explicit Label(std::string text);
+    ~Label() override;
+    /// Relayouts and repaints when the text changes; does nothing when it equals text() (unless
+    /// rich text is set, which it clears).
     Label& setText(std::string t);
+    /// The text: with rich text set, its RichText::plainText() (what screen readers read).
     const std::string& text() const { return text_; }
+    /// Shows `text` instead of plain text (see the class doc); text() becomes its plainText().
+    /// setText clears it. Relayouts and repaints; does nothing when it equals richText().
+    Label& setRichText(RichText text);
+    /// The rich text set by setRichText, or null when the label shows plain text.
+    const RichText* richText() const;
     /// Wrap breaks lines at the content width; elide ends one overflowing line with an ellipsis.
     /// Wrap wins when both are set. Both default to off.
     ///@{
@@ -87,13 +106,18 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     /// The glyph color; defaults to style().foreground.
     virtual Color textColor() const;
+    /// Follows the new Context's input family while the rich text holds prompts.
+    void windowChanged(Window* old) override;
 
 private:
+    struct Rich;
+    TextOptions textOptions(float width, bool bounded) const;
     std::string text_;
     bool wrap_ = false;
     bool elide_ = false;
     Align textAlign_ = Align::Start;
     int maxLines_ = 0;
+    std::unique_ptr<Rich> rich_;  ///< null while the label shows plain text
 };
 
 /// A clickable text button. It draws its own text in style().foreground. Children the user adds

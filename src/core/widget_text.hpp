@@ -2,6 +2,7 @@
 // Internal text helpers shared by the text-drawing widgets (not installed).
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include "widgetbox/font.hpp"
 #include "widgetbox/widget.hpp"
@@ -51,6 +52,14 @@ bool drawsText(const Style& deco, Color fill);
 // drawn at a multiple of its style's font size (a TransientLayer kind's fontScale).
 void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, const GlyphRun& run,
                       Vec2 origin, Color fill, std::span<const float> shifts = {}, float decoScale = 1);
+
+// drawDecoratedRun for rich text: `run` is the cached shapeRuns of `runs` with `opts` at the
+// painter's scale, and its decorations are shapeRunsVariant of the same. Glyphs take their
+// GlyphRun::colors entry, else `fill` (`colorScratch` holds the resolved colours). The shadow and
+// outline keep the colours of `deco`.
+void drawDecoratedRuns(Painter& p, Context& ctx, const Style& deco, std::span<const TextRun> runs,
+                       const TextOptions& opts, const GlyphRun& run, Vec2 origin, Color fill,
+                       std::vector<Color>& colorScratch);
 
 // The text's size in layout units through the context's FontProvider, using the widget's font
 // (fontKeyOf), style().fontSize, its letter spacing (styledOptions) and its

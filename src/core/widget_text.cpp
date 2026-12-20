@@ -106,37 +106,68 @@ void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view 
 
 bool drawsText(const Style& deco, Color fill) { return fill.a > 0 || outlineShows(deco) || shadowShows(deco); }
 
+namespace {
+
+// The shadow, then the outline, of `deco` under `run` at `origin`: `variant` gives a GlyphVariant's
+// glyphs (null: the provider has none) and `draw` draws a run in one colour.
+template <class VariantFn, class DrawFn>
+void drawShadowAndOutline(const Style& deco, const GlyphRun& run, Vec2 origin, float decoScale, VariantFn&& variant,
+                          DrawFn&& draw) {
+    const bool outline = outlineShows(deco);
+    if (shadowShows(deco)) {
+        // The outline glyph when there is an outline (its width even when its colour is
+        // transparent, so fading the outline does not reshape the shadow); blurred when
+        // blur > 0. A provider without variants draws the plain glyphs (the blur is ignored).
+        const TextShadow& sh = *deco.textShadow;
+        const float width = deco.textOutline && deco.textOutline->width > 0 ? deco.textOutline->width : 0.0f;
+        const GlyphVariant v{width * decoScale, sh.blur > 0 ? sh.blur * decoScale : 0.0f};
+        std::shared_ptr<const GlyphRun> decorated;
+        if (v != GlyphVariant{}) decorated = variant(v);
+        draw(decorated ? *decorated : run, Vec2{origin.x + sh.offset.x * decoScale, origin.y + sh.offset.y * decoScale},
+             sh.color);
+    }
+    if (outline) {
+        if (const auto stroked = variant(GlyphVariant{deco.textOutline->width * decoScale, 0}))
+            draw(*stroked, origin, deco.textOutline->color);
+    }
+}
+
+}  // namespace
+
 void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, const GlyphRun& run,
                       Vec2 origin, Color fill, std::span<const float> shifts, float decoScale) {
     const auto draw = [&](const GlyphRun& r, Vec2 at, Color col) {
         if (!shifts.empty()) p.glyphRun(shifted(r, shifts), at, col);
         else p.glyphRun(r, at, col);
     };
-    const bool outline = outlineShows(deco);
-    if (shadowShows(deco) || outline) {
+    if (shadowShows(deco) || outlineShows(deco)) {
         TextCache& cache = ctx.textCache();
         FontProvider& fonts = ctx.fonts();
         const auto variant = [&](GlyphVariant v) {
             return cache.shapeVariant(fonts, shape.text, shape.font, shape.size, p.scale(), shape.opts, v);
         };
-        if (shadowShows(deco)) {
-            // The outline glyph when there is an outline (its width even when its colour is
-            // transparent, so fading the outline does not reshape the shadow); blurred when
-            // blur > 0. A provider without variants draws the plain glyphs (the blur is ignored).
-            const TextShadow& sh = *deco.textShadow;
-            const float width = deco.textOutline && deco.textOutline->width > 0 ? deco.textOutline->width : 0.0f;
-            const GlyphVariant v{width * decoScale, sh.blur > 0 ? sh.blur * decoScale : 0.0f};
-            std::shared_ptr<const GlyphRun> decorated;
-            if (v != GlyphVariant{}) decorated = variant(v);
-            draw(decorated ? *decorated : run,
-                 {origin.x + sh.offset.x * decoScale, origin.y + sh.offset.y * decoScale}, sh.color);
-        }
-        if (outline) {
-            if (const auto stroked = variant(GlyphVariant{deco.textOutline->width * decoScale, 0}))
-                draw(*stroked, origin, deco.textOutline->color);
-        }
+        drawShadowAndOutline(deco, run, origin, decoScale, variant, draw);
     }
     if (fill.a > 0) draw(run, origin, fill);
+}
+
+void drawDecoratedRuns(Painter& p, Context& ctx, const Style& deco, std::span<const TextRun> runs,
+                       const TextOptions& opts, const GlyphRun& run, Vec2 origin, Color fill,
+                       std::vector<Color>& colorScratch) {
+    if (shadowShows(deco) || outlineShows(deco)) {
+        TextCache& cache = ctx.textCache();
+        FontProvider& fonts = ctx.fonts();
+        const auto variant = [&](GlyphVariant v) { return cache.shapeRunsVariant(fonts, runs, p.scale(), opts, v); };
+        const auto draw = [&](const GlyphRun& r, Vec2 at, Color col) { p.glyphRun(r, at, col); };
+        drawShadowAndOutline(deco, run, origin, 1.0f, variant, draw);
+    }
+    if (run.colors.size() == run.dst.size() && !run.colors.empty()) {
+        colorScratch.resize(run.colors.size());
+        for (std::size_t i = 0; i < run.colors.size(); ++i) colorScratch[i] = run.colors[i].value_or(fill);
+        p.glyphRun(run, origin, std::span<const Color>(colorScratch));
+    } else if (fill.a > 0) {
+        p.glyphRun(run, origin, fill);
+    }
 }
 
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {

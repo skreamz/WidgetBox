@@ -548,7 +548,6 @@ Member foldsMapped (variable) of struct wb::TextEditStats is not documented.
 Member fontFamily (variable) of struct wb::StylePatch is not documented.
 Member fontFamily (variable) of struct wb::ThemeTokens is not documented.
 Member fontScale (variable) of struct wb::ScalePreset is not documented.
-Member fontScale (variable) of struct wb::TransientKind is not documented.
 Member fontSize (variable) of struct wb::Style is not documented.
 Member fontSize (variable) of struct wb::StylePatch is not documented.
 Member fontSize (variable) of struct wb::ThemeTokens is not documented.
@@ -1534,7 +1533,6 @@ Member text (variable) of struct wb::ViewItem::Cell is not documented.
 Member text (variable) of struct wb::code::HoverInfo is not documented.
 Member text (variable) of struct wb::code::Snippet is not documented.
 Member text() const (function) of class wb::Button is not documented.
-Member text() const (function) of class wb::Label is not documented.
 Member text() const (function) of class wb::TextDocument is not documented.
 Member text() const (function) of class wb::TextEdit is not documented.
 Member text() const (function) of class wb::TextField is not documented.

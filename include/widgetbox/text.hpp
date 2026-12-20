@@ -152,6 +152,16 @@ public:
     /// nullopt.
     std::optional<GlyphRun> shapeVariantFor(std::string_view utf8, const FontKey& font, float size, float scale,
                                             const TextOptions& opts, const GlyphVariant& variant) override;
+    /// Rich text (FontProvider::shapeRunsFor): each run's text between line breaks is shaped once
+    /// in the face its FontKey picks, the lines are broken from the same caret stops
+    /// caretStopsFor gives (so the lines break exactly where FontProvider's default breaks them),
+    /// and every glyph is rasterized at its final position, at quarter-px precision as shapeFor
+    /// places glyphs.
+    GlyphRun shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts) override;
+    /// shapeRunsFor() drawn from stroked and blurred glyphs, as shapeVariantFor is to shapeFor.
+    /// Never nullopt.
+    std::optional<GlyphRun> shapeRunsVariantFor(std::span<const TextRun> runs, float scale, const TextOptions& opts,
+                                                const GlyphVariant& variant) override;
     /// Caret stops from the same shaping as shapeLine: a stop at each cluster start, and inside
     /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D,
     /// U+FE00..U+FE0F or U+E0100..U+E01EF), k stops split evenly across the cluster's advance

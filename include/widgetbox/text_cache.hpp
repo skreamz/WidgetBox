@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -67,6 +68,16 @@ public:
                                                  float size, float scale, const TextOptions& o,
                                                  const GlyphVariant& variant);
 
+    /// The cached f.shapeRunsFor(runs, scale, o), shaping on a miss (see shape above). The key
+    /// holds every run whole (its text, font, size, colour, underline and inline box) and every
+    /// field of `o`, opts.align included. Runs whose texts add up to more than
+    /// kMaxCachedTextBytes are not cached.
+    std::shared_ptr<const GlyphRun> shapeRuns(FontProvider& f, std::span<const TextRun> runs, float scale,
+                                              const TextOptions& o);
+    /// The cached f.shapeRunsVariantFor(runs, scale, o, variant), as shapeVariant is to shape.
+    std::shared_ptr<const GlyphRun> shapeRunsVariant(FontProvider& f, std::span<const TextRun> runs, float scale,
+                                                     const TextOptions& o, const GlyphVariant& variant);
+
     /// Sets the entry limit (0 means 1), evicting the least recently used entries above it.
     void setCapacity(std::size_t n);
     std::size_t capacity() const { return capacity_; }
@@ -97,6 +108,8 @@ private:
     /// Builds the key for one lookup into key_.
     void makeKey(char kind, std::string_view utf8, const FontKey& font, float size, float scale,
                  const TextOptions& o);
+    /// Builds the key for a rich lookup into key_; false when the runs are too long to cache.
+    bool makeRunsKey(char kind, std::span<const TextRun> runs, float scale, const TextOptions& o);
     /// The entry for key_, moved to the front, or null (a miss).
     Entry* find();
     /// Inserts a new entry for key_ at the front with its run or size, then evicts until both

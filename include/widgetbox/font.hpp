@@ -8,10 +8,13 @@
 #include <string_view>
 #include <vector>
 
+#include "widgetbox/color.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
 
 namespace wb {
+
+enum class Align;  // widget.hpp: Start, Center, End, Fill
 
 /// @addtogroup text
 /// @{
@@ -41,6 +44,10 @@ struct TextOptions {
     /// only by `elide`. FontProvider's default measureFor and shapeFor implement it over the
     /// family-only calls, so every provider honours it.
     int maxLines = 0;
+    /// Where each line sits in the laid-out width (the widest line's): Start (the default),
+    /// Center or End; Fill counts as Start. Only FontProvider::shapeRunsFor reads it: the
+    /// single-run calls start every line at x 0, and widgets align those lines themselves.
+    Align align{};
 };
 
 /// A font request: a family, and the weight and slant to pick within it. `weight` is 100 to 900
@@ -67,6 +74,37 @@ struct GlyphVariant {
     friend bool operator==(const GlyphVariant&, const GlyphVariant&) = default;
 };
 
+/// One run of rich text for FontProvider::shapeRunsFor: its text, font, size (layout units),
+/// colour and underline. A run with empty `utf8` and a non-empty `inlineBox` is an inline item:
+/// a box of that size (layout units) in the line, sitting on the baseline, that draws nothing
+/// itself (the caller draws a prompt or an image there, at GlyphRun::inlineBoxes). The views
+/// must outlive the call.
+struct TextRun {
+    std::string_view utf8{};        ///< the run's text (may hold line breaks)
+    FontKey font{};                 ///< its font
+    float size = 0;                 ///< its font size in layout units
+    std::optional<Color> color{};   ///< its glyphs' colour; unset is the paint colour
+    bool underline = false;         ///< underlined (GlyphRun::underlines)
+    Size inlineBox{};               ///< with empty utf8: an inline item of this size
+};
+
+/// An underline of rich text (GlyphRun::underlines): a rect in the run's coordinates, drawn in
+/// `color` (unset: the paint colour).
+struct TextUnderline {
+    Rect rect{};                  ///< relative to the text box's top-left, in layout units
+    std::optional<Color> color{}; ///< the underlined run's colour
+    /// Equal when both fields are.
+    friend bool operator==(const TextUnderline&, const TextUnderline&) = default;
+};
+
+/// Where an inline item of rich text was placed (GlyphRun::inlineBoxes).
+struct InlineBox {
+    std::size_t run = 0;  ///< the index of its TextRun in the runs given to shapeRunsFor
+    Rect rect{};          ///< its box, relative to the text box's top-left, in layout units
+    /// Equal when both fields are.
+    friend bool operator==(const InlineBox&, const InlineBox&) = default;
+};
+
 /// Font metrics in layout units.
 struct FontMetrics {
     float ascent = 0, descent = 0, lineHeight = 0;
@@ -86,6 +124,14 @@ struct GlyphRun {
     Size size{};
     int lineCount = 0;
     bool elided = false;  ///< text was truncated, even if the ellipsis did not fit and was omitted
+    /// Rich text only (FontProvider::shapeRunsFor), empty otherwise: per glyph, its run's colour
+    /// (unset: the paint colour). Empty when no run sets a colour.
+    std::vector<std::optional<Color>> colors;
+    /// Rich text only: the underlines to draw (after the glyphs), one per underlined run per line.
+    std::vector<TextUnderline> underlines;
+    /// Rich text only: the boxes of the inline items that were laid out (those cut by maxLines or
+    /// an ellipsis are left out), in run order.
+    std::vector<InlineBox> inlineBoxes;
 };
 
 /// A caret position between clusters: `byte` is a code-point boundary in the input, `x` is in
@@ -161,6 +207,29 @@ public:
         static_cast<void>(opts);
         return caretStops(utf8, font.family, size, scale);
     }
+    /// Lays out rich text: `runs` one after another in lines, each run in its own font, size and
+    /// colour, with inline items (TextRun::inlineBox) as boxes in the line. `opts` applies to the
+    /// whole: wrapping breaks after spaces (a word longer than the line breaks between clusters),
+    /// a line break in any run starts a new line, each line is placed by `opts.align` in the
+    /// widest line's width, and `opts.maxLines` and `opts.elide` end the last line shown with an
+    /// ellipsis (in the font of that line's last text run) as shapeFor does. letterSpacing goes
+    /// after every cluster and every item but the last on a line. A line is as tall as its
+    /// tallest run (each run's line height, times opts.lineHeight when set, with the extra split
+    /// above and below as shapeFor does) and its items (which sit on the baseline). Clusters are
+    /// byte offsets into the runs' texts laid end to end. Each glyph's colour is in
+    /// GlyphRun::colors, and underlines and item boxes in GlyphRun::underlines and
+    /// GlyphRun::inlineBoxes.
+    /// The default lays each run out with caretStopsFor, shapeFor and metricsFor (so a provider
+    /// that implements only the family-only calls gets rich text too), and breaks the lines from
+    /// those caret stops; FontSystem overrides it, shaping each run once and placing every glyph
+    /// at its final position, with the same line breaks.
+    virtual GlyphRun shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts);
+    /// shapeRunsFor() with every glyph drawn from its `variant`, as shapeVariantFor is to shapeFor:
+    /// the same layout, with the bigger decoration quads. The default lays the runs out as
+    /// shapeRunsFor's default does, taking each run's glyphs from shapeVariantFor, and returns
+    /// nullopt when that does (the provider has no variant glyphs).
+    virtual std::optional<GlyphRun> shapeRunsVariantFor(std::span<const TextRun> runs, float scale,
+                                                        const TextOptions& opts, const GlyphVariant& variant);
     /// shapeFor() with every glyph drawn from its `variant` (stroked, blurred, or both) instead of
     /// the plain glyph: the same layout, size, lineCount, elided and clusters as shapeFor with the
     /// same arguments, but quads that cover the bigger decoration bitmaps (a glyph with no plain
