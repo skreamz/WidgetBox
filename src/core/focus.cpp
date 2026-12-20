@@ -430,8 +430,14 @@ bool Window::routeGamepadAxis(const GamepadAxisEvent& a) {
     // A player's pad: its focused widget (else its scope), bubbling up to the scope.
     int player = -1;
     if (Widget* scope = padScope(a.gamepadId, player)) {
+        // As routePlayerButton: a focus navigation could no longer give is dropped first.
         Widget* start = playerFocus(player);
-        if (!start || ctx_->removalPending(*start)) start = scope;
+        if (start && (start == scope || !detail::within(start, *scope) || !navEligible(*start))) {
+            putPlayerFocus(player, nullptr);
+            start = nullptr;
+        }
+        if (!start) start = scope;
+        const RoutingPlayer routing(routingPlayer_, player);
         return !ctx_->removalPending(*start) && dispatchUpTo(start, e, scope);
     }
     if (focused_) return dispatch(focused_, e);
@@ -639,6 +645,19 @@ void Window::rebuildScopeCache() const {
     walk(walk, *overlayPtr_);
 }
 
+void Window::scopesMayGain(const Widget& sub) {
+    scopesDirty_ = true;
+    if (playerFocus_.empty() || !detail::anyPlayerScopes()) return;
+    auto holds = [](auto& self, const Widget& w) -> bool {
+        if (w.focusNav_ && w.focusNav_->playerScope) return true;
+        for (const auto& c : w.children_)
+            if (self(self, *c)) return true;
+        return false;
+    };
+    // A scope that becomes a player's first takes the player's focus away from the old one.
+    if (holds(holds, sub)) prunePlayerFocus();
+}
+
 Widget* Window::playerScopeOf(int player) const {
     if (player < 0 || kind_ == WindowKind::Preview || !detail::anyPlayerScopes()) return nullptr;
     for (int pass = 0; pass < 2; ++pass) {
@@ -809,7 +828,12 @@ void Window::routePlayerButton(const GamepadEvent& g, int player, Widget& scope)
     }
     Widget* const start = pf ? pf : &scope;
     const Event e{g};
-    if (dispatchUpTo(start, e, &scope)) return;
+    bool consumed = false;
+    {
+        const RoutingPlayer routing(routingPlayer_, player);  // hasInputFocus: this player's focus
+        consumed = dispatchUpTo(start, e, &scope);
+    }
+    if (consumed) return;
     if (!g.down) return;
     std::optional<Vec2> dir;
     bool activate = false;

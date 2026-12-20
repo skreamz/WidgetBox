@@ -1231,7 +1231,7 @@ bool ItemView::handleEvent(const Event& e) {
         if (k->down && hasFocus() && handleKeyDown(*k)) return true;
         return ScrollArea::handleEvent(e);
     }
-    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasAnyFocus() && count_ > 0) {
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasInputFocus() && count_ > 0) {
         const bool has = cur_ < count_;
         switch (g->button) {
         case GamepadButton::A:

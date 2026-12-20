@@ -291,9 +291,10 @@ public:
     /// (otherwise the call is ignored); null clears it. A player's focus is cleared when its
     /// widget is removed, hidden, disabled, made unfocusable, moved out of the scope or to
     /// another window, or left outside a new modal's region, and when the scope is hidden,
-    /// removed or given another player. One that navigation could no longer focus for another
-    /// reason (input-excluded, or the scope no longer the player's first) is dropped at the
-    /// player's next button.
+    /// removed, given another player, or stops being the player's first scope (an earlier one
+    /// added, shown, enabled or given the player). One that navigation could no longer focus
+    /// for another reason (input-excluded, a singular render transform) is dropped at the
+    /// player's next button or axis, and never receives it.
     ///@{
     Widget* playerFocus(int player) const;
     void setPlayerFocus(int player, Widget* w);
@@ -802,6 +803,18 @@ private:
     void claimHeldTouch(Widget& target, std::uint64_t id);
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  ///< focused_'s `focused` signal has been emitted
+    /// The player whose focus routes the event being dispatched (Widget::hasInputFocus); -1:
+    /// the window focus.
+    int routingPlayer_ = -1;
+    /// Sets routingPlayer_ for a scope, restoring the old value.
+    struct RoutingPlayer {
+        int& slot;
+        int prev;
+        RoutingPlayer(int& s, int p) : slot(s), prev(std::exchange(s, p)) {}
+        ~RoutingPlayer() { slot = prev; }
+        RoutingPlayer(const RoutingPlayer&) = delete;
+        RoutingPlayer& operator=(const RoutingPlayer&) = delete;
+    };
     /// Each player's focused widget (playerFocus), at most one entry per player, never null.
     std::vector<std::pair<int, Widget*>> playerFocus_;
     /// The player's scope (see playerFocus), or null. From scopeCache_, rebuilt when dirty.
@@ -815,6 +828,10 @@ private:
     mutable std::vector<std::pair<int, Widget*>> scopeCache_;
     mutable bool scopesDirty_ = true;
     void rebuildScopeCache() const;
+    /// sub was attached, shown, enabled or let back into input: the cache is dirty, and when sub
+    /// holds a scope while some player has focus, each player's focus outside its (possibly
+    /// new) scope is dropped at once. No user code.
+    void scopesMayGain(const Widget& sub);
     /// The scope the pad's player routes in now (its player has a scope, no dismissible popup is
     /// open), or null; `player` receives the player.
     Widget* padScope(int gamepadId, int& player) const;

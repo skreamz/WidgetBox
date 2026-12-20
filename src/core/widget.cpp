@@ -56,10 +56,10 @@ void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appea
     child->parent_ = this;
     if (child->hasHitSlop()) slopChildLinked(*this, true);
     child->setWindow(window_);
-    if (window_) window_->scopesDirty_ = true;  // it may hold a player scope
     index = std::min(index, children_.size());
     Widget& c = *child;
     children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), std::move(child));
+    if (window_) window_->scopesMayGain(c);
     invalidateLayout();
     if (appear && c.shownInWindow()) c.queueAppear();
 }
@@ -461,6 +461,7 @@ void Widget::setVisible(bool v, Transition mode) {
         }
         if (visible_) return;  // a setter showed it
         visible_ = true;
+        if (window_) window_->scopesMayGain(*this);
         invalidateLayout();
         if (mode == Transition::Animated && shownInWindow()) queueAppear();  // it appears again
         return;
@@ -479,6 +480,7 @@ void Widget::setVisible(bool v, Transition mode) {
     visible_ = v;
     invalidateLayout();
     if (v) {
+        if (window_) window_->scopesMayGain(*this);
         // Immediate: a toolkit re-show (a recycled view row) that is not a new appearance.
         if (mode == Transition::Animated && shownInWindow()) queueAppear();
         return;
@@ -490,7 +492,10 @@ void Widget::setVisible(bool v, Transition mode) {
 void Widget::setEnabled(bool e) {
     if (enabled_ == e) return;
     enabled_ = e;
-    if (window_) window_->scopesDirty_ = true;
+    if (window_) {
+        if (e) window_->scopesMayGain(*this);
+        else window_->scopesDirty_ = true;
+    }
     if (!e) notifyUnavailable();
     if (window_) window_->hoverDirty_ = true;
     invalidatePaint();
@@ -691,6 +696,12 @@ bool Widget::isAncestorOf(const Widget& w) const {
 }
 
 bool Widget::hasFocus() const { return window_ && window_->focused_ == this; }
+
+bool Widget::hasInputFocus() const {
+    if (!window_) return false;
+    const int p = window_->routingPlayer_;
+    return p < 0 ? window_->focused_ == this : window_->playerFocus(p) == this;
+}
 
 bool Widget::hasFocusWithin() const {
     const Widget* f = window_ ? window_->focused_ : nullptr;

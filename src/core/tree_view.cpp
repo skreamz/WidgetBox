@@ -728,7 +728,7 @@ bool TreeView::handleItemKey(const KeyEvent& k) {
 }
 
 bool TreeView::handleEvent(const Event& e) {
-    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasAnyFocus() &&
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasInputFocus() &&
         (g->button == GamepadButton::DPadLeft || g->button == GamepadButton::DPadRight)) {
         if (arrow(g->button == GamepadButton::DPadRight)) return true;
     }

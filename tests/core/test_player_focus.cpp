@@ -588,3 +588,96 @@ TEST_CASE("a scope added, shown, hidden or removed at runtime is seen by the nex
     ctx.update(0);
     CHECK(outside.activations == 4);
 }
+
+namespace {
+struct AxisCell : wb::Widget {
+    int axes = 0;
+    AxisCell() { layout().preferred = wb::Size{60, 30}; }
+    bool focusable() const override { return true; }
+    bool handleEvent(const wb::Event& e) override {
+        if (std::holds_alternative<wb::GamepadAxisEvent>(e)) ++axes;
+        return false;
+    }
+};
+struct AxisColumn : wb::Column {
+    int axes = 0;
+    bool handleEvent(const wb::Event& e) override {
+        if (std::holds_alternative<wb::GamepadAxisEvent>(e)) ++axes;
+        return false;
+    }
+};
+}  // namespace
+
+TEST_CASE("an earlier scope shown again takes the player's focus away at once, and axes stay in scope") {
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{400, 200}});
+    auto& top = w.root().add<AxisColumn>();
+    top.layout().stretch = 1;
+    auto& s1 = top.add<wb::Column>();
+    auto& s0 = top.add<wb::Column>();
+    auto& b0 = s1.add<AxisCell>();
+    auto& a0 = s0.add<AxisCell>();
+    s1.setVisible(false, wb::Transition::Immediate);
+    s0.setPlayerScope(0);
+    s1.setPlayerScope(0);
+    ctx.queueGamepadDevice({1, true, wb::GamepadType::Xbox, "Pad"});
+    ctx.update(0);
+    ctx.setGamepadPlayer(1, 0);
+    ctx.queueEvent(w.id(), wb::GamepadEvent{B::DPadDown, true, 1});
+    ctx.queueEvent(w.id(), wb::GamepadEvent{B::DPadDown, false, 1});
+    ctx.update(0);
+    REQUIRE(w.playerFocus(0) == &a0);
+    s1.setVisible(true, wb::Transition::Immediate);  // s1, first in tree order, is the scope now
+    CHECK(!w.playerFocus(0));
+    CHECK(!a0.state().has(wb::WidgetState::Focused));
+    ctx.queueEvent(w.id(), wb::GamepadAxisEvent{wb::GamepadAxis::RightX, 0.7f, 1});
+    ctx.update(0);
+    CHECK(a0.axes == 0);
+    CHECK(top.axes == 0);  // outside every scope
+    // A subtree holding an earlier scope moved in does the same.
+    w.setPlayerFocus(0, &b0);
+    REQUIRE(w.playerFocus(0) == &b0);
+    auto& other = ctx.createWindow({.size{100, 100}});
+    auto& s2 = other.root().add<wb::Column>();
+    s2.add<AxisCell>();
+    s2.setPlayerScope(0);
+    ctx.update(0);
+    REQUIRE(s2.moveTo(top, 0));
+    CHECK(!w.playerFocus(0));
+    CHECK(!b0.state().has(wb::WidgetState::Focused));
+}
+
+TEST_CASE("an axis to a player focus that navigation can no longer use stays in scope") {
+    Couch c;
+    c.press(1, B::DPadDown);
+    REQUIRE(c.w.playerFocus(0) == &c.a0);
+    // A singular transform: no longer drawn, so navigation could not focus it (dropped at the
+    // player's next button, not now).
+    c.a0.setRenderTransform({.scale = {0, 0}});
+    c.a0.axes = 0;
+    c.ctx.queueEvent(c.w.id(), wb::GamepadAxisEvent{wb::GamepadAxis::RightX, 0.7f, 1});
+    c.ctx.update(0);
+    CHECK(c.a0.axes == 0);
+}
+
+TEST_CASE("keys and unscoped pads bubbling past a player-focused ScrollArea do not scroll it") {
+    Couch c;
+    auto& area = c.s0.add<wb::ScrollArea>();
+    area.setKeyboardScroll(wb::KeyboardScroll::Always);
+    area.layout().preferred = wb::Size{100, 60};
+    auto& inner = area.add<Cell>();
+    inner.layout().preferred = wb::Size{80, 400};
+    c.ctx.update(0);
+    c.w.setPlayerFocus(0, &area);
+    REQUIRE(c.w.playerFocus(0) == &area);
+    inner.focus();  // the window focus inside the player's area
+    REQUIRE(c.w.focusedWidget() == &inner);
+    c.ctx.queueEvent(c.w.id(), wb::KeyEvent{wb::Key::Down, true});
+    c.ctx.update(0);
+    CHECK(area.scrollOffset().y == 0);
+    c.press(3, B::DPadDown);  // a pad with no player: the window focus's
+    CHECK(area.scrollOffset().y == 0);
+    // The player's own D-pad scrolls it.
+    c.press(1, B::DPadDown);
+    CHECK(area.scrollOffset().y > 0);
+}

@@ -278,7 +278,7 @@ bool GridView::handleEvent(const Event& e) {
         if (p->type != PointerType::Touch && handleMarquee(*p)) return true;
         return ItemView::handleEvent(e);
     }
-    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasAnyFocus() && count() > 0) {
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasInputFocus() && count() > 0) {
         Key k = Key::Unknown;
         switch (g->button) {
         case GamepadButton::DPadLeft: k = Key::Left; break;
