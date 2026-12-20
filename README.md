@@ -449,7 +449,7 @@ WidgetBox has motion for game UI and polished tools, with no relayout: a moving 
 - **Transforms and opacity** on every widget (`setRenderTransform`, `setOpacity`; `<widgetbox/transform.hpp>`), applied at paint time around the layout. Drawing stays crisp: primitives and text are generated at the transformed scale (up to 16x), slides stay pixel-aligned and rotated edges are anti-aliased. Input follows the drawing: a click lands on a rotated or scaled button where it is drawn.
 - **Animations** (`<widgetbox/animation.hpp>`, `<widgetbox/easing.hpp>`): keyframe tracks as plain data, an `Animator` driven by `Context::update(dt)` (time scale, redraw on demand, zero allocation per frame), handles, and a builder: `wb::animate(panel).slideFrom(wb::Edge::Left).fade(0, 1);`. The newest animation of a property wins. Style colours, radius and host properties (`setAnimatableProperty`) animate too; `Tween` and widget ticks serve custom widgets, and `Widget::onTick` runs a per-frame handler on any widget.
 - **Triggers**: `on-appear`, `on-disappear` (exit animations: the widget leaves as a ghost, at most 5 s), `on-enter` and `on-leave`, in code (`StylePatch`) or a theme file's `@animation` blocks, retimed live by hot reload; `transition-ease` shapes state transitions.
-- **HUD widgets** (`<widgetbox/hud.hpp>`): `ValueBar`, a health bar with a lagging damage bar and a heal bar, and `Counter`, a score that counts to each new value.
+- **HUD widgets** (`<widgetbox/hud.hpp>`): `ValueBar`, a health bar with a lagging damage bar and a heal bar, and `Counter`, a score that counts to each new value, with decimals, separators and m:ss or h:mm:ss time formats.
 
 ```cpp
 wb::animate(card).scaleTo(1.1f).then().scaleTo(1);   // starts at the ';'
@@ -618,7 +618,7 @@ TextField:focus { border-color: $primary }
 app.loadTheme("themes/brand.wbtheme");  // logs problems, keeps the last good theme, reloads on save
 ```
 
-`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. One widget's look in code, without a tag and a rule, is `widget.setStylePatch(wb::StylePatch{...})`, which wins over the theme. Fonts, imports, scoped themes and the image syntax are covered in the [theming guide](docs/guides/theming.md), and skins (images for every widget part, per state, animated, named by the host) in the [skinning guide](docs/guides/skinning.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
+`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. One widget's look in code, without a tag and a rule, is `widget.setStylePatch(wb::StylePatch{...})`, which wins over the theme. Code that measures text itself re-measures on `Context::themeChanged` (or in a `Widget::themeChanged()` override), which follows every theme change, reload and new font. Fonts, imports, scoped themes and the image syntax are covered in the [theming guide](docs/guides/theming.md), and skins (images for every widget part, per state, animated, named by the host) in the [skinning guide](docs/guides/skinning.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
 
 ## Phones
 
@@ -737,6 +737,19 @@ target_link_libraries(app PRIVATE widgetbox::text)
 wb::Context ctx;
 wb::text::install(ctx);  // every widget's text now renders in Inter
 ```
+
+Text is styled by the theme: `font-weight` and `font-style` pick a face (or synthesise bold and italic), `line-height` and `letter-spacing` space it, and `text-outline` and `text-shadow` keep it readable over a game scene, without effect layers. A `Label` can mix styles, button prompts and images from markup, and stop after a number of lines:
+
+```wbtheme
+Counter.ammo { font-weight: bold; text-outline: 1.5 #000000C0; text-shadow: 0 2 3 #00000080 }
+```
+
+```cpp
+hint.setRichText(wb::RichText::parse("Press [prompt=A] to [b]open[/b] the gate"));
+blurb.setWrap(true).setMaxLines(2);  // ends with an ellipsis
+```
+
+The properties, the markup and which widgets draw decorations are in the [theming guide](docs/guides/theming.md), section 4.
 
 Options:
 

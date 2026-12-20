@@ -273,7 +273,7 @@ Every class is at least 4.5:1 against the code TextEdit's background in the buil
 | `Label.code-hover-code` | `font-family: "JetBrains Mono"` | a code-only hover answer |
 | `TextDecoration.snippet` | 1-unit border `alpha($primary, 40%)`, `$radius-sm` | a snippet's tab stops (Box) |
 | `TextDecoration.error`, `.warning`, `.info`, `.hint`; `GutterMarker.error`, `.warning`, `.info` | (TextEdit's) | diagnostics |
-| `Label.active-parameter` | `$primary`, `"Inter SemiBold"` | the signature hint's current argument |
+| `Label.active-parameter` | `$primary`, `font-weight: 600` | the signature hint's current argument |
 | `Label.code-signature-doc` | `$text-muted` | the signature's and parameter's documentation |
 | `Popup.code-completion`, `Label.code-completion-detail`, `Popup.code-hover`, `Label.code-hover-diagnostic`, `Popup.code-signature` | none (they look like any popup and label) | the tags a theme can target |
 
