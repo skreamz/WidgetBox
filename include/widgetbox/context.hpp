@@ -488,6 +488,10 @@ private:
     /// refresh must not move it to the mouse's last point), while the stored pointer has any
     /// capture entry (live or dropped), or when it may not hover. Runs no user code.
     void refreshHover();
+    /// Emits the owed hoverChanged signals (hoverQueue_), in order, skipping widgets that are
+    /// dying, awaiting removal or no longer in this window. The caller holds a DispatchGuard.
+    /// Signals owed meanwhile wait for the next call; after a throw the rest stay owed.
+    void emitHoverSignals();
     /// Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
     bool transferCapture(Widget& to, const PointerEvent& e);
     /// Moves e's live capture to `to`, whichever widget holds it (transferCapture without the
@@ -634,6 +638,11 @@ private:
     /// afterLayout_. resizedDue_ is the list being emitted (the two swap).
     std::vector<Widget*> resizedQueue_;
     std::vector<Widget*> resizedDue_;
+    /// hoverChanged emissions owed (widget, inside), in hoverWithinChanged order
+    /// (Widget::hoverWithinNotify), emitted by emitHoverSignals after each routed event and after
+    /// the update's hover refresh. Purged like afterLayout_; hoverDue_ is the list being emitted.
+    std::vector<std::pair<Widget*, bool>> hoverQueue_;
+    std::vector<std::pair<Widget*, bool>> hoverDue_;
     /// One hovered widget per window, set by mouse/pen moves and by touch while down. The
     /// pointer that set it owns it; while the owner holds a live capture, no other pointer
     /// may change it.

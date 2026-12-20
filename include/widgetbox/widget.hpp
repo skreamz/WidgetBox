@@ -753,6 +753,16 @@ public:
     /// resize signal in layout units (Window::resized gives the logical size). A widget with no
     /// connection costs a size compare per arrange.
     Signal<Size> resized;
+    /// True when the hover (the window's hovered widget, see Hovered) enters this widget's
+    /// subtree, false when it leaves it: the same enter and leave rules and the same order as
+    /// hoverWithinChanged (innermost first; on one hover change, the leaves before the enters),
+    /// so moving between a widget and its descendants fires nothing on it. Emitted after the
+    /// event dispatch that changed the hover, or later in the same update for a change made
+    /// elsewhere (a hide, a removal, a layout that moved widgets under a resting pointer), in a
+    /// dispatch scope, so handlers may run user code (removals are deferred). A widget that is
+    /// destroyed, awaiting removal or in another window by then is not signalled. Only changes
+    /// that happen while the signal has a connection are emitted.
+    Signal<bool> hoverChanged;
 
     /// A per-frame handler without a subclass: fn(dt) runs in every Context::update through the
     /// base tick() (same dt and rules as tick: seconds scaled by Animator::timeScale(), not while
@@ -1145,6 +1155,9 @@ private:
     void invalidateLayoutTree();
     /// Clears both caches when the window's layout epoch differs from the one they were taken in.
     void syncLayoutEpoch();
+    /// Calls hoverWithinChanged(inside) and, when hoverChanged has a connection, queues its
+    /// emission in the window (Window::emitHoverSignals). No user code; never throws.
+    void hoverWithinNotify(bool inside) noexcept;
     void setWindow(Window* w);
     void removeNow();
     void setState(WidgetStates s) { state_ = s; }

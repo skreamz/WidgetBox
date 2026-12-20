@@ -244,14 +244,14 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
             common = x;
             for (Widget* z = parent_; z != common; z = z->parent_) {
                 if (holdsFocus) z->focusWithinChanged(false);
-                if (holdsHover) z->hoverWithinChanged(false);
+                if (holdsHover) z->hoverWithinNotify(false);
             }
         }
         reparent(to, index);
         if (holdsFocus || holdsHover)
             for (Widget* z = &to; z != common; z = z->parent_) {
                 if (holdsFocus) z->focusWithinChanged(true);
-                if (holdsHover) z->hoverWithinChanged(true);
+                if (holdsHover) z->hoverWithinNotify(true);
             }
         releaseIfUnavailable();
     };
@@ -352,6 +352,12 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
     std::erase_if(oldWin->resizedQueue_, [&](Widget* x) {
         if (!within(x, *this)) return false;
         newWin->resizedQueue_.push_back(x);
+        return true;
+    });
+    // So do owed hover signals (a hover the subtree lost before the move), in their order.
+    std::erase_if(oldWin->hoverQueue_, [&](const std::pair<Widget*, bool>& h) {
+        if (!within(h.first, *this)) return false;
+        newWin->hoverQueue_.push_back(h);
         return true;
     });
     runWindowChanged(*this, oldWin);
@@ -622,6 +628,16 @@ void Widget::scrollIntoView() {
 bool Widget::showContextMenuAt(Vec2 windowPoint) {
     if (!window_ || dying_) return false;
     return window_->openContextMenu(*this, windowPoint, true);
+}
+
+void Widget::hoverWithinNotify(bool inside) noexcept {
+    hoverWithinChanged(inside);
+    if (hoverChanged.size() == 0 || !window_ || dying_) return;
+    try {
+        window_->hoverQueue_.emplace_back(this, inside);
+    } catch (...) {
+        // Out of memory on a path that must not throw (teardown reaches it): the signal is lost.
+    }
 }
 
 void Widget::requestAfterLayout() {

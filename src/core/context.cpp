@@ -155,6 +155,7 @@ void Window::teardown() noexcept {
     modals_.clear();
     afterLayout_.clear();
     resizedQueue_.clear();
+    hoverQueue_.clear();
     tooltip_ = nullptr;
     tooltipSource_ = nullptr;
     tooltipSpot_.reset();
@@ -535,6 +536,9 @@ void Context::update(double dtSeconds) {
         // hover is refreshed.
         DispatchGuard guard(*this);
         for (Window* w : windowPtrs_) w->refreshHover();
+        // The hover signals owed since the last event: hides, removals, moves and layouts in
+        // this update or between updates, and this refresh. Indexed: a handler may create a window.
+        for (std::size_t i = 0; i < windowPtrs_.size(); ++i) windowPtrs_[i]->emitHoverSignals();
     }
     // Deferred errors first, so a throwing platform cannot hide them; if one is rethrown the
     // area goes out on the next update (sentArea_ is unchanged).
