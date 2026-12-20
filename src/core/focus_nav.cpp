@@ -3,6 +3,7 @@
 #include "focus_nav.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <utility>
@@ -13,6 +14,18 @@
 namespace wb {
 
 namespace detail {
+
+namespace {
+// Widgets whose FocusNav holds a player scope (relaxed: only an early-out).
+std::atomic<int> gPlayerScopes{0};
+}  // namespace
+
+bool anyPlayerScopes() noexcept { return gPlayerScopes.load(std::memory_order_relaxed) > 0; }
+
+FocusNav::~FocusNav() {
+    remember(nullptr);
+    if (playerScope) gPlayerScopes.fetch_sub(1, std::memory_order_relaxed);
+}
 
 void FocusNavDeleter::operator()(FocusNav* n) const noexcept { delete n; }
 
@@ -161,8 +174,13 @@ Widget& Widget::setPlayerScope(std::optional<int> player) {
     if (player && *player < 0) player.reset();
     if (playerScope() == player) return *this;
     if (!focusNav_) focusNav_.reset(new detail::FocusNav);
+    if (player.has_value() != focusNav_->playerScope.has_value())
+        detail::gPlayerScopes.fetch_add(player ? 1 : -1, std::memory_order_relaxed);
     focusNav_->playerScope = player;
-    if (window_) window_->prunePlayerFocus();
+    if (window_) {
+        window_->scopesDirty_ = true;
+        window_->prunePlayerFocus();
+    }
     return *this;
 }
 

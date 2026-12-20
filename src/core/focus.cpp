@@ -619,21 +619,42 @@ bool Window::routeButton(const GamepadEvent& g) {
 
 // Per-player focus (Window::playerFocus).
 
-Widget* Window::playerScopeOf(int player) const {
-    if (player < 0 || kind_ == WindowKind::Preview) return nullptr;
-    // The first widget in tree order scoping `player` and able to (shown, enabled, not
-    // input-excluded, not doomed). A widget that cannot be a scope hides its subtree.
-    auto find = [player](auto& self, Widget& w) -> Widget* {
-        if (!w.visible_ || !w.enabled_ || w.inputExcluded_ || w.dying_ || w.pendingRemoval_) return nullptr;
-        if (w.focusNav_ && w.focusNav_->playerScope == player) return &w;
-        for (auto& c : w.children_)
-            if (Widget* found = self(self, *c)) return found;
-        return nullptr;
+void Window::rebuildScopeCache() const {
+    scopesDirty_ = false;
+    scopeCache_.clear();
+    // The first widget in tree order scoping each player and able to. A widget that cannot be a
+    // scope hides its subtree.
+    auto walk = [this](auto& self, Widget& w) -> void {
+        if (!w.visible_ || !w.enabled_ || w.inputExcluded_ || w.dying_ || w.pendingRemoval_ ||
+            (w.visual_ && w.visual_->exitRemoves))
+            return;
+        if (w.focusNav_ && w.focusNav_->playerScope) {
+            const int p = *w.focusNav_->playerScope;
+            if (std::none_of(scopeCache_.begin(), scopeCache_.end(), [p](const auto& e) { return e.first == p; }))
+                scopeCache_.emplace_back(p, &w);
+        }
+        for (auto& c : w.children_) self(self, *c);
     };
-    Widget* s = find(find, *rootPtr_);
-    if (!s) s = find(find, *overlayPtr_);
-    if (!s || ctx_->removalPending(*s) || !inModalRegion(*s)) return nullptr;
-    return s;
+    walk(walk, *rootPtr_);
+    walk(walk, *overlayPtr_);
+}
+
+Widget* Window::playerScopeOf(int player) const {
+    if (player < 0 || kind_ == WindowKind::Preview || !detail::anyPlayerScopes()) return nullptr;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (scopesDirty_) rebuildScopeCache();
+        Widget* s = nullptr;
+        for (const auto& [p, w] : scopeCache_)
+            if (p == player) s = w;
+        if (!s) return nullptr;
+        // An ancestor's removal was requested since (no hook for that): look again.
+        if (ctx_->removalPending(*s)) {
+            scopesDirty_ = true;
+            continue;
+        }
+        return inModalRegion(*s) ? s : nullptr;
+    }
+    return nullptr;
 }
 
 Widget* Window::padScope(int gamepadId, int& player) const {

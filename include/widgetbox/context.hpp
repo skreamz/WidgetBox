@@ -791,8 +791,17 @@ private:
     bool focusAnnounced_ = false;  ///< focused_'s `focused` signal has been emitted
     /// Each player's focused widget (playerFocus), at most one entry per player, never null.
     std::vector<std::pair<int, Widget*>> playerFocus_;
-    /// The player's scope (see playerFocus), or null.
+    /// The player's scope (see playerFocus), or null. From scopeCache_, rebuilt when dirty.
     Widget* playerScopeOf(int player) const;
+    /// Each player's first eligible scope in tree order (eligible: shown, enabled, not
+    /// input-excluded, not dying or awaiting removal; the modal region is checked on use).
+    /// Rebuilt lazily when scopesDirty_, which is set when a scope is set or cleared and when a
+    /// subtree is attached (added or moved), shown, hidden, enabled, disabled, input-excluded or
+    /// made unavailable (onSubtreeUnavailable, which also covers destruction), so it never holds
+    /// a destroyed widget. A window with no scopes in any window skips it entirely.
+    mutable std::vector<std::pair<int, Widget*>> scopeCache_;
+    mutable bool scopesDirty_ = true;
+    void rebuildScopeCache() const;
     /// The scope the pad's player routes in now (its player has a scope, no dismissible popup is
     /// open), or null; `player` receives the player.
     Widget* padScope(int gamepadId, int& player) const;

@@ -611,6 +611,7 @@ void Window::dropCapturesIn(Widget& w, bool silent) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    scopesDirty_ = true;  // a player scope inside may be going (never left dangling in the cache)
     // Its recognisers stop silently (no user code), and so do the touch holds inside it.
     if (gestureArena_) gestureArena_->dropIn(w, silent);
     disarmTouchHoldsIn(w);

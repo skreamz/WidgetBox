@@ -56,6 +56,7 @@ void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appea
     child->parent_ = this;
     if (child->hasHitSlop()) slopChildLinked(*this, true);
     child->setWindow(window_);
+    if (window_) window_->scopesDirty_ = true;  // it may hold a player scope
     index = std::min(index, children_.size());
     Widget& c = *child;
     children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), std::move(child));
@@ -443,6 +444,7 @@ void Widget::removeNow() {
 void Widget::setVisible(bool v) { setVisible(v, Transition::Animated); }
 
 void Widget::setVisible(bool v, Transition mode) {
+    if (window_) window_->scopesDirty_ = true;  // a player scope may show or hide
     if (exiting()) {
         // The exit's revert runs setters (user code): removals wait for this scope.
         Context& c = *context();
@@ -488,6 +490,7 @@ void Widget::setVisible(bool v, Transition mode) {
 void Widget::setEnabled(bool e) {
     if (enabled_ == e) return;
     enabled_ = e;
+    if (window_) window_->scopesDirty_ = true;
     if (!e) notifyUnavailable();
     if (window_) window_->hoverDirty_ = true;
     invalidatePaint();

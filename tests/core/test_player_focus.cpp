@@ -529,3 +529,62 @@ TEST_CASE("at a grid's edge a player's D-pad does what the window focus's does")
     CHECK((s.w.playerFocus(0) == &s.g0) == (windowLands == &win.g0));
     CHECK((s.w.playerFocus(0) == &s.ready0) == (windowLands == &win.ready0));
 }
+
+TEST_CASE("a scope added, shown, hidden or removed at runtime is seen by the next event") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{400, 200}});
+    auto& row = w.root().add<wb::Row>();
+    auto& outside = row.add<Cell>();
+    ctx.queueGamepadDevice({1, true, wb::GamepadType::Xbox, "Pad"});
+    ctx.update(0);
+    ctx.setGamepadPlayer(1, 0);
+    auto pad = [&](B b) {
+        ctx.queueEvent(w.id(), wb::GamepadEvent{b, true, 1});
+        ctx.queueEvent(w.id(), wb::GamepadEvent{b, false, 1});
+        ctx.update(0);
+    };
+    outside.focus();
+    pad(B::A);  // no scope yet: the window focus
+    CHECK(outside.activations == 1);
+    // A scope added at runtime.
+    auto& scope = row.add<wb::Column>();
+    auto& inner = scope.add<Cell>();
+    scope.setPlayerScope(0);
+    pad(B::A);  // the first A focuses the scope's first Tab stop
+    CHECK(w.playerFocus(0) == &inner);
+    CHECK(outside.activations == 1);
+    pad(B::A);
+    CHECK(inner.activations == 1);
+    // Hidden: as today again; shown: back to the scope.
+    scope.setVisible(false);
+    pad(B::A);
+    CHECK(outside.activations == 2);
+    scope.setVisible(true);
+    pad(B::A);
+    CHECK(w.playerFocus(0) == &inner);
+    CHECK(outside.activations == 2);
+    // A subtree holding a scope moved in from another window.
+    auto& other = ctx.createWindow({.size{100, 100}});
+    auto& box = other.root().add<wb::Column>();
+    auto& scope2 = box.add<wb::Column>();
+    auto& inner2 = scope2.add<Cell>();
+    scope2.setPlayerScope(1);
+    ctx.queueGamepadDevice({2, true, wb::GamepadType::Xbox, "Pad"});
+    ctx.update(0);
+    ctx.setGamepadPlayer(2, 1);
+    REQUIRE(box.moveTo(row));  // moved in from another window
+    ctx.queueEvent(w.id(), wb::GamepadEvent{B::A, true, 2});
+    ctx.update(0);
+    CHECK(w.playerFocus(1) == &inner2);
+    // Removed: as today.
+    scope.remove(wb::Transition::Immediate);
+    ctx.update(0);
+    pad(B::A);
+    CHECK(outside.activations == 3);
+    // A scope cleared at runtime.
+    scope2.setPlayerScope(std::nullopt);
+    ctx.queueEvent(w.id(), wb::GamepadEvent{B::A, false, 2});
+    ctx.queueEvent(w.id(), wb::GamepadEvent{B::A, true, 2});
+    ctx.update(0);
+    CHECK(outside.activations == 4);
+}
