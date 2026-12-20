@@ -41,8 +41,6 @@ namespace wb {
 /// @addtogroup game
 /// @{
 
-enum class GamepadStick : std::uint8_t { Left, Right };
-
 /// The axes a VirtualStick reads (VirtualStick::setAxes).
 enum class StickAxes : std::uint8_t {
     Both,        ///< x and y (default)

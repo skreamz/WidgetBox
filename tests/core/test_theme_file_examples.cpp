@@ -123,6 +123,7 @@ std::string describe(const Triple& t) {
 const Triples kBuiltinTriples = {
     {"Button", "", ""}, {"Button", "primary", ""}, {"Button", "danger", ""},
     {"TouchButton", "", ""},
+    {"BindingButton", "", ""},
     {"Panel", "", ""}, {"Panel", "frame", ""},
     {"Label", "", ""}, {"DragLabel", "", ""}, {"Label", "file-error", ""},
     {"Checkbox", "", ""}, {"Checkbox", "", "indicator"}, {"Checkbox", "", "mixed"},

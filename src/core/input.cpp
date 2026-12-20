@@ -101,6 +101,9 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
     } else if (it != gamepads_.end()) {
         gamepads_.erase(it);
         if (activeGamepad_ == e.gamepadId) activeGamepad_.reset();  // silently (activeGamepad)
+        std::erase_if(captureSwallow_, [&](const CaptureSwallow& s) {
+            return s.kind != CaptureSwallow::Kind::Key && s.pad == e.gamepadId;
+        });
         PadRouter router{*this};
         gamepadState_->release(e.gamepadId, router);  // held directions and triggers go up first
         gamepadDisconnected.emit(e.gamepadId);
@@ -164,16 +167,8 @@ namespace {
 
 // The family a pad's buttons and axes stand for.
 InputFamily padFamily(std::span<const GamepadInfo> pads, int id) {
-    for (const GamepadInfo& g : pads) {
-        if (g.id != id) continue;
-        switch (g.type) {
-            case GamepadType::Xbox: return InputFamily::Xbox;
-            case GamepadType::PlayStation: return InputFamily::PlayStation;
-            case GamepadType::Nintendo: return InputFamily::Nintendo;
-            case GamepadType::Generic: break;
-        }
-        break;
-    }
+    for (const GamepadInfo& g : pads)
+        if (g.id == id) return detail::padTypeFamily(g.type);
     return InputFamily::Gamepad;
 }
 
@@ -255,6 +250,11 @@ void Context::routeEvents() {
                 // Removals and window destruction requested by handlers apply after each event,
                 // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
+                // An input capture takes it first (captureNextInput); the family still follows it.
+                if ((capture_ || !captureSwallow_.empty()) && captureEvent(ev)) {
+                    target->noteInputFamily(ev, 1.0f / userScale());
+                    continue;
+                }
                 target->routeEvent(ev, (*it)->id());
                 // The hover signals this event caused, in its scope (removals still wait).
                 for (std::size_t k = 0; k < windowPtrs_.size(); ++k) windowPtrs_[k]->emitHoverSignals();

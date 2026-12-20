@@ -188,6 +188,8 @@ Context::~Context() {
     // Tear everything down while all members are alive; queued jobs are dropped unrun. The
     // backends are non-owning and may already be gone, so they are not called from here.
     tearingDown_ = true;
+    // An input capture goes without its callback (captureNextInput).
+    capture_.reset();
     // No accessibility work while the windows go (the bridge is the host's, not called again).
     accessBridge_ = nullptr;
     accessTree_.reset();
@@ -468,6 +470,7 @@ void Context::update(double dtSeconds) {
     draining_ = true;
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
     routeEvents();
+    checkCaptureTimeout();
     {
         // Leaving this scope flushes deferred removals, before layout runs.
         DispatchGuard guard(*this);

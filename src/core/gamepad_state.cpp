@@ -156,6 +156,16 @@ void GamepadState::release(int gamepadId, Router& r) {
 
 namespace wb::detail {
 
+InputFamily padTypeFamily(GamepadType t) {
+    switch (t) {
+        case GamepadType::Xbox: return InputFamily::Xbox;
+        case GamepadType::PlayStation: return InputFamily::PlayStation;
+        case GamepadType::Nintendo: return InputFamily::Nintendo;
+        case GamepadType::Generic: break;
+    }
+    return InputFamily::Gamepad;
+}
+
 void GamepadState::forgetWindow(WindowId window) {
     for (Pad& p : pads_) {
         if (p.window != window) continue;

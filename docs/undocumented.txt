@@ -26,7 +26,6 @@ Member FontSystem(Context &ctx, FontSystemOptions opts={}) (function) of class w
 Member Frame(Frame &&) noexcept (function) of class wb::vulkan::Frame is not documented.
 Member GamepadButton (enumeration) of namespace wb is not documented.
 Member GamepadInfo (typedef) of class wb::Context is not documented.
-Member GamepadStick (enumeration) of namespace wb is not documented.
 Member GamepadType (enumeration) of namespace wb is not documented.
 Member GestureState (enumeration) of namespace wb is not documented.
 Member HandleKind (enumeration) of namespace wb::native is not documented.

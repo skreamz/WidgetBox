@@ -9,6 +9,9 @@
 
 namespace wb::detail {
 
+// The input family a pad type stands for (Generic: Gamepad).
+InputFamily padTypeFamily(GamepadType t);
+
 class GamepadState {
 public:
     // Where synthesised events go. The Context routes them to the pad's window.

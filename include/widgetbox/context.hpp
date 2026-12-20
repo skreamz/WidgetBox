@@ -26,6 +26,7 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture_settings.hpp"
+#include "widgetbox/input_capture.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scale_preset.hpp"
 #include "widgetbox/signal.hpp"
@@ -1121,6 +1122,28 @@ public:
     void setGamepadPlayer(int gamepadId, int player);
     std::optional<int> gamepadForPlayer(int player) const;
     ///@}
+    /// Remapping: captureNextInput takes the next input of the kinds `options` allows before any
+    /// routing (before the input redirect, a modal, a drag, widgets and bindings, in any window)
+    /// and calls `done` once with it: a pad button down (not a repeat, any pad but
+    /// kVirtualGamepadId), a trigger past 0.5 (options.triggers; a host's digital LeftTrigger or
+    /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it points
+    /// along that axis (options.sticks), a key down (options.keys; Key::Unknown never). The taken
+    /// event never routes, and neither does what follows of it: the button's or key's up, its
+    /// repeats, and the axis until it falls below 0.35 (that event routes). The input family and
+    /// activeGamepad still follow it. Everything else routes as usual meanwhile.
+    /// Cancels (done gets CapturedInput::cancelled()): the pad's Back and Key::Back while
+    /// options.backCancels (otherwise Back is taken), Escape while options.keys is off (both
+    /// swallowed with their ups), options.timeoutSeconds of time() passing (> 0; checked in
+    /// update() after the events), cancelInputCapture(), and a newer captureNextInput, which
+    /// replaces this one before its done runs. One capture at a time; the capture ends before
+    /// done runs, so done may start another. done runs inside a dispatch scope (removals it
+    /// requests wait for it), and an exception from it propagates like a handler's. Destroying
+    /// the Context drops the capture without calling done. An empty done is allowed.
+    ///@{
+    void captureNextInput(InputCaptureOptions options, std::function<void(const CapturedInput&)> done);
+    void cancelInputCapture();
+    bool capturingInput() const { return capture_.has_value(); }
+    ///@}
     /// The left stick navigates like the D-pad (a direction presses at 0.5 and releases below
     /// 0.35; the dominant axis wins) and the triggers become LeftTrigger and RightTrigger buttons
     /// (same levels), for axis events no widget consumed. A held D-pad direction, real or from the
@@ -1759,6 +1782,29 @@ private:
     Window* inputRedirect_ = nullptr;
     std::vector<GamepadInfo> gamepads_;
     std::optional<int> activeGamepad_;
+    /// The running input capture (captureNextInput).
+    struct InputCapture {
+        InputCaptureOptions options;
+        std::function<void(const CapturedInput&)> done;
+        double deadline = 0;  ///< time() at which it times out; 0: never
+    };
+    std::optional<InputCapture> capture_;
+    /// What a capture took or cancelled that still swallows its rest: a pad button or key until
+    /// its up, a pad axis until it falls below the release level.
+    struct CaptureSwallow {
+        enum class Kind : std::uint8_t { Button, Key, Axis } kind;
+        int pad = 0;
+        int code = 0;  ///< the GamepadButton, Key or GamepadAxis
+        friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
+    };
+    std::vector<CaptureSwallow> captureSwallow_;
+    /// The capture's (and its swallows') look at an event about to be routed: true when it took
+    /// or swallowed it, so it must not route. May run done (user code).
+    bool captureEvent(const Event& e);
+    /// Ends the capture and calls its done with r.
+    void finishCapture(const CapturedInput& r);
+    /// update(): cancels a capture whose deadline has passed.
+    void checkCaptureTimeout();
     /// Makes id the active pad (activeGamepad), emitting on a change; the virtual pad never is.
     void noteActiveGamepad(int id);
     InputFamily inputFamily_ = InputFamily::KeyboardMouse;

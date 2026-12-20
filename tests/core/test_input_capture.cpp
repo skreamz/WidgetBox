@@ -1,0 +1,414 @@
+// Input capture for remapping (Context::captureNextInput), the button names, and BindingButton.
+#include <doctest/doctest.h>
+
+#include <cctype>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/binding_button.hpp"
+#include "widgetbox/button_prompt.hpp"
+#include "widgetbox/command.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
+#include "widgetbox/input_capture.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using B = wb::GamepadButton;
+
+// A focusable widget that records the pad buttons and keys it sees.
+struct Probe : wb::Widget {
+    std::vector<wb::GamepadEvent> buttons;
+    std::vector<wb::KeyEvent> keys;
+    int axes = 0;
+    bool focusable() const override { return true; }
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* g = std::get_if<wb::GamepadEvent>(&e)) buttons.push_back(*g);
+        if (auto* k = std::get_if<wb::KeyEvent>(&e)) keys.push_back(*k);
+        if (std::holds_alternative<wb::GamepadAxisEvent>(e)) ++axes;
+        return false;
+    }
+};
+
+struct Fixture {
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{300, 300}});
+    Probe& probe = w.root().add<Probe>();
+    std::vector<wb::CapturedInput> results;
+    Fixture() {
+        ctx.queueGamepadDevice({1, true, wb::GamepadType::Xbox, "Pad"});
+        ctx.update(0);
+        probe.focus();
+    }
+    void capture(wb::InputCaptureOptions o = {}) {
+        ctx.captureNextInput(o, [this](const wb::CapturedInput& r) { results.push_back(r); });
+    }
+    void pad(B b, bool down, int id = 1) {
+        ctx.queueEvent(w.id(), wb::GamepadEvent{b, down, id});
+        ctx.update(0);
+    }
+    void key(wb::Key k, bool down) {
+        ctx.queueEvent(w.id(), wb::KeyEvent{k, down});
+        ctx.update(0);
+    }
+    void axis(wb::GamepadAxis a, float v, int id = 1) {
+        ctx.queueEvent(w.id(), wb::GamepadAxisEvent{a, v, id});
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the next pad button is captured before routing, and its up is swallowed") {
+    Fixture f;
+    int bound = 0;
+    auto binding = f.ctx.commands().bindButton(B::X, wb::ShortcutScope::application(), [&] {
+        ++bound;
+        return true;
+    });
+    f.capture();
+    CHECK(f.ctx.capturingInput());
+    f.pad(B::X, true);
+    REQUIRE(f.results.size() == 1);
+    CHECK(!f.results[0].cancelled());
+    REQUIRE(std::holds_alternative<B>(f.results[0].input));
+    CHECK(std::get<B>(f.results[0].input) == B::X);
+    CHECK(f.results[0].gamepadId == 1);
+    CHECK(!f.ctx.capturingInput());
+    CHECK(f.probe.buttons.empty());
+    CHECK(bound == 0);
+    f.pad(B::X, false);
+    CHECK(f.probe.buttons.empty());  // the matching up is swallowed too
+    // Afterwards the pad routes as before.
+    f.pad(B::X, true);
+    CHECK(f.probe.buttons.size() == 1);
+    CHECK(bound == 1);
+    CHECK(f.results.size() == 1);
+}
+
+TEST_CASE("a captured D-pad press neither navigates nor reaches the focused widget") {
+    Fixture f;
+    auto& other = f.w.root().add<Probe>();
+    f.ctx.update(0);
+    f.capture();
+    f.pad(B::DPadDown, true);
+    f.pad(B::DPadDown, false);
+    CHECK(f.w.focusedWidget() == &f.probe);
+    CHECK(other.buttons.empty());
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<B>(f.results[0].input) == B::DPadDown);
+}
+
+TEST_CASE("a capture works while a dialog is open") {
+    Fixture f;
+    auto& dlg = f.w.overlay().add<wb::Dialog>();
+    dlg.open();
+    f.ctx.update(0);
+    f.capture();
+    f.pad(B::B, true);  // would reject the dialog
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<B>(f.results[0].input) == B::B);
+    CHECK(dlg.isOpen());
+}
+
+TEST_CASE("Back cancels when backCancels is set, otherwise it is captured") {
+    Fixture f;
+    f.capture();
+    f.pad(B::Back, true);
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled());
+    f.pad(B::Back, false);
+    CHECK(f.probe.buttons.empty());
+    f.capture({.backCancels = false});
+    f.pad(B::Back, true);
+    REQUIRE(f.results.size() == 2);
+    CHECK(std::get<B>(f.results[1].input) == B::Back);
+}
+
+TEST_CASE("Escape cancels while keys are off and is captured while they are on") {
+    Fixture f;
+    f.capture();
+    f.key(wb::Key::Q, true);  // other keys route as usual
+    f.key(wb::Key::Q, false);
+    CHECK(f.probe.keys.size() == 2);
+    CHECK(f.results.empty());
+    f.key(wb::Key::Escape, true);
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled());
+    f.key(wb::Key::Escape, false);
+    CHECK(f.probe.keys.size() == 2);  // the Escape and its up were swallowed
+
+    f.capture({.keys = true});
+    f.key(wb::Key::Q, true);
+    REQUIRE(f.results.size() == 2);
+    REQUIRE(std::holds_alternative<wb::Key>(f.results[1].input));
+    CHECK(std::get<wb::Key>(f.results[1].input) == wb::Key::Q);
+    f.key(wb::Key::Q, false);
+    f.capture({.keys = true});
+    f.key(wb::Key::Escape, true);
+    REQUIRE(f.results.size() == 3);
+    CHECK(std::get<wb::Key>(f.results[2].input) == wb::Key::Escape);
+    CHECK(f.probe.keys.size() == 2);
+}
+
+TEST_CASE("the timeout gives a cancelled result") {
+    Fixture f;
+    f.capture({.timeoutSeconds = 2});
+    f.ctx.update(1.5);
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    f.ctx.update(0.6);
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled());
+    CHECK(!f.ctx.capturingInput());
+    // No timeout (0) waits for ever.
+    f.capture();
+    f.ctx.update(1000);
+    CHECK(f.ctx.capturingInput());
+}
+
+TEST_CASE("sticks and triggers are taken only when enabled, past 0.5") {
+    Fixture f;
+    f.capture({.triggers = false});
+    f.axis(wb::GamepadAxis::RightTrigger, 0.9f);
+    f.axis(wb::GamepadAxis::RightX, 0.9f);
+    CHECK(f.results.empty());
+    CHECK(f.probe.axes == 2);
+    f.axis(wb::GamepadAxis::RightTrigger, 0.f);
+    f.axis(wb::GamepadAxis::RightX, 0.f);
+    f.ctx.cancelInputCapture();
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled());
+
+    f.probe.buttons.clear();  // the uncaptured trigger above pressed and released LeftTrigger
+    f.capture();  // triggers on by default, sticks off
+    f.axis(wb::GamepadAxis::LeftTrigger, 0.4f);
+    CHECK(f.results.size() == 1);
+    f.axis(wb::GamepadAxis::LeftTrigger, 0.6f);
+    REQUIRE(f.results.size() == 2);
+    REQUIRE(std::holds_alternative<wb::GamepadAxis>(f.results[1].input));
+    CHECK(std::get<wb::GamepadAxis>(f.results[1].input) == wb::GamepadAxis::LeftTrigger);
+    // The rest of that push is swallowed until the trigger lets go.
+    const int seen = f.probe.axes;
+    f.axis(wb::GamepadAxis::LeftTrigger, 0.8f);
+    CHECK(f.probe.axes == seen);
+    CHECK(f.probe.buttons.empty());  // no LeftTrigger button was synthesised
+    f.axis(wb::GamepadAxis::LeftTrigger, 0.f);
+    CHECK(f.probe.buttons.empty());
+
+    f.capture({.sticks = true});
+    f.axis(wb::GamepadAxis::RightY, -0.3f);
+    CHECK(f.results.size() == 2);
+    f.axis(wb::GamepadAxis::RightY, -0.7f);
+    REQUIRE(f.results.size() == 3);
+    REQUIRE(std::holds_alternative<wb::StickDirection>(f.results[2].input));
+    const auto sd = std::get<wb::StickDirection>(f.results[2].input);
+    CHECK(sd.stick == wb::GamepadStick::Right);
+    CHECK(sd.dir == wb::NavDirection::Up);
+    f.capture({.sticks = true});
+    f.axis(wb::GamepadAxis::RightY, 0.f);  // the swallowed push ends: not a capture
+    f.axis(wb::GamepadAxis::LeftX, 0.55f);
+    REQUIRE(f.results.size() == 4);
+    const auto sd2 = std::get<wb::StickDirection>(f.results[3].input);
+    CHECK(sd2.stick == wb::GamepadStick::Left);
+    CHECK(sd2.dir == wb::NavDirection::Right);
+    CHECK(f.w.focusedWidget() == &f.probe);  // the captured stick did not navigate
+}
+
+TEST_CASE("the virtual pad is never captured") {
+    Fixture f;
+    f.capture();
+    f.pad(B::A, true, wb::kVirtualGamepadId);
+    CHECK(f.results.empty());
+    CHECK(f.probe.buttons.size() == 1);
+}
+
+TEST_CASE("a second capture replaces the first, which gets a cancelled result") {
+    Fixture f;
+    std::vector<int> order;
+    f.ctx.captureNextInput({}, [&](const wb::CapturedInput& r) { order.push_back(r.cancelled() ? -1 : 1); });
+    f.ctx.captureNextInput({}, [&](const wb::CapturedInput& r) { order.push_back(r.cancelled() ? -2 : 2); });
+    CHECK(order == std::vector<int>{-1});
+    f.pad(B::Y, true);
+    CHECK(order == std::vector<int>{-1, 2});
+}
+
+TEST_CASE("a callback that starts another capture gets one callback per capture") {
+    Fixture f;
+    int calls = 0;
+    std::vector<B> got;
+    std::function<void(const wb::CapturedInput&)> again = [&](const wb::CapturedInput& r) {
+        ++calls;
+        if (!r.cancelled()) got.push_back(std::get<B>(r.input));
+        if (calls == 1) f.ctx.captureNextInput({}, again);
+    };
+    f.ctx.captureNextInput({}, again);
+    f.pad(B::X, true);
+    CHECK(calls == 1);
+    CHECK(f.ctx.capturingInput());
+    f.pad(B::X, false);  // swallowed, not captured
+    CHECK(calls == 1);
+    f.pad(B::Y, true);
+    CHECK(calls == 2);
+    CHECK(got == std::vector<B>{B::X, B::Y});
+    CHECK(!f.ctx.capturingInput());
+}
+
+TEST_CASE("destroying the Context drops the capture with no callback") {
+    int calls = 0;
+    auto token = std::make_shared<int>(0);
+    std::weak_ptr<int> watch = token;
+    {
+        wb::Context ctx;
+        ctx.createWindow({.size{100, 100}});
+        ctx.captureNextInput({}, [&calls, t = std::move(token)](const wb::CapturedInput&) { ++calls; });
+    }
+    CHECK(calls == 0);
+    CHECK(watch.expired());  // the callback itself was destroyed
+}
+
+TEST_CASE("cancelInputCapture calls back once with a cancelled result") {
+    Fixture f;
+    f.ctx.cancelInputCapture();  // nothing to cancel
+    f.capture({.timeoutSeconds = 1});
+    f.ctx.cancelInputCapture();
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled());
+    f.ctx.cancelInputCapture();
+    f.ctx.update(2);
+    CHECK(f.results.size() == 1);
+}
+
+TEST_CASE("every GamepadButton round-trips through gamepadButtonName and parseGamepadButton") {
+    for (int i = 0; i <= static_cast<int>(B::RightTrigger); ++i) {
+        const auto b = static_cast<B>(i);
+        const std::string_view name = wb::gamepadButtonName(b);
+        CHECK(!name.empty());
+        CHECK(wb::parseGamepadButton(name) == b);
+        std::string lower(name);
+        for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        CHECK(wb::parseGamepadButton(lower) == b);
+    }
+    CHECK(wb::gamepadButtonName(B::DPadUp) == "DPadUp");
+    CHECK(wb::gamepadButtonName(B::LeftShoulder) == "LeftShoulder");
+    // The theme file's names parse too.
+    CHECK(wb::parseGamepadButton("dpad-up") == B::DPadUp);
+    CHECK(wb::parseGamepadButton("left-trigger") == B::LeftTrigger);
+    CHECK(!wb::parseGamepadButton(""));
+    CHECK(!wb::parseGamepadButton("Q"));
+    CHECK(!wb::parseGamepadButton("DPadUpp"));
+}
+
+TEST_CASE("BindingButton captures on activation and emits captured without applying it") {
+    Fixture f;
+    auto& bb = f.w.root().add<wb::BindingButton>(B::A);
+    f.ctx.update(0);
+    CHECK(bb.binding() == B::A);
+    CHECK(bb.typeName() == "BindingButton");
+    std::vector<wb::CapturedInput> got;
+    auto conn = bb.captured.connect([&](const wb::CapturedInput& r) { got.push_back(r); });
+    bb.focus();
+    f.pad(B::A, true);  // activates it
+    CHECK(bb.capturing());
+    CHECK(f.ctx.capturingInput());
+    CHECK(bb.text() == "Press a button\u2026");
+    f.pad(B::A, false);  // the activating press's up is not a capture
+    CHECK(got.empty());
+    f.pad(B::RightShoulder, true);
+    REQUIRE(got.size() == 1);
+    CHECK(std::get<B>(got[0].input) == B::RightShoulder);
+    CHECK(!bb.capturing());
+    CHECK(bb.binding() == B::A);  // the app applies it
+    CHECK(bb.text().empty());
+    bb.setBinding(B::RightShoulder);
+    CHECK(bb.binding() == B::RightShoulder);
+    // Enter activates it too; a cancel is emitted as well.
+    f.pad(B::RightShoulder, false);
+    f.key(wb::Key::Enter, true);
+    f.key(wb::Key::Enter, false);
+    CHECK(bb.capturing());
+    f.pad(B::Back, true);
+    REQUIRE(got.size() == 2);
+    CHECK(got[1].cancelled());
+}
+
+TEST_CASE("a BindingButton click starts a capture") {
+    Fixture f;
+    auto& bb = f.w.root().add<wb::BindingButton>(std::nullopt);
+    f.ctx.update(0);
+    CHECK(!bb.binding());
+    const wb::Rect r = bb.mapRectToWindow(bb.bounds());
+    f.ctx.queueEvent(f.w.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, r.center()});
+    f.ctx.queueEvent(f.w.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, r.center()});
+    f.ctx.update(0);
+    CHECK(bb.capturing());
+}
+
+TEST_CASE("BindingButton's glyph follows the family, a pad family when the family is not one") {
+    Fixture f;
+    auto& bb = f.w.root().add<wb::BindingButton>(B::X);
+    f.ctx.update(0);
+    REQUIRE(bb.prompt().button() == B::X);
+    f.ctx.setInputFamily(wb::InputFamily::PlayStation);
+    f.ctx.update(0);
+    CHECK(bb.prompt().shownFamily() == wb::InputFamily::PlayStation);
+    f.ctx.setInputFamily(wb::InputFamily::Nintendo);
+    f.ctx.update(0);
+    CHECK(bb.prompt().shownFamily() == wb::InputFamily::Nintendo);
+    // Keyboard and touch show the active pad's family, else a generic pad.
+    f.ctx.setInputFamily(wb::InputFamily::KeyboardMouse);
+    f.ctx.update(0);
+    CHECK(bb.prompt().shownFamily() == wb::InputFamily::Gamepad);
+    f.pad(B::Y, true);  // pad 1 (Xbox) becomes active and the family Xbox
+    f.ctx.setInputFamily(wb::InputFamily::Touch);
+    f.ctx.update(0);
+    CHECK(bb.prompt().shownFamily() == wb::InputFamily::Xbox);
+    bb.setBinding(B::B);
+    CHECK(bb.prompt().button() == B::B);
+}
+
+TEST_CASE("destroying a capturing BindingButton or its window drops the capture silently") {
+    Fixture f;
+    auto& bb = f.w.root().add<wb::BindingButton>(B::A);
+    f.ctx.update(0);
+    int emitted = 0;
+    auto conn = bb.captured.connect([&](const wb::CapturedInput&) { ++emitted; });
+    bb.focus();
+    f.key(wb::Key::Enter, true);
+    REQUIRE(bb.capturing());
+    bb.remove(wb::Transition::Immediate);
+    f.ctx.update(0);
+    CHECK(!f.ctx.capturingInput());
+    CHECK(emitted == 0);
+    f.key(wb::Key::Enter, false);
+
+    auto& other = f.ctx.createWindow({.size{100, 100}});
+    auto& bb2 = other.root().add<wb::BindingButton>(B::A);
+    f.ctx.update(0);
+    bb2.focus();
+    f.ctx.queueEvent(other.id(), wb::KeyEvent{wb::Key::Enter, true});
+    f.ctx.update(0);
+    REQUIRE(f.ctx.capturingInput());
+    f.ctx.destroyWindow(other);
+    CHECK(!f.ctx.capturingInput());
+    f.probe.focus();
+    f.pad(B::X, true);
+    CHECK(f.probe.buttons.size() == 1);  // routed as usual
+}
+
+TEST_CASE("destroying the Context while a BindingButton captures is clean") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{100, 100}});
+    auto& bb = w.root().add<wb::BindingButton>(B::A);
+    ctx.update(0);
+    bb.focus();
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Enter, true});
+    ctx.update(0);
+    CHECK(ctx.capturingInput());
+}
