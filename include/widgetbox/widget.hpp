@@ -937,6 +937,12 @@ protected:
     /// Whether e's pointer is captured by this widget right now. False after the capture was
     /// dropped (the widget was hidden or disabled) or moved to another widget.
     bool holdsCapture(const PointerEvent& e) const;
+    /// Lets go of e's pointer capture held by this widget, as the window does when a capturer is
+    /// hidden: Pressed is refreshed, and the window ignores the rest of that pointer's gesture
+    /// until its next Down (no widget gets its Moves or its release, so it clicks nothing).
+    /// captureDropped is not called. Nothing when this widget does not hold it. Runs no user
+    /// code.
+    void dropPointerCapture(const PointerEvent& e);
     /// Drop hooks, asked by the drag session (drag_drop.hpp). dragOver answers the action this
     /// widget accepts for the event (Ignore: not a target; the session then asks the parent).
     /// Defaults: the DropHandler's over (Ignore without one), its leave, its drop (false without

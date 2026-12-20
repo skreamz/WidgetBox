@@ -592,6 +592,19 @@ void Window::refreshPressed(Widget& w) {
     w.setStateFlag(WidgetState::Pressed, pressed);
 }
 
+void Window::dropCapture(Widget& w, PointerKey k) {
+    for (auto& c : captures_) {
+        if (!(c.pointer == k) || c.widget != &w) continue;
+        c.widget = nullptr;  // ignored until the pointer's next Down
+        refreshPressed(w);
+        if (k.type != PointerType::Touch) {
+            rehoverOnRelease_ = k;  // its release re-hovers
+            applyCursor();
+        }
+        return;
+    }
+}
+
 void Window::dropCapturesIn(Widget& w, bool silent) {
     // Non-silent only. The spare's buffer, given back at the end, so a steady state allocates
     // nothing (a nested call finds no spare and allocates).

@@ -559,6 +559,8 @@ private:
     /// Whether e's pointer is currently captured by w itself (not dropped, not moved elsewhere).
     bool capturedBy(const Widget& w, const PointerEvent& e) const;
     void refreshPressed(Widget& w);
+    /// Widget::dropPointerCapture: drops k's capture when w holds it. No user code.
+    void dropCapture(Widget& w, PointerKey k);
     /// The single place that forgets per-window pointer state for w's subtree, called when w is
     /// hidden, disabled or destroyed.
     /// `silent` (destruction safety net) clears focus without emitting blurred.

@@ -588,6 +588,10 @@ bool Widget::holdsCapture(const PointerEvent& e) const {
     return window_ && window_->capturedBy(*this, e);
 }
 
+void Widget::dropPointerCapture(const PointerEvent& e) {
+    if (window_) window_->dropCapture(*this, {e.type, e.pointerId});
+}
+
 bool Widget::captureWithin(const PointerEvent& e) const {
     if (!window_) return false;
     const Window::PointerKey key{e.type, e.pointerId};

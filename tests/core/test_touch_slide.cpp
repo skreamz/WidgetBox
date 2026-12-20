@@ -317,3 +317,40 @@ TEST_CASE("after a transfer every release path releases the new holder exactly o
     for (const auto& g : f.rec.buttons) ups += g.down ? 0 : 1;
     CHECK(ups == 2);
 }
+
+TEST_CASE("Slide::Release stops showing Pressed when it releases, and the finger's Up clicks nothing") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{800, 600}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& under = place(canvas.add<wb::Button>("under"), 300, 200, 500, 400);
+    int clicks = 0;
+    under.onClick([&] { ++clicks; });
+    auto& tc = place(canvas.add<wb::TouchControls>(), 0, 450, 800, 600);
+    auto& b = place(tc.add<wb::TouchButton>("X"), 100, 50, 200, 150);
+    b.setSlide(Slide::Release);
+    int released = 0;
+    auto conn = b.released.connect([&] { ++released; });
+    ctx.setInputFamily(wb::InputFamily::Touch);
+    ctx.update(0);
+    touch(ctx, win, A::Down, {150, 550}, 1);
+    REQUIRE(b.down());
+    CHECK(b.state().has(wb::WidgetState::Pressed));
+    touch(ctx, win, A::Move, {400, 300}, 1);  // off the button, over the Button
+    CHECK(!b.down());
+    CHECK(released == 1);
+    CHECK(!b.state().has(wb::WidgetState::Pressed));
+    touch(ctx, win, A::Move, {150, 550}, 1);  // back over it: no new press
+    CHECK(!b.down());
+    CHECK(!b.state().has(wb::WidgetState::Pressed));
+    touch(ctx, win, A::Move, {400, 300}, 1);
+    touch(ctx, win, A::Up, {400, 300}, 1);
+    CHECK(clicks == 0);
+    CHECK(released == 1);
+    CHECK(!under.state().has(wb::WidgetState::Pressed));
+    // The next finger presses it as usual.
+    touch(ctx, win, A::Down, {150, 550}, 2);
+    CHECK(b.down());
+    CHECK(b.state().has(wb::WidgetState::Pressed));
+    touch(ctx, win, A::Up, {150, 550}, 2);
+    CHECK(released == 2);
+}

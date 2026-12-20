@@ -143,7 +143,9 @@ private:
 ///
 /// setSlide changes what a slide does:
 /// - Release: the finger's first Move outside the bounds releases it (released, the virtual pad's
-///   up); the rest of that finger's gesture is ignored, so sliding back does not press it again.
+///   up) and lets go of the finger's capture, so Pressed goes with it. The window then ignores
+///   the rest of that finger's gesture (Widget::dropPointerCapture): sliding back does not press
+///   it again, and its Up clicks nothing, wherever it ends.
 /// - Transfer: a Move onto another TouchButton hands the press over when that button is the
 ///   topmost widget under the finger, is enabled and not down, accepts the pointer, has
 ///   Slide::Transfer too, and has the same nearest TouchControls ancestor. The capture moves to

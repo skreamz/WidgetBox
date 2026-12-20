@@ -603,9 +603,11 @@ bool TouchButton::handleEvent(const Event& e) {
         detail::HoldHook::continuousDrag(*this);  // a held control is never a context-menu hold
         return true;
     case PointerAction::Move:
-        // A finger it let go of (Slide::Release) keeps its capture: the rest is ignored.
         if (!b.owns(*pe)) return b.down || holdsCapture(*pe);
         if (b.slide == Slide::Release && !b.inside(pe->pos)) {
+            // The capture goes first, so Pressed clears and the window ignores the rest of the
+            // finger's gesture (no click from its Up). finish runs user code.
+            dropPointerCapture(*pe);
             b.finish();
         } else if (b.slide == Slide::Transfer) {
             const Vec2 at = mapToWindow(pe->pos);
