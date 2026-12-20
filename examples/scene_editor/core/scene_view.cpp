@@ -10,7 +10,6 @@
 #include <widgetbox/painter.hpp>
 #include <widgetbox/skin.hpp>
 #include <widgetbox/text_field.hpp>
-#include <widgetbox/transform.hpp>
 #include <widgetbox/widgets.hpp>
 
 namespace scene_editor {
@@ -19,18 +18,6 @@ namespace {
 
 /// The texture every Image node shows, looked up through the Context's texture resolver.
 constexpr std::string_view kImageTexture = "icon/star";
-
-/// A Panel whose one child (the Canvas holding the node's children) covers its whole rectangle,
-/// whatever padding the theme gives panels: children are placed against the panel's edges, as
-/// placeNode places them.
-class ScenePanel final : public wb::Panel {
-public:
-    void arrange(wb::Rect r) override {
-        wb::Widget::arrange(r);
-        for (const auto& c : children())
-            if (c->visible()) c->arrangeCached(r);
-    }
-};
 
 // Canvas layout params that put a widget where placeNode puts the node. A Canvas places a child
 // from anchors (fractions of its rect) plus offsets for each edge.
@@ -59,43 +46,6 @@ wb::Rect placedWith(const Node& n, wb::Rect parent, Geometry g) {
     t.size = g.size;
     return placeNode(t, parent);
 }
-
-/// A scene widget that takes keyboard focus only in play mode: in edit mode Tab and spatial
-/// navigation pass over it, without changing how it looks. The view rebuilds its widgets when
-/// the mode changes, so the flag is fixed for the widget's life.
-template <class W>
-class SceneWidget final : public W {
-public:
-    template <class... A>
-    explicit SceneWidget(bool play, A&&... args) : W(std::forward<A>(args)...), play_(play) {}
-    bool focusable() const override { return play_ && W::focusable(); }
-
-private:
-    bool play_;
-};
-
-/// A Label whose text sits toward its anchor's column: centred for the anchors in the middle
-/// column (Top, Center, Bottom), at the left otherwise. Its rectangle stays the node's.
-class SceneLabel final : public wb::Label {
-public:
-    SceneLabel(std::string text, bool centred) : wb::Label(std::move(text)), centred_(centred) {}
-
-protected:
-    void paintContent(wb::Painter& p) override {
-        const wb::Rect b = bounds();
-        const float shift = centred_ ? std::max(0.f, (b.w - measure({b.w, b.h}).w) / 2) : 0.f;
-        if (shift <= 0) {
-            wb::Label::paintContent(p);
-            return;
-        }
-        p.pushTransform(wb::Affine2::translation({shift, 0}));
-        wb::Label::paintContent(p);
-        p.popTransform();
-    }
-
-private:
-    bool centred_;
-};
 
 /// The part of [from, to) that no interval of `cuts` covers, as segments.
 template <class F>
@@ -222,22 +172,29 @@ wb::Widget& SceneView::build(wb::Widget& parent, const Node& node) {
     wb::Widget* w = nullptr;
     switch (node.type) {
     case NodeType::Panel: {
-        auto& panel = parent.add<ScenePanel>();
+        // The Canvas holding the node's children covers the whole panel, whatever padding the
+        // theme gives panels: children are placed against the panel's edges, as placeNode
+        // places them.
+        auto& panel = parent.add<wb::Panel>();
+        panel.setStylePatch(wb::StylePatch{.padding = wb::Insets{}});
         auto& inner = panel.add<wb::Canvas>();
+        inner.layout().stretch = 1;
         for (const auto& c : node.children) build(inner, *c);
         w = &panel;
         break;
     }
     case NodeType::Label: {
+        // The text sits toward its anchor's column: centred for the anchors in the middle column
+        // (Top, Center, Bottom), at the left otherwise. Its rectangle stays the node's.
         const bool middle = node.anchor == Anchor::Top || node.anchor == Anchor::Center || node.anchor == Anchor::Bottom;
-        w = &parent.add<SceneLabel>(node.text, middle);
+        w = &parent.add<wb::Label>(node.text).setTextAlign(middle ? wb::Align::Center : wb::Align::Start);
         break;
     }
-    case NodeType::Button: w = &parent.add<SceneWidget<wb::Button>>(play_, node.text); break;
-    case NodeType::Checkbox: w = &parent.add<SceneWidget<wb::Checkbox>>(play_, node.text, node.checked); break;
-    case NodeType::Slider: w = &parent.add<SceneWidget<wb::Slider>>(play_, 0.f, 1.f, node.value); break;
+    case NodeType::Button: w = &parent.add<wb::Button>(node.text); break;
+    case NodeType::Checkbox: w = &parent.add<wb::Checkbox>(node.text, node.checked); break;
+    case NodeType::Slider: w = &parent.add<wb::Slider>(0.f, 1.f, node.value); break;
     case NodeType::ProgressBar: w = &parent.add<wb::ProgressBar>().setValue(node.value); break;
-    case NodeType::TextField: w = &parent.add<SceneWidget<wb::TextField>>(play_, node.text); break;
+    case NodeType::TextField: w = &parent.add<wb::TextField>(node.text); break;
     case NodeType::Image: {
         // Shows nothing until the texture resolves (afterLayout); its size is the node's.
         auto& image = parent.add<wb::Image>(wb::TextureId::Invalid, wb::Size{node.size.x, node.size.y});
@@ -246,6 +203,10 @@ wb::Widget& SceneView::build(wb::Widget& parent, const Node& node) {
         break;
     }
     }
+    // The scene's widgets take keyboard focus only in play mode: in edit mode Tab and spatial
+    // navigation pass over them, without changing how they look. The view rebuilds its widgets
+    // when the mode changes.
+    if (!play_) w->setFocusable(false);
     w->setTag(node.tag);
     w->setAccessibleName(node.name);
     w->setEnabled(node.enabled);
