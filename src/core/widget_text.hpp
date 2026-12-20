@@ -22,13 +22,16 @@ void paintText(Painter& p, const Widget& w, const Style& font, std::string_view 
                const TextOptions& o, Align h = Align::Start);
 
 // Shapes and draws `text` in `box`, vertically centred and aligned horizontally by `h` (Fill
-// draws like Start). When the run overflows `box`, the glyphs are clipped to `box`.
+// draws like Start). A one-line run is aligned by its size. A run of several lines (wrapped, or
+// with line breaks) aligns each line on its own by its glyph quads' extent, so spaces at a
+// line's ends do not count. When the run overflows `box`, the glyphs are clipped to `box`.
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h = Align::Start);
 
 // As above, but an overflowing run is clipped to `overflowClip` instead of `box` (Label clips
-// to its bounds, not its content box).
+// to its bounds, not its content box). With `elidedAtStart`, an elided run draws like Start
+// whatever `h` is: it fills the box, short of a glyph's slack.
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
-               Align h, Rect overflowClip);
+               Align h, Rect overflowClip, bool elidedAtStart = false);
 
 }  // namespace wb::detail

@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -45,6 +47,30 @@ float firstGlyphX(const wb::DrawList& dl) {
             for (unsigned i = 0; i < c.indexCount; ++i)
                 x = std::min(x, dl.vertices[dl.indices[c.indexOffset + i]].pos.x);
     return x;
+}
+
+// The glyph quads grouped into rows by their top y (rounded to 0.5), top to bottom: each row's
+// (minX, maxX).
+std::vector<std::pair<float, float>> glyphRows(const wb::DrawList& dl) {
+    std::vector<std::pair<float, std::pair<float, float>>> rows;  // (top, (minX, maxX))
+    for (auto& c : dl.commands) {
+        if (c.texture != kGlyphAtlas) continue;
+        for (unsigned q = 0; q + 6 <= c.indexCount; q += 6) {
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f;
+            for (unsigned i = q; i < q + 6; ++i) {
+                const wb::Vertex& v = dl.vertices[dl.indices[c.indexOffset + i]];
+                x0 = std::min(x0, v.pos.x); x1 = std::max(x1, v.pos.x); y0 = std::min(y0, v.pos.y);
+            }
+            const float top = std::round(y0 * 2.f) / 2.f;
+            auto it = std::find_if(rows.begin(), rows.end(), [&](const auto& r) { return r.first == top; });
+            if (it == rows.end()) rows.push_back({top, {x0, x1}});
+            else it->second = {std::min(it->second.first, x0), std::max(it->second.second, x1)};
+        }
+    }
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::pair<float, float>> out;
+    for (auto& r : rows) out.push_back(r.second);
+    return out;
 }
 
 // The destination and uv rects of the single quad drawn with `tex`.
@@ -345,4 +371,124 @@ TEST_CASE("an Image with no texture or a fully transparent tint draws nothing") 
     clear.setTint({255, 255, 255, 255});
     ctx.update(0);
     CHECK(quadOf(ctx.paintWindow(w), kPhoto).found);
+}
+
+// ---- Label text alignment ----
+
+namespace {
+// A Label of fixed width `width` at the top left of a Column, not stretched across it.
+struct AlignedLabel {
+    wb::Context ctx;
+    wb::Window& w;
+    wb::Label& l;
+    AlignedLabel(std::string text, float width)
+        : w(ctx.createWindow({.size{400, 300}})), l(w.root().add<wb::Column>().add<wb::Label>(std::move(text))) {
+        l.layout().crossAlign = wb::Align::Start;
+        l.layout().preferred.w = width;
+    }
+    wb::Rect content() const { return l.bounds().inset(l.style().padding); }
+    std::vector<std::pair<float, float>> rows() {
+        ctx.update(0);
+        return glyphRows(ctx.paintWindow(w));
+    }
+};
+}  // namespace
+
+TEST_CASE("Label textAlign defaults to Start") {
+    wb::Label l("Hi");
+    CHECK(l.textAlign() == wb::Align::Start);
+    l.setTextAlign(wb::Align::Fill);
+    CHECK(l.textAlign() == wb::Align::Fill);  // stored as set
+}
+
+TEST_CASE("a centred label centres its line") {
+    AlignedLabel f("Hi", 200);
+    f.l.setTextAlign(wb::Align::Center);
+    const auto rows = f.rows();
+    REQUIRE(rows.size() == 1);
+    const wb::Rect c = f.content();
+    REQUIRE(c.w > 100);
+    CHECK(std::abs((rows[0].first + rows[0].second) / 2.f - (c.x + c.w / 2.f)) <= 1.f);
+}
+
+TEST_CASE("an End label ends at the content's right edge") {
+    AlignedLabel f("Hi", 200);
+    f.l.setTextAlign(wb::Align::End);
+    const auto rows = f.rows();
+    REQUIRE(rows.size() == 1);
+    const wb::Rect c = f.content();
+    CHECK(std::abs(rows[0].second - (c.x + c.w)) <= 1.f);
+}
+
+TEST_CASE("Fill draws a label like Start") {
+    AlignedLabel f("Hi", 200);
+    const auto start = f.rows();
+    f.l.setTextAlign(wb::Align::Fill);
+    const auto fill = f.rows();
+    REQUIRE(start.size() == 1);
+    REQUIRE(fill.size() == 1);
+    CHECK(fill[0].first == doctest::Approx(start[0].first));
+    CHECK(start[0].first == doctest::Approx(f.content().x));
+}
+
+TEST_CASE("wrapped Center aligns each line") {
+    AlignedLabel f("one two three four five six seven", 120);
+    f.l.setWrap(true);
+    f.l.setTextAlign(wb::Align::Center);
+    const auto rows = f.rows();
+    REQUIRE(rows.size() >= 2);
+    const wb::Rect c = f.content();
+    bool widthsDiffer = false;
+    for (auto& r : rows) {
+        CHECK(std::abs((r.first + r.second) / 2.f - (c.x + c.w / 2.f)) <= 1.f);
+        if (std::abs((r.second - r.first) - (rows[0].second - rows[0].first)) > 1.f) widthsDiffer = true;
+    }
+    CHECK(widthsDiffer);  // so each line was aligned on its own, not the run as a whole
+}
+
+TEST_CASE("wrapped End alignment ignores trailing spaces") {
+    AlignedLabel f("one two three four five six seven", 120);
+    f.l.setWrap(true);
+    f.l.setTextAlign(wb::Align::End);
+    const auto rows = f.rows();
+    REQUIRE(rows.size() >= 2);
+    const wb::Rect c = f.content();
+    for (auto& r : rows) CHECK(std::abs(r.second - (c.x + c.w)) <= 1.f);
+}
+
+TEST_CASE("an elided label aligns like Start") {
+    AlignedLabel f("a label far wider than eighty units", 80);
+    f.l.setElide(true);
+    const auto start = f.rows();
+    f.l.setTextAlign(wb::Align::Center);
+    const auto centre = f.rows();
+    REQUIRE(start.size() == 1);
+    REQUIRE(centre.size() == 1);
+    CHECK(std::abs(centre[0].first - start[0].first) <= 0.5f);
+}
+
+TEST_CASE("centred label follows a width change") {
+    AlignedLabel f("Hi", 200);
+    f.l.setTextAlign(wb::Align::Center);
+    auto rows = f.rows();
+    REQUIRE(rows.size() == 1);
+    f.l.layout().preferred.w = 300;
+    rows = f.rows();
+    REQUIRE(rows.size() == 1);
+    const wb::Rect c = f.content();
+    REQUIRE(f.l.bounds().w == doctest::Approx(300));
+    CHECK(std::abs((rows[0].first + rows[0].second) / 2.f - (c.x + c.w / 2.f)) <= 1.f);
+}
+
+TEST_CASE("alignment does not change the measured size") {
+    AlignedLabel f("one two three four five six seven", 120);
+    f.l.setWrap(true);
+    f.ctx.update(0);
+    const wb::Size start = f.l.measure({120, 1000});
+    for (wb::Align a : {wb::Align::Center, wb::Align::End}) {
+        f.l.setTextAlign(a);
+        const wb::Size s = f.l.measure({120, 1000});
+        CHECK(s.w == doctest::Approx(start.w));
+        CHECK(s.h == doctest::Approx(start.h));
+    }
 }
