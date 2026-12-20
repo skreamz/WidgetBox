@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
@@ -82,7 +83,8 @@ struct TestAccess {
     static Widget* hitTest(const Window& w, Vec2 p, PointerType type, const Widget* skip = nullptr) {
         return w.hitTest(p, type, skip);
     }
-    static std::size_t slopOwners(const Window& w) { return w.slopOwners_; }
+    // How many of w's direct children have a hit slop (its hit test's slop pass gate).
+    static std::size_t slopChildren(const Widget& w) { return w.visual_ ? w.visual_->slopChildren : 0; }
     static void setInputExcluded(Widget& w, bool on) { w.setInputExcluded(on); }
     // Widget::styleParts (protected).
     static std::span<const std::string_view> styleParts(const Widget& w) { return w.styleParts(); }

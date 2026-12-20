@@ -374,18 +374,21 @@ public:
     ///@}
 
     /// Extends where a pointer finds this widget beyond its bounds, by each edge's inset (a small
-    /// button that is easy to hit). The real bounds always win: a point inside any widget's own
-    /// bounds hits as before. Only where the hit test would land on an ancestor of this widget
-    /// (empty container space, or the window root) is the slop consulted: among the enabled,
-    /// hit-test visible slop owners there whose grown bounds contain the point, the one whose
-    /// bounds are nearest wins, and a tie goes to the topmost. A hidden or input-excluded
-    /// subtree is never hit, as before. Presses, hover, drag-and-drop targets and the rest of
-    /// the pointer routing use it alike; accessibility bounds do not change. Negative and NaN
-    /// insets count as 0; default none, which costs a window with no slop owner nothing. A
-    /// change re-hit-tests the hover after the next layout.
+    /// button that is easy to hit). Slop is resolved per container during the top-down hit
+    /// test: a container tries its children topmost first by their real bounds, as always; when
+    /// none holds the point, its children with a slop are tried next, before the container
+    /// itself and anything painted beneath it. Among the enabled, hit-test visible ones whose
+    /// grown bounds contain the point, the nearest bounds win, and a tie goes to the topmost. So
+    /// a sibling's real bounds beat a neighbour's slop, a widget painted above (a higher sibling,
+    /// a popup) wins with its real bounds, and a TouchButton's slop inside a TouchControls beats
+    /// a full-screen game view below the TouchControls. A hidden or input-excluded subtree is
+    /// never hit, as before. Presses, hover, drag-and-drop targets and the rest of the pointer
+    /// routing use it alike; accessibility bounds do not change. Negative and NaN insets count
+    /// as 0; default none, which costs nothing. A change re-hit-tests the hover after the next
+    /// layout.
     ///@{
     Widget& setHitSlop(Insets slop);
-    Insets hitSlop() const { return hitSlop_; }
+    Insets hitSlop() const;
     ///@}
 
     /// A different tag re-resolves the style without animating.
@@ -1165,6 +1168,10 @@ private:
     detail::WidgetVisual& visual();
     /// appear: queue the child's appear trigger (a new child; moveTo decides for itself).
     void attach(std::unique_ptr<Widget> child, std::size_t index, bool appear = true);
+    /// Whether setHitSlop gave this widget a slop (not all 0).
+    bool hasHitSlop() const;
+    /// Counts a child with a slop in (linked) or out of parent's WidgetVisual::slopChildren.
+    static void slopChildLinked(Widget& parent, bool linked);
     /// Whether this widget and every ancestor are visible, in a window, with none dying.
     bool shownInWindow() const;
     /// While on, the widget and its subtree are drawn as usual but never hit-tested (pointer input
@@ -1290,7 +1297,6 @@ private:
     bool moving_ = false;          ///< inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
-    Insets hitSlop_{};             ///< setHitSlop (each edge >= 0); counted in Window::slopOwners_
     bool accessHidden_ = false;    ///< setAccessibilityHidden
     std::optional<bool> focusableOverride_;                  ///< setFocusable
     std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor

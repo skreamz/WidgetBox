@@ -456,16 +456,13 @@ private:
     void showTooltip();
     /// `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
     /// `skip`: a subtree treated as absent (a moving DockFrame looking under itself).
-    /// With slop owners in the window (slopOwners_), a hit on nothing or on an ancestor of slop
-    /// owners then goes to the nearest slop hit below it (slopHit), when that is in the modal
-    /// region.
     Widget* hitTest(Vec2 p, PointerType type, const Widget* skip = nullptr) const;
     static Widget* hitTest(Widget& w, Vec2 p, PointerType type, const Widget* skip = nullptr);
-    /// Widget::setHitSlop's search among top's descendants (not top) for a window point: the
-    /// enabled, hit-test visible slop owner whose grown bounds contain it and whose bounds are
-    /// nearest, the topmost on a tie; hidden, input-excluded, singular and `skip` subtrees, and
-    /// children a clipping widget clips away there, are left out. Null when none. No user code.
-    static Widget* slopHit(Widget& top, Vec2 windowPoint, const Widget* skip);
+    /// hitTest's slop pass at w (Widget::setHitSlop), p in w's own frame: among w's children
+    /// with a slop that are visible, not input-excluded, not `skip`, hit-test visible and
+    /// enabled, the one whose grown bounds contain p and whose bounds are nearest, the topmost
+    /// on a tie. Null when none. No user code.
+    static Widget* slopChild(Widget& w, Vec2 p, const Widget* skip);
     /// Offers e to target, then to each ancestor until one returns true.
     /// Returns whether one handled it.
     static bool dispatch(Widget* target, const Event& e);
@@ -666,9 +663,6 @@ private:
     std::optional<HoverPos> hoverPos_;
     /// Set by layout invalidation, visibility, enabled and hit-test visibility changes, and removal.
     bool hoverDirty_ = false;
-    /// How many widgets in this window have a hit slop (Widget::setHitSlop): hitTest consults
-    /// slop only while it is not 0.
-    std::size_t slopOwners_ = 0;
     /// The tooltip popup (an internal Popup subclass, typeName "Tooltip"), created in the overlay
     /// on first use (raw: onSubtreeUnavailable clears it when it is destroyed); the hovered widget
     /// the pending timer or the shown tooltip is for (cleared by every hide, and when it becomes

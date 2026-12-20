@@ -35,6 +35,11 @@ struct Pad : wb::Widget {
     }
 };
 
+// A Pad that sets its slop before it has a parent.
+struct SlopPad : Pad {
+    SlopPad() { setHitSlop(Insets::all(3)); }
+};
+
 // A not hit-test visible Canvas over the root, and pad A over {100, 100}-{200, 150}.
 struct Slop {
     wb::Context ctx;
@@ -145,7 +150,7 @@ TEST_CASE("negative and NaN hit slop insets count as 0") {
     CHECK(f.at({206, 125}) == &f.a);
     f.a.setHitSlop(Insets::all(nan));
     CHECK(f.a.hitSlop() == Insets{});
-    CHECK(wb::TestAccess::slopOwners(f.win) == 0);
+    CHECK(wb::TestAccess::slopChildren(f.canvas) == 0);
 }
 
 TEST_CASE("the hit test's skip argument leaves out a slop owner's subtree") {
@@ -157,26 +162,63 @@ TEST_CASE("the hit test's skip argument leaves out a slop owner's subtree") {
     CHECK(wb::TestAccess::hitTest(f.win, {206, 125}, T, &f.canvas) == nullptr);
 }
 
-TEST_CASE("the window counts its slop owners through slop changes, moves and removal") {
+TEST_CASE("a parent counts its children with a hit slop through slop changes, moves and removal") {
     Slop f;
-    CHECK(wb::TestAccess::slopOwners(f.win) == 0);
+    using wb::TestAccess;
+    CHECK(TestAccess::slopChildren(f.canvas) == 0);
+    CHECK_FALSE(TestAccess::hasVisual(f.a));  // no slop allocates nothing
+    f.a.setHitSlop(Insets{});
+    CHECK_FALSE(TestAccess::hasVisual(f.a));
     f.a.setHitSlop(Insets::all(4));
-    CHECK(wb::TestAccess::slopOwners(f.win) == 1);
+    CHECK(TestAccess::slopChildren(f.canvas) == 1);
     f.a.setHitSlop(Insets{0, 0, 8, 0});
-    CHECK(wb::TestAccess::slopOwners(f.win) == 1);
+    CHECK(TestAccess::slopChildren(f.canvas) == 1);
     Pad& b = f.add(300, 300, 350, 350);
     b.setHitSlop(Insets::all(4));
-    CHECK(wb::TestAccess::slopOwners(f.win) == 2);
+    CHECK(TestAccess::slopChildren(f.canvas) == 2);
     auto& other = f.ctx.createWindow({.size{400, 400}});
     b.moveTo(other.root());
-    CHECK(wb::TestAccess::slopOwners(f.win) == 1);
-    CHECK(wb::TestAccess::slopOwners(other) == 1);
+    CHECK(TestAccess::slopChildren(f.canvas) == 1);
+    CHECK(TestAccess::slopChildren(other.root()) == 1);
     b.remove(wb::Transition::Immediate);
     f.ctx.update(0);
-    CHECK(wb::TestAccess::slopOwners(other) == 0);
-    f.canvas.remove(wb::Transition::Immediate);  // takes A with it
+    CHECK(TestAccess::slopChildren(other.root()) == 0);
+    f.a.setHitSlop(Insets{});
+    CHECK(TestAccess::slopChildren(f.canvas) == 0);
+    // A child added with a slop already set counts at once.
+    auto& c = place(f.canvas.add<SlopPad>(), 600, 0, 700, 50);
+    CHECK(TestAccess::slopChildren(f.canvas) == 1);
+    c.moveTo(f.canvas, 0);  // a reorder under the same parent
+    CHECK(TestAccess::slopChildren(f.canvas) == 1);
+    CHECK(f.at({702, 25}) == &c);
+    c.remove(wb::Transition::Immediate);
     f.ctx.update(0);
-    CHECK(wb::TestAccess::slopOwners(f.win) == 0);
+    CHECK(TestAccess::slopChildren(f.canvas) == 0);
+}
+
+TEST_CASE("a TouchButton's slop inside a TouchControls beats a full-screen game view below it") {
+    Slop f;
+    Pad& game = f.add(0, 0, 800, 600);  // hit-test visible, under the controls
+    auto& controls = place(f.canvas.add<wb::TouchControls>(), 0, 0, 800, 600);
+    controls.setAlwaysVisible(true);
+    auto& gas = place(controls.add<wb::TouchButton>("GAS"), 400, 400, 500, 500);
+    gas.setHitSlop(Insets::all(12));
+    f.ctx.update(0);
+    CHECK(f.at({508, 450}) == &gas);
+    CHECK(f.at({516, 450}) == &game);
+    CHECK(f.at({300, 300}) == &game);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, T, {508, 450}, 0, 1});
+    f.ctx.update(0);
+    CHECK(gas.down());
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, T, {508, 450}, 0, 1});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, T, {516, 450}, 0, 2});
+    f.ctx.update(0);
+    CHECK_FALSE(gas.down());
+    CHECK(game.downs == 1);
+    // A widget painted above the controls still wins with its real bounds.
+    Pad& above = f.add(505, 440, 520, 460);
+    f.ctx.update(0);
+    CHECK(f.at({508, 450}) == &above);
 }
 
 TEST_CASE("a Slide::Release TouchButton counts its hit slop as inside") {

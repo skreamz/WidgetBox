@@ -161,6 +161,10 @@ struct CodeStylePatch {
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
+    // Widget::setHitSlop (each edge >= 0), and how many direct children have a slop (the hit
+    // test's slop pass runs only at a widget where this is not 0).
+    Insets hitSlop{};
+    std::uint32_t slopChildren = 0;
     // The instance driving each property (the newest wins; AnimatorCore).
     std::array<AnimOwner, kOwnerSlots> owners{};
     // Animated style values: bit i set when field i (background, foreground, border, radius,

@@ -25,7 +25,6 @@ namespace wb {
 
 // Runs no user code: all teardown (and the destroyed signal) happens in teardown().
 Widget::~Widget() {
-    if (window_ && hitSlop_ != Insets{} && window_->slopOwners_ > 0) --window_->slopOwners_;
     gestures_.reset();  // first: each recogniser leaves its arena and cancels its deadline
     detail::FocusNav::forgetRemembered(*this);  // no focus group keeps a dangling memory
     if (auto* c = context()) c->forget(*this);
@@ -55,6 +54,7 @@ bool Widget::removalPendingFor(const Widget& w) const {
 
 void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appear) {
     child->parent_ = this;
+    if (child->hasHitSlop()) slopChildLinked(*this, true);
     child->setWindow(window_);
     index = std::min(index, children_.size());
     Widget& c = *child;
@@ -166,6 +166,7 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
                            [this](const auto& u) { return u.get() == this; });
     auto self = std::move(*it);
     old->children_.erase(it);
+    if (hasHitSlop()) slopChildLinked(*old, false);
     old->invalidateLayout();
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
     if (old != &newParent) old->childDetached(*this);  // no user code
@@ -367,10 +368,6 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 }
 
 void Widget::setWindow(Window* w) {
-    if (window_ != w && hitSlop_ != Insets{}) {  // the windows' slop owner counts follow
-        if (window_ && window_->slopOwners_ > 0) --window_->slopOwners_;
-        if (w) ++w->slopOwners_;
-    }
     window_ = w;
     if (w && visual_ && visual_->tickFnPending) {  // onTick before the widget was in a window
         visual_->tickFnPending = false;
@@ -428,6 +425,7 @@ void Widget::removeNow() {
     }
     auto self = std::move(*it);
     p->children_.erase(it);
+    if (hasHitSlop()) slopChildLinked(*p, false);
     parent_ = nullptr;
     p->invalidateLayout();
     // A removal requested during the parent's own teardown is deferred past it, so the parent
@@ -502,16 +500,23 @@ void Widget::setHitTestVisible(bool v) {
 Widget& Widget::setHitSlop(Insets slop) {
     auto edge = [](float v) { return v > 0 ? v : 0.f; };  // negative and NaN count as 0
     const Insets clean{edge(slop.left), edge(slop.top), edge(slop.right), edge(slop.bottom)};
-    if (clean == hitSlop_) return *this;
-    const bool had = hitSlop_ != Insets{};
-    hitSlop_ = clean;
-    const bool has = hitSlop_ != Insets{};
-    if (window_) {
-        if (has && !had) ++window_->slopOwners_;
-        else if (had && !has && window_->slopOwners_ > 0) --window_->slopOwners_;
-        window_->hoverDirty_ = true;
-    }
+    if (clean == hitSlop()) return *this;
+    const bool had = hasHitSlop();
+    visual().hitSlop = clean;
+    // The parent's count of children with a slop gates its hit test's slop pass.
+    if (parent_ && had != hasHitSlop()) slopChildLinked(*parent_, !had);
+    if (window_) window_->hoverDirty_ = true;
     return *this;
+}
+
+Insets Widget::hitSlop() const { return visual_ ? visual_->hitSlop : Insets{}; }
+
+bool Widget::hasHitSlop() const { return visual_ && visual_->hitSlop != Insets{}; }
+
+void Widget::slopChildLinked(Widget& parent, bool linked) {
+    std::uint32_t& n = parent.visual().slopChildren;
+    if (linked) ++n;
+    else if (n > 0) --n;
 }
 
 Widget& Widget::setContextMenu(Menu* m) {
