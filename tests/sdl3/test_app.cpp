@@ -309,6 +309,50 @@ TEST_CASE("iterate renders only on demand") {
   CHECK(app.frameCount() == 3);
 }
 
+TEST_CASE("designSize keeps the user scale fitted to the main window") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.size{1920, 1080}, .headless = true, .designSize = Size{1280, 720}});
+  Context& ctx = app.context();
+  CHECK(ctx.userScale() == doctest::Approx(1.5f).epsilon(1e-4));  // from the start
+  CHECK(app.iterate(false));
+  CHECK(ctx.userScale() == doctest::Approx(1.5f).epsilon(1e-4));
+  CHECK(app.window().layoutSize().w == doctest::Approx(1280.f));
+
+  SDL_Window* s = app.platform().sdlWindow(app.window().id());
+  REQUIRE(s != nullptr);
+  REQUIRE(SDL_SetWindowSize(s, 1280, 720));
+  SDL_SyncWindow(s);
+  CHECK(app.iterate(false));
+  REQUIRE(app.window().size().w == doctest::Approx(1280.f));
+  CHECK(ctx.userScale() == doctest::Approx(1.f).epsilon(1e-4));
+
+  // A scale preset still multiplies in.
+  ctx.setScalePreset(presets::tv());
+  CHECK(ctx.userScale() == doctest::Approx(1.5f).epsilon(1e-4));
+  REQUIRE(SDL_SetWindowSize(s, 640, 720));
+  SDL_SyncWindow(s);
+  CHECK(app.iterate(false));
+  CHECK(ctx.userScale() == doctest::Approx(0.5f * 1.5f).epsilon(1e-4));  // Contain: the width
+}
+
+TEST_CASE("designFit picks the axis, and without designSize the user scale is left alone") {
+  OffscreenDriver offscreen;
+  {
+    App app(AppOptions{.size{1000, 1000}, .headless = true, .designSize = Size{1280, 720},
+                       .designFit = ScaleFit::Cover});
+    CHECK(app.context().userScale() == doctest::Approx(1000.f / 720.f).epsilon(1e-4));
+  }
+  {
+    App app(AppOptions{.size{1000, 1000}, .headless = true});
+    app.context().setUserScale(2);
+    SDL_Window* s = app.platform().sdlWindow(app.window().id());
+    REQUIRE(SDL_SetWindowSize(s, 800, 600));
+    SDL_SyncWindow(s);
+    CHECK(app.iterate(false));
+    CHECK(app.context().userScale() == 2.f);
+  }
+}
+
 TEST_CASE("a still App renders no frames over 200 iterations") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});
