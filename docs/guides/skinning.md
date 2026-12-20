@@ -180,6 +180,7 @@ volume.clearSkins();                                  // removes every entry
 - **No snap.** A change re-resolves at once without starting a transition: the widget's styles are resolved again in the state they were last resolved in, and a running state transition heads for the new target instead of snapping. A change repaints and never relayouts.
 - Called from a state signal handler (`focused`, say), `setSkin` leaves that state change to the next update, which transitions and starts its triggers as usual.
 - Setting an entry allocates (the widget's skin list); applying one never does.
+- `Widget::setStylePatch(part, states, StylePatch)` is the same idea for every style field (colours, padding, font, effects as well as images). Its entries apply after the code skins, so they win over both the theme and `setSkin` ([theming guide](theming.md), section 2).
 
 ## 8. Animated skins
 

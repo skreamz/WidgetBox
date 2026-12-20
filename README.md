@@ -121,6 +121,24 @@ for (int i = 0; i < 100; ++i) list.add<wb::Label>("Row " + std::to_string(i));
 
 By default, scrolling moves the placed children (`Widget::translateChildren`) instead of laying them out again: their `bounds()` shift by the offset change, and no `measure` or `arrange` runs. An open popup anchored inside makes the area lay out instead, and a subclass whose `translatesOnScroll()` is false places its content again.
 
+### Everyday widget calls
+
+Things an app does to one widget, without a theme tag or a subclass (`<widgetbox/widget.hpp>`):
+
+- **Style from code**: `setStylePatch(part, states, StylePatch)` (or `setStylePatch(patch)` for the widget itself in every state) wins over the theme and the code skins, keyed by part and state like `setSkin`; `std::nullopt` removes an entry, `clearStylePatches()` all of them.
+- **Signals**: `resized` (a `Size`, when a layout pass changes the widget's size; the root's is its window's resize signal) and `hoverChanged` (`true` when the hover enters the widget's subtree, `false` when it leaves). Both run after the layout or the event, so a handler may change the tree.
+- **Per frame**: `onTick([](float dt) { ...; return keepGoing; })` runs every update until the handler returns false.
+- **Cursor and focus**: `setCursor(wb::PlatformBackend::Cursor::Grab)` and `setFocusable(true)` override `cursor()` and `focusable()`; `std::nullopt` goes back to them. The cursors for apps include `Wait`, `Progress`, `Crosshair`, `Grab` and `Grabbing` (SDL3 shows the last two as its hand and move cursors).
+- **Tree queries**: `findChild<wb::Slider>("volume")` and `findChildren<T>()` (depth-first, by type and an optional tag), `isAncestorOf(w)`, `hasFocusWithin()` and `hasHoverWithin()`.
+- **Design resolution**: `AppOptions::designSize` (with `designFit`, a `wb::ScaleFit`) keeps the user scale fitted to the main window, so a UI laid out for 1920 x 1080 fills any window; `wb::fitScale` computes it for other windows.
+
+```cpp
+auto& warning = root.add<wb::Label>("Low battery");
+warning.setStylePatch(wb::StylePatch{.foreground = wb::Color{230, 80, 60, 255}});
+root.resized.connect([&](wb::Size s) { sidebar.setVisible(s.w >= 900); });
+spinner.onTick([&](float dt) { angle += dt; spinner.invalidatePaint(); return loading; });
+```
+
 ### Popups and tooltips
 
 Popups, the Dropdown's list and tooltips live in each window's overlay (`Window::overlay()`), above the root. A `wb::Popup` opens next to an anchor (`popup.open(anchor, wb::Placement::Below)`), flips to the other side when it does not fit, and closes on `close()`, a press outside, Escape, Back or gamepad B. A tooltip is one call: `button.setTooltip("Saves the file")` shows it after the pointer rests on the widget. Popups and tooltips stay inside their window: they are clamped into it and never become OS windows of their own, so a popup near the edge of a small window is shortened or moved rather than drawn outside it.
@@ -142,7 +160,7 @@ Widgets:
 - **Toolbar** and **ToolButton** (`<widgetbox/toolbar.hpp>`): buttons bound to commands (icon, text or both; the tooltip shows the shortcut), one Tab stop with arrow-key roving, wrapped when it runs out of room, or with an overflow chevron at its end whose menu lists the tool buttons that do not fit.
 - **Splitter** (`<widgetbox/splitter.hpp>`): horizontal or vertical panes with draggable handles, minimum sizes and stretch-weighted resizing; it remembers the desired proportions, so shrinking the window below the minimums and growing it back restores them. Keyboard resizing came with docking.
 - **Dialog** (`<widgetbox/dialog.hpp>`): a modal card over a scrim in the window's overlay, with a default button, Escape to reject, a focus trap and a `finished(result)` signal; `showMessage(window, title, text, buttons, done)` builds one in a call. While a modal is open, application- and window-scoped key bindings (with them F10 and the menu bar's Alt mnemonics) do not fire; widget-scoped bindings inside the dialog do. Enter in a TextField inside a dialog submits the field only (the field consumes it); with focus on the dialog itself Enter clicks the default button, and a focused button, checkbox, radio, dropdown or tool button activates as usual.
-- **Toasts** (`<widgetbox/toast.hpp>`): `notify(window, "Saved", {.kind = wb::ToastKind::Success})` stacks a timed notification at the bottom right, paused while hovered, with an optional action button. Toasts stay clickable above an open dialog but never take focus. A press on a toast while a menu is open closes the menu and is consumed, as a press anywhere outside the menu is.
+- **Toasts** (`<widgetbox/toast.hpp>`): `notify(window, "Saved", {.kind = wb::ToastKind::Success})` stacks a timed notification (at the bottom right unless `setToastPlacement(window, placement)` anchors the stack elsewhere), paused while hovered, with an optional action button. Toasts stay clickable above an open dialog but never take focus. A press on a toast while a menu is open closes the menu and is consumed, as a press anywhere outside the menu is.
 
 ```cpp
 wb::Command& save = ctx.commands().add("file.save", "&Save", wb::Shortcut::parse("Primary+S"));
@@ -429,7 +447,7 @@ Known gaps: no named-pipe transport yet; no automatic restarts, multi-root works
 WidgetBox has motion for game UI and polished tools, with no relayout: a moving value repaints and nothing else. The [animation guide](docs/guides/animation.md) covers it all; the theme-file grammar is in the [theming guide](docs/guides/theming.md), section 6.
 
 - **Transforms and opacity** on every widget (`setRenderTransform`, `setOpacity`; `<widgetbox/transform.hpp>`), applied at paint time around the layout. Drawing stays crisp: primitives and text are generated at the transformed scale (up to 16x), slides stay pixel-aligned and rotated edges are anti-aliased. Input follows the drawing: a click lands on a rotated or scaled button where it is drawn.
-- **Animations** (`<widgetbox/animation.hpp>`, `<widgetbox/easing.hpp>`): keyframe tracks as plain data, an `Animator` driven by `Context::update(dt)` (time scale, redraw on demand, zero allocation per frame), handles, and a builder: `wb::animate(panel).slideFrom(wb::Edge::Left).fade(0, 1);`. The newest animation of a property wins. Style colours, radius and host properties (`setAnimatableProperty`) animate too; `Tween` and widget ticks serve custom widgets.
+- **Animations** (`<widgetbox/animation.hpp>`, `<widgetbox/easing.hpp>`): keyframe tracks as plain data, an `Animator` driven by `Context::update(dt)` (time scale, redraw on demand, zero allocation per frame), handles, and a builder: `wb::animate(panel).slideFrom(wb::Edge::Left).fade(0, 1);`. The newest animation of a property wins. Style colours, radius and host properties (`setAnimatableProperty`) animate too; `Tween` and widget ticks serve custom widgets, and `Widget::onTick` runs a per-frame handler on any widget.
 - **Triggers**: `on-appear`, `on-disappear` (exit animations: the widget leaves as a ghost, at most 5 s), `on-enter` and `on-leave`, in code (`StylePatch`) or a theme file's `@animation` blocks, retimed live by hot reload; `transition-ease` shapes state transitions.
 - **HUD widgets** (`<widgetbox/hud.hpp>`): `ValueBar`, a health bar with a lagging damage bar and a heal bar, and `Counter`, a score that counts to each new value.
 
@@ -478,7 +496,7 @@ Every part of every widget can be drawn from an image, including the parts drawn
 
 - **Skins, marks and ring skins** (`<widgetbox/skin.hpp>`): a part's box takes a nine-slice `skin`, its glyph a `mark`, its focus ring a `focus-ring-skin`; `skin-tint`, `mark-tint`, `skin-fit: reveal` (a fill uncovers its image) and `image-rendering: pixelated` (nearest sampling) cascade on their own. The scroll views have a `track` part.
 - **Per state, cross-faded**: a skin per state rule, cross-faded over the state's transition (the old image, then the new one over it).
-- **In code**: `Widget::setSkin(part, states, PartSkin)` wins over the theme, per part and per state; `clearSkins()`.
+- **In code**: `Widget::setSkin(part, states, PartSkin)` wins over the theme, per part and per state; `clearSkins()`. `Widget::setStylePatch` does the same for any style field, and wins over both.
 - **Animated**: sprite sheets (`frames(image, count, fps, columns, gap, loop | once)`) on the unscaled frame clock, redrawn only when a frame changes; `skin-tint` and `skin-frame` animate like other style values.
 - **Named by the host**: `texture("name")` in a theme, or `NineSlice::name` in code, resolved through `Context::setTextureResolver` (inside `update()` only, with hot reload, refresh and diagnostics), so a theme can draw an engine's assets and its `VkImage`s or SDL textures.
 - **Crisp, and the same on both renderers**: densities (`image("a.png", 2x)`), `image-set(...)`, SVG rasterised at the window's scale and again when it changes, and a half-texel inset rule that keeps atlas neighbours out of scaled skins without padding. Skins match within 1 per channel between `wb::sdl3` and `wb::vulkan`, art at its own density is texel-exact, a part's effects (`Slider::thumb { glow: ... }`) apply to the part alone, cached layers re-render only when a texture they sample changes, and a steady skinned frame allocates nothing and creates no texture, sampler or pipeline.
@@ -597,7 +615,7 @@ TextField:focus { border-color: $primary }
 app.loadTheme("themes/brand.wbtheme");  // logs problems, keeps the last good theme, reloads on save
 ```
 
-`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. Fonts, imports, scoped themes and the image syntax are covered in the [theming guide](docs/guides/theming.md), and skins (images for every widget part, per state, animated, named by the host) in the [skinning guide](docs/guides/skinning.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
+`@base dark` regenerates all built-in rules from the tokens, so changing `primary` recolours every widget. One widget's look in code, without a tag and a rule, is `widget.setStylePatch(wb::StylePatch{...})`, which wins over the theme. Fonts, imports, scoped themes and the image syntax are covered in the [theming guide](docs/guides/theming.md), and skins (images for every widget part, per state, animated, named by the host) in the [skinning guide](docs/guides/skinning.md). The `widgetbox_theme_switcher` example loads its two themes from `examples/theme_switcher/themes/`. There is no hot reload on phones.
 
 ## Phones
 
