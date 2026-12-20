@@ -156,6 +156,53 @@ TEST_CASE("values inside the dead zone are zero and the value is clamped to the 
     CHECK(f.stick.radius() == 512.f);
 }
 
+TEST_CASE("a stick locked to the horizontal axis reads x alone and keeps the virtual Y at 0") {
+    Fixture f;
+    CHECK(f.stick.axes() == wb::StickAxes::Both);
+    auto& rec = f.canvas.add<PadRecorder>();
+    f.ctx.update(0);
+    rec.focus();
+    f.stick.setAxes(wb::StickAxes::Horizontal).setGamepadStick(wb::GamepadStick::Left);
+    CHECK(f.stick.axes() == wb::StickAxes::Horizontal);
+    touch(f.ctx, f.win, A::Down, {100, 400}, 1);
+    touch(f.ctx, f.win, A::Move, {100, 336}, 1);  // straight up, a full radius
+    CHECK(f.stick.value() == Vec2{0, 0});
+    touch(f.ctx, f.win, A::Move, {132, 400}, 1);
+    CHECK(near(f.stick.value(), {rescaled(0.5f), 0}));
+    // x on its own: the diagonal does not shorten it, and the dead zone is x's alone.
+    touch(f.ctx, f.win, A::Move, {132, 336}, 1);
+    CHECK(near(f.stick.value(), {rescaled(0.5f), 0}));
+    touch(f.ctx, f.win, A::Move, {108, 336}, 1);  // x 0.125, inside the dead zone
+    CHECK(f.stick.value() == Vec2{0, 0});
+    touch(f.ctx, f.win, A::Move, {0, 300}, 1);  // past the radius: x is kept in [-1, 1]
+    CHECK(near(f.stick.value(), {-1, 0}));
+    CHECK(rec.last(GamepadAxis::LeftX) == doctest::Approx(-1));
+    CHECK(rec.last(GamepadAxis::LeftY) == 0.f);
+    for (const auto& a : rec.axes)
+        if (a.axis == GamepadAxis::LeftY) CHECK(a.value == 0.f);
+    touch(f.ctx, f.win, A::Up, {0, 300}, 1);
+    CHECK(rec.last(GamepadAxis::LeftX) == 0.f);
+}
+
+TEST_CASE("a stick locked to the vertical axis reads y alone") {
+    Fixture f;
+    f.stick.setAxes(wb::StickAxes::Vertical);
+    touch(f.ctx, f.win, A::Down, {100, 400}, 1);
+    touch(f.ctx, f.win, A::Move, {164, 400}, 1);  // straight right
+    CHECK(f.stick.value() == Vec2{0, 0});
+    touch(f.ctx, f.win, A::Move, {164, 432}, 1);
+    CHECK(near(f.stick.value(), {0, rescaled(0.5f)}));
+    touch(f.ctx, f.win, A::Move, {100, 300}, 1);
+    CHECK(near(f.stick.value(), {0, -1}));
+    touch(f.ctx, f.win, A::Up, {100, 300}, 1);
+    // Both again reads the disc as before.
+    f.stick.setAxes(wb::StickAxes::Both);
+    touch(f.ctx, f.win, A::Down, {100, 400}, 1);
+    touch(f.ctx, f.win, A::Move, {164, 400}, 1);
+    CHECK(near(f.stick.value(), {1, 0}));
+    touch(f.ctx, f.win, A::Up, {164, 400}, 1);
+}
+
 TEST_CASE("moved fires once per update that changes the value") {
     Fixture f;
     StickLog log(f.stick);

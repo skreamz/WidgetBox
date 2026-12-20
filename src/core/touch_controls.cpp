@@ -111,6 +111,7 @@ struct VirtualStick::Impl final : detail::TouchHeld {
     Mode mode = Mode::Floating;
     float radius = 64;
     float dead = 0.15f;
+    StickAxes axes = StickAxes::Both;
     std::optional<GamepadStick> stick;
     bool mouse = false;
 
@@ -141,6 +142,18 @@ struct VirtualStick::Impl final : detail::TouchHeld {
 
     void follow(Vec2 p) {
         Vec2 off = (p - base) * (1.0f / radius);
+        if (axes != StickAxes::Both) {
+            // One axis: the other reads 0, and the free one is kept in [-1, 1] on its own.
+            const bool h = axes == StickAxes::Horizontal;
+            float a = h ? off.x : off.y;
+            a = std::isfinite(a) ? std::clamp(a, -1.f, 1.f) : 0.f;
+            const float m = std::fabs(a);
+            const float v = m > dead ? std::copysign((m - dead) / (1 - dead), a) : 0.f;
+            knob = h ? Vec2{a, 0} : Vec2{0, a};
+            value = h ? Vec2{v, 0} : Vec2{0, v};
+            self.invalidatePaint();
+            return;
+        }
         float m = std::sqrt(off.x * off.x + off.y * off.y);
         if (!std::isfinite(m)) {
             off = {};
@@ -254,6 +267,12 @@ VirtualStick& VirtualStick::setDeadZone(float d) {
     return *this;
 }
 float VirtualStick::deadZone() const { return impl_->dead; }
+
+VirtualStick& VirtualStick::setAxes(StickAxes a) {
+    impl_->axes = a;
+    return *this;
+}
+StickAxes VirtualStick::axes() const { return impl_->axes; }
 
 VirtualStick& VirtualStick::setGamepadStick(std::optional<GamepadStick> s) {
     impl_->stick = s;

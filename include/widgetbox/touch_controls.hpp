@@ -43,6 +43,13 @@ namespace wb {
 
 enum class GamepadStick : std::uint8_t { Left, Right };
 
+/// The axes a VirtualStick reads (VirtualStick::setAxes).
+enum class StickAxes : std::uint8_t {
+    Both,        ///< x and y (default)
+    Horizontal,  ///< x only: y reads 0 (steering)
+    Vertical     ///< y only: x reads 0
+};
+
 /// A thumb stick. typeName "VirtualStick"; style parts {"base", "knob"}: each draws its part
 /// style's skin over the circle's square, else a circle in palette.surface at 60% alpha (base)
 /// and palette.primary (knob). The knob is 0.4 radius.
@@ -56,6 +63,10 @@ enum class GamepadStick : std::uint8_t { Left, Right };
 /// (y grows downward, like SDL's stick axes). moved fires once per update in which value()
 /// changed (from the touch poll, not per pointer Move). A second pointer is ignored while the
 /// stick is active. The release sets 0, emits moved({0, 0}) and then released.
+///
+/// setAxes locks it to one axis: the other reads 0, the free axis is the finger's offset along
+/// it over the radius, kept in [-1, 1], and the dead zone applies to that axis alone (a finger
+/// straight up on a Horizontal stick reads {0, 0}). The knob is drawn at the locked position.
 ///
 /// With setGamepadStick, every emitted change also queues GamepadAxisEvent{X, value.x} and
 /// {Y, value.y} (LeftX/LeftY or RightX/RightY) with kVirtualGamepadId to its window, and the
@@ -81,6 +92,12 @@ public:
     /// Default 0.15, clamped to [0, 0.9] (NaN is ignored).
     VirtualStick& setDeadZone(float d);
     float deadZone() const;
+    /// The axes it reads (see the class description); default StickAxes::Both. A change applies
+    /// from the next press or Move.
+    ///@{
+    VirtualStick& setAxes(StickAxes a);
+    StickAxes axes() const;
+    ///@}
     /// The virtual pad stick this one drives; nullopt (default) drives none.
     VirtualStick& setGamepadStick(std::optional<GamepadStick> s);
     std::optional<GamepadStick> gamepadStick() const;
