@@ -29,9 +29,8 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
                Align h = Align::Start);
 
 // As above, but an overflowing run is clipped to `overflowClip` instead of `box` (Label clips
-// to its bounds, not its content box). With `elidedAtStart`, an elided run draws like Start
-// whatever `h` is: it fills the box, short of a glyph's slack.
+// to its bounds, not its content box).
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
-               Align h, Rect overflowClip, bool elidedAtStart = false);
+               Align h, Rect overflowClip);
 
 }  // namespace wb::detail

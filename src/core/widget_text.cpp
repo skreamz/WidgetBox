@@ -51,12 +51,11 @@ GlyphRun alignLines(const GlyphRun& run, float boxW, float f) {
 }
 
 void paintRun(Painter& p, const Widget& w, std::string_view family, float size, std::string_view text, Rect box,
-              Color c, const TextOptions& o, Align h, Rect overflowClip, bool elidedAtStart) {
+              Color c, const TextOptions& o, Align h, Rect overflowClip) {
     Context* ctx = w.context();
     if (!ctx || text.empty() || c.a == 0) return;
     const std::shared_ptr<const GlyphRun> shaped = ctx->textCache().shape(ctx->fonts(), text, family, size, p.scale(), o);
     const GlyphRun& run = *shaped;
-    if (elidedAtStart && run.elided) h = Align::Start;
     const float f = h == Align::Center ? 0.5f : h == Align::End ? 1.0f : 0.0f;
     const bool perLine = f > 0 && run.lineCount > 1;
     // One line moves as a whole; several lines are aligned one by one, in a copy of the cached run.
@@ -84,7 +83,7 @@ Size measureText(const Widget& w, const Style& font, std::string_view text, cons
 
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
                const TextOptions& o, Align h) {
-    paintRun(p, w, familyOf(w, font), font.fontSize, text, box, c, o, h, box, false);
+    paintRun(p, w, familyOf(w, font), font.fontSize, text, box, c, o, h, box);
 }
 
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
@@ -93,8 +92,8 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 }
 
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
-               Align h, Rect overflowClip, bool elidedAtStart) {
-    paintRun(p, w, fontFamilyOf(w), w.style().fontSize, text, box, c, o, h, overflowClip, elidedAtStart);
+               Align h, Rect overflowClip) {
+    paintRun(p, w, fontFamilyOf(w), w.style().fontSize, text, box, c, o, h, overflowClip);
 }
 
 }  // namespace wb::detail

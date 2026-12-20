@@ -456,15 +456,22 @@ TEST_CASE("wrapped End alignment ignores trailing spaces") {
     for (auto& r : rows) CHECK(std::abs(r.second - (c.x + c.w)) <= 1.f);
 }
 
-TEST_CASE("an elided label aligns like Start") {
+TEST_CASE("an elided label is aligned like any line") {
     AlignedLabel f("a label far wider than eighty units", 80);
     f.l.setElide(true);
-    const auto start = f.rows();
     f.l.setTextAlign(wb::Align::Center);
-    const auto centre = f.rows();
-    REQUIRE(start.size() == 1);
-    REQUIRE(centre.size() == 1);
-    CHECK(std::abs(centre[0].first - start[0].first) <= 0.5f);
+    auto rows = f.rows();
+    const wb::Rect c = f.content();
+    REQUIRE(rows.size() == 1);
+    CHECK(std::abs((rows[0].first + rows[0].second) / 2.f - (c.x + c.w / 2.f)) <= 1.f);
+    CHECK(rows[0].first >= c.x - 0.5f);
+    CHECK(rows[0].second <= c.x + c.w + 0.5f);
+    f.l.setTextAlign(wb::Align::End);
+    rows = f.rows();
+    REQUIRE(rows.size() == 1);
+    CHECK(std::abs(rows[0].second - (c.x + c.w)) <= 1.f);
+    CHECK(rows[0].first >= c.x - 0.5f);
+    CHECK(rows[0].second <= c.x + c.w + 0.5f);
 }
 
 TEST_CASE("centred label follows a width change") {

@@ -61,8 +61,8 @@ public:
     ///@}
     /// Aligns the text within the content box: Start (the default), Center or End; Fill counts
     /// as Start. With wrap on, each line is aligned on its own by its glyphs' extent, so spaces
-    /// at a line's ends do not count. An elided line fills the box and is drawn from the start
-    /// edge. Alignment never changes the measured size; setting it repaints without a re-layout.
+    /// at a line's ends do not count. Without wrap, the single line is aligned, elided or not.
+    /// Alignment never changes the measured size; setting it repaints without a re-layout.
     Label& setTextAlign(Align a);
     /// The alignment as set by setTextAlign (Fill is kept as Fill); defaults to Align::Start.
     Align textAlign() const { return textAlign_; }
