@@ -630,6 +630,42 @@ bool Widget::showContextMenuAt(Vec2 windowPoint) {
     return window_->openContextMenu(*this, windowPoint, true);
 }
 
+void Widget::visitFindable(std::string_view tag, bool recursive, bool (*fn)(Widget&, void*), void* out) const {
+    const Context* c = context();
+    if (dying_ || (c && c->removalPending(*this))) return;
+    // Below a widget that is not pending, a descendant is pending only through its own flag or
+    // one of the ancestors visited on the way, whose subtrees are skipped: O(1) per widget.
+    auto pending = [](const Widget& w) {
+        return w.dying_ || w.pendingRemoval_ || (w.visual_ && w.visual_->exitRemoves);
+    };
+    auto visit = [&](auto& self, const Widget& parent) -> bool {
+        for (const auto& child : parent.children_) {
+            Widget& w = *child;
+            if (pending(w)) continue;
+            if ((tag.empty() || w.tag_ == tag) && fn(w, out)) return true;
+            if (recursive && self(self, w)) return true;
+        }
+        return false;
+    };
+    visit(visit, *this);
+}
+
+bool Widget::isAncestorOf(const Widget& w) const {
+    for (const Widget* x = w.parent_; x; x = x->parent_)
+        if (x == this) return true;
+    return false;
+}
+
+bool Widget::hasFocusWithin() const {
+    const Widget* f = window_ ? window_->focused_ : nullptr;
+    return f && (f == this || isAncestorOf(*f));
+}
+
+bool Widget::hasHoverWithin() const {
+    const Widget* h = window_ ? window_->hover_ : nullptr;
+    return h && (h == this || isAncestorOf(*h));
+}
+
 void Widget::hoverWithinNotify(bool inside) noexcept {
     hoverWithinChanged(inside);
     if (hoverChanged.size() == 0 || !window_ || dying_) return;

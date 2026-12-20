@@ -281,6 +281,39 @@ public:
     Context* context() const;
     ///@}
 
+    /// The first descendant (recursive: the whole subtree, depth-first in child order; otherwise
+    /// the direct children only) that is a T (dynamic_cast) and, for a non-empty tag, whose
+    /// tag() equals it; null for none. Widgets awaiting removal (and their subtrees) are
+    /// skipped, and a widget awaiting removal finds nothing. Runs no user code.
+    template <class T = Widget>
+    T* findChild(std::string_view tag = {}, bool recursive = true) const {
+        T* found = nullptr;
+        visitFindable(tag, recursive, [](Widget& w, void* out) {
+            T* t = dynamic_cast<T*>(&w);
+            if (t) *static_cast<T**>(out) = t;
+            return t != nullptr;
+        }, &found);
+        return found;
+    }
+    /// Every descendant findChild would consider a match, in its order (depth-first in child
+    /// order). Runs no user code.
+    template <class T = Widget>
+    std::vector<T*> findChildren(std::string_view tag = {}, bool recursive = true) const {
+        std::vector<T*> found;
+        visitFindable(tag, recursive, [](Widget& w, void* out) {
+            if (T* t = dynamic_cast<T*>(&w)) static_cast<std::vector<T*>*>(out)->push_back(t);
+            return false;
+        }, &found);
+        return found;
+    }
+    /// Whether w is a descendant of this widget: a parent chain from w reaches it. False for the
+    /// widget itself. A popup's anchor is not its ancestor (the popup lives in the overlay).
+    bool isAncestorOf(const Widget& w) const;
+    /// Whether this widget or a descendant holds its window's focus.
+    bool hasFocusWithin() const;
+    /// Whether this widget or a descendant is its window's hovered widget (see Hovered).
+    bool hasHoverWithin() const;
+
     /// Layout units, window-relative, as laid out. This is the widget's own frame: render
     /// transforms (setRenderTransform) of the widget or its ancestors move where it is drawn, not
     /// its bounds. Widget APIs that speak of window points or window layout units for a widget's
@@ -1158,6 +1191,9 @@ private:
     /// Calls hoverWithinChanged(inside) and, when hoverChanged has a connection, queues its
     /// emission in the window (Window::emitHoverSignals). No user code; never throws.
     void hoverWithinNotify(bool inside) noexcept;
+    /// findChild and findChildren: calls fn(w, out) on each candidate whose tag matches, in
+    /// their order, until it returns true. Skips pending removals (see findChild).
+    void visitFindable(std::string_view tag, bool recursive, bool (*fn)(Widget&, void*), void* out) const;
     void setWindow(Window* w);
     void removeNow();
     void setState(WidgetStates s) { state_ = s; }
