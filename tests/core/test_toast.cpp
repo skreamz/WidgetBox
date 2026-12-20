@@ -594,3 +594,130 @@ TEST_CASE("the onClosed helper connects and chains") {
     t.closed.emit();
     CHECK(closed == 1);
 }
+
+// --- Placement ----------------------------------------------------------------------------------
+
+TEST_CASE("toastPlacement defaults to the bottom right with an inset of 16") {
+    Fixture f;
+    const wb::ToastPlacement p = wb::toastPlacement(f.win);
+    CHECK(p.horizontal == wb::Align::End);
+    CHECK(p.vertical == wb::Align::End);
+    CHECK(p.inset == wb::Insets{16.f, 16.f, 16.f, 16.f});
+}
+
+TEST_CASE("top-centre toasts stack downward, newest at the top") {
+    Fixture f;
+    wb::setToastPlacement(f.win, {wb::Align::Center, wb::Align::Start, {16.f, 16.f, 16.f, 16.f}});
+    wb::Toast& a = wb::notify(f.win, "first");
+    wb::Toast& b = wb::notify(f.win, "second");
+    wb::Toast& c = wb::notify(f.win, "third");
+    f.ctx.update(0);
+    CHECK(c.bounds().y == doctest::Approx(16));
+    CHECK(b.bounds().y == doctest::Approx(c.bounds().y + c.bounds().h + 8.f));
+    CHECK(a.bounds().y == doctest::Approx(b.bounds().y + b.bounds().h + 8.f));
+    for (const wb::Toast* t : {&a, &b, &c}) {
+        CHECK(t->bounds().x == doctest::Approx((800.f - 360.f) / 2.f));
+        CHECK(t->bounds().w == doctest::Approx(360));
+    }
+}
+
+TEST_CASE("top-left and bottom-left anchors") {
+    Fixture f;
+    wb::setToastPlacement(f.win, {.horizontal = wb::Align::Start, .vertical = wb::Align::Start});
+    wb::Toast& t = wb::notify(f.win, "Saved");
+    f.ctx.update(0);
+    CHECK(t.bounds().x == doctest::Approx(16));
+    CHECK(t.bounds().y == doctest::Approx(16));
+    wb::setToastPlacement(f.win, {.horizontal = wb::Align::Start, .vertical = wb::Align::End});
+    f.ctx.update(0);
+    CHECK(t.bounds().x == doctest::Approx(16));
+    CHECK(t.bounds().y + t.bounds().h == doctest::Approx(584));
+}
+
+TEST_CASE("vertically centred toasts form one centred block") {
+    Fixture f;
+    wb::setToastPlacement(f.win, {.horizontal = wb::Align::End, .vertical = wb::Align::Center});
+    wb::Toast& a = wb::notify(f.win, "first");
+    wb::Toast& b = wb::notify(f.win, "second, with a longer message that wraps onto another line or two");
+    f.ctx.update(0);
+    const float top = a.bounds().y, bottom = b.bounds().y + b.bounds().h;
+    CHECK(std::abs((top + bottom) / 2.f - 300.f) <= 0.5f);
+    CHECK(b.bounds().y == doctest::Approx(a.bounds().y + a.bounds().h + 8.f));
+    CHECK(b.bounds().x + b.bounds().w == doctest::Approx(784));
+}
+
+TEST_CASE("the inset replaces the margin") {
+    Fixture f;
+    wb::setToastPlacement(f.win, {wb::Align::End, wb::Align::End, {10.f, 20.f, 30.f, 40.f}});
+    wb::Toast& t = wb::notify(f.win, "Saved");
+    f.ctx.update(0);
+    CHECK(t.bounds().x + t.bounds().w == doctest::Approx(770));
+    CHECK(t.bounds().y + t.bounds().h == doctest::Approx(560));
+}
+
+TEST_CASE("bad insets count as 0") {
+    Fixture f;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const wb::Insets bad{-5.f, nan, inf, -1.f};
+    wb::setToastPlacement(f.win, {wb::Align::End, wb::Align::End, bad});
+    wb::Toast& t = wb::notify(f.win, "Saved");
+    f.ctx.update(0);
+    CHECK(t.bounds().x + t.bounds().w == doctest::Approx(800));
+    CHECK(t.bounds().y + t.bounds().h == doctest::Approx(600));
+    // Stored as set: cleaning happens when the placement is used.
+    CHECK(wb::toastPlacement(f.win).inset.left == -5.f);
+    CHECK(std::isinf(wb::toastPlacement(f.win).inset.right));
+}
+
+TEST_CASE("Fill counts as End") {
+    Fixture f;
+    wb::setToastPlacement(f.win, {.horizontal = wb::Align::Fill, .vertical = wb::Align::Fill});
+    wb::Toast& t = wb::notify(f.win, "Saved");
+    f.ctx.update(0);
+    CHECK(t.bounds().x + t.bounds().w == doctest::Approx(784));
+    CHECK(t.bounds().y + t.bounds().h == doctest::Approx(584));
+    CHECK(t.bounds().w == doctest::Approx(360));
+}
+
+TEST_CASE("toast placement in a narrow window") {
+    Fixture f({300, 400});
+    wb::setToastPlacement(f.win, {.horizontal = wb::Align::Center, .vertical = wb::Align::Start});
+    wb::Toast& t = wb::notify(f.win, "A longer message that wraps in a narrow window");
+    f.ctx.update(0);
+    CHECK(t.bounds().w == doctest::Approx(300 - 32));
+    CHECK(t.bounds().x == doctest::Approx(16));
+    CHECK(t.bounds().y == doctest::Approx(16));
+}
+
+TEST_CASE("changing the placement moves shown toasts") {
+    Fixture f;
+    wb::Toast& t = wb::notify(f.win, "Saved", {.seconds = 4});
+    int closed = 0;
+    t.closed.connect([&] { ++closed; });
+    f.ctx.update(0);
+    CHECK(t.bounds().y + t.bounds().h == doctest::Approx(584));
+    f.ctx.update(1);
+    wb::setToastPlacement(f.win, {.horizontal = wb::Align::Center, .vertical = wb::Align::Start});
+    f.ctx.update(0);
+    CHECK(t.bounds().y == doctest::Approx(16));
+    CHECK(t.bounds().x == doctest::Approx(220));
+    CHECK(t.visible());
+    CHECK(closed == 0);
+    CHECK(toastCount(f.win) == 1);
+    f.ctx.update(2.98);
+    CHECK(closed == 0);  // not re-timed: the 3 s left still run
+    f.ctx.update(0.03);
+    CHECK(closed == 1);
+    CHECK(toastCount(f.win) == 0);
+}
+
+TEST_CASE("setToastPlacement before any toast keeps the placement for later toasts") {
+    Fixture f;
+    wb::setToastPlacement(f.win, {.horizontal = wb::Align::Start, .vertical = wb::Align::Start});
+    CHECK(wb::toastPlacement(f.win).horizontal == wb::Align::Start);
+    wb::Toast& t = wb::notify(f.win, "Saved");
+    f.ctx.update(0);
+    CHECK(t.bounds().x == doctest::Approx(16));
+    CHECK(t.bounds().y == doctest::Approx(16));
+}

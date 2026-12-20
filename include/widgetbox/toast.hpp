@@ -35,16 +35,20 @@ struct ToastOptions {
 };
 
 /// A notification posted by notify(). Toasts live in their window's toast stack: an internal
-/// overlay child (typeName "ToastStack") that fills the overlay inset by 16, is not hit-test
-/// visible (input passes through it, except over a toast) and is raised above the other overlay
-/// children on every notify, and again by Dialog::open, so toasts show above an open dialog and
-/// stay clickable (a modal leaves the toast stack in its region for pointer input only: nothing in
-/// it can take focus, be a Tab stop or a key-binding scope while the modal is up).
+/// overlay child (typeName "ToastStack") that fills the overlay inset by the window's
+/// ToastPlacement::inset (16 by default), is not hit-test visible (input passes through it,
+/// except over a toast) and is raised above the other overlay children on every notify, and again
+/// by Dialog::open, so toasts show above an open dialog and stay clickable (a modal leaves the
+/// toast stack in its region for pointer input only: nothing in it can take focus, be a Tab stop
+/// or a key-binding scope while the modal is up).
 ///
-/// Layout: toasts are 360 wide (the stack width, the window's width minus 32, when narrower),
-/// placed from the bottom-right corner upward, newest at the bottom, 8 apart. At most 4 show; the
-/// others wait, hidden, in order, and show as shown ones close or are removed (a toast the
-/// application hides keeps its place).
+/// Layout: the window's ToastPlacement (setToastPlacement) anchors the stack; by default it is
+/// the bottom-right corner with an inset of 16. Toasts are 360 wide (the inset area's width, by
+/// default the window's width minus 32, when narrower), 8 apart, at the left, centre or right of
+/// the inset area. Anchored at the bottom they stack upward, newest at the bottom; at the top they
+/// stack downward, newest at the top; centred vertically they form one centred block, newest at
+/// its bottom. At most 4 show; the others wait, hidden, in order, and show as shown ones close or
+/// are removed (a toast the application hides keeps its place).
 ///
 /// Look: typeName "Toast", Role::Toast, tags "info" (the default), "success", "warning" and
 /// "error". The part "accent" is a 3-unit bar inside the left padding, full content height; the
@@ -131,6 +135,26 @@ private:
     TimerId timer_ = TimerId::Invalid;
     Rect accent_{}, textBox_{}, close_{};  ///< relative to bounds()' origin
 };
+
+/// Where a window's toasts show: the stack's anchor on each axis and its inset in the window.
+struct ToastPlacement {
+    /// Start (left), Center or End (right) of the inset area. Fill counts as End.
+    Align horizontal = Align::End;
+    /// Start (top: toasts stack downward, newest at the top), Center (one centred block, newest
+    /// at its bottom) or End (bottom: toasts stack upward, newest at the bottom). Fill counts as
+    /// End.
+    Align vertical = Align::End;
+    /// The stack's distance in from each edge of the window, for example to keep toasts off touch
+    /// controls. Values that are negative or not finite count as 0.
+    Insets inset{16, 16, 16, 16};
+};
+
+/// Sets where w's toasts show (creating w's toast stack when it has none). Toasts already showing
+/// move on the next layout; their order, timers and waiting are unchanged.
+void setToastPlacement(Window& w, ToastPlacement p);
+
+/// w's toast placement, as last set (the default ToastPlacement when never set).
+ToastPlacement toastPlacement(const Window& w);
 
 /// Posts a toast with `text` to w's toast stack (creating the stack in w's overlay the first time),
 /// raises the stack above the other overlay children, and returns the toast. It shows at once,
