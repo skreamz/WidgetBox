@@ -49,6 +49,7 @@ protected:
 class Label : public Widget {
 public:
     explicit Label(std::string text) : text_(std::move(text)) {}
+    /// Relayouts and repaints when the text changes; does nothing when it equals text().
     Label& setText(std::string t);
     const std::string& text() const { return text_; }
     /// Wrap breaks lines at the content width; elide ends one overflowing line with an ellipsis.
@@ -97,6 +98,7 @@ public:
     explicit Button(std::string text) : text_(std::move(text)) {}
     /// Connects fn to clicked.
     Button& onClick(std::function<void()> fn);
+    /// Relayouts and repaints when the text changes; does nothing when it equals text().
     Button& setText(std::string t);
     const std::string& text() const { return text_; }
     /// The children's widths, 6 between items, the text width and the padding; the height is the
@@ -279,11 +281,13 @@ public:
     /// Image(a.texture(), a.size()). It does not own the texture: keep the asset alive while the
     /// Image is drawn.
     explicit Image(const ImageAsset& a);
-    /// Shows another texture; the arguments are as the constructor's.
+    /// Shows another texture; the arguments are as the constructor's. Relayouts when the natural
+    /// size changes, repaints when only the texture or the uv does, and does nothing when all
+    /// three are unchanged.
     Image& setTexture(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
     Image& setFit(ImageFit f);
     /// Multiplies the image's colours (default opaque white: unchanged). A tint with alpha 0
-    /// draws nothing.
+    /// draws nothing. Does nothing when the colour is unchanged.
     Image& setTint(Color c);
     TextureId texture() const { return tex_; }
     ImageFit fit() const { return fit_; }

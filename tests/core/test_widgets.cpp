@@ -499,3 +499,86 @@ TEST_CASE("alignment does not change the measured size") {
         CHECK(s.h == doctest::Approx(start.h));
     }
 }
+
+TEST_CASE("Label::setText with the same text neither relayouts nor repaints") {
+    struct CountingLabel : wb::Label {
+        int measures = 0;
+        using wb::Label::Label;
+        wb::Size measure(wb::Size available) override { ++measures; return wb::Label::measure(available); }
+    };
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& l = w.root().add<wb::Row>().add<CountingLabel>("Hi");
+    ctx.update(0);
+    const int before = l.measures;
+    REQUIRE(before > 0);
+    wb::test::clearRedraw(ctx);
+    l.setText("Hi");
+    CHECK_FALSE(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(l.measures == before);
+    l.setText("Hello");  // a new text still relayouts and repaints
+    CHECK(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(l.measures > before);
+}
+
+TEST_CASE("Button::setText with the same text neither relayouts nor repaints") {
+    struct CountingButton : wb::Button {
+        int measures = 0;
+        using wb::Button::Button;
+        wb::Size measure(wb::Size available) override { ++measures; return wb::Button::measure(available); }
+    };
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& b = w.root().add<wb::Row>().add<CountingButton>("Hi");
+    ctx.update(0);
+    const int before = b.measures;
+    REQUIRE(before > 0);
+    wb::test::clearRedraw(ctx);
+    b.setText("Hi");
+    CHECK_FALSE(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(b.measures == before);
+    b.setText("Hello");
+    CHECK(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(b.measures > before);
+}
+
+TEST_CASE("Image::setTexture relayouts only for a new size and does nothing when unchanged") {
+    struct CountingImage : wb::Image {
+        int measures = 0;
+        using wb::Image::Image;
+        wb::Size measure(wb::Size available) override { ++measures; return wb::Image::measure(available); }
+    };
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& img = w.root().add<wb::Row>().add<CountingImage>(kPhoto, wb::Size{40, 30}, wb::Rect{0, 0, 0.5f, 0.5f});
+    ctx.update(0);
+    const int before = img.measures;
+    REQUIRE(before > 0);
+    wb::test::clearRedraw(ctx);
+    img.setTexture(kPhoto, {40, 30}, {0, 0, 0.5f, 0.5f});  // all the same
+    CHECK_FALSE(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(img.measures == before);
+    img.setTexture(kPhoto, {40, 30}, {0.5f, 0, 0.5f, 0.5f});  // another region, the same size
+    CHECK(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(img.measures == before);
+    CHECK(quadOf(ctx.paintWindow(w), kPhoto).uv.x == doctest::Approx(0.5f));
+    img.setTexture(kPhoto, {50, 30}, {0.5f, 0, 0.5f, 0.5f});  // a new size relayouts
+    ctx.update(0);
+    CHECK(img.measures > before);
+    CHECK(img.bounds().w == doctest::Approx(50));
+}
+
+TEST_CASE("Image::setTint with the same colour does not repaint") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& img = w.root().add<wb::Row>().add<wb::Image>(kPhoto, wb::Size{40, 30});
+    img.setTint({255, 0, 0, 255});
+    ctx.update(0);
+    wb::test::clearRedraw(ctx);
+    img.setTint({255, 0, 0, 255});
+    CHECK_FALSE(ctx.needsRedraw());
+    img.setTint({0, 255, 0, 255});
+    CHECK(ctx.needsRedraw());
+}

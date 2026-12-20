@@ -8,22 +8,13 @@
 
 namespace game {
 
-namespace {
-
-// The log takes no focus: the HUD has no focusable widget while the chat is closed (the input
-// ownership rule), and a click on the log must not steal the field's focus while it is open.
-class ChatLog final : public wb::TextEdit {
-public:
-    bool focusable() const override { return false; }
-};
-
-}  // namespace
-
 ChatPanel::ChatPanel() {
     setTag("chat");
     setSpacing(6);
-    auto& logView = add<ChatLog>();
-    log_ = &logView;
+    log_ = &add<wb::TextEdit>();
+    // The log takes no focus: the HUD has no focusable widget while the chat is closed (the input
+    // ownership rule), and a click on the log must not steal the field's focus while it is open.
+    log_->setFocusable(false);
     log_->setTag("chat-log");
     log_->setAccessibleName("Chat");
     log_->setReadOnly(true);

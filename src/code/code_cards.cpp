@@ -542,7 +542,7 @@ void CodeEditor::Impl::showHoverCard() {
             hov.labels.push_back(&l);
         }
         Label& l = *hov.labels[i];
-        if (l.text() != *lines[i].text) l.setText(*lines[i].text);
+        l.setText(*lines[i].text);
         if (l.tag() != lines[i].tag) l.setTag(lines[i].tag);
         if (!l.visible()) l.setVisible(true, Transition::Immediate);
     }
@@ -723,7 +723,7 @@ void CodeEditor::Impl::showSignature(const SignatureHelpInfo& help) {
     }
     if (!ensureSignaturePopup()) return;
     const auto set = [](Label* l, std::string text) {
-        if (l->text() != text) l->setText(std::move(text));
+        l->setText(std::move(text));
         const bool shown = !l->text().empty();
         if (l->visible() != shown) l->setVisible(shown, Transition::Immediate);
     };

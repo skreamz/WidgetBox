@@ -1370,9 +1370,7 @@ Member setSystemPicker(std::unique_ptr< detail::PickerImpl > picker) (function) 
 Member setTarget(WindowId window, const RenderTarget &target) (function) of class wb::sdl3::Renderer is not documented.
 Member setText(ItemKey item, std::string text) (function) of class wb::TreeStore is not documented.
 Member setText(std::string format, std::string text) (function) of class wb::DragData is not documented.
-Member setText(std::string t) (function) of class wb::Button is not documented.
 Member setText(std::string t) (function) of class wb::Checkbox is not documented.
-Member setText(std::string t) (function) of class wb::Label is not documented.
 Member setText(std::string t) (function) of class wb::Radio is not documented.
 Member setValue(std::string format, T value) (function) of class wb::DragData is not documented.
 Member settings (variable) of struct wb::code::LspServerConfig is not documented.

@@ -722,7 +722,7 @@ void CodeEditor::Impl::updateCompletionDetail() {
         if (comp.detail->visible()) comp.detail->setVisible(false, Transition::Immediate);
         return;
     }
-    if (comp.detail->text() != *d) comp.detail->setText(*d);
+    comp.detail->setText(*d);
     if (!comp.detail->visible()) comp.detail->setVisible(true, Transition::Immediate);
 }
 

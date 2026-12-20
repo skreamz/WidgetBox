@@ -149,8 +149,14 @@ struct Step {
     std::function<std::string()> run;
 };
 
+// The window's in-process tests (tests/examples/media_player/gui_*.cpp) reach its state through
+// this, as the --exit run's steps do from inside.
+struct PlayerTest;
+
 // The whole window. Built after the App and destroyed before it; connections to `this` go first.
 class Player {
+    friend struct PlayerTest;
+
 public:
     Player(wb::App& app, const Options& o);
     ~Player();
@@ -188,9 +194,11 @@ private:
     void toggleLike();
     void startDriver();
     void postToast(std::string text);
-    // After every layout pass: the layout mode, the pages' places, the grid's cells and the
-    // table's columns for the width.
-    void onLayout();
+    // On the shell's resized: the layout mode and the pages' places, the now-playing panel and
+    // the transport bar's volume slider for the window's width.
+    void onShellResized();
+    // The album card's cover and details beside its tracks when the middle column is roomy.
+    void fitAlbum();
     void placePages();
     void placeAlbum();
     void setBarSides(bool even);
@@ -248,7 +256,6 @@ private:
     std::vector<std::vector<bool>> liked_;
 
     LayoutMode mode_ = LayoutMode::Wide;
-    bool placed_ = false;
     Page page_ = Page::Library;
     std::size_t shownAlbum_ = kOpeningAlbum;
     bool syncing_ = false;
@@ -260,7 +267,7 @@ private:
     std::shared_ptr<AlbumsModel> albums_;
     std::shared_ptr<TracksModel> tracks_;
 
-    mp::Shell* shell_ = nullptr;
+    wb::Column* shell_ = nullptr;
     // Wide.
     wb::Column* wide_ = nullptr;
     wb::Panel *sidebar_ = nullptr, *right_ = nullptr, *transportBar_ = nullptr;

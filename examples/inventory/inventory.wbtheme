@@ -27,7 +27,6 @@
 }
 
 // ---- Surfaces ----
-Shell { background: $background }
 Panel.frame {
     skin: nine-slice(texture("inv/panel"), 8);
     image-rendering: pixelated;

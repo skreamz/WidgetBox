@@ -390,10 +390,15 @@ add_library(widgetbox_media_player_core STATIC media_player/library.cpp)
 target_include_directories(widgetbox_media_player_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media_player")
 target_link_libraries(widgetbox_media_player_core PUBLIC widgetbox::core)
 wb_set_warnings(widgetbox_media_player_core)
-add_executable(widgetbox_media_player media_player/main.cpp media_player/smoke.cpp media_player/widgets.cpp)
-target_link_libraries(widgetbox_media_player PRIVATE widgetbox_media_player_core widgetbox::sdl3)
-target_compile_definitions(widgetbox_media_player PRIVATE
+# The window (player.cpp, smoke.cpp, widgets.cpp) is a library so its tests can build a Player
+# in-process; main.cpp holds only the flags and the loop.
+add_library(widgetbox_media_player_gui STATIC media_player/player.cpp media_player/smoke.cpp media_player/widgets.cpp)
+target_link_libraries(widgetbox_media_player_gui PUBLIC widgetbox_media_player_core widgetbox::sdl3)
+target_compile_definitions(widgetbox_media_player_gui PRIVATE
   WB_MEDIA_PLAYER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media_player")
+wb_set_warnings(widgetbox_media_player_gui)
+add_executable(widgetbox_media_player media_player/main.cpp)
+target_link_libraries(widgetbox_media_player PRIVATE widgetbox_media_player_gui)
 wb_set_warnings(widgetbox_media_player)
 if(WIDGETBOX_BUILD_TESTS)
   file(GLOB _wb_mp_test_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/examples/media_player/test_*.cpp")
@@ -405,6 +410,19 @@ if(WIDGETBOX_BUILD_TESTS)
   endif()
   doctest_discover_tests(widgetbox_media_player_tests TEST_PREFIX "media_player: ")
   add_test(NAME widgetbox_media_player_all COMMAND widgetbox_media_player_tests)
+  # The window's cases (gui_*.cpp): a headless wb::App on the offscreen driver and a real Player.
+  file(GLOB _wb_mp_gui_test_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/examples/media_player/gui_*.cpp")
+  add_executable(widgetbox_media_player_gui_tests ${_wb_mp_gui_test_sources}
+    "${PROJECT_SOURCE_DIR}/tests/sdl3/test_main.cpp")
+  target_link_libraries(widgetbox_media_player_gui_tests PRIVATE widgetbox_media_player_gui doctest::doctest)
+  wb_set_warnings(widgetbox_media_player_gui_tests)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(widgetbox_media_player_gui_tests PRIVATE "-Wno-#warnings")
+  endif()
+  doctest_discover_tests(widgetbox_media_player_gui_tests TEST_PREFIX "media_player gui: "
+    PROPERTIES TIMEOUT 120 ${_wb_sdl3_tsan_env})
+  add_test(NAME widgetbox_media_player_gui_all COMMAND widgetbox_media_player_gui_tests)
+  set_tests_properties(widgetbox_media_player_gui_all PROPERTIES TIMEOUT 120 ${_wb_sdl3_tsan_env})
   foreach(_wb_case IN ITEMS smoke narrow now_playing sweep)
     if(_wb_case STREQUAL "smoke")
       set(_wb_flags "")
@@ -592,7 +610,7 @@ endif()
 
 # No example smoke or test reaches the developer's real session or accessibility bus
 # (cmake/WidgetBoxTestEnv.cmake): wb::App would otherwise register on it.
-foreach(_wb_target IN ITEMS widgetbox_game_ui_tests widgetbox_game_ui_alloc_tests)
+foreach(_wb_target IN ITEMS widgetbox_game_ui_tests widgetbox_game_ui_alloc_tests widgetbox_media_player_gui_tests)
   if(TARGET ${_wb_target})
     wb_no_real_dbus_discovered(${_wb_target})
   endif()

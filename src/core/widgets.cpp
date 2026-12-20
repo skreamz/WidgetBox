@@ -24,6 +24,7 @@ void Panel::arrange(Rect r) {
 }
 
 Label& Label::setText(std::string t) {
+    if (t == text_) return *this;
     text_ = std::move(t);
     invalidateLayout();
     invalidatePaint();
@@ -91,6 +92,7 @@ Button& Button::onClick(std::function<void()> fn) {
 }
 
 Button& Button::setText(std::string t) {
+    if (t == text_) return *this;
     text_ = std::move(t);
     invalidateLayout();
     invalidatePaint();
@@ -175,10 +177,12 @@ Image::Image(TextureId tex, Size natural, Rect uv) : tex_(tex), natural_(cleanSi
 Image::Image(const ImageAsset& a) : Image(a.texture(), a.size()) {}
 
 Image& Image::setTexture(TextureId tex, Size natural, Rect uv) {
+    const Size n = cleanSize(natural);
+    if (tex == tex_ && n == natural_ && uv == uv_) return *this;
+    if (n != natural_) invalidateLayout();  // the texture and the uv alone do not change the size
     tex_ = tex;
-    natural_ = cleanSize(natural);
+    natural_ = n;
     uv_ = uv;
-    invalidateLayout();
     invalidatePaint();
     return *this;
 }
@@ -191,6 +195,7 @@ Image& Image::setFit(ImageFit f) {
 }
 
 Image& Image::setTint(Color c) {
+    if (c == tint_) return *this;
     tint_ = c;
     invalidatePaint();
     return *this;

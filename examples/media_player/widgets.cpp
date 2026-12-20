@@ -60,13 +60,4 @@ void Spectrum::paintContent(wb::Painter& p) {
     }
 }
 
-void Shell::arrange(wb::Rect r) {
-    wb::Column::arrange(r);
-    requestAfterLayout();
-}
-
-void Shell::afterLayout() {
-    if (handler_) handler_();
-}
-
 }  // namespace media_player

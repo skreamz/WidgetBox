@@ -625,7 +625,7 @@ void Dashboard::refresh(bool shifted) {
         const double d = k.deltaPercent();
         char buf[24];
         std::snprintf(buf, sizeof buf, "%s%.1f%%", d >= 0 ? "\xE2\x96\xB2 +" : "\xE2\x96\xBC ", d);
-        if (c.delta->text() != buf) c.delta->setText(buf);
+        c.delta->setText(buf);
         c.delta->setTag(d >= 0 ? "delta-up" : "delta-down");
         c.spark->setData(k.spark);
     }
@@ -645,16 +645,16 @@ void Dashboard::refresh(bool shifted) {
         if (row.bar->value() != f) row.bar->setValue(f);
         char pct[16];
         std::snprintf(pct, sizeof pct, "%.0f%%", g.fraction() * 100);
-        if (row.percent->text() != pct) row.percent->setText(pct);
+        row.percent->setText(pct);
         const std::string detail = i == 0 ? "$" + dashboard::grouped(std::llround(g.value)) + " of $" +
                                                 dashboard::grouped(std::llround(g.target))
                                           : dashboard::grouped(std::llround(g.value)) + " of " +
                                                 dashboard::grouped(std::llround(g.target));
-        if (row.detail->text() != detail) row.detail->setText(detail);
+        row.detail->setText(detail);
     }
     events_->sync(metrics_.events());
     const std::string updated = "Live \xC2\xB7 updated " + dashboard::clockText(metrics_.clock());
-    if (updated_->text() != updated) updated_->setText(updated);
+    updated_->setText(updated);
 }
 
 void Dashboard::advanceTo(std::uint64_t ticks) {
@@ -693,9 +693,9 @@ void Dashboard::keepTooltip() {
     const std::string title = metrics_.pointLabel(kPinned);
     const std::string current = "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned]));
     const std::string previous = "Previous  " + dashboard::grouped(std::llround(metrics_.previous()[kPinned]));
-    if (tipTitle_->text() != title) tipTitle_->setText(title);
-    if (tipCurrent_->text() != current) tipCurrent_->setText(current);
-    if (tipPrevious_->text() != previous) tipPrevious_->setText(previous);
+    tipTitle_->setText(title);
+    tipCurrent_->setText(current);
+    tipPrevious_->setText(previous);
     // Reopened if it closed (its point scrolled out of view at a narrow width, say).
     if (!tip_->isOpen()) {
         tip_->openNear(*traffic_, r, wb::Placement::Above);
