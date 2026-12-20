@@ -205,6 +205,58 @@ Widget& Widget::clearSkins() {
     return *this;
 }
 
+// ---- Style patches ----
+
+namespace {
+// Whether the patch sets a field a measure() reads (the relayout rule of setStylePatch).
+bool setsLayout(const StylePatch& p) {
+    return p.padding.has_value() || p.borderWidth.has_value() || p.fontSize.has_value() || p.fontFamily.has_value();
+}
+}  // namespace
+
+Widget& Widget::setStylePatch(std::string_view part, WidgetStates states, std::optional<StylePatch> p) {
+    detail::PartSlot slot = 0;
+    if (!part.empty()) {
+        const auto names = styleParts();
+        const auto it = std::ranges::find(names, part);
+        // A slot is a byte, as for setSkin.
+        if (it == names.end() || it - names.begin() >= 255) return *this;
+        slot = static_cast<detail::PartSlot>(it - names.begin() + 1);
+    }
+    if (!p && !visual_) return *this;
+    auto& entries = visual().patches;
+    const auto at = std::ranges::find_if(
+        entries, [&](const detail::CodeStylePatch& e) { return e.slot == slot && e.states == states; });
+    bool layout = false;
+    if (!p) {
+        if (at == entries.end()) return *this;
+        layout = setsLayout(at->patch);
+        entries.erase(at);
+    } else if (at != entries.end()) {
+        layout = setsLayout(at->patch) || setsLayout(*p);
+        at->patch = std::move(*p);
+    } else {
+        layout = setsLayout(*p);
+        entries.push_back({slot, states, std::move(*p)});
+    }
+    stylePatchesChanged(layout);
+    return *this;
+}
+
+Widget& Widget::clearStylePatches() {
+    if (!visual_ || visual_->patches.empty()) return *this;
+    const bool layout = std::ranges::any_of(visual_->patches,
+                                            [](const detail::CodeStylePatch& e) { return setsLayout(e.patch); });
+    visual_->patches.clear();
+    stylePatchesChanged(layout);
+    return *this;
+}
+
+void Widget::stylePatchesChanged(bool layout) {
+    skinsChanged();
+    if (layout) invalidateLayout();
+}
+
 std::uint64_t Widget::codeSkinVersion() const { return visual_ ? visual_->skinVersion : 0; }
 
 void Widget::skinsChanged() {

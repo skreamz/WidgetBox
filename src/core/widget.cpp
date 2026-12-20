@@ -739,17 +739,25 @@ Style Widget::resolveSlot(const Theme& th, WidgetStates st, std::size_t slot) co
     // The font factor (preset fontScale x system text scale), once per resolved style (after the code skins, which may set a size).
     const Context* ctx = context();
     const float fontScale = ctx ? ctx->fontFactor() : 1.0f;
-    if (!visual_ || visual_->skins.empty()) {
+    if (!visual_ || (visual_->skins.empty() && visual_->patches.empty())) {
         if (fontScale != 1.0f) s.fontSize *= fontScale;
         return s;
     }
-    // By state count, ties in first-set order.
+    // The code skins, then the style patches over them; each by state count, ties in first-set
+    // order.
     bool applied = false;
     for (int count = 0; count <= 8; ++count)
         for (const detail::CodeSkin& e : visual_->skins) {
             if (std::size_t{e.slot} != slot || std::popcount(e.states.bits()) != count || !st.hasAll(e.states))
                 continue;
             patchOf(e.skin).applyTo(s);
+            applied = true;
+        }
+    for (int count = 0; count <= 8; ++count)
+        for (const detail::CodeStylePatch& e : visual_->patches) {
+            if (std::size_t{e.slot} != slot || std::popcount(e.states.bits()) != count || !st.hasAll(e.states))
+                continue;
+            e.patch.applyTo(s);
             applied = true;
         }
     if (applied) {

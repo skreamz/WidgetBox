@@ -18,6 +18,7 @@
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/skin.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/transform.hpp"
 #include "widgetbox/widget_state.hpp"
 
@@ -150,6 +151,13 @@ struct CodeSkin {
     PartSkin skin{};
 };
 
+// One Widget::setStylePatch entry: the part's slot, the states it needs, and the patch.
+struct CodeStylePatch {
+    std::uint8_t slot = 0;
+    WidgetStates states{};
+    StylePatch patch{};
+};
+
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
@@ -213,7 +221,10 @@ struct WidgetVisual {
     // Widget::setSkin: the code skins in the order they were first set (resolution orders them by
     // state count, ties in this order). Allocates when an entry is added, never when applied.
     std::vector<CodeSkin> skins;
-    // Bumped by every change of `skins` (Widget::codeSkinVersion).
+    // Widget::setStylePatch: the style patches in the order they were first set, applied after
+    // `skins` by the same ordering rule.
+    std::vector<CodeStylePatch> patches;
+    // Bumped by every change of `skins` or `patches` (Widget::codeSkinVersion).
     std::uint64_t skinVersion = 0;
 };
 

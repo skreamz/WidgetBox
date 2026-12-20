@@ -525,6 +525,25 @@ public:
     Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, WidgetStates{}, std::move(s)); }
     /// Removes every entry.
     Widget& clearSkins();
+    /// Style patches in code, keyed by part and state like setSkin: sets the entry for (part,
+    /// states), or removes it with std::nullopt. `part` is a styleParts() name, or "" for the
+    /// widget itself; an unknown part is ignored. An entry matches when state().hasAll(states).
+    /// The entries apply after every theme rule and after the code skins (setSkin), so they win
+    /// over both, in order of how many states they name, ties in the order they were first set
+    /// (replacing an entry keeps its place). Animated style values (AnimProperty) still apply on
+    /// top. A change re-resolves the styles at once without starting a transition (a running
+    /// state transition heads for the new target). It relayouts when the old or the new entry
+    /// sets padding, borderWidth, fontSize or fontFamily, and otherwise only repaints. A patch's
+    /// fontSize is multiplied by the font factor (Context::fontFactor) like a theme's. Called from
+    /// a state signal handler, it leaves that state change to the next update, as setSkin does.
+    /// Kept in the visual block; setting an entry allocates, applying one does not.
+    Widget& setStylePatch(std::string_view part, WidgetStates states, std::optional<StylePatch> p);
+    /// setStylePatch("", WidgetStates{}, p).
+    Widget& setStylePatch(std::optional<StylePatch> p) {
+        return setStylePatch({}, WidgetStates{}, std::move(p));
+    }
+    /// Removes every style patch (setStylePatch); relayouts if one set a layout field.
+    Widget& clearStylePatches();
     /// A process-unique id, never reused (so unique within a Context): a stable key for this
     /// widget's caches (an effect layer's), unlike its address. Never 0.
     std::uint64_t serial() const { return serial_; }
@@ -835,13 +854,14 @@ protected:
     const Style& partStyle(std::size_t i) const;
     /// style() for slot 0, otherwise partStyle(slot - 1).
     const Style& slotStyle(detail::PartSlot slot) const;
-    /// th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) that match: for
-    /// a widget that draws a part in states other than its own (TabBar's tabs, Splitter's resting
-    /// handles). A cache of these results keys on codeSkinVersion() too.
+    /// th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) and style
+    /// patches (setStylePatch) that match: for a widget that draws a part in states other than
+    /// its own (TabBar's tabs, Splitter's resting handles). A cache of these results keys on codeSkinVersion() too.
     Style resolvePartIn(const Theme& th, WidgetStates state, std::size_t part) const {
         return resolveSlot(th, state, part + 1);
     }
-    /// Changes with every setSkin or clearSkins that changes the code skins (0 before any).
+    /// Changes with every setSkin, clearSkins, setStylePatch or clearStylePatches that changes the
+    /// code skins or style patches (0 before any).
     std::uint64_t codeSkinVersion() const;
     /// Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
     /// already changed, and the focused or blurred signal follows. Unlike those signals it cannot
@@ -1099,10 +1119,13 @@ private:
     void snapStyle(const Theme& th) const;
     /// th.resolve for slot `slot` (0 the widget, i + 1 styleParts()[i]; wider than a PartSlot so
     /// that a part past the 255th never aliases another) in `state`, then the code skins
-    /// (setSkin) that match.
+    /// (setSkin) and the style patches (setStylePatch) that match.
     Style resolveSlot(const Theme& th, WidgetStates state, std::size_t slot) const;
     /// After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
+    /// After a setStylePatch or clearStylePatches change: as skinsChanged, and relayouts when
+    /// `layout` (a removed or added entry sets a layout field).
+    void stylePatchesChanged(bool layout);
     /// The code-skin re-resolve: each track's target is resolved again in the state it was
     /// resolved in (never the live state(), so a state change made before a signal handler
     /// called setSkin still transitions and starts its triggers in the next update). A running
