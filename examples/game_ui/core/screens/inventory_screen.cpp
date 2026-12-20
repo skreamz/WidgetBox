@@ -10,7 +10,6 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/item_model.hpp"
-#include "widgetbox/painter.hpp"
 #include "widgetbox/theme.hpp"
 
 namespace game {
@@ -20,33 +19,9 @@ namespace {
 constexpr int kBinSlot = -2;
 constexpr float kCell = 64, kCellGap = 8;
 constexpr float kColumns = 6, kRows = 4;
+constexpr wb::Size kIcon{44, 44};
 
 const char* const kSlotNames[Inventory::kEquipSlots] = {"Weapon", "Shield", "Charm", "Pouch"};
-
-// One item's icon from game/items. Its tag is the theme's hook: "held" (Outline) while picked
-// up, "dissolving" (Dissolve, driven by dissolve-out) while it goes to the bin.
-class ItemIcon final : public wb::Widget {
-public:
-    explicit ItemIcon(const GameTextures& textures) : textures_(textures) { setHitTestVisible(false); }
-    void setItem(int index) {
-        if (index == item_) return;
-        item_ = index;
-        invalidatePaint();
-    }
-    int item() const { return item_; }
-    wb::Size measure(wb::Size) override { return {44, 44}; }
-    std::string_view typeName() const override { return "ItemIcon"; }
-
-protected:
-    void paintContent(wb::Painter& p) override {
-        if (item_ < 0) return;
-        p.image(textures_.items(), bounds(), textures_.itemUv(item_));
-    }
-
-private:
-    const GameTextures& textures_;
-    int item_ = Inventory::kEmpty;
-};
 
 }  // namespace
 
@@ -80,16 +55,23 @@ public:
             l.layout().crossAlign = wb::Align::Center;
             l.setHitTestVisible(false);
         } else {
-            icon_ = &add<ItemIcon>(screen.textures_);
+            // The item's icon from game/items. Its tag is the theme's hook: "held" (Outline) while
+            // picked up, "dissolving" (Dissolve, driven by dissolve-out) while it goes to the bin.
+            icon_ = &add<wb::Image>(wb::TextureId::Invalid, kIcon);
+            icon_->setHitTestVisible(false);
             icon_->layout().crossAlign = wb::Align::Center;
         }
         if (focusTarget_) layout().preferred = wb::Size{kCell, kCell};
     }
     void setSlot(int slotIndex) { slot_ = slotIndex; }
     int slot() const { return slot_; }
-    ItemIcon* icon() const { return icon_; }
+    wb::Image* icon() const { return icon_; }
     void setItem(int index) {
-        if (icon_) icon_->setItem(index);
+        if (!icon_ || index == item_) return;
+        item_ = index;
+        const GameTextures& t = screen_.textures_;
+        if (index < 0) icon_->setTexture(wb::TextureId::Invalid, kIcon);
+        else icon_->setTexture(t.items(), kIcon, t.itemUv(index));
     }
     void setIconTag(std::string_view value) {
         if (icon_ && icon_->tag() != value) icon_->setTag(std::string(value));
@@ -116,7 +98,8 @@ private:
     InventoryScreen& screen_;
     int slot_;
     bool focusTarget_;
-    ItemIcon* icon_ = nullptr;
+    wb::Image* icon_ = nullptr;
+    int item_ = Inventory::kEmpty;
 };
 
 void Inventory::reset() {
@@ -301,7 +284,7 @@ bool InventoryScreen::discardHeld() {
     const int slot = held_;
     setHeld(-1);
     SlotTile* tile = tileOf(slot);
-    ItemIcon* icon = tile ? tile->icon() : nullptr;
+    wb::Image* icon = tile ? tile->icon() : nullptr;
     wb::Context* ctx = context();
     auto anim = icon ? icon->theme().animation("dissolve-out") : nullptr;
     if (!icon || !ctx || !anim) {
