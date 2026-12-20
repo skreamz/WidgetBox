@@ -410,7 +410,6 @@ Member disconnect() (function) of class wb::Connection is not documented.
 Member disconnect() (function) of class wb::KeyBinding is not documented.
 Member disconnect() (function) of class wb::ScopedConnection is not documented.
 Member displayedSpread() const (function) of class wb::Crosshair is not documented.
-Member displayedValue() const (function) of class wb::Counter is not documented.
 Member doc (variable) of struct wb::code::Request is not documented.
 Member dockLayout() const (function) of class wb::DockSpace is not documented.
 Member dockPanelAt(DockLayout &layout, std::string_view id, DockNodeId target, DockSide side, std::size_t tabIndex=static_cast< std::size_t >(-1), float fraction=0.5f) (function) of namespace wb is not documented.
@@ -1643,7 +1642,6 @@ Member value (variable) of struct wb::AnimationKey is not documented.
 Member value (variable) of struct wb::EnumItem is not documented.
 Member value (variable) of struct wb::GamepadAxisEvent is not documented.
 Member value (variable) of struct wb::PropertyCustom is not documented.
-Member value() const (function) of class wb::Counter is not documented.
 Member value() const (function) of class wb::NumberField is not documented.
 Member value() const (function) of class wb::ProgressBar is not documented.
 Member value() const (function) of class wb::Slider is not documented.
