@@ -66,7 +66,7 @@
 //                   Add to queue from its menu (a toast), a swipe to Now Playing, a seek, a swipe
 //                   back and the Library tab. Wide tour: a click on another album, a long press
 //                   and Play next (a toast), a seek, the Now Playing view and back, the album's
-//                   Play, next (the queued track) and previous, like (a toast) and mute. The fit,
+//                   Play, next (the queued track) and previous, mute and like (a toast). The fit,
 //                   at every check: every label and button as wide as its text, nothing outside
 //                   the window, no horizontal scrolling, the table's columns as wide as their
 //                   widest cell and the grid's titles inside their cells; narrow: the touch sizes.
@@ -346,10 +346,10 @@ void Player::buildAlbumPage() {
          .modelColumn = TracksModel::kNumber},
         {.title = "Title", .width = 240, .minWidth = 16, .resizable = false, .sortable = false,
          .modelColumn = TracksModel::kTitle},
-        {.title = "Time", .width = 56, .minWidth = 16, .resizable = false, .sortable = false, .align = wb::Align::End,
+        {.title = "Time", .width = 56, .minWidth = 16, .resizable = false, .sortable = false, .align = wb::Align::Center,
          .modelColumn = TracksModel::kTime},
     });
-    table_->setStretchLastColumn(false);
+    table_->setStretchLastColumn(true);
     table_->setSortingEnabled(false);
     table_->setModel(tracks_);
     table_->body().setDirections(false, true);
@@ -367,7 +367,9 @@ void Player::buildNowPlayingPage() {
     nowPage_->setSpacing(10);
     npCover_ = &nowPage_->add<wb::Image>(covers_[kOpeningAlbum], wb::Size{160, 160});
     npCover_->setFit(wb::ImageFit::Contain);
-    npCover_->layout().stretch = 1;
+    // The cover and the spectrum share the view's spare height, the cover first: it grows to a
+    // square as wide as the view (fitNowPlaying caps it there) and the spectrum takes the rest.
+    npCover_->layout().stretch = 3;
     npCover_->layout().minSize = {120, 120};
     npCover_->layout().margin = {0, 0, 0, 6};
     npTitle_ = &nowPage_->add<wb::Label>("");
@@ -378,6 +380,8 @@ void Player::buildNowPlayingPage() {
     npArtist_->layout().crossAlign = wb::Align::Center;
     spectrum_ = &nowPage_->add<mp::Spectrum>();
     spectrum_->layout().margin = {8, 6, 8, 0};
+    spectrum_->layout().stretch = 1;
+    spectrum_->layout().minSize.h = 72;
     // The narrow layout's own controls.
     narrowControls_ = &nowPage_->add<wb::Column>();
     narrowControls_->setSpacing(6);
@@ -465,9 +469,12 @@ void Player::buildWide() {
     // The transport bar: what plays, the controls with the seek row, the volume.
     transportBar_ = &wide_->add<wb::Panel>();
     transportBar_->setTag("transport");
+    // Laid out as [what plays][gap][controls][gap][volume]: the two sides are the same width
+    // while the volume slider shows, so the controls stay centred and the volume ends at the
+    // bar's right padding, as what plays starts at its left (setBarSides).
     auto& bar = transportBar_->add<wb::Row>();
-    bar.setSpacing(20);
     auto& now = bar.add<wb::Row>();
+    barNow_ = &now;
     now.setSpacing(12);
     barCover_ = &now.add<wb::Image>(covers_[kOpeningAlbum], wb::Size{56, 56});
     barCover_->layout().preferred = wb::Size{56, 56};
@@ -480,15 +487,25 @@ void Player::buildWide() {
     barTitle_->setTag("strong");
     barArtist_ = &titles.add<wb::Label>("");
     barArtist_->setTag("muted");
+    auto& gapLeft = bar.add<wb::Spacer>();
+    gapLeft.layout().stretch = 1;
+    gapLeft.layout().minSize.w = 20;
     auto& controls = bar.add<wb::Column>();
+    barControls_ = &controls;
     controls.setSpacing(0);
-    controls.layout().stretch = 1;
+    controls.layout().stretch = 2;
     controls.layout().maxSize.w = 640;
     buildTransportButtons(controls, wide_t_, true);
     buildSeekRow(controls, wide_t_);
+    auto& gapRight = bar.add<wb::Spacer>();
+    gapRight.layout().stretch = 1;
+    gapRight.layout().minSize.w = 20;
     auto& volume = bar.add<wb::Column>();
+    barVolume_ = &volume;
     volume.layout().crossAlign = wb::Align::Center;
     buildVolume(volume, wide_t_);
+    volume.children().front()->layout().crossAlign = wb::Align::End;
+    setBarSides(true);
     connectTransport(wide_t_);
     // The bar is for the mouse: slimmer sliders than the narrow layout's touch-sized ones.
     wide_t_.seek->layout().preferred.h = 30;
@@ -697,6 +714,7 @@ void Player::onLayout() {
     const bool volume = width >= kBarVolumeFrom;
     if (wide_t_.volume->visible() != volume) {
         wide_t_.volume->setVisible(volume, wb::Transition::Immediate);
+        setBarSides(volume);
         shell_->layoutAgain();
         return;
     }
@@ -709,6 +727,14 @@ void Player::onLayout() {
     }
     fitGrid();
     fitTable();
+    fitNowPlaying();
+}
+
+void Player::fitNowPlaying() {
+    if (!nowPage_->visible()) return;
+    // The cover's box no taller than it is wide: no empty band around the art.
+    const float side = std::floor(nowPage_->bounds().w);
+    if (side > 0 && std::as_const(*npCover_).layout().maxSize.h != side) npCover_->layout().maxSize.h = side;
 }
 
 void Player::placePages() {
@@ -783,6 +809,14 @@ void Player::placePages() {
     }
 }
 
+void Player::setBarSides(bool even) {
+    // Even sides centre the controls; without the volume slider (a narrow wide window) both
+    // sides take only what they need, so the titles keep their room.
+    const wb::OptionalFloat w = even ? wb::OptionalFloat(kBarSide) : wb::OptionalFloat(std::nullopt);
+    barNow_->layout().preferred.w = w;
+    barVolume_->layout().preferred.w = w;
+}
+
 void Player::placeAlbum() {
     wb::Widget& to = roomy_ ? static_cast<wb::Widget&>(*albumSide_) : static_cast<wb::Widget&>(*albumHead_);
     if (albumCover_->parent() != &to) albumCover_->moveTo(to, 0);
@@ -813,7 +847,7 @@ void Player::fitGrid() {
     const float cellW = mp::gridCellWidth(width, minCell(), gap);
     const float line = textSize(cell, "Ag").h;
     const float cellH = std::floor(cellW - cell.padding.left - cell.padding.right + cell.padding.top + line + 18);
-    if (std::abs(grid_->cellSize().w - cellW) > 0.5f || std::abs(grid_->cellSize().h - cellH) > 0.5f)
+    if (std::abs(grid_->cellSize().w - cellW) > 0.005f || std::abs(grid_->cellSize().h - cellH) > 0.5f)
         grid_->setCellSize({cellW, cellH});
     if (grid_->cellSpacing() != gap) grid_->setCellSpacing(gap);
 }
@@ -844,10 +878,12 @@ void Player::fitTable() {
     if (!albumPage_->visible()) return;
     const float body = table_->body().bounds().w;
     if (!(body > 0)) return;
-    // The vertical scrollbar overlays the rows' right edge: keep the times clear of it.
-    const float room = body - wb::ScrollArea::kBarThickness - 2 * wb::ScrollArea::kBarInset - 2;
-    const float number = columnNeed(0), time = columnNeed(2);
-    const float title = std::max(columnNeed(1), std::floor(room - number - time));
+    // The columns fill the body exactly (the last one stretches over any fraction left), so the
+    // header has no empty section after Time. The vertical scrollbar overlays the rows' right
+    // edge: the Time column is wider than its text by the bar's room and centres the times, which
+    // keeps them clear of it.
+    const float number = columnNeed(0), time = columnNeed(2) + kBarRoom;
+    const float title = std::max(columnNeed(1), std::floor(body - number - time));
     const std::array<float, 3> widths{number, title, time};
     for (std::size_t i = 0; i < widths.size(); ++i)
         if (std::abs(table_->column(i).width - widths[i]) > 0.5f) table_->setColumnWidth(i, widths[i]);

@@ -22,12 +22,17 @@ void Spectrum::setLevels(std::span<const float, kBands> levels) {
 
 wb::Size Spectrum::measure(wb::Size available) {
     const float w = std::isfinite(available.w) ? available.w : 240.f;
-    return {w, 72};
+    return {w, kMinHeight};
 }
 
 void Spectrum::paintContent(wb::Painter& p) {
-    const wb::Rect b = bounds().inset(style().padding);
+    // The bars take at most kMaxHeight, centred in a taller box.
+    wb::Rect b = bounds().inset(style().padding);
     if (!(b.w > 0) || !(b.h > 0)) return;
+    if (b.h > kMaxHeight) {
+        b.y += (b.h - kMaxHeight) * 0.5f;
+        b.h = kMaxHeight;
+    }
     const wb::Color accent = theme().tokens().palette.primary;
     wb::Color top = wb::lerp(accent, wb::Color{255, 255, 255, 255}, 0.45f);
     wb::Color dim = theme().tokens().palette.border;

@@ -19,6 +19,7 @@
 #include <widgetbox/item_view.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/menu.hpp>
+#include <widgetbox/scroll_area.hpp>
 #include <widgetbox/signal.hpp>
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/theme_file.hpp>
@@ -51,6 +52,10 @@ inline constexpr float kTouchTarget = 44;
 inline constexpr float kRoomyAlbum = 700;
 // From this window width the transport bar shows its volume slider.
 inline constexpr float kBarVolumeFrom = 900;
+// What the vertical scrollbar of a view covers at its right edge (its inset, width and inset).
+inline constexpr float kBarRoom = wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset;
+// The transport bar's two sides (what plays, the volume) while the volume slider shows.
+inline constexpr float kBarSide = 280;
 // The --sweep run's widths, in order.
 inline constexpr std::array<float, 11> kSweep{1440, 1100, 1079, 721, 720, 719, 500, 390, 719, 720, 1440};
 
@@ -188,9 +193,11 @@ private:
     void onLayout();
     void placePages();
     void placeAlbum();
+    void setBarSides(bool even);
     void fitGrid();
     float minCell() const;
     void fitTable();
+    void fitNowPlaying();
     // What the player shows: the track (cover, titles, the table's playing row, up next, the like
     // and play icons) when it changed, then the position, the times and the spectrum.
     void refresh();
@@ -262,6 +269,7 @@ private:
     std::array<wb::Button*, 2> nav_{};
     std::array<mp::Icon*, 2> navIcons_{};
     wb::Image* barCover_ = nullptr;
+    wb::Widget *barNow_ = nullptr, *barControls_ = nullptr, *barVolume_ = nullptr;
     wb::Label *barTitle_ = nullptr, *barArtist_ = nullptr;
     Transport wide_t_;
     // Narrow.

@@ -98,6 +98,8 @@ TEST_CASE("media player: the layout rule") {
             const int n = gridColumns(w, kMinCell, gap);
             const float cell = gridCellWidth(w, kMinCell, gap);
             CHECK(static_cast<float>(n) * cell + static_cast<float>(n - 1) * gap <= w + 0.001f);
+            // The cells fill the width: the right margin equals the left.
+            if (w >= kMinCell) CHECK(static_cast<float>(n) * cell + static_cast<float>(n - 1) * gap >= w - 0.02f * n);
             if (w >= kMinCell) CHECK(cell >= kMinCell);
             // One more column would not fit.
             CHECK(static_cast<float>(n + 1) * kMinCell + static_cast<float>(n) * gap > w);

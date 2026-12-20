@@ -194,7 +194,8 @@ std::string Player::checkFit() const {
     }
     if (!why.empty()) return why;
 
-    // The table's columns fit their widest cell, and the vertical scrollbar fits beside them.
+    // The table's columns fit their widest cell and fill the body exactly (no empty section after
+    // the last), and the centred times stay clear of the vertical scrollbar.
     if (table_->visible() && albumPage_->visible()) {
         float sum = 0;
         for (std::size_t i = 0; i < table_->columnCount(); ++i) {
@@ -202,10 +203,53 @@ std::string Player::checkFit() const {
             if (table_->column(i).width + 0.5f < columnNeed(i))
                 return "the table's " + table_->column(i).title + " column is narrower than its text";
         }
-        const float room = table_->body().bounds().w - wb::ScrollArea::kBarThickness - 2 * wb::ScrollArea::kBarInset;
-        if (sum > room + 0.5f)
-            return "the table's columns are " + std::to_string(static_cast<int>(sum)) + " wide, more than its " +
-                   std::to_string(static_cast<int>(room));
+        const float body = table_->body().bounds().w;
+        if (sum > body + 0.5f || sum < body - 1.f)
+            return "the table's columns are " + std::to_string(static_cast<int>(sum)) + " wide, not its " +
+                   std::to_string(static_cast<int>(body));
+        const wb::Style row = table_->theme().resolve("TableRow", "", {});
+        float widestTime = 0;
+        for (std::size_t r = 0; r < tracks_->rowCount(); ++r)
+            widestTime = std::max(widestTime, textWidth(row, tracks_->text(r, TracksModel::kTime)));
+        const float lastW = body - (sum - table_->column(2).width);  // the stretched last column
+        if ((lastW - widestTime) * 0.5f < kBarRoom + 1)
+            return "the times run under the table's scrollbar";
+    }
+    // The now-playing view: the cover's box is no taller than it is wide, and the spectrum takes
+    // the room below the titles (no empty band); in the wide panel its bars have height to show.
+    if (nowPage_->visible()) {
+        const wb::Rect cover = npCover_->bounds(), spec = spectrum_->bounds(), artist = npArtist_->bounds();
+        if (cover.h > nowPage_->bounds().w + 0.5f) return "the now-playing cover's box is taller than wide";
+        if (spec.y - (artist.y + artist.h) > 16.5f) return "an empty band sits above the spectrum";
+        if (nowPage_->parent() == right_ && spec.h < 120)
+            return "the panel's spectrum is " + std::to_string(static_cast<int>(spec.h)) + " tall";
+    }
+    // The transport bar: what plays starts at the left padding, the volume ends at the right
+    // padding, and with the volume slider the controls are centred.
+    if (mode_ == LayoutMode::Wide && transportBar_->visible()) {
+        const wb::Rect bar = transportBar_->bounds();
+        const wb::Insets pad = transportBar_->style().padding;
+        const wb::Rect vol = barVolume_->children().front()->bounds(), ctl = barControls_->bounds();
+        if (std::abs(barCover_->bounds().x - (bar.x + pad.left)) > 1)
+            return "what plays does not start at the transport bar's padding";
+        if (std::abs(vol.x + vol.w - (bar.x + bar.w - pad.right)) > 1)
+            return "the volume ends " + std::to_string(static_cast<int>(bar.x + bar.w - vol.x - vol.w)) +
+                   " from the transport bar's right edge";
+        if (wide_t_.volume->visible() && std::abs(ctl.x + ctl.w * 0.5f - (bar.x + bar.w * 0.5f)) > 2)
+            return "the transport controls are not centred";
+    }
+    // The grid: even margins on the left and the right of a full row, and the cells clear of the
+    // vertical scrollbar.
+    if (libraryPage_->visible() && grid_->columns() > 0 && grid_->count() >= grid_->columns()) {
+        const wb::ViewItem *first = itemAt(*grid_, 0), *last = itemAt(*grid_, grid_->columns() - 1);
+        const wb::Rect g = grid_->bounds();
+        if (first && last) {
+            const float left = first->bounds().x - g.x, right = g.x + g.w - (last->bounds().x + last->bounds().w);
+            if (std::abs(left - right) > 2)
+                return "the grid's margins are " + std::to_string(static_cast<int>(left)) + " and " +
+                       std::to_string(static_cast<int>(right));
+            if (right < kBarRoom + 2) return "the grid's cells run under its scrollbar";
+        }
     }
     // Any track's title fits where the current one shows: the mini-player's slot and the
     // now-playing view.
@@ -364,14 +408,17 @@ std::vector<Step> Player::wideTour() {
                          return std::string("previous did not go back a track");
                      return std::string();
                  }});
-    s.push_back({"like and mute", [this] {
+    s.push_back({"mute and like", [this] {
+                     // Toasts show over the bar's right end, where the volume group is: wait out
+                     // Play next's, and mute before liking.
+                     ctx_.update(3.5);
+                     click(*wide_t_.mute);
+                     if (!playback_.muted()) return std::string("the mute button did not mute");
                      const TrackRef t = playback_.current();
                      const bool before = liked_[t.album][t.track];
                      click(*wide_t_.like);
                      ++expectedToasts_;
                      if (liked_[t.album][t.track] == before) return std::string("the like button did nothing");
-                     click(*wide_t_.mute);
-                     if (!playback_.muted()) return std::string("the mute button did not mute");
                      return std::string();
                  }});
     return s;

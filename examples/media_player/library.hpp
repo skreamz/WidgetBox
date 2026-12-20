@@ -74,7 +74,8 @@ LayoutMode layoutFor(float width);
 bool showsNowPlayingPanel(float width);
 const char* layoutName(LayoutMode m);
 // The album grid's columns for a width (inside its padding): as many cells of at least minCell
-// as fit with `gap` between them, at least one; and the cell width that then fills the width.
+// as fit with `gap` between them, at least one; and the cell width that then fills the width
+// (to within 0.01 of a unit per cell).
 // The player's minimum is the larger of kMinCell and its widest album title in a cell.
 inline constexpr float kMinCell = 140, kNarrowCellGap = 12, kWideCellGap = 14;
 int gridColumns(float width, float minCell, float gap);

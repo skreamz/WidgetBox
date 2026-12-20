@@ -34,11 +34,13 @@ private:
     float size_;
 };
 
-// kBands bars in the theme's accent, rising from the bottom, with a faint reflection below a
-// baseline. setLevels takes the heights (0 to 1); nothing here animates by itself, the player
-// sets new levels as playback moves.
+// kBands bars in the theme's accent, rising from a baseline, with a faint reflection below it.
+// setLevels takes the heights (0 to 1); nothing here animates by itself, the player sets new
+// levels as playback moves.
 class Spectrum : public wb::Widget {
 public:
+    // It measures kMinHeight tall; given more (a stretch), the bars grow to kMaxHeight, centred.
+    static constexpr float kMinHeight = 72, kMaxHeight = 220;
     Spectrum() { setHitTestVisible(false); }
     void setLevels(std::span<const float, kBands> levels);
     const std::array<float, kBands>& levels() const { return levels_; }
