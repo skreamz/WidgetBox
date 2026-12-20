@@ -185,6 +185,17 @@ private:
 
 `Tween` has `from`, `to`, `duration`, `delay`, `elapsed` and `easing` (default `OutCubic`); `advance(dt)` returns whether it still runs (its delay included), `retarget(to, duration)` continues from the current value, `snap(v)` jumps. A widget with nothing to show for a while (a delay) calls `sleepTicking(seconds)`: its ticks pause, it requests no redraw, and `timeUntilNextTimer()` reports the wake. `wakeTicking()` wakes it early and returns the time slept, so a widget about to change course can first apply it. `startTicking` does nothing for a widget in no window: call it once the widget is in one.
 
+**Without a subclass.** `Widget::onTick(fn)` runs `fn(dt)` through the base `tick` in every update (same `dt` and rules) while it returns true; once it returns false it is removed, and calling `onTick` again starts a new run. An empty `fn` removes it, and a handler set before the widget is in a window starts when it is added. A per-frame driver needs no widget of its own:
+
+```cpp
+root.onTick([&](float dt) {
+    playback.advance(dt);
+    return playback.playing();   // false: the handler is removed and the window can idle
+});
+```
+
+A subclass that overrides `tick` without calling `Widget::tick` never runs the handler.
+
 ## 9. Triggers: appear, disappear, enter and leave
 
 A style can name animations to play (`Style::triggers`, `StylePatch::onAppear`, `onDisappear`, `onEnter`, `onLeave`; in a theme file `on-appear: pop-in`):

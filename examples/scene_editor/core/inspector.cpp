@@ -213,10 +213,7 @@ bool Inspector::focusName() {
     wb::PropertyRow* row = grid_->rowFor({"name"});
     if (!row || !row->editor()) return false;
     wb::TextField* field = dynamic_cast<wb::TextField*>(row->editor());
-    if (!field) {
-        for (const auto& c : row->editor()->children())
-            if ((field = dynamic_cast<wb::TextField*>(c.get()))) break;
-    }
+    if (!field) field = row->editor()->findChild<wb::TextField>({}, false);
     if (!field) return false;
     field->focus();
     field->selectAll();

@@ -104,13 +104,13 @@ void SelectionHandle::arrange(Rect r) { Popup::arrange(r); }
 
 void SelectionHandle::setShape(Kind k, SelectionHandles look, Size size, Vec2 centre, Rect stem) {
     if (k == kind_ && look == look_ && size == size_ && centre == centre_ && stem == stem_) return;
-    const bool resized = size != size_;
+    const bool sizeDiffers = size != size_;
     kind_ = k;
     look_ = look;
     size_ = size;
     centre_ = centre;
     stem_ = stem;
-    if (resized) invalidateLayout();
+    if (sizeDiffers) invalidateLayout();
     invalidatePaint();
 }
 

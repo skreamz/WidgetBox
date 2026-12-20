@@ -18,6 +18,7 @@
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/skin.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/transform.hpp"
 #include "widgetbox/widget_state.hpp"
 
@@ -150,6 +151,13 @@ struct CodeSkin {
     PartSkin skin{};
 };
 
+// One Widget::setStylePatch entry: the part's slot, the states it needs, and the patch.
+struct CodeStylePatch {
+    std::uint8_t slot = 0;
+    WidgetStates states{};
+    StylePatch patch{};
+};
+
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
@@ -184,6 +192,10 @@ struct WidgetVisual {
     // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
     // so far (the next tick's dt includes them).
     double tickSleep = 0, tickSlept = 0;
+    // Widget::onTick: the handler (shared, so the base tick keeps it alive while it runs, even
+    // if it replaces or removes itself), and whether it waits for a window to start ticking.
+    std::shared_ptr<std::function<bool(float)>> tickFn;
+    bool tickFnPending = false;
     // Triggers (Style::triggers): how many running instances a trigger started on this widget
     // (theme restarts look for them), and whether a style snap asked to restart them.
     std::uint32_t triggerInstances = 0;
@@ -213,7 +225,10 @@ struct WidgetVisual {
     // Widget::setSkin: the code skins in the order they were first set (resolution orders them by
     // state count, ties in this order). Allocates when an entry is added, never when applied.
     std::vector<CodeSkin> skins;
-    // Bumped by every change of `skins` (Widget::codeSkinVersion).
+    // Widget::setStylePatch: the style patches in the order they were first set, applied after
+    // `skins` by the same ordering rule.
+    std::vector<CodeStylePatch> patches;
+    // Bumped by every change of `skins` or `patches` (Widget::codeSkinVersion).
     std::uint64_t skinVersion = 0;
 };
 

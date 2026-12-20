@@ -281,6 +281,39 @@ public:
     Context* context() const;
     ///@}
 
+    /// The first descendant (recursive: the whole subtree, depth-first in child order; otherwise
+    /// the direct children only) that is a T (dynamic_cast) and, for a non-empty tag, whose
+    /// tag() equals it; null for none. Widgets awaiting removal (and their subtrees) are
+    /// skipped, and a widget awaiting removal finds nothing. Runs no user code.
+    template <class T = Widget>
+    T* findChild(std::string_view tag = {}, bool recursive = true) const {
+        T* found = nullptr;
+        visitFindable(tag, recursive, [](Widget& w, void* out) {
+            T* t = dynamic_cast<T*>(&w);
+            if (t) *static_cast<T**>(out) = t;
+            return t != nullptr;
+        }, &found);
+        return found;
+    }
+    /// Every descendant findChild would consider a match, in its order (depth-first in child
+    /// order). Runs no user code.
+    template <class T = Widget>
+    std::vector<T*> findChildren(std::string_view tag = {}, bool recursive = true) const {
+        std::vector<T*> found;
+        visitFindable(tag, recursive, [](Widget& w, void* out) {
+            if (T* t = dynamic_cast<T*>(&w)) static_cast<std::vector<T*>*>(out)->push_back(t);
+            return false;
+        }, &found);
+        return found;
+    }
+    /// Whether w is a descendant of this widget: a parent chain from w reaches it. False for the
+    /// widget itself. A popup's anchor is not its ancestor (the popup lives in the overlay).
+    bool isAncestorOf(const Widget& w) const;
+    /// Whether this widget or a descendant holds its window's focus.
+    bool hasFocusWithin() const;
+    /// Whether this widget or a descendant is its window's hovered widget (see Hovered).
+    bool hasHoverWithin() const;
+
     /// Layout units, window-relative, as laid out. This is the widget's own frame: render
     /// transforms (setRenderTransform) of the widget or its ancestors move where it is drawn, not
     /// its bounds. Widget APIs that speak of window points or window layout units for a widget's
@@ -525,6 +558,25 @@ public:
     Widget& setSkin(std::optional<PartSkin> s) { return setSkin({}, WidgetStates{}, std::move(s)); }
     /// Removes every entry.
     Widget& clearSkins();
+    /// Style patches in code, keyed by part and state like setSkin: sets the entry for (part,
+    /// states), or removes it with std::nullopt. `part` is a styleParts() name, or "" for the
+    /// widget itself; an unknown part is ignored. An entry matches when state().hasAll(states).
+    /// The entries apply after every theme rule and after the code skins (setSkin), so they win
+    /// over both, in order of how many states they name, ties in the order they were first set
+    /// (replacing an entry keeps its place). Animated style values (AnimProperty) still apply on
+    /// top. A change re-resolves the styles at once without starting a transition (a running
+    /// state transition heads for the new target). It relayouts when the old or the new entry
+    /// sets padding, borderWidth, fontSize or fontFamily, and otherwise only repaints. A patch's
+    /// fontSize is multiplied by the font factor (Context::fontFactor) like a theme's. Called from
+    /// a state signal handler, it leaves that state change to the next update, as setSkin does.
+    /// Kept in the visual block; setting an entry allocates, applying one does not.
+    Widget& setStylePatch(std::string_view part, WidgetStates states, std::optional<StylePatch> p);
+    /// setStylePatch("", WidgetStates{}, p).
+    Widget& setStylePatch(std::optional<StylePatch> p) {
+        return setStylePatch({}, WidgetStates{}, std::move(p));
+    }
+    /// Removes every style patch (setStylePatch); relayouts if one set a layout field.
+    Widget& clearStylePatches();
     /// A process-unique id, never reused (so unique within a Context): a stable key for this
     /// widget's caches (an effect layer's), unlike its address. Never 0.
     std::uint64_t serial() const { return serial_; }
@@ -565,6 +617,22 @@ public:
     void focus();
     /// Whether this widget holds its window's focus (a focused descendant does not count).
     bool hasFocus() const { return state_.has(WidgetState::Focused); }
+    /// Overrides focusable() without a subclass: true makes the widget a focus target (focus(),
+    /// Tab, spatial navigation, a click), false takes that away, and nullopt goes back to
+    /// focusable(). Taking it away from the focused widget blurs it, as disabling does (its
+    /// `blurred` fires). Updates the accessibility tree. Returns *this.
+    Widget& setFocusable(std::optional<bool> f);
+    /// Whether the library treats the widget as focusable: the setFocusable value when set,
+    /// otherwise focusable(). Everything that asks whether a widget can take focus asks this.
+    bool isFocusable() const { return focusableOverride_ ? *focusableOverride_ : focusable(); }
+    /// Overrides cursor() without a subclass: the pointer cursor shown over this widget (also
+    /// while it holds a mouse or pen capture); nullopt goes back to cursor(). When the widget owns
+    /// the cursor now (it is hovered, or the capturer), the cursor changes at once. Runs no user
+    /// code. Returns *this.
+    Widget& setCursor(std::optional<PlatformBackend::Cursor> c);
+    /// The cursor the window shows for this widget: the setCursor value when set, otherwise
+    /// cursor().
+    PlatformBackend::Cursor effectiveCursor() const { return cursorOverride_ ? *cursorOverride_ : cursor(); }
     /// Focus into this subtree: this widget when it can take focus (focusable, enabled, drawn, in a
     /// window, not awaiting removal and in the modal region); otherwise, for a remembering focus
     /// group, the remembered descendant when it can; otherwise the first descendant Tab would stop
@@ -658,7 +726,10 @@ public:
     /// Sets bounds() and places the children. A scrolling ancestor (ScrollArea) may later move an
     /// arranged subtree by shifting every bounds() without calling arrange again, so an override
     /// must keep positions it derives relative to bounds(), not as window coordinates.
-    virtual void arrange(Rect r) { bounds_ = r; }
+    virtual void arrange(Rect r) {
+        bounds_ = r;
+        if (r.w != resizedSize_.w || r.h != resizedSize_.h) sizeChanged();
+    }
     /// Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
     /// emit nothing. Children are painted afterwards by Context::paintWindow.
     virtual void paint(Painter&);
@@ -666,6 +737,7 @@ public:
     /// consumes it; false passes it on to the parent.
     virtual bool handleEvent(const Event&) { return false; }
     /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default false.
+    /// setFocusable overrides it; the library asks isFocusable().
     virtual bool focusable() const { return false; }
     /// Whether the widget takes text input while focused. Focusing such a widget starts the
     /// platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
@@ -676,7 +748,8 @@ public:
     /// dropped), the capturer owns the cursor: its window shows the capturer's cursor() wherever
     /// the pointer is, and hover changes do not set it; when the capture ends, the hovered
     /// widget's cursor (Arrow for none) returns. A drag session's own cursor (drag_drop.hpp:
-    /// Arrow over a target, NotAllowed elsewhere) wins over both.
+    /// Arrow over a target, NotAllowed elsewhere) wins over both. setCursor overrides it; the
+    /// window asks effectiveCursor().
     virtual PlatformBackend::Cursor cursor() const { return PlatformBackend::Cursor::Arrow; }
     /// Where text input goes (the content box and the caret), for a widget that accepts it.
     virtual std::optional<TextInputArea> textInputArea() const { return std::nullopt; }
@@ -700,6 +773,39 @@ public:
     /// removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
     /// It is only emitted for a widget whose `focused` signal fired.
     Signal<> blurred;
+    /// The new bounds size (layout units), when a layout pass changes it: on the first layout
+    /// (from 0 to its first size) and on every later size change, never on a move alone. A
+    /// size that changes and changes back within one update emits nothing. Emitted after the
+    /// layout pass, outside every arrange and inside a dispatch scope (the after-layout step of
+    /// Context::update, in tree order, parents first, before the afterLayout() hooks), so a
+    /// handler may run user code. Whatever a handler invalidates is laid out again in the same
+    /// update (the second layout round), and the sizes that round changes are emitted after it;
+    /// sizes changed by the second round's handlers wait for the next update. A widget whose
+    /// removal is pending is not signalled. A handler connected after the widget's first layout
+    /// gets the next change, not a replay of the current size. The root's resized is its window's
+    /// resize signal in layout units (Window::resized gives the logical size). A widget with no
+    /// connection costs a size compare per arrange.
+    Signal<Size> resized;
+    /// True when the hover (the window's hovered widget, see Hovered) enters this widget's
+    /// subtree, false when it leaves it: the same enter and leave rules and the same order as
+    /// hoverWithinChanged (innermost first; on one hover change, the leaves before the enters),
+    /// so moving between a widget and its descendants fires nothing on it. Emitted after the
+    /// event dispatch that changed the hover, or later in the same update for a change made
+    /// elsewhere (a hide, a removal, a layout that moved widgets under a resting pointer), in a
+    /// dispatch scope, so handlers may run user code (removals are deferred). A widget that is
+    /// destroyed, awaiting removal or in another window by then is not signalled. Only changes
+    /// that happen while the signal has a connection are emitted.
+    Signal<bool> hoverChanged;
+
+    /// A per-frame handler without a subclass: fn(dt) runs in every Context::update through the
+    /// base tick() (same dt and rules as tick: seconds scaled by Animator::timeScale(), not while
+    /// the time scale is 0) and keeps running while it returns true. Setting a handler starts
+    /// ticking; on a widget in no window yet (a constructor) it starts when the widget is added
+    /// to one. Once it returns false it is removed; call onTick again for a new run. An empty fn
+    /// removes the handler. The handler may remove its own widget (removal is deferred) or set
+    /// another handler; it is never called after the widget is destroyed. A subclass that
+    /// overrides tick() without calling Widget::tick never calls it.
+    Widget& onTick(std::function<bool(float dt)> fn);
 
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
@@ -713,8 +819,9 @@ protected:
     /// the next update, its dt covering the time slept.
     void startTicking();
     /// One animation step for a widget that startTicking started: `dt` is in seconds, already
-    /// scaled by Animator::timeScale(). Return true to keep ticking.
-    virtual bool tick(float /*dt*/) { return false; }
+    /// scaled by Animator::timeScale(). Return true to keep ticking. The base runs the onTick
+    /// handler, if one is set, and returns its answer; with none it returns false.
+    virtual bool tick(float dt);
     /// For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
     /// ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
     /// a dt covering the whole wait. Meanwhile the widget requests no redraw and
@@ -835,13 +942,14 @@ protected:
     const Style& partStyle(std::size_t i) const;
     /// style() for slot 0, otherwise partStyle(slot - 1).
     const Style& slotStyle(detail::PartSlot slot) const;
-    /// th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) that match: for
-    /// a widget that draws a part in states other than its own (TabBar's tabs, Splitter's resting
-    /// handles). A cache of these results keys on codeSkinVersion() too.
+    /// th.resolve for styleParts()[part] in `state`, then the code skins (setSkin) and style
+    /// patches (setStylePatch) that match: for a widget that draws a part in states other than
+    /// its own (TabBar's tabs, Splitter's resting handles). A cache of these results keys on codeSkinVersion() too.
     Style resolvePartIn(const Theme& th, WidgetStates state, std::size_t part) const {
         return resolveSlot(th, state, part + 1);
     }
-    /// Changes with every setSkin or clearSkins that changes the code skins (0 before any).
+    /// Changes with every setSkin, clearSkins, setStylePatch or clearStylePatches that changes the
+    /// code skins or style patches (0 before any).
     std::uint64_t codeSkinVersion() const;
     /// Called by the window when this widget gains (true) or loses (false) focus: hasFocus() has
     /// already changed, and the focused or blurred signal follows. Unlike those signals it cannot
@@ -1080,6 +1188,12 @@ private:
     void invalidateLayoutTree();
     /// Clears both caches when the window's layout epoch differs from the one they were taken in.
     void syncLayoutEpoch();
+    /// Calls hoverWithinChanged(inside) and, when hoverChanged has a connection, queues its
+    /// emission in the window (Window::emitHoverSignals). No user code; the queueing never throws.
+    void hoverWithinNotify(bool inside);
+    /// findChild and findChildren: calls fn(w, out) on each candidate whose tag matches, in
+    /// their order, until it returns true. Skips pending removals (see findChild).
+    void visitFindable(std::string_view tag, bool recursive, bool (*fn)(Widget&, void*), void* out) const;
     void setWindow(Window* w);
     void removeNow();
     void setState(WidgetStates s) { state_ = s; }
@@ -1099,10 +1213,21 @@ private:
     void snapStyle(const Theme& th) const;
     /// th.resolve for slot `slot` (0 the widget, i + 1 styleParts()[i]; wider than a PartSlot so
     /// that a part past the 255th never aliases another) in `state`, then the code skins
-    /// (setSkin) that match.
+    /// (setSkin) and the style patches (setStylePatch) that match.
     Style resolveSlot(const Theme& th, WidgetStates state, std::size_t slot) const;
     /// After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
+    /// arrange() gave bounds a size other than resizedSize_: with no `resized` connection it
+    /// takes the size, else the widget is queued for emitResized (no user code runs here).
+    void sizeChanged();
+    /// The after-layout step: emits `resized` when the size differs from the one last emitted.
+    void emitResized();
+    /// Whether a comes before b in a pre-order walk of their window (parents before children,
+    /// siblings in child order, the root's tree before the overlay's).
+    static bool treeOrderLess(const Widget* a, const Widget* b);
+    /// After a setStylePatch or clearStylePatches change: as skinsChanged, and relayouts when
+    /// `layout` (a removed or added entry sets a layout field).
+    void stylePatchesChanged(bool layout);
     /// The code-skin re-resolve: each track's target is resolved again in the state it was
     /// resolved in (never the live state(), so a state change made before a signal handler
     /// called setSkin still transitions and starts its triggers in the next update). A running
@@ -1151,6 +1276,8 @@ private:
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
     bool accessHidden_ = false;    ///< setAccessibilityHidden
+    std::optional<bool> focusableOverride_;                  ///< setFocusable
+    std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor
     WidgetStates state_{};  ///< Disabled is derived, never stored
     std::string tag_;
     std::string label_;
@@ -1182,7 +1309,11 @@ private:
     std::array<MeasureEntry, 2> measureCache_{};
     std::uint8_t measureEntries_ = 0;
     bool measureStale_ = true, arrangeStale_ = true;
+    /// Queued in the window's resizedQueue_ (sizeChanged), until the after-layout step.
+    bool resizeQueued_ = false;
     Rect arrangedRect_{};
+    /// The size `resized` last reported, or the last arranged size while it had no connection.
+    Size resizedSize_{};
     std::uint64_t layoutEpoch_ = 0;  ///< the window's layoutEpoch() the caches were taken in
 
     /// Lazily resolved (hence mutable) so style() is valid before the first update().

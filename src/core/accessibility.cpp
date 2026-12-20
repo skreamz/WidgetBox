@@ -187,7 +187,7 @@ void Widget::describeAccessibility(AccessInfo& out) const {
     out.role = defaultAccessRole(role());
     out.name = label();
     out.description = tooltip();
-    const bool canFocus = focusable();
+    const bool canFocus = isFocusable();
     out.states.disabled = !enabled();
     out.states.focusable = canFocus;
     out.states.focused = hasFocus();

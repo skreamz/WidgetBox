@@ -120,6 +120,7 @@ void Window::resize(Size logical) {
     rootPtr_->Widget::arrange(rootRect());  // bounds only; children follow in update()
     overlayPtr_->Widget::arrange(rootRect());
     rootPtr_->invalidateLayout();
+    resized.emit(size_);  // last: user code
 }
 
 void Window::setTitle(std::string title) {
@@ -153,6 +154,8 @@ void Window::teardown() noexcept {
     autoClose_.clear();
     modals_.clear();
     afterLayout_.clear();
+    resizedQueue_.clear();
+    hoverQueue_.clear();
     tooltip_ = nullptr;
     tooltipSource_ = nullptr;
     tooltipSpot_.reset();
@@ -533,6 +536,9 @@ void Context::update(double dtSeconds) {
         // hover is refreshed.
         DispatchGuard guard(*this);
         for (Window* w : windowPtrs_) w->refreshHover();
+        // The hover signals owed since the last event: hides, removals, moves and layouts in
+        // this update or between updates, and this refresh. Indexed: a handler may create a window.
+        for (std::size_t i = 0; i < windowPtrs_.size(); ++i) windowPtrs_[i]->emitHoverSignals();
     }
     // Deferred errors first, so a throwing platform cannot hide them; if one is rethrown the
     // area goes out on the next update (sentArea_ is unchanged).
@@ -672,15 +678,29 @@ void Context::layoutWindows() {
                 p->close();
             }
         }
-        // afterLayout() hooks (scrolled signals, row binding). Removal is deferred under the
-        // guard, so every widget taken here stays alive through the loop; requests made by
-        // these calls wait for round 2 (in round 2, for the next update).
+        // resized signals, then the afterLayout() hooks (scrolled signals, row binding). Removal
+        // is deferred under the guard, so every widget taken here stays alive through the loop;
+        // sizes changed and requests made by these calls wait for round 2 (in round 2, for the
+        // next update).
+        for (Window* w : ws) {
+            std::vector<Widget*>& due = w->resizedDue_;
+            due.clear();
+            due.swap(w->resizedQueue_);
+            if (due.empty()) continue;
+            if (first) hooked.push_back(w);
+            // Tree order, parents first (arrange order is not always that: an arrange may size
+            // its children before calling Widget::arrange).
+            if (due.size() > 1) std::ranges::stable_sort(due, Widget::treeOrderLess);
+            for (Widget* x : due) x->resizeQueued_ = false;
+            for (Widget* x : due)
+                if (!x->dying_ && !removalPending(*x) && x->window_ == w) x->emitResized();
+        }
         for (Window* w : ws) {
             // The two lists trade places, so both keep their capacity.
             std::vector<Widget*>& due = w->afterLayoutDue_;
             due.clear();
             due.swap(w->afterLayout_);
-            if (first && !due.empty()) hooked.push_back(w);
+            if (first && !due.empty() && std::ranges::find(hooked, w) == hooked.end()) hooked.push_back(w);
             for (Widget* x : due)
                 if (!x->dying_ && !removalPending(*x)) x->afterLayout();
         }
@@ -692,7 +712,9 @@ void Context::layoutWindows() {
     auto alive = [&](Window* w) {
         return std::find(pendingWindows_.begin(), pendingWindows_.end(), w) == pendingWindows_.end();
     };
-    auto runsAgain = [&](Window* w) { return (w->layoutDirty_ || !w->afterLayout_.empty()) && alive(w); };
+    auto runsAgain = [&](Window* w) {
+        return (w->layoutDirty_ || !w->afterLayout_.empty() || !w->resizedQueue_.empty()) && alive(w);
+    };
     // Styles with no time passing, for every window a round-1 hook ran in (a hook that only set
     // a state, such as a recycled row's Checked, is styled before the paint) and every window
     // that runs round 2. A layout-affecting style invalidates, so it is checked before choosing

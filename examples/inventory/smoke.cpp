@@ -506,7 +506,7 @@ std::string Screen::checkEnd() const {
     if (fxRunning()) return "an effect is still running after the run";
     const double steps = fxTime_ / kFrameStep;
     if (std::abs(steps - std::round(steps)) > 1e-6) return "the effects did not step per frame";
-    if (driver_->isTicking()) return "the real-time driver ticks in a --frames run";
+    if (shell_->isTicking()) return "the real-time tick handler runs in a --frames run";
     if (std::string why = checkSheet(); !why.empty()) return why;
     if (std::string why = checkSlots(); !why.empty()) return why;
     return checkLayout();

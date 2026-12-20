@@ -341,7 +341,7 @@ std::optional<Menu*> TextEdit::contextMenuFor(Widget& target, std::optional<Vec2
     // The find bar's fields are not the document: the question goes to the ancestors. So does a
     // touch hold's on an editor that cannot take focus (it cannot select either): its finger
     // stays a pan unless an ancestor's menu applies (ruling F-I2).
-    if (&target != this || (!focusable() && detail::HoldHook::touchHoldAsks(*this))) return std::nullopt;
+    if (&target != this || (!isFocusable() && detail::HoldHook::touchHoldAsks(*this))) return std::nullopt;
     return d.menu;
 }
 

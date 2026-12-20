@@ -37,10 +37,10 @@
 //   named "inv/<name>" through a TextureResolver (as the skin gallery does). Rare, epic and
 //   legendary slots glow in their colour (theme effects); epic and legendary icons keep a faint
 //   glint, and a shine sweeps over an icon where an item lands.
-// - Time: in a normal run an FxDriver advances the shines and the bin's dissolve by the real
-//   time each update, and only while one runs, so an idle window draws nothing. A --frames run
-//   advances them a fixed 1/60 s per drawn frame instead, so its state is the same on every
-//   machine. (The ValueBars' and the Counter's own easing follow the Context's clock.)
+// - Time: in a normal run an onTick handler on the root column advances the shines and the
+//   bin's dissolve by the real time each update, and only while one runs, so an idle window
+//   draws nothing. A --frames run advances them a fixed 1/60 s per drawn frame instead, so its
+//   state is the same on every machine. (The ValueBars' and the Counter's own easing follow the Context's clock.)
 //
 // Substitutions: the pad has no free "pick up and place" cursor (A wears, uses or takes off, X
 // salvages: the moves a pad player needs most); free placement is the pointer's drag and drop.

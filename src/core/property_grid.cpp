@@ -75,7 +75,7 @@ void paintChevron(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, bo
 
 // The widget itself when focusable, else its first focusable descendant (visible, enabled).
 Widget* firstFocusable(Widget& w) {
-    if (w.focusable() && w.visible() && w.enabled()) return &w;
+    if (w.isFocusable() && w.visible() && w.enabled()) return &w;
     for (const auto& c : w.children())
         if (c->visible())
             if (Widget* f = firstFocusable(*c)) return f;

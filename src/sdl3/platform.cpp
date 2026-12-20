@@ -70,6 +70,12 @@ SDL_SystemCursor systemCursor(PlatformBackend::Cursor c) {
     case PlatformBackend::Cursor::NotAllowed: return SDL_SYSTEM_CURSOR_NOT_ALLOWED;
     case PlatformBackend::Cursor::ResizeNWSE: return SDL_SYSTEM_CURSOR_NWSE_RESIZE;
     case PlatformBackend::Cursor::ResizeNESW: return SDL_SYSTEM_CURSOR_NESW_RESIZE;
+    case PlatformBackend::Cursor::Wait: return SDL_SYSTEM_CURSOR_WAIT;
+    case PlatformBackend::Cursor::Progress: return SDL_SYSTEM_CURSOR_PROGRESS;
+    case PlatformBackend::Cursor::Crosshair: return SDL_SYSTEM_CURSOR_CROSSHAIR;
+    // SDL has no open or closed hand: the pointing hand and the move cursor stand in.
+    case PlatformBackend::Cursor::Grab: return SDL_SYSTEM_CURSOR_POINTER;
+    case PlatformBackend::Cursor::Grabbing: return SDL_SYSTEM_CURSOR_MOVE;
   }
   return SDL_SYSTEM_CURSOR_DEFAULT;
 }

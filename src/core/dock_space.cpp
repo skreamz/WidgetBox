@@ -49,7 +49,7 @@ constexpr float kWeightEpsilon = 1e-4f;
 // the children (removals wait for the caller's dispatch scope, so the pointers stay valid).
 bool focusFirstIn(Widget& w) {
     if (!w.visible()) return false;
-    if (w.focusable() && w.enabled()) {
+    if (w.isFocusable() && w.enabled()) {
         const Window* win = w.window();
         const Widget* before = win ? win->focusedWidget() : nullptr;
         w.focus();

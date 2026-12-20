@@ -45,6 +45,8 @@ A selector has up to four pieces:
 
 Specificity is 1 for a type, 10 for a tag and 100 per state. A part adds nothing. So `Button:hover` (101) beats `Button.primary` (11), which beats `Button` (1).
 
+**One widget from code.** `Widget::setStylePatch(part, states, patch)` puts a `StylePatch` on that widget alone, with no tag and no rule: `label.setStylePatch(wb::StylePatch{.foreground = rarityColor})` colours one label, `bar.setStylePatch("fill", {}, wb::StylePatch{.background = c})` one bar's fill. The entries apply after every theme rule and after the code skins (the [skinning guide](skinning.md), section 7), matched and ordered like code skins: an entry matches when `state().hasAll(states)`, and entries naming more states apply later. `std::nullopt` removes an entry, `clearStylePatches()` removes them all. A change re-resolves at once without a transition, and relayouts only when the patch sets `padding`, `borderWidth`, `fontSize` or `fontFamily`. Theme rules stay the better fit for looks that should follow a theme switch or a hot reload.
+
 The widgets and their parts. Every part that draws a box or a shape can be drawn from an image: a box takes `skin` (with `skin-tint`, `skin-fit` and `image-rendering`) in place of its background, and a shape-drawn glyph (a tick, a dot, a dash, an arrow, a chevron, a grip, a close cross) takes `mark` (with `mark-tint`) in place of its colour; the [skinning guide](skinning.md), section 2, lists which is which. Text parts take no image.
 
 | Widget (`typeName`) | Parts | States used by the built-in rules |

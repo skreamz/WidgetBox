@@ -52,7 +52,7 @@ bool effectivelyVisible(const Widget* w) {
 }  // namespace
 
 void Widget::focus() {
-    if (!window_ || !focusable() || !enabled() || !effectivelyVisible(this)) return;
+    if (!window_ || !isFocusable() || !enabled() || !effectivelyVisible(this)) return;
     // Not in a subtree that is being destroyed or waits for a deferred removal.
     for (const Widget* w = this; w; w = w->parent_)
         if (w->dying_ || w->inputExcluded_) return;
@@ -184,7 +184,7 @@ void Window::collectFocusable(Widget& w, std::vector<Widget*>& out) const {
     // A hidden, disabled or doomed widget hides its whole subtree, so reaching w means no
     // ancestor is any of those: w's own flags decide (O(1) per node).
     if (!w.visible_ || !w.enabled_ || w.dying_ || w.pendingRemoval_ || w.inputExcluded_) return;
-    if (w.focusable()) out.push_back(&w);
+    if (w.isFocusable()) out.push_back(&w);
     for (auto& c : w.children_) collectFocusable(*c, out);
 }
 

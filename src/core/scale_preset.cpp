@@ -22,6 +22,22 @@ ScalePreset sanitizedPreset(ScalePreset p) {
     return p;
 }
 
+float fitScale(Size available, Size design, ScaleFit fit) {
+    auto usable = [](float v) { return std::isfinite(v) && v > 0.f; };
+    const bool w = usable(available.w) && usable(design.w), h = usable(available.h) && usable(design.h);
+    const float rw = w ? available.w / design.w : 0.f, rh = h ? available.h / design.h : 0.f;
+    float s = 0.f;
+    switch (fit) {
+        case ScaleFit::Contain: s = w && h ? std::min(rw, rh) : 0.f; break;
+        case ScaleFit::Cover: s = w && h ? std::max(rw, rh) : 0.f; break;
+        case ScaleFit::Width: s = rw; break;
+        case ScaleFit::Height: s = rh; break;
+    }
+    // A ratio of two finite positive floats may still overflow or underflow.
+    if (!(s > 0.f) || !std::isfinite(s)) return 1.f;
+    return std::clamp(s, 1.f / 64.f, 64.f);
+}
+
 namespace presets {
 ScalePreset desktop() { return {"desktop", 1.f, 1.f, 0.f, 0.f, {}}; }
 ScalePreset tv() { return {"tv", 1.5f, 1.25f, 48.f, 0.05f, {}}; }

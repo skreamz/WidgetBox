@@ -150,8 +150,9 @@ private:
     void applyIconFx(SlotView& s);
     bool fxRunning() const { return !shines_.empty() || dissolve_.has_value(); }
     void startDriver();
-    // After every layout pass: the wide or compact layout for the width.
-    void onLayout();
+    // When the root column's size changes (its resized signal): the wide or compact layout for
+    // the width.
+    void onResized();
     void placeLayout();
 
     // Measuring.
@@ -212,8 +213,7 @@ private:
     SlotView* tipFor_ = nullptr;
     SlotView* dropTarget_ = nullptr;
 
-    Shell* shell_ = nullptr;
-    FxDriver* driver_ = nullptr;
+    wb::Column* shell_ = nullptr;  // the window's root column; its onTick runs the effects
     wb::Row* body_ = nullptr;
     wb::Label *heroName_ = nullptr, *heroLine_ = nullptr;
     wb::Counter* goldCounter_ = nullptr;

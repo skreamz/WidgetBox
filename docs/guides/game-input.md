@@ -152,6 +152,8 @@ Families: `keyboard`, `touch`, `xbox`, `playstation`, `nintendo`, `gamepad`. Con
 
 Values are sanitised (scale to [0.25, 8], fontScale [0.5, 4], minTargetSize [0, 256], overscan [0, 0.2]; non-finite values reset; negative margins become 0). `userScale()` is the host's `setUserScale` times the preset's `scale`. A change relayouts once and re-resolves styles without animating; `scalePresetChanged` is emitted.
 
+**Design resolution.** A UI laid out for one size (a game's 1920 x 1080) is fitted with `wb::fitScale(available, design, wb::ScaleFit::Contain)`: `Contain` shows the whole design, `Cover` fills the space and overflows one axis, `Width` and `Height` fit one axis. `wb::App` does it for its main window when `AppOptions::designSize` is set (`designFit` picks the fit): it keeps `setUserScale` up to date on every resize, and a preset's `scale` still multiplies in. A multi-window app calls `fitScale` from each window's `resized` itself. To react to a size in layout units, connect to `root().resized`.
+
 With `minTargetSize > 0` every focusable widget measures at least that size on both axes, and `ItemView` rows and `TabBar` tabs at least that tall. A widget with both preferred sizes set (`layout().preferred` width and height) is not measured, so it keeps the explicit size and the floor does not apply to it.
 
 **Overscan and the safe rect.** Each edge of `Window::contentRect()` is inset by `max(platform safe inset, overscan x window dimension) + safeMargin`. `setRespectSafeArea(false)` turns it all off. `Window::safeRect()` returns the same rect even then, for HUD anchors; `safeInsets()` stays the raw platform value.

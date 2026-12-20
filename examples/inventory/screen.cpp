@@ -113,9 +113,8 @@ Screen::Screen(wb::App& app, const Options& o)
     vitals_ = openingVitals(derive(hero(), inv_.equippedStats()));
 
     buildCommands();
-    shell_ = &win_.root().add<Shell>();
+    shell_ = &win_.root().add<wb::Column>();
     shell_->setPadding({20, 16, 20, 16}).setSpacing(14);
-    driver_ = &win_.overlay().add<FxDriver>([this](double dt) { return advanceFx(dt); });
     buildHeader(*shell_);
     body_ = &shell_->add<wb::Row>();
     body_->setSpacing(16);
@@ -130,7 +129,7 @@ Screen::Screen(wb::App& app, const Options& o)
     compact_ = win_.size().w / ctx_.userScale() < kCompactBelow;
     placeLayout();
     changed(std::nullopt, false);
-    shell_->onLayout([this] { onLayout(); });
+    conns_.emplace_back(shell_->resized.connect([this](wb::Size) { onResized(); }));
 }
 
 Screen::~Screen() {
@@ -257,7 +256,7 @@ void Screen::buildSheet() {
 
 SlotView& Screen::makeSlot(wb::Widget& parent, SlotView::Place place, std::size_t index) {
     auto& s = parent.add<SlotView>(place, index, kSlot);
-    s.onHover = [this](SlotView& v, bool inside) { onHover(v, inside); };
+    conns_.emplace_back(s.hoverChanged.connect([this, &s](bool inside) { onHover(s, inside); }));
     s.onAction = [this](SlotView& v) { primaryAction(v); };
     conns_.emplace_back(s.focused.connect([this, &s] { onFocus(&s); }));
     conns_.emplace_back(s.blurred.connect([this, &s] {
@@ -861,7 +860,7 @@ bool Screen::advanceFx(double dt) {
 
 void Screen::startDriver() {
     // A --frames run advances per frame instead (frame()).
-    if (!opts_.exitAfter) driver_->start();
+    if (!opts_.exitAfter) shell_->onTick([this](float dt) { return advanceFx(static_cast<double>(dt)); });
 }
 
 void Screen::frame(std::uint64_t f) {
@@ -873,14 +872,13 @@ void Screen::frame(std::uint64_t f) {
 
 // --- Layout --------------------------------------------------------------------------------
 
-void Screen::onLayout() {
+void Screen::onResized() {
     const float width = shell_->bounds().w;
     if (!(width > 0)) return;
     const bool want = width < kCompactBelow;
     if (want != compact_) {
         compact_ = want;
         placeLayout();
-        shell_->layoutAgain();  // checked again once the second round has placed the new layout
     }
 }
 

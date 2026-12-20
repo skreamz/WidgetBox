@@ -206,6 +206,8 @@ void Context::routeEvents() {
                 // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
                 target->routeEvent(ev, (*it)->id());
+                // The hover signals this event caused, in its scope (removals still wait).
+                for (std::size_t k = 0; k < windowPtrs_.size(); ++k) windowPtrs_[k]->emitHoverSignals();
             }
         } catch (...) {
             eventQueue_.insert(eventQueue_.begin(),
@@ -341,15 +343,15 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
                 skip = x != dying;
                 continue;
             }
-            x->hoverWithinChanged(false);
+            x->hoverWithinNotify(false);
         }
-        for (Widget* x = w; x != common; x = x->parent_) x->hoverWithinChanged(true);
+        for (Widget* x = w; x != common; x = x->parent_) x->hoverWithinNotify(true);
     }
     // A live mouse or pen capture owns the cursor: its hover changes do not set it.
     if (k.type != PointerType::Touch && ctx_->platform_ && !cursorCapturer()) {
         ctx_->cursorWindow_ = this;
         try {
-            ctx_->platform_->setCursor(w ? w->cursor() : PlatformBackend::Cursor::Arrow);
+            ctx_->platform_->setCursor(w ? w->effectiveCursor() : PlatformBackend::Cursor::Arrow);
         } catch (...) {
             // Cosmetic, and reached from the destruction path: never propagates.
         }
@@ -379,10 +381,32 @@ void Window::applyCursor() {
     if (!owner && !(hoverOwner_ && hoverOwner_->type == PointerType::Touch)) owner = hover_;
     ctx_->cursorWindow_ = this;
     try {
-        ctx_->platform_->setCursor(owner ? owner->cursor() : PlatformBackend::Cursor::Arrow);
+        ctx_->platform_->setCursor(owner ? owner->effectiveCursor() : PlatformBackend::Cursor::Arrow);
     } catch (...) {
         // Cosmetic, and reached from the destruction path: never propagates.
     }
+}
+
+void Window::emitHoverSignals() {
+    if (hoverQueue_.empty() || tearingDown_) return;
+    // The two lists trade places, so both keep their capacity; what handlers owe meanwhile goes
+    // to the fresh queue and waits for the next call.
+    std::vector<std::pair<Widget*, bool>>& due = hoverDue_;
+    due.clear();
+    due.swap(hoverQueue_);
+    std::size_t i = 0;
+    try {
+        // Removal is deferred under the caller's guard, so every widget listed stays alive.
+        for (; i < due.size(); ++i) {
+            Widget* const x = due[i].first;
+            if (!x->dying_ && x->window_ == this && !ctx_->removalPending(*x)) x->hoverChanged.emit(due[i].second);
+        }
+    } catch (...) {
+        hoverQueue_.insert(hoverQueue_.begin(), due.begin() + static_cast<std::ptrdiff_t>(i) + 1, due.end());
+        due.clear();
+        throw;
+    }
+    due.clear();
 }
 
 bool Window::mayHover(PointerKey k) const {
@@ -565,7 +589,11 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     }
     purgedSpare_ = std::move(purged);
     // A destroyed widget's afterLayout() request goes with it. A hidden or disabled one keeps it.
-    if (silent) std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
+    if (silent) {
+        std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
+        std::erase_if(resizedQueue_, [&](const Widget* x) { return within(x, w); });
+        std::erase_if(hoverQueue_, [&](const std::pair<Widget*, bool>& h) { return within(h.first, w); });
+    }
     if (within(focused_, w)) {
         if (!silent) {
             setFocus(nullptr);
@@ -1014,7 +1042,7 @@ void Window::routePointer(const PointerEvent& in) {
         if (!touch) applyCursor();  // the capturer owns the cursor
         // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
         const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
-        if (target->focusable() && target->focusOnPress() && !keepFocus) {
+        if (target->isFocusable() && target->focusOnPress() && !keepFocus) {
             const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.

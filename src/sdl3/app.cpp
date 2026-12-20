@@ -407,6 +407,15 @@ struct App::Impl {
     if (isMobilePlatform()) ctx->setInputFamily(InputFamily::Touch);  // phones start with touch
     main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
     mainId = main->id();
+    if (o.designSize) {
+      // Design-resolution scaling: now, and on every size change of the main window (the
+      // window and the Context die together, so the slot never outlives what it uses).
+      auto fit = [c = ctx.get(), design = *o.designSize, how = o.designFit](Size size) {
+        if (size.w > 0.f && size.h > 0.f) c->setUserScale(fitScale(size, design, how));
+      };
+      fit(main->size());
+      main->resized.connect(fit);
+    }
     connectBack(*main);
     mainSdl = platform->openWindow(*main);
     if (!mainSdl) throwSdlError();

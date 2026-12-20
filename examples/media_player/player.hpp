@@ -261,7 +261,6 @@ private:
     std::shared_ptr<TracksModel> tracks_;
 
     mp::Shell* shell_ = nullptr;
-    mp::TickDriver* driver_ = nullptr;
     // Wide.
     wb::Column* wide_ = nullptr;
     wb::Panel *sidebar_ = nullptr, *right_ = nullptr, *transportBar_ = nullptr;

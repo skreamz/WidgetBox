@@ -9,6 +9,7 @@
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/theme_file.hpp"
 
 namespace wb {
@@ -36,6 +37,15 @@ struct AppOptions {
     bool installText = true;
     bool headless = false;
     bool gpuDebug = false;
+    /// Design-resolution scaling: when set, the App keeps Context::setUserScale(fitScale(main
+    /// window size(), *designSize, designFit)) up to date, once at start and on each change of
+    /// the main window's size (Window::resized); a zero-sized (minimized) window keeps the last
+    /// scale. It owns the host user scale while set: a setUserScale of the app's own is replaced
+    /// at the next resize. A scale preset (Context::setScalePreset) still multiplies in. Only the
+    /// main window is fitted; a multi-window app calls fitScale itself.
+    std::optional<Size> designSize{};
+    /// How designSize fits the main window (see ScaleFit).
+    ScaleFit designFit = ScaleFit::Contain;
 };
 
 /// An app lifecycle event: SDL's six lifecycle events, plus DeviceReset, reported after the App

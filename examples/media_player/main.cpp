@@ -33,9 +33,10 @@
 //   queue: the track table's context menu, which item views open on a touch hold; a right click
 //   opens it too); the last two and the like button post toasts (2 s on a phone, where they
 //   cover the tab bar while they show).
-// - Time: in a normal run a TickDriver advances playback and the spectrum by the real time each
-//   update, so a 144 Hz display plays no faster than a 60 Hz one, and only while playing or while
-//   the bars settle after a pause; a paused, settled player draws nothing until the next input.
+// - Time: in a normal run an onTick handler on the shell advances playback and the spectrum by
+//   the real time each update, so a 144 Hz display plays no faster than a 60 Hz one, and only
+//   while playing or while the bars settle after a pause; a paused, settled player draws nothing
+//   until the next input.
 //   A --frames run instead advances a fixed 1/60 s per drawn frame and asks for a frame every
 //   pass, so its state is the same on every machine. The spectrum is a pure function of the
 //   track (its seed) and the position (library.cpp spectrumAt), scaled by the energy (rising
@@ -129,10 +130,6 @@ Player::Player(wb::App& app, const Options& o)
     tracks_ = std::make_shared<TracksModel>(library_, playingIcon_);
 
     shell_ = &win_.root().add<mp::Shell>();
-    driver_ = &shell_->add<mp::TickDriver>([this](double dt) {
-        if (playback_.advance(dt)) refresh();
-        return playback_.animating();
-    });
     buildLibraryPage();
     buildAlbumPage();
     buildNowPlayingPage();
@@ -680,7 +677,11 @@ void Player::toggleLike() {
 
 void Player::startDriver() {
     // A --frames run advances per frame instead (frame()).
-    if (!opts_.exitAfter) driver_->start();
+    if (opts_.exitAfter) return;
+    shell_->onTick([this](float dt) {
+        if (playback_.advance(static_cast<double>(dt))) refresh();
+        return playback_.animating();
+    });
 }
 
 void Player::postToast(std::string text) {

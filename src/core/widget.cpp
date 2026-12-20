@@ -244,14 +244,14 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
             common = x;
             for (Widget* z = parent_; z != common; z = z->parent_) {
                 if (holdsFocus) z->focusWithinChanged(false);
-                if (holdsHover) z->hoverWithinChanged(false);
+                if (holdsHover) z->hoverWithinNotify(false);
             }
         }
         reparent(to, index);
         if (holdsFocus || holdsHover)
             for (Widget* z = &to; z != common; z = z->parent_) {
                 if (holdsFocus) z->focusWithinChanged(true);
-                if (holdsHover) z->hoverWithinChanged(true);
+                if (holdsHover) z->hoverWithinNotify(true);
             }
         releaseIfUnavailable();
     };
@@ -348,6 +348,18 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         if (std::find(to.begin(), to.end(), x) == to.end()) to.push_back(x);
         return true;
     });
+    // Queued sizes follow too (each widget is queued at most once: resizeQueued_).
+    std::erase_if(oldWin->resizedQueue_, [&](Widget* x) {
+        if (!within(x, *this)) return false;
+        newWin->resizedQueue_.push_back(x);
+        return true;
+    });
+    // So do owed hover signals (a hover the subtree lost before the move), in their order.
+    std::erase_if(oldWin->hoverQueue_, [&](const std::pair<Widget*, bool>& h) {
+        if (!within(h.first, *this)) return false;
+        newWin->hoverQueue_.push_back(h);
+        return true;
+    });
     runWindowChanged(*this, oldWin);
     appearAfterMove(false);  // another window: it was not shown there
     return true;
@@ -355,6 +367,10 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 
 void Widget::setWindow(Window* w) {
     window_ = w;
+    if (w && visual_ && visual_->tickFnPending) {  // onTick before the widget was in a window
+        visual_->tickFnPending = false;
+        startTicking();
+    }
     for (auto& c : children_) c->setWindow(w);
 }
 
@@ -614,15 +630,123 @@ bool Widget::showContextMenuAt(Vec2 windowPoint) {
     return window_->openContextMenu(*this, windowPoint, true);
 }
 
+void Widget::visitFindable(std::string_view tag, bool recursive, bool (*fn)(Widget&, void*), void* out) const {
+    const Context* c = context();
+    if (dying_ || (c && c->removalPending(*this))) return;
+    // Below a widget that is not pending, a descendant is pending only through its own flag or
+    // one of the ancestors visited on the way, whose subtrees are skipped: O(1) per widget.
+    auto pending = [](const Widget& w) {
+        return w.dying_ || w.pendingRemoval_ || (w.visual_ && w.visual_->exitRemoves);
+    };
+    auto visit = [&](auto& self, const Widget& parent) -> bool {
+        for (const auto& child : parent.children_) {
+            Widget& w = *child;
+            if (pending(w)) continue;
+            if ((tag.empty() || w.tag_ == tag) && fn(w, out)) return true;
+            if (recursive && self(self, w)) return true;
+        }
+        return false;
+    };
+    visit(visit, *this);
+}
+
+bool Widget::isAncestorOf(const Widget& w) const {
+    for (const Widget* x = w.parent_; x; x = x->parent_)
+        if (x == this) return true;
+    return false;
+}
+
+bool Widget::hasFocusWithin() const {
+    const Widget* f = window_ ? window_->focused_ : nullptr;
+    return f && (f == this || isAncestorOf(*f));
+}
+
+bool Widget::hasHoverWithin() const {
+    const Widget* h = window_ ? window_->hover_ : nullptr;
+    return h && (h == this || isAncestorOf(*h));
+}
+
+void Widget::hoverWithinNotify(bool inside) {
+    hoverWithinChanged(inside);
+    if (hoverChanged.size() == 0 || !window_ || dying_) return;
+    try {
+        window_->hoverQueue_.emplace_back(this, inside);
+    } catch (...) {
+        // Out of memory on a path that must not throw (teardown reaches it): the signal is lost.
+    }
+}
+
 void Widget::requestAfterLayout() {
     if (!window_ || dying_) return;
     auto& list = window_->afterLayout_;
     if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
 }
 
+void Widget::sizeChanged() {
+    if (resized.size() == 0) {
+        resizedSize_ = {bounds_.w, bounds_.h};
+        return;
+    }
+    // Outside a window the size stays unreported until an arrange in one.
+    if (resizeQueued_ || !window_ || dying_) return;
+    resizeQueued_ = true;
+    window_->resizedQueue_.push_back(this);
+}
+
+void Widget::emitResized() {
+    const Size now{bounds_.w, bounds_.h};
+    if (now.w == resizedSize_.w && now.h == resizedSize_.h) return;  // changed back
+    resizedSize_ = now;
+    resized.emit(now);
+}
+
+bool Widget::treeOrderLess(const Widget* a, const Widget* b) {
+    if (a == b) return false;
+    auto depth = [](const Widget* w) {
+        std::size_t d = 0;
+        for (; w->parent_; w = w->parent_) ++d;
+        return d;
+    };
+    std::size_t da = depth(a), db = depth(b);
+    const Widget* x = a;
+    const Widget* y = b;
+    for (; da > db; --da) x = x->parent_;
+    for (; db > da; --db) y = y->parent_;
+    if (x == y) return x == a;  // one is the other's ancestor
+    while (x->parent_ != y->parent_) {
+        x = x->parent_;
+        y = y->parent_;
+    }
+    if (!x->parent_) return x->window_ && x == x->window_->rootPtr_;  // two roots: the root first
+    for (const auto& c : x->parent_->children_) {
+        if (c.get() == x) return true;
+        if (c.get() == y) return false;
+    }
+    return false;
+}
+
 void Widget::refreshTextInput() {
     if (!window_ || dying_ || window_->focused_ != this) return;
     window_->syncTextInput(false);
+}
+
+Widget& Widget::setCursor(std::optional<PlatformBackend::Cursor> c) {
+    if (cursorOverride_ == c) return *this;
+    cursorOverride_ = c;
+    refreshCursor();  // only when this widget owns the cursor now
+    return *this;
+}
+
+Widget& Widget::setFocusable(std::optional<bool> f) {
+    if (focusableOverride_ == f) return *this;
+    const bool was = isFocusable();
+    focusableOverride_ = f;
+    if (was == isFocusable()) return *this;
+    notifyAccessibilityChanged();
+    invalidateLayout();  // the preset's minTargetSize applies to focusable widgets only
+    // As disabling does: the focused widget that can no longer take focus is blurred.
+    if (window_ && !dying_ && hasFocus() && !isFocusable()) window_->clearFocus();
+    return *this;
 }
 
 void Widget::refreshCursor() {
@@ -739,17 +863,25 @@ Style Widget::resolveSlot(const Theme& th, WidgetStates st, std::size_t slot) co
     // The font factor (preset fontScale x system text scale), once per resolved style (after the code skins, which may set a size).
     const Context* ctx = context();
     const float fontScale = ctx ? ctx->fontFactor() : 1.0f;
-    if (!visual_ || visual_->skins.empty()) {
+    if (!visual_ || (visual_->skins.empty() && visual_->patches.empty())) {
         if (fontScale != 1.0f) s.fontSize *= fontScale;
         return s;
     }
-    // By state count, ties in first-set order.
+    // The code skins, then the style patches over them; each by state count, ties in first-set
+    // order.
     bool applied = false;
     for (int count = 0; count <= 8; ++count)
         for (const detail::CodeSkin& e : visual_->skins) {
             if (std::size_t{e.slot} != slot || std::popcount(e.states.bits()) != count || !st.hasAll(e.states))
                 continue;
             patchOf(e.skin).applyTo(s);
+            applied = true;
+        }
+    for (int count = 0; count <= 8; ++count)
+        for (const detail::CodeStylePatch& e : visual_->patches) {
+            if (std::size_t{e.slot} != slot || std::popcount(e.states.bits()) != count || !st.hasAll(e.states))
+                continue;
+            e.patch.applyTo(s);
             applied = true;
         }
     if (applied) {
@@ -1055,7 +1187,7 @@ Size Widget::measureCached(Size available) {
     detail::measureCallCount.fetch_add(1, std::memory_order_relaxed);
     Size result = measure(key);
     // The preset's minimum target: every focusable widget, on both axes.
-    if (const Context* ctx = context(); ctx && ctx->scalePreset().minTargetSize > 0 && focusable()) {
+    if (const Context* ctx = context(); ctx && ctx->scalePreset().minTargetSize > 0 && isFocusable()) {
         const float m = ctx->scalePreset().minTargetSize;
         if (!(result.w >= m)) result.w = m;
         if (!(result.h >= m)) result.h = m;

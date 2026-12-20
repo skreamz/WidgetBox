@@ -172,24 +172,8 @@ std::optional<std::string> loadText(const std::string& path) {
     return text;
 }
 
-// The descendants of w that are a T, in tree order (the smoke run finds editors with it).
-template <class T>
-void collectWidgets(const wb::Widget& w, std::vector<T*>& out) {
-    for (const auto& c : w.children()) {
-        if (auto* t = dynamic_cast<T*>(c.get())) out.push_back(t);
-        collectWidgets(*c, out);
-    }
-}
-
-template <class T>
-std::vector<T*> widgetsIn(const wb::Widget& w) {
-    std::vector<T*> out;
-    collectWidgets(w, out);
-    return out;
-}
-
 wb::Button* buttonIn(const wb::Widget& w, std::string_view text) {
-    for (wb::Button* b : widgetsIn<wb::Button>(w))
+    for (wb::Button* b : w.findChildren<wb::Button>())
         if (b->text() == text) return b;
     return nullptr;
 }
@@ -1631,7 +1615,7 @@ int main(int, char*[]) try {
                   "Primary+click on Main Camera did not add it to the inspected objects");
             wb::PropertyRow* r = shownRow({"position"});
             const std::vector<wb::NumberField*> xyz =
-                r && r->editor() ? widgetsIn<wb::NumberField>(*r->editor()) : std::vector<wb::NumberField*>{};
+                r && r->editor() ? r->editor()->findChildren<wb::NumberField>() : std::vector<wb::NumberField*>{};
             check(xyz.size() == 3 && xyz[0]->mixed() && !xyz[2]->mixed(),
                   "Position X of Main Camera and Player does not show the mixed dash");
             // 5 typed into X and Enter: both X are 5, each Y stays its own.
@@ -1763,7 +1747,7 @@ int main(int, char*[]) try {
             }
             ctx.update(0);
             std::vector<Path> shown;
-            for (wb::PropertyRow* r : widgetsIn<wb::PropertyRow>(grid))
+            for (wb::PropertyRow* r : grid.findChildren<wb::PropertyRow>())
                 if (grid.rowFor(r->path()) == r) shown.push_back(r->path());
             check(search && grid.filterText() == "light" &&
                       shown == std::vector<Path>{{"light"}, {"lights"}} && grid.category("Lighting") &&
@@ -1996,11 +1980,11 @@ int main(int, char*[]) try {
                   "resting on a TODO in Notes did not show the tooltip Task marker");
             press(at, 2);
             wb::Menu* menu = nullptr;
-            for (wb::Menu* m : widgetsIn<wb::Menu>(win.overlay()))
+            for (wb::Menu* m : win.overlay().findChildren<wb::Menu>())
                 if (m->isOpen()) menu = m;
             bool hasCopy = false;
             if (menu)
-                for (const wb::MenuItem* item : widgetsIn<wb::MenuItem>(*menu))
+                for (const wb::MenuItem* item : menu->findChildren<wb::MenuItem>())
                     hasCopy = hasCopy || item->text() == "Copy";
             check(menu && hasCopy, "a right press on Notes' text did not open its menu with Copy");
             sendKey(wb::Key::Escape, {});

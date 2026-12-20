@@ -54,18 +54,6 @@ void SlotView::activate() {
     if ((!fromPointer || twice) && onAction) onAction(*this);
 }
 
-void SlotView::hoverWithinChanged(bool inside) {
-    hovered_ = inside;
-    hoverDirty_ = true;
-    requestAfterLayout();
-}
-
-void SlotView::afterLayout() {
-    if (!hoverDirty_) return;
-    hoverDirty_ = false;
-    if (onHover) onHover(*this, hovered_);
-}
-
 int SlotGrid::columnsFor(float width) const {
     if (!std::isfinite(width)) return max_;
     const int fit = static_cast<int>(std::floor((width - 2 * margin_ + gap_) / (cell_ + gap_)));
@@ -94,15 +82,6 @@ void SlotGrid::arrange(wb::Rect r) {
                     cell_, cell_});
         ++i;
     }
-}
-
-void Shell::arrange(wb::Rect r) {
-    wb::Column::arrange(r);
-    requestAfterLayout();
-}
-
-void Shell::afterLayout() {
-    if (handler_) handler_();
 }
 
 }  // namespace inventory

@@ -195,8 +195,12 @@ public:
     float keyboardLift() const { return keyboardLift_; }
     /// Layout units kept between the focused input area and the keyboard's top.
     static constexpr float kKeyboardMargin = 8;
-    /// A no-op when the cleaned size is unchanged.
+    /// A no-op when the cleaned size is unchanged. Otherwise emits `resized` before returning.
     void resize(Size logical);
+    /// The new size() (platform logical units), emitted by resize when the size changes, after
+    /// the root's new bounds are set and before the next layout. For the size in layout units,
+    /// after the layout, connect to root().resized instead.
+    Signal<Size> resized;
     /// Physical pixels per platform logical unit.
     float dpiScale() const { return dpi_; }
     /// Ignores invalid values (see the scale range above) and is a no-op when unchanged.
@@ -484,6 +488,10 @@ private:
     /// refresh must not move it to the mouse's last point), while the stored pointer has any
     /// capture entry (live or dropped), or when it may not hover. Runs no user code.
     void refreshHover();
+    /// Emits the owed hoverChanged signals (hoverQueue_), in order, skipping widgets that are
+    /// dying, awaiting removal or no longer in this window. The caller holds a DispatchGuard.
+    /// Signals owed meanwhile wait for the next call; after a throw the rest stay owed.
+    void emitHoverSignals();
     /// Widget::capturePointer: moves e's capture from a descendant of `to` (or `to`) to `to`.
     bool transferCapture(Widget& to, const PointerEvent& e);
     /// Moves e's live capture to `to`, whichever widget holds it (transferCapture without the
@@ -625,6 +633,16 @@ private:
     /// The requests Context::layoutWindows is running (it swaps them with afterLayout_, so both
     /// keep their capacity).
     std::vector<Widget*> afterLayoutDue_;
+    /// Widgets whose size changed in an arrange and whose `resized` has connections
+    /// (Widget::sizeChanged), emitted by Context::layoutWindows' after-layout step. Purged like
+    /// afterLayout_. resizedDue_ is the list being emitted (the two swap).
+    std::vector<Widget*> resizedQueue_;
+    std::vector<Widget*> resizedDue_;
+    /// hoverChanged emissions owed (widget, inside), in hoverWithinChanged order
+    /// (Widget::hoverWithinNotify), emitted by emitHoverSignals after each routed event and after
+    /// the update's hover refresh. Purged like afterLayout_; hoverDue_ is the list being emitted.
+    std::vector<std::pair<Widget*, bool>> hoverQueue_;
+    std::vector<std::pair<Widget*, bool>> hoverDue_;
     /// One hovered widget per window, set by mouse/pen moves and by touch while down. The
     /// pointer that set it owns it; while the owner holds a live capture, no other pointer
     /// may change it.
