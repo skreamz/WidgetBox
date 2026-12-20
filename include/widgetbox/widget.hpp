@@ -373,6 +373,21 @@ public:
     bool hitTestVisible() const { return hitTestVisible_; }
     ///@}
 
+    /// Extends where a pointer finds this widget beyond its bounds, by each edge's inset (a small
+    /// button that is easy to hit). The real bounds always win: a point inside any widget's own
+    /// bounds hits as before. Only where the hit test would land on an ancestor of this widget
+    /// (empty container space, or the window root) is the slop consulted: among the enabled,
+    /// hit-test visible slop owners there whose grown bounds contain the point, the one whose
+    /// bounds are nearest wins, and a tie goes to the topmost. A hidden or input-excluded
+    /// subtree is never hit, as before. Presses, hover, drag-and-drop targets and the rest of
+    /// the pointer routing use it alike; accessibility bounds do not change. Negative and NaN
+    /// insets count as 0; default none, which costs a window with no slop owner nothing. A
+    /// change re-hit-tests the hover after the next layout.
+    ///@{
+    Widget& setHitSlop(Insets slop);
+    Insets hitSlop() const { return hitSlop_; }
+    ///@}
+
     /// A different tag re-resolves the style without animating.
     ///@{
     void setTag(std::string t);
@@ -1275,6 +1290,7 @@ private:
     bool moving_ = false;          ///< inside moveTo (a nested moveTo of this widget throws)
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
+    Insets hitSlop_{};             ///< setHitSlop (each edge >= 0); counted in Window::slopOwners_
     bool accessHidden_ = false;    ///< setAccessibilityHidden
     std::optional<bool> focusableOverride_;                  ///< setFocusable
     std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor

@@ -78,6 +78,12 @@ struct TestAccess {
     // Context::removalPending (private).
     static bool removalPending(const Context& c, const Widget& w) { return c.removalPending(w); }
     static Rect childClipRect(const Widget& w) { return w.childClipRect(); }
+    // Window::hitTest (private), and the window's count of hit slop owners.
+    static Widget* hitTest(const Window& w, Vec2 p, PointerType type, const Widget* skip = nullptr) {
+        return w.hitTest(p, type, skip);
+    }
+    static std::size_t slopOwners(const Window& w) { return w.slopOwners_; }
+    static void setInputExcluded(Widget& w, bool on) { w.setInputExcluded(on); }
     // Widget::styleParts (protected).
     static std::span<const std::string_view> styleParts(const Widget& w) { return w.styleParts(); }
     // Where TransientLayer draws its i-th live entry (oldest first), as paintContent does.

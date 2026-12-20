@@ -25,6 +25,7 @@ namespace wb {
 
 // Runs no user code: all teardown (and the destroyed signal) happens in teardown().
 Widget::~Widget() {
+    if (window_ && hitSlop_ != Insets{} && window_->slopOwners_ > 0) --window_->slopOwners_;
     gestures_.reset();  // first: each recogniser leaves its arena and cancels its deadline
     detail::FocusNav::forgetRemembered(*this);  // no focus group keeps a dangling memory
     if (auto* c = context()) c->forget(*this);
@@ -366,6 +367,10 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 }
 
 void Widget::setWindow(Window* w) {
+    if (window_ != w && hitSlop_ != Insets{}) {  // the windows' slop owner counts follow
+        if (window_ && window_->slopOwners_ > 0) --window_->slopOwners_;
+        if (w) ++w->slopOwners_;
+    }
     window_ = w;
     if (w && visual_ && visual_->tickFnPending) {  // onTick before the widget was in a window
         visual_->tickFnPending = false;
@@ -492,6 +497,21 @@ void Widget::setHitTestVisible(bool v) {
     if (hitTestVisible_ == v) return;
     hitTestVisible_ = v;
     if (window_) window_->hoverDirty_ = true;
+}
+
+Widget& Widget::setHitSlop(Insets slop) {
+    auto edge = [](float v) { return v > 0 ? v : 0.f; };  // negative and NaN count as 0
+    const Insets clean{edge(slop.left), edge(slop.top), edge(slop.right), edge(slop.bottom)};
+    if (clean == hitSlop_) return *this;
+    const bool had = hitSlop_ != Insets{};
+    hitSlop_ = clean;
+    const bool has = hitSlop_ != Insets{};
+    if (window_) {
+        if (has && !had) ++window_->slopOwners_;
+        else if (had && !has && window_->slopOwners_ > 0) --window_->slopOwners_;
+        window_->hoverDirty_ = true;
+    }
+    return *this;
 }
 
 Widget& Widget::setContextMenu(Menu* m) {

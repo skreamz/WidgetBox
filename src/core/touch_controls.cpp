@@ -446,6 +446,13 @@ struct TouchButton::Impl final : detail::TouchHeld {
         ctx = nullptr;
     }
 
+    // Whether p (the bounds' frame) is on the button: its bounds grown by its hit slop.
+    bool inside(Vec2 p) const {
+        const Rect b = self.bounds();
+        const Insets s = self.hitSlop();
+        return Rect{b.x - s.left, b.y - s.top, b.w + s.left + s.right, b.h + s.top + s.bottom}.contains(p);
+    }
+
     // The button that may take this press at a window point (Slide::Transfer, see the class
     // description), else null. No user code.
     TouchButton* transferTarget(const PointerEvent& e, Vec2 windowPos) const {
@@ -598,7 +605,7 @@ bool TouchButton::handleEvent(const Event& e) {
     case PointerAction::Move:
         // A finger it let go of (Slide::Release) keeps its capture: the rest is ignored.
         if (!b.owns(*pe)) return b.down || holdsCapture(*pe);
-        if (b.slide == Slide::Release && !bounds().contains(pe->pos)) {
+        if (b.slide == Slide::Release && !b.inside(pe->pos)) {
             b.finish();
         } else if (b.slide == Slide::Transfer) {
             const Vec2 at = mapToWindow(pe->pos);

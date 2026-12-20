@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
 #include <type_traits>
@@ -264,8 +265,57 @@ void Window::routeEvent(const Event& e, WindowId padWindow) {
 Widget* Window::hitTest(Vec2 p, PointerType type, const Widget* skip) const {
     Widget* hit = hitTest(*overlayPtr_, p, type, skip);
     if (!hit) hit = hitTest(*rootPtr_, p, type, skip);
+    // Hit slop (Widget::setHitSlop): the real bounds always win, so only a hit on nothing or on
+    // a container is looked under. A window with no slop owner pays nothing.
+    if (slopOwners_ > 0) {
+        Widget* slop = nullptr;
+        if (hit) {
+            slop = slopHit(*hit, p, skip);
+        } else {
+            slop = slopHit(*overlayPtr_, p, skip);
+            if (!slop) slop = slopHit(*rootPtr_, p, skip);
+        }
+        if (slop && (modals_.empty() || inModalRegion(*slop, true))) hit = slop;
+    }
     if (hit && !modals_.empty() && !inModalRegion(*hit, true)) return nullptr;
     return hit;
+}
+
+Widget* Window::slopHit(Widget& top, Vec2 windowPoint, const Widget* skip) {
+    const std::optional<Vec2> local = top.mapFromWindow(windowPoint);
+    if (!local) return nullptr;
+    Widget* best = nullptr;
+    float bestDist = std::numeric_limits<float>::infinity();
+    // p arrives in w's own frame, as in hitTest; the walk visits the topmost first (children
+    // last-to-first, each one's descendants before it), so a strictly nearer one replaces it.
+    auto walk = [&](auto& self, Widget& w, Vec2 p) -> void {
+        if (w.clipsChildren() && !(w.bounds_.contains(p) && w.childClipRect().contains(p))) return;
+        for (auto it = w.children_.rbegin(); it != w.children_.rend(); ++it) {
+            Widget& c = **it;
+            if (!c.visible_ || c.inputExcluded_ || &c == skip) continue;
+            Vec2 q = p;
+            if (c.visual_ && !c.visual_->transform.isIdentity()) {
+                const std::optional<Affine2> inv = detail::invertCounted(c.visual_->transform.matrix(c.bounds_));
+                if (!inv) continue;
+                q = inv->map(p);
+            }
+            self(self, c, q);
+            const Insets s = c.hitSlop_;
+            if (s == Insets{} || !c.hitTestVisible_) continue;
+            const Rect b = c.bounds_;
+            const Rect grown{b.x - s.left, b.y - s.top, b.w + s.left + s.right, b.h + s.top + s.bottom};
+            if (!grown.contains(q) || !c.enabled()) continue;
+            const float dx = std::max({b.x - q.x, 0.f, q.x - (b.x + b.w)});
+            const float dy = std::max({b.y - q.y, 0.f, q.y - (b.y + b.h)});
+            const float d = dx * dx + dy * dy;
+            if (d < bestDist) {
+                best = &c;
+                bestDist = d;
+            }
+        }
+    };
+    walk(walk, top, *local);
+    return best;
 }
 
 // The topmost widget containing p: children last-to-first, then the widget itself. p arrives in
