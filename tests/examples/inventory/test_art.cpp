@@ -1,6 +1,7 @@
 // The inventory example's generated art (examples/inventory/art.cpp): sizes, determinism, and
 // the shapes and frames the theme relies on.
 #include <cstddef>
+#include <cstdint>
 #include <set>
 #include <vector>
 
@@ -19,10 +20,18 @@ std::size_t opaqueTexels(const art::Image& im) {
     return n;
 }
 
+// FNV-1a over the texels: a set of these checks distinctness without comparing byte vectors
+// (MinGW gcc -O3 flags vector<byte>'s <=> with a bogus -Wstringop-overread).
+std::uint64_t fingerprint(const std::vector<std::byte>& px) {
+    std::uint64_t h = 14695981039346656037ull;
+    for (std::byte b : px) h = (h ^ std::to_integer<std::uint64_t>(b)) * 1099511628211ull;
+    return h;
+}
+
 }  // namespace
 
 TEST_CASE("inventory art: every item has a distinct, outlined icon that leaves a margin") {
-    std::set<std::vector<std::byte>> seen;
+    std::set<std::uint64_t> seen;
     for (const Item& item : catalogue()) {
         const art::Image a = art::icon(item), b = art::icon(item);
         REQUIRE(a.w == art::kIconTexels);
@@ -34,7 +43,7 @@ TEST_CASE("inventory art: every item has a distinct, outlined icon that leaves a
         std::size_t edge = 0;
         for (int i = 0; i < a.w; ++i) edge += (a.at(i, 0).a > 0) + (a.at(i, a.h - 1).a > 0) + (a.at(0, i).a > 0) + (a.at(a.w - 1, i).a > 0);
         CHECK(edge < 12);
-        seen.insert(a.px);
+        seen.insert(fingerprint(a.px));
     }
     CHECK(seen.size() == catalogue().size());
 }
