@@ -1347,6 +1347,34 @@ void Widget::startEffectTick() {
     if (fx) c->requestRedraw();
 }
 
+Widget& Widget::onTick(std::function<bool(float dt)> fn) {
+    if (!fn) {
+        if (visual_) {
+            visual_->tickFn.reset();
+            visual_->tickFnPending = false;
+        }
+        return *this;  // the next tick finds no handler and stops (a subclass's own tick runs on)
+    }
+    if (dying_) return *this;
+    detail::WidgetVisual& v = visual();
+    v.tickFn = std::make_shared<std::function<bool(float)>>(std::move(fn));
+    v.tickFnPending = context() == nullptr;
+    startTicking();  // nothing outside a window: setWindow starts it then
+    return *this;
+}
+
+bool Widget::tick(float dt) {
+    if (!visual_ || !visual_->tickFn) return false;
+    const auto fn = visual_->tickFn;  // alive while it runs, whatever it does to the handler
+    if ((*fn)(dt)) return true;
+    // Done: removed, unless it set another handler (onTick from inside it), which ticks on.
+    if (visual_->tickFn == fn) {
+        visual_->tickFn.reset();
+        return false;
+    }
+    return visual_->tickFn != nullptr;
+}
+
 bool Widget::isTicking() const { return visual_ && visual_->ticking; }
 
 float Widget::wakeTicking() {

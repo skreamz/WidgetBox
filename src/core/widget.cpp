@@ -361,6 +361,10 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 
 void Widget::setWindow(Window* w) {
     window_ = w;
+    if (w && visual_ && visual_->tickFnPending) {  // onTick before the widget was in a window
+        visual_->tickFnPending = false;
+        startTicking();
+    }
     for (auto& c : children_) c->setWindow(w);
 }
 

@@ -192,6 +192,10 @@ struct WidgetVisual {
     // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
     // so far (the next tick's dt includes them).
     double tickSleep = 0, tickSlept = 0;
+    // Widget::onTick: the handler (shared, so the base tick keeps it alive while it runs, even
+    // if it replaces or removes itself), and whether it waits for a window to start ticking.
+    std::shared_ptr<std::function<bool(float)>> tickFn;
+    bool tickFnPending = false;
     // Triggers (Style::triggers): how many running instances a trigger started on this widget
     // (theme restarts look for them), and whether a style snap asked to restart them.
     std::uint32_t triggerInstances = 0;

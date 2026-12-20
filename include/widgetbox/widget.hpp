@@ -736,6 +736,16 @@ public:
     /// connection costs a size compare per arrange.
     Signal<Size> resized;
 
+    /// A per-frame handler without a subclass: fn(dt) runs in every Context::update through the
+    /// base tick() (same dt and rules as tick: seconds scaled by Animator::timeScale(), not while
+    /// the time scale is 0) and keeps running while it returns true. Setting a handler starts
+    /// ticking; on a widget in no window yet (a constructor) it starts when the widget is added
+    /// to one. Once it returns false it is removed; call onTick again for a new run. An empty fn
+    /// removes the handler. The handler may remove its own widget (removal is deferred) or set
+    /// another handler; it is never called after the widget is destroyed. A subclass that
+    /// overrides tick() without calling Widget::tick never calls it.
+    Widget& onTick(std::function<bool(float dt)> fn);
+
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
     /// animation step, inside a DispatchGuard, with dt * Animator::timeScale(); not while the
@@ -748,8 +758,9 @@ protected:
     /// the next update, its dt covering the time slept.
     void startTicking();
     /// One animation step for a widget that startTicking started: `dt` is in seconds, already
-    /// scaled by Animator::timeScale(). Return true to keep ticking.
-    virtual bool tick(float /*dt*/) { return false; }
+    /// scaled by Animator::timeScale(). Return true to keep ticking. The base runs the onTick
+    /// handler, if one is set, and returns its answer; with none it returns false.
+    virtual bool tick(float dt);
     /// For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
     /// ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
     /// a dt covering the whole wait. Meanwhile the widget requests no redraw and
