@@ -155,7 +155,7 @@ TEST_CASE("resized handler that relayouts settles in one update") {
     CHECK(b.bounds().x > firstX);
 }
 
-TEST_CASE("resized handler that resizes a child emits the child's in the next update") {
+TEST_CASE("resized handler that resizes a child emits the child's in the same update, after the second layout round") {
     wb::Context ctx;
     auto& win = ctx.createWindow({.size = {400, 300}});
     auto& canvas = win.root().add<wb::Canvas>();
