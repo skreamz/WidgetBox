@@ -381,7 +381,7 @@ Size Counter::measure(Size) {
 void Counter::paintContent(Painter& p) {
     Context* ctx = context();
     const Style& s = style();
-    if (!ctx || s.foreground.a == 0) return;
+    if (!ctx || !detail::drawsText(s, s.foreground)) return;
     const Rect c = bounds().inset(s.padding);
     const FontKey font = detail::fontKeyOf(*this);
     const TextOptions o = detail::styledOptions(s, {});
@@ -398,7 +398,8 @@ void Counter::paintContent(Painter& p) {
         if (!first) right -= spacing;
         first = false;
         right -= run->size.w;
-        p.glyphRun(*run, {right, c.y + (c.h - run->size.h) * 0.5f}, s.foreground);
+        detail::drawDecoratedRun(p, *ctx, s, {text, font, s.fontSize, o}, *run,
+                                 {right, c.y + (c.h - run->size.h) * 0.5f}, s.foreground);
     };
     draw(suffix_);
     for (std::size_t i = digitCount_; i > 0; --i) draw(std::string_view(&digits_[i - 1], 1));

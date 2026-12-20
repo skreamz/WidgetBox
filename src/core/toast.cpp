@@ -389,7 +389,7 @@ void Toast::paintContent(Painter& p) {
         detail::paintSkinOrFill(p, *this, 1, accent, a, a.radius > 0 ? a.radius : 0.f);
     }
     const Style& s = style();
-    if (s.foreground.a > 0 && !text_.empty()) {
+    if (detail::drawsText(s, s.foreground) && !text_.empty()) {
         const Rect box{b.x + textBox_.x, b.y + textBox_.y, textBox_.w, textBox_.h};
         detail::paintText(p, *this, text_, box, s.foreground, detail::multiLineOptions(s, {.maxWidth = box.w, .wrap = true}),
                           Align::Start, b);

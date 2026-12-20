@@ -18,18 +18,20 @@ Color applyMix(Color c, const std::optional<ColorMix>& m) {
     return m ? lerp(c, m->toward, clamp01(m->amount)) : c;
 }
 
-// The text decorations of Style's lerp: two set ones interpolate their colours and floats; a
-// decoration on one side only snaps at t >= 0.5, as the other optionals do.
+// The text decorations of Style's lerp: two set ones interpolate their colours and the shadow's
+// offset; the outline width and the shadow blur snap at t >= 0.5, as the other non-animated
+// fields do (each distinct width or blur is a glyph variant rasterized into the atlas, so they
+// never animate). A decoration on one side only snaps at t >= 0.5, as the other optionals do.
 std::optional<TextOutline> lerpOutline(const std::optional<TextOutline>& a, const std::optional<TextOutline>& b,
                                        float t) {
     if (!a || !b) return t >= 0.5f ? b : a;
-    return TextOutline{mix(a->width, b->width, t), lerp(a->color, b->color, t)};
+    return TextOutline{t >= 0.5f ? b->width : a->width, lerp(a->color, b->color, t)};
 }
 std::optional<TextShadow> lerpTextShadow(const std::optional<TextShadow>& a, const std::optional<TextShadow>& b,
                                          float t) {
     if (!a || !b) return t >= 0.5f ? b : a;
     return TextShadow{{mix(a->offset.x, b->offset.x, t), mix(a->offset.y, b->offset.y, t)},
-                      mix(a->blur, b->blur, t), lerp(a->color, b->color, t)};
+                      t >= 0.5f ? b->blur : a->blur, lerp(a->color, b->color, t)};
 }
 
 // The image rule of Style's lerp: an unchanged image stays; a changed one (to or from none

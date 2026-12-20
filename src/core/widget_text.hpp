@@ -1,5 +1,6 @@
 #pragma once
 // Internal text helpers shared by the text-drawing widgets (not installed).
+#include <span>
 #include <string_view>
 
 #include "widgetbox/font.hpp"
@@ -24,6 +25,30 @@ FontKey fontKeyOf(const Widget& w);
 TextOptions styledOptions(const Style& font, TextOptions o);
 // `o` with the line height of `font`: for the widgets whose text can run to several lines.
 TextOptions multiLineOptions(const Style& font, TextOptions o);
+
+// How a run was shaped (through the context's text cache, at the painter's scale), so that its
+// decorations can be shaped the same way. `opts` are the options as passed to the cache (after
+// styledOptions). `font` and `text` are views that must outlive the call.
+struct TextShape {
+    std::string_view text;
+    FontKey font;
+    float size = 0;
+    TextOptions opts;
+};
+
+// Whether drawing text in `fill` with the decorations of `deco` draws anything: the fill is
+// visible, or a decoration (Style::textShadow, Style::textOutline) is. A widget skips its text
+// only when this is false, so outline-only and shadow-only (hollow) text still draws.
+bool drawsText(const Style& deco, Color fill);
+
+// The one place text decorations are drawn. Draws `run` (shaped as `shape` says) at `origin`:
+// first the shadow of `deco` (at its offset; the blurred and/or outline glyph variant when the
+// provider has them, else the plain glyphs), then its outline (the stroked variant; none when the
+// provider has no variants), then the fill in `fill` (skipped when transparent). `shifts`, when
+// not empty, moves each line's quads (lineShifts of the fill run), the same for every layer.
+// Colours take the painter's opacity. Without decorations it is exactly p.glyphRun(run, ...).
+void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, const GlyphRun& run,
+                      Vec2 origin, Color fill, std::span<const float> shifts = {});
 
 // The text's size in layout units through the context's FontProvider, using the widget's font
 // (fontKeyOf), style().fontSize, its letter spacing (styledOptions) and its

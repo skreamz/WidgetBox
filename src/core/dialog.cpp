@@ -562,18 +562,18 @@ void Dialog::paint(Painter& p) {
 
     Context* ctx = context();
     const Style& t = partStyle(1);
-    if (title_.empty() || !ctx || t.foreground.a == 0) return;
+    if (title_.empty() || !ctx || !detail::drawsText(t, t.foreground)) return;
     const Insets cp = cleanInsets(c.padding), tp = cleanInsets(t.padding);
     const Rect box{card.x + cp.left + tp.left, card.y + cp.top + tp.top,
                    std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
                    std::max(0.f, titleH_ - tp.top - tp.bottom)};
+    const detail::TextShape shape{title_, detail::fontKeyOf(*this, t), t.fontSize, detail::styledOptions(t, {})};
     const std::shared_ptr<const GlyphRun> run =
-        ctx->textCache().shape(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, p.scale(),
-                               detail::styledOptions(t, {}));
+        ctx->textCache().shape(ctx->fonts(), title_, shape.font, shape.size, p.scale(), shape.opts);
     constexpr float kEps = 1e-3f;
     const bool overflow = run->size.w > box.w + kEps || run->size.h > box.h + kEps;
     if (overflow) p.pushClip(box.intersect(card));
-    p.glyphRun(*run, {box.x, box.y + (box.h - run->size.h) * 0.5f}, t.foreground);
+    detail::drawDecoratedRun(p, *ctx, t, shape, *run, {box.x, box.y + (box.h - run->size.h) * 0.5f}, t.foreground);
     if (overflow) p.popClip();
 }
 

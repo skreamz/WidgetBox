@@ -39,7 +39,9 @@ struct Shadow {
 /// the fill. The stroke grows outward from each glyph's edge, so the fill drawn on top is never
 /// thinned and `width` is the ring that shows. A width <= 0 or NaN, or a transparent colour,
 /// draws none. It never changes a measured size, and it needs a FontProvider with glyph variants
-/// (FontSystem; see FontProvider::shapeVariantFor): over any other provider it is not drawn.
+/// (FontSystem; see FontProvider::shapeVariantFor): over any other provider it is not drawn. In a
+/// style transition the colour animates but the width snaps half-way, as the other non-animated
+/// fields do: each width is its own set of rasterized glyphs.
 struct TextOutline {
     float width = 1;             ///< the stroke width in layout units
     Color color{0, 0, 0, 255};   ///< the stroke colour
@@ -52,7 +54,9 @@ struct TextOutline {
 /// text-shadow), under the outline and the fill. A blur < 0 or NaN counts as 0; a transparent
 /// colour or a non-finite offset draws none. It never changes a measured size. Over a
 /// FontProvider without glyph variants (see FontProvider::shapeVariantFor) the blur is ignored:
-/// the plain glyphs are drawn at the offset.
+/// the plain glyphs are drawn at the offset. In a style transition the colour and the offset
+/// animate but the blur snaps half-way, as the other non-animated fields do: each blur is its own
+/// set of rasterized glyphs.
 struct TextShadow {
     Vec2 offset{1, 1};           ///< where the shadow is drawn, from the glyphs, in layout units
     float blur = 0;              ///< the blur radius in layout units
@@ -178,11 +182,13 @@ struct Style {
     /// Drawn around the glyphs, under them, by the widgets that draw their text through the shared
     /// styled-text path: Label, Button, CheckBox and the other toggles, Dropdown, Menu, MenuBar,
     /// TabBar, TableHeader, the item views (list, tree, table and grid rows), the tooltip, Toast,
-    /// ButtonPrompt, toolbar buttons, NumberField's prefix and suffix, PropertyGrid names, the drag
-    /// ghost, DockSpace's empty text, the touch controls and the touch selection bar. Text drawn
-    /// another way has no decorations: TextField, TextEdit (and the code editor), Dialog titles and
-    /// the HUD widgets (Counter, transients, Compass). Nothing is drawn when the text colour itself
-    /// is transparent. Colours take the paint opacity, as the text does.
+    /// Dialog titles, the HUD widgets (Counter, TransientLayer, Compass labels), ButtonPrompt,
+    /// toolbar buttons, NumberField's prefix and suffix, PropertyGrid names, the drag ghost,
+    /// DockSpace's empty text, the touch controls and the touch selection bar. Editable text has
+    /// no decorations: TextField and TextEdit (and the code editor). The decorations draw even
+    /// when the text colour is transparent, so outline-only and shadow-only (hollow) text work;
+    /// fade text with opacity (Widget::setOpacity), which fades the text and its decorations
+    /// together, as every colour takes the paint opacity.
     std::optional<TextOutline> textOutline{};
     /// Drawn under the glyphs and the outline, by the same widgets as textOutline.
     std::optional<TextShadow> textShadow{};

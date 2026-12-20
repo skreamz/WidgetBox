@@ -187,7 +187,7 @@ TEST_CASE("style equality sees every text field") {
     CHECK(wb::TextShadow{{1, 1}, 0, kRed} != wb::TextShadow{{1, 1}, 1, kRed});
 }
 
-TEST_CASE("lerp: spacing and line height interpolate, weight and italic snap, decorations blend when both are set") {
+TEST_CASE("lerp: spacing and line height interpolate, weight and italic snap, decoration colours and offsets blend, widths and blurs snap") {
     wb::Style a, b;
     a.letterSpacing = 0;
     b.letterSpacing = 4;
@@ -204,18 +204,24 @@ TEST_CASE("lerp: spacing and line height interpolate, weight and italic snap, de
     CHECK(q.fontWeight == 400);
     CHECK_FALSE(q.fontItalic);
     REQUIRE(q.textOutline);
-    CHECK(q.textOutline->width == doctest::Approx(1.5));
+    CHECK(q.textOutline->width == 1.f);  // snaps at the middle
     CHECK(q.textOutline->color.r == 50);
     CHECK_FALSE(q.textShadow);  // only b has one: snaps at the middle
     const wb::Style h = wb::lerp(a, b, 0.5f);
     CHECK(h.fontWeight == 700);
     CHECK(h.fontItalic);
     CHECK(h.textShadow == b.textShadow);
+    REQUIRE(h.textOutline);
+    CHECK(h.textOutline->width == 3.f);
     a.textShadow = wb::TextShadow{{0, 0}, 0, kBlack};
     const wb::Style m = wb::lerp(a, b, 0.5f);
     REQUIRE(m.textShadow);
     CHECK(m.textShadow->offset == wb::Vec2{1, 1});
-    CHECK(m.textShadow->blur == doctest::Approx(2));
+    CHECK(m.textShadow->blur == 4.f);  // snapped to b's
+    const wb::Style e = wb::lerp(a, b, 0.25f);
+    REQUIRE(e.textShadow);
+    CHECK(e.textShadow->offset == wb::Vec2{0.5f, 0.5f});
+    CHECK(e.textShadow->blur == 0.f);
 }
 
 TEST_CASE("a style patch that sets a text layout field re-measures") {

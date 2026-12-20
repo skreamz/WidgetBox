@@ -66,27 +66,28 @@ std::vector<float> lineShifts(const GlyphRun& run, float boxW, float f) {
     return out;
 }
 
-// A copy of `run` (laid out as the run `shifts` came from, which has the same size and lineCount)
-// with each quad moved by its line's shift.
-GlyphRun shifted(const GlyphRun& run, const std::vector<float>& shifts) {
+// A copy of `run` (laid out as the run `shifts` came from: the same size and lineCount) with each
+// quad moved by its line's shift.
+GlyphRun shifted(const GlyphRun& run, std::span<const float> shifts) {
     GlyphRun out = run;
     const float lineH = run.size.h / static_cast<float>(run.lineCount);
     for (Rect& d : out.dst) d.x += shifts[lineOfQuad(d, lineH, shifts.size())];
     return out;
 }
 
-// Whether a decoration in `c` would show.
-bool visible(Color c) { return c.a > 0; }
+bool outlineShows(const Style& s) { return s.textOutline && s.textOutline->width > 0 && s.textOutline->color.a > 0; }
+bool shadowShows(const Style& s) {
+    return s.textShadow && s.textShadow->color.a > 0 && std::isfinite(s.textShadow->offset.x) &&
+           std::isfinite(s.textShadow->offset.y);
+}
 
 void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view text, Rect box, Color c,
               const TextOptions& o, Align h, Rect overflowClip) {
     Context* ctx = w.context();
-    if (!ctx || text.empty() || c.a == 0) return;
-    TextCache& cache = ctx->textCache();
-    FontProvider& fonts = ctx->fonts();
-    const FontKey font = fontKeyOf(w, style);
-    const TextOptions opts = styledOptions(style, o);
-    const std::shared_ptr<const GlyphRun> shaped = cache.shape(fonts, text, font, style.fontSize, p.scale(), opts);
+    if (!ctx || text.empty() || !drawsText(style, c)) return;
+    const TextShape shape{text, fontKeyOf(w, style), style.fontSize, styledOptions(style, o)};
+    const std::shared_ptr<const GlyphRun> shaped =
+        ctx->textCache().shape(ctx->fonts(), text, shape.font, shape.size, p.scale(), shape.opts);
     const GlyphRun& run = *shaped;
     const float f = h == Align::Center ? 0.5f : h == Align::End ? 1.0f : 0.0f;
     const bool perLine = f > 0 && run.lineCount > 1;
@@ -96,38 +97,46 @@ void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view 
     constexpr float kEps = 1e-3f;
     const bool overflow = run.size.w > box.w + kEps || run.size.h > box.h + kEps;
     if (overflow) p.pushClip(overflowClip);
-
-    // The decorations, under the fill: the shadow, then the outline. Each is a run of the same
-    // layout drawn from the provider's stroked or blurred glyphs (FontProvider::shapeVariantFor),
-    // aligned line by line with the fill's shifts. Without decorations nothing here runs.
-    const std::optional<TextOutline>& ol = style.textOutline;
-    const std::optional<TextShadow>& sh = style.textShadow;
-    const bool outline = ol && ol->width > 0 && visible(ol->color);  // false for NaN
-    const bool shadow = sh && visible(sh->color) && std::isfinite(sh->offset.x) && std::isfinite(sh->offset.y);
     std::vector<float> shifts;
     if (perLine) shifts = lineShifts(run, box.w, f);
-    const auto draw = [&](const GlyphRun& r, Vec2 at, Color col) {
-        if (perLine) p.glyphRun(shifted(r, shifts), at, col);
-        else p.glyphRun(r, at, col);
-    };
-    if (shadow) {
-        // Built from the outline glyph when there is an outline; blurred when blur > 0. A provider
-        // without variants draws the plain glyphs (its blur is ignored).
-        const GlyphVariant v{ol && ol->width > 0 ? ol->width : 0.0f, sh->blur > 0 ? sh->blur : 0.0f};
-        std::shared_ptr<const GlyphRun> decorated;
-        if (v != GlyphVariant{}) decorated = cache.shapeVariant(fonts, text, font, style.fontSize, p.scale(), opts, v);
-        draw(decorated ? *decorated : run, {origin.x + sh->offset.x, origin.y + sh->offset.y}, sh->color);
-    }
-    if (outline) {
-        // A provider without variants draws no outline.
-        const auto stroked =
-            cache.shapeVariant(fonts, text, font, style.fontSize, p.scale(), opts, GlyphVariant{ol->width, 0});
-        if (stroked) draw(*stroked, origin, ol->color);
-    }
-    draw(run, origin, c);
+    drawDecoratedRun(p, *ctx, style, shape, run, origin, c, shifts);
     if (overflow) p.popClip();
 }
 }  // namespace
+
+bool drawsText(const Style& deco, Color fill) { return fill.a > 0 || outlineShows(deco) || shadowShows(deco); }
+
+void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, const GlyphRun& run,
+                      Vec2 origin, Color fill, std::span<const float> shifts) {
+    const auto draw = [&](const GlyphRun& r, Vec2 at, Color col) {
+        if (!shifts.empty()) p.glyphRun(shifted(r, shifts), at, col);
+        else p.glyphRun(r, at, col);
+    };
+    const bool outline = outlineShows(deco);
+    if (shadowShows(deco) || outline) {
+        TextCache& cache = ctx.textCache();
+        FontProvider& fonts = ctx.fonts();
+        const auto variant = [&](GlyphVariant v) {
+            return cache.shapeVariant(fonts, shape.text, shape.font, shape.size, p.scale(), shape.opts, v);
+        };
+        if (shadowShows(deco)) {
+            // The outline glyph when there is an outline (its width even when its colour is
+            // transparent, so fading the outline does not reshape the shadow); blurred when
+            // blur > 0. A provider without variants draws the plain glyphs (the blur is ignored).
+            const TextShadow& sh = *deco.textShadow;
+            const float width = deco.textOutline && deco.textOutline->width > 0 ? deco.textOutline->width : 0.0f;
+            const GlyphVariant v{width, sh.blur > 0 ? sh.blur : 0.0f};
+            std::shared_ptr<const GlyphRun> decorated;
+            if (v != GlyphVariant{}) decorated = variant(v);
+            draw(decorated ? *decorated : run, {origin.x + sh.offset.x, origin.y + sh.offset.y}, sh.color);
+        }
+        if (outline) {
+            if (const auto stroked = variant(GlyphVariant{deco.textOutline->width, 0}))
+                draw(*stroked, origin, deco.textOutline->color);
+        }
+    }
+    if (fill.a > 0) draw(run, origin, fill);
+}
 
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {
     return measureText(w, w.style(), text, o);

@@ -371,7 +371,7 @@ void TransientLayer::paintContent(Painter& p) {
         const Vec2 c = at.centre;
         const Color color = k.color.a != 0 ? k.color : s.foreground;
         const float size = s.fontSize * k.fontScale;
-        if (e.type != Type::Icon && (color.a == 0 || !(size > 0))) continue;
+        if (e.type != Type::Icon && (!detail::drawsText(s, color) || !(size > 0))) continue;
         p.pushOpacity(at.opacity);
         p.pushTransform(Affine2::translation(c) * Affine2::scaling({at.scale, at.scale}) *
                         Affine2::translation({-c.x, -c.y}));
@@ -385,7 +385,8 @@ void TransientLayer::paintContent(Painter& p) {
         case Type::Text: {
             if (text.empty()) break;
             const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, font, size, p.scale(), o);
-            p.glyphRun(*run, {c.x - run->size.w * 0.5f, c.y - run->size.h * 0.5f}, color);
+            detail::drawDecoratedRun(p, *ctx, s, {text, font, size, o}, *run,
+                                     {c.x - run->size.w * 0.5f, c.y - run->size.h * 0.5f}, color);
             break;
         }
         case Type::Number: {
@@ -399,7 +400,8 @@ void TransientLayer::paintContent(Painter& p) {
             }
             float x = c.x - w * 0.5f;
             for (std::size_t j = 0; j < text.size(); ++j) {
-                p.glyphRun(*runs[j], {x, c.y - runs[j]->size.h * 0.5f}, color);
+                detail::drawDecoratedRun(p, *ctx, s, {text.substr(j, 1), font, size, o}, *runs[j],
+                                         {x, c.y - runs[j]->size.h * 0.5f}, color);
                 x += runs[j]->size.w + spacing;
             }
             break;

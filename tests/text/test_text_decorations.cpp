@@ -381,3 +381,150 @@ TEST_CASE("centred multi-line text aligns its decorations line by line with the 
         CHECK(contains(o[i].rect, o[n + i].rect));
     }
 }
+
+TEST_CASE("hollow text: an outline or a shadow draws with a transparent text colour") {
+    Scene s("Hi");
+    const std::vector<Quad> fill = s.quads();
+    REQUIRE(fill.size() == 2);
+    const wb::Color clear{255, 255, 255, 0};
+    s.patch({.foreground = clear, .textOutline = wb::TextOutline{2, kRed}});
+    std::vector<Quad> q = s.quads();
+    REQUIRE(q.size() == 2);  // the outline alone
+    const wb::GlyphRun outline = s.variant({2, 0});
+    for (std::size_t i = 0; i < 2; ++i) {
+        CHECK(q[i].color == kRed.packABGR());
+        CHECK(q[i].uv == outline.uv[i]);
+        CHECK(contains(q[i].rect, fill[i].rect));
+    }
+    s.patch({.foreground = clear, .textShadow = wb::TextShadow{{2, 3}, 0, kBlue}});
+    q = s.quads();
+    REQUIRE(q.size() == 2);  // the shadow alone
+    for (std::size_t i = 0; i < 2; ++i) {
+        CHECK(q[i].color == kBlue.packABGR());
+        CHECK(q[i].rect.x == doctest::Approx(fill[i].rect.x + 2));
+    }
+    // Opacity still fades what is drawn; nothing at all when every colour is transparent.
+    s.patch({.foreground = clear, .textOutline = wb::TextOutline{2, kRed}});
+    s.label->setOpacity(0.5f);
+    s.frame();
+    q = s.quads();
+    REQUIRE(q.size() == 2);
+    for (const Quad& x : q) CHECK(std::abs(static_cast<int>(x.color >> 24) - 128) <= 1);
+    s.label->setOpacity(1.f);
+    s.patch({.foreground = clear, .textOutline = wb::TextOutline{2, clear}});
+    CHECK(s.quads().empty());
+}
+
+TEST_CASE("a transition snaps the outline width and the shadow blur half-way, and animates the colours") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    auto& fs = wb::text::install(ctx);
+    auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+    t->rule({"Label"}, {.fontSize = 30, .transitionSeconds = 1.f,
+                        .textOutline = wb::TextOutline{1, wb::Color{0, 0, 0, 255}},
+                        .textShadow = wb::TextShadow{{0, 0}, 1, wb::Color{0, 0, 0, 255}}});
+    t->rule({"Label", "", wb::WidgetState::Hovered},
+            {.textOutline = wb::TextOutline{4, wb::Color{200, 0, 0, 255}},
+             .textShadow = wb::TextShadow{{4, 4}, 6, wb::Color{0, 0, 200, 255}}});
+    ctx.setTheme(t);
+    auto& w = ctx.createWindow({.size{400, 100}});
+    auto& l = w.root().add<wb::Canvas>().add<wb::Label>("Hi");
+    ctx.update(0);
+    ctx.render();
+    wb::test::setState(l, wb::WidgetState::Hovered);
+    std::vector<std::size_t> glyphs;
+    std::vector<float> widths, blurs, offsets;
+    std::vector<int> reds;
+    for (int i = 0; i < 10; ++i) {
+        ctx.update(0.1);
+        ctx.render();
+        glyphs.push_back(fs.cachedGlyphCount());
+        widths.push_back(l.style().textOutline->width);
+        blurs.push_back(l.style().textShadow->blur);
+        offsets.push_back(l.style().textShadow->offset.x);
+        reds.push_back(l.style().textOutline->color.r);
+    }
+    for (std::size_t i = 0; i < widths.size(); ++i) {
+        CAPTURE(i);
+        CHECK((widths[i] == 1.f || widths[i] == 4.f));
+        CHECK((blurs[i] == 1.f || blurs[i] == 6.f));
+    }
+    CHECK(widths.back() == 4.f);
+    CHECK(blurs.back() == 6.f);
+    // The colours and the offset animate: values strictly between the ends along the way.
+    CHECK(std::any_of(reds.begin(), reds.end(), [](int v) { return v > 0 && v < 200; }));
+    CHECK(std::any_of(offsets.begin(), offsets.end(), [](float v) { return v > 0 && v < 4; }));
+    // The glyph variants are rasterized once, at the snap, not every frame.
+    std::size_t grew = 0;
+    for (std::size_t i = 1; i < glyphs.size(); ++i)
+        if (glyphs[i] != glyphs[i - 1]) ++grew;
+    CHECK(grew <= 1);
+}
+
+namespace {
+
+// Whether window 0's last frame drew a glyph quad in `c` (alpha ignored).
+bool drewIn(const wb::test::RecordingRenderer& r, const wb::text::FontSystem& fs, wb::Color c) {
+    const std::uint32_t rgb = c.packABGR() & 0xFFFFFFu;
+    for (const Quad& q : glyphQuads(r, fs))
+        if ((q.color & 0xFFFFFFu) == rgb && (q.color >> 24) != 0) return true;
+    return false;
+}
+
+// A context with the FontSystem and a theme where `type` (part `part`) has a red outline and a
+// blue shadow.
+struct HudScene {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    wb::text::FontSystem* fs = nullptr;
+    wb::Window* win = nullptr;
+    HudScene(std::string_view type, std::string_view part) {
+        ctx.setRenderer(&r);
+        fs = &wb::text::install(ctx);
+        auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+        t->rule({std::string(type), "", {}, std::string(part)},
+                {.textOutline = wb::TextOutline{2, kRed}, .textShadow = wb::TextShadow{{2, 2}, 1, kBlue}});
+        ctx.setTheme(t);
+        win = &ctx.createWindow({.size{400, 300}});
+    }
+    void frame(double dt = 0) {
+        ctx.update(dt);
+        ctx.render();
+    }
+    bool decorated() const { return drewIn(r, *fs, kRed) && drewIn(r, *fs, kBlue); }
+};
+
+}  // namespace
+
+TEST_CASE("a Counter draws its style's outline and shadow") {
+    HudScene s("Counter", "");
+    s.win->root().add<wb::Canvas>().add<wb::Counter>(1234);
+    s.frame();
+    CHECK(s.decorated());
+}
+
+TEST_CASE("a TransientLayer draws its style's outline and shadow") {
+    HudScene s("TransientLayer", "");
+    auto& layer = s.win->root().add<wb::Canvas>().add<wb::TransientLayer>();
+    layer.layout().anchors = {0, 0, 1, 1};
+    s.frame();
+    REQUIRE(layer.spawnNumber(wb::Vec2{100, 100}, 42));
+    s.frame(0.05);
+    CHECK(s.decorated());
+}
+
+TEST_CASE("Compass labels draw their part's outline and shadow") {
+    HudScene s("Compass", "label");
+    auto& c = s.win->root().add<wb::Canvas>().add<wb::Compass>();
+    c.layout().anchors = {0, 0, 1, 1};
+    s.frame();
+    CHECK(s.decorated());
+}
+
+TEST_CASE("a Dialog title draws its part's outline and shadow") {
+    HudScene s("Dialog", "title");
+    s.win->overlay().add<wb::Dialog>("Decorated title").open();
+    s.frame();
+    CHECK(s.decorated());
+}

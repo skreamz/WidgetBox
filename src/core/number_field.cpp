@@ -473,7 +473,7 @@ void NumberField::paintContent(Painter& p) {
         const Style& ps = partStyle(kPrefixPart);
         const Rect inner = bounds().inset(style().padding);
         const float w = reservedInsets().left - ps.padding.left - ps.padding.right;
-        if (ps.foreground.a > 0 && w > 0)
+        if (detail::drawsText(ps, ps.foreground) && w > 0)
             detail::paintText(p, *this, ps, prefix_, {inner.x + ps.padding.left, inner.y, w, inner.h}, ps.foreground,
                               {});
     }
