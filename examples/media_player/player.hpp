@@ -15,6 +15,7 @@
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/grid_view.hpp>
+#include <widgetbox/hud.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/item_view.hpp>
 #include <widgetbox/layout.hpp>
@@ -139,7 +140,7 @@ struct Transport {
     wb::Button *like = nullptr, *previous = nullptr, *play = nullptr, *next = nullptr, *mute = nullptr;
     mp::Icon *likeIcon = nullptr, *playIcon = nullptr, *muteIcon = nullptr;
     wb::Slider *seek = nullptr, *volume = nullptr;
-    wb::Label *elapsed = nullptr, *total = nullptr;
+    wb::Counter *elapsed = nullptr, *total = nullptr;  // m:ss
 };
 
 // One step of the --exit run: it acts (queued input, a resize) and checks what the previous
@@ -217,7 +218,6 @@ private:
     wb::Size textSize(const wb::Style& s, std::string_view text) const;
     float textWidth(const wb::Style& s, std::string_view text) const { return textSize(s, text).w; }
     float columnNeed(std::size_t column) const;
-    float timeLabelWidth();
 
     // The --exit run.
     void pointer(wb::PointerAction a, wb::Vec2 p, wb::PointerType type, double dt = 0);

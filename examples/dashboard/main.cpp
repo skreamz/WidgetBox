@@ -216,8 +216,9 @@ std::shared_ptr<const wb::Theme> makeTheme(bool light) {
     t->rule({"Label", "section"}, {.foreground = p.textMuted, .padding = wb::Insets{14, 14, 0, 4}, .fontSize = 11.f});
     t->rule({"Label", "kpi-name"}, {.foreground = p.textMuted, .fontSize = 13.f});
     t->rule({"Label", "strong"}, {.foreground = p.text, .fontSize = 13.f});
-    t->rule({"Label", "delta-up"}, {.foreground = p.success, .fontSize = 12.f});
-    t->rule({"Label", "delta-down"}, {.foreground = p.danger, .fontSize = 12.f});
+    t->rule({"Counter", "strong"}, {.foreground = p.text, .fontSize = 13.f});
+    t->rule({"Counter", "delta-up"}, {.foreground = p.success, .fontSize = 12.f});
+    t->rule({"Counter", "delta-down"}, {.foreground = p.danger, .fontSize = 12.f});
     t->rule({"Counter", "kpi"}, {.foreground = p.text, .fontSize = 30.f});
     // The goal bars: a track and a fill per goal in the chart colours (gain: a lighter step).
     const dashboard::ChartColors cc = dashboard::chartColors(*t);
@@ -341,7 +342,7 @@ private:
     struct KpiCard {
         wb::Panel* card = nullptr;
         wb::Counter* counter = nullptr;
-        wb::Label* delta = nullptr;
+        wb::Counter* delta = nullptr;  // the change in percent, one decimal
         dashboard::Sparkline* spark = nullptr;
     };
     std::array<KpiCard, dashboard::kKpis> kpis_{};
@@ -351,7 +352,8 @@ private:
     dashboard::BarChart* bars_ = nullptr;
     struct GoalRow {
         wb::ValueBar* bar = nullptr;
-        wb::Label *percent = nullptr, *detail = nullptr;
+        wb::Counter* percent = nullptr;
+        wb::Label* detail = nullptr;
     };
     std::array<GoalRow, dashboard::kGoals> goals_{};
     std::shared_ptr<EventsModel> events_ = std::make_shared<EventsModel>();
@@ -481,7 +483,8 @@ void Dashboard::buildKpi(std::size_t i) {
     c.counter->layout().crossAlign = wb::Align::Start;
     auto& row = c.card->add<wb::Row>();
     row.setSpacing(6);
-    c.delta = &row.add<wb::Label>("");
+    c.delta = &row.add<wb::Counter>();
+    c.delta->setDecimals(1).setSuffix("%");
     row.add<wb::Label>("vs previous period").setTag("muted");
     c.spark = &c.card->add<dashboard::Sparkline>(static_cast<int>(i % 5));
     c.spark->setAccessibleName(std::string(k.name) + " trend");
@@ -530,8 +533,9 @@ void Dashboard::buildCards() {
         if (i > 0) top.layout().margin = {0, 8, 0, 0};
         top.add<wb::Label>(std::string(metrics_.goals()[i].name)).setTag("strong");
         top.add<wb::Spacer>().layout().stretch = 1;
-        g.percent = &top.add<wb::Label>("");
+        g.percent = &top.add<wb::Counter>();
         g.percent->setTag("strong");
+        g.percent->setSuffix("%");
         g.bar = &goals.add<wb::ValueBar>();
         g.bar->setTag("goal-" + std::to_string(i));
         g.bar->setRange(0, 1).setValueImmediate(static_cast<float>(metrics_.goals()[i].fraction()));
@@ -623,9 +627,8 @@ void Dashboard::refresh(bool shifted) {
         KpiCard& c = kpis_[i];
         c.counter->setValue(k.value);
         const double d = k.deltaPercent();
-        char buf[24];
-        std::snprintf(buf, sizeof buf, "%s%.1f%%", d >= 0 ? "\xE2\x96\xB2 +" : "\xE2\x96\xBC ", d);
-        c.delta->setText(buf);
+        c.delta->setPrefix(d >= 0 ? "\xE2\x96\xB2 +" : "\xE2\x96\xBC ");  // the Counter writes the '-'
+        c.delta->setNumberImmediate(d);
         c.delta->setTag(d >= 0 ? "delta-up" : "delta-down");
         c.spark->setData(k.spark);
     }
@@ -643,9 +646,7 @@ void Dashboard::refresh(bool shifted) {
         GoalRow& row = goals_[i];
         const auto f = static_cast<float>(g.fraction());
         if (row.bar->value() != f) row.bar->setValue(f);
-        char pct[16];
-        std::snprintf(pct, sizeof pct, "%.0f%%", g.fraction() * 100);
-        row.percent->setText(pct);
+        row.percent->setNumberImmediate(g.fraction() * 100);
         const std::string detail = i == 0 ? "$" + dashboard::grouped(std::llround(g.value)) + " of $" +
                                                 dashboard::grouped(std::llround(g.target))
                                           : dashboard::grouped(std::llround(g.value)) + " of " +

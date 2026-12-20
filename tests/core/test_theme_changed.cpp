@@ -14,6 +14,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
 #include "widgetbox/widgets.hpp"
@@ -294,4 +295,35 @@ TEST_CASE("a throwing themeChanged leaves the rest and the signal for the next u
     f.ctx.update(0);
     CHECK(later.calls == 1);
     CHECK(f.emitted == 1);
+}
+
+TEST_CASE("popup content that takes its theme from its anchor hears of the anchor's theme changing") {
+    Fixture f;
+    auto local = std::make_shared<wb::Theme>(*wb::themes::light());
+    auto& anchor = f.win.root().add<wb::Column>();
+    anchor.setTheme(local);
+    auto& popup = f.win.overlay().add<wb::Popup>();
+    auto& inside = popup.add<Watcher>();
+    popup.open(anchor);
+    f.ctx.update(0);
+    const int base = f.emitted, outer = f.w.calls, in = inside.calls;
+    // An in-place edit of the anchor's theme: the popup's content re-resolves through its anchor.
+    local->rule({.type = "Widget"}, wb::StylePatch{.fontSize = 29.f});
+    f.ctx.update(0);
+    CHECK(inside.calls == in + 1);
+    CHECK(inside.seenFontSize == 29);
+    CHECK(f.w.calls == outer);  // outside the anchor's theme
+    CHECK(f.emitted == base + 1);
+    f.ctx.update(0);
+    CHECK(inside.calls == in + 1);
+    CHECK(f.emitted == base + 1);
+    // Another theme on the anchor: the popup's content hears of that too, once.
+    auto other = std::make_shared<wb::Theme>(*wb::themes::dark());
+    other->rule({.type = "Widget"}, wb::StylePatch{.fontSize = 23.f});
+    anchor.setTheme(other);
+    f.ctx.update(0);
+    CHECK(inside.calls == in + 2);
+    CHECK(inside.seenFontSize == 23);
+    CHECK(f.w.calls == outer);
+    CHECK(f.emitted == base + 2);
 }

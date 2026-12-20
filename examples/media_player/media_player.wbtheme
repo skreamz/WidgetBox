@@ -47,7 +47,7 @@ Label.strong { color: $text; font-size: 14 }
 Label.muted { color: $text-muted; font-size: 13 }
 Label.small { color: $text-muted; font-size: 12 }
 Label.section { color: $text-muted; font-size: 11; padding: 14 4 6 4 }
-Label.time { color: $text-muted; font-size: 12 }
+Counter.time { color: $text-muted; font-size: 12 }
 Label.up-next { color: $text; font-size: 13 }
 
 // ---- Buttons ----

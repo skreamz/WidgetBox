@@ -112,6 +112,7 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
     const wb::Vec3 q = world.questPos();
     quest_ = &anchors_->addAnchored<wb::Label>(
         {.position{q.x, q.y + kQuestMarkerHeight, q.z}, .pivot{0.5f, 1.f}, .offscreen = wb::Offscreen::Edge}, "Quest");
+    quest_->setTag("hud-quest");
     quest_->setHitTestVisible(false);
 
     transients_ = &add<wb::TransientLayer>();

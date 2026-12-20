@@ -19,8 +19,9 @@
 //   HUD          ValueBar.hud-health, ValueBar.hud-health-low (Wobble below 25 %),
 //                ValueBar.hud-shield, ValueBar.hud-stamina; Counter.hud-ammo,
 //                Counter.hud-ammo-low (ScalePulse), Counter.hud-score; Minimap.hud-minimap;
-//                Compass.hud-compass; Panel.nameplate, ValueBar.nameplate-bar; TransientLayer.damage;
-//                Panel.touch-pad; Panel.camera (the clear camera surface under the HUD)
+//                Compass.hud-compass; Panel.nameplate, ValueBar.nameplate-bar; Label.hud-quest (the
+//                quest marker); TransientLayer.damage; Panel.touch-pad; Panel.camera (the clear
+//                camera surface under the HUD)
 // Animations: menu-in, pop-in, rows-in, dissolve-out, chat-fade (the last two are played by name
 // from code: theme.animation("dissolve-out")).
 @base dark;
@@ -174,7 +175,14 @@ ValueBar.hud-stamina::fill { background: #E2C84A; radius: 4 }
 ValueBar.hud-stamina::lag { background: #FFF0A0; radius: 4 }
 ValueBar.hud-health-low { wobble: 2 6 3 }
 
-Counter.hud-ammo, Counter.hud-ammo-low, Counter.hud-score { font-size: 28; color: #FFF4D6 }
+// The HUD's bare text stays readable over any part of the scene: a dark outline and a soft
+// shadow, drawn with the glyphs (no effect layer).
+Counter.hud-ammo, Counter.hud-ammo-low, Counter.hud-score {
+    font-size: 28;
+    color: #FFF4D6;
+    text-outline: 1.5 alpha(black, 70%);
+    text-shadow: 0 2 3 alpha(black, 50%);
+}
 Counter.hud-ammo-low { color: #FF6B5E; pulse: 8 3 }
 
 Minimap.hud-minimap { background: alpha(black, 50%); border-color: $gold; border-width: 2 }
@@ -184,6 +192,7 @@ Panel.nameplate { background: alpha(black, 45%); radius: 4; padding: 2 6 }
 ValueBar.nameplate-bar { background: alpha(black, 60%); radius: 2 }
 ValueBar.nameplate-bar::fill { background: #E24A4A; radius: 2 }
 ValueBar.nameplate-bar::lag { background: #FFC8A0; radius: 2 }
-TransientLayer.damage { font-size: 22; color: #FFD27A; glow: alpha(black, 80%) 4 }
+Label.hud-quest { text-outline: 1.5 alpha(black, 70%); text-shadow: 0 2 3 alpha(black, 50%) }
+TransientLayer.damage { font-size: 22; color: #FFD27A; text-outline: 1.5 alpha(black, 80%); text-shadow: 0 0 4 alpha(black, 80%) }
 Panel.camera { background: transparent; border-width: 0; padding: 0; radius: 0 }
 Panel.touch-pad { background: alpha(white, 12%); border-color: alpha(white, 40%); border-width: 2; radius: 999 }
