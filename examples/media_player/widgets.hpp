@@ -1,6 +1,5 @@
 // The media player's own widgets: an SVG icon drawn from the theme, the spectrum it paints
-// itself, the shell that switches layouts as the window crosses the width threshold, and the
-// driver that ticks simulated playback in step with real time.
+// itself, and the shell that switches layouts as the window crosses the width threshold.
 #pragma once
 
 #include <array>
@@ -56,7 +55,9 @@ private:
 
 // The window's root: a Column that, after every layout pass that placed it, calls the handler set
 // with onLayout (inside afterLayout, where the player may switch layouts, move pages and size the
-// grid's cells and the table's columns to the new width).
+// grid's cells and the table's columns to the new width). Not the resized signal: the fits also
+// follow what a pass shows without a size change (a page shown again, a new album's tracks, a
+// reloaded theme's fonts), so they run after every pass.
 class Shell : public wb::Column {
 public:
     void onLayout(std::function<void()> fn) { handler_ = std::move(fn); }
@@ -71,23 +72,6 @@ protected:
 
 private:
     std::function<void()> handler_;
-};
-
-// An invisible widget that, once started, runs its handler every Context update with the real
-// time step, until the handler returns false (a normal run's playback: the window redraws only
-// while it plays or the spectrum settles).
-class TickDriver : public wb::Widget {
-public:
-    explicit TickDriver(std::function<bool(double)> fn) : fn_(std::move(fn)) { setHitTestVisible(false); }
-    void start() { startTicking(); }
-    wb::Size measure(wb::Size) override { return {0, 0}; }
-    std::string_view typeName() const override { return "TickDriver"; }
-
-protected:
-    bool tick(float dt) override { return fn_ && fn_(static_cast<double>(dt)); }
-
-private:
-    std::function<bool(double)> fn_;
 };
 
 }  // namespace media_player
