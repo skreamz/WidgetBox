@@ -28,7 +28,7 @@
 }
 
 // ---- Surfaces ----
-Shell { background: $background }
+Column.shell { background: $background }
 Panel.sidebar { background: #0C0A10; border-width: 0; radius: 0; padding: 20 16 }
 Panel.now-playing { background: $surface; border-color: $border; border-width: 1; radius: 18; padding: 20 }
 Panel.transport { background: #0C0A10; border-color: $border; border-width: 1; radius: 0; padding: 12 20 }

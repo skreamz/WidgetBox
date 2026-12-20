@@ -5,7 +5,7 @@
 // playback; smoke.cpp holds the --exit run; widgets.cpp the example's own widgets.
 //
 // - Two layouts, switched live as the window's width crosses kNarrowBelow (720 layout units; the
-//   Shell widget checks after every layout pass, so a resize switches within the same frame):
+//   shell column's resized signal, so a resize switches within the same frame):
 //   - Wide: a sidebar (Library, Now Playing, recently played albums), the album grid (a GridView
 //     of generated covers, the opening album selected) above the selected album's card (cover,
 //     details, a Play pill and its tracks in a TableView), the now-playing panel on the right
@@ -129,7 +129,8 @@ Player::Player(wb::App& app, const Options& o)
     albums_ = std::make_shared<AlbumsModel>(library_, covers_);
     tracks_ = std::make_shared<TracksModel>(library_, playingIcon_);
 
-    shell_ = &win_.root().add<mp::Shell>();
+    shell_ = &win_.root().add<wb::Column>();
+    shell_->setTag("shell");
     buildLibraryPage();
     buildAlbumPage();
     buildNowPlayingPage();
@@ -143,7 +144,18 @@ Player::Player(wb::App& app, const Options& o)
     mode_ = mp::layoutFor(win_.size().w / ctx_.userScale());
     placePages();
     refresh();
-    shell_->onLayout([this] { onLayout(); });
+    // The breakpoints follow the shell's and the middle column's widths; the grid's cells, the
+    // table's columns and the now-playing cover follow their own widths, the album shown and the
+    // theme's fonts.
+    conns_.emplace_back(shell_->resized.connect([this](wb::Size) { onShellResized(); }));
+    conns_.emplace_back(center_->resized.connect([this](wb::Size) { fitAlbum(); }));
+    conns_.emplace_back(grid_->resized.connect([this](wb::Size) { fitGrid(); }));
+    conns_.emplace_back(table_->body().resized.connect([this](wb::Size) { fitTable(); }));
+    conns_.emplace_back(nowPage_->resized.connect([this](wb::Size) { fitNowPlaying(); }));
+    conns_.emplace_back(theme_->reloaded.connect([this] {
+        fitGrid();
+        fitTable();
+    }));
     if (!opts_.exitAfter) startDriver();
 }
 
@@ -655,7 +667,9 @@ void Player::showAlbum(std::size_t album) {
     albumSummary_->setText(mp::albumSummary(a));
     tracks_->setAlbum(album);
     table_->clearSelection();
-    if (mode_ == LayoutMode::Wide || placed_) fitTable();
+    // Fitted now, shown or not: a hidden page keeps the width it shows at, and a new width
+    // refits it through the body's resized.
+    fitTable();
 }
 
 void Player::togglePlay() {
@@ -692,7 +706,7 @@ void Player::postToast(std::string text) {
     wb::notify(win_, std::move(text), {.kind = wb::ToastKind::Success, .seconds = seconds});
 }
 
-void Player::onLayout() {
+void Player::onShellResized() {
     const float width = shell_->bounds().w;
     if (!(width > 0)) return;
     const LayoutMode want = mp::layoutFor(width);
@@ -700,46 +714,34 @@ void Player::onLayout() {
         mode_ = want;
         if (mode_ == LayoutMode::Wide && page_ == Page::Album) page_ = Page::Library;
         placePages();
-        shell_->layoutAgain();  // fitted once the second round has placed the new layout
-        return;
+        fitAlbum();  // the middle column may show again at the width it had
+        fitGrid();   // the cell gap follows the layout
     }
-    if (mode_ == LayoutMode::Wide) {
-        const bool panel = mp::showsNowPlayingPanel(width) && page_ != Page::NowPlaying;
-        if (right_->visible() != panel) {
-            right_->setVisible(panel, wb::Transition::Immediate);
-            shell_->layoutAgain();
-            return;
-        }
-    }
+    if (mode_ == LayoutMode::Wide)
+        right_->setVisible(mp::showsNowPlayingPanel(width) && page_ != Page::NowPlaying, wb::Transition::Immediate);
     // A narrow wide window keeps the bar's mute button and drops its volume slider.
     const bool volume = width >= kBarVolumeFrom;
     if (wide_t_.volume->visible() != volume) {
         wide_t_.volume->setVisible(volume, wb::Transition::Immediate);
         setBarSides(volume);
-        shell_->layoutAgain();
-        return;
     }
+}
+
+void Player::fitAlbum() {
     const bool roomy = mode_ == LayoutMode::Wide && center_->bounds().w >= kRoomyAlbum;
     if (roomy != roomy_) {
         roomy_ = roomy;
         placeAlbum();
-        shell_->layoutAgain();
-        return;
     }
-    fitGrid();
-    fitTable();
-    fitNowPlaying();
 }
 
 void Player::fitNowPlaying() {
-    if (!nowPage_->visible()) return;
     // The cover's box no taller than it is wide: no empty band around the art.
     const float side = std::floor(nowPage_->bounds().w);
     if (side > 0 && std::as_const(*npCover_).layout().maxSize.h != side) npCover_->layout().maxSize.h = side;
 }
 
 void Player::placePages() {
-    placed_ = true;
     const auto moveTo = [](wb::Widget& w, wb::Widget& parent, std::size_t index) {
         if (w.parent() != &parent || parent.indexOf(w) != index) w.moveTo(parent, index);
     };
@@ -839,7 +841,6 @@ float Player::minCell() const {
 }
 
 void Player::fitGrid() {
-    if (!libraryPage_->visible()) return;
     const wb::Insets pad = grid_->style().padding;
     const float width = grid_->bounds().w - pad.left - pad.right;
     if (!(width > 0)) return;
@@ -876,7 +877,6 @@ float Player::columnNeed(std::size_t column) const {
 }
 
 void Player::fitTable() {
-    if (!albumPage_->visible()) return;
     const float body = table_->body().bounds().w;
     if (!(body > 0)) return;
     // The columns fill the body exactly (the last one stretches over any fraction left), so the

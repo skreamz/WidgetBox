@@ -1,15 +1,13 @@
-// The media player's own widgets: an SVG icon drawn from the theme, the spectrum it paints
-// itself, and the shell that switches layouts as the window crosses the width threshold.
+// The media player's own widgets: an SVG icon drawn from the theme and the spectrum it paints
+// itself.
 #pragma once
 
 #include <array>
 #include <cstddef>
-#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
 
-#include <widgetbox/layout.hpp>
 #include <widgetbox/widget.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -51,27 +49,6 @@ protected:
 
 private:
     std::array<float, kBands> levels_{};
-};
-
-// The window's root: a Column that, after every layout pass that placed it, calls the handler set
-// with onLayout (inside afterLayout, where the player may switch layouts, move pages and size the
-// grid's cells and the table's columns to the new width). Not the resized signal: the fits also
-// follow what a pass shows without a size change (a page shown again, a new album's tracks, a
-// reloaded theme's fonts), so they run after every pass.
-class Shell : public wb::Column {
-public:
-    void onLayout(std::function<void()> fn) { handler_ = std::move(fn); }
-    // From the handler, after a change of the layout's structure: call it again once the second
-    // layout round of this update has placed that change.
-    void layoutAgain() { requestAfterLayout(); }
-    void arrange(wb::Rect r) override;
-    std::string_view typeName() const override { return "Shell"; }
-
-protected:
-    void afterLayout() override;
-
-private:
-    std::function<void()> handler_;
 };
 
 }  // namespace media_player
