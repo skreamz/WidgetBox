@@ -526,7 +526,7 @@ bool ScrollArea::handleEvent(const Event& e) {
 }
 
 bool ScrollArea::lineScroll(Key key, bool plain) {
-    if (!plain || !hasFocus()) return false;  // from a focused descendant: spatial navigation's
+    if (!plain || !hasAnyFocus()) return false;  // from a focused descendant: spatial navigation's
     Vec2 next = offset_;
     switch (key) {
     case Key::Up: if (!vertical_) return false; next.y -= kLineStep; break;

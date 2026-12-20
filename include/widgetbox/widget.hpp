@@ -636,6 +636,12 @@ public:
     /// Whether this widget holds its window's focus (a focused descendant does not count, nor
     /// does a player's focus, Window::playerFocus, though that sets the Focused state too).
     bool hasFocus() const;
+    /// Whether the window's focus or any player's focus (Window::playerFocus) holds this widget:
+    /// the Focused state. Widgets gate their own pad and arrow handling on it (an item view's
+    /// D-pad moves, a ScrollArea's line steps), so a pad event reaches them the same through
+    /// either focus. A widget focused by two players (or by the window and a player) has one
+    /// internal state for all of them: an item view's current item is shared.
+    bool hasAnyFocus() const { return state_.has(WidgetState::Focused); }
     /// Overrides focusable() without a subclass: true makes the widget a focus target (focus(),
     /// Tab, spatial navigation, a click), false takes that away, and nullopt goes back to
     /// focusable(). Taking it away from the focused widget blurs it, as disabling does (its

@@ -2,11 +2,15 @@
 // routing of a player's pad inside its scope.
 #include <doctest/doctest.h>
 
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/grid_view.hpp"
+#include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/widgets.hpp"
@@ -429,4 +433,99 @@ TEST_CASE("destroying the window with player focus set is clean") {
     ctx.destroyWindow(w);
     ctx.queueEvent(wb::WindowId{}, wb::GamepadEvent{B::DPadDown, true, 1});
     ctx.update(0);
+}
+
+namespace {
+
+struct Cells : wb::ListModel {
+    std::size_t rowCount() const override { return 4; }
+    std::string text(std::size_t row, std::size_t) const override { return "P" + std::to_string(row); }
+};
+
+// Character select: two scopes, each a 2 x 2 GridView of portraits above a Ready button.
+struct Select {
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{600, 300}});
+    wb::Row& row = w.root().add<wb::Row>();
+    wb::Column& s0 = row.add<wb::Column>();
+    wb::Column& s1 = row.add<wb::Column>();
+    wb::GridView& g0 = s0.add<wb::GridView>();
+    wb::Button& ready0 = s0.add<wb::Button>("Ready");
+    wb::GridView& g1 = s1.add<wb::GridView>();
+    wb::Button& ready1 = s1.add<wb::Button>("Ready");
+    std::vector<wb::ItemKey> act0, act1;
+    wb::ScopedConnection c0 = g0.activated.connect([this](wb::ItemKey k) { act0.push_back(k); });
+    wb::ScopedConnection c1 = g1.activated.connect([this](wb::ItemKey k) { act1.push_back(k); });
+
+    Select() {
+        row.layout().stretch = 1;
+        for (wb::Column* s : {&s0, &s1}) s->layout().stretch = 1;
+        for (wb::GridView* g : {&g0, &g1}) {
+            g->setModel(std::make_shared<Cells>());
+            g->setCellSize({100, 50});
+            g->layout().preferred = wb::Size{240, 140};
+        }
+        s0.setPlayerScope(0);
+        s1.setPlayerScope(1);
+        for (int id : {1, 2}) ctx.queueGamepadDevice({id, true, wb::GamepadType::Xbox, "Pad"});
+        ctx.update(0);
+        ctx.setGamepadPlayer(1, 0);
+        ctx.setGamepadPlayer(2, 1);
+    }
+    void press(int id, B b) {
+        ctx.queueEvent(w.id(), wb::GamepadEvent{b, true, id});
+        ctx.queueEvent(w.id(), wb::GamepadEvent{b, false, id});
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("each player's D-pad moves the current item of the grid in its own scope") {
+    Select s;
+    s.press(1, B::DPadDown);  // the first Tab stop: grid 0
+    REQUIRE(s.w.playerFocus(0) == &s.g0);
+    s.press(2, B::DPadDown);
+    REQUIRE(s.w.playerFocus(1) == &s.g1);
+    CHECK(s.g0.hasAnyFocus());
+    CHECK(!s.g0.hasFocus());
+    s.press(1, B::DPadRight);
+    s.press(1, B::DPadRight);  // the grid's first move picks cell 0, then 1
+    CHECK(s.g0.currentIndex() == 1);
+    CHECK(s.w.playerFocus(0) == &s.g0);
+    s.press(2, B::DPadDown);
+    s.press(2, B::DPadDown);
+    CHECK(s.g1.currentIndex() == 2);
+    CHECK(s.g0.currentIndex() == 1);  // independent
+    s.press(1, B::DPadDown);
+    CHECK(s.g0.currentIndex() == 3);
+    CHECK(s.g1.currentIndex() == 2);
+    // A activates the current item, for that player's grid only.
+    s.press(1, B::A);
+    CHECK(s.act0 == std::vector<wb::ItemKey>{*s.g0.current()});
+    CHECK(s.act1.empty());
+    s.press(2, B::A);
+    CHECK(s.act1 == std::vector<wb::ItemKey>{*s.g1.current()});
+    CHECK(s.w.focusedWidget() == nullptr);
+}
+
+TEST_CASE("at a grid's edge a player's D-pad does what the window focus's does") {
+    // The window focus first, on grid 0 of one setup, driven by a pad with no player.
+    Select win;
+    win.g0.focus();
+    for (B b : {B::DPadDown, B::DPadDown, B::DPadDown, B::DPadRight, B::DPadRight}) win.press(3, b);
+    const wb::Widget* windowLands = win.w.focusedWidget();
+    const auto windowCurrent = win.g0.currentIndex();
+    // Today a GridView keeps the D-pad at its edges (GridView: "at the first or last row they
+    // stay"), so focus stays on it.
+    CHECK(windowLands == &win.g0);
+    CHECK(windowCurrent == 3);
+    // The same moves by player 0 in another.
+    Select s;
+    s.w.setPlayerFocus(0, &s.g0);
+    REQUIRE(s.w.playerFocus(0) == &s.g0);
+    for (B b : {B::DPadDown, B::DPadDown, B::DPadDown, B::DPadRight, B::DPadRight}) s.press(1, b);
+    CHECK(s.g0.currentIndex() == windowCurrent);
+    CHECK((s.w.playerFocus(0) == &s.g0) == (windowLands == &win.g0));
+    CHECK((s.w.playerFocus(0) == &s.ready0) == (windowLands == &win.ready0));
 }

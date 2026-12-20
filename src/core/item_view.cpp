@@ -172,7 +172,7 @@ void ViewItem::arrange(Rect r) {
 }
 
 bool ViewItem::ringShows() const {
-    if (!current_ || !view_ || !view_->hasFocus() || !window() || !window()->focusVisible()) return false;
+    if (!current_ || !view_ || !view_->hasAnyFocus() || !window() || !window()->focusVisible()) return false;
     const Style& s = style();
     const FocusRing& fr = s.focusRing;
     return (fr.color.a > 0 || s.focusRingSkin) && fr.width > 0.f && std::isfinite(fr.width) &&
@@ -1231,7 +1231,7 @@ bool ItemView::handleEvent(const Event& e) {
         if (k->down && hasFocus() && handleKeyDown(*k)) return true;
         return ScrollArea::handleEvent(e);
     }
-    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasFocus() && count_ > 0) {
+    if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasAnyFocus() && count_ > 0) {
         const bool has = cur_ < count_;
         switch (g->button) {
         case GamepadButton::A:

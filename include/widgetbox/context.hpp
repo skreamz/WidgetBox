@@ -268,10 +268,13 @@ public:
     /// Pads with no player, and pads whose player has no scope in the window, route as before
     /// (the window focus), as do keyboard, mouse, touch and accessibility, which may also focus
     /// a widget inside a scope without changing any player's focus. A player-focused widget has
-    /// the Focused state (theme rules and the focus ring, which shows while focusVisible()) but
-    /// not Widget::hasFocus(), and gets no focused or blurred signal; focusWithinChanged follows
-    /// the window focus only. A widget focused by the window and a player, or by two players,
-    /// keeps the state until all let go.
+    /// the Focused state (theme rules and the focus ring, which shows while focusVisible()) and
+    /// Widget::hasAnyFocus(), so it handles the pad as a window-focused one does (a GridView's
+    /// D-pad moves its current item, also at its edges), but not Widget::hasFocus() (text input,
+    /// menus and accessibility stay the window focus's). It gets no focused or blurred signal.
+    /// One widget focused by two players shares its internal state (an item view's current
+    /// item). focusWithinChanged follows the window focus only. A widget focused by the window
+    /// and a player, or by two players, keeps the state until all let go.
     /// playerFocus: the player's focused widget in this window, or null. setPlayerFocus: w must
     /// be a focusable descendant of the player's scope that navigation could focus now
     /// (otherwise the call is ignored); null clears it. A player's focus is cleared when its
