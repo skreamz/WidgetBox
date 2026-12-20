@@ -909,6 +909,13 @@ protected:
     void requestAfterLayout();
     /// Runs once after the layout pass that requestAfterLayout asked for.
     virtual void afterLayout() {}
+    /// Called in Context::update() after the theme or the fonts changed (see
+    /// Context::themeChanged), on every widget in every window, parents before children, before
+    /// the Context's signal. style() is already the new theme's. Override it to drop caches built
+    /// from the theme or the fonts (measured text, shaped runs) and invalidate what depends on
+    /// them; that is laid out in the same update. Runs inside a dispatch scope: it may run user
+    /// code and remove widgets (a widget removed, or added, by an earlier call is not called).
+    virtual void themeChanged() {}
     /// Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
     /// live mouse or pen capture (its window's, else another window's of the Context: one mouse;
     /// wherever the pointer is), or, with no such capture anywhere, it is its window's mouse or pen

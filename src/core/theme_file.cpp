@@ -378,6 +378,7 @@ bool ThemeFile::parse(Snapshot snapshot, bool initial) {
     // Every member is updated before any user callback runs.
     if (applied) {
         theme_->assign(*result.theme);
+        if (!initial) detail::ThemeReloadHook::reloaded(ctx_);
         scaleDependent_ = usedScale || result.scaleDependent;
         parsedScale_ = scale;
         retire(std::exchange(textures_, std::move(created)));
