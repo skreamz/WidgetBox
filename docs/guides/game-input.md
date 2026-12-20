@@ -167,7 +167,7 @@ With `minTargetSize > 0` every focusable widget measures at least that size on b
   - **Slide modes.** `setSlide(TouchButton::Slide::Keep)` is the default. `Release` lets go at the finger's first move outside the button, and the rest of that touch is ignored. `Transfer` hands the press to another `Transfer` button in the same `TouchControls` when the finger slides onto it (released here, pressed there), so a thumb rocks between GAS and BRAKE, or FIRE and JUMP, without lifting.
   - **Analog.** `setAnalog(TouchButton::Analog{.axis = wb::Orientation::Vertical, .invert = true})` makes `value()` the finger's position along the button, 0 to 1, with a dead zone (default 0.05); `valueChanged` fires once per update. `setGamepadAxis(wb::GamepadAxis::RightTrigger)` also queues it as a virtual trigger, so a pedal drives a game that reads the pad's triggers. Without `setAnalog`, `value()` is 1 while down.
 - `VirtualStick::setAxes(wb::StickAxes::Horizontal)` (or `Vertical`) locks the stick to one axis: the other reads 0 and the dead zone applies to the free axis alone. Use it for steering or a side-scroller; the default `Both` is for walking in 2D.
-- **Hit slop.** `widget.setHitSlop(wb::Insets::all(12))` lets a pointer find a small widget a little outside its bounds. A neighbour's real bounds still win over the slop, and among overlapping slops the nearest widget wins. Any widget can have it; small touch buttons are the usual case.
+- **Hit slop.** `widget.setHitSlop(wb::Insets::all(12))` lets a pointer find a small widget a little outside its bounds. A neighbour's real bounds still win over the slop, and among overlapping slops the nearest widget wins. Any widget can have it; small touch buttons are the usual case. `Window::widgetAt(point, type)` runs the same hit test routing uses, slop included, for a host that must decide where a press goes before routing it (a game's in-world screen behind the HUD).
 - `TouchControls`: a `Canvas` placing its children by anchors inside `Window::safeRect()`. Empty space passes the pointer through. It shows only in the `Touch` family unless `setAlwaysVisible(true)`, and a switch away first releases every held control.
 
 Hold and repeat are polled from `Context::time()` through a Context-owned list. Window or Context teardown drops held controls silently (no `released`, no virtual events); removing a control inside a live window releases it.
@@ -195,12 +195,12 @@ Couch co-op gives each player a pad: `Context::setGamepadPlayer(padId, player)` 
 ```cpp
 auto& b = row.add<wb::BindingButton>(fire.gamepadButton());
 b.captured.connect([&](const wb::CapturedInput& r) {
-    if (auto* button = std::get_if<wb::GamepadButton>(&r.input)) fire.setGamepadButton(*button);
+    if (auto button = r.button()) fire.setGamepadButton(*button);  // a button, or a trigger
 });
 fire.changed.connect([&] { b.setBinding(fire.gamepadButton()); });
 ```
 
-A trigger arrives as a `GamepadAxis` (`LeftTrigger`, `RightTrigger`); a command binds it as the `GamepadButton` of the same name. To save bindings, `wb::gamepadButtonName(b)` gives a stable name (`"LeftShoulder"`), and `wb::parseGamepadButton(name)` reads it back (ignoring case and hyphens, so the theme file's `left-shoulder` works too).
+`CapturedInput::button()` gives a captured button, or a captured trigger as the `GamepadButton` of the same name (what `Command::setGamepadButton` takes); a stick direction, a key or a cancel give nullopt. `setCaptureOptions` sets what the button's capture takes. To let Back be bound, turn `backCancels` off, give a `timeoutSeconds` as the pad's way out, and say so with `setCapturingText("Press a button (wait to cancel)")`. Show the keys beside the pad bindings with a key prompt, `ButtonPrompt(wb::Shortcut{wb::Key::E})`, which shows the key in every family. To save bindings, `wb::gamepadButtonName(b)` gives a stable name (`"LeftShoulder"`), and `wb::parseGamepadButton(name)` reads it back (ignoring case and hyphens, so the theme file's `left-shoulder` works too).
 
 ## 14. Lifetime notes
 
