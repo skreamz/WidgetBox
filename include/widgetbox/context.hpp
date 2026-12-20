@@ -1044,6 +1044,19 @@ public:
     /// the platform's answer; false without a platform, for kVirtualGamepadId or an id not in
     /// gamepads().
     bool rumble(int gamepadId, float low, float high, double seconds);
+    /// Players: a game numbers its players (0, 1, ...) and gives each a pad; nothing is
+    /// automatic (a "press A to join" screen does it from activeGamepadChanged).
+    /// setGamepadPlayer gives the pad id (one in gamepads()) the player, shown in its
+    /// GamepadInfo::player; a negative player clears it. A player already on another pad moves
+    /// to this one and that pad gets -1. Each pad whose player changes is told through
+    /// PlatformBackend::setGamepadPlayer (the old one first). The same assignment again,
+    /// kVirtualGamepadId and an id not in gamepads() are no-ops. A disconnect forgets the pad
+    /// and so its player. gamepadForPlayer: the pad the player is on, nullopt when none (or for
+    /// a negative player).
+    ///@{
+    void setGamepadPlayer(int gamepadId, int player);
+    std::optional<int> gamepadForPlayer(int player) const;
+    ///@}
     /// The left stick navigates like the D-pad (a direction presses at 0.5 and releases below
     /// 0.35; the dominant axis wins) and the triggers become LeftTrigger and RightTrigger buttons
     /// (same levels), for axis events no widget consumed. A held D-pad direction, real or from the

@@ -119,6 +119,7 @@ struct GamepadInfo {
     int id;
     GamepadType type;
     std::string name;
+    int player = -1;  ///< the player the game gave it (Context::setGamepadPlayer); -1 for none
 };
 
 /// A pad connecting (connected) or leaving. Queued with Context::queueGamepadDevice, which routes

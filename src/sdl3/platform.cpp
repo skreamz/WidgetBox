@@ -748,6 +748,13 @@ bool Platform::rumbleGamepad(int id, float low, float high, std::uint32_t ms) {
   return SDL_RumbleGamepad(it->second, strength(low), strength(high), static_cast<Uint32>(ms));
 }
 
+void Platform::setGamepadPlayer(int id, int player) {
+  if (id < 0) return;
+  auto it = gamepads_.find(static_cast<SDL_JoystickID>(id));
+  if (it == gamepads_.end()) return;
+  SDL_SetGamepadPlayerIndex(it->second, player < 0 ? -1 : player);
+}
+
 void Platform::setCursor(Cursor c) {
   auto it = cursors_.find(c);
   if (it == cursors_.end()) it = cursors_.emplace(c, SDL_CreateSystemCursor(systemCursor(c))).first;

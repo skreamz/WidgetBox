@@ -95,7 +95,7 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
             it->name = std::move(e.name);
             return;
         }
-        gamepads_.push_back({e.gamepadId, e.type, std::move(e.name)});
+        gamepads_.push_back({e.gamepadId, e.type, std::move(e.name), -1});
         const GamepadInfo info = gamepads_.back();  // a handler may queue and change the vector
         gamepadConnected.emit(info);
     } else if (it != gamepads_.end()) {
@@ -121,6 +121,33 @@ bool Context::rumble(int gamepadId, float low, float high, double seconds) {
     const double s = std::isnan(seconds) ? 0.0 : std::clamp(seconds, 0.0, 10.0);
     const auto ms = static_cast<std::uint32_t>(std::lround(s * 1000.0));
     return platform_->rumbleGamepad(gamepadId, unit(low), unit(high), ms);
+}
+
+void Context::setGamepadPlayer(int gamepadId, int player) {
+    if (gamepadId == kVirtualGamepadId) return;
+    if (player < 0) player = -1;
+    auto it = std::find_if(gamepads_.begin(), gamepads_.end(), [&](const GamepadInfo& g) { return g.id == gamepadId; });
+    if (it == gamepads_.end() || it->player == player) return;
+    int moved = 0;  // the pad the player leaves, if any
+    bool hadOther = false;
+    if (player >= 0)
+        for (GamepadInfo& g : gamepads_)
+            if (g.player == player) {
+                g.player = -1;
+                moved = g.id;
+                hadOther = true;
+            }
+    it->player = player;
+    if (!platform_) return;
+    if (hadOther) platform_->setGamepadPlayer(moved, -1);
+    platform_->setGamepadPlayer(gamepadId, player);
+}
+
+std::optional<int> Context::gamepadForPlayer(int player) const {
+    if (player < 0) return std::nullopt;
+    for (const GamepadInfo& g : gamepads_)
+        if (g.player == player) return g.id;
+    return std::nullopt;
 }
 
 void Context::setInputFamily(InputFamily f) {

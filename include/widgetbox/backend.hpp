@@ -300,6 +300,9 @@ public:
     /// motors' strengths in [0, 1], ms how long; 0 strengths stop it. Returns whether the pad
     /// rumbles (false for an unknown id or a pad without rumble). The default returns false.
     virtual bool rumbleGamepad(int /*id*/, float /*low*/, float /*high*/, std::uint32_t /*ms*/) { return false; }
+    /// Tells a connected pad its player number (Context::setGamepadPlayer), for its player
+    /// lights; -1 clears it. The default does nothing.
+    virtual void setGamepadPlayer(int /*id*/, int /*player*/) {}
 };
 
 /// @}
