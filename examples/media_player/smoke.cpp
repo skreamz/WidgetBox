@@ -294,9 +294,12 @@ std::vector<Step> Player::narrowTour() {
     return s;
 }
 
+// The album the wide tour clicks (a namespace constant: MSVC does not let a [this] lambda read a
+// local constexpr without capturing it).
+constexpr std::size_t kOther = 5;
+
 std::vector<Step> Player::wideTour() {
     std::vector<Step> s;
-    constexpr std::size_t kOther = 5;
     s.push_back({"wide layout", [this] {
                      if (mode_ != LayoutMode::Wide) return std::string("the layout is not wide");
                      if (std::string why = checkLayout(); !why.empty()) return why;
