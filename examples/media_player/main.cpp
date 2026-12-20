@@ -956,7 +956,7 @@ void Player::refreshPosition() {
     shownMuted_ = muted;
     for (Transport* tr : {&wide_t_, &narrow_t_}) {
         if (tr->seek->value() != pos) tr->seek->setValue(pos);
-        if (tr->elapsed->text() != elapsed) tr->elapsed->setText(elapsed);
+        tr->elapsed->setText(elapsed);
         if (toggled) {
             tr->playIcon->setTag(playing ? "pause" : "play");
             tr->play->setAccessibleName(playing ? "Pause" : "Play");

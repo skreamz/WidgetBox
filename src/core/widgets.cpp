@@ -24,6 +24,7 @@ void Panel::arrange(Rect r) {
 }
 
 Label& Label::setText(std::string t) {
+    if (t == text_) return *this;
     text_ = std::move(t);
     invalidateLayout();
     invalidatePaint();

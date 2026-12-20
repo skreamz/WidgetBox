@@ -49,6 +49,7 @@ protected:
 class Label : public Widget {
 public:
     explicit Label(std::string text) : text_(std::move(text)) {}
+    /// Relayouts and repaints when the text changes; does nothing when it equals text().
     Label& setText(std::string t);
     const std::string& text() const { return text_; }
     /// Wrap breaks lines at the content width; elide ends one overflowing line with an ellipsis.

@@ -499,3 +499,25 @@ TEST_CASE("alignment does not change the measured size") {
         CHECK(s.h == doctest::Approx(start.h));
     }
 }
+
+TEST_CASE("Label::setText with the same text neither relayouts nor repaints") {
+    struct CountingLabel : wb::Label {
+        int measures = 0;
+        using wb::Label::Label;
+        wb::Size measure(wb::Size available) override { ++measures; return wb::Label::measure(available); }
+    };
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+    auto& l = w.root().add<wb::Row>().add<CountingLabel>("Hi");
+    ctx.update(0);
+    const int before = l.measures;
+    REQUIRE(before > 0);
+    wb::test::clearRedraw(ctx);
+    l.setText("Hi");
+    CHECK_FALSE(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(l.measures == before);
+    l.setText("Hello");  // a new text still relayouts and repaints
+    CHECK(ctx.needsRedraw());
+    ctx.update(0);
+    CHECK(l.measures > before);
+}

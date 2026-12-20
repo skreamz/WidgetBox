@@ -556,7 +556,7 @@ void Screen::refreshSlot(SlotView& s) {
         s.icon().setVisible(true, wb::Transition::Immediate);
         setTag(s, lowerName(rarityName(item.rarity)));
         const bool stack = e->count > 1;
-        if (stack && s.count().text() != std::to_string(e->count)) s.count().setText(std::to_string(e->count));
+        if (stack) s.count().setText(std::to_string(e->count));
         if (s.count().visible() != stack) s.count().setVisible(stack, wb::Transition::Immediate);
         std::string name = item.name + ", " + rarityName(item.rarity) + " " + kindName(item.kind);
         if (stack) name += ", " + std::to_string(e->count);
@@ -597,7 +597,7 @@ void Screen::refreshSheet(bool animate) {
         if (m.bar->maximum() != max) m.bar->setRange(0, max);
         if (animate) m.bar->setValue(value);
         else m.bar->setValueImmediate(value);
-        if (m.value->text() != text) m.value->setText(std::move(text));
+        m.value->setText(std::move(text));
     };
     set(health_, static_cast<float>(vitals_.health), static_cast<float>(d.maxHealth),
         grouped(vitals_.health) + " / " + grouped(d.maxHealth));
