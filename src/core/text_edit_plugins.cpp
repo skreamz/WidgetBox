@@ -175,6 +175,9 @@ std::vector<TextRange> TextEdit::applyEdits(std::vector<TextReplace> edits, std:
     std::optional<Context::DispatchGuard> guard;  // a document handler may remove this editor
     if (Context* c = context()) guard.emplace(*c);
     const bool inEvent = d.eventDepth > 0;
+    // Inside an input event (a plug-in's completion, say) it is input: the gate applies, as a
+    // structured edit (atomic: never filtered or trimmed, so selectionsAfter stays right).
+    if (d.gate(edits, true) == detail::GateResult::Refused) return {};
     const std::shared_ptr<TextDocument> keep = d.doc;  // a handler may replace it (setDocument)
     const std::weak_ptr<int> token = d.alive;
     const std::uint64_t revision = d.doc->revision();

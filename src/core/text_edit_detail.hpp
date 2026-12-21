@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "input_gate.hpp"
 #include "touch_selection.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
@@ -418,6 +420,18 @@ struct TextEdit::Impl {
     std::vector<SelChange> selQueue;
 
     bool readOnly = false;
+    // The edit gate's rules (TextEdit::setMaxLength, setInputFilter, setValidator).
+    std::size_t maxLength = 0;
+    std::function<bool(char32_t)> inputFilter;
+    std::function<bool(std::string_view)> validator;
+    // An input edit the gate refused or cut down: rejected is owed at the event's end.
+    bool rejectedPending = false;
+    // The document's cluster count as of (clusterDoc, clusterRevision) (0: none yet), measured
+    // with clusterProvider at its fontsGeneration clusterFonts.
+    std::uint64_t clusterDoc = 0, clusterRevision = 0;
+    const FontProvider* clusterProvider = nullptr;
+    std::uint64_t clusterFonts = 0;
+    std::size_t clusterTotal = 0;
     bool indentSpaces = false;
     int indentWidth = 4;
     bool tabMovesFocus = false;
@@ -657,6 +671,17 @@ struct TextEdit::Impl {
     bool edit(std::vector<TextReplace> perSelection, EditMerge merge, bool collapse,
               std::vector<std::size_t> past = {});
     void typeText(std::string_view text, EditMerge merge);
+    // The edit gate (input_gate.hpp) for the edits of an input event (eventDepth > 0; edits by
+    // code pass untouched): may trim an edit's text; Refused and Trimmed owe rejected.
+    // `structured` (TextEdit::applyEdits: plug-ins, formatters, completions) is atomic: never
+    // filtered or trimmed (see detail::gateEdits).
+    detail::GateResult gate(std::vector<TextReplace>& edits, bool structured = false);
+    // The caret stops (byte offsets) of text that may span lines, as the font provider gives them
+    // for the editor's own font line by line (code points where it breaks the contract): the
+    // gate's clusters. Counts nothing in stats.
+    std::vector<std::size_t> gateStops(std::string_view text);
+    // The document's clusters as gateStops counts them, cached per document revision.
+    std::size_t documentClusters();
     void deleteKey(bool back, bool word);
     void indent();
     void outdent();

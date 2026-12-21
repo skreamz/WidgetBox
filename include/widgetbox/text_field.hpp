@@ -16,6 +16,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/input_filter.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -26,7 +27,15 @@ namespace wb {
 
 namespace detail {
 class TouchSelection;
+enum class GateResult;  // the edit gate's answer (src/core/input_gate.hpp)
 }  // namespace detail
+
+/// What Enter does on a TextField (TextField::setReturnAction), after `submitted` fires.
+enum class ReturnAction : std::uint8_t {
+    Submit,  ///< nothing more (the default)
+    Next,    ///< focus moves to the next widget in Tab order, wrapping as Tab does
+    Done,    ///< the field gives up focus (a phone keyboard hides)
+};
 
 /// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
 /// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
@@ -48,6 +57,7 @@ class TouchSelection;
 ///   +Shift+Z redoes. Pasting empty text, or exactly the selected text, is no edit (the latter
 ///   moves the caret to the selection's end).
 /// - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
+///   Then the return action applies (setReturnAction: Next moves focus on, Done clears it).
 /// - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
 ///   navigates). Gamepad input is not consumed either.
 /// - A, C, V, X, Z and Space with Alt and neither Ctrl nor Super are not consumed either (a menu
@@ -161,17 +171,88 @@ public:
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
     bool focusable() const override { return true; }
-    bool acceptsTextInput() const override { return enabled(); }
+    /// While enabled and not read-only.
+    bool acceptsTextInput() const override { return enabled() && !readOnly_; }
     PlatformBackend::Cursor cursor() const override { return PlatformBackend::Cursor::IBeam; }
     /// The content box and the caret's x in it (after the horizontal scroll; inside the preedit
     /// while composing).
     std::optional<TextInputArea> textInputArea() const override;
-    /// TextInputKind::Password in password mode, else ordinary text.
+    /// Built from the keyboard hints: inputKind(), autocorrect(), capitalization() and the return
+    /// key (setReturnKey). Password wins: in password mode the kind is TextInputKind::Password,
+    /// with no autocorrect and the Default capitalisation (the return key stays).
     TextInputOptions textInputOptions() const override;
     /// Turns password mode on or off (default off). Emits nothing; the text is kept. A focused
     /// field sends the platform its new textInputOptions() at once.
     TextField& setPassword(bool on);
     bool password() const { return password_; }
+    /// The kind of text, which picks the phone keyboard (default TextInputKind::Text). The
+    /// Password kind is setPassword(true): it turns password mode on and keeps the kind set
+    /// before. Any other kind is kept, and applies while password mode is off (password wins).
+    /// A focused field sends the platform its new textInputOptions() at once. Emits nothing.
+    TextField& setInputKind(TextInputKind kind);
+    /// TextInputKind::Password in password mode, else the kind set.
+    TextInputKind inputKind() const { return password_ ? TextInputKind::Password : kind_.value_or(TextInputKind::Text); }
+    /// How the keyboard capitalises (default Capitalization::Default: as the kind does). A
+    /// focused field sends the new options at once.
+    TextField& setCapitalization(Capitalization c);
+    /// The capitalisation set.
+    Capitalization capitalization() const { return capitalization_; }
+    /// Whether the keyboard may autocorrect and suggest words (default true; never in password
+    /// mode). A focused field sends the new options at once.
+    TextField& setAutocorrect(bool on);
+    /// The autocorrect setting (as set; password mode turns it off in textInputOptions()).
+    bool autocorrect() const { return autocorrect_; }
+    /// The Return key's label hint (std::nullopt, the default: it follows the return action).
+    /// The SDL3 backend ignores it. A focused field sends the new options at once.
+    TextField& setReturnKey(std::optional<ReturnKey> key);
+    /// The return key hint textInputOptions() carries: the one set, else the return action's
+    /// (Next: ReturnKey::Next, Done: ReturnKey::Done, Submit: ReturnKey::Default).
+    ReturnKey returnKey() const;
+    /// What Enter does after `submitted` (default ReturnAction::Submit: nothing more). Next moves
+    /// focus to the next widget in Tab order (wrapping as Tab does; on phones the keyboard stays
+    /// up for a next text field), Done clears focus (the keyboard hides). Either applies only
+    /// when the field still has focus after the submitted handlers: a handler that moved focus,
+    /// or hid, removed or destroyed the field, wins. A focused field sends its new
+    /// textInputOptions() (the return key hint follows) at once. Emits nothing.
+    TextField& setReturnAction(ReturnAction action);
+    /// The return action.
+    ReturnAction returnAction() const { return returnAction_; }
+
+    /// Read-only mode (default off), as TextEdit's: focus, moving, selecting, copying and
+    /// scrolling work; typing, IME composition, Backspace, Delete, cut, paste, undo, redo and the
+    /// accessibility SetText do nothing, and their keys bubble (so do Space and the letter keys
+    /// without the shortcut modifier). Enter still emits `submitted` (it edits nothing). The
+    /// touch edit bar offers no Cut or Paste. acceptsTextInput() is false, so phones show no
+    /// keyboard (a focused field starts or stops the platform's text input at once). setText
+    /// still applies. The widget gets WidgetState::ReadOnly, which the built-in themes tint.
+    /// Turning it on ends a composition. Emits nothing.
+    TextField& setReadOnly(bool on);
+    /// Whether the field is read-only.
+    bool readOnly() const { return readOnly_; }
+
+    /// The most user-perceived characters (grapheme clusters: the caret's stops) a user edit may
+    /// leave in the field (0, the default: no limit). Typing at the limit does nothing; a paste,
+    /// an IME commit or the accessibility SetText that would pass it is cut at the last cluster
+    /// that fits. Either way `rejected` fires. A composition's preedit is not counted until its
+    /// commit. setText is never limited (the app stays in control), and neither are undo and
+    /// redo; a field already past the limit refuses every insertion until it is short enough.
+    /// Emits nothing; the text is kept.
+    TextField& setMaxLength(std::size_t clusters);
+    /// The max length (0: none).
+    std::size_t maxLength() const { return maxLength_; }
+    /// A per-character filter (InputFilter has ready-made ones; null, the default: none). Each
+    /// code point a user edit inserts is kept when it returns true. A typed character that fails
+    /// is not inserted; a paste keeps the characters that pass. Either way `rejected` fires
+    /// (once per edit). An edit left with nothing to insert changes nothing (the selection stays).
+    /// setText, undo and redo are never filtered. A subclass's own filter (NumberField's
+    /// expression characters) still applies: this one can only narrow it.
+    TextField& setInputFilter(std::function<bool(char32_t)> filter);
+    /// A whole-text check (null, the default: none): it sees the text a user edit that inserts
+    /// would leave (after the filter and the max length) and refuses the edit by returning false,
+    /// which then changes nothing (the text, caret, selection and undo history stay) and fires
+    /// `rejected`. Deletions (Backspace, Delete, cut) are never refused. setText, undo and redo
+    /// are never checked. Example: InputFilter::decimalValidator().
+    TextField& setValidator(std::function<bool(std::string_view)> validator);
 
     /// Widget::setTooltip, returning this type for fluent chains.
     TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
@@ -183,6 +264,9 @@ public:
     Signal<const std::string&> changed;
     /// Fires with the text when Enter is pressed.
     Signal<const std::string&> submitted;
+    /// Fires once for each user edit the max length, the input filter or the validator refused
+    /// or cut down (after `changed` when part of it was applied), so the app can give feedback.
+    Signal<> rejected;
 
 protected:
     void paintContent(Painter& p) override;
@@ -194,6 +278,13 @@ protected:
     virtual Insets reservedInsets() const { return {}; }
     /// The text box: bounds() inset by the padding and reservedInsets().
     Rect contentBox() const;
+    /// For a subclass: a filter of its own (null, the default: none) that every code point a
+    /// user edit inserts must pass as well as the app's setInputFilter, so the app's filter can
+    /// only narrow it. NumberField keeps typing to its expression characters this way.
+    void setBaseInputFilter(std::function<bool(char32_t)> filter);
+    /// Whether setInputKind chose a kind other than Password (a subclass's own default applies
+    /// while it has not).
+    bool inputKindSet() const { return kind_.has_value(); }
     /// Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const { return !preedit_.empty(); }
     /// The touch hold (Widget): accepted while enabled and focusable() anywhere on the field but
@@ -270,8 +361,13 @@ private:
     /// blink.
     void moveCaret(std::size_t to, bool extend);
     /// Replaces the selection with `insert` (already clean), recording undo as `kind`, then emits
-    /// changed. Returns false when nothing changed.
+    /// changed. Returns false when nothing changed. A user edit: the gate runs first.
     bool replaceSelection(std::string_view insert, EditKind kind);
+    /// The edit gate (filter, max length, validator) for replacing [a, b) with `insert`, which a
+    /// trim cuts down.
+    detail::GateResult gate(std::size_t a, std::size_t b, std::string& insert) const;
+    /// Rebuilds gateFilter_ from baseFilter_ and filter_.
+    void combineFilters();
     void pushUndo(EditKind kind);
     void restore(const Snapshot& s);
     void undo();
@@ -308,6 +404,19 @@ private:
     std::string text_;
     std::string placeholder_;
     bool password_ = false;
+    bool readOnly_ = false;
+    std::optional<TextInputKind> kind_;  ///< unset: Text (a subclass picks its own)
+    Capitalization capitalization_ = Capitalization::Default;
+    bool autocorrect_ = true;
+    std::optional<ReturnKey> returnKey_;
+    ReturnAction returnAction_ = ReturnAction::Submit;
+    /// Expires with the field: Enter's return action checks it after the submitted handlers.
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);
+    std::size_t maxLength_ = 0;
+    std::function<bool(char32_t)> filter_;
+    std::function<bool(char32_t)> baseFilter_;
+    std::function<bool(char32_t)> gateFilter_;  // baseFilter_ and filter_ together, for the gate
+    std::function<bool(std::string_view)> validator_;
     std::size_t caret_ = 0, anchor_ = 0;
     float scrollX_ = 0;
 

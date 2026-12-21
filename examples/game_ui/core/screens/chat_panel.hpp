@@ -12,8 +12,8 @@
 namespace game {
 
 // The in-game chat: a read-only log (the last kMaxLines lines) over a TextField shown only while
-// the chat is open. Opening focuses the field; Enter posts its text as "You" and closes, Escape
-// or pad B closes without sending. The panel fades to 40 % alpha kFadeSeconds of game time after
+// the chat is open. Opening focuses the field (at most kMaxLength characters); Enter posts its
+// text as "You" and closes, Escape or pad B closes without sending. The panel fades to 40 % alpha kFadeSeconds of game time after
 // the last message (the theme's Panel.chat-faded and its chat-fade animation) and comes back on
 // the next one or when opened. GameUi advances it with update(dt) while in game.
 //
@@ -21,6 +21,8 @@ namespace game {
 class ChatPanel : public wb::Panel {
 public:
     static constexpr std::size_t kMaxLines = 200;
+    // The longest line the field takes, in user-perceived characters.
+    static constexpr std::size_t kMaxLength = 120;
     static constexpr float kFadeSeconds = 5.f;
 
     ChatPanel();

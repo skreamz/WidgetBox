@@ -55,10 +55,16 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 /// - Enter on a highlighted row, a click on a row (released over it) or a tap on one chooses
 ///   it: the text becomes the item, the list closes, and itemChosen(index) then
 ///   committed(item text) are emitted (the item's text even when an itemChosen handler set
-///   another one).
+///   another one). A chosen item does not go through the text gate (setInputFilter,
+///   setMaxLength, setValidator): the items are the app's own.
 /// - Escape closes the list (the window closes the topmost dismissible popup first, consumed);
 ///   with the list closed it bubbles (a dialog closes). Keys that belong to an IME composition
 ///   are left to it.
+///
+/// Read-only (setReadOnly): no user path changes the text. The list never opens (Down, Alt+Down,
+/// F4, the arrow, the accessibility Expand and open() do nothing; those keys bubble), a list
+/// already open chooses nothing, typing does nothing, and an entry typed before is reverted at
+/// its commit. Focus, selection and copy work. setText and setCurrentIndex still apply.
 ///
 /// Committing: Enter with no highlight (the list closes; `submitted` follows), Tab-away and blur
 /// commit the typed text: `committed` is emitted only when the text differs from the last commit.

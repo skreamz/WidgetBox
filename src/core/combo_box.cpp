@@ -208,7 +208,7 @@ void ComboBox::buildList(Window& win) {
 
 void ComboBox::showRows(std::vector<std::size_t> rows, bool filtered) {
     Window* win = window();
-    if (!win || !enabled() || rows.empty()) return;
+    if (!win || !enabled() || readOnly() || rows.empty()) return;  // read-only: never opens
     // A list whose ListView was removed from outside is rebuilt.
     if (popup_ && !list()) dropList();
     if (!popup_) buildList(*win);
@@ -258,7 +258,7 @@ void ComboBox::moveHighlight(int delta) {
 }
 
 void ComboBox::chooseRow(std::size_t row) {
-    if (row >= shown_.size()) return;
+    if (row >= shown_.size() || readOnly()) return;
     const std::size_t index = shown_[row];
     if (index >= items_.size()) return;
     // Handlers below may remove this ComboBox: the removal waits for this scope.
@@ -275,6 +275,10 @@ void ComboBox::chooseRow(std::size_t row) {
 
 void ComboBox::commitText() {
     if (text() == baseline_) return;
+    if (readOnly()) {  // an entry typed before the field became read-only is dropped
+        TextField::setText(baseline_);
+        return;
+    }
     if (!customText_ && !currentIndex()) {
         TextField::setText(baseline_);
         return;
@@ -354,11 +358,12 @@ bool ComboBox::handleKey(const KeyEvent& k) {
     const bool plain = !k.mods.alt && !k.mods.ctrl && !k.mods.super && !k.mods.shift;
     switch (k.key) {
     case Key::F4:
-        if (!plain) return false;
+        if (!plain || readOnly()) return false;  // read-only: the list never opens, the key bubbles
         toggle();
         return true;
     case Key::Down:
         if (alt) {
+            if (readOnly()) return false;
             toggle();
             return true;
         }
@@ -446,7 +451,7 @@ void ComboBox::describeAccessibility(AccessInfo& out) const {
     const bool shown = isOpen();
     out.states.expandable = true;
     out.states.expanded = shown;
-    if (enabled()) out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
+    if (enabled() && (shown || !readOnly())) out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
 }
 
 bool ComboBox::performAccessibilityAction(AccessAction action, const AccessArgs& args) {

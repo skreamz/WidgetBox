@@ -261,6 +261,70 @@ TEST_CASE("text input options map to SDL's text input properties") {
   CHECK_FALSE(password.autocorrect);
 }
 
+TEST_CASE("every text input kind and capitalisation maps to SDL's properties and Android's input type") {
+  using sdl3::detail::sdlTextInputProps;
+  constexpr int kClassText = 0x1, kClassPhone = 0x3, kUri = 0x10, kCapChars = 0x1000, kCapWords = 0x2000,
+                kCapSentences = 0x4000, kAutocorrect = 0x8000 | 0x10000;
+  // Email and Name: SDL's own types (SDL maps them to TYPE_TEXT_VARIATION_EMAIL_ADDRESS and
+  // PERSON_NAME on Android itself, with the capitalisation property applied).
+  const auto email = sdlTextInputProps({.kind = TextInputKind::Email});
+  CHECK(email.type == SDL_TEXTINPUT_TYPE_TEXT_EMAIL);
+  CHECK(email.androidInputType == 0);
+  CHECK(email.capitalization == -1);  // SDL's default for the type (none)
+  const auto name = sdlTextInputProps({.kind = TextInputKind::Name});
+  CHECK(name.type == SDL_TEXTINPUT_TYPE_TEXT_NAME);
+  CHECK(name.androidInputType == 0);
+  // Url, Phone and Search: text elsewhere, Android's input type set (which then ignores SDL's
+  // capitalisation and autocorrect properties, so their flags go in it too).
+  const auto url = sdlTextInputProps({.kind = TextInputKind::Url});
+  CHECK(url.type == SDL_TEXTINPUT_TYPE_TEXT);
+  CHECK(url.androidInputType == (kClassText | kUri | kAutocorrect));  // no capitals by default
+  CHECK(url.capitalization == SDL_CAPITALIZE_NONE);
+  CHECK(sdlTextInputProps({.kind = TextInputKind::Url, .autocorrect = false}).androidInputType ==
+        (kClassText | kUri));
+  const auto phone = sdlTextInputProps({.kind = TextInputKind::Phone});
+  CHECK(phone.type == SDL_TEXTINPUT_TYPE_TEXT);
+  CHECK(phone.androidInputType == kClassPhone);
+  const auto search = sdlTextInputProps({.kind = TextInputKind::Search, .autocorrect = false});
+  CHECK(search.type == SDL_TEXTINPUT_TYPE_TEXT);
+  CHECK(search.androidInputType == (kClassText | kCapSentences));  // SDL's text default
+  // Capitalisation: SDL's property, and Android's flags where the input type is set.
+  using C = Capitalization;
+  CHECK(sdlTextInputProps({}).capitalization == -1);
+  CHECK(sdlTextInputProps({.capitalization = C::Off}).capitalization == SDL_CAPITALIZE_NONE);
+  CHECK(sdlTextInputProps({.capitalization = C::Sentences}).capitalization == SDL_CAPITALIZE_SENTENCES);
+  CHECK(sdlTextInputProps({.capitalization = C::Words}).capitalization == SDL_CAPITALIZE_WORDS);
+  CHECK(sdlTextInputProps({.capitalization = C::Characters}).capitalization == SDL_CAPITALIZE_LETTERS);
+  CHECK(sdlTextInputProps({.capitalization = C::Words}).androidInputType == 0);  // SDL applies it
+  CHECK(sdlTextInputProps({.kind = TextInputKind::Name, .capitalization = C::Characters}).capitalization ==
+        SDL_CAPITALIZE_LETTERS);
+  const auto searchWords =
+      sdlTextInputProps({.kind = TextInputKind::Search, .autocorrect = false, .capitalization = C::Words});
+  CHECK(searchWords.androidInputType == (kClassText | kCapWords));
+  CHECK(searchWords.capitalization == SDL_CAPITALIZE_WORDS);
+  CHECK(sdlTextInputProps({.kind = TextInputKind::Url, .autocorrect = false, .capitalization = C::Characters})
+            .androidInputType == (kClassText | kUri | kCapChars));
+  CHECK(sdlTextInputProps({.kind = TextInputKind::Phone, .capitalization = C::Words}).androidInputType ==
+        kClassPhone);  // no text flags on a phone keypad
+  // Password and Number ignore capitalisation; every kind ignores the return key (SDL has no
+  // way to set its label).
+  CHECK(sdlTextInputProps({.kind = TextInputKind::Password, .capitalization = C::Words}).capitalization == -1);
+  CHECK(sdlTextInputProps({.kind = TextInputKind::Number, .capitalization = C::Words}).capitalization == -1);
+  const auto sent = sdlTextInputProps({.kind = TextInputKind::Search, .returnKey = ReturnKey::Send});
+  const auto plain = sdlTextInputProps({.kind = TextInputKind::Search});
+  CHECK(sent.type == plain.type);
+  CHECK(sent.androidInputType == plain.androidInputType);
+  CHECK(sent.capitalization == plain.capitalization);
+}
+
+TEST_CASE("a change of capitalisation or return key restarts text input") {
+  using sdl3::detail::sdlTextInputNeedsRestart;
+  const TextInputOptions text{};
+  CHECK(sdlTextInputNeedsRestart(true, text, {.capitalization = Capitalization::Words}));
+  CHECK(sdlTextInputNeedsRestart(true, text, {.returnKey = ReturnKey::Next}));
+  CHECK(sdlTextInputNeedsRestart(true, text, {.kind = TextInputKind::Email}));
+}
+
 namespace {
 struct TapField : Widget {
   bool focusable() const override { return true; }

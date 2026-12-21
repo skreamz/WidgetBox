@@ -386,6 +386,7 @@ void Platform::setTextInput(WindowId id, const std::optional<TextInputOptions>& 
   SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, p.autocorrect);
   if (p.androidInputType != 0)
     SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER, p.androidInputType);
+  if (p.capitalization >= 0) SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, p.capitalization);
   SDL_StartTextInputWithProperties(s, props);
   SDL_DestroyProperties(props);
 }

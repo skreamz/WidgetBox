@@ -7,6 +7,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
 - `ColorPicker` and `ColorButton` (`<widgetbox/color_picker.hpp>`), with `ColorF` (`<widgetbox/color.hpp>`).
 - Form additions:
   - `TextField::setPassword`;
+  - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
   - `Slider::setOrientation`;
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`).
@@ -103,6 +104,7 @@ A focused field is an ordinary text field.
   - When the result differs from the value, it is one session.
   - Text that does not evaluate reverts with no signal. That includes an empty entry, a division by zero, a non-finite result and nesting past 64 levels.
 - **Escape:** reverts an edited entry and is consumed. Otherwise it bubbles, so a dialog closes.
+- **What can be typed:** only the characters an expression can hold: digits, `.` and `,`, `+ - * /`, parentheses, spaces, and `e` or `E` for an exponent (`1,5e2` is 150). Any other typed character is refused and fires `rejected`; a paste keeps only those characters. The field's filter comes first and an app's `setInputFilter` narrows it (a character must pass both), so `setInputFilter(wb::InputFilter::digits())` leaves only digits. `setMaxLength` and `setValidator` work on typed and pasted text as on any TextField. The step keys, scrubbing and the accessibility Increment and Decrement set the value directly and skip those checks: they only produce in-range values. The range is still applied when the entry is committed, so a property grid's numeric rows, which are NumberFields, get the same rules with no setup.
 - **Up and Down:** step by `step()` (1 without a step). PageUp and PageDown step by ten of those. Each press is a session.
 - **The wheel:** not used, so an inspector scrolls.
 
@@ -134,7 +136,7 @@ Matching is ASCII case-insensitive. Typing opens the list when an item matches a
 
 - **Down, Alt+Down, F4 or a click on the arrow:** opens the list unfiltered, with the current item's row highlighted (else the first row).
 - **Up and Down, while the list is open:** move the highlight. Down with nothing highlighted highlights the first row.
-- **Enter on a highlighted row, or a click on a row:** chooses that row. The text becomes the item, the list closes, and the box emits `itemChosen(index)`, then `committed(text)`.
+- **Enter on a highlighted row, or a click on a row:** chooses that row. The text becomes the item, the list closes, and the box emits `itemChosen(index)`, then `committed(text)`. A chosen item skips the text input rules (filter, max length, validator): the items are the app's own.
 - **Escape:** closes the list. A second Escape bubbles, so a dialog closes.
 
 So "type `pl`, Down, Enter" picks "Player" from the items above.
@@ -201,6 +203,85 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
   - `setResizable(true)` resizes the card by its edges and corners, with a grip (part `grip`) at the bottom-right corner.
   - `setCardSize` and `resetPlacement` set the size and the placement from code.
   - Escape during a move or resize restores the card.
+
+### Text input rules
+
+A `TextField` or `TextEdit` can refuse an edit before it lands: a refused edit changes nothing (not the text, the caret, the selection or the undo history) and fires `rejected`. Apps no longer need to rewrite the text in `changed`, which moved the caret and filled the undo history.
+
+Each edit that inserts text passes three checks, in this order:
+
+1. **The filter.** `setInputFilter(std::function<bool(char32_t)>)` sees each code point the edit would insert and keeps it when it returns true. A typed character that fails is not inserted. A paste keeps the characters that pass, and `rejected` fires once. An edit left with nothing to insert changes nothing, so a refused character never deletes the selection it would have replaced. `<widgetbox/input_filter.hpp>` has ready-made filters:
+   - `InputFilter::digits()`: ASCII 0-9;
+   - `InputFilter::decimal()`: ASCII digits, `.`, `,` and `-` (characters only);
+   - `InputFilter::alphanumeric()`: ASCII letters and digits;
+   - `InputFilter::hex()`: 0-9, a-f and A-F;
+   - `InputFilter::noWhitespace()`: everything but Unicode white space.
+2. **The max length.** `setMaxLength(n)` counts user-perceived characters (grapheme clusters, the caret's stops); 0, the default, means no limit. Typing at the limit does nothing. A paste or IME commit that would pass it is cut at the last character boundary that fits, never inside an emoji sequence or before a combining mark, and `rejected` fires. A composition's preedit is shown but not counted until it is committed. Existing text is never deleted to make room.
+3. **The validator.** `setValidator(std::function<bool(std::string_view)>)` sees the whole text the edit would leave, after the filter and the max length. When it returns false the edit is not applied and `rejected` fires. `InputFilter::decimalValidator()` is the partner of `decimal()`: an optional leading `-`, then digits with at most one `.` or `,`. It accepts the partial texts typing passes through (`""`, `"-"`, `"1."`, `".5"`).
+
+```cpp
+auto& price = form.add<wb::TextField>();
+price.setInputFilter(wb::InputFilter::decimal()).setValidator(wb::InputFilter::decimalValidator());
+
+auto& level = form.add<wb::TextField>();  // 0 to 255
+level.setInputFilter(wb::InputFilter::digits()).setMaxLength(3);
+level.setValidator([](std::string_view t) { return t.empty() || std::stoi(std::string(t)) <= 255; });
+level.rejected.connect([&] { shake(level); });
+
+auto& code = form.add<wb::TextField>();
+code.setInputFilter(wb::InputFilter::hex()).setMaxLength(6);
+```
+
+What the checks never see:
+
+- **Deletions.** Backspace, Delete and cut are never refused, so a user can always shorten the text, even below what a validator would accept.
+- **Code.** `setText` (and for `TextEdit`, `setText`, `appendText`, document edits, and `insertText` or `applyEdits` called outside an input event) is never checked: the app stays in control. A field already past its max length refuses every insertion until it is short enough.
+- **Undo and redo.** They replay edits that were accepted and are never checked again. Undo right after a refused edit undoes the edit before it.
+
+On a `TextEdit` the rules cover every input edit: typing, IME commits, paste, Enter and Tab, the find bar's Replace and Replace All, the input plug-ins and autocomplete. The max length counts the whole document (a line break is one character), and the validator gets the whole document's text, so both cost more on big documents: they are meant for chat boxes and notes. The filter also sees the line breaks and tabs that Enter and Tab insert: with `InputFilter::digits()`, Enter and Tab are refused. An edit at several selections is atomic: if one selection's part fails, or the total would pass the max length, the whole edit is refused, never trimmed. Structured edits, which come through `applyEdits` inside an input event (the plug-ins' line moves, duplicates, comment toggles, auto-indent and auto-close, a formatter, completion inserts and snippets), are atomic too: they bypass the character filter (they re-insert or rearrange text) and are never trimmed. They are refused whole, with `rejected` and no change (their selections are not applied), when the result passes the max length and has more characters than before (one that does not grow the text always passes), or when the validator refuses the result.
+
+A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Drag and drop into a text field does not exist yet, so it has no rules of its own.
+
+### Read-only TextField
+
+`TextField::setReadOnly(true)` works like `TextEdit::setReadOnly`. The field keeps focus, selection, Select All, copy and scrolling. Typing, IME, Backspace, Delete, cut, paste, undo, redo and the accessibility SetText do nothing, and their keys bubble. It does not take text input, so a phone shows no keyboard; turning it on while the field is focused stops text input and ends a composition. The touch edit bar offers Copy and Select All only. `setText` still applies, so a read-only field is the way to show a value the user may select and copy:
+
+```cpp
+auto& id = form.add<wb::TextField>(sessionId);
+id.setReadOnly(true);
+```
+
+`NumberField` and `ComboBox` are TextFields, and read-only covers their own paths too:
+
+- **NumberField:** no user path changes the value. The field's own drag and a `DragLabel`'s do not scrub (the label shows an arrow cursor, the field an I-beam), `beginScrub` from code does nothing, Up, Down, PageUp and PageDown are not used, and the accessibility Increment and Decrement are not offered. The wheel never changed the value. A press focuses the field, so selecting and copying work. An entry typed before the field became read-only is dropped at its commit. `setValue` still applies.
+- **ComboBox:** the list never opens: not from the arrow, Down, Alt+Down, F4, the accessibility Expand or `open()`. A list already open when the field became read-only chooses nothing. An entry typed before is reverted at its commit, with no `committed`. `setText` and `setCurrentIndex` still apply.
+
+The widget gets `WidgetState::ReadOnly`, the `:readonly` state in theme files. The built-in themes fill a read-only `TextField`, `NumberField` or `ComboBox` with the surface colour ([theming guide](theming.md), section 2). Enter on a read-only field still emits `submitted`, since it edits nothing.
+
+### Keyboard kinds and Enter
+
+On a phone the keyboard follows the focused field's hints. Password wins over all of them.
+
+- `setInputKind(TextInputKind)`: Text (the default), Number, Password, Email, Url, Phone, Search or Name. `setInputKind(Password)` is `setPassword(true)`, and the earlier kind comes back when password mode is turned off. A `NumberField` takes the same hints; until `setInputKind` picks a kind it asks for Number (Text when values may be negative), and its autocorrect starts off.
+- `setCapitalization(Capitalization)`: Default (the kind decides), Off, Sentences, Words or Characters.
+- `setAutocorrect(bool)`.
+- `setReturnAction(ReturnAction)`, what Enter does after `submitted` fires:
+  - `Submit` (the default): nothing more.
+  - `Next`: focus moves to the next widget in Tab order, wrapping as Tab does. On a phone the keyboard stays up.
+  - `Done`: the field gives up focus, so a phone keyboard closes.
+
+  The action applies only if the field is still alive and focused after the `submitted` handlers, so a handler that moves focus itself wins.
+- `setReturnKey(std::optional<ReturnKey>)`: the label of the Return key (Default, Done, Go, Next, Search or Send). By default it follows the action: Next shows Next, Done shows Done, Submit the default. **The SDL3 backend ignores the label on every platform**, because SDL3 has no way to set it; the keyboard shows its default label. `ReturnAction` works everywhere. A backend that can set the label gets it in `TextInputOptions::returnKey`.
+
+```cpp
+auto& email = form.add<wb::TextField>();
+email.setInputKind(wb::TextInputKind::Email).setReturnAction(wb::ReturnAction::Next);
+
+auto& chat = hud.add<wb::TextField>();
+chat.setMaxLength(120).setReturnKey(wb::ReturnKey::Send).setReturnAction(wb::ReturnAction::Done);
+```
+
+How each kind reaches Android through SDL is in [WidgetBox on phones](mobile.md) (Keyboard kinds on Android).
 
 ## 6. Paths and Windows rules
 

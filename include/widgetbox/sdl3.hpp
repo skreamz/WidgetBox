@@ -530,9 +530,15 @@ public:
     /// textInputOptions() change, and again on a tap on the focused one:
     /// SDL_StartTextInputWithProperties shows a hidden keyboard again, also when SDL stopped text
     /// input itself (Android stops it when the user closes the keyboard with Back). The options
-    /// map to SDL's text input properties: TextInputKind::Text, Number and Password to
-    /// SDL_TEXTINPUT_TYPE_TEXT, SDL_TEXTINPUT_TYPE_NUMBER (on Android with a decimal point) and
-    /// SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, autocorrect to SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN.
+    /// map to SDL's text input properties: TextInputKind::Text, Number, Password, Email and Name
+    /// to SDL_TEXTINPUT_TYPE_TEXT, SDL_TEXTINPUT_TYPE_NUMBER (on Android with a decimal point),
+    /// SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, SDL_TEXTINPUT_TYPE_TEXT_EMAIL and
+    /// SDL_TEXTINPUT_TYPE_TEXT_NAME; Url, Phone and Search to SDL_TEXTINPUT_TYPE_TEXT, with
+    /// Android's input type set (SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER: a URI text field, a
+    /// phone keypad, plain text, carrying the capitalisation and autocorrect flags); autocorrect
+    /// to SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN and the capitalisation, unless Default (Url's
+    /// Default is none), to SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER (ignored for Password and
+    /// Number). The return key hint is ignored: SDL3 has no way to set the Return key's label.
     /// Options that differ from the ones text input is running with stop it first and start it
     /// again with the new ones, so the on-screen keyboard is re-created with the new kind (SDL on
     /// Android reads the hints only when it shows the keyboard); the same options again only

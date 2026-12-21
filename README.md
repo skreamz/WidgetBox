@@ -103,6 +103,31 @@ name.setPlaceholder("Your name");
 name.onChange([](const std::string& s) { /* every edit */ }).onSubmit([](const std::string& s) { /* Enter */ });
 ```
 
+Text input rules (`TextField` and `TextEdit`) refuse an edit before it lands, so the caret, the selection and the undo history stay as they were. There is no need to fix the text up in `changed`. Each edit passes the filter, then the max length, then the validator:
+
+- `setInputFilter(f)` keeps the inserted code points `f` accepts. The ready-made filters are `wb::InputFilter::digits()`, `decimal()`, `alphanumeric()`, `hex()` and `noWhitespace()`.
+- `setMaxLength(n)` counts user-perceived characters (grapheme clusters); 0 means no limit. Typing at the limit does nothing, and a longer paste or IME commit is cut at a character boundary.
+- `setValidator(v)` sees the whole text the edit would make and refuses the edit when `v` returns false. `InputFilter::decimalValidator()` pairs with `decimal()`: one separator and a leading minus.
+- `rejected` fires when an edit is refused or cut.
+
+A TextEdit's filter also sees the line breaks and tabs that Enter and Tab type. Structured edits (plug-in and formatter edits through `applyEdits`: line moves, auto-indent, completions) bypass the filter and are never trimmed: they are refused whole when they would grow the text past the max length or the validator refuses the result.
+
+Deletions (Backspace, Delete, cut), `setText` from code, and undo and redo are never checked. `setReadOnly(true)` keeps selecting and copying but refuses every edit, shows no on-screen keyboard and gives the theme the `:readonly` state. On a phone, a TextField's `setInputKind` (Email, Url, Phone, Search, Name, ...), `setCapitalization` and `setAutocorrect` pick the keyboard. `setReturnAction` says what Enter does after `submitted`: `Submit` (nothing more), `Next` (focus moves on, as Tab does) or `Done` (the field gives up focus and the keyboard closes). `setReturnKey` labels the Return key, but the SDL3 backend ignores the label on every platform; `ReturnAction` works everywhere. See the [editing widgets guide, section 5](docs/guides/editing-widgets.md#text-input-rules).
+
+```cpp
+auto& price = form.add<wb::TextField>();
+price.setInputFilter(wb::InputFilter::decimal()).setValidator(wb::InputFilter::decimalValidator());
+price.setReturnAction(wb::ReturnAction::Next);  // Enter moves on to the next field
+
+auto& port = form.add<wb::TextField>();  // a whole number up to 65535
+port.setInputFilter(wb::InputFilter::digits()).setMaxLength(5);
+port.setValidator([](std::string_view t) { return t.empty() || std::stoul(std::string(t)) <= 65535; });
+port.rejected.connect([] { /* a shake or a sound */ });
+
+auto& chat = hud.add<wb::TextField>();
+chat.setMaxLength(120).setReturnKey(wb::ReturnKey::Send).setReturnAction(wb::ReturnAction::Done);
+```
+
 **Dropdown** (select-only; the list opens in a popup):
 
 ```cpp
@@ -299,10 +324,10 @@ The `widgetbox_editor_shell` example makes Inspector, Console and Project detach
 WidgetBox has the widgets an inspector and a desktop tool edit values with, each usable on its own, and file dialogs drawn by WidgetBox. It all lives in `widgetbox::core`; only `wb::sdl3::FileSystem` and `wb::App::fileSystem()` (which call SDL) are in `widgetbox::sdl3`. The [editing widgets guide](docs/guides/editing-widgets.md) covers edit sessions, scrubbing, number text, the ComboBox's rules, the colour model, paths and writing a `FileSystem`.
 
 - **Edit sessions**: every value widget reports a gesture as `editBegun`, its value signals, then `editEnded(bool committed)`, so a scrub, a typed entry or a colour drag is one undo entry; Escape cancels it and restores the value.
-- **NumberField** and **DragLabel** (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields. Drag the field (or a `DragLabel` beside it) sideways to scrub it (Shift faster, Alt slower; touch scrubs on a horizontal drag and leaves vertical ones to the scroll area), click it to type a number or an expression (`2*8`); a range, a step, integers, decimals, a prefix ("X") and a mixed state for multi-object editing. Numbers are parsed and written locale-free (a ',' is a decimal point), and a field never holds NaN or infinity.
+- **NumberField** and **DragLabel** (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields. Drag the field (or a `DragLabel` beside it) sideways to scrub it (Shift faster, Alt slower; touch scrubs on a horizontal drag and leaves vertical ones to the scroll area), click it to type a number or an expression (`2*8`; other characters are refused); a range, a step, integers, decimals, a prefix ("X") and a mixed state for multi-object editing. Numbers are parsed and written locale-free (a ',' is a decimal point), and a field never holds NaN or infinity.
 - **ComboBox** (`<widgetbox/combo_box.hpp>`): an editable drop-down whose list filters as you type (`Contains`, `Prefix` or `ShowAll`) and never takes focus from the field; `itemChosen` and `committed`; `setCustomTextAllowed(false)` keeps the text to the items.
 - **ColorPicker** and **ColorButton** (`<widgetbox/color_picker.hpp>`): a saturation-value area, hue and alpha strips, old and new previews, hex, RGB or HSV fields and the host's swatches, with HDR colours (`ColorF`, an intensity in stops); `ColorButton` opens one in a popup as one session (Escape there cancels the whole colour edit). `Painter::fillGradient` draws the gradients with no texture.
-- **Form additions**: `TextField::setPassword`, `Checkbox::setIndeterminate` (mixed booleans), `ProgressBar::setIndeterminate`, `Slider::setOrientation(wb::Orientation::Vertical)`, and movable, resizable dialogs (`Dialog::setMovable`, `setResizable`, `setCardSize`).
+- **Form additions**: `TextField::setPassword`, text input rules (`setMaxLength`, `setInputFilter`, `setValidator`, `rejected`) on TextField and TextEdit, `TextField::setReadOnly`, keyboard kinds (`setInputKind`, `setCapitalization`, `setAutocorrect`) and Enter actions (`setReturnAction`, `setReturnKey`; see TextField above), `Checkbox::setIndeterminate` (mixed booleans), `ProgressBar::setIndeterminate`, `Slider::setOrientation(wb::Orientation::Vertical)`, and movable, resizable dialogs (`Dialog::setMovable`, `setResizable`, `setCardSize`).
 - **Paths** (`<widgetbox/path.hpp>`): lexical helpers (`normalizePath`, `joinPath`, `parentPath`, `isPathWithin`, `matchesFilePattern`, ...) that take a `PathStyle`, so Windows rules (case, trailing dots, device names, streams, 8.3 names) are tested on every host. Theme file roots are confined through them.
 - **File systems** (`<widgetbox/file_system.hpp>`): the `FileSystem` interface (places, `stat`, a `listDirectory` that may answer later through `Context::post`, `makeDirectory`, `formatTime`, and `showSystemPicker`, the hand-off to a system picker on phones), `MemoryFileSystem` for tests and virtual or asset file systems, and the desktop `wb::sdl3::FileSystem` (`app.fileSystem()`).
 - **File dialogs** (`<widgetbox/file_dialog.hpp>`): `openFileDialog(window, fs, options, done)` opens Open, Open Multiple, Save or Select Folder dialogs with filters, places, a sortable table (folders first), an editable path, history, New Folder and an overwrite question; it is movable, resizable and operable from the keyboard.

@@ -49,26 +49,74 @@ inline SdlTextInputArea sdlTextInputArea(Rect logical, float cursorOffset, float
 }
 
 // SDL's text input properties for TextInputOptions (SDL_StartTextInputWithProperties).
+// TextInputOptions::returnKey has no SDL property on any platform: it is ignored.
 struct SdlTextInputProps {
     SDL_TextInputType type;
     bool autocorrect;
-    // SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER, or 0 to leave it unset. SDL maps
-    // SDL_TEXTINPUT_TYPE_NUMBER on Android to a keypad without a decimal point, while iOS's has one;
-    // Number asks for it on Android too (InputType.TYPE_CLASS_NUMBER | TYPE_NUMBER_FLAG_DECIMAL).
+    // SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER (an Android InputType), or 0 to leave it unset.
+    // SDL maps SDL_TEXTINPUT_TYPE_NUMBER on Android to a keypad without a decimal point, while
+    // iOS's has one; Number asks for it on Android too (TYPE_CLASS_NUMBER |
+    // TYPE_NUMBER_FLAG_DECIMAL). Url, Phone and Search have no SDL type: they are text elsewhere
+    // and set Android's input type. Once it is set SDL on Android ignores the capitalisation and
+    // autocorrect properties, so their flags are put in it here, as SDL would have.
     int androidInputType;
+    // SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER (an SDL_Capitalization), or -1 to leave it unset
+    // (SDL then picks by type: sentences for text, words for names, none for the rest).
+    int capitalization;
 };
 
+// The SDL_Capitalization for c, -1 for Default.
+inline int sdlCapitalization(Capitalization c) {
+    switch (c) {
+    case Capitalization::Off: return SDL_CAPITALIZE_NONE;
+    case Capitalization::Sentences: return SDL_CAPITALIZE_SENTENCES;
+    case Capitalization::Words: return SDL_CAPITALIZE_WORDS;
+    case Capitalization::Characters: return SDL_CAPITALIZE_LETTERS;
+    case Capitalization::Default: break;
+    }
+    return -1;
+}
+
 inline SdlTextInputProps sdlTextInputProps(const TextInputOptions& o) {
-    constexpr int kAndroidNumberDecimal = 0x00000002 | 0x00002000;
+    // android.text.InputType.
+    constexpr int kClassText = 0x1, kClassNumber = 0x2, kClassPhone = 0x3;
+    constexpr int kNumberDecimal = 0x2000;
+    constexpr int kVariationUri = 0x10;
+    constexpr int kCapCharacters = 0x1000, kCapWords = 0x2000, kCapSentences = 0x4000;
+    constexpr int kAutoCorrect = 0x8000, kAutoComplete = 0x10000;
+    const int cap = sdlCapitalization(o.capitalization);
+    // A text class's flags for capitalisation `c` (an SDL_Capitalization) and autocorrect.
+    const auto textFlags = [&](int c) {
+        int flags = o.autocorrect ? kAutoCorrect | kAutoComplete : 0;
+        if (c == SDL_CAPITALIZE_LETTERS) flags |= kCapCharacters;
+        else if (c == SDL_CAPITALIZE_WORDS) flags |= kCapWords;
+        else if (c == SDL_CAPITALIZE_SENTENCES) flags |= kCapSentences;
+        return flags;
+    };
     switch (o.kind) {
     case TextInputKind::Number:
-        return {SDL_TEXTINPUT_TYPE_NUMBER, o.autocorrect, kAndroidNumberDecimal};
+        return {SDL_TEXTINPUT_TYPE_NUMBER, o.autocorrect, kClassNumber | kNumberDecimal, -1};
     case TextInputKind::Password:
-        return {SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, false, 0};
+        return {SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN, false, 0, -1};
+    case TextInputKind::Email:
+        return {SDL_TEXTINPUT_TYPE_TEXT_EMAIL, o.autocorrect, 0, cap};
+    case TextInputKind::Name:
+        return {SDL_TEXTINPUT_TYPE_TEXT_NAME, o.autocorrect, 0, cap};
+    case TextInputKind::Url: {
+        // No capitals by default: on every platform, through the property too.
+        const int c = cap < 0 ? SDL_CAPITALIZE_NONE : cap;
+        return {SDL_TEXTINPUT_TYPE_TEXT, o.autocorrect, kClassText | kVariationUri | textFlags(c), c};
+    }
+    case TextInputKind::Phone:
+        return {SDL_TEXTINPUT_TYPE_TEXT, o.autocorrect, kClassPhone, cap};
+    case TextInputKind::Search:
+        // SDL's text default when unset: sentences.
+        return {SDL_TEXTINPUT_TYPE_TEXT, o.autocorrect, kClassText | textFlags(cap < 0 ? SDL_CAPITALIZE_SENTENCES : cap),
+                cap};
     case TextInputKind::Text:
         break;
     }
-    return {SDL_TEXTINPUT_TYPE_TEXT, o.autocorrect, 0};
+    return {SDL_TEXTINPUT_TYPE_TEXT, o.autocorrect, 0, cap};
 }
 
 // Whether setTextInput must stop text input before starting it with `next`: it runs (`active`)

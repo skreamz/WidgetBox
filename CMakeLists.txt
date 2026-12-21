@@ -80,6 +80,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/table_header.cpp
   src/core/drag_drop.cpp
   src/core/text_field.cpp
+  src/core/input_gate.cpp
   src/core/touch_selection.cpp
   src/core/text_document.cpp
   src/core/text_history.cpp

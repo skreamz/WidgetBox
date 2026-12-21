@@ -55,6 +55,32 @@ TEST_CASE("enter sends and closes") {
     CHECK(chat.isOpen());
 }
 
+TEST_CASE("the chat field stops at 120 characters, asks for Send and closes the keyboard") {
+    GameFixture f;
+    f.toHud();
+    ChatPanel& chat = *f.ui.chat();
+    f.key(Key::T);
+    REQUIRE(chat.isOpen());
+    wb::TextField& field = chat.field();
+    CHECK(field.maxLength() == ChatPanel::kMaxLength);
+    CHECK(field.textInputOptions().returnKey == wb::ReturnKey::Send);
+    CHECK(field.returnAction() == wb::ReturnAction::Done);
+    int rejected = 0;
+    auto conn = field.rejected.connect([&] { ++rejected; });
+    const std::string full(ChatPanel::kMaxLength, 'a');
+    f.typeText(full.c_str());
+    CHECK(field.text() == full);
+    CHECK(rejected == 0);
+    // The 121st character is refused, and a longer paste would be cut the same way.
+    f.typeText("b");
+    CHECK(field.text() == full);
+    CHECK(rejected == 1);
+    f.key(Key::Enter);
+    CHECK_FALSE(chat.isOpen());
+    CHECK(lastLine(chat) == "You: " + full);
+    CHECK(f.win.focusedWidget() == nullptr);
+}
+
 TEST_CASE("escape closes without sending") {
     GameFixture f;
     f.toHud();

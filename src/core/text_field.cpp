@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "input_gate.hpp"
 #include "skin_paint.hpp"
 #include "text_segment.hpp"
 #include "touch_selection.hpp"
@@ -93,7 +94,7 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
         // Empty text has nothing more to select.
         return std::min(f.anchor_, f.caret_) == 0 && std::max(f.anchor_, f.caret_) == f.text_.size();
     }
-    bool editable() const override { return f.enabled(); }
+    bool editable() const override { return f.enabled() && !f.readOnly_; }
     bool password() const override { return f.password_; }
     bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override {
         const std::optional<Vec2> local = f.mapFromWindow(windowPoint);
@@ -172,9 +173,95 @@ TextField& TextField::setPassword(bool on) {
     return *this;
 }
 
+TextField& TextField::setReadOnly(bool on) {
+    if (on == readOnly_) return *this;
+    hideTouchSelection();  // the edit bar's items change
+    if (on) abandonComposition();
+    readOnly_ = on;
+    lastEdit_ = EditKind::Idle;
+    setReadOnlyState(on);
+    refreshTextInput();  // a focused field starts or stops the platform's text input now
+    return *this;
+}
+
+TextField& TextField::setMaxLength(std::size_t clusters) {
+    maxLength_ = clusters;
+    return *this;
+}
+
+TextField& TextField::setInputFilter(std::function<bool(char32_t)> filter) {
+    filter_ = std::move(filter);
+    combineFilters();
+    return *this;
+}
+
+void TextField::setBaseInputFilter(std::function<bool(char32_t)> filter) {
+    baseFilter_ = std::move(filter);
+    combineFilters();
+}
+
+void TextField::combineFilters() {
+    if (baseFilter_ && filter_)
+        gateFilter_ = [base = baseFilter_, own = filter_](char32_t c) { return base(c) && own(c); };
+    else
+        gateFilter_ = baseFilter_ ? baseFilter_ : filter_;
+}
+
+TextField& TextField::setValidator(std::function<bool(std::string_view)> validator) {
+    validator_ = std::move(validator);
+    return *this;
+}
+
+TextField& TextField::setInputKind(TextInputKind kind) {
+    if (kind == TextInputKind::Password) return setPassword(true);  // the kind before is kept
+    if (kind == kind_) return *this;
+    kind_ = kind;
+    refreshTextInput();
+    return *this;
+}
+
+TextField& TextField::setCapitalization(Capitalization c) {
+    if (c == capitalization_) return *this;
+    capitalization_ = c;
+    refreshTextInput();
+    return *this;
+}
+
+TextField& TextField::setAutocorrect(bool on) {
+    if (on == autocorrect_) return *this;
+    autocorrect_ = on;
+    refreshTextInput();
+    return *this;
+}
+
+TextField& TextField::setReturnKey(std::optional<ReturnKey> key) {
+    if (key == returnKey_) return *this;
+    returnKey_ = key;
+    refreshTextInput();
+    return *this;
+}
+
+ReturnKey TextField::returnKey() const {
+    if (returnKey_) return *returnKey_;
+    switch (returnAction_) {
+    case ReturnAction::Next: return ReturnKey::Next;
+    case ReturnAction::Done: return ReturnKey::Done;
+    case ReturnAction::Submit: break;
+    }
+    return ReturnKey::Default;
+}
+
+TextField& TextField::setReturnAction(ReturnAction action) {
+    if (action == returnAction_) return *this;
+    returnAction_ = action;
+    refreshTextInput();  // the return key hint follows the action
+    return *this;
+}
+
 TextInputOptions TextField::textInputOptions() const {
-    if (password_) return {.kind = TextInputKind::Password, .autocorrect = false};
-    return {};
+    // Password wins: no autocorrect and the kind's own capitalisation.
+    if (password_) return {.kind = TextInputKind::Password, .autocorrect = false, .returnKey = returnKey()};
+    return {.kind = inputKind(), .autocorrect = autocorrect_, .capitalization = capitalization_, .returnKey = returnKey()};
 }
 
 TextField& TextField::setPlaceholder(std::string text) {
@@ -471,9 +558,39 @@ void TextField::pushUndo(EditKind kind) {
     if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
 }
 
-bool TextField::replaceSelection(std::string_view insert, EditKind kind) {
+detail::GateResult TextField::gate(std::size_t a, std::size_t b, std::string& insert) const {
+    const detail::InputRules rules{maxLength_, gateFilter_, validator_};
+    if (insert.empty() || !rules.active()) return detail::GateResult::Accepted;
+    std::vector<detail::GateEdit> edits{{a, b, std::move(insert)}};
+    // The caret's own stops (the provider's, or code points when it breaks the contract).
+    std::vector<CaretStop> scratch;
+    const auto stopsOf = [&](std::string_view s) {
+        Context* ctx = context();
+        scratch = ctx ? ctx->fonts().caretStopsFor(s, detail::fontKeyOf(*this), style().fontSize, scale(),
+                                                   lineOptions(style()))
+                      : codePointStops(s);
+        if (scratch.empty() || scratch.front().byte != 0 || scratch.back().byte != s.size()) scratch = codePointStops(s);
+        std::vector<std::size_t> out;
+        out.reserve(scratch.size());
+        for (const CaretStop& st : scratch) out.push_back(st.byte);
+        return out;
+    };
+    const detail::GateResult r =
+        detail::gateEdits(rules, text_, edits, stopsOf, 0, [](std::string whole) { return whole; });
+    insert = std::move(edits.front().text);
+    return r;
+}
+
+bool TextField::replaceSelection(std::string_view in, EditKind kind) {
     const std::size_t a = std::min(anchor_, caret_), b = std::max(anchor_, caret_);
-    if (a == b && insert.empty()) return false;
+    if (a == b && in.empty()) return false;
+    std::string gated(in);
+    const detail::GateResult verdict = gate(a, b, gated);
+    if (verdict == detail::GateResult::Refused) {
+        rejected.emit();
+        return false;
+    }
+    const std::string_view insert = gated;
     pushUndo(kind);
     text_.replace(a, b - a, insert);
     ++textRevision_;
@@ -483,6 +600,7 @@ bool TextField::replaceSelection(std::string_view insert, EditKind kind) {
     restartBlink();
     invalidatePaint();
     emitChanged();
+    if (verdict == detail::GateResult::Trimmed) rejected.emit();
     return true;
 }
 
@@ -498,7 +616,7 @@ void TextField::restore(const Snapshot& s) {
 }
 
 void TextField::undo() {
-    if (undo_.empty()) return;
+    if (readOnly_ || undo_.empty()) return;
     Snapshot prev = std::move(undo_.back());
     undo_.pop_back();
     redo_.push_back({text_, anchor_, caret_});
@@ -507,7 +625,7 @@ void TextField::undo() {
 }
 
 void TextField::redo() {
-    if (redo_.empty()) return;
+    if (readOnly_ || redo_.empty()) return;
     Snapshot next = std::move(redo_.back());
     redo_.pop_back();
     undo_.push_back({text_, anchor_, caret_});
@@ -524,14 +642,14 @@ void TextField::copy() {
 void TextField::cut() {
     // Without a platform there is no clipboard: cutting would only delete. A password field
     // copies nothing, so it cuts nothing.
-    if (anchor_ == caret_ || password_ || !context() || !context()->platform()) return;
+    if (readOnly_ || anchor_ == caret_ || password_ || !context() || !context()->platform()) return;
     copy();
     replaceSelection({}, EditKind::Other);
 }
 
 void TextField::paste() {
     Context* c = context();
-    if (!c || !c->platform()) return;
+    if (readOnly_ || !c || !c->platform()) return;
     const std::string in = clean(c->platform()->clipboardText());
     // Nothing to paste, or the selection itself: no edit (the caret goes after it).
     if (in.empty()) return;
@@ -542,8 +660,16 @@ void TextField::paste() {
 // Shortcut+A then a paste of `text`: one undo step and changed, or no edit when the text is
 // already that (the caret goes to the end). Unlike a paste, empty text clears the field.
 void TextField::replaceAllAsPaste(std::string_view text) {
-    abandonComposition();
     const std::string in = clean(text);
+    // The gate first: a refused SetText leaves the composition, the selection and the scroll.
+    if (!in.empty() && in != text_) {
+        std::string probe = in;
+        if (gate(0, text_.size(), probe) == detail::GateResult::Refused) {
+            rejected.emit();
+            return;
+        }
+    }
+    abandonComposition();
     setSelection(0, text_.size());
     if (!in.empty() && in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
     else replaceSelection(in, EditKind::Other);
@@ -622,7 +748,7 @@ bool TextField::handleEvent(const Event& e) {
         return handleKey(*k);
     }
     if (auto* t = std::get_if<TextInputEvent>(&e)) {
-        if (!hasFocus()) return false;
+        if (!hasFocus() || readOnly_) return false;
         hideTouchSelection();
         // A commit may follow the composition's end (an empty TextEditingEvent) in the event
         // before. It is an undo step of its own: typing after it starts another run.
@@ -633,7 +759,7 @@ bool TextField::handleEvent(const Event& e) {
         return true;
     }
     if (auto* t = std::get_if<TextEditingEvent>(&e)) {
-        if (!hasFocus()) return false;
+        if (!hasFocus() || readOnly_) return false;
         if (!t->utf8.empty()) hideTouchSelection();
         if (preedit_.empty() && t->utf8.empty()) return true;  // no composition to end
         // A new composition ends the typing run, so its commit is an undo step of its own.
@@ -701,6 +827,7 @@ bool TextField::handleKey(const KeyEvent& k) {
     case Key::End: moveCaret(text_.size(), shift); return true;
     case Key::Backspace:
     case Key::Delete: {
+        if (readOnly_) return false;
         if (!selection) {
             const bool back = k.key == Key::Backspace;
             const std::size_t to = back ? (shortcut ? wordLeft(caret_) : prev) : (shortcut ? wordRight(caret_) : next);
@@ -727,28 +854,39 @@ bool TextField::handleKey(const KeyEvent& k) {
     case Key::Enter: {
         if (k.repeat) return true;  // a held Enter submits once
         const std::string now = text_;
+        const std::weak_ptr<int> token = alive_;
         submitted.emit(now);
+        // A handler that moved focus, or hid, removed or destroyed the field, wins.
+        if (token.expired() || returnAction_ == ReturnAction::Submit || !hasFocus() || removalPendingFor(*this))
+            return true;
+        if (Window* w = window()) {
+            if (returnAction_ == ReturnAction::Next) w->navigateTab(false);  // wraps as Tab does
+            else w->clearFocus();
+        }
         return true;
     }
     case Key::A:
         if (shortcut) selectAll();
-        return true;
+        return shortcut || !readOnly_;
     case Key::C:
         if (shortcut) copy();
-        return true;
+        return shortcut || !readOnly_;
     case Key::X:
+        if (readOnly_) return false;
         if (shortcut) cut();
         return true;
     case Key::V:
+        if (readOnly_) return false;
         if (shortcut) paste();
         return true;
     case Key::Z:
+        if (readOnly_) return false;
         if (shortcut) {
             if (shift) redo();
             else undo();
         }
         return true;
-    case Key::Space: return true;  // the text arrives as a TextInputEvent
+    case Key::Space: return !readOnly_;  // the text arrives as a TextInputEvent
     default: return false;          // Tab, Escape, Up, Down, PageUp, PageDown, Back
     }
 }
@@ -1093,8 +1231,9 @@ void TextField::describeAccessibility(AccessInfo& out) const {
         out.selectionStart = static_cast<int>(anchor_);
         out.selectionEnd = static_cast<int>(caret_);
     }
+    out.states.readOnly = readOnly_;
     if (enabled()) {
-        out.actions.add(AccessAction::SetText);
+        if (!readOnly_) out.actions.add(AccessAction::SetText);
         out.actions.add(AccessAction::SetSelection);
     }
 }
@@ -1102,7 +1241,7 @@ void TextField::describeAccessibility(AccessInfo& out) const {
 bool TextField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     switch (action) {
     case AccessAction::SetText:
-        if (!enabled()) return false;
+        if (!enabled() || readOnly_) return false;
         replaceAllAsPaste(args.text);
         return true;
     case AccessAction::SetSelection: {

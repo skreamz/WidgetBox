@@ -14,6 +14,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/input_filter.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
@@ -82,13 +83,14 @@ struct TextEditStats {
 /// TextEdit::kFindBarMargin inside it (not scrolled). Its width is
 /// min(viewport width - 2 * kFindBarMargin, max(TextEdit::kFindBarWidth, its measured width)).
 ///
-/// Rows: the find field (placeholder "Find"), the toggles "Aa" (match case), "W" (whole word) and
-/// ".*" (regular expression) (typeName "FindToggle", Checked while on), and the close button; the
-/// status Label ("3 of 120", "120 results", "No results", "120+ results" while the search is not
-/// complete or stopped at SearchPattern::kMaxMatches, "? of 20000+" for a match Next found past that
-/// limit, or the pattern's error, then tagged "find-error") with the Previous and Next buttons, at
-/// the end of the first row when they fit and on a row of their own (the last) otherwise; and the
-/// replace row (the replace field, placeholder "Replace", the "Replace" and "Replace All" buttons),
+/// Rows: the find field (placeholder "Find", TextInputKind::Search), the toggles "Aa" (match
+/// case), "W" (whole word) and ".*" (regular expression) (typeName "FindToggle", Checked while
+/// on), and the close button; the status Label ("3 of 120", "120 results", "No results", "120+
+/// results" while the search is not complete or stopped at SearchPattern::kMaxMatches, "? of
+/// 20000+" for a match Next found past that limit, or the pattern's error, then tagged
+/// "find-error") with the Previous and Next buttons, at the end of the first row when they fit
+/// and on a row of their own (the last) otherwise; and the replace row (the replace field,
+/// placeholder "Replace", a Text keyboard; the "Replace" and "Replace All" buttons),
 /// shown after Primary+H and never in read-only mode.
 ///
 /// Keys while the bar holds the focus: Enter in the find field finds the next match, Shift+Enter
@@ -575,9 +577,38 @@ public:
     TextEdit& setDocument(std::shared_ptr<TextDocument> doc);
 
     /// Ends a composition when turned on. A focused editor starts or stops the platform's text
-    /// input at once (acceptsTextInput).
+    /// input at once (acceptsTextInput). Sets WidgetState::ReadOnly while on (themes may style it).
     TextEdit& setReadOnly(bool on);
     bool readOnly() const;
+    /// The most user-perceived characters (grapheme clusters, from the font provider's caret
+    /// stops, as the caret uses; a line break counts as one) user edits may leave in the whole
+    /// document (0, the default: no limit). As TextField::setMaxLength: typing at the limit does
+    /// nothing, a paste or IME commit at one selection is cut at the last cluster that fits, and
+    /// `rejected` fires; an edit at several selections that would pass it is refused as a whole.
+    /// Input edits are checked (typing, IME commits, paste, Enter, Tab, the find bar's Replace and
+    /// Replace All, the accessibility SetText, typeText, and applyEdits and insertText called
+    /// inside an input event, so a plug-in's completion is too); setText, setDocument,
+    /// appendText, undo, redo, edits by code outside an event and edits made through the document
+    /// are not. With a limit set, the document's clusters are counted again after each change
+    /// (meant for chat boxes and notes, not large files). Structured edits, those that come
+    /// through applyEdits inside an input event (plug-ins: line moves, duplicates, comment
+    /// toggles, auto-indent, auto-close; formatters; completion inserts and snippets), are atomic:
+    /// never trimmed and never character-filtered, they are refused as a whole (rejected fires,
+    /// nothing changes, their selectionsAfter is not applied) when the result passes the limit
+    /// and has more clusters than before (one that does not grow the text always passes), or when
+    /// the validator refuses the result.
+    TextEdit& setMaxLength(std::size_t clusters);
+    /// The max length (0: none).
+    std::size_t maxLength() const;
+    /// A per-character filter for the same input edits (InputFilter; null, the default: none), as
+    /// TextField::setInputFilter: every inserted code point must pass, line breaks and tabs
+    /// included; the rest are dropped and `rejected` fires. Structured edits (applyEdits, see
+    /// setMaxLength) bypass it: they re-insert or rearrange text, which is never filtered.
+    TextEdit& setInputFilter(std::function<bool(char32_t)> filter);
+    /// A whole-text check for the same input edits that insert (null, the default: none), as
+    /// TextField::setValidator. It sees the whole document's text the edit would make (built for
+    /// each edit: costly on big documents). Deletions are never refused.
+    TextEdit& setValidator(std::function<bool(std::string_view)> validator);
     /// The unit Tab inserts and indents by: `'\t'` (default), or `width` spaces (clamped to
     /// [1, 16], default 4; Shift+Tab removes up to that many leading spaces in both modes).
     TextEdit& setIndentUsingSpaces(bool on, int width = 4);
@@ -674,7 +705,9 @@ public:
     bool findPrevious();
     /// Replaces the current match (when the primary selection is exactly it; a regex replacement
     /// expands $0-$9, $& and $$) as an undo step, then finds the next. Without a current match it
-    /// only finds the next. Returns whether it replaced. Emits edited; nothing in read-only mode.
+    /// only finds the next. Returns whether it replaced. A replacement the edit gate refuses
+    /// (setMaxLength, setValidator) changes nothing and leaves the selection on the match.
+    /// Emits edited; nothing in read-only mode.
     bool replaceCurrent(std::string_view replacement);
     /// Replaces every match in one undo step (one TextDocument::applyEdits; edited once) and returns
     /// the count. The search has no match limit, but stops at SearchPattern::kStepBudget: then what
@@ -827,7 +860,8 @@ public:
     /// returned ranges, call setSelections after it in the same event (it updates the undo step;
     /// see above); by code outside an event, pass selectionsAfter. Returns each inserted text's
     /// final range in the order given (as TextDocument::applyEdits); refused (returns empty) in
-    /// read-only mode.
+    /// read-only mode, and inside an input event when the edit gate refuses it as a structured
+    /// edit (see setMaxLength: never trimmed or filtered).
     std::vector<TextRange> applyEdits(std::vector<TextReplace> edits,
                                       std::vector<TextSelection> selectionsAfter = {},
                                       EditMerge merge = EditMerge::Never);
@@ -934,6 +968,9 @@ public:
     /// hooks; never for setText, appendText or
     /// edits made through the document by code (see Keys).
     Signal<> edited;
+    /// Once for each input edit the max length, the input filter or the validator refused or cut
+    /// down, at the end of its event (after edited when part of it was applied).
+    Signal<> rejected;
     /// From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.
     Signal<std::size_t, std::size_t> visibleLinesChanged;
     /// From the pointer handler, after a press in a gutter column (see "Gutters"): the column's id

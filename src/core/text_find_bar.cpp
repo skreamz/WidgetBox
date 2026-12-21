@@ -111,6 +111,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     auto& find = findRow_->add<detail::FindField>();
     find_ = &find;
     find.setPlaceholder("Find");
+    find.setInputKind(TextInputKind::Search);  // a phone shows its search keyboard; Replace stays Text
     find.layout().stretch = 1;
     const char* const toggleText[3] = {"Aa", "W", ".*"};
     const char* const toggleTip[3] = {"Match case (Alt+C)", "Whole word (Alt+W)", "Regular expression (Alt+R)"};
@@ -684,7 +685,11 @@ bool TextEdit::Impl::replaceCurrent(std::string_view replacement) {
         findStep(true);
         return false;
     }
-    edit({{r, p.expand(replacement, line, *m)}}, EditMerge::Never, true);
+    const bool owed = std::exchange(rejectedPending, false);
+    const bool changed = edit({{r, p.expand(replacement, line, *m)}}, EditMerge::Never, true);
+    const bool refused = !changed && rejectedPending;  // the edit gate refused it
+    rejectedPending = rejectedPending || owed;
+    if (refused) return false;  // the selection stays on the match
     findStep(true);
     return true;
 }
@@ -717,11 +722,13 @@ std::size_t TextEdit::Impl::replaceAll(std::string_view replacement) {
     } else {
         for (const TextRange& r : all.matches) edits.push_back({r, std::string(replacement)});
     }
-    const std::size_t count = edits.size();
+    std::size_t count = edits.size();
     if (count > 0) {
         // One applyEdits: one undo step. The matches are searched again after it, not per change.
         FlagScope bulk(find.bulk, true);
-        edit(std::move(edits), EditMerge::Never, false);
+        const bool owed = std::exchange(rejectedPending, false);
+        if (!edit(std::move(edits), EditMerge::Never, false) && rejectedPending) count = 0;  // refused
+        rejectedPending = rejectedPending || owed;
     }
     find.note = "Replaced " + std::to_string(count) + (all.complete ? "" : " (search stopped early)");
     findRestart();

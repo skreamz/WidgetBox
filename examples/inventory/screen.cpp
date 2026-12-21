@@ -367,6 +367,7 @@ void Screen::buildBag(wb::Widget& parent) {
     search_ = &tools.add<wb::TextField>();
     search_->setPlaceholder("Search items");
     search_->setAccessibleName("Search items");
+    search_->setInputKind(wb::TextInputKind::Search);  // a phone shows its search keyboard
     search_->layout().stretch = 1;
     conns_.emplace_back(search_->changed.connect([this](const std::string& t) {
         query_ = t;

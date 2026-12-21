@@ -389,6 +389,7 @@ private:
     friend class Popup;
     friend class Dialog;
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
+    friend class TextField;  // ReturnAction::Next moves focus on as Tab does (navigateTab)
     /// @cond WB_INTERNAL
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown

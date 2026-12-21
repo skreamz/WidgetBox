@@ -57,7 +57,8 @@ namespace wb {
 /// that includes a press on the field itself).
 ///
 /// Scrubbing (while the field is not focused):
-/// - A mouse or pen press does not focus it (focusOnPress() is false) and the cursor is ResizeH.
+/// - A mouse or pen press does not focus it (focusOnPress() is false unless read-only) and the
+///   cursor is ResizeH.
 ///   Moving more than kDragThreshold (drag_drop.hpp) horizontally from the press starts a
 ///   session (editBegun); the value then follows start + dx * speed * mult, where dx is the
 ///   horizontal travel since the press in layout units, accumulated move by move with the
@@ -99,8 +100,22 @@ namespace wb {
 ///   entry text; the commit compares against the new value. setText evaluates its text and, on
 ///   success, applies it as setValue; otherwise it is ignored.
 ///
-/// Cursor: ResizeH while not focused, IBeam while focused. measure() is kNumberContentWidth plus
-/// the reserved prefix and the padding wide, one line high.
+/// Input rules: typing is limited to the characters the expression reader takes (digits, '.',
+/// ',', + - * /, parentheses, spaces, and e or E for an exponent). Any other typed character is
+/// refused, and a paste keeps only those characters; either way `rejected` fires. The app's own
+/// setInputFilter narrows this (a character must pass both), and setMaxLength and setValidator
+/// apply to typed and pasted text as on any TextField. The range is still enforced when the entry
+/// is committed. The step keys, scrubbing and the accessibility Increment and Decrement set the
+/// value directly and do not go through the text gate (the filter, max length and validator):
+/// they produce in-range values only.
+///
+/// Read-only (setReadOnly): no user path changes the value. Scrubbing (the field's own or a
+/// DragLabel's), the step keys (which then bubble), the accessibility Increment and Decrement
+/// and typing do nothing, and an entry typed before is dropped at its commit. A press focuses
+/// the field as on a TextField, so selecting and copying work. setValue still applies.
+///
+/// Cursor: ResizeH while not focused, IBeam while focused or read-only. measure() is
+/// kNumberContentWidth plus the reserved prefix and the padding wide, one line high.
 class NumberField : public TextField {
 public:
     static constexpr float kNumberContentWidth = 64;
@@ -197,10 +212,11 @@ public:
     bool handleEvent(const Event& e) override;
     PlatformBackend::Cursor cursor() const override;
     std::string_view typeName() const override { return "NumberField"; }
-    /// A numeric keypad (TextInputKind::Number, no autocorrect) when the minimum is 0 or more;
-    /// ordinary text, without autocorrect, when values may be negative, as a phone's numeric
-    /// keypad may have no minus sign. Typed expressions (+ - * /) need a hardware keyboard or a
-    /// negative range.
+    /// TextField's options (setCapitalization, setAutocorrect, setReturnKey and the return
+    /// action's hint, password mode), with autocorrect off by default and, while setInputKind has
+    /// not chosen a kind, a numeric keypad (TextInputKind::Number) when the minimum is 0 or more,
+    /// ordinary text when values may be negative, as a phone's numeric keypad may have no minus
+    /// sign. Typed expressions (+ - * /) need a hardware keyboard or a negative range.
     TextInputOptions textInputOptions() const override;
 
     /// A session starts.
@@ -216,7 +232,7 @@ protected:
     void afterLayout() override;
     std::span<const std::string_view> styleParts() const override;
     Insets reservedInsets() const override;
-    bool focusOnPress() const override { return false; }
+    bool focusOnPress() const override { return readOnly(); }  // read-only: a press selects, as on a TextField
     bool cancelPointerGesture() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     bool acceptsTouchHold(Vec2 point) const override { return hasFocus() && TextField::acceptsTouchHold(point); }

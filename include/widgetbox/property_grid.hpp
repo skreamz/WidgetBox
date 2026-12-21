@@ -387,7 +387,7 @@ private:
 };
 
 /// The inspector (typeName "PropertyGrid", Role::PropertyGrid): a search TextField (placeholder
-/// "Search"; setSearchVisible, default shown) above a ScrollArea of category headers and rows.
+/// "Search", TextInputKind::Search; setSearchVisible, default shown) above a ScrollArea of category headers and rows.
 ///
 /// Rows: setProperties(set) shows set.properties. Categories (meta.category) are listed in the
 /// order they first appear, the properties without one above every header; setCategoriesShown(

@@ -486,6 +486,7 @@ std::optional<WidgetState> stateBit(std::string_view n) {
     if (n == "focus") return WidgetState::Focused;
     if (n == "disabled") return WidgetState::Disabled;
     if (n == "checked") return WidgetState::Checked;
+    if (n == "readonly") return WidgetState::ReadOnly;
     return std::nullopt;
 }
 
@@ -1073,7 +1074,7 @@ private:
             if (!state) return false;
             auto bit = stateBit(*state);
             if (!bit) {
-                error(name, "unknown state ':" + clip(*state) + "' (hover, pressed, focus, disabled, checked)");
+                error(name, "unknown state ':" + clip(*state) + "' (hover, pressed, focus, disabled, checked, readonly)");
                 return false;
             }
             sel.states |= *bit;

@@ -34,6 +34,33 @@ enum class TextInputKind : std::uint8_t {
     Text,      ///< ordinary text
     Number,    ///< a number: a numeric keypad with a decimal point (iOS's has no minus sign)
     Password,  ///< a secret: a password keyboard, with no input method, autocorrect or suggestions
+    Email,     ///< an e-mail address: a keyboard with '@' and '.', no capitals by default
+    Url,       ///< a web address: a keyboard with '/' and '.', no capitals by default
+    Phone,     ///< a telephone number: a phone keypad
+    Search,    ///< a search query
+    Name,      ///< a person's name: capitalised words by default
+};
+
+/// How the keyboard capitalises (TextInputOptions::capitalization). Default lets the kind decide
+/// (sentences for Text and Search, words for Name, none for the rest). Off, not None, to stay
+/// clear of the X11 macro.
+enum class Capitalization : std::uint8_t {
+    Default,     ///< the kind's own
+    Off,         ///< no automatic capitals
+    Sentences,   ///< the first letter of each sentence
+    Words,       ///< the first letter of each word
+    Characters,  ///< every letter
+};
+
+/// The label a phone keyboard's Return key should show (TextInputOptions::returnKey): a hint a
+/// backend may honour. The SDL3 backend ignores it (SDL3 cannot set the label on any platform).
+enum class ReturnKey : std::uint8_t {
+    Default,  ///< the platform's own
+    Done,     ///< "Done": the input is finished
+    Go,       ///< "Go": open what was typed
+    Next,     ///< "Next": move to the next field
+    Search,   ///< "Search": run the query
+    Send,     ///< "Send": send the message
 };
 
 /// How the platform's text input should behave for the focused widget
@@ -45,6 +72,11 @@ struct TextInputOptions {
     TextInputKind kind = TextInputKind::Text;
     /// Whether the keyboard may autocorrect and suggest words. A Password kind never does.
     bool autocorrect = true;
+    /// How the keyboard capitalises (Default: as the kind does). A Password or Number kind
+    /// ignores it.
+    Capitalization capitalization = Capitalization::Default;
+    /// The Return key's label, a hint (see ReturnKey: the SDL3 backend ignores it).
+    ReturnKey returnKey = ReturnKey::Default;
 
     /// Equal when every field is.
     bool operator==(const TextInputOptions&) const = default;
