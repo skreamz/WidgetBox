@@ -351,6 +351,15 @@ private:
     detail::PainterScratch* scratch_;
 };
 
+// The gradient overloads are defined, and instantiated for good, in painter.cpp.
+/// @cond WB_INTERNAL
+extern template void Painter::fillRoundedRect<0>(Rect, float, const LinearGradient&);
+extern template void Painter::fillPolygon<0>(std::span<const Vec2>, const LinearGradient&);
+extern template void Painter::fillArea<0>(std::span<const Vec2>, float, const LinearGradient&);
+extern template void Painter::fillPie<0>(Vec2, float, float, float, const LinearGradient&, float);
+extern template void Painter::fillCircle<0>(Vec2, float, const LinearGradient&);
+/// @endcond
+
 /// @}
 
 }  // namespace wb
