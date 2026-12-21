@@ -101,6 +101,17 @@ struct TextInputArea {
     float cursorX;
 };
 
+/// The sizes an OS window may take, in platform logical units (PlatformBackend::setWindowLimits,
+/// WindowDesc::limits). A zero width or height means no limit on that axis.
+struct WindowLimits {
+    Size min{};             ///< The smallest size.
+    Size max{};             ///< The largest size.
+    bool resizable = true;  ///< Whether the user can resize the window (code always can).
+
+    /// Equal when every field is.
+    bool operator==(const WindowLimits&) const = default;
+};
+
 /// How Context::createWindow makes a window.
 struct WindowDesc {
     std::string title{};
@@ -119,6 +130,10 @@ struct WindowDesc {
     /// PlatformBackend). Empty: the platform places it. A platform without
     /// PlatformCapabilities::moveWindows ignores it.
     std::optional<Vec2> desktopPos{};
+    /// The limits the window starts with, as Window::setMinSize, setMaxSize and setResizable
+    /// would set them. A platform without PlatformCapabilities::windowLimits and a
+    /// WindowKind::Preview window ignore them.
+    WindowLimits limits{};
 };
 
 /// The optional PlatformBackend services a platform offers (all false by default), from
@@ -147,7 +162,8 @@ struct PlatformCapabilities {
     /// restore), and the platform reports the window's real state to Window::applyState. A phone
     /// that offers it has fullscreen only: the other states are refused there.
     bool windowStates = false;
-    /// The window's size limits and setWindowSize (Window::setMinSize and the like).
+    /// setWindowLimits, WindowDesc::limits and setWindowSize (Window::setMinSize, setMaxSize,
+    /// setResizable, setWindowSize).
     bool windowLimits = false;
 };
 
@@ -354,6 +370,16 @@ public:
     /// to the state before it, so a maximised window is maximised again. Otherwise as
     /// setWindowState. The default returns false.
     virtual bool setWindowFullscreen(WindowId, bool /*on*/) { return false; }
+    /// Sets the window's size limits (Window::setMinSize, setMaxSize, setResizable), replacing the
+    /// earlier ones. `limits` is clean: no negative or non-finite value, and a maximum is never
+    /// below the minimum. They are platform logical units, so the platform converts them again
+    /// when the window's scale changes, and it resizes a window whose size breaks them. The
+    /// default does nothing.
+    virtual void setWindowLimits(WindowId, const WindowLimits& /*limits*/) {}
+    /// Resizes the OS window without moving it (Window::setWindowSize), also one the user cannot
+    /// resize. The new size reaches the Window as every size change does (Window::resize). True
+    /// when the platform took the request. The default returns false.
+    virtual bool setWindowSize(WindowId, Size /*logical*/) { return false; }
     /// Rumbles a connected pad (Context::rumble): low and high are the low- and high-frequency
     /// motors' strengths in [0, 1], ms how long; 0 strengths stop it. Returns whether the pad
     /// rumbles (false for an unknown id or a pad without rumble). The default returns false.

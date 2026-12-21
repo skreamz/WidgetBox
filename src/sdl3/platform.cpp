@@ -240,14 +240,15 @@ Platform::~Platform() {
 
 SDL_Window* Platform::makeWindow(const WindowDesc& desc, bool shown, float& factor) {
   const float scale = primaryContentScale();
-  const Size logical = desc.size;
   const bool preview = desc.kind == WindowKind::Preview;
+  const bool limited = !preview && capabilities().windowLimits;
+  const Size logical = limited ? detail::withinLimits(desc.size, desc.limits) : desc.size;
   const SDL_PropertiesID props = SDL_CreateProperties();
   if (!props) return nullptr;
   SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title.c_str());
   SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, detail::sdlCoord(logical.w, 1.0f / scale));
   SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, detail::sdlCoord(logical.h, 1.0f / scale));
-  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !preview);
+  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !preview && (!limited || desc.limits.resizable));
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, !shown);
   if (desc.desktopPos && std::isfinite(desc.desktopPos->x) && std::isfinite(desc.desktopPos->y)) {
@@ -277,10 +278,13 @@ SDL_Window* Platform::makeWindow(const WindowDesc& desc, bool shown, float& fact
 
 SDL_Window* Platform::openWindow(Window& w) {
   float factor = 1.0f;
-  SDL_Window* s = makeWindow(WindowDesc{.title = w.title(), .size = w.size()}, false, factor);
+  const WindowLimits limits{w.minSize(), w.maxSize(), w.resizable()};
+  SDL_Window* s = makeWindow(WindowDesc{.title = w.title(), .size = w.size(), .limits = limits}, false, factor);
   if (!s) return nullptr;
   if (windows_.count(w.id())) detachWindow(w.id());
   map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false, WindowKind::Normal, 0, std::nullopt});
+  windows_[w.id()].limits.resizable = limits.resizable;  // created so
+  setWindowLimits(w.id(), limits);
   w.applyState(WindowState::Normal);  // last: user code
   return s;
 }
@@ -289,6 +293,7 @@ void Platform::attachWindow(Window& w, SDL_Window* host) {
   if (!host) return;
   if (windows_.count(w.id())) detachWindow(w.id());
   map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false, WindowKind::Normal, 0, std::nullopt});
+  setWindowLimits(w.id(), {w.minSize(), w.maxSize(), w.resizable()});
   w.applyState(detail::stateFromFlags(windows_[w.id()].stateFlags));  // last: user code
 }
 
@@ -354,6 +359,7 @@ bool Platform::syncWindows(Context& ctx) {
       changed |= w->dpiScale() != dpi || w->size().w != size.w || w->size().h != size.h;
     }
     e.factor = factorOf(e.window);
+    if (e.factor != e.limitsFactor) convertLimits(e);  // another display or scale: the same logical limits
     int ww = 0, wh = 0;
     SDL_Rect safe{};
     if (SDL_GetWindowSize(e.window, &ww, &wh) && SDL_GetWindowSafeArea(e.window, &safe)) {
@@ -624,6 +630,8 @@ void Platform::createWindow(WindowId id, const WindowDesc& desc) {
   if (!s) throw std::runtime_error(SDL_GetError());
   if (windows_.count(id)) detachWindow(id);
   map(id, Entry{s, SDL_GetWindowID(s), true, factor, hidden, desc.kind, 0, std::nullopt});
+  windows_[id].limits.resizable = desc.limits.resizable;  // created so
+  setWindowLimits(id, desc.limits);
   try {
     if (windowCreated_) windowCreated_(id, s);
   } catch (...) {
@@ -663,6 +671,48 @@ void Platform::setWindowRect(WindowId id, Rect r) {
   SDL_SetWindowPosition(it->second.window, detail::roundToInt(static_cast<double>(r.x) / f),
                         detail::roundToInt(static_cast<double>(r.y) / f));
   SDL_SetWindowSize(it->second.window, detail::sdlCoord(r.w, f), detail::sdlCoord(r.h, f));
+}
+
+void Platform::setWindowLimits(WindowId id, const WindowLimits& limits) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || it->second.kind == WindowKind::Preview || !capabilities().windowLimits) return;
+  Entry& e = it->second;
+  const bool resizable = e.limits.resizable;
+  e.limits = limits;
+  // Only what was ever set here is applied: an attached window keeps the host's own rest.
+  e.minSet = e.minSet || limits.min.w > 0.f || limits.min.h > 0.f;
+  e.maxSet = e.maxSet || limits.max.w > 0.f || limits.max.h > 0.f;
+  if (limits.resizable != resizable) SDL_SetWindowResizable(e.window, limits.resizable);
+  convertLimits(e);
+}
+
+void Platform::convertLimits(Entry& e) {
+  e.limitsFactor = e.factor;
+  if (!e.minSet && !e.maxSet) return;
+  const detail::SdlLimits asked = detail::sdlLimits(e.limits, e.factor);
+  detail::SdlLimits now{};
+  SDL_GetWindowMinimumSize(e.window, &now.minW, &now.minH);
+  SDL_GetWindowMaximumSize(e.window, &now.maxW, &now.maxH);
+  detail::SdlLimits next = now;
+  if (e.minSet) next.minW = asked.minW, next.minH = asked.minH;
+  if (e.maxSet) next.maxW = asked.maxW, next.maxH = asked.maxH;
+  if (next.maxW > 0) next.maxW = std::max(next.maxW, next.minW);
+  if (next.maxH > 0) next.maxH = std::max(next.maxH, next.minH);
+  // SDL refuses a minimum above the current maximum and the reverse, so the maximum goes first
+  // when the new minimum passes it. SDL resizes the window into the limits itself.
+  if ((now.maxW > 0 && next.minW > now.maxW) || (now.maxH > 0 && next.minH > now.maxH)) {
+    SDL_SetWindowMaximumSize(e.window, 0, 0);
+    now.maxW = now.maxH = 0;
+  }
+  if (next.minW != now.minW || next.minH != now.minH) SDL_SetWindowMinimumSize(e.window, next.minW, next.minH);
+  if (next.maxW != now.maxW || next.maxH != now.maxH) SDL_SetWindowMaximumSize(e.window, next.maxW, next.maxH);
+}
+
+bool Platform::setWindowSize(WindowId id, Size logical) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || it->second.kind == WindowKind::Preview || !capabilities().windowLimits) return false;
+  const float f = it->second.factor;
+  return SDL_SetWindowSize(it->second.window, detail::sdlCoord(logical.w, f), detail::sdlCoord(logical.h, f));
 }
 
 void Platform::setWindowTitle(WindowId id, std::string_view title) {

@@ -330,6 +330,14 @@ struct FakePlatform : PlatformBackend {
         if (onFullscreen) onFullscreen(id, on);
         return caps.windowStates;
     }
+    // Every setWindowLimits and setWindowSize call, in order.
+    std::vector<std::pair<WindowId, WindowLimits>> limitCalls;
+    std::vector<std::pair<WindowId, Size>> sizeRequests;
+    void setWindowLimits(WindowId id, const WindowLimits& l) override { limitCalls.emplace_back(id, l); }
+    bool setWindowSize(WindowId id, Size s) override {
+        sizeRequests.emplace_back(id, s);
+        return caps.windowLimits;
+    }
 
 private:
     void toFront(WindowId id) {

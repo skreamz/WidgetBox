@@ -323,6 +323,32 @@ public:
     void setScreenRect(Rect screenLogical);
     ///@}
 
+    /// The OS window's size limits, in platform logical units as size(): they hold on a display
+    /// with another scale too. They need PlatformCapabilities::windowLimits (not on phones);
+    /// without it the values are only kept, for a platform set later. A WindowKind::Preview window
+    /// ignores them.
+    /// - setMinSize, setMaxSize: a zero width or height means no limit on that axis, and so does a
+    ///   negative or non-finite one. A maximum below the minimum counts as the minimum, and
+    ///   maxSize() returns it raised. A limit the current size breaks resizes the window.
+    /// - setResizable: whether the user can resize the window (default true). Code still can. A
+    ///   window that is not resizable cannot be maximised.
+    /// For a host window given to sdl3::Platform::attachWindow, a limit that was never set here
+    /// leaves the host's own alone (the getters do not know those).
+    ///@{
+    void setMinSize(Size logical);
+    void setMaxSize(Size logical);
+    void setResizable(bool on);
+    Size minSize() const { return limits_.min; }
+    Size maxSize() const { return limits().max; }
+    bool resizable() const { return limits_.resizable; }
+    ///@}
+    /// Asks the platform to resize the OS window without moving it, within the limits above;
+    /// size() follows when the platform reports the new size. A maximised or fullscreen window
+    /// takes it when it is back to normal, if the system allows. Ignored unless both sides are
+    /// finite and positive, and without PlatformCapabilities::windowLimits. Unlike it,
+    /// setScreenRect also moves the window and sets size() at once.
+    void setWindowSize(Size logical);
+
     /// The OS window's state. The requests ask the platform; state() is what the platform last
     /// reported, never what was asked for, so it also follows the window's own buttons, and a
     /// system that applies a change later, or refuses it, is seen as it is. They need
@@ -700,6 +726,12 @@ private:
     /// The platform, when it offers `capability` and this window can use it; else null.
     PlatformBackend* platformWith(bool PlatformCapabilities::*capability) const noexcept;
     void requestState(WindowState s);
+    /// What was asked for (cleaned); limits() has the maximum raised to the minimum.
+    WindowLimits limits_{};
+    WindowLimits limits() const;
+    void changeLimits(const WindowLimits& next);
+    /// Gives limits() to the platform, if it takes them.
+    void sendLimits();
     std::function<void()> closeHandler_;
     bool tearingDown_ = false;
     DrawList drawList_;

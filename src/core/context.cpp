@@ -27,6 +27,11 @@ bool validScale(float s) { return std::isfinite(s) && s >= 1.0f / 64 && s <= 64.
 // NaN, infinite and negative values become 0.
 float cleanSize(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
 Size cleanSize(Size s) { return {cleanSize(s.w), cleanSize(s.h)}; }
+// v within [min, max], where 0 is no limit.
+float withinLimits(float v, float min, float max) {
+    if (max > 0.f) v = std::min(v, max);
+    return std::max(v, min);
+}
 
 class RootWidget final : public Widget {
 public:
@@ -47,6 +52,8 @@ Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
       detached_(desc.detached), title_(desc.title), kind_(desc.kind),
       painterScratch_(detail::makePainterScratch()), overlay_(detail::makeOverlay()),
       root_(std::make_unique<RootWidget>()) {
+    if (kind_ != WindowKind::Preview)
+        limits_ = {cleanSize(desc.limits.min), cleanSize(desc.limits.max), desc.limits.resizable};
     layoutEpoch_ = ctx.nextLayoutEpoch_++;
     overlayPtr_ = overlay_.get();
     overlay_->setWindow(this);
@@ -140,6 +147,46 @@ PlatformBackend* Window::platformWith(bool PlatformCapabilities::*capability) co
         return p->capabilities().*capability ? p : nullptr;
     } catch (...) {
         return nullptr;  // unsupported
+    }
+}
+
+WindowLimits Window::limits() const {
+    WindowLimits l = limits_;
+    if (l.max.w > 0.f) l.max.w = std::max(l.max.w, l.min.w);
+    if (l.max.h > 0.f) l.max.h = std::max(l.max.h, l.min.h);
+    return l;
+}
+
+void Window::changeLimits(const WindowLimits& next) {
+    if (kind_ == WindowKind::Preview || next == limits_) return;
+    limits_ = next;
+    sendLimits();
+}
+
+void Window::sendLimits() {
+    if (PlatformBackend* p = platformWith(&PlatformCapabilities::windowLimits)) {
+        try {
+            p->setWindowLimits(id_, limits());
+        } catch (...) {
+            // Unsupported.
+        }
+    }
+}
+
+void Window::setMinSize(Size logical) { changeLimits({cleanSize(logical), limits_.max, limits_.resizable}); }
+void Window::setMaxSize(Size logical) { changeLimits({limits_.min, cleanSize(logical), limits_.resizable}); }
+void Window::setResizable(bool on) { changeLimits({limits_.min, limits_.max, on}); }
+
+void Window::setWindowSize(Size logical) {
+    const Size s = cleanSize(logical);
+    if (s.w <= 0.f || s.h <= 0.f) return;
+    if (PlatformBackend* p = platformWith(&PlatformCapabilities::windowLimits)) {
+        const WindowLimits l = limits();
+        try {
+            p->setWindowSize(id_, {withinLimits(s.w, l.min.w, l.max.w), withinLimits(s.h, l.min.h, l.max.h)});
+        } catch (...) {
+            // Unsupported.
+        }
     }
 }
 
@@ -301,6 +348,7 @@ Window& Context::createWindow(WindowDesc desc) {
     windowPtrs_.reserve(windowPtrs_.size() + 1);
     if (desc.detached) {
         if (platform_ && platform_->supportsMultipleWindows()) {
+            desc.limits = w->limits();  // cleaned
             try {
                 platform_->createWindow(id, desc);
             } catch (...) {

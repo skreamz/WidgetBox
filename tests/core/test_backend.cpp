@@ -768,6 +768,8 @@ TEST_CASE("the capability defaults are all off and the optional calls answer not
     const auto id = wb::WindowId{1};
     CHECK_FALSE(p.setWindowState(id, wb::WindowState::Maximized));
     CHECK_FALSE(p.setWindowFullscreen(id, true));
+    CHECK_NOTHROW(p.setWindowLimits(id, {}));
+    CHECK_FALSE(p.setWindowSize(id, {10, 10}));
     CHECK_FALSE(p.moveWindow(id, {10, 20}));
     CHECK_NOTHROW(p.raiseWindow(id));
     CHECK_FALSE(p.globalPointerPos());

@@ -169,12 +169,15 @@ void Context::setPlatform(PlatformBackend* p) {
         if (p && p->supportsMultipleWindows() && (w->kind_ != WindowKind::Preview || previews)) {
             try {
                 p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true,
-                                                  .kind = w->kind_});
+                                                  .kind = w->kind_, .limits = w->limits()});
                 w->platformWindow_ = true;
                 w->fallbackFloating_ = false;
             } catch (...) {}
         }
     }
+    // The other windows' limits (a re-homed one was created with its own).
+    for (Window* w : windowPtrs_)
+        if (!w->detached_ && w->limits_ != WindowLimits{}) w->sendLimits();
     if (p) {
         for (Window* w : windowPtrs_) {
             if (!w->textInputActive_) continue;

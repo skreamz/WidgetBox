@@ -134,6 +134,34 @@ inline bool sdlTextInputNeedsRestart(bool active, const std::optional<TextInputO
 // is not finite and positive.
 inline float desktopScale(float factor) { return std::isfinite(factor) && factor > 0 ? 1.0f / factor : 1.0f; }
 
+// Size limits in SDL window coordinates; 0 is no limit.
+struct SdlLimits {
+  int minW, minH, maxW, maxH;
+};
+
+// Converts limits with a window's logical factor: a minimum up and a maximum down, so the window
+// never ends outside the logical limits by a rounding step, and a maximum never below its minimum.
+inline SdlLimits sdlLimits(const WindowLimits& l, float factor) {
+  // Less than a hundredth of a coordinate over a whole number is the conversion's own error.
+  constexpr double kNoise = 0.01;
+  const auto coords = [factor](float v) { return static_cast<double>(v) / static_cast<double>(factor); };
+  const auto low = [&](float v) { return v > 0.f ? std::max(1, roundToInt(std::ceil(coords(v) - kNoise))) : 0; };
+  const auto high = [&](float v, int min) {
+    return v > 0.f ? std::max({1, min, roundToInt(std::floor(coords(v) + kNoise))}) : 0;
+  };
+  SdlLimits s{low(l.min.w), low(l.min.h), 0, 0};
+  s.maxW = high(l.max.w, s.minW);
+  s.maxH = high(l.max.h, s.minH);
+  return s;
+}
+
+// `s` within `l`.
+inline Size withinLimits(Size s, const WindowLimits& l) {
+  if (l.max.w > 0.f) s.w = std::min(s.w, l.max.w);
+  if (l.max.h > 0.f) s.h = std::min(s.h, l.max.h);
+  return {std::max(s.w, l.min.w), std::max(s.h, l.min.h)};
+}
+
 // The window state SDL's flags describe: minimised wins over fullscreen, which wins over maximised.
 inline WindowState stateFromFlags(SDL_WindowFlags flags) {
   if (flags & SDL_WINDOW_MINIMIZED) return WindowState::Minimized;

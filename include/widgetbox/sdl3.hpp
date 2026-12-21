@@ -75,6 +75,7 @@ namespace detail {
 class GpuCore;
 class ContextLink;
 class PickerImpl;
+struct PlatformAccess;  // test hooks (src/sdl3/platform_access.hpp)
 struct RendererAccess;  // test hooks (src/sdl3/renderer_access.hpp)
 }  // namespace detail
 
@@ -498,7 +499,8 @@ public:
     Platform& operator=(const Platform&) = delete;
 
     /// Creates an owned SDL window (HIDDEN | RESIZABLE | HIGH_PIXEL_DENSITY) for `w`, titled
-    /// w.title(), sized w.size() converted with the primary display's content scale. Null (with
+    /// w.title(), sized w.size() converted with the primary display's content scale, with w's
+    /// size limits (not RESIZABLE when w.resizable() is false, except on phones). Null (with
     /// the SDL error kept) on failure. Does not fire the window-created handler.
     SDL_Window* openWindow(Window& w);
     /// Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping. The
@@ -648,6 +650,7 @@ public:
     /// Creates an owned window (shown, or hidden when createHidden() is set) with
     /// SDL_CreateWindowWithProperties and fires the window-created handler. The size is desc.size converted
     /// with the real display scale; desc.dpiScale is ignored (syncWindows applies the display's).
+    /// desc.limits apply from the start (the size is kept within them).
     /// desc.desktopPos, when set, is the window's position in SDL's global window coordinates
     /// (as windowOrigin), rounded; Wayland ignores it. A WindowKind::Preview window is borderless,
     /// always on top, a utility window, not focusable and not resizable, and is shown at once
@@ -709,8 +712,19 @@ public:
     /// SDL_SetWindowFullscreen at the desktop's size, likewise. On Android it hides the system
     /// bars, on iOS the status bar.
     bool setWindowFullscreen(WindowId id, bool on) override;
+    /// SDL_SetWindowMinimumSize, SDL_SetWindowMaximumSize and SDL_SetWindowResizable, for owned and
+    /// attached windows, converted with the window's cached factor (a minimum rounded up, a
+    /// maximum down) and again by syncWindows when that factor changes. SDL resizes a window whose
+    /// size breaks them. Only what was ever set is applied, so an attached window keeps the host's
+    /// own limits until then. Nothing for unknown ids, Preview windows and on phones.
+    void setWindowLimits(WindowId id, const WindowLimits& limits) override;
+    /// SDL_SetWindowSize, likewise; syncWindows then reports the size SDL gave the window.
+    bool setWindowSize(WindowId id, Size logical) override;
 
 private:
+    /// @cond WB_INTERNAL
+    friend struct detail::PlatformAccess;  // test access (src/sdl3/platform_access.hpp)
+    /// @endcond
     struct Entry {
         SDL_Window* window = nullptr;
         SDL_WindowID sdlId = 0;  ///< kept: SDL_GetWindowID fails once the handle is destroyed
@@ -723,6 +737,11 @@ private:
         std::optional<TextInputOptions> textInput;
         /// SDL's minimised, fullscreen and maximised flags as its window events reported them.
         SDL_WindowFlags stateFlags = 0;
+        /// The limits last asked for, whether a minimum or a maximum ever was, and the factor they
+        /// were last converted with.
+        WindowLimits limits{};
+        bool minSet = false, maxSet = false;
+        float limitsFactor = 0.0f;
     };
     static constexpr int kBackground = 1, kForeground = 2;
     struct WakeState {
@@ -738,6 +757,8 @@ private:
 
     SDL_Window* makeWindow(const WindowDesc& desc, bool shown, float& factor);
     void map(WindowId id, const Entry& e);
+    /// Gives SDL the entry's limits, converted with its factor.
+    void convertLimits(Entry& e);
     void raise(Entry& e) { e.raiseSeq = ++raiseCounter_; }
     void forget(std::map<WindowId, Entry>::iterator it, bool swallow = false);
 
