@@ -114,8 +114,8 @@ using detail::StyleRun;
 
 // ---- looks ------------------------------------------------------------------------------------
 
-std::uint16_t TextEdit::Impl::internFamily(const std::string& family) {
-    if (family.empty()) return 0;
+std::uint16_t TextEdit::Impl::internFamily(const SpanFace& family) {
+    if (family == SpanFace{}) return 0;
     for (std::size_t i = 1; i < spanFamilies.size(); ++i)
         if (spanFamilies[i] == family) return static_cast<std::uint16_t>(i);
     // Families come from theme rules and overrides (a handful); past the id space they paint in
@@ -138,13 +138,19 @@ bool TextEdit::Impl::refreshLooks() {
         // A field equal to the class-less rule's counts as unset.
         if (st.foreground != base.foreground) lk.foreground = st.foreground;
         if (st.background != base.background) lk.background = st.background;
-        if (st.fontFamily != base.fontFamily) lk.family = internFamily(st.fontFamily);
+        SpanFace face;
+        if (st.fontFamily != base.fontFamily) face.family = st.fontFamily;
+        if (st.fontWeight != base.fontWeight) face.weight = st.fontWeight;
+        if (st.fontItalic != base.fontItalic) face.italic = st.fontItalic;
         if (cls < spanOverrides.size() && spanOverrides[cls]) {
             const TextSpanStyle& o = *spanOverrides[cls];
             if (o.foreground) lk.foreground = o.foreground;
             if (o.background) lk.background = o.background;
-            if (o.fontFamily) lk.family = internFamily(*o.fontFamily);
+            if (o.fontFamily) face.family = *o.fontFamily;
+            if (o.fontWeight) face.weight = *o.fontWeight;
+            if (o.fontItalic) face.italic = *o.fontItalic;
         }
+        lk.family = internFamily(face);
         families = families || lk.family != 0;
     }
     // Only a class that existed before can have been laid out with another family.

@@ -436,10 +436,16 @@ std::pair<std::size_t, std::size_t> TextEdit::Impl::visibleRows() const {
 // ---- measuring a line -------------------------------------------------------------------------
 
 const std::string& TextEdit::Impl::familyName(std::uint16_t family) const {
-    return family > 0 && family < spanFamilies.size() ? spanFamilies[family] : keyFamily;
+    if (family > 0 && family < spanFamilies.size() && !spanFamilies[family].family.empty())
+        return spanFamilies[family].family;
+    return keyFamily;
 }
 
-FontKey TextEdit::Impl::keyFont(std::uint16_t family) const { return {familyName(family), keyWeight, keyItalic}; }
+FontKey TextEdit::Impl::keyFont(std::uint16_t family) const {
+    if (family == 0 || family >= spanFamilies.size()) return {keyFamily, keyWeight, keyItalic};
+    const SpanFace& f = spanFamilies[family];
+    return {familyName(family), f.weight ? std::clamp(*f.weight, 100, 900) : keyWeight, f.italic.value_or(keyItalic)};
+}
 
 TextOptions TextEdit::Impl::pitchOptions() const {
     TextOptions o;

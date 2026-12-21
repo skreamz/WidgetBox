@@ -34,8 +34,13 @@ struct TextSpan {
 /// TextSpan\.\<class\> rule field by field: a set field wins, an unset one leaves the theme's.
 struct TextSpanStyle {
     std::optional<Color> foreground{}, background{};
-    /// Weights by family name, as everywhere ("Inter SemiBold").
+    /// The span's font family; unset, the TextEdit's.
     std::optional<std::string> fontFamily{};
+    /// The span's weight, 100 to 900 (clamped), picked within the family or synthesised, as
+    /// Style::fontWeight; unset, the TextEdit's.
+    std::optional<int> fontWeight{};
+    /// Whether the span is italic (an italic face, else a synthesised slant); unset, the TextEdit's.
+    std::optional<bool> fontItalic{};
 };
 
 /// A span layer (TextEdit::spanLayer). Opaque: real layers are never Invalid (the

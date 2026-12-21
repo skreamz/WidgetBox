@@ -195,3 +195,55 @@ TEST_CASE("a Label's weight and italic reach the font, and changing them re-shap
     CHECK(l.bounds().w == regular);
     CHECK(quads() == upright);
 }
+
+TEST_CASE("TextEdit span rules set weight and italic: bold measures wider, carets stay on the runs") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    auto& fs = wb::text::install(ctx);
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TextSpan", "keyword"}, {.fontWeight = 900});
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{600, 200}});
+    auto& te = win.root().add<wb::TextEdit>("mmmm mmmm mmmm");
+    const wb::TextSpan sp[] = {{5, 9, te.spanClass("keyword")}};
+    te.setLineSpans(te.spanLayer("syntax"), 0, sp);
+    ctx.update(0);
+    const float size = te.style().fontSize;
+    const auto x = [&](std::size_t col) {
+        const auto r0 = te.rectAt({0, 0}), rk = te.rectAt({0, col});
+        REQUIRE(r0);
+        REQUIRE(rk);
+        return rk->x - r0->x;
+    };
+    // Every caret: "mmmm " regular, "mmmm" in the span's face from the edge, " mmmm" regular again.
+    const auto check = [&](const wb::FontKey& face) {
+        const auto before = fs.caretStopsFor("mmmm ", {"Inter"}, size, 1, {});
+        const auto span = fs.caretStopsFor("mmmm", face, size, 1, {});
+        const auto after = fs.caretStopsFor(" mmmm", {"Inter"}, size, 1, {});
+        for (std::size_t k = 0; k < before.size(); ++k) CHECK(x(k) == doctest::Approx(before[k].x).epsilon(1e-4));
+        const float edge = before.back().x;
+        for (std::size_t k = 0; k < span.size(); ++k)
+            CHECK(x(5 + k) == doctest::Approx(edge + span[k].x).epsilon(1e-4));
+        const float edge2 = edge + span.back().x;
+        for (std::size_t k = 0; k < after.size(); ++k)
+            CHECK(x(9 + k) == doctest::Approx(edge2 + after[k].x).epsilon(1e-4));
+        return x(9) - x(5);
+    };
+    const float regular = fs.caretStopsFor("mmmm", {"Inter"}, size, 1, {}).back().x;
+    const float bold = check({"Inter", 900});
+    CHECK(bold > regular + 1);
+
+    // An italic override in code: a synthesised slant keeps the advances (and the carets).
+    te.setSpanStyle("keyword", wb::TextSpanStyle{.fontWeight = 400, .fontItalic = true});
+    ctx.update(0);
+    CHECK(check({"Inter", 400, true}) == doctest::Approx(regular).epsilon(1e-4));
+
+    // Clearing the override goes back to the theme's bold, and a rule of 400 to the plain run.
+    te.setSpanStyle("keyword", std::nullopt);
+    ctx.update(0);
+    CHECK(check({"Inter", 900}) == doctest::Approx(bold).epsilon(1e-4));
+    theme->rule({"TextSpan", "keyword"}, {.fontWeight = 400});
+    ctx.update(0);
+    CHECK(check({"Inter"}) == doctest::Approx(regular).epsilon(1e-4));
+}
