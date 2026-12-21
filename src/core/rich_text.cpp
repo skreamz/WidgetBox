@@ -14,6 +14,7 @@ namespace wb {
 namespace {
 
 constexpr float kMinSize = 1.0f, kMaxSize = 512.0f;
+constexpr std::size_t kMaxFontName = 256;  // longer is not a family name: shown as text
 
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -167,7 +168,7 @@ std::optional<Token> parseTag(std::string_view body) {
     }
     case Attr::Font: {
         const std::string_view f = trim(value);
-        if (f.empty()) return std::nullopt;
+        if (f.empty() || f.size() > kMaxFontName) return std::nullopt;
         t.font.assign(f);
         return t;
     }
@@ -217,21 +218,23 @@ std::vector<Token> tokenize(std::string_view m) {
 }
 
 // Pairs each close tag with the latest open tag of its kind still open. Open tags above that
-// one (opened later, never closed before it) stay unpaired, as do unmatched close tags.
+// one (opened later, never closed before it) stay unpaired, as do unmatched close tags. One stack
+// per kind, and every open tag is pushed and dropped once, so this is linear.
 void match(std::vector<Token>& tokens) {
-    std::vector<std::size_t> open;
+    constexpr std::size_t kKinds = 6;
+    std::vector<std::size_t> open[kKinds];
     for (std::size_t i = 0; i < tokens.size(); ++i) {
         Token& t = tokens[i];
+        const auto kind = static_cast<std::size_t>(t.attr);
         if (t.kind == Token::Kind::Open) {
-            open.push_back(i);
-        } else if (t.kind == Token::Kind::Close) {
-            for (std::size_t k = open.size(); k > 0; --k) {
-                if (tokens[open[k - 1]].attr != t.attr) continue;
-                tokens[open[k - 1]].matched = true;
-                t.matched = true;
-                open.resize(k - 1);
-                break;
-            }
+            open[kind].push_back(i);
+        } else if (t.kind == Token::Kind::Close && !open[kind].empty()) {
+            const std::size_t o = open[kind].back();
+            open[kind].pop_back();
+            tokens[o].matched = true;
+            t.matched = true;
+            for (auto& stack : open)  // opened after it and still open: never paired
+                while (!stack.empty() && stack.back() > o) stack.pop_back();
         }
     }
 }
@@ -256,18 +259,24 @@ RichText RichText::parse(std::string_view markup) {
         if (!fonts.empty()) s.family = fonts.back();
         return s;
     };
+    // Whether `last` has the current style (compared field by field, never copying its text, so
+    // merging stays linear).
+    const auto sameStyle = [&](const RichSpan& last) {
+        return last.weight == (bold > 0 ? std::optional<int>(700) : std::nullopt) &&
+               last.italic == (italic > 0 ? std::optional<bool>(true) : std::nullopt) &&
+               last.underline == (underline > 0) &&
+               last.color == (colors.empty() ? std::nullopt : std::optional<Color>(colors.back())) &&
+               last.size == (sizes.empty() ? std::nullopt : std::optional<float>(sizes.back())) &&
+               (fonts.empty() ? !last.family.has_value() : last.family == fonts.back());
+    };
     const auto addText = [&](std::string_view text) {
         if (text.empty()) return;
-        RichSpan s = style();
         if (!out.items.empty())
-            if (auto* last = std::get_if<RichSpan>(&out.items.back())) {
-                s.text = last->text;
-                if (s == *last) {
-                    last->text.append(text);
-                    return;
-                }
-                s.text.clear();
+            if (auto* last = std::get_if<RichSpan>(&out.items.back()); last && sameStyle(*last)) {
+                last->text.append(text);
+                return;
             }
+        RichSpan s = style();
         s.text.assign(text);
         out.items.emplace_back(std::move(s));
     };

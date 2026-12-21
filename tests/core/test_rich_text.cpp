@@ -2,6 +2,7 @@
 // provider that does not override it: MonoTestFont) and drawn by Label.
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -607,4 +608,37 @@ TEST_CASE("a rich Label re-lays out when its rich text changes, and not when it 
     l.setRichText(RichText::parse("ab[size=30]cd[/size]"));
     fx.frame();
     CHECK(wb::test::measureCalls() == measures);
+}
+
+TEST_CASE("RichText::parse is linear on hostile markup") {
+    using Clock = std::chrono::steady_clock;
+    const auto seconds = [](Clock::time_point a, Clock::time_point b) {
+        return std::chrono::duration<double>(b - a).count();
+    };
+    constexpr int n = 40000;
+    std::string closes, opens, tail, pairs;
+    for (int i = 0; i < n; ++i) {
+        closes += "[/b]x";  // close tags with nothing open, between text
+        opens += "[b]";     // 40000 opens, then 40000 closes of another kind
+        tail += "[/i]";
+        pairs += "[b]x[/b]y";  // a style change, then a merge back, every few bytes
+    }
+    opens += tail;
+    const std::string longFont = "[font=" + std::string(300, 'f') + "]";
+    const std::string fonts = longFont + pairs + "[/font]";
+    const std::string* const hostile[] = {&closes, &opens, &pairs, &fonts};
+    for (const std::string* m : hostile) {
+        CAPTURE(m->size());
+        const auto t0 = Clock::now();
+        const RichText r = RichText::parse(*m);
+        const auto t1 = Clock::now();
+        CHECK(seconds(t0, t1) < 1.0);
+        CHECK_FALSE(r.items.empty());
+    }
+    // Nothing is dropped: the unpaired tags are text.
+    CHECK(RichText::parse(closes).plainText() == closes);
+    CHECK(RichText::parse(opens).plainText() == opens);
+    CHECK(RichText::parse(pairs).plainText().size() == 2u * n);
+    // A font name over 256 bytes is not a font: the tag is text.
+    CHECK(RichText::parse(longFont + "a[/font]").plainText() == longFont + "a[/font]");
 }

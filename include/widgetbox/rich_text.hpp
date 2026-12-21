@@ -56,7 +56,8 @@ struct InlineImage {
 ///
 /// parse() reads a small BBCode markup:
 /// - `[b]`, `[i]`, `[u]` (bold, italic, underline), `[color=#rgb]`, `[color=#rrggbb]`,
-///   `[color=#rrggbbaa]`, `[size=N]` (layout units, clamped to [1, 512]) and `[font=family]`,
+///   `[color=#rrggbbaa]`, `[size=N]` (layout units, clamped to [1, 512]) and `[font=family]` (a
+///   name of at most 256 bytes),
 ///   each closed by its `[/tag]`. They nest; the innermost colour, size and font win.
 /// - `[prompt=X]`, where X is any name parseGamepadButton accepts ("A", "dpad-up") or else a
 ///   Shortcut ("Ctrl+S"); `[prompt=A|E]`, a gamepad button then the Shortcut shown for it in
@@ -67,7 +68,7 @@ struct InlineImage {
 /// that is not hex, a size that is not a number, an unknown prompt name), a close tag without
 /// its open tag, or an open tag that is never closed (when tags overlap, as in `[b][i]x[/b][/i]`,
 /// the inner open tag closed out of order is shown as text). parse never throws and never drops
-/// a character of text.
+/// a character of text, and its time is linear in the length of the markup, however hostile.
 struct RichText {
     /// One piece of the document.
     using Item = std::variant<RichSpan, InlinePrompt, InlineImage>;
