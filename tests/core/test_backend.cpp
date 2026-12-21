@@ -763,7 +763,11 @@ TEST_CASE("the capability defaults are all off and the optional calls answer not
     CHECK_FALSE(caps.globalPointer);
     CHECK_FALSE(caps.pointerCapture);
     CHECK_FALSE(caps.displays);
+    CHECK_FALSE(caps.windowStates);
+    CHECK_FALSE(caps.windowLimits);
     const auto id = wb::WindowId{1};
+    CHECK_FALSE(p.setWindowState(id, wb::WindowState::Maximized));
+    CHECK_FALSE(p.setWindowFullscreen(id, true));
     CHECK_FALSE(p.moveWindow(id, {10, 20}));
     CHECK_NOTHROW(p.raiseWindow(id));
     CHECK_FALSE(p.globalPointerPos());

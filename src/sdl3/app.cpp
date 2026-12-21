@@ -538,6 +538,8 @@ struct App::Impl {
         env->DeleteGlobalRef(androidActivity);
         androidActivity = fresh;
         attachNative(mainId, mainSdl);
+        // The new activity starts with the system bars shown; SDL still has the window fullscreen.
+        if (main->isFullscreen()) platform->setWindowFullscreen(mainId, true);
         rebound = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: activity re-created");
       }

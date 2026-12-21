@@ -323,6 +323,37 @@ public:
     void setScreenRect(Rect screenLogical);
     ///@}
 
+    /// The OS window's state. The requests ask the platform; state() is what the platform last
+    /// reported, never what was asked for, so it also follows the window's own buttons, and a
+    /// system that applies a change later, or refuses it, is seen as it is. They need
+    /// PlatformCapabilities::windowStates (Context::platform()->capabilities(), to hide a
+    /// Fullscreen setting where it cannot work): without a platform that has it, for a window
+    /// with no OS window of its own and for a WindowKind::Preview window they do nothing. Asked
+    /// before the window is first shown, they take effect when it is shown. The last request wins.
+    /// - setFullscreen: the whole display at the desktop's size. Leaving returns to the state
+    ///   before it (maximised stays maximised). On Android it hides the system bars.
+    /// - maximize, minimize: nothing on phones; a window that is not resizable cannot be
+    ///   maximised.
+    /// - restore: back from minimised (to the state before it) or from maximised. It does not
+    ///   leave fullscreen.
+    ///@{
+    void setFullscreen(bool on);
+    void maximize();
+    void minimize();
+    void restore();
+    WindowState state() const { return state_; }
+    /// state() is WindowState::Fullscreen (false while a fullscreen window is minimised).
+    bool isFullscreen() const { return state_ == WindowState::Fullscreen; }
+    ///@}
+    /// The new state(), once per change the platform reported, whoever made it. Emitted inside a
+    /// dispatch scope: a slot may destroy the window (it goes when the emit ends) or ask for
+    /// another state (a change reported meanwhile is emitted after the current one).
+    Signal<WindowState> stateChanged;
+    /// Reports the OS window's real state: called by the platform (sdl3::Platform does it from
+    /// SDL's window events), or by an embedded host that handles its window's events itself. A
+    /// no-op when unchanged; otherwise it emits stateChanged. It asks the platform for nothing.
+    void applyState(WindowState s);
+
     /// Tooltips. When a mouse or pen hover moves to a widget whose tooltip() (or the nearest
     /// ancestor's) is not empty, a Context timer starts; if the hover has not changed when it
     /// fires kTooltipDelay seconds later (and that pointer is not pressed), the text shows in a
@@ -664,6 +695,11 @@ private:
     std::string title_;
     bool platformWindow_ = false;  ///< created through PlatformBackend::createWindow
     WindowKind kind_ = WindowKind::Normal;
+    WindowState state_ = WindowState::Normal;
+    bool emittingState_ = false;  ///< applyState is emitting: a nested one leaves its change to it
+    /// The platform, when it offers `capability` and this window can use it; else null.
+    PlatformBackend* platformWith(bool PlatformCapabilities::*capability) const noexcept;
+    void requestState(WindowState s);
     std::function<void()> closeHandler_;
     bool tearingDown_ = false;
     DrawList drawList_;

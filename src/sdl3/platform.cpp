@@ -281,6 +281,7 @@ SDL_Window* Platform::openWindow(Window& w) {
   if (!s) return nullptr;
   if (windows_.count(w.id())) detachWindow(w.id());
   map(w.id(), Entry{s, SDL_GetWindowID(s), true, factor, false, WindowKind::Normal, 0, std::nullopt});
+  w.applyState(WindowState::Normal);  // last: user code
   return s;
 }
 
@@ -288,11 +289,15 @@ void Platform::attachWindow(Window& w, SDL_Window* host) {
   if (!host) return;
   if (windows_.count(w.id())) detachWindow(w.id());
   map(w.id(), Entry{host, SDL_GetWindowID(host), false, factorOf(host), false, WindowKind::Normal, 0, std::nullopt});
+  w.applyState(detail::stateFromFlags(windows_[w.id()].stateFlags));  // last: user code
 }
 
 void Platform::map(WindowId id, const Entry& e) {
   Entry& mapped = windows_[id] = e;
   raise(mapped);  // a new window is on top
+  // A hidden window's flags also hold the requests it applies at its show: its events tell then.
+  const SDL_WindowFlags flags = SDL_GetWindowFlags(e.window);
+  mapped.stateFlags = (flags & SDL_WINDOW_HIDDEN) ? 0 : flags & detail::kStateFlags;
   bySdlId_[e.sdlId] = id;
 }
 
@@ -456,6 +461,16 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
     wake_->pending = false;
     return true;
   }
+  if (detail::isStateEvent(e.type)) {
+    if (auto id = windowId(e.window.windowID)) {
+      SDL_WindowFlags& flags = windows_.at(*id).stateFlags;
+      flags = detail::stateFlagsAfter(flags, e.type);
+      const WindowState state = detail::stateFromFlags(flags);
+      if (Window* w = findWindow(ctx, *id)) w->applyState(state);  // user code: the entry may go
+    }
+    // A shown window is also raised, below.
+    if (e.type != SDL_EVENT_WINDOW_SHOWN) return true;
+  }
   switch (e.type) {
     case SDL_EVENT_DID_ENTER_BACKGROUND:
       if (!manageLifecycle_) return false;
@@ -568,18 +583,26 @@ std::optional<TextScaleSettings> Platform::textScaleDefaults() const {
 }
 
 PlatformCapabilities Platform::capabilities() const {
-  if (!supportsMultipleWindows()) return {};  // phones
-  PlatformCapabilities c;
-  c.raiseWindows = true;
-  if (positionsKnown()) {
-    c.windowPositions = true;
-    c.moveWindows = true;
-    c.previewWindows = true;
-    c.globalPointer = true;
-    c.pointerCapture = true;
-    c.displays = true;
+  return detail::platformCapabilities(!supportsMultipleWindows(), positionsKnown());
+}
+
+bool Platform::setWindowState(WindowId id, WindowState s) {
+  if (s == WindowState::Fullscreen) return setWindowFullscreen(id, true);
+  auto it = windows_.find(id);
+  if (it == windows_.end() || it->second.kind == WindowKind::Preview) return false;
+  if (!detail::windowStateOffered(s, !supportsMultipleWindows())) return false;
+  // SDL keeps a hidden window's request for its show.
+  switch (s) {
+    case WindowState::Maximized: return SDL_MaximizeWindow(it->second.window);
+    case WindowState::Minimized: return SDL_MinimizeWindow(it->second.window);
+    default: return SDL_RestoreWindow(it->second.window);
   }
-  return c;
+}
+
+bool Platform::setWindowFullscreen(WindowId id, bool on) {
+  auto it = windows_.find(id);
+  if (it == windows_.end() || it->second.kind == WindowKind::Preview) return false;
+  return SDL_SetWindowFullscreen(it->second.window, on);
 }
 
 void Platform::setManageLifecycle(bool on) { manageLifecycle_ = on; }

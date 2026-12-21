@@ -501,7 +501,8 @@ public:
     /// w.title(), sized w.size() converted with the primary display's content scale. Null (with
     /// the SDL error kept) on failure. Does not fire the window-created handler.
     SDL_Window* openWindow(Window& w);
-    /// Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping.
+    /// Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping. The
+    /// host window's state is reported at once (Window::applyState), then through processEvent.
     /// Call detachWindow before SDL_DestroyWindow(host): that fires the window-destroying handler
     /// while the window is alive, so a renderer can release it. A host window destroyed without detaching
     /// is dropped from the mapping when processEvent sees its SDL_EVENT_WINDOW_DESTROYED, without
@@ -577,6 +578,8 @@ public:
     /// open/close the gamepad (a failed open is ignored); everything translateEvent maps is queued with
     /// ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
     /// SDL_EVENT_SYSTEM_THEME_CHANGED sets the Context's system appearance (appearanceFromSdl).
+    /// SDL_EVENT_WINDOW_MAXIMIZED, MINIMIZED, RESTORED, ENTER_FULLSCREEN and LEAVE_FULLSCREEN (and
+    /// SHOWN, which ends a minimise) report the window's state (Window::applyState).
     /// SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
     /// raised (see windowAt) and are otherwise handled as before.
     /// SDL_EVENT_WINDOW_FOCUS_LOST during a sticky drag (Context::dragSticky, drag_drop.hpp) posts
@@ -633,7 +636,8 @@ public:
     /// and, unless the video driver is Wayland, windowPositions (from the same check as
     /// windowOrigin), moveWindows, previewWindows, globalPointer, pointerCapture and displays.
     /// moveWindows is reported on every non-Wayland desktop driver, offscreen included, whose
-    /// shown windows ignore moves. On Wayland only raiseWindows; on phones none.
+    /// shown windows ignore moves. windowStates and windowLimits on every desktop driver; on phones
+    /// windowStates only (for fullscreen).
     PlatformCapabilities capabilities() const override;
     /// Constants per build platform, not OS queries (longPressSeconds, doubleTapSeconds,
     /// touchSlop, doubleTapSlop, overscroll): Android 0.4, 0.3, 8, 100, Stretch; iOS 0.5, 0.35,
@@ -696,6 +700,15 @@ public:
     bool rumbleGamepad(int id, float low, float high, std::uint32_t ms) override;
     /// SDL_SetGamepadPlayerIndex on the pad this Platform opened for the id (-1 clears it).
     void setGamepadPlayer(int id, int player) override;
+    /// SDL_MaximizeWindow, SDL_MinimizeWindow and SDL_RestoreWindow (Fullscreen: as
+    /// setWindowFullscreen(id, true)), for owned and attached windows. SDL keeps a hidden window's
+    /// request until it is shown. False, doing nothing, for an unknown id, a Preview window, any
+    /// state but Fullscreen on phones, and when SDL refuses (a window that is not resizable cannot
+    /// be maximised). processEvent reports the outcome (Window::applyState).
+    bool setWindowState(WindowId id, WindowState s) override;
+    /// SDL_SetWindowFullscreen at the desktop's size, likewise. On Android it hides the system
+    /// bars, on iOS the status bar.
+    bool setWindowFullscreen(WindowId id, bool on) override;
 
 private:
     struct Entry {
@@ -708,6 +721,8 @@ private:
         std::uint64_t raiseSeq = 0;  ///< see windowAt: higher means raised more recently
         /// The options text input was last started with (setTextInput); nullopt once stopped.
         std::optional<TextInputOptions> textInput;
+        /// SDL's minimised, fullscreen and maximised flags as its window events reported them.
+        SDL_WindowFlags stateFlags = 0;
     };
     static constexpr int kBackground = 1, kForeground = 2;
     struct WakeState {

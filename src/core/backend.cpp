@@ -200,6 +200,23 @@ void Context::setPlatform(PlatformBackend* p) {
             }
         }
     }
+    // A re-homed window's OS window is a new one, in the Normal state: reported as such, then the
+    // state it had is asked of the new platform (a minimised one just shows).
+    {
+        DispatchGuard guard(*this);
+        const auto wins = windowPtrs_;
+        for (Window* w : wins) {
+            const WindowState was = w->state_;
+            if (!w->detached_ || was == WindowState::Normal) continue;
+            try {
+                w->applyState(WindowState::Normal);
+            } catch (...) {
+                if (!thrown) thrown = std::current_exception();
+            }
+            if (was == WindowState::Fullscreen) w->setFullscreen(true);
+            else if (was == WindowState::Maximized) w->maximize();
+        }
+    }
     if (thrown) std::rethrow_exception(thrown);
 }
 

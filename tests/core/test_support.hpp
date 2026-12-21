@@ -247,6 +247,12 @@ struct FakePlatform : PlatformBackend {
     // destroyWindow takes it out.
     std::vector<WindowId> zOrder;
     std::vector<WindowId> previews;  // created with WindowKind::Preview
+    // Every setWindowState and setWindowFullscreen call, in order. They only record: a test
+    // reports the outcome itself with Window::applyState, as a platform would later.
+    std::vector<std::pair<WindowId, WindowState>> stateRequests;
+    std::vector<std::pair<WindowId, bool>> fullscreenRequests;
+    std::function<void(WindowId, bool)> onFullscreen;  // runs inside setWindowFullscreen when set
+    bool throwOnState = false;  // both throw
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
@@ -313,6 +319,17 @@ struct FakePlatform : PlatformBackend {
         return caps.pointerCapture;
     }
     std::vector<Rect> displays() override { return displayRects; }
+    bool setWindowState(WindowId id, WindowState s) override {
+        stateRequests.emplace_back(id, s);
+        if (throwOnState) throw std::runtime_error("setWindowState failed");
+        return caps.windowStates;
+    }
+    bool setWindowFullscreen(WindowId id, bool on) override {
+        fullscreenRequests.emplace_back(id, on);
+        if (throwOnState) throw std::runtime_error("setWindowFullscreen failed");
+        if (onFullscreen) onFullscreen(id, on);
+        return caps.windowStates;
+    }
 
 private:
     void toFront(WindowId id) {

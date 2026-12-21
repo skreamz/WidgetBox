@@ -133,6 +133,61 @@ void Window::setScreenRect(Rect screenLogical) {
     resize({screenLogical.w, screenLogical.h});
 }
 
+PlatformBackend* Window::platformWith(bool PlatformCapabilities::*capability) const noexcept {
+    PlatformBackend* p = ctx_->platform_;
+    if (!p || kind_ == WindowKind::Preview) return nullptr;
+    try {
+        return p->capabilities().*capability ? p : nullptr;
+    } catch (...) {
+        return nullptr;  // unsupported
+    }
+}
+
+// Every request goes on, whatever state_ says: an earlier one may not have been applied yet.
+void Window::requestState(WindowState s) {
+    if (PlatformBackend* p = platformWith(&PlatformCapabilities::windowStates)) {
+        try {
+            p->setWindowState(id_, s);
+        } catch (...) {
+            // Unsupported.
+        }
+    }
+}
+
+void Window::maximize() { requestState(WindowState::Maximized); }
+void Window::minimize() { requestState(WindowState::Minimized); }
+void Window::restore() { requestState(WindowState::Normal); }
+
+void Window::setFullscreen(bool on) {
+    if (PlatformBackend* p = platformWith(&PlatformCapabilities::windowStates)) {
+        try {
+            p->setWindowFullscreen(id_, on);
+        } catch (...) {
+            // Unsupported.
+        }
+    }
+}
+
+void Window::applyState(WindowState s) {
+    if (s == state_) return;
+    WindowState told = std::exchange(state_, s);
+    if (emittingState_) return;  // a slot's request applied at once: the loop below reports it
+    Context& ctx = *ctx_;  // a slot may destroy this window (when the guard goes)
+    {
+        Context::DispatchGuard guard(ctx);
+        struct Reset {
+            bool& flag;
+            ~Reset() { flag = false; }
+        } reset{emittingState_};
+        emittingState_ = true;
+        while (told != state_) {
+            told = state_;
+            stateChanged.emit(told);
+        }
+    }
+    ctx.rethrowDeferred();
+}
+
 // Popups go first, so no anchor's destroyed signal reaches one. The overlay outlives the root,
 // so the root's destroyed handlers may still use overlay(). Popup::open refuses to open from
 // here on (tearingDown_).

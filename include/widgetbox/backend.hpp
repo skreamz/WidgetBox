@@ -28,6 +28,15 @@ enum class WindowId : std::uint32_t {};
 /// platform with PlatformCapabilities::previewWindows.
 enum class WindowKind { Normal, Preview };
 
+/// What the platform reports about an OS window (Window::state). Minimized wins over Fullscreen,
+/// which wins over Maximized: a minimised fullscreen window is Minimized.
+enum class WindowState : std::uint8_t {
+    Normal,      ///< at its own size
+    Maximized,   ///< filling the desktop's usable area, with its title bar
+    Minimized,   ///< out of sight, in the task bar or dock
+    Fullscreen,  ///< the whole display, at the desktop's size (on phones: no system bars)
+};
+
 /// What kind of text a text-input widget takes: a hint for the on-screen keyboard and the input
 /// method. Platforms that have no such keyboard ignore it.
 enum class TextInputKind : std::uint8_t {
@@ -134,6 +143,12 @@ struct PlatformCapabilities {
     bool pointerCapture = false;
     /// displays.
     bool displays = false;
+    /// setWindowState and setWindowFullscreen (Window::setFullscreen, maximize, minimize,
+    /// restore), and the platform reports the window's real state to Window::applyState. A phone
+    /// that offers it has fullscreen only: the other states are refused there.
+    bool windowStates = false;
+    /// The window's size limits and setWindowSize (Window::setMinSize and the like).
+    bool windowLimits = false;
 };
 
 /// Alpha and colour contract for every RendererBackend:
@@ -328,6 +343,17 @@ public:
     /// The platform's text size defaults. Context::setPlatform copies them into
     /// Context::textScaleSettings unless code has set its own. The default answers nothing.
     virtual std::optional<TextScaleSettings> textScaleDefaults() const { return std::nullopt; }
+    /// Asks for a window state (Window::maximize, minimize, restore: Normal). Normal brings a
+    /// minimised or maximised window back; it does not leave fullscreen (setWindowFullscreen).
+    /// The call only asks: what the window became is reported to Window::applyState, at once or
+    /// later. A window not shown yet takes the state when it is shown. Every request is passed
+    /// on, also one the window seems to satisfy already (an earlier one may still be on its way),
+    /// and the last one wins. False when refused. The default returns false.
+    virtual bool setWindowState(WindowId, WindowState) { return false; }
+    /// Enters or leaves fullscreen at the desktop's size (Window::setFullscreen); leaving returns
+    /// to the state before it, so a maximised window is maximised again. Otherwise as
+    /// setWindowState. The default returns false.
+    virtual bool setWindowFullscreen(WindowId, bool /*on*/) { return false; }
     /// Rumbles a connected pad (Context::rumble): low and high are the low- and high-frequency
     /// motors' strengths in [0, 1], ms how long; 0 strengths stop it. Returns whether the pad
     /// rumbles (false for an unknown id or a pad without rumble). The default returns false.
