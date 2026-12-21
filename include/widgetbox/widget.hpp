@@ -19,6 +19,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/effects.hpp"
 #include "widgetbox/event.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture.hpp"
 #include "widgetbox/signal.hpp"
@@ -91,6 +92,33 @@ enum class Role {
 };
 
 enum class Align { Start, Center, End, Fill };
+
+/// How Widget::measureText, drawText and drawTextAt lay text out and colour it. The same spec
+/// measures and draws, so the two agree. The default is the widget's own style, starting at the
+/// left and centred down, on one line.
+struct TextSpec {
+    /// The style that gives the font (family, size, weight, slant), the letter spacing, the line
+    /// height, the outline, the shadow and the colour. Null is the widget's own style(). A style
+    /// from Widget::resolveStyle, style() or partStyle() already has the font scale in its size,
+    /// which is used as it is. It must outlive the call.
+    const Style* style = nullptr;
+    /// Instead of the style's size: a size as a theme writes it, which the call multiplies by the
+    /// font scale (Context::fontFactor). One that is not a positive number is ignored.
+    std::optional<float> fontSize{};
+    /// Instead of the style's weight (100 to 900, clamped).
+    std::optional<int> fontWeight{};
+    /// The glyphs' colour; unset is the style's foreground. The outline and the shadow keep theirs,
+    /// and draw under a transparent colour too.
+    std::optional<Color> color{};
+    /// Across: Start (left), Center or End (right). Fill counts as Start.
+    Align align = Align::Start;
+    /// Down: Start (top), Center or End (bottom). Fill counts as Start.
+    Align verticalAlign = Align::Center;
+    /// Wrapping, eliding, the line limit and the width they work to (`maxWidth`). letterSpacing
+    /// and lineHeight replace the style's when they are not 0. `options.align` is not read: use
+    /// `align`.
+    TextOptions options{};
+};
 
 /// Fractions of the parent rect (as in Godot).
 struct Anchors { float left = 0, top = 0, right = 0, bottom = 0; };
@@ -747,6 +775,32 @@ public:
     /// which undoes the rule, and so on: hover may flip every frame. Keep hover rules to colours,
     /// borders, radius and shadow.
     const Style& style() const;
+    /// theme().resolve(type, tag, states, part) with the font scale (Context::fontFactor) in its
+    /// fontSize, as style() has it: the look of something another widget draws, such as a grid's
+    /// cells, for measuring its text (TextSpec::style). It is what the theme says: another widget's
+    /// own setSkin and setStylePatch are not in it.
+    Style resolveStyle(std::string_view type, std::string_view tag, WidgetStates states,
+                       std::string_view part = {}) const;
+
+    /// The size of `text` in layout units as drawText draws it. With no `spec.options.maxWidth` the
+    /// width is unlimited, so to measure wrapped or elided text set it to the width of the box
+    /// it will be drawn in. {0, 0} for a widget outside a Context. While a transform that scales is
+    /// pushed, text is shaped for the bigger or smaller pixels, and the drawn size can differ from
+    /// this one by the rounding of glyphs to pixels. Lays out through the Context's text cache, so
+    /// calling it every frame is cheap.
+    Size measureText(std::string_view text, const TextSpec& spec = {}) const;
+    /// Draws `text` in `box` (layout units) as a Label of that style does: placed by
+    /// `spec.align` and `spec.verticalAlign`, and clipped to `box` when it is bigger. Each of
+    /// several lines is aligned on its own, by its glyphs. With no `spec.options.maxWidth`, text
+    /// that wraps, elides or has a line limit fits the box's width. Returns the text's own box,
+    /// before any clipping, also for text that draws nothing because it is transparent, so something can
+    /// be placed beside it. Call it while painting. A widget outside a Context and a `box` that is
+    /// not finite draw nothing and return an empty rect.
+    Rect drawText(Painter& p, std::string_view text, Rect box, const TextSpec& spec = {}) const;
+    /// Draws `text` at `point`, which the alignments place on the text's box: Start puts its left
+    /// (or top) there, Center its middle, End its right (or bottom). It is never clipped. Several lines
+    /// are aligned one by one. Otherwise as drawText.
+    Rect drawTextAt(Painter& p, std::string_view text, Vec2 point, const TextSpec& spec = {}) const;
 
     /// Everything paint() may draw outside bounds(): the bounds, united with the shadow's quad
     /// (offset, expanded by 1.5 * blur) and, while it shows, the focus ring; then outset by the

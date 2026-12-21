@@ -1,0 +1,51 @@
+#include <cstddef>
+
+#include <doctest/doctest.h>
+
+#include "alloc_counter.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace {
+
+// Measures and draws text the ways a chart does: one line, wrapped and aligned, elided, decorated.
+struct TextDrawing : wb::Widget {
+    wb::Style shadowed;
+    float measured = 0;
+    wb::Size measure(wb::Size) override { return {300, 200}; }
+    void paint(wb::Painter& p) override {
+        const wb::Rect box{10, 10, 90, 80};
+        measured += measureText("total visits this week").w;
+        drawText(p, "total visits this week", box);
+        drawText(p, "total visits this week", box, {.align = wb::Align::Center, .options = {.wrap = true}});
+        drawText(p, "total visits this week", box, {.style = &shadowed, .align = wb::Align::End, .options = {.wrap = true}});
+        drawText(p, "total visits this week", box, {.options = {.elide = true}});
+        drawTextAt(p, "12k\n13k", {200, 100}, {.fontSize = 22.f, .fontWeight = 700, .align = wb::Align::End});
+    }
+};
+
+}  // namespace
+
+TEST_CASE("text drawn by a widget allocates nothing once warm") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& w = win.root().add<TextDrawing>();
+    w.shadowed.fontSize = 13;
+    w.shadowed.foreground = {255, 255, 255, 255};
+    w.shadowed.textShadow = wb::TextShadow{{1, 2}, 0, {0, 0, 0, 255}};
+    for (int i = 0; i < 3; ++i) {
+        ctx.update(1.0 / 60);
+        ctx.paintWindow(win);
+    }
+    const std::size_t before = wb::test::allocations();
+    std::size_t vertices = 0;
+    for (int i = 0; i < 50; ++i) {
+        ctx.update(1.0 / 60);
+        vertices += ctx.paintWindow(win).vertices.size();
+    }
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(vertices > 50 * 100);
+    CHECK(w.measured > 0);
+}

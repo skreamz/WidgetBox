@@ -33,6 +33,26 @@ struct NineSliceDraw {
     TextureFilter filter = TextureFilter::Linear;
 };
 
+/// How the two ends of an open stroke look (Painter::strokePolyline, Painter::strokeArc).
+enum class LineCap : std::uint8_t {
+    Butt,    ///< the stroke stops at its end point
+    Round,   ///< a half circle of the stroke's width around the end point
+    Square,  ///< the stroke runs on for half its width
+};
+
+/// Two colours running along a line, for Painter's filled shapes. `from` and `to` are points in
+/// layout units, under the painter's transform like the shape itself: the colour is `start` at
+/// `from` and `end` at `to`, changes linearly between them (each channel of the sRGB-encoded
+/// colour and the straight alpha on its own), stays the same across the line, and keeps the end
+/// colours beyond both points. The colour is exact everywhere in the shape. A gradient whose two
+/// points are equal or not finite draws nothing.
+struct LinearGradient {
+    Vec2 from{};    ///< where the colour starts to change
+    Vec2 to{};      ///< where it has changed
+    Color start{};  ///< the colour at `from` and before it
+    Color end{};    ///< the colour at `to` and past it
+};
+
 namespace detail {
 // The Painter's stacks and tessellation scratch (src/core/animation_detail.hpp).
 struct PainterScratch;
@@ -86,14 +106,77 @@ public:
     void fillGradient(Rect r, Color topLeft, Color topRight, Color bottomLeft, Color bottomRight);
     /// radius <= 0 behaves like fillRect; radius is clamped to half the smaller side.
     void fillRoundedRect(Rect r, float radius, Color c);
+    // The gradient overloads are templates (of nothing the caller sees) so that a braced colour,
+    // which could also be read as the start of a LinearGradient, keeps meaning a Color.
+    /// fillRoundedRect in a gradient; the pixels covered are the same.
+    template <int = 0>
+    void fillRoundedRect(Rect r, float radius, const LinearGradient& g);
     /// The stroke lies inside `r` (like a CSS border); the outer edge matches fillRoundedRect.
     void strokeRoundedRect(Rect r, float radius, float width, Color c);
     /// An anti-aliased open polyline through `pts` (layout units), `width` wide, centred on the
-    /// path, with butt ends. Joins are mitred, or bevelled where the miter would be longer than
+    /// path, its two ends finished by `cap`. Joins are mitred, or bevelled where the miter would be longer than
     /// 2 * width (an SVG miter limit of 2). Strokes thinner than one pixel render one pixel wide
     /// with proportional alpha. Fewer than 2 points, a width <= 0 or a non-finite value emit
     /// nothing; repeated points are skipped.
-    void strokePolyline(std::span<const Vec2> pts, float width, Color c);
+    void strokePolyline(std::span<const Vec2> pts, float width, Color c, LineCap cap = LineCap::Butt);
+    /// The most points a concave polygon may have (fillPolygon).
+    static constexpr std::size_t kMaxConcavePoints = 4096;
+    /// Fills the simple polygon `points` (layout units, either winding, closed for you) with
+    /// anti-aliased edges. No pixel of the interior is covered twice, so a translucent fill is
+    /// even. A convex polygon may have any number of points; a concave one with more than
+    /// kMaxConcavePoints draws nothing. A concave one usually costs a little more than in proportion
+    /// to its points and never more than their square (fillArea is cheaper for a chart). A polygon that crosses itself stays within its points' bounds (plus
+    /// the fringe), but which parts are filled is not specified. Parts thinner than a pixel are
+    /// drawn up to a pixel wide. Fewer than 3 points, points all on one line and non-finite values
+    /// draw nothing; repeated points are skipped.
+    void fillPolygon(std::span<const Vec2> points, Color c);
+    /// fillPolygon in a gradient; the pixels covered are the same.
+    template <int = 0>
+    void fillPolygon(std::span<const Vec2> points, const LinearGradient& g);
+    /// Fills between the line through `points`, which runs left to right, and the horizontal line
+    /// y = `baseline`, down (or up) from the first and last points: the area of a chart. The line
+    /// may cross the baseline; both sides are filled. The edges are anti-aliased, no interior
+    /// pixel is covered twice, and the cost is linear in the number of points. A point left of
+    /// the last one used is skipped; points at the same x make a vertical step (of three or more,
+    /// the first and the last count). Where a line goes up and down again within a pixel, each column
+    /// of pixels fades from the lowest value in it to the highest: a spike in dense data still
+    /// shows, and the area is about right. The bars of a step chart keep their exact sides down to
+    /// about half a pixel wide. Fewer than 2 usable points and non-finite values draw nothing.
+    void fillArea(std::span<const Vec2> points, float baseline, Color c);
+    /// fillArea in a gradient; the pixels covered are the same.
+    template <int = 0>
+    void fillArea(std::span<const Vec2> points, float baseline, const LinearGradient& g);
+    /// Fills a circle with an anti-aliased edge. Its outline, like that of every round shape here,
+    /// is within 0.1 physical pixels of the true curve at any size up to a radius of about 21000
+    /// pixels (at most 1024 segments a turn). A circle under a pixel across is drawn one pixel
+    /// wide with proportional alpha. A radius <= 0 or a non-finite value draws nothing.
+    void fillCircle(Vec2 centre, float radius, Color c);
+    /// fillCircle in a gradient; the pixels covered are the same.
+    template <int = 0>
+    void fillCircle(Vec2 centre, float radius, const LinearGradient& g);
+    /// Strokes a circle, `width` wide and centred on `radius` (strokeRoundedRect's lies inside
+    /// instead). A width of twice the radius or more fills it to the centre. Strokes under a pixel
+    /// are one pixel wide with proportional alpha. A radius or width <= 0 or a non-finite value
+    /// draws nothing.
+    void strokeCircle(Vec2 centre, float radius, float width, Color c);
+    /// Fills a slice of a pie, or a segment of a ring when `innerRadius` is above 0 (below 0
+    /// counts as 0). Angles are degrees clockwise with 0 at the top, as on a clock: 90 points
+    /// right. The slice runs from `startDeg` for `sweepDeg`, anticlockwise when that is negative;
+    /// 360 or more either way is a closed ring or a full circle with no seam. The edges are
+    /// anti-aliased and no interior pixel is covered twice. A slice or ring thinner than a pixel
+    /// is drawn about a pixel wide with proportional alpha. A radius <= 0, an innerRadius >=
+    /// radius, a sweep of 0 or a non-finite value draws nothing.
+    void fillPie(Vec2 centre, float radius, float startDeg, float sweepDeg, Color c, float innerRadius = 0);
+    /// fillPie in a gradient; the pixels covered are the same.
+    template <int = 0>
+    void fillPie(Vec2 centre, float radius, float startDeg, float sweepDeg, const LinearGradient& g, float innerRadius = 0);
+    /// Strokes an arc, `width` wide and centred on `radius`, with fillPie's angles, its two ends
+    /// finished by `cap`; a closed ring (a sweep of 360 or more) has none. A width of twice the
+    /// radius or more fills to the centre. Where the gap between the ends is too small for both
+    /// caps, they meet in its middle. Strokes under a pixel are one pixel wide with proportional
+    /// alpha. A radius or width <= 0, a sweep of 0 or a non-finite value draws nothing.
+    void strokeArc(Vec2 centre, float radius, float startDeg, float sweepDeg, float width, Color c,
+                   LineCap cap = LineCap::Butt);
     /// `blur` follows CSS box-shadow semantics (sigma = blur / 2); the quad is expanded by
     /// 1.5 * blur (3 sigma) on every side. The un-expanded rect goes in DrawCmd::shadowRect.
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);
@@ -221,10 +304,15 @@ private:
     std::uint32_t addVertex(Vec2 pos, Vec2 uv, std::uint32_t color);
     void addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c);
     void addQuadPx(Rect px, Rect uv, std::uint32_t color);
-    void fillPolygon(std::span<const Vec2> pts, float insetPx, Color c);
+    /// The convex, clockwise outline `pts` (physical pixels), its solid part inset by insetPx.
+    void fillConvexPx(std::span<const Vec2> pts, float insetPx, Color c);
+    /// Emits the scratch's mesh (painter_shapes.hpp) in `c`.
+    void emitMesh(Color c);
+    /// In a gradient: triangles are cut where it starts and ends, so that every piece is linear.
+    void emitMesh(const LinearGradient& g);
     /// Under a rotating residual, a transparent ring half a pixel wide outside the axis-aligned
     /// rectangle whose column edges are xs and row edges ys (physical pixels, at least two
-    /// each), so its rotated edges are anti-aliased as fillPolygon's are. us and vs are the
+    /// each), so its rotated edges are anti-aliased as fillConvexPx's are. us and vs are the
     /// texture coordinates at those edges (the ring samples the edge texels); corners are the
     /// colours at the top-left, top-right, bottom-right and bottom-left, interpolated along the
     /// edges. Uses the current command.
@@ -262,6 +350,15 @@ private:
     std::unique_ptr<detail::PainterScratch, detail::PainterScratchDeleter> owned_;
     detail::PainterScratch* scratch_;
 };
+
+// The gradient overloads are defined, and instantiated for good, in painter.cpp.
+/// @cond WB_INTERNAL
+extern template void Painter::fillRoundedRect<0>(Rect, float, const LinearGradient&);
+extern template void Painter::fillPolygon<0>(std::span<const Vec2>, const LinearGradient&);
+extern template void Painter::fillArea<0>(std::span<const Vec2>, float, const LinearGradient&);
+extern template void Painter::fillPie<0>(Vec2, float, float, float, const LinearGradient&, float);
+extern template void Painter::fillCircle<0>(Vec2, float, const LinearGradient&);
+/// @endcond
 
 /// @}
 

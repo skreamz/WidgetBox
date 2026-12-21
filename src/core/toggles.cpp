@@ -45,7 +45,7 @@ void Toggle::setTextImpl(std::string t) {
 
 Size Toggle::measure(Size) {
     const Insets pad = style().padding;
-    const Size t = measureText(*this, text_, {});
+    const Size t = detail::measureText(*this, text_, {});
     return {kIndicator + kGap + t.w + pad.left + pad.right, std::max(kIndicator, t.h) + pad.top + pad.bottom};
 }
 

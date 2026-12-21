@@ -49,12 +49,9 @@ void Spectrum::paintContent(wb::Painter& p) {
         const float h = (base - b.y) * levels_[i];
         if (h < 1.f) continue;
         const wb::Color mid = wb::lerp(accent, top, levels_[i]);
-        p.fillGradient({x, base - h + radius, barW, h - radius}, mid, mid, accent, accent);
-        p.fillRoundedRect({x, base - h, barW, std::min(h, 2 * radius)}, radius, mid);
-        wb::Color reflect = accent;
-        reflect.a = 46;
-        wb::Color clear = accent;
-        clear.a = 0;
+        p.fillRoundedRect({x, base - h, barW, h}, radius,
+                          wb::LinearGradient{.from = {0, base - h}, .to = {0, base}, .start = mid, .end = accent});
+        const wb::Color reflect = accent.withAlpha(0.18f), clear = accent.withAlpha(0);
         const float rh = std::min(h * 0.35f, b.y + b.h - base - 1);
         if (rh > 1) p.fillGradient({x, base + 1, barW, rh}, reflect, reflect, clear, clear);
     }

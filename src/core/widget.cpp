@@ -872,6 +872,13 @@ const Style& Widget::style() const {
     return style_.self.current;
 }
 
+Style Widget::resolveStyle(std::string_view type, std::string_view tag, WidgetStates states,
+                           std::string_view part) const {
+    Style s = theme().resolve(type, tag, states, part);
+    if (const Context* ctx = context()) s.fontSize *= ctx->fontFactor();
+    return s;
+}
+
 const Style& Widget::partStyle(std::size_t i) const {
     // A style first resolved in a base constructor saw the base's (shorter) part list.
     if (!style_.resolved || style_.parts.size() != styleParts().size()) snapStyle();

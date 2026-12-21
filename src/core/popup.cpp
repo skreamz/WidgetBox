@@ -64,7 +64,7 @@ public:
     Size measure(Size available) override {
         const Insets pad = style().padding;
         const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
-        const Size t = measureText(*this, text_, multiLineOptions(style(), options(wrapWidthFor(available.w))));
+        const Size t = detail::measureText(*this, text_, multiLineOptions(style(), options(wrapWidthFor(available.w))));
         return {t.w + padW, t.h + padH};
     }
     void arrange(Rect r) override {

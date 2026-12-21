@@ -224,7 +224,7 @@ std::string Screen::checkFit() const {
             why = std::string(sa->typeName()) + " scrolls sideways";
         if (const auto* l = dynamic_cast<const wb::Label*>(w); l && !l->wrap() && !l->text().empty()) {
             const wb::Style& s = l->style();
-            const float need = textWidth(s, l->text()) + s.padding.left + s.padding.right;
+            const float need = l->measureText(l->text()).w + s.padding.left + s.padding.right;
             if (b.w + 0.5f < need)
                 why = "the label '" + l->text() + "' is " + std::to_string(static_cast<int>(b.w)) + " wide, not " +
                       std::to_string(static_cast<int>(std::ceil(need)));
@@ -243,12 +243,14 @@ std::string Screen::checkFit() const {
 
     // Every tab as wide as its text: no eliding, no overflow chevron.
     if (tabs_->overflowing()) return "the category tabs overflow";
-    const wb::Style tab = tabs_->theme().resolve("TabBar", tabs_->tag(), {}, "tab");
-    for (std::size_t i = 0; i < tabs_->count(); ++i)
-        if (tabs_->tabRect(i).w + 0.5f < textWidth(tab, tabs_->tab(i).text) + tab.padding.left + tab.padding.right)
+    const wb::Style tab = tabs_->resolveStyle("TabBar", tabs_->tag(), {}, "tab");
+    for (std::size_t i = 0; i < tabs_->count(); ++i) {
+        const float need =
+            tabs_->measureText(tabs_->tab(i).text, {.style = &tab}).w + tab.padding.left + tab.padding.right;
+        if (tabs_->tabRect(i).w + 0.5f < need)
             return "the " + tabs_->tab(i).text + " tab is cut (" + std::to_string(tabs_->tabRect(i).w) + " of " +
-                   std::to_string(textWidth(tab, tabs_->tab(i).text) + tab.padding.left + tab.padding.right) + ", bar " +
-                   std::to_string(tabs_->bounds().w) + ")";
+                   std::to_string(need) + ", bar " + std::to_string(tabs_->bounds().w) + ")";
+    }
     // The bag grid: equal margins left and right of a full row, clear of the scrollbar.
     const wb::Rect view = bagScroll_->bounds();
     const wb::Rect first = bag_[0]->bounds(), last = bag_[static_cast<std::size_t>(grid_->columns() - 1)]->bounds();

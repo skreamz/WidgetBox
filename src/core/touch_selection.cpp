@@ -233,7 +233,7 @@ Size EditBar::measure(Size) {
     const Insets ip = is.padding;
     float w = pad.left + pad.right, h = 0;
     for (std::size_t i = 0; i < count_; ++i) {
-        const Size t = measureText(*this, is, labels_[i], TextOptions{});
+        const Size t = detail::measureText(*this, is, labels_[i], TextOptions{});
         w += t.w + ip.left + ip.right;
         h = std::max(h, t.h + ip.top + ip.bottom);
     }
@@ -249,7 +249,7 @@ void EditBar::arrange(Rect r) {
     const float itemH = std::max(0.f, r.h - pad.top - pad.bottom);
     float x = r.x + pad.left;
     for (std::size_t i = 0; i < count_; ++i) {
-        const float w = measureText(*this, is, labels_[i], TextOptions{}).w + ip.left + ip.right;
+        const float w = detail::measureText(*this, is, labels_[i], TextOptions{}).w + ip.left + ip.right;
         rects_[i] = {x, r.y + pad.top, w, itemH};
         x += w + kSeparatorWidth;
     }

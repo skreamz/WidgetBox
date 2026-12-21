@@ -48,6 +48,13 @@ struct PainterLayer {
     bool passthrough = false;  // over the id limits: the content is drawn into the parent instead
 };
 
+// A vertex of PainterScratch::mesh: pixels before the residual, and how much of the colour's alpha
+// it takes (1 solid, 0 the outside of the fringe).
+struct MeshVertex {
+    Vec2 pos{};
+    float coverage = 0;
+};
+
 struct PainterScratch {
     std::vector<Rect> clips;        // physical pixels; the viewport first
     std::vector<Affine2> transforms;  // composed layout-to-layout matrices; empty is the identity
@@ -60,6 +67,25 @@ struct PainterScratch {
     std::vector<Vec2> edges;     // outwardNormals' edge normals
     std::vector<Vec2> polyline;  // strokePolyline's points in physical pixels
     std::vector<Vec2> segments;  // strokePolyline's segment normals
+    // painter_shapes.cpp: the mesh, and what building it needs (one entry per outline point).
+    std::vector<MeshVertex> mesh;
+    std::vector<std::uint32_t> meshIndices;
+    std::vector<double> meshAlong;  // each mesh vertex's place along a gradient: 0 at its start, 1 at its end
+    std::vector<Vec2> inward, outward;      // miter vectors (both point outwards) for a 1 px offset
+    std::vector<Vec2> solid, clear;         // the outline moved inwards and outwards
+    std::vector<float> inwardBy, outwardBy;  // the part of each miter that is safe to move by, 0..1
+    std::vector<std::uint32_t> ringPrev, ringNext, reflex, triangles;  // ear clipping
+    std::vector<std::uint32_t> cellStart, cellHeld, cellItems, cellPlace;       // its grid of reflex corners
+    std::vector<std::uint32_t> earQueue, earBlocked, earAfter, earBefore;       // the corners to test, and what blocks them
+    std::vector<std::uint8_t> earQueued;
+    std::size_t steps = 0;      // the work clipEars did so far, for tests
+    std::size_t stepLimit = 0;  // when set, clipEars' limit instead of its own, for tests
+    struct Run {
+        float lo = 0, hi = 0;
+        std::uint32_t count = 0;
+    };
+    std::vector<Run> runs;              // fillArea: points that share an x
+    std::vector<std::uint32_t> fine;    // fillArea: the first and last points of the stretches finer than a pixel
 };
 
 std::unique_ptr<PainterScratch, PainterScratchDeleter> makePainterScratch();

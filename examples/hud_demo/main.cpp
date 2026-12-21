@@ -268,7 +268,7 @@ protected:
             const wb::Vec2 at{pr->viewport.x * win.w, pr->viewport.y * win.h};
             if (!b.contains(at)) return;
             const float s = size * 12.f / (std::max)(pr->distance, 6.f);
-            p.fillRoundedRect({at.x - s, at.y - s, 2 * s, 2 * s}, s, c);
+            p.fillCircle(at, s, c);
         };
         dot({0, 0, 0}, 8, {200, 200, 200, 255});
         for (std::size_t i = 0; i < kTargets; ++i) dot(targetAt(i, time_), 6, {90, 200, 255, 255});

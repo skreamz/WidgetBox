@@ -45,31 +45,44 @@ std::size_t lineOfQuad(const Rect& d, float lineH, std::size_t lines) {
     return std::isfinite(band) && band > 0 ? std::min(lines - 1, static_cast<std::size_t>(band)) : std::size_t{0};
 }
 
+// What aligning several lines one by one needs, kept between calls so that a steady frame
+// allocates nothing (painting runs no user code that could re-enter it).
+struct LineScratch {
+    std::vector<float> lo, hi, shifts;
+    GlyphRun run;
+};
+LineScratch& lineScratch() {
+    thread_local LineScratch s;
+    return s;
+}
+
 // For a multi-line `run`: how far each line's quads move so that the line's extent (its leftmost
 // quad's left to its rightmost quad's right) sits at `f` (0.5 centre, 1 end) of `boxW`. A glyph
 // belongs to the line whose band (lineCount equal bands of size.h) holds its quad's centre, so
 // glyphs of one line that sit at different heights (descenders, marks) stay together. A line
-// with no quads moves by 0.
-std::vector<float> lineShifts(const GlyphRun& run, float boxW, float f) {
+// with no quads moves by 0. The result is valid until the next call.
+std::span<const float> lineShifts(const GlyphRun& run, float boxW, float f) {
     const std::size_t lines = static_cast<std::size_t>(run.lineCount);
     const float lineH = run.size.h / static_cast<float>(run.lineCount);
-    std::vector<float> lo(lines, std::numeric_limits<float>::infinity());
-    std::vector<float> hi(lines, -std::numeric_limits<float>::infinity());
+    auto& [lo, hi, out, unused] = lineScratch();
+    lo.assign(lines, std::numeric_limits<float>::infinity());
+    hi.assign(lines, -std::numeric_limits<float>::infinity());
     for (const Rect& d : run.dst) {
         const std::size_t li = lineOfQuad(d, lineH, lines);
         lo[li] = std::min(lo[li], d.x);
         hi[li] = std::max(hi[li], d.x + d.w);
     }
-    std::vector<float> out(lines, 0.0f);
+    out.assign(lines, 0.0f);
     for (std::size_t li = 0; li < lines; ++li)
         if (lo[li] <= hi[li]) out[li] = (boxW - (hi[li] - lo[li])) * f - lo[li];
     return out;
 }
 
 // A copy of `run` (laid out as the run `shifts` came from: the same size and lineCount) with each
-// quad moved by its line's shift.
-GlyphRun shifted(const GlyphRun& run, std::span<const float> shifts) {
-    GlyphRun out = run;
+// quad moved by its line's shift. Valid until the next call.
+const GlyphRun& shifted(const GlyphRun& run, std::span<const float> shifts) {
+    GlyphRun& out = lineScratch().run;
+    out = run;
     const float lineH = run.size.h / static_cast<float>(run.lineCount);
     for (Rect& d : out.dst) d.x += shifts[lineOfQuad(d, lineH, shifts.size())];
     return out;
@@ -81,26 +94,72 @@ bool shadowShows(const Style& s) {
            std::isfinite(s.textShadow->offset.y);
 }
 
+// The fraction of the free room before the text.
+float alignFraction(Align a) { return a == Align::Center ? 0.5f : a == Align::End ? 1.0f : 0.0f; }
+
+// Shapes `shape` and draws it in `box` (an empty one at a point works too: the text then hangs off
+// it by the fractions), in `c` with the decorations of `deco`; clipped to `overflowClip`, if any,
+// when it is bigger than `box`. Returns the text's box.
+Rect paintShape(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, Color c, Rect box, float fx,
+                float fy, const Rect* overflowClip) {
+    const std::shared_ptr<const GlyphRun> shaped =
+        ctx.textCache().shape(ctx.fonts(), shape.text, shape.font, shape.size, p.scale(), shape.opts);
+    const GlyphRun& run = *shaped;
+    const Rect placed{box.x + (box.w - run.size.w) * fx, box.y + (box.h - run.size.h) * fy, run.size.w, run.size.h};
+    if (shape.text.empty() || !drawsText(deco, c)) return placed;
+    const bool perLine = fx > 0 && run.lineCount > 1;
+    // One line moves as a whole; several lines are aligned one by one, in a copy of the cached run.
+    const Vec2 origin{perLine ? box.x : placed.x, placed.y};
+    constexpr float kEps = 1e-3f;
+    const bool clip = overflowClip && (run.size.w > box.w + kEps || run.size.h > box.h + kEps);
+    if (clip) p.pushClip(*overflowClip);
+    std::span<const float> shifts;
+    if (perLine) shifts = lineShifts(run, box.w, fx);
+    drawDecoratedRun(p, ctx, deco, shape, run, origin, c, shifts);
+    if (clip) p.popClip();
+    return placed;
+}
+
 void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view text, Rect box, Color c,
               const TextOptions& o, Align h, Rect overflowClip) {
     Context* ctx = w.context();
     if (!ctx || text.empty() || !drawsText(style, c)) return;
-    const TextShape shape{text, fontKeyOf(w, style), style.fontSize, styledOptions(style, o)};
-    const std::shared_ptr<const GlyphRun> shaped =
-        ctx->textCache().shape(ctx->fonts(), text, shape.font, shape.size, p.scale(), shape.opts);
-    const GlyphRun& run = *shaped;
-    const float f = h == Align::Center ? 0.5f : h == Align::End ? 1.0f : 0.0f;
-    const bool perLine = f > 0 && run.lineCount > 1;
-    // One line moves as a whole; several lines are aligned one by one, in a copy of the cached run.
-    const float x = perLine ? box.x : box.x + (box.w - run.size.w) * f;
-    const Vec2 origin{x, box.y + (box.h - run.size.h) * 0.5f};
-    constexpr float kEps = 1e-3f;
-    const bool overflow = run.size.w > box.w + kEps || run.size.h > box.h + kEps;
-    if (overflow) p.pushClip(overflowClip);
-    std::vector<float> shifts;
-    if (perLine) shifts = lineShifts(run, box.w, f);
-    drawDecoratedRun(p, *ctx, style, shape, run, origin, c, shifts);
-    if (overflow) p.popClip();
+    paintShape(p, *ctx, style, {text, fontKeyOf(w, style), style.fontSize, styledOptions(style, o)}, c, box,
+               alignFraction(h), 0.5f, &overflowClip);
+}
+
+const Style& styleOf(const Widget& w, const TextSpec& spec) { return spec.style ? *spec.style : w.style(); }
+
+// How the public text calls shape `text`, measuring and drawing alike; `boxWidth` stands in for an
+// unset maxWidth. The width is passed on only where it matters, as Label does, so the
+// two share cache entries.
+TextShape shapeOf(const Widget& w, const Context& ctx, std::string_view text, const TextSpec& spec, float boxWidth) {
+    const Style& style = styleOf(w, spec);
+    TextShape s{text, fontKeyOf(w, style), style.fontSize, multiLineOptions(style, styledOptions(style, spec.options))};
+    if (spec.fontWeight) s.font.weight = std::clamp(*spec.fontWeight, 100, 900);
+    if (spec.fontSize && std::isfinite(*spec.fontSize) && *spec.fontSize > 0) s.size = *spec.fontSize * ctx.fontFactor();
+    if (spec.options.letterSpacing != 0) s.opts.letterSpacing = spec.options.letterSpacing;
+    if (spec.options.lineHeight != 0) s.opts.lineHeight = spec.options.lineHeight;
+    constexpr float kUnbounded = std::numeric_limits<float>::infinity();
+    if (std::isnan(s.opts.maxWidth) || s.opts.maxWidth == kUnbounded) s.opts.maxWidth = boxWidth;
+    if (!s.opts.wrap && !s.opts.elide && s.opts.maxLines <= 0) s.opts.maxWidth = kUnbounded;
+    if (s.opts.wrap) s.opts.elide = false;
+    return s;
+}
+
+Rect drawSpec(Painter& p, const Widget& w, std::string_view text, Rect box, const TextSpec& spec, float boxWidth,
+              const Rect* overflowClip) {
+    Context* ctx = w.context();
+    if (!ctx || !std::isfinite(box.x) || !std::isfinite(box.y) || !std::isfinite(box.w) || !std::isfinite(box.h))
+        return {};
+    const Style& style = styleOf(w, spec);
+    return paintShape(p, *ctx, style, shapeOf(w, *ctx, text, spec, boxWidth), spec.color.value_or(style.foreground), box,
+                      alignFraction(spec.align), alignFraction(spec.verticalAlign), overflowClip);
+}
+
+// The scale a widget's text is measured at: its window's, with no transform.
+float textScaleOf(const Widget& w, const Context& ctx) {
+    return ctx.userScale() * (w.window() ? w.window()->dpiScale() : 1.0f);
 }
 }  // namespace
 
@@ -177,8 +236,7 @@ Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {
 Size measureText(const Widget& w, const Style& font, std::string_view text, const TextOptions& o) {
     Context* ctx = w.context();
     if (!ctx) return {0, 0};
-    const float scale = ctx->userScale() * (w.window() ? w.window()->dpiScale() : 1.0f);
-    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, font), font.fontSize, scale,
+    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, font), font.fontSize, textScaleOf(w, *ctx),
                                     styledOptions(font, o));
 }
 
@@ -198,3 +256,23 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 }
 
 }  // namespace wb::detail
+
+namespace wb {
+
+Size Widget::measureText(std::string_view text, const TextSpec& spec) const {
+    Context* ctx = context();
+    if (!ctx) return {0, 0};
+    const detail::TextShape s = detail::shapeOf(*this, *ctx, text, spec, std::numeric_limits<float>::infinity());
+    return ctx->textCache().measure(ctx->fonts(), s.text, s.font, s.size, detail::textScaleOf(*this, *ctx), s.opts);
+}
+
+Rect Widget::drawText(Painter& p, std::string_view text, Rect box, const TextSpec& spec) const {
+    return detail::drawSpec(p, *this, text, box, spec, std::max(0.0f, box.w), &box);
+}
+
+Rect Widget::drawTextAt(Painter& p, std::string_view text, Vec2 point, const TextSpec& spec) const {
+    return detail::drawSpec(p, *this, text, {point.x, point.y, 0, 0}, spec, std::numeric_limits<float>::infinity(),
+                            nullptr);
+}
+
+}  // namespace wb

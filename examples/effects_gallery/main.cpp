@@ -151,8 +151,8 @@ protected:
     void paintContent(wb::Painter& p) override {
         Tile::paintContent(p);
         const wb::Rect b = bounds();
-        p.fillRoundedRect({b.x + 70, b.y + 30, 44, 44}, 22, {255, 120, 80, 255});
-        p.fillRoundedRect({b.x + 94, b.y + 30, 44, 44}, 22, {80, 200, 255, 255});
+        p.fillCircle({b.x + 92, b.y + 52}, 22, {255, 120, 80, 255});
+        p.fillCircle({b.x + 116, b.y + 52}, 22, {80, 200, 255, 255});
     }
 };
 

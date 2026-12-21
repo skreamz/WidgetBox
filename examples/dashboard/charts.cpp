@@ -4,15 +4,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <memory>
 #include <numbers>
 #include <utility>
 #include <variant>
 
 #include <widgetbox/context.hpp>
-#include <widgetbox/font.hpp>
 #include <widgetbox/painter.hpp>
-#include <widgetbox/text_cache.hpp>
 #include <widgetbox/theme.hpp>
 
 #include "data.hpp"
@@ -23,26 +20,9 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
-wb::Color withAlpha(wb::Color c, float alpha) {
-    c.a = static_cast<std::uint8_t>(std::clamp(alpha, 0.f, 1.f) * 255.f + 0.5f);
-    return c;
-}
-
-// Text in the theme's font, positioned by `align` (0 left/top, 0.5 centre, 1 right/bottom) of
-// its box around `at`. The run is shaped through the Context's cache, as the built-in widgets do.
-// With `keepIn`, the box is moved horizontally to stay inside [keepIn.x, keepIn.x + keepIn.w].
-// Returns the box drawn (empty when nothing was). Hand-rolled until Painter draws and measures
-// text in a Style (gap 6, batch 5).
-wb::Rect drawText(wb::Painter& p, const wb::Widget& w, std::string_view text, wb::Vec2 at, float size, wb::Color c,
-                  float alignX = 0, float alignY = 0, std::optional<wb::Rect> keepIn = std::nullopt) {
-    wb::Context* ctx = w.context();
-    if (!ctx || text.empty()) return {};
-    const std::shared_ptr<const wb::GlyphRun> run =
-        ctx->textCache().shape(ctx->fonts(), text, w.theme().tokens().fontFamily, size, p.scale(), {});
-    wb::Rect box{at.x - run->size.w * alignX, at.y - run->size.h * alignY, run->size.w, run->size.h};
-    if (keepIn) box.x = std::max(keepIn->x, std::min(box.x, keepIn->x + keepIn->w - box.w));
-    p.glyphRun(*run, {box.x, box.y}, c);
-    return box;
+// A text spec for the charts' small print: `size` before the font scale, placed by the alignments.
+wb::TextSpec chartText(float size, wb::Color c, wb::Align across, wb::Align down) {
+    return {.fontSize = size, .color = c, .align = across, .verticalAlign = down};
 }
 
 // A round number at or above v that splits into 4 grid steps (1, 2, 2.5 or 5 times a power of 10).
@@ -55,29 +35,9 @@ float niceMax(float v) {
     return static_cast<float>(step * mag * 4.0);
 }
 
-// The soft area under a polyline down to `baseY`: 2-unit columns of a vertical gradient from
-// `top` (scaled by how high the line is in `plot`) to transparent. fillGradient quads snap to
-// whole pixels, so neighbouring columns share their edges and never overlap.
-void fillArea(wb::Painter& p, std::span<const wb::Vec2> pts, wb::Rect plot, float baseY, wb::Color top) {
-    if (pts.size() < 2) return;
-    constexpr float kStep = 2;
-    const wb::Color clear = withAlpha(top, 0);
-    std::size_t j = 0;
-    const float x1 = std::min(plot.x + plot.w, pts.back().x);
-    for (float x = std::max(plot.x, pts.front().x); x < x1; x += kStep) {
-        const float mid = x + kStep * 0.5f;
-        while (j + 2 < pts.size() && pts[j + 1].x < mid) ++j;
-        const wb::Vec2 a = pts[j], b = pts[j + 1];
-        const float t = b.x > a.x ? std::clamp((mid - a.x) / (b.x - a.x), 0.f, 1.f) : 0.f;
-        const float y = a.y + (b.y - a.y) * t;
-        if (y >= baseY) continue;
-        const wb::Color c = withAlpha(top, static_cast<float>(top.a) / 255.f * (baseY - y) / std::max(1.f, plot.h));
-        p.fillGradient({x, y, kStep, baseY - y}, c, c, clear, clear);
-    }
-}
-
-void fillCircle(wb::Painter& p, wb::Vec2 c, float r, wb::Color color) {
-    p.fillRoundedRect({c.x - r, c.y - r, 2 * r, 2 * r}, r, color);
+// The soft fill under a line: `c` at the top of the plot, fading out at `baseY`.
+wb::LinearGradient fadeDown(wb::Rect plot, float baseY, wb::Color c) {
+    return {.from = {0, baseY - std::max(1.f, plot.h)}, .to = {0, baseY}, .start = c, .end = c.withAlpha(0)};
 }
 
 }  // namespace
@@ -176,9 +136,9 @@ void Backdrop::paintContent(wb::Painter& p) {
     // Blurred blobs behind the KPI row and the charts: the colour the glass cards pick up.
     const ChartColors c = chartColors(theme());
     const float k = light ? 0.55f : 1.0f;
-    p.shadow({b.x + b.w * 0.26f, b.y + 30, 340, 190}, 95, 150, {}, withAlpha(c.series[0], 0.42f * k));
-    p.shadow({b.x + b.w * 0.66f, b.y + 10, 380, 200}, 100, 160, {}, withAlpha(c.series[1], 0.28f * k));
-    p.shadow({b.x + b.w * 0.45f, b.y + b.h * 0.62f, 420, 240}, 120, 190, {}, withAlpha(c.series[3], 0.16f * k));
+    p.shadow({b.x + b.w * 0.26f, b.y + 30, 340, 190}, 95, 150, {}, c.series[0].withAlpha(0.42f * k));
+    p.shadow({b.x + b.w * 0.66f, b.y + 10, 380, 200}, 100, 160, {}, c.series[1].withAlpha(0.28f * k));
+    p.shadow({b.x + b.w * 0.45f, b.y + b.h * 0.62f, 420, 240}, 120, 190, {}, c.series[3].withAlpha(0.16f * k));
 }
 
 void Dot::paintContent(wb::Painter& p) {
@@ -186,7 +146,7 @@ void Dot::paintContent(wb::Painter& p) {
     const wb::Color color = series_ >= 0 ? chartColors(theme()).series[static_cast<std::size_t>(series_) % 5]
                                          : theme().tokens().palette.success;
     const float r = std::min(b.w, b.h) * 0.5f;
-    fillCircle(p, b.center(), r, color);
+    p.fillCircle(b.center(), r, color);
 }
 
 // --- Chart ---------------------------------------------------------------------------------
@@ -239,9 +199,10 @@ void Sparkline::paintContent(wb::Painter& p) {
         pts_.push_back({r.x + r.w * static_cast<float>(i) / static_cast<float>(shown_.size() - 1),
                         r.y + r.h * (1 - (shown_[i] - minV) / (maxV - minV))});
     const wb::Color c = chartColors(theme()).series[static_cast<std::size_t>(series_) % 5];
-    fillArea(p, pts_, r, r.y + r.h + 4, withAlpha(c, 0.35f));
+    const float base = r.y + r.h + 4;
+    p.fillArea(pts_, base, fadeDown(r, base, c.withAlpha(0.35f)));
     p.strokePolyline(pts_, 2, c);
-    fillCircle(p, pts_.back(), 3, c);
+    p.fillCircle(pts_.back(), 3, c);
 }
 
 // --- LineChart -----------------------------------------------------------------------------
@@ -366,16 +327,21 @@ void LineChart::paintContent(wb::Painter& p) {
     for (int k = 0; k <= 4; ++k) {
         const float y = std::round(r.y + r.h * (1 - static_cast<float>(k) / 4));
         p.fillRect({r.x, y, r.w, 1}, c.grid);
-        drawText(p, *this, compact(static_cast<double>(maxV) * k / 4), {r.x - 10, y}, 11, c.text, 1, 0.5f);
+        drawTextAt(p, compact(static_cast<double>(maxV) * k / 4), {r.x - 10, y},
+                   chartText(11, c.text, wb::Align::End, wb::Align::Center));
     }
     const float dx = r.w / static_cast<float>(n - 1);
     const float slide = slide_.value() * dx;
     // The x labels: every 8th bucket, counted from the newest, sliding with the data, each kept
     // inside the chart (the newest, at the right edge, ends at it rather than past it).
     const wb::Rect b = bounds();
+    const wb::TextSpec axis = chartText(11, c.text, wb::Align::Start, wb::Align::Start);
     float left = b.x + b.w, right = b.x;
     for (std::size_t i = (n - 1) % 8; i < n; i += 8) {
-        const wb::Rect box = drawText(p, *this, axisLabel_(i), {xOf(i) + slide, r.y + r.h + 9}, 11, c.text, 0.5f, 0, b);
+        const std::string label = axisLabel_(i);
+        const float w = measureText(label, axis).w;
+        const float x = std::max(b.x, std::min(xOf(i) + slide - w * 0.5f, b.x + b.w - w));
+        const wb::Rect box = drawTextAt(p, label, {x, r.y + r.h + 9}, axis);
         if (box.empty()) continue;
         left = std::min(left, box.x);
         right = std::max(right, box.x + box.w);
@@ -388,9 +354,9 @@ void LineChart::paintContent(wb::Painter& p) {
         for (std::size_t i = 0; i < v.size(); ++i) pts_.push_back({xOf(i) + slide, yOf(v[i])});
     };
     build(shownPrevious_);
-    p.strokePolyline(pts_, 1.5f, withAlpha(c.series[1], 0.75f));
+    p.strokePolyline(pts_, 1.5f, c.series[1].withAlpha(0.75f));
     build(shownCurrent_);
-    fillArea(p, pts_, r, r.y + r.h, withAlpha(c.series[0], 0.42f));
+    p.fillArea(pts_, r.y + r.h, fadeDown(r, r.y + r.h, c.series[0].withAlpha(0.42f)));
     p.strokePolyline(pts_, 2.5f, c.series[0]);
     p.popClip();
 
@@ -398,14 +364,14 @@ void LineChart::paintContent(wb::Painter& p) {
     auto mark = [&](std::size_t i) {
         if (i >= n) return;
         const float x = xOf(i);
-        p.fillRect({std::round(x), r.y, 1, r.h}, withAlpha(c.strongText, 0.25f));
+        p.fillRect({std::round(x), r.y, 1, r.h}, c.strongText.withAlpha(0.25f));
         const wb::Color hole = theme().tokens().palette.surface;
         if (i < shownPrevious_.size()) {
-            fillCircle(p, {x, yOf(shownPrevious_[i])}, 4.5f, c.series[1]);
-            fillCircle(p, {x, yOf(shownPrevious_[i])}, 2, hole);
+            p.fillCircle({x, yOf(shownPrevious_[i])}, 4.5f, c.series[1]);
+            p.fillCircle({x, yOf(shownPrevious_[i])}, 2, hole);
         }
-        fillCircle(p, {x, yOf(shownCurrent_[i])}, 6, c.series[0]);
-        fillCircle(p, {x, yOf(shownCurrent_[i])}, 2.5f, hole);
+        p.fillCircle({x, yOf(shownCurrent_[i])}, 6, c.series[0]);
+        p.fillCircle({x, yOf(shownCurrent_[i])}, 2.5f, hole);
     };
     if (pinned_) mark(*pinned_);
     if (hover_ && hover_ != pinned_) mark(*hover_);
@@ -475,23 +441,23 @@ void BarChart::paintContent(wb::Painter& p) {
     const std::size_t top =
         static_cast<std::size_t>(std::max_element(values_.begin(), values_.end()) - values_.begin());
     const wb::Color base = c.series[0];
-    const wb::Color muted = wb::lerp(base, theme().tokens().palette.surface, 0.45f);
+    const wb::Color surface = theme().tokens().palette.surface;
+    const wb::Color muted = wb::lerp(base, surface, 0.45f);
     for (std::size_t i = 0; i < shown_.size(); ++i) {
         const wb::Rect full = barRect(i, maxV, maxV);
         p.fillRoundedRect(full, 6, c.track);
         const wb::Rect bar = barRect(i, shown_[i], maxV);
         const bool strong = i == top || hover_ == i;
         const wb::Color fill = strong ? base : muted;
-        // A rounded top and a lighter cap: a vertical gradient over the rounded bar.
-        p.fillRoundedRect(bar, 6, fill);
-        if (bar.h > 12)
-            p.fillGradient({bar.x, bar.y + 6, bar.w, bar.h - 6}, withAlpha(fill, 0), withAlpha(fill, 0),
-                           withAlpha(theme().tokens().palette.surface, 0.18f),
-                           withAlpha(theme().tokens().palette.surface, 0.18f));
-        drawText(p, *this, "$" + compact(static_cast<double>(values_[i]) * 1000), {bar.x + bar.w * 0.5f, bar.y - 5},
-                 11, strong ? c.strongText : c.text, 0.5f, 1);
+        // Fading a little into the card toward the baseline.
+        p.fillRoundedRect(bar, 6, wb::LinearGradient{.from = {0, bar.y}, .to = {0, bar.y + std::max(1.f, bar.h)},
+                                                     .start = fill, .end = wb::lerp(fill, surface, 0.18f)});
+        const float centre = bar.x + bar.w * 0.5f;
+        drawTextAt(p, "$" + compact(static_cast<double>(values_[i]) * 1000), {centre, bar.y - 5},
+                   chartText(11, strong ? c.strongText : c.text, wb::Align::Center, wb::Align::End));
         if (i < names_.size())
-            drawText(p, *this, names_[i], {bar.x + bar.w * 0.5f, full.y + full.h + 8}, 11, c.text, 0.5f, 0);
+            drawTextAt(p, names_[i], {centre, full.y + full.h + 8},
+                       chartText(11, c.text, wb::Align::Center, wb::Align::Start));
     }
 }
 
@@ -576,29 +542,22 @@ void DonutChart::paintContent(wb::Painter& p) {
     if (g.radius <= 0) return;
     float total = 0;
     for (const float v : shown_) total += v;
-    // The track, then each segment as a thick arc, with a small gap between segments.
-    auto arc = [&](float from, float to, float width, wb::Color color) {
-        pts_.clear();
-        const auto steps = static_cast<int>(std::max(2.f, std::ceil((to - from) / 0.04f)));
-        for (int s = 0; s <= steps; ++s) {
-            const float a = from + (to - from) * static_cast<float>(s) / static_cast<float>(steps);
-            pts_.push_back({g.centre.x + g.radius * std::cos(a), g.centre.y + g.radius * std::sin(a)});
-        }
-        p.strokePolyline(pts_, width, color);
-    };
-    arc(0, 2 * kPi + 0.05f, g.thickness, c.track);
+    // The track, then each segment as a thick arc from 12 o'clock, with a small gap between them.
+    p.strokeCircle(g.centre, g.radius, g.thickness, c.track);
     if (total > 0) {
-        float at = -kPi / 2;
-        const float gap = 0.035f;
+        float at = 0;
+        const float gap = 2;  // degrees, at each end
         for (std::size_t i = 0; i < shown_.size(); ++i) {
-            const float sweep = shown_[i] / total * 2 * kPi;
+            const float sweep = shown_[i] / total * 360;
             if (sweep > 2 * gap)
-                arc(at + gap, at + sweep - gap, g.thickness + (hover_ == i ? 6.f : 0.f), c.series[i % 5]);
+                p.strokeArc(g.centre, g.radius, at + gap, sweep - 2 * gap, g.thickness + (hover_ == i ? 6.f : 0.f),
+                            c.series[i % 5]);
             at += sweep;
         }
     }
-    drawText(p, *this, compact(static_cast<double>(total)), {g.centre.x, g.centre.y - 2}, 22, c.strongText, 0.5f, 1);
-    drawText(p, *this, "visits", {g.centre.x, g.centre.y + 2}, 12, c.text, 0.5f, 0);
+    drawTextAt(p, compact(static_cast<double>(total)), {g.centre.x, g.centre.y - 2},
+               chartText(22, c.strongText, wb::Align::Center, wb::Align::End));
+    drawTextAt(p, "visits", {g.centre.x, g.centre.y + 2}, chartText(12, c.text, wb::Align::Center, wb::Align::Start));
 
     // The legend: a dot, the name and the share, in one column beside the ring or two below it.
     const std::size_t n = std::min(names_.size(), shown_.size());
@@ -610,11 +569,15 @@ void DonutChart::paintContent(wb::Painter& p) {
     for (std::size_t i = 0; i < n && perColumn > 0; ++i) {
         const float x = g.legend.x + colW * static_cast<float>(i / perColumn) + (g.legendBelow ? 8.f : 0.f);
         const float y = top + rowH * static_cast<float>(i % perColumn) + rowH * 0.5f;
-        fillCircle(p, {x + 5, y}, 5, c.series[i % 5]);
-        drawText(p, *this, names_[i], {x + 16, y}, 12, hover_ == i ? c.strongText : c.text, 0, 0.5f);
+        p.fillCircle({x + 5, y}, 5, c.series[i % 5]);
         char pct[16];
         std::snprintf(pct, sizeof pct, "%.0f%%", total > 0 ? static_cast<double>(shown_[i] / total * 100) : 0.0);
-        drawText(p, *this, pct, {x + colW - (g.legendBelow ? 20.f : 4.f), y}, 12, c.strongText, 1, 0.5f);
+        const wb::Rect share = drawTextAt(p, pct, {x + colW - (g.legendBelow ? 20.f : 4.f), y},
+                                          chartText(12, c.strongText, wb::Align::End, wb::Align::Center));
+        // The name in the room left before the share, cut with an ellipsis when it is too long.
+        wb::TextSpec name = chartText(12, hover_ == i ? c.strongText : c.text, wb::Align::Start, wb::Align::Center);
+        name.options.elide = true;
+        drawText(p, names_[i], {x + 16, y - rowH * 0.5f, std::max(0.f, share.x - x - 20), rowH}, name);
     }
 }
 

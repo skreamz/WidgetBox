@@ -14,7 +14,6 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/drag_drop.hpp>
 #include <widgetbox/effects.hpp>
-#include <widgetbox/text_cache.hpp>
 #include <widgetbox/theme.hpp>
 
 namespace inventory::gui {
@@ -897,13 +896,6 @@ void Screen::placeLayout() {
         sheetBox_->setPadding({kBarRoom + 2, 0, kBarRoom + 2, 0});
     }
     show(*dragHint_, !compact_);
-}
-
-float Screen::textWidth(const wb::Style& s, std::string_view text) const {
-    const std::string_view family =
-        s.fontFamily.empty() ? std::string_view{ctx_.theme().tokens().fontFamily} : std::string_view{s.fontFamily};
-    const float scale = ctx_.userScale() * win_.dpiScale();
-    return ctx_.textCache().measure(ctx_.fonts(), text, family, s.fontSize, scale, {}).w;
 }
 
 // --- The flags -----------------------------------------------------------------------------

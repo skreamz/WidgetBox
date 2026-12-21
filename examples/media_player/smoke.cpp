@@ -167,7 +167,7 @@ std::string Player::checkFit() const {
             why = std::string(sa->typeName()) + " scrolls sideways";
         if (const auto* l = dynamic_cast<const wb::Label*>(w); l && !l->wrap() && !l->text().empty()) {
             const wb::Style& s = l->style();
-            const float need = textWidth(s, l->text()) + s.padding.left + s.padding.right;
+            const float need = l->measureText(l->text()).w + s.padding.left + s.padding.right;
             if (b.w + 0.5f < need)
                 why = "the label '" + l->text() + "' is " + std::to_string(static_cast<int>(b.w)) + " wide, not " +
                       std::to_string(static_cast<int>(std::ceil(need)));
@@ -207,10 +207,10 @@ std::string Player::checkFit() const {
         if (sum > body + 0.5f || sum < body - 1.f)
             return "the table's columns are " + std::to_string(static_cast<int>(sum)) + " wide, not its " +
                    std::to_string(static_cast<int>(body));
-        const wb::Style row = table_->theme().resolve("TableRow", "", {});
+        const wb::Style row = table_->resolveStyle("TableRow", "", {});
         float widestTime = 0;
         for (std::size_t r = 0; r < tracks_->rowCount(); ++r)
-            widestTime = std::max(widestTime, textWidth(row, tracks_->text(r, TracksModel::kTime)));
+            widestTime = std::max(widestTime, table_->measureText(tracks_->text(r, TracksModel::kTime), {.style = &row}).w);
         const float lastW = body - (sum - table_->column(2).width);  // the stretched last column
         if ((lastW - widestTime) * 0.5f < kBarRoom + 1)
             return "the times run under the table's scrollbar";
@@ -256,8 +256,8 @@ std::string Player::checkFit() const {
     float widest = 0, widestNp = 0;
     for (const mp::Album& a : library_)
         for (const mp::Track& t : a.tracks) {
-            widest = std::max(widest, textWidth(miniTitle_->style(), t.title));
-            widestNp = std::max(widestNp, textWidth(npTitle_->style(), t.title));
+            widest = std::max(widest, miniTitle_->measureText(t.title).w);
+            widestNp = std::max(widestNp, npTitle_->measureText(t.title).w);
         }
     if (narrow && mini_->visible() && widest > miniTitle_->bounds().w + 0.5f)
         return "the longest track title does not fit the mini-player";
@@ -265,10 +265,11 @@ std::string Player::checkFit() const {
         return "the longest track title does not fit the now-playing view";
     // The grid's titles fit their cells.
     if (grid_->visible() && libraryPage_->visible()) {
-        const wb::Style cell = grid_->theme().resolve("GridCell", "", {});
+        const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
         const float room = grid_->cellSize().w - cell.padding.left - cell.padding.right;
         for (const mp::Album& a : library_)
-            if (textWidth(cell, a.title) > room + 0.5f) return "the album title '" + a.title + "' is cut in its cell";
+            if (grid_->measureText(a.title, {.style = &cell}).w > room + 0.5f)
+                return "the album title '" + a.title + "' is cut in its cell";
         const wb::Insets pad = grid_->style().padding;
         const float inner = grid_->bounds().w - pad.left - pad.right;
         const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;
@@ -277,6 +278,53 @@ std::string Player::checkFit() const {
             return "the grid has " + std::to_string(grid_->columns()) + " columns, not " + std::to_string(columns);
     }
     return {};
+}
+
+std::string Player::checkFontScale() {
+    // The columns and cells must follow the font scale alone, with no resize or theme change.
+    const auto fits = [this]() -> std::string {
+        if (table_->body().bounds().w > 0)
+            for (std::size_t i = 0; i < table_->columnCount(); ++i)
+                if (table_->column(i).width + 0.5f < columnNeed(i)) return "the " + table_->column(i).title + " column is too narrow";
+        const wb::Insets pad = grid_->style().padding;
+        const float inner = grid_->bounds().w - pad.left - pad.right;
+        if (inner > 0) {
+            const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
+            const float text = grid_->measureText("Ag", {.style = &cell}).h;
+            const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;
+            if (std::abs(grid_->cellSize().w - mp::gridCellWidth(inner, minCell(), gap)) > 0.01f)
+                return "the grid's cells kept their width";
+            const float art = grid_->cellSize().w - cell.padding.left - cell.padding.right;
+            if (std::abs(grid_->cellSize().h - std::floor(art + cell.padding.top + text + 18)) > 0.5f)
+                return "the grid's cells kept their height";
+        }
+        return {};
+    };
+    std::string why;
+    const auto check = [&](const char* what) {
+        ctx_.update(0);
+        if (std::string w = fits(); why.empty() && !w.empty()) why = std::string(what) + ": " + w;
+    };
+    const wb::ScalePreset preset = ctx_.scalePreset();
+    wb::ScalePreset larger = preset;
+    larger.fontScale *= 1.5f;
+    ctx_.setScalePreset(larger);
+    check("a scale preset with larger text");
+    ctx_.setScalePreset(preset);
+    check("the first scale preset again");
+    const wb::TextScaleSettings settings = ctx_.textScaleSettings();
+    const float system = ctx_.systemTextScale();
+    wb::TextScaleSettings follow = settings;
+    follow.followSystem = true;
+    follow.maxScale = std::max(follow.maxScale, 2.f);
+    ctx_.setTextScaleSettings(follow);
+    ctx_.setSystemTextScale(system * 1.5f);
+    check("a larger system text size");
+    ctx_.setSystemTextScale(system);
+    check("the first system text size again");
+    ctx_.setTextScaleSettings(settings);
+    ctx_.update(0);
+    return why;
 }
 
 std::vector<Step> Player::narrowTour() {
@@ -449,6 +497,7 @@ std::vector<Step> Player::script() {
                      if (!playback_.playing()) return std::string("the play button did not resume");
                      return std::string();
                  }});
+    s.push_back({"larger text", [this] { return checkFontScale(); }});
     const wb::Size start = opts_.narrow ? kNarrowSize : kWideSize;
     if (opts_.sweep) {
         float previous = start.w;

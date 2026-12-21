@@ -216,10 +216,7 @@ private:
     void refreshPosition();
     float volumeFactor() const;
 
-    // Measuring: a text's width in a style's font, and the columns' needs. Hand-rolled until the
-    // library measures text in a Style (gap 6, batch 5); it reads only the family and size.
-    wb::Size textSize(const wb::Style& s, std::string_view text) const;
-    float textWidth(const wb::Style& s, std::string_view text) const { return textSize(s, text).w; }
+    // The width a table column needs for its title and every row.
     float columnNeed(std::size_t column) const;
 
     // The --exit run.
@@ -236,6 +233,8 @@ private:
     std::string checkOpening() const;
     std::string checkLayout() const;
     std::string checkFit() const;
+    // Changes the font scale both ways an app can, and checks that the columns and cells follow.
+    std::string checkFontScale();
     std::vector<Step> narrowTour();
     std::vector<Step> wideTour();
     Transport& visibleTransport() { return mode_ == LayoutMode::Wide ? wide_t_ : narrow_t_; }
