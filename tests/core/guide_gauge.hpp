@@ -1,5 +1,5 @@
 // The worked example of docs/guides/custom-drawing.md. test_guide_gauge.cpp paints it and checks
-// that the guide shows it word for word (from `class Gauge` to its end).
+// that the guide's code block is this class word for word, from its first line to its last.
 #pragma once
 
 #include <algorithm>

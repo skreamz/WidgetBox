@@ -24,9 +24,18 @@ std::string readText(const std::string& path) {
 TEST_CASE("the custom drawing guide's gauge is the code compiled here") {
     const std::string root = std::string(WB_EXAMPLES_DIR) + "/..";
     const std::string code = readText(root + "/tests/core/guide_gauge.hpp");
-    const std::size_t from = code.find("class Gauge");
+    const std::string guide = readText(root + "/docs/guides/custom-drawing.md");
+    const std::size_t from = code.find("\nclass Gauge : public wb::Widget {\n");
     REQUIRE(from != std::string::npos);
-    CHECK(readText(root + "/docs/guides/custom-drawing.md").find(code.substr(from)) != std::string::npos);
+    // The whole code block under "A gauge", fence to fence, so a cut or a stray line shows.
+    const std::size_t section = guide.find("\n## 4. A gauge\n");
+    REQUIRE(section != std::string::npos);
+    const std::string fence = "\n```cpp\n";
+    const std::size_t open = guide.find(fence, section);
+    REQUIRE(open != std::string::npos);
+    const std::size_t start = open + fence.size(), close = guide.find("\n```\n", start);
+    REQUIRE(close != std::string::npos);
+    CHECK(guide.substr(start, close + 1 - start) == code.substr(from + 1));
 }
 
 TEST_CASE("the custom drawing guide's gauge fills with its value") {

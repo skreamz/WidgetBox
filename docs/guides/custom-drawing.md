@@ -75,22 +75,9 @@ A widget outside a `Context` measures `{0, 0}` and draws nothing.
 
 ## 4. A gauge
 
-A speedometer: a dial of 270 degrees, the value over it, a needle, and the number with its unit below it.
+A speedometer: a dial of 270 degrees, the value over it, a needle, and the number with its unit below it. It includes `<widgetbox/painter.hpp>`, `<widgetbox/theme.hpp>` and `<widgetbox/widget.hpp>`.
 
 ```cpp
-class Gauge` to its end).
-#pragma once
-
-#include <algorithm>
-#include <cmath>
-#include <numbers>
-#include <string>
-#include <string_view>
-
-#include <widgetbox/painter.hpp>
-#include <widgetbox/theme.hpp>
-#include <widgetbox/widget.hpp>
-
 class Gauge : public wb::Widget {
 public:
     static constexpr float kStart = -135, kSweep = 270;  // from bottom left, over the top, to bottom right
