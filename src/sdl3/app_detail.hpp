@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +29,8 @@ class Platform;
 
 namespace wb::sdl3::detail {
 
+class ContextLink;
+
 // Runs quit (SDL_Quit) with every live child process's pipes closed first and no ChildProcess
 // call into SDL in progress, so a child that outlives SDL (its transport finishing on a
 // detached thread) never touches what SDL_Quit released (process.cpp).
@@ -50,6 +53,8 @@ namespace wb::detail {
 // (WB_SDL3_HAS_NATIVE 0). UI thread only; valid while the App lives.
 struct AppAccess {
   static native::Platform* nativePlatform(App& app);
+  // The token App::fileSystem()'s answers are posted through (the native dialog tests).
+  static std::shared_ptr<sdl3::detail::ContextLink> contextLink(App& app);
 };
 
 // The accessibility walk of WIDGETBOX_APP_A11Y_CHECK=1 (see app.hpp): every node of every window

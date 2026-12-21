@@ -20,6 +20,7 @@
 
 #include "app_detail.hpp"
 #include "file_picker.hpp"
+#include "platform_math.hpp"
 
 #if WB_SDL3_HAS_NATIVE
 #include <widgetbox/native.hpp>
@@ -427,8 +428,12 @@ struct App::Impl {
                   static_cast<unsigned>(id));
     });
     if (isMobilePlatform()) ctx->setInputFamily(InputFamily::Touch);  // phones start with touch
-    main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true,
-                               .limits = {o.minSize, o.maxSize, o.resizable}});
+    // The platform is set only after the window exists, so the Window cannot keep its first size
+    // within the limits itself: the size starts within them here, as the OS window will (the design
+    // scale's first fit reads it). Phones ignore the limits.
+    const WindowLimits mainLimits{o.minSize, o.maxSize, o.resizable};
+    const Size mainSize = isMobilePlatform() ? o.size : sdl3::detail::withinLimits(o.size, mainLimits);
+    main = &ctx->createWindow({.title = o.title, .size = mainSize, .clearBackground = true, .limits = mainLimits});
     mainId = main->id();
     if (o.designSize) {
       // Design-resolution scaling: now, and on every size change of the main window (the
@@ -1096,6 +1101,8 @@ sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
 std::uint64_t App::frameCount() const { return impl_->frames; }
 
 MemoryTrimReport App::lastTrim() const { return impl_->lastTrim; }
+
+std::shared_ptr<sdl3::detail::ContextLink> detail::AppAccess::contextLink(App& app) { return app.impl_->contextLink; }
 
 native::Platform* detail::AppAccess::nativePlatform([[maybe_unused]] App& app) {
 #if WB_SDL3_HAS_NATIVE

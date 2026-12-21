@@ -92,7 +92,12 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
     // fullscreen with the window's own controls.
     settings.fullscreen = window.isFullscreen();
     fullscreen_ = &checkRow(video, "Fullscreen", settings.fullscreen, &fullscreenRow_);
-    fullscreen_->onToggle([&window](bool on) { window.setFullscreen(on); });
+    fullscreen_->onToggle([this, &window, &settings](bool on) {
+        if (window.setFullscreen(on)) return;
+        // Refused: the box shows the window again (a request taken but ignored can't be seen).
+        settings.fullscreen = window.isFullscreen();
+        fullscreen_->setChecked(settings.fullscreen);
+    });
     stateConn_ = window.stateChanged.connect([this, &settings](wb::WindowState s) {
         settings.fullscreen = s == wb::WindowState::Fullscreen;
         fullscreen_->setChecked(settings.fullscreen);  // emits no toggled: nothing is asked again

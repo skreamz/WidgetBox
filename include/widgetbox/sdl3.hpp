@@ -864,7 +864,14 @@ public:
     ///     showed: the WidgetBox dialog opens instead with the same request. An error is never
     ///     answered as a cancel.
     ///   - One request at a time: a request while one is open answers not accepted (through the
-    ///     Context) and opens nothing.
+    ///     Context) and opens nothing. That includes a request whose window was destroyed while the
+    ///     system has not answered yet: on Linux closing the parent does not close a portal or
+    ///     zenity dialog, so nothing more opens until it answers (its answer is then dropped).
+    ///   - Escape pressed in the blocked window gives up the request: `done` gets not accepted, the
+    ///     window takes input again, the system dialog's later answer is dropped, and the next
+    ///     request opens a dialog again. It is the way out of a dialog that never answers (a desktop
+    ///     portal that crashed). On Windows and macOS the parent gets no keys while the dialog is
+    ///     open, so there nothing changes.
     ///   - Saving: the system asks before replacing a file, also when confirmOverwrite is false.
     ///     When the system answers a name without an extension, FileDialogOptions::defaultExtension
     ///     (or the filter's "*.ext") is added as the WidgetBox dialog adds it; when that names an
@@ -899,11 +906,17 @@ private:
     struct NativeRequest;
     /// A native request's answer, on the UI thread (posted).
     static void answerNative(const std::shared_ptr<NativeRequest>& request, detail::PickerAnswer answer);
+    /// Escape in the request's window: answers not accepted and drops the late answer.
+    static void abandonNative(const std::shared_ptr<NativeRequest>& request);
     bool native_ = false;
     bool nativeForbidden_ = false;
     std::unique_ptr<detail::PickerImpl> nativePicker_;
     /// The open native request, owned by its window's input block.
     std::weak_ptr<NativeRequest> nativeOpen_;
+    /// The serial of the request SDL has not called back for yet (0: none). Shared with the
+    /// pickers' answers, which may come after this FileSystem is gone; abandoning clears it too.
+    std::shared_ptr<std::atomic<std::uint64_t>> awaiting_ = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::uint64_t nextSerial_ = 0;
     /// Expires with this FileSystem: a native request's answer checks it.
     std::shared_ptr<char> alive_ = std::make_shared<char>();
 };

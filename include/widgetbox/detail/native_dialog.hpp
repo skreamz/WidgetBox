@@ -21,8 +21,10 @@ namespace wb::detail {
 struct InputBlockHook {
     // The window keeps `owner` until release() or its own destruction, and is blocked while it
     // keeps any. Pointer captures, hover, gestures and touch holds end silently; a drag over the
-    // window is cancelled (user code).
-    static void block(Window& w, std::shared_ptr<void> owner);
+    // window is cancelled (user code). `onEscape`, when set, is the user's way out: an Escape
+    // key-down (not a repeat) in the window runs the newest block's, inside the event's dispatch
+    // scope, instead of being dropped (it would normally release the block).
+    static void block(Window& w, std::shared_ptr<void> owner, std::function<void()> onEscape = {});
     // Ends owner's block; nothing when it holds none.
     static void release(Window& w, const void* owner);
     static bool blocked(const Window& w);

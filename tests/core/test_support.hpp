@@ -253,6 +253,7 @@ struct FakePlatform : PlatformBackend {
     std::vector<std::pair<WindowId, bool>> fullscreenRequests;
     std::function<void(WindowId, bool)> onFullscreen;  // runs inside setWindowFullscreen when set
     bool throwOnState = false;  // both throw
+    bool refuseStates = false;  // both answer false (a platform that refuses the request)
 
     bool supportsMultipleWindows() const override { return multi; }
     void createWindow(WindowId id, const WindowDesc& d) override {
@@ -322,13 +323,13 @@ struct FakePlatform : PlatformBackend {
     bool setWindowState(WindowId id, WindowState s) override {
         stateRequests.emplace_back(id, s);
         if (throwOnState) throw std::runtime_error("setWindowState failed");
-        return caps.windowStates;
+        return caps.windowStates && !refuseStates;
     }
     bool setWindowFullscreen(WindowId id, bool on) override {
         fullscreenRequests.emplace_back(id, on);
         if (throwOnState) throw std::runtime_error("setWindowFullscreen failed");
         if (onFullscreen) onFullscreen(id, on);
-        return caps.windowStates;
+        return caps.windowStates && !refuseStates;
     }
     // Every setWindowLimits and setWindowSize call, in order.
     std::vector<std::pair<WindowId, WindowLimits>> limitCalls;

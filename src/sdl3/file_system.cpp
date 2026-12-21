@@ -226,12 +226,25 @@ struct FileSystem::NativeRequest {
   // when the request goes unanswered, so a late answer finds no Context.
   std::shared_ptr<detail::ContextLink> ownLink;
   bool answered = false;
+  // The FileSystem's "SDL has not called back yet" serial, and this request's serial in it.
+  std::shared_ptr<std::atomic<std::uint64_t>> awaiting;
+  std::uint64_t serial = 0;
+  // Clears the FileSystem's awaiting serial if it is still this request's.
+  void notAwaited() const {
+    std::uint64_t mine = serial;
+    awaiting->compare_exchange_strong(mine, 0);
+  }
 
   NativeRequest() = default;
   NativeRequest(const NativeRequest&) = delete;
   NativeRequest& operator=(const NativeRequest&) = delete;
   ~NativeRequest() {
     if (ownLink && !answered) ownLink->detach();
+#if defined(SDL_PLATFORM_MACOS)
+    // The dialog was a sheet of the window that is going: it goes too, and SDL never calls back
+    // for an aborted sheet. (A Linux portal dialog stays on screen: there the flag waits.)
+    if (!answered && awaiting) notAwaited();
+#endif
   }
 };
 
@@ -267,7 +280,10 @@ bool FileSystem::showSystemPickerFor(Window& window, const FileDialogOptions& op
   Context& ctx = window.context();
   const PathStyle style = pathStyle();
   // One at a time: the second answers not accepted, through the Context, while its window lives.
-  if (const auto open = nativeOpen_.lock(); open && !open->answered) {
+  // Also while the system has not called back for an earlier request whose window is gone: its
+  // dialog may still be on screen.
+  const auto open = nativeOpen_.lock();
+  if ((open && !open->answered) || awaiting_->load() != 0) {
     ctx.post([&ctx, id = window.id(), onDone = std::move(done), r = notAccepted(options, style)] {
       for (Window* w : ctx.windows())
         if (w->id() == id) {
@@ -292,14 +308,19 @@ bool FileSystem::showSystemPickerFor(Window& window, const FileDialogOptions& op
   request->keep = weak_from_this().lock();
   request->fs = this;
   request->fsAlive = alive_;
+  request->awaiting = awaiting_;
+  request->serial = ++nextSerial_;
   std::shared_ptr<detail::ContextLink> link = link_.lock();
   if (!link || !link->postsTo(ctx)) link = request->ownLink = std::make_shared<detail::ContextLink>(ctx);
 
   // The answer may come on any thread, after the window, this FileSystem or the Context is gone:
   // it holds the request and the link weakly. Only the first call of any copy answers.
   auto finish = [weakRequest = std::weak_ptr<NativeRequest>(request), weakLink = std::weak_ptr<detail::ContextLink>(link),
+                 awaiting = awaiting_, serial = request->serial,
                  fired = std::make_shared<std::atomic<bool>>(false)](detail::PickerAnswer answer) {
     if (fired->exchange(true)) return;
+    std::uint64_t mine = serial;  // SDL has called back: the next request may open a dialog
+    awaiting->compare_exchange_strong(mine, 0);
     const std::shared_ptr<detail::ContextLink> target = weakLink.lock();
     if (!target) return;
     target->post([weakRequest, a = std::move(answer)]() mutable {
@@ -309,12 +330,32 @@ bool FileSystem::showSystemPickerFor(Window& window, const FileDialogOptions& op
   SDL_Window* parent = nullptr;
   if (auto* platform = dynamic_cast<Platform*>(ctx.platform())) parent = platform->sdlWindow(window.id());
   picker->setParent(parent);
+  awaiting_->store(request->serial);
   const bool taken = picker->start(options, std::move(finish));
   picker->setParent(nullptr);
-  if (!taken) return false;
+  if (!taken) {
+    request->notAwaited();
+    return false;
+  }
   nativeOpen_ = request;
-  wb::detail::InputBlockHook::block(window, request);  // the request now lives as long as the block
+  // The request now lives as long as the block. Escape in the window abandons it: the way out of
+  // a system dialog that never answers (a portal that crashed).
+  wb::detail::InputBlockHook::block(window, request, [weakRequest = std::weak_ptr<NativeRequest>(request)] {
+    if (const std::shared_ptr<NativeRequest> r = weakRequest.lock()) abandonNative(r);
+  });
   return true;
+}
+
+void FileSystem::abandonNative(const std::shared_ptr<NativeRequest>& request) {
+  NativeRequest& r = *request;
+  if (r.answered) return;
+  r.answered = true;
+  r.notAwaited();  // its late answer, if any, is dropped and frees nothing
+  wb::detail::InputBlockHook::release(*r.window, request.get());
+  const std::shared_ptr<FileSystem> keep = std::move(r.keep);
+  if (r.fsAlive.expired()) return;
+  const std::function<void(const FileDialogResult&)> done = std::move(r.done);
+  if (done) done(notAccepted(r.options, nativePathStyle()));
 }
 
 void FileSystem::answerNative(const std::shared_ptr<NativeRequest>& request, detail::PickerAnswer answer) {

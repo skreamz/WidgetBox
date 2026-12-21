@@ -266,6 +266,11 @@ void Context::routeEvents() {
                 DispatchGuard guard(*this);
                 // A system dialog is open over the window (detail::InputBlockHook).
                 if (!(*it)->inputBlocks_.empty() || !target->inputBlocks_.empty()) {
+                    // The way out of a system dialog that never answers.
+                    if (const auto* k = std::get_if<KeyEvent>(&ev);
+                        k && k->down && !k->repeat && k->key == Key::Escape &&
+                        ((*it)->escapeInputBlock() || (target != *it && target->escapeInputBlock())))
+                        continue;
                     if (captureEvent(ev, false)) continue;
                     std::optional<Event> rest = target->letGoOf(ev);
                     if (!rest) continue;
@@ -309,9 +314,19 @@ std::optional<Event> Window::letGoOf(const Event& e) {
 
 bool detail::InputBlockHook::blocked(const Window& w) { return !w.inputBlocks_.empty(); }
 
-void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner) {
+bool Window::escapeInputBlock() {
+    for (auto it = inputBlocks_.rbegin(); it != inputBlocks_.rend(); ++it) {
+        if (!it->onEscape) continue;
+        const std::function<void()> fn = it->onEscape;  // it may release its block
+        fn();
+        return true;
+    }
+    return false;
+}
+
+void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner, std::function<void()> onEscape) {
     if (!owner) return;
-    w.inputBlocks_.push_back(std::move(owner));
+    w.inputBlocks_.push_back({std::move(owner), std::move(onEscape)});
     w.hideTooltip();
     w.disarmTouchHolds();
     if (w.gestureArena_) {
@@ -328,9 +343,9 @@ void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner) {
 
 void detail::InputBlockHook::release(Window& w, const void* owner) {
     const auto it = std::find_if(w.inputBlocks_.begin(), w.inputBlocks_.end(),
-                                 [&](const std::shared_ptr<void>& o) { return o.get() == owner; });
+                                 [&](const Window::InputBlock& b) { return b.owner.get() == owner; });
     if (it == w.inputBlocks_.end()) return;
-    const std::shared_ptr<void> kept = std::move(*it);  // destroyed last: it may hold user code
+    const Window::InputBlock kept = std::move(*it);  // destroyed last: it may hold user code
     w.inputBlocks_.erase(it);
     w.hoverDirty_ = true;  // the pointer may still be over it
     w.ctx_->requestRedraw();

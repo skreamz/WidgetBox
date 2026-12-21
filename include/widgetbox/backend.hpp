@@ -140,7 +140,8 @@ struct WindowDesc {
     std::optional<Vec2> desktopPos{};
     /// The limits the window starts with, as Window::setMinSize, setMaxSize and setResizable
     /// would set them. A platform without PlatformCapabilities::windowLimits and a
-    /// WindowKind::Preview window ignore them.
+    /// WindowKind::Preview window ignore them; with one, the Window's first size() is `size`
+    /// within them.
     WindowLimits limits{};
 };
 

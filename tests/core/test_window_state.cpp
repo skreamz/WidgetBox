@@ -159,3 +159,68 @@ TEST_CASE("window state: a detached window re-homed on another platform starts N
     CHECK(next.fullscreenRequests[0] == std::pair{d.id(), true});
     f.ctx.setPlatform(nullptr);
 }
+
+TEST_CASE("window state: each request returns whether the platform took it") {
+    StateFixture f;
+    CHECK(f.w.setFullscreen(true));
+    CHECK(f.w.maximize());
+    CHECK(f.w.minimize());
+    CHECK(f.w.restore());
+    f.p.refuseStates = true;
+    CHECK_FALSE(f.w.setFullscreen(true));
+    CHECK_FALSE(f.w.maximize());
+    CHECK_FALSE(f.w.minimize());
+    CHECK_FALSE(f.w.restore());
+    f.p.refuseStates = false;
+    f.p.throwOnState = true;
+    CHECK_FALSE(f.w.setFullscreen(true));
+    CHECK_FALSE(f.w.maximize());
+    f.p.throwOnState = false;
+    f.p.caps.windowStates = false;
+    CHECK_FALSE(f.w.setFullscreen(true));
+    CHECK_FALSE(f.w.restore());
+    wb::Context bare;
+    CHECK_FALSE(bare.createWindow({}).setFullscreen(true));
+}
+
+TEST_CASE("window state: a detached window floating in its host asks the platform nothing") {
+    wb::test::FakePlatform p;
+    p.multi = false;  // no OS window per detached window: it floats
+    p.caps.windowStates = true;
+    p.caps.windowLimits = true;
+    wb::Context ctx;
+    ctx.createWindow({.size{800, 600}});
+    ctx.setPlatform(&p);
+    Window& d = ctx.createWindow({.size{200, 100}, .detached = true});
+    REQUIRE(p.created.empty());
+    CHECK_FALSE(d.setFullscreen(true));
+    CHECK_FALSE(d.maximize());
+    CHECK_FALSE(d.minimize());
+    CHECK_FALSE(d.restore());
+    d.setMinSize({100, 50});
+    d.setWindowSize({300, 200});
+    CHECK(p.fullscreenRequests.empty());
+    CHECK(p.stateRequests.empty());
+    CHECK(p.limitCalls.empty());
+    CHECK(p.sizeRequests.empty());
+    ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("window state: an error a stateChanged slot defers while setPlatform re-homes a window throws from setPlatform") {
+    StateFixture f;
+    Window& d = f.ctx.createWindow({.detached = true});
+    d.applyState(WindowState::Maximized);
+    wb::test::FakePlatform next;
+    next.caps.windowStates = true;
+    wb::Context& ctx = f.ctx;
+    // The slot destroys the window it is told about; inside setPlatform's dispatch scope that waits,
+    // and the new platform's destroyWindow then fails: an error deferred, not thrown by the slot.
+    d.stateChanged.connect([&ctx, &d, &next](WindowState) {
+        next.throwOnDestroy = true;
+        ctx.destroyWindow(d);
+    });
+    CHECK_THROWS_WITH_AS(f.ctx.setPlatform(&next), "destroyWindow failed", std::runtime_error);
+    next.throwOnDestroy = false;
+    CHECK_NOTHROW(f.ctx.update(0));  // not kept for a later update
+    f.ctx.setPlatform(nullptr);
+}

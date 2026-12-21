@@ -379,9 +379,10 @@ struct StatesPlatform final : wb::PlatformBackend {
         c.windowStates = true;
         return c;
     }
+    bool refuse = false;
     bool setWindowFullscreen(wb::WindowId, bool on) override {
         fullscreenRequests.push_back(on);
-        return true;
+        return !refuse;
     }
 };
 
@@ -413,6 +414,21 @@ TEST_CASE("the Fullscreen setting switches the window and follows its real state
     f.ui.openSettings();
     f.run(0.5);
     CHECK(f.ui.settingsScreen()->fullscreen().checked());
+}
+
+TEST_CASE("the Fullscreen setting shows the window again when the system refuses") {
+    StatesPlatform platform;  // outlives the Context
+    platform.refuse = true;
+    Fixture f;
+    f.ctx.setPlatform(&platform);
+    f.ui.openSettings();
+    f.run(0.5);
+    REQUIRE(f.ui.top() == ScreenId::Settings);
+    SettingsScreen& s = *f.ui.settingsScreen();
+    s.fullscreen().setChecked(true);
+    s.fullscreen().toggled.emit(true);  // as a click does
+    CHECK(platform.fullscreenRequests == std::vector<bool>{true});
+    CHECK_FALSE(s.fullscreen().checked());
 }
 
 TEST_CASE("the pause menu blurs the scene around a translucent card") {

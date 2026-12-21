@@ -2,6 +2,7 @@
 // is asked for owned and attached windows.
 #include <doctest/doctest.h>
 
+#include <widgetbox/app.hpp>
 #include <widgetbox/sdl3.hpp>
 
 #include "platform_access.hpp"
@@ -197,4 +198,11 @@ TEST_CASE("window limits: a Preview window has none") {
   CHECK(sizeOf(s) == Ints{50, 20});
   CHECK_FALSE(p.setWindowSize(ghost.id(), {10, 10}));
   ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("window limits: an App's main window starts within AppOptions' limits, also for its design scale") {
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+  App app(AppOptions{.size{300, 200}, .headless = true, .designSize = Size{640, 480}, .minSize{640, 480}});
+  CHECK(app.window().size() == Size{640, 480});
+  CHECK(app.context().userScale() == doctest::Approx(1.0f));
 }

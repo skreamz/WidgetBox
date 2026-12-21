@@ -221,6 +221,8 @@ void Context::setPlatform(PlatformBackend* p) {
         }
     }
     if (thrown) std::rethrow_exception(thrown);
+    // A stateChanged slot's error was deferred by the guard: thrown here, not at a later update().
+    rethrowDeferred();
 }
 
 TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pixels) {

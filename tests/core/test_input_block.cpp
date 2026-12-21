@@ -155,3 +155,30 @@ TEST_CASE("input block: a drag over the window is cancelled") {
     f.ctx.update(0);
     CHECK_FALSE(f.ctx.dragActive());
 }
+
+TEST_CASE("input block: Escape in the blocked window runs its owner's way out, once per press") {
+    BlockFixture f;
+    int escapes = 0;
+    InputBlockHook::block(f.w, f.owner, [&] {
+        ++escapes;
+        InputBlockHook::release(f.w, f.owner.get());
+    });
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{.key = wb::Key::Escape, .down = true, .repeat = true});
+    f.ctx.update(0);
+    CHECK(escapes == 0);  // a repeat is no new press
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{.key = wb::Key::Escape, .down = true});
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{.key = wb::Key::Escape, .down = true});
+    f.ctx.update(0);
+    CHECK(escapes == 1);  // released by the first: the second reaches the focused widget
+    CHECK_FALSE(InputBlockHook::blocked(f.w));
+    CHECK(f.r.presses() == 1);  // the second press; the repeat and the first never reach it
+}
+
+TEST_CASE("input block: without a way out, Escape is dropped like any key") {
+    BlockFixture f;
+    InputBlockHook::block(f.w, f.owner);
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{.key = wb::Key::Escape, .down = true});
+    f.ctx.update(0);
+    CHECK(InputBlockHook::blocked(f.w));
+    CHECK(f.r.presses() == 0);
+}

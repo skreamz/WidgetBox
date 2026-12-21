@@ -144,3 +144,31 @@ TEST_CASE("window limits: a Preview window ignores them") {
     CHECK(f.p.limitCalls.empty());
     CHECK(f.p.sizeRequests.empty());
 }
+
+TEST_CASE("window limits: setScreenRect's immediate size keeps within them") {
+    LimitsFixture f;
+    f.w.setMinSize({640, 480});
+    f.w.setMaxSize({1000, 0});
+    f.w.setScreenRect({10, 20, 320, 200});
+    CHECK(f.w.size() == Size{640, 480});
+    f.w.setScreenRect({10, 20, 2000, 900});
+    CHECK(f.w.size() == Size{1000, 900});
+    // Without the capability the size is what was asked, as before.
+    f.p.caps.windowLimits = false;
+    f.w.setScreenRect({10, 20, 320, 200});
+    CHECK(f.w.size() == Size{320, 200});
+}
+
+TEST_CASE("window limits: a window created with them starts within them") {
+    wb::test::FakePlatform p;
+    p.caps.windowLimits = true;
+    wb::Context ctx;
+    ctx.setPlatform(&p);
+    Window& small = ctx.createWindow({.size{100, 100}, .limits{.min{300, 200}}});
+    CHECK(small.size() == Size{300, 200});
+    Window& big = ctx.createWindow({.size{900, 900}, .limits{.min{300, 200}, .max{500, 0}}});
+    CHECK(big.size() == Size{500, 900});
+    ctx.setPlatform(nullptr);
+    Window& loose = ctx.createWindow({.size{100, 100}, .limits{.min{300, 200}}});  // no platform
+    CHECK(loose.size() == Size{100, 100});
+}

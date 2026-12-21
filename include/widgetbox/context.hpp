@@ -317,7 +317,9 @@ public:
     /// The title starts as WindowDesc::title. While a platform is attached, setTitle and
     /// setScreenRect forward to PlatformBackend::setWindowTitle / setWindowRect for every window
     /// (the platform ignores ids it does not know). setScreenRect then calls resize({r.w, r.h}),
-    /// so size() follows the rect; if setWindowRect throws, the size is left unchanged.
+    /// so size() follows the rect (kept within the size limits below while the platform has
+    /// PlatformCapabilities::windowLimits, as the OS window is); if setWindowRect throws, the size
+    /// is left unchanged.
     ///@{
     void setTitle(std::string title);
     const std::string& title() const { return title_; }
@@ -363,11 +365,16 @@ public:
     ///   maximised.
     /// - restore: back from minimised (to the state before it) or from maximised. It does not
     ///   leave fullscreen.
+    /// Each returns whether the platform took the request: false without the capability, for a
+    /// window with no OS window of its own or a Preview window, and when the platform refused it
+    /// (SDL answers false). True does not mean the change happens: a system that ignores a
+    /// request it took (some Wayland compositors) sends no stateChanged, and that cannot be
+    /// detected. A setting that follows the state resets itself from state() on false.
     ///@{
-    void setFullscreen(bool on);
-    void maximize();
-    void minimize();
-    void restore();
+    bool setFullscreen(bool on);
+    bool maximize();
+    bool minimize();
+    bool restore();
     WindowState state() const { return state_; }
     /// state() is WindowState::Fullscreen (false while a fullscreen window is minimised).
     bool isFullscreen() const { return state_ == WindowState::Fullscreen; }
@@ -727,7 +734,9 @@ private:
     bool emittingState_ = false;  ///< applyState is emitting: a nested one leaves its change to it
     /// The platform, when it offers `capability` and this window can use it; else null.
     PlatformBackend* platformWith(bool PlatformCapabilities::*capability) const noexcept;
-    void requestState(WindowState s);
+    bool requestState(WindowState s);
+    /// s within limits() (a zero side of a limit is none).
+    Size limitedSize(Size s) const;
     /// What was asked for (cleaned); limits() has the maximum raised to the minimum.
     WindowLimits limits_{};
     WindowLimits limits() const;
@@ -757,7 +766,14 @@ private:
     std::vector<std::pair<Widget*, PointerKey>> droppedSpare_;
     std::vector<Widget*> modals_;  ///< the modal stack, topmost last
     /// detail::InputBlockHook: while it holds any owner, the window takes no input.
-    std::vector<std::shared_ptr<void>> inputBlocks_;
+    struct InputBlock {
+        std::shared_ptr<void> owner;
+        std::function<void()> onEscape;  ///< the user's way out (an Escape key-down), or none
+    };
+    std::vector<InputBlock> inputBlocks_;
+    /// An Escape key-down in a blocked window: runs the newest block's onEscape. False when no
+    /// block has one.
+    bool escapeInputBlock();
     /// What of e a blocked window still gets: releases, an axis as centred, the pointer leaving.
     std::optional<Event> letGoOf(const Event& e);
     /// Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).

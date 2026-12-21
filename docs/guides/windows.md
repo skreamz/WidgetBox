@@ -98,11 +98,18 @@ wb::openFileDialog(app.window(), app.fileSystem(), {.title = "Open Scene", .filt
 - **No system dialog** (Linux without a desktop portal or zenity), or an error, even one reported
   after the dialog showed: the WidgetBox dialog opens with the same request. An error is never
   answered as a cancel.
-- One request at a time: another while one is open answers not accepted.
+- One request at a time: another while one is open answers not accepted. On Linux closing the
+  parent window does not close a portal or zenity dialog, so this also holds until that dialog
+  answers (its answer is then dropped).
+- **Escape gives up.** Escape pressed in the blocked window abandons the request: `done` gets not
+  accepted, the window takes input again, and the dialog's later answer is dropped. This is the
+  way out of a dialog that never answers, such as a desktop portal that crashed. On Windows and
+  macOS the parent gets no keys while the dialog is open, so nothing changes there.
 - **Saving:** the system asks before replacing a file, so `confirmOverwrite = false` can't turn
   that off. When WidgetBox adds the missing `defaultExtension` and that names an existing file,
   WidgetBox asks before answering.
-- Limits: `showHidden` and the icons don't apply; Linux portals and macOS don't report which filter
+- Limits: `showHidden` and the icons don't apply; on macOS the dialog is a sheet of its window,
+  which has no title bar, so the title doesn't show; Linux portals and macOS don't report which filter
   was used, so `filterIndex` is then the one asked for; on Linux an Open dialog starts in the
   folder without the default name.
 - A headless App never shows one, and nor does a video driver without windows (offscreen, dummy):

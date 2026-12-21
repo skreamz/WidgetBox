@@ -54,6 +54,8 @@ Window::Window(Context& ctx, WindowId id, const WindowDesc& desc)
       root_(std::make_unique<RootWidget>()) {
     if (kind_ != WindowKind::Preview)
         limits_ = {cleanSize(desc.limits.min), cleanSize(desc.limits.max), desc.limits.resizable};
+    // The platform keeps the OS window within the limits: so does size() from the start.
+    if (platformWith(&PlatformCapabilities::windowLimits)) size_ = limitedSize(size_);
     layoutEpoch_ = ctx.nextLayoutEpoch_++;
     overlayPtr_ = overlay_.get();
     overlay_->setWindow(this);
@@ -137,12 +139,20 @@ void Window::setTitle(std::string title) {
 
 void Window::setScreenRect(Rect screenLogical) {
     if (ctx_->platform_) ctx_->platform_->setWindowRect(id_, screenLogical);
-    resize({screenLogical.w, screenLogical.h});
+    // The platform keeps the OS window within the limits: size() is what it will report.
+    const Size asked{screenLogical.w, screenLogical.h};
+    resize(platformWith(&PlatformCapabilities::windowLimits) ? limitedSize(asked) : asked);
+}
+
+Size Window::limitedSize(Size s) const {
+    const WindowLimits l = limits();
+    return {withinLimits(s.w, l.min.w, l.max.w), withinLimits(s.h, l.min.h, l.max.h)};
 }
 
 PlatformBackend* Window::platformWith(bool PlatformCapabilities::*capability) const noexcept {
     PlatformBackend* p = ctx_->platform_;
-    if (!p || kind_ == WindowKind::Preview) return nullptr;
+    // A floating fallback window has no OS window: the platform never created its id.
+    if (!p || kind_ == WindowKind::Preview || fallbackFloating_) return nullptr;
     try {
         return p->capabilities().*capability ? p : nullptr;
     } catch (...) {
@@ -191,28 +201,30 @@ void Window::setWindowSize(Size logical) {
 }
 
 // Every request goes on, whatever state_ says: an earlier one may not have been applied yet.
-void Window::requestState(WindowState s) {
+bool Window::requestState(WindowState s) {
     if (PlatformBackend* p = platformWith(&PlatformCapabilities::windowStates)) {
         try {
-            p->setWindowState(id_, s);
+            return p->setWindowState(id_, s);
         } catch (...) {
             // Unsupported.
         }
     }
+    return false;
 }
 
-void Window::maximize() { requestState(WindowState::Maximized); }
-void Window::minimize() { requestState(WindowState::Minimized); }
-void Window::restore() { requestState(WindowState::Normal); }
+bool Window::maximize() { return requestState(WindowState::Maximized); }
+bool Window::minimize() { return requestState(WindowState::Minimized); }
+bool Window::restore() { return requestState(WindowState::Normal); }
 
-void Window::setFullscreen(bool on) {
+bool Window::setFullscreen(bool on) {
     if (PlatformBackend* p = platformWith(&PlatformCapabilities::windowStates)) {
         try {
-            p->setWindowFullscreen(id_, on);
+            return p->setWindowFullscreen(id_, on);
         } catch (...) {
             // Unsupported.
         }
     }
+    return false;
 }
 
 void Window::applyState(WindowState s) {

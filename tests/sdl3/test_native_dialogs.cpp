@@ -25,6 +25,7 @@
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/widgets.hpp>
 
+#include "app_detail.hpp"
 #include "file_picker.hpp"
 
 using namespace wb;
@@ -218,7 +219,8 @@ TEST_CASE("a native dialog that fails after it opened opens the WidgetBox dialog
   n.ctx.update(0);
   REQUIRE(n.results.size() == 1);  // done runs once, from the WidgetBox dialog
   CHECK_FALSE(n.results[0].accepted);
-  // The failure inside the call itself (an error before the dialog showed) is a decline.
+  // A failure the picker reports from inside start, after taking the request, still opens the
+  // WidgetBox dialog (through the Context).
   n.asked->answerInside = failure();
   CHECK(n.open({}) == nullptr);  // taken: the failure arrives through the Context
   n.ctx.update(0);
@@ -249,12 +251,80 @@ TEST_CASE("the window destroyed while its native dialog is open: the answer is d
   Native n;
   Window& w2 = n.ctx.createWindow({.size{300, 200}});
   REQUIRE(openFileDialog(w2, n.fs, {}, [&](const FileDialogResult& r) { n.results.push_back(r); }) == nullptr);
+  const auto first = n.asked->finish;
   n.ctx.destroyWindow(w2);
-  CHECK(n.open({}) == nullptr);  // the FileSystem is free again
-  CHECK(n.asked->starts == 2);
-  n.asked->finish(PickerAnswer{});  // the second request's
+  // The system dialog may still be on screen (a Linux portal does not close with its parent):
+  // nothing more opens until it has answered.
+  CHECK(n.open({}) == nullptr);
+  CHECK(n.asked->starts == 1);
+  CHECK(InputBlockHook::blocked(n.win) == false);
+  n.ctx.update(0);
+  REQUIRE(n.results.size() == 1);
+  CHECK_FALSE(n.results[0].accepted);
+  // It answers late: dropped, and requests are taken again.
+  first(picked({"/late.txt"}));
   n.ctx.update(0);
   CHECK(n.results.size() == 1);
+  CHECK(n.open({}) == nullptr);
+  CHECK(n.asked->starts == 2);
+  n.asked->finish(PickerAnswer{});
+  n.ctx.update(0);
+  CHECK(n.results.size() == 2);
+}
+
+TEST_CASE("Escape in the blocked window abandons a native dialog that never answers") {
+  Native n;
+  REQUIRE(n.open({.startDirectory = "/d"}) == nullptr);
+  const auto first = n.asked->finish;
+  REQUIRE(InputBlockHook::blocked(n.win));
+  n.ctx.queueEvent(n.win.id(), KeyEvent{.key = Key::Escape, .down = true});
+  n.ctx.update(0);
+  CHECK_FALSE(InputBlockHook::blocked(n.win));
+  REQUIRE(n.results.size() == 1);
+  CHECK_FALSE(n.results[0].accepted);
+  CHECK(n.results[0].directory == normalizePath("/d", kStyle));
+  // A new request is taken at once (the abandoned one no longer holds the FileSystem).
+  CHECK(n.open({}) == nullptr);
+  CHECK(n.asked->starts == 2);
+  const auto second = n.asked->finish;
+  // The abandoned dialog answers late: dropped, and it does not free the second.
+  first(picked({"/late.txt"}));
+  n.ctx.update(0);
+  CHECK(n.results.size() == 1);
+  CHECK(InputBlockHook::blocked(n.win));
+  CHECK(n.open({}) == nullptr);  // refused: the second is open
+  CHECK(n.asked->starts == 2);
+  n.ctx.update(0);
+  CHECK(n.results.size() == 2);
+  second(PickerAnswer{});
+  n.ctx.update(0);
+  CHECK(n.results.size() == 3);
+  CHECK_FALSE(InputBlockHook::blocked(n.win));
+}
+
+TEST_CASE("an answer through wb::App's own Context link, and one after the App is gone") {
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+  auto asked = std::make_shared<Asked>();
+  int calls = 0;
+  std::shared_ptr<sdl3::FileSystem> own;
+  {
+    App app(AppOptions{.headless = true});
+    own = std::make_shared<sdl3::FileSystem>();
+    own->setContextLink(wb::detail::AppAccess::contextLink(app));
+    own->setNativePicker(std::make_unique<FakePicker>(asked));
+    own->setNativeDialogs(true);
+    REQUIRE(openFileDialog(app.window(), own, {}, [&](const FileDialogResult&) { ++calls; }) == nullptr);
+    const auto finish = asked->finish;
+    std::thread answering([finish] { finish(PickerAnswer{}); });
+    answering.join();
+    app.iterate(false);
+    CHECK(calls == 1);
+    REQUIRE(openFileDialog(app.window(), own, {}, [&](const FileDialogResult&) { ++calls; }) == nullptr);
+  }
+  const auto finish = asked->finish;
+  std::thread late([finish] { finish(picked({"/x.txt"})); });
+  late.join();
+  CHECK(calls == 1);
 }
 
 TEST_CASE("an answer for a destroyed window, from another thread, is dropped") {
