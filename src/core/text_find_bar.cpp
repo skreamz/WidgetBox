@@ -689,8 +689,9 @@ bool TextEdit::Impl::replaceCurrent(std::string_view replacement) {
     const bool changed = edit({{r, p.expand(replacement, line, *m)}}, EditMerge::Never, true);
     const bool refused = !changed && rejectedPending;  // the edit gate refused it
     rejectedPending = rejectedPending || owed;
+    if (refused) return false;  // the selection stays on the match
     findStep(true);
-    return !refused;
+    return true;
 }
 
 std::size_t TextEdit::Impl::replaceAll(std::string_view replacement) {

@@ -705,7 +705,9 @@ public:
     bool findPrevious();
     /// Replaces the current match (when the primary selection is exactly it; a regex replacement
     /// expands $0-$9, $& and $$) as an undo step, then finds the next. Without a current match it
-    /// only finds the next. Returns whether it replaced. Emits edited; nothing in read-only mode.
+    /// only finds the next. Returns whether it replaced. A replacement the edit gate refuses
+    /// (setMaxLength, setValidator) changes nothing and leaves the selection on the match.
+    /// Emits edited; nothing in read-only mode.
     bool replaceCurrent(std::string_view replacement);
     /// Replaces every match in one undo step (one TextDocument::applyEdits; edited once) and returns
     /// the count. The search has no match limit, but stops at SearchPattern::kStepBudget: then what

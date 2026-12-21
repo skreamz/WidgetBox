@@ -2596,9 +2596,12 @@ bool TextEdit::performAccessibilityAction(AccessAction action, const AccessArgs&
         std::optional<Context::DispatchGuard> guard;  // a hook or handler may remove this editor
         if (Context* c = context()) guard.emplace(*c);
         d.runEvent(true, [&] {
-            selectAll();
             std::vector<TextReplace> per;
             per.push_back({{{0, 0}, d.doc->endPosition()}, args.text});
+            // The gate first: a refused SetText selects nothing (rejected is owed by the gate).
+            std::vector<TextReplace> probe = per;
+            if (d.gate(probe) == detail::GateResult::Refused) return;
+            selectAll();
             d.edit(std::move(per), EditMerge::Never, true);
         });
         return true;

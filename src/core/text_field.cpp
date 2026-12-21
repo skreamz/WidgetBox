@@ -660,12 +660,19 @@ void TextField::paste() {
 // Shortcut+A then a paste of `text`: one undo step and changed, or no edit when the text is
 // already that (the caret goes to the end). Unlike a paste, empty text clears the field.
 void TextField::replaceAllAsPaste(std::string_view text) {
-    abandonComposition();
     const std::string in = clean(text);
-    const std::size_t anchor = anchor_, caret = caret_;
+    // The gate first: a refused SetText leaves the composition, the selection and the scroll.
+    if (!in.empty() && in != text_) {
+        std::string probe = in;
+        if (gate(0, text_.size(), probe) == detail::GateResult::Refused) {
+            rejected.emit();
+            return;
+        }
+    }
+    abandonComposition();
     setSelection(0, text_.size());
     if (!in.empty() && in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
-    else if (!replaceSelection(in, EditKind::Other) && !in.empty()) select(anchor, caret);  // refused
+    else replaceSelection(in, EditKind::Other);
 }
 
 // A copy: a handler that calls setText must not change what later handlers receive.

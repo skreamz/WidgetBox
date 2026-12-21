@@ -466,3 +466,74 @@ TEST_CASE("TextEdit: setText is never limited") {
     CHECK(f.te.text() == "abcdef");
     CHECK(f.rejections == 1);
 }
+
+// ---- refused edits leave the view alone ---------------------------------------------------------
+
+TEST_CASE("TextField: a refused accessibility SetText keeps the composition and the scroll") {
+    FieldFixture f;
+    auto& open = f.col.add<OpenField>();
+    open.setText(std::string(60, 'a'));  // wider than the field
+    f.ctx.update(0);
+    open.focus();
+    open.setSelection(0, 0);  // scrolled to the start
+    f.ctx.update(0);
+    f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"k", -1, -1});
+    f.ctx.update(0);
+    const float x = open.textInputArea()->cursorX;
+    open.setValidator([](std::string_view) { return false; });
+    int rejections = 0;
+    open.rejected.connect([&] { ++rejections; });
+    const std::size_t cleared = f.platform.clearedCompositions.size();
+    wb::AccessArgs args;
+    args.text = "other";
+    CHECK(open.performAccessibilityAction(wb::AccessAction::SetText, args));
+    CHECK(rejections == 1);
+    CHECK(open.text() == std::string(60, 'a'));
+    CHECK(f.platform.clearedCompositions.size() == cleared);  // the composition goes on
+    CHECK(open.textInputArea()->cursorX == x);                // not scrolled to the end
+    CHECK(open.anchor() == 0);
+    CHECK(open.caret() == 0);
+}
+
+namespace {
+struct OpenEdit : wb::TextEdit {
+    using TextEdit::performAccessibilityAction;
+};
+}  // namespace
+
+TEST_CASE("TextEdit: a refused accessibility SetText selects nothing") {
+    EditFixture f;
+    auto& open = f.col.add<OpenEdit>();
+    open.setText("abc");
+    f.ctx.update(0);
+    open.focus();
+    open.setSelection({{0, 1}, {0, 1}});
+    f.ctx.update(0);
+    open.setValidator([](std::string_view) { return false; });
+    int rejections = 0, selectionChanges = 0;
+    open.rejected.connect([&] { ++rejections; });
+    open.onSelectionChanged([&] { ++selectionChanges; });
+    wb::AccessArgs args;
+    args.text = "xyz";
+    CHECK(open.performAccessibilityAction(wb::AccessAction::SetText, args));
+    f.ctx.update(0);
+    CHECK(open.text() == "abc");
+    CHECK(rejections == 1);
+    CHECK(selectionChanges == 0);
+    REQUIRE(open.selections().size() == 1);
+    CHECK(open.selections().front().anchor == TextPosition{0, 1});
+    CHECK(open.selections().front().caret == TextPosition{0, 1});
+}
+
+TEST_CASE("TextEdit: a refused find-bar Replace keeps the selection on the match") {
+    EditFixture f("foo foo");
+    f.te.setSearch("foo", {});
+    f.te.setSelection({{0, 0}, {0, 3}});
+    f.ctx.update(0);
+    f.te.setValidator([](std::string_view) { return false; });
+    CHECK_FALSE(f.te.replaceCurrent("bar"));
+    CHECK(f.te.text() == "foo foo");
+    CHECK(f.te.selections().front().anchor == TextPosition{0, 0});
+    CHECK(f.te.selections().front().caret == TextPosition{0, 3});
+    CHECK(f.rejections == 1);
+}
