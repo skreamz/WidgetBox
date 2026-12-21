@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 #include "widgetbox/sdl3.hpp"
 
@@ -20,6 +21,12 @@ struct RendererAccess {
   // one whose texture cannot be created does. The default is kMaxLayerExtent; kept across
   // device re-creation.
   static void injectLayerExtentLimit(Renderer& renderer, int px);
+  // How the window claimed under `id` presents; nullopt when none is.
+  static std::optional<SDL_GPUPresentMode> presentMode(const Renderer& renderer, WindowId id) {
+    const auto it = renderer.presentModes_.find(id);
+    if (it == renderer.presentModes_.end()) return std::nullopt;
+    return it->second;
+  }
   // Of the offscreen effect passes render() records from now on, the `n` after the next `after`
   // behave as if SDL_BeginGPURenderPass failed (their layers draw as plain content). The
   // device's current core only: recreateDevice clears it.

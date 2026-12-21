@@ -199,7 +199,7 @@ struct CustomShaderDesc {
 /// buffer, acquires the swapchain texture of every claimed window named by a FrameOutput (a null
 /// texture, such as a minimized window, skips that window), clears it to opaque black, records the
 /// frame and submits (also when no window was acquired, so queued uploads still land). Presentation
-/// is SDR with VSYNC through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
+/// is SDR with VSYNC (setVsync) through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
 /// Textures are created when Context calls createTexture(), before render(), and the offscreen
 /// layer textures at the start of render(), before it acquires; render() itself never creates a
 /// texture between acquiring the command buffer and submitting it (save a backdrop's capture
@@ -288,7 +288,17 @@ public:
     SDL_GPUDevice* device() const;
     bool owning() const { return owning_; }
 
-    /// Owning mode: claims `window` for presentation under `id` (SDR, VSYNC). False, with the SDL
+    /// Owning mode: whether presenting waits for the display's refresh (default true). Off, each
+    /// claimed window uses MAILBOX, else IMMEDIATE, else stays on VSYNC, as the device supports.
+    /// It applies to the windows claimed now and later, and is kept by recreateDevice(). Returns
+    /// whether every claimed window now presents as asked. False, with SDL_SetError, in borrowing
+    /// mode, where the host owns the swapchain. UI thread only, between frames.
+    bool setVsync(bool on);
+    /// What is in use: true while vsync is asked for, and also while any claimed window had to stay
+    /// on VSYNC because the device offers it nothing else.
+    bool vsync() const;
+
+    /// Owning mode: claims `window` for presentation under `id` (SDR, setVsync). False, with the SDL
     /// error kept, if claiming fails or in borrowing mode. In the failed state (see "Device
     /// loss") it records the window and returns true. Claiming an id again replaces its window:
     /// the old window is released first, so if the new claim fails the id is left unclaimed.
@@ -416,6 +426,8 @@ private:
     void releaseDevice();
     bool createDevice();
     void reclaimMovedSurfaces();  ///< Android only (renderOwning)
+    /// Sets a claimed window's swapchain parameters: the only place that does.
+    bool applySwapchain(SDL_GPUDevice* device, WindowId id, SDL_Window* window);
 
     std::unique_ptr<detail::GpuCore> core_;  ///< null only in the failed state (owning mode)
     bool owning_ = false;
@@ -431,6 +443,9 @@ private:
     /// cleared after each render() and kept at capacity, so a frame allocates nothing.
     std::vector<std::pair<WindowId, RenderTarget>> targets_;
     std::map<WindowId, SDL_Window*> windows_;  ///< owning mode
+    bool vsync_ = true;                        ///< what setVsync asked for
+    /// How each window claimed on the current device presents.
+    std::map<WindowId, SDL_GPUPresentMode> presentModes_;
     /// Owning mode: each claimed window's ANativeWindow when its swapchain was made (Android; null
     /// elsewhere). A window whose ANativeWindow changed (a re-created activity) is claimed again.
     std::map<WindowId, void*> surfaces_;

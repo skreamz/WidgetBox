@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "gpu_core.hpp"
+#include "present_mode.hpp"
 #include "renderer_access.hpp"
 #include "shaders.hpp"
 #include "widgetbox/sdl3.hpp"
@@ -39,7 +40,39 @@ void Renderer::releaseDevice() {
   SDL_WaitForGPUIdle(device);  // fails on a lost device: nothing to wait for then
   core_.reset();               // releases its GPU objects while the device is alive
   for (const auto& [id, window] : windows_) SDL_ReleaseWindowFromGPUDevice(device, window);
+  presentModes_.clear();
   SDL_DestroyGPUDevice(device);
+}
+
+bool Renderer::applySwapchain(SDL_GPUDevice* device, WindowId id, SDL_Window* window) {
+  const SDL_GPUPresentMode mode = detail::presentModeFor(
+      vsync_, [&](SDL_GPUPresentMode m) { return SDL_WindowSupportsGPUPresentMode(device, window, m); });
+  const auto set = [&](SDL_GPUPresentMode m) {
+    if (!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, m)) return false;
+    presentModes_[id] = m;
+    return true;
+  };
+  return set(mode) || (mode != SDL_GPU_PRESENTMODE_VSYNC && set(SDL_GPU_PRESENTMODE_VSYNC));
+}
+
+bool Renderer::setVsync(bool on) {
+  if (!owning_) return SDL_SetError("wb::sdl3: setVsync needs an owning renderer");
+  if (on != vsync_) {
+    vsync_ = on;
+    // Without a device (the failed state) the next successful recreateDevice() applies it.
+    if (core_)
+      for (const auto& [id, window] : windows_) applySwapchain(core_->device(), id, window);
+  }
+  for (const auto& [id, mode] : presentModes_)
+    if ((mode == SDL_GPU_PRESENTMODE_VSYNC) != on) return false;
+  return true;
+}
+
+bool Renderer::vsync() const {
+  if (vsync_) return true;
+  for (const auto& [id, mode] : presentModes_)
+    if (mode == SDL_GPU_PRESENTMODE_VSYNC) return true;
+  return false;
 }
 
 // Owning mode, with no device: creates one from options_, its core, and claims every window in
@@ -59,8 +92,7 @@ bool Renderer::createDevice() {
     ok = SDL_ClaimWindowForGPUDevice(device, window);
     if (ok) {
       claimed.push_back(window);
-      ok = SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
-                                         SDL_GPU_PRESENTMODE_VSYNC);
+      ok = applySwapchain(device, it->first, window);
     }
     // The swapchain format's pipelines, before any frame.
     if (ok) ok = core->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
@@ -69,6 +101,7 @@ bool Renderer::createDevice() {
     const std::string error = SDL_GetError();  // the releases below may overwrite it
     core.reset();
     for (SDL_Window* window : claimed) SDL_ReleaseWindowFromGPUDevice(device, window);
+    presentModes_.clear();
     SDL_DestroyGPUDevice(device);
     SDL_SetError("%s", error.c_str());
     return false;
@@ -126,8 +159,7 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   }
   SDL_GPUDevice* device = core_->device();
   if (!SDL_ClaimWindowForGPUDevice(device, window)) return false;
-  if (!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
-                                     SDL_GPU_PRESENTMODE_VSYNC)) {
+  if (!applySwapchain(device, id, window)) {
     const std::string error = SDL_GetError();
     SDL_ReleaseWindowFromGPUDevice(device, window);
     return SDL_SetError("%s", error.c_str());
@@ -150,6 +182,7 @@ void Renderer::releaseWindow(WindowId id) {
   }
   windows_.erase(it);
   surfaces_.erase(id);
+  presentModes_.erase(id);
   reclaimFailedSurfaces_.erase(id);
 }
 
@@ -175,7 +208,7 @@ void Renderer::reclaimMovedSurfaces() {
       continue;
     }
     reclaimFailedSurfaces_.erase(id);
-    SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
+    applySwapchain(device, id, window);
     core_->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
     surfaces_[id] = now;
   }
