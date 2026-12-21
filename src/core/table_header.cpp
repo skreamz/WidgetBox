@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <type_traits>
 
 #include "hold_hook.hpp"
 #include "skin_paint.hpp"
@@ -32,6 +33,12 @@ TableHeader::~TableHeader() { stopAutoScroll(); }
 std::span<const std::string_view> TableHeader::styleParts() const { return kHeaderParts; }
 
 const Style& TableHeader::sectionStyle(WidgetStates state) const {
+    // The cache holds the states this widget uses; any other bit (ReadOnly, a future one) is
+    // dropped first, so no state can index past the cache.
+    constexpr WidgetStates kCached = WidgetState::Hovered | WidgetState::Pressed | WidgetState::Focused |
+                                     WidgetState::Disabled | WidgetState::Checked;
+    static_assert(kCached.bits() < std::tuple_size_v<decltype(cache_.styles)>);
+    state &= kCached;
     const Theme& th = theme();
     if (cache_.theme != &th || cache_.generation != th.generation() || cache_.skins != codeSkinVersion() ||
         cache_.tag != tag()) {

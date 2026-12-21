@@ -2,8 +2,10 @@
 #include "widgetbox/tab_bar.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numeric>
+#include <type_traits>
 
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -64,6 +66,12 @@ std::size_t TabBar::indexOfId(std::uint64_t id) const {
 }
 
 const Style& TabBar::tabPartStyle(std::size_t part, WidgetStates state) const {
+    // The cache holds the states this widget uses; any other bit (ReadOnly, a future one) is
+    // dropped first, so no state can index past the cache.
+    constexpr WidgetStates kCached = WidgetState::Hovered | WidgetState::Pressed | WidgetState::Focused |
+                                     WidgetState::Disabled | WidgetState::Checked;
+    static_assert(kCached.bits() < std::tuple_size_v<std::remove_cvref_t<decltype(cache_.styles[0])>>);
+    state &= kCached;
     const Theme& th = theme();
     if (cache_.theme != &th || cache_.generation != th.generation() || cache_.skins != codeSkinVersion() ||
         cache_.tag != tag()) {
