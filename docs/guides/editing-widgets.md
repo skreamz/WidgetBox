@@ -104,6 +104,7 @@ A focused field is an ordinary text field.
   - When the result differs from the value, it is one session.
   - Text that does not evaluate reverts with no signal. That includes an empty entry, a division by zero, a non-finite result and nesting past 64 levels.
 - **Escape:** reverts an edited entry and is consumed. Otherwise it bubbles, so a dialog closes.
+- **What can be typed:** only the characters an expression can hold: digits, `.` and `,`, `+ - * /`, parentheses, spaces, and `e` or `E` for an exponent (`1,5e2` is 150). Any other typed character is refused and fires `rejected`; a paste keeps only those characters. The field's filter comes first and an app's `setInputFilter` narrows it (a character must pass both), so `setInputFilter(wb::InputFilter::digits())` leaves only digits. `setMaxLength` and `setValidator` work as on any TextField. The range is still applied when the entry is committed, so a property grid's numeric rows, which are NumberFields, get the same rules with no setup.
 - **Up and Down:** step by `step()` (1 without a step). PageUp and PageDown step by ten of those. Each press is a session.
 - **The wheel:** not used, so an inspector scrolls.
 
@@ -249,6 +250,11 @@ A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEd
 auto& id = form.add<wb::TextField>(sessionId);
 id.setReadOnly(true);
 ```
+
+`NumberField` and `ComboBox` are TextFields, and read-only covers their own paths too:
+
+- **NumberField:** no user path changes the value. The field's own drag and a `DragLabel`'s do not scrub (the label shows an arrow cursor, the field an I-beam), `beginScrub` from code does nothing, Up, Down, PageUp and PageDown are not used, and the accessibility Increment and Decrement are not offered. The wheel never changed the value. A press focuses the field, so selecting and copying work. An entry typed before the field became read-only is dropped at its commit. `setValue` still applies.
+- **ComboBox:** the list never opens: not from the arrow, Down, Alt+Down, F4, the accessibility Expand or `open()`. A list already open when the field became read-only chooses nothing. An entry typed before is reverted at its commit, with no `committed`. `setText` and `setCurrentIndex` still apply.
 
 The widget gets `WidgetState::ReadOnly`, the `:readonly` state in theme files. The built-in themes fill a read-only `TextField`, `NumberField` or `ComboBox` with the surface colour ([theming guide](theming.md), section 2). Enter on a read-only field still emits `submitted`, since it edits nothing.
 

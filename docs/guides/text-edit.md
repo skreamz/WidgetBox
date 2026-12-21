@@ -360,7 +360,7 @@ Limits:
 
 The bar:
 
-- The first row holds the find field, the toggles "Aa" (match case), "W" (whole word) and ".*" (regular expression), and the close button.
+- The first row holds the find field (on a phone it asks for a search keyboard, `TextInputKind::Search`; the replace field keeps a text keyboard), the toggles "Aa" (match case), "W" (whole word) and ".*" (regular expression), and the close button.
 - The status shows "3 of 120", "120 results", "No results", or "120+ results" while the search is incomplete or stopped at `SearchPattern::kMaxMatches`. A match Next found past that limit shows "? of 20000+". An invalid pattern shows its error message, tagged `find-error`.
 - Previous and Next sit at the end of the first row when they fit, else on a row of their own.
 - The replace row (the replace field, Replace and Replace All) shows after Primary+H and never in read-only mode.

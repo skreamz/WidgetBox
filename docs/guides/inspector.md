@@ -79,7 +79,7 @@ Categories are listed in the order they first appear. Properties without a categ
 
 Children and arrays are read only while their row is expanded, or while a search needs them.
 
-**Search.** The search field (`setSearchVisible`; `setFilterText` sets it) shows the rows whose labels contain the text, ASCII case-insensitively, with their ancestors and categories. The stored expansion is not changed and returns when the filter clears. A search explores at most 4096 properties per change of the filter, and only an array's first page. Past that limit, top-level properties still match by their label, but nothing below them is explored.
+**Search.** The search field (`setSearchVisible`; `setFilterText` sets it; on a phone it asks for a search keyboard, `TextInputKind::Search`) shows the rows whose labels contain the text, ASCII case-insensitively, with their ancestors and categories. The stored expansion is not changed and returns when the filter clears. A search explores at most 4096 properties per change of the filter, and only an array's first page. Past that limit, top-level properties still match by their label, but nothing below them is explored.
 
 ## 2. Objects, indices and multi-object editing
 
