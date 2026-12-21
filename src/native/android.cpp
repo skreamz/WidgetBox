@@ -10,12 +10,15 @@
 //     a window that is not edge to edge above the keyboard, and the rectangle then starts at its
 //     bottom edge; an edge-to-edge window (API 35+) gets the strip the keyboard covers;
 //   - onSettings(ptr, fontScale, reducedMotion): the text scale and reduced motion.
-//   - requestPark(ptr), awaitPark(ptr) and onActivity(ptr, activity): WidgetBoxActivity is
-//     re-created (a configuration change its configChanges does not list) and this main keeps
-//     running. From the old activity's onPause (or onDestroy, when it was already paused) to the
-//     new one's onCreate the host thread waits in poll() (it parks in sync), outside SDL's event
-//     pump (see requestPark). Then poll() returns true, and the
-//     host re-attaches with the new activity, which stops the old listeners and starts new ones.
+//   - requestPark(), awaitPark() and onActivity(activity): WidgetBoxActivity is re-created (a
+//     configuration change its configChanges does not list) and this main keeps running. From the
+//     old activity's onPause (or onDestroy, when it was already paused) to the new one's onCreate
+//     the host thread waits in poll() (it parks in sync), outside SDL's event pump (see
+//     requestPark). Then poll() returns true, and the host re-attaches with the new activity,
+//     which stops the old listeners and starts new ones. The park takes no `ptr`: its state is the
+//     process's (AndroidPark, android_park.hpp), registered at the first attach and kept across
+//     every re-attach, so a re-creation that comes while a re-attach is still on its way to Java
+//     (sPtr dead or 0) parks the host all the same.
 // Haptics go the other way: haptic() calls WidgetBoxNative.haptic(androidHapticConstant(f,
 // SDK_INT)) on the host thread, which hops to the UI thread. So does the orientation:
 // setOrientation() calls WidgetBoxNative.setOrientation(androidOrientation(o)).
@@ -29,19 +32,36 @@
 // poll()). onA11yState(ptr, enabled) reports AccessibilityManager.isEnabled() (any enabled service,
 // UiAutomation too) as the screen reader state. Java Strings are built with NewString from
 // utf16Of (never NewStringUTF, which takes Modified UTF-8) and read with GetStringChars.
-// `ptr` is a heap-held shared_ptr to a Block, shared with the Source. detach marks the Block dead
+// `ptr` (listeners, settings, keyboard, accessibility; never the park) is a heap-held shared_ptr
+// to a Block, shared with the Source. detach marks the Block dead
 // (callbacks then drop) and calls WidgetBoxNative.stop(); Java hands the pointer back through
 // release(ptr) once its listeners are gone. The Java side holds one slot per process (its state
 // is static), so a process has one native::Platform, that is one wb::App.
 //
 // Threads: the Java callbacks run on the UI thread; attach, detach, refresh and sync on the host
-// thread. Block::mutex orders them: nothing is posted once detach marked the Block dead.
+// thread. Block::mutex orders them: nothing is posted once detach marked the Block dead. The park
+// has its own lock (AndroidPark's), never taken with a Block's.
+//
+// Re-creations close together (API 37 sends two within 0.1-0.3 s for one change), UI thread U,
+// host thread H, SDL's lifecycle queue Q (WidgetBoxActivity explains Q's counting):
+//   1. U, old onPause: requestPark, awaitPark; H parks at its next poll(). U, new onCreate: Q gets
+//      one counted pause, then onActivity posts the activity change and releases H.
+//   2. H: poll() returns true; the App re-attaches (stop: the old Block dead, Java's stop and start
+//      queued on U), draws no frame, and at its next pump takes the pause from Q: it now waits in
+//      SDL's pause until the new surface's resume.
+//   3. U, the next re-creation's onPause, before or after Java's start ran, before or after H took
+//      the pause: requestPark finds the process's host (step 1's registration, never undone by
+//      the re-attach). When SDL has not resumed the new activity yet (H may be in SDL's pause,
+//      where only a resume wakes it: SDL's wake does not end a blocking pause), onPause sends a
+//      resume after the request: H wakes (or the pause it has not taken is dropped) and parks at
+//      its next poll(), before it draws. awaitPark sees it parked.
+//   4. As step 1 from the new onCreate on. A re-creation in the background (no onPause: it ran at
+//      HOME) parks from onDestroy, with the resume when SDL is paused, as before.
 #include <android/log.h>
 #include <jni.h>
 
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <iterator>
 #include <memory>
@@ -56,6 +76,7 @@
 
 #include "access_snapshot.hpp"
 #include "access_source.hpp"
+#include "android_park.hpp"
 #include "native_detail.hpp"
 
 namespace wb::native::detail {
@@ -74,11 +95,6 @@ struct Block {
   std::optional<Ime> ime;
   Size logical{};                // the window's size, platform logical units (from sync)
   float pixelsPerLogical = 0;    // its dpiScale(); 0 until sync saw the window
-  // An activity re-creation (see parkForRecreation): requested by requestPark on the UI thread,
-  // parked by sync on the host thread, released by onActivity (or a timeout). Under mutex.
-  std::condition_variable parkChanged;
-  bool parkRequested = false;
-  bool parked = false;
 
   // Under mutex. The keyboard rectangle the last report gives with the current geometry; nullopt
   // (nothing to post) until both are known or once dead.
@@ -114,53 +130,27 @@ void JNICALL onSettings(JNIEnv*, jclass, jlong ptr, jfloat fontScale, jboolean r
   b.shared->postReducedMotion(reducedMotion == JNI_TRUE);
 }
 
-// How long awaitPark waits for the host to park, and the host stays parked at most. The first is
-// below Android's 5 s input-dispatch ANR; a host mid-frame parks at its next poll().
-constexpr std::chrono::milliseconds kParkWait{2500};
-constexpr std::chrono::seconds kParkMax{10};
+// The process's park (one SDL main, one host thread, one Java slot per process). Never destroyed:
+// a JNI call may still come in while the process exits.
+AndroidPark& processPark() {
+  static AndroidPark* park = new AndroidPark();
+  return *park;
+}
 
 // WidgetBoxActivity.onPause or onDestroy of an activity about to be re-created (UI thread). The
 // host thread must not be inside SDL's event pump when the new activity's onCreate replaces SDL's
 // lifecycle semaphore (nativeSetupJNI creates a new one; a thread waiting on the old one would
-// never wake). requestPark asks the host to park at its next poll() (sync); awaitPark wakes it
-// and waits until it is parked, false when it did not park in time.
-jboolean JNICALL requestPark(JNIEnv*, jclass, jlong ptr) {
-  if (!ptr) return JNI_FALSE;
-  Block& b = **holderOf(ptr);
-  std::lock_guard lock(b.mutex);
-  if (!b.alive) return JNI_FALSE;
-  b.parkRequested = true;
-  return JNI_TRUE;
-}
+// never wake). requestPark asks the host to park at its next poll() (sync), false when no host is
+// attached in the process; awaitPark wakes it and waits until it is parked, false when it did not
+// park in time (AndroidPark::kWait).
+jboolean JNICALL requestPark(JNIEnv*, jclass) { return processPark().request() ? JNI_TRUE : JNI_FALSE; }
 
-jboolean JNICALL awaitPark(JNIEnv*, jclass, jlong ptr) {
-  if (!ptr) return JNI_FALSE;
-  Block& b = **holderOf(ptr);
-  std::shared_ptr<Shared> shared;
-  {
-    std::lock_guard lock(b.mutex);
-    if (!b.alive || !b.parkRequested) return JNI_FALSE;
-    shared = b.shared;
-  }
-  shared->wakeHost();
-  std::unique_lock lock(b.mutex);
-  if (b.parkChanged.wait_for(lock, kParkWait, [&] { return b.parked || !b.alive; }) && b.parked) return JNI_TRUE;
-  b.parkRequested = false;  // too late: the host carries on, and the activity re-creation ends the app
-  return JNI_FALSE;
-}
+jboolean JNICALL awaitPark(JNIEnv*, jclass) { return processPark().await() ? JNI_TRUE : JNI_FALSE; }
 
 // WidgetBoxActivity.onCreate of a re-created activity (UI thread), after SDL's (its new lifecycle
-// semaphore exists): releases the parked host, and its next poll() returns true, so the host
-// re-attaches with the new activity (wb::App reads it back from SDL).
-void JNICALL onActivity(JNIEnv*, jclass, jlong ptr, jobject /*activity*/) {
-  if (!ptr) return;
-  Block& b = **holderOf(ptr);
-  std::lock_guard lock(b.mutex);
-  // Posted before the release, so the released host's poll() takes it.
-  if (b.alive) b.shared->postActivityChanged();
-  b.parkRequested = false;
-  b.parkChanged.notify_all();
-}
+// semaphore exists): posts the activity change, then releases the parked host, so its poll()
+// returns true and the host re-attaches with the new activity (wb::App reads it back from SDL).
+void JNICALL onActivity(JNIEnv*, jclass, jobject /*activity*/) { processPark().release(); }
 
 void JNICALL release(JNIEnv*, jclass, jlong ptr) {
   if (ptr) delete holderOf(ptr);
@@ -451,6 +441,7 @@ public:
   explicit AndroidSource(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
   ~AndroidSource() override {
     stop();
+    processPark().clearHost(shared_.get());
     if (cls_) {
       JavaLink& link = javaLink();
       std::lock_guard lock(link.mutex);
@@ -482,9 +473,9 @@ public:
       static const JNINativeMethod kNatives[] = {
           {"onIme", "(JIII)V", reinterpret_cast<void*>(&onIme)},
           {"onSettings", "(JFZ)V", reinterpret_cast<void*>(&onSettings)},
-          {"requestPark", "(J)Z", reinterpret_cast<void*>(&requestPark)},
-          {"awaitPark", "(J)Z", reinterpret_cast<void*>(&awaitPark)},
-          {"onActivity", "(JLandroid/app/Activity;)V", reinterpret_cast<void*>(&onActivity)},
+          {"requestPark", "()Z", reinterpret_cast<void*>(&requestPark)},
+          {"awaitPark", "()Z", reinterpret_cast<void*>(&awaitPark)},
+          {"onActivity", "(Landroid/app/Activity;)V", reinterpret_cast<void*>(&onActivity)},
           {"release", "(J)V", reinterpret_cast<void*>(&release)},
           {"a11yNode", "(JI)[I", reinterpret_cast<void*>(&a11yNode)},
           {"a11yText", "(JI)[Ljava/lang/String;", reinterpret_cast<void*>(&a11yText)},
@@ -522,6 +513,9 @@ public:
       return;
     }
     block_ = std::move(block);
+    // The process's host from the first attach on; a re-attach sets the same Shared again, which
+    // keeps a park requested while it ran (between stop() above and Java's start).
+    processPark().setHost(shared_);
     if (!sdkInt_) sdkInt_ = readSdkInt(env);
   }
 
@@ -552,8 +546,12 @@ public:
     return !failed(env);
   }
 
+  // The window goes (not a re-attach): no host to park any more.
   void detach(WindowId id) override {
-    if (block_ && block_->window == id) stop();
+    if (block_ && block_->window == id) {
+      stop();
+      processPark().clearHost(shared_.get());
+    }
   }
 
   void refresh() override {
@@ -561,8 +559,8 @@ public:
   }
 
   void sync(Context& ctx) override {
+    parkForRecreation();  // also between a failed re-attach's stop and the next attach
     if (!block_) return;
-    parkForRecreation();
     const Window* w = nullptr;
     for (Window* candidate : ctx.windows())
       if (candidate->id() == block_->window) w = candidate;
@@ -586,21 +584,16 @@ public:
 
 private:
   // Host thread, in poll(): when requestPark asked, waits here until onActivity (the new
-  // activity's onCreate) releases it, at most kParkMax.
+  // activity's onCreate) releases it, at most AndroidPark::kMax after the last request.
   void parkForRecreation() {
-    std::unique_lock lock(block_->mutex);
-    if (!block_->parkRequested) return;
-    block_->parked = true;
-    block_->parkChanged.notify_all();
-    if (!block_->parkChanged.wait_for(lock, kParkMax, [&] { return !block_->parkRequested; }))
+    if (processPark().parkIfRequested(shared_.get()) == AndroidPark::Outcome::TimedOut)
       __android_log_print(ANDROID_LOG_ERROR, "WidgetBox",
                           "wb::native: no new activity within %d s of a re-creation; the host thread runs on",
-                          static_cast<int>(kParkMax.count()));
-    block_->parked = false;
-    block_->parkRequested = false;
+                          static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(AndroidPark::kMax).count()));
   }
 
-  // Marks the Block dead (no post after this returns) and has Java remove its listeners.
+  // Marks the Block dead (no post after this returns) and has Java remove its listeners. The park
+  // is not the Block's: a re-attach (attach's stop) leaves the process's host registered.
   void stop() {
     if (!block_) return;
     {

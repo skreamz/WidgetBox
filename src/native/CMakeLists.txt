@@ -3,7 +3,9 @@
 # the settings, the keyboard and the haptics together; on iOS keyboard_ios.mm adds the keyboard, and
 # on Apple platforms haptics_apple.mm the haptics (haptics.cpp: their shared front); on iOS
 # orientation_ios.mm the orientation and picker_ios.mm the document picker (native.cpp: the
-# declining one elsewhere); on iOS access_ios.mm and on macOS access_mac.mm VoiceOver's elements. It links core only, and never SDL.
+# declining one elsewhere); on iOS access_ios.mm and on macOS access_mac.mm VoiceOver's elements.
+# android_park.cpp (Android's park across an activity re-creation) builds everywhere, for the
+# white-box tests. It links core only, and never SDL.
 if(WIN32)
   # With the UI Automation bridge (access_win32.cpp: makeWin32AccessOut).
   set(_wb_native_platform settings_win32.cpp access_win32.cpp)
@@ -19,7 +21,7 @@ endif()
 
 # access_map.cpp, access_snapshot.cpp and access_source.cpp: the accessibility mappings, the Android
 # snapshot and the accessibility source, pure and compiled everywhere (tested on Linux).
-add_library(widgetbox_native STATIC native.cpp haptics.cpp access_map.cpp access_map_desktop.cpp access_text.cpp access_snapshot.cpp access_source.cpp
+add_library(widgetbox_native STATIC native.cpp haptics.cpp android_park.cpp access_map.cpp access_map_desktop.cpp access_text.cpp access_snapshot.cpp access_source.cpp
   ${_wb_native_platform})
 add_library(widgetbox::native ALIAS widgetbox_native)
 set_target_properties(widgetbox_native PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME native)

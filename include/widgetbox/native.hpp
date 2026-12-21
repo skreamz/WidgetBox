@@ -27,7 +27,10 @@
 ///     list), the host thread waits inside poll() from the old activity's onPause (or onDestroy)
 ///     to the new one's onCreate; that poll() then returns true and the host re-attaches its
 ///     window with the new activity (SDL_GetAndroidActivity) and draws no frame before its next
-///     SDL event pump (wb::App does both).
+///     SDL event pump (wb::App does both). The park belongs to the process, not to one attach:
+///     a re-creation that comes while the host is still re-attaching for the previous one, or
+///     before the new activity got its surface, parks it all the same, so any number of
+///     re-creations, however close together, keep the app running.
 ///   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
 ///     which the module does not read yet.
 ///

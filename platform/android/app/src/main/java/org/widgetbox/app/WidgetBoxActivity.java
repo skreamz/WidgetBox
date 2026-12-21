@@ -79,12 +79,33 @@ public class WidgetBoxActivity extends SDLActivity {
         sPausePending = false;
     }
 
+    /*
+     * onPause of an activity about to be re-created. minSdk is 26, so SDL sends its pause from
+     * onStop (mHasMultiWindow) and its resume once the surface is ready, onStart and the focus
+     * permitting (handleNativeState); mCurrentNativeState says what it sent last.
+     *  - RESUMED (the usual case): the host runs. It parks, and SDL's pause, sent from onStop after
+     *    this, waits in the queue (sPausePending) for the new onCreate.
+     *  - Not RESUMED: the host may be inside SDL's pause, where only a resume wakes it (SDL's wake
+     *    event does not end a blocking pause, so awaitPark alone would time out, and the app end).
+     *    This is the case after a kept re-creation until the new surface's resume (INIT: onCreate
+     *    queued a pause the host takes once released), and when SDL paused this activity already
+     *    (PAUSED). recreationStarting then sends a resume after the park request: the host wakes
+     *    from the pause it took (or the pause it has not taken yet is dropped from the queue, its
+     *    count left spare) and parks at its next poll(), before it draws. Afterwards nothing
+     *    paused is in the queue. SDL's own pause follows from onStop unless its state is PAUSED
+     *    already (handleNativeState drops a repeat): only then is no pause pending.
+     * onCreate's accounting then holds as before: it drops a pending pause, adds spare counts and
+     * queues one counted pause for the released host.
+     */
     @Override
     protected void onPause() {
         if (isChangingConfigurations()) {
-            sHostParked = WidgetBoxNative.recreationStarting(false);
-            sPausePending = sHostParked;
-            Log.v(TAG, "re-creation starts in onPause; host parked: " + sHostParked);
+            final boolean sdlResumed = mCurrentNativeState == NativeState.RESUMED;
+            final boolean sdlPaused = mCurrentNativeState == NativeState.PAUSED;
+            sHostParked = WidgetBoxNative.recreationStarting(!sdlResumed);
+            sPausePending = sHostParked && !sdlPaused;
+            Log.v(TAG, "re-creation starts in onPause; host parked: " + sHostParked
+                    + (sdlResumed ? "" : " (resumed first)"));
         }
         super.onPause();
     }
