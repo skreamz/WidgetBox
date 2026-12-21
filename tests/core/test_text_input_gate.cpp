@@ -443,8 +443,17 @@ TEST_CASE("TextEdit: applyEdits is checked inside an input event, not by code") 
     CHECK(f.te.text() == "abxyz");
     CHECK(f.rejections == 0);
     f.te.setText("ab");
+    // Inside an input event it is a structured edit: refused whole, never trimmed.
     f.te.runAsInputEvent([&] { f.te.applyEdits({{{{0, 2}, {0, 2}}, "xyz"}}, {}, wb::EditMerge::Never); });
+    CHECK(f.te.text() == "ab");
+    CHECK(f.rejections == 1);
+    f.te.runAsInputEvent([&] { f.te.applyEdits({{{{0, 2}, {0, 2}}, "x"}}, {}, wb::EditMerge::Never); });
     CHECK(f.te.text() == "abx");
+    // Nor filtered: the filter is for typed and pasted text.
+    f.te.setMaxLength(0);
+    f.te.setInputFilter(wb::InputFilter::digits());
+    f.te.runAsInputEvent([&] { f.te.applyEdits({{{{0, 3}, {0, 3}}, "yz"}}, {}, wb::EditMerge::Never); });
+    CHECK(f.te.text() == "abxyz");
     CHECK(f.rejections == 1);
 }
 

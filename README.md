@@ -110,7 +110,7 @@ Text input rules (`TextField` and `TextEdit`) refuse an edit before it lands, so
 - `setValidator(v)` sees the whole text the edit would make and refuses the edit when `v` returns false. `InputFilter::decimalValidator()` pairs with `decimal()`: one separator and a leading minus.
 - `rejected` fires when an edit is refused or cut.
 
-A TextEdit's filter also sees the line breaks and tabs that Enter and Tab type.
+A TextEdit's filter also sees the line breaks and tabs that Enter and Tab type. Structured edits (plug-in and formatter edits through `applyEdits`: line moves, auto-indent, completions) bypass the filter and are never trimmed: they are refused whole when they would grow the text past the max length or the validator refuses the result.
 
 Deletions (Backspace, Delete, cut), `setText` from code, and undo and redo are never checked. `setReadOnly(true)` keeps selecting and copying but refuses every edit, shows no on-screen keyboard and gives the theme the `:readonly` state. On a phone, a TextField's `setInputKind` (Email, Url, Phone, Search, Name, ...), `setCapitalization` and `setAutocorrect` pick the keyboard. `setReturnAction` says what Enter does after `submitted`: `Submit` (nothing more), `Next` (focus moves on, as Tab does) or `Done` (the field gives up focus and the keyboard closes). `setReturnKey` labels the Return key, but the SDL3 backend ignores the label on every platform; `ReturnAction` works everywhere. See the [editing widgets guide, section 5](docs/guides/editing-widgets.md#text-input-rules).
 

@@ -74,11 +74,11 @@ std::string applyGateEdits(std::string_view span, const std::vector<GateEdit>& e
 
 GateResult gateEdits(const InputRules& rules, std::string_view span, std::vector<GateEdit>& edits,
                      const std::function<std::vector<std::size_t>(std::string_view)>& stops, std::size_t outside,
-                     const std::function<std::string(std::string)>& whole) {
+                     const std::function<std::string(std::string)>& whole, bool structured) {
     const bool inserts = std::any_of(edits.begin(), edits.end(), [](const GateEdit& e) { return !e.text.empty(); });
     if (!inserts || !rules.active()) return GateResult::Accepted;
     bool trimmed = false;
-    if (rules.filter) {
+    if (rules.filter && !structured) {
         for (GateEdit& e : edits) {
             if (e.text.empty()) continue;
             std::string kept;
@@ -98,7 +98,11 @@ GateResult gateEdits(const InputRules& rules, std::string_view span, std::vector
     if (rules.maxLength > 0) {
         const auto count = [&](std::string_view s) { return outside + stops(s).size() - 1; };
         const std::string candidate = applyGateEdits(span, edits);
-        if (count(candidate) > rules.maxLength) {
+        const std::size_t after = count(candidate);
+        if (structured) {
+            // Atomic: refused only when it passes the limit and grows the text.
+            if (after > rules.maxLength && after > count(span)) return GateResult::Refused;
+        } else if (after > rules.maxLength) {
             if (edits.size() != 1) return GateResult::Refused;
             GateEdit& e = edits.front();
             // The cuts that keep a whole cluster: the candidate's stops inside the insertion.

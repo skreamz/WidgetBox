@@ -590,13 +590,20 @@ public:
     /// inside an input event, so a plug-in's completion is too); setText, setDocument,
     /// appendText, undo, redo, edits by code outside an event and edits made through the document
     /// are not. With a limit set, the document's clusters are counted again after each change
-    /// (meant for chat boxes and notes, not large files).
+    /// (meant for chat boxes and notes, not large files). Structured edits, those that come
+    /// through applyEdits inside an input event (plug-ins: line moves, duplicates, comment
+    /// toggles, auto-indent, auto-close; formatters; completion inserts and snippets), are atomic:
+    /// never trimmed and never character-filtered, they are refused as a whole (rejected fires,
+    /// nothing changes, their selectionsAfter is not applied) when the result passes the limit
+    /// and has more clusters than before (one that does not grow the text always passes), or when
+    /// the validator refuses the result.
     TextEdit& setMaxLength(std::size_t clusters);
     /// The max length (0: none).
     std::size_t maxLength() const;
     /// A per-character filter for the same input edits (InputFilter; null, the default: none), as
     /// TextField::setInputFilter: every inserted code point must pass, line breaks and tabs
-    /// included; the rest are dropped and `rejected` fires.
+    /// included; the rest are dropped and `rejected` fires. Structured edits (applyEdits, see
+    /// setMaxLength) bypass it: they re-insert or rearrange text, which is never filtered.
     TextEdit& setInputFilter(std::function<bool(char32_t)> filter);
     /// A whole-text check for the same input edits that insert (null, the default: none), as
     /// TextField::setValidator. It sees the whole document's text the edit would make (built for
@@ -851,7 +858,8 @@ public:
     /// returned ranges, call setSelections after it in the same event (it updates the undo step;
     /// see above); by code outside an event, pass selectionsAfter. Returns each inserted text's
     /// final range in the order given (as TextDocument::applyEdits); refused (returns empty) in
-    /// read-only mode.
+    /// read-only mode, and inside an input event when the edit gate refuses it as a structured
+    /// edit (see setMaxLength: never trimmed or filtered).
     std::vector<TextRange> applyEdits(std::vector<TextReplace> edits,
                                       std::vector<TextSelection> selectionsAfter = {},
                                       EditMerge merge = EditMerge::Never);

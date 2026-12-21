@@ -670,7 +670,9 @@ struct TextEdit::Impl {
     void typeText(std::string_view text, EditMerge merge);
     // The edit gate (input_gate.hpp) for the edits of an input event (eventDepth > 0; edits by
     // code pass untouched): may trim an edit's text; Refused and Trimmed owe rejected.
-    detail::GateResult gate(std::vector<TextReplace>& edits);
+    // `structured` (TextEdit::applyEdits: plug-ins, formatters, completions) is atomic: never
+    // filtered or trimmed (see detail::gateEdits).
+    detail::GateResult gate(std::vector<TextReplace>& edits, bool structured = false);
     // The caret stops (byte offsets) of text that may span lines, as the font provider gives them
     // for the editor's own font line by line (code points where it breaks the contract): the
     // gate's clusters. Counts nothing in stats.

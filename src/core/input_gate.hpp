@@ -41,8 +41,13 @@ std::string applyGateEdits(std::string_view span, const std::vector<GateEdit>& e
 // - The validator sees `whole(candidate span)`, the whole text the edits would make; false
 //   refuses.
 // Trimming changes the texts in `edits`; Refused leaves them unspecified.
+// `structured` (an edit that rearranges or re-inserts text, with result selections of its own: a
+// plug-in's applyEdits, a formatter, a completion) is atomic: never filtered and never trimmed.
+// It is refused when the result has more clusters than the max length and more than before the
+// edit (one that does not grow the text always passes the max length), or when the validator
+// refuses the result.
 GateResult gateEdits(const InputRules& rules, std::string_view span, std::vector<GateEdit>& edits,
                      const std::function<std::vector<std::size_t>(std::string_view)>& stops, std::size_t outside,
-                     const std::function<std::string(std::string)>& whole);
+                     const std::function<std::string(std::string)>& whole, bool structured = false);
 
 }  // namespace wb::detail

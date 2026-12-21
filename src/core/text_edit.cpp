@@ -978,7 +978,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     return true;
 }
 
-detail::GateResult TextEdit::Impl::gate(std::vector<TextReplace>& edits) {
+detail::GateResult TextEdit::Impl::gate(std::vector<TextReplace>& edits, bool structured) {
     const detail::InputRules rules{maxLength, inputFilter, validator};
     if (eventDepth == 0 || !rules.active() || edits.empty()) return detail::GateResult::Accepted;
     if (std::all_of(edits.begin(), edits.end(), [](const TextReplace& r) { return r.text.empty(); }))
@@ -1021,7 +1021,7 @@ detail::GateResult TextEdit::Impl::gate(std::vector<TextReplace>& edits) {
         all += doc->text({spanEnd, doc->endPosition()});
         return all;
     };
-    const detail::GateResult r = detail::gateEdits(rules, span, gated, stops, outside, whole);
+    const detail::GateResult r = detail::gateEdits(rules, span, gated, stops, outside, whole, structured);
     if (r != detail::GateResult::Accepted) rejectedPending = true;
     if (r != detail::GateResult::Refused)
         for (std::size_t k = 0; k < order.size(); ++k) edits[order[k]].text = std::move(gated[k].text);
