@@ -209,6 +209,19 @@ TEST_CASE("fillArea stays within its data") {
     CHECK(most <= 0);
 }
 
+TEST_CASE("fillArea of unevenly spaced points keeps its bounds in order") {
+    // The first line gave std::clamp a lower bound above the upper one, which aborts where the
+    // standard library checks its arguments (libstdc++ does in unoptimised builds, as in this one).
+    CHECK_FALSE(area({{5, 58}, {7.75f, 31}, {8, 36}, {10, 11}, {10.5f, 44}}, 62).indices.empty());
+    Random random(41);
+    for (int i = 0; i < 4000; ++i) {
+        Points line{{5, random.in(5, 60)}};
+        for (int n = random.count(3, 12); n > 0; --n)
+            line.push_back({line.back().x + random.in(0.1f, 3), random.in(5, 60)});
+        CHECK_FALSE(area(line, random.in(20, 70)).indices.empty());
+    }
+}
+
 TEST_CASE("fillPolygon of thin convex slivers with uneven points stays even") {
     const auto raster = [](const Points& p) {
         wb::DrawList dl;

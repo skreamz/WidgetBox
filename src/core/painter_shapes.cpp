@@ -807,7 +807,9 @@ void swallowEdges(PainterScratch& s, const Vec2* pt, std::size_t n, const std::v
             const auto heightOf = [&](std::size_t i) { return (base - pt[i].y) * side; };
             const float around = std::max(heightOf(a == 0 ? 0 : a - 1), heightOf(std::min<std::size_t>(b, n - 1)));
             const float ceiling = solid ? limit : around + kFringe;
-            const float height = std::clamp((base - at.y) * side, solid ? std::numeric_limits<float>::lowest() : limit, ceiling);
+            // The ceiling wins: it can be below the least height of a clear corner.
+            const float wanted = (base - at.y) * side;
+            const float height = std::min(solid ? wanted : std::max(wanted, limit), ceiling);
             at.y = base - height * side;
         }
         out[b - 1] = out[a] = at;
