@@ -289,23 +289,49 @@ TEST_CASE("Escape in the blocked window abandons a native dialog that never answ
   REQUIRE(n.results.size() == 1);
   CHECK_FALSE(n.results[0].accepted);
   CHECK(n.results[0].directory == normalizePath("/d", kStyle));
-  // A new request is taken at once (the abandoned one no longer holds the FileSystem).
-  CHECK(n.open({}) == nullptr);
-  CHECK(n.asked->starts == 2);
-  const auto second = n.asked->finish;
-  // The abandoned dialog answers late: dropped, and it does not free the second.
+  // The system dialog may still be on screen (one that is not modal for the window): until it
+  // answers, a new request opens the WidgetBox dialog, not a second system dialog.
+  FileDialog* d = n.open({.startDirectory = WB_TEST_TMP_DIR});
+  REQUIRE(d != nullptr);
+  CHECK(n.asked->starts == 1);
+  // The abandoned dialog answers late: dropped, and it does not touch the WidgetBox dialog.
   first(picked({"/late.txt"}));
   n.ctx.update(0);
   CHECK(n.results.size() == 1);
-  CHECK(InputBlockHook::blocked(n.win));
-  CHECK(n.open({}) == nullptr);  // refused: the second is open
-  CHECK(n.asked->starts == 2);
+  REQUIRE(dialogsOf(n.win).size() == 1);
+  d->reject();
+  n.ctx.update(0);
   n.ctx.update(0);
   CHECK(n.results.size() == 2);
-  second(PickerAnswer{});
+  // SDL has called back: the next request is native again.
+  CHECK(n.open({}) == nullptr);
+  CHECK(n.asked->starts == 2);
+  n.asked->finish(PickerAnswer{});
   n.ctx.update(0);
   CHECK(n.results.size() == 3);
   CHECK_FALSE(InputBlockHook::blocked(n.win));
+}
+
+TEST_CASE("without wb::App: Escape, then the Context gone, then a late answer from another thread") {
+  auto asked = std::make_shared<Asked>();
+  auto fs = std::make_shared<sdl3::FileSystem>();  // no Context link: an embedded host
+  fs->setNativePicker(std::make_unique<FakePicker>(asked));
+  fs->setNativeDialogs(true);
+  int calls = 0;
+  {
+    Context ctx;
+    Window& w = ctx.createWindow({});
+    REQUIRE(openFileDialog(w, fs, {}, [&](const FileDialogResult&) { ++calls; }) == nullptr);
+    ctx.queueEvent(w.id(), KeyEvent{.key = Key::Escape, .down = true});
+    ctx.update(0);
+    CHECK(calls == 1);
+    CHECK_FALSE(InputBlockHook::blocked(w));
+  }
+  // The abandoned request detached its own link: the late answer finds no Context.
+  const auto finish = asked->finish;
+  std::thread other([finish] { finish(picked({"/x.txt"})); });
+  other.join();
+  CHECK(calls == 1);
 }
 
 TEST_CASE("an answer through wb::App's own Context link, and one after the App is gone") {

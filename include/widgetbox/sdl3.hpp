@@ -869,8 +869,9 @@ public:
     ///     does not close a portal or zenity dialog): until it answers, a new request opens the
     ///     WidgetBox dialog instead of a second system dialog, and the old answer is dropped.
     ///   - Escape pressed in the blocked window gives up the request: `done` gets not accepted, the
-    ///     window takes input again, the system dialog's later answer is dropped, and the next
-    ///     request opens a dialog again. It is the way out of a dialog that never answers (a desktop
+    ///     window takes input again and the system dialog's later answer is dropped. That dialog
+    ///     may still be on screen, so until it answers a new request opens the WidgetBox dialog, as
+    ///     for a destroyed window. It is the way out of a dialog that never answers (a desktop
     ///     portal that crashed). On Windows and macOS the parent gets no keys while the dialog is
     ///     open, so there nothing changes.
     ///   - Saving: the system asks before replacing a file, also when confirmOverwrite is false.

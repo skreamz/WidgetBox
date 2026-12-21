@@ -223,7 +223,8 @@ struct FileSystem::NativeRequest {
   FileSystem* fs = nullptr;  // valid while fsAlive is
   std::weak_ptr<char> fsAlive;
   // A Context of its own to answer through (no wb::App link for the window's Context). Detached
-  // when the request goes unanswered, so a late answer finds no Context.
+  // when the request goes, so a late answer finds no Context (also after an Escape, when SDL has
+  // not called back).
   std::shared_ptr<detail::ContextLink> ownLink;
   bool answered = false;
   // The FileSystem's "SDL has not called back yet" serial, and this request's serial in it.
@@ -239,7 +240,7 @@ struct FileSystem::NativeRequest {
   NativeRequest(const NativeRequest&) = delete;
   NativeRequest& operator=(const NativeRequest&) = delete;
   ~NativeRequest() {
-    if (ownLink && !answered) ownLink->detach();
+    if (ownLink) ownLink->detach();
 #if defined(SDL_PLATFORM_MACOS)
     // The dialog was a sheet of the window that is going: it goes too, and SDL never calls back
     // for an aborted sheet. (A Linux portal dialog stays on screen: there the flag waits.)
@@ -352,7 +353,8 @@ void FileSystem::abandonNative(const std::shared_ptr<NativeRequest>& request) {
   NativeRequest& r = *request;
   if (r.answered) return;
   r.answered = true;
-  r.notAwaited();  // its late answer, if any, is dropped and frees nothing
+  // SDL has not called back and its dialog may still show (one not modal for the window): the
+  // flag stays until it does, so the next request opens the WidgetBox dialog, not a second one.
   wb::detail::InputBlockHook::release(*r.window, request.get());
   const std::shared_ptr<FileSystem> keep = std::move(r.keep);
   if (r.fsAlive.expired()) return;

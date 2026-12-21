@@ -102,9 +102,11 @@ wb::openFileDialog(app.window(), app.fileSystem(), {.title = "Open Scene", .filt
   parent window does not close a portal or zenity dialog; until such a dialog answers (its answer
   is then dropped), a new request opens the WidgetBox dialog rather than a second system dialog.
 - **Escape gives up.** Escape pressed in the blocked window abandons the request: `done` gets not
-  accepted, the window takes input again, and the dialog's later answer is dropped. This is the
-  way out of a dialog that never answers, such as a desktop portal that crashed. On Windows and
-  macOS the parent gets no keys while the dialog is open, so nothing changes there.
+  accepted, the window takes input again, and the dialog's later answer is dropped. Until that
+  dialog answers, a new request opens the WidgetBox dialog rather than a second system dialog (if
+  it never answers, they all do). This is the way out of a dialog that never answers, such as a
+  desktop portal that crashed. On Windows and macOS the parent gets no keys while the dialog is
+  open, so nothing changes there.
 - **Saving:** the system asks before replacing a file, so `confirmOverwrite = false` can't turn
   that off. When WidgetBox adds the missing `defaultExtension` and that names an existing file,
   WidgetBox asks before answering.

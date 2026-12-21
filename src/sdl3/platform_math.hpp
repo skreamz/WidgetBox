@@ -155,11 +155,13 @@ inline SdlLimits sdlLimits(const WindowLimits& l, float factor) {
   return s;
 }
 
-// `s` within `l`.
+// `s` within `l`. As Window::limits() reads them, NaN, infinite and negative limits are 0: no limit.
 inline Size withinLimits(Size s, const WindowLimits& l) {
-  if (l.max.w > 0.f) s.w = std::min(s.w, l.max.w);
-  if (l.max.h > 0.f) s.h = std::min(s.h, l.max.h);
-  return {std::max(s.w, l.min.w), std::max(s.h, l.min.h)};
+  const auto clean = [](float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; };
+  const float maxW = clean(l.max.w), maxH = clean(l.max.h);
+  if (maxW > 0.f) s.w = std::min(s.w, maxW);
+  if (maxH > 0.f) s.h = std::min(s.h, maxH);
+  return {std::max(s.w, clean(l.min.w)), std::max(s.h, clean(l.min.h))};
 }
 
 // The window state SDL's flags describe: minimised wins over fullscreen, which wins over maximised.

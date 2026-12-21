@@ -2,6 +2,8 @@
 // is asked for owned and attached windows.
 #include <doctest/doctest.h>
 
+#include <limits>
+
 #include <widgetbox/app.hpp>
 #include <widgetbox/sdl3.hpp>
 
@@ -205,4 +207,18 @@ TEST_CASE("window limits: an App's main window starts within AppOptions' limits,
   App app(AppOptions{.size{300, 200}, .headless = true, .designSize = Size{640, 480}, .minSize{640, 480}});
   CHECK(app.window().size() == Size{640, 480});
   CHECK(app.context().userScale() == doctest::Approx(1.0f));
+}
+
+TEST_CASE("window limits: an App's main window ignores NaN, infinite and negative limits for its size") {
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  {
+    App app(AppOptions{.size{300, 200}, .headless = true, .minSize{inf, nan}, .maxSize{-5.f, inf}});
+    CHECK(app.window().size() == Size{300, 200});
+  }
+  {
+    App app(AppOptions{.size{300, 200}, .headless = true, .minSize{nan, 250.f}, .maxSize{nan, -inf}});
+    CHECK(app.window().size() == Size{300, 250});
+  }
 }
