@@ -33,6 +33,13 @@ struct NineSliceDraw {
     TextureFilter filter = TextureFilter::Linear;
 };
 
+/// How the two ends of an open stroke look (Painter::strokePolyline, Painter::strokeArc).
+enum class LineCap : std::uint8_t {
+    Butt,    ///< the stroke stops at its end point
+    Round,   ///< a half circle of the stroke's width around the end point
+    Square,  ///< the stroke runs on for half its width
+};
+
 namespace detail {
 // The Painter's stacks and tessellation scratch (src/core/animation_detail.hpp).
 struct PainterScratch;
@@ -89,11 +96,31 @@ public:
     /// The stroke lies inside `r` (like a CSS border); the outer edge matches fillRoundedRect.
     void strokeRoundedRect(Rect r, float radius, float width, Color c);
     /// An anti-aliased open polyline through `pts` (layout units), `width` wide, centred on the
-    /// path, with butt ends. Joins are mitred, or bevelled where the miter would be longer than
+    /// path, its two ends finished by `cap`. Joins are mitred, or bevelled where the miter would be longer than
     /// 2 * width (an SVG miter limit of 2). Strokes thinner than one pixel render one pixel wide
     /// with proportional alpha. Fewer than 2 points, a width <= 0 or a non-finite value emit
     /// nothing; repeated points are skipped.
-    void strokePolyline(std::span<const Vec2> pts, float width, Color c);
+    void strokePolyline(std::span<const Vec2> pts, float width, Color c, LineCap cap = LineCap::Butt);
+    /// The most points a concave polygon may have (fillPolygon).
+    static constexpr std::size_t kMaxConcavePoints = 4096;
+    /// Fills the simple polygon `points` (layout units, either winding, closed for you) with
+    /// anti-aliased edges. No pixel of the interior is covered twice, so a translucent fill is
+    /// even. A convex polygon may have any number of points; a concave one with more than
+    /// kMaxConcavePoints draws nothing, and its cost can grow with the square of the count (use
+    /// fillArea for a chart). A polygon that crosses itself stays within its points' bounds (plus
+    /// the fringe), but which parts are filled is not specified. Parts thinner than a pixel are
+    /// drawn up to a pixel wide. Fewer than 3 points, points all on one line and non-finite values
+    /// draw nothing; repeated points are skipped.
+    void fillPolygon(std::span<const Vec2> points, Color c);
+    /// Fills between the line through `points`, which runs left to right, and the horizontal line
+    /// y = `baseline`, down (or up) from the first and last points: the area of a chart. The line
+    /// may cross the baseline; both sides are filled. The edges are anti-aliased, no interior
+    /// pixel is covered twice, and the cost is linear in the number of points. A point left of
+    /// the last one used is skipped; points at the same x make a vertical step (of three or more,
+    /// the first and the last count). A line that goes up and down several times within a pixel is
+    /// drawn at its mean height there. Fewer than 2 usable points and non-finite values draw
+    /// nothing.
+    void fillArea(std::span<const Vec2> points, float baseline, Color c);
     /// `blur` follows CSS box-shadow semantics (sigma = blur / 2); the quad is expanded by
     /// 1.5 * blur (3 sigma) on every side. The un-expanded rect goes in DrawCmd::shadowRect.
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);
@@ -221,10 +248,13 @@ private:
     std::uint32_t addVertex(Vec2 pos, Vec2 uv, std::uint32_t color);
     void addTri(std::uint32_t a, std::uint32_t b, std::uint32_t c);
     void addQuadPx(Rect px, Rect uv, std::uint32_t color);
-    void fillPolygon(std::span<const Vec2> pts, float insetPx, Color c);
+    /// The convex, clockwise outline `pts` (physical pixels), its solid part inset by insetPx.
+    void fillConvexPx(std::span<const Vec2> pts, float insetPx, Color c);
+    /// Emits the scratch's mesh (painter_shapes.hpp) in `c`.
+    void emitMesh(Color c);
     /// Under a rotating residual, a transparent ring half a pixel wide outside the axis-aligned
     /// rectangle whose column edges are xs and row edges ys (physical pixels, at least two
-    /// each), so its rotated edges are anti-aliased as fillPolygon's are. us and vs are the
+    /// each), so its rotated edges are anti-aliased as fillConvexPx's are. us and vs are the
     /// texture coordinates at those edges (the ring samples the edge texels); corners are the
     /// colours at the top-left, top-right, bottom-right and bottom-left, interpolated along the
     /// edges. Uses the current command.

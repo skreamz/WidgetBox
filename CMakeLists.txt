@@ -30,6 +30,7 @@ include(WidgetBoxWarnings)
 set(WIDGETBOX_CORE_SOURCES
   src/core/color.cpp
   src/core/painter.cpp
+  src/core/painter_shapes.cpp
   src/core/convex.cpp
   src/core/transform.cpp
   src/core/widget.cpp

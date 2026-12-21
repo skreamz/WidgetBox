@@ -12,6 +12,7 @@
 
 #include "animation_detail.hpp"
 #include "fnv.hpp"
+#include "painter_shapes.hpp"
 #include "widgetbox/font.hpp"
 
 namespace wb {
@@ -225,14 +226,14 @@ void Painter::fillRect(Rect r, Color c) {
         auto& pts = scratch_->outline;
         pts.clear();
         pts.insert(pts.end(), {{px.x, px.y}, {px.x + px.w, px.y}, {px.x + px.w, px.y + px.h}, {px.x, px.y + px.h}});
-        fillPolygon(pts, std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
+        fillConvexPx(pts, std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
         return;
     }
     ensureCmd(TextureId::Invalid, Effect::Solid);
     addQuadPx(px, {}, c.packABGR());
 }
 
-void Painter::fillPolygon(std::span<const Vec2> pts, float insetPx, Color c) {
+void Painter::fillConvexPx(std::span<const Vec2> pts, float insetPx, Color c) {
     const std::size_t n = pts.size();
     if (n < 3) return;
     const std::uint32_t solid = c.packABGR(), clear = transparent(solid);
@@ -319,7 +320,7 @@ void Painter::fillRoundedRect(Rect r, float radius, Color c) {
     float rad = std::isfinite(radius) ? radius * scale_ : 0.f;
     if (rad <= 0.f) return fillRect(r, c);
     roundedOutline(px, rad, scratch_->arc, scratch_->outline);
-    fillPolygon(scratch_->outline, std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
+    fillConvexPx(scratch_->outline, std::min(kFringe, std::min(px.w, px.h) * 0.5f), c);
 }
 
 void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
@@ -361,7 +362,28 @@ void Painter::strokeRoundedRect(Rect r, float radius, float width, Color c) {
     }
 }
 
-void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c) {
+void Painter::emitMesh(Color c) {
+    const auto& mesh = scratch_->mesh;
+    ensureCmd(TextureId::Invalid, Effect::Solid);
+    const auto base = static_cast<std::uint32_t>(list_->vertices.size());
+    const std::uint32_t rgb = transparent(c.packABGR());
+    for (const detail::MeshVertex& v : mesh) {
+        const auto a = static_cast<std::uint32_t>(std::lround(static_cast<float>(c.a) * v.coverage));
+        addVertex(v.pos, {}, rgb | (a << 24));
+    }
+    const auto& idx = scratch_->meshIndices;
+    for (std::size_t i = 0; i + 2 < idx.size(); i += 3) addTri(base + idx[i], base + idx[i + 1], base + idx[i + 2]);
+}
+
+void Painter::fillPolygon(std::span<const Vec2> points, Color c) {
+    if (!degenerate_ && detail::tessellatePolygon(*scratch_, points, scale_, kMaxConcavePoints)) emitMesh(c);
+}
+
+void Painter::fillArea(std::span<const Vec2> points, float baseline, Color c) {
+    if (!degenerate_ && detail::tessellateArea(*scratch_, points, baseline, scale_)) emitMesh(c);
+}
+
+void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c, LineCap cap) {
     if (degenerate_ || pts.size() < 2 || !(width > 0.f) || !std::isfinite(width)) return;
     auto len2 = [](Vec2 v) { return v.x * v.x + v.y * v.y; };
     auto& p = scratch_->polyline;  // physical pixels, repeated points dropped
@@ -402,7 +424,8 @@ void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c) {
             addTri(a + k, b + k + 1, b + k);
         }
     };
-    std::uint32_t prev = row(p[0], n[0]);
+    const std::uint32_t first = row(p[0], n[0]);
+    std::uint32_t prev = first;
     for (std::size_t i = 1; i + 1 < p.size(); ++i) {
         const Vec2 a = n[i - 1], b = n[i];
         // The miter vector m satisfies m . a = m . b = 1; |m| is the miter length over the width.
@@ -428,7 +451,46 @@ void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c) {
         addTri(end + in, start + out, end + out);
         prev = start;
     }
-    strip(prev, row(p.back(), n.back()));
+    const std::uint32_t last = row(p.back(), n.back());
+    strip(prev, last);
+    if (cap == LineCap::Butt) return;
+    // A cap grows out of the end's own row (`ends`), so it shares an edge with the body. `across`
+    // is the row's direction and `away` the way out of the stroke.
+    auto addCap = [&](std::uint32_t ends, Vec2 at, Vec2 across, Vec2 away) {
+        if (cap == LineCap::Square) {
+            const std::uint32_t far = row(at + away * (hw - kFringe), across);
+            strip(ends, far);
+            const Vec2 edge = at + away * (hw + kFringe);
+            const auto outer = static_cast<std::uint32_t>(list_->vertices.size());
+            for (int k = 0; k < 4; ++k) addVertex(edge + across * offs[k], {}, clear);
+            addTri(far + 1, far, outer);  // both corners fall off from the solid one
+            addTri(far + 1, outer, outer + 1);
+            addTri(far + 1, outer + 1, outer + 2);
+            addTri(far + 1, outer + 2, far + 2);
+            addTri(far + 2, outer + 2, outer + 3);
+            addTri(far + 2, outer + 3, far + 3);
+            return;
+        }
+        const int seg = detail::arcSegments(hw + kFringe, std::numbers::pi_v<float>);
+        std::uint32_t in = ends + 1, out = ends;
+        for (int k = 1; k <= seg; ++k) {
+            std::uint32_t nextIn = ends + 2, nextOut = ends + 3;
+            if (k < seg) {
+                const float a = std::numbers::pi_v<float> * static_cast<float>(k) / static_cast<float>(seg);
+                const Vec2 dir = across * -std::cos(a) + away * std::sin(a);
+                nextIn = addVertex(at + dir * (hw - kFringe), {}, solid);
+                nextOut = addVertex(at + dir * (hw + kFringe), {}, clear);
+                addTri(ends + 2, in, nextIn);
+            }
+            addTri(in, nextIn, nextOut);
+            addTri(in, nextOut, out);
+            in = nextIn;
+            out = nextOut;
+        }
+    };
+    // A segment runs along {n.y, -n.x}.
+    addCap(first, p.front(), n.front(), {-n.front().y, n.front().x});
+    addCap(last, p.back(), n.back(), {n.back().y, -n.back().x});
 }
 
 void Painter::shadow(Rect r, float radius, float blur, Vec2 offset, Color c) {

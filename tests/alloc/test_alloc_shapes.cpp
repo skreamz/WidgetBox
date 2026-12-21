@@ -1,0 +1,45 @@
+#include <cstddef>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include "alloc_counter.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace {
+
+// Draws every shape of Painter's custom-drawing calls.
+struct Shapes : wb::Widget {
+    std::vector<wb::Vec2> star{{20, 0}, {25, 15}, {40, 20}, {25, 25}, {20, 40}, {15, 25}, {0, 20}, {15, 15}};
+    std::vector<wb::Vec2> line{{0, 60}, {20, 90}, {40, 50}, {60, 95}, {80, 70}};
+    wb::Size measure(wb::Size) override { return {200, 200}; }
+    void paint(wb::Painter& p) override {
+        const wb::Color c{200, 100, 50, 128};
+        p.fillPolygon(star, c);
+        p.fillArea(line, 75, c);
+        p.strokePolyline(line, 4, c, wb::LineCap::Round);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("custom-drawn shapes allocate nothing once warm") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    win.root().add<Shapes>();
+    for (int i = 0; i < 3; ++i) {
+        ctx.update(1.0 / 60);
+        ctx.paintWindow(win);
+    }
+    const std::size_t before = wb::test::allocations();
+    std::size_t vertices = 0;
+    for (int i = 0; i < 50; ++i) {
+        ctx.update(1.0 / 60);
+        vertices += ctx.paintWindow(win).vertices.size();
+    }
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(vertices > 50 * 100);
+}
