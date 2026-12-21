@@ -299,3 +299,39 @@ TEST_CASE("the property grid's search field and the find bar's find field ask fo
     CHECK(edit.findBar()->findField().textInputOptions().kind == wb::TextInputKind::Search);
     CHECK(edit.findBar()->replaceField().textInputOptions().kind == wb::TextInputKind::Text);
 }
+
+TEST_CASE("a read-only ComboBox lets F4 and Alt+Down bubble") {
+    ComboFixture f;
+    f.cb.setReadOnly(true);
+    f.focusField();
+    CHECK_FALSE(f.cb.handleEvent(wb::KeyEvent{Key::F4, true, false, {}}));
+    CHECK_FALSE(f.cb.handleEvent(wb::KeyEvent{Key::Down, true, false, {.alt = true}}));
+    CHECK_FALSE(f.cb.isOpen());
+    f.cb.setReadOnly(false);
+    CHECK(f.cb.handleEvent(wb::KeyEvent{Key::F4, true, false, {}}));  // editable: consumed, opens
+    CHECK(f.cb.isOpen());
+}
+
+TEST_CASE("NumberField honours the keyboard hints, defaulting to the Number kind") {
+    NumberFixture f;
+    f.nf.setRange(0, 100);
+    wb::TextInputOptions o = f.nf.textInputOptions();
+    CHECK(o.kind == wb::TextInputKind::Number);
+    CHECK_FALSE(o.autocorrect);
+    CHECK(o.returnKey == wb::ReturnKey::Default);
+    f.nf.setReturnAction(wb::ReturnAction::Next);
+    CHECK(f.nf.textInputOptions().returnKey == wb::ReturnKey::Next);  // the action's hint
+    f.nf.setReturnKey(wb::ReturnKey::Done);
+    f.nf.setCapitalization(wb::Capitalization::Off);
+    f.nf.setAutocorrect(true);
+    o = f.nf.textInputOptions();
+    CHECK(o.returnKey == wb::ReturnKey::Done);
+    CHECK(o.capitalization == wb::Capitalization::Off);
+    CHECK(o.autocorrect);
+    CHECK(o.kind == wb::TextInputKind::Number);
+    f.nf.setInputKind(wb::TextInputKind::Phone);
+    CHECK(f.nf.textInputOptions().kind == wb::TextInputKind::Phone);
+    // A negative range: ordinary text by default.
+    NumberFixture g;
+    CHECK(g.nf.textInputOptions().kind == wb::TextInputKind::Text);
+}

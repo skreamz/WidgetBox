@@ -104,7 +104,10 @@ namespace wb {
 /// ',', + - * /, parentheses, spaces, and e or E for an exponent). Any other typed character is
 /// refused, and a paste keeps only those characters; either way `rejected` fires. The app's own
 /// setInputFilter narrows this (a character must pass both), and setMaxLength and setValidator
-/// apply as on any TextField. The range is still enforced when the entry is committed.
+/// apply to typed and pasted text as on any TextField. The range is still enforced when the entry
+/// is committed. The step keys, scrubbing and the accessibility Increment and Decrement set the
+/// value directly and do not go through the text gate (the filter, max length and validator):
+/// they produce in-range values only.
 ///
 /// Read-only (setReadOnly): no user path changes the value. Scrubbing (the field's own or a
 /// DragLabel's), the step keys (which then bubble), the accessibility Increment and Decrement
@@ -209,10 +212,11 @@ public:
     bool handleEvent(const Event& e) override;
     PlatformBackend::Cursor cursor() const override;
     std::string_view typeName() const override { return "NumberField"; }
-    /// A numeric keypad (TextInputKind::Number, no autocorrect) when the minimum is 0 or more;
-    /// ordinary text, without autocorrect, when values may be negative, as a phone's numeric
-    /// keypad may have no minus sign. Typed expressions (+ - * /) need a hardware keyboard or a
-    /// negative range.
+    /// TextField's options (setCapitalization, setAutocorrect, setReturnKey and the return
+    /// action's hint, password mode), with autocorrect off by default and, while setInputKind has
+    /// not chosen a kind, a numeric keypad (TextInputKind::Number) when the minimum is 0 or more,
+    /// ordinary text when values may be negative, as a phone's numeric keypad may have no minus
+    /// sign. Typed expressions (+ - * /) need a hardware keyboard or a negative range.
     TextInputOptions textInputOptions() const override;
 
     /// A session starts.

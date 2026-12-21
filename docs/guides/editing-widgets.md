@@ -104,7 +104,7 @@ A focused field is an ordinary text field.
   - When the result differs from the value, it is one session.
   - Text that does not evaluate reverts with no signal. That includes an empty entry, a division by zero, a non-finite result and nesting past 64 levels.
 - **Escape:** reverts an edited entry and is consumed. Otherwise it bubbles, so a dialog closes.
-- **What can be typed:** only the characters an expression can hold: digits, `.` and `,`, `+ - * /`, parentheses, spaces, and `e` or `E` for an exponent (`1,5e2` is 150). Any other typed character is refused and fires `rejected`; a paste keeps only those characters. The field's filter comes first and an app's `setInputFilter` narrows it (a character must pass both), so `setInputFilter(wb::InputFilter::digits())` leaves only digits. `setMaxLength` and `setValidator` work as on any TextField. The range is still applied when the entry is committed, so a property grid's numeric rows, which are NumberFields, get the same rules with no setup.
+- **What can be typed:** only the characters an expression can hold: digits, `.` and `,`, `+ - * /`, parentheses, spaces, and `e` or `E` for an exponent (`1,5e2` is 150). Any other typed character is refused and fires `rejected`; a paste keeps only those characters. The field's filter comes first and an app's `setInputFilter` narrows it (a character must pass both), so `setInputFilter(wb::InputFilter::digits())` leaves only digits. `setMaxLength` and `setValidator` work on typed and pasted text as on any TextField. The step keys, scrubbing and the accessibility Increment and Decrement set the value directly and skip those checks: they only produce in-range values. The range is still applied when the entry is committed, so a property grid's numeric rows, which are NumberFields, get the same rules with no setup.
 - **Up and Down:** step by `step()` (1 without a step). PageUp and PageDown step by ten of those. Each press is a session.
 - **The wheel:** not used, so an inspector scrolls.
 
@@ -136,7 +136,7 @@ Matching is ASCII case-insensitive. Typing opens the list when an item matches a
 
 - **Down, Alt+Down, F4 or a click on the arrow:** opens the list unfiltered, with the current item's row highlighted (else the first row).
 - **Up and Down, while the list is open:** move the highlight. Down with nothing highlighted highlights the first row.
-- **Enter on a highlighted row, or a click on a row:** chooses that row. The text becomes the item, the list closes, and the box emits `itemChosen(index)`, then `committed(text)`.
+- **Enter on a highlighted row, or a click on a row:** chooses that row. The text becomes the item, the list closes, and the box emits `itemChosen(index)`, then `committed(text)`. A chosen item skips the text input rules (filter, max length, validator): the items are the app's own.
 - **Escape:** closes the list. A second Escape bubbles, so a dialog closes.
 
 So "type `pl`, Down, Enter" picks "Player" from the items above.
@@ -262,7 +262,7 @@ The widget gets `WidgetState::ReadOnly`, the `:readonly` state in theme files. T
 
 On a phone the keyboard follows the focused field's hints. Password wins over all of them.
 
-- `setInputKind(TextInputKind)`: Text (the default), Number, Password, Email, Url, Phone, Search or Name. `setInputKind(Password)` is `setPassword(true)`, and the earlier kind comes back when password mode is turned off.
+- `setInputKind(TextInputKind)`: Text (the default), Number, Password, Email, Url, Phone, Search or Name. `setInputKind(Password)` is `setPassword(true)`, and the earlier kind comes back when password mode is turned off. A `NumberField` takes the same hints; until `setInputKind` picks a kind it asks for Number (Text when values may be negative), and its autocorrect starts off.
 - `setCapitalization(Capitalization)`: Default (the kind decides), Off, Sentences, Words or Characters.
 - `setAutocorrect(bool)`.
 - `setReturnAction(ReturnAction)`, what Enter does after `submitted` fires:

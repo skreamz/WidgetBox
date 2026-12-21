@@ -261,7 +261,7 @@ TextField& TextField::setReturnAction(ReturnAction action) {
 TextInputOptions TextField::textInputOptions() const {
     // Password wins: no autocorrect and the kind's own capitalisation.
     if (password_) return {.kind = TextInputKind::Password, .autocorrect = false, .returnKey = returnKey()};
-    return {.kind = kind_, .autocorrect = autocorrect_, .capitalization = capitalization_, .returnKey = returnKey()};
+    return {.kind = inputKind(), .autocorrect = autocorrect_, .capitalization = capitalization_, .returnKey = returnKey()};
 }
 
 TextField& TextField::setPlaceholder(std::string text) {

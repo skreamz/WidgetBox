@@ -55,7 +55,8 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 /// - Enter on a highlighted row, a click on a row (released over it) or a tap on one chooses
 ///   it: the text becomes the item, the list closes, and itemChosen(index) then
 ///   committed(item text) are emitted (the item's text even when an itemChosen handler set
-///   another one).
+///   another one). A chosen item does not go through the text gate (setInputFilter,
+///   setMaxLength, setValidator): the items are the app's own.
 /// - Escape closes the list (the window closes the topmost dismissible popup first, consumed);
 ///   with the list closed it bubbles (a dialog closes). Keys that belong to an IME composition
 ///   are left to it.

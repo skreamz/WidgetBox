@@ -358,11 +358,12 @@ bool ComboBox::handleKey(const KeyEvent& k) {
     const bool plain = !k.mods.alt && !k.mods.ctrl && !k.mods.super && !k.mods.shift;
     switch (k.key) {
     case Key::F4:
-        if (!plain) return false;
+        if (!plain || readOnly()) return false;  // read-only: the list never opens, the key bubbles
         toggle();
         return true;
     case Key::Down:
         if (alt) {
+            if (readOnly()) return false;
             toggle();
             return true;
         }

@@ -61,6 +61,7 @@ bool expressionCharacter(char32_t c) {
 
 NumberField::NumberField(double value) {
     setBaseInputFilter(expressionCharacter);
+    setAutocorrect(false);  // no word suggestions for numbers (setAutocorrect(true) turns them on)
     value_ = normalize(std::isnan(value) ? 0.0 : value);
     showValue();
 }
@@ -139,7 +140,11 @@ NumberField& NumberField::setRange(double min, double max) {
 }
 
 TextInputOptions NumberField::textInputOptions() const {
-    return {.kind = minimum() >= 0 ? TextInputKind::Number : TextInputKind::Text, .autocorrect = false};
+    // TextField's hints (capitalisation, autocorrect, the return key and its action, password),
+    // with the numeric kind while setInputKind has not chosen one.
+    TextInputOptions o = TextField::textInputOptions();
+    if (!password() && !inputKindSet()) o.kind = minimum() >= 0 ? TextInputKind::Number : TextInputKind::Text;
+    return o;
 }
 
 NumberField& NumberField::setStep(double s) {

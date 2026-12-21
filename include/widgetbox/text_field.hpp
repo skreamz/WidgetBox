@@ -191,7 +191,7 @@ public:
     /// A focused field sends the platform its new textInputOptions() at once. Emits nothing.
     TextField& setInputKind(TextInputKind kind);
     /// TextInputKind::Password in password mode, else the kind set.
-    TextInputKind inputKind() const { return password_ ? TextInputKind::Password : kind_; }
+    TextInputKind inputKind() const { return password_ ? TextInputKind::Password : kind_.value_or(TextInputKind::Text); }
     /// How the keyboard capitalises (default Capitalization::Default: as the kind does). A
     /// focused field sends the new options at once.
     TextField& setCapitalization(Capitalization c);
@@ -282,6 +282,9 @@ protected:
     /// user edit inserts must pass as well as the app's setInputFilter, so the app's filter can
     /// only narrow it. NumberField keeps typing to its expression characters this way.
     void setBaseInputFilter(std::function<bool(char32_t)> filter);
+    /// Whether setInputKind chose a kind other than Password (a subclass's own default applies
+    /// while it has not).
+    bool inputKindSet() const { return kind_.has_value(); }
     /// Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const { return !preedit_.empty(); }
     /// The touch hold (Widget): accepted while enabled and focusable() anywhere on the field but
@@ -402,7 +405,7 @@ private:
     std::string placeholder_;
     bool password_ = false;
     bool readOnly_ = false;
-    TextInputKind kind_ = TextInputKind::Text;
+    std::optional<TextInputKind> kind_;  ///< unset: Text (a subclass picks its own)
     Capitalization capitalization_ = Capitalization::Default;
     bool autocorrect_ = true;
     std::optional<ReturnKey> returnKey_;
