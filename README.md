@@ -745,7 +745,7 @@ Counter.ammo { font-weight: bold; text-outline: 1.5 #000000C0; text-shadow: 0 2 
 ```
 
 ```cpp
-hint.setRichText(wb::RichText::parse("Press [prompt=A] to [b]open[/b] the gate"));
+hint.setRichText(wb::RichText::parse("Press [prompt=A|E] to [b]open[/b] the gate"));  // E on a keyboard
 blurb.setWrap(true).setMaxLines(2);  // ends with an ellipsis
 ```
 
