@@ -121,6 +121,31 @@ public:
     /// drawn at its mean height there. Fewer than 2 usable points and non-finite values draw
     /// nothing.
     void fillArea(std::span<const Vec2> points, float baseline, Color c);
+    /// Fills a circle with an anti-aliased edge. Its outline, like that of every round shape here,
+    /// is within 0.1 physical pixels of the true curve at any size up to a radius of about 21000
+    /// pixels (at most 1024 segments a turn). A circle under a pixel across is drawn one pixel
+    /// wide with proportional alpha. A radius <= 0 or a non-finite value draws nothing.
+    void fillCircle(Vec2 centre, float radius, Color c);
+    /// Strokes a circle, `width` wide and centred on `radius` (strokeRoundedRect's lies inside
+    /// instead). A width of twice the radius or more fills it to the centre. Strokes under a pixel
+    /// are one pixel wide with proportional alpha. A radius or width <= 0 or a non-finite value
+    /// draws nothing.
+    void strokeCircle(Vec2 centre, float radius, float width, Color c);
+    /// Fills a slice of a pie, or a segment of a ring when `innerRadius` is above 0 (below 0
+    /// counts as 0). Angles are degrees clockwise with 0 at the top, as on a clock: 90 points
+    /// right. The slice runs from `startDeg` for `sweepDeg`, anticlockwise when that is negative;
+    /// 360 or more either way is a closed ring or a full circle with no seam. The edges are
+    /// anti-aliased and no interior pixel is covered twice. A slice or ring thinner than a pixel
+    /// is drawn about a pixel wide with proportional alpha. A radius <= 0, an innerRadius >=
+    /// radius, a sweep of 0 or a non-finite value draws nothing.
+    void fillPie(Vec2 centre, float radius, float startDeg, float sweepDeg, Color c, float innerRadius = 0);
+    /// Strokes an arc, `width` wide and centred on `radius`, with fillPie's angles, its two ends
+    /// finished by `cap`; a closed ring (a sweep of 360 or more) has none. A width of twice the
+    /// radius or more fills to the centre. Where the gap between the ends is too small for both
+    /// caps, they meet in its middle. Strokes under a pixel are one pixel wide with proportional
+    /// alpha. A radius or width <= 0, a sweep of 0 or a non-finite value draws nothing.
+    void strokeArc(Vec2 centre, float radius, float startDeg, float sweepDeg, float width, Color c,
+                   LineCap cap = LineCap::Butt);
     /// `blur` follows CSS box-shadow semantics (sigma = blur / 2); the quad is expanded by
     /// 1.5 * blur (3 sigma) on every side. The un-expanded rect goes in DrawCmd::shadowRect.
     void shadow(Rect r, float radius, float blur, Vec2 offset, Color c);

@@ -383,6 +383,20 @@ void Painter::fillArea(std::span<const Vec2> points, float baseline, Color c) {
     if (!degenerate_ && detail::tessellateArea(*scratch_, points, baseline, scale_)) emitMesh(c);
 }
 
+void Painter::fillCircle(Vec2 centre, float radius, Color c) { fillPie(centre, radius, 0.f, 360.f, c); }
+
+void Painter::strokeCircle(Vec2 centre, float radius, float width, Color c) {
+    strokeArc(centre, radius, 0.f, 360.f, width, c);
+}
+
+void Painter::fillPie(Vec2 centre, float radius, float startDeg, float sweepDeg, Color c, float innerRadius) {
+    if (!degenerate_ && detail::tessellateSector(*scratch_, centre, innerRadius, radius, startDeg, sweepDeg, scale_)) emitMesh(c);
+}
+
+void Painter::strokeArc(Vec2 centre, float radius, float startDeg, float sweepDeg, float width, Color c, LineCap cap) {
+    if (!degenerate_ && detail::tessellateArc(*scratch_, centre, radius, startDeg, sweepDeg, width, cap, scale_)) emitMesh(c);
+}
+
 void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c, LineCap cap) {
     if (degenerate_ || pts.size() < 2 || !(width > 0.f) || !std::isfinite(width)) return;
     auto len2 = [](Vec2 v) { return v.x * v.x + v.y * v.y; };
@@ -454,39 +468,11 @@ void Painter::strokePolyline(std::span<const Vec2> pts, float width, Color c, Li
     const std::uint32_t last = row(p.back(), n.back());
     strip(prev, last);
     if (cap == LineCap::Butt) return;
-    // A cap grows out of the end's own row (`ends`), so it shares an edge with the body. `across`
-    // is the row's direction and `away` the way out of the stroke.
-    auto addCap = [&](std::uint32_t ends, Vec2 at, Vec2 across, Vec2 away) {
-        if (cap == LineCap::Square) {
-            const std::uint32_t far = row(at + away * (hw - kFringe), across);
-            strip(ends, far);
-            const Vec2 edge = at + away * (hw + kFringe);
-            const auto outer = static_cast<std::uint32_t>(list_->vertices.size());
-            for (int k = 0; k < 4; ++k) addVertex(edge + across * offs[k], {}, clear);
-            addTri(far + 1, far, outer);  // both corners fall off from the solid one
-            addTri(far + 1, outer, outer + 1);
-            addTri(far + 1, outer + 1, outer + 2);
-            addTri(far + 1, outer + 2, far + 2);
-            addTri(far + 2, outer + 2, outer + 3);
-            addTri(far + 2, outer + 3, far + 3);
-            return;
-        }
-        const int seg = detail::arcSegments(hw + kFringe, std::numbers::pi_v<float>);
-        std::uint32_t in = ends + 1, out = ends;
-        for (int k = 1; k <= seg; ++k) {
-            std::uint32_t nextIn = ends + 2, nextOut = ends + 3;
-            if (k < seg) {
-                const float a = std::numbers::pi_v<float> * static_cast<float>(k) / static_cast<float>(seg);
-                const Vec2 dir = across * -std::cos(a) + away * std::sin(a);
-                nextIn = addVertex(at + dir * (hw - kFringe), {}, solid);
-                nextOut = addVertex(at + dir * (hw + kFringe), {}, clear);
-                addTri(ends + 2, in, nextIn);
-            }
-            addTri(in, nextIn, nextOut);
-            addTri(in, nextOut, out);
-            in = nextIn;
-            out = nextOut;
-        }
+    auto addCap = [&](std::uint32_t end, Vec2 at, Vec2 across, Vec2 away) {
+        const std::uint32_t ends[4] = {end, end + 1, end + 2, end + 3};
+        detail::emitCap(
+            cap, ends, at, across, away, hw, [&](Vec2 v, float coverage) { return addVertex(v, {}, coverage > 0.f ? solid : clear); },
+            [&](std::uint32_t i, std::uint32_t j, std::uint32_t k) { addTri(i, j, k); });
     };
     // A segment runs along {n.y, -n.x}.
     addCap(first, p.front(), n.front(), {-n.front().y, n.front().x});

@@ -112,13 +112,14 @@ constexpr int kLimitPasses = 32;
 
 struct Mesh {
     PainterScratch& s;
+    float alpha = 1.f;  // of a shape thinner than a pixel
 
     void clear() {
         s.mesh.clear();
         s.meshIndices.clear();
     }
     std::uint32_t add(Vec2 pos, float coverage) {
-        s.mesh.push_back({pos, coverage});
+        s.mesh.push_back({pos, coverage * alpha});
         return static_cast<std::uint32_t>(s.mesh.size() - 1);
     }
     void tri(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
@@ -646,6 +647,209 @@ void addLobe(PainterScratch& s, const std::vector<Vec2>& p, const Lobe& l, float
     }
 }
 
+// ---- Circles, pies and arcs ----
+
+// The unit vector at `a` radians clockwise from the top.
+Vec2 onClock(double a) { return {static_cast<float>(std::sin(a)), static_cast<float>(-std::cos(a))}; }
+
+struct Sweep {
+    double start = 0, sweep = 0;  // radians, the sweep clockwise and at most one turn
+    bool closed = false;
+};
+
+// `radiusPx` is the shape's outer radius: a gap under a hundredth of a pixel there is closed.
+Sweep sweepOf(float startDeg, float sweepDeg, float radiusPx) {
+    constexpr double kDegree = std::numbers::pi / 180.0;
+    double start = std::fmod(static_cast<double>(startDeg), 360.0), sweep = static_cast<double>(sweepDeg);
+    if ((360.0 - std::fabs(sweep)) * kDegree * static_cast<double>(radiusPx) < 0.01) return {0, 2 * std::numbers::pi, true};
+    if (sweep < 0) {
+        start += sweep;
+        sweep = -sweep;
+    }
+    return {start * kDegree, sweep * kDegree, false};
+}
+
+// A closed ring between the pixel radii ri and ro (at least a pixel apart), or a disc (ri 0). The
+// circle starts at the top and every quarter has a point, so it touches its box exactly.
+void addRing(Mesh& m, Vec2 c, float ri, float ro) {
+    const auto n = static_cast<std::uint32_t>((arcSegments(ro + kFringe, 2.f * kPi) + 3) / 4 * 4);
+    // A hole under a pixel wide leaves the pixel at its centre partly covered.
+    const bool open = ri >= kFringe;
+    std::uint32_t centre = 0;
+    if (!open) centre = m.add(c, 1.f - 4.f * ri * ri);
+    const bool core = !open && ri <= 0.f;
+    const std::uint32_t rows = open ? 4 : core ? 2 : 3;
+    const auto base = static_cast<std::uint32_t>(m.s.mesh.size());
+    for (std::uint32_t k = 0; k < n; ++k) {
+        const Vec2 d = onClock(2 * std::numbers::pi * k / n);
+        if (open) m.add(c + d * (ri - kFringe), 0.f);
+        if (!core) m.add(c + d * (ri + kFringe), 1.f);
+        m.add(c + d * (ro - kFringe), 1.f);
+        m.add(c + d * (ro + kFringe), 0.f);
+    }
+    for (std::uint32_t k = 0; k < n; ++k) {
+        const std::uint32_t a = base + k * rows, b = base + (k + 1) % n * rows;
+        if (!open) m.tri(centre, a, b);
+        for (std::uint32_t i = 0; i + 1 < rows; ++i) m.quad(a + i, a + i + 1, b + i + 1, b + i);
+    }
+}
+
+// The angle at radius r between a side of a slice and the line half a pixel beside it, at most `most`.
+double sideAngle(float r, double most) {
+    return std::min(r > kFringe ? std::asin(static_cast<double>(kFringe / r)) : std::numbers::pi / 2, most);
+}
+
+// An open ring segment (ri >= 0.5) or slice (ri 0) whose straight sides are anti-aliased too.
+void addSector(Mesh& m, Vec2 c, float ri, float ro, const Sweep& w) {
+    const double half = w.sweep / 2, gap = std::numbers::pi - half, end = w.start + w.sweep;
+    const bool pie = ri < kFringe;
+    const float solidOut = ro - kFringe, clearIn = ri - kFringe, clearOut = ro + kFringe;
+    // Up to 180 degrees the solid sides meet this far from the centre, and there is nothing solid
+    // before that.
+    const float sine = std::max(static_cast<float>(std::sin(half)), 1e-6f);
+    const float sidesMeet = std::min(kFringe / sine, solidOut * 0.5f);
+    const float solidIn = half < std::numbers::pi / 2 ? std::max(ri + kFringe, sidesMeet) : ri + kFringe;
+    const int n = arcSegments(clearOut, static_cast<float>(w.sweep));
+    const auto at = [&](int k, double shrink, float r) {
+        const double t = static_cast<double>(k) / n;
+        return c + onClock((w.start + shrink) * (1 - t) + (end - shrink) * t) * r;
+    };
+    // The solid sides are half a pixel inside, the clear ones half a pixel outside: at most until
+    // the two sides meet in the middle of the slice or of the gap.
+    const double in0 = sideAngle(solidIn, half), out0 = sideAngle(solidOut, half);
+    // (a hole under two pixels wide has no room for its whole fringe)
+    const double in1 = -sideAngle(std::max(clearIn, 1.f), gap), out1 = -sideAngle(clearOut, gap);
+    std::uint32_t apex = 0, apexClear[2]{};  // the corner at the centre, for the first side and the last
+    if (pie) {
+        const Vec2 middle = onClock(w.start + half);
+        if (half <= std::numbers::pi / 2) {
+            apex = m.add(c + middle * sidesMeet, 1.f);
+            if (sine >= 0.5f) {
+                apexClear[0] = apexClear[1] = m.add(c - middle * (kFringe / sine), 0.f);
+            } else {  // too sharp for a point: cut off across the centre, so the sides' fringes keep their width
+                apexClear[0] = m.add(c + onClock(w.start - std::numbers::pi / 2) * kFringe, 0.f);
+                apexClear[1] = m.add(c + onClock(end + std::numbers::pi / 2) * kFringe, 0.f);
+                m.tri(apex, apexClear[0], apexClear[1]);
+            }
+        } else {  // a notch
+            apex = m.add(c + middle * std::min(kFringe * std::min(1.f / sine, 4.f * sine), solidOut * 0.5f), 1.f);
+            apexClear[0] = apexClear[1] = m.add(c - middle * std::min(kFringe / sine, clearOut), 0.f);
+        }
+    }
+    std::uint32_t before[4]{};
+    for (int k = 0; k <= n; ++k) {
+        std::uint32_t row[4]{apexClear[k == n ? 1 : 0], apex, 0, 0};
+        if (!pie) {
+            row[0] = m.add(at(k, in1, clearIn), 0.f);
+            row[1] = m.add(at(k, in0, solidIn), 1.f);
+        }
+        row[2] = m.add(at(k, out0, solidOut), 1.f);
+        row[3] = m.add(at(k, out1, clearOut), 0.f);
+        if (k == 0 || k == n) m.quad(row[1], row[2], row[3], row[0]);
+        if (k > 0) {
+            if (!pie) m.quad(before[0], before[1], row[1], row[0]);
+            m.quad(before[1], before[2], row[2], row[1]);
+            m.quad(before[2], before[3], row[3], row[2]);
+        }
+        std::ranges::copy(row, before);
+    }
+}
+
+// Cuts the mesh's triangles from index `from` on along the line through `c` with unit normal
+// `keep`, dropping what is behind it. Points the cut makes on the line are listed in s.reflex.
+void cutMesh(Mesh& m, std::size_t from, Vec2 c, Vec2 keep) {
+    PainterScratch& s = m.s;
+    auto& old = s.triangles;
+    old.assign(s.meshIndices.begin() + static_cast<std::ptrdiff_t>(from), s.meshIndices.end());
+    s.meshIndices.resize(from);
+    s.reflex.clear();
+    const auto distance = [&](std::uint32_t v) {
+        const float d = dot(s.mesh[v].pos - c, keep);
+        return std::fabs(d) < kSamePoint ? 0.f : d;
+    };
+    for (std::size_t i = 0; i + 2 < old.size(); i += 3) {
+        std::uint32_t poly[4]{};
+        std::size_t count = 0;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t a = old[i + k], b = old[i + (k + 1) % 3];
+            const float da = distance(a), db = distance(b);
+            if (da >= 0.f) poly[count++] = a;
+            if ((da > 0.f && db < 0.f) || (da < 0.f && db > 0.f)) {
+                // The same end first from both triangles at the edge, so both get the same point.
+                const bool swap = b < a;
+                const MeshVertex p = s.mesh[swap ? b : a], q = s.mesh[swap ? a : b];
+                const float dp = swap ? db : da, dq = swap ? da : db, t = dp / (dp - dq);
+                Vec2 at = p.pos + (q.pos - p.pos) * t;
+                if (length(at - c) < 0.01f) at = c;  // a stroke that reaches the centre has a point there
+                s.mesh.push_back({at, p.coverage + (q.coverage - p.coverage) * t});
+                poly[count] = static_cast<std::uint32_t>(s.mesh.size() - 1);
+                s.reflex.push_back(poly[count++]);
+            }
+        }
+        if (count >= 3) m.tri(poly[0], poly[1], poly[2]);
+        if (count == 4) m.tri(poly[0], poly[2], poly[3]);
+    }
+}
+
+// An open arc between ri and ro (at least a pixel apart; ri < 0.5 reaches the centre) with round
+// or square caps. The second cap mirrors the first in the middle of the gap, where both are cut
+// off if they would overlap, so there the two share their points.
+void addCappedArc(Mesh& m, Vec2 c, float radius, float hw, const Sweep& w, LineCap cap) {
+    PainterScratch& s = m.s;
+    const float ri = radius - hw, ro = radius + hw;
+    const bool full = ri < kFringe;
+    const int n = arcSegments(ro + kFringe, static_cast<float>(w.sweep));
+    const std::uint32_t centre = full ? m.add(c, 1.f) : 0;
+    std::uint32_t first[4]{}, before[4]{};
+    for (int k = 0; k <= n; ++k) {
+        const Vec2 d = onClock(w.start + w.sweep * k / n);
+        std::uint32_t row[4]{centre, centre, 0, 0};
+        if (!full) {
+            row[0] = m.add(c + d * (ri - kFringe), 0.f);
+        }
+        // Where a cap starts, the point its solid part starts at is one of the arc's too.
+        if (!full || ((k == 0 || k == n) && ri + kFringe > 0.f)) row[1] = m.add(c + d * (ri + kFringe), 1.f);
+        row[2] = m.add(c + d * (ro - kFringe), 1.f);
+        row[3] = m.add(c + d * (ro + kFringe), 0.f);
+        if (k == 0) std::ranges::copy(row, first);
+        for (std::size_t i = 0; k > 0 && i < 3; ++i) m.quad(before[i], before[i + 1], row[i + 1], row[i]);
+        std::ranges::copy(row, before);
+    }
+    const Vec2 out = onClock(w.start), forwards = onClock(w.start + std::numbers::pi / 2);
+    const Vec2 at = c + out * radius;
+    const std::size_t indicesFrom = s.meshIndices.size();
+    std::uint32_t row[4]{first[0], first[1], first[2], first[3]};
+    if (full) {  // the stroke's inner edge is past the centre, where the arc has no points
+        row[0] = m.add(at - out * (hw + kFringe), 0.f);
+        if (row[1] == centre) row[1] = m.add(at - out * (hw - kFringe), 1.f);
+    }
+    emitCap(
+        cap, row, at, out, forwards * -1.f, hw, [&](Vec2 v, float coverage) { return m.add(v, coverage); },
+        [&](std::uint32_t i, std::uint32_t j, std::uint32_t k) { m.tri(i, j, k); });
+    const double halfGap = std::numbers::pi - w.sweep / 2;
+    const Vec2 middle = onClock(w.start - halfGap);
+    s.reflex.clear();
+    if (halfGap < std::numbers::pi - 1e-3) cutMesh(m, indicesFrom, c, onClock(w.start - halfGap + std::numbers::pi / 2));
+    // The mirror image: the arc's own points at the other end, the cut's points as they are.
+    auto& twin = s.ringNext;
+    const auto count = static_cast<std::uint32_t>(s.mesh.size());
+    constexpr auto kNone = std::numeric_limits<std::uint32_t>::max();
+    twin.assign(count, kNone);
+    for (std::size_t i = 0; i < 4; ++i) twin[first[i]] = before[i];
+    for (const std::uint32_t v : s.reflex) twin[v] = v;
+    const std::size_t indicesTo = s.meshIndices.size();
+    for (std::size_t i = indicesFrom; i < indicesTo; ++i) {
+        const std::uint32_t v = s.meshIndices[i];
+        if (twin[v] == kNone) {
+            const MeshVertex from = s.mesh[v];
+            const Vec2 r = from.pos - c;
+            s.mesh.push_back({c + middle * (2.f * dot(r, middle)) - r, from.coverage});
+            twin[v] = static_cast<std::uint32_t>(s.mesh.size() - 1);
+        }
+        s.meshIndices.push_back(twin[v]);
+    }
+}
+
 }  // namespace
 
 int arcSegments(float radiusPx, float sweep) {
@@ -777,6 +981,51 @@ bool tessellateArea(PainterScratch& s, std::span<const Vec2> points, float basel
         }
     }
     return !s.meshIndices.empty();
+}
+
+bool tessellateSector(PainterScratch& s, Vec2 centre, float inner, float outer, float startDeg, float sweepDeg, float scale) {
+    Mesh m{s};
+    m.clear();
+    const Vec2 c = centre * scale;
+    float ri = std::max(inner, 0.f) * scale, ro = outer * scale;
+    if (!finite(c) || !std::isfinite(inner) || !std::isfinite(ro) || !(ro > 0.f) || !(ri < ro) || !std::isfinite(startDeg) ||
+        !std::isfinite(sweepDeg) || sweepDeg == 0.f)
+        return false;
+    // Thinner than a pixel: a pixel wide, with that much less alpha.
+    if (ri > 0.f && ro - ri < 1.f) {
+        m.alpha = ro - ri;
+        const float middle = (ri + ro) * 0.5f;
+        ri = std::max(middle - 0.5f, 0.f);
+        ro = middle + 0.5f;
+    } else if (ri <= 0.f && ro < 0.5f) {
+        m.alpha = 4.f * ro * ro;
+        ro = 0.5f;
+    }
+    const Sweep w = sweepOf(startDeg, sweepDeg, ro);
+    if (w.closed) {
+        addRing(m, c, ri, ro);
+    } else {
+        m.alpha *= std::min(1.f, ro * static_cast<float>(w.sweep));
+        addSector(m, c, ri, ro, w);
+    }
+    return true;
+}
+
+bool tessellateArc(PainterScratch& s, Vec2 centre, float radius, float startDeg, float sweepDeg, float width, LineCap cap,
+                   float scale) {
+    Mesh m{s};
+    m.clear();
+    const Vec2 c = centre * scale;
+    const float r = radius * scale, w = width * scale;
+    if (!finite(c) || !std::isfinite(r) || !(r > 0.f) || !std::isfinite(w) || !(w > 0.f) || !std::isfinite(startDeg) ||
+        !std::isfinite(sweepDeg) || sweepDeg == 0.f)
+        return false;
+    const Sweep sweep = sweepOf(startDeg, sweepDeg, r + w * 0.5f);
+    if (sweep.closed || cap == LineCap::Butt)
+        return tessellateSector(s, centre, radius - width * 0.5f, radius + width * 0.5f, startDeg, sweepDeg, scale);
+    m.alpha = std::min(w, 1.f);
+    addCappedArc(m, c, r, std::max(w, 1.f) * 0.5f, sweep, cap);
+    return true;
 }
 
 }  // namespace wb::detail

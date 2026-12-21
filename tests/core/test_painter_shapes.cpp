@@ -444,3 +444,216 @@ TEST_CASE("shapes go through the transform, the clip and the opacity") {
     });
     CHECK(none.vertices.empty());
 }
+
+namespace {
+
+constexpr double kPi = std::numbers::pi;
+
+// The angle of (dx, dy) clockwise from the top, 0 to 360.
+double clockAngle(double dx, double dy) {
+    const double a = std::atan2(dx, -dy) * 180 / kPi;
+    return a < 0 ? a + 360 : a;
+}
+
+// Whether the angle lies in the sweep (degrees, |sweep| < 360).
+bool inSweep(double angle, double start, double sweep) {
+    if (sweep < 0) {
+        start += sweep;
+        sweep = -sweep;
+    }
+    return std::fmod(std::fmod(angle - start, 360) + 360, 360) < sweep;
+}
+
+}  // namespace
+
+TEST_CASE("fillCircle and strokeCircle cover their exact area once at any size") {
+    for (const float radius : {3.f, 40.f, 400.f}) {
+        CAPTURE(radius);
+        for (const float scale : {1.f, 3.f}) {
+            if (radius * scale > 500) continue;  // 400 at 3 is only slower
+            CAPTURE(scale);
+            const float c = radius + 4.3f;
+            const int size = static_cast<int>((c * 2 + 2) * scale);
+            const double s = static_cast<double>(scale), r = static_cast<double>(radius) * s, at = static_cast<double>(c) * s;
+            const ShapeRaster disc(drawn(scale, [&](wb::Painter& p) { p.fillCircle({c, c}, radius, kHalf); }), size, size, 128);
+            checkEven(disc);
+            CHECK(std::fabs(disc.area() - kPi * r * r) < 0.1 * 2 * kPi * r + 1);
+            CHECK(disc.worstError([&](double x, double y) { return std::hypot(x - at, y - at) < r; }) < 0.25);
+            const double w = 2 * s;
+            const ShapeRaster ring(drawn(scale, [&](wb::Painter& p) { p.strokeCircle({c, c}, radius, 2, kHalf); }), size, size, 128);
+            checkEven(ring);
+            CHECK(ring.area() == Approx(2 * kPi * r * w).epsilon(0.035));
+            CHECK(ring.worstError([&](double x, double y) { return std::fabs(std::hypot(x - at, y - at) - r) < w / 2; }) < 0.25);
+        }
+    }
+    // The outline follows the size in pixels, up to 1024 segments.
+    const auto vertices = [](float radius, float scale) {
+        return drawn(scale, [&](wb::Painter& p) { p.fillCircle({0, 0}, radius, kHalf); }).vertices.size();
+    };
+    CHECK(vertices(40, 3) == vertices(120, 1));
+    CHECK(vertices(120, 1) > vertices(40, 1));
+    CHECK(vertices(1e6f, 1) == 1 + 2 * 1024);
+}
+
+TEST_CASE("fillPie's angles run clockwise from the top") {
+    const auto pie = [](float start, float sweep) {
+        return ShapeRaster(drawn(1, [&](wb::Painter& p) { p.fillPie({30, 30}, 20, start, sweep, kHalf); }), 60, 60, 128);
+    };
+    struct Quarter {
+        int x, y;
+    };
+    const Quarter topRight{37, 22}, bottomRight{37, 37}, bottomLeft{22, 37}, topLeft{22, 22};
+    const auto only = [&](const ShapeRaster& r, Quarter in) {
+        for (const Quarter q : {topRight, bottomRight, bottomLeft, topLeft}) {
+            CAPTURE(q.x);
+            CAPTURE(q.y);
+            CHECK(r.at(q.x, q.y).coverage == Approx(q.x == in.x && q.y == in.y ? 1 : 0));
+        }
+    };
+    only(pie(0, 90), topRight);
+    only(pie(0, -90), topLeft);
+    only(pie(90, 90), bottomRight);
+    only(pie(-90, -90), bottomLeft);
+    only(pie(270, 90), topLeft);
+    only(pie(720 + 180, 90), bottomLeft);
+}
+
+TEST_CASE("pies, ring segments and arcs cover their exact shape once at any sweep") {
+    for (const float scale : {1.f, 3.f}) {
+        CAPTURE(scale);
+        const double s = static_cast<double>(scale), at = 30.3 * s;
+        const int size = static_cast<int>(61 * scale);
+        for (const float sweep : {5.f, 30.f, 90.f, 180.f, 200.f, -270.f, 330.f, 355.f}) {
+            CAPTURE(sweep);
+            for (const float inner : {0.f, 0.8f, 12.f, 20.f}) {
+                CAPTURE(inner);
+                const ShapeRaster r(drawn(scale, [&](wb::Painter& p) { p.fillPie({30.3f, 30.3f}, 25, 25, sweep, kHalf, inner); }),
+                                    size, size, 128);
+                CHECK(r.mostSolids() == 1);
+                CHECK(r.mostCoverage() < 1.05);
+                const double ri = static_cast<double>(inner) * s, ro = 25 * s;
+                const double exact = kPi * (ro * ro - ri * ri) * std::fabs(static_cast<double>(sweep)) / 360;
+                CHECK(std::fabs(r.area() - exact) < 0.02 * exact + 3);
+                CHECK(r.worstError([&](double x, double y) {
+                    const double d = std::hypot(x - at, y - at);
+                    return d >= ri && d < ro && inSweep(clockAngle(x - at, y - at), 25, static_cast<double>(sweep));
+                }) < (sweep == 355 ? 0.75 : 0.45));  // a gap under a pixel wide is drawn a pixel wide
+            }
+            for (const LineCap cap : {LineCap::Butt, LineCap::Round, LineCap::Square}) {
+                CAPTURE(static_cast<int>(cap));
+                const ShapeRaster r(drawn(scale, [&](wb::Painter& p) { p.strokeArc({30.3f, 30.3f}, 20, 25, sweep, 8, kHalf, cap); }),
+                                    size, size, 128);
+                CHECK(r.mostSolids() == 1);
+                CHECK(r.mostCoverage() < 1.05);
+                const double rad = 20 * s, hw = 4 * s, sw = static_cast<double>(sweep);
+                const double ends[2] = {std::min(25., 25 + sw), std::max(25., 25 + sw)}, middle = (ends[0] + ends[1]) / 2;
+                CHECK(r.worstError([&](double x, double y) {
+                    const double dx = x - at, dy = y - at, angle = clockAngle(dx, dy);
+                    if (inSweep(angle, 25, sw)) return std::fabs(std::hypot(dx, dy) - rad) < hw;
+                    if (cap == LineCap::Butt) return false;
+                    // The end on this side of the gap's middle.
+                    const bool late = std::fmod(std::fmod(angle - middle, 360) + 360, 360) < 180;
+                    const double a = ends[late ? 1 : 0] * kPi / 180, ex = std::sin(a), ey = -std::cos(a);
+                    const double across = dx * ex + dy * ey - rad, along = std::fabs(dx * -ey + dy * ex);
+                    return cap == LineCap::Round ? std::hypot(across, along) < hw : std::fabs(across) < hw && along < hw;
+                }) < 0.45);
+            }
+        }
+    }
+}
+
+TEST_CASE("a sweep of a full turn or more is one closed ring without a seam") {
+    const auto ring = [](float sweep, LineCap cap) {
+        return drawn(1, [&](wb::Painter& p) { p.strokeArc({30.5f, 30.5f}, 20, 0, sweep, 6, kHalf, cap); });
+    };
+    const auto whole = ring(360, LineCap::Butt);
+    for (const float sweep : {360.f, 400.f, -360.f, -720.f})
+        for (const LineCap cap : {LineCap::Butt, LineCap::Round, LineCap::Square}) {
+            const auto dl = ring(sweep, cap);
+            CHECK(std::ranges::equal(dl.vertices, whole.vertices, {}, &wb::Vertex::pos, &wb::Vertex::pos));
+            CHECK(dl.indices == whole.indices);
+        }
+    const ShapeRaster r(whole, 61, 61, 128);
+    checkEven(r);
+    for (int y = 8; y <= 12; ++y) CHECK(r.at(30, y).coverage == Approx(1));  // straight up from the centre
+    const ShapeRaster pie(drawn(1, [](wb::Painter& p) { p.fillPie({30.5f, 30.5f}, 20, 0, -800, kHalf, 8); }), 61, 61, 128);
+    checkEven(pie);
+    CHECK(pie.at(30, 15).coverage == Approx(1));
+    CHECK(pie.at(30, 30).layers == 0);
+}
+
+TEST_CASE("a stroke as wide as its circle or wider fills to the centre without inverting") {
+    for (const float width : {19.f, 20.f, 30.f}) {
+        CAPTURE(width);
+        const double ro = 10 + static_cast<double>(width) / 2;
+        const ShapeRaster disc(drawn(1, [&](wb::Painter& p) { p.strokeCircle({30.3f, 30.3f}, 10, width, kHalf); }), 60, 60, 128);
+        checkEven(disc);
+        CHECK(disc.worstError([&](double x, double y) { return std::fabs(std::hypot(x - 30.3, y - 30.3) - 10) < ro - 10; }) < 0.45);
+        for (const LineCap cap : {LineCap::Butt, LineCap::Round, LineCap::Square})
+            for (const float sweep : {2.f, 90.f, 250.f, 340.f}) {
+                CAPTURE(static_cast<int>(cap));
+                CAPTURE(sweep);
+                const auto dl = drawn(1, [&](wb::Painter& p) { p.strokeArc({30.3f, 30.3f}, 10, 40, sweep, width, kHalf, cap); });
+                const ShapeRaster r(dl, 60, 60, 128);
+                CHECK(r.mostSolids() <= 1);
+                CHECK(r.mostCoverage() < 1.05);
+                const double exact = kPi * ro * ro * static_cast<double>(sweep) / 360;
+                if (cap == LineCap::Butt) CHECK(std::fabs(r.area() - exact) < 0.03 * exact + 6);
+                else CHECK(r.area() > exact - 2);
+                if (sweep < 90) continue;
+                const float a = (40 + sweep / 2) * std::numbers::pi_v<float> / 180;
+                CHECK(r.at(static_cast<int>(30.3f + 12 * std::sin(a)), static_cast<int>(30.3f - 12 * std::cos(a))).coverage == Approx(1));
+            }
+    }
+}
+
+TEST_CASE("slivers of pies, rings and arcs are sensible and bad input draws nothing") {
+    const auto area = [](auto&& draw) {
+        const auto dl = drawn(1, draw);
+        CHECK(allFinite(dl));
+        const ShapeRaster r(dl, 60, 60, 128);
+        // Nothing beyond the circle's own fringe.
+        for (int y = 0; y < 60; ++y)
+            for (int x = 0; x < 60; ++x)
+                if (std::hypot(x + 0.5 - 30, y + 0.5 - 30) > 21.3) REQUIRE(r.at(x, y).layers == 0);
+        return r.area();
+    };
+    // 20 long and at most 0.35 wide, then a tenth of that.
+    CHECK(area([](wb::Painter& p) { p.fillPie({30, 30}, 20, 40, 1, kHalf); }) == Approx(3.5).epsilon(0.8));
+    CHECK(area([](wb::Painter& p) { p.fillPie({30, 30}, 20, 40, 0.1f, kHalf); }) < 1);
+    CHECK(area([](wb::Painter& p) { p.fillPie({30, 30}, 20, 40, 1, kHalf, 15); }) < 3);
+    CHECK(area([](wb::Painter& p) { p.strokeArc({30, 30}, 18, 40, 0.1f, 4, kHalf); }) < 1);
+    CHECK(area([](wb::Painter& p) { p.strokeArc({30, 30}, 18, 40, 0.1f, 4, kHalf, LineCap::Round); }) == Approx(kPi * 4).epsilon(0.08));
+    // A ring a quarter of a pixel wide.
+    CHECK(area([](wb::Painter& p) { p.fillPie({30, 30}, 20, 0, 360, kHalf, 19.75f); }) == Approx(2 * kPi * 20 * 0.25).epsilon(0.1));
+    CHECK(area([](wb::Painter& p) { p.strokeCircle({30, 30}, 20, 0.25f, kHalf); }) == Approx(2 * kPi * 20 * 0.25).epsilon(0.1));
+    CHECK(area([](wb::Painter& p) { p.fillCircle({30.5f, 30.5f}, 0.2f, kHalf); }) < 0.3);
+
+    const auto none = drawn(1, [](wb::Painter& p) {
+        for (const float bad : {0.f, -1.f, kNaN, kInf}) {
+            p.fillCircle({30, 30}, bad, kHalf);
+            p.strokeCircle({30, 30}, bad, 2, kHalf);
+            p.strokeCircle({30, 30}, 10, bad, kHalf);
+            p.fillPie({30, 30}, bad, 0, 90, kHalf);
+            p.strokeArc({30, 30}, bad, 0, 90, 2, kHalf, LineCap::Round);
+            p.strokeArc({30, 30}, 10, 0, 90, bad, kHalf, LineCap::Round);
+        }
+        for (const float bad : {0.f, kNaN, kInf, -kInf}) {
+            p.fillPie({30, 30}, 10, 0, bad, kHalf);
+            p.strokeArc({30, 30}, 10, 0, bad, 2, kHalf, LineCap::Round);
+        }
+        for (const float inner : {10.f, 11.f, kNaN, kInf}) p.fillPie({30, 30}, 10, 0, 90, kHalf, inner);
+        p.fillPie({30, 30}, 10, kNaN, 90, kHalf);
+        p.strokeArc({30, 30}, 10, kInf, 90, 2, kHalf);
+        p.fillCircle({kNaN, 30}, 10, kHalf);
+        p.strokeArc({30, kInf}, 10, 0, 90, 2, kHalf);
+        p.pushTransform(wb::Affine2::scaling({0, 0}));
+        p.fillCircle({30, 30}, 10, kHalf);
+        p.strokeArc({30, 30}, 10, 0, 90, 2, kHalf);
+    });
+    CHECK(none.vertices.empty());
+    CHECK(none.commands.empty());
+    // An inner radius below 0 counts as 0.
+    CHECK(drawn(1, [](wb::Painter& p) { p.fillPie({30, 30}, 10, 0, 90, kHalf, -3); }).vertices.size() ==
+          drawn(1, [](wb::Painter& p) { p.fillPie({30, 30}, 10, 0, 90, kHalf); }).vertices.size());
+}

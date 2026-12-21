@@ -20,6 +20,11 @@ struct Shapes : wb::Widget {
         p.fillPolygon(star, c);
         p.fillArea(line, 75, c);
         p.strokePolyline(line, 4, c, wb::LineCap::Round);
+        p.fillCircle({150, 50}, 30, c);
+        p.strokeCircle({150, 50}, 35, 3, c);
+        p.fillPie({150, 130}, 30, 20, 250, c, 12);
+        p.fillPie({150, 130}, 30, 270, 60, c);
+        p.strokeArc({60, 150}, 30, 220, 280, 12, c, wb::LineCap::Round);
     }
 };
 
