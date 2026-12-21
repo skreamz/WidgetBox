@@ -66,16 +66,20 @@ Player::Player(wb::App& app, const Options& o)
     refresh();
     // The breakpoints follow the shell's and the middle column's widths; the grid's cells, the
     // table's columns and the now-playing cover follow their own widths, the album shown and the
-    // theme's fonts (a theme set, a reload of the file, a new font).
+    // theme's fonts (a theme set, a reload of the file, a new font) at the font scale of the
+    // scale preset and the system.
     conns_.emplace_back(shell_->resized.connect([this](wb::Size) { onShellResized(); }));
     conns_.emplace_back(center_->resized.connect([this](wb::Size) { fitAlbum(); }));
     conns_.emplace_back(grid_->resized.connect([this](wb::Size) { fitGrid(); }));
     conns_.emplace_back(table_->body().resized.connect([this](wb::Size) { fitTable(); }));
     conns_.emplace_back(nowPage_->resized.connect([this](wb::Size) { fitNowPlaying(); }));
-    conns_.emplace_back(ctx_.themeChanged.connect([this] {
+    const auto refit = [this] {
         fitGrid();
         fitTable();
-    }));
+    };
+    conns_.emplace_back(ctx_.themeChanged.connect(refit));
+    conns_.emplace_back(ctx_.scalePresetChanged.connect(refit));
+    conns_.emplace_back(ctx_.systemSettingsChanged.connect(refit));
     if (!opts_.exitAfter) startDriver();
 }
 

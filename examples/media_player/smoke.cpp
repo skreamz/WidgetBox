@@ -280,6 +280,53 @@ std::string Player::checkFit() const {
     return {};
 }
 
+std::string Player::checkFontScale() {
+    // The columns and cells must follow the font scale alone, with no resize or theme change.
+    const auto fits = [this]() -> std::string {
+        if (table_->body().bounds().w > 0)
+            for (std::size_t i = 0; i < table_->columnCount(); ++i)
+                if (table_->column(i).width + 0.5f < columnNeed(i)) return "the " + table_->column(i).title + " column is too narrow";
+        const wb::Insets pad = grid_->style().padding;
+        const float inner = grid_->bounds().w - pad.left - pad.right;
+        if (inner > 0) {
+            const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
+            const float text = grid_->measureText("Ag", {.style = &cell}).h;
+            const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;
+            if (std::abs(grid_->cellSize().w - mp::gridCellWidth(inner, minCell(), gap)) > 0.01f)
+                return "the grid's cells kept their width";
+            const float art = grid_->cellSize().w - cell.padding.left - cell.padding.right;
+            if (std::abs(grid_->cellSize().h - std::floor(art + cell.padding.top + text + 18)) > 0.5f)
+                return "the grid's cells kept their height";
+        }
+        return {};
+    };
+    std::string why;
+    const auto check = [&](const char* what) {
+        ctx_.update(0);
+        if (std::string w = fits(); why.empty() && !w.empty()) why = std::string(what) + ": " + w;
+    };
+    const wb::ScalePreset preset = ctx_.scalePreset();
+    wb::ScalePreset larger = preset;
+    larger.fontScale *= 1.5f;
+    ctx_.setScalePreset(larger);
+    check("a scale preset with larger text");
+    ctx_.setScalePreset(preset);
+    check("the first scale preset again");
+    const wb::TextScaleSettings settings = ctx_.textScaleSettings();
+    const float system = ctx_.systemTextScale();
+    wb::TextScaleSettings follow = settings;
+    follow.followSystem = true;
+    follow.maxScale = std::max(follow.maxScale, 2.f);
+    ctx_.setTextScaleSettings(follow);
+    ctx_.setSystemTextScale(system * 1.5f);
+    check("a larger system text size");
+    ctx_.setSystemTextScale(system);
+    check("the first system text size again");
+    ctx_.setTextScaleSettings(settings);
+    ctx_.update(0);
+    return why;
+}
+
 std::vector<Step> Player::narrowTour() {
     std::vector<Step> s;
     s.push_back({"narrow layout", [this] {
@@ -450,6 +497,7 @@ std::vector<Step> Player::script() {
                      if (!playback_.playing()) return std::string("the play button did not resume");
                      return std::string();
                  }});
+    s.push_back({"larger text", [this] { return checkFontScale(); }});
     const wb::Size start = opts_.narrow ? kNarrowSize : kWideSize;
     if (opts_.sweep) {
         float previous = start.w;

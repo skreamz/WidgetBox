@@ -233,6 +233,8 @@ private:
     std::string checkOpening() const;
     std::string checkLayout() const;
     std::string checkFit() const;
+    // Changes the font scale both ways an app can, and checks that the columns and cells follow.
+    std::string checkFontScale();
     std::vector<Step> narrowTour();
     std::vector<Step> wideTour();
     Transport& visibleTransport() { return mode_ == LayoutMode::Wide ? wide_t_ : narrow_t_; }
