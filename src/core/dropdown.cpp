@@ -54,7 +54,7 @@ public:
 
     Size measure(Size) override {
         const Insets pad = style().padding;
-        const Size t = measureText(*this, text_, {});
+        const Size t = detail::measureText(*this, text_, {});
         return {t.w + pad.left + pad.right, t.h + pad.top + pad.bottom};
     }
     bool focusable() const override { return true; }

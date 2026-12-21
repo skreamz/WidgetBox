@@ -366,7 +366,7 @@ void LineChart::paintContent(wb::Painter& p) {
     for (int k = 0; k <= 4; ++k) {
         const float y = std::round(r.y + r.h * (1 - static_cast<float>(k) / 4));
         p.fillRect({r.x, y, r.w, 1}, c.grid);
-        drawText(p, *this, compact(static_cast<double>(maxV) * k / 4), {r.x - 10, y}, 11, c.text, 1, 0.5f);
+        dashboard::drawText(p, *this, compact(static_cast<double>(maxV) * k / 4), {r.x - 10, y}, 11, c.text, 1, 0.5f);
     }
     const float dx = r.w / static_cast<float>(n - 1);
     const float slide = slide_.value() * dx;
@@ -375,7 +375,7 @@ void LineChart::paintContent(wb::Painter& p) {
     const wb::Rect b = bounds();
     float left = b.x + b.w, right = b.x;
     for (std::size_t i = (n - 1) % 8; i < n; i += 8) {
-        const wb::Rect box = drawText(p, *this, axisLabel_(i), {xOf(i) + slide, r.y + r.h + 9}, 11, c.text, 0.5f, 0, b);
+        const wb::Rect box = dashboard::drawText(p, *this, axisLabel_(i), {xOf(i) + slide, r.y + r.h + 9}, 11, c.text, 0.5f, 0, b);
         if (box.empty()) continue;
         left = std::min(left, box.x);
         right = std::max(right, box.x + box.w);
@@ -488,10 +488,10 @@ void BarChart::paintContent(wb::Painter& p) {
             p.fillGradient({bar.x, bar.y + 6, bar.w, bar.h - 6}, withAlpha(fill, 0), withAlpha(fill, 0),
                            withAlpha(theme().tokens().palette.surface, 0.18f),
                            withAlpha(theme().tokens().palette.surface, 0.18f));
-        drawText(p, *this, "$" + compact(static_cast<double>(values_[i]) * 1000), {bar.x + bar.w * 0.5f, bar.y - 5},
+        dashboard::drawText(p, *this, "$" + compact(static_cast<double>(values_[i]) * 1000), {bar.x + bar.w * 0.5f, bar.y - 5},
                  11, strong ? c.strongText : c.text, 0.5f, 1);
         if (i < names_.size())
-            drawText(p, *this, names_[i], {bar.x + bar.w * 0.5f, full.y + full.h + 8}, 11, c.text, 0.5f, 0);
+            dashboard::drawText(p, *this, names_[i], {bar.x + bar.w * 0.5f, full.y + full.h + 8}, 11, c.text, 0.5f, 0);
     }
 }
 
@@ -597,8 +597,8 @@ void DonutChart::paintContent(wb::Painter& p) {
             at += sweep;
         }
     }
-    drawText(p, *this, compact(static_cast<double>(total)), {g.centre.x, g.centre.y - 2}, 22, c.strongText, 0.5f, 1);
-    drawText(p, *this, "visits", {g.centre.x, g.centre.y + 2}, 12, c.text, 0.5f, 0);
+    dashboard::drawText(p, *this, compact(static_cast<double>(total)), {g.centre.x, g.centre.y - 2}, 22, c.strongText, 0.5f, 1);
+    dashboard::drawText(p, *this, "visits", {g.centre.x, g.centre.y + 2}, 12, c.text, 0.5f, 0);
 
     // The legend: a dot, the name and the share, in one column beside the ring or two below it.
     const std::size_t n = std::min(names_.size(), shown_.size());
@@ -611,10 +611,10 @@ void DonutChart::paintContent(wb::Painter& p) {
         const float x = g.legend.x + colW * static_cast<float>(i / perColumn) + (g.legendBelow ? 8.f : 0.f);
         const float y = top + rowH * static_cast<float>(i % perColumn) + rowH * 0.5f;
         fillCircle(p, {x + 5, y}, 5, c.series[i % 5]);
-        drawText(p, *this, names_[i], {x + 16, y}, 12, hover_ == i ? c.strongText : c.text, 0, 0.5f);
+        dashboard::drawText(p, *this, names_[i], {x + 16, y}, 12, hover_ == i ? c.strongText : c.text, 0, 0.5f);
         char pct[16];
         std::snprintf(pct, sizeof pct, "%.0f%%", total > 0 ? static_cast<double>(shown_[i] / total * 100) : 0.0);
-        drawText(p, *this, pct, {x + colW - (g.legendBelow ? 20.f : 4.f), y}, 12, c.strongText, 1, 0.5f);
+        dashboard::drawText(p, *this, pct, {x + colW - (g.legendBelow ? 20.f : 4.f), y}, 12, c.strongText, 1, 0.5f);
     }
 }
 

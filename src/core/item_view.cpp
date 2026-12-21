@@ -359,12 +359,10 @@ ItemView& ItemView::setRowHeight(float h) {
 
 float ItemView::rowHeight() const {
     if (fixedRowHeight_ > 0) return fixedRowHeight_;
-    const Theme& th = theme();
-    Style s = th.resolve(itemType_, "", {});
+    const Style s = resolveStyle(itemType_, "", {});
     float line = 0;
     float minRow = 0;
     if (Context* ctx = context()) {
-        s.fontSize *= ctx->fontFactor();
         minRow = ctx->scalePreset().minTargetSize;
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
         line = positiveOr0(ctx->fonts().metricsFor(detail::fontKeyOf(*this, s), s.fontSize, scale).lineHeight);

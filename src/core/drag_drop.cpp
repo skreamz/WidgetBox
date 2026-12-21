@@ -100,7 +100,7 @@ public:
 
     Size measure(Size) override {
         const Insets pad = style().padding;
-        const Size t = text_.empty() ? Size{0, 0} : measureText(*this, text_, {});
+        const Size t = text_.empty() ? Size{0, 0} : detail::measureText(*this, text_, {});
         const Size i = icon_ ? icon_->size : Size{0, 0};
         const float gap = icon_ && !text_.empty() ? kIconGap : 0.f;
         return {pad.left + i.w + gap + t.w + pad.right, pad.top + std::max(i.h, t.h) + pad.bottom};

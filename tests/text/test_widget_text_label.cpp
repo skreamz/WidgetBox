@@ -1,0 +1,182 @@
+// Text drawn by any widget (Widget::drawText) against a Label of the same style over FontSystem: the
+// same draw list, vertex for vertex.
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "text_support.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/scale_preset.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+using doctest::Approx;
+
+struct Drawing : wb::Widget {
+    std::function<void(const Drawing&, wb::Painter&)> draw;
+    std::string_view typeName() const override { return "Drawing"; }
+
+protected:
+    void paintContent(wb::Painter& p) override {
+        if (draw) draw(*this, p);
+    }
+};
+
+void checkSame(const wb::DrawList& a, const wb::DrawList& b) {
+    REQUIRE_FALSE(a.vertices.empty());
+    REQUIRE(a.vertices.size() == b.vertices.size());
+    bool same = true;
+    for (std::size_t i = 0; i < a.vertices.size(); ++i)
+        same = same && a.vertices[i].pos == b.vertices[i].pos && a.vertices[i].uv == b.vertices[i].uv &&
+               a.vertices[i].color == b.vertices[i].color;
+    CHECK(same);
+    CHECK(a.indices == b.indices);
+    REQUIRE(a.commands.size() == b.commands.size());
+    for (std::size_t i = 0; i < a.commands.size(); ++i) {
+        CHECK(a.commands[i].texture == b.commands[i].texture);
+        CHECK(a.commands[i].effect == b.commands[i].effect);
+        CHECK(a.commands[i].clip == b.commands[i].clip);
+        CHECK(a.commands[i].indexCount == b.commands[i].indexCount);
+    }
+}
+
+// A Label and a Drawing with the same bounds, each in a window of its own.
+struct Pair {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    wb::Window* a = nullptr;
+    wb::Window* b = nullptr;
+    wb::Label* label = nullptr;
+    Drawing* drawing = nullptr;
+    wb::Rect box{20, 10, 200, 90};
+
+    explicit Pair(float fontScale = 1, float userScale = 1) {
+        ctx.setRenderer(&r);
+        wb::text::install(ctx);
+        wb::ScalePreset p = wb::presets::desktop();
+        p.fontScale = fontScale;
+        ctx.setScalePreset(p);
+        ctx.setUserScale(userScale);
+        a = &ctx.createWindow({.size{600, 300}});
+        b = &ctx.createWindow({.size{600, 300}});
+        label = &a->root().add<wb::Canvas>().add<wb::Label>("");
+        drawing = &b->root().add<wb::Canvas>().add<Drawing>();
+        place(box);
+    }
+    void place(wb::Rect to) {
+        box = to;
+        for (wb::Widget* w : {static_cast<wb::Widget*>(label), static_cast<wb::Widget*>(drawing)})
+            w->layout().offsets = wb::Insets{to.x, to.y, to.x + to.w, to.y + to.h};
+        ctx.update(0);
+        REQUIRE(label->bounds() == to);
+        REQUIRE(drawing->bounds() == to);
+    }
+    // Draws `text` both ways, the Label set up by its caller, and compares; returns drawText's box.
+    wb::Rect check(const std::string& text, const wb::TextSpec& spec) {
+        label->setText(text);
+        ctx.update(0);
+        wb::Rect out;
+        drawing->draw = [&](const Drawing& w, wb::Painter& p) { out = w.drawText(p, text, w.bounds(), spec); };
+        const wb::DrawList want = ctx.paintWindow(*a);
+        const wb::DrawList got = ctx.paintWindow(*b);
+        checkSame(got, want);
+        // Measuring agrees with drawing, given the width it was laid out in.
+        wb::TextSpec m = spec;
+        m.options.maxWidth = box.w;
+        const wb::Size size = drawing->measureText(text, m);
+        CHECK(size.w == Approx(out.w));
+        CHECK(size.h == Approx(out.h));
+        return out;
+    }
+};
+
+const std::string kLong = "The quick brown fox jumps over the lazy dog, twice";
+
+}  // namespace
+
+TEST_CASE("drawText draws what a Label of the same style draws") {
+    const wb::Color red{255, 0, 0, 255}, blue{0, 0, 255, 160};
+    const std::vector<std::pair<const char*, wb::StylePatch>> styles{
+        {"plain", {.fontSize = 20}},
+        {"spaced", {.fontSize = 20, .letterSpacing = 3}},
+        {"semibold", {.fontSize = 20, .fontWeight = 600}},
+        {"italic", {.fontSize = 20, .fontItalic = true}},
+        {"tall lines", {.fontSize = 20, .lineHeight = 1.6f}},
+        {"outlined", {.fontSize = 20, .textOutline = wb::TextOutline{2, red}}},
+        {"shadowed", {.fontSize = 20, .textShadow = wb::TextShadow{{2, 3}, 4, blue}}},
+        {"hollow", {.foreground = wb::Color{0, 0, 0, 0}, .fontSize = 20, .textOutline = wb::TextOutline{1, red}}},
+    };
+    for (const float fontScale : {1.f, 1.5f})
+        for (const float userScale : {1.f, 1.5f}) {
+            Pair s(fontScale, userScale);
+            for (const auto& [name, patch] : styles) {
+                CAPTURE(name);
+                CAPTURE(fontScale);
+                CAPTURE(userScale);
+                s.label->setStylePatch(patch);
+                s.drawing->setStylePatch(patch);
+                // One line in the widget's own style, then through a spec with the label's.
+                s.label->setWrap(false).setElide(false).setMaxLines(0);
+                for (const wb::Align h : {wb::Align::Start, wb::Align::Center, wb::Align::End}) {
+                    s.label->setTextAlign(h);
+                    s.check("Agypj 12", {.align = h});
+                    s.check("Agypj 12", {.style = &s.label->style(), .align = h});
+                    s.check("Two\nlines here", {.align = h});
+                }
+                s.check(kLong, {.align = wb::Align::End});  // overflows, so both clip
+                s.label->setWrap(true);
+                for (const wb::Align h : {wb::Align::Start, wb::Align::Center, wb::Align::End}) {
+                    s.label->setTextAlign(h);
+                    s.check(kLong, {.align = h, .options = {.wrap = true}});
+                }
+                s.label->setMaxLines(2);
+                s.check(kLong, {.align = wb::Align::End, .options = {.wrap = true, .maxLines = 2}});
+                s.label->setWrap(false).setMaxLines(0).setElide(true).setTextAlign(wb::Align::Start);
+                s.check(kLong, {.options = {.elide = true}});
+            }
+        }
+}
+
+TEST_CASE("a TextSpec's overrides draw as a Label whose style has them") {
+    Pair s(1.5f);
+    const wb::Color red{255, 0, 0, 255};
+    s.drawing->setStylePatch(wb::StylePatch{.fontSize = 14, .lineHeight = 1.2f, .letterSpacing = 1});
+    s.label->setStylePatch(wb::StylePatch{.foreground = red, .fontSize = 22, .fontWeight = 700, .lineHeight = 1.8f,
+                                          .letterSpacing = 4});
+    s.label->setWrap(true);
+    const wb::TextOptions o{.wrap = true, .letterSpacing = 4, .lineHeight = 1.8f};
+    s.check("Some bold words", {.fontSize = 22.f, .fontWeight = 700, .color = red, .options = o});
+}
+
+TEST_CASE("under a pushed scale, drawText shapes sharper glyphs and its box stays in layout units") {
+    Pair s;
+    s.drawing->setStylePatch(wb::StylePatch{.fontSize = 17});
+    wb::Rect box;
+    wb::Size measured;
+    s.drawing->draw = [&](const Drawing& w, wb::Painter& p) {
+        p.pushTransform(wb::Affine2::scaling({2, 2}));
+        box = w.drawTextAt(p, "Speed", {10, 20}, {.verticalAlign = wb::Align::Start});
+        p.popTransform();
+    };
+    const wb::DrawList dl = s.ctx.paintWindow(*s.b);
+    measured = s.drawing->measureText("Speed");
+    CHECK(box.x == 10);
+    CHECK(box.y == 20);
+    // Glyph metrics round to whole pixels, so the sizes agree to within a pixel of each scale.
+    CHECK(std::abs(box.w - measured.w) <= 1.5f);
+    CHECK(std::abs(box.h - measured.h) <= 1.5f);
+    // The glyphs are those of the size at scale 2, drawn 1:1.
+    const wb::GlyphRun at2 = s.ctx.fonts().shapeFor("Speed", {s.drawing->theme().tokens().fontFamily}, 17, 2, {});
+    REQUIRE(dl.vertices.size() == at2.dst.size() * 4);
+    for (std::size_t i = 0; i < at2.dst.size(); ++i) {
+        CHECK(dl.vertices[i * 4].uv.x == Approx(at2.uv[i].x));
+        CHECK(dl.vertices[i * 4 + 2].pos.x - dl.vertices[i * 4].pos.x == Approx(at2.dst[i].w * 2));
+    }
+}
