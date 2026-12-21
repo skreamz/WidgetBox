@@ -309,6 +309,7 @@ struct App::Impl {
   jobject androidActivity = nullptr;  // global reference, deleted after the native Platform
 #endif
 #endif
+  std::optional<ScreenOrientation> orientation;  // App::setOrientation's last (phones)
   bool activityRebound = false;  // pollNative re-bound the activity: this iterate draws no frame
   // WIDGETBOX_APP_A11Y_CHECK=1 (smoke tests): a bridge that walks the tree at each flush that
   // has events (so the states a smoke run passes through are checked, not only the last one,
@@ -569,6 +570,7 @@ struct App::Impl {
           setScreenSaver(true);
           setScreenSaver(false);
         }
+        if (orientation) nativePlatform->setOrientation(*orientation);
         rebound = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: activity re-created");
       }
@@ -982,6 +984,17 @@ double App::frameLimit() const { return impl_->pacer.limit(); }
 
 void App::setKeepAwake(bool on) { Impl::setScreenSaver(!on); }
 bool App::keepAwake() const { return !SDL_ScreenSaverEnabled(); }
+
+void App::setOrientation(ScreenOrientation o) {
+  if (!mobile()) return;
+  impl_->orientation = o;
+  // SDL reads the hint when it creates a window, and on iOS each time UIKit asks; the native
+  // module sets Android's activity and has UIKit ask again.
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, detail::orientationHint(o));
+#if WB_SDL3_HAS_NATIVE
+  if (impl_->nativePlatform) impl_->nativePlatform->setOrientation(o);
+#endif
+}
 
 App& App::setBackHandler(std::function<bool(Window&)> handler) {
   impl_->backHandler = std::move(handler);

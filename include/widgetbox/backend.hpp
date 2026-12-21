@@ -37,6 +37,14 @@ enum class WindowState : std::uint8_t {
     Fullscreen,  ///< the whole display, at the desktop's size (on phones: no system bars)
 };
 
+/// The ways up a phone app may turn (App::setOrientation, native::Platform::setOrientation).
+/// Portrait and Landscape allow both of theirs.
+enum class ScreenOrientation : std::uint8_t {
+    Any,        ///< every way the system allows
+    Portrait,   ///< upright, and upside down where the system has it (not on iPhones)
+    Landscape,  ///< turned to either side
+};
+
 /// What kind of text a text-input widget takes: a hint for the on-screen keyboard and the input
 /// method. Platforms that have no such keyboard ignore it.
 enum class TextInputKind : std::uint8_t {

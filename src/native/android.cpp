@@ -17,7 +17,8 @@
 //     pump (see requestPark). Then poll() returns true, and the
 //     host re-attaches with the new activity, which stops the old listeners and starts new ones.
 // Haptics go the other way: haptic() calls WidgetBoxNative.haptic(androidHapticConstant(f,
-// SDK_INT)) on the host thread, which hops to the UI thread.
+// SDK_INT)) on the host thread, which hops to the UI thread. So does the orientation:
+// setOrientation() calls WidgetBoxNative.setOrientation(androidOrientation(o)).
 // Accessibility (4e): the host thread publishes each window's snapshot at each accessibility flush
 // (AndroidAccessOut, access_snapshot.hpp), then makeAndroidAccessOut's notify hook calls
 // WidgetBoxNative.a11yEvents(kinds, ids, texts) with the flush's events, which hops to the UI
@@ -538,6 +539,17 @@ public:
     }
     env->CallStaticVoidMethod(cls_, hapticMethod_, static_cast<jint>(androidHapticConstant(f, sdkInt_)));
     failed(env);
+  }
+
+  bool setOrientation(ScreenOrientation o) override {
+    if (!block_ || !cls_) return false;
+    ScopedEnv scoped(vm_);
+    JNIEnv* env = scoped.get();
+    if (!env) return false;
+    jmethodID m = env->GetStaticMethodID(cls_, "setOrientation", "(I)V");
+    if (failed(env) || !m) return false;
+    env->CallStaticVoidMethod(cls_, m, static_cast<jint>(androidOrientation(o)));
+    return !failed(env);
   }
 
   void detach(WindowId id) override {

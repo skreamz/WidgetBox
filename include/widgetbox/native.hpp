@@ -154,6 +154,14 @@ public:
     /// setSystemReducedMotion, Window::setKeyboardRect of attached windows that still exist) and
     /// sends the pending haptics. Returns whether there were any.
     bool poll();
+    /// Asks the system for an orientation (wb::App::setOrientation does it). Host thread. Returns
+    /// whether the request was passed on: false on the desktop and with no window attached.
+    ///   - Android: the attached activity's requested orientation (androidOrientation), set on its
+    ///     UI thread. WidgetBoxActivity keeps it over the package's own setting and over what SDL
+    ///     asks for later. A re-created activity needs the call again after attach.
+    ///   - iOS: the orientations come from SDL's hint (SDL_HINT_ORIENTATIONS), which the host sets
+    ///     first; this has UIKit read them again for the attached view's window.
+    bool setOrientation(ScreenOrientation o);
     /// The haptics front (see the top of this file), for Context::setHaptics. Host thread. Lives as
     /// long as the Platform: detach it (setHaptics(nullptr)) before destroying the Platform. Does
     /// nothing where the OS has no haptics.
@@ -207,6 +215,9 @@ std::optional<Rect> keyboardRectInBounds(Rect keyboard, Rect bounds);
 /// CLOCK_TICK (4), Light VIRTUAL_KEY (1), Medium LONG_PRESS (0), Heavy REJECT (17) from API 30 and
 /// LONG_PRESS (0) before.
 int androidHapticConstant(HapticFeedback f, int sdkInt);
+/// The ActivityInfo.screenOrientation value Android is asked for: Any SCREEN_ORIENTATION_UNSPECIFIED
+/// (-1), Portrait SENSOR_PORTRAIT (7), Landscape SENSOR_LANDSCAPE (6).
+int androidOrientation(ScreenOrientation o);
 /// The Apple feedback for `f`: UISelectionFeedbackGenerator, or UIImpactFeedbackGenerator's light,
 /// medium and heavy styles (on macOS: the alignment pattern for Selection, else the generic one).
 enum class AppleHaptic : std::uint8_t { Selection, ImpactLight, ImpactMedium, ImpactHeavy };

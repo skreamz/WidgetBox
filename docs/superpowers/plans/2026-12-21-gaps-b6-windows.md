@@ -82,7 +82,7 @@
 
 **Files:** `include/widgetbox/{app,native}.hpp`, `src/sdl3/app.cpp`, `src/native/{android.cpp,native.cpp}`, an iOS `.mm`, `platform/android/.../WidgetBoxActivity.java` if a method is needed there; tests in `tests/sdl3/test_app.cpp` and the mobile smoke app.
 
-**Produces:** `enum class Orientation : std::uint8_t { Any, Portrait, Landscape }`, `void App::setOrientation(Orientation)`, and a pure function from Orientation to SDL's hint text.
+**Produces:** `enum class ScreenOrientation : std::uint8_t { Any, Portrait, Landscape }`, `void App::setOrientation(ScreenOrientation)`, and a pure function from ScreenOrientation to SDL's hint text.
 
 - [ ] Android: the activity's requested orientation (sensorPortrait, sensorLandscape, or unspecified for Any), on the activity's UI thread, applied again after the activity is re-created. iOS: the hint, then `setNeedsUpdateOfSupportedInterfaceOrientations` where it exists. Desktop: nothing.
 - [ ] Tests: the hint text; the desktop does nothing. Add a rotation check to the Android smoke script if its emulator can rotate reliably. The agent does NOT run any Android job; say so in the report.

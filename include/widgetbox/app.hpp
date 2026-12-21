@@ -279,6 +279,14 @@ public:
     bool keepAwake() const;
     ///@}
 
+    /// Phones: locks the app to portrait or landscape, or allows every orientation, from now on
+    /// (the system turns the app at once if it has to; the new size arrives as any other). Until
+    /// it is called, the package's own setting applies (wb_add_app's ORIENTATIONS). On the
+    /// desktop it does nothing. The systems' own limits: iOS allows only the orientations the
+    /// package lists, and iPads in multitasking and large-screen Android devices may ignore the
+    /// request.
+    void setOrientation(ScreenOrientation o);
+
     /// Sets the one handler for an unhandled Back (see above), replacing any earlier one; null
     /// removes it. It receives the window the Back came from (the main window or a detached one)
     /// and returns whether it handled it.

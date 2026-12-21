@@ -154,6 +154,14 @@ public class WidgetBoxActivity extends SDLActivity {
         return new String[] { getString(R.string.wb_main_library) };
     }
 
+    // The app chose an orientation at run time (WidgetBoxNative.setOrientation): SDL's requests, on
+    // its own thread, no longer apply. Kept for the process, so also across a re-creation.
+    private static volatile boolean sOrientationSet;
+
+    static void keepOrientation() {
+        sOrientationSet = true;
+    }
+
     // SDL requests an orientation from the window's size and its hint at run time, which would
     // override the manifest's screenOrientation. The string resource wb_orientations (written by
     // wb_add_app's generated project from ORIENTATIONS) replaces the hint when it is non-empty. It
@@ -161,6 +169,7 @@ public class WidgetBoxActivity extends SDLActivity {
     // SDL's own behaviour.
     @Override
     public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        if (sOrientationSet) return;
         int id = getResources().getIdentifier("wb_orientations", "string", getPackageName());
         if (id != 0) {
             String orientations = getString(id);

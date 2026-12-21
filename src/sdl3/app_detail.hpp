@@ -86,6 +86,16 @@ inline void systemBack() {
 #endif
 }
 
+// SDL_HINT_ORIENTATIONS' text for `o`. UIKit drops PortraitUpsideDown on iPhones itself.
+inline const char* orientationHint(ScreenOrientation o) {
+  switch (o) {
+    case ScreenOrientation::Portrait: return "Portrait PortraitUpsideDown";
+    case ScreenOrientation::Landscape: return "LandscapeLeft LandscapeRight";
+    case ScreenOrientation::Any: break;
+  }
+  return "Portrait PortraitUpsideDown LandscapeLeft LandscapeRight";
+}
+
 // A live-resize expose: Windows and macOS send SDL_EVENT_WINDOW_EXPOSED with data1 == 1 from
 // inside their modal resize loop, where wb::App's own loop is stalled. Never the wake event.
 inline bool isLiveResizeExpose(const SDL_Event& e) {

@@ -83,7 +83,7 @@ dialog, which users expect because it has their bookmarks and recent folders.
 
 ### 5. Orientation on phones (App)
 
-- `enum class Orientation { Any, Portrait, Landscape }`; `App::setOrientation(Orientation)`.
+- `enum class ScreenOrientation { Any, Portrait, Landscape }` (`wb::Orientation` is already the Horizontal/Vertical enum); `App::setOrientation(ScreenOrientation)`.
   Portrait and Landscape allow both ways up. Until it is called, the package's own setting
   (`wb_add_app(ORIENTATIONS)`) applies. On the desktop it does nothing.
 - SDL reads its orientation hint only when a window is created, so the change is applied by

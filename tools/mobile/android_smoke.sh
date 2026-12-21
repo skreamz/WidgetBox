@@ -38,7 +38,9 @@
 #           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
 #           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
 #           centre: "idle-input frames-before=<n>" with the same n, then "idle-redrawn frames=<m>",
-#           m > n), then activity re-creation (the app again, the keyboard up: "wm density 320",
+#           m > n), then orientation (the app with --wb-smoke-orientation, the device held in
+#           portrait: "orientation landscape ok", then "orientation portrait ok"), then activity
+#           re-creation (the app again, the keyboard up: "wm density 320",
 #           then "wm density reset", each re-creating the activity; after each "wb::App: activity
 #           re-created", a frame ("frame-after-resume"), the same pid, one "main-start" and a tap
 #           counted on from before ("counter=<n>"); after the first, a held button's haptic and
@@ -1299,6 +1301,16 @@ wait_for 'WB_SMOKE idle-redrawn frames=[0-9]+' "$MARKER_TIMEOUT"
 redrawn=$(idle_value 'idle-redrawn frames')
 ((redrawn > rest)) || die "idle-redrawn frames=$redrawn is not above idle-rest frames=$rest"
 say "idle: rest at $rest frames, the same $before before the tap, $redrawn after it"
+adbx shell am force-stop "$PACKAGE"
+
+# 10b. App::setOrientation: the app again, with --wb-smoke-orientation. It asks for landscape, then
+#      for portrait, and logs each once its window has that shape. The device stays in portrait
+#      (user_rotation 0), so only the app's request can turn it.
+say "extended: orientation lock"
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-orientation"
+wait_for 'WB_SMOKE orientation landscape ok' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE orientation portrait ok' "$MARKER_TIMEOUT"
 adbx shell am force-stop "$PACKAGE"
 
 # 11. Activity re-creation: a density change is not in configChanges, so Android re-creates the

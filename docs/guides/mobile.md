@@ -198,7 +198,7 @@ wb::Panel header;                       // a title bar at the top of a full-scre
 header.setSafeAreaBleed({.left = true, .top = true, .right = true});
 ```
 
-Every orientation is allowed. On Android the manifest sets no `screenOrientation`, and SDL's `configChanges` keep the activity alive. On iOS the `Info.plist` lists portrait and both landscapes, plus upside-down on iPad. A rotation arrives as a new pixel size and new safe insets, and the App re-lays out the window. Nothing in your code needs to handle it.
+Every orientation is allowed unless `wb_add_app(... ORIENTATIONS ...)` says otherwise, and `app.setOrientation(wb::ScreenOrientation::Landscape)` locks or frees it at run time. On Android the manifest sets no `screenOrientation`, and SDL's `configChanges` keep the activity alive. On iOS the `Info.plist` lists portrait and both landscapes, plus upside-down on iPad. A rotation arrives as a new pixel size and new safe insets, and the App re-lays out the window. Nothing in your code needs to handle it.
 
 ## 6. Back
 
