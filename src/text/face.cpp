@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include FT_TRUETYPE_TABLES_H
+#include <hb-ot.h>
 
 namespace wb::text::detail {
 
@@ -29,6 +30,19 @@ std::unique_ptr<Face> Face::load(FT_Library lib, std::span<const std::byte> data
         // Some old fonts store 1..9 for 100..900; 0 is unset.
         f->weight_ = w == 0 ? 400 : w < 10 ? w * 100 : std::min(w, 1000);
         f->italic_ = (os2->fsSelection & (1u << 0)) != 0 || (os2->fsSelection & (1u << 9)) != 0;
+    }
+    hb_face_t* named = hb_font_get_face(f->font_);
+    for (const hb_ot_name_id_t id : {HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, HB_OT_NAME_ID_FONT_FAMILY}) {
+        const unsigned len = hb_ot_name_get_utf8(named, id, HB_LANGUAGE_INVALID, nullptr, nullptr);
+        if (len == 0) continue;
+        std::string name(len + 1, '\0');
+        unsigned size = len + 1;
+        hb_ot_name_get_utf8(named, id, HB_LANGUAGE_INVALID, &size, name.data());
+        name.resize(std::min<std::size_t>(size, len));
+        for (char& c : name)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        f->family_ = std::move(name);
+        break;
     }
     return f;
 }

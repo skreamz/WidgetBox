@@ -16,6 +16,27 @@ namespace {
 
 std::vector<std::byte> bytesOf(std::span<const std::byte> s) { return {s.begin(), s.end()}; }
 
+// `font` with the family names (name IDs 1 and 16) of its name table renumbered, so it names no
+// design family (a font without a name table at all does not load).
+std::vector<std::byte> withoutFamilyNames(std::vector<std::byte> font) {
+    const auto u16 = [&](std::size_t at) {
+        return static_cast<std::size_t>(std::to_integer<unsigned>(font[at]) << 8 | std::to_integer<unsigned>(font[at + 1]));
+    };
+    const auto u32 = [&](std::size_t at) { return u16(at) << 16 | u16(at + 2); };
+    const std::size_t tables = u16(4);
+    for (std::size_t t = 0; t < tables; ++t) {
+        const std::size_t rec = 12 + 16 * t;
+        if (std::memcmp(&font[rec], "name", 4) != 0) continue;
+        const std::size_t name = u32(rec + 8);
+        const std::size_t count = u16(name + 2);
+        for (std::size_t r = 0; r < count; ++r) {
+            const std::size_t id = name + 6 + 12 * r + 6;
+            if (u16(id) == 1 || u16(id) == 16) font[id] = std::byte{0x7F};
+        }
+    }
+    return font;
+}
+
 // `font` with its OS/2 table renamed in the table directory, so FreeType finds none.
 std::vector<std::byte> withoutOs2(std::vector<std::byte> font) {
     const auto u16 = [&](std::size_t at) {
@@ -246,4 +267,72 @@ TEST_CASE("TextEdit span rules set weight and italic: bold measures wider, caret
     theme->rule({"TextSpan", "keyword"}, {.fontWeight = 400});
     ctx.update(0);
     CHECK(check({"Inter"}) == doctest::Approx(regular).epsilon(1e-4));
+}
+
+namespace {
+// The face index each glyph of `text` comes from, through the family-only shapeLine (400 upright).
+std::vector<int> facesOf(wb::text::FontSystem& fs, std::string_view text, std::string_view family) {
+    std::vector<int> out;
+    for (const auto& g : fs.shapeLine(text, family, 20, 1)) out.push_back(g.face);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("faces of another design family are never promoted over the family's own faces") {
+    wb::Context ctx;
+    wb::text::FontSystemOptions o;
+    o.embeddedInter = false;
+    wb::text::FontSystem fs(ctx, o);
+    // A SemiBold UI face, then a regular face of another design (Noto Sans Hebrew, which also has
+    // a space and a hyphen) as its fallback, as an app adds an icon or CJK font.
+    const int semi = fs.addFont("UI", bytesOf(wb::text::interSemiBold()));
+    const int hebrew = fs.addFont("UI", wb::test::hebrewFont());
+    REQUIRE(semi >= 0);
+    REQUIRE(hebrew >= 0);
+    REQUIRE(fs.addFont("Ref", bytesOf(wb::text::interSemiBold())) >= 0);
+    // Asked for 400 (the fallback's exact weight), the UI face still leads.
+    CHECK(facesOf(fs, "a - b", "UI") == std::vector<int>(5, semi));
+    for (const int weight : {100, 400, 500, 700, 900})
+        for (const bool italic : {false, true}) {
+            CAPTURE(weight);
+            CAPTURE(italic);
+            CHECK(width(fs, {"UI", weight, italic}, "a - b") == width(fs, {"Ref", weight, italic}, "a - b"));
+        }
+    // The fallback still draws what the UI face lacks.
+    const std::vector<int> mixed = facesOf(fs, "a \xD7\xA9", "UI");
+    REQUIRE(mixed.size() == 3);
+    CHECK(mixed[0] == semi);
+    CHECK(mixed[2] == hebrew);
+}
+
+TEST_CASE("faces of one design family compete by weight, whatever order they were added in") {
+    wb::Context ctx;
+    wb::text::FontSystemOptions o;
+    o.embeddedInter = false;
+    wb::text::FontSystem fs(ctx, o);
+    const int semi = fs.addFont("UI", bytesOf(wb::text::interSemiBold()));
+    const int regular = fs.addFont("UI", bytesOf(wb::text::interRegular()));
+    // Both name "Inter" as their design family: 400 picks the Regular face, 600 and up the SemiBold.
+    CHECK(facesOf(fs, "H", "UI") == std::vector<int>{regular});
+    CHECK(fs.shapeFor("H", {"UI", 700}, 20, 1, {}).dst == fs.shapeFor("H", {"UI", 600}, 20, 1, {}).dst);
+    CHECK(width(fs, {"UI", 700}) > width(fs, {"UI"}));
+    CHECK(semi != regular);
+}
+
+TEST_CASE("faces that name no design family keep the order they were added in") {
+    wb::Context ctx;
+    wb::text::FontSystemOptions o;
+    o.embeddedInter = false;
+    wb::text::FontSystem fs(ctx, o);
+    const int semi = fs.addFont("UI", withoutFamilyNames(bytesOf(wb::text::interSemiBold())));
+    const int regular = fs.addFont("UI", withoutFamilyNames(bytesOf(wb::text::interRegular())));
+    REQUIRE(semi >= 0);
+    REQUIRE(regular >= 0);
+    // No group beyond the first face: it leads at every weight, the other face is its fallback.
+    CHECK(facesOf(fs, "H", "UI") == std::vector<int>{semi});
+    REQUIRE(fs.addFont("Ref", bytesOf(wb::text::interSemiBold())) >= 0);
+    for (const int weight : {100, 400, 700}) {
+        CAPTURE(weight);
+        CHECK(width(fs, {"UI", weight}) == width(fs, {"Ref", weight}));
+    }
 }

@@ -156,30 +156,39 @@ int weightRank(int want, int w) {
 
 }  // namespace
 
-// CSS font matching: the faces of the requested slant if the family has any (else all of them),
-// then the nearest weight among those (weightRank). Every face of that weight and slant goes first,
-// in the order added, then the family's other faces in the order added (the fallback chain). A face
-// lighter than 600 asked for 600 or more is emboldened by the difference, and an upright face asked
-// for italic is slanted. With the defaults (400, upright) and a family of regular upright faces this
-// is the family's chain unchanged and nothing is synthesised.
+// CSS font matching within the family's design group: the faces whose own design family (name ID
+// 16, else 1) is that of the family's first face (just the first face when it names none). Among
+// them, the faces of the requested slant if there are any (else all of them), then the nearest
+// weight among those (weightRank). Every group face of that weight and slant goes first, in the
+// order added, then the family's other faces in the order added (the fallback chain): faces of
+// other design families (an icon font, a CJK fallback) are never promoted. A face lighter than 600
+// asked for 600 or more is emboldened by the difference, and an upright face asked for italic is
+// slanted. With the defaults (400, upright) and a family of regular upright faces this is the
+// family's chain unchanged and nothing is synthesised.
 FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
     Pick out;
     const std::vector<int>* all = chainIndices(key.family);
     if (!all || all->empty()) return out;
     const int want = std::clamp(key.weight, 100, 900);
     const auto face = [&](int i) -> const detail::Face& { return *faces[static_cast<std::size_t>(i)].face; };
-    const bool slantFound = std::ranges::any_of(*all, [&](int i) { return face(i).italic() == key.italic; });
+    const int first = all->front();
+    const std::string& design = face(first).designFamily();
+    const auto inGroup = [&](int i) { return i == first || (!design.empty() && face(i).designFamily() == design); };
+    const bool slantFound =
+        std::ranges::any_of(*all, [&](int i) { return inGroup(i) && face(i).italic() == key.italic; });
     const bool slant = slantFound ? key.italic : !key.italic;
     int bestRank = INT_MAX, bestWeight = 400;
     for (int i : *all) {
-        if (face(i).italic() != slant) continue;
+        if (!inGroup(i) || face(i).italic() != slant) continue;
         const int r = weightRank(want, face(i).weight());
         if (r < bestRank) {
             bestRank = r;
             bestWeight = face(i).weight();
         }
     }
-    const auto matched = [&](int i) { return face(i).italic() == slant && face(i).weight() == bestWeight; };
+    const auto matched = [&](int i) {
+        return inGroup(i) && face(i).italic() == slant && face(i).weight() == bestWeight;
+    };
     out.indices.reserve(all->size());
     for (int i : *all)
         if (matched(i)) out.indices.push_back(i);

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <string>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -45,6 +46,9 @@ public:
     // and the italic or oblique bit of fsSelection. A face without the table is 400 and upright.
     int weight() const { return weight_; }
     bool italic() const { return italic_; }
+    // The font's own design family, from its name table: the typographic family (name ID 16),
+    // else the family (ID 1), in ASCII lower case. Empty when the font names none.
+    const std::string& designFamily() const { return family_; }
 
 private:
     Face() = default;
@@ -53,6 +57,7 @@ private:
     Synthesis synthesis_{};
     int weight_ = 400;
     bool italic_ = false;
+    std::string family_;
 };
 
 // Whole physical pixels: ascent = ceil(ascender), descent = ceil(-descender),

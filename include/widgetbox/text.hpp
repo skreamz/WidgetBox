@@ -55,11 +55,17 @@ struct ShapedGlyph {
 /// Weight and slant (FontKey, the *For calls; the family-only calls ask for 400 upright):
 /// - Each face's weight and italic come from its OS/2 table (usWeightClass; the italic or oblique
 ///   bit of fsSelection). A face without the table is 400 and upright.
-/// - A request picks a face by CSS font matching: the faces of the requested slant if the family
-///   has any, else all of them; among those the nearest weight (asked for 400 to 500: up to 500
-///   first, then lighter, then heavier; below 400: lighter first; above 500: heavier first). Every
-///   face of that weight and slant leads the chain in the order added; the family's other faces
-///   follow in the order added, as fallbacks.
+/// - Only the faces of one design family compete: those whose own family name (the font's name
+///   table: the typographic family, name ID 16, else the family, ID 1, case ignored) is that of the
+///   family's first face added. A first face that names no family is a group of its own. Faces of
+///   other design families (an icon font, a CJK fallback) are never promoted: they stay fallbacks,
+///   in the order added, whatever weight or slant is asked for.
+/// - Within that group a request picks a face by CSS font matching: the faces of the requested
+///   slant if the group has any, else all of them; among those the nearest weight (asked for 400
+///   to 500: up to 500 first, then lighter, then heavier; below 400: lighter first; above 500:
+///   heavier first). Every group face of that weight and slant leads the chain in the order added;
+///   the family's other faces follow in the order added, as fallbacks. So a family of a SemiBold
+///   face then a Regular face of the same design leads with the Regular face when asked for 400.
 /// - What a face lacks is synthesised, deterministically: a face lighter than 600 asked for 600 or
 ///   more is emboldened by (weight - face weight) / 300 / 24 em in x and y (1/24 em from 400 to
 ///   700), which widens its advances by as much; an upright face asked for italic is slanted
