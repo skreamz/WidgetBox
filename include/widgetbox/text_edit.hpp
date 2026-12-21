@@ -576,7 +576,7 @@ public:
     TextEdit& setDocument(std::shared_ptr<TextDocument> doc);
 
     /// Ends a composition when turned on. A focused editor starts or stops the platform's text
-    /// input at once (acceptsTextInput).
+    /// input at once (acceptsTextInput). Sets WidgetState::ReadOnly while on (themes may style it).
     TextEdit& setReadOnly(bool on);
     bool readOnly() const;
     /// The most user-perceived characters (grapheme clusters, from the font provider's caret

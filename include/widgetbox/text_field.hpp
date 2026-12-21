@@ -163,7 +163,8 @@ public:
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
     bool focusable() const override { return true; }
-    bool acceptsTextInput() const override { return enabled(); }
+    /// While enabled and not read-only.
+    bool acceptsTextInput() const override { return enabled() && !readOnly_; }
     PlatformBackend::Cursor cursor() const override { return PlatformBackend::Cursor::IBeam; }
     /// The content box and the caret's x in it (after the horizontal scroll; inside the preedit
     /// while composing).
@@ -174,6 +175,18 @@ public:
     /// field sends the platform its new textInputOptions() at once.
     TextField& setPassword(bool on);
     bool password() const { return password_; }
+
+    /// Read-only mode (default off), as TextEdit's: focus, moving, selecting, copying and
+    /// scrolling work; typing, IME composition, Backspace, Delete, cut, paste, undo, redo and the
+    /// accessibility SetText do nothing, and their keys bubble (so do Space and the letter keys
+    /// without the shortcut modifier). Enter still emits `submitted` (it edits nothing). The
+    /// touch edit bar offers no Cut or Paste. acceptsTextInput() is false, so phones show no
+    /// keyboard (a focused field starts or stops the platform's text input at once). setText
+    /// still applies. The widget gets WidgetState::ReadOnly, which the built-in themes tint.
+    /// Turning it on ends a composition. Emits nothing.
+    TextField& setReadOnly(bool on);
+    /// Whether the field is read-only.
+    bool readOnly() const { return readOnly_; }
 
     /// The most user-perceived characters (grapheme clusters: the caret's stops) a user edit may
     /// leave in the field (0, the default: no limit). Typing at the limit does nothing; a paste,
@@ -339,6 +352,7 @@ private:
     std::string text_;
     std::string placeholder_;
     bool password_ = false;
+    bool readOnly_ = false;
     std::size_t maxLength_ = 0;
     std::function<bool(char32_t)> filter_;
     std::function<bool(std::string_view)> validator_;

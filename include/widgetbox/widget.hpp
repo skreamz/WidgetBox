@@ -1069,6 +1069,8 @@ protected:
     bool removalPendingFor(const Widget& w) const;
     /// Sets or clears the Checked state bit (re-resolving the style and repainting on a change).
     void setCheckedState(bool on) { setStateFlag(WidgetState::Checked, on); }
+    /// Sets or clears the ReadOnly state bit (as setCheckedState; TextField and TextEdit use it).
+    void setReadOnlyState(bool on) { setStateFlag(WidgetState::ReadOnly, on); }
     /// Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
     /// Menu key does: only a menu of this window that is in the modal region's reach, after every
     /// other open menu chain closes, opened from the keyboard (the first enabled item focused,

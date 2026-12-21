@@ -149,6 +149,7 @@ void addRules(Theme& t) {
         t.rule({type, "", WidgetState::Hovered}, {.border = p.textMuted});
         t.rule({type, "", WidgetState::Focused}, {.border = p.primary});
         t.rule({type, "", WidgetState::Disabled}, {.foreground = p.textMuted});
+        t.rule({type, "", WidgetState::ReadOnly}, {.background = p.surface});  // nothing to type into
         t.rule({type, "", {}, "selection"}, {.background = selection});
         t.rule({type, "", {}, "placeholder"}, {.foreground = p.textMuted});
     }

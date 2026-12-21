@@ -453,6 +453,7 @@ TextEdit& TextEdit::setReadOnly(bool on) {
     if (on != impl_->readOnly) impl_->hideTouch();  // its edit bar's items change
     if (on) impl_->abandonComposition();
     impl_->readOnly = on;
+    setReadOnlyState(on);
     if (on && impl_->find.bar) impl_->find.bar->showReplace(false);  // never in read-only mode
     refreshTextInput();  // a focused editor starts or stops the platform's text input now
     return *this;
