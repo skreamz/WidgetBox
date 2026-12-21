@@ -19,7 +19,6 @@
 #include <widgetbox/animation.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/gesture.hpp>
-#include <widgetbox/text_cache.hpp>
 #include <widgetbox/theme.hpp>
 #include <widgetbox/toast.hpp>
 
@@ -756,9 +755,9 @@ void Player::placeAlbum() {
 
 float Player::minCell() const {
     // Wide enough for the widest album title on one line.
-    const wb::Style cell = grid_->theme().resolve("GridCell", "", {});
+    const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
     float widest = 0;
-    for (const mp::Album& a : library_) widest = std::max(widest, textWidth(cell, a.title));
+    for (const mp::Album& a : library_) widest = std::max(widest, grid_->measureText(a.title, {.style = &cell}).w);
     return std::max(mp::kMinCell, std::ceil(widest + cell.padding.left + cell.padding.right + 8));
 }
 
@@ -767,30 +766,23 @@ void Player::fitGrid() {
     const float width = grid_->bounds().w - pad.left - pad.right;
     if (!(width > 0)) return;
     const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;
-    const wb::Style cell = grid_->theme().resolve("GridCell", "", {});
+    const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
     const float cellW = mp::gridCellWidth(width, minCell(), gap);
-    const float line = textSize(cell, "Ag").h;
+    const float line = grid_->measureText("Ag", {.style = &cell}).h;
     const float cellH = std::floor(cellW - cell.padding.left - cell.padding.right + cell.padding.top + line + 18);
     if (std::abs(grid_->cellSize().w - cellW) > 0.005f || std::abs(grid_->cellSize().h - cellH) > 0.5f)
         grid_->setCellSize({cellW, cellH});
     if (grid_->cellSpacing() != gap) grid_->setCellSpacing(gap);
 }
 
-wb::Size Player::textSize(const wb::Style& s, std::string_view text) const {
-    const std::string_view family =
-        s.fontFamily.empty() ? std::string_view{ctx_.theme().tokens().fontFamily} : std::string_view{s.fontFamily};
-    const float scale = ctx_.userScale() * win_.dpiScale();
-    return ctx_.textCache().measure(ctx_.fonts(), text, family, s.fontSize, scale, {});
-}
-
 float Player::columnNeed(std::size_t column) const {
     // As TableView::fitColumn measures, over every row of the album (not only those shown).
-    const wb::Style section = table_->theme().resolve("TableHeader", table_->header().tag(), {}, "section");
-    const wb::Style row = table_->theme().resolve("TableRow", "", {});
-    float w = textWidth(section, table_->column(column).title);
+    const wb::Style section = table_->resolveStyle("TableHeader", table_->header().tag(), {}, "section");
+    const wb::Style row = table_->resolveStyle("TableRow", "", {});
+    float w = table_->measureText(table_->column(column).title, {.style = &section}).w;
     const std::size_t model = table_->column(column).modelColumn;
     for (std::size_t r = 0; r < tracks_->rowCount(); ++r) {
-        float cw = textWidth(row, tracks_->text(r, model));
+        float cw = table_->measureText(tracks_->text(r, model), {.style = &row}).w;
         // The title column also fits the playing mark on any row.
         if (tracks_->icon(r, model) || model == TracksModel::kTitle) cw += wb::ItemView::kIconSize + 6;
         w = std::max(w, cw);

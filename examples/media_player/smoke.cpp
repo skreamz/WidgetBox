@@ -167,7 +167,7 @@ std::string Player::checkFit() const {
             why = std::string(sa->typeName()) + " scrolls sideways";
         if (const auto* l = dynamic_cast<const wb::Label*>(w); l && !l->wrap() && !l->text().empty()) {
             const wb::Style& s = l->style();
-            const float need = textWidth(s, l->text()) + s.padding.left + s.padding.right;
+            const float need = l->measureText(l->text()).w + s.padding.left + s.padding.right;
             if (b.w + 0.5f < need)
                 why = "the label '" + l->text() + "' is " + std::to_string(static_cast<int>(b.w)) + " wide, not " +
                       std::to_string(static_cast<int>(std::ceil(need)));
@@ -207,10 +207,10 @@ std::string Player::checkFit() const {
         if (sum > body + 0.5f || sum < body - 1.f)
             return "the table's columns are " + std::to_string(static_cast<int>(sum)) + " wide, not its " +
                    std::to_string(static_cast<int>(body));
-        const wb::Style row = table_->theme().resolve("TableRow", "", {});
+        const wb::Style row = table_->resolveStyle("TableRow", "", {});
         float widestTime = 0;
         for (std::size_t r = 0; r < tracks_->rowCount(); ++r)
-            widestTime = std::max(widestTime, textWidth(row, tracks_->text(r, TracksModel::kTime)));
+            widestTime = std::max(widestTime, table_->measureText(tracks_->text(r, TracksModel::kTime), {.style = &row}).w);
         const float lastW = body - (sum - table_->column(2).width);  // the stretched last column
         if ((lastW - widestTime) * 0.5f < kBarRoom + 1)
             return "the times run under the table's scrollbar";
@@ -256,8 +256,8 @@ std::string Player::checkFit() const {
     float widest = 0, widestNp = 0;
     for (const mp::Album& a : library_)
         for (const mp::Track& t : a.tracks) {
-            widest = std::max(widest, textWidth(miniTitle_->style(), t.title));
-            widestNp = std::max(widestNp, textWidth(npTitle_->style(), t.title));
+            widest = std::max(widest, miniTitle_->measureText(t.title).w);
+            widestNp = std::max(widestNp, npTitle_->measureText(t.title).w);
         }
     if (narrow && mini_->visible() && widest > miniTitle_->bounds().w + 0.5f)
         return "the longest track title does not fit the mini-player";
@@ -265,10 +265,11 @@ std::string Player::checkFit() const {
         return "the longest track title does not fit the now-playing view";
     // The grid's titles fit their cells.
     if (grid_->visible() && libraryPage_->visible()) {
-        const wb::Style cell = grid_->theme().resolve("GridCell", "", {});
+        const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
         const float room = grid_->cellSize().w - cell.padding.left - cell.padding.right;
         for (const mp::Album& a : library_)
-            if (textWidth(cell, a.title) > room + 0.5f) return "the album title '" + a.title + "' is cut in its cell";
+            if (grid_->measureText(a.title, {.style = &cell}).w > room + 0.5f)
+                return "the album title '" + a.title + "' is cut in its cell";
         const wb::Insets pad = grid_->style().padding;
         const float inner = grid_->bounds().w - pad.left - pad.right;
         const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;

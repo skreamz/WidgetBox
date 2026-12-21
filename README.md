@@ -618,6 +618,7 @@ map.addGesture<wb::PinchRecognizer>().pinched.connect([&map, last](const wb::Pin
 
 - [Animation](docs/guides/animation.md): render transforms, tweens, animations as data and triggers in theme files.
 - [The Vulkan renderer](docs/guides/vulkan.md): a renderer for engines that own a Vulkan device.
+- [Custom drawing](docs/guides/custom-drawing.md): polygons, arcs, gradients and styled text in a widget of your own, with a gauge as the example.
 - [Effects](docs/guides/effects.md): glow, blur, shine, dissolve and the layer cache.
 - [Skinning](docs/guides/skinning.md): nine-slices, flipbooks and a skin for every part.
 - [Game input and navigation](docs/guides/game-input.md): gamepads, input families, focus maps, screens, prompts, presets and touch controls.

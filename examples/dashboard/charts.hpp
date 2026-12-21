@@ -223,7 +223,6 @@ private:
     std::vector<std::string> names_;
     std::vector<float> values_, shown_;
     std::optional<std::size_t> hover_;
-    std::vector<wb::Vec2> pts_;
 };
 
 }  // namespace dashboard

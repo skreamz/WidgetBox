@@ -100,8 +100,6 @@ wb::PlatformBackend::Cursor cursorFor(Handle h) {
     return C::Arrow;
 }
 
-wb::Color withAlpha(wb::Color c, std::uint8_t a) { return {c.r, c.g, c.b, a}; }
-
 }  // namespace
 
 SceneView::SceneView(Document& document) : doc_(document) {
@@ -512,7 +510,7 @@ void SceneView::paintOverChildren(wb::Painter& p) {
         // widgets read clearly through the grid.
         float step = kGrid;
         while (step * scale_ < 4) step *= 2;
-        const wb::Color line = withAlpha(palette.text, 12);
+        const wb::Color line = palette.text.withAlpha(12.f / 255.f);
         std::vector<wb::Rect> controls;
         const auto collect = [&](const auto& self, const Node& n) -> void {
             if (!n.visible) return;

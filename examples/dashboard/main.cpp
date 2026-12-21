@@ -26,9 +26,11 @@
 //   blink); between ticks an idle window sleeps. A --frames run instead ticks once every 15
 //   drawn frames and asks for a frame every pass, so its numbers are the same on every machine.
 //
-// Substitutions: the design names Painter::fillPolygon, which is private; the areas under the
-// lines are 2-unit columns of fillGradient (a vertical fade), and the donut's segments are thick
-// strokePolyline arcs. The chart tooltip pinned by --tooltip is the example's own Popup (the
+// The charts are drawn with Painter's shapes: the areas under the lines are fillArea in a vertical
+// LinearGradient, the bars gradient-filled rounded rects, and the donut's segments strokeArc. Their
+// text is Widget::drawTextAt, so it follows the theme's font and the font scale.
+//
+// Substitution: the chart tooltip pinned by --tooltip is the example's own Popup (the
 // library's tooltip opens only on a hover).
 //
 // Flags (the smoke tests run them under the offscreen video driver):

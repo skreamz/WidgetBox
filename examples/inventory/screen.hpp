@@ -155,10 +155,6 @@ private:
     void onResized();
     void placeLayout();
 
-    // Measuring. Hand-rolled until the library measures text in a Style (gap 6, batch 5); it reads
-    // only the family and size.
-    float textWidth(const wb::Style& s, std::string_view text) const;
-
     // The --exit runs (smoke.cpp).
     void pointer(wb::PointerAction a, wb::Vec2 p, int button = 0, double dt = 0);
     void click(wb::Vec2 p, int button = 0);
