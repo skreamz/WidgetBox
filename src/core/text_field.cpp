@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "input_gate.hpp"
 #include "skin_paint.hpp"
 #include "text_segment.hpp"
 #include "touch_selection.hpp"
@@ -169,6 +170,21 @@ TextField& TextField::setPassword(bool on) {
     ensureCaretVisible();
     invalidatePaint();
     refreshTextInput();  // a focused field switches the platform's keyboard now
+    return *this;
+}
+
+TextField& TextField::setMaxLength(std::size_t clusters) {
+    maxLength_ = clusters;
+    return *this;
+}
+
+TextField& TextField::setInputFilter(std::function<bool(char32_t)> filter) {
+    filter_ = std::move(filter);
+    return *this;
+}
+
+TextField& TextField::setValidator(std::function<bool(std::string_view)> validator) {
+    validator_ = std::move(validator);
     return *this;
 }
 
@@ -471,9 +487,39 @@ void TextField::pushUndo(EditKind kind) {
     if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
 }
 
-bool TextField::replaceSelection(std::string_view insert, EditKind kind) {
+detail::GateResult TextField::gate(std::size_t a, std::size_t b, std::string& insert) const {
+    const detail::InputRules rules{maxLength_, filter_, validator_};
+    if (insert.empty() || !rules.active()) return detail::GateResult::Accepted;
+    std::vector<detail::GateEdit> edits{{a, b, std::move(insert)}};
+    // The caret's own stops (the provider's, or code points when it breaks the contract).
+    std::vector<CaretStop> scratch;
+    const auto stopsOf = [&](std::string_view s) {
+        Context* ctx = context();
+        scratch = ctx ? ctx->fonts().caretStopsFor(s, detail::fontKeyOf(*this), style().fontSize, scale(),
+                                                   lineOptions(style()))
+                      : codePointStops(s);
+        if (scratch.empty() || scratch.front().byte != 0 || scratch.back().byte != s.size()) scratch = codePointStops(s);
+        std::vector<std::size_t> out;
+        out.reserve(scratch.size());
+        for (const CaretStop& st : scratch) out.push_back(st.byte);
+        return out;
+    };
+    const detail::GateResult r =
+        detail::gateEdits(rules, text_, edits, stopsOf, 0, [](std::string whole) { return whole; });
+    insert = std::move(edits.front().text);
+    return r;
+}
+
+bool TextField::replaceSelection(std::string_view in, EditKind kind) {
     const std::size_t a = std::min(anchor_, caret_), b = std::max(anchor_, caret_);
-    if (a == b && insert.empty()) return false;
+    if (a == b && in.empty()) return false;
+    std::string gated(in);
+    const detail::GateResult verdict = gate(a, b, gated);
+    if (verdict == detail::GateResult::Refused) {
+        rejected.emit();
+        return false;
+    }
+    const std::string_view insert = gated;
     pushUndo(kind);
     text_.replace(a, b - a, insert);
     ++textRevision_;
@@ -483,6 +529,7 @@ bool TextField::replaceSelection(std::string_view insert, EditKind kind) {
     restartBlink();
     invalidatePaint();
     emitChanged();
+    if (verdict == detail::GateResult::Trimmed) rejected.emit();
     return true;
 }
 
@@ -544,9 +591,10 @@ void TextField::paste() {
 void TextField::replaceAllAsPaste(std::string_view text) {
     abandonComposition();
     const std::string in = clean(text);
+    const std::size_t anchor = anchor_, caret = caret_;
     setSelection(0, text_.size());
     if (!in.empty() && in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
-    else replaceSelection(in, EditKind::Other);
+    else if (!replaceSelection(in, EditKind::Other) && !in.empty()) select(anchor, caret);  // refused
 }
 
 // A copy: a handler that calls setText must not change what later handlers receive.

@@ -14,6 +14,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/input_filter.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
@@ -578,6 +579,28 @@ public:
     /// input at once (acceptsTextInput).
     TextEdit& setReadOnly(bool on);
     bool readOnly() const;
+    /// The most user-perceived characters (grapheme clusters, from the font provider's caret
+    /// stops, as the caret uses; a line break counts as one) user edits may leave in the whole
+    /// document (0, the default: no limit). As TextField::setMaxLength: typing at the limit does
+    /// nothing, a paste or IME commit at one selection is cut at the last cluster that fits, and
+    /// `rejected` fires; an edit at several selections that would pass it is refused as a whole.
+    /// Input edits are checked (typing, IME commits, paste, Enter, Tab, the find bar's Replace and
+    /// Replace All, the accessibility SetText, typeText, and applyEdits and insertText called
+    /// inside an input event, so a plug-in's completion is too); setText, setDocument,
+    /// appendText, undo, redo, edits by code outside an event and edits made through the document
+    /// are not. With a limit set, the document's clusters are counted again after each change
+    /// (meant for chat boxes and notes, not large files).
+    TextEdit& setMaxLength(std::size_t clusters);
+    /// The max length (0: none).
+    std::size_t maxLength() const;
+    /// A per-character filter for the same input edits (InputFilter; null, the default: none), as
+    /// TextField::setInputFilter: every inserted code point must pass, line breaks and tabs
+    /// included; the rest are dropped and `rejected` fires.
+    TextEdit& setInputFilter(std::function<bool(char32_t)> filter);
+    /// A whole-text check for the same input edits that insert (null, the default: none), as
+    /// TextField::setValidator. It sees the whole document's text the edit would make (built for
+    /// each edit: costly on big documents). Deletions are never refused.
+    TextEdit& setValidator(std::function<bool(std::string_view)> validator);
     /// The unit Tab inserts and indents by: `'\t'` (default), or `width` spaces (clamped to
     /// [1, 16], default 4; Shift+Tab removes up to that many leading spaces in both modes).
     TextEdit& setIndentUsingSpaces(bool on, int width = 4);
@@ -934,6 +957,9 @@ public:
     /// hooks; never for setText, appendText or
     /// edits made through the document by code (see Keys).
     Signal<> edited;
+    /// Once for each input edit the max length, the input filter or the validator refused or cut
+    /// down, at the end of its event (after edited when part of it was applied).
+    Signal<> rejected;
     /// From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.
     Signal<std::size_t, std::size_t> visibleLinesChanged;
     /// From the pointer handler, after a press in a gutter column (see "Gutters"): the column's id

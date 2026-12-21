@@ -16,6 +16,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/input_filter.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -26,6 +27,7 @@ namespace wb {
 
 namespace detail {
 class TouchSelection;
+enum class GateResult;  // the edit gate's answer (src/core/input_gate.hpp)
 }  // namespace detail
 
 /// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
@@ -173,6 +175,29 @@ public:
     TextField& setPassword(bool on);
     bool password() const { return password_; }
 
+    /// The most user-perceived characters (grapheme clusters: the caret's stops) a user edit may
+    /// leave in the field (0, the default: no limit). Typing at the limit does nothing; a paste,
+    /// an IME commit or the accessibility SetText that would pass it is cut at the last cluster
+    /// that fits. Either way `rejected` fires. A composition's preedit is not counted until its
+    /// commit. setText is never limited (the app stays in control), and neither are undo and
+    /// redo; a field already past the limit refuses every insertion until it is short enough.
+    /// Emits nothing; the text is kept.
+    TextField& setMaxLength(std::size_t clusters);
+    /// The max length (0: none).
+    std::size_t maxLength() const { return maxLength_; }
+    /// A per-character filter (InputFilter has ready-made ones; null, the default: none). Each
+    /// code point a user edit inserts is kept when it returns true. A typed character that fails
+    /// is not inserted; a paste keeps the characters that pass. Either way `rejected` fires
+    /// (once per edit). An edit left with nothing to insert changes nothing (the selection stays).
+    /// setText, undo and redo are never filtered.
+    TextField& setInputFilter(std::function<bool(char32_t)> filter);
+    /// A whole-text check (null, the default: none): it sees the text a user edit that inserts
+    /// would leave (after the filter and the max length) and refuses the edit by returning false,
+    /// which then changes nothing (the text, caret, selection and undo history stay) and fires
+    /// `rejected`. Deletions (Backspace, Delete, cut) are never refused. setText, undo and redo
+    /// are never checked. Example: InputFilter::decimalValidator().
+    TextField& setValidator(std::function<bool(std::string_view)> validator);
+
     /// Widget::setTooltip, returning this type for fluent chains.
     TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "TextField"; }
@@ -183,6 +208,9 @@ public:
     Signal<const std::string&> changed;
     /// Fires with the text when Enter is pressed.
     Signal<const std::string&> submitted;
+    /// Fires once for each user edit the max length, the input filter or the validator refused
+    /// or cut down (after `changed` when part of it was applied), so the app can give feedback.
+    Signal<> rejected;
 
 protected:
     void paintContent(Painter& p) override;
@@ -270,8 +298,11 @@ private:
     /// blink.
     void moveCaret(std::size_t to, bool extend);
     /// Replaces the selection with `insert` (already clean), recording undo as `kind`, then emits
-    /// changed. Returns false when nothing changed.
+    /// changed. Returns false when nothing changed. A user edit: the gate runs first.
     bool replaceSelection(std::string_view insert, EditKind kind);
+    /// The edit gate (filter, max length, validator) for replacing [a, b) with `insert`, which a
+    /// trim cuts down.
+    detail::GateResult gate(std::size_t a, std::size_t b, std::string& insert) const;
     void pushUndo(EditKind kind);
     void restore(const Snapshot& s);
     void undo();
@@ -308,6 +339,9 @@ private:
     std::string text_;
     std::string placeholder_;
     bool password_ = false;
+    std::size_t maxLength_ = 0;
+    std::function<bool(char32_t)> filter_;
+    std::function<bool(std::string_view)> validator_;
     std::size_t caret_ = 0, anchor_ = 0;
     float scrollX_ = 0;
 

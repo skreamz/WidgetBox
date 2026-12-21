@@ -460,6 +460,23 @@ TextEdit& TextEdit::setReadOnly(bool on) {
 
 bool TextEdit::readOnly() const { return impl_->readOnly; }
 
+TextEdit& TextEdit::setMaxLength(std::size_t clusters) {
+    impl_->maxLength = clusters;
+    return *this;
+}
+
+std::size_t TextEdit::maxLength() const { return impl_->maxLength; }
+
+TextEdit& TextEdit::setInputFilter(std::function<bool(char32_t)> filter) {
+    impl_->inputFilter = std::move(filter);
+    return *this;
+}
+
+TextEdit& TextEdit::setValidator(std::function<bool(std::string_view)> validator) {
+    impl_->validator = std::move(validator);
+    return *this;
+}
+
 bool TextEdit::acceptsTextInput() const { return enabled() && !impl_->readOnly; }
 
 bool TextEdit::composing() const { return !impl_->preedit.empty(); }
@@ -913,6 +930,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
         }
         owner[i] = edits.size() - 1;
     }
+    if (gate(edits) == detail::GateResult::Refused) return false;  // nothing changes
     const bool perSelection = owner.size() == sels.size();
     const std::size_t primaryBefore = primary;
     const std::shared_ptr<TextDocument> keep = doc;  // a handler may replace it (setDocument)
@@ -957,6 +975,56 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     self.invalidatePaint();
     editedPending = true;
     return true;
+}
+
+detail::GateResult TextEdit::Impl::gate(std::vector<TextReplace>& edits) {
+    const detail::InputRules rules{maxLength, inputFilter, validator};
+    if (eventDepth == 0 || !rules.active() || edits.empty()) return detail::GateResult::Accepted;
+    if (std::all_of(edits.begin(), edits.end(), [](const TextReplace& r) { return r.text.empty(); }))
+        return detail::GateResult::Accepted;  // deletions are never refused
+    std::vector<std::size_t> order(edits.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::vector<TextRange> ranges(edits.size());
+    for (std::size_t i = 0; i < edits.size(); ++i) {
+        const TextPosition a = doc->clamp(edits[i].range.start), b = doc->clamp(edits[i].range.end);
+        ranges[i] = {std::min(a, b), std::max(a, b)};
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t x, std::size_t y) { return ranges[x].start < ranges[y].start; });
+    for (std::size_t k = 1; k < order.size(); ++k)
+        if (ranges[order[k]].start < ranges[order[k - 1]].end) return detail::GateResult::Accepted;  // applyEdits throws
+    // The lines the edits touch, as one span; the rest of the document is counted apart.
+    const TextPosition spanStart{ranges[order.front()].start.line, 0};
+    const std::size_t lastLine = ranges[order.back()].end.line;
+    const TextPosition spanEnd{lastLine, doc->lineLength(lastLine)};
+    const std::size_t base = doc->offsetOf(spanStart);
+    const std::string span = doc->text({spanStart, spanEnd});
+    std::vector<detail::GateEdit> gated;
+    gated.reserve(edits.size());
+    for (std::size_t i : order) {
+        // Line breaks as the document will store them, so the clusters count what lands.
+        std::string text;
+        text.reserve(edits[i].text.size());
+        const std::string& in = edits[i].text;
+        for (std::size_t j = 0; j < in.size(); ++j) {
+            if (in[j] != '\r') text += in[j];
+            else if (j + 1 >= in.size() || in[j + 1] != '\n') text += '\n';
+        }
+        gated.push_back({doc->offsetOf(ranges[i].start) - base, doc->offsetOf(ranges[i].end) - base, std::move(text)});
+    }
+    const std::size_t outside = maxLength > 0 ? documentClusters() - (gateStops(span).size() - 1) : 0;
+    const auto stops = [this](std::string_view s) { return gateStops(s); };
+    const auto whole = [&](std::string candidate) {
+        std::string all = doc->text({{0, 0}, spanStart});
+        all += candidate;
+        all += doc->text({spanEnd, doc->endPosition()});
+        return all;
+    };
+    const detail::GateResult r = detail::gateEdits(rules, span, gated, stops, outside, whole);
+    if (r != detail::GateResult::Accepted) rejectedPending = true;
+    if (r != detail::GateResult::Refused)
+        for (std::size_t k = 0; k < order.size(); ++k) edits[order[k]].text = std::move(gated[k].text);
+    return r;
 }
 
 void TextEdit::Impl::typeText(std::string_view text, EditMerge merge) {
@@ -1128,7 +1196,9 @@ bool TextEdit::Impl::undoRedo(bool redo) {
 }
 
 void TextEdit::Impl::flushEdited() {
+    const std::weak_ptr<int> token = alive;
     if (std::exchange(editedPending, false)) self.edited.emit();
+    if (!token.expired() && std::exchange(rejectedPending, false)) self.rejected.emit();
 }
 
 // ---- IME composition --------------------------------------------------------------------------
@@ -1738,6 +1808,7 @@ bool TextEdit::handleEvent(const Event& e) {
         throw;
     }
     const bool wasEdited = std::exchange(d.editedPending, false);
+    const bool wasRejected = std::exchange(d.rejectedPending, false);
     const bool foldsInput = std::exchange(d.foldsInput, false);
     std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
     const bool hoverEnd = std::exchange(d.hoverEndNow, false);
@@ -1753,6 +1824,7 @@ bool TextEdit::handleEvent(const Event& e) {
         if (!token.expired() && pointerMove) pointerMoved.emit(pointerAt);
         if (!token.expired() && selectionMoved) selectionChanged.emit();
         if (wasEdited && !token.expired()) edited.emit();
+        if (wasRejected && !token.expired()) rejected.emit();
         if (foldsInput && !token.expired()) foldsChanged.emit();
     } catch (...) {
         emitPress();

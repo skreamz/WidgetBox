@@ -472,6 +472,40 @@ std::vector<CaretStop> TextEdit::Impl::measureStops(std::string_view text, std::
     return out;
 }
 
+std::vector<std::size_t> TextEdit::Impl::gateStops(std::string_view text) {
+    Context* ctx = self.context();
+    const FontKey font = detail::fontKeyOf(self);
+    TextOptions o;
+    o.letterSpacing = std::isfinite(self.style().letterSpacing) ? self.style().letterSpacing : 0.f;
+    std::vector<std::size_t> out;
+    std::size_t at = 0;
+    while (true) {
+        const std::size_t brk = text.find('\n', at);
+        const std::string_view line = text.substr(at, brk == std::string_view::npos ? std::string_view::npos : brk - at);
+        std::vector<CaretStop> st = ctx ? ctx->fonts().caretStopsFor(line, font, self.style().fontSize, scale(), o)
+                                        : codePointStops(line);
+        if (st.empty() || st.front().byte != 0 || st.back().byte != line.size()) st = codePointStops(line);
+        for (const CaretStop& c : st) out.push_back(at + c.byte);
+        if (brk == std::string_view::npos) break;
+        at = brk + 1;  // the break is a cluster of its own: its end is the next line's first stop
+    }
+    return out;
+}
+
+std::size_t TextEdit::Impl::documentClusters() {
+    if (clusterDoc == doc->id() && clusterRevision == doc->revision()) return clusterTotal;
+    std::size_t total = doc->lineCount() - 1;  // the line breaks
+    std::string line;
+    for (std::size_t l = 0; l < doc->lineCount(); ++l) {
+        doc->lineText(l, line);
+        total += gateStops(line).size() - 1;
+    }
+    clusterDoc = doc->id();
+    clusterRevision = doc->revision();
+    clusterTotal = total;
+    return total;
+}
+
 float TextEdit::Impl::spaceWidth() {
     if (spaceAdvance >= 0) return spaceAdvance;
     Context* ctx = self.context();
