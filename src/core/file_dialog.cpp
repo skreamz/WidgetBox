@@ -17,6 +17,7 @@
 
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
 #include "widgetbox/layout.hpp"
@@ -148,6 +149,33 @@ private:
     std::shared_ptr<FileSystem> fs_;
     std::optional<Icon> folderIcon_, fileIcon_;
 };
+
+std::string withSaveExtension(std::string path, const FileDialogOptions& options, std::size_t filterIndex,
+                              PathStyle style) {
+    if (!fileExtension(fileName(path, style)).empty()) return path;
+    std::string ext = options.defaultExtension;
+    // Else the filter's first pattern, when it is "*.ext".
+    if (ext.empty() && filterIndex < options.filters.size() && !options.filters[filterIndex].patterns.empty()) {
+        const std::string& p = options.filters[filterIndex].patterns.front();
+        if (p.size() > 2 && p[0] == '*' && p[1] == '.' && p.find_first_of("*?", 1) == std::string::npos)
+            ext = p.substr(1);
+    }
+    if (!ext.empty() && ext.front() != '.') ext.insert(ext.begin(), '.');
+    path += ext;
+    return path;
+}
+
+void askReplace(Window& w, const std::string& path, PathStyle style, std::function<void(bool)> answered) {
+    const std::string name(fileName(path, style));
+    const auto fn = std::make_shared<std::function<void(bool)>>(std::move(answered));
+    const Dialog* d = &showMessage(w, "Replace File", "\"" + name + "\" already exists. Do you want to replace it?",
+                                  {{"Replace", Dialog::Accepted}, {"Cancel", Dialog::Rejected}},
+                                  [fn](int result) {
+                                      if (const auto f = std::exchange(*fn, nullptr)) f(result == Dialog::Accepted);
+                                  });
+    if (d->isOpen()) return;
+    if (const auto f = std::exchange(*fn, nullptr)) f(false);  // a hidden overlay: it would never answer
+}
 
 }  // namespace detail
 
@@ -644,18 +672,7 @@ void FileDialog::acceptCurrent() {
             navigate(bare);
             return;
         }
-        if (fileExtension(fileName(name, ps)).empty()) {
-            std::string ext = options_.defaultExtension;
-            // Else the selected filter's first pattern, when it is "*.ext".
-            if (ext.empty() && filterIndex_ < options_.filters.size() &&
-                !options_.filters[filterIndex_].patterns.empty()) {
-                const std::string& p = options_.filters[filterIndex_].patterns.front();
-                if (p.size() > 2 && p[0] == '*' && p[1] == '.' && p.find_first_of("*?", 1) == std::string::npos)
-                    ext = p.substr(1);
-            }
-            if (!ext.empty() && ext.front() != '.') ext.insert(ext.begin(), '.');
-            name += ext;
-        }
+        name = detail::withSaveExtension(std::move(name), options_, filterIndex_, ps);
         saveTo(joinPath(directory_, name, ps));
         return;
     }
@@ -689,12 +706,10 @@ void FileDialog::saveTo(std::string path) {
         return;
     }
     if (info && options_.confirmOverwrite && window()) {
-        const std::string name(fileName(path, style()));
-        showMessage(*window(), "Replace File", "\"" + name + "\" already exists. Do you want to replace it?",
-                    {{"Replace", Accepted}, {"Cancel", Rejected}}, [alive, path](int result) {
-                        if (result != Accepted) return;
-                        if (const auto p = alive.lock()) (*p)->finish({path});
-                    });
+        detail::askReplace(*window(), path, style(), [alive, path](bool replace) {
+            if (!replace) return;
+            if (const auto p = alive.lock()) (*p)->finish({path});
+        });
         return;
     }
     finish({std::move(path)});
@@ -874,7 +889,7 @@ void FileDialog::fitNameColumn() {
 FileDialog* openFileDialog(Window& w, std::shared_ptr<FileSystem> fs, FileDialogOptions options,
                            std::function<void(const FileDialogResult&)> done) {
     if (!fs) throw std::invalid_argument("wb::openFileDialog: the file system must not be null");
-    if (fs->showSystemPicker(options, done)) return nullptr;
+    if (fs->showSystemPickerFor(w, options, done)) return nullptr;
     auto& d = w.overlay().add<FileDialog>(std::move(fs), std::move(options));
     auto answered = std::make_shared<bool>(false);
     d.onResultReady([&d, answered, onDone = std::move(done)](const FileDialogResult& r) {

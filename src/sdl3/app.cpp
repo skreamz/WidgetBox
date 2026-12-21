@@ -283,6 +283,8 @@ struct App::Impl {
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
+  bool headless = false;
+  bool nativeFileDialogs = false;  // AppOptions::nativeFileDialogs, for fileSystem()
   // The weak token App::fileSystem's system picker posts its answers through: detached right
   // before the Context is destroyed, so a late answer is dropped.
   std::shared_ptr<sdl3::detail::ContextLink> contextLink;
@@ -445,6 +447,8 @@ struct App::Impl {
     if (o.windowState != WindowState::Normal) platform->setWindowState(mainId, o.windowState);
     vsync = o.vsync;
     pacer.setLimit(o.frameLimit);
+    headless = o.headless;
+    nativeFileDialogs = o.nativeFileDialogs && !o.headless;
     if (!o.headless) {
       renderer = sdl3::Renderer::createOwning({.debug = o.gpuDebug});
       if (!renderer) throwSdlError();
@@ -1076,6 +1080,8 @@ std::shared_ptr<wb::FileSystem> App::fileSystem() {
   if (!impl_->fileSystem) {
     auto fs = std::make_shared<sdl3::FileSystem>();
     fs->setContextLink(impl_->contextLink);
+    if (impl_->headless) fs->forbidNativeDialogs();
+    fs->setNativeDialogs(impl_->nativeFileDialogs);
     impl_->fileSystem = std::move(fs);
   }
   return impl_->fileSystem;

@@ -64,6 +64,18 @@ void ContextLink::detach() {
   ctx_ = nullptr;
 }
 
+bool ContextLink::postsTo(const Context& ctx) {
+  const std::lock_guard lock(mutex_);
+  return ctx_ == &ctx;
+}
+
+bool nativeDialogsPossible(const char* videoDriver) {
+  if (!videoDriver) return false;
+  for (const char* none : {"offscreen", "dummy", "evdev"})
+    if (SDL_strcmp(videoDriver, none) == 0) return false;
+  return true;
+}
+
 namespace {
 
 // One SDL dialog request, alive until SDL's callback (which owns a reference) has answered. SDL
@@ -90,11 +102,13 @@ void SDLCALL sdlAnswered(void* userdata, const char* const* filelist, int filter
       return;
     }
   }
-  FileDialogResult result;
+  PickerAnswer result;
+  result.failed = !filelist;
   result.filterIndex = filter >= 0 && static_cast<std::size_t>(filter) < request->filters.size()
     ? static_cast<std::size_t>(filter)
     : request->filterIndex;
-  for (const char* const* f = filelist; f && *f; ++f) result.paths.emplace_back(*f);
+  for (const char* const* f = filelist; f && *f; ++f)
+    if (**f) result.paths.emplace_back(*f);
   result.accepted = !result.paths.empty();
   auto answer = [request, answered = std::move(result)]() mutable { request->finish(std::move(answered)); };
   if (request->afterCallback) request->afterCallback(std::move(answer));
@@ -105,6 +119,8 @@ class SdlPicker final : public PickerImpl {
 public:
   explicit SdlPicker(SdlPickerHooks hooks) : hooks_(std::move(hooks)) {}
 
+  void setParent(SDL_Window* window) override { parent_ = window; }
+
   bool start(const FileDialogOptions& options, Finish finish) override {
     if (!hooks_.show) return false;
     SDL_FileDialogType type = SDL_FILEDIALOG_OPENFILE;
@@ -113,15 +129,20 @@ public:
       case FileDialogMode::Open: break;
       case FileDialogMode::OpenMultiple: many = true; break;
       case FileDialogMode::Save: type = SDL_FILEDIALOG_SAVEFILE; break;
-      case FileDialogMode::SelectFolder: return false;
+      case FileDialogMode::SelectFolder:
+        if (!hooks_.desktop) return false;
+        type = SDL_FILEDIALOG_OPENFOLDER;
+        break;
     }
     auto request = std::make_shared<SdlRequest>();
     request->finish = std::move(finish);
     request->afterCallback = hooks_.afterCallback;
     request->filterIndex = options.filterIndex;
-    for (const FileFilter& filter : options.filters) {
-      request->names.push_back(filter.name);
-      request->patterns.push_back(sdlFilterPattern(filter));
+    if (type != SDL_FILEDIALOG_OPENFOLDER) {
+      for (const FileFilter& filter : options.filters) {
+        request->names.push_back(filter.name);
+        request->patterns.push_back(sdlFilterPattern(filter));
+      }
     }
     for (std::size_t i = 0; i < request->names.size(); ++i)
       request->filters.push_back({request->names[i].c_str(), request->patterns[i].c_str()});
@@ -133,8 +154,14 @@ public:
       SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, static_cast<Sint64>(request->filters.size()));
     }
     if (many) SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, true);
-    const bool titled = type == SDL_FILEDIALOG_SAVEFILE && !options.defaultName.empty();
+    const bool titled = !hooks_.desktop && type == SDL_FILEDIALOG_SAVEFILE && !options.defaultName.empty();
     if (titled) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, options.defaultName.c_str());
+    if (hooks_.desktop) {
+      if (!options.title.empty()) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, options.title.c_str());
+      if (parent_) SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, parent_);
+      const std::string location = desktopLocation(options, type);
+      if (!location.empty()) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, location.c_str());
+    }
 
     if (titled && hooks_.saveTitle) hooks_.saveTitle(options.defaultName.c_str());
     // SDL calls back exactly once, which deletes this reference.
@@ -148,7 +175,20 @@ public:
   }
 
 private:
+  // See SdlPickerHooks::desktop.
+  std::string desktopLocation(const FileDialogOptions& options, SDL_FileDialogType type) const {
+    constexpr PathStyle style = nativePathStyle();
+    const bool named = type == SDL_FILEDIALOG_SAVEFILE || (type == SDL_FILEDIALOG_OPENFILE && hooks_.openNames);
+    const std::string name = named ? options.defaultName : std::string();
+    if (options.startDirectory.empty()) return name;
+    const std::string folder = normalizePath(options.startDirectory, style);
+    if (!name.empty()) return joinPath(folder, name, style);
+    const char sep = style == PathStyle::Windows ? '\\' : '/';
+    return !folder.empty() && folder.back() == sep ? folder : folder + sep;
+  }
+
   SdlPickerHooks hooks_;
+  SDL_Window* parent_ = nullptr;
 };
 
 }  // namespace
@@ -229,6 +269,23 @@ private:
 std::unique_ptr<PickerImpl> makeDocumentPicker(DocumentPickerHooks hooks) {
   return std::make_unique<DocumentPicker>(std::move(hooks));
 }
+
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+std::unique_ptr<PickerImpl> makeNativePicker() { return nullptr; }
+#else
+std::unique_ptr<PickerImpl> makeNativePicker() {
+  if (!nativeDialogsPossible(SDL_GetCurrentVideoDriver())) return nullptr;
+  SdlPickerHooks hooks;
+  hooks.show = &SDL_ShowFileDialogWithProperties;
+  hooks.desktop = true;
+#if defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_MACOS)
+  hooks.openNames = true;
+#else
+  hooks.openNames = false;
+#endif
+  return makeSdlPicker(std::move(hooks));
+}
+#endif
 
 #if defined(SDL_PLATFORM_IOS)
 #if WB_SDL3_HAS_NATIVE

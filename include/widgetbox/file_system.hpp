@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/command.hpp"  // Icon
@@ -19,6 +20,7 @@ namespace wb {
 /// @{
 
 class Context;
+class Window;
 
 enum class FileKind { File, Directory, Other };
 
@@ -65,7 +67,8 @@ struct FileDialogOptions {
     std::string defaultExtension{};
     /// Save: the WidgetBox dialog asks before replacing an existing file. The iOS system picker
     /// (a folder picker, with no name field) cannot ask: it answers the first free
-    /// "<stem> (n)<ext>" instead (see sdl3::FileSystem). False: an existing file is replaced.
+    /// "<stem> (n)<ext>" instead (see sdl3::FileSystem). False: an existing file is replaced. The
+    /// desktop's own save dialogs always ask, also when this is false.
     bool confirmOverwrite = true;
     bool showHidden = false;
     std::optional<Icon> folderIcon{}, fileIcon{};
@@ -118,6 +121,15 @@ public:
         (void)options;
         (void)done;
         return false;
+    }
+    /// As showSystemPicker, for the window the dialog belongs to: openFileDialog calls this one.
+    /// Override it for a picker that needs a parent window (a native desktop dialog, over which
+    /// `window` should take no input). When `window` is destroyed first, `done` never runs.
+    /// Default: showSystemPicker(options, done).
+    virtual bool showSystemPickerFor(Window& window, const FileDialogOptions& options,
+                                     std::function<void(const FileDialogResult&)> done) {
+        (void)window;
+        return showSystemPicker(options, std::move(done));
     }
 };
 

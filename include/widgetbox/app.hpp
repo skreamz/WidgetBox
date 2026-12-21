@@ -62,6 +62,9 @@ struct AppOptions {
     double frameLimit = 0;
     /// Whether the display stays on while the app runs (App::setKeepAwake).
     bool keepAwake = false;
+    /// Whether file dialogs (openFileDialog with fileSystem()) are the system's own on Windows,
+    /// macOS and Linux (sdl3::FileSystem::setNativeDialogs). Ignored when headless, and on phones.
+    bool nativeFileDialogs = false;
 };
 
 /// An app lifecycle event: SDL's six lifecycle events, plus DeviceReset, reported after the App
@@ -346,7 +349,8 @@ public:
     /// The SDL3 platform backend the App created and owns.
     sdl3::Platform& platform();
     /// The desktop file system (an sdl3::FileSystem, created on the first call); every call
-    /// returns the same instance. File dialogs take it (see file_dialog.hpp).
+    /// returns the same instance. File dialogs take it (see file_dialog.hpp). Its native dialogs
+    /// follow AppOptions::nativeFileDialogs; a headless App never turns them on.
     std::shared_ptr<wb::FileSystem> fileSystem();
     /// The child-process launcher (an sdl3::ProcessLauncher, created on the first call); every
     /// call returns the same instance. supported() is false on Android and iOS.

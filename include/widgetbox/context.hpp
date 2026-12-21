@@ -55,6 +55,7 @@ class TouchHeld;
 struct TouchHook;
 struct ContextMenuHook;
 struct HoldHook;
+struct InputBlockHook;
 class PressObserver;
 struct PressHook;
 class ScrollMotionObserver;
@@ -452,6 +453,7 @@ private:
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
+    friend struct detail::InputBlockHook;  // a system dialog over the window blocks its input
     /// @endcond
     friend class WorldScreen;           // enterFocus shows the focus ring
     /// @cond WB_INTERNAL
@@ -754,6 +756,10 @@ private:
     std::vector<Popup*> purgedSpare_;
     std::vector<std::pair<Widget*, PointerKey>> droppedSpare_;
     std::vector<Widget*> modals_;  ///< the modal stack, topmost last
+    /// detail::InputBlockHook: while it holds any owner, the window takes no input.
+    std::vector<std::shared_ptr<void>> inputBlocks_;
+    /// What of e a blocked window still gets: releases, an axis as centred, the pointer leaving.
+    std::optional<Event> letGoOf(const Event& e);
     /// Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).
     /// A destroyed widget's entry is erased by onSubtreeUnavailable's silent (destructor) path.
     std::vector<Widget*> afterLayout_;
@@ -1670,6 +1676,7 @@ private:
     friend struct detail::AnimatorCore;
     friend struct detail::TouchHook;
     friend struct detail::PressHook;
+    friend struct detail::InputBlockHook;
     friend struct detail::ScrollMotionHook;
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
@@ -1801,6 +1808,9 @@ private:
     /// target (a sticky drag: no target and no preview until its next Move); a press in it is
     /// forgotten; the drag's preview window is forgotten.
     void dragWindowGone(Window& w);
+    /// Called when w's input is blocked (detail::InputBlockHook): a drag that started in it or is
+    /// over it is cancelled (user code) and a press in it is forgotten.
+    void dragWindowBlocked(Window& w);
     /// The sticky drag's share of a pointer event of window w (the session's Moves, its dropping
     /// or cancelling Down, the Leave of its window): see dragOwns. User code.
     void dragStickyPointer(Window& from, const PointerEvent& e);

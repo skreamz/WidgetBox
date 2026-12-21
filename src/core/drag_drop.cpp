@@ -1111,6 +1111,11 @@ void Context::dropDragSilently() {
     dragSwallow_.reset();
 }
 
+void Context::dragWindowBlocked(Window& w) {
+    if (dragPress_ && dragPress_->window == &w) dragPress_.reset();
+    if (drag_ && (drag_->origin == &w || drag_->current == &w)) cancelDrag();
+}
+
 void Context::dragWindowGone(Window& w) {
     if (dragPress_ && dragPress_->window == &w) dragPress_.reset();
     const std::shared_ptr<DragSession> s = drag_;

@@ -75,6 +75,7 @@ namespace detail {
 class GpuCore;
 class ContextLink;
 class PickerImpl;
+struct PickerAnswer;
 struct PlatformAccess;  // test hooks (src/sdl3/platform_access.hpp)
 struct RendererAccess;  // test hooks (src/sdl3/renderer_access.hpp)
 }  // namespace detail
@@ -813,7 +814,8 @@ private:
 ///     (Android reports none of the user folders), which an app generally cannot list.
 ///   - formatTime(): local time through SDL_TimeToDateTime, "YYYY-MM-DD HH:MM"; the base class's
 ///     UTC text when SDL cannot convert it.
-///   - showSystemPicker(): false on the desktop (the WidgetBox dialog opens). On Android and iOS
+///   - showSystemPicker(): false on the desktop (the WidgetBox dialog opens; see setNativeDialogs
+///     for the desktop's own dialogs). On Android and iOS
 ///     it hands the request to the platform's picker, one request at a time (false while one is
 ///     open), and delivers `done` through Context::post on the Context wb::App gave it; an answer
 ///     that comes after that Context is gone is dropped. A FileSystem made outside wb::App has no
@@ -825,7 +827,7 @@ private:
 ///     defaultName is not a plain name (empty or blank, "." or "..", or with '/' or '\\'). Picked
 ///     paths stay readable and writable with plain file I/O until the process exits.
 /// No SDL subsystem needs to be initialized. UI thread only.
-class FileSystem final : public wb::FileSystem {
+class FileSystem final : public wb::FileSystem, public std::enable_shared_from_this<FileSystem> {
 public:
     FileSystem();
     ~FileSystem() override;
@@ -842,11 +844,51 @@ public:
     std::string formatTime(std::int64_t unixSeconds) const override;
     bool showSystemPicker(const FileDialogOptions& options,
                           std::function<void(const FileDialogResult&)> done) override;
+    /// With nativeDialogs() on, the desktop's own dialog (see setNativeDialogs) over `window`;
+    /// otherwise showSystemPicker(options, done).
+    bool showSystemPickerFor(Window& window, const FileDialogOptions& options,
+                             std::function<void(const FileDialogResult&)> done) override;
+
+    /// The system's own open, save and folder dialogs on Windows, macOS and Linux (default off: the
+    /// WidgetBox dialog). wb::openFileDialog then shows the system dialog through SDL's file dialog
+    /// (Linux: the desktop portal, else zenity) for all four modes, with the title, the filters (as
+    /// "*.ext" patterns; others are left out), the start folder and the default name (Linux portals
+    /// start Open in the folder without the name), over the window it was opened from. That window
+    /// takes no pointer, key or gamepad input until the answer (detail::InputBlockHook): releases
+    /// still arrive, focus stays. The answer has the WidgetBox dialog's form: paths normalised in
+    /// pathStyle(), `directory` the folder of the first path (on a cancel the start folder), the
+    /// filter the system reports (Linux portals and macOS report none: the one asked for), and
+    /// `done` runs once, on the UI thread, through the window's Context.
+    ///   - No system dialog (Linux without a portal or zenity, a video driver without windows such
+    ///     as offscreen or dummy), or an error, also one the system reports after the dialog
+    ///     showed: the WidgetBox dialog opens instead with the same request. An error is never
+    ///     answered as a cancel.
+    ///   - One request at a time: a request while one is open answers not accepted (through the
+    ///     Context) and opens nothing.
+    ///   - Saving: the system asks before replacing a file, also when confirmOverwrite is false.
+    ///     When the system answers a name without an extension, FileDialogOptions::defaultExtension
+    ///     (or the filter's "*.ext") is added as the WidgetBox dialog adds it; when that names an
+    ///     existing file and confirmOverwrite is set, the WidgetBox Replace question comes first
+    ///     (Cancel answers not accepted).
+    ///   - showHidden and the icons do not apply.
+    ///   - The window destroyed while the dialog is open: `done` never runs, the answer is
+    ///     dropped. A FileSystem held by std::shared_ptr is kept alive by its open request; one
+    ///     destroyed meanwhile (not shared) drops the answer, and the window takes input again.
+    /// wb::App sets it from AppOptions::nativeFileDialogs. No effect on Android and iOS (their
+    /// pickers stay, see showSystemPicker) and in a headless App, where nativeDialogs() stays false.
+    ///@{
+    void setNativeDialogs(bool on);
+    bool nativeDialogs() const { return native_; }
+    ///@}
 
     /// Internal (wb::App and the tests): the Context `done` is posted to, held weakly, and the
     /// platform picker requests go to (null: declined).
     void setContextLink(std::weak_ptr<detail::ContextLink> link);
     void setSystemPicker(std::unique_ptr<detail::PickerImpl> picker);
+    /// Internal (tests): the picker native dialogs use instead of SDL's (null: SDL's).
+    void setNativePicker(std::unique_ptr<detail::PickerImpl> picker);
+    /// Internal (a headless wb::App): native dialogs stay off.
+    void forbidNativeDialogs();
 
 private:
     std::weak_ptr<detail::ContextLink> link_;
@@ -854,6 +896,16 @@ private:
     /// A request is open: set by showSystemPicker, cleared by the posted answer (shared with it,
     /// so the answer may outlive this FileSystem).
     std::shared_ptr<bool> open_ = std::make_shared<bool>(false);
+    struct NativeRequest;
+    /// A native request's answer, on the UI thread (posted).
+    static void answerNative(const std::shared_ptr<NativeRequest>& request, detail::PickerAnswer answer);
+    bool native_ = false;
+    bool nativeForbidden_ = false;
+    std::unique_ptr<detail::PickerImpl> nativePicker_;
+    /// The open native request, owned by its window's input block.
+    std::weak_ptr<NativeRequest> nativeOpen_;
+    /// Expires with this FileSystem: a native request's answer checks it.
+    std::shared_ptr<char> alive_ = std::make_shared<char>();
 };
 
 /// The phone places that start places() on Android and iOS: {"Documents", documentsDir} then

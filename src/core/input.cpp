@@ -20,6 +20,7 @@
 #include "press_hook.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/menu.hpp"
@@ -67,6 +68,11 @@ void Context::routePadEvent(WindowId window, const GamepadEvent& e) {
         if (it == windowPtrs_.end()) return;
         target = *it;
     }
+    // Over a blocked window nothing presses or repeats; a direction let go still goes up.
+    if (e.down && std::any_of(windowPtrs_.begin(), windowPtrs_.end(), [&](const Window* w) {
+            return (w == target || w->id() == window) && !w->inputBlocks_.empty();
+        }))
+        return;
     DispatchGuard guard(*this);
     target->routeKeyboard(Event{e});
 }
@@ -253,11 +259,18 @@ void Context::routeEvents() {
                     }
                     continue;
                 }
-                const Event& ev = std::get<Event>(routing_[i].event);
+                Event& ev = std::get<Event>(routing_[i].event);
                 Window* const target = inputRedirect_ && redirectable(ev) ? inputRedirect_ : *it;
                 // Removals and window destruction requested by handlers apply after each event,
                 // so the next event never sees a widget that is waiting to be removed.
                 DispatchGuard guard(*this);
+                // A system dialog is open over the window (detail::InputBlockHook).
+                if (!(*it)->inputBlocks_.empty() || !target->inputBlocks_.empty()) {
+                    if (captureEvent(ev, false)) continue;
+                    std::optional<Event> rest = target->letGoOf(ev);
+                    if (!rest) continue;
+                    ev = *std::move(rest);
+                }
                 // An input capture takes it first (captureNextInput); the family still follows it.
                 if ((capture_ || !captureSwallow_.empty() || swallowText_) && captureEvent(ev, true)) {
                     target->noteInputFamily(ev, 1.0f / userScale());
@@ -276,6 +289,51 @@ void Context::routeEvents() {
         }
         routing_.clear();
     }
+}
+
+std::optional<Event> Window::letGoOf(const Event& e) {
+    if (const auto* p = std::get_if<PointerEvent>(&e)) {
+        const bool ends = p->action == PointerAction::Up || p->action == PointerAction::Cancel;
+        // Only the end of a press from before the block, whose capture it dropped.
+        if (ends && findCapture({p->type, p->pointerId}) == captures_.end()) return std::nullopt;
+        if (!ends && p->action != PointerAction::Leave) return std::nullopt;
+        return e;
+    }
+    if (const auto* k = std::get_if<KeyEvent>(&e)) return k->down ? std::nullopt : std::optional(e);
+    if (const auto* g = std::get_if<GamepadEvent>(&e)) return g->down ? std::nullopt : std::optional(e);
+    if (const auto* a = std::get_if<GamepadAxisEvent>(&e)) return Event{GamepadAxisEvent{a->axis, 0.0f, a->gamepadId}};
+    // An empty composition ends one that was going on.
+    if (const auto* t = std::get_if<TextEditingEvent>(&e); t && t->utf8.empty()) return e;
+    return std::nullopt;
+}
+
+bool detail::InputBlockHook::blocked(const Window& w) { return !w.inputBlocks_.empty(); }
+
+void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner) {
+    if (!owner) return;
+    w.inputBlocks_.push_back(std::move(owner));
+    w.hideTooltip();
+    w.disarmTouchHolds();
+    if (w.gestureArena_) {
+        w.gestureArena_->dropIn(*w.rootPtr_, false);
+        w.gestureArena_->dropIn(*w.overlayPtr_, false);
+    }
+    w.dropCapturesIn(*w.rootPtr_);
+    w.dropCapturesIn(*w.overlayPtr_);
+    w.rehoverOnRelease_.reset();  // the release of a press from before hovers nothing
+    if (w.hover_) w.setHover(nullptr, {});
+    w.ctx_->requestRedraw();
+    w.ctx_->dragWindowBlocked(w);  // last: user code
+}
+
+void detail::InputBlockHook::release(Window& w, const void* owner) {
+    const auto it = std::find_if(w.inputBlocks_.begin(), w.inputBlocks_.end(),
+                                 [&](const std::shared_ptr<void>& o) { return o.get() == owner; });
+    if (it == w.inputBlocks_.end()) return;
+    const std::shared_ptr<void> kept = std::move(*it);  // destroyed last: it may hold user code
+    w.inputBlocks_.erase(it);
+    w.hoverDirty_ = true;  // the pointer may still be over it
+    w.ctx_->requestRedraw();
 }
 
 // Pointer and scroll positions arrive in platform logical units; they are converted to layout
@@ -511,6 +569,7 @@ bool Window::mayHover(PointerKey k) const {
 
 void Window::refreshHover() {
     if (!hoverDirty_ || layoutDirty_) return;  // with layout pending, refresh after it runs
+    if (!inputBlocks_.empty()) return;         // release() asks again
     hoverDirty_ = false;
     if (!hoverPos_) return;
     const PointerKey key = hoverPos_->key;

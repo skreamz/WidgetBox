@@ -44,6 +44,8 @@ public:
     // UI thread, before the Context is destroyed. A post() running on another thread finishes
     // first, so never call it inside an SDL event watch (see post() in file_picker.cpp).
     void detach();
+    // Whether it posts to `ctx` (UI thread).
+    bool postsTo(const Context& ctx);
 
 private:
     std::mutex mutex_;
@@ -52,10 +54,20 @@ private:
 
 // One platform's system picker (Android: SDL_ShowFileDialogWithProperties; iOS: the native
 // module's document picker). sdl3::FileSystem asks it one request at a time.
+// A picker's answer: a FileDialogResult, and whether the system dialog failed after it showed
+// (then accepted is false and the FileSystem opens the WidgetBox dialog instead).
+struct PickerAnswer : FileDialogResult {
+    bool failed = false;
+    PickerAnswer() = default;
+    PickerAnswer(FileDialogResult r) : FileDialogResult(std::move(r)) {}  // NOLINT: implicit on purpose
+};
+
 class PickerImpl {
 public:
-    using Finish = std::function<void(FileDialogResult)>;
+    using Finish = std::function<void(PickerAnswer)>;
     virtual ~PickerImpl() = default;
+    // The window the next requests belong to (null: none). Only the desktop's dialogs use it.
+    virtual void setParent(SDL_Window* window) { (void)window; }
     // UI thread. True when the system picker takes the request: `finish` is then called exactly
     // once, from any thread, with the answer (a cancel is accepted = false); it may be called
     // after this PickerImpl is destroyed. Only the first call of `finish` (or of any copy of it)
@@ -69,6 +81,15 @@ public:
 // first window), or null when built without widgetbox::native.
 std::unique_ptr<PickerImpl> makeSystemPicker();
 
+// The desktop's native dialogs through SDL (Windows, macOS, Linux): makeSdlPicker over
+// SDL_ShowFileDialogWithProperties with `desktop` set, `openNames` false on Linux. Null on phones,
+// and when nativeDialogsPossible(SDL_GetCurrentVideoDriver()) is false.
+std::unique_ptr<PickerImpl> makeNativePicker();
+
+// Whether a video driver shows windows a system dialog can belong to: false for none (null), the
+// offscreen, dummy and evdev drivers, so a test or a headless run never opens a real dialog.
+bool nativeDialogsPossible(const char* videoDriver);
+
 // What the SDL picker calls: SDL itself on Android, a fake in the tests.
 struct SdlPickerHooks {
   // SDL_ShowFileDialogWithProperties. Null: every request is declined.
@@ -80,14 +101,25 @@ struct SdlPickerHooks {
   // Save only, with a non-empty defaultName: called with it just before `show`, and with nullptr
   // just after (Android: the document title SDL's Java does not pass). May be null.
   std::function<void(const char*)> saveTitle;
+  // The desktop's dialogs: SelectFolder as SDL_FILEDIALOG_OPENFOLDER (with no filters), the
+  // title when the request has one, the parent window (setParent), and the location: the start
+  // folder (normalised, in nativePathStyle()) joined with the default name, or the folder ending
+  // in a separator when there is no name (SelectFolder never takes one); the name alone without a
+  // folder. Off: Android's rules above.
+  bool desktop = false;
+  // Desktop: whether Open and OpenMultiple take the default name in the location. Linux's portal
+  // reads an Open location as a folder, so there the name is left out.
+  bool openNames = true;
 };
 
-// The system picker through SDL's file dialog. Open is SDL_FILEDIALOG_OPENFILE, OpenMultiple the
+// The system picker through SDL's file dialog (see SdlPickerHooks::desktop for the desktop's
+// differences). Open is SDL_FILEDIALOG_OPENFILE, OpenMultiple the
 // same with SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, Save SDL_FILEDIALOG_SAVEFILE with
 // SDL_PROP_FILE_DIALOG_LOCATION_STRING set to defaultName; SelectFolder is declined (SDL 3.4 has
 // no folder picker on Android). Each filter is passed as sdlFilterPattern. The answer: SDL's
-// list as `paths` (on Android the content:// URIs it gives), accepted; an empty list (a cancel)
-// or an error not accepted, with no paths, the error logged once. An error SDL reports inside
+// list as `paths` (on Android the content:// URIs it gives; empty names, as zenity answers a
+// cancel, are left out), accepted; an empty list (a cancel) or an error not accepted, with no
+// paths, the error logged once and marked as `failed`. An error SDL reports inside
 // `show` (an invalid filter pattern, another SDL dialog open, no activity to pick with) declines
 // the request instead, so the WidgetBox dialog opens. If SDL never calls back (it always does on
 // every path of SDL 3.4.18's Android dialog, unless the process dies), `finish` is never called.

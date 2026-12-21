@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "animation_detail.hpp"
+#include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/world_screen.hpp"
 
 namespace wb {
@@ -632,7 +633,7 @@ void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction acti
         if (const WidgetVisual* v = a->visual_.get(); v && (v->exitRemoves || !a->drawn())) return;
     }
     Window* win = w.window();
-    if (!win || !win->inModalRegion(w, /*pointer*/ true)) return;
+    if (!win || !win->inModalRegion(w, /*pointer*/ true) || InputBlockHook::blocked(*win)) return;
     if (id.part == 0) {
         (void)w.performAccessibilityAction(action, args);
         return;

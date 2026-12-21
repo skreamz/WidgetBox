@@ -275,7 +275,7 @@ private:
 };
 
 /// Opens a file dialog for `options` in w's overlay. First offers the request to
-/// fs->showSystemPicker (with `done`): when that takes it, no dialog is drawn and null is
+/// fs->showSystemPickerFor (with w and `done`): when that takes it, no dialog is drawn and null is
 /// returned. Otherwise builds a FileDialog, opens it and returns it; `done` (when set) runs once
 /// with the result, after `finished`, and the dialog then removes itself (deferred). When the
 /// dialog cannot open (a hidden overlay, a window being torn down), it is removed on the next
