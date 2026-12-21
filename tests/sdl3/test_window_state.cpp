@@ -154,6 +154,7 @@ TEST_CASE("window state: a stateChanged slot may destroy the window or ask again
   ctx.setPlatform(&p);
   Window& w = ctx.createWindow({.size{320, 200}, .detached = true});
   drain(p, ctx);
+  int changes = 0;  // outlives the slots: setPlatform(nullptr) below reports the window Normal
   SUBCASE("destroy") {
     w.stateChanged.connect([&](WindowState) { ctx.destroyWindow(w); });
     w.setFullscreen(true);
@@ -161,7 +162,6 @@ TEST_CASE("window state: a stateChanged slot may destroy the window or ask again
     CHECK(ctx.windows().empty());
   }
   SUBCASE("ask again") {
-    int changes = 0;
     w.stateChanged.connect([&](WindowState) {
       ++changes;
       w.setFullscreen(true);
