@@ -1,9 +1,12 @@
 package org.widgetbox.app;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import org.libsdl.app.SDLActivity;
@@ -30,8 +33,8 @@ public class WidgetBoxActivity extends SDLActivity {
     private static boolean sPausePending;
 
     /*
-     * Activity re-creation (a configuration change configChanges does not list) keeps the app
-     * running. It relies on SDL 3.4.18 internals (src/sdl3/app.cpp asserts the version):
+     * Activity re-creation (a configuration change configChanges does not list, or a call of
+     * Activity.recreate()) keeps the app running, however many come and however close together. It relies on SDL 3.4.18 internals (src/sdl3/app.cpp asserts the version):
      *  - SDLActivity.onDestroy skips its quit while mBrokenLibraries is true;
      *  - the new onCreate's SDL.initialize() nulls mSDLThread (restored here, so SDL resumes this
      *    main instead of starting a second one) and its nativeSetupJNI replaces the native
@@ -74,9 +77,103 @@ public class WidgetBoxActivity extends SDLActivity {
             nativePause();
             Log.v(TAG, "activity re-created; SDL thread kept");
             WidgetBoxNative.activityRecreated(this);
+            if (sTestRecreating && sTestRecreatesLeft == 0) {
+                sTestRecreating = false;
+                sTestAskedOf = null;
+                Log.v(TAG, "test re-creations done");
+            }
         }
         sHostParked = false;
         sPausePending = false;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // The next test re-creation (recreateForTesting), from the new activity.
+        if (sTestRecreating && sTestRecreatesLeft > 0 && sTestAskedOf != this) {
+            sTestAskedOf = this;
+            if (sTestRecreateGapMs == 0) {
+                recreateNextForTesting();
+            } else {
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        recreateNextForTesting();
+                    }
+                }, sTestRecreateGapMs);
+            }
+        }
+    }
+
+    // ---- Test hook: re-creations on demand (debuggable builds only) ----
+    // Configuration changes no longer re-create the activity (configChanges lists all but mcc, mnc
+    // and resourcesUnused), so the smoke tests re-create it through Activity.recreate(): the smoke
+    // app's --wb-smoke-recreate=<n>[,<gap ms>] (tests/mobile/smoke_app.cpp, through JNI) and the
+    // intent extra wb_recreate=<n>[,<gap ms>] (tools/mobile/android_smoke.sh, onNewIntent). Each
+    // next re-creation is asked from the new activity's onResume, <gap ms> later. With 0 it is
+    // asked in onResume itself: Android's relaunch message is then queued before the first
+    // traversal, so the new activity is re-created before it gets its surface (SDL has not resumed
+    // it: the host may be inside SDL's pause), and right after onCreate released the host, so
+    // usually before the host's re-attach reached the UI thread. Not library API. UI thread only.
+    private static boolean sTestRecreating;      // a sequence runs
+    private static int sTestRecreatesLeft;       // re-creations still to ask for
+    private static int sTestRecreateGapMs;
+    private static Activity sTestAskedOf;        // the activity the last re-creation was asked of
+
+    private static boolean debuggable(Context c) {
+        return (c.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    // Starts a sequence of `count` re-creations, the first now (UI thread).
+    private static void startTestRecreations(int count, int gapMs) {
+        if (count <= 0) return;
+        sTestRecreating = true;
+        sTestRecreatesLeft = count;
+        sTestRecreateGapMs = Math.max(0, gapMs);
+        Log.v(TAG, "test re-creations: " + count + ", " + sTestRecreateGapMs + " ms apart");
+        recreateNextForTesting();
+    }
+
+    private static void recreateNextForTesting() {
+        SDLActivity a = mSingleton;
+        if (sTestRecreatesLeft <= 0 || a == null || a.isFinishing()) return;
+        --sTestRecreatesLeft;
+        sTestAskedOf = a;  // the next one is asked from the new activity's onResume
+        Log.v(TAG, "test re-creation asked (" + sTestRecreatesLeft + " more to come)");
+        a.recreate();
+    }
+
+    /**
+     * Test hook (the smoke app, any thread): re-creates the activity `count` times, `gapMs` apart
+     * (see above). Nothing in a release build.
+     */
+    static void recreateForTesting(final int count, final int gapMs) {
+        final SDLActivity a = mSingleton;
+        if (a == null || !debuggable(a)) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                startTestRecreations(count, gapMs);
+            }
+        });
+    }
+
+    // The intent extra wb_recreate=<n>[,<gap ms>] (debuggable builds): a re-creation sequence
+    // starting now, from the smoke script (am start to the running activity).
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String spec = intent != null && debuggable(this) ? intent.getStringExtra("wb_recreate") : null;
+        if (spec == null) return;
+        String[] parts = spec.trim().split(",");
+        try {
+            int count = Integer.parseInt(parts[0].trim());
+            int gap = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 0;
+            startTestRecreations(count, gap);
+        } catch (NumberFormatException e) {
+            Log.w(TAG, "wb_recreate: not <n>[,<gap ms>]: " + spec);
+        }
     }
 
     /*

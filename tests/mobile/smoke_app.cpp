@@ -123,9 +123,17 @@
 // then "picker-presented=1"), which the app itself cancels 1 s later through
 // native::detail::cancelDocumentPickerForTesting (the user's Cancel path): "picker-cancelled=1".
 //
+// Re-creation (Android), with --wb-smoke-recreate=<n>[,<gap ms>]: at frame 10 the app asks
+// WidgetBoxActivity's test hook (recreateForTesting, through JNI; debuggable builds only) to
+// re-create the activity n times, each next one <gap ms> after the new activity's onResume (0:
+// in that onResume, before the new activity has its surface), and logs "recreate-requested
+// n=<n> gap=<gap>". Configuration changes no longer re-create the activity, so this is how the
+// script re-creates it. Elsewhere it logs "recreate-unavailable". Test code, not library API.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
 // above; --wb-smoke-picker the system picker steps above; --wb-smoke-a11y the iOS accessibility
-// read-back above; --wb-smoke-exit-after=<n> quits after n frames.
+// read-back above; --wb-smoke-recreate the re-creation above; --wb-smoke-exit-after=<n> quits
+// after n frames.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -493,12 +501,23 @@ struct Flags {
     bool picker = false;
     bool a11y = false;
     bool orientation = false;
+    int recreateCount = 0;  // --wb-smoke-recreate: 0 none
+    int recreateGapMs = 0;
     std::uint64_t exitAfter = 0;  // 0: never
 };
+
+// Parses a whole non-negative decimal int; nullopt otherwise.
+std::optional<int> parseCount(std::string_view s) {
+    int v = 0;
+    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || end != s.data() + s.size() || v < 0) return std::nullopt;
+    return v;
+}
 
 Flags parseFlags(int argc, char* argv[]) {
     Flags f;
     constexpr std::string_view exitAfter = "--wb-smoke-exit-after=";
+    constexpr std::string_view recreate = "--wb-smoke-recreate=";
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--wb-smoke-continuous") {
@@ -511,6 +530,18 @@ Flags parseFlags(int argc, char* argv[]) {
             f.a11y = true;
         } else if (arg == "--wb-smoke-orientation") {
             f.orientation = true;
+        } else if (arg.starts_with(recreate)) {
+            const std::string_view spec = arg.substr(recreate.size());
+            const std::size_t comma = spec.find(',');
+            const std::optional<int> n = parseCount(spec.substr(0, comma));
+            const std::optional<int> gap = comma == std::string_view::npos ? std::optional<int>(0)
+                                                                           : parseCount(spec.substr(comma + 1));
+            if (n && gap && *n > 0) {
+                f.recreateCount = *n;
+                f.recreateGapMs = *gap;
+            } else {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE ignoring %s", argv[i]);
+            }
         } else if (arg.starts_with(exitAfter)) {
             const std::string_view n = arg.substr(exitAfter.size());
             std::uint64_t v = 0;
@@ -521,6 +552,30 @@ Flags parseFlags(int argc, char* argv[]) {
     }
     if (f.idle) f.continuous = false;
     return f;
+}
+
+// --wb-smoke-recreate: WidgetBoxActivity.recreateForTesting(count, gapMs), a static method of the
+// activity's own class (a debuggable build's test hook; it hops to the UI thread). Whether the
+// call was made.
+bool requestRecreations([[maybe_unused]] int count, [[maybe_unused]] int gapMs) {
+#ifdef __ANDROID__
+    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());  // a local reference
+    if (!env || !activity) return false;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID hook = env->GetStaticMethodID(cls, "recreateForTesting", "(II)V");
+    bool called = false;
+    if (hook && !env->ExceptionCheck()) {
+        env->CallStaticVoidMethod(cls, hook, static_cast<jint>(count), static_cast<jint>(gapMs));
+        called = !env->ExceptionCheck();
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+    return called;
+#else
+    return false;
+#endif
 }
 
 // The idle markers (see the top of the file). step() runs on the loop's thread after every
@@ -1036,6 +1091,12 @@ int runSmoke(const Flags& flags) {
             loggedFrame10 = true;
             WB_SMOKE_LOG("frames=10");
             if (pickerProbe) pickerProbe->start();
+            if (flags.recreateCount > 0) {
+                if (requestRecreations(flags.recreateCount, flags.recreateGapMs))
+                    WB_SMOKE_LOG("recreate-requested n=%d gap=%d", flags.recreateCount, flags.recreateGapMs);
+                else
+                    WB_SMOKE_LOG("recreate-unavailable");
+            }
         }
         // The HUD (3f): the host reprojects every frame; one number, once the layer is laid out.
         hudAnchors.reproject();
