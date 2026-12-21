@@ -79,6 +79,7 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
     bar.setSpacing(8);
     filter_ = &bar.add<wb::TextField>();
     filter_->setPlaceholder("Filter by name or region");
+    filter_->setInputKind(wb::TextInputKind::Search);  // a phone shows its search keyboard
     filter_->layout().stretch = 1;
     std::vector<std::string> regions{"All regions"};
     for (const ServerRow& r : lobby.rows())

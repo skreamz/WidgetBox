@@ -368,6 +368,8 @@ std::vector<Step> Screen::tour() {
                  }});
     s.push_back({"search", [this] {
                      click(*search_);
+                     if (search_->textInputOptions().kind != wb::TextInputKind::Search)
+                         return std::string("the search field does not ask for a search keyboard");
                      type("ring");
                      if (query_ != "ring") return "the search reads '" + query_ + "'";
                      std::size_t hits = 0;

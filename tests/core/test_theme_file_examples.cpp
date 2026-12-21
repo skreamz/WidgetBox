@@ -237,7 +237,7 @@ std::string compareTheme(const std::string& text, const std::string& path, const
     if (!first.empty()) ++mismatches;
     for (const Triple& t : comparedTriples()) {
         const auto& [type, tag, part] = t;
-        for (int mask = 0; mask < 32; ++mask) {
+        for (int mask = 0; mask <= wb::WidgetStates::kAllBits; ++mask) {
             const wb::WidgetStates state{static_cast<std::uint8_t>(mask)};
             const wb::Style got = r.theme->resolve(type, tag, state, part);
             const wb::Style want = expected.resolve(type, tag, state, part);

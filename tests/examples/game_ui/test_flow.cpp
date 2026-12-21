@@ -119,6 +119,7 @@ TEST_CASE("the pad walks main to lobby to hud") {
     // Filter, then the table, then Right into the buttons column (a D-pad cannot leave a long
     // table downwards).
     CHECK(lobby.filter().hasFocus());
+    CHECK(lobby.filter().textInputOptions().kind == wb::TextInputKind::Search);  // a search keyboard
     f.press(GamepadButton::DPadDown);
     CHECK(within(f.win.focusedWidget(), lobby.table()));
     f.press(GamepadButton::DPadRight);

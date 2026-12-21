@@ -119,6 +119,7 @@ TextField {
 TextField:hover { border-color: $text-muted }
 TextField:focus { border-color: $primary }
 TextField:disabled { color: $text-muted }
+TextField:readonly { background: $surface }  // read-only: nothing to type into
 TextField::selection { background: alpha($primary, 40%) }
 TextField::placeholder { color: $text-muted }
 // A subclass with its own type name repeats TextField's rules.
@@ -129,6 +130,7 @@ NumberField {
 NumberField:hover { border-color: $text-muted }
 NumberField:focus { border-color: $primary }
 NumberField:disabled { color: $text-muted }
+NumberField:readonly { background: $surface }
 NumberField::selection { background: alpha($primary, 40%) }
 NumberField::placeholder { color: $text-muted }
 ComboBox {
@@ -138,6 +140,7 @@ ComboBox {
 ComboBox:hover { border-color: $text-muted }
 ComboBox:focus { border-color: $primary }
 ComboBox:disabled { color: $text-muted }
+ComboBox:readonly { background: $surface }
 ComboBox::selection { background: alpha($primary, 40%) }
 ComboBox::placeholder { color: $text-muted }
 // The text editor (2e): TextField's look, its own scrollbar thumbs, and the current line, find

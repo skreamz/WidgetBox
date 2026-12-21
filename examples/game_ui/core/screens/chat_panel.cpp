@@ -24,6 +24,12 @@ ChatPanel::ChatPanel() {
     log_->layout().stretch = 1;
     field_ = &add<wb::TextField>();
     field_->setPlaceholder("Say something");
+    // A chat line is short: typing stops at the limit and a longer paste is cut. On a phone the
+    // Return key reads Send (where the backend can label it), and Done lets the keyboard close
+    // once the line is sent.
+    field_->setMaxLength(kMaxLength);
+    field_->setReturnKey(wb::ReturnKey::Send);
+    field_->setReturnAction(wb::ReturnAction::Done);
     field_->setVisible(false, wb::Transition::Immediate);
     field_->onSubmit([this](const std::string& text) {
         if (!text.empty()) {
