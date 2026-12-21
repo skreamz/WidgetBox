@@ -8,6 +8,7 @@
 #include "core/math.hpp"
 #include "core/screens/chat_panel.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/gesture.hpp"
 
 namespace game {
@@ -112,6 +113,7 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
     const wb::Vec3 q = world.questPos();
     quest_ = &anchors_->addAnchored<wb::Label>(
         {.position{q.x, q.y + kQuestMarkerHeight, q.z}, .pivot{0.5f, 1.f}, .offscreen = wb::Offscreen::Edge}, "Quest");
+    quest_->setTag("hud-quest");
     quest_->setHitTestVisible(false);
 
     transients_ = &add<wb::TransientLayer>();
@@ -227,7 +229,10 @@ void HudScreen::buildTerminal() {
         ++terminalClicks_;
         terminalStatus_->setText(terminalClicks_ % 2 ? "Gate: open" : "Gate: closed");
     });
-    panel.add<wb::Label>("B: back").layout().crossAlign = wb::Align::Center;
+    // B on a pad, Escape on the keyboard: the back inputs the focused WorldScreen takes.
+    auto& back = panel.add<wb::Label>("");
+    back.setRichText(wb::RichText::parse("[prompt=B|Escape] Back"));
+    back.layout().crossAlign = wb::Align::Center;
 }
 
 bool HudScreen::nearTerminal() const {

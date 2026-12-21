@@ -2,6 +2,9 @@
 
 #include <algorithm>
 
+#include "skin_paint.hpp"
+#include "widget_text.hpp"
+
 namespace wb::detail {
 
 namespace {
@@ -135,6 +138,108 @@ void paintPromptShape(Painter& p, const ThemeTokens& tk, Rect box, const PromptG
     }
     case K::Text: break;
     }
+}
+
+namespace {
+constexpr float kPillPadEm = 0.7f;  // text padding in a pill or keycap, in icon heights
+
+const char* shapeName(PromptGlyph::Kind k) {
+    switch (k) {
+    case K::Cross: return "Cross";
+    case K::Circle: return "Circle";
+    case K::Square: return "Square";
+    case K::Triangle: return "Triangle";
+    default: return "";
+    }
+}
+
+const char* dpadName(GamepadButton b) {
+    switch (b) {
+    case GamepadButton::DPadUp: return "D-pad Up";
+    case GamepadButton::DPadDown: return "D-pad Down";
+    case GamepadButton::DPadLeft: return "D-pad Left";
+    default: return "D-pad Right";
+    }
+}
+}  // namespace
+
+PromptShown resolvePrompt(const Theme& th, InputFamily family, const std::optional<GamepadButton>& button,
+                          const std::optional<Shortcut>& key) {
+    PromptShown s;
+    s.family = family;
+    using SK = PromptShown::Kind;
+    switch (family) {
+    case InputFamily::KeyboardMouse:
+        if (!key) break;
+        if (const NineSlice* icon = th.promptIcon(key->key)) {
+            s.kind = SK::ThemeIcon;
+            s.icon = icon;
+        } else {
+            s.kind = SK::Keycap;
+        }
+        break;
+    case InputFamily::Touch:
+        if (button)
+            if (const NineSlice* icon = th.promptIcon(InputFamily::Touch, *button)) {
+                s.kind = SK::ThemeIcon;
+                s.icon = icon;
+            }
+        break;
+    default:
+        if (!button) break;
+        if (const NineSlice* icon = th.promptIcon(family, *button)) {
+            s.kind = SK::ThemeIcon;
+            s.icon = icon;
+        } else {
+            s.kind = SK::Glyph;
+            s.glyph = promptGlyph(family, *button);
+        }
+        break;
+    }
+    return s;
+}
+
+float promptIconWidth(const Widget& w, const Style& font, const PromptShown& s, std::string_view keyText, float h) {
+    using SK = PromptShown::Kind;
+    const TextOptions none;
+    switch (s.kind) {
+    case SK::Nothing: return 0;
+    case SK::Keycap: return std::max(h, measureText(w, font, keyText, none).w + h * kPillPadEm);
+    case SK::Glyph:
+        if (s.glyph.kind == K::Text && s.glyph.pill)
+            return std::max(h, measureText(w, font, s.glyph.text, none).w + h * kPillPadEm);
+        return h;
+    case SK::ThemeIcon: return h;
+    }
+    return h;
+}
+
+void paintPromptIcon(Painter& p, const Widget& w, const Style& font, const PromptShown& s, std::string_view keyText,
+                     Rect box) {
+    using SK = PromptShown::Kind;
+    const ThemeTokens& tk = w.theme().tokens();
+    const TextOptions none;
+    switch (s.kind) {
+    case SK::ThemeIcon: paintMarkImage(p, w, 0, *s.icon, box, font, 1.f, false); break;
+    case SK::Keycap:
+        paintPromptPlate(p, tk, box);
+        paintText(p, w, font, keyText, box, tk.palette.text, none, Align::Center);
+        break;
+    case SK::Glyph:
+        paintPromptGlyph(p, tk, box, s.glyph,
+                         [&](Rect r, Color c) { paintText(p, w, font, s.glyph.text, r, c, none, Align::Center); });
+        break;
+    case SK::Nothing: break;
+    }
+}
+
+void promptButtonName(InputFamily family, GamepadButton b, std::string& out) {
+    const InputFamily f =
+        family == InputFamily::KeyboardMouse || family == InputFamily::Touch ? InputFamily::Gamepad : family;
+    const PromptGlyph g = promptGlyph(f, b);
+    if (g.kind == K::Text) out.assign(g.text);
+    else if (g.kind == K::Dpad) out.assign(dpadName(b));
+    else out.assign(shapeName(g.kind));
 }
 
 }  // namespace wb::detail

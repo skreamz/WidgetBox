@@ -52,15 +52,19 @@ float TextEdit::Impl::digitWidth() const {
     const float size = self.style().fontSize;
     if (!ctx) return 0.6f * size;
     FontProvider& fonts = ctx->fonts();
-    const std::string_view family = detail::fontFamilyOf(self);
+    const FontKey font = detail::fontKeyOf(self);
+    const std::string_view family = font.family;
     const float sc = scale();
     if (digitAdvance < 0 || digitProvider != &fonts || digitFonts != fonts.fontsGeneration() ||
-        digitFamily != family || digitSize != size || digitScale != sc) {
-        const float w = ctx->textCache().measure(fonts, "0", family, size, sc, {}).w;
+        digitFamily != family || digitWeight != font.weight || digitItalic != font.italic || digitSize != size ||
+        digitScale != sc) {
+        const float w = ctx->textCache().measure(fonts, "0", font, size, sc, {}).w;
         digitAdvance = std::isfinite(w) && w > 0 ? w : 0.f;
         digitProvider = &fonts;
         digitFonts = fonts.fontsGeneration();
         digitFamily.assign(family);
+        digitWeight = font.weight;
+        digitItalic = font.italic;
         digitSize = size;
         digitScale = sc;
     }
@@ -293,7 +297,7 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
                 const Color c = std::find(carets.begin(), carets.end(), line) != carets.end() ? current : plain;
                 if (c.a == 0) continue;
                 num = std::to_string(line + 1);
-                const auto run = cache.shape(fonts, num, keyFamily, keySize, keyScale, {});
+                const auto run = cache.shape(fonts, num, keyFont(), keySize, keyScale, pitchOptions());
                 p.glyphRun(*run, {right - run->size.w, *y}, c);
             }
             continue;
@@ -328,7 +332,7 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
             } else if (fg.a == 0) {
                 continue;
             } else if (!m.text.empty()) {
-                const auto run = cache.shape(fonts, m.text, keyFamily, keySize, keyScale, {});
+                const auto run = cache.shape(fonts, m.text, keyFont(), keySize, keyScale, pitchOptions());
                 p.glyphRun(*run, {cell.x + (cell.w - run->size.w) / 2, cell.y}, fg);
             } else {
                 const float d = 0.6f * std::min(cell.w, cell.h);

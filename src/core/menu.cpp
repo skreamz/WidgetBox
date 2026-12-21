@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -308,11 +309,13 @@ void MenuItem::paintContent(Painter& p) {
     if (m && m->mnemonicsShown() && mnemonicAt_ != std::string::npos) {
         const std::string_view t = text_;
         const Size run = detail::measureText(*this, t, {});
-        const float before = detail::measureText(*this, t.substr(0, mnemonicAt_), {}).w;
+        // The letter spacing after the text before the mnemonic (measured without it).
+        const float before = detail::measureText(*this, t.substr(0, mnemonicAt_), {}).w +
+                             (mnemonicAt_ > 0 && std::isfinite(st.letterSpacing) ? st.letterSpacing : 0.f);
         const float w = detail::measureText(*this, t.substr(mnemonicAt_, mnemonicLen_), {}).w;
         float ascent = run.h * 0.8f;
         if (Context* ctx = context())
-            ascent = ctx->fonts().metrics(detail::fontFamilyOf(*this), st.fontSize, p.scale()).ascent;
+            ascent = ctx->fonts().metricsFor(detail::fontKeyOf(*this), st.fontSize, p.scale()).ascent;
         const float top = label.y + (label.h - run.h) * 0.5f;
         if (label.x + before < label.x + label.w) p.fillRect({label.x + before, top + ascent + 1, w, 1}, st.foreground);
     }

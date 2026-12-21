@@ -25,6 +25,17 @@ struct TextLayoutPx {
     int lineCount = 0;
     bool elided = false;
     LineMetricsPx metrics{};
+    int linePitch = 0;  // whole px from one line's top to the next's: metrics.lineHeight unless scaled
+};
+
+// The TextOptions extras, in px. `spacingPx` goes after each cluster but the last on a line (a tab
+// still advances to its stop; NaN or an infinity is 0). `lineMult` > 0 scales the line pitch,
+// rounded to whole px (at least 1), with the difference from the font's line height split above and
+// below each line (the extra above rounded down). `maxLines` > 0 stops after that many lines.
+struct LayoutExtras {
+    float spacingPx = 0;
+    float lineMult = 0;
+    int maxLines = 0;
 };
 
 // Lays out `utf8` at `px` pixels per em. Paragraphs split at '\n'. Clusters (glyphs sharing a
@@ -37,7 +48,10 @@ struct TextLayoutPx {
 // A tab advances to the next tab stop (tabStepPx) after its pen x, measured from the start of
 // its line in logical order, so a tab on a wrapped line aligns from that line's start.
 // NaN or +inf maxWidthPx is unbounded. With wrap, maxWidthPx <= 0 gives one cluster per line. `chain` must be non-empty; otherwise the result is empty with lineCount 0.
+// With extras.maxLines, the last line shown ends in "…" when lines were dropped after it (kept
+// clusters chosen as for elide, so it fits maxWidthPx), and without wrap it is elided as elide does
+// when it overflows.
 TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, float px, float maxWidthPx, bool wrap,
-                        bool elide);
+                        bool elide, const LayoutExtras& extras = {});
 
 }  // namespace wb::text::detail

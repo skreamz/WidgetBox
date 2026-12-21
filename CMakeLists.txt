@@ -58,6 +58,9 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/theme_file.cpp
   src/core/image_decode.cpp
   src/core/mono_test_font.cpp
+  src/core/font_provider.cpp
+  src/core/rich_layout.cpp
+  src/core/rich_text.cpp
   src/core/text_layout.cpp
   src/core/text_cache.cpp
   src/core/shortcut.cpp
@@ -95,6 +98,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/combo_box.cpp
   src/core/color_picker.cpp
   src/core/widgets.cpp
+  src/core/label.cpp
   src/core/widget_text.cpp
   src/core/render.cpp
   src/core/render_plan.cpp

@@ -185,7 +185,7 @@ if (hit) cross.hitMarker();                          // an X for 0.25 s
 - **Paint**: the arms, dot and ring in the foreground (built-in `$text`), each with a one-physical-pixel outline in the part `"outline"` (black at 50 %) so it reads on any backdrop. Sizes snap to whole physical pixels and the arms are symmetric about the widget's centre.
 - It measures a square of `2 * (maxSpreadGap + arm) + thickness`, so give it a fixed-size slot at the view's centre (the example uses a 50-unit box on the centre anchor). It takes no pointer input, never relayouts for spread or marker changes, repaints only while it eases or shows the marker, and allocates nothing.
 
-The game example drives it from the HUD's per-frame sync: spread from ground speed and each shot, the marker on every damage event (`examples/game_ui/core/screens/hud_screen.cpp:99-101` and `:250-269`).
+The game example drives it from the HUD's per-frame sync: spread from ground speed and each shot, the marker on every damage event (`examples/game_ui/core/screens/hud_screen.cpp:99-101` and `:251-270`).
 
 ## 6b. Screen readers
 

@@ -48,13 +48,10 @@ const Style& TableHeader::sectionStyle(WidgetStates state) const {
 
 Size TableHeader::measure(Size) {
     const Style& sec = sectionStyle({});
-    const Theme& th = theme();
     float line = 0;
     if (Context* ctx = context()) {
-        const std::string_view family =
-            sec.fontFamily.empty() ? std::string_view{th.tokens().fontFamily} : std::string_view{sec.fontFamily};
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
-        line = positiveOr0(ctx->fonts().metrics(family, sec.fontSize, scale).lineHeight);
+        line = positiveOr0(ctx->fonts().metricsFor(detail::fontKeyOf(*this, sec), sec.fontSize, scale).lineHeight);
     }
     const float h = line + positiveOr0(sec.padding.top) + positiveOr0(sec.padding.bottom) +
                     positiveOr0(style().borderWidth);

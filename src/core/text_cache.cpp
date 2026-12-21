@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <utility>
 
 namespace wb {
@@ -33,16 +34,40 @@ void TextCache::sync(const FontProvider& f) {
     fontsGeneration_ = faces;
 }
 
-void TextCache::makeKey(char kind, std::string_view utf8, std::string_view family, float size, float scale,
+void TextCache::makeKey(char kind, std::string_view utf8, const FontKey& font, float size, float scale,
                         const TextOptions& o) {
     key_.clear();
     key_.push_back(kind);
     appendU32(key_, std::bit_cast<std::uint32_t>(size));
     appendU32(key_, std::bit_cast<std::uint32_t>(scale));
     appendU32(key_, std::bit_cast<std::uint32_t>(o.maxWidth));
-    key_.push_back(static_cast<char>((o.wrap ? 1 : 0) | (o.elide ? 2 : 0)));
-    appendBytes(key_, family);
+    appendU32(key_, static_cast<std::uint32_t>(font.weight));
+    appendU32(key_, std::bit_cast<std::uint32_t>(o.letterSpacing));
+    appendU32(key_, std::bit_cast<std::uint32_t>(o.lineHeight));
+    appendU32(key_, static_cast<std::uint32_t>(o.maxLines));
+    key_.push_back(static_cast<char>((o.wrap ? 1 : 0) | (o.elide ? 2 : 0) | (font.italic ? 4 : 0)));
+    appendBytes(key_, font.family);
     appendBytes(key_, utf8);
+}
+
+bool TextCache::makeRunsKey(char kind, std::span<const TextRun> runs, float scale, const TextOptions& o) {
+    std::size_t bytes = 0;
+    for (const TextRun& r : runs) bytes += r.utf8.size();
+    if (bytes > kMaxCachedTextBytes) return false;
+    makeKey(kind, {}, FontKey{}, 0, scale, o);
+    key_.push_back(static_cast<char>(o.align));
+    appendU32(key_, static_cast<std::uint32_t>(runs.size()));
+    for (const TextRun& r : runs) {
+        appendU32(key_, std::bit_cast<std::uint32_t>(r.size));
+        appendU32(key_, static_cast<std::uint32_t>(r.font.weight));
+        appendU32(key_, r.color ? r.color->packABGR() : 0u);
+        key_.push_back(static_cast<char>((r.font.italic ? 1 : 0) | (r.underline ? 2 : 0) | (r.color ? 4 : 0)));
+        appendU32(key_, std::bit_cast<std::uint32_t>(r.inlineBox.w));
+        appendU32(key_, std::bit_cast<std::uint32_t>(r.inlineBox.h));
+        appendBytes(key_, r.font.family);
+        appendBytes(key_, r.utf8);
+    }
+    return true;
 }
 
 TextCache::Entry* TextCache::find() {
@@ -60,7 +85,8 @@ void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
     std::size_t bytes = key_.size() + kEntryOverhead;
     if (run)
         bytes += (run->dst.size() + run->uv.size()) * sizeof(Rect) + run->pages.size() * sizeof(TextureId) +
-                 run->clusters.size() * sizeof(std::uint32_t);
+                 run->clusters.size() * sizeof(std::uint32_t) + run->colors.size() * sizeof(std::optional<Color>) +
+                 run->underlines.size() * sizeof(TextUnderline) + run->inlineBoxes.size() * sizeof(InlineBox);
     lru_.push_front(Entry{key_, std::move(run), size, bytes});
     try {
         index_.emplace(std::string_view{lru_.front().key}, lru_.begin());
@@ -82,26 +108,82 @@ void TextCache::evict() {
 
 std::shared_ptr<const GlyphRun> TextCache::shape(FontProvider& f, std::string_view utf8, std::string_view family,
                                                  float size, float scale, const TextOptions& o) {
-    if (utf8.size() > kMaxCachedTextBytes)
-        return std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
-    sync(f);
-    makeKey('s', utf8, family, size, scale, o);
-    if (Entry* e = find()) return e->run;
-    // Shaped before inserting: a throwing provider leaves no entry behind.
-    auto run = std::make_shared<const GlyphRun>(f.shape(utf8, family, size, scale, o));
-    insert(run, {});
-    return run;
+    return shape(f, utf8, FontKey{family}, size, scale, o);
 }
 
 Size TextCache::measure(FontProvider& f, std::string_view utf8, std::string_view family, float size, float scale,
                         const TextOptions& o) {
-    if (utf8.size() > kMaxCachedTextBytes) return f.measure(utf8, family, size, scale, o);
+    return measure(f, utf8, FontKey{family}, size, scale, o);
+}
+
+std::shared_ptr<const GlyphRun> TextCache::shape(FontProvider& f, std::string_view utf8, const FontKey& font,
+                                                 float size, float scale, const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes)
+        return std::make_shared<const GlyphRun>(f.shapeFor(utf8, font, size, scale, o));
     sync(f);
-    makeKey('m', utf8, family, size, scale, o);
+    makeKey('s', utf8, font, size, scale, o);
+    if (Entry* e = find()) return e->run;
+    // Shaped before inserting: a throwing provider leaves no entry behind.
+    auto run = std::make_shared<const GlyphRun>(f.shapeFor(utf8, font, size, scale, o));
+    insert(run, {});
+    return run;
+}
+
+Size TextCache::measure(FontProvider& f, std::string_view utf8, const FontKey& font, float size, float scale,
+                        const TextOptions& o) {
+    if (utf8.size() > kMaxCachedTextBytes) return f.measureFor(utf8, font, size, scale, o);
+    sync(f);
+    makeKey('m', utf8, font, size, scale, o);
     if (Entry* e = find()) return e->size;
-    const Size s = f.measure(utf8, family, size, scale, o);
+    const Size s = f.measureFor(utf8, font, size, scale, o);
     insert(nullptr, s);
     return s;
+}
+
+std::shared_ptr<const GlyphRun> TextCache::shapeVariant(FontProvider& f, std::string_view utf8, const FontKey& font,
+                                                        float size, float scale, const TextOptions& o,
+                                                        const GlyphVariant& variant) {
+    const auto call = [&]() -> std::shared_ptr<const GlyphRun> {
+        std::optional<GlyphRun> run = f.shapeVariantFor(utf8, font, size, scale, o, variant);
+        return run ? std::make_shared<const GlyphRun>(std::move(*run)) : nullptr;
+    };
+    if (utf8.size() > kMaxCachedTextBytes) return call();
+    sync(f);
+    makeKey('v', utf8, font, size, scale, o);
+    // After the length-prefixed text, so no other key can end the same way.
+    appendU32(key_, std::bit_cast<std::uint32_t>(variant.outline));
+    appendU32(key_, std::bit_cast<std::uint32_t>(variant.blur));
+    if (Entry* e = find()) return e->run;
+    auto run = call();
+    insert(run, {});
+    return run;
+}
+
+std::shared_ptr<const GlyphRun> TextCache::shapeRuns(FontProvider& f, std::span<const TextRun> runs, float scale,
+                                                     const TextOptions& o) {
+    sync(f);
+    if (!makeRunsKey('r', runs, scale, o)) return std::make_shared<const GlyphRun>(f.shapeRunsFor(runs, scale, o));
+    if (Entry* e = find()) return e->run;
+    auto run = std::make_shared<const GlyphRun>(f.shapeRunsFor(runs, scale, o));
+    insert(run, {});
+    return run;
+}
+
+std::shared_ptr<const GlyphRun> TextCache::shapeRunsVariant(FontProvider& f, std::span<const TextRun> runs,
+                                                            float scale, const TextOptions& o,
+                                                            const GlyphVariant& variant) {
+    const auto call = [&]() -> std::shared_ptr<const GlyphRun> {
+        std::optional<GlyphRun> run = f.shapeRunsVariantFor(runs, scale, o, variant);
+        return run ? std::make_shared<const GlyphRun>(std::move(*run)) : nullptr;
+    };
+    sync(f);
+    if (!makeRunsKey('w', runs, scale, o)) return call();
+    appendU32(key_, std::bit_cast<std::uint32_t>(variant.outline));
+    appendU32(key_, std::bit_cast<std::uint32_t>(variant.blur));
+    if (Entry* e = find()) return e->run;
+    auto run = call();
+    insert(run, {});
+    return run;
 }
 
 void TextCache::setCapacity(std::size_t n) {

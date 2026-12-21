@@ -169,6 +169,7 @@ void Window::setDpiScale(float s) {
 }
 
 Context::Context() : layoutFonts_(fonts_.get()), layoutFontsGeneration_(fonts_->fontsGeneration()) {
+    themeFontsGeneration_ = layoutFontsGeneration_;
     gamepadState_ = std::make_unique<detail::GamepadState>();
     registerBuiltinTextures();
 }
@@ -181,6 +182,9 @@ void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
     layoutFonts_ = fonts_.get();
     layoutFontsGeneration_ = fonts_->fontsGeneration();
     for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    // A new provider is a font change in itself (themeChanged); its later faces count from here.
+    themeChangePending_ = true;
+    themeFontsGeneration_ = fonts_->fontsGeneration();
     requestRedraw();
 }
 
@@ -517,6 +521,9 @@ void Context::update(double dtSeconds) {
     // Animations (with their own DispatchGuard): widget ticks, instances, then due callbacks.
     animator_.core().step(dtSeconds);
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
+    // After the styles (an in-place theme reload has re-resolved), before layout (what the calls
+    // invalidate is laid out now).
+    notifyThemeChanged();
     layoutWindows();
     // Keyboard avoidance (keyboard_avoidance.cpp) reads the new layout; a new lift, a reveal or
     // a restored offset gets one more layout pass, at most.
@@ -590,7 +597,67 @@ void Context::applyTheme(std::shared_ptr<const Theme> t, float transitionSeconds
         }
         w->bumpLayoutEpoch();
     }
+    themeChangePending_ = true;
     requestRedraw();
+}
+
+namespace {
+// w and its subtree, parents first, each that `want` picks.
+template <class Want>
+void collectTree(Widget& w, std::vector<Widget*>& out, const Want& want) {
+    if (want(w)) out.push_back(&w);
+    for (const std::unique_ptr<Widget>& c : w.children()) collectTree(*c, out, want);
+}
+}  // namespace
+
+void Context::notifyThemeChanged() {
+    const std::uint64_t generation = fonts_->fontsGeneration();
+    if (generation != themeFontsGeneration_) {
+        themeFontsGeneration_ = generation;
+        themeChangePending_ = true;
+    }
+    if (themeChangePending_) {
+        // Every widget in a window now is owed a call (one added later is not).
+        themeChangePending_ = false;
+        auto mark = [](auto& self, Widget& w) -> void {
+            w.themeChangeDue_ = true;
+            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
+        };
+        for (Window* w : windowPtrs_) {
+            mark(mark, *w->rootPtr_);
+            mark(mark, *w->overlayPtr_);
+        }
+        themeWidgetsPending_ = themeSignalPending_ = true;
+    }
+    if (!themeWidgetsPending_ && !themeSignalPending_) return;
+    // Cleared first: a change a call makes from here on is heard in the next update.
+    themeWidgetsPending_ = themeSignalPending_ = false;
+    DispatchGuard guard(*this);
+    // Listed first: a call may add widgets (not called) or create windows. Removals wait for the
+    // guard, so every widget listed stays alive; one removed by an earlier call is skipped.
+    std::vector<Widget*>& walk = themeWalk_;
+    walk.clear();
+    auto due = [](const Widget& x) { return x.themeChangeDue_; };
+    for (Window* w : windowPtrs_) {
+        collectTree(*w->rootPtr_, walk, due);
+        collectTree(*w->overlayPtr_, walk, due);
+    }
+    for (std::size_t i = 0; i < walk.size(); ++i) {
+        Widget* x = walk[i];
+        x->themeChangeDue_ = false;
+        if (x->dying_ || removalPending(*x)) continue;
+        try {
+            x->themeChanged();
+        } catch (...) {
+            // Like the other queued notifications: the rest (still flagged), then the signal,
+            // run in the next update.
+            themeWidgetsPending_ = themeSignalPending_ = true;
+            walk.clear();
+            throw;
+        }
+    }
+    walk.clear();
+    themeChanged.emit();
 }
 
 void Context::setSystemAppearance(Appearance a) {

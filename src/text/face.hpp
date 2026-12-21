@@ -3,12 +3,27 @@
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <string>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <hb.h>
 
 namespace wb::text::detail {
+
+// The tangent of the synthesised italic's 12 degree slant.
+inline constexpr float kSyntheticSlant = 0.21255656f;
+
+// A face drawn bolder or slanted than it is. `boldDelta` is the requested weight minus the face's
+// (0: none): the outline is emboldened by boldDelta / 300 / 24 em in x and y (1/24 em for a
+// regular face asked for 700). `oblique` shears it by kSyntheticSlant.
+struct Synthesis {
+    int boldDelta = 0;
+    bool oblique = false;
+    bool operator==(const Synthesis&) const = default;
+    // The emboldening in em.
+    float embolden() const { return static_cast<float>(boldDelta) / 7200.0f; }
+};
 
 class Face {
 public:
@@ -24,11 +39,25 @@ public:
     FT_Face ft() { return ft_; }
     // Sets the HarfBuzz scale to `px` pixels per em in 26.6 fixed point.
     void setPx(float px);
+    // Sets the synthesis HarfBuzz shapes with (advances widen by the emboldening; line metrics do
+    // not change). Set by each user before use, as setPx; a no-op when it is already `s`.
+    void setSynthesis(Synthesis s);
+    // From the OS/2 table: usWeightClass (0 and out-of-range values cleaned, 1..9 read as hundreds)
+    // and the italic or oblique bit of fsSelection. A face without the table is 400 and upright.
+    int weight() const { return weight_; }
+    bool italic() const { return italic_; }
+    // The font's own design family, from its name table: the typographic family (name ID 16),
+    // else the family (ID 1), in ASCII lower case. Empty when the font names none.
+    const std::string& designFamily() const { return family_; }
 
 private:
     Face() = default;
     FT_Face ft_ = nullptr;
     hb_font_t* font_ = nullptr;
+    Synthesis synthesis_{};
+    int weight_ = 400;
+    bool italic_ = false;
+    std::string family_;
 };
 
 // Whole physical pixels: ascent = ceil(ascender), descent = ceil(-descender),

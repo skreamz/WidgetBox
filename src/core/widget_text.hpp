@@ -1,6 +1,8 @@
 #pragma once
 // Internal text helpers shared by the text-drawing widgets (not installed).
+#include <span>
 #include <string_view>
+#include <vector>
 
 #include "widgetbox/font.hpp"
 #include "widgetbox/widget.hpp"
@@ -10,9 +12,59 @@ namespace wb::detail {
 // The widget's font family: style().fontFamily, else the theme's token family.
 std::string_view fontFamilyOf(const Widget& w);
 
+// The font `font` asks for: its family (else the theme's token family), its weight clamped to
+// [100, 900] and its italic. The family views `font` or the widget's theme, so both must outlive
+// the key. Every library call that measures or shapes text with a Style builds its key here.
+FontKey fontKeyOf(const Widget& w, const Style& font);
+// fontKeyOf(w, w.style()).
+FontKey fontKeyOf(const Widget& w);
+
+// `o` with the letter spacing of `font` (the rest as given). Every library call that measures or
+// shapes text with a Style passes its options through here. The line height is not copied: only
+// a widget that lays out multi-line text (Label, the tooltip, Toast) sets o.lineHeight from its
+// style (multiLineOptions); single-line text ignores Style::lineHeight.
+TextOptions styledOptions(const Style& font, TextOptions o);
+// `o` with the line height of `font`: for the widgets whose text can run to several lines.
+TextOptions multiLineOptions(const Style& font, TextOptions o);
+
+// How a run was shaped (through the context's text cache, at the painter's scale), so that its
+// decorations can be shaped the same way. `opts` are the options as passed to the cache (after
+// styledOptions). `font` and `text` are views that must outlive the call.
+struct TextShape {
+    std::string_view text;
+    FontKey font;
+    float size = 0;
+    TextOptions opts;
+};
+
+// Whether drawing text in `fill` with the decorations of `deco` draws anything: the fill is
+// visible, or a decoration (Style::textShadow, Style::textOutline) is. A widget skips its text
+// only when this is false, so outline-only and shadow-only (hollow) text still draws.
+bool drawsText(const Style& deco, Color fill);
+
+// The one place text decorations are drawn. Draws `run` (shaped as `shape` says) at `origin`:
+// first the shadow of `deco` (at its offset; the blurred and/or outline glyph variant when the
+// provider has them, else the plain glyphs), then its outline (the stroked variant; none when the
+// provider has no variants), then the fill in `fill` (skipped when transparent). `shifts`, when
+// not empty, moves each line's quads (lineShifts of the fill run), the same for every layer.
+// Colours take the painter's opacity. Without decorations it is exactly p.glyphRun(run, ...).
+// `decoScale` (positive) multiplies the outline width and the shadow offset and blur, for text
+// drawn at a multiple of its style's font size (a TransientLayer kind's fontScale).
+void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, const GlyphRun& run,
+                      Vec2 origin, Color fill, std::span<const float> shifts = {}, float decoScale = 1);
+
+// drawDecoratedRun for rich text: `run` is the cached shapeRuns of `runs` with `opts` at the
+// painter's scale, and its decorations are shapeRunsVariant of the same. Glyphs take their
+// GlyphRun::colors entry, else `fill` (`colorScratch` holds the resolved colours). The shadow and
+// outline keep the colours of `deco`.
+void drawDecoratedRuns(Painter& p, Context& ctx, const Style& deco, std::span<const TextRun> runs,
+                       const TextOptions& opts, const GlyphRun& run, Vec2 origin, Color fill,
+                       std::vector<Color>& colorScratch);
+
 // The text's size in layout units through the context's FontProvider, using the widget's font
-// family, style().fontSize and its window's scale (user scale times dpi). {0, 0} outside a
-// context.
+// (fontKeyOf), style().fontSize, its letter spacing (styledOptions) and its
+// window's scale (user scale times dpi). {0, 0} outside a context. The paintText calls shape
+// the same way.
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o);
 
 // As above, with the font (family, else the theme's token family, and size) of `font`

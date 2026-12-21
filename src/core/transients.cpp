@@ -356,8 +356,9 @@ void TransientLayer::paintContent(Painter& p) {
         startTicking();
     }
     const Style& s = style();
-    const std::string_view family = detail::fontFamilyOf(*this);
-    const TextOptions o;
+    const FontKey font = detail::fontKeyOf(*this);
+    const TextOptions o = detail::styledOptions(s, {});
+    const float spacing = std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f;
     TextCache& cache = ctx->textCache();
     FontProvider& fonts = ctx->fonts();
     const std::size_t cap = entries_.size();
@@ -370,7 +371,7 @@ void TransientLayer::paintContent(Painter& p) {
         const Vec2 c = at.centre;
         const Color color = k.color.a != 0 ? k.color : s.foreground;
         const float size = s.fontSize * k.fontScale;
-        if (e.type != Type::Icon && (color.a == 0 || !(size > 0))) continue;
+        if (e.type != Type::Icon && (!detail::drawsText(s, color) || !(size > 0))) continue;
         p.pushOpacity(at.opacity);
         p.pushTransform(Affine2::translation(c) * Affine2::scaling({at.scale, at.scale}) *
                         Affine2::translation({-c.x, -c.y}));
@@ -383,22 +384,25 @@ void TransientLayer::paintContent(Painter& p) {
         }
         case Type::Text: {
             if (text.empty()) break;
-            const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, family, size, p.scale(), o);
-            p.glyphRun(*run, {c.x - run->size.w * 0.5f, c.y - run->size.h * 0.5f}, color);
+            const std::shared_ptr<const GlyphRun> run = cache.shape(fonts, text, font, size, p.scale(), o);
+            detail::drawDecoratedRun(p, *ctx, s, {text, font, size, o}, *run,
+                                     {c.x - run->size.w * 0.5f, c.y - run->size.h * 0.5f}, color, {}, k.fontScale);
             break;
         }
         case Type::Number: {
             // One cached run per character: a few shapes cover every number.
             std::array<std::shared_ptr<const GlyphRun>, kMaxText> runs;
-            float w = 0;
+            // The letter spacing goes between the characters, as one run would place it.
+            float w = static_cast<float>(text.size() - 1) * spacing;
             for (std::size_t j = 0; j < text.size(); ++j) {
-                runs[j] = cache.shape(fonts, text.substr(j, 1), family, size, p.scale(), o);
+                runs[j] = cache.shape(fonts, text.substr(j, 1), font, size, p.scale(), o);
                 w += runs[j]->size.w;
             }
             float x = c.x - w * 0.5f;
             for (std::size_t j = 0; j < text.size(); ++j) {
-                p.glyphRun(*runs[j], {x, c.y - runs[j]->size.h * 0.5f}, color);
-                x += runs[j]->size.w;
+                detail::drawDecoratedRun(p, *ctx, s, {text.substr(j, 1), font, size, o}, *runs[j],
+                                         {x, c.y - runs[j]->size.h * 0.5f}, color, {}, k.fontScale);
+                x += runs[j]->size.w + spacing;
             }
             break;
         }

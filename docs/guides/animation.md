@@ -234,15 +234,24 @@ damage.onClick([&] { health.setValue(health.value() - 17); });
 - `setTiming(fill, lagDelay, lag)`, `setEasing(e)` (default `OutCubic`; an overshooting easing such as `OutBack` may push the fill past the trailing bar for a few frames) and `setFillFrom(edge)` (default `Left`; `Top` and `Bottom` fill vertically). `displayedValue()` and `trailingValue()` read the bars.
 - Theme parts `fill`, `lag` and `gain` over the widget's own background (the track); built-in rules: track `$border`, fill `$primary`, lag `$warning`, gain `$success`, radius 3.
 
-**Counter** counts to each new integer value: a score, a coin total.
+**Counter** counts to each new value: a score, a coin total, a percentage, a timer.
 
 ```cpp
 auto& score = hud.add<wb::Counter>();
 score.setGrouping(true).setReserveDigits(7).setPrefix("$");
 score.setValue(score.value() + 1250);   // counts over 0.6 s
+
+auto& lap = hud.add<wb::Counter>();
+lap.setTimeFormat(wb::CounterTime::MinSecMillis).setReserveDigits(2);
+lap.setNumberImmediate(lapSeconds);     // "1:15.400", every frame without counting
 ```
 
-It counts from the displayed value over `seconds` (default 0.6) along the easing (default `OutCubic`), interpolated in `double` and clamped to the `int64_t` range; the last frame shows the exact value. The text is prefix, digits (with `,` every three when grouping, `-` for negatives) and suffix, right-aligned. `measure` reserves `max(reserveDigits, digits of value(), digits of the displayed value)` digits, so a count never relayouts; an overshooting easing (`OutBack`) may draw a digit past the reserve for a moment.
+It counts from the displayed value over `seconds` (default 0.6) along the easing (default `OutCubic`), interpolated in `double` and clamped to the `int64_t` range; the last frame shows the exact value. `setValue` takes an integer (exact over the whole `int64_t` range) and `setNumber` a double; the `Immediate` forms jump. The text is prefix, the number and suffix, right-aligned:
+
+- **Plain** (`CounterTime::Off`): `-` for negatives, the integer part (with `setGroupSeparator`, default `,`, every three digits when grouping) and `setDecimals(n)` digits (0 to 6) after `setDecimalSeparator` (default `.`), rounded half away from zero.
+- **Time**: the value is seconds. `MinSec` is m:ss, `MinSecMillis` m:ss.fff (the decimal separator before the milliseconds) and `HourMinSec` h:mm:ss; minutes or hours keep counting past 59. Whole seconds round at rest and show the seconds passed while counting. Grouping and decimals do not apply.
+
+`measure` reserves `max(reserveDigits, the integer or leading time field's digits of value() and of the displayed value)` digits, plus the fixed separators, decimals and time fields, so a count never relayouts; an overshooting easing (`OutBack`) may draw a digit past the reserve for a moment.
 
 Both widgets only repaint as they move: no relayout, no `Animator` instance per change, no allocation. They tick only while a tween runs, and a ValueBar holding its lag sleeps (no redraws) until the hold ends.
 

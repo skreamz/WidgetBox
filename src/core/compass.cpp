@@ -175,16 +175,16 @@ void Compass::paintContent(Painter& p) {
     const Style& ls = partStyle(kLabelSlot - 1);
     Context* ctx = context();
     std::array<std::shared_ptr<const GlyphRun>, 8> runs;
-    if (ctx && ls.foreground.a > 0 && ls.fontSize > 0) {
-        // The label part's family, else the widget's (its style's, else the theme's).
-        const std::string_view family =
-            ls.fontFamily.empty() ? detail::fontFamilyOf(*this) : std::string_view{ls.fontFamily};
-        const TextOptions o;
+    // The label part's font; its family, else the widget's (its style's, else the theme's).
+    FontKey font = detail::fontKeyOf(*this, ls);
+    if (ls.fontFamily.empty()) font.family = detail::fontFamilyOf(*this);
+    const TextOptions o = detail::styledOptions(ls, {});
+    if (ctx && detail::drawsText(ls, ls.foreground) && ls.fontSize > 0) {
         TextCache& cache = ctx->textCache();
         FontProvider& fonts = ctx->fonts();
         for (std::size_t i = 0; i < labels_.size(); ++i)
             if (!labels_[i].empty() && !std::isnan(offsetOf(45.0 * static_cast<double>(i))))
-                runs[i] = cache.shape(fonts, labels_[i], family, ls.fontSize, p.scale(), o);
+                runs[i] = cache.shape(fonts, labels_[i], font, ls.fontSize, p.scale(), o);
     }
     // A major tick's height: 70%, capped under its label so it never runs into the glyphs.
     auto majorHeight = [&runs, &content, majorH](std::size_t i) {
@@ -215,7 +215,8 @@ void Compass::paintContent(Painter& p) {
         const GlyphRun& run = *runs[i];
         const auto x = static_cast<float>(cx + offsetOf(45.0 * static_cast<double>(i)) * perDegree);
         const float y = std::max(content.y, bottom - majorHeight(i) - run.size.h);
-        p.glyphRun(run, {x - run.size.w * 0.5f, y}, ls.foreground);
+        detail::drawDecoratedRun(p, *ctx, ls, {labels_[i], font, ls.fontSize, o}, run, {x - run.size.w * 0.5f, y},
+                                 ls.foreground);
     }
     // 3. Markers, in insertion order.
     const float cy = content.y + content.h * 0.5f;

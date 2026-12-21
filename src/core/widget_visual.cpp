@@ -212,7 +212,9 @@ Widget& Widget::clearSkins() {
 namespace {
 // Whether the patch sets a field a measure() reads (the relayout rule of setStylePatch).
 bool setsLayout(const StylePatch& p) {
-    return p.padding.has_value() || p.borderWidth.has_value() || p.fontSize.has_value() || p.fontFamily.has_value();
+    return p.padding.has_value() || p.borderWidth.has_value() || p.fontSize.has_value() || p.fontFamily.has_value() ||
+           p.fontWeight.has_value() || p.fontItalic.has_value() || p.lineHeight.has_value() ||
+           p.letterSpacing.has_value();
 }
 }  // namespace
 

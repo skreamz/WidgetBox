@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -17,11 +18,13 @@ namespace wb {
 /// @{
 
 /// A least-recently-used cache of FontProvider::shape and FontProvider::measure results.
-/// An entry is keyed on its kind (shape or measure), the text, the family, the bit patterns of
-/// `size`, `scale` and `opts.maxWidth`, and `opts.wrap` and `opts.elide`. Shape and measure
+/// An entry is keyed on its kind (shape or measure), the text, the font (its family, weight and
+/// italic), the bit patterns of `size`, `scale`, `opts.maxWidth`, `opts.letterSpacing` and
+/// `opts.lineHeight`, `opts.maxLines`, `opts.wrap` and `opts.elide`. The FontKey calls ask the provider's shapeFor and measureFor; the family calls
+/// are the FontKey calls with FontKey{family}. Shape and measure
 /// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
 /// insertion, least recently used entries are evicted until both hold. An entry's bytes are
-/// estimated as its key (about the text and family lengths plus 30), plus for a shape entry the
+/// estimated as its key (about the text and family lengths plus 46, 8 more for a variant), plus for a shape entry the
 /// glyph records (two Rects, a TextureId and a cluster per glyph), plus kEntryOverhead.
 /// Text longer than kMaxCachedTextBytes bytes is never cached: shape() and measure() call the
 /// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
@@ -52,6 +55,28 @@ public:
     /// The cached f.measure(utf8, family, size, scale, o), measuring on a miss.
     Size measure(FontProvider& f, std::string_view utf8, std::string_view family, float size, float scale,
                  const TextOptions& o);
+    /// The cached f.shapeFor(utf8, font, size, scale, o), shaping on a miss (see shape above).
+    std::shared_ptr<const GlyphRun> shape(FontProvider& f, std::string_view utf8, const FontKey& font, float size,
+                                          float scale, const TextOptions& o);
+    /// The cached f.measureFor(utf8, font, size, scale, o), measuring on a miss.
+    Size measure(FontProvider& f, std::string_view utf8, const FontKey& font, float size, float scale,
+                 const TextOptions& o);
+    /// The cached f.shapeVariantFor(utf8, font, size, scale, o, variant), shaping on a miss (see
+    /// shape above); its key adds the bits of variant.outline and variant.blur. Null when the
+    /// provider has no variant glyphs (that answer is cached too).
+    std::shared_ptr<const GlyphRun> shapeVariant(FontProvider& f, std::string_view utf8, const FontKey& font,
+                                                 float size, float scale, const TextOptions& o,
+                                                 const GlyphVariant& variant);
+
+    /// The cached f.shapeRunsFor(runs, scale, o), shaping on a miss (see shape above). The key
+    /// holds every run whole (its text, font, size, colour, underline and inline box) and every
+    /// field of `o`, opts.align included. Runs whose texts add up to more than
+    /// kMaxCachedTextBytes are not cached.
+    std::shared_ptr<const GlyphRun> shapeRuns(FontProvider& f, std::span<const TextRun> runs, float scale,
+                                              const TextOptions& o);
+    /// The cached f.shapeRunsVariantFor(runs, scale, o, variant), as shapeVariant is to shape.
+    std::shared_ptr<const GlyphRun> shapeRunsVariant(FontProvider& f, std::span<const TextRun> runs, float scale,
+                                                     const TextOptions& o, const GlyphVariant& variant);
 
     /// Sets the entry limit (0 means 1), evicting the least recently used entries above it.
     void setCapacity(std::size_t n);
@@ -72,7 +97,7 @@ public:
 private:
     struct Entry {
         std::string key;
-        std::shared_ptr<const GlyphRun> run;  ///< shape entries
+        std::shared_ptr<const GlyphRun> run;  ///< shape entries (and variant entries; null: none)
         Size size{};                          ///< measure entries
         std::size_t bytes = 0;                ///< the estimate counted in bytes_
     };
@@ -81,8 +106,10 @@ private:
     /// Clears the cache when f or either of its generations differs from the entries'.
     void sync(const FontProvider& f);
     /// Builds the key for one lookup into key_.
-    void makeKey(char kind, std::string_view utf8, std::string_view family, float size, float scale,
+    void makeKey(char kind, std::string_view utf8, const FontKey& font, float size, float scale,
                  const TextOptions& o);
+    /// Builds the key for a rich lookup into key_; false when the runs are too long to cache.
+    bool makeRunsKey(char kind, std::span<const TextRun> runs, float scale, const TextOptions& o);
     /// The entry for key_, moved to the front, or null (a miss).
     Entry* find();
     /// Inserts a new entry for key_ at the front with its run or size, then evicts until both

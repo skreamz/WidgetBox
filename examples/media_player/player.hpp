@@ -15,6 +15,7 @@
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/grid_view.hpp>
+#include <widgetbox/hud.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/item_view.hpp>
 #include <widgetbox/layout.hpp>
@@ -139,7 +140,7 @@ struct Transport {
     wb::Button *like = nullptr, *previous = nullptr, *play = nullptr, *next = nullptr, *mute = nullptr;
     mp::Icon *likeIcon = nullptr, *playIcon = nullptr, *muteIcon = nullptr;
     wb::Slider *seek = nullptr, *volume = nullptr;
-    wb::Label *elapsed = nullptr, *total = nullptr;
+    wb::Counter *elapsed = nullptr, *total = nullptr;  // m:ss
 };
 
 // One step of the --exit run: it acts (queued input, a resize) and checks what the previous
@@ -202,6 +203,8 @@ private:
     void placePages();
     void placeAlbum();
     void setBarSides(bool even);
+    // Hand-fitted until GridView sizes its own cells (gap 35) and TableColumn has FitContent and
+    // Stretch (gap 36), batch 8.
     void fitGrid();
     float minCell() const;
     void fitTable();
@@ -213,11 +216,11 @@ private:
     void refreshPosition();
     float volumeFactor() const;
 
-    // Measuring: a text's width in a style's font, and the columns' needs.
+    // Measuring: a text's width in a style's font, and the columns' needs. Hand-rolled until the
+    // library measures text in a Style (gap 6, batch 5); it reads only the family and size.
     wb::Size textSize(const wb::Style& s, std::string_view text) const;
     float textWidth(const wb::Style& s, std::string_view text) const { return textSize(s, text).w; }
     float columnNeed(std::size_t column) const;
-    float timeLabelWidth();
 
     // The --exit run.
     void pointer(wb::PointerAction a, wb::Vec2 p, wb::PointerType type, double dt = 0);

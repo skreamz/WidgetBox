@@ -3,17 +3,25 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include "widgetbox/color.hpp"
 #include "widgetbox/draw.hpp"
 #include "widgetbox/geometry.hpp"
 
 namespace wb {
 
+enum class Align;  // widget.hpp: Start, Center, End, Fill
+
 /// @addtogroup text
 /// @{
+
+/// The largest letter spacing, in layout units, either way: TextOptions::letterSpacing and
+/// Style::letterSpacing are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing].
+inline constexpr float kMaxLetterSpacing = 1000;
 
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
 /// with `wrap`, maxWidth <= 0 gives one cluster per line. `elide` is ignored when
@@ -22,6 +30,87 @@ struct TextOptions {
     float maxWidth = std::numeric_limits<float>::infinity();
     bool wrap = false;
     bool elide = false;
+    /// Layout units added after each cluster but the last on a line (negative tightens). A tab
+    /// still advances to its tab stop. Wrapping and eliding fit the spaced text, caret stops
+    /// include it, and text laid out at its own measured width still fits. NaN or an infinity
+    /// counts as 0, and other values are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing]. When
+    /// wrapping, a cluster with its spacing never counts as narrower than nothing, so a negative
+    /// spacing breaks lines as if each cluster were at least 0 wide (never one cluster per line
+    /// unless the glyphs truly overlap). A provider that does not override the FontKey calls
+    /// ignores it.
+    float letterSpacing = 0;
+    /// A multiplier of the font's line height: the line pitch, rounded to whole physical px, with
+    /// the extra room (or the overlap) split above and below each line, so the text box is
+    /// lineCount pitches tall. 0, a negative value or NaN is the font's own. A provider that does
+    /// not override the FontKey calls ignores it.
+    float lineHeight = 0;
+    /// At most this many lines; 0 or a negative count is unlimited. Without wrap, lines come from
+    /// line breaks. When text was cut after the last line kept, that line ends in an ellipsis
+    /// (clusters dropped from its end, as `elide` drops them, until it fits maxWidth; its cluster is
+    /// the first dropped byte). Without wrap the last line kept is also elided, as `elide` does,
+    /// when it overflows maxWidth, so maxLines 1 is `elide` for one line. Other lines are elided
+    /// only by `elide`. FontProvider's default measureFor and shapeFor implement it over the
+    /// family-only calls, so every provider honours it.
+    int maxLines = 0;
+    /// Where each line sits in the laid-out width (the widest line's): Start (the default),
+    /// Center or End; Fill counts as Start. Only FontProvider::shapeRunsFor reads it: the
+    /// single-run calls start every line at x 0, and widgets align those lines themselves.
+    Align align{};
+};
+
+/// A font request: a family, and the weight and slant to pick within it. `weight` is 100 to 900
+/// (400 regular, 700 bold); a provider clamps it. `family` is a view: the string it views must
+/// outlive the key. FontProvider's *For calls take one; a provider that does not override them
+/// ignores the weight and italic and uses the family alone.
+struct FontKey {
+    std::string_view family;  ///< the family name (an unknown one is the provider's default)
+    int weight = 400;         ///< 100 to 900: 400 regular, 700 bold
+    bool italic = false;      ///< italic (or a slanted upright face when the family has none)
+    /// Equal when the family's text, the weight and the slant are.
+    friend bool operator==(const FontKey&, const FontKey&) = default;
+};
+
+/// The decoration glyphs a run can be drawn from instead of the plain ones
+/// (FontProvider::shapeVariantFor): each glyph stroked outward by `outline`, then blurred by
+/// `blur`. Both are in layout units; 0, a negative value or NaN is none, so the default is the
+/// plain glyphs. Text outlines draw the {width, 0} variant under the glyphs, and a blurred text
+/// shadow draws {outline width or 0, blur}.
+struct GlyphVariant {
+    float outline = 0;  ///< how far each glyph's outline is stroked outside its edge
+    float blur = 0;     ///< the blur radius (Gaussian sigma = blur / 2, as CSS text-shadow)
+    /// Equal when both fields are.
+    friend bool operator==(const GlyphVariant&, const GlyphVariant&) = default;
+};
+
+/// One run of rich text for FontProvider::shapeRunsFor: its text, font, size (layout units),
+/// colour and underline. A run with empty `utf8` and a non-empty `inlineBox` is an inline item:
+/// a box of that size (layout units) in the line, sitting on the baseline, that draws nothing
+/// itself (the caller draws a prompt or an image there, at GlyphRun::inlineBoxes). The views
+/// must outlive the call.
+struct TextRun {
+    std::string_view utf8{};        ///< the run's text (may hold line breaks)
+    FontKey font{};                 ///< its font
+    float size = 0;                 ///< its font size in layout units
+    std::optional<Color> color{};   ///< its glyphs' colour; unset is the paint colour
+    bool underline = false;         ///< underlined (GlyphRun::underlines)
+    Size inlineBox{};               ///< with empty utf8: an inline item of this size
+};
+
+/// An underline of rich text (GlyphRun::underlines): a rect in the run's coordinates, drawn in
+/// `color` (unset: the paint colour).
+struct TextUnderline {
+    Rect rect{};                  ///< relative to the text box's top-left, in layout units
+    std::optional<Color> color{}; ///< the underlined run's colour
+    /// Equal when both fields are.
+    friend bool operator==(const TextUnderline&, const TextUnderline&) = default;
+};
+
+/// Where an inline item of rich text was placed (GlyphRun::inlineBoxes).
+struct InlineBox {
+    std::size_t run = 0;  ///< the index of its TextRun in the runs given to shapeRunsFor
+    Rect rect{};          ///< its box, relative to the text box's top-left, in layout units
+    /// Equal when both fields are.
+    friend bool operator==(const InlineBox&, const InlineBox&) = default;
 };
 
 /// Font metrics in layout units.
@@ -43,6 +132,14 @@ struct GlyphRun {
     Size size{};
     int lineCount = 0;
     bool elided = false;  ///< text was truncated, even if the ellipsis did not fit and was omitted
+    /// Rich text only (FontProvider::shapeRunsFor), empty otherwise: per glyph, its run's colour
+    /// (unset: the paint colour). Empty when no run sets a colour.
+    std::vector<std::optional<Color>> colors;
+    /// Rich text only: the underlines to draw (after the glyphs), one per underlined run per line.
+    std::vector<TextUnderline> underlines;
+    /// Rich text only: the boxes of the inline items that were laid out (those cut by maxLines or
+    /// an ellipsis are left out), in run order.
+    std::vector<InlineBox> inlineBoxes;
 };
 
 /// A caret position between clusters: `byte` is a code-point boundary in the input, `x` is in
@@ -60,6 +157,18 @@ struct FontTrim {
 /// Text measuring and shaping seam. `size` (the font size) is in layout units; `scale` is the
 /// painter scale (dpiScale * userScale), so the physical size is size * scale and an
 /// implementation can rasterize at it. All returned geometry stays in layout units.
+/// The four pure virtuals take a family name. The *For calls (metricsFor, measureFor, shapeFor,
+/// caretStopsFor) take a FontKey, which adds a weight and a slant; the library calls those. Their
+/// defaults call the family-only versions, so a provider that implements only those still works:
+/// it ignores FontKey::weight and FontKey::italic, and TextOptions::letterSpacing and
+/// TextOptions::lineHeight, and gets TextOptions::maxLines from a generic default built on its
+/// measure() and shape() (it measures prefixes to find the lines, so it is slower on long text
+/// than a provider that lays maxLines out itself, as FontSystem does). They have their own names, not overloads, so a provider that
+/// overrides the family-only calls hides nothing and a string literal never matches two calls.
+/// Style's text decorations (Style::textOutline and Style::textShadow) need stroked and blurred
+/// glyphs, which a provider offers through shapeVariantFor. The default offers none: then a text
+/// shadow is the plain glyphs drawn again at its offset (its blur is ignored) and a text outline
+/// is not drawn. FontSystem offers both.
 class FontProvider {
 public:
     virtual ~FontProvider() = default;
@@ -80,6 +189,75 @@ public:
     /// number gives the same bytes with every x 0.
     virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) = 0;
+    /// metrics() for a font with a weight and a slant. The default ignores them:
+    /// metrics(font.family, size, scale).
+    virtual FontMetrics metricsFor(const FontKey& font, float size, float scale) {
+        return metrics(font.family, size, scale);
+    }
+    /// measure() for a font with a weight and a slant. The default ignores them, and
+    /// opts.letterSpacing and opts.lineHeight: measure(utf8, font.family, size, scale, opts), with
+    /// opts.maxLines applied from measure() and metrics() calls (see shapeFor).
+    virtual Size measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                            const TextOptions& opts);
+    /// shape() for a font with a weight and a slant. The default ignores them, and
+    /// opts.letterSpacing and opts.lineHeight: shape(utf8, font.family, size, scale, opts), with
+    /// opts.maxLines applied from shape(), measure() and metrics() calls. It finds where the lines
+    /// start by measuring prefixes (line breaking is greedy, so a prefix never has more lines than
+    /// the text), keeps the glyphs before the last line shown, and shapes that line alone (elided,
+    /// plus an ellipsis when text was cut) one line pitch (metrics().lineHeight) below the line before.
+    virtual GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                              const TextOptions& opts);
+    /// caretStops() for a font with a weight and a slant, laid out with `opts` (only the fields
+    /// that move a caret are read; wrapping and eliding never apply). The default ignores the
+    /// weight, the slant and `opts`: caretStops(utf8, font.family, size, scale).
+    virtual std::vector<CaretStop> caretStopsFor(std::string_view utf8, const FontKey& font, float size,
+                                                 float scale, const TextOptions& opts) {
+        static_cast<void>(opts);
+        return caretStops(utf8, font.family, size, scale);
+    }
+    /// Lays out rich text: `runs` one after another in lines, each run in its own font, size and
+    /// colour, with inline items (TextRun::inlineBox) as boxes in the line. `opts` applies to the
+    /// whole: wrapping breaks after spaces (a word longer than the line breaks between clusters),
+    /// a line break in any run starts a new line, each line is placed by `opts.align` in the
+    /// widest line's width, and `opts.maxLines` and `opts.elide` end the last line shown with an
+    /// ellipsis (in the font of that line's last text run) as shapeFor does. letterSpacing goes
+    /// after every cluster and every item but the last on a line. A line is as tall as its
+    /// tallest run (each run's line height, times opts.lineHeight when set, with the extra split
+    /// above and below as shapeFor does) and its items (which sit on the baseline). Clusters are
+    /// byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis cuts, only
+    /// between glyph clusters, never inside a ligature. A run in one direction is laid out as
+    /// shapeFor lays it out (a right-to-left run reads right to left within its box); runs of
+    /// different directions on one line are not reordered (no bidi). Each glyph's colour is in
+    /// GlyphRun::colors, and underlines and item boxes in GlyphRun::underlines and
+    /// GlyphRun::inlineBoxes.
+    /// The default lays each run out with caretStopsFor, shapeFor and metricsFor (so a provider
+    /// that implements only the family-only calls gets rich text too), and breaks the lines from
+    /// those caret stops; FontSystem overrides it, shaping each run once and placing every glyph
+    /// at its final position, with the same line breaks.
+    virtual GlyphRun shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts);
+    /// shapeRunsFor() with every glyph drawn from its `variant`, as shapeVariantFor is to shapeFor:
+    /// the same layout, with the bigger decoration quads. The default lays the runs out as
+    /// shapeRunsFor's default does, taking each run's glyphs from shapeVariantFor, and returns
+    /// nullopt when that does (the provider has no variant glyphs).
+    virtual std::optional<GlyphRun> shapeRunsVariantFor(std::span<const TextRun> runs, float scale,
+                                                        const TextOptions& opts, const GlyphVariant& variant);
+    /// shapeFor() with every glyph drawn from its `variant` (stroked, blurred, or both) instead of
+    /// the plain glyph: the same layout, size, lineCount, elided and clusters as shapeFor with the
+    /// same arguments, but quads that cover the bigger decoration bitmaps (a glyph with no plain
+    /// bitmap, such as a space, has no variant either). Its glyph data follows atlasGeneration as
+    /// shapeFor's does. nullopt when the provider has no such glyphs, which the default always
+    /// returns; a provider that renders outlines and blurs overrides it.
+    virtual std::optional<GlyphRun> shapeVariantFor(std::string_view utf8, const FontKey& font, float size,
+                                                    float scale, const TextOptions& opts,
+                                                    const GlyphVariant& variant) {
+        static_cast<void>(utf8);
+        static_cast<void>(font);
+        static_cast<void>(size);
+        static_cast<void>(scale);
+        static_cast<void>(opts);
+        static_cast<void>(variant);
+        return std::nullopt;
+    }
     /// Changes whenever glyph data that an earlier GlyphRun references was recycled (atlas
     /// eviction, or a page trimMemory dropped). A widget that caches a GlyphRun must re-shape
     /// when this changes. 0 for a provider whose glyph data never moves. Key such a cache on the

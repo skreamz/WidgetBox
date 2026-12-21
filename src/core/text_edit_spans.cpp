@@ -114,8 +114,8 @@ using detail::StyleRun;
 
 // ---- looks ------------------------------------------------------------------------------------
 
-std::uint16_t TextEdit::Impl::internFamily(const std::string& family) {
-    if (family.empty()) return 0;
+std::uint16_t TextEdit::Impl::internFamily(const SpanFace& family) const {
+    if (family == SpanFace{}) return 0;
     for (std::size_t i = 1; i < spanFamilies.size(); ++i)
         if (spanFamilies[i] == family) return static_cast<std::uint16_t>(i);
     // Families come from theme rules and overrides (a handful); past the id space they paint in
@@ -138,13 +138,19 @@ bool TextEdit::Impl::refreshLooks() {
         // A field equal to the class-less rule's counts as unset.
         if (st.foreground != base.foreground) lk.foreground = st.foreground;
         if (st.background != base.background) lk.background = st.background;
-        if (st.fontFamily != base.fontFamily) lk.family = internFamily(st.fontFamily);
+        SpanFace face;
+        if (st.fontFamily != base.fontFamily) face.family = st.fontFamily;
+        if (st.fontWeight != base.fontWeight) face.weight = st.fontWeight;
+        if (st.fontItalic != base.fontItalic) face.italic = st.fontItalic;
         if (cls < spanOverrides.size() && spanOverrides[cls]) {
             const TextSpanStyle& o = *spanOverrides[cls];
             if (o.foreground) lk.foreground = o.foreground;
             if (o.background) lk.background = o.background;
-            if (o.fontFamily) lk.family = internFamily(*o.fontFamily);
+            if (o.fontFamily) face.family = *o.fontFamily;
+            if (o.fontWeight) face.weight = *o.fontWeight;
+            if (o.fontItalic) face.italic = *o.fontItalic;
         }
+        lk.family = internFamily(face);
         families = families || lk.family != 0;
     }
     // Only a class that existed before can have been laid out with another family.
@@ -196,7 +202,9 @@ void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, 
         runs[i].begin = cuts[i];
         runs[i].end = cuts[i + 1];
     }
-    // Each span sets its fields over the runs it covers, field by field.
+    // Each span sets its fields over the runs it covers, field by field; the face's family, weight
+    // and italic each count as a field of their own.
+    std::vector<SpanFace> faces(runs.size());
     for (const Ref& r : refs) {
         auto i = static_cast<std::size_t>(std::lower_bound(cuts.begin(), cuts.end(), r.span->begin) - cuts.begin());
         for (; i < runs.size() && runs[i].begin < r.span->end; ++i) {
@@ -204,9 +212,14 @@ void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, 
                 if (r.look->foreground) runs[i].foreground = r.look->foreground;
                 if (r.look->background) runs[i].background = r.look->background;
             }
-            if (r.look->family != 0) runs[i].family = r.look->family;
+            if (r.look->family == 0 || r.look->family >= spanFamilies.size()) continue;
+            const SpanFace& f = spanFamilies[r.look->family];
+            if (!f.family.empty()) faces[i].family = f.family;
+            if (f.weight) faces[i].weight = f.weight;
+            if (f.italic) faces[i].italic = f.italic;
         }
     }
+    for (std::size_t i = 0; i < runs.size(); ++i) runs[i].family = internFamily(faces[i]);
     // Runs that set nothing go; touching runs with the same look join.
     for (StyleRun& r : runs) {
         if (!r.foreground && !r.background && r.family == 0) continue;

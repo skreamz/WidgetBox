@@ -321,6 +321,9 @@ private:
         const FontProvider* provider = nullptr;
         std::uint64_t textRevision = 0;
         std::string family;
+        int weight = 400;
+        bool italic = false;
+        float letterSpacing = 0;
         float size = 0, scale = 0;
         bool password = false;
         bool valid = false;
@@ -336,6 +339,9 @@ private:
     struct DisplayCache {
         const FontProvider* provider = nullptr;
         std::string text, family;
+        int weight = 400;
+        bool italic = false;
+        float letterSpacing = 0;
         float size = 0, scale = 0;
         bool password = false;
         bool valid = false;

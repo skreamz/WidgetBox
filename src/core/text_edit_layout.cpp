@@ -342,8 +342,15 @@ float TextEdit::Impl::lineHeight() const {
     Context* ctx = self.context();
     const float size = self.style().fontSize;
     if (!ctx) return size * 1.2f;
-    const float lh = ctx->fonts().metrics(detail::fontFamilyOf(self), size, scale()).lineHeight;
-    return lh > 0 && std::isfinite(lh) ? lh : size * 1.2f;
+    float lh = ctx->fonts().metricsFor(detail::fontKeyOf(self), size, scale()).lineHeight;
+    if (!(lh > 0) || !std::isfinite(lh)) lh = size * 1.2f;
+    // Style::lineHeight scales the row pitch, in whole physical px as the shaped rows are.
+    const float mult = self.style().lineHeight, sc = scale();
+    if (mult > 0 && std::isfinite(mult)) {
+        const float px = std::round(std::clamp(lh * mult * sc, 1.f, 1048576.f));
+        if (std::isfinite(px) && sc > 0) lh = px / sc;
+    }
+    return lh;
 }
 
 Insets TextEdit::Impl::padding() const {
@@ -367,18 +374,27 @@ bool TextEdit::Impl::syncKey() {
     Context* ctx = self.context();
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
     const std::uint64_t fonts = provider ? provider->fontsGeneration() : 0;
-    const std::string_view family = detail::fontFamilyOf(self);
+    const FontKey font = detail::fontKeyOf(self);
+    const std::string_view family = font.family;
     const float size = self.style().fontSize, sc = scale();
+    const float spacing = std::isfinite(self.style().letterSpacing) ? self.style().letterSpacing : 0.f;
+    const float pitch = self.style().lineHeight > 0 && std::isfinite(self.style().lineHeight) ? self.style().lineHeight
+                                                                                              : 0.f;
     // A span class's family changed (the theme, an override or a layer's priority).
     const bool looksChanged = refreshLooks();
     const bool familiesChanged = std::exchange(familiesStale, false) || looksChanged;
-    if (provider == keyProvider && fonts == keyFonts && family == keyFamily && size == keySize && sc == keyScale &&
-        tabWidth == keyTab && !familiesChanged)
+    if (provider == keyProvider && fonts == keyFonts && family == keyFamily && font.weight == keyWeight &&
+        font.italic == keyItalic && spacing == keySpacing && pitch == keyLineHeight && size == keySize &&
+        sc == keyScale && tabWidth == keyTab && !familiesChanged)
         return false;
     captureAnchor();  // before the rows change
     keyProvider = provider;
     keyFonts = fonts;
     keyFamily.assign(family);
+    keyWeight = font.weight;
+    keyItalic = font.italic;
+    keySpacing = spacing;
+    keyLineHeight = pitch;
     keySize = size;
     keyScale = sc;
     keyTab = tabWidth;
@@ -420,14 +436,35 @@ std::pair<std::size_t, std::size_t> TextEdit::Impl::visibleRows() const {
 // ---- measuring a line -------------------------------------------------------------------------
 
 const std::string& TextEdit::Impl::familyName(std::uint16_t family) const {
-    return family > 0 && family < spanFamilies.size() ? spanFamilies[family] : keyFamily;
+    if (family > 0 && family < spanFamilies.size() && !spanFamilies[family].family.empty())
+        return spanFamilies[family].family;
+    return keyFamily;
+}
+
+FontKey TextEdit::Impl::keyFont(std::uint16_t family) const {
+    if (family == 0 || family >= spanFamilies.size()) return {keyFamily, keyWeight, keyItalic};
+    const SpanFace& f = spanFamilies[family];
+    return {familyName(family), f.weight ? std::clamp(*f.weight, 100, 900) : keyWeight, f.italic.value_or(keyItalic)};
+}
+
+TextOptions TextEdit::Impl::pitchOptions() const {
+    TextOptions o;
+    o.lineHeight = keyLineHeight;
+    return o;
+}
+
+TextOptions TextEdit::Impl::keyOptions() const {
+    TextOptions o;
+    o.letterSpacing = keySpacing;
+    o.lineHeight = keyLineHeight;
+    return o;
 }
 
 std::vector<CaretStop> TextEdit::Impl::measureStops(std::string_view text, std::uint16_t family) {
     Context* ctx = self.context();
     std::vector<CaretStop> out;
     if (ctx) {
-        out = ctx->fonts().caretStops(text, familyName(family), keySize, keyScale);
+        out = ctx->fonts().caretStopsFor(text, keyFont(family), keySize, keyScale, keyOptions());
         ++stats.chunksMeasured;
     }
     // A provider that breaks the contract (no stop at 0 or at the end) falls back to code points.
@@ -440,7 +477,7 @@ float TextEdit::Impl::spaceWidth() {
     Context* ctx = self.context();
     float w = 0;
     if (ctx) {
-        const auto s = ctx->fonts().caretStops(" ", keyFamily, keySize, keyScale);
+        const auto s = ctx->fonts().caretStopsFor(" ", keyFont(), keySize, keyScale, {});
         if (!s.empty()) w = s.back().x;
     }
     spaceAdvance = w > 0 && std::isfinite(w) ? w : keySize * 0.5f;
@@ -580,13 +617,21 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     // may continue it).
     constexpr std::size_t kToLineEnd = std::numeric_limits<std::size_t>::max();
     std::size_t scanEnd = kToLineEnd;
+    // Each chunk is measured alone, so its stops end without the letter spacing after its last
+    // cluster: where a whole non-tab chunk is followed on the same row by another chunk (a family
+    // span's edge, a long line's cut, a tab), the spacing goes between them, as one run would
+    // place it (none after a tab, which ends at its stop).
+    const float joinGap = keySpacing;
     auto scanRow = [&](Pos start) -> Pos {
         scanEnd = kToLineEnd;
         if (!wraps) return {nc, 0};
         float pen = 0;
+        bool join = false;  // the previous chunk on this row is a whole non-tab chunk
         std::optional<Pos> opp;
         for (std::size_t ci = start.ci; ci < nc; ++ci) {
             const Chunk& c = L.chunks[ci];
+            if (join) pen += joinGap;
+            join = !c.tab;
             if (c.tab) {
                 if (!(Pos{ci, 0} == start) && (c.flags[0] & Chunk::kBreak)) opp = Pos{ci, 0};
                 pen += detail::tabAdvance(pen, tabStep);
@@ -615,6 +660,7 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     Pos start{};
     std::uint32_t row = 0;
     float pen0 = 0, widest = 0;
+    bool join0 = false;  // unwrapped: the kept prefix ends a whole non-tab chunk
     if (!L.segments.empty()) {
         const Segment& g = L.segments.back();
         start = g.last + 1 < L.chunks[g.chunk].stops.size() ? Pos{g.chunk, g.last} : Pos{g.chunk + std::size_t{1}, 0};
@@ -623,6 +669,7 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
             widest = L.rowInfo.empty() ? 0.f : L.rowInfo.back().widest;
         } else {
             pen0 = g.x + g.width;
+            join0 = !g.tab && g.last + 1 == L.chunks[g.chunk].stops.size();
             L.rowInfo.clear();
         }
     } else {
@@ -631,11 +678,14 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     for (bool firstRow = true; start.ci < nc || (firstRow && !wraps && !L.segments.empty()); ++row) {
         const Pos end = scanRow(start);
         float pen = firstRow ? pen0 : 0.f;
+        bool join = firstRow && join0;
         firstRow = false;
         for (std::size_t ci = start.ci; ci < nc && (ci < end.ci || (ci == end.ci && end.si > 0)); ++ci) {
             Chunk& c = L.chunks[ci];
             std::size_t first = ci == start.ci ? start.si : 0;
             std::size_t last = ci == end.ci ? end.si : c.stops.size() - 1;
+            if (join && first == 0) pen += joinGap;
+            join = !c.tab && last + 1 == c.stops.size();
             float lo = 0, hi = 0;
             if (c.tab) {
                 // A tab advances to the next tab stop after the pen, from the row's start.
@@ -804,7 +854,7 @@ void TextEdit::Impl::shapeBytes(detail::Segment& g, std::string_view bytes, std:
     Context* ctx = self.context();
     if (!ctx || g.tab) return;
     g.atlasGeneration = ctx->fonts().atlasGeneration();
-    g.run = ctx->textCache().shape(ctx->fonts(), bytes, familyName(family), keySize, keyScale, {});
+    g.run = ctx->textCache().shape(ctx->fonts(), bytes, keyFont(family), keySize, keyScale, keyOptions());
     ++stats.segmentsShaped;
 }
 
@@ -1364,7 +1414,7 @@ void TextEdit::Impl::paint(Painter& p) {
     auto rowY = [&](std::size_t row) { return o.y + static_cast<float>(static_cast<double>(row) * lh); };
     p.pushClip(box);
     if (doc->length() == 0 && !placeholder.empty() && hint.a > 0) {
-        const auto run = ctx->textCache().shape(ctx->fonts(), placeholder, keyFamily, keySize, keyScale, {});
+        const auto run = ctx->textCache().shape(ctx->fonts(), placeholder, keyFont(), keySize, keyScale, keyOptions());
         p.glyphRun(*run, o, hint);
     }
     const auto [first, last] = visibleRows();

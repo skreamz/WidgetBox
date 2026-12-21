@@ -13,14 +13,30 @@ namespace wb::text::detail {
 
 // `face` is the FontSystem face index (addFont's return value), not a chain index. `px26` is the
 // requested px in 26.6 fixed point. `bucket` is the quarter-pixel x offset, 0..3; it is always 0
-// when px > maxRasterPx (the bitmap is scaled up, so there is one copy, not four).
+// when px > maxRasterPx (the bitmap is scaled up, so there is one copy, not four). `boldDelta`
+// and `oblique` are the face's Synthesis for the request that drew it. `outlineQ` and `blurQ`
+// are the decoration variant (VariantQ): both 0 for the plain glyph.
 struct GlyphKey {
     int face;
     std::uint32_t glyph;
     std::uint32_t px26;
     std::uint8_t bucket;
+    std::int16_t boldDelta = 0;
+    bool oblique = false;
+    std::uint16_t outlineQ = 0;
+    std::uint16_t blurQ = 0;
     bool operator==(const GlyphKey&) const = default;
 };
+
+// A decoration variant in quarter physical px of the final quad: the outline's stroke radius
+// (outside the glyph's edge) and the blur radius (Gaussian sigma = radius / 2). Each is at most
+// kMaxVariantQ (128 px).
+struct VariantQ {
+    std::uint16_t outline = 0;
+    std::uint16_t blur = 0;
+    bool operator==(const VariantQ&) const = default;
+};
+inline constexpr std::uint16_t kMaxVariantQ = 512;
 
 struct GlyphKeyHash {
     std::size_t operator()(const GlyphKey& k) const noexcept {
@@ -28,6 +44,9 @@ struct GlyphKeyHash {
         h = h * 0x9E3779B97F4A7C15ull ^ k.glyph;
         h = h * 0x9E3779B97F4A7C15ull ^ k.px26;
         h = h * 0x9E3779B97F4A7C15ull ^ k.bucket;
+        h = h * 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(static_cast<std::uint16_t>(k.boldDelta)) << 1 |
+                                         (k.oblique ? 1u : 0u));
+        h = h * 0x9E3779B97F4A7C15ull ^ (static_cast<std::uint64_t>(k.outlineQ) << 16 | k.blurQ);
         return static_cast<std::size_t>(h ^ (h >> 32));
     }
 };
@@ -50,10 +69,15 @@ public:
     GlyphCache& operator=(const GlyphCache&) = delete;
 
     // The glyph at `px` pixels per em, shifted right by bucket / 4 px (no shift above
-    // maxRasterPx), rasterizing it on a miss. Marks the glyph's atlas page as touched.
+    // maxRasterPx) and synthesised by `synth` (emboldened, slanted), rasterizing it on a miss.
+    // A non-zero `variant` strokes the outline outward (FT_Stroker, round joins, the outside
+    // border only, so the filled glyph is kept whole) and then blurs the coverage, padded so the
+    // blur is not cut; its bitmap's left and top move out by that much.
+    // Marks the glyph's atlas page as touched.
     // The reference stays valid until clear() or forgetDroppedPages() (which erases the glyphs
     // of dropped pages and renumbers the others' pageIndex); a later get() does not invalidate it.
-    const CachedGlyph& get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket, float maxRasterPx);
+    const CachedGlyph& get(Face& face, int faceIndex, std::uint32_t glyph, float px, int bucket, float maxRasterPx,
+                           Synthesis synth = {}, VariantQ variant = {});
     void clear() { glyphs_.clear(); }
     // After GlyphAtlas::dropUnused: forgets the glyphs whose page is gone and renumbers the
     // others' pageIndex. Blank glyphs (no slot) stay.

@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include <doctest/doctest.h>
 
@@ -49,6 +50,39 @@ TEST_CASE("a draining bar and a counting counter allocate nothing per frame") {
     // Both moved on most frames (a 0.1 s count every 10 frames; a new bar value every frame).
     CHECK(counted >= 60);
     CHECK(drained >= 100);
+}
+
+TEST_CASE("a counter counting decimals or time allocates nothing per frame") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& counter = win.root().add<wb::Counter>();
+    counter.setGrouping(true).setGroupSeparator("\xC2\xA0").setDecimalSeparator(",").setDecimals(3);
+    counter.setReserveDigits(8).setSeconds(0.1f).setNumberImmediate(-1.5);
+    const double targets[] = {12345678.125, -555.5, 9876.75, 0.5};
+    const wb::CounterTime formats[] = {wb::CounterTime::Off, wb::CounterTime::MinSecMillis,
+                                       wb::CounterTime::HourMinSec, wb::CounterTime::MinSec};
+    int frame = 0;
+    auto step = [&] {
+        if (frame % 10 == 0) counter.setNumber(targets[(frame / 10) % 4] + frame);
+        if (frame % 40 == 0) counter.setTimeFormat(formats[(frame / 40) % 4]);
+        ++frame;
+        ctx.update(1.0 / 60);
+        return ctx.paintWindow(win).vertices.size();
+    };
+    // Every format with every target, so every piece has been shaped and every buffer has grown.
+    for (int i = 0; i < 160; ++i) step();
+    std::string last;
+    last.reserve(64);
+    last.assign(counter.displayedText());
+    const std::size_t before = wb::test::allocations();
+    int changed = 0;
+    for (int i = 0; i < 160; ++i) {
+        step();
+        changed += counter.displayedText() != last ? 1 : 0;
+        last.assign(counter.displayedText());
+    }
+    CHECK(wb::test::allocations() - before == 0);
+    CHECK(changed >= 80);
 }
 
 TEST_CASE("crosshair spread and hit marker allocate nothing per frame") {

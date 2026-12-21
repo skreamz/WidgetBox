@@ -35,6 +35,36 @@ struct Shadow {
     friend constexpr bool operator==(const Shadow&, const Shadow&) = default;
 };
 
+/// A text outline: glyphs stroked `width` layout units wide (round joins) in `color`, drawn under
+/// the fill. The stroke grows outward from each glyph's edge, so the fill drawn on top is never
+/// thinned and `width` is the ring that shows. A width <= 0 or NaN, or a transparent colour,
+/// draws none. It never changes a measured size, and it needs a FontProvider with glyph variants
+/// (FontSystem; see FontProvider::shapeVariantFor): over any other provider it is not drawn. In a
+/// style transition the colour animates but the width snaps half-way, as the other non-animated
+/// fields do: each width is its own set of rasterized glyphs.
+struct TextOutline {
+    float width = 1;             ///< the stroke width in layout units
+    Color color{0, 0, 0, 255};   ///< the stroke colour
+    /// Equal when every field is.
+    friend constexpr bool operator==(const TextOutline&, const TextOutline&) = default;
+};
+
+/// A text shadow: the glyphs (or their outline, when there is one) drawn again at `offset`
+/// (layout units) in `color`, blurred by `blur` layout units (Gaussian sigma = blur / 2, as CSS
+/// text-shadow), under the outline and the fill. A blur < 0 or NaN counts as 0; a transparent
+/// colour or a non-finite offset draws none. It never changes a measured size. Over a
+/// FontProvider without glyph variants (see FontProvider::shapeVariantFor) the blur is ignored:
+/// the plain glyphs are drawn at the offset. In a style transition the colour and the offset
+/// animate but the blur snaps half-way, as the other non-animated fields do: each blur is its own
+/// set of rasterized glyphs.
+struct TextShadow {
+    Vec2 offset{1, 1};           ///< where the shadow is drawn, from the glyphs, in layout units
+    float blur = 0;              ///< the blur radius in layout units
+    Color color{0, 0, 0, 255};   ///< the shadow colour
+    /// Equal when every field is.
+    friend constexpr bool operator==(const TextShadow&, const TextShadow&) = default;
+};
+
 /// A relative colour: the colour it is applied to, mixed `amount` of the way toward `toward`
 /// (lerp). amount is cleaned when applied: clamped to [0, 1], NaN means 0.
 struct ColorMix {
@@ -111,7 +141,7 @@ struct Style {
     Easing transitionEase{Ease::Smoothstep};
     FocusRing focusRing;
     /// The family passed to the FontProvider; empty means the theme's tokens.fontFamily.
-    /// Weights are picked by family name ("Inter SemiBold").
+    /// fontWeight and fontItalic pick a face within it (FontKey).
     std::string fontFamily;
     /// Read from the resolved style of the widget's state (never an interpolated one).
     AnimationTriggers triggers{};
@@ -135,6 +165,33 @@ struct Style {
     /// or the fill) over it at opacity skinMix. Marks likewise.
     std::optional<NineSlice> skinFrom{}, markFrom{};
     float skinMix = 1, markMix = 1;
+    /// The font weight, 100 to 900 (400 regular, 700 bold); clamped when used. A family without
+    /// that weight uses its nearest face, synthesised bolder when needed (FontKey).
+    int fontWeight = 400;
+    /// Italic: the family's italic face, or a slanted upright one when it has none.
+    bool fontItalic = false;
+    /// A multiplier of the font's line height: the line pitch, the extra room split above and below
+    /// each line. 0, a negative value or NaN means the font's own. Only widgets whose text can run
+    /// to several lines honour it (Label, TextEdit and so the code editor, the tooltip, Toast), for
+    /// every line including a single one; single-line widgets ignore it (TextField, Button,
+    /// Dropdown, TableHeader, TabBar, item view rows, menus, Dialog titles and the HUD widgets).
+    float lineHeight = 0;
+    /// Layout units added after each cluster but the last on a line (negative tightens). NaN
+    /// counts as 0. A theme or a StylePatch clamps it to [-kMaxLetterSpacing, kMaxLetterSpacing].
+    float letterSpacing = 0;
+    /// Drawn around the glyphs, under them, by the widgets that draw their text through the shared
+    /// styled-text path: Label, Button, CheckBox and the other toggles, Dropdown, Menu, MenuBar,
+    /// TabBar, TableHeader, the item views (list, tree, table and grid rows), the tooltip, Toast,
+    /// Dialog titles, the HUD widgets (Counter, TransientLayer, Compass labels), ButtonPrompt,
+    /// toolbar buttons, NumberField's prefix and suffix, PropertyGrid names, the drag ghost,
+    /// DockSpace's empty text, the touch controls and the touch selection bar. Editable text has
+    /// no decorations: TextField and TextEdit (and the code editor). The decorations draw even
+    /// when the text colour is transparent, so outline-only and shadow-only (hollow) text work;
+    /// fade text with opacity (Widget::setOpacity), which fades the text and its decorations
+    /// together, as every colour takes the paint opacity.
+    std::optional<TextOutline> textOutline{};
+    /// Drawn under the glyphs and the outline, by the same widgets as textOutline.
+    std::optional<TextShadow> textShadow{};
     friend bool operator==(const Style&, const Style&) = default;
 };
 
@@ -179,6 +236,22 @@ struct StylePatch {
     bool clearEffects = false;
     bool clearSpread = false, clearColorEffect = false, clearDeform = false, clearBackdrop = false,
          clearShader = false;
+    /// Style::fontWeight.
+    std::optional<int> fontWeight{};
+    /// Style::fontItalic.
+    std::optional<bool> fontItalic{};
+    /// Style::lineHeight.
+    OptionalFloat lineHeight{};
+    /// Style::letterSpacing.
+    OptionalFloat letterSpacing{};
+    /// Style::textOutline (clearTextOutline removes one).
+    std::optional<TextOutline> textOutline{};
+    /// Style::textShadow (clearTextShadow removes one).
+    std::optional<TextShadow> textShadow{};
+    /// Removes Style::textOutline; wins over textOutline set in the same patch.
+    bool clearTextOutline = false;
+    /// Removes Style::textShadow; wins over textShadow set in the same patch.
+    bool clearTextShadow = false;
 
     void applyTo(Style& s) const;
 };
@@ -189,7 +262,8 @@ struct StylePatch {
 /// lerp(Effects, Effects, float) does. Images: equal skins (==) keep the skin, and the tints lerp
 /// as colours; different skins (image to none and none to image included) give skin = b.skin,
 /// skinFrom = a.skin and skinMix = t, and at t >= 1 skinFrom is empty and skinMix 1. Marks follow
-/// the same rule. imageFilter, skinFit, overscroll and focusRingSkin snap at t >= 0.5.
+/// the same rule. imageFilter, skinFit, overscroll and focusRingSkin snap at t >= 0.5, and so does
+/// lineHeight when either end is the font's own (0, negative or NaN), which is not a multiplier.
 Style lerp(const Style& a, const Style& b, float t);
 
 /// Which widgets a theme rule styles (Theme::rule). An empty type or tag matches any, every state

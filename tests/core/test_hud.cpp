@@ -660,3 +660,209 @@ TEST_CASE("extremes interpolate without overflow") {
     CHECK(c.displayedValue() == 1000);
     ctx.paintWindow(win);
 }
+
+TEST_CASE("a counter shows decimals with its separators") {
+    wb::Counter c;
+    c.setDecimals(2).setGrouping(true);
+    c.setNumberImmediate(1234.5);
+    CHECK(c.displayedText() == "1,234.50");
+    CHECK(c.number() == 1234.5);
+    CHECK(c.value() == 1235);  // rounded half away from zero
+    c.setGroupSeparator(".").setDecimalSeparator(",");
+    CHECK(c.displayedText() == "1.234,50");
+    // An empty group separator is setGrouping(false).
+    c.setGroupSeparator("");
+    CHECK(c.displayedText() == "1234,50");
+    c.setGroupSeparator(",").setDecimalSeparator(".").setGrouping(false);
+    CHECK(c.displayedText() == "1234.50");
+    c.setGrouping(true);
+    // Half away from zero at the chosen decimals (0.125 is exact in binary).
+    c.setNumberImmediate(0.125);
+    CHECK(c.displayedText() == "0.13");
+    c.setNumberImmediate(-0.125);
+    CHECK(c.displayedText() == "-0.13");
+    CHECK(c.value() == 0);
+    // A value that rounds to zero shows no minus; a carry reaches the integer part.
+    c.setNumberImmediate(-0.001);
+    CHECK(c.displayedText() == "0.00");
+    c.setNumberImmediate(999.999);
+    CHECK(c.displayedText() == "1,000.00");
+    c.setNumberImmediate(-2.5);
+    CHECK(c.value() == -3);
+    // Decimals clamp to [0, 6].
+    c.setDecimals(9).setNumberImmediate(1.5);
+    CHECK(c.displayedText() == "1.500000");
+    c.setDecimals(-1);
+    CHECK(c.displayedText() == "2");
+    // The integer API is the same value.
+    c.setDecimals(1).setValueImmediate(7);
+    CHECK(c.number() == 7.0);
+    CHECK(c.displayedText() == "7.0");
+}
+
+TEST_CASE("a counter formats time") {
+    wb::Counter c;
+    c.setTimeFormat(wb::CounterTime::MinSec).setNumberImmediate(75.4);
+    CHECK(c.displayedText() == "1:15");
+    c.setNumberImmediate(59.5);
+    CHECK(c.displayedText() == "1:00");
+    c.setNumberImmediate(0);
+    CHECK(c.displayedText() == "0:00");
+    c.setNumberImmediate(-75.4);
+    CHECK(c.displayedText() == "-1:15");
+    c.setTimeFormat(wb::CounterTime::MinSecMillis).setNumberImmediate(75.4);
+    CHECK(c.displayedText() == "1:15.400");
+    c.setDecimalSeparator(",");
+    CHECK(c.displayedText() == "1:15,400");
+    c.setDecimalSeparator(".").setNumberImmediate(-0.0004);
+    CHECK(c.displayedText() == "0:00.000");
+    c.setTimeFormat(wb::CounterTime::HourMinSec).setNumberImmediate(3725);
+    CHECK(c.displayedText() == "1:02:05");
+    c.setNumberImmediate(-3725);
+    CHECK(c.displayedText() == "-1:02:05");
+    // Grouping and decimals do not apply to time.
+    c.setGrouping(true).setDecimals(2).setNumberImmediate(1e12);
+    CHECK(c.displayedText() == "277777777:46:40");
+    c.setTimeFormat(wb::CounterTime::Off);
+    CHECK(c.displayedText() == "1,000,000,000,000.00");
+}
+
+TEST_CASE("a counter rounds the value at its last place as a whole, carrying into the parts above") {
+    wb::Counter c;
+    // 59.9995 is held a hair under the half: it still rounds up, as 59.99951 does, and the
+    // seconds carry into the minutes.
+    c.setTimeFormat(wb::CounterTime::MinSecMillis).setNumberImmediate(59.9995);
+    CHECK(c.displayedText() == "1:00.000");
+    c.setNumberImmediate(59.99951);
+    CHECK(c.displayedText() == "1:00.000");
+    c.setNumberImmediate(59.9994);
+    CHECK(c.displayedText() == "0:59.999");
+    c.setNumberImmediate(119.9996);  // a minutes carry
+    CHECK(c.displayedText() == "2:00.000");
+    c.setNumberImmediate(-59.9995);
+    CHECK(c.displayedText() == "-1:00.000");
+    c.setTimeFormat(wb::CounterTime::HourMinSec).setNumberImmediate(3599.5);  // an hours carry
+    CHECK(c.displayedText() == "1:00:00");
+    c.setNumberImmediate(7199.6);
+    CHECK(c.displayedText() == "2:00:00");
+    // Two decimals: 1.995 rounds half away from zero like 0.125 does at its place.
+    c.setTimeFormat(wb::CounterTime::Off).setDecimals(2).setNumberImmediate(1.995);
+    CHECK(c.displayedText() == "2.00");
+    c.setNumberImmediate(2.675);
+    CHECK(c.displayedText() == "2.68");
+    c.setNumberImmediate(1.994);
+    CHECK(c.displayedText() == "1.99");
+}
+
+TEST_CASE("a counter at large and non-finite numbers") {
+    wb::Counter c;
+    c.setDecimals(2).setGrouping(true);
+    c.setNumberImmediate(-1e12);
+    CHECK(c.displayedText() == "-1,000,000,000,000.00");
+    // Beyond the int64 range a number clamps to it.
+    c.setNumberImmediate(1e30);
+    CHECK(c.displayedText() == "9,223,372,036,854,775,807.00");
+    CHECK(c.value() == kMax);
+    c.setNumberImmediate(-std::numeric_limits<double>::infinity());
+    CHECK(c.displayedText() == "-9,223,372,036,854,775,808.00");
+    CHECK(c.value() == kMin);
+    for (const auto t : {wb::CounterTime::MinSec, wb::CounterTime::MinSecMillis, wb::CounterTime::HourMinSec}) {
+        c.setTimeFormat(t).setNumberImmediate(1e30);
+        CHECK(c.displayedText().find_first_not_of("0123456789:.") == std::string_view::npos);
+        c.setNumberImmediate(-1e30);
+        CHECK(c.displayedText().substr(0, 1) == "-");
+        CHECK(c.displayedText().find_first_not_of("-0123456789:.", 1) == std::string_view::npos);
+    }
+    // NaN is ignored.
+    c.setTimeFormat(wb::CounterTime::Off).setNumberImmediate(12.5);
+    c.setNumberImmediate(std::nan("")).setNumber(std::nan(""));
+    CHECK(c.number() == 12.5);
+    CHECK(c.displayedText() == "12.50");
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 100}});
+    auto& d = win.root().add<wb::Counter>();
+    d.setNumberImmediate(3.25).setNumber(std::nan(""));
+    ctx.update(1);
+    CHECK(d.number() == 3.25);
+    CHECK(d.displayedText() == "3");
+}
+
+TEST_CASE("a counting number keeps its decimals or time format") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 100}});
+    auto& c = win.root().add<wb::Counter>();
+    c.setSeconds(1).setEasing(wb::Ease::Linear).setDecimals(2);
+    c.setNumber(10.5);
+    ctx.update(0.5);
+    CHECK(c.displayedText() == "5.25");
+    CHECK(c.displayedValue() == 5);
+    ctx.update(0.5);
+    CHECK(c.displayedText() == "10.50");
+    // Whole-second time shows whole seconds (floored) while it counts, then the rounded value.
+    c.setTimeFormat(wb::CounterTime::MinSec).setNumberImmediate(0).setNumber(10.6);
+    ctx.update(0.45);  // 4.77 s
+    CHECK(c.displayedText() == "0:04");
+    ctx.update(0.55);
+    CHECK(c.displayedText() == "0:11");
+    c.setTimeFormat(wb::CounterTime::MinSecMillis).setNumberImmediate(0).setNumber(10);
+    ctx.update(0.25);
+    CHECK(c.displayedText() == "0:02.500");
+    ctx.update(0.75);
+    CHECK(c.displayedText() == "0:10.000");
+}
+
+TEST_CASE("reserved digits keep a counter's width steady in every format") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 100}});
+    auto& row = win.root().add<wb::Row>();
+    row.layout().crossAlign = wb::Align::Start;
+    auto& c = row.add<CountingCounter>();
+    c.setReserveDigits(4).setDecimals(2);
+    ctx.update(0);
+    const wb::Insets pad = c.style().padding;
+    const float padW = pad.left + pad.right;
+    // MonoTestFont: every glyph advances 8.4. Four digits, the separator, two decimals.
+    for (const double v : {0.0, 1.25, 98.76, 1234.56, 9999.99})
+        CHECK(c.setNumberImmediate(v).measure({1000, 1000}).w == Approx(7 * 8.4 + padW));
+    c.setGrouping(true);
+    for (const double v : {0.0, 1234.56})
+        CHECK(c.setNumberImmediate(v).measure({1000, 1000}).w == Approx(8 * 8.4 + padW));
+    // More digits than reserved take more room.
+    CHECK(c.setNumberImmediate(12345.5).measure({1000, 1000}).w == Approx(9 * 8.4 + padW));
+    c.setGrouping(false).setDecimals(0).setReserveDigits(2);
+    // Time: the reserve is the leading field's; the separators and fixed fields add their own.
+    c.setTimeFormat(wb::CounterTime::MinSec);
+    for (const double v : {0.0, 5.0, 59.9, 600.0, 5999.0})
+        CHECK(c.setNumberImmediate(v).measure({1000, 1000}).w == Approx(5 * 8.4 + padW));
+    c.setTimeFormat(wb::CounterTime::MinSecMillis);
+    for (const double v : {0.0, 75.4, 5999.999})
+        CHECK(c.setNumberImmediate(v).measure({1000, 1000}).w == Approx(9 * 8.4 + padW));
+    c.setTimeFormat(wb::CounterTime::HourMinSec);
+    for (const double v : {0.0, 3725.0, 359999.0})
+        CHECK(c.setNumberImmediate(v).measure({1000, 1000}).w == Approx(8 * 8.4 + padW));
+    // A count within the reserve never relayouts.
+    c.setTimeFormat(wb::CounterTime::Off).setDecimals(2).setNumberImmediate(0).setSeconds(1);
+    ctx.update(0);
+    c.measures = c.arranges = 0;
+    c.setNumber(99.99);
+    for (int i = 0; i < 70; ++i) {
+        ctx.update(1.0 / 60);
+        ctx.paintWindow(win);
+    }
+    CHECK(c.displayedText() == "99.99");
+    CHECK(c.measures == 0);
+    CHECK(c.arranges == 0);
+}
+
+TEST_CASE("a counter draws a separator of several bytes as one piece") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 100}});
+    auto& c = win.root().add<wb::Counter>();
+    c.setGrouping(true).setGroupSeparator("\xC2\xA0").setNumberImmediate(1234567);  // no-break space
+    CHECK(c.displayedText() == "1\xC2\xA0" "234\xC2\xA0" "567");
+    ctx.update(0);
+    // Seven digits and two separators, each one glyph wide.
+    const wb::Insets pad = c.style().padding;
+    CHECK(c.measure({1000, 1000}).w == Approx(9 * 8.4 + pad.left + pad.right));
+    ctx.paintWindow(win);
+}

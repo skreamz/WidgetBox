@@ -356,7 +356,8 @@ Size Toast::measure(Size available) {
     if (Widget* a = actionOf(*this)) act = a->measureCached({kInf, kInf});
     const float used = pad.left + pad.right + kAccentWidth + kGap + (closable_ ? kCloseSize + kGap : 0.f) +
                        (act.w > 0 ? clean(act.w) + kGap : 0.f);
-    const Size text = detail::measureText(*this, text_, {.maxWidth = std::max(0.f, w - used), .wrap = true});
+    const Size text = detail::measureText(
+        *this, text_, detail::multiLineOptions(style(), {.maxWidth = std::max(0.f, w - used), .wrap = true}));
     const float h = std::max({text.h, clean(act.h), closable_ ? kCloseSize : 0.f});
     return {w, h + pad.top + pad.bottom};
 }
@@ -388,9 +389,10 @@ void Toast::paintContent(Painter& p) {
         detail::paintSkinOrFill(p, *this, 1, accent, a, a.radius > 0 ? a.radius : 0.f);
     }
     const Style& s = style();
-    if (s.foreground.a > 0 && !text_.empty()) {
+    if (detail::drawsText(s, s.foreground) && !text_.empty()) {
         const Rect box{b.x + textBox_.x, b.y + textBox_.y, textBox_.w, textBox_.h};
-        detail::paintText(p, *this, text_, box, s.foreground, {.maxWidth = box.w, .wrap = true}, Align::Start, b);
+        detail::paintText(p, *this, text_, box, s.foreground, detail::multiLineOptions(s, {.maxWidth = box.w, .wrap = true}),
+                          Align::Start, b);
     }
     if (!closable_) return;
     // The x is part "close"'s mark, over the square around it.

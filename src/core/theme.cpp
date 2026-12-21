@@ -1,4 +1,5 @@
 #include "widgetbox/theme.hpp"
+#include "widgetbox/font.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +17,22 @@ float clamp01(float t) { return std::isnan(t) ? 0.f : std::clamp(t, 0.f, 1.f); }
 float mix(float a, float b, float t) { return a + (b - a) * t; }
 Color applyMix(Color c, const std::optional<ColorMix>& m) {
     return m ? lerp(c, m->toward, clamp01(m->amount)) : c;
+}
+
+// The text decorations of Style's lerp: two set ones interpolate their colours and the shadow's
+// offset; the outline width and the shadow blur snap at t >= 0.5, as the other non-animated
+// fields do (each distinct width or blur is a glyph variant rasterized into the atlas, so they
+// never animate). A decoration on one side only snaps at t >= 0.5, as the other optionals do.
+std::optional<TextOutline> lerpOutline(const std::optional<TextOutline>& a, const std::optional<TextOutline>& b,
+                                       float t) {
+    if (!a || !b) return t >= 0.5f ? b : a;
+    return TextOutline{t >= 0.5f ? b->width : a->width, lerp(a->color, b->color, t)};
+}
+std::optional<TextShadow> lerpTextShadow(const std::optional<TextShadow>& a, const std::optional<TextShadow>& b,
+                                         float t) {
+    if (!a || !b) return t >= 0.5f ? b : a;
+    return TextShadow{{mix(a->offset.x, b->offset.x, t), mix(a->offset.y, b->offset.y, t)},
+                      t >= 0.5f ? b->blur : a->blur, lerp(a->color, b->color, t)};
 }
 
 // The image rule of Style's lerp: an unchanged image stays; a changed one (to or from none
@@ -83,6 +100,14 @@ void StylePatch::applyTo(Style& s) const {
     if (clearDeform) s.effects.deform.reset();
     if (clearBackdrop) s.effects.backdrop.reset();
     if (clearShader) s.effects.shader.reset();
+    if (fontWeight) s.fontWeight = *fontWeight;
+    if (fontItalic) s.fontItalic = *fontItalic;
+    if (lineHeight) s.lineHeight = *lineHeight;
+    if (letterSpacing) s.letterSpacing = std::clamp(*letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing);
+    if (textOutline) s.textOutline = textOutline;
+    if (clearTextOutline) s.textOutline.reset();
+    if (textShadow) s.textShadow = textShadow;
+    if (clearTextShadow) s.textShadow.reset();
     // Relative: after every absolute field.
     s.background = applyMix(s.background, backgroundMix);
     s.foreground = applyMix(s.foreground, foregroundMix);
@@ -117,6 +142,16 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.fontFamily = snap.fontFamily;
     r.triggers = snap.triggers;
     r.effects = lerp(a.effects, b.effects, t);
+    r.fontWeight = snap.fontWeight;
+    r.fontItalic = snap.fontItalic;
+    // 0 (or a negative or NaN value) is "the font's own", not a multiplier of 0: between it and a
+    // multiplier the line height snaps half-way, as the other fields that cannot animate do.
+    const auto setsLineHeight = [](float v) { return std::isfinite(v) && v > 0; };
+    r.lineHeight = setsLineHeight(a.lineHeight) && setsLineHeight(b.lineHeight) ? mix(a.lineHeight, b.lineHeight, t)
+                                                                                : snap.lineHeight;
+    r.letterSpacing = mix(a.letterSpacing, b.letterSpacing, t);
+    r.textOutline = lerpOutline(a.textOutline, b.textOutline, t);
+    r.textShadow = lerpTextShadow(a.textShadow, b.textShadow, t);
     return r;
 }
 

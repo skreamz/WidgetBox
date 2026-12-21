@@ -340,12 +340,15 @@ private:
 /// rule for the virtual type "TextSpan" with the class as its tag (TextSpan.keyword), resolved as
 /// theme().resolve("TextSpan", class, {}); a field equal to that of the class-less
 /// resolve("TextSpan", "", {}) counts as unset (the TextEdit's own applies). Fields used:
-/// foreground, background and fontFamily (weights by family name); setSpanStyle overrides them in
-/// code. While the TextEdit is disabled, span foregrounds are ignored. Where spans overlap, each
-/// field comes from the highest layer priority (ties: the later-created layer), and within a layer
-/// from the later span (in lineSpans order) that sets it. A span's font family splits its line's
-/// chunks (shaping restarts there; an edge inside a grapheme cluster moves to the cluster's end,
-/// so the cluster keeps the family it starts in); spans that change only colours are painted without laying the
+/// foreground, background, fontFamily, fontWeight and fontItalic (bold keywords, italic
+/// comments; a face the family lacks is synthesised); setSpanStyle overrides them in code. While
+/// the TextEdit is disabled, span foregrounds are ignored. Where spans overlap, each field comes
+/// from the highest layer priority (ties: the later-created layer), and within a layer from the
+/// later span (in lineSpans order) that sets it; the family, weight and italic are fields of their
+/// own too, so an italic span over a bold one is bold italic, and a family span over bold keeps the
+/// bold. (A field equal to the class-less rule's counts as unset, so a span cannot set weight 400
+/// back over a bold one.) A span's face splits its line's chunks (shaping restarts there; an edge inside a
+/// grapheme cluster moves to the cluster's end, so the cluster keeps the face it starts in); spans that change only colours are painted without laying the
 /// line out again. Mapping (before the document's changed is emitted, so every changed handler
 /// sees them moved): inserted lines get none, removed lines lose theirs; on a change's lines a span
 /// after the change moves with its text, one overlapping a removed range shrinks, one containing an

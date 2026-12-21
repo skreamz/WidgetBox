@@ -1,6 +1,8 @@
 // Dropdown: a select-only list in a Popup of the window's overlay.
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -22,6 +24,9 @@ constexpr float kArrowWidth = 10, kArrowHeight = 6;
 constexpr float kArrowInset = 12;  // from the Dropdown's right edge to the arrow's
 constexpr float kArrowStroke = 1.5f;
 constexpr float kListMaxHeight = 320;
+
+// Equal floats by their bits, so a NaN style value still matches itself.
+bool sameBits(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b); }
 
 // +1 for Down / D-pad down, -1 for Up / D-pad up (presses only), else 0.
 int verticalStep(const Event& e) {
@@ -331,11 +336,15 @@ Size Dropdown::measure(Size) {
                      .theme = &th,
                      .generation = th.generation(),
                      .family = std::string(detail::fontFamilyOf(*this)),
+                     .weight = detail::fontKeyOf(*this).weight,
+                     .italic = style().fontItalic,
+                     .letterSpacing = style().letterSpacing,
                      .fontSize = style().fontSize,
                      .scale = ctx ? ctx->userScale() * window()->dpiScale() : 1.f};
     MeasureCache& c = measured_;
     if (!(c.valid && c.provider == key.provider && c.fontsGeneration == key.fontsGeneration &&
           c.theme == key.theme && c.generation == key.generation && c.family == key.family &&
+          c.weight == key.weight && c.italic == key.italic && sameBits(c.letterSpacing, key.letterSpacing) &&
           c.fontSize == key.fontSize && c.scale == key.scale)) {
         // The placeholder counts even when empty, so an empty Dropdown keeps a line's height.
         Size m = detail::measureText(*this, placeholder_, {});

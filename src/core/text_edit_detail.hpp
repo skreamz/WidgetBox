@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -286,8 +287,8 @@ private:
     std::uint64_t* counter_ = nullptr;
 };
 
-// A run of a line's bytes [begin, end) that a span sets in font family `family` (an index into
-// TextEdit::Impl::spanFamilies, never 0).
+// A run of a line's bytes [begin, end) that a span sets in face `family` (an index into
+// TextEdit::Impl::spanFamilies: a family, weight and italic; never 0).
 struct FamilyRun {
     std::uint32_t begin = 0, end = 0;
     std::uint16_t family = 0;
@@ -482,6 +483,9 @@ struct TextEdit::Impl {
     const FontProvider* keyProvider = nullptr;
     std::uint64_t keyFonts = 0;
     std::string keyFamily;
+    int keyWeight = 400;
+    bool keyItalic = false;
+    float keySpacing = 0, keyLineHeight = 0;  // the style's letter spacing and line height, cleaned
     float keySize = 0, keyScale = 0;
     int keyTab = 0;
     float spaceAdvance = -1;  // lazily measured; < 0: not yet
@@ -753,7 +757,17 @@ struct TextEdit::Impl {
     bool looksValid = false;
     bool anyFamily = false;           // some class's look sets a family
     bool familiesStale = false;       // a layer's priority changed under family spans
-    std::vector<std::string> spanFamilies{""};  // interned family names; 0: the TextEdit's own
+    // A span class's face: each unset field is the TextEdit's own.
+    struct SpanFace {
+        std::string family;          // empty: the TextEdit's family
+        std::optional<int> weight;   // clamped to [100, 900] when used
+        std::optional<bool> italic;
+        bool operator==(const SpanFace&) const = default;
+    };
+    // Interned faces (ids never change meaning, so an id compares as its face); 0: the TextEdit's
+    // own face. Mutable: resolveSpans interns the faces that overlapping spans merge into. A deque,
+    // so a face's family stays where it is (FontKeys view it) as faces are added.
+    mutable std::deque<SpanFace> spanFamilies{SpanFace{}};
     // visibleLines() as last reported by visibleLinesChanged; `visibleForce` reports it again.
     std::pair<std::size_t, std::size_t> visibleReported{0, 0};
     bool visibleForce = false;
@@ -762,9 +776,12 @@ struct TextEdit::Impl {
     bool refreshLooks();
     // refreshLooks, marking the layouts stale (for the next syncKey) when a family changed.
     void ensureLooks();
-    std::uint16_t internFamily(const std::string& family);
+    // The id of `face`, interned on first use (0 for the TextEdit's own face).
+    std::uint16_t internFamily(const SpanFace& face) const;
     // The looks of line's spans across the layers, merged by precedence: runs that set at least
-    // one field, sorted and disjoint. `familyOnly` resolves only the families. Reads the looks as
+    // one field, sorted and disjoint. The faces merge field by field too: a run's face is each
+    // covering span's family, weight and italic laid over the ones below where that span sets
+    // them (italic over bold is bold italic), interned. `familyOnly` resolves only the families. Reads the looks as
     // last resolved (syncKey and the span calls refresh them), so painting and laying out change
     // nothing here.
     void resolveSpans(std::size_t line, std::vector<detail::StyleRun>& out, bool familyOnly) const;
@@ -868,6 +885,8 @@ struct TextEdit::Impl {
     mutable const FontProvider* digitProvider = nullptr;
     mutable std::uint64_t digitFonts = 0;
     mutable std::string digitFamily;
+    mutable int digitWeight = 400;
+    mutable bool digitItalic = false;
     mutable float digitSize = 0, digitScale = 0;
     float digitWidth() const;
     // The line numbers' column width (0 while they are off).
@@ -1210,6 +1229,15 @@ struct TextEdit::Impl {
     std::vector<CaretStop> measureStops(std::string_view text, std::uint16_t family = 0);
     // The family name a chunk is measured and shaped in.
     const std::string& familyName(std::uint16_t family) const;
+    // The font a chunk is measured and shaped in: face `family`'s family, weight and italic, each
+    // unset one the TextEdit's own (as of the last syncKey).
+    FontKey keyFont(std::uint16_t family = 0) const;
+    // The options a chunk is measured and shaped with: the TextEdit's letter spacing and line
+    // height (as of the last syncKey).
+    TextOptions keyOptions() const;
+    // keyOptions() without the letter spacing: the gutter's numbers and the fold marker sit in the
+    // rows' line pitch but are not spaced.
+    TextOptions pitchOptions() const;
     float spaceWidth();
     void shape(detail::Segment& g, std::size_t line, std::uint16_t family);
     void shapeBytes(detail::Segment& g, std::string_view bytes, std::uint16_t family);

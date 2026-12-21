@@ -38,6 +38,7 @@ std::vector<wb::Rect> flowCards(std::span<const int> spans, std::span<const floa
                                 float gap, float* height = nullptr);
 
 // Lays its cards out with flowCards at its own width, every layout (so a resize reflows it).
+// Hand-built until GridView picks its own columns and cell sizes (gap 35, batch 8).
 class CardGrid : public wb::Widget {
 public:
     CardGrid() { setHitTestVisible(false); }

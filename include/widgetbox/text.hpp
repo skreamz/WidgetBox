@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -26,7 +27,9 @@ struct FontSystemOptions {
     int pageSize = 1024;
     int maxPages = 4;
     float maxRasterPx = 256;
-    bool embeddedInter = true;  ///< register "Inter" (face 0) and "Inter SemiBold" (face 1)
+    /// Register "Inter" (faces 0 and 1: Regular, and SemiBold as its weight 600) and
+    /// "Inter SemiBold" (face 1).
+    bool embeddedInter = true;
 };
 
 /// One shaped glyph. `advance`, `dx` and `dy` are in layout units; `dy` is y-down (HarfBuzz's
@@ -48,6 +51,29 @@ struct ShapedGlyph {
 /// measured from the line start in logical order; other control characters (Cc) have no advance
 /// and no quad.
 /// An unknown family uses the default family, which is the first family added.
+///
+/// Weight and slant (FontKey, the *For calls; the family-only calls ask for 400 upright):
+/// - Each face's weight and italic come from its OS/2 table (usWeightClass; the italic or oblique
+///   bit of fsSelection). A face without the table is 400 and upright.
+/// - Only the faces of one design family compete: those whose own family name (the font's name
+///   table: the typographic family, name ID 16, else the family, ID 1, case ignored) is that of the
+///   family's first face added. A first face that names no family is a group of its own. Faces of
+///   other design families (an icon font, a CJK fallback) are never promoted: they stay fallbacks,
+///   in the order added, whatever weight or slant is asked for.
+/// - Within that group a request picks a face by CSS font matching: the faces of the requested
+///   slant if the group has any, else all of them; among those the nearest weight (asked for 400
+///   to 500: up to 500 first, then lighter, then heavier; below 400: lighter first; above 500:
+///   heavier first). Every group face of that weight and slant leads the chain in the order added;
+///   the family's other faces follow in the order added, as fallbacks. So a family of a SemiBold
+///   face then a Regular face of the same design leads with the Regular face when asked for 400.
+/// - What a face lacks is synthesised, deterministically: a face lighter than 600 asked for 600 or
+///   more is emboldened by (weight - face weight) / 300 / 24 em in x and y (1/24 em from 400 to
+///   700), which widens its advances by as much; an upright face asked for italic is slanted
+///   12 degrees. Line metrics never change. Glyphs are cached per synthesis.
+/// - So a family of regular upright faces asked for 400 upright is its chain as always.
+///
+/// TextOptions::letterSpacing, lineHeight and maxLines are laid out natively by measureFor,
+/// shapeFor and caretStopsFor (letterSpacing only there), as TextOptions describes them.
 /// Must not outlive the Context it was created with: its destructor destroys the atlas pages
 /// through the Context, then its HarfBuzz and FreeType objects. Not thread-safe: use it from the
 /// UI thread only (shaping mutates per-face HarfBuzz state).
@@ -77,8 +103,8 @@ struct ShapedGlyph {
 ///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
 /// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line
-/// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, font
-/// weight/style selection beyond family names.
+/// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, variable
+/// font axes.
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -103,15 +129,45 @@ public:
     /// clamped to 8192.
     std::vector<ShapedGlyph> shapeLine(std::string_view utf8, std::string_view family, float size, float scale);
 
+    /// metricsFor(FontKey{family}, size, scale).
     FontMetrics metrics(std::string_view family, float size, float scale) override;
+    /// The picked face's line metrics (see above), never changed by synthesis.
+    FontMetrics metricsFor(const FontKey& font, float size, float scale) override;
+    /// measureFor(utf8, FontKey{family}, size, scale, opts).
     Size measure(std::string_view utf8, std::string_view family, float size, float scale,
                  const TextOptions& opts) override;
+    /// The size shapeFor() would give, without rasterizing its glyphs.
+    Size measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                    const TextOptions& opts) override;
     /// One quad per visible glyph (blank glyphs such as spaces get none), rasterized into R8
     /// atlas pages at the physical size and snapped so every quad is whole physical px. A size
     /// above maxRasterPx, or a glyph too big for a page, is rasterized smaller and its quad scaled
     /// up. `size`, `lineCount` and `elided` match measure() and the layout.
     GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                    const TextOptions& opts) override;
+    /// shape() in the face `font` picks, synthesised as needed (see above). shape() is
+    /// shapeFor(utf8, FontKey{family}, size, scale, opts).
+    GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                      const TextOptions& opts) override;
+    /// shapeFor() drawn from stroked and blurred glyphs. The outline is the glyph outline stroked
+    /// with round joins, outside border only, at variant.outline * scale physical px; the blur is
+    /// a separable Gaussian (sigma = radius / 2) of that coverage at variant.blur * scale
+    /// physical px, padded so nothing is cut. Both are quantised to 1/4 physical px and capped at
+    /// 128 physical px, and the bitmaps are cached in the glyph atlas beside the plain glyphs (the
+    /// same eviction and atlasGeneration rules). A variant of {0, 0} is shapeFor's run. Never
+    /// nullopt.
+    std::optional<GlyphRun> shapeVariantFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                                            const TextOptions& opts, const GlyphVariant& variant) override;
+    /// Rich text (FontProvider::shapeRunsFor): each run's text between line breaks is shaped once
+    /// in the face its FontKey picks, the lines are broken from the same caret stops
+    /// caretStopsFor gives (so the lines break exactly where FontProvider's default breaks them),
+    /// and every glyph is rasterized at its final position, at quarter-px precision as shapeFor
+    /// places glyphs.
+    GlyphRun shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts) override;
+    /// shapeRunsFor() drawn from stroked and blurred glyphs, as shapeVariantFor is to shapeFor.
+    /// Never nullopt.
+    std::optional<GlyphRun> shapeRunsVariantFor(std::span<const TextRun> runs, float scale, const TextOptions& opts,
+                                                const GlyphVariant& variant) override;
     /// Caret stops from the same shaping as shapeLine: a stop at each cluster start, and inside
     /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D,
     /// U+FE00..U+FE0F or U+E0100..U+E01EF), k stops split evenly across the cluster's advance
@@ -125,6 +181,10 @@ public:
     /// L, V or a syllable; V or an LV syllable then V or T; T or an LVT syllable then T).
     std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                       float scale) override;
+    /// caretStops() in the face `font` picks. caretStops() is caretStopsFor(utf8, FontKey{family},
+    /// size, scale, {}).
+    std::vector<CaretStop> caretStopsFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                                         const TextOptions& opts) override;
     /// Raises the page limit or evicts at frame start (see above); otherwise does nothing.
     void beginFrame() override;
     /// Destroys the atlas pages whose ids are not in `inUse` (the textures the last painted

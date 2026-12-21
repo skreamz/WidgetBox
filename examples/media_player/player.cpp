@@ -67,13 +67,13 @@ Player::Player(wb::App& app, const Options& o)
     refresh();
     // The breakpoints follow the shell's and the middle column's widths; the grid's cells, the
     // table's columns and the now-playing cover follow their own widths, the album shown and the
-    // theme's fonts.
+    // theme's fonts (a theme set, a reload of the file, a new font).
     conns_.emplace_back(shell_->resized.connect([this](wb::Size) { onShellResized(); }));
     conns_.emplace_back(center_->resized.connect([this](wb::Size) { fitAlbum(); }));
     conns_.emplace_back(grid_->resized.connect([this](wb::Size) { fitGrid(); }));
     conns_.emplace_back(table_->body().resized.connect([this](wb::Size) { fitTable(); }));
     conns_.emplace_back(nowPage_->resized.connect([this](wb::Size) { fitNowPlaying(); }));
-    conns_.emplace_back(theme_->reloaded.connect([this] {
+    conns_.emplace_back(ctx_.themeChanged.connect([this] {
         fitGrid();
         fitTable();
     }));
@@ -139,20 +139,21 @@ void Player::buildTransportButtons(wb::Widget& parent, Transport& t, bool withLi
 void Player::buildSeekRow(wb::Widget& parent, Transport& t) {
     auto& row = parent.add<wb::Row>();
     row.setSpacing(12);
-    const float timeW = timeLabelWidth();
-    t.elapsed = &row.add<wb::Label>("0:00");
-    t.elapsed->setTag("time");
-    t.elapsed->layout().minSize.w = timeW;
-    t.elapsed->layout().crossAlign = wb::Align::Center;
+    // Times as m:ss, two minute digits reserved, so a ticking time never moves the slider.
+    auto addTime = [&row] {
+        auto& c = row.add<wb::Counter>();
+        c.setTag("time");
+        c.setTimeFormat(wb::CounterTime::MinSec).setReserveDigits(2);
+        c.layout().crossAlign = wb::Align::Center;
+        return &c;
+    };
+    t.elapsed = addTime();
     t.seek = &row.add<wb::Slider>(0.f, 1.f, 0.f);
     t.seek->setAccessibleName("Seek");
     t.seek->layout().stretch = 1;
     t.seek->layout().minSize.w = 80;
     t.seek->layout().preferred.h = kTouchTarget;
-    t.total = &row.add<wb::Label>("0:00");
-    t.total->setTag("time");
-    t.total->layout().minSize.w = timeW;
-    t.total->layout().crossAlign = wb::Align::Center;
+    t.total = addTime();
 }
 
 void Player::buildVolume(wb::Widget& parent, Transport& t) {
@@ -811,18 +812,6 @@ void Player::fitTable() {
         if (std::abs(table_->column(i).width - widths[i]) > 0.5f) table_->setColumnWidth(i, widths[i]);
 }
 
-float Player::timeLabelWidth() {
-    // The widest "m:ss" up to "88:88" in the time labels' font, so a ticking time never moves
-    // the slider or gets cut.
-    const wb::Style s = ctx_.theme().resolve("Label", "time", {});
-    float w = 0;
-    for (char d = '0'; d <= '9'; ++d) {
-        const std::string t{d, d, ':', d, d};
-        w = std::max(w, textWidth(s, t));
-    }
-    return std::ceil(w + s.padding.left + s.padding.right + 2);
-}
-
 float Player::volumeFactor() const { return playback_.muted() ? 0.12f : 0.35f + 0.65f * playback_.volume(); }
 
 void Player::refresh() {
@@ -853,7 +842,7 @@ void Player::refreshTrack() {
         tr->likeIcon->setTag(liked ? "heart-on" : "heart");
         tr->like->setAccessibleName(liked ? "Unlike" : "Like");
         tr->seek->setRange(0, static_cast<float>(playback_.duration()));
-        tr->total->setText(mp::formatTime(playback_.duration()));
+        tr->total->setNumberImmediate(playback_.duration());
     }
 }
 
@@ -870,14 +859,15 @@ void Player::refreshPosition() {
     }
     const bool playing = playback_.playing(), muted = playback_.muted();
     const auto pos = static_cast<float>(playback_.position());
-    const std::string elapsed = mp::formatTime(playback_.position());
+    // The seconds passed, as mp::formatTime shows them (floored).
+    const double elapsed = std::floor(playback_.position());
     // Icons, names and tooltips only when they change (this runs every frame while playing).
     const bool toggled = shownPlaying_ != playing, muteToggled = shownMuted_ != muted;
     shownPlaying_ = playing;
     shownMuted_ = muted;
     for (Transport* tr : {&wide_t_, &narrow_t_}) {
         if (tr->seek->value() != pos) tr->seek->setValue(pos);
-        tr->elapsed->setText(elapsed);
+        tr->elapsed->setNumberImmediate(elapsed);
         if (toggled) {
             tr->playIcon->setTag(playing ? "pause" : "play");
             tr->play->setAccessibleName(playing ? "Pause" : "Play");

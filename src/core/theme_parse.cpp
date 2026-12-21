@@ -1189,6 +1189,56 @@ private:
             auto v = expectValue(Kind::String, 0);
             if (!v) return false;
             patch.fontFamily = v->text;
+        } else if (n == "font-weight") {
+            const Token& first = peek();
+            auto v = expectValue(std::nullopt, 0, "a font weight (100 to 900, normal or bold)");
+            if (!v) return false;
+            if (v->kind == Kind::Number && !std::isnan(v->number)) {
+                patch.fontWeight = static_cast<int>(std::lround(std::clamp(v->number, 100.f, 900.f)));
+            } else if (v->kind == Kind::Ident && (v->text == "normal" || v->text == "bold")) {
+                patch.fontWeight = v->text == "bold" ? 700 : 400;
+            } else {
+                error(first, "expected a font weight (100 to 900, normal or bold)");
+                return false;
+            }
+        } else if (n == "font-style") {
+            auto v = keyword({"normal", "italic"}, "expected normal or italic");
+            if (!v) return false;
+            patch.fontItalic = *v == "italic";
+        } else if (n == "line-height" || n == "letter-spacing") {
+            const Token& first = peek();
+            auto v = expectValue(std::nullopt, 0, "a number or normal");
+            if (!v) return false;
+            float value = 0;
+            if (v->kind == Kind::Number && !std::isnan(v->number)) {
+                // A line height multiplies the font's: below 0 it is the font's own (0).
+                value = n == "line-height" ? std::max(v->number, 0.f) : v->number;
+            } else if (!(v->kind == Kind::Ident && v->text == "normal")) {
+                error(first, "expected a number or normal");
+                return false;
+            }
+            (n == "line-height" ? patch.lineHeight : patch.letterSpacing) = value;
+        } else if (n == "text-outline") {
+            const Token& first = peek();
+            auto v = expectValue(std::nullopt, 0, "a text outline (width colour) or none");
+            if (!v) return false;
+            if (v->kind == Kind::Ident && v->text == "none") {
+                patch.textOutline.reset();
+                patch.clearTextOutline = true;
+            } else if (v->kind == Kind::Number) {
+                auto color = expectValue(Kind::Color, 0);
+                if (!color) return false;
+                patch.textOutline = TextOutline{std::isnan(v->number) ? 0.f : std::max(v->number, 0.f), color->color};
+                patch.clearTextOutline = false;
+            } else {
+                error(first, "expected a text outline (width colour) or none");
+                return false;
+            }
+        } else if (n == "text-shadow") {
+            auto ts = textShadow();
+            if (!ts) return false;
+            patch.textShadow = *ts;
+            patch.clearTextShadow = !*ts;
         } else if (n == "transition-ease") {
             auto e = easing();
             if (!e) return false;
@@ -1500,6 +1550,37 @@ private:
                 error(first, "padding takes 1, 2 or 4 numbers");
                 return std::nullopt;
         }
+    }
+
+    // text-shadow: none (an empty inner optional), x y [blur] colour, or a shadow token.
+    std::optional<std::optional<TextShadow>> textShadow() {
+        const Token& first = peek();
+        constexpr const char* kWhat = "a text shadow (x y [blur] colour) or none";
+        auto v = expectValue(std::nullopt, 0, kWhat);
+        if (!v) return std::nullopt;
+        const auto blurOf = [](float b) { return std::isnan(b) ? 0.f : std::max(b, 0.f); };
+        if (v->kind == Kind::Ident && v->text == "none") return std::optional<TextShadow>{};
+        if (v->kind == Kind::Shadow)
+            return std::optional<TextShadow>{TextShadow{v->shadow.offset, blurOf(v->shadow.blur), v->shadow.color}};
+        if (v->kind != Kind::Number) {
+            error(first, std::string("expected ") + kWhat);
+            return std::nullopt;
+        }
+        auto y = expectValue(Kind::Number, 0);
+        if (!y) return std::nullopt;
+        const Token& third = peek();
+        auto w = expectValue(std::nullopt, 0, "a blur or a colour");
+        if (!w) return std::nullopt;
+        float blur = 0;
+        if (w->kind == Kind::Number) {
+            blur = blurOf(w->number);
+            w = expectValue(Kind::Color, 0);
+            if (!w) return std::nullopt;
+        } else if (w->kind != Kind::Color) {
+            error(third, "expected a blur or a colour");
+            return std::nullopt;
+        }
+        return std::optional<TextShadow>{TextShadow{{v->number, y->number}, blur, w->color}};
     }
 
     std::optional<Shadow> shadowAfterX(float x) {

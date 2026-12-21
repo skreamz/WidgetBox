@@ -61,6 +61,7 @@ class ScrollMotionObserver;
 struct ScrollMotionHook;
 class GestureArena;
 struct FollowedThemeHook;
+struct ThemeReloadHook;
 }
 
 /// A timer's handle (Context::addTimer). Invalid names no timer.
@@ -971,7 +972,8 @@ public:
     /// animator().timeScale(); exits that ended let their ghosts go and their removals happen),
     /// styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
     /// state changes queued and the restarts of theme-started animations whose widgets
-    /// re-resolved their style), layout, the appear triggers of what became visible (so the first
+    /// re-resolved their style), the theme-change notification (Widget::themeChanged, then
+    /// themeChanged; see themeChanged), layout, the appear triggers of what became visible (so the first
     /// paint shows their first values; a host setter that throws there propagates and drops that
     /// update's remaining appear starts, while queued enter, leave and restart starts stay queued
     /// after a throw), the hover refresh, a stored deferred-flush error is
@@ -1237,6 +1239,20 @@ public:
     void setTheme(std::shared_ptr<const Theme> t, float transitionSeconds);
     /// The theme every widget resolves against unless a subtree has its own (Widget::setTheme).
     const Theme& theme() const { return *theme_; }
+    /// Emitted by update() after setTheme (either overload, or the system appearance the Context
+    /// follows), setFontProvider, a change of the provider's fontsGeneration() (a face added), a
+    /// subtree's Widget::setTheme, a successful ThemeFile reload, or any other in-place edit of a
+    /// theme in use (Theme::rule, setTokens: widgets re-resolve against it in the next update).
+    /// Once per update at most, however many of these came before it. Before it, still in that
+    /// update, Widget::themeChanged() runs on the widgets the change reaches: every widget in every
+    /// window for a Context-wide change (setTheme, fonts), the subtree for Widget::setTheme, and
+    /// the widgets that re-resolved for an in-place edit; each widget once, parents first. Both run
+    /// after the styles step, so style() is already the new theme's, and before layout, so what
+    /// they invalidate is laid out in the same update. Both run inside a DispatchGuard. A change
+    /// made by a handler (a setTheme, a font added) is heard in the next update, never
+    /// recursively. A throwing Widget::themeChanged() propagates from update(); the widgets not
+    /// yet called, then this signal, follow in the next update.
+    Signal<> themeChanged;
 
     /// Defaults to MonoTestFont. A null provider restores the default. Invalidates every window's
     /// layout and requests a redraw. The provider may call back into this Context (textures) from
@@ -1587,6 +1603,7 @@ private:
     friend struct detail::PressHook;
     friend struct detail::ScrollMotionHook;
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
+    friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     /// @endcond
@@ -1803,6 +1820,21 @@ private:
     std::optional<AppearanceThemes> appearanceThemes_;
     /// setTheme without touching the following; seconds as setTheme's transitionSeconds.
     void applyTheme(std::shared_ptr<const Theme> t, float transitionSeconds);
+    /// The theme-change step of update(): Widget::themeChanged() on every widget owed one (every
+    /// widget after a Context-wide change), then themeChanged.
+    void notifyThemeChanged();
+    /// A Context-wide change (applyTheme, setFontProvider, a new fontsGeneration()): every widget
+    /// in a window is owed a call at the next step.
+    bool themeChangePending_ = false;
+    /// Some widget has themeChangeDue_ set (Widget::setTheme, an in-place re-resolve, a call
+    /// that threw before the rest).
+    bool themeWidgetsPending_ = false;
+    /// The signal is owed (every change above, and a ThemeFile reload).
+    bool themeSignalPending_ = false;
+    /// The provider's fontsGeneration() notifyThemeChanged last saw (or setFontProvider set).
+    std::uint64_t themeFontsGeneration_ = 0;
+    /// notifyThemeChanged's widget list (kept for its capacity).
+    std::vector<Widget*> themeWalk_;
     /// While following: the theme for systemAppearance() (applied at once, or with the
     /// following's transition), or nothing when it is Unknown.
     void applyAppearance(bool transition);
@@ -1955,6 +1987,11 @@ namespace detail {
 // but the following does not. Does nothing when the Context does not follow the appearance.
 struct FollowedThemeHook {
     static void apply(Context& c) { c.applyFollowedTheme(); }
+};
+// Internal (ThemeFile): a successful reload changed a theme in place. The widgets using it are
+// called when they re-resolve; the signal is owed even when none does (Context::themeChanged).
+struct ThemeReloadHook {
+    static void reloaded(Context& c) { c.themeSignalPending_ = true; }
 };
 }  // namespace detail
 

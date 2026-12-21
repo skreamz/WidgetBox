@@ -25,6 +25,14 @@ constexpr std::size_t kNoCaret = static_cast<std::size_t>(-1);  // touchDownCare
 constexpr std::string_view kBullet = "\u2022";  // a password field's mask, one per caret stop
 constexpr std::array<std::string_view, 2> kParts{"selection", "placeholder"};
 
+// The options the field's one line is measured, shaped and hit-tested with: the style's letter
+// spacing (NaN or an infinity as 0). A single line has no line pitch, so lineHeight does not apply.
+TextOptions lineOptions(const Style& s) {
+    TextOptions o;
+    o.letterSpacing = std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f;
+    return o;
+}
+
 // CR, LF and tab become spaces, the other control characters (Cc: U+0000..U+001F and
 // U+007F..U+009F) are dropped, and every byte that does not start a valid sequence becomes
 // U+FFFD.
@@ -207,16 +215,17 @@ float TextField::scale() const {
 float TextField::lineHeight() const {
     Context* ctx = context();
     if (!ctx) return style().fontSize * 1.2f;
-    return ctx->fonts().metrics(detail::fontFamilyOf(*this), style().fontSize, scale()).lineHeight;
+    return ctx->fonts().metricsFor(detail::fontKeyOf(*this), style().fontSize, scale()).lineHeight;
 }
 
 Rect TextField::contentBox() const { return bounds().inset(style().padding).inset(reservedInsets()); }
 
 void TextField::computeStops(std::vector<CaretStop>& out, std::string_view shown) const {
     Context* ctx = context();
-    const std::string_view family = detail::fontFamilyOf(*this);
+    const FontKey font = detail::fontKeyOf(*this);
     const float size = style().fontSize, sc = scale();
-    out = ctx ? ctx->fonts().caretStops(shown, family, size, sc) : codePointStops(shown);
+    const TextOptions o = lineOptions(style());
+    out = ctx ? ctx->fonts().caretStopsFor(shown, font, size, sc, o) : codePointStops(shown);
     // A provider that breaks the contract (no stop at 0 or at the end) falls back to code points.
     if (out.empty() || out.front().byte != 0 || out.back().byte != shown.size()) out = codePointStops(shown);
     if (!password_) return;
@@ -225,7 +234,7 @@ void TextField::computeStops(std::vector<CaretStop>& out, std::string_view shown
     std::string masked;
     masked.reserve(kBullet.size() * (out.size() - 1));
     for (std::size_t i = 1; i < out.size(); ++i) masked += kBullet;
-    std::vector<CaretStop> ms = ctx ? ctx->fonts().caretStops(masked, family, size, sc) : codePointStops(masked);
+    std::vector<CaretStop> ms = ctx ? ctx->fonts().caretStopsFor(masked, font, size, sc, o) : codePointStops(masked);
     if (ms.empty() || ms.front().byte != 0 || ms.back().byte != masked.size()) ms = codePointStops(masked);
     for (std::size_t i = 0; i < out.size(); ++i) out[i].x = xAtOrBefore(ms, kBullet.size() * i);
 }
@@ -233,16 +242,20 @@ void TextField::computeStops(std::vector<CaretStop>& out, std::string_view shown
 const std::vector<CaretStop>& TextField::stops() const {
     Context* ctx = context();
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
-    const std::string_view family = detail::fontFamilyOf(*this);
-    const float size = style().fontSize, sc = scale();
+    const FontKey font = detail::fontKeyOf(*this);
+    const float size = style().fontSize, sc = scale(), spacing = lineOptions(style()).letterSpacing;
     StopCache& c = cache_;
-    if (c.valid && c.provider == provider && c.textRevision == textRevision_ && c.family == family &&
-        c.size == size && c.scale == sc && c.password == password_)
+    if (c.valid && c.provider == provider && c.textRevision == textRevision_ && c.family == font.family &&
+        c.weight == font.weight && c.italic == font.italic && c.letterSpacing == spacing && c.size == size &&
+        c.scale == sc && c.password == password_)
         return c.stops;
     computeStops(c.stops, text_);
     c.provider = provider;
     c.textRevision = textRevision_;
-    c.family.assign(family);
+    c.family.assign(font.family);
+    c.weight = font.weight;
+    c.italic = font.italic;
+    c.letterSpacing = spacing;
     c.size = size;
     c.scale = sc;
     c.password = password_;
@@ -263,17 +276,21 @@ const std::vector<CaretStop>& TextField::displayStops() const {
     if (preedit_.empty()) return stops();
     Context* ctx = context();
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
-    const std::string_view family = detail::fontFamilyOf(*this);
-    const float size = style().fontSize, sc = scale();
+    const FontKey font = detail::fontKeyOf(*this);
+    const float size = style().fontSize, sc = scale(), spacing = lineOptions(style()).letterSpacing;
     std::string shown = displayText();
     DisplayCache& c = displayCache_;
-    if (c.valid && c.provider == provider && c.text == shown && c.family == family && c.size == size &&
+    if (c.valid && c.provider == provider && c.text == shown && c.family == font.family &&
+        c.weight == font.weight && c.italic == font.italic && c.letterSpacing == spacing && c.size == size &&
         c.scale == sc && c.password == password_)
         return c.stops;
     computeStops(c.stops, shown);
     c.provider = provider;
     c.text = std::move(shown);
-    c.family.assign(family);
+    c.family.assign(font.family);
+    c.weight = font.weight;
+    c.italic = font.italic;
+    c.letterSpacing = spacing;
     c.size = size;
     c.scale = sc;
     c.password = password_;
@@ -1034,7 +1051,7 @@ void TextField::paintContent(Painter& p) {
     const Color col = empty ? partStyle(1).foreground : style().foreground;
     if (!shown.empty() && col.a > 0) {
         const auto run =
-            ctx->textCache().shape(ctx->fonts(), shown, detail::fontFamilyOf(*this), style().fontSize, s, {});
+            ctx->textCache().shape(ctx->fonts(), shown, detail::fontKeyOf(*this), style().fontSize, s, lineOptions(style()));
         p.glyphRun(*run, origin, col);
     }
     if (composing && col.a > 0 && s > 0) {

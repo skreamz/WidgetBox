@@ -14,6 +14,7 @@
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
+#include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -482,9 +483,8 @@ Size Dialog::titleSize() const {
     Size text{0, 0};
     if (Context* ctx = context()) {
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
-        const std::string_view family =
-            t.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{t.fontFamily};
-        text = ctx->textCache().measure(ctx->fonts(), title_, family, t.fontSize, scale, {});
+        text = ctx->textCache().measure(ctx->fonts(), title_, detail::fontKeyOf(*this, t), t.fontSize, scale,
+                                        detail::styledOptions(t, {}));
     }
     return {text.w + pad.left + pad.right, text.h + pad.top + pad.bottom};
 }
@@ -562,19 +562,18 @@ void Dialog::paint(Painter& p) {
 
     Context* ctx = context();
     const Style& t = partStyle(1);
-    if (title_.empty() || !ctx || t.foreground.a == 0) return;
+    if (title_.empty() || !ctx || !detail::drawsText(t, t.foreground)) return;
     const Insets cp = cleanInsets(c.padding), tp = cleanInsets(t.padding);
     const Rect box{card.x + cp.left + tp.left, card.y + cp.top + tp.top,
                    std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
                    std::max(0.f, titleH_ - tp.top - tp.bottom)};
-    const std::string_view family =
-        t.fontFamily.empty() ? std::string_view{theme().tokens().fontFamily} : std::string_view{t.fontFamily};
-    const std::shared_ptr<const GlyphRun> run = ctx->textCache().shape(ctx->fonts(), title_, family, t.fontSize,
-                                                                       p.scale(), {});
+    const detail::TextShape shape{title_, detail::fontKeyOf(*this, t), t.fontSize, detail::styledOptions(t, {})};
+    const std::shared_ptr<const GlyphRun> run =
+        ctx->textCache().shape(ctx->fonts(), title_, shape.font, shape.size, p.scale(), shape.opts);
     constexpr float kEps = 1e-3f;
     const bool overflow = run->size.w > box.w + kEps || run->size.h > box.h + kEps;
     if (overflow) p.pushClip(box.intersect(card));
-    p.glyphRun(*run, {box.x, box.y + (box.h - run->size.h) * 0.5f}, t.foreground);
+    detail::drawDecoratedRun(p, *ctx, t, shape, *run, {box.x, box.y + (box.h - run->size.h) * 0.5f}, t.foreground);
     if (overflow) p.popClip();
 }
 

@@ -164,6 +164,9 @@ private:
         std::string family;
         std::uint64_t epoch = 0;
         bool elided = false;
+        int weight = 400;
+        bool italic = false;
+        float letterSpacing = 0;
     };
     mutable std::optional<ElideMemo> elideMemo_;
 };

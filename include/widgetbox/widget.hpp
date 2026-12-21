@@ -909,6 +909,17 @@ protected:
     void requestAfterLayout();
     /// Runs once after the layout pass that requestAfterLayout asked for.
     virtual void afterLayout() {}
+    /// Called in Context::update() after the theme or the fonts this widget uses changed (see
+    /// Context::themeChanged): on every widget in every window for a Context-wide change, on a
+    /// subtree for Widget::setTheme, and on each widget that re-resolved against a theme edited in
+    /// place (a ThemeFile reload, Theme::rule). Parents before children, at most once per update,
+    /// before the Context's signal. style() is already the new theme's. Override it to drop caches
+    /// built from the theme or the fonts (measured text, shaped runs) and invalidate what depends
+    /// on them; that is laid out in the same update. Runs inside a dispatch scope: it may run user
+    /// code and remove widgets (a widget removed, or added, by an earlier call is not called). If
+    /// it throws, the exception propagates from update() and the widgets not yet called, then the
+    /// signal, are called in the next update.
+    virtual void themeChanged() {}
     /// Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
     /// live mouse or pen capture (its window's, else another window's of the Context: one mouse;
     /// wherever the pointer is), or, with no such capture anywhere, it is its window's mouse or pen
@@ -1361,6 +1372,10 @@ private:
     bool measureStale_ = true, arrangeStale_ = true;
     /// Queued in the window's resizedQueue_ (sizeChanged), until the after-layout step.
     bool resizeQueued_ = false;
+    /// Owed a themeChanged() call at the next theme-change step (Context::notifyThemeChanged).
+    bool themeChangeDue_ = false;
+    /// Marks this subtree owed a themeChanged() call, when it is in a window.
+    void markThemeChanged();
     Rect arrangedRect_{};
     /// The size `resized` last reported, or the last arranged size while it had no connection.
     Size resizedSize_{};
@@ -1388,6 +1403,7 @@ private:
         WidgetStates resolvedState{};
         WidgetStates fromState{};       ///< the state the latest transition left
         bool resolved = false;
+        bool resolvedInWindow = false;  ///< resolved while in a window (a later theme change notifies)
         bool animating = false;         ///< any track
         /// A theme transition's duration (Context::setTheme(t, seconds)), which replaces the
         /// tracks' own transitionSeconds and ease (OutCubic) while it runs; 0: none.

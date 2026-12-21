@@ -158,7 +158,7 @@ Options parseOptions(int argc, char* argv[]) {
 }
 
 // The example's theme: the editor density with a violet accent and deeper blue-grey surfaces,
-// plus its own rules (the breakpoint marker, the status bar).
+// plus its own rules (the breakpoint marker, the status bar, italic comments).
 std::shared_ptr<const wb::Theme> makeTheme(bool light) {
     wb::ThemeTokens k = light ? wb::themes::editorLightTokens() : wb::themes::editorDarkTokens();
     if (light) {
@@ -179,6 +179,9 @@ std::shared_ptr<const wb::Theme> makeTheme(bool light) {
                                       .radius = 0.0f,
                                       .padding = wb::Insets{10, 3, 10, 3}});
     t->rule({"Label", "status"}, {.foreground = k.palette.onPrimary});
+    // Comments in italic (a synthesised slant keeps the monospace advances, so columns still line
+    // up; a synthesised bold would widen them, so keywords stay regular).
+    t->rule({"TextSpan", "comment"}, {.fontItalic = true});
     return t;
 }
 
