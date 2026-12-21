@@ -426,8 +426,11 @@ struct TextEdit::Impl {
     std::function<bool(std::string_view)> validator;
     // An input edit the gate refused or cut down: rejected is owed at the event's end.
     bool rejectedPending = false;
-    // The document's cluster count as of (clusterDoc, clusterRevision) (0: none yet).
+    // The document's cluster count as of (clusterDoc, clusterRevision) (0: none yet), measured
+    // with clusterProvider at its fontsGeneration clusterFonts.
     std::uint64_t clusterDoc = 0, clusterRevision = 0;
+    const FontProvider* clusterProvider = nullptr;
+    std::uint64_t clusterFonts = 0;
     std::size_t clusterTotal = 0;
     bool indentSpaces = false;
     int indentWidth = 4;

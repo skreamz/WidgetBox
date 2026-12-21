@@ -537,3 +537,20 @@ TEST_CASE("TextEdit: a refused find-bar Replace keeps the selection on the match
     CHECK(f.te.selections().front().caret == TextPosition{0, 3});
     CHECK(f.rejections == 1);
 }
+
+TEST_CASE("TextEdit: the max length's cluster count follows a font provider change") {
+    EditFixture f("e" + std::string(kAcute));
+    f.ctx.setFontProvider(std::make_unique<wb::MonoTestFont>());  // a stop at every code point
+    f.ctx.update(0);
+    f.te.setMaxLength(2);
+    f.te.setSelection({{0, 3}, {0, 3}});
+    f.type("x");  // e, the accent and x are three
+    CHECK(f.te.text() == "e" + std::string(kAcute));
+    CHECK(f.rejections == 1);
+    f.ctx.setFontProvider(std::make_unique<ClusterFont>());  // e and its accent are one cluster
+    f.ctx.update(0);
+    f.te.setSelection({{0, 3}, {0, 3}});
+    f.type("x");
+    CHECK(f.te.text() == "e" + std::string(kAcute) + "x");
+    CHECK(f.rejections == 1);
+}

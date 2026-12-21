@@ -493,7 +493,12 @@ std::vector<std::size_t> TextEdit::Impl::gateStops(std::string_view text) {
 }
 
 std::size_t TextEdit::Impl::documentClusters() {
-    if (clusterDoc == doc->id() && clusterRevision == doc->revision()) return clusterTotal;
+    Context* ctx = self.context();
+    const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
+    const std::uint64_t fonts = provider ? provider->fontsGeneration() : 0;
+    if (clusterDoc == doc->id() && clusterRevision == doc->revision() && clusterProvider == provider &&
+        clusterFonts == fonts)
+        return clusterTotal;
     std::size_t total = doc->lineCount() - 1;  // the line breaks
     std::string line;
     for (std::size_t l = 0; l < doc->lineCount(); ++l) {
@@ -502,6 +507,8 @@ std::size_t TextEdit::Impl::documentClusters() {
     }
     clusterDoc = doc->id();
     clusterRevision = doc->revision();
+    clusterProvider = provider;
+    clusterFonts = fonts;
     clusterTotal = total;
     return total;
 }
