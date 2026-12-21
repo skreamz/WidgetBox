@@ -199,9 +199,41 @@ TextField& TextField::setValidator(std::function<bool(std::string_view)> validat
     return *this;
 }
 
+TextField& TextField::setInputKind(TextInputKind kind) {
+    if (kind == TextInputKind::Password) return setPassword(true);  // the kind before is kept
+    if (kind == kind_) return *this;
+    kind_ = kind;
+    refreshTextInput();
+    return *this;
+}
+
+TextField& TextField::setCapitalization(Capitalization c) {
+    if (c == capitalization_) return *this;
+    capitalization_ = c;
+    refreshTextInput();
+    return *this;
+}
+
+TextField& TextField::setAutocorrect(bool on) {
+    if (on == autocorrect_) return *this;
+    autocorrect_ = on;
+    refreshTextInput();
+    return *this;
+}
+
+TextField& TextField::setReturnKey(std::optional<ReturnKey> key) {
+    if (key == returnKey_) return *this;
+    returnKey_ = key;
+    refreshTextInput();
+    return *this;
+}
+
+ReturnKey TextField::returnKey() const { return returnKey_.value_or(ReturnKey::Default); }
+
 TextInputOptions TextField::textInputOptions() const {
-    if (password_) return {.kind = TextInputKind::Password, .autocorrect = false};
-    return {};
+    // Password wins: no autocorrect and the kind's own capitalisation.
+    if (password_) return {.kind = TextInputKind::Password, .autocorrect = false, .returnKey = returnKey()};
+    return {.kind = kind_, .autocorrect = autocorrect_, .capitalization = capitalization_, .returnKey = returnKey()};
 }
 
 TextField& TextField::setPlaceholder(std::string text) {

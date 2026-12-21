@@ -169,12 +169,36 @@ public:
     /// The content box and the caret's x in it (after the horizontal scroll; inside the preedit
     /// while composing).
     std::optional<TextInputArea> textInputArea() const override;
-    /// TextInputKind::Password in password mode, else ordinary text.
+    /// Built from the keyboard hints: inputKind(), autocorrect(), capitalization() and the return
+    /// key (setReturnKey). Password wins: in password mode the kind is TextInputKind::Password,
+    /// with no autocorrect and the Default capitalisation (the return key stays).
     TextInputOptions textInputOptions() const override;
     /// Turns password mode on or off (default off). Emits nothing; the text is kept. A focused
     /// field sends the platform its new textInputOptions() at once.
     TextField& setPassword(bool on);
     bool password() const { return password_; }
+    /// The kind of text, which picks the phone keyboard (default TextInputKind::Text). The
+    /// Password kind is setPassword(true): it turns password mode on and keeps the kind set
+    /// before. Any other kind is kept, and applies while password mode is off (password wins).
+    /// A focused field sends the platform its new textInputOptions() at once. Emits nothing.
+    TextField& setInputKind(TextInputKind kind);
+    /// TextInputKind::Password in password mode, else the kind set.
+    TextInputKind inputKind() const { return password_ ? TextInputKind::Password : kind_; }
+    /// How the keyboard capitalises (default Capitalization::Default: as the kind does). A
+    /// focused field sends the new options at once.
+    TextField& setCapitalization(Capitalization c);
+    /// The capitalisation set.
+    Capitalization capitalization() const { return capitalization_; }
+    /// Whether the keyboard may autocorrect and suggest words (default true; never in password
+    /// mode). A focused field sends the new options at once.
+    TextField& setAutocorrect(bool on);
+    /// The autocorrect setting (as set; password mode turns it off in textInputOptions()).
+    bool autocorrect() const { return autocorrect_; }
+    /// The Return key's label hint (std::nullopt, the default: it follows the return action).
+    /// The SDL3 backend ignores it. A focused field sends the new options at once.
+    TextField& setReturnKey(std::optional<ReturnKey> key);
+    /// The return key hint textInputOptions() carries.
+    ReturnKey returnKey() const;
 
     /// Read-only mode (default off), as TextEdit's: focus, moving, selecting, copying and
     /// scrolling work; typing, IME composition, Backspace, Delete, cut, paste, undo, redo and the
@@ -353,6 +377,10 @@ private:
     std::string placeholder_;
     bool password_ = false;
     bool readOnly_ = false;
+    TextInputKind kind_ = TextInputKind::Text;
+    Capitalization capitalization_ = Capitalization::Default;
+    bool autocorrect_ = true;
+    std::optional<ReturnKey> returnKey_;
     std::size_t maxLength_ = 0;
     std::function<bool(char32_t)> filter_;
     std::function<bool(std::string_view)> validator_;
