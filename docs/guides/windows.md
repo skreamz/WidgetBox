@@ -99,8 +99,8 @@ wb::openFileDialog(app.window(), app.fileSystem(), {.title = "Open Scene", .filt
   after the dialog showed: the WidgetBox dialog opens with the same request. An error is never
   answered as a cancel.
 - One request at a time: another while one is open answers not accepted. On Linux closing the
-  parent window does not close a portal or zenity dialog, so this also holds until that dialog
-  answers (its answer is then dropped).
+  parent window does not close a portal or zenity dialog; until such a dialog answers (its answer
+  is then dropped), a new request opens the WidgetBox dialog rather than a second system dialog.
 - **Escape gives up.** Escape pressed in the blocked window abandons the request: `done` gets not
   accepted, the window takes input again, and the dialog's later answer is dropped. This is the
   way out of a dialog that never answers, such as a desktop portal that crashed. On Windows and

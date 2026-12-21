@@ -251,20 +251,26 @@ TEST_CASE("the window destroyed while its native dialog is open: the answer is d
   Native n;
   Window& w2 = n.ctx.createWindow({.size{300, 200}});
   REQUIRE(openFileDialog(w2, n.fs, {}, [&](const FileDialogResult& r) { n.results.push_back(r); }) == nullptr);
-  const auto first = n.asked->finish;
+  const auto orphan = n.asked->finish;
   n.ctx.destroyWindow(w2);
-  // The system dialog may still be on screen (a Linux portal does not close with its parent):
-  // nothing more opens until it has answered.
-  CHECK(n.open({}) == nullptr);
+  // The system dialog may still be on screen (a Linux portal does not close with its parent), so
+  // no second one opens: the WidgetBox dialog does, with the request's options and done.
+  FileDialog* d = n.open({.title = "Again", .startDirectory = WB_TEST_TMP_DIR});
+  REQUIRE(d != nullptr);
+  CHECK(d->title() == "Again");
   CHECK(n.asked->starts == 1);
-  CHECK(InputBlockHook::blocked(n.win) == false);
+  CHECK_FALSE(InputBlockHook::blocked(n.win));
+  // The orphan answers late: dropped, and it does not touch the WidgetBox dialog.
+  orphan(picked({"/late.txt"}));
   n.ctx.update(0);
-  REQUIRE(n.results.size() == 1);
+  CHECK(n.results.empty());
+  REQUIRE(dialogsOf(n.win).size() == 1);
+  d->reject();
+  n.ctx.update(0);
+  n.ctx.update(0);
+  REQUIRE(n.results.size() == 1);  // the WidgetBox dialog's answer, once
   CHECK_FALSE(n.results[0].accepted);
-  // It answers late: dropped, and requests are taken again.
-  first(picked({"/late.txt"}));
-  n.ctx.update(0);
-  CHECK(n.results.size() == 1);
+  // SDL has called back: the next request is native again.
   CHECK(n.open({}) == nullptr);
   CHECK(n.asked->starts == 2);
   n.asked->finish(PickerAnswer{});

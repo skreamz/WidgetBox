@@ -280,10 +280,12 @@ bool FileSystem::showSystemPickerFor(Window& window, const FileDialogOptions& op
   Context& ctx = window.context();
   const PathStyle style = pathStyle();
   // One at a time: the second answers not accepted, through the Context, while its window lives.
-  // Also while the system has not called back for an earlier request whose window is gone: its
-  // dialog may still be on screen.
   const auto open = nativeOpen_.lock();
-  if ((open && !open->answered) || awaiting_->load() != 0) {
+  // SDL has not called back for a request whose window is gone (an orphan): its dialog may still
+  // be on screen (a Linux portal does not close with its parent), so no second one opens. The
+  // WidgetBox dialog does; the orphan's late answer is dropped and clears the flag.
+  if (!(open && !open->answered) && awaiting_->load() != 0) return false;
+  if (open && !open->answered) {
     ctx.post([&ctx, id = window.id(), onDone = std::move(done), r = notAccepted(options, style)] {
       for (Window* w : ctx.windows())
         if (w->id() == id) {

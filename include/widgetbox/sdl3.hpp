@@ -864,9 +864,10 @@ public:
     ///     showed: the WidgetBox dialog opens instead with the same request. An error is never
     ///     answered as a cancel.
     ///   - One request at a time: a request while one is open answers not accepted (through the
-    ///     Context) and opens nothing. That includes a request whose window was destroyed while the
-    ///     system has not answered yet: on Linux closing the parent does not close a portal or
-    ///     zenity dialog, so nothing more opens until it answers (its answer is then dropped).
+    ///     Context) and opens nothing. A request whose window was destroyed while the system had not
+    ///     answered yet is dropped, but its dialog may stay on screen (on Linux closing the parent
+    ///     does not close a portal or zenity dialog): until it answers, a new request opens the
+    ///     WidgetBox dialog instead of a second system dialog, and the old answer is dropped.
     ///   - Escape pressed in the blocked window gives up the request: `done` gets not accepted, the
     ///     window takes input again, the system dialog's later answer is dropped, and the next
     ///     request opens a dialog again. It is the way out of a dialog that never answers (a desktop
