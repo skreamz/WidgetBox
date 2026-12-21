@@ -3,6 +3,7 @@ package org.widgetbox.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -10,6 +11,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -40,9 +42,11 @@ import java.util.List;
  *   OnApplyWindowInsetsListener on the surface stays). The height is the root insets' ime() bottom
  *   on API 30+, and on API 26-29 the display's height below the window's visible display frame
  *   (under 15% of the display, a navigation bar, counts as no keyboard). Reported on change only.
- * - The settings: the font scale is the configuration's (re-read on settingsChanged, which
- *   WidgetBoxActivity.onConfigurationChanged calls); reduced motion is animator_duration_scale 0,
- *   observed with a ContentObserver.
+ * - The settings: the font scale and the display's density (densityDpi / 160, as SDLSurface
+ *   computes the density it gives SDL once) are the configuration's (re-read on settingsChanged,
+ *   which WidgetBoxActivity.onConfigurationChanged calls: configChanges lists density, so a
+ *   display-size change arrives there); reduced motion is animator_duration_scale 0, observed
+ *   with a ContentObserver.
  * - Re-creation: WidgetBoxActivity calls recreationStarting before an activity is re-created and
  *   activityRecreated(activity) when the new one was created and SDL's main kept running;
  *   onActivity wakes the native host, whose re-attach (stop, then start with the new activity)
@@ -81,7 +85,8 @@ public final class WidgetBoxNative {
     // The keyboard's height (0: hidden), the display's bottom edge and the view's top on the
     // screen, in pixels.
     static native void onIme(long ptr, int imeHeightPx, int screenBottomPx, int viewTopOnScreenPx);
-    static native void onSettings(long ptr, float fontScale, boolean reducedMotion);
+    // The font scale, whether animations are off, and the display's density (densityDpi / 160).
+    static native void onSettings(long ptr, float fontScale, boolean reducedMotion, float density);
     // The activity is about to be re-created: asks the host thread to park at its next poll()
     // (false: no host attached in the process), then waits until it is parked (true) or a timeout.
     static native boolean requestPark();
@@ -307,7 +312,21 @@ public final class WidgetBoxNative {
         float fontScale = a.getResources().getConfiguration().fontScale;
         float animatorScale = Settings.Global.getFloat(a.getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f);
-        onSettings(sPtr, fontScale, animatorScale == 0.0f);
+        onSettings(sPtr, fontScale, animatorScale == 0.0f, density(a));
+    }
+
+    // The display's density as SDL computes it (densityDpi / 160), from the configuration, which
+    // onConfigurationChanged already carries the new value in; the display's real metrics when the
+    // configuration has none.
+    @SuppressWarnings("deprecation")
+    private static float density(Activity a) {
+        int dpi = a.getResources().getConfiguration().densityDpi;
+        if (dpi == Configuration.DENSITY_DPI_UNDEFINED) {
+            DisplayMetrics m = new DisplayMetrics();
+            a.getWindowManager().getDefaultDisplay().getRealMetrics(m);
+            dpi = m.densityDpi;
+        }
+        return dpi > 0 ? dpi / 160.0f : 0.0f;
     }
 
     // Reports the keyboard when anything of it changed.

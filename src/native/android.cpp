@@ -9,7 +9,9 @@
 //     each divided by the window's pixels per logical unit): with adjustResize the system shrinks
 //     a window that is not edge to edge above the keyboard, and the rectangle then starts at its
 //     bottom edge; an edge-to-edge window (API 35+) gets the strip the keyboard covers;
-//   - onSettings(ptr, fontScale, reducedMotion): the text scale and reduced motion.
+//   - onSettings(ptr, fontScale, reducedMotion, density): the text scale, reduced motion and the
+//     display's density (densityDpi / 160; Platform::displayDensity), at start and on every
+//     configuration change.
 //   - requestPark(), awaitPark() and onActivity(activity): WidgetBoxActivity is re-created (a
 //     configuration change its configChanges does not list) and this main keeps running. From the
 //     old activity's onPause (or onDestroy, when it was already paused) to the new one's onCreate
@@ -121,13 +123,14 @@ void JNICALL onIme(JNIEnv*, jclass, jlong ptr, jint imeHeightPx, jint screenBott
   b.postKeyboard();
 }
 
-void JNICALL onSettings(JNIEnv*, jclass, jlong ptr, jfloat fontScale, jboolean reducedMotion) {
+void JNICALL onSettings(JNIEnv*, jclass, jlong ptr, jfloat fontScale, jboolean reducedMotion, jfloat density) {
   if (!ptr) return;
   Block& b = **holderOf(ptr);
   std::lock_guard lock(b.mutex);
   if (!b.alive) return;
   b.shared->postTextScale(std::isfinite(fontScale) && fontScale > 0 ? fontScale : 1.0f);
   b.shared->postReducedMotion(reducedMotion == JNI_TRUE);
+  b.shared->postDisplayDensity(density);  // drops a value that is not a density
 }
 
 // The process's park (one SDL main, one host thread, one Java slot per process). Never destroyed:
@@ -472,7 +475,7 @@ public:
     if (!registered_) {
       static const JNINativeMethod kNatives[] = {
           {"onIme", "(JIII)V", reinterpret_cast<void*>(&onIme)},
-          {"onSettings", "(JFZ)V", reinterpret_cast<void*>(&onSettings)},
+          {"onSettings", "(JFZF)V", reinterpret_cast<void*>(&onSettings)},
           {"requestPark", "()Z", reinterpret_cast<void*>(&requestPark)},
           {"awaitPark", "()Z", reinterpret_cast<void*>(&awaitPark)},
           {"onActivity", "(Landroid/app/Activity;)V", reinterpret_cast<void*>(&onActivity)},

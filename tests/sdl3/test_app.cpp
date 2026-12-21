@@ -287,6 +287,37 @@ TEST_CASE("the App test access forces the screen reader through the native Platf
 #endif
 }
 
+TEST_CASE("a display density the native Platform reports becomes the main window's scale") {
+#if WB_SDL3_HAS_NATIVE
+  // Android reports the density on every configuration change (SDL 3.4.18 reads it only at
+  // startup); here it is posted as WidgetBoxNative would.
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  native::Platform* platform = detail::AppAccess::nativePlatform(app);
+  REQUIRE(platform != nullptr);
+  const float before = app.window().dpiScale();
+  const float pw = app.window().size().w * before, ph = app.window().size().h * before;  // pixels
+  const float density = before * 2.0f;
+  native::detail::PlatformAccess::shared(*platform).postDisplayDensity(density);
+  const std::uint64_t frames = app.frameCount();
+  app.iterate(false);
+  CHECK(app.window().dpiScale() == doctest::Approx(density));
+  CHECK(app.window().size().w == doctest::Approx(pw / density));
+  CHECK(app.window().size().h == doctest::Approx(ph / density));
+  CHECK(app.frameCount() == frames + 1);  // laid out and drawn at the new scale
+  // The same density again (a configuration change that kept it): nothing changes, no frame.
+  native::detail::PlatformAccess::shared(*platform).postDisplayDensity(density);
+  app.iterate(false);
+  CHECK(app.window().dpiScale() == doctest::Approx(density));
+  CHECK(app.frameCount() == frames + 1);
+#else
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
+#endif
+}
+
 TEST_CASE("iterate renders only on demand") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});

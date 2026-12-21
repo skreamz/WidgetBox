@@ -37,6 +37,9 @@ public:
     // rectangle of a window that is not attached is dropped.
     void postTextScale(float factor);
     void postReducedMotion(bool on);
+    // Android: the display's density (densityDpi / 160, as SDL computes it), read on every
+    // configuration change. A value that is not finite or not above 0 is dropped.
+    void postDisplayDensity(float density);
     void postKeyboardRect(WindowId window, std::optional<Rect> rect);
     // Android: the activity was re-created (WidgetBoxActivity); the host re-attaches. Not
     // deduplicated: every re-creation is pending until the next take().
@@ -78,12 +81,13 @@ public:
     struct Taken {
         std::optional<float> textScale;
         std::optional<bool> reducedMotion;
+        std::optional<float> displayDensity;
         std::vector<std::pair<WindowId, std::optional<Rect>>> keyboard;
         bool activityChanged = false;
         std::optional<bool> screenReader;
         std::vector<AccessActionRequest> accessActions;
         bool empty() const {
-            return !textScale && !reducedMotion && keyboard.empty() && !activityChanged && !screenReader &&
+            return !textScale && !reducedMotion && !displayDensity && keyboard.empty() && !activityChanged && !screenReader &&
                    accessActions.empty();
         }
     };
@@ -110,6 +114,7 @@ private:
     std::mutex mutex_;
     std::optional<float> lastTextScale_, pendingTextScale_;
     std::optional<bool> lastReducedMotion_, pendingReducedMotion_;
+    std::optional<float> lastDisplayDensity_, pendingDisplayDensity_;
     std::map<WindowId, KeyboardSlot> windows_;
     bool pendingActivity_ = false;
     bool readerReported_ = false, readerForced_ = false;
@@ -160,12 +165,16 @@ struct TextScale {
 struct ReducedMotion {
     bool on;
 };
+struct DisplayDensity {
+    float density;
+};
 struct KeyboardRect {
     WindowId window;
     std::optional<Rect> rect;
 };
 inline void post(Platform& p, TextScale v) { PlatformAccess::shared(p).postTextScale(v.factor); }
 inline void post(Platform& p, ReducedMotion v) { PlatformAccess::shared(p).postReducedMotion(v.on); }
+inline void post(Platform& p, DisplayDensity v) { PlatformAccess::shared(p).postDisplayDensity(v.density); }
 inline void post(Platform& p, KeyboardRect v) { PlatformAccess::shared(p).postKeyboardRect(v.window, v.rect); }
 
 // One platform area (system settings, the keyboard, ...). Each is implemented in its own file

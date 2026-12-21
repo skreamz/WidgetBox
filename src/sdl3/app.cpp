@@ -549,6 +549,10 @@ struct App::Impl {
     if (!nativePlatform) return false;
     const bool any = nativePlatform->poll();
     if (any && rebindActivity()) activityRebound = true;
+    // Android: the display's density replaces SDL's content scale, which SDL 3.4.18 sets only at
+    // startup, so a display-size change (configChanges lists density: no re-creation) re-scales
+    // every window at once. Nothing is reported elsewhere, and the override then stays unset.
+    if (any) platform->setDisplayScaleOverride(*ctx, nativePlatform->displayDensity());
     return any;
 #else
     return false;

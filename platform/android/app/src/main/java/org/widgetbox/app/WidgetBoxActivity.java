@@ -211,8 +211,9 @@ public class WidgetBoxActivity extends SDLActivity {
         return args.trim().split("\\s+");
     }
 
-    // The font scale is part of the configuration (configChanges lists fontScale, so it arrives
-    // here instead of re-creating the activity): widgetbox::native re-reads it.
+    // The font scale and the display's density are part of the configuration (configChanges
+    // lists fontScale and density, so a change arrives here instead of re-creating the activity):
+    // widgetbox::native re-reads them, and the App re-scales its windows to the new density.
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);

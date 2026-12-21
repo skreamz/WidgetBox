@@ -542,6 +542,15 @@ public:
     /// sync succeeds.
     /// Returns whether any window's dpi scale, size or safe insets changed.
     bool syncWindows(Context& ctx);
+    /// Replaces SDL's display scale (SDL_GetWindowDisplayScale) for every mapped window and every
+    /// window opened or attached afterwards: the dpi scale, the logical size, the cached factor
+    /// (pointer mapping, the text input area, the safe insets, the size limits) and windowScale
+    /// follow it. nullopt, or a value that is not finite or not above 0, gives SDL's back. When
+    /// the value changed it re-syncs (syncWindows) and returns whether any window changed.
+    /// Android: SDL 3.4.18 reads the display's density only at startup, so a display-size change
+    /// would keep the old scale; wb::App passes native::Platform::displayDensity() here (an
+    /// embedded host does the same).
+    bool setDisplayScaleOverride(Context& ctx, std::optional<float> scale);
 
     /// Starts (options set) or stops (nullopt) SDL text input, the on-screen keyboard on phones,
     /// on the window mapped to `id`; ignores unknown ids. Context calls it when focus moves to or
@@ -770,6 +779,10 @@ private:
     static bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e);
     static void applyLifecycle(Context& ctx, int state);
     std::optional<WindowInfo> lookupWindow(Context& ctx, SDL_WindowID id) const;
+    /// The display scale of `w`: setDisplayScaleOverride's value, else SDL's.
+    float displayScaleOf(SDL_Window* w) const;
+    /// toLogicalFactor of `w`'s pixel density and displayScaleOf(w).
+    float factorOf(SDL_Window* w) const;
 
     SDL_Window* makeWindow(const WindowDesc& desc, bool shown, float& factor);
     void map(WindowId id, const Entry& e);
@@ -795,6 +808,7 @@ private:
     std::function<void(WindowId, SDL_Window*)> windowCreated_, windowDestroying_;
     std::function<void(WindowId)> closeRequested_;
     bool createHidden_ = false;
+    std::optional<float> displayScale_;  ///< setDisplayScaleOverride's value
 };
 
 /// The desktop file system through SDL3: SDL_EnumerateDirectory with SDL_GetPathInfo per entry

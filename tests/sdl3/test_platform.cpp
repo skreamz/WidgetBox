@@ -176,6 +176,98 @@ TEST_CASE("syncWindows applies scale and size and drops windows the context dest
   CHECK(p.sdlWindow(id) == nullptr);
 }
 
+namespace {
+// Records where the last pointer press landed (its own coordinates; it sits at the window's origin).
+struct PressRecorder : Widget {
+  std::optional<Vec2> pressed;
+  bool handleEvent(const Event& e) override {
+    const auto* p = std::get_if<PointerEvent>(&e);
+    if (!p || p->action != PointerAction::Down) return false;
+    pressed = Vec2{p->pos.x, p->pos.y};
+    return true;
+  }
+};
+}  // namespace
+
+TEST_CASE("setDisplayScaleOverride replaces SDL's display scale: dpi, size and pointer mapping follow") {
+  // Android: SDL 3.4.18 reads the display's density only at startup; the App passes the density
+  // native::Platform reports here, so a density change re-scales the window.
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "D", .size{320, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  auto& rec = w.root().add<PressRecorder>();
+  rec.layout().stretch = 1;
+  p.syncWindows(ctx);
+  const float sdlScale = SDL_GetWindowDisplayScale(s);
+  const float density = SDL_GetWindowPixelDensity(s);
+  int pw = 0, ph = 0;
+  REQUIRE(SDL_GetWindowSizeInPixels(s, &pw, &ph));
+  REQUIRE(w.dpiScale() == doctest::Approx(sdlScale));
+  const float scaled = sdlScale * 2.0f;
+
+  ctx.update(0);
+  ctx.render();
+  CHECK(p.setDisplayScaleOverride(ctx, scaled));
+  CHECK(w.dpiScale() == doctest::Approx(scaled));
+  CHECK(w.size().w == doctest::Approx(static_cast<float>(pw) / scaled));
+  CHECK(w.size().h == doctest::Approx(static_cast<float>(ph) / scaled));
+  CHECK(ctx.needsRedraw());
+  // Window events re-sync with the override, not SDL's scale.
+  SDL_Event resized{};
+  resized.type = SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
+  resized.window.windowID = SDL_GetWindowID(s);
+  p.processEvent(ctx, resized);
+  CHECK(w.dpiScale() == doctest::Approx(scaled));
+
+  // A press at SDL coordinates (40, 30) lands at (40, 30) x density / scaled logical units.
+  ctx.update(0);
+  SDL_Event down{};
+  down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  down.button.windowID = SDL_GetWindowID(s);
+  down.button.which = 1;
+  down.button.button = SDL_BUTTON_LEFT;
+  down.button.down = true;
+  down.button.x = 40.0f;
+  down.button.y = 30.0f;
+  p.processEvent(ctx, down);
+  ctx.update(0);
+  REQUIRE(rec.pressed);
+  CHECK(rec.pressed->x == doctest::Approx(40.0f * density / scaled));
+  CHECK(rec.pressed->y == doctest::Approx(30.0f * density / scaled));
+  CHECK(p.windowScale(w.id()) == doctest::Approx(scaled / density));
+
+  // The same value again changes nothing and asks for no frame.
+  ctx.render();
+  CHECK_FALSE(p.setDisplayScaleOverride(ctx, scaled));
+  CHECK_FALSE(ctx.needsRedraw());
+  // Not a scale: SDL's again, as nullopt.
+  CHECK(p.setDisplayScaleOverride(ctx, std::numeric_limits<float>::quiet_NaN()));
+  CHECK(w.dpiScale() == doctest::Approx(sdlScale));
+  CHECK(p.setDisplayScaleOverride(ctx, scaled));
+  CHECK(p.setDisplayScaleOverride(ctx, std::nullopt));
+  CHECK(w.dpiScale() == doctest::Approx(sdlScale));
+  CHECK(w.size().w == doctest::Approx(static_cast<float>(pw) / sdlScale));
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a window opened under a display scale override starts with it") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  CHECK_FALSE(p.setDisplayScaleOverride(ctx, 3.0f));  // nothing mapped yet: nothing changed
+  Window& w = ctx.createWindow({.title = "O", .size{300, 150}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  p.syncWindows(ctx);
+  CHECK(w.dpiScale() == doctest::Approx(3.0f));
+  CHECK(w.size().w == doctest::Approx(300.0f).epsilon(0.02));
+  CHECK(w.size().h == doctest::Approx(150.0f).epsilon(0.02));
+}
+
 TEST_CASE("hasClipboardText follows the clipboard") {
   sdl3::test::SdlVideo v;
   sdl3::Platform p;

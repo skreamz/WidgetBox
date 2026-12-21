@@ -80,10 +80,6 @@ SDL_SystemCursor systemCursor(PlatformBackend::Cursor c) {
   return SDL_SYSTEM_CURSOR_DEFAULT;
 }
 
-float factorOf(SDL_Window* w) {
-  return toLogicalFactor(SDL_GetWindowPixelDensity(w), SDL_GetWindowDisplayScale(w));
-}
-
 Window* findWindow(Context& ctx, WindowId id) {
   for (Window* w : ctx.windows())
     if (w->id() == id) return w;
@@ -340,6 +336,23 @@ std::optional<WindowId> Platform::windowId(SDL_WindowID id) const {
   return it->second;
 }
 
+float Platform::displayScaleOf(SDL_Window* w) const {
+  return displayScale_ ? *displayScale_ : SDL_GetWindowDisplayScale(w);
+}
+
+float Platform::factorOf(SDL_Window* w) const {
+  return toLogicalFactor(SDL_GetWindowPixelDensity(w), displayScaleOf(w));
+}
+
+bool Platform::setDisplayScaleOverride(Context& ctx, std::optional<float> scale) {
+  if (scale && (!std::isfinite(*scale) || !(*scale > 0.0f))) scale.reset();
+  if (scale == displayScale_) return false;
+  displayScale_ = scale;
+  const bool changed = syncWindows(ctx);
+  if (changed) ctx.requestRedraw();
+  return changed;
+}
+
 bool Platform::syncWindows(Context& ctx) {
   std::vector<WindowId> gone;
   bool changed = false;
@@ -349,7 +362,7 @@ bool Platform::syncWindows(Context& ctx) {
       gone.push_back(id);
       continue;
     }
-    const float scale = SDL_GetWindowDisplayScale(e.window);
+    const float scale = displayScaleOf(e.window);
     if (std::isfinite(scale) && scale > 0.0f) {
       const float dpi = w->dpiScale();
       const Size size = w->size();
