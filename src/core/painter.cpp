@@ -1,6 +1,7 @@
 #include "widgetbox/painter.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cassert>
 #include <cstdint>
@@ -374,6 +375,125 @@ void Painter::emitMesh(Color c) {
     const auto& idx = scratch_->meshIndices;
     for (std::size_t i = 0; i + 2 < idx.size(); i += 3) addTri(base + idx[i], base + idx[i + 1], base + idx[i + 2]);
 }
+
+void Painter::emitMesh(const LinearGradient& g) {
+    const auto wide = [](float v) { return static_cast<double>(v); };
+    const double dx = (wide(g.to.x) - wide(g.from.x)) * wide(scale_), dy = (wide(g.to.y) - wide(g.from.y)) * wide(scale_);
+    const double fx = wide(g.from.x) * wide(scale_), fy = wide(g.from.y) * wide(scale_);
+    const double len2 = dx * dx + dy * dy;
+    if (!(len2 > 0) || !std::isfinite(len2) || !std::isfinite(fx) || !std::isfinite(fy)) return;
+    ensureCmd(TextureId::Invalid, Effect::Solid);
+    const auto base = static_cast<std::uint32_t>(list_->vertices.size());
+    const auto add = [&](Vec2 pos, float coverage, double along) {
+        Color c = lerp(g.start, g.end, static_cast<float>(std::clamp(along, 0.0, 1.0)));
+        c.a = static_cast<std::uint8_t>(std::lround(static_cast<float>(c.a) * coverage));
+        return addVertex(pos, {}, c.packABGR());
+    };
+    const auto& mesh = scratch_->mesh;
+    auto& along = scratch_->meshAlong;
+    along.clear();
+    for (const detail::MeshVertex& v : mesh) {
+        along.push_back(((wide(v.pos.x) - fx) * dx + (wide(v.pos.y) - fy) * dy) / len2);
+        add(v.pos, v.coverage, along.back());
+    }
+    const auto& idx = scratch_->meshIndices;
+    for (std::size_t i = 0; i + 2 < idx.size(); i += 3) {
+        const std::uint32_t corner[3] = {idx[i], idx[i + 1], idx[i + 2]};
+        const double t[3] = {along[corner[0]], along[corner[1]], along[corner[2]]};
+        const auto [low, high] = std::minmax({t[0], t[1], t[2]});
+        if (high <= 0 || low >= 1 || (low >= 0 && high <= 1)) {
+            addTri(base + corner[0], base + corner[1], base + corner[2]);
+            continue;
+        }
+        // Where each edge crosses the gradient's start (0) and end (1). Its lower vertex counts
+        // as the first, so the two triangles at an edge get the same points.
+        std::uint32_t cut[3][2]{};
+        bool crosses[3][2]{};
+        for (std::size_t e = 0; e < 3; ++e) {
+            std::size_t a = e, b = (e + 1) % 3;
+            if (corner[b] < corner[a]) std::swap(a, b);
+            for (std::size_t end = 0; end < 2; ++end) {
+                const double at = static_cast<double>(end);
+                crosses[e][end] = (t[a] < at && t[b] > at) || (t[a] > at && t[b] < at);
+                if (!crosses[e][end]) continue;
+                const auto k = static_cast<float>((at - t[a]) / (t[b] - t[a]));
+                const detail::MeshVertex &p = mesh[corner[a]], &q = mesh[corner[b]];
+                cut[e][end] = add(p.pos + (q.pos - p.pos) * k, p.coverage + (q.coverage - p.coverage) * k, at);
+            }
+        }
+        // The part before the start, the part between and the part past the end.
+        for (int zone = 0; zone < 3; ++zone) {
+            std::array<std::uint32_t, 7> part{};
+            std::size_t count = 0;
+            for (std::size_t e = 0; e < 3; ++e) {
+                const double a = t[e], b = t[(e + 1) % 3];
+                if (zone == 0 ? a <= 0 : zone == 1 ? a >= 0 && a <= 1 : a >= 1) part[count++] = base + corner[e];
+                for (const std::size_t end : {b > a ? std::size_t{0} : std::size_t{1}, b > a ? std::size_t{1} : std::size_t{0}}) {
+                    const bool mine = end == 0 ? zone <= 1 : zone >= 1;
+                    if (mine && crosses[e][end]) part[count++] = cut[e][end];
+                }
+            }
+            for (std::size_t k = 2; k < count; ++k) addTri(part[0], part[k - 1], part[k]);
+        }
+    }
+}
+
+template <int>
+void Painter::fillRoundedRect(Rect r, float radius, const LinearGradient& g) {
+    if (degenerate_) return;
+    const Rect px = scaled(r, scale_);
+    if (!validRect(px)) return;
+    const float rad = std::isfinite(radius) ? std::max(radius * scale_, 0.f) : 0.f;
+    roundedOutline(px, rad, scratch_->arc, scratch_->outline);
+    const auto& pts = scratch_->outline;
+    auto& mesh = scratch_->mesh;
+    auto& idx = scratch_->meshIndices;
+    mesh.clear();
+    idx.clear();
+    // As the Color overload: fillRect's plain quad, or fillConvexPx's inset fan and fringe.
+    const bool fringe = rad > 0.f || rotating_;
+    const float inset = fringe ? std::min(kFringe, std::min(px.w, px.h) * 0.5f) : 0.f;
+    outwardNormals(pts, scratch_->edges, scratch_->normals);
+    const auto& normals = scratch_->normals;
+    const auto n = static_cast<std::uint32_t>(pts.size());
+    if (n < 3) return;
+    for (std::uint32_t i = 0; i < n; ++i) mesh.push_back({pts[i] - normals[i] * inset, 1.f});
+    for (std::uint32_t i = 1; i + 1 < n; ++i) idx.insert(idx.end(), {0u, i, i + 1});
+    if (fringe) {
+        for (std::uint32_t i = 0; i < n; ++i) mesh.push_back({pts[i] + normals[i] * kFringe, 0.f});
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::uint32_t j = (i + 1) % n;
+            idx.insert(idx.end(), {i, j, n + j, i, n + j, n + i});
+        }
+    }
+    emitMesh(g);
+}
+
+template <int>
+void Painter::fillPolygon(std::span<const Vec2> points, const LinearGradient& g) {
+    if (!degenerate_ && detail::tessellatePolygon(*scratch_, points, scale_, kMaxConcavePoints)) emitMesh(g);
+}
+
+template <int>
+void Painter::fillArea(std::span<const Vec2> points, float baseline, const LinearGradient& g) {
+    if (!degenerate_ && detail::tessellateArea(*scratch_, points, baseline, scale_)) emitMesh(g);
+}
+
+template <int>
+void Painter::fillPie(Vec2 centre, float radius, float startDeg, float sweepDeg, const LinearGradient& g, float innerRadius) {
+    if (!degenerate_ && detail::tessellateSector(*scratch_, centre, innerRadius, radius, startDeg, sweepDeg, scale_)) emitMesh(g);
+}
+
+template <int>
+void Painter::fillCircle(Vec2 centre, float radius, const LinearGradient& g) {
+    if (!degenerate_ && detail::tessellateSector(*scratch_, centre, 0.f, radius, 0.f, 360.f, scale_)) emitMesh(g);
+}
+
+template void Painter::fillRoundedRect<0>(Rect, float, const LinearGradient&);
+template void Painter::fillPolygon<0>(std::span<const Vec2>, const LinearGradient&);
+template void Painter::fillArea<0>(std::span<const Vec2>, float, const LinearGradient&);
+template void Painter::fillPie<0>(Vec2, float, float, float, const LinearGradient&, float);
+template void Painter::fillCircle<0>(Vec2, float, const LinearGradient&);
 
 void Painter::fillPolygon(std::span<const Vec2> points, Color c) {
     if (!degenerate_ && detail::tessellatePolygon(*scratch_, points, scale_, kMaxConcavePoints)) emitMesh(c);

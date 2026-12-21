@@ -259,12 +259,21 @@ bool clipEars(PainterScratch& s, const std::vector<Vec2>& p, bool force) {
 // with `withTriangles` the interior's triangles) would turn over: parts thinner than a pixel.
 void moveOutline(PainterScratch& s, const std::vector<Vec2>& p, bool withTriangles) {
     const std::size_t n = p.size();
+    // Only an outline that crosses itself has miters that leave its box (by more than the fringe).
+    Vec2 lo = p[0], hi = p[0];
+    for (Vec2 v : p) {
+        lo = {std::min(lo.x, v.x), std::min(lo.y, v.y)};
+        hi = {std::max(hi.x, v.x), std::max(hi.y, v.y)};
+    }
+    const auto boxed = [&](Vec2 v, float by) {
+        return Vec2{std::clamp(v.x, lo.x - by, hi.x + by), std::clamp(v.y, lo.y - by, hi.y + by)};
+    };
     const auto place = [&] {
         s.solid.resize(n);
         s.clear.resize(n);
         for (std::size_t i = 0; i < n; ++i) {
-            s.solid[i] = p[i] - s.inward[i] * (kFringe * s.inwardBy[i]);
-            s.clear[i] = p[i] + s.outward[i] * (kFringe * s.outwardBy[i]);
+            s.solid[i] = boxed(p[i] - s.inward[i] * (kFringe * s.inwardBy[i]), 0.f);
+            s.clear[i] = boxed(p[i] + s.outward[i] * (kFringe * s.outwardBy[i]), 2.f * kFringe);
         }
     };
     for (int pass = 0; pass < kLimitPasses; ++pass) {

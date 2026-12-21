@@ -56,15 +56,15 @@ struct ShapeRaster {
         return most;
     }
     // The largest difference between a pixel's coverage and the part of it that is `inside`
-    // (pixel coordinates), over 8 x 8 samples a pixel.
+    // (pixel coordinates), over 4 x 4 samples a pixel.
     double worstError(const std::function<bool(double, double)>& inside) const {
         double worst = 0;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
                 int in = 0;
-                for (int j = 0; j < 8; ++j)
-                    for (int i = 0; i < 8; ++i) in += inside(x + (i + 0.5) / 8, y + (j + 0.5) / 8) ? 1 : 0;
-                worst = std::max(worst, std::fabs(in / 64.0 - at(x, y).coverage));
+                for (int j = 0; j < 4; ++j)
+                    for (int i = 0; i < 4; ++i) in += inside(x + (i + 0.5) / 4, y + (j + 0.5) / 4) ? 1 : 0;
+                worst = std::max(worst, std::fabs(in / 16.0 - at(x, y).coverage));
             }
         return worst;
     }

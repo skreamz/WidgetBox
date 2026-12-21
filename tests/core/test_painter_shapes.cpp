@@ -186,13 +186,14 @@ TEST_CASE("fillPolygon of shapes thinner than a pixel, repeated and collinear po
             double stray = 0;
             for (int y = 0; y < 42; ++y)
                 for (int x = 0; x < 42; ++x) {
+                    if (r.at(x, y).coverage < 0.35) continue;  // the fringe reaches a little further
                     bool near = false;
                     for (int j = -8; j <= 8 && !near; ++j)
                         for (int i = -8; i <= 8 && !near; ++i)
                             near = insidePolygon(ring, 1, x + 0.5 + i * 0.15, y + 0.5 + j * 0.15);
                     if (!near) stray = std::max(stray, r.at(x, y).coverage);
                 }
-            CHECK(stray < 0.35);
+            CHECK(stray == 0);
             CHECK(std::fabs(r.area() - polygonArea(ring)) < 0.02 * polygonArea(ring) + 0.4 * static_cast<double>([&] {
                 float len = 0;
                 for (std::size_t i = 0; i < ring.size(); ++i) {
@@ -238,7 +239,7 @@ TEST_CASE("fillPolygon ignores bad input and bounds a polygon that crosses itsel
         const auto dl = drawn(1, [&](wb::Painter& p) { p.fillPolygon(pts, kHalf); });
         CHECK_FALSE(dl.vertices.empty());
         CHECK(allFinite(dl));
-        CHECK(within(dl, pts, 33));
+        CHECK(within(dl, pts, 1.01f));
         CHECK(ShapeRaster(dl, 80, 80, 128).area() < 1400);
     }
 }

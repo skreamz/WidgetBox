@@ -25,6 +25,12 @@ struct Shapes : wb::Widget {
         p.fillPie({150, 130}, 30, 20, 250, c, 12);
         p.fillPie({150, 130}, 30, 270, 60, c);
         p.strokeArc({60, 150}, 30, 220, 280, 12, c, wb::LineCap::Round);
+        const wb::LinearGradient g{{10, 60}, {70, 90}, {255, 0, 0, 255}, {0, 0, 255, 0}};
+        p.fillPolygon(star, g);
+        p.fillArea(line, 75, g);
+        p.fillRoundedRect({0, 50, 100, 60}, 8, g);
+        p.fillCircle({50, 75}, 30, g);
+        p.fillPie({50, 75}, 30, 20, 250, g, 12);
     }
 };
 

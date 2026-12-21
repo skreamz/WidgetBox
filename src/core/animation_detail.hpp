@@ -70,6 +70,7 @@ struct PainterScratch {
     // painter_shapes.cpp: the mesh, and what building it needs (one entry per outline point).
     std::vector<MeshVertex> mesh;
     std::vector<std::uint32_t> meshIndices;
+    std::vector<double> meshAlong;  // each mesh vertex's place along a gradient: 0 at its start, 1 at its end
     std::vector<Vec2> inward, outward;      // miter vectors (both point outwards) for a 1 px offset
     std::vector<Vec2> solid, clear;         // the outline moved inwards and outwards
     std::vector<float> inwardBy, outwardBy;  // the part of each miter that is safe to move by, 0..1
