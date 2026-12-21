@@ -727,6 +727,33 @@ TEST_CASE("a counter formats time") {
     CHECK(c.displayedText() == "1,000,000,000,000.00");
 }
 
+TEST_CASE("a counter rounds the value at its last place as a whole, carrying into the parts above") {
+    wb::Counter c;
+    // 59.9995 is held a hair under the half: it still rounds up, as 59.99951 does, and the
+    // seconds carry into the minutes.
+    c.setTimeFormat(wb::CounterTime::MinSecMillis).setNumberImmediate(59.9995);
+    CHECK(c.displayedText() == "1:00.000");
+    c.setNumberImmediate(59.99951);
+    CHECK(c.displayedText() == "1:00.000");
+    c.setNumberImmediate(59.9994);
+    CHECK(c.displayedText() == "0:59.999");
+    c.setNumberImmediate(119.9996);  // a minutes carry
+    CHECK(c.displayedText() == "2:00.000");
+    c.setNumberImmediate(-59.9995);
+    CHECK(c.displayedText() == "-1:00.000");
+    c.setTimeFormat(wb::CounterTime::HourMinSec).setNumberImmediate(3599.5);  // an hours carry
+    CHECK(c.displayedText() == "1:00:00");
+    c.setNumberImmediate(7199.6);
+    CHECK(c.displayedText() == "2:00:00");
+    // Two decimals: 1.995 rounds half away from zero like 0.125 does at its place.
+    c.setTimeFormat(wb::CounterTime::Off).setDecimals(2).setNumberImmediate(1.995);
+    CHECK(c.displayedText() == "2.00");
+    c.setNumberImmediate(2.675);
+    CHECK(c.displayedText() == "2.68");
+    c.setNumberImmediate(1.994);
+    CHECK(c.displayedText() == "1.99");
+}
+
 TEST_CASE("a counter at large and non-finite numbers") {
     wb::Counter c;
     c.setDecimals(2).setGrouping(true);

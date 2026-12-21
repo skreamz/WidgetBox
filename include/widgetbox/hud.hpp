@@ -116,12 +116,14 @@ enum class CounterTime {
 /// the formatted number + suffix:
 /// - CounterTime::Off: '-' before a negative value, its integer part (with grouping on,
 ///   groupSeparator() between every three digits) and, with decimals() > 0, decimalSeparator()
-///   and that many digits. It is rounded half away from zero at decimals() places; a value that
-///   rounds to zero has no '-'.
+///   and that many digits. It is rounded half away from zero at decimals() places: the value times
+///   10^decimals() is rounded as a whole (below 2^53), so a half that a double holds a hair under,
+///   such as 1.995 at 2 places, rounds up as 0.125 does; a value that rounds to zero has no '-'.
 /// - A time format reads the value as seconds, with a leading '-' when negative; decimals and
 ///   grouping do not apply. MinSec and HourMinSec round to whole seconds at rest and, while a
 ///   count runs, show the whole seconds passed (the magnitude truncated). MinSecMillis rounds to
-///   milliseconds, written after decimalSeparator().
+///   milliseconds, written after decimalSeparator(), by the same rule (59.9995 shows 1:00.000):
+///   a rounding carry reaches the seconds, minutes and hours.
 ///
 /// It is drawn right-aligned in the content box in style().foreground and font, one digit or
 /// separator at a time from cached shapes, so counting neither relayouts nor allocates once every

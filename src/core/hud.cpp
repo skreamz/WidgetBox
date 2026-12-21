@@ -253,13 +253,26 @@ Counter::Parts Counter::split(double x, std::int64_t rounded, bool counting) con
     if ((time_ == CounterTime::Off && places == 0) || !(std::abs(x) < 0x1p53))
         return {.negative = rounded < 0, .whole = magnitude(rounded), .fraction = 0};
     const bool truncate = counting && (time_ == CounterTime::MinSec || time_ == CounterTime::HourMinSec);
-    const double m = std::abs(x), w = std::floor(m);
-    const double scaled = (m - w) * static_cast<double>(kPow10[places]);
-    auto whole = static_cast<std::uint64_t>(w);
-    auto fraction = static_cast<std::uint32_t>(truncate ? std::floor(scaled) : std::floor(scaled + 0.5));
-    if (fraction >= kPow10[places]) {
-        ++whole;
-        fraction = 0;
+    const double m = std::abs(x);
+    const auto pow = static_cast<double>(kPow10[places]);
+    std::uint64_t whole = 0;
+    std::uint32_t fraction = 0;
+    if (const double total = m * pow; total < 0x1p53) {
+        // The value in units of the last place, rounded as a whole (half away from zero) and then
+        // split, so a half the double holds a hair under (59.9995, 1.995) rounds as its neighbours
+        // do and carries into the seconds, minutes or hours.
+        const auto units = static_cast<std::uint64_t>(truncate ? std::floor(total) : std::round(total));
+        whole = units / kPow10[places];
+        fraction = static_cast<std::uint32_t>(units % kPow10[places]);
+    } else {
+        const double w = std::floor(m);
+        const double scaled = (m - w) * pow;
+        whole = static_cast<std::uint64_t>(w);
+        fraction = static_cast<std::uint32_t>(truncate ? std::floor(scaled) : std::floor(scaled + 0.5));
+        if (fraction >= kPow10[places]) {
+            ++whole;
+            fraction = 0;
+        }
     }
     return {.negative = x < 0 && (whole != 0 || fraction != 0), .whole = whole, .fraction = fraction};
 }
