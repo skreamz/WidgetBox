@@ -34,13 +34,15 @@ struct CountingBar : wb::ValueBar {
     }
 };
 
+// The overrides are never inlined: gcc -O3 otherwise devirtualizes a plain Counter's calls to them
+// speculatively and warns (-Warray-bounds) that their counters lie past the end of that Counter.
 struct CountingCounter : wb::Counter {
     int measures = 0, arranges = 0;
-    wb::Size measure(wb::Size a) override {
+    [[gnu::noinline]] wb::Size measure(wb::Size a) override {
         ++measures;
         return Counter::measure(a);
     }
-    void arrange(wb::Rect r) override {
+    [[gnu::noinline]] void arrange(wb::Rect r) override {
         ++arranges;
         Counter::arrange(r);
     }
