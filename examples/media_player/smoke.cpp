@@ -14,8 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include <SDL3/SDL_video.h>
-
 #include <widgetbox/context.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
@@ -72,11 +70,7 @@ void Player::swipe(float dx) {
     pointer(wb::PointerAction::Up, at, wb::PointerType::Touch, 0.016);
 }
 
-void Player::resizeWindow(wb::Size s) {
-    int x = 0, y = 0;
-    if (SDL_Window* sdl = app_.platform().sdlWindow(win_.id())) SDL_GetWindowPosition(sdl, &x, &y);
-    win_.setScreenRect({static_cast<float>(x), static_cast<float>(y), s.w, s.h});
-}
+void Player::resizeWindow(wb::Size s) { win_.setWindowSize(s); }
 
 const wb::ViewItem* Player::itemAt(const wb::ItemView& view, std::size_t index) const {
     for (const auto& c : view.children())

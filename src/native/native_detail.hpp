@@ -185,6 +185,8 @@ public:
     virtual void sync(Context&) {}
     // Performs one haptic request now (poll() calls it for each request it sends).
     virtual void haptic(HapticFeedback) {}
+    // Platform::setOrientation: whether the source passed the request to the system.
+    virtual bool setOrientation(ScreenOrientation) { return false; }
     // The accessibility bridge this source provides (Platform::accessibility), or null.
     virtual AccessibilityBridge* accessibility() { return nullptr; }
 };
@@ -199,6 +201,10 @@ std::unique_ptr<Source> makeHapticsSource();
 // keyboard_ios.mm (iOS only, where WB_NATIVE_IOS_KEYBOARD is defined): the keyboard rectangle of
 // each attached UIKit view. Registers its observers on attach.
 std::unique_ptr<Source> makeKeyboardSource(std::shared_ptr<Shared> shared);
+
+// orientation_ios.mm (iOS only, where WB_NATIVE_IOS_ORIENTATION is defined): has UIKit read the
+// supported orientations again for the attached view's window.
+std::unique_ptr<Source> makeOrientationSource();
 
 // access_source.cpp (every platform): the platform's accessibility source, null where it has none
 // (every platform but Android, iOS, Windows, macOS and Linux). Android: an AndroidAccessOut

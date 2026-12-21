@@ -5,7 +5,9 @@
 #include <limits>
 #include <optional>
 
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_video.h>
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
@@ -131,6 +133,91 @@ inline bool sdlTextInputNeedsRestart(bool active, const std::optional<TextInputO
 // SDL coordinate) is `factor`: SDL coordinates per platform logical unit, 1 for a factor that
 // is not finite and positive.
 inline float desktopScale(float factor) { return std::isfinite(factor) && factor > 0 ? 1.0f / factor : 1.0f; }
+
+// Size limits in SDL window coordinates; 0 is no limit.
+struct SdlLimits {
+  int minW, minH, maxW, maxH;
+};
+
+// Converts limits with a window's logical factor: a minimum up and a maximum down, so the window
+// never ends outside the logical limits by a rounding step, and a maximum never below its minimum.
+inline SdlLimits sdlLimits(const WindowLimits& l, float factor) {
+  // Less than a hundredth of a coordinate over a whole number is the conversion's own error.
+  constexpr double kNoise = 0.01;
+  const auto coords = [factor](float v) { return static_cast<double>(v) / static_cast<double>(factor); };
+  const auto low = [&](float v) { return v > 0.f ? std::max(1, roundToInt(std::ceil(coords(v) - kNoise))) : 0; };
+  const auto high = [&](float v, int min) {
+    return v > 0.f ? std::max({1, min, roundToInt(std::floor(coords(v) + kNoise))}) : 0;
+  };
+  SdlLimits s{low(l.min.w), low(l.min.h), 0, 0};
+  s.maxW = high(l.max.w, s.minW);
+  s.maxH = high(l.max.h, s.minH);
+  return s;
+}
+
+// `s` within `l`. As Window::limits() reads them, NaN, infinite and negative limits are 0: no limit.
+inline Size withinLimits(Size s, const WindowLimits& l) {
+  const auto clean = [](float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; };
+  const float maxW = clean(l.max.w), maxH = clean(l.max.h);
+  if (maxW > 0.f) s.w = std::min(s.w, maxW);
+  if (maxH > 0.f) s.h = std::min(s.h, maxH);
+  return {std::max(s.w, clean(l.min.w)), std::max(s.h, clean(l.min.h))};
+}
+
+// The window state SDL's flags describe: minimised wins over fullscreen, which wins over maximised.
+inline WindowState stateFromFlags(SDL_WindowFlags flags) {
+  if (flags & SDL_WINDOW_MINIMIZED) return WindowState::Minimized;
+  if (flags & SDL_WINDOW_FULLSCREEN) return WindowState::Fullscreen;
+  if (flags & SDL_WINDOW_MAXIMIZED) return WindowState::Maximized;
+  return WindowState::Normal;
+}
+
+inline constexpr SDL_WindowFlags kStateFlags = SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED;
+
+// Whether `type` is a window event that can change the state.
+inline bool isStateEvent(Uint32 type) {
+  return type == SDL_EVENT_WINDOW_MAXIMIZED || type == SDL_EVENT_WINDOW_MINIMIZED ||
+         type == SDL_EVENT_WINDOW_RESTORED || type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
+         type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN || type == SDL_EVENT_WINDOW_SHOWN;
+}
+
+// The state flags after a window event, as SDL itself updates them (SDL_SendWindowEvent). The
+// Platform follows the events instead of asking SDL_GetWindowFlags, which also answers the
+// requests a hidden window has not applied yet.
+inline SDL_WindowFlags stateFlagsAfter(SDL_WindowFlags flags, Uint32 type) {
+  switch (type) {
+    case SDL_EVENT_WINDOW_MAXIMIZED: return (flags & ~SDL_WINDOW_MINIMIZED) | SDL_WINDOW_MAXIMIZED;
+    case SDL_EVENT_WINDOW_MINIMIZED: return (flags & ~SDL_WINDOW_MAXIMIZED) | SDL_WINDOW_MINIMIZED;
+    case SDL_EVENT_WINDOW_RESTORED: return flags & ~(SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED);
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: return flags | SDL_WINDOW_FULLSCREEN;
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: return flags & ~SDL_WINDOW_FULLSCREEN;
+    case SDL_EVENT_WINDOW_SHOWN: return flags & ~SDL_WINDOW_MINIMIZED;
+    default: return flags;
+  }
+}
+
+// Whether the platform takes a request for `s`. A phone has fullscreen only (SDL's minimise would
+// send the whole app to the background).
+inline bool windowStateOffered(WindowState s, bool phone) { return !phone || s == WindowState::Fullscreen; }
+
+// Platform::capabilities: `phone` is Android or iOS, `positions` whether the video driver gives
+// clients global window positions (not Wayland).
+inline PlatformCapabilities platformCapabilities(bool phone, bool positions) {
+  PlatformCapabilities c;
+  c.windowStates = true;
+  if (phone) return c;
+  c.windowLimits = true;
+  c.raiseWindows = true;
+  if (positions) {
+    c.windowPositions = true;
+    c.moveWindows = true;
+    c.previewWindows = true;
+    c.globalPointer = true;
+    c.pointerCapture = true;
+    c.displays = true;
+  }
+  return c;
+}
 
 // Platform-logical size of a window that is pw x ph physical pixels at `dpiScale`.
 inline Size logicalFromPixels(int pw, int ph, float dpiScale) {

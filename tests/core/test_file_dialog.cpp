@@ -17,6 +17,7 @@
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/file_dialog.hpp"
 #include "widgetbox/file_system.hpp"
 #include "widgetbox/list_view.hpp"
@@ -567,6 +568,52 @@ TEST_CASE("a system picker that takes the request draws no dialog") {
     CHECK(f.fs->pickerCalls == 1);
     CHECK(dialogsOf(f.win).empty());
     CHECK(f.fs->listCount() == 0);
+}
+
+TEST_CASE("openFileDialog offers the request with its window, and showSystemPickerFor falls back to showSystemPicker") {
+    struct WindowAware final : TestFileSystem {
+        wb::Window* asked = nullptr;
+        std::string title;
+        std::function<void(const FileDialogResult&)> held;
+        bool showSystemPickerFor(wb::Window& w, const FileDialogOptions& o,
+                                 std::function<void(const FileDialogResult&)> done) override {
+            asked = &w;
+            title = o.title;
+            held = std::move(done);
+            return true;
+        }
+    };
+    Fixture f;
+    auto aware = std::make_shared<WindowAware>();
+    int calls = 0;
+    CHECK(wb::openFileDialog(f.win, aware, {.title = "Pick"}, [&](const FileDialogResult&) { ++calls; }) == nullptr);
+    CHECK(aware->asked == &f.win);
+    CHECK(aware->title == "Pick");
+    CHECK(aware->pickerCalls == 0);
+    aware->held({});
+    CHECK(calls == 1);
+
+    f.fs->systemPicker = true;
+    CHECK(f.fs->showSystemPickerFor(f.win, {}, {}));
+    CHECK(f.fs->pickerCalls == 1);
+}
+
+TEST_CASE("withSaveExtension adds the default extension, else the filter's, to a name without one") {
+    using wb::PathStyle;
+    using wb::detail::withSaveExtension;
+    FileDialogOptions o;
+    CHECK(withSaveExtension("/d/a", o, 0, PathStyle::Posix) == "/d/a");
+    o.filters = {{"All", {"*"}}, {"Images", {"*.png", "*.jpg"}}, {"Odd", {"*.p?g"}}};
+    CHECK(withSaveExtension("/d/a", o, 0, PathStyle::Posix) == "/d/a");
+    CHECK(withSaveExtension("/d/a", o, 1, PathStyle::Posix) == "/d/a.png");
+    CHECK(withSaveExtension("/d/a", o, 2, PathStyle::Posix) == "/d/a");
+    CHECK(withSaveExtension("/d/a", o, 9, PathStyle::Posix) == "/d/a");
+    o.defaultExtension = "txt";
+    CHECK(withSaveExtension("/d/a", o, 1, PathStyle::Posix) == "/d/a.txt");
+    o.defaultExtension = ".txt";
+    CHECK(withSaveExtension("/d.x/a", o, 1, PathStyle::Posix) == "/d.x/a.txt");
+    CHECK(withSaveExtension("/d/a.md", o, 1, PathStyle::Posix) == "/d/a.md");
+    CHECK(withSaveExtension("C:\\d.x\\a", o, 1, PathStyle::Windows) == "C:\\d.x\\a.txt");
 }
 
 TEST_CASE("closing the dialog from its done callback is safe") {

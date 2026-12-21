@@ -1493,3 +1493,20 @@ TEST_CASE("isLiveResizeExpose") {
   wake.window.data1 = 1;
   CHECK_FALSE(detail::isLiveResizeExpose(wake));
 }
+
+TEST_CASE("setOrientation: SDL's hint text names both ways up") {
+  CHECK(std::string(detail::orientationHint(ScreenOrientation::Portrait)) == "Portrait PortraitUpsideDown");
+  CHECK(std::string(detail::orientationHint(ScreenOrientation::Landscape)) == "LandscapeLeft LandscapeRight");
+  CHECK(std::string(detail::orientationHint(ScreenOrientation::Any)) ==
+        "Portrait PortraitUpsideDown LandscapeLeft LandscapeRight");
+}
+
+TEST_CASE("setOrientation does nothing on the desktop") {
+  OffscreenDriver offscreen;
+  App app(AppOptions{.size = {320, 200}, .headless = true});
+  REQUIRE_FALSE(app.mobile());
+  app.setOrientation(ScreenOrientation::Portrait);
+  CHECK(SDL_GetHint(SDL_HINT_ORIENTATIONS) == nullptr);
+  app.iterate(false);
+  CHECK(app.window().size().w == doctest::Approx(320.f));
+}

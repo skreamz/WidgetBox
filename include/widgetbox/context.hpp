@@ -55,6 +55,7 @@ class TouchHeld;
 struct TouchHook;
 struct ContextMenuHook;
 struct HoldHook;
+struct InputBlockHook;
 class PressObserver;
 struct PressHook;
 class ScrollMotionObserver;
@@ -316,12 +317,76 @@ public:
     /// The title starts as WindowDesc::title. While a platform is attached, setTitle and
     /// setScreenRect forward to PlatformBackend::setWindowTitle / setWindowRect for every window
     /// (the platform ignores ids it does not know). setScreenRect then calls resize({r.w, r.h}),
-    /// so size() follows the rect; if setWindowRect throws, the size is left unchanged.
+    /// so size() follows the rect (kept within the size limits below while the platform has
+    /// PlatformCapabilities::windowLimits, as the OS window is); if setWindowRect throws, the size
+    /// is left unchanged.
     ///@{
     void setTitle(std::string title);
     const std::string& title() const { return title_; }
     void setScreenRect(Rect screenLogical);
     ///@}
+
+    /// The OS window's size limits, in platform logical units as size(): they hold on a display
+    /// with another scale too. They need PlatformCapabilities::windowLimits (not on phones);
+    /// without it the values are only kept, for a platform set later. A WindowKind::Preview window
+    /// ignores them.
+    /// - setMinSize, setMaxSize: a zero width or height means no limit on that axis, and so does a
+    ///   negative or non-finite one. A maximum below the minimum counts as the minimum, and
+    ///   maxSize() returns it raised. A limit the current size breaks resizes the window.
+    /// - setResizable: whether the user can resize the window (default true). Code still can. A
+    ///   window that is not resizable cannot be maximised.
+    /// For a host window given to sdl3::Platform::attachWindow, a limit that was never set here
+    /// leaves the host's own alone (the getters do not know those).
+    ///@{
+    void setMinSize(Size logical);
+    void setMaxSize(Size logical);
+    void setResizable(bool on);
+    Size minSize() const { return limits_.min; }
+    Size maxSize() const { return limits().max; }
+    bool resizable() const { return limits_.resizable; }
+    ///@}
+    /// Asks the platform to resize the OS window without moving it, within the limits above;
+    /// size() follows when the platform reports the new size. A maximised or fullscreen window
+    /// takes it when it is back to normal, if the system allows. Ignored unless both sides are
+    /// finite and positive, and without PlatformCapabilities::windowLimits. Unlike it,
+    /// setScreenRect also moves the window and sets size() at once.
+    void setWindowSize(Size logical);
+
+    /// The OS window's state. The requests ask the platform; state() is what the platform last
+    /// reported, never what was asked for, so it also follows the window's own buttons, and a
+    /// system that applies a change later, or refuses it, is seen as it is. They need
+    /// PlatformCapabilities::windowStates (Context::platform()->capabilities(), to hide a
+    /// Fullscreen setting where it cannot work): without a platform that has it, for a window
+    /// with no OS window of its own and for a WindowKind::Preview window they do nothing. Asked
+    /// before the window is first shown, they take effect when it is shown. The last request wins.
+    /// - setFullscreen: the whole display at the desktop's size. Leaving returns to the state
+    ///   before it (maximised stays maximised). On Android it hides the system bars.
+    /// - maximize, minimize: nothing on phones; a window that is not resizable cannot be
+    ///   maximised.
+    /// - restore: back from minimised (to the state before it) or from maximised. It does not
+    ///   leave fullscreen.
+    /// Each returns whether the platform took the request: false without the capability, for a
+    /// window with no OS window of its own or a Preview window, and when the platform refused it
+    /// (SDL answers false). True does not mean the change happens: a system that ignores a
+    /// request it took (some Wayland compositors) sends no stateChanged, and that cannot be
+    /// detected. A setting that follows the state resets itself from state() on false.
+    ///@{
+    bool setFullscreen(bool on);
+    bool maximize();
+    bool minimize();
+    bool restore();
+    WindowState state() const { return state_; }
+    /// state() is WindowState::Fullscreen (false while a fullscreen window is minimised).
+    bool isFullscreen() const { return state_ == WindowState::Fullscreen; }
+    ///@}
+    /// The new state(), once per change the platform reported, whoever made it. Emitted inside a
+    /// dispatch scope: a slot may destroy the window (it goes when the emit ends) or ask for
+    /// another state (a change reported meanwhile is emitted after the current one).
+    Signal<WindowState> stateChanged;
+    /// Reports the OS window's real state: called by the platform (sdl3::Platform does it from
+    /// SDL's window events), or by an embedded host that handles its window's events itself. A
+    /// no-op when unchanged; otherwise it emits stateChanged. It asks the platform for nothing.
+    void applyState(WindowState s);
 
     /// Tooltips. When a mouse or pen hover moves to a widget whose tooltip() (or the nearest
     /// ancestor's) is not empty, a Context timer starts; if the hover has not changed when it
@@ -395,6 +460,7 @@ private:
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
+    friend struct detail::InputBlockHook;  // a system dialog over the window blocks its input
     /// @endcond
     friend class WorldScreen;           // enterFocus shows the focus ring
     /// @cond WB_INTERNAL
@@ -664,6 +730,19 @@ private:
     std::string title_;
     bool platformWindow_ = false;  ///< created through PlatformBackend::createWindow
     WindowKind kind_ = WindowKind::Normal;
+    WindowState state_ = WindowState::Normal;
+    bool emittingState_ = false;  ///< applyState is emitting: a nested one leaves its change to it
+    /// The platform, when it offers `capability` and this window can use it; else null.
+    PlatformBackend* platformWith(bool PlatformCapabilities::*capability) const noexcept;
+    bool requestState(WindowState s);
+    /// s within limits() (a zero side of a limit is none).
+    Size limitedSize(Size s) const;
+    /// What was asked for (cleaned); limits() has the maximum raised to the minimum.
+    WindowLimits limits_{};
+    WindowLimits limits() const;
+    void changeLimits(const WindowLimits& next);
+    /// Gives limits() to the platform, if it takes them.
+    void sendLimits();
     std::function<void()> closeHandler_;
     bool tearingDown_ = false;
     DrawList drawList_;
@@ -686,6 +765,17 @@ private:
     std::vector<Popup*> purgedSpare_;
     std::vector<std::pair<Widget*, PointerKey>> droppedSpare_;
     std::vector<Widget*> modals_;  ///< the modal stack, topmost last
+    /// detail::InputBlockHook: while it holds any owner, the window takes no input.
+    struct InputBlock {
+        std::shared_ptr<void> owner;
+        std::function<void()> onEscape;  ///< the user's way out (an Escape key-down), or none
+    };
+    std::vector<InputBlock> inputBlocks_;
+    /// An Escape key-down in a blocked window: runs the newest block's onEscape. False when no
+    /// block has one.
+    bool escapeInputBlock();
+    /// What of e a blocked window still gets: releases, an axis as centred, the pointer leaving.
+    std::optional<Event> letGoOf(const Event& e);
     /// Widgets whose afterLayout() runs after the next layout pass (Widget::requestAfterLayout).
     /// A destroyed widget's entry is erased by onSubtreeUnavailable's silent (destructor) path.
     std::vector<Widget*> afterLayout_;
@@ -1602,6 +1692,7 @@ private:
     friend struct detail::AnimatorCore;
     friend struct detail::TouchHook;
     friend struct detail::PressHook;
+    friend struct detail::InputBlockHook;
     friend struct detail::ScrollMotionHook;
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
@@ -1733,6 +1824,9 @@ private:
     /// target (a sticky drag: no target and no preview until its next Move); a press in it is
     /// forgotten; the drag's preview window is forgotten.
     void dragWindowGone(Window& w);
+    /// Called when w's input is blocked (detail::InputBlockHook): a drag that started in it or is
+    /// over it is cancelled (user code) and a press in it is forgotten.
+    void dragWindowBlocked(Window& w);
     /// The sticky drag's share of a pointer event of window w (the session's Moves, its dropping
     /// or cancelling Down, the Leave of its window): see dragOwns. User code.
     void dragStickyPointer(Window& from, const PointerEvent& e);

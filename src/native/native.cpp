@@ -276,6 +276,9 @@ Platform::Platform(Context& ctx)
 #if defined(WB_NATIVE_IOS_KEYBOARD)
   impl_->sources.push_back(detail::makeKeyboardSource(shared_));
 #endif
+#if defined(WB_NATIVE_IOS_ORIENTATION)
+  impl_->sources.push_back(detail::makeOrientationSource());
+#endif
 #if defined(__APPLE__)
   impl_->sources.push_back(detail::makeHapticsSource());
 #endif
@@ -327,6 +330,21 @@ bool Platform::poll() {
       for (auto& s : impl_->sources) s->haptic(f);
   });
   return any || sent;
+}
+
+bool Platform::setOrientation(ScreenOrientation o) {
+  bool passed = false;
+  for (auto& s : impl_->sources) passed = s->setOrientation(o) || passed;
+  return passed;
+}
+
+int androidOrientation(ScreenOrientation o) {
+  switch (o) {
+    case ScreenOrientation::Portrait: return 7;
+    case ScreenOrientation::Landscape: return 6;
+    case ScreenOrientation::Any: break;
+  }
+  return -1;
 }
 
 HapticsBackend& Platform::haptics() { return impl_->haptics; }

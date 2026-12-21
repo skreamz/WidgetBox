@@ -38,7 +38,9 @@
 #           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
 #           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
 #           centre: "idle-input frames-before=<n>" with the same n, then "idle-redrawn frames=<m>",
-#           m > n), then activity re-creation (the app again, the keyboard up: "wm density 320",
+#           m > n), then orientation (the app with --wb-smoke-orientation, the device held in
+#           portrait: "orientation landscape ok", then "orientation portrait ok"), then activity
+#           re-creation (the app again, the keyboard up: "wm density 320",
 #           then "wm density reset", each re-creating the activity; after each "wb::App: activity
 #           re-created", a frame ("frame-after-resume"), the same pid, one "main-start" and a tap
 #           counted on from before ("counter=<n>"); after the first, a held button's haptic and
@@ -167,6 +169,9 @@ EMU_PID=
 GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the teardown resets them)
 SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night mode (teardown resets them)
 DENSITY_SET=       # the re-creation step overrode the display's density (the teardown resets it)
+SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts back the two values below
+SAVED_SCREEN_OFF_TIMEOUT=
+SAVED_STAY_ON=
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -197,6 +202,17 @@ teardown() {
     if [[ -n $EMU_PID ]]; then
         # Only ever touch emulator-5580 when it is provably ours; otherwise kill only our PID.
         if is_ours; then
+            if [[ -n $SCREEN_SET && $(adbx get-state 2>/dev/null) == device ]]; then
+                # The screen's own settings as they were before the run (only values that read back
+                # as numbers: an unset setting reads "null" and is left as the run left it).
+                [[ $SAVED_STAY_ON =~ ^[0-9]+$ ]] &&
+                    adbx shell settings put global stay_on_while_plugged_in "$SAVED_STAY_ON"
+                [[ $SAVED_SCREEN_OFF_TIMEOUT =~ ^[0-9]+$ ]] &&
+                    adbx shell settings put system screen_off_timeout "$SAVED_SCREEN_OFF_TIMEOUT"
+                # As below: the settings provider writes its files a moment later.
+                sleep 3
+                adbx shell sync
+            fi
             if [[ $MODE != hello && $(adbx get-state 2>/dev/null) == device ]]; then
                 # The next run starts in portrait, at the display's own size.
                 adbx shell settings put system user_rotation 0
@@ -540,6 +556,13 @@ adbx logcat -G 16M
 # over the app and take its taps. With error dialogs hidden the system restarts a hung System UI
 # instead. (A hung app is killed too, which then fails its marker or pidof check.)
 adbx shell settings put global hide_error_dialogs 1
+# A wb::App lets the display sleep unless it asks to keep it awake (App::setKeepAwake), and the smoke
+# apps don't ask: the script keeps the emulator's screen on itself, so a long step without input
+# never turns it off (that would pause the activity). The EXIT trap puts the two settings back.
+SAVED_SCREEN_OFF_TIMEOUT=$(adbx shell settings get system screen_off_timeout | tr -d '\r')
+SAVED_STAY_ON=$(adbx shell settings get global stay_on_while_plugged_in | tr -d '\r')
+SCREEN_SET=1
+adbx shell svc power stayon true
 # Smoke mode's step 6b changes the font scale, the animator scale and night mode: start from their
 # defaults, whatever an earlier run left on the AVD. Before the settle below, so the system has
 # applied the configuration change before the app starts (the EXIT trap restores them again).
@@ -1299,6 +1322,16 @@ wait_for 'WB_SMOKE idle-redrawn frames=[0-9]+' "$MARKER_TIMEOUT"
 redrawn=$(idle_value 'idle-redrawn frames')
 ((redrawn > rest)) || die "idle-redrawn frames=$redrawn is not above idle-rest frames=$rest"
 say "idle: rest at $rest frames, the same $before before the tap, $redrawn after it"
+adbx shell am force-stop "$PACKAGE"
+
+# 10b. App::setOrientation: the app again, with --wb-smoke-orientation. It asks for landscape, then
+#      for portrait, and logs each once its window has that shape. The device stays in portrait
+#      (user_rotation 0), so only the app's request can turn it.
+say "extended: orientation lock"
+adbx logcat -c
+start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "--wb-smoke-orientation"
+wait_for 'WB_SMOKE orientation landscape ok' "$MARKER_TIMEOUT"
+wait_for 'WB_SMOKE orientation portrait ok' "$MARKER_TIMEOUT"
 adbx shell am force-stop "$PACKAGE"
 
 # 11. Activity re-creation: a density change is not in configChanges, so Android re-creates the

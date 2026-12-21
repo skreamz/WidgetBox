@@ -31,6 +31,8 @@
 namespace inventory::gui {
 
 inline constexpr wb::Size kWindowSize{1440, 860};
+// The smallest window the compact layout is designed for (the --sweep run's smallest size).
+inline constexpr wb::Size kMinSize{960, 680};
 inline constexpr std::string_view kUsage =
     "usage: widgetbox_inventory [--tooltip] [--pad] [--sweep] [--frames <n>] [--exit]";
 // Below this window width the character sheet moves under the paper-doll (one left column).

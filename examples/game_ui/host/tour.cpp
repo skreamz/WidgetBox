@@ -219,7 +219,7 @@ struct Tour::State {
             pixelsBefore = lastPixels = h.windowPixels();
             sizeChanges = stableFrames = 0;
             recreationsBefore = h.sceneRecreations();
-            if (!kDeviceLifecycle && h.resizeWindow) h.resizeWindow(kResizeW, kResizeH);
+            if (!kDeviceLifecycle) h.main.setWindowSize({static_cast<float>(kResizeW), static_cast<float>(kResizeH)});
             // The smoke script rotates the other way from this (the return from HOME may already
             // have rotated the display to the launcher's portrait).
             if (kDeviceLifecycle)

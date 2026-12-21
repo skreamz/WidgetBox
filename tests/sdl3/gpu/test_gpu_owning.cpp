@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "gpu_support.hpp"
+#include "renderer_access.hpp"
 
 using wb::sdl3::Renderer;
 using wb::sdl3::RendererOptions;
@@ -155,4 +156,48 @@ TEST_CASE("a failed claim holds no window, so destroying it and then the rendere
   CHECK(r->textureCount() == 1);
   r.reset();  // queued upload never recorded: teardown waits for idle and destroys the device
   CHECK(r == nullptr);
+}
+
+TEST_CASE("vsync off survives recreateDevice and applies to a window claimed later") {
+  ValidationScope v;
+  using wb::sdl3::detail::RendererAccess;
+  auto r = Renderer::createOwning();
+  REQUIRE(r);
+  CHECK(r->vsync());
+  HiddenWindow a, b;
+  if (!r->claimWindow(wb::WindowId{1}, a.window)) {
+    MESSAGE("this driver cannot present to an offscreen window: " << std::string(SDL_GetError()));
+    CHECK(r->setVsync(false));  // kept for a window it can claim
+    CHECK_FALSE(r->vsync());
+    return;
+  }
+  CHECK(RendererAccess::presentMode(*r, wb::WindowId{1}) == SDL_GPU_PRESENTMODE_VSYNC);
+  const auto best = [&](SDL_Window* w) {
+    for (const SDL_GPUPresentMode m : {SDL_GPU_PRESENTMODE_MAILBOX, SDL_GPU_PRESENTMODE_IMMEDIATE})
+      if (SDL_WindowSupportsGPUPresentMode(r->device(), w, m)) return m;
+    return SDL_GPU_PRESENTMODE_VSYNC;
+  };
+  const SDL_GPUPresentMode off = best(a.window);
+  // What is in use is reported, not what was asked for.
+  CHECK(r->setVsync(false) == (off != SDL_GPU_PRESENTMODE_VSYNC));
+  CHECK(r->vsync() == (off == SDL_GPU_PRESENTMODE_VSYNC));
+  CHECK(RendererAccess::presentMode(*r, wb::WindowId{1}) == off);
+  REQUIRE_MESSAGE(r->recreateDevice(), SDL_GetError());
+  CHECK(RendererAccess::presentMode(*r, wb::WindowId{1}) == off);
+  REQUIRE_MESSAGE(r->claimWindow(wb::WindowId{2}, b.window), SDL_GetError());
+  CHECK(RendererAccess::presentMode(*r, wb::WindowId{2}) == off);
+  CHECK(r->setVsync(true));
+  CHECK(r->vsync());
+  CHECK(RendererAccess::presentMode(*r, wb::WindowId{2}) == SDL_GPU_PRESENTMODE_VSYNC);
+  r->releaseWindow(wb::WindowId{2});
+  CHECK_FALSE(RendererAccess::presentMode(*r, wb::WindowId{2}).has_value());
+}
+
+TEST_CASE("setVsync refuses in borrowing mode") {
+  ValidationScope v;
+  auto r = Renderer::createBorrowing(wb::sdl3::test::gpuDevice());
+  REQUIRE(r);
+  SDL_ClearError();
+  CHECK_FALSE(r->setVsync(false));
+  CHECK(std::string(SDL_GetError()) != "");
 }

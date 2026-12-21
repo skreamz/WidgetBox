@@ -37,7 +37,7 @@ struct UiSettings {
 class SettingsScreen : public wb::Panel {
     // No typeName override: the type stays "Panel", so the theme's Panel.<tag> rules style it.
 public:
-    SettingsScreen(wb::Context& ctx, UiSettings& settings, std::span<wb::Command* const> bindings);
+    SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings& settings, std::span<wb::Command* const> bindings);
 
     wb::TabView& tabs() { return *tabs_; }
     wb::Dropdown& preset() { return *preset_; }
@@ -50,12 +50,10 @@ public:
     // Gives the command `b` (a captured button). The command that had `b` takes the command's
     // old button. Nothing changes when the command already has it or is not one of the screen's.
     void rebind(wb::Command& command, wb::GamepadButton b);
-    // Fullscreen is the host's to switch, so its row is disabled (and desaturated by the theme)
-    // until a host that can do it enables the row and listens to fullscreenChanged.
-    void setFullscreenAvailable(bool on) { fullscreenRow_->setEnabled(on); }
+    // The Fullscreen row switches the window (Window::setFullscreen) and follows its state, also
+    // when the system changes it. It is disabled (and desaturated by the theme) where the window's
+    // platform offers no window states (PlatformCapabilities::windowStates): a headless host.
     bool fullscreenAvailable() const { return fullscreenRow_->enabled(); }
-
-    wb::Signal<bool> fullscreenChanged;
 
 private:
     wb::TabView* tabs_ = nullptr;
@@ -68,6 +66,7 @@ private:
     std::vector<wb::Command*> bindings_;
     std::vector<wb::BindingButton*> bindingButtons_;
     std::vector<wb::ScopedConnection> bindingConns_;
+    wb::ScopedConnection stateConn_;
 };
 
 }  // namespace game

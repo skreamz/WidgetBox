@@ -20,6 +20,7 @@
 
 #include "app_detail.hpp"
 #include "file_picker.hpp"
+#include "platform_math.hpp"
 
 #if WB_SDL3_HAS_NATIVE
 #include <widgetbox/native.hpp>
@@ -283,6 +284,8 @@ struct App::Impl {
   std::vector<WindowId> backPending;
   bool loggedFirstFrame = false;
   std::shared_ptr<wb::FileSystem> fileSystem;  // App::fileSystem, created on the first call
+  bool headless = false;
+  bool nativeFileDialogs = false;  // AppOptions::nativeFileDialogs, for fileSystem()
   // The weak token App::fileSystem's system picker posts its answers through: detached right
   // before the Context is destroyed, so a late answer is dropped.
   std::shared_ptr<sdl3::detail::ContextLink> contextLink;
@@ -290,6 +293,11 @@ struct App::Impl {
   // Device loss (see sdl3.hpp): the policy, the failure count seen by the last step, and when
   // the pending re-creation attempt is due (nowSeconds()), which caps the loop's wait.
   detail::DeviceLossPolicy deviceLoss;
+  detail::FramePacer pacer;  // App::setFrameLimit
+  bool vsync = true;         // what was asked for (App::vsync without a renderer)
+  // Whether the screen saver was allowed on a video subsystem that was up before the App, which
+  // gets it back; nullopt when the App brought video up.
+  std::optional<bool> hostScreenSaver;
   std::uint32_t lastFrameFailures = 0;
   std::optional<double> deviceLossRetryAt;
   // App::loadTheme's files. Cleared right before the Context: each cancels its poll timer and
@@ -304,6 +312,7 @@ struct App::Impl {
   jobject androidActivity = nullptr;  // global reference, deleted after the native Platform
 #endif
 #endif
+  std::optional<ScreenOrientation> orientation;  // App::setOrientation's last (phones)
   bool activityRebound = false;  // pollNative re-bound the activity: this iterate draws no frame
   // WIDGETBOX_APP_A11Y_CHECK=1 (smoke tests): a bridge that walks the tree at each flush that
   // has events (so the states a smoke run passes through are checked, not only the last one,
@@ -366,6 +375,7 @@ struct App::Impl {
     renderer.reset();
     platform.reset();
     if (sdlUp) {
+      if (hostScreenSaver) setScreenSaver(*hostScreenSaver);
       // Only what App initialized: a host that also uses SDL (audio, say) keeps its subsystems.
       SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
       // Child processes still alive (a language server's transport finishing on a detached
@@ -374,9 +384,19 @@ struct App::Impl {
     }
   }
 
+  static void setScreenSaver(bool allowed) {
+    if (allowed) SDL_EnableScreenSaver();
+    else SDL_DisableScreenSaver();
+  }
+
   void init(AppOptions o) {
     if (envIs("WIDGETBOX_APP_HEADLESS", "1")) o.headless = true;
     bool initialized = false;
+    // SDL's video init keeps the display on unless the hint allows sleep. The host's own value
+    // stands; else the App's choice does, set only for the init, so a later App in this process
+    // does not take it for the host's.
+    const bool hostSaverHint = SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER) != nullptr;
+    if (SDL_WasInit(SDL_INIT_VIDEO) != 0) hostScreenSaver = SDL_ScreenSaverEnabled();
     // Under the child-process lock: a child released by an earlier App's quit may be destroyed
     // on another thread right now (see quitWithChildProcesses).
     sdl3::detail::initWithChildProcesses([&] {
@@ -389,10 +409,13 @@ struct App::Impl {
 #endif
       // TextField draws the composition inline; the OS draws only the candidate list.
       SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
+      if (!hostSaverHint) SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, o.keepAwake ? "0" : "1");
       initialized = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+      if (!hostSaverHint) SDL_ResetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER);
     });
     if (!initialized) throwSdlError();
     sdlUp = true;
+    if (o.keepAwake || !hostSaverHint) setScreenSaver(!o.keepAwake);  // also when video was up already
     platform = std::make_unique<sdl3::Platform>();
     platform->setCreateHidden(true);  // detached windows are shown after their first frame
     // Before another thread can push: the App's watch applies the lifecycle events itself.
@@ -405,7 +428,12 @@ struct App::Impl {
                   static_cast<unsigned>(id));
     });
     if (isMobilePlatform()) ctx->setInputFamily(InputFamily::Touch);  // phones start with touch
-    main = &ctx->createWindow({.title = o.title, .size = o.size, .clearBackground = true});
+    // The platform is set only after the window exists, so the Window cannot keep its first size
+    // within the limits itself: the size starts within them here, as the OS window will (the design
+    // scale's first fit reads it). Phones ignore the limits.
+    const WindowLimits mainLimits{o.minSize, o.maxSize, o.resizable};
+    const Size mainSize = isMobilePlatform() ? o.size : sdl3::detail::withinLimits(o.size, mainLimits);
+    main = &ctx->createWindow({.title = o.title, .size = mainSize, .clearBackground = true, .limits = mainLimits});
     mainId = main->id();
     if (o.designSize) {
       // Design-resolution scaling: now, and on every size change of the main window (the
@@ -420,9 +448,16 @@ struct App::Impl {
     mainSdl = platform->openWindow(*main);
     if (!mainSdl) throwSdlError();
     ctx->setPlatform(platform.get());
+    // Hidden still: SDL applies it at the show, before the first frame the user sees.
+    if (o.windowState != WindowState::Normal) platform->setWindowState(mainId, o.windowState);
+    vsync = o.vsync;
+    pacer.setLimit(o.frameLimit);
+    headless = o.headless;
+    nativeFileDialogs = o.nativeFileDialogs && !o.headless;
     if (!o.headless) {
       renderer = sdl3::Renderer::createOwning({.debug = o.gpuDebug});
       if (!renderer) throwSdlError();
+      renderer->setVsync(o.vsync);
       if (!renderer->claimWindow(mainId, mainSdl)) throwSdlError();
       ctx->setRenderer(renderer.get());
     }
@@ -538,6 +573,13 @@ struct App::Impl {
         env->DeleteGlobalRef(androidActivity);
         androidActivity = fresh;
         attachNative(mainId, mainSdl);
+        // The new activity starts with the system bars shown; SDL still has the window fullscreen.
+        if (main->isFullscreen()) platform->setWindowFullscreen(mainId, true);
+        if (!SDL_ScreenSaverEnabled()) {  // likewise the flag that keeps the display on
+          setScreenSaver(true);
+          setScreenSaver(false);
+        }
+        if (orientation) nativePlatform->setOrientation(*orientation);
         rebound = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: activity re-created");
       }
@@ -808,8 +850,9 @@ struct App::Impl {
     applyPending();
     platform->syncWindows(*ctx);
     if (mayBlock && !quitRequested) {  // a requested quit never blocks
-      const std::optional<double> next = detail::capWait(ctx->timeUntilNextTimer(), deviceLossRetryAt, nowSeconds());
-      const int timeout = waitTimeoutMs(ctx->needsRedraw(), anyWindowVisible(), next);
+      const double now = nowSeconds();
+      const std::optional<double> next = detail::capWait(ctx->timeUntilNextTimer(), deviceLossRetryAt, now);
+      const int timeout = pacer.waitMs(ctx->needsRedraw(), anyWindowVisible(), next, now);
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
       if (timeout != 0) {
         ScopedFlag idle(busy, false);  // a modal resize loop may run in here
@@ -862,7 +905,7 @@ struct App::Impl {
   }
 
   // Loop steps 4-5 (see app.hpp), shared by iterate and the live-resize watch. forceRedraw
-  // requests a frame first: the watch always draws the new size.
+  // requests a frame first, and ignores the frame limit: the watch always draws the new size.
   void frame(bool forceRedraw) {
     if (forceRedraw) ctx->requestRedraw();
     connectPendingBack();  // before update routes the drained events
@@ -881,7 +924,10 @@ struct App::Impl {
       ctx->render();
       return;
     }
-    if (ctx->needsRedraw()) {
+    // Not due yet under the frame limit: the request stays, and the loop's wait ends when it is.
+    const double nowS = static_cast<double>(now) / 1e9;
+    if (ctx->needsRedraw() && (forceRedraw || pacer.due(nowS))) {
+      pacer.onFrame(nowS);
       ctx->render();
       if (resynced) ctx->requestRedraw();
       ++frames;
@@ -895,7 +941,11 @@ struct App::Impl {
       // A hidden window has no swapchain image (the acquire returns null at once, on Wayland
       // and X11), so the renderer skipped it in that frame: draw the first visible one now
       // rather than relying on the platform to send an expose after the show.
-      if (showed && renderer) ctx->requestRedraw();
+      // The frame limit does not hold it back (the window would stay blank).
+      if (showed && renderer) {
+        ctx->requestRedraw();
+        pacer.reset();
+      }
       if (!loggedFirstFrame) {
         loggedFirstFrame = true;
         int pw = 0, ph = 0;
@@ -931,6 +981,29 @@ int App::run() {
 bool App::iterate(bool mayBlock) { return impl_->iterate(mayBlock); }
 
 void App::quit(int exitCode) { impl_->requestQuit(exitCode); }
+
+void App::setVsync(bool on) {
+  impl_->vsync = on;
+  if (impl_->renderer) impl_->renderer->setVsync(on);
+}
+bool App::vsync() const { return impl_->renderer ? impl_->renderer->vsync() : impl_->vsync; }
+
+void App::setFrameLimit(double fps) { impl_->pacer.setLimit(fps); }
+double App::frameLimit() const { return impl_->pacer.limit(); }
+
+void App::setKeepAwake(bool on) { Impl::setScreenSaver(!on); }
+bool App::keepAwake() const { return !SDL_ScreenSaverEnabled(); }
+
+void App::setOrientation(ScreenOrientation o) {
+  if (!mobile()) return;
+  impl_->orientation = o;
+  // SDL reads the hint when it creates a window, and on iOS each time UIKit asks; the native
+  // module sets Android's activity and has UIKit ask again.
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, detail::orientationHint(o));
+#if WB_SDL3_HAS_NATIVE
+  if (impl_->nativePlatform) impl_->nativePlatform->setOrientation(o);
+#endif
+}
 
 App& App::setBackHandler(std::function<bool(Window&)> handler) {
   impl_->backHandler = std::move(handler);
@@ -1012,6 +1085,8 @@ std::shared_ptr<wb::FileSystem> App::fileSystem() {
   if (!impl_->fileSystem) {
     auto fs = std::make_shared<sdl3::FileSystem>();
     fs->setContextLink(impl_->contextLink);
+    if (impl_->headless) fs->forbidNativeDialogs();
+    fs->setNativeDialogs(impl_->nativeFileDialogs);
     impl_->fileSystem = std::move(fs);
   }
   return impl_->fileSystem;
@@ -1026,6 +1101,8 @@ sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
 std::uint64_t App::frameCount() const { return impl_->frames; }
 
 MemoryTrimReport App::lastTrim() const { return impl_->lastTrim; }
+
+std::shared_ptr<sdl3::detail::ContextLink> detail::AppAccess::contextLink(App& app) { return app.impl_->contextLink; }
 
 native::Platform* detail::AppAccess::nativePlatform([[maybe_unused]] App& app) {
 #if WB_SDL3_HAS_NATIVE

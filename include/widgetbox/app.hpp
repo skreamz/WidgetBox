@@ -46,6 +46,25 @@ struct AppOptions {
     std::optional<Size> designSize{};
     /// How designSize fits the main window (see ScaleFit).
     ScaleFit designFit = ScaleFit::Contain;
+    /// The main window's size limits (Window::setMinSize, setMaxSize; a zero side is no limit) and
+    /// whether the user can resize it (Window::setResizable). `size` is kept within them. Ignored
+    /// on phones.
+    ///@{
+    Size minSize{};
+    Size maxSize{};
+    bool resizable = true;
+    ///@}
+    /// The state the main window opens in, asked for before it is shown (phones: Fullscreen only).
+    WindowState windowState = WindowState::Normal;
+    /// Whether frames wait for the display's refresh (App::setVsync).
+    bool vsync = true;
+    /// The most frames per second, 0 for no limit (App::setFrameLimit).
+    double frameLimit = 0;
+    /// Whether the display stays on while the app runs (App::setKeepAwake).
+    bool keepAwake = false;
+    /// Whether file dialogs (openFileDialog with fileSystem()) are the system's own on Windows,
+    /// macOS and Linux (sdl3::FileSystem::setNativeDialogs). Ignored when headless, and on phones.
+    bool nativeFileDialogs = false;
 };
 
 /// An app lifecycle event: SDL's six lifecycle events, plus DeviceReset, reported after the App
@@ -71,13 +90,16 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///   1. Platform::syncWindows.
 ///   2. If mayBlock and no quit was requested, wait for an event, up to waitTimeoutMs(needsRedraw,
 ///      any window visible, timeUntilNextTimer). A window not yet shown counts as visible; a
-///      minimized, occluded or hidden one does not. The wait never consumes the event.
+///      minimized, occluded or hidden one does not. The wait never consumes the event. With a
+///      frame limit (setFrameLimit) a pending redraw waits until the next frame is due, and an
+///      event, a post or a sooner timer still ends the wait at once.
 ///   3. Drain every pending SDL event through Platform::processEvent. SDL_EVENT_QUIT closes the
 ///      main window (see below) on the desktop and calls quit(0) on phones.
 ///   4. Context::update with the real elapsed time, then Platform::syncWindows again, so a
 ///      window created during update has the display's scale before its first frame (if that
 ///      changed anything, one more frame is requested to lay it out).
-///   5. Context::render if a redraw is needed. The main window and detached windows
+///   5. Context::render if a redraw is needed and, with a frame limit, the next frame is due
+///      (otherwise the request stays for a later iterate). The main window and detached windows
 ///      (Platform::setCreateHidden) are created hidden and shown after their first rendered frame.
 ///      With a renderer that frame was not presented (a hidden window has no swapchain image),
 ///      so showing requests one more frame.
@@ -129,6 +151,11 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// also initialized SDL itself (audio, say) keeps its subsystems. SDL_Quit resets every SDL hint:
 /// a hint set before the App (such as SDL_HINT_VIDEO_DRIVER) is gone after the App is destroyed
 /// unless another subsystem kept SDL alive.
+///
+/// Display sleep: the App lets the display sleep and the screen saver start, unless
+/// AppOptions::keepAwake or setKeepAwake asks otherwise. (SDL alone keeps the display on for every
+/// app, and so did earlier versions of WidgetBox.) A host that set SDL_HINT_VIDEO_ALLOW_SCREENSAVER itself
+/// before the App keeps its choice until setKeepAwake is called.
 ///
 /// IME: the App sets SDL_HINT_IME_IMPLEMENTED_UI=composition before SDL_Init, so TextField draws
 /// the composition inline and the OS draws only the candidate list. This replaces a value set
@@ -228,6 +255,41 @@ public:
     /// wins.
     void quit(int exitCode = 0);
 
+    /// Whether presented frames wait for the display's refresh (default true). Off uses the
+    /// lowest-latency way to present that the device supports, and stays on vsync when it has none:
+    /// vsync() returns what is in use (sdl3::Renderer::vsync; a headless App, which presents
+    /// nothing, returns what was asked). It applies to every window, also one opened later, and
+    /// survives a GPU device loss. Without vsync an animating app draws as fast as it can: set a
+    /// frame limit too.
+    ///@{
+    void setVsync(bool on);
+    bool vsync() const;
+    ///@}
+    /// The most frames per second the App renders; 0 (the default) is no limit, and so is a
+    /// negative or non-finite value. The loop sleeps until the next frame is due, but handles input,
+    /// posts and timers as they arrive. An idle app still renders nothing, and the first frame after
+    /// a pause is not held back. Live-resize frames and the first frame of a newly shown window
+    /// ignore the limit.
+    ///@{
+    void setFrameLimit(double fps);
+    double frameLimit() const;
+    ///@}
+    /// Keeps the display on and the screen saver away while true (default false; see "Display
+    /// sleep" above): for a film or a game played with a gamepad. keepAwake() returns what is in
+    /// use, so it is true under a host's own SDL_HINT_VIDEO_ALLOW_SCREENSAVER=0 too.
+    ///@{
+    void setKeepAwake(bool on);
+    bool keepAwake() const;
+    ///@}
+
+    /// Phones: locks the app to portrait or landscape, or allows every orientation, from now on
+    /// (the system turns the app at once if it has to; the new size arrives as any other). Until
+    /// it is called, the package's own setting applies (wb_add_app's ORIENTATIONS). On the
+    /// desktop it does nothing. The systems' own limits: iOS allows only the orientations the
+    /// package lists, and iPads in multitasking and large-screen Android devices may ignore the
+    /// request.
+    void setOrientation(ScreenOrientation o);
+
     /// Sets the one handler for an unhandled Back (see above), replacing any earlier one; null
     /// removes it. It receives the window the Back came from (the main window or a detached one)
     /// and returns whether it handled it.
@@ -287,7 +349,8 @@ public:
     /// The SDL3 platform backend the App created and owns.
     sdl3::Platform& platform();
     /// The desktop file system (an sdl3::FileSystem, created on the first call); every call
-    /// returns the same instance. File dialogs take it (see file_dialog.hpp).
+    /// returns the same instance. File dialogs take it (see file_dialog.hpp). Its native dialogs
+    /// follow AppOptions::nativeFileDialogs; a headless App never turns them on.
     std::shared_ptr<wb::FileSystem> fileSystem();
     /// The child-process launcher (an sdl3::ProcessLauncher, created on the first call); every
     /// call returns the same instance. supported() is false on Android and iOS.

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -27,6 +29,8 @@ class Platform;
 
 namespace wb::sdl3::detail {
 
+class ContextLink;
+
 // Runs quit (SDL_Quit) with every live child process's pipes closed first and no ChildProcess
 // call into SDL in progress, so a child that outlives SDL (its transport finishing on a
 // detached thread) never touches what SDL_Quit released (process.cpp).
@@ -49,6 +53,8 @@ namespace wb::detail {
 // (WB_SDL3_HAS_NATIVE 0). UI thread only; valid while the App lives.
 struct AppAccess {
   static native::Platform* nativePlatform(App& app);
+  // The token App::fileSystem()'s answers are posted through (the native dialog tests).
+  static std::shared_ptr<sdl3::detail::ContextLink> contextLink(App& app);
 };
 
 // The accessibility walk of WIDGETBOX_APP_A11Y_CHECK=1 (see app.hpp): every node of every window
@@ -83,6 +89,16 @@ inline void systemBack() {
 #ifdef SDL_PLATFORM_ANDROID
   SDL_SendAndroidBackButton();
 #endif
+}
+
+// SDL_HINT_ORIENTATIONS' text for `o`. UIKit drops PortraitUpsideDown on iPhones itself.
+inline const char* orientationHint(ScreenOrientation o) {
+  switch (o) {
+    case ScreenOrientation::Portrait: return "Portrait PortraitUpsideDown";
+    case ScreenOrientation::Landscape: return "LandscapeLeft LandscapeRight";
+    case ScreenOrientation::Any: break;
+  }
+  return "Portrait PortraitUpsideDown LandscapeLeft LandscapeRight";
 }
 
 // A live-resize expose: Windows and macOS send SDL_EVENT_WINDOW_EXPOSED with data1 == 1 from
@@ -185,6 +201,44 @@ inline std::optional<double> capWait(std::optional<double> timerSeconds, std::op
   const double retry = *retryAt - now;
   return timerSeconds && *timerSeconds < retry ? *timerSeconds : retry;
 }
+
+// wb::App's frame limit (App::setFrameLimit). Pure: the caller passes the time in seconds.
+class FramePacer {
+public:
+  // Frames per second; 0, negative or not finite: no limit.
+  void setLimit(double fps) { fps_ = std::isfinite(fps) && fps > 0 ? fps : 0; }
+  double limit() const { return fps_; }
+  // Whether a frame may be rendered at `now`.
+  bool due(double now) const { return fps_ == 0 || !slot_ || now >= *slot_ + 1 / fps_; }
+  // A frame is rendered at `now`. One a little late (the wait's whole milliseconds) keeps the
+  // beat, so the average holds the limit; a later one starts a new beat, so lost time is never
+  // made up with a burst.
+  void onFrame(double now) {
+    if (fps_ > 0 && slot_) {
+      const double interval = 1 / fps_, planned = *slot_ + interval;
+      if (now >= planned && now - planned < interval / 2) {
+        slot_ = planned;
+        return;
+      }
+    }
+    slot_ = now;
+  }
+  // The next frame is due at once.
+  void reset() { slot_.reset(); }
+  // The loop's wait: waitTimeoutMs, except that a redraw of a visible window which is not due yet
+  // waits for its turn, or for a sooner timer.
+  int waitMs(bool needsRedraw, bool anyWindowVisible, std::optional<double> nextTimerSeconds, double now) const {
+    if (!needsRedraw || !anyWindowVisible || due(now))
+      return waitTimeoutMs(needsRedraw, anyWindowVisible, nextTimerSeconds);
+    double left = *slot_ + 1 / fps_ - now;
+    if (nextTimerSeconds && !(*nextTimerSeconds >= left)) left = *nextTimerSeconds;
+    return waitTimeoutMs(false, anyWindowVisible, left);
+  }
+
+private:
+  double fps_ = 0;
+  std::optional<double> slot_;  // when the last frame was planned
+};
 
 // wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the
 // renderer is paused (a DID_ENTER_BACKGROUND raised off the owner thread pauses it before the

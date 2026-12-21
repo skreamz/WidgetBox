@@ -199,6 +199,23 @@ public final class WidgetBoxNative {
         });
     }
 
+    /**
+     * App.setOrientation (the native host thread): the activity's requested orientation, an
+     * ActivityInfo.SCREEN_ORIENTATION_* value, set on the UI thread. WidgetBoxActivity ignores what
+     * SDL asks for from here on. After a re-creation the host calls it again for the new activity.
+     */
+    static void setOrientation(final int requested) {
+        WidgetBoxActivity.keepOrientation();
+        final Activity a = sActivity;
+        if (a == null) return;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                a.setRequestedOrientation(requested);
+            }
+        });
+    }
+
     // The view the SDL surface sits in (SDLActivity's layout, the content view's child).
     private static View sdlParent(Activity a) {
         View content = a.findViewById(android.R.id.content);

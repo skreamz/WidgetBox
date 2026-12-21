@@ -19,6 +19,7 @@
 #include <widgetbox/animation.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/gesture.hpp>
+#include <widgetbox/shortcut.hpp>
 #include <widgetbox/theme.hpp>
 #include <widgetbox/toast.hpp>
 
@@ -80,6 +81,23 @@ Player::Player(wb::App& app, const Options& o)
     conns_.emplace_back(ctx_.themeChanged.connect(refit));
     conns_.emplace_back(ctx_.scalePresetChanged.connect(refit));
     conns_.emplace_back(ctx_.systemSettingsChanged.connect(refit));
+    // Fullscreen: F11 toggles it and Escape leaves it (after the widgets' own Escape). The screen
+    // stays on only while fullscreen, from whatever made the change.
+    const wb::ShortcutScope scope = wb::ShortcutScope::of(win_);
+    fullscreenKey_ = ctx_.commands().bindKey(wb::Shortcut{wb::Key::F11}, scope, [this] {
+        win_.setFullscreen(!win_.isFullscreen());
+        return true;
+    });
+    leaveFullscreenKey_ = ctx_.commands().bindKey(
+        wb::Shortcut{wb::Key::Escape}, scope,
+        [this] {
+            if (!win_.isFullscreen()) return false;
+            win_.setFullscreen(false);
+            return true;
+        },
+        wb::KeyBinding::Fallback);
+    conns_.emplace_back(
+        win_.stateChanged.connect([this](wb::WindowState s) { app_.setKeepAwake(s == wb::WindowState::Fullscreen); }));
     if (!opts_.exitAfter) startDriver();
 }
 

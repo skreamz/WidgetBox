@@ -28,6 +28,23 @@ enum class WindowId : std::uint32_t {};
 /// platform with PlatformCapabilities::previewWindows.
 enum class WindowKind { Normal, Preview };
 
+/// What the platform reports about an OS window (Window::state). Minimized wins over Fullscreen,
+/// which wins over Maximized: a minimised fullscreen window is Minimized.
+enum class WindowState : std::uint8_t {
+    Normal,      ///< at its own size
+    Maximized,   ///< filling the desktop's usable area, with its title bar
+    Minimized,   ///< out of sight, in the task bar or dock
+    Fullscreen,  ///< the whole display, at the desktop's size (on phones: no system bars)
+};
+
+/// The ways up a phone app may turn (App::setOrientation, native::Platform::setOrientation).
+/// Portrait and Landscape allow both of theirs.
+enum class ScreenOrientation : std::uint8_t {
+    Any,        ///< every way the system allows
+    Portrait,   ///< upright, and upside down where the system has it (not on iPhones)
+    Landscape,  ///< turned to either side
+};
+
 /// What kind of text a text-input widget takes: a hint for the on-screen keyboard and the input
 /// method. Platforms that have no such keyboard ignore it.
 enum class TextInputKind : std::uint8_t {
@@ -92,6 +109,17 @@ struct TextInputArea {
     float cursorX;
 };
 
+/// The sizes an OS window may take, in platform logical units (PlatformBackend::setWindowLimits,
+/// WindowDesc::limits). A zero width or height means no limit on that axis.
+struct WindowLimits {
+    Size min{};             ///< The smallest size.
+    Size max{};             ///< The largest size.
+    bool resizable = true;  ///< Whether the user can resize the window (code always can).
+
+    /// Equal when every field is.
+    bool operator==(const WindowLimits&) const = default;
+};
+
 /// How Context::createWindow makes a window.
 struct WindowDesc {
     std::string title{};
@@ -110,6 +138,11 @@ struct WindowDesc {
     /// PlatformBackend). Empty: the platform places it. A platform without
     /// PlatformCapabilities::moveWindows ignores it.
     std::optional<Vec2> desktopPos{};
+    /// The limits the window starts with, as Window::setMinSize, setMaxSize and setResizable
+    /// would set them. A platform without PlatformCapabilities::windowLimits and a
+    /// WindowKind::Preview window ignore them; with one, the Window's first size() is `size`
+    /// within them.
+    WindowLimits limits{};
 };
 
 /// The optional PlatformBackend services a platform offers (all false by default), from
@@ -134,6 +167,13 @@ struct PlatformCapabilities {
     bool pointerCapture = false;
     /// displays.
     bool displays = false;
+    /// setWindowState and setWindowFullscreen (Window::setFullscreen, maximize, minimize,
+    /// restore), and the platform reports the window's real state to Window::applyState. A phone
+    /// that offers it has fullscreen only: the other states are refused there.
+    bool windowStates = false;
+    /// setWindowLimits, WindowDesc::limits and setWindowSize (Window::setMinSize, setMaxSize,
+    /// setResizable, setWindowSize).
+    bool windowLimits = false;
 };
 
 /// Alpha and colour contract for every RendererBackend:
@@ -328,6 +368,27 @@ public:
     /// The platform's text size defaults. Context::setPlatform copies them into
     /// Context::textScaleSettings unless code has set its own. The default answers nothing.
     virtual std::optional<TextScaleSettings> textScaleDefaults() const { return std::nullopt; }
+    /// Asks for a window state (Window::maximize, minimize, restore: Normal). Normal brings a
+    /// minimised or maximised window back; it does not leave fullscreen (setWindowFullscreen).
+    /// The call only asks: what the window became is reported to Window::applyState, at once or
+    /// later. A window not shown yet takes the state when it is shown. Every request is passed
+    /// on, also one the window seems to satisfy already (an earlier one may still be on its way),
+    /// and the last one wins. False when refused. The default returns false.
+    virtual bool setWindowState(WindowId, WindowState) { return false; }
+    /// Enters or leaves fullscreen at the desktop's size (Window::setFullscreen); leaving returns
+    /// to the state before it, so a maximised window is maximised again. Otherwise as
+    /// setWindowState. The default returns false.
+    virtual bool setWindowFullscreen(WindowId, bool /*on*/) { return false; }
+    /// Sets the window's size limits (Window::setMinSize, setMaxSize, setResizable), replacing the
+    /// earlier ones. `limits` is clean: no negative or non-finite value, and a maximum is never
+    /// below the minimum. They are platform logical units, so the platform converts them again
+    /// when the window's scale changes, and it resizes a window whose size breaks them. The
+    /// default does nothing.
+    virtual void setWindowLimits(WindowId, const WindowLimits& /*limits*/) {}
+    /// Resizes the OS window without moving it (Window::setWindowSize), also one the user cannot
+    /// resize. The new size reaches the Window as every size change does (Window::resize). True
+    /// when the platform took the request. The default returns false.
+    virtual bool setWindowSize(WindowId, Size /*logical*/) { return false; }
     /// Rumbles a connected pad (Context::rumble): low and high are the low- and high-frequency
     /// motors' strengths in [0, 1], ms how long; 0 strengths stop it. Returns whether the pad
     /// rumbles (false for an unknown id or a pad without rumble). The default returns false.

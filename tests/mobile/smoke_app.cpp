@@ -96,6 +96,10 @@
 // 0>" tap=<0|1>" (1: an element is labelled "Tap"), once. Elsewhere the flag logs
 // "a11y-unavailable".
 //
+// Orientation, with --wb-smoke-orientation: the app locks landscape after five frames
+// (App::setOrientation), logs "orientation landscape ok" once its window is wider than high, then
+// locks portrait and logs "orientation portrait ok" once it is higher than wide.
+//
 // Idle (4d), with --wb-smoke-idle (which turns --wb-smoke-continuous off): nothing is focused, no
 // endless animation runs (the wobbling box does not wobble, and the skinned checkbox starts
 // unchecked, so its looping skin is not on screen) and nothing is injected or read back (no stick
@@ -488,6 +492,7 @@ struct Flags {
     bool idle = false;  // wins over continuous
     bool picker = false;
     bool a11y = false;
+    bool orientation = false;
     std::uint64_t exitAfter = 0;  // 0: never
 };
 
@@ -504,6 +509,8 @@ Flags parseFlags(int argc, char* argv[]) {
             f.picker = true;
         } else if (arg == "--wb-smoke-a11y") {
             f.a11y = true;
+        } else if (arg == "--wb-smoke-orientation") {
+            f.orientation = true;
         } else if (arg.starts_with(exitAfter)) {
             const std::string_view n = arg.substr(exitAfter.size());
             std::uint64_t v = 0;
@@ -1012,6 +1019,7 @@ int runSmoke(const Flags& flags) {
     std::optional<PickerProbe> pickerProbe;
     if (flags.picker) pickerProbe.emplace(app.fileSystem(), app.context());
     std::optional<IdleProbe> idleProbe;
+    int orientationStage = 0;  // --wb-smoke-orientation: 0 not asked, 1 landscape, 2 portrait, 3 done
     if (flags.idle) {
         WB_SMOKE_LOG("idle mode");
         idleProbe.emplace(app);
@@ -1340,6 +1348,22 @@ int runSmoke(const Flags& flags) {
                 const wb::Rect at = probe.mapRectToWindow(area->rect);
                 const bool above = at.y + at.h <= kb->y - wb::Window::kKeyboardMargin + 0.01f;
                 WB_SMOKE_LOG("probe-above-keyboard=%d", above ? 1 : 0);
+            }
+        }
+
+        // --wb-smoke-orientation: landscape, then portrait, each logged once the window has it.
+        if (flags.orientation) {
+            const wb::Size size = app.window().size();
+            if (orientationStage == 0 && frames >= 5) {
+                orientationStage = 1;
+                app.setOrientation(wb::ScreenOrientation::Landscape);
+            } else if (orientationStage == 1 && size.w > size.h) {
+                orientationStage = 2;
+                WB_SMOKE_LOG("orientation landscape ok");
+                app.setOrientation(wb::ScreenOrientation::Portrait);
+            } else if (orientationStage == 2 && size.h > size.w) {
+                orientationStage = 3;
+                WB_SMOKE_LOG("orientation portrait ok");
             }
         }
 

@@ -169,12 +169,15 @@ void Context::setPlatform(PlatformBackend* p) {
         if (p && p->supportsMultipleWindows() && (w->kind_ != WindowKind::Preview || previews)) {
             try {
                 p->createWindow(w->id_, WindowDesc{.title = w->title_, .size = w->size_, .dpiScale = w->dpi_, .detached = true,
-                                                  .kind = w->kind_});
+                                                  .kind = w->kind_, .limits = w->limits()});
                 w->platformWindow_ = true;
                 w->fallbackFloating_ = false;
             } catch (...) {}
         }
     }
+    // The other windows' limits (a re-homed one was created with its own).
+    for (Window* w : windowPtrs_)
+        if (!w->detached_ && w->limits_ != WindowLimits{}) w->sendLimits();
     if (p) {
         for (Window* w : windowPtrs_) {
             if (!w->textInputActive_) continue;
@@ -200,7 +203,26 @@ void Context::setPlatform(PlatformBackend* p) {
             }
         }
     }
+    // A re-homed window's OS window is a new one, in the Normal state: reported as such, then the
+    // state it had is asked of the new platform (a minimised one just shows).
+    {
+        DispatchGuard guard(*this);
+        const auto wins = windowPtrs_;
+        for (Window* w : wins) {
+            const WindowState was = w->state_;
+            if (!w->detached_ || was == WindowState::Normal) continue;
+            try {
+                w->applyState(WindowState::Normal);
+            } catch (...) {
+                if (!thrown) thrown = std::current_exception();
+            }
+            if (was == WindowState::Fullscreen) w->setFullscreen(true);
+            else if (was == WindowState::Maximized) w->maximize();
+        }
+    }
     if (thrown) std::rethrow_exception(thrown);
+    // A stateChanged slot's error was deferred by the guard: thrown here, not at a later update().
+    rethrowDeferred();
 }
 
 TextureId Context::createTexture(TextureDesc desc, std::span<const std::byte> pixels) {

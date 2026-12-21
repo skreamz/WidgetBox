@@ -47,7 +47,10 @@ int main(int argc, char** argv) try {
         }
     }
 
-    wb::App app(wb::AppOptions{.title = "WidgetBox Scene Editor", .size = {1600, 900}, .headless = tour});
+    // The system's own file dialogs, except in the tour (a smoke run: no dialog may open). The
+    // editor shell example keeps the WidgetBox dialog, so both are shown.
+    wb::App app(wb::AppOptions{
+        .title = "WidgetBox Scene Editor", .size = {1600, 900}, .headless = tour, .nativeFileDialogs = !tour});
     wb::Context& ctx = app.context();
     // The skin's pixel art and the Image nodes' picture, drawn at startup and named through the
     // texture resolver (the skin theme asks for texture("skin/...")).

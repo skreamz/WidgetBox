@@ -75,6 +75,8 @@ namespace detail {
 class GpuCore;
 class ContextLink;
 class PickerImpl;
+struct PickerAnswer;
+struct PlatformAccess;  // test hooks (src/sdl3/platform_access.hpp)
 struct RendererAccess;  // test hooks (src/sdl3/renderer_access.hpp)
 }  // namespace detail
 
@@ -198,7 +200,7 @@ struct CustomShaderDesc {
 /// buffer, acquires the swapchain texture of every claimed window named by a FrameOutput (a null
 /// texture, such as a minimized window, skips that window), clears it to opaque black, records the
 /// frame and submits (also when no window was acquired, so queued uploads still land). Presentation
-/// is SDR with VSYNC through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
+/// is SDR with VSYNC (setVsync) through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
 /// Textures are created when Context calls createTexture(), before render(), and the offscreen
 /// layer textures at the start of render(), before it acquires; render() itself never creates a
 /// texture between acquiring the command buffer and submitting it (save a backdrop's capture
@@ -287,7 +289,17 @@ public:
     SDL_GPUDevice* device() const;
     bool owning() const { return owning_; }
 
-    /// Owning mode: claims `window` for presentation under `id` (SDR, VSYNC). False, with the SDL
+    /// Owning mode: whether presenting waits for the display's refresh (default true). Off, each
+    /// claimed window uses MAILBOX, else IMMEDIATE, else stays on VSYNC, as the device supports.
+    /// It applies to the windows claimed now and later, and is kept by recreateDevice(). Returns
+    /// whether every claimed window now presents as asked. False, with SDL_SetError, in borrowing
+    /// mode, where the host owns the swapchain. UI thread only, between frames.
+    bool setVsync(bool on);
+    /// What is in use: true while vsync is asked for, and also while any claimed window had to stay
+    /// on VSYNC because the device offers it nothing else.
+    bool vsync() const;
+
+    /// Owning mode: claims `window` for presentation under `id` (SDR, setVsync). False, with the SDL
     /// error kept, if claiming fails or in borrowing mode. In the failed state (see "Device
     /// loss") it records the window and returns true. Claiming an id again replaces its window:
     /// the old window is released first, so if the new claim fails the id is left unclaimed.
@@ -415,6 +427,8 @@ private:
     void releaseDevice();
     bool createDevice();
     void reclaimMovedSurfaces();  ///< Android only (renderOwning)
+    /// Sets a claimed window's swapchain parameters: the only place that does.
+    bool applySwapchain(SDL_GPUDevice* device, WindowId id, SDL_Window* window);
 
     std::unique_ptr<detail::GpuCore> core_;  ///< null only in the failed state (owning mode)
     bool owning_ = false;
@@ -430,6 +444,9 @@ private:
     /// cleared after each render() and kept at capacity, so a frame allocates nothing.
     std::vector<std::pair<WindowId, RenderTarget>> targets_;
     std::map<WindowId, SDL_Window*> windows_;  ///< owning mode
+    bool vsync_ = true;                        ///< what setVsync asked for
+    /// How each window claimed on the current device presents.
+    std::map<WindowId, SDL_GPUPresentMode> presentModes_;
     /// Owning mode: each claimed window's ANativeWindow when its swapchain was made (Android; null
     /// elsewhere). A window whose ANativeWindow changed (a re-created activity) is claimed again.
     std::map<WindowId, void*> surfaces_;
@@ -498,10 +515,12 @@ public:
     Platform& operator=(const Platform&) = delete;
 
     /// Creates an owned SDL window (HIDDEN | RESIZABLE | HIGH_PIXEL_DENSITY) for `w`, titled
-    /// w.title(), sized w.size() converted with the primary display's content scale. Null (with
+    /// w.title(), sized w.size() converted with the primary display's content scale, with w's
+    /// size limits (not RESIZABLE when w.resizable() is false, except on phones). Null (with
     /// the SDL error kept) on failure. Does not fire the window-created handler.
     SDL_Window* openWindow(Window& w);
-    /// Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping.
+    /// Maps a host-owned window to `w`. It is never destroyed. Replaces an existing mapping. The
+    /// host window's state is reported at once (Window::applyState), then through processEvent.
     /// Call detachWindow before SDL_DestroyWindow(host): that fires the window-destroying handler
     /// while the window is alive, so a renderer can release it. A host window destroyed without detaching
     /// is dropped from the mapping when processEvent sees its SDL_EVENT_WINDOW_DESTROYED, without
@@ -577,6 +596,8 @@ public:
     /// open/close the gamepad (a failed open is ignored); everything translateEvent maps is queued with
     /// ctx.queueEvent. SDL_EVENT_WINDOW_DESTROYED drops a still-mapped window (see attachWindow).
     /// SDL_EVENT_SYSTEM_THEME_CHANGED sets the Context's system appearance (appearanceFromSdl).
+    /// SDL_EVENT_WINDOW_MAXIMIZED, MINIMIZED, RESTORED, ENTER_FULLSCREEN and LEAVE_FULLSCREEN (and
+    /// SHOWN, which ends a minimise) report the window's state (Window::applyState).
     /// SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
     /// raised (see windowAt) and are otherwise handled as before.
     /// SDL_EVENT_WINDOW_FOCUS_LOST during a sticky drag (Context::dragSticky, drag_drop.hpp) posts
@@ -633,7 +654,8 @@ public:
     /// and, unless the video driver is Wayland, windowPositions (from the same check as
     /// windowOrigin), moveWindows, previewWindows, globalPointer, pointerCapture and displays.
     /// moveWindows is reported on every non-Wayland desktop driver, offscreen included, whose
-    /// shown windows ignore moves. On Wayland only raiseWindows; on phones none.
+    /// shown windows ignore moves. windowStates and windowLimits on every desktop driver; on phones
+    /// windowStates only (for fullscreen).
     PlatformCapabilities capabilities() const override;
     /// Constants per build platform, not OS queries (longPressSeconds, doubleTapSeconds,
     /// touchSlop, doubleTapSlop, overscroll): Android 0.4, 0.3, 8, 100, Stretch; iOS 0.5, 0.35,
@@ -644,6 +666,7 @@ public:
     /// Creates an owned window (shown, or hidden when createHidden() is set) with
     /// SDL_CreateWindowWithProperties and fires the window-created handler. The size is desc.size converted
     /// with the real display scale; desc.dpiScale is ignored (syncWindows applies the display's).
+    /// desc.limits apply from the start (the size is kept within them).
     /// desc.desktopPos, when set, is the window's position in SDL's global window coordinates
     /// (as windowOrigin), rounded; Wayland ignores it. A WindowKind::Preview window is borderless,
     /// always on top, a utility window, not focusable and not resizable, and is shown at once
@@ -696,8 +719,28 @@ public:
     bool rumbleGamepad(int id, float low, float high, std::uint32_t ms) override;
     /// SDL_SetGamepadPlayerIndex on the pad this Platform opened for the id (-1 clears it).
     void setGamepadPlayer(int id, int player) override;
+    /// SDL_MaximizeWindow, SDL_MinimizeWindow and SDL_RestoreWindow (Fullscreen: as
+    /// setWindowFullscreen(id, true)), for owned and attached windows. SDL keeps a hidden window's
+    /// request until it is shown. False, doing nothing, for an unknown id, a Preview window, any
+    /// state but Fullscreen on phones, and when SDL refuses (a window that is not resizable cannot
+    /// be maximised). processEvent reports the outcome (Window::applyState).
+    bool setWindowState(WindowId id, WindowState s) override;
+    /// SDL_SetWindowFullscreen at the desktop's size, likewise. On Android it hides the system
+    /// bars, on iOS the status bar.
+    bool setWindowFullscreen(WindowId id, bool on) override;
+    /// SDL_SetWindowMinimumSize, SDL_SetWindowMaximumSize and SDL_SetWindowResizable, for owned and
+    /// attached windows, converted with the window's cached factor (a minimum rounded up, a
+    /// maximum down) and again by syncWindows when that factor changes. SDL resizes a window whose
+    /// size breaks them. Only what was ever set is applied, so an attached window keeps the host's
+    /// own limits until then. Nothing for unknown ids, Preview windows and on phones.
+    void setWindowLimits(WindowId id, const WindowLimits& limits) override;
+    /// SDL_SetWindowSize, likewise; syncWindows then reports the size SDL gave the window.
+    bool setWindowSize(WindowId id, Size logical) override;
 
 private:
+    /// @cond WB_INTERNAL
+    friend struct detail::PlatformAccess;  // test access (src/sdl3/platform_access.hpp)
+    /// @endcond
     struct Entry {
         SDL_Window* window = nullptr;
         SDL_WindowID sdlId = 0;  ///< kept: SDL_GetWindowID fails once the handle is destroyed
@@ -708,6 +751,13 @@ private:
         std::uint64_t raiseSeq = 0;  ///< see windowAt: higher means raised more recently
         /// The options text input was last started with (setTextInput); nullopt once stopped.
         std::optional<TextInputOptions> textInput;
+        /// SDL's minimised, fullscreen and maximised flags as its window events reported them.
+        SDL_WindowFlags stateFlags = 0;
+        /// The limits last asked for, whether a minimum or a maximum ever was, and the factor they
+        /// were last converted with.
+        WindowLimits limits{};
+        bool minSet = false, maxSet = false;
+        float limitsFactor = 0.0f;
     };
     static constexpr int kBackground = 1, kForeground = 2;
     struct WakeState {
@@ -723,6 +773,8 @@ private:
 
     SDL_Window* makeWindow(const WindowDesc& desc, bool shown, float& factor);
     void map(WindowId id, const Entry& e);
+    /// Gives SDL the entry's limits, converted with its factor.
+    void convertLimits(Entry& e);
     void raise(Entry& e) { e.raiseSeq = ++raiseCounter_; }
     void forget(std::map<WindowId, Entry>::iterator it, bool swallow = false);
 
@@ -762,7 +814,8 @@ private:
 ///     (Android reports none of the user folders), which an app generally cannot list.
 ///   - formatTime(): local time through SDL_TimeToDateTime, "YYYY-MM-DD HH:MM"; the base class's
 ///     UTC text when SDL cannot convert it.
-///   - showSystemPicker(): false on the desktop (the WidgetBox dialog opens). On Android and iOS
+///   - showSystemPicker(): false on the desktop (the WidgetBox dialog opens; see setNativeDialogs
+///     for the desktop's own dialogs). On Android and iOS
 ///     it hands the request to the platform's picker, one request at a time (false while one is
 ///     open), and delivers `done` through Context::post on the Context wb::App gave it; an answer
 ///     that comes after that Context is gone is dropped. A FileSystem made outside wb::App has no
@@ -774,7 +827,7 @@ private:
 ///     defaultName is not a plain name (empty or blank, "." or "..", or with '/' or '\\'). Picked
 ///     paths stay readable and writable with plain file I/O until the process exits.
 /// No SDL subsystem needs to be initialized. UI thread only.
-class FileSystem final : public wb::FileSystem {
+class FileSystem final : public wb::FileSystem, public std::enable_shared_from_this<FileSystem> {
 public:
     FileSystem();
     ~FileSystem() override;
@@ -791,11 +844,60 @@ public:
     std::string formatTime(std::int64_t unixSeconds) const override;
     bool showSystemPicker(const FileDialogOptions& options,
                           std::function<void(const FileDialogResult&)> done) override;
+    /// With nativeDialogs() on, the desktop's own dialog (see setNativeDialogs) over `window`;
+    /// otherwise showSystemPicker(options, done).
+    bool showSystemPickerFor(Window& window, const FileDialogOptions& options,
+                             std::function<void(const FileDialogResult&)> done) override;
+
+    /// The system's own open, save and folder dialogs on Windows, macOS and Linux (default off: the
+    /// WidgetBox dialog). wb::openFileDialog then shows the system dialog through SDL's file dialog
+    /// (Linux: the desktop portal, else zenity) for all four modes, with the title, the filters (as
+    /// "*.ext" patterns; others are left out), the start folder and the default name (Linux portals
+    /// start Open in the folder without the name), over the window it was opened from. That window
+    /// takes no pointer, key or gamepad input until the answer (detail::InputBlockHook): releases
+    /// still arrive, focus stays. The answer has the WidgetBox dialog's form: paths normalised in
+    /// pathStyle(), `directory` the folder of the first path (on a cancel the start folder), the
+    /// filter the system reports (Linux portals and macOS report none: the one asked for), and
+    /// `done` runs once, on the UI thread, through the window's Context.
+    ///   - No system dialog (Linux without a portal or zenity, a video driver without windows such
+    ///     as offscreen or dummy), or an error, also one the system reports after the dialog
+    ///     showed: the WidgetBox dialog opens instead with the same request. An error is never
+    ///     answered as a cancel.
+    ///   - One request at a time: a request while one is open answers not accepted (through the
+    ///     Context) and opens nothing. A request whose window was destroyed while the system had not
+    ///     answered yet is dropped, but its dialog may stay on screen (on Linux closing the parent
+    ///     does not close a portal or zenity dialog): until it answers, a new request opens the
+    ///     WidgetBox dialog instead of a second system dialog, and the old answer is dropped.
+    ///   - Escape pressed in the blocked window gives up the request: `done` gets not accepted, the
+    ///     window takes input again and the system dialog's later answer is dropped. That dialog
+    ///     may still be on screen, so until it answers a new request opens the WidgetBox dialog, as
+    ///     for a destroyed window. It is the way out of a dialog that never answers (a desktop
+    ///     portal that crashed). On Windows and macOS the parent gets no keys while the dialog is
+    ///     open, so there nothing changes.
+    ///   - Saving: the system asks before replacing a file, also when confirmOverwrite is false.
+    ///     When the system answers a name without an extension, FileDialogOptions::defaultExtension
+    ///     (or the filter's "*.ext") is added as the WidgetBox dialog adds it; when that names an
+    ///     existing file and confirmOverwrite is set, the WidgetBox Replace question comes first
+    ///     (Cancel answers not accepted).
+    ///   - showHidden and the icons do not apply.
+    ///   - The window destroyed while the dialog is open: `done` never runs, the answer is
+    ///     dropped. A FileSystem held by std::shared_ptr is kept alive by its open request; one
+    ///     destroyed meanwhile (not shared) drops the answer, and the window takes input again.
+    /// wb::App sets it from AppOptions::nativeFileDialogs. No effect on Android and iOS (their
+    /// pickers stay, see showSystemPicker) and in a headless App, where nativeDialogs() stays false.
+    ///@{
+    void setNativeDialogs(bool on);
+    bool nativeDialogs() const { return native_; }
+    ///@}
 
     /// Internal (wb::App and the tests): the Context `done` is posted to, held weakly, and the
     /// platform picker requests go to (null: declined).
     void setContextLink(std::weak_ptr<detail::ContextLink> link);
     void setSystemPicker(std::unique_ptr<detail::PickerImpl> picker);
+    /// Internal (tests): the picker native dialogs use instead of SDL's (null: SDL's).
+    void setNativePicker(std::unique_ptr<detail::PickerImpl> picker);
+    /// Internal (a headless wb::App): native dialogs stay off.
+    void forbidNativeDialogs();
 
 private:
     std::weak_ptr<detail::ContextLink> link_;
@@ -803,6 +905,22 @@ private:
     /// A request is open: set by showSystemPicker, cleared by the posted answer (shared with it,
     /// so the answer may outlive this FileSystem).
     std::shared_ptr<bool> open_ = std::make_shared<bool>(false);
+    struct NativeRequest;
+    /// A native request's answer, on the UI thread (posted).
+    static void answerNative(const std::shared_ptr<NativeRequest>& request, detail::PickerAnswer answer);
+    /// Escape in the request's window: answers not accepted and drops the late answer.
+    static void abandonNative(const std::shared_ptr<NativeRequest>& request);
+    bool native_ = false;
+    bool nativeForbidden_ = false;
+    std::unique_ptr<detail::PickerImpl> nativePicker_;
+    /// The open native request, owned by its window's input block.
+    std::weak_ptr<NativeRequest> nativeOpen_;
+    /// The serial of the request SDL has not called back for yet (0: none). Shared with the
+    /// pickers' answers, which may come after this FileSystem is gone; abandoning clears it too.
+    std::shared_ptr<std::atomic<std::uint64_t>> awaiting_ = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::uint64_t nextSerial_ = 0;
+    /// Expires with this FileSystem: a native request's answer checks it.
+    std::shared_ptr<char> alive_ = std::make_shared<char>();
 };
 
 /// The phone places that start places() on Android and iOS: {"Documents", documentsDir} then

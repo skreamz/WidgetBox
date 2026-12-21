@@ -98,6 +98,9 @@ namespace {
 using code_ide::Sample;
 
 constexpr wb::Size kWindowSize{1280, 800};
+// The smallest window the panels are usable in: the Explorer, an editor of 80 columns and the
+// Console under it.
+constexpr wb::Size kMinSize{960, 600};
 constexpr std::string_view kUsage =
     "usage: widgetbox_code_ide [--open <file>] [--completion] [--find] [--frames <n>] [--exit]";
 // The file the IDE opens on, the one behind it, and where its breakpoint starts.
@@ -897,7 +900,7 @@ std::string CodeIde::check() const {
 }
 
 int run(const Options& o) {
-    wb::App app{wb::AppOptions{.title = "Starfall - Code IDE (WidgetBox)", .size = kWindowSize}};
+    wb::App app{wb::AppOptions{.title = "Starfall - Code IDE (WidgetBox)", .size = kWindowSize, .minSize = kMinSize}};
     std::string why;
     std::uint64_t frames = 0;
     {

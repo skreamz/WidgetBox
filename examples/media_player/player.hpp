@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/command.hpp>
 #include <widgetbox/grid_view.hpp>
 #include <widgetbox/hud.hpp>
 #include <widgetbox/item_model.hpp>
@@ -36,6 +37,8 @@ using mp::LayoutMode;
 using mp::TrackRef;
 
 inline constexpr wb::Size kWideSize{1440, 900}, kNarrowSize{390, 844};
+// The smallest window: the narrow (phone) layout's width.
+inline constexpr wb::Size kMinSize{kNarrowSize.w, 600};
 inline constexpr std::string_view kUsage =
     "usage: widgetbox_media_player [--narrow] [--now-playing] [--sweep] [--frames <n>] [--exit]";
 inline constexpr std::uint64_t kLibrarySeed = 11;
@@ -317,6 +320,8 @@ private:
     std::array<UpNextRow, 3> upNextRows_{};
 
     std::vector<wb::ScopedConnection> conns_;
+    // F11 toggles fullscreen, Escape leaves it.
+    wb::KeyBinding fullscreenKey_, leaveFullscreenKey_;
 };
 
 

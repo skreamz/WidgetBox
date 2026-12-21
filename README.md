@@ -321,7 +321,7 @@ The `widgetbox_editor_shell` example makes Inspector, Console and Project detach
 
 ### Editing widgets and file dialogs
 
-WidgetBox has the widgets an inspector and a desktop tool edit values with, each usable on its own, and file dialogs drawn by WidgetBox. It all lives in `widgetbox::core`; only `wb::sdl3::FileSystem` and `wb::App::fileSystem()` (which call SDL) are in `widgetbox::sdl3`. The [editing widgets guide](docs/guides/editing-widgets.md) covers edit sessions, scrubbing, number text, the ComboBox's rules, the colour model, paths and writing a `FileSystem`.
+WidgetBox has the widgets an inspector and a desktop tool edit values with, each usable on its own, and file dialogs drawn by WidgetBox. It all lives in `widgetbox::core`; only `wb::sdl3::FileSystem` and `wb::App::fileSystem()` (which call SDL) are in `widgetbox::sdl3`. The [editing widgets guide](docs/guides/editing-widgets.md) covers edit sessions, scrubbing, number text, the ComboBox's rules, the colour model, paths and writing a `FileSystem`. On the desktop, `AppOptions::nativeFileDialogs` shows the system's own open, save and folder dialogs instead ([windows guide](docs/guides/windows.md), section 6).
 
 - **Edit sessions**: every value widget reports a gesture as `editBegun`, its value signals, then `editEnded(bool committed)`, so a scrub, a typed entry or a colour drag is one undo entry; Escape cancels it and restores the value.
 - **NumberField** and **DragLabel** (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields. Drag the field (or a `DragLabel` beside it) sideways to scrub it (Shift faster, Alt slower; touch scrubs on a horizontal drag and leaves vertical ones to the scroll area), click it to type a number or an expression (`2*8`; other characters are refused); a range, a step, integers, decimals, a prefix ("X") and a mixed state for multi-object editing. Numbers are parsed and written locale-free (a ',' is a decimal point), and a field never holds NaN or infinity.
@@ -619,6 +619,7 @@ map.addGesture<wb::PinchRecognizer>().pinched.connect([&map, last](const wb::Pin
 - [Animation](docs/guides/animation.md): render transforms, tweens, animations as data and triggers in theme files.
 - [The Vulkan renderer](docs/guides/vulkan.md): a renderer for engines that own a Vulkan device.
 - [Custom drawing](docs/guides/custom-drawing.md): polygons, arcs, gradients and styled text in a widget of your own, with a gauge as the example.
+- [Windows](docs/guides/windows.md): fullscreen, size limits, vsync, a frame limit, keeping the screen on, phone orientation and the system's own file dialogs.
 - [Effects](docs/guides/effects.md): glow, blur, shine, dissolve and the layer cache.
 - [Skinning](docs/guides/skinning.md): nine-slices, flipbooks and a skin for every part.
 - [Game input and navigation](docs/guides/game-input.md): gamepads, input families, focus maps, screens, prompts, presets and touch controls.
