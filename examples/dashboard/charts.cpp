@@ -31,7 +31,8 @@ wb::Color withAlpha(wb::Color c, float alpha) {
 // Text in the theme's font, positioned by `align` (0 left/top, 0.5 centre, 1 right/bottom) of
 // its box around `at`. The run is shaped through the Context's cache, as the built-in widgets do.
 // With `keepIn`, the box is moved horizontally to stay inside [keepIn.x, keepIn.x + keepIn.w].
-// Returns the box drawn (empty when nothing was).
+// Returns the box drawn (empty when nothing was). Hand-rolled until Painter draws and measures
+// text in a Style (gap 6, batch 5).
 wb::Rect drawText(wb::Painter& p, const wb::Widget& w, std::string_view text, wb::Vec2 at, float size, wb::Color c,
                   float alignX = 0, float alignY = 0, std::optional<wb::Rect> keepIn = std::nullopt) {
     wb::Context* ctx = w.context();

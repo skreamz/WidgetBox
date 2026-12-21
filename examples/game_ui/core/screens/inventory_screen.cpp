@@ -8,6 +8,7 @@
 
 #include "core/screens/prompt_bar.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/theme.hpp"
@@ -227,7 +228,8 @@ InventoryScreen::InventoryScreen(Inventory& items, const GameTextures& textures)
     info.layout().minSize = {200, 0};
     info.layout().crossAlign = wb::Align::Start;
     detail_ = &info.add<wb::Label>("");
-    info.add<wb::Label>("A: pick up / drop");
+    // A on a pad, Enter on the keyboard: the bag's activation.
+    info.add<wb::Label>("").setRichText(wb::RichText::parse("[prompt=A|Enter] Pick up / drop"));
 
     addPromptBar(*this);
     showDetail(0);

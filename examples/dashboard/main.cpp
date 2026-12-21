@@ -560,6 +560,7 @@ void Dashboard::buildCards() {
     // Widths that fit the card at the default window size with room for the vertical scrollbar
     // (it overlays the rows' right edge), so the right-aligned Amount is never under it and no
     // horizontal scrollbar appears; the last column does not stretch into the scrollbar's room.
+    // Hand-sized until TableColumn has FitContent and Stretch (gap 36, batch 8).
     table_->setColumns({
         {.title = "Time", .width = 82, .less = byId},
         {.title = "Event", .width = 88},

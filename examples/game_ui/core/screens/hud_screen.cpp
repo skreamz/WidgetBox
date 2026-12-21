@@ -8,6 +8,7 @@
 #include "core/math.hpp"
 #include "core/screens/chat_panel.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/gesture.hpp"
 
 namespace game {
@@ -228,7 +229,10 @@ void HudScreen::buildTerminal() {
         ++terminalClicks_;
         terminalStatus_->setText(terminalClicks_ % 2 ? "Gate: open" : "Gate: closed");
     });
-    panel.add<wb::Label>("B: back").layout().crossAlign = wb::Align::Center;
+    // B on a pad, Escape on the keyboard: the back inputs the focused WorldScreen takes.
+    auto& back = panel.add<wb::Label>("");
+    back.setRichText(wb::RichText::parse("[prompt=B|Escape] Back"));
+    back.layout().crossAlign = wb::Align::Center;
 }
 
 bool HudScreen::nearTerminal() const {

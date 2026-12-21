@@ -203,6 +203,8 @@ private:
     void placePages();
     void placeAlbum();
     void setBarSides(bool even);
+    // Hand-fitted until GridView sizes its own cells (gap 35) and TableColumn has FitContent and
+    // Stretch (gap 36), batch 8.
     void fitGrid();
     float minCell() const;
     void fitTable();
@@ -214,7 +216,8 @@ private:
     void refreshPosition();
     float volumeFactor() const;
 
-    // Measuring: a text's width in a style's font, and the columns' needs.
+    // Measuring: a text's width in a style's font, and the columns' needs. Hand-rolled until the
+    // library measures text in a Style (gap 6, batch 5); it reads only the family and size.
     wb::Size textSize(const wb::Style& s, std::string_view text) const;
     float textWidth(const wb::Style& s, std::string_view text) const { return textSize(s, text).w; }
     float columnNeed(std::size_t column) const;
