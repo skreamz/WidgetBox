@@ -36,7 +36,7 @@ struct Segment {
 struct Unit {
     std::size_t seg = 0;
     std::uint32_t byte = 0, endByte = 0;  // segment-relative (text)
-    float x0 = 0;                         // the stop's x in the segment laid out alone
+    float x0 = 0;                         // its left edge in the segment laid out alone
 };
 
 struct LineInfo {
@@ -53,7 +53,24 @@ int toPx(float v, float scale) {
 
 float finiteOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.0f; }
 
+bool blank(char c) { return static_cast<unsigned char>(c) <= 0x20 || c == 0x7F; }
+
 }  // namespace
+
+std::vector<CaretStop> clusterStops(std::string_view text, const std::vector<CaretStop>& stops,
+                                    std::span<const std::uint32_t> clusterStarts) {
+    std::vector<std::uint32_t> starts(clusterStarts.begin(), clusterStarts.end());
+    std::ranges::sort(starts);
+    std::vector<CaretStop> out;
+    out.reserve(stops.size());
+    for (std::size_t j = 0; j < stops.size(); ++j) {
+        const std::uint32_t b = stops[j].byte;
+        const bool keep = j == 0 || j + 1 == stops.size() || std::ranges::binary_search(starts, b) ||
+                          (b < text.size() && blank(text[b])) || (b > 0 && b <= text.size() && blank(text[b - 1]));
+        if (keep) out.push_back(stops[j]);
+    }
+    return out;
+}
 
 GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOptions& o, RichShaper& shaper) {
     GlyphRun out;
@@ -101,11 +118,14 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             }
             const std::string_view text = textOf(seg);
             const std::vector<CaretStop> stops = shaper.stops(si, runs[seg.run], text, spacing);
+            // One unit per cluster (the stops are at cluster boundaries only, so a ligature is never
+            // split). In a right-to-left run a stop is its cluster's right edge, so the advance is
+            // the distance between stops either way, and the left edge is the nearer stop.
             for (std::size_t j = 0; j + 1 < stops.size(); ++j) {
                 const char c = stops[j].byte < text.size() ? text[stops[j].byte] : '\0';
-                float adv = stops[j + 1].x - stops[j].x;
+                float adv = std::abs(stops[j + 1].x - stops[j].x);
                 if (j + 2 == stops.size() && c != '\t') adv += spacing;  // the join to what follows
-                units.push_back({si, stops[j].byte, stops[j + 1].byte, stops[j].x});
+                units.push_back({si, stops[j].byte, stops[j + 1].byte, std::min(stops[j].x, stops[j + 1].x)});
                 cs.push_back({0, std::isfinite(adv) ? adv : 0.0f, c == ' ' || c == '\t'});
             }
         }
@@ -242,7 +262,10 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
                 out.inlineBoxes.push_back({seg.run, {pen, baseline - seg.box.h, seg.box.w, seg.box.h}});
             } else {
                 const std::size_t before = out.dst.size();
-                shaper.emit(si, run, textOf(seg), units[u].byte, units[j - 1].endByte, pen - units[u].x0, baseline,
+                // The piece's left edge goes at the pen (its first unit's, unless the run is RTL).
+                float left = units[u].x0;
+                for (std::size_t q = u + 1; q < j; ++q) left = std::min(left, units[q].x0);
+                shaper.emit(si, run, textOf(seg), units[u].byte, units[j - 1].endByte, pen - left, baseline,
                             base[seg.run] + seg.begin, out);
                 colorNew(before, run.color);
                 const float uw = content - spacing;
@@ -284,8 +307,15 @@ public:
 
     FontMetrics metrics(const TextRun& run) override { return f_.metricsFor(run.font, run.size, scale_); }
 
-    std::vector<CaretStop> stops(std::size_t, const TextRun& run, std::string_view text, float) override {
-        return f_.caretStopsFor(text, run.font, run.size, scale_, options());
+    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text, float) override {
+        GlyphRun plain = f_.shapeFor(text, run.font, run.size, scale_, options());
+        const std::vector<CaretStop> all = f_.caretStopsFor(text, run.font, run.size, scale_, options());
+        std::vector<CaretStop> out = clusterStops(text, all, plain.clusters);
+        if (!variant_) {
+            if (segment >= shaped_.size()) shaped_.resize(segment + 1);
+            shaped_[segment] = std::move(plain);
+        }
+        return out;
     }
 
     void emit(std::size_t segment, const TextRun& run, std::string_view text, std::uint32_t from, std::uint32_t to,

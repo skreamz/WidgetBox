@@ -20,7 +20,8 @@ public:
     /// The run's font metrics, in layout units.
     virtual FontMetrics metrics(const TextRun& run) = 0;
     /// Caret stops of `text` (one line, bytes relative to it, x in layout units), letter spacing
-    /// `spacing` between clusters, as FontProvider::caretStopsFor gives them.
+    /// `spacing` between clusters, as FontProvider::caretStopsFor gives them, but only those at
+    /// cluster boundaries (clusterStops): the units lines break between and an ellipsis cuts at.
     virtual std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text,
                                          float spacing) = 0;
     /// Appends to `out` (dst, uv, pages, clusters) the glyphs of `segment` whose cluster is in
@@ -35,6 +36,12 @@ public:
     /// every glyph with cluster `cluster`.
     virtual void emitEllipsis(const TextRun& run, float x, float baseline, std::uint32_t cluster, GlyphRun& out) = 0;
 };
+
+/// The stops of `stops` that may end a line or an elided prefix: the first and the last, each one
+/// where a glyph's cluster starts (`clusterStarts`, in any order), and each one next to a blank or
+/// control character (which may have no glyph quad). The stops inside a ligature are left out.
+std::vector<CaretStop> clusterStops(std::string_view text, const std::vector<CaretStop>& stops,
+                                    std::span<const std::uint32_t> clusterStarts);
 
 /// The layout FontProvider::shapeRunsFor documents. An unusable scale gives an empty run.
 GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOptions& opts, RichShaper& shaper);

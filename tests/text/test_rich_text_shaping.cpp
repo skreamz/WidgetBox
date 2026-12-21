@@ -253,3 +253,95 @@ TEST_CASE("a rich Label with maxLines and centred wrap: lines centred, the last 
         CHECK(std::abs((lo[line] - content.x) - (content.x + content.w - hi[line])) < 4.0f);
     }
 }
+
+namespace {
+
+// `rich` laid out as `plain` (the same text shaped alone): lines, size, clusters, and glyphs within
+// 1 physical px.
+void checkLikePlain(const wb::GlyphRun& rich, const wb::GlyphRun& plain) {
+    CHECK(rich.lineCount == plain.lineCount);
+    CHECK(rich.size == plain.size);
+    CHECK(rich.elided == plain.elided);
+    CHECK(rich.clusters == plain.clusters);
+    REQUIRE(rich.dst.size() == plain.dst.size());
+    for (std::size_t i = 0; i < rich.dst.size(); ++i) {
+        CHECK(std::abs(rich.dst[i].x - plain.dst[i].x) <= 1.0f);
+        CHECK(std::abs(rich.dst[i].y - plain.dst[i].y) <= 1.0f);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("rich text never breaks or elides inside a ligature") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::FontSystem& fs = wb::text::install(ctx);
+    // Inter draws "->" as one glyph (one cluster of two code points, three caret stops).
+    const char* text = "x->y->z->w";
+    REQUIRE(fs.shapeFor("->", {"Inter"}, 20, 1, {}).dst.size() == 1);
+    const wb::TextRun one[] = {run(text, 20)};
+    for (const bool wrap : {true, false}) {
+        for (float w = 4; w < 90; w += 1) {
+            CAPTURE(wrap);
+            CAPTURE(w);
+            wb::TextOptions o;
+            o.maxWidth = w;
+            o.wrap = wrap;
+            o.elide = !wrap;
+            const wb::GlyphRun rich = fs.shapeRunsFor(one, 1, o);
+            checkLikePlain(rich, fs.shapeFor(text, {"Inter"}, 20, 1, o));
+            checkLikePlain(fs.FontProvider::shapeRunsFor(one, 1, o), fs.shapeFor(text, {"Inter"}, 20, 1, o));
+            // No glyph starts left of the one before it on its line: the ellipsis never overlaps.
+            for (std::size_t i = 1; i < rich.dst.size(); ++i)
+                if (std::abs(rich.dst[i].y - rich.dst[i - 1].y) < 1.0f) CHECK(rich.dst[i].x >= rich.dst[i - 1].x);
+        }
+    }
+}
+
+TEST_CASE("a right-to-left run measures and places as plain text does") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::FontSystem& fs = wb::text::install(ctx);
+    REQUIRE(fs.addFont("Hebrew", wb::test::hebrewFont()) >= 0);
+    const char* heb = "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D \xD7\xA2\xD7\x95\xD7\x9C\xD7\x9D";  // "shalom olam"
+    wb::TextRun hr = run(heb, 16);
+    hr.font.family = "Hebrew";
+    const wb::TextRun one[] = {hr};
+    const wb::GlyphRun plain = fs.shapeFor(heb, {"Hebrew"}, 16, 1, {});
+    REQUIRE(plain.size.w > 0);
+    checkLikePlain(fs.shapeRunsFor(one, 1, {}), plain);
+    checkLikePlain(fs.FontProvider::shapeRunsFor(one, 1, {}), plain);
+    // Wrapped at a word: each line's glyphs start at the line's left, inside the box.
+    wb::TextOptions o;
+    o.maxWidth = plain.size.w * 0.7f;
+    o.wrap = true;
+    const wb::GlyphRun wrapped = fs.shapeRunsFor(one, 1, o);
+    CHECK(wrapped.lineCount == 2);
+    for (const wb::Rect& d : wrapped.dst) {
+        CHECK(d.x >= -1.0f);
+        CHECK(d.x + d.w <= wrapped.size.w + 1.0f);
+    }
+
+    // Through a Label: the rich one is as wide as the plain one and draws the same glyph x range.
+    Scene s(heb);
+    s.label->setStylePatch(wb::StylePatch{.fontSize = 24.f, .fontFamily = std::string("Hebrew")});
+    s.frame();
+    const float plainW = s.label->bounds().w;
+    const auto range = [&] {
+        float lo = 1e9f, hi = -1e9f;
+        for (const Quad& q : s.quads()) {
+            lo = std::min(lo, q.rect.x);
+            hi = std::max(hi, q.rect.x + q.rect.w);
+        }
+        return std::pair{lo, hi};
+    };
+    const auto plainRange = range();
+    s.label->setRichText(wb::RichText::parse(heb));
+    s.frame();
+    CHECK(s.label->bounds().w == plainW);
+    const auto richRange = range();
+    CHECK(std::abs(richRange.first - plainRange.first) <= 1.0f);
+    CHECK(std::abs(richRange.second - plainRange.second) <= 1.0f);
+}

@@ -216,7 +216,10 @@ public:
     /// after every cluster and every item but the last on a line. A line is as tall as its
     /// tallest run (each run's line height, times opts.lineHeight when set, with the extra split
     /// above and below as shapeFor does) and its items (which sit on the baseline). Clusters are
-    /// byte offsets into the runs' texts laid end to end. Each glyph's colour is in
+    /// byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis cuts, only
+    /// between glyph clusters, never inside a ligature. A run in one direction is laid out as
+    /// shapeFor lays it out (a right-to-left run reads right to left within its box); runs of
+    /// different directions on one line are not reordered (no bidi). Each glyph's colour is in
     /// GlyphRun::colors, and underlines and item boxes in GlyphRun::underlines and
     /// GlyphRun::inlineBoxes.
     /// The default lays each run out with caretStopsFor, shapeFor and metricsFor (so a provider

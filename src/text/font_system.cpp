@@ -587,7 +587,10 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
             s.pens.push_back(pen);
             pen += g.advance;
         }
-        return stopsFromGlyphs(text, s.glyphs, sp, scale);
+        std::vector<std::uint32_t> starts;
+        starts.reserve(s.glyphs.size());
+        for (const auto& g : s.glyphs) starts.push_back(g.cluster);
+        return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.glyphs, sp, scale), starts);
     }
 
     void emit(std::size_t segment, const TextRun&, std::string_view, std::uint32_t from, std::uint32_t to, float dx,
