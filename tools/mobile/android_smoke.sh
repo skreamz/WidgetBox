@@ -40,7 +40,8 @@
 #           resource overlay enabled and disabled, likewise; the EXIT trap resets the density and
 #           disables the overlay), then re-creation through Activity.recreate() (the app with
 #           --wb-smoke-recreate=1, =2,0 and =3,150: every re-creation kept, no "host parked:
-#           false", a frame after the last, the same pid, one "main-start", a tap that counts).
+#           false", a frame after the last, the same pid, one "main-start", a tap that counts;
+#           after the last run a GC in the app, then dumpsys meminfo: one live activity).
 #           With WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the
 #           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
 #           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
@@ -1390,6 +1391,28 @@ wait_after() {
     die "no /$2/ after /$1/ within $3 s"
 }
 
+# one_activity <what>: after a GC the app runs (the intent extra wb_gc, WidgetBoxActivity's
+# debug-only hook: "test gc done"), dumpsys meminfo counts the live Activity instances of the
+# process ("Activities:", Debug.countInstancesOfClass, which collects first and counts only
+# reachable ones): exactly 1, the current activity. A kept re-creation that left the destroyed
+# activity reachable shows as more. Up to 4 tries, 5 s apart, so a reference the framework drops a
+# moment after a destroy does not count.
+one_activity() {
+    local try n gcs
+    for try in 1 2 3 4; do
+        sleep 5
+        gcs=$(count 'WidgetBoxActivity *: test gc done')
+        adbx shell am start -n "$ACTIVITY" --ez wb_gc true
+        wait_count 'WidgetBoxActivity *: test gc done' $((gcs + 1)) "$MARKER_TIMEOUT"
+        n=$(adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | sed -n 's/.*Activities: *\([0-9]*\).*/\1/p' | head -n 1)
+        [[ $n =~ ^[0-9]+$ ]] || die "cannot read the Activities count of dumpsys meminfo $PACKAGE"
+        say "$1: $n live activities (try $try)"
+        ((n == 1)) && return 0
+    done
+    adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | grep -A6 -E '^ *Objects' >&2 || true
+    die "$1: $n live activities after a GC, 1 expected (a re-created activity is kept alive)"
+}
+
 # 9a. Configuration changes that now re-lay out the running activity (configChanges lists
 #     density, touchscreen, colorMode and assetsPaths): no re-creation, the same process, one
 #     main. The app again, plain, with a tap on the button ("counter=1").
@@ -1455,7 +1478,8 @@ adbx shell am force-stop "$PACKAGE"
 #     frame 10). Each run: "recreate-requested", WidgetBoxActivity keeping SDL's thread n times,
 #     then "test re-creations done", never "host parked: false", "wb::App: activity re-created",
 #     a frame drawn after the last re-creation, the same pid, one "main-start", and a tap on the
-#     button that counts.
+#     button that counts. After the last run the app collects its garbage (wb_gc) and dumpsys
+#     meminfo must count one live activity: no kept re-creation leaves the old one reachable.
 #       - 1: one re-creation.
 #       - 2,0: two back to back. The second is asked in the new activity's onResume, so it comes
 #         before that activity has its surface (the host waits in SDL's pause, and onPause sends
@@ -1487,6 +1511,8 @@ recreate_run() {
 recreate_run 1
 recreate_run 2,0
 recreate_run 3,150
+# The three re-created activities of the last run are gone after a GC: one live activity.
+one_activity "after 3 re-creations"
 adbx shell am force-stop "$PACKAGE"
 
 # --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
@@ -1563,6 +1589,7 @@ adbx shell am force-stop "$PACKAGE"
 #          returns, before its new surface, with SDL still paused from the HOME (onPause sends
 #          SDL a resume first).
 #       e. In the foreground.
+#       f. (below) accessibility after re-creation; then, after a GC, one live activity.
 say "extended: activity re-creation"
 fresh_app
 tap_button
@@ -1627,6 +1654,7 @@ a11y_check "accessibility after re-creation 4"
 recreate 5 fg
 a11y_check "accessibility after re-creation 5"
 recreate 6 fg
+one_activity "after 6 re-creations"
 say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
 
 # 12. A second start in a warm process: main returns (--wb-smoke-exit-after=20, "quit code=0"),

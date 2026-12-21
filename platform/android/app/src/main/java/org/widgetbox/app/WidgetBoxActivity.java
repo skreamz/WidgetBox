@@ -1,6 +1,7 @@
 package org.widgetbox.app;
 
 import android.app.Activity;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -44,6 +45,26 @@ public class WidgetBoxActivity extends SDLActivity {
      *    queued pause without signalling, nativePause queues one and signals it (see onCreate);
      *    wake and low-memory events are queued at most once each.
      * When the host cannot be parked, the re-creation ends the app as SDL alone would.
+     *
+     * What keeps a destroyed activity alive across a kept re-creation (SDL 3.4.18; SDL undoes
+     * none of it because it expects the process to end), checked in SDLActivity.onCreate and
+     * onDestroy and the classes they call:
+     *  - the clipboard: onCreate makes a new SDLClipboardHandler, which adds itself to the
+     *    activity's ClipboardManager (created with the activity as its context). The manager hands
+     *    the system a binder stub, a GC root, so the handler, the manager and the whole destroyed
+     *    activity stay (about 345 KB each, 1 local binder: what the downstream report measured).
+     *    Fixed: onDestroy removes the old handler (releaseForKeptRecreation).
+     *  - the surface's accelerometer listener (SDLSurface.handleResume and the SDL thread's start):
+     *    the SensorManager holds the old surface. Normally removed when SDL pauses, but a kept
+     *    re-creation does not guarantee that pause reached the old surface. Fixed likewise.
+     *  - not holders: HIDDeviceManager (onDestroy releases it on every path, refcounted, and the
+     *    new onCreate acquires a new one); SDLAudioManager's static context and SDL.mContext,
+     *    mSingleton, mSurface and the rest of SDLActivity's statics (the new onCreate overwrites
+     *    them; the audio device callback has no outer instance and AudioManager keeps only the
+     *    application context); the decor view's system UI listener (the old window's own);
+     *    WidgetBoxNative's listeners (the host's re-attach removes them) and the App's activity
+     *    reference (replaced at the re-bind). A game controller's sensor listeners
+     *    (SDLControllerManager) are per device, not per activity, and are left as they are.
      */
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -159,12 +180,22 @@ public class WidgetBoxActivity extends SDLActivity {
         });
     }
 
-    // The intent extra wb_recreate=<n>[,<gap ms>] (debuggable builds): a re-creation sequence
-    // starting now, from the smoke script (am start to the running activity).
+    // The intent extras of the smoke script (debuggable builds; am start to the running activity):
+    // wb_recreate=<n>[,<gap ms>], a re-creation sequence starting now; wb_gc (boolean), two full
+    // garbage collections with finalization, then "test gc done", before the script counts the
+    // live activities (dumpsys meminfo: a kept re-creation must not leave the old one alive).
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        String spec = intent != null && debuggable(this) ? intent.getStringExtra("wb_recreate") : null;
+        if (intent == null || !debuggable(this)) return;
+        if (intent.getBooleanExtra("wb_gc", false)) {
+            for (int i = 0; i < 2; ++i) {
+                System.gc();
+                System.runFinalization();
+            }
+            Log.v(TAG, "test gc done");
+        }
+        String spec = intent.getStringExtra("wb_recreate");
         if (spec == null) return;
         String[] parts = spec.trim().split(",");
         try {
@@ -221,6 +252,7 @@ public class WidgetBoxActivity extends SDLActivity {
                 Log.v(TAG, "re-creation starts in onDestroy; host parked: " + sHostParked);
             }
             if (sHostParked) {
+                releaseForKeptRecreation();
                 sRecreating = true;
                 mBrokenLibraries = true;  // SDL's onDestroy then skips the quit
                 try {
@@ -232,6 +264,23 @@ public class WidgetBoxActivity extends SDLActivity {
             }
         }
         super.onDestroy();  // SDL's quit; a new onCreate in this process then exits
+    }
+
+    // A kept re-creation's onDestroy: removes what SDL registered for this activity and would
+    // otherwise keep alive (see the comment above onCreate). SDLClipboardHandler is package-private
+    // in org.libsdl.app, so its listener is reached through the public interface it implements; it
+    // was added to this activity's ClipboardManager (SDL.getContext() was this activity), the same
+    // instance getSystemService returns here. The host is parked: SDL's thread calls no clipboard
+    // method meanwhile, and the new onCreate makes its own handler.
+    private void releaseForKeptRecreation() {
+        Object handler = mClipboardHandler;
+        if (handler instanceof ClipboardManager.OnPrimaryClipChangedListener) {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null)
+                clipboard.removePrimaryClipChangedListener((ClipboardManager.OnPrimaryClipChangedListener) handler);
+        }
+        WidgetBoxSurface surface = widgetBoxSurface();
+        if (surface != null) surface.releaseSensors();
     }
 
     // The name a system Save picker offers (widgetbox::sdl3's file_picker_android.cpp sets it just

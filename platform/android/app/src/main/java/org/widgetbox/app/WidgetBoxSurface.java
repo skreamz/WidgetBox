@@ -27,6 +27,16 @@ public class WidgetBoxSurface extends SDLSurface {
         return mAccessibility;
     }
 
+    /**
+     * A kept activity re-creation (WidgetBoxActivity.onDestroy): drops every sensor listener this
+     * surface registered (SDL's accelerometer, from handleResume and the SDL thread's start). The
+     * SensorManager would otherwise hold the surface, and through it the destroyed activity.
+     * Unregistering a listener that is not registered does nothing.
+     */
+    void releaseSensors() {
+        if (mSensorManager != null) mSensorManager.unregisterListener(this);
+    }
+
     /** The provider once the native side has started (WidgetBoxNative.start), null before. */
     @Override
     public AccessibilityNodeProvider getAccessibilityNodeProvider() {
