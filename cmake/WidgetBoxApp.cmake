@@ -29,6 +29,9 @@
 #   ICON <png|svg> [ICON_BACKGROUND <#RRGGBB|image>]   BUILD_NUMBER <1..2100000000>
 #   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
 #   ANDROID_SOFT_INPUT <resize|pan>   ANDROID_KEYSTORE <path> ANDROID_KEY_ALIAS <alias>
+#   ANDROID_CONFIG_CHANGES <name>...: more android:configChanges names for the activity (mcc, mnc,
+#   resourcesUnused; a name WidgetBox already lists is accepted and not repeated), appended to
+#   WidgetBox's list. An unknown or repeated name is a FATAL_ERROR.
 #   IOS_TEAM <id> [IOS_PROFILE <name>]
 #   DESKTOP_ONLY: a desktop app only: no generated Android project on a host build; an Android or
 #   iOS build of it is a FATAL_ERROR (guard the call to skip the app on phones).
@@ -284,7 +287,7 @@ endfunction()
 function(wb_add_app target)
   # _WB_INTERNAL_WARNINGS (WidgetBox's own targets only, undocumented): apply wb_set_warnings.
   cmake_parse_arguments(PARSE_ARGV 1 _wb "_WB_INTERNAL_WARNINGS;DESKTOP_ONLY;CONSOLE" "BUNDLE_ID;DISPLAY_NAME;VERSION;ASSETS;ICON;ICON_BACKGROUND;BUILD_NUMBER;ANDROID_SOFT_INPUT;ANDROID_KEYSTORE;ANDROID_KEY_ALIAS;IOS_TEAM;IOS_PROFILE"
-    "SOURCES;ORIENTATIONS;PERMISSIONS")
+    "SOURCES;ORIENTATIONS;PERMISSIONS;ANDROID_CONFIG_CHANGES")
   if(_wb_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "wb_add_app(${target}): unexpected arguments: ${_wb_UNPARSED_ARGUMENTS}")
   endif()

@@ -25,6 +25,7 @@ wb_add_app(consumer_one SOURCES main.cpp BUNDLE_ID org.widgetbox.consumerone
   ORIENTATIONS landscape
   PERMISSIONS internet "camera:Takes photos"
   ANDROID_SOFT_INPUT pan
+  ANDROID_CONFIG_CHANGES mnc density mcc
   ANDROID_KEYSTORE ks.jks ANDROID_KEY_ALIAS upload
   DISPLAY_NAME "Tom & Jerry's  %d %s")
 

@@ -16,10 +16,12 @@ file(WRITE "${FIXTURE_DIR}/x.jpg" "x")
 # Each case: "<keyword>|<value list with , separators>"; the keyword names the _wb_ variable.
 # ICON paths are relative to the fixture directory.
 function(_apply_case spec)
-  if(spec STREQUAL "ORIENTATIONS|")
-    set(_wb_KEYWORDS_MISSING_VALUES ORIENTATIONS PARENT_SCOPE)
-    return()
-  endif()
+  foreach(_kw IN ITEMS ORIENTATIONS ANDROID_CONFIG_CHANGES)
+    if(spec STREQUAL "${_kw}|")
+      set(_wb_KEYWORDS_MISSING_VALUES ${_kw} PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
   string(REPLACE "|" ";" _parts "${spec}")
   list(LENGTH _parts _n)
   set(_i 0)
@@ -63,6 +65,9 @@ foreach(_case IN ITEMS
     "PERMISSIONS|com.example_2.app.MY_PERMISSION"
     "ICON|icon.png|ICON_BACKGROUND|#0A0B0C" "ICON_BACKGROUND|icon.png" "ANDROID_SOFT_INPUT|pan"
     "ANDROID_SOFT_INPUT|resize"
+    # Names the template already lists are accepted (and not repeated in the manifest).
+    "ANDROID_CONFIG_CHANGES|mcc,mnc" "ANDROID_CONFIG_CHANGES|resourcesUnused"
+    "ANDROID_CONFIG_CHANGES|density,mcc"
     "ANDROID_KEYSTORE|k.jks|ANDROID_KEY_ALIAS|key" "IOS_TEAM|ABCDE12345|IOS_PROFILE|p"
     # Values CMake reads as false are still given values (defined and non-empty).
     "ANDROID_KEYSTORE|k.jks|ANDROID_KEY_ALIAS|0" "ANDROID_KEYSTORE|NO|ANDROID_KEY_ALIAS|key"
@@ -92,6 +97,8 @@ foreach(_entry IN ITEMS
     "ICON|missing.png#ICON" "ICON|x.jpg#ICON" "ICON_BACKGROUND|red#ICON_BACKGROUND"
     "ICON_BACKGROUND|#12345#ICON_BACKGROUND"
     "ANDROID_SOFT_INPUT|float#ANDROID_SOFT_INPUT"
+    "ANDROID_CONFIG_CHANGES|sim#ANDROID_CONFIG_CHANGES" "ANDROID_CONFIG_CHANGES|MCC#ANDROID_CONFIG_CHANGES"
+    "ANDROID_CONFIG_CHANGES|mcc,mcc#ANDROID_CONFIG_CHANGES" "ANDROID_CONFIG_CHANGES|#ANDROID_CONFIG_CHANGES"
     "ANDROID_KEYSTORE|k.jks#ANDROID_KEY_ALIAS" "ANDROID_KEY_ALIAS|a#ANDROID_KEYSTORE"
     "ANDROID_KEYSTORE|OFF#ANDROID_KEY_ALIAS" "ANDROID_KEY_ALIAS|0#ANDROID_KEYSTORE"
     "IOS_PROFILE|p#IOS_TEAM" "IOS_PROFILE|NO#IOS_TEAM")
@@ -157,6 +164,12 @@ foreach(_both IN ITEMS "" "portrait;landscape")
   _expect("both attr ('${_both}')" "${_attr}" "")
   _expect("both hint ('${_both}')" "${_hint}" "")
 endforeach()
+
+# configChanges: the template's list, then the names it lacks, in the order given, once each.
+_wb_app_android_config_changes(_cc "orientation|density" "")
+_expect("config changes (template only)" "${_cc}" "orientation|density")
+_wb_app_android_config_changes(_cc "orientation|density" "mnc;density;mcc")
+_expect("config changes (appended)" "${_cc}" "orientation|density|mnc|mcc")
 
 # Plist fragments.
 _wb_app_plist_fragments(P "portrait" "camera:Scan & <go>")

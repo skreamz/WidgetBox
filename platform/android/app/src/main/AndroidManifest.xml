@@ -25,16 +25,17 @@
              edge-to-edge one (API 35+, enforced for targetSdk 35+) keeps its size and gets the
              keyboard's insets, from which widgetbox::native reports the keyboard rectangle for
              keyboard avoidance. Without the attribute the system may pan the window itself. -->
-        <!-- configChanges is SDL's list verbatim, so rotation and the like re-lay out instead of
-             re-creating the activity. A change it does not list (density, an overlay) re-creates
-             the activity, and WidgetBoxActivity keeps the app running through it (see
+        <!-- configChanges is SDL's list plus density, touchscreen, colorMode and assetsPaths (theme
+             colours, resource overlays; compileSdk 36), so rotation, a display-size change, an
+             overlay and the like re-lay out instead of re-creating the activity. A change it does
+             not list (mcc, mnc) re-creates the activity, and WidgetBoxActivity keeps the app running through it (see
              docs/guides/mobile.md, section 3). No screenOrientation: every orientation is allowed. -->
         <activity
             android:name="org.widgetbox.app.WidgetBoxActivity"
             android:label="@string/app_name"
             android:alwaysRetainTaskState="true"
             android:launchMode="singleInstance"
-            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|touchscreen|colorMode|assetsPaths"
             android:preferMinimalPostProcessing="true"
             android:windowSoftInputMode="${wbSoftInputMode}"
             android:exported="true">
