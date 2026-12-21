@@ -111,6 +111,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     auto& find = findRow_->add<detail::FindField>();
     find_ = &find;
     find.setPlaceholder("Find");
+    find.setInputKind(TextInputKind::Search);  // a phone shows its search keyboard; Replace stays Text
     find.layout().stretch = 1;
     const char* const toggleText[3] = {"Aa", "W", ".*"};
     const char* const toggleTip[3] = {"Match case (Alt+C)", "Whole word (Alt+W)", "Regular expression (Alt+R)"};

@@ -36,9 +36,31 @@ bool startsScrub(Vec2 start, Vec2 now, bool touch) {
     return dx > kDragThreshold && (!touch || dx > dy);
 }
 
+// The characters detail::evaluateExpression can read: digits, a decimal point or comma, the
+// operators and signs, parentheses, spaces and tabs, and an exponent's e or E.
+bool expressionCharacter(char32_t c) {
+    if (c >= U'0' && c <= U'9') return true;
+    switch (c) {
+    case U'.':
+    case U',':
+    case U'+':
+    case U'-':
+    case U'*':
+    case U'/':
+    case U'(':
+    case U')':
+    case U' ':
+    case U'\t':
+    case U'e':
+    case U'E': return true;
+    default: return false;
+    }
+}
+
 }  // namespace
 
 NumberField::NumberField(double value) {
+    setBaseInputFilter(expressionCharacter);
     value_ = normalize(std::isnan(value) ? 0.0 : value);
     showValue();
 }
@@ -213,6 +235,10 @@ void NumberField::endKeySession(bool commit) {
 void NumberField::commitEntry() {
     const std::string entry = text();
     if (entry == shown_) return;
+    if (readOnly()) {  // an entry typed before the field became read-only is dropped
+        showValue();
+        return;
+    }
     const std::optional<double> r = detail::evaluateExpression(entry);
     if (!r) {
         showValue();  // reverts, with no signal
@@ -236,7 +262,7 @@ void NumberField::stepBy(double delta) {
 }
 
 void NumberField::beginScrub() {
-    if (scrubbing_) return;
+    if (scrubbing_ || readOnly()) return;
     if (endOwed_) {  // a dropped scrub's end that afterLayout() has not sent yet
         endOwed_ = false;
         editEnded.emit(true);
@@ -260,7 +286,7 @@ void NumberField::beginScrub() {
 }
 
 void NumberField::scrubBy(float dxLayout, Modifiers mods) {
-    if (!scrubbing_ || !std::isfinite(dxLayout)) return;
+    if (!scrubbing_ || readOnly() || !std::isfinite(dxLayout)) return;
     scrubOffset_ += static_cast<double>(dxLayout) * scrubSpeed_ * multiplier(mods);
     const double v = normalize(scrubStart_ + scrubOffset_);
     if (v == value_) return;
@@ -316,7 +342,8 @@ bool NumberField::handleEvent(const Event& e) {
         if (press_) return p->action == PointerAction::Down && p->type != PointerType::Touch;
         // A scrub another driver opened (a DragLabel, a host) owns the gesture too.
         if (scrubbing_ && p->action == PointerAction::Down) return p->type != PointerType::Touch;
-        if (p->action == PointerAction::Down && p->button == 0 && !hasFocus()) {
+        // Read-only: no scrub, so the press is the text field's (focus, selection).
+        if (p->action == PointerAction::Down && p->button == 0 && !hasFocus() && !readOnly()) {
             press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
             detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
             return p->type != PointerType::Touch;  // a touch Down is never consumed
@@ -347,6 +374,7 @@ bool NumberField::handleKey(const KeyEvent& k) {
     case Key::Down:
     case Key::PageUp:
     case Key::PageDown: {
+        if (readOnly()) return false;  // the text field's (or a parent's) key
         if (scrubbing_) return true;  // a DragLabel's (or a host's) scrub owns the value
         const double unit = step_ > 0 ? step_ : 1.0;
         const double sign = k.key == Key::Up || k.key == Key::PageUp ? 1.0 : -1.0;
@@ -433,7 +461,7 @@ void NumberField::focusChanged(bool gained) {
 }
 
 PlatformBackend::Cursor NumberField::cursor() const {
-    return hasFocus() ? PlatformBackend::Cursor::IBeam : PlatformBackend::Cursor::ResizeH;
+    return hasFocus() || readOnly() ? PlatformBackend::Cursor::IBeam : PlatformBackend::Cursor::ResizeH;
 }
 
 // --- Layout and painting ----------------------------------------------------------------------
@@ -505,7 +533,7 @@ DragLabel& DragLabel::setTarget(NumberField* target) {
 }
 
 PlatformBackend::Cursor DragLabel::cursor() const {
-    return target_ ? PlatformBackend::Cursor::ResizeH : PlatformBackend::Cursor::Arrow;
+    return target_ && !target_->readOnly() ? PlatformBackend::Cursor::ResizeH : PlatformBackend::Cursor::Arrow;
 }
 
 bool DragLabel::handleEvent(const Event& e) {
@@ -590,7 +618,7 @@ void NumberField::describeAccessibility(AccessInfo& out) const {
     if (out.name.empty()) out.name = placeholder_;
     out.range = AccessRange{minimum(), maximum(), value_, step_};
     out.states.mixed = mixed_;
-    if (enabled()) {
+    if (enabled() && !readOnly()) {
         out.actions.add(AccessAction::Increment);
         out.actions.add(AccessAction::Decrement);
     }
@@ -600,7 +628,7 @@ bool NumberField::performAccessibilityAction(AccessAction action, const AccessAr
     switch (action) {
     case AccessAction::Increment:
     case AccessAction::Decrement: {
-        if (!enabled()) return false;
+        if (!enabled() || readOnly()) return false;
         if (scrubbing_) return true;  // as Up and Down: a scrub owns the value
         const double unit = step_ > 0 ? step_ : 1.0;
         stepBy(action == AccessAction::Increment ? unit : -unit);

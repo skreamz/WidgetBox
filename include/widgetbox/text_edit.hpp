@@ -83,13 +83,14 @@ struct TextEditStats {
 /// TextEdit::kFindBarMargin inside it (not scrolled). Its width is
 /// min(viewport width - 2 * kFindBarMargin, max(TextEdit::kFindBarWidth, its measured width)).
 ///
-/// Rows: the find field (placeholder "Find"), the toggles "Aa" (match case), "W" (whole word) and
-/// ".*" (regular expression) (typeName "FindToggle", Checked while on), and the close button; the
-/// status Label ("3 of 120", "120 results", "No results", "120+ results" while the search is not
-/// complete or stopped at SearchPattern::kMaxMatches, "? of 20000+" for a match Next found past that
-/// limit, or the pattern's error, then tagged "find-error") with the Previous and Next buttons, at
-/// the end of the first row when they fit and on a row of their own (the last) otherwise; and the
-/// replace row (the replace field, placeholder "Replace", the "Replace" and "Replace All" buttons),
+/// Rows: the find field (placeholder "Find", TextInputKind::Search), the toggles "Aa" (match
+/// case), "W" (whole word) and ".*" (regular expression) (typeName "FindToggle", Checked while
+/// on), and the close button; the status Label ("3 of 120", "120 results", "No results", "120+
+/// results" while the search is not complete or stopped at SearchPattern::kMaxMatches, "? of
+/// 20000+" for a match Next found past that limit, or the pattern's error, then tagged
+/// "find-error") with the Previous and Next buttons, at the end of the first row when they fit
+/// and on a row of their own (the last) otherwise; and the replace row (the replace field,
+/// placeholder "Replace", a Text keyboard; the "Replace" and "Replace All" buttons),
 /// shown after Primary+H and never in read-only mode.
 ///
 /// Keys while the bar holds the focus: Enter in the find field finds the next match, Shift+Enter

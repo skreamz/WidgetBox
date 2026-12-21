@@ -60,6 +60,11 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 ///   with the list closed it bubbles (a dialog closes). Keys that belong to an IME composition
 ///   are left to it.
 ///
+/// Read-only (setReadOnly): no user path changes the text. The list never opens (Down, Alt+Down,
+/// F4, the arrow, the accessibility Expand and open() do nothing; those keys bubble), a list
+/// already open chooses nothing, typing does nothing, and an entry typed before is reverted at
+/// its commit. Focus, selection and copy work. setText and setCurrentIndex still apply.
+///
 /// Committing: Enter with no highlight (the list closes; `submitted` follows), Tab-away and blur
 /// commit the typed text: `committed` is emitted only when the text differs from the last commit.
 /// Blur commits (and closes the list) from afterLayout() in the same update (focus changes run

@@ -191,7 +191,20 @@ TextField& TextField::setMaxLength(std::size_t clusters) {
 
 TextField& TextField::setInputFilter(std::function<bool(char32_t)> filter) {
     filter_ = std::move(filter);
+    combineFilters();
     return *this;
+}
+
+void TextField::setBaseInputFilter(std::function<bool(char32_t)> filter) {
+    baseFilter_ = std::move(filter);
+    combineFilters();
+}
+
+void TextField::combineFilters() {
+    if (baseFilter_ && filter_)
+        gateFilter_ = [base = baseFilter_, own = filter_](char32_t c) { return base(c) && own(c); };
+    else
+        gateFilter_ = baseFilter_ ? baseFilter_ : filter_;
 }
 
 TextField& TextField::setValidator(std::function<bool(std::string_view)> validator) {
@@ -546,7 +559,7 @@ void TextField::pushUndo(EditKind kind) {
 }
 
 detail::GateResult TextField::gate(std::size_t a, std::size_t b, std::string& insert) const {
-    const detail::InputRules rules{maxLength_, filter_, validator_};
+    const detail::InputRules rules{maxLength_, gateFilter_, validator_};
     if (insert.empty() || !rules.active()) return detail::GateResult::Accepted;
     std::vector<detail::GateEdit> edits{{a, b, std::move(insert)}};
     // The caret's own stops (the provider's, or code points when it breaks the contract).

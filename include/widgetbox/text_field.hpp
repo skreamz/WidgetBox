@@ -244,7 +244,8 @@ public:
     /// code point a user edit inserts is kept when it returns true. A typed character that fails
     /// is not inserted; a paste keeps the characters that pass. Either way `rejected` fires
     /// (once per edit). An edit left with nothing to insert changes nothing (the selection stays).
-    /// setText, undo and redo are never filtered.
+    /// setText, undo and redo are never filtered. A subclass's own filter (NumberField's
+    /// expression characters) still applies: this one can only narrow it.
     TextField& setInputFilter(std::function<bool(char32_t)> filter);
     /// A whole-text check (null, the default: none): it sees the text a user edit that inserts
     /// would leave (after the filter and the max length) and refuses the edit by returning false,
@@ -277,6 +278,10 @@ protected:
     virtual Insets reservedInsets() const { return {}; }
     /// The text box: bounds() inset by the padding and reservedInsets().
     Rect contentBox() const;
+    /// For a subclass: a filter of its own (null, the default: none) that every code point a
+    /// user edit inserts must pass as well as the app's setInputFilter, so the app's filter can
+    /// only narrow it. NumberField keeps typing to its expression characters this way.
+    void setBaseInputFilter(std::function<bool(char32_t)> filter);
     /// Whether an IME composition is in progress (the keys then belong to the input method).
     bool composing() const { return !preedit_.empty(); }
     /// The touch hold (Widget): accepted while enabled and focusable() anywhere on the field but
@@ -358,6 +363,8 @@ private:
     /// The edit gate (filter, max length, validator) for replacing [a, b) with `insert`, which a
     /// trim cuts down.
     detail::GateResult gate(std::size_t a, std::size_t b, std::string& insert) const;
+    /// Rebuilds gateFilter_ from baseFilter_ and filter_.
+    void combineFilters();
     void pushUndo(EditKind kind);
     void restore(const Snapshot& s);
     void undo();
@@ -404,6 +411,8 @@ private:
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);
     std::size_t maxLength_ = 0;
     std::function<bool(char32_t)> filter_;
+    std::function<bool(char32_t)> baseFilter_;
+    std::function<bool(char32_t)> gateFilter_;  // baseFilter_ and filter_ together, for the gate
     std::function<bool(std::string_view)> validator_;
     std::size_t caret_ = 0, anchor_ = 0;
     float scrollX_ = 0;

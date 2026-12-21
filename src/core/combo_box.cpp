@@ -208,7 +208,7 @@ void ComboBox::buildList(Window& win) {
 
 void ComboBox::showRows(std::vector<std::size_t> rows, bool filtered) {
     Window* win = window();
-    if (!win || !enabled() || rows.empty()) return;
+    if (!win || !enabled() || readOnly() || rows.empty()) return;  // read-only: never opens
     // A list whose ListView was removed from outside is rebuilt.
     if (popup_ && !list()) dropList();
     if (!popup_) buildList(*win);
@@ -258,7 +258,7 @@ void ComboBox::moveHighlight(int delta) {
 }
 
 void ComboBox::chooseRow(std::size_t row) {
-    if (row >= shown_.size()) return;
+    if (row >= shown_.size() || readOnly()) return;
     const std::size_t index = shown_[row];
     if (index >= items_.size()) return;
     // Handlers below may remove this ComboBox: the removal waits for this scope.
@@ -275,6 +275,10 @@ void ComboBox::chooseRow(std::size_t row) {
 
 void ComboBox::commitText() {
     if (text() == baseline_) return;
+    if (readOnly()) {  // an entry typed before the field became read-only is dropped
+        TextField::setText(baseline_);
+        return;
+    }
     if (!customText_ && !currentIndex()) {
         TextField::setText(baseline_);
         return;
@@ -446,7 +450,7 @@ void ComboBox::describeAccessibility(AccessInfo& out) const {
     const bool shown = isOpen();
     out.states.expandable = true;
     out.states.expanded = shown;
-    if (enabled()) out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
+    if (enabled() && (shown || !readOnly())) out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
 }
 
 bool ComboBox::performAccessibilityAction(AccessAction action, const AccessArgs& args) {

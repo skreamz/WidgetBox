@@ -531,6 +531,7 @@ std::span<const std::string_view> PropertyCategory::styleParts() const { return 
 PropertyGrid::PropertyGrid() : editors_(detail::builtinPropertyEditors()) {
     search_ = &add<TextField>();
     search_->setPlaceholder("Search");
+    search_->setInputKind(TextInputKind::Search);  // a phone shows its search keyboard
     search_->onChange([this](const std::string& text) { setFilterText(text); });
     area_ = &add<ScrollArea>();
     area_->setAccessibleName("Properties");
