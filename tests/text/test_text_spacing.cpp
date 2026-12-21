@@ -478,3 +478,46 @@ TEST_CASE("a line height transition from the font's own never brings the lines c
     }
     CHECK(l.bounds().h > own);  // it got there: 1.5 times the pitch
 }
+
+TEST_CASE("extreme letter spacing is clamped, measures finite and never wraps one cluster per line") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::FontSystem& fs = wb::text::install(ctx);
+    wb::TextOptions huge;
+    huge.letterSpacing = 1e38f;
+    wb::TextOptions max;
+    max.letterSpacing = wb::kMaxLetterSpacing;
+    const wb::Size h = fs.measureFor("abc def", {"Inter"}, 16, 2, huge);
+    CHECK(std::isfinite(h.w));
+    CHECK(h == fs.measureFor("abc def", {"Inter"}, 16, 2, max));
+    const wb::TextRun run{"abc def", {"Inter"}, 16};
+    const wb::GlyphRun rich = fs.shapeRunsFor(std::span<const wb::TextRun>(&run, 1), 2, huge);
+    CHECK(std::isfinite(rich.size.w));
+    CHECK(rich.size == h);
+    for (const wb::Rect& d : rich.dst) CHECK(std::isfinite(d.x));
+
+    // A large negative spacing with wrap: the clusters overlap, so the text fits on one line.
+    for (const float s : {-1e6f, -wb::kMaxLetterSpacing, -60.0f}) {
+        CAPTURE(s);
+        wb::TextOptions neg;
+        neg.letterSpacing = s;
+        neg.maxWidth = 50;
+        neg.wrap = true;
+        CHECK(fs.shapeFor("abc def ghi", {"Inter"}, 16, 1, neg).lineCount == 1);
+        const wb::TextRun words{"abc def ghi", {"Inter"}, 16};
+        CHECK(fs.shapeRunsFor(std::span<const wb::TextRun>(&words, 1), 1, neg).lineCount == 1);
+        CHECK(fs.FontProvider::shapeRunsFor(std::span<const wb::TextRun>(&words, 1), 1, neg).lineCount == 1);
+    }
+
+    // A style clamps it too.
+    auto& win = ctx.createWindow({.size{400, 100}});
+    auto& l = win.root().add<wb::Canvas>().add<wb::Label>("abc");
+    l.setStylePatch(wb::StylePatch{.letterSpacing = 1e38f});
+    ctx.update(0);
+    CHECK(l.style().letterSpacing == wb::kMaxLetterSpacing);
+    CHECK(std::isfinite(l.bounds().w));
+    l.setStylePatch(wb::StylePatch{.letterSpacing = -1e38f});
+    ctx.update(0);
+    CHECK(l.style().letterSpacing == -wb::kMaxLetterSpacing);
+}

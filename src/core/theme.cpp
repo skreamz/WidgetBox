@@ -1,4 +1,5 @@
 #include "widgetbox/theme.hpp"
+#include "widgetbox/font.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -102,7 +103,7 @@ void StylePatch::applyTo(Style& s) const {
     if (fontWeight) s.fontWeight = *fontWeight;
     if (fontItalic) s.fontItalic = *fontItalic;
     if (lineHeight) s.lineHeight = *lineHeight;
-    if (letterSpacing) s.letterSpacing = *letterSpacing;
+    if (letterSpacing) s.letterSpacing = std::clamp(*letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing);
     if (textOutline) s.textOutline = textOutline;
     if (clearTextOutline) s.textOutline.reset();
     if (textShadow) s.textShadow = textShadow;

@@ -268,7 +268,8 @@ Size layoutSize(const detail::TextLayoutPx& l, float scale) {
 
 // TextOptions::letterSpacing in px: NaN, an infinity or a product that overflows count as 0.
 float spacingPx(const TextOptions& o, float scale) {
-    const float s = o.letterSpacing * scale;
+    if (!std::isfinite(o.letterSpacing)) return 0.0f;
+    const float s = std::clamp(o.letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing) * scale;
     return std::isfinite(s) ? s : 0.0f;
 }
 
@@ -565,8 +566,8 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
 
     FontMetrics metrics(const TextRun& run) override { return fonts.FontSystem::metricsFor(run.font, run.size, scale); }
 
-    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text,
-                                 float spacing) override {
+    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text, float spacing,
+                                 bool& rtl) override {
         if (segment >= segs.size()) segs.resize(segment + 1);
         Seg& s = segs[segment];
         TextOptions o;
@@ -587,6 +588,7 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
             s.pens.push_back(pen);
             pen += g.advance;
         }
+        rtl = !s.glyphs.empty() && s.glyphs.front().rtl;
         std::vector<std::uint32_t> starts;
         starts.reserve(s.glyphs.size());
         for (const auto& g : s.glyphs) starts.push_back(g.cluster);

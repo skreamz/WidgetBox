@@ -75,7 +75,8 @@ std::vector<CaretStop> clusterStops(std::string_view text, const std::vector<Car
 GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOptions& o, RichShaper& shaper) {
     GlyphRun out;
     if (!(scale > 0) || !std::isfinite(scale)) return out;
-    const float spacing = std::isfinite(o.letterSpacing) ? o.letterSpacing : 0.0f;
+    const float spacing =
+        std::isfinite(o.letterSpacing) ? std::clamp(o.letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing) : 0.0f;
     const float mult = o.lineHeight > 0 && std::isfinite(o.lineHeight) ? o.lineHeight : 0.0f;
 
     // Byte offsets of each run's text in the runs laid end to end.
@@ -103,8 +104,10 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
     std::vector<Unit> units;
     std::vector<Cluster> cs;
     std::vector<LineInfo> lines;
-    const float breakWidth =
-        spacing != 0 && o.maxWidth > 0 && !unbounded(o.maxWidth) ? o.maxWidth + spacing : o.maxWidth;
+    // As layoutText: a negative spacing larger than the width leaves a sliver, not "one cluster per
+    // line" (a width <= 0).
+    float breakWidth = spacing != 0 && o.maxWidth > 0 && !unbounded(o.maxWidth) ? o.maxWidth + spacing : o.maxWidth;
+    if (o.maxWidth > 0 && !(breakWidth > 0)) breakWidth = 1.0f / 1024;
     for (std::size_t s0 = 0; s0 < segs.size();) {
         std::size_t s1 = s0;
         while (s1 + 1 < segs.size() && !segs[s1].breakAfter) ++s1;
@@ -117,14 +120,17 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
                 continue;
             }
             const std::string_view text = textOf(seg);
-            const std::vector<CaretStop> stops = shaper.stops(si, runs[seg.run], text, spacing);
+            bool rtl = false;
+            const std::vector<CaretStop> stops = shaper.stops(si, runs[seg.run], text, spacing, rtl);
             // One unit per cluster (the stops are at cluster boundaries only, so a ligature is never
-            // split). In a right-to-left run a stop is its cluster's right edge, so the advance is
-            // the distance between stops either way, and the left edge is the nearer stop.
+            // split). In a right-to-left run a stop is its cluster's right edge, so the stops
+            // descend, and the left edge is the nearer stop. No unit counts as narrower than
+            // nothing (a negative spacing can make a cluster so).
             for (std::size_t j = 0; j + 1 < stops.size(); ++j) {
                 const char c = stops[j].byte < text.size() ? text[stops[j].byte] : '\0';
-                float adv = std::abs(stops[j + 1].x - stops[j].x);
+                float adv = rtl ? stops[j].x - stops[j + 1].x : stops[j + 1].x - stops[j].x;
                 if (j + 2 == stops.size() && c != '\t') adv += spacing;  // the join to what follows
+                adv = std::max(adv, 0.0f);
                 units.push_back({si, stops[j].byte, stops[j + 1].byte, std::min(stops[j].x, stops[j + 1].x)});
                 cs.push_back({0, std::isfinite(adv) ? adv : 0.0f, c == ' ' || c == '\t'});
             }
@@ -301,15 +307,22 @@ namespace {
 class ProviderShaper final : public RichShaper {
 public:
     ProviderShaper(FontProvider& f, float scale, const TextOptions& o, const GlyphVariant* variant)
-        : f_(f), scale_(scale), variant_(variant), spacing_(std::isfinite(o.letterSpacing) ? o.letterSpacing : 0.0f) {}
+        : f_(f), scale_(scale), variant_(variant),
+          spacing_(std::isfinite(o.letterSpacing) ? std::clamp(o.letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing)
+                                                  : 0.0f) {}
 
     bool failed() const { return failed_; }
 
     FontMetrics metrics(const TextRun& run) override { return f_.metricsFor(run.font, run.size, scale_); }
 
-    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text, float) override {
+    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text, float,
+                                 bool& rtl) override {
         GlyphRun plain = f_.shapeFor(text, run.font, run.size, scale_, options());
         const std::vector<CaretStop> all = f_.caretStopsFor(text, run.font, run.size, scale_, options());
+        // Glyphs come in visual order: a run whose first glyph is its last cluster reads right to
+        // left. With one cluster (no spacing inside it), descending stops say so.
+        rtl = plain.clusters.size() > 1 ? plain.clusters.front() > plain.clusters.back()
+                                        : all.size() > 1 && all.back().x < all.front().x;
         std::vector<CaretStop> out = clusterStops(text, all, plain.clusters);
         if (!variant_) {
             if (segment >= shaped_.size()) shaped_.resize(segment + 1);

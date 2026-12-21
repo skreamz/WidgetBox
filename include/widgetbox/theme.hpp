@@ -177,7 +177,7 @@ struct Style {
     /// Dropdown, TableHeader, TabBar, item view rows, menus, Dialog titles and the HUD widgets).
     float lineHeight = 0;
     /// Layout units added after each cluster but the last on a line (negative tightens). NaN
-    /// counts as 0.
+    /// counts as 0. A theme or a StylePatch clamps it to [-kMaxLetterSpacing, kMaxLetterSpacing].
     float letterSpacing = 0;
     /// Drawn around the glyphs, under them, by the widgets that draw their text through the shared
     /// styled-text path: Label, Button, CheckBox and the other toggles, Dropdown, Menu, MenuBar,

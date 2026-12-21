@@ -19,6 +19,10 @@ enum class Align;  // widget.hpp: Start, Center, End, Fill
 /// @addtogroup text
 /// @{
 
+/// The largest letter spacing, in layout units, either way: TextOptions::letterSpacing and
+/// Style::letterSpacing are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing].
+inline constexpr float kMaxLetterSpacing = 1000;
+
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
 /// with `wrap`, maxWidth <= 0 gives one cluster per line. `elide` is ignored when
 /// `wrap` is set.
@@ -29,7 +33,11 @@ struct TextOptions {
     /// Layout units added after each cluster but the last on a line (negative tightens). A tab
     /// still advances to its tab stop. Wrapping and eliding fit the spaced text, caret stops
     /// include it, and text laid out at its own measured width still fits. NaN or an infinity
-    /// counts as 0. A provider that does not override the FontKey calls ignores it.
+    /// counts as 0, and other values are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing]. When
+    /// wrapping, a cluster with its spacing never counts as narrower than nothing, so a negative
+    /// spacing breaks lines as if each cluster were at least 0 wide (never one cluster per line
+    /// unless the glyphs truly overlap). A provider that does not override the FontKey calls
+    /// ignores it.
     float letterSpacing = 0;
     /// A multiplier of the font's line height: the line pitch, rounded to whole physical px, with
     /// the extra room (or the overlap) split above and below each line, so the text box is

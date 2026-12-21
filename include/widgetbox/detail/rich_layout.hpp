@@ -22,8 +22,9 @@ public:
     /// Caret stops of `text` (one line, bytes relative to it, x in layout units), letter spacing
     /// `spacing` between clusters, as FontProvider::caretStopsFor gives them, but only those at
     /// cluster boundaries (clusterStops): the units lines break between and an ellipsis cuts at.
+    /// `rtl` is set when the segment reads right to left (its stops then descend).
     virtual std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text,
-                                         float spacing) = 0;
+                                         float spacing, bool& rtl) = 0;
     /// Appends to `out` (dst, uv, pages, clusters) the glyphs of `segment` whose cluster is in
     /// [from, to): each moved right by `dx` from where it sits in the segment laid out alone,
     /// with its baseline at `baseline` (layout units from the text top), and its cluster plus

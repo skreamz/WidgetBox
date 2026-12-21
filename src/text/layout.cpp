@@ -70,8 +70,10 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
     out.linePitch = pitch;
     // Every cluster's advance carries the spacing after it, so a line that fits maxWidthPx without
     // the spacing after its last cluster fits maxWidthPx + spacing with it.
-    const float breakWidth = spacing != 0 && maxWidthPx > 0 && !unbounded(maxWidthPx) ? maxWidthPx + spacing
-                                                                                     : maxWidthPx;
+    // A negative spacing larger than the width would leave nothing to break at (a width <= 0 means
+    // one cluster per line): a sliver keeps zero-width clusters together instead.
+    float breakWidth = spacing != 0 && maxWidthPx > 0 && !unbounded(maxWidthPx) ? maxWidthPx + spacing : maxWidthPx;
+    if (maxWidthPx > 0 && !(breakWidth > 0)) breakWidth = 1.0f / 1024;
 
     std::vector<ShapedGlyphPx> ellipsis;
     float ellipsisWidth = 0;
@@ -87,7 +89,13 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
         if (maxLines > 0 && out.lineCount >= maxLines) break;
         const auto para = paragraphs[pi];
         Paragraph p = shapeClusters(chain, utf8, para, px, spacing);
-        const auto lines = wb::detail::breakLines(p.cs, breakWidth, wrap, tabStep);
+        // Wrapping counts no cluster as narrower than nothing (a negative spacing can make one so).
+        std::vector<wb::detail::Cluster> breakCs;
+        if (spacing < 0) {
+            breakCs = p.cs;
+            for (auto& c : breakCs) c.advance = std::max(c.advance, 0.0f);
+        }
+        const auto lines = wb::detail::breakLines(spacing < 0 ? breakCs : p.cs, breakWidth, wrap, tabStep);
         // Bucket glyph indices by line in one pass (shaped order kept within each line).
         std::vector<std::size_t> lineOfCluster(p.cs.size(), 0);
         for (std::size_t l = 0; l < lines.size(); ++l)
