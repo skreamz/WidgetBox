@@ -78,7 +78,8 @@ struct PainterScratch {
     std::vector<std::uint32_t> cellStart, cellHeld, cellItems, cellPlace;       // its grid of reflex corners
     std::vector<std::uint32_t> earQueue, earBlocked, earAfter, earBefore;       // the corners to test, and what blocks them
     std::vector<std::uint8_t> earQueued;
-    std::size_t steps = 0;  // the work clipEars did so far, for tests
+    std::size_t steps = 0;      // the work clipEars did so far, for tests
+    std::size_t stepLimit = 0;  // when set, clipEars' limit instead of its own, for tests
     struct Run {
         float lo = 0, hi = 0;
         std::uint32_t count = 0;
@@ -267,7 +268,6 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     explicit AnimatorCore(Context& c) : ctx(c) {}
 
     // One track of the animation on one concrete widget.
-    std::size_t steps = 0;  // the work clipEars did so far, for tests
     struct Run {
         std::uint32_t track = 0;    // index into Animation::tracks
         std::uint16_t target = 0;   // index into Instance::targets

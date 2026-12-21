@@ -275,17 +275,33 @@ struct ReflexGrid {
     }
 };
 
+// Two edges of the ring cross. Touching doesn't count.
+bool crossesItself(const std::vector<Vec2>& p) {
+    const std::size_t n = p.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec2 a = p[i], b = p[(i + 1) % n];
+        const float x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x), y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
+        for (std::size_t j = i + 2; j < n; ++j) {
+            const Vec2 c = p[j], d = p[(j + 1) % n];
+            if (std::max(c.x, d.x) < x0 || std::min(c.x, d.x) > x1 || std::max(c.y, d.y) < y0 || std::min(c.y, d.y) > y1) continue;
+            if (turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0) return true;
+        }
+    }
+    return false;
+}
+
 // Ear-clips the clockwise ring `p` into s.triangles. Unforced, it gives up (false) as soon as the
 // ring has no ear, which means it crosses itself; the triangles of a finished run all have the
 // ring's own orientation, so none of them overlap. Forced, it always finishes, for a ring that
 // crossed itself to begin with, and leaves out the triangles that are turned over.
 //
 // A corner is tested when its neighbours change, or when the reflex corner that blocked it goes, so
-// simple rings cost little more than their points. A ring that would cost more than a quarter of the
-// square of its points (only one that crosses itself does) counts as without an ear from there on.
+// simple rings usually cost little more than their points; coils of long thin triangles cost the most.
+// At a quarter of the square of the points a ring that crosses itself counts as without an ear from
+// there on. One that doesn't cross itself always has an ear, and is finished whatever it takes.
 bool clipEars(PainterScratch& s, const std::vector<Vec2>& p, bool force) {
     const auto n = static_cast<std::uint32_t>(p.size());
-    const std::size_t limit = s.steps + static_cast<std::size_t>(n) * n / 4 + 64u * static_cast<std::size_t>(n);
+    std::size_t limit = s.steps + (s.stepLimit > 0 ? s.stepLimit : static_cast<std::size_t>(n) * n / 4 + 64u * static_cast<std::size_t>(n));
     auto& prev = s.ringPrev;
     auto& next = s.ringNext;
     s.triangles.clear();
@@ -337,9 +353,15 @@ bool clipEars(PainterScratch& s, const std::vector<Vec2>& p, bool force) {
         }
     };
     std::uint32_t left = n, at = 0, live = 0;  // live: a corner that is left
+    bool givenUp = false;                     // on testing
     while (left > 3) {
         bool ear = false;
-        while (!ear && waiting > 0 && s.steps < limit) {
+        while (!ear && waiting > 0 && !givenUp) {
+            if (s.steps >= limit) {
+                givenUp = crossesItself(p);
+                limit = std::numeric_limits<std::size_t>::max();
+                continue;
+            }
             at = queue[head];
             head = (head + 1) % n;
             --waiting;
@@ -593,26 +615,39 @@ void orderX(PainterScratch& s, const Vec2* pt, std::vector<Vec2>& v, std::size_t
     }
 }
 
-// The stretches of `line` (left to right) that turn up and down again within a pixel, as pairs of
-// the first and last point of each. Drawing those edge by edge would pile their fringes up.
-void findFineStretches(const std::vector<Vec2>& line, std::vector<std::uint32_t>& out) {
+// The stretches of `line` (left to right) finer than a pixel, as pairs of the first and last point of
+// each. Drawing those edge by edge would pile their fringes up. A stretch is made of teeth: a slope up
+// and the next one down, or the other way round, with what is flat between them. A tooth is narrow
+// when its slopes are less than a pixel apart, measured halfway up.
+//
+// The bars and gaps of a step chart have vertical sides, which draw exactly edge by edge, fringes and
+// all, down to about half a pixel. So those only count below that, and only in a row: a lone thin bar
+// or gap stays as it is, and so do the wide bars beside it.
+void findFineStretches(PainterScratch& s, const std::vector<Vec2>& line, std::vector<std::uint32_t>& out) {
     out.clear();
+    auto& slopes = s.ringPrev;  // the first and last point of each slope, up and down in turn
+    slopes.clear();
     float going = 0.f;
-    std::size_t bend = 0;  // the point where the direction last changed
-    bool bent = false;
-    for (std::size_t i = 0, level = 0; i + 1 < line.size(); ++i) {  // level: where the last slope ended
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) {
         const float d = line[i + 1].y - line[i].y;
         if (d == 0.f) continue;
-        if (d * going < 0.f) {
-            if (bent && line[level].x - line[bend].x < 1.f) {
-                if (!out.empty() && line[bend].x - line[out.back()].x < 1.f) out.back() = static_cast<std::uint32_t>(level);
-                else out.insert(out.end(), {static_cast<std::uint32_t>(bend), static_cast<std::uint32_t>(level)});
-            }
-            bend = i;
-            bent = true;
-        }
+        if (d * going > 0.f) slopes.back() = static_cast<std::uint32_t>(i + 1);
+        else slopes.insert(slopes.end(), {static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(i + 1)});
         going = d;
-        level = i + 1;
+    }
+    const std::size_t teeth = slopes.size() < 4 ? 0 : slopes.size() / 2 - 1;
+    const auto x = [&](std::size_t end) { return line[slopes[end]].x; };
+    const auto upright = [&](std::size_t k) { return std::max(x(2 * k + 1) - x(2 * k), x(2 * k + 3) - x(2 * k + 2)) < 0.1f; };
+    const auto narrow = [&](std::size_t k) {
+        const float width = ((x(2 * k + 2) - x(2 * k)) + (x(2 * k + 3) - x(2 * k + 1))) * 0.5f;
+        return width < (upright(k) ? 0.5f : 0.999f);  // short of 1, so that rounding doesn't tip points a pixel apart
+    };
+    for (std::size_t k = 0; k < teeth; ++k) {
+        if (!narrow(k)) continue;
+        if (upright(k) && !(k > 0 && narrow(k - 1)) && !(k + 1 < teeth && narrow(k + 1))) continue;
+        const std::uint32_t first = slopes[2 * k], last = slopes[2 * k + 3];
+        if (!out.empty() && first <= out.back()) out.back() = last;
+        else out.insert(out.end(), {first, last});
     }
 }
 
@@ -1248,7 +1283,7 @@ bool tessellateArea(PainterScratch& s, std::span<const Vec2> points, float basel
         }
     };
     auto& fine = s.fine;
-    findFineStretches(line, fine);
+    findFineStretches(s, line, fine);
     std::size_t done = 0;
     for (std::size_t i = 0; i < fine.size(); i += 2) {
         addPart(done, fine[i]);

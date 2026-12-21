@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <numbers>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -50,7 +51,97 @@ int pixelsOver(const ShapeRaster& r, double coverage) {
     return static_cast<int>(std::ranges::count_if(r.px, [&](const auto& p) { return p.coverage > coverage; }));
 }
 
+// A step line of bars `width` wide from x on, their tops up to `top` and back down to `low`.
+Points histogram(float x, float width, int bars, float top, float low) {
+    Points out;
+    for (int i = 0; i < bars; ++i) {
+        const float y = i % 2 == 0 ? low : top + static_cast<float>(i % 3) * 3;
+        out.push_back({x + static_cast<float>(i) * width, y});
+        out.push_back({x + static_cast<float>(i + 1) * width, y});
+    }
+    return out;
+}
+
+// The part of each pixel of a w x h image that the bars of a step line (pixels) cover.
+std::vector<double> stepCoverage(const Points& line, float base, int w, int h) {
+    std::vector<double> out(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+    const auto overlap = [](double a, double b, int at) { return std::max(0.0, std::min(b, at + 1.0) - std::max(a, static_cast<double>(at))); };
+    for (std::size_t i = 0; i + 1 < line.size(); i += 2) {
+        const double x0 = static_cast<double>(line[i].x), x1 = static_cast<double>(line[i + 1].x);
+        const double y0 = static_cast<double>(std::min(line[i].y, base)), y1 = static_cast<double>(std::max(line[i].y, base));
+        for (int y = static_cast<int>(y0); y < h && y < y1; ++y)
+            for (int x = static_cast<int>(x0); x < w && x < x1; ++x)
+                out[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] += overlap(x0, x1, x) * overlap(y0, y1, y);
+    }
+    return out;
+}
+
+Points scaledBy(Points p, float s) {
+    for (Vec2& v : p) v = v * s;
+    return p;
+}
+
 }  // namespace
+
+TEST_CASE("fillArea of a histogram keeps its bars' sides smooth at any position") {
+    for (const float width : {1.5f, 2.f, 3.f, 10.f})  // pixels
+        for (const float scale : {1.f, 1.5f, 2.f})
+            for (const float base : {70.f, 40.3f}) {  // under the bars, and across them
+                CAPTURE(width);
+                CAPTURE(scale);
+                CAPTURE(base);
+                double worst = 0, most = 0;
+                std::vector<double> before, exactBefore;
+                double jump = 0;
+                int solids = 0;
+                for (int tenth = 0; tenth < 10; ++tenth) {
+                    const Points line = histogram(4 + static_cast<float>(tenth) * 0.1f, width, 9, 12.4f, 55.7f);
+                    const ShapeRaster r(area(scaledBy(line, 1 / scale), base / scale, scale), 100, 80, 128);
+                    const std::vector<double> exact = stepCoverage(line, base, 100, 80);
+                    std::vector<double> now;
+                    for (const auto& p : r.px) now.push_back(p.coverage);
+                    for (std::size_t i = 0; i < now.size(); ++i) {
+                        worst = std::max(worst, std::fabs(now[i] - exact[i]));
+                        if (!before.empty()) jump = std::max(jump, std::fabs(now[i] - before[i] - (exact[i] - exactBefore[i])));
+                    }
+                    most = std::max(most, r.mostCoverage());
+                    solids = std::max(solids, r.mostSolids());
+                    before = now;
+                    exactBefore = exact;
+                }
+                CHECK(worst < 0.35);  // at the corners; along the sides it is exact
+                CHECK(jump < 0.15);   // a scroll of 0.1 px
+                CHECK(most < 1.05);
+                CHECK(solids <= 1);
+            }
+    // Thin bars and gaps, alone between wide ones or in a row.
+    for (const auto& [bar, gap] : {std::pair{8.f, 0.9f}, std::pair{0.9f, 3.f}, std::pair{0.9f, 0.9f}, std::pair{3.f, 0.7f}}) {
+        CAPTURE(bar);
+        CAPTURE(gap);
+        double worst = 0;
+        for (int tenth = 0; tenth < 10; ++tenth) {
+            Points line;
+            float x = 4 + static_cast<float>(tenth) * 0.1f;
+            for (int i = 0; x < 80; ++i) {
+                const float width = i % 2 == 0 ? bar : gap, y = i % 2 == 0 ? 12.f : 55.f;
+                line.push_back({x, y});
+                line.push_back({x += width, y});
+            }
+            const ShapeRaster r(area(line, 70), 100, 80, 128);
+            const std::vector<double> exact = stepCoverage(line, 70, 100, 80);
+            for (std::size_t i = 0; i < exact.size(); ++i) worst = std::max(worst, std::fabs(r.px[i].coverage - exact[i]));
+        }
+        CHECK(worst < 0.3);
+    }
+    // The middle of the sides, exactly.
+    for (const float offset : {0.25f, 0.5f, 0.75f}) {
+        CAPTURE(offset);
+        const Points line = histogram(4 + offset, 10, 8, 12, 55);
+        const ShapeRaster r(area(line, 70), 100, 80, 128);
+        const std::vector<double> exact = stepCoverage(line, 70, 100, 80);
+        for (int x = 0; x < 100; ++x) CHECK(r.at(x, 35).coverage == doctest::Approx(exact[35 * 100 + static_cast<std::size_t>(x)]).epsilon(0.01));
+    }
+}
 
 TEST_CASE("fillArea of noisy data is even above and below the baseline alike") {
     Random random(11);
@@ -176,4 +267,56 @@ TEST_CASE("fillPolygon's work on concave shapes stays far under the square of th
         CHECK(steps(star) < most);
         CHECK(steps(tangle) < most);
     }
+}
+
+TEST_CASE("fillPolygon finishes every simple polygon, whatever its work") {
+    const auto scratch = wb::detail::makePainterScratch();
+    // A band `band` wide coiled round (9000, 9000), a step of `turn` radians a point and `pitch` further out.
+    const auto coil = [](int half, float turn, float pitch, float from, float band, float squash) {
+        Points out;
+        for (int side = 0; side < 2; ++side)
+            for (int k = 0; k < half; ++k) {
+                const int i = side == 0 ? k : half - 1 - k;
+                const float a = static_cast<float>(i) * turn, r = from + static_cast<float>(i) * pitch + (side == 0 ? 0.f : band);
+                out.push_back({9000 + r * std::cos(a), 9000 + squash * r * std::sin(a)});
+            }
+        return out;
+    };
+    // The interior's triangles tile the outline: as many as it needs, and none beside or over another.
+    const auto whole = [&](const Points& p, std::size_t limit) {
+        scratch->steps = 0;
+        scratch->stepLimit = limit;
+        const bool drawn = wb::detail::tessellatePolygon(*scratch, p, 1, wb::Painter::kMaxConcavePoints);
+        scratch->stepLimit = 0;
+        const auto& mesh = scratch->mesh;
+        const std::size_t n = scratch->solid.size();
+        double triangles = 0, outline = 0;
+        const auto cross = [](Vec2 o, Vec2 a, Vec2 b) {
+            return (static_cast<double>(a.x) - static_cast<double>(o.x)) * (static_cast<double>(b.y) - static_cast<double>(o.y)) -
+                   (static_cast<double>(a.y) - static_cast<double>(o.y)) * (static_cast<double>(b.x) - static_cast<double>(o.x));
+        };
+        for (std::size_t i = 0; i + 2 < scratch->triangles.size(); i += 3)
+            triangles += std::fabs(cross(mesh[scratch->triangles[i]].pos, mesh[scratch->triangles[i + 1]].pos, mesh[scratch->triangles[i + 2]].pos));
+        for (std::size_t i = 0; i < n; ++i) outline += cross(mesh[0].pos, mesh[i].pos, mesh[(i + 1) % n].pos);
+        return drawn && scratch->triangles.size() == 3 * (n - 2) && std::fabs(triangles - std::fabs(outline)) < 1e-3 * std::fabs(outline) + 1;
+    };
+    // The most costly ones known: coils near three points a turn, the second under a pixel wide.
+    const Points costly[] = {coil(70, 2.095f, 3.41f * 2.095f / kTurn, 303, 3.41f * 0.23f, 0.93f),
+                             coil(200, 2.0944f, 4 * 2.0944f / kTurn, 3000, 1.5f, 1), coil(200, 2.0944f, 4 * 0.6f * 2.0944f / kTurn, 3000, 0.9f, 1)};
+    for (const Points& p : costly) {
+        CAPTURE(p.size());
+        CHECK(whole(p, 0));
+        CHECK(scratch->steps < p.size() * p.size());
+        // The same when the limit comes at once: it is only for outlines that cross themselves.
+        CHECK(whole(p, 10));
+    }
+    CHECK(whole(coil(2048, 2.0944f, 4 * 0.6f * 2.0944f / kTurn, 3000, 0.9f, 1), 0));
+    CHECK(whole(coil(2048, 0.05f, 0.2f, 5, 2, 1), 10));
+    Random random(3);
+    Points tangle;
+    for (int k = 0; k < 4096; ++k) tangle.push_back({random.in(0, 1000), random.in(0, 1000)});
+    scratch->steps = 0;
+    scratch->stepLimit = 5000;
+    CHECK(wb::detail::tessellatePolygon(*scratch, tangle, 1, wb::Painter::kMaxConcavePoints));
+    CHECK(scratch->steps < 50000);
 }
