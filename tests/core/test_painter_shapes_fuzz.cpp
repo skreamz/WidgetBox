@@ -9,6 +9,8 @@
 
 #include <doctest/doctest.h>
 
+#include "animation_detail.hpp"
+#include "painter_shapes.hpp"
 #include "shape_raster.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -114,4 +116,64 @@ TEST_CASE("fillArea stays within its data") {
         most = std::max(most, beyond(noise(random, step, 6, oneSided ? 98.f : 194.f), 100));
     }
     CHECK(most <= 0);
+}
+
+TEST_CASE("fillPolygon of thin convex slivers with uneven points stays even") {
+    const auto raster = [](const Points& p) {
+        wb::DrawList dl;
+        wb::Painter painter(dl, 1, {0, 0, 64, 64});
+        painter.fillPolygon(p, kHalf);
+        return ShapeRaster(dl, 64, 64, 128);
+    };
+    const ShapeRaster known = raster({{30.49f, 34.6f}, {26.72f, 37.08f}, {22.79f, 39.59f}, {37.96f, 29.48f}, {33.29f, 32.71f}});
+    CHECK(known.mostSolids() <= 1);
+    CHECK(known.mostCoverage() < 1.1);
+    Random random(5);
+    int solids = 0;
+    double most = 0;
+    for (int i = 0; i < 6000; ++i) {
+        std::vector<float> angles(static_cast<std::size_t>(random.count(5, 30)));
+        for (float& a : angles) a = random.in(0, kTurn);
+        std::ranges::sort(angles);
+        const float rx = random.in(3, 25), ry = std::exp(random.in(-3, 1)), turned = random.in(0, kTurn / 2);
+        Points p;
+        for (const float a : angles) {
+            const float x = rx * std::cos(a), y = ry * std::sin(a);
+            p.push_back({32 + x * std::cos(turned) - y * std::sin(turned), 32 + x * std::sin(turned) + y * std::cos(turned)});
+        }
+        const ShapeRaster r = raster(p);
+        solids = std::max(solids, r.mostSolids());
+        most = std::max(most, r.mostCoverage());
+    }
+    CHECK(solids <= 1);
+    CHECK(most < 1.1);
+}
+
+TEST_CASE("fillPolygon's work on concave shapes stays far under the square of the points") {
+    const auto scratch = wb::detail::makePainterScratch();
+    const auto steps = [&](const Points& p) {
+        scratch->steps = 0;
+        REQUIRE(wb::detail::tessellatePolygon(*scratch, p, 1, wb::Painter::kMaxConcavePoints));
+        return scratch->steps;
+    };
+    Random random(3);
+    for (const int n : {1024, 2048, 4096}) {
+        CAPTURE(n);
+        Points spiral, star, tangle;
+        for (int side = 0; side < 2; ++side)
+            for (int k = 0; k < n / 2; ++k) {
+                const float a = static_cast<float>(side == 0 ? k : n / 2 - 1 - k) * 0.05f, r = (side == 0 ? 5.f : 7.f) + a * 4;
+                spiral.push_back({500 + r * std::cos(a), 500 + r * std::sin(a)});
+            }
+        for (int k = 0; k < n; ++k) {
+            const float a = static_cast<float>(k) * kTurn / static_cast<float>(n), r = k % 2 == 0 ? 400.f : 200.f;
+            star.push_back({500 + r * std::cos(a), 500 + r * std::sin(a)});
+            tangle.push_back({random.in(0, 1000), random.in(0, 1000)});
+        }
+        // About 13, 27 and 42 a point; the square is 1024 to 4096 a point.
+        const std::size_t most = static_cast<std::size_t>(n) * 100;
+        CHECK(steps(spiral) < most);
+        CHECK(steps(star) < most);
+        CHECK(steps(tangle) < most);
+    }
 }

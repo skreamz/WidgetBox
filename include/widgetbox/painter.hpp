@@ -124,8 +124,8 @@ public:
     /// Fills the simple polygon `points` (layout units, either winding, closed for you) with
     /// anti-aliased edges. No pixel of the interior is covered twice, so a translucent fill is
     /// even. A convex polygon may have any number of points; a concave one with more than
-    /// kMaxConcavePoints draws nothing, and its cost can grow with the square of the count (use
-    /// fillArea for a chart). A polygon that crosses itself stays within its points' bounds (plus
+    /// kMaxConcavePoints draws nothing. A concave one usually costs a little more than in proportion
+    /// to its points and never more than their square (fillArea is cheaper for a chart). A polygon that crosses itself stays within its points' bounds (plus
     /// the fringe), but which parts are filled is not specified. Parts thinner than a pixel are
     /// drawn up to a pixel wide. Fewer than 3 points, points all on one line and non-finite values
     /// draw nothing; repeated points are skipped.

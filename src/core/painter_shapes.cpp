@@ -180,74 +180,208 @@ void dropStraight(std::vector<Vec2>& p) {
     p.erase(p.begin(), p.begin() + static_cast<std::ptrdiff_t>(from));
 }
 
+constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+
+// The reflex corners of a ring in a grid of about one corner a cell: only they can lie inside an ear.
+struct ReflexGrid {
+    PainterScratch& s;
+    const std::vector<Vec2>& p;
+    Vec2 origin{};
+    float across = 0, down = 0;  // cells per pixel
+    int side = 1;                // cells each way
+
+    static constexpr int kMaxSide = 64;
+
+    int column(float x) const { return std::clamp(static_cast<int>((x - origin.x) * across), 0, side - 1); }
+    int row(float y) const { return std::clamp(static_cast<int>((y - origin.y) * down), 0, side - 1); }
+    std::size_t cell(Vec2 v) const {
+        return static_cast<std::size_t>(row(v.y)) * static_cast<std::size_t>(side) + static_cast<std::size_t>(column(v.x));
+    }
+
+    // Takes the corners in s.reflex. A cell's corners are items[start[cell] .. start[cell] + held[cell]).
+    void build() {
+        Vec2 lo = p[0], hi = p[0];
+        for (Vec2 v : p) {
+            lo = {std::min(lo.x, v.x), std::min(lo.y, v.y)};
+            hi = {std::max(hi.x, v.x), std::max(hi.y, v.y)};
+        }
+        origin = lo;
+        side = std::clamp(static_cast<int>(std::sqrt(static_cast<float>(s.reflex.size()))), 1, kMaxSide);
+        const auto perPixel = [this](float extent) { return extent > 0.f ? static_cast<float>(side) / extent : 0.f; };
+        across = perPixel(hi.x - lo.x);
+        down = perPixel(hi.y - lo.y);
+        const std::size_t cells = static_cast<std::size_t>(side) * static_cast<std::size_t>(side);
+        s.cellHeld.assign(cells, 0);
+        s.cellStart.resize(cells);
+        for (const std::uint32_t r : s.reflex) ++s.cellHeld[cell(p[r])];
+        std::uint32_t at = 0;
+        for (std::size_t c = 0; c < cells; ++c) {
+            s.cellStart[c] = at;
+            at += s.cellHeld[c];
+            s.cellHeld[c] = 0;
+        }
+        s.cellItems.resize(s.reflex.size());
+        s.cellPlace.assign(p.size(), kNone);
+        for (const std::uint32_t r : s.reflex) {
+            const std::size_t c = cell(p[r]);
+            const std::uint32_t place = s.cellStart[c] + s.cellHeld[c]++;
+            s.cellItems[place] = r;
+            s.cellPlace[r] = place;
+        }
+    }
+    bool holds(std::uint32_t v) const { return s.cellPlace[v] != kNone; }
+    void remove(std::uint32_t v) {
+        const std::size_t c = cell(p[v]);
+        const std::uint32_t end = s.cellStart[c] + --s.cellHeld[c], place = s.cellPlace[v];
+        s.cellItems[place] = s.cellItems[end];
+        s.cellPlace[s.cellItems[place]] = place;
+        s.cellPlace[v] = kNone;
+    }
+
+    // A corner in the triangle a, b, c (clockwise, its edges included) that is not one of its own.
+    std::uint32_t inside(Vec2 a, Vec2 b, Vec2 c) const {
+        const Vec2 corners[4] = {a, b, c, a};
+        const int first = row(std::min({a.y, b.y, c.y})), last = row(std::max({a.y, b.y, c.y}));
+        const float slack = across > 0.f ? 1e-3f / across : 0.f;
+        for (int r = first; r <= last; ++r) {
+            // The triangle's extent in this row of cells; the outer rows reach past the grid.
+            float top = std::numeric_limits<float>::lowest(), bottom = std::numeric_limits<float>::max();
+            if (r != first) top = origin.y + (static_cast<float>(r) - 1e-3f) / down;
+            if (r != last) bottom = origin.y + (static_cast<float>(r) + 1.001f) / down;
+            float x0 = std::numeric_limits<float>::max(), x1 = std::numeric_limits<float>::lowest();
+            for (int e = 0; e < 3; ++e) {
+                const Vec2 u = corners[e], v = corners[e + 1];
+                if (std::max(u.y, v.y) < top || std::min(u.y, v.y) > bottom) continue;
+                for (const Vec2 end : {u, v}) {
+                    const float y = std::clamp(end.y, top, bottom);
+                    const float x = y == end.y ? end.x : u.x + (v.x - u.x) * ((y - u.y) / (v.y - u.y));
+                    x0 = std::min(x0, x);
+                    x1 = std::max(x1, x);
+                }
+            }
+            if (x0 > x1) continue;
+            for (int k = column(x0 - slack), to = column(x1 + slack); k <= to; ++k) {
+                const std::size_t at = static_cast<std::size_t>(r) * static_cast<std::size_t>(side) + static_cast<std::size_t>(k);
+                s.steps += 1 + s.cellHeld[at];
+                for (std::uint32_t i = 0; i < s.cellHeld[at]; ++i) {
+                    const std::uint32_t item = s.cellItems[s.cellStart[at] + i];
+                    const Vec2 v = p[item];
+                    if (v == a || v == b || v == c) continue;
+                    if (turn(a, b, v) >= 0 && turn(b, c, v) >= 0 && turn(c, a, v) >= 0) return item;
+                }
+            }
+        }
+        return kNone;
+    }
+};
+
 // Ear-clips the clockwise ring `p` into s.triangles. Unforced, it gives up (false) as soon as the
 // ring has no ear, which means it crosses itself; the triangles of a finished run all have the
 // ring's own orientation, so none of them overlap. Forced, it always finishes, for a ring that
 // crossed itself to begin with, and leaves out the triangles that are turned over.
+//
+// A corner is tested when its neighbours change, or when the reflex corner that blocked it goes, so
+// simple rings cost little more than their points. A ring that would cost more than a quarter of the
+// square of its points (only one that crosses itself does) counts as without an ear from there on.
 bool clipEars(PainterScratch& s, const std::vector<Vec2>& p, bool force) {
     const auto n = static_cast<std::uint32_t>(p.size());
+    const std::size_t limit = s.steps + static_cast<std::size_t>(n) * n / 4 + 64u * static_cast<std::size_t>(n);
     auto& prev = s.ringPrev;
     auto& next = s.ringNext;
-    auto& reflex = s.reflex;
     s.triangles.clear();
     prev.resize(n);
     next.resize(n);
-    reflex.clear();
+    s.reflex.clear();
     for (std::uint32_t i = 0; i < n; ++i) {
         prev[i] = (i + n - 1) % n;
         next[i] = (i + 1) % n;
-        if (turn(p[prev[i]], p[i], p[next[i]]) <= 0) reflex.push_back(i);
+        if (turn(p[prev[i]], p[i], p[next[i]]) <= 0) s.reflex.push_back(i);
     }
-    const auto isEar = [&](std::uint32_t i) {
-        const Vec2 a = p[prev[i]], b = p[i], c = p[next[i]];
-        const double t = turn(a, b, c);
-        // Straight: taking it off changes nothing.
-        if (std::fabs(t) <= 1e-5 * longestSide(a, b, c)) return true;
-        if (t < 0) return false;
-        const float x0 = std::min({a.x, b.x, c.x}), x1 = std::max({a.x, b.x, c.x});
-        const float y0 = std::min({a.y, b.y, c.y}), y1 = std::max({a.y, b.y, c.y});
-        // Only a reflex corner can be inside. Corners only ever turn convex as ears go, so the list
-        // sheds those (and the ones taken off, marked by next == self) as it meets them.
-        for (std::size_t k = 0; k < reflex.size();) {
-            const std::uint32_t r = reflex[k];
-            const Vec2 v = p[r];
-            if (next[r] == r) {
-                reflex[k] = reflex.back();
-                reflex.pop_back();
-                continue;
-            }
-            ++k;
-            if (v.x < x0 || v.x > x1 || v.y < y0 || v.y > y1 || v == a || v == b || v == c) continue;
-            if (turn(a, b, v) >= 0 && turn(b, c, v) >= 0 && turn(c, a, v) >= 0) {
-                if (turn(p[prev[r]], v, p[next[r]]) > 0) {
-                    reflex[--k] = reflex.back();
-                    reflex.pop_back();
-                    continue;
+    ReflexGrid grid{s, p};
+    grid.build();
+    // The corners to test, first in first out: that spreads the triangles over the shape. Each is in
+    // the queue once at most (queued), so a ring buffer of n holds them.
+    auto& queue = s.earQueue;
+    auto& queued = s.earQueued;
+    queue.resize(n);
+    queued.assign(n, 1);
+    for (std::uint32_t i = 0; i < n; ++i) queue[i] = i;
+    std::uint32_t head = 0, waiting = n;
+    const auto enqueue = [&](std::uint32_t v) {
+        if (queued[v] != 0) return;
+        queued[v] = 1;
+        queue[(head + waiting++) % n] = v;
+    };
+    // The corners each reflex corner blocks, as doubly linked lists.
+    auto& blocked = s.earBlocked;  // the first one it blocks
+    auto& after = s.earAfter;
+    auto& before = s.earBefore;    // the one before in the list; for the first, n + its blocker
+    blocked.assign(n, kNone);
+    after.assign(n, kNone);
+    before.assign(n, kNone);
+    const auto unblock = [&](std::uint32_t v) {
+        if (before[v] == kNone) return;
+        if (before[v] >= n) blocked[before[v] - n] = after[v];
+        else after[before[v]] = after[v];
+        if (after[v] != kNone) before[after[v]] = before[v];
+        before[v] = after[v] = kNone;
+    };
+    const auto shedReflex = [&](std::uint32_t r) {
+        if (!grid.holds(r)) return;
+        grid.remove(r);
+        while (blocked[r] != kNone) {
+            const std::uint32_t v = blocked[r];
+            ++s.steps;
+            unblock(v);
+            enqueue(v);
+        }
+    };
+    std::uint32_t left = n, at = 0, live = 0;  // live: a corner that is left
+    while (left > 3) {
+        bool ear = false;
+        while (!ear && waiting > 0 && s.steps < limit) {
+            at = queue[head];
+            head = (head + 1) % n;
+            --waiting;
+            queued[at] = 0;
+            ++s.steps;
+            if (next[at] == at) continue;  // already taken off
+            const Vec2 a = p[prev[at]], b = p[at], c = p[next[at]];
+            const double t = turn(a, b, c);
+            if (std::fabs(t) <= 1e-5 * longestSide(a, b, c)) {
+                ear = true;  // straight: taking it off changes nothing
+            } else if (t > 0) {
+                const std::uint32_t by = grid.inside(a, b, c);
+                if (by == kNone) {
+                    ear = true;
+                } else {
+                    after[at] = blocked[by];
+                    before[at] = n + by;
+                    if (after[at] != kNone) before[after[at]] = at;
+                    blocked[by] = at;
                 }
-                std::swap(reflex[k - 1], reflex[0]);  // what blocks one corner often blocks the next
-                return false;
             }
         }
-        return true;
-    };
-    std::uint32_t left = n, at = 0, tried = 0;
-    while (left > 3) {
-        const bool stuck = tried >= left;
-        if (stuck && !force) return false;
-        if (!stuck && !isEar(at)) {
-            at = next[at];
-            ++tried;
-            continue;
+        if (!ear) {
+            if (!force) return false;
+            at = live;
         }
         const std::uint32_t a = prev[at], c = next[at];
-        if (!stuck || turn(p[a], p[at], p[c]) > 0) s.triangles.insert(s.triangles.end(), {a, at, c});
+        if (ear || turn(p[a], p[at], p[c]) > 0) s.triangles.insert(s.triangles.end(), {a, at, c});
         next[a] = c;
         prev[c] = a;
         next[at] = at;
         --left;
-        tried = 0;
-        at = next[c];  // moving on spreads the triangles instead of fanning them from one corner
+        unblock(at);
+        shedReflex(at);
+        for (const std::uint32_t v : {a, c}) {
+            if (grid.holds(v) && turn(p[prev[v]], p[v], p[next[v]]) > 0) shedReflex(v);
+            unblock(v);
+            enqueue(v);
+        }
+        live = next[c];  // any would do; moving on spreads the triangles of a forced run
     }
+    at = live;
     const std::uint32_t a = prev[at], c = next[at];
     const bool over = flipped(p[a], p[at], p[c]);
     if (over && !force) return false;
@@ -327,7 +461,13 @@ bool insetConvex(PainterScratch& s, const std::vector<Vec2>& p, float by) {
         next[i] = (i + 1) % n;
         normal[i] = leftNormal(p[i], p[next[i]]);
     }
-    for (std::uint32_t i = 0; i < n; ++i) s.solid[i] = p[i] - exactMiter(normal[prev[i]], normal[i]) * by;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        // Exactly on both offset edges, however sharp the corner: one cut short would tilt them.
+        const Vec2 a = normal[prev[i]], b = normal[i];
+        if (dot(a, b) > 0.f) s.solid[i] = p[i] - exactMiter(a, b) * by;
+        else if (a.x * b.y - a.y * b.x > 1e-6f) s.solid[i] = offsetCrossing(p[i], a, p[i], b, -by);
+        else return false;
+    }
     std::uint32_t left = n, e = 0, checked = 0;  // `checked` edges up to e still run forwards
     while (checked < left) {
         const std::uint32_t b = next[e];
@@ -971,7 +1111,6 @@ void addCappedArc(Mesh& m, Vec2 c, float radius, float hw, const Sweep& w, LineC
     // The mirror image: the arc's own points at the other end, the cut's points as they are.
     auto& twin = s.ringNext;
     const auto count = static_cast<std::uint32_t>(s.mesh.size());
-    constexpr auto kNone = std::numeric_limits<std::uint32_t>::max();
     twin.assign(count, kNone);
     for (std::size_t i = 0; i < 4; ++i) twin[first[i]] = before[i];
     for (const std::uint32_t v : s.reflex) twin[v] = v;
