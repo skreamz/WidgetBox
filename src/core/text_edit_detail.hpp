@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -764,8 +765,9 @@ struct TextEdit::Impl {
         bool operator==(const SpanFace&) const = default;
     };
     // Interned faces (ids never change meaning, so an id compares as its face); 0: the TextEdit's
-    // own face.
-    std::vector<SpanFace> spanFamilies{SpanFace{}};
+    // own face. Mutable: resolveSpans interns the faces that overlapping spans merge into. A deque,
+    // so a face's family stays where it is (FontKeys view it) as faces are added.
+    mutable std::deque<SpanFace> spanFamilies{SpanFace{}};
     // visibleLines() as last reported by visibleLinesChanged; `visibleForce` reports it again.
     std::pair<std::size_t, std::size_t> visibleReported{0, 0};
     bool visibleForce = false;
@@ -775,9 +777,11 @@ struct TextEdit::Impl {
     // refreshLooks, marking the layouts stale (for the next syncKey) when a family changed.
     void ensureLooks();
     // The id of `face`, interned on first use (0 for the TextEdit's own face).
-    std::uint16_t internFamily(const SpanFace& face);
+    std::uint16_t internFamily(const SpanFace& face) const;
     // The looks of line's spans across the layers, merged by precedence: runs that set at least
-    // one field, sorted and disjoint. `familyOnly` resolves only the families. Reads the looks as
+    // one field, sorted and disjoint. The faces merge field by field too: a run's face is each
+    // covering span's family, weight and italic laid over the ones below where that span sets
+    // them (italic over bold is bold italic), interned. `familyOnly` resolves only the families. Reads the looks as
     // last resolved (syncKey and the span calls refresh them), so painting and laying out change
     // nothing here.
     void resolveSpans(std::size_t line, std::vector<detail::StyleRun>& out, bool familyOnly) const;

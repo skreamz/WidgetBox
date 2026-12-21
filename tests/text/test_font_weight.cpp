@@ -269,6 +269,63 @@ TEST_CASE("TextEdit span rules set weight and italic: bold measures wider, caret
     CHECK(check({"Inter"}) == doctest::Approx(regular).epsilon(1e-4));
 }
 
+TEST_CASE("overlapping TextEdit spans merge their faces field by field: italic over bold is bold italic") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    auto& fs = wb::text::install(ctx);
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TextSpan", "keyword"}, {.fontWeight = 900});
+    theme->rule({"TextSpan", "comment"}, {.fontItalic = true});
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{600, 200}});
+    auto& te = win.root().add<wb::TextEdit>("mmmm mmmm mmmm");
+    // keyword over [5, 9), then a later comment over [7, 12): [5, 7) bold, [7, 9) bold italic,
+    // [9, 12) italic, the rest plain.
+    const wb::TextSpan sp[] = {{5, 9, te.spanClass("keyword")}, {7, 12, te.spanClass("comment")}};
+    te.setLineSpans(te.spanLayer("syntax"), 0, sp);
+    ctx.update(0);
+    ctx.render();
+    const float size = te.style().fontSize;
+    const auto x = [&](std::size_t col) {
+        const auto r0 = te.rectAt({0, 0}), rk = te.rectAt({0, col});
+        REQUIRE(r0);
+        REQUIRE(rk);
+        return rk->x - r0->x;
+    };
+    // Every caret sits on its run's stops, each run shaped in its merged face from its edge.
+    struct Piece {
+        std::string_view text;
+        wb::FontKey face;
+    };
+    const Piece pieces[] = {{"mmmm ", {"Inter"}},
+                            {"mm", {"Inter", 900}},
+                            {"mm", {"Inter", 900, true}},
+                            {" mm", {"Inter", 400, true}},
+                            {"mm", {"Inter"}}};
+    float edge = 0;
+    std::size_t col = 0;
+    for (const Piece& pc : pieces) {
+        CAPTURE(col);
+        const auto stops = fs.caretStopsFor(pc.text, pc.face, size, 1, {});
+        for (std::size_t k = 0; k < stops.size(); ++k)
+            CHECK(x(col + k) == doctest::Approx(edge + stops[k].x).epsilon(1e-4));
+        edge += stops.back().x;
+        col += pc.text.size();
+    }
+    // The bold italic run is drawn from the bold italic glyphs (a slanted bold, not a slanted regular).
+    const wb::GlyphRun boldItalic = fs.shapeFor("m", {"Inter", 900, true}, size, 1, {});
+    REQUIRE(boldItalic.uv.size() == 1);
+    const auto& dl = r.renderCalls.back()[0].drawList;
+    bool drawn = false;
+    for (const auto& v : dl.vertices)
+        drawn = drawn || (v.uv.x == boldItalic.uv[0].x && v.uv.y == boldItalic.uv[0].y);
+    CHECK(drawn);
+    // Bold italic is as wide as bold (the slant keeps advances), wider than the italic regular.
+    CHECK(x(9) - x(7) == doctest::Approx(x(7) - x(5)).epsilon(1e-4));
+    CHECK(x(9) - x(7) > fs.caretStopsFor("mm", {"Inter", 400, true}, size, 1, {}).back().x + 0.25f);
+}
+
 namespace {
 // The face index each glyph of `text` comes from, through the family-only shapeLine (400 upright).
 std::vector<int> facesOf(wb::text::FontSystem& fs, std::string_view text, std::string_view family) {

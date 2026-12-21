@@ -114,7 +114,7 @@ using detail::StyleRun;
 
 // ---- looks ------------------------------------------------------------------------------------
 
-std::uint16_t TextEdit::Impl::internFamily(const SpanFace& family) {
+std::uint16_t TextEdit::Impl::internFamily(const SpanFace& family) const {
     if (family == SpanFace{}) return 0;
     for (std::size_t i = 1; i < spanFamilies.size(); ++i)
         if (spanFamilies[i] == family) return static_cast<std::uint16_t>(i);
@@ -202,7 +202,9 @@ void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, 
         runs[i].begin = cuts[i];
         runs[i].end = cuts[i + 1];
     }
-    // Each span sets its fields over the runs it covers, field by field.
+    // Each span sets its fields over the runs it covers, field by field; the face's family, weight
+    // and italic each count as a field of their own.
+    std::vector<SpanFace> faces(runs.size());
     for (const Ref& r : refs) {
         auto i = static_cast<std::size_t>(std::lower_bound(cuts.begin(), cuts.end(), r.span->begin) - cuts.begin());
         for (; i < runs.size() && runs[i].begin < r.span->end; ++i) {
@@ -210,9 +212,14 @@ void TextEdit::Impl::resolveSpans(std::size_t line, std::vector<StyleRun>& out, 
                 if (r.look->foreground) runs[i].foreground = r.look->foreground;
                 if (r.look->background) runs[i].background = r.look->background;
             }
-            if (r.look->family != 0) runs[i].family = r.look->family;
+            if (r.look->family == 0 || r.look->family >= spanFamilies.size()) continue;
+            const SpanFace& f = spanFamilies[r.look->family];
+            if (!f.family.empty()) faces[i].family = f.family;
+            if (f.weight) faces[i].weight = f.weight;
+            if (f.italic) faces[i].italic = f.italic;
         }
     }
+    for (std::size_t i = 0; i < runs.size(); ++i) runs[i].family = internFamily(faces[i]);
     // Runs that set nothing go; touching runs with the same look join.
     for (StyleRun& r : runs) {
         if (!r.foreground && !r.background && r.family == 0) continue;
