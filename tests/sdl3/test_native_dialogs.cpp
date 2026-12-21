@@ -253,8 +253,31 @@ TEST_CASE("the window destroyed while its native dialog is open: the answer is d
   REQUIRE(openFileDialog(w2, n.fs, {}, [&](const FileDialogResult& r) { n.results.push_back(r); }) == nullptr);
   const auto orphan = n.asked->finish;
   n.ctx.destroyWindow(w2);
-  // The system dialog may still be on screen (a Linux portal does not close with its parent), so
-  // no second one opens: the WidgetBox dialog does, with the request's options and done.
+#if defined(SDL_PLATFORM_MACOS)
+  constexpr bool kDialogGoesWithWindow = true;
+#else
+  constexpr bool kDialogGoesWithWindow = false;
+#endif
+  if constexpr (kDialogGoesWithWindow) {
+    // macOS: the dialog was a sheet of the destroyed window and went with it (SDL never calls
+    // back for an aborted sheet), so the next request is native at once.
+    CHECK(n.open({}) == nullptr);
+    CHECK(n.asked->starts == 2);
+    CHECK(InputBlockHook::blocked(n.win));
+    // A late answer from the orphan, were one to come, is dropped and leaves the new request open.
+    orphan(picked({"/late.txt"}));
+    n.ctx.update(0);
+    CHECK(n.results.empty());
+    CHECK(InputBlockHook::blocked(n.win));
+    n.asked->finish(PickerAnswer{});
+    n.ctx.update(0);
+    REQUIRE(n.results.size() == 1);
+    CHECK_FALSE(n.results[0].accepted);
+    CHECK_FALSE(InputBlockHook::blocked(n.win));
+    return;
+  }
+  // Elsewhere the system dialog may still be on screen (a Linux portal does not close with its
+  // parent), so no second one opens: the WidgetBox dialog does, with the request's options and done.
   FileDialog* d = n.open({.title = "Again", .startDirectory = WB_TEST_TMP_DIR});
   REQUIRE(d != nullptr);
   CHECK(d->title() == "Again");
