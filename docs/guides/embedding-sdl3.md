@@ -37,6 +37,8 @@ Replacing a platform later with `ctx.setPlatform(&other)` calls the old one (`de
 
 A window attached with `attachWindow` gets no theme background by default (`WindowDesc::clearBackground` resolves to false for a window not created through the platform), so the UI draws over whatever the host put in the target.
 
+**Window calls on an attached window.** `Window::setFullscreen`, `maximize`, `minimize`, `restore`, `setMinSize`, `setMaxSize`, `setResizable` and `setWindowSize` work on the host's window as on one WidgetBox created ([windows guide](windows.md)). `attachWindow` reports the host window's state at once, and `Platform::processEvent` reports every later change from SDL's window events through `Window::applyState`, so `state()` and `stateChanged` follow the window whoever changed it. A host that does not pass its window events to `processEvent` calls `main.applyState(...)` itself with the real state. Limits the host set on its own window stay until the same kind of limit is set through the `Window`, and are converted with the window's own scale, now and after it moves to another display. Native file dialogs (`sdl3::FileSystem::setNativeDialogs`) work without `wb::App`: the answer is posted to the window's own `Context`. Frame pacing, keep-awake and orientation are the host's: its loop and its own SDL calls decide them.
+
 ## 2. The per-frame call order
 
 1. Drain SDL events: `platform.processEvent(ctx, e)` for each one. Handle `SDL_EVENT_QUIT` yourself.

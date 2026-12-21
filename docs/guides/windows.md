@@ -1,0 +1,119 @@
+# Windows, frame pacing and file dialogs
+
+This guide covers what an app controls about its windows from code: the state (fullscreen,
+maximised, minimised), size limits, vsync and a frame limit, keeping the screen awake, the
+orientation on phones, and the system's own file dialogs on the desktop. Everything here goes
+through `wb::Window` and `wb::App`; no app needs `platform().sdlWindow()` for it.
+
+Sizes are platform logical units, the units of `Window::size()`. They are converted again when a
+window moves to a display with another scale, so a minimum of 640 stays 640.
+
+## 1. Window state
+
+```cpp
+wb::Window& w = app.window();
+w.setFullscreen(true);     // the whole display, at the desktop's size
+w.maximize();
+w.minimize();
+w.restore();               // back from minimised or maximised (not from fullscreen)
+w.stateChanged.connect([](wb::WindowState s) { /* Normal, Maximized, Minimized, Fullscreen */ });
+```
+
+- **`state()` is what the platform reported**, never what was asked for. Some systems apply a
+  change later, some refuse it, and the user can press the window's own buttons. `stateChanged`
+  fires once per real change, whoever made it. A settings checkbox follows `stateChanged` (with
+  `setChecked`, which emits nothing back) rather than trusting its own click.
+- Leaving fullscreen returns to the state before it: a maximised window stays maximised.
+- A call made before the window is first shown takes effect when it is shown, with no visible
+  jump. `AppOptions::windowState` opens the main window in a state.
+- The last request wins, also when several are made before the system has applied the first.
+- On Android fullscreen hides the system bars, on iOS the status bar. Maximise and minimise do
+  nothing on phones.
+- `PlatformCapabilities::windowStates` tells whether the calls work at all (false without a
+  platform, for example headless hosts), so an app can hide a Fullscreen setting where it can't.
+
+## 2. Size limits and resizing
+
+```cpp
+w.setMinSize({800, 560});   // a zero width or height is no limit on that axis
+w.setMaxSize({0, 0});
+w.setResizable(false);      // the user can't resize it; code still can
+w.setWindowSize({1280, 800});  // resizes without moving the window
+```
+
+- A maximum below the minimum is raised to the minimum. Setting a limit that the current size
+  breaks resizes the window. `size()` follows what the platform reports after `setWindowSize`.
+- `AppOptions::minSize`, `maxSize` and `resizable` set them for the main window, and
+  `WindowDesc::limits` for a detached window, from the start.
+- They need `PlatformCapabilities::windowLimits`, which phones don't have.
+
+## 3. Frame pacing
+
+- `App::setVsync(bool)` (default on). Off uses the lowest-latency way to present that the device
+  supports and stays on vsync where there is none; `vsync()` reports what is in use. It survives a
+  GPU device loss and applies to every window. Hosts that use `sdl3::Renderer` without `App` call
+  `Renderer::setVsync`.
+- `App::setFrameLimit(double fps)`, 0 for none (the default). The loop sleeps until the next frame
+  is due, but handles input, posts and timers at once. An idle app still renders nothing.
+
+## 4. Keeping the screen awake
+
+`App::setKeepAwake(true)` keeps the display on and the screen saver away, for a film or a game
+played with a gamepad. The default is false: **an App lets the display sleep**. Earlier versions
+kept every WidgetBox app's display on, because SDL does that by default. A host that sets
+`SDL_HINT_VIDEO_ALLOW_SCREENSAVER` itself keeps its value until it calls `setKeepAwake`.
+
+The media player example keeps the screen on only while it is fullscreen:
+
+```cpp
+app.window().stateChanged.connect([&app](wb::WindowState s) {
+    app.setKeepAwake(s == wb::WindowState::Fullscreen);
+});
+```
+
+## 5. Orientation on phones
+
+`App::setOrientation(wb::ScreenOrientation::Landscape)` locks the app to landscape (either way
+up); `Portrait` likewise, `Any` frees it. Until it is called, the package's own setting
+(`wb_add_app(... ORIENTATIONS ...)`) applies. It does nothing on the desktop. iOS allows only the
+orientations the package lists; iPads in multitasking and large-screen Android devices may ignore
+the request. See [WidgetBox on phones](mobile.md), section 5.
+
+## 6. The system's own file dialogs
+
+`wb::openFileDialog` draws the WidgetBox file dialog by default: a game or a themed app wants it to
+match. A desktop tool can show the system's dialog instead, with its bookmarks and recent folders:
+
+```cpp
+wb::App app{wb::AppOptions{.title = "Editor", .nativeFileDialogs = true}};
+// or: std::static_pointer_cast<wb::sdl3::FileSystem>(app.fileSystem())->setNativeDialogs(true);
+wb::openFileDialog(app.window(), app.fileSystem(), {.title = "Open Scene", .filters = {{"Scenes", {"*.scene"}}}},
+                   [](const wb::FileDialogResult& r) { /* as with the WidgetBox dialog */ });
+```
+
+- All four modes, with the title, the filters, the start folder and the default name. The answer
+  has the same form as the WidgetBox dialog's.
+- The dialog belongs to the window it was opened from. That window takes no pointer, key or
+  gamepad input until the answer; releases still arrive, so nothing stays held.
+- **No system dialog** (Linux without a desktop portal or zenity), or an error, even one reported
+  after the dialog showed: the WidgetBox dialog opens with the same request. An error is never
+  answered as a cancel.
+- One request at a time: another while one is open answers not accepted.
+- **Saving:** the system asks before replacing a file, so `confirmOverwrite = false` can't turn
+  that off. When WidgetBox adds the missing `defaultExtension` and that names an existing file,
+  WidgetBox asks before answering.
+- Limits: `showHidden` and the icons don't apply; Linux portals and macOS don't report which filter
+  was used, so `filterIndex` is then the one asked for; on Linux an Open dialog starts in the
+  folder without the default name.
+- A headless App never shows one, and nor does a video driver without windows (offscreen, dummy):
+  tests get the WidgetBox dialog.
+- Phones keep their own pickers ([WidgetBox on phones](mobile.md), section 19).
+
+A custom `FileSystem` with a picker of its own that needs the parent window overrides
+`showSystemPickerFor(Window&, options, done)`; its default calls `showSystemPicker`.
+
+## 7. Embedded hosts
+
+A host that owns its SDL window and gives it to `sdl3::Platform::attachWindow` gets all of
+sections 1, 2 and 6 for it; see the [embedding guide](embedding-sdl3.md), section 1. Frame pacing,
+keep-awake and orientation are the host's own: its loop and its SDL calls decide them.

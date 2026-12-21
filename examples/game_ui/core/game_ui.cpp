@@ -365,7 +365,7 @@ void GameUi::openLobby() {
 void GameUi::openSettings() {
     if (top() != ScreenId::MainMenu && top() != ScreenId::Pause) return;
     stack_->setTransition(kSlide);
-    stack_->push<SettingsScreen>(ctx_, uiSettings_, std::span<wb::Command* const>(commands_));
+    stack_->push<SettingsScreen>(ctx_, window_, uiSettings_, std::span<wb::Command* const>(commands_));
 }
 
 void GameUi::openPause() {

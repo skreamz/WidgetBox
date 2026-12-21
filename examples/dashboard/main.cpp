@@ -69,7 +69,6 @@
 
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_timer.h>
-#include <SDL3/SDL_video.h>
 
 #include <widgetbox/animation.hpp>
 #include <widgetbox/app.hpp>
@@ -94,6 +93,8 @@ namespace {
 using dashboard::Metrics;
 
 constexpr wb::Size kWindowSize{1440, 900};
+// The narrowest layout: one column of cards beside the sidebar.
+constexpr wb::Size kMinSize{720, 560};
 constexpr std::string_view kUsage =
     "usage: widgetbox_dashboard [--light] [--tooltip] [--seed <n>] [--frames <n>] [--exit]";
 // --tooltip's bucket, counted back from the newest.
@@ -811,15 +812,10 @@ struct ResizeStep {
 };
 constexpr std::array<ResizeStep, 3> kResizes{{{0.25, 1100, 2}, {0.5, 720, 1}, {0.75, kWindowSize.w, 4}}};
 
-void resizeWindow(wb::App& app, float width) {
-    wb::Window& w = app.window();
-    int x = 0, y = 0;
-    if (SDL_Window* sdl = app.platform().sdlWindow(w.id())) SDL_GetWindowPosition(sdl, &x, &y);
-    w.setScreenRect({static_cast<float>(x), static_cast<float>(y), width, kWindowSize.h});
-}
+void resizeWindow(wb::App& app, float width) { app.window().setWindowSize({width, kWindowSize.h}); }
 
 int run(const Options& o) {
-    wb::App app{wb::AppOptions{.title = "Pulseboard - Dashboard (WidgetBox)", .size = kWindowSize}};
+    wb::App app{wb::AppOptions{.title = "Pulseboard - Dashboard (WidgetBox)", .size = kWindowSize, .minSize = kMinSize}};
     std::string why;
     std::uint64_t frames = 0;
     {

@@ -27,11 +27,10 @@ struct TourHost {
     // path a real mouse press takes (routeTerminalRay, then the window if the terminal did not
     // take it).
     std::function<void(wb::Vec2 point, bool down, bool up)> rayPointer{};
-    // Hosts with a window: resize it (SDL_SetWindowSize), and report the window's size in pixels,
-    // the scene image's size and how often the scene's size-dependent images were re-created.
-    // Unset on the headless host: the tour then skips the resize step. On Android
-    // (kDeviceLifecycle) the tour never calls resizeWindow: it waits for the rotation's size change.
-    std::function<void(int w, int h)> resizeWindow{};
+    // Hosts with a window: report the window's size in pixels, the scene image's size and how
+    // often the scene's size-dependent images were re-created; the tour resizes the window
+    // (Window::setWindowSize). Unset on the headless host: the tour then skips the resize step. On
+    // Android (kDeviceLifecycle) the tour never resizes: it waits for the rotation's size change.
     std::function<wb::Size()> windowPixels{};
     std::function<wb::Size()> sceneImage{};
     std::function<std::uint64_t()> sceneRecreations{};

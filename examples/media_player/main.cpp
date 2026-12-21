@@ -34,6 +34,9 @@
 //   queue: the track table's context menu, which item views open on a touch hold; a right click
 //   opens it too); the last two and the like button post toasts (2 s on a phone, where they
 //   cover the tab bar while they show).
+// - Window: F11 toggles fullscreen and Escape leaves it; the screen stays on only while the window
+//   is fullscreen (App::setKeepAwake from Window::stateChanged). The window is never narrower
+//   than the narrow layout (AppOptions::minSize).
 // - Time: in a normal run an onTick handler on the shell advances playback and the spectrum by
 //   the real time each update, so a 144 Hz display plays no faster than a 60 Hz one, and only
 //   while playing or while the bars settle after a pause; a paused, settled player draws nothing
@@ -132,7 +135,8 @@ Options parseOptions(int argc, char* argv[]) {
 
 int run(const Options& o) {
     wb::App app{
-        wb::AppOptions{.title = "Auralis - Media player (WidgetBox)", .size = o.narrow ? kNarrowSize : kWideSize}};
+        wb::AppOptions{.title = "Auralis - Media player (WidgetBox)", .size = o.narrow ? kNarrowSize : kWideSize,
+                       .minSize = kMinSize}};
     std::string why;
     std::uint64_t frames = 0;
     {

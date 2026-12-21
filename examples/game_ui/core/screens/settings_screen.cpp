@@ -58,7 +58,8 @@ constexpr double kCaptureSeconds = 3;
 
 }  // namespace
 
-SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings, std::span<wb::Command* const> bindings)
+SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings& settings,
+                               std::span<wb::Command* const> bindings)
     : bindings_(bindings.begin(), bindings.end()) {
     setTag("panel");
     setSpacing(8);
@@ -87,12 +88,17 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, UiSettings& settings, std::span
         settings.uiScale = v;
         ctx.setUserScale(v);
     });
+    // What the window is, not what was asked: the system may refuse, or the user may leave
+    // fullscreen with the window's own controls.
+    settings.fullscreen = window.isFullscreen();
     fullscreen_ = &checkRow(video, "Fullscreen", settings.fullscreen, &fullscreenRow_);
-    fullscreen_->onToggle([this, &settings](bool on) {
-        settings.fullscreen = on;
-        fullscreenChanged.emit(on);
+    fullscreen_->onToggle([&window](bool on) { window.setFullscreen(on); });
+    stateConn_ = window.stateChanged.connect([this, &settings](wb::WindowState s) {
+        settings.fullscreen = s == wb::WindowState::Fullscreen;
+        fullscreen_->setChecked(settings.fullscreen);  // emits no toggled: nothing is asked again
     });
-    fullscreenRow_->setEnabled(false);
+    const wb::PlatformBackend* platform = ctx.platform();
+    fullscreenRow_->setEnabled(platform && platform->capabilities().windowStates);
 
     auto& audio = page(*tabs_, "Audio");
     master_ = &sliderRow(audio, "Master volume", 0, 1, settings.master, 0.05f);

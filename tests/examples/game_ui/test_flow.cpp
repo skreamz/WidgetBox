@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -14,6 +15,7 @@
 #include "core/screens/lobby_screen.hpp"
 #include "core/screens/main_menu.hpp"
 #include "core/screens/pause_menu.hpp"
+#include "widgetbox/backend.hpp"
 #include "widgetbox/theme_file.hpp"
 
 namespace wb::detail {
@@ -356,6 +358,61 @@ TEST_CASE("settings apply the preset live and keep the ui scale") {
     f.press(GamepadButton::LeftShoulder);
     CHECK(tabs.current() == std::optional<std::size_t>{0});
     CHECK_FALSE(f.ui.settingsScreen()->fullscreenAvailable());
+}
+
+namespace {
+
+// A platform with window states only: it records the fullscreen requests and applies none (the
+// test reports the window's state itself, as the system would).
+struct StatesPlatform final : wb::PlatformBackend {
+    std::vector<bool> fullscreenRequests;
+    bool supportsMultipleWindows() const override { return false; }
+    void createWindow(wb::WindowId, const wb::WindowDesc&) override {}
+    void destroyWindow(wb::WindowId) override {}
+    void setWindowRect(wb::WindowId, wb::Rect) override {}
+    void setWindowTitle(wb::WindowId, std::string_view) override {}
+    void setClipboardText(std::string_view) override {}
+    std::string clipboardText() override { return {}; }
+    void setCursor(Cursor) override {}
+    wb::PlatformCapabilities capabilities() const override {
+        wb::PlatformCapabilities c;
+        c.windowStates = true;
+        return c;
+    }
+    bool setWindowFullscreen(wb::WindowId, bool on) override {
+        fullscreenRequests.push_back(on);
+        return true;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the Fullscreen setting switches the window and follows its real state") {
+    StatesPlatform platform;  // outlives the Context
+    Fixture f;
+    f.ctx.setPlatform(&platform);
+    f.ui.openSettings();
+    f.run(0.5);
+    REQUIRE(f.ui.top() == ScreenId::Settings);
+    SettingsScreen& s = *f.ui.settingsScreen();
+    CHECK(s.fullscreenAvailable());
+    CHECK_FALSE(s.fullscreen().checked());
+    s.fullscreen().setChecked(true);
+    s.fullscreen().toggled.emit(true);  // as a click does
+    CHECK(platform.fullscreenRequests == std::vector<bool>{true});
+    // The system applies it: the box stays, and nothing is asked again.
+    f.win.applyState(wb::WindowState::Fullscreen);
+    CHECK(s.fullscreen().checked());
+    // The user leaves fullscreen with the system's own controls: the box follows.
+    f.win.applyState(wb::WindowState::Normal);
+    CHECK_FALSE(s.fullscreen().checked());
+    CHECK(platform.fullscreenRequests == std::vector<bool>{true});
+    // Reopened, the screen shows the window's state.
+    f.win.applyState(wb::WindowState::Fullscreen);
+    f.press(GamepadButton::B);
+    f.ui.openSettings();
+    f.run(0.5);
+    CHECK(f.ui.settingsScreen()->fullscreen().checked());
 }
 
 TEST_CASE("the pause menu blurs the scene around a translucent card") {

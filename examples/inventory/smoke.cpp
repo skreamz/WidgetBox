@@ -10,8 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include <SDL3/SDL_video.h>
-
 #include <widgetbox/context.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
@@ -71,11 +69,7 @@ void Screen::settle() {
     ctx_.update(0.3);
 }
 
-void Screen::resizeWindow(wb::Size s) {
-    int x = 0, y = 0;
-    if (SDL_Window* sdl = app_.platform().sdlWindow(win_.id())) SDL_GetWindowPosition(sdl, &x, &y);
-    win_.setScreenRect({static_cast<float>(x), static_cast<float>(y), s.w, s.h});
-}
+void Screen::resizeWindow(wb::Size s) { win_.setWindowSize(s); }
 
 // --- Checks --------------------------------------------------------------------------------
 

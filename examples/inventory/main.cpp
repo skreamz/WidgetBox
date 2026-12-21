@@ -126,7 +126,7 @@ Options parseOptions(int argc, char* argv[]) {
 }
 
 int run(const Options& o) {
-    wb::App app{wb::AppOptions{.title = "Seren Ashvale - Inventory (WidgetBox)", .size = kWindowSize}};
+    wb::App app{wb::AppOptions{.title = "Seren Ashvale - Inventory (WidgetBox)", .size = kWindowSize, .minSize = kMinSize}};
     std::string why;
     std::uint64_t frames = 0;
     {

@@ -200,6 +200,8 @@ header.setSafeAreaBleed({.left = true, .top = true, .right = true});
 
 Every orientation is allowed unless `wb_add_app(... ORIENTATIONS ...)` says otherwise, and `app.setOrientation(wb::ScreenOrientation::Landscape)` locks or frees it at run time. On Android the manifest sets no `screenOrientation`, and SDL's `configChanges` keep the activity alive. On iOS the `Info.plist` lists portrait and both landscapes, plus upside-down on iPad. A rotation arrives as a new pixel size and new safe insets, and the App re-lays out the window. Nothing in your code needs to handle it.
 
+`Window::setFullscreen(true)` hides the system bars on Android and the status bar on iOS; `PlatformCapabilities::windowStates` is true on phones for that alone (maximise and minimise do nothing there, and size limits don't apply). The App asks again after an Android activity re-creation, which brings the bars back. See the [windows guide](windows.md).
+
 ## 6. Back
 
 On Android the App sets `SDL_HINT_ANDROID_TRAP_BACK_BUTTON=1`, so the system Back (the button or the back gesture) arrives as `Key::Back`. The manifest sets `android:enableOnBackInvokedCallback="false"`. Without it, predictive back on `targetSdk 36` keeps the gesture from ever reaching the app.

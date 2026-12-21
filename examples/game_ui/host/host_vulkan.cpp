@@ -804,15 +804,6 @@ int run(const Options& o) {
     setTheme(uiOptions, themeText);
     GameUi ui(ctx, main, world, uiOptions);
 
-    // Fullscreen is the host's: the settings screen's row is enabled and switches the window.
-    wb::ScopedConnection fullscreenConn;
-    wb::ScopedConnection screenConn = ui.screenChanged.connect([&](ScreenId id) {
-        if (id != ScreenId::Settings || !ui.settingsScreen()) return;
-        SettingsScreen& s = *ui.settingsScreen();
-        s.setFullscreenAvailable(true);
-        fullscreenConn = s.fullscreenChanged.connect([sdlWindow](bool on) { SDL_SetWindowFullscreen(sdlWindow, on); });
-    });
-
     bool running = true;
     platform.setCloseRequestHandler([&running](wb::WindowId) { running = false; });
 
@@ -873,7 +864,6 @@ int run(const Options& o) {
                     const auto a = down ? wb::PointerAction::Down : up ? wb::PointerAction::Up : wb::PointerAction::Move;
                     ctx.queueEvent(main.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0});
                 },
-            .resizeWindow = [sdlWindow](int w, int h) { SDL_SetWindowSize(sdlWindow, w, h); },
             .windowPixels = [sdlWindow] { return sizeOf(pixelSizeOf(sdlWindow)); },
             .sceneImage = [&host] { return sizeOf(host.scene->extent()); },
             .sceneRecreations = [&host] { return host.scene->recreations(); },
