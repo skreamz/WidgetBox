@@ -31,11 +31,14 @@ struct RichSpan {
 
 /// An input prompt in the line: what a ButtonPrompt for the same button or key shows (the theme's
 /// icon, the built-in glyph or a keycap), following the input family as ButtonPrompt does. A
-/// gamepad button follows Context::inputFamily() (and shows nothing in KeyboardMouse); a Shortcut
-/// always shows its key, as ButtonPrompt(Shortcut) does.
+/// gamepad button follows Context::inputFamily(): in KeyboardMouse it shows `key` when set (as
+/// ButtonPrompt::setKey does), else nothing. A Shortcut as `input` always shows its key, as
+/// ButtonPrompt(Shortcut) does, and `key` is not used.
 struct InlinePrompt {
     std::variant<GamepadButton, Shortcut> input{};  ///< the button or key shown
-    /// Equal when the inputs are.
+    /// The key shown in KeyboardMouse in place of a gamepad button `input`.
+    std::optional<Shortcut> key{};
+    /// Equal when both fields are.
     friend bool operator==(const InlinePrompt&, const InlinePrompt&) = default;
 };
 
@@ -56,7 +59,9 @@ struct InlineImage {
 ///   `[color=#rrggbbaa]`, `[size=N]` (layout units, clamped to [1, 512]) and `[font=family]`,
 ///   each closed by its `[/tag]`. They nest; the innermost colour, size and font win.
 /// - `[prompt=X]`, where X is any name parseGamepadButton accepts ("A", "dpad-up") or else a
-///   Shortcut ("Ctrl+S"), and `[img=name w h]` (a texture name and its size in layout units).
+///   Shortcut ("Ctrl+S"); `[prompt=A|E]`, a gamepad button then the Shortcut shown for it in
+///   KeyboardMouse (InlinePrompt::key; both halves must be valid); and `[img=name w h]` (a texture
+///   name and its size in layout units).
 /// - `[[` is a literal `[`.
 /// Anything else in brackets is shown as the text it is: an unknown tag, a bad value (a colour
 /// that is not hex, a size that is not a number, an unknown prompt name), a close tag without

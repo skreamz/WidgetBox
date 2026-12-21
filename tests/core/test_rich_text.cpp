@@ -525,6 +525,51 @@ TEST_CASE("an inline prompt sits on the baseline and follows the input family") 
     CHECK(l.bounds().w == 12 + 16);
 }
 
+TEST_CASE("an inline prompt with a key shows the button in a pad family and the key in KeyboardMouse") {
+    // Markup: button|key, spaces around either half trimmed; single forms unchanged.
+    const RichText p = RichText::parse("[prompt=A|E][prompt= B | Escape ][prompt=A][prompt=Ctrl+S]");
+    REQUIRE(p.items.size() == 4);
+    CHECK(std::get<wb::InlinePrompt>(p.items[0]) ==
+          wb::InlinePrompt{wb::GamepadButton::A, *wb::Shortcut::parse("E")});
+    CHECK(std::get<wb::InlinePrompt>(p.items[1]) ==
+          wb::InlinePrompt{wb::GamepadButton::B, wb::Shortcut{wb::Key::Escape}});
+    CHECK(std::get<wb::InlinePrompt>(p.items[2]) == wb::InlinePrompt{wb::GamepadButton::A});
+    CHECK_FALSE(std::get<wb::InlinePrompt>(p.items[2]).key.has_value());
+    CHECK(std::get<wb::InlinePrompt>(p.items[3]).input ==
+          decltype(wb::InlinePrompt::input){*wb::Shortcut::parse("Ctrl+S")});
+    // The plain text reads the button, as for the generic gamepad.
+    CHECK(RichText::parse("[prompt=A|Enter] pick up").plainText() == "A pick up");
+    // A bad half, or a key first, makes the whole tag literal text.
+    checkLiteral("[prompt=A|Nope] go", "[prompt=A|Nope] go");
+    checkLiteral("[prompt=Nope|E] go", "[prompt=Nope|E] go");
+    checkLiteral("[prompt=E|A] go", "[prompt=E|A] go");
+    checkLiteral("[prompt=A|B|C]", "[prompt=A|B|C]");
+
+    // Shown per family exactly as the single forms: the button's glyph, or the key's keycap.
+    LabelFixture fx;
+    wb::Label& l = fx.label;
+    const auto widthOf = [&](std::string_view markup, wb::InputFamily family) {
+        fx.ctx.setInputFamily(family);
+        l.setRichText(RichText::parse(markup));
+        fx.frame();
+        return l.bounds().w;
+    };
+    const float button = widthOf("x[prompt=A]", wb::InputFamily::Xbox);
+    const float keycap = widthOf("x[prompt=Enter]", wb::InputFamily::KeyboardMouse);
+    REQUIRE(keycap != button);
+    CHECK(widthOf("x[prompt=A|Enter]", wb::InputFamily::Xbox) == button);
+    // A family switch alone re-lays the label out with the key.
+    fx.ctx.setInputFamily(wb::InputFamily::KeyboardMouse);
+    fx.frame();
+    CHECK(l.bounds().w == keycap);
+    fx.ctx.setInputFamily(wb::InputFamily::PlayStation);
+    fx.frame();
+    const float playStation = l.bounds().w;
+    CHECK(playStation == widthOf("x[prompt=A]", wb::InputFamily::PlayStation));
+    // Without a key, KeyboardMouse shows nothing for the button.
+    CHECK(widthOf("x[prompt=A]", wb::InputFamily::KeyboardMouse) == 6);
+}
+
 TEST_CASE("an inline image takes its size and draws its named texture once resolved") {
     LabelFixture fx;
     wb::Label& l = fx.label;

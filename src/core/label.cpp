@@ -117,6 +117,7 @@ struct Label::Rich {
             InputFamily family = ctx.inputFamily();
             if (const auto* b = std::get_if<GamepadButton>(&p->input)) {
                 button = *b;
+                key = p->key;  // shown in KeyboardMouse, as ButtonPrompt::setKey
             } else {
                 key = std::get<Shortcut>(p->input);
                 family = InputFamily::KeyboardMouse;  // as ButtonPrompt(Shortcut) pins it

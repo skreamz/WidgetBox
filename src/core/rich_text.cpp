@@ -114,6 +114,14 @@ std::optional<Token> parseTag(std::string_view body) {
         const std::string_view v = trim(value);
         if (v.empty()) return std::nullopt;
         t.kind = Token::Kind::Item;
+        // button|key: both halves must be valid. A '|' first or last is part of a Shortcut name.
+        if (const std::size_t bar = v.find('|'); bar != std::string_view::npos && bar > 0 && bar + 1 < v.size()) {
+            const auto b = parseGamepadButton(trim(v.substr(0, bar)));
+            const auto k = Shortcut::parse(trim(v.substr(bar + 1)));
+            if (!b || !k) return std::nullopt;
+            t.item = InlinePrompt{*b, *k};
+            return t;
+        }
         if (const auto b = parseGamepadButton(v)) t.item = InlinePrompt{*b};
         else if (const auto k = Shortcut::parse(v)) t.item = InlinePrompt{*k};
         else return std::nullopt;
