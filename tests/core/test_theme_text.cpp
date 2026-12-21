@@ -243,3 +243,18 @@ TEST_CASE("a style patch that sets a text layout field re-measures") {
         CHECK(wb::test::measureCalls() > measures);
     }
 }
+
+TEST_CASE("lerp: a line height to or from the font's own (0) snaps half-way") {
+    wb::Style a, b;
+    b.lineHeight = 1.5f;
+    for (const float t : {0.0f, 0.05f, 0.25f, 0.49f, 0.5f, 0.75f, 1.0f}) {
+        CAPTURE(t);
+        const float l = wb::lerp(a, b, t).lineHeight;
+        CHECK(l == (t < 0.5f ? 0.0f : 1.5f));
+        CHECK(wb::lerp(b, a, t).lineHeight == (t < 0.5f ? 1.5f : 0.0f));
+    }
+    // Both set: it interpolates.
+    a.lineHeight = 1;
+    CHECK(wb::lerp(a, b, 0.5f).lineHeight == doctest::Approx(1.25));
+
+}

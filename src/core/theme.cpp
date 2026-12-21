@@ -143,7 +143,11 @@ Style lerp(const Style& a, const Style& b, float t) {
     r.effects = lerp(a.effects, b.effects, t);
     r.fontWeight = snap.fontWeight;
     r.fontItalic = snap.fontItalic;
-    r.lineHeight = mix(a.lineHeight, b.lineHeight, t);
+    // 0 (or a negative or NaN value) is "the font's own", not a multiplier of 0: between it and a
+    // multiplier the line height snaps half-way, as the other fields that cannot animate do.
+    const auto setsLineHeight = [](float v) { return std::isfinite(v) && v > 0; };
+    r.lineHeight = setsLineHeight(a.lineHeight) && setsLineHeight(b.lineHeight) ? mix(a.lineHeight, b.lineHeight, t)
+                                                                                : snap.lineHeight;
     r.letterSpacing = mix(a.letterSpacing, b.letterSpacing, t);
     r.textOutline = lerpOutline(a.textOutline, b.textOutline, t);
     r.textShadow = lerpTextShadow(a.textShadow, b.textShadow, t);

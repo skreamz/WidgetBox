@@ -262,7 +262,8 @@ struct StylePatch {
 /// lerp(Effects, Effects, float) does. Images: equal skins (==) keep the skin, and the tints lerp
 /// as colours; different skins (image to none and none to image included) give skin = b.skin,
 /// skinFrom = a.skin and skinMix = t, and at t >= 1 skinFrom is empty and skinMix 1. Marks follow
-/// the same rule. imageFilter, skinFit, overscroll and focusRingSkin snap at t >= 0.5.
+/// the same rule. imageFilter, skinFit, overscroll and focusRingSkin snap at t >= 0.5, and so does
+/// lineHeight when either end is the font's own (0, negative or NaN), which is not a multiplier.
 Style lerp(const Style& a, const Style& b, float t);
 
 /// Which widgets a theme rule styles (Theme::rule). An empty type or tag matches any, every state

@@ -455,3 +455,26 @@ TEST_CASE("single-line widgets ignore the line height") {
         CHECK(w.bounds().h == doctest::Approx(withRule));
     }
 }
+
+TEST_CASE("a line height transition from the font's own never brings the lines closer than its pitch") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::FontSystem& fs = wb::text::install(ctx);
+    auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+    th->rule({"Label"}, {.padding = wb::Insets{}, .fontSize = 20, .transitionSeconds = 1.f});
+    th->rule({"Label", "", wb::WidgetState::Hovered}, {.lineHeight = 1.5f});
+    ctx.setTheme(th);
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& l = win.root().add<wb::Canvas>().add<wb::Label>("one\ntwo");
+    ctx.update(0);
+    const float own = 2 * fs.metricsFor({"Inter"}, 20, 1).lineHeight;
+    CHECK(l.bounds().h == doctest::Approx(own));
+    wb::test::setState(l, wb::WidgetState::Hovered);
+    for (int i = 0; i < 12; ++i) {
+        ctx.update(0.1);
+        CAPTURE(i);
+        CHECK(l.bounds().h >= own);
+    }
+    CHECK(l.bounds().h > own);  // it got there: 1.5 times the pitch
+}
