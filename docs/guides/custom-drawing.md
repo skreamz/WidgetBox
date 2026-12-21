@@ -22,7 +22,7 @@ p.strokePolyline(points, 2, colour, wb::LineCap::Round);
 - **Angles** are degrees, clockwise, with 0 at the top, as on a clock: 90 points right and 180 down. A slice or an arc is a start and a sweep. A negative sweep goes anticlockwise, and one of 360 or more is a closed ring with no seam. For a point at angle `a` on a circle, x is `centre.x + r * sin(a)` and y is `centre.y - r * cos(a)`.
 - **Even fills.** No pixel inside one shape is covered twice, so a translucent colour stays even. Two shapes drawn over each other do add up.
 - **Round at any size.** Curves are split by their size in physical pixels, so a large gauge on a dense display stays round.
-- **`fillArea`** fills between a line that runs left to right and a horizontal baseline, which the line may cross. Its cost grows with the number of points, so use it for a chart rather than `fillPolygon`, whose concave shapes are limited to 4096 points (`Painter::kMaxConcavePoints`) and cost more.
+- **`fillArea`** fills between a line that runs left to right and a horizontal baseline, which the line may cross. Data with several points a pixel is fine: each column of pixels fades from its lowest value to its highest, so a spike still shows. Its cost grows with the number of points, so use it for a chart rather than `fillPolygon`, whose concave shapes are limited to 4096 points (`Painter::kMaxConcavePoints`) and cost more.
 - **Line ends** are `LineCap::Butt` (the default, stopping at the point), `Round` or `Square`.
 - A size of 0 or less, or a value that isn't finite, draws nothing.
 

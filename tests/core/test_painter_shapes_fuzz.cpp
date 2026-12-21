@@ -1,0 +1,117 @@
+// Random shapes from fixed seeds: what the hand-made ones in test_painter_shapes.cpp don't reach.
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <random>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include "shape_raster.hpp"
+#include "widgetbox/painter.hpp"
+
+using wb::Vec2;
+using wb::test::ShapeRaster;
+
+namespace {
+
+using Points = std::vector<Vec2>;
+
+constexpr wb::Color kHalf{200, 100, 50, 128};
+constexpr float kTurn = 2 * std::numbers::pi_v<float>;
+
+// The same numbers on every platform (the standard's distributions differ).
+struct Random {
+    std::mt19937 bits;
+    explicit Random(std::uint32_t seed) : bits(seed) {}
+    float in(float lo, float hi) { return lo + (hi - lo) * static_cast<float>(bits() >> 8) / 16777216.f; }
+    int count(int lo, int hi) { return lo + static_cast<int>(bits() % static_cast<std::uint32_t>(hi - lo + 1)); }
+};
+
+wb::DrawList area(const Points& line, float base, float scale = 1) {
+    wb::DrawList dl;
+    wb::Painter p(dl, scale, {0, 0, 1000, 1000});
+    p.fillArea(line, base, kHalf);
+    return dl;
+}
+
+// A line across x 4 to 196 with points `step` apart and random heights between lo and hi.
+Points noise(Random& r, float step, float lo, float hi) {
+    Points out;
+    for (float x = 4; x <= 196; x += step) out.push_back({x, r.in(lo, hi)});
+    return out;
+}
+
+int pixelsOver(const ShapeRaster& r, double coverage) {
+    return static_cast<int>(std::ranges::count_if(r.px, [&](const auto& p) { return p.coverage > coverage; }));
+}
+
+}  // namespace
+
+TEST_CASE("fillArea of noisy data is even above and below the baseline alike") {
+    Random random(11);
+    for (const float step : {0.05f, 0.25f, 0.4f, 0.5f, 0.6f, 0.75f, 0.9f, 1.2f, 2.f, 5.f}) {
+        CAPTURE(step);
+        int over = 0, unlike = 0, solids = 0;
+        for (int i = 0; i < 6; ++i) {
+            const Points line = noise(random, step, 10, 190);
+            Points mirror = line;
+            for (Vec2& v : mirror) v.y = 200 - v.y;
+            const ShapeRaster a(area(line, 100), 200, 200, 128), b(area(mirror, 100), 200, 200, 128);
+            over += pixelsOver(a, 1.3);
+            solids = std::max(solids, a.mostSolids());
+            for (int y = 0; y < 200; ++y)
+                for (int x = 0; x < 200; ++x)
+                    if (std::fabs(a.at(x, y).coverage - b.at(x, 199 - y).coverage) > 0.02) ++unlike;
+        }
+        CHECK(solids <= 1);
+        CHECK(unlike == 0);
+        CHECK(over == 0);
+    }
+}
+
+TEST_CASE("a translucent sound wave with points half a pixel apart is even at 2x") {
+    // Three tones, over and under the baseline; a point every quarter unit.
+    Points wave;
+    for (int i = 0; i <= 760; ++i) {
+        const float t = static_cast<float>(i), x = 5.26f + t * 0.25f;
+        const float tones = std::sin(t * 2.810885f) * 0.6f + std::sin(t * 1.079026f) * 0.3f + std::sin(t * 1.7f) * 0.1f;
+        wave.push_back({x, 100 + tones * (0.3f + 0.7f * std::fabs(std::sin(x * 0.03f))) * 95});
+    }
+    const ShapeRaster r(area(wave, 100, 2), 400, 400, 128);
+    CHECK(r.mostSolids() <= 1);
+    CHECK(pixelsOver(r, 1.15) == 0);
+    CHECK(r.area() > 10000);
+}
+
+TEST_CASE("fillArea stays within its data") {
+    // Nearly parallel steep edges, whose offset sides meet far away.
+    const Points steep{{5.0120f, 8.1724f}, {5.4221f, 24.2325f}, {5.8322f, 33.1432f},
+                       {6.2423f, 27.0932f}, {6.6524f, 34.2243f}, {7.0625f, 28.1550f}};
+    const auto beyond = [](const Points& line, float base) {
+        float top = base, bottom = base;
+        for (Vec2 v : line) {
+            top = std::min(top, v.y);
+            bottom = std::max(bottom, v.y);
+        }
+        float most = 0;
+        for (const wb::Vertex& v : area(line, base).vertices) {
+            // Solid within the data and the baseline, the fringe at most a pixel further.
+            const float room = (v.color >> 24) == 0 ? 1.01f : 0.01f;
+            most = std::max({most, top - room - v.pos.y, v.pos.y - bottom - room, line.front().x - room - v.pos.x,
+                             v.pos.x - line.back().x - room});
+        }
+        return most;
+    };
+    CHECK(beyond(steep, 20) <= 0);
+    Random random(23);
+    float most = 0;
+    for (int i = 0; i < 600; ++i) {
+        const float step = random.in(0.1f, 4);
+        const bool oneSided = i % 2 == 0;
+        most = std::max(most, beyond(noise(random, step, 6, oneSided ? 98.f : 194.f), 100));
+    }
+    CHECK(most <= 0);
+}

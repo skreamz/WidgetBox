@@ -138,8 +138,9 @@ public:
     /// may cross the baseline; both sides are filled. The edges are anti-aliased, no interior
     /// pixel is covered twice, and the cost is linear in the number of points. A point left of
     /// the last one used is skipped; points at the same x make a vertical step (of three or more,
-    /// the first and the last count). A line that goes up and down several times within a pixel is
-    /// drawn at its mean height there. Fewer than 2 usable points and non-finite values draw
+    /// the first and the last count). Where a line goes up and down again within a pixel, each column
+    /// of pixels fades from the lowest value in it to the highest: a spike in dense data still
+    /// shows, and the area is about right. Fewer than 2 usable points and non-finite values draw
     /// nothing.
     void fillArea(std::span<const Vec2> points, float baseline, Color c);
     /// fillArea in a gradient; the pixels covered are the same.

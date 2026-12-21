@@ -341,26 +341,37 @@ TEST_CASE("fillArea of points out of order, thin areas and noise stays between t
         CHECK(within(dl, box, 1.01f));
         const ShapeRaster r(dl, 42, 42, 128);
         CHECK(r.mostSolids() <= 1);
-        if (name != "noise") CHECK(r.mostCoverage() < 1.4);
+        CHECK(r.mostCoverage() < 1.3);
     }
 }
 
-TEST_CASE("fillArea of data finer than a pixel shows its mean, on both sides of the baseline") {
+TEST_CASE("fillArea of data finer than a pixel fades from its lowest to its highest value in each column") {
     // 40 samples a pixel swinging 30 px: over a baseline it stays on one side of, and around one.
     Points wave;
     for (int i = 0; i <= 4000; ++i) wave.push_back({10 + static_cast<float>(i) * 0.025f, i % 2 == 0 ? 20.f : 50.f});
     const ShapeRaster one(drawn(1, [&](wb::Painter& p) { p.fillArea(wave, 60, kHalf); }), 120, 80, 128);
     CHECK(one.mostSolids() == 1);
+    CHECK(one.mostCoverage() < 1.02);
     CHECK(one.area() == Approx(25 * 100).epsilon(0.03));
-    CHECK(one.at(60, 38).coverage == Approx(1));
-    CHECK(one.at(60, 30).layers == 0);
+    CHECK(one.at(60, 55).coverage == Approx(1));
+    CHECK(one.at(60, 34).coverage == Approx(0.5).epsilon(0.1));  // half of the samples are higher
+    CHECK(one.at(60, 22).coverage > 0.03);
+    CHECK(one.at(60, 18).layers == 0);
     const ShapeRaster both(drawn(1, [&](wb::Painter& p) { p.fillArea(wave, 35, kHalf); }), 120, 80, 128);
-    CHECK(both.mostSolids() == 1);
-    CHECK(both.area() == Approx(2 * 3.75 * 100).epsilon(0.03));
-    CHECK(both.at(60, 32).coverage == Approx(1));
-    CHECK(both.at(60, 37).coverage == Approx(1));
-    CHECK(both.at(60, 25).layers == 0);
-    CHECK(both.at(60, 44).layers == 0);
+    CHECK(both.mostCoverage() < 1.02);
+    CHECK(both.area() == Approx(2 * 3.75 * 100).epsilon(0.05));
+    CHECK(both.at(60, 27).coverage == Approx(0.25).epsilon(0.1));
+    CHECK(both.at(60, 42).coverage == Approx(0.25).epsilon(0.1));
+    CHECK(both.at(60, 18).layers == 0);
+    CHECK(both.at(60, 51).layers == 0);
+    // One sample out of line shows, up to its height.
+    for (Vec2& v : wave) v.y = v.y < 30 ? 49.f : 50.f;
+    wave[2001].y = 10;
+    const ShapeRaster spike(drawn(1, [&](wb::Painter& p) { p.fillArea(wave, 60, kHalf); }), 120, 80, 128);
+    CHECK(spike.at(60, 30).coverage > 0.3);
+    CHECK(spike.at(60, 13).coverage > 0.03);
+    CHECK(spike.at(57, 30).layers == 0);
+    CHECK(spike.at(57, 55).coverage == Approx(1));
 }
 
 TEST_CASE("fillArea ignores bad input and grows linearly") {

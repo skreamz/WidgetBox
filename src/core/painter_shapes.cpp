@@ -366,7 +366,21 @@ bool insetConvex(PainterScratch& s, const std::vector<Vec2>& p, float by) {
 struct Lobe {
     std::size_t first = 0, last = 0;
     float side = 1;
+    bool joinFirst = false, joinLast = false;  // that end carries on in a fine stretch (addFineStretch)
 };
+
+// The heights over the baseline, both at least 0, of the solid line and of the solid baseline in a
+// column where the line is `line` high and its solid point `solid`. Where they would cross (an area
+// thinner than a pixel) both are halfway.
+struct Levels {
+    float line = 0, base = 0;
+};
+
+Levels solidLevels(float solid, float line) {
+    if (solid >= kFringe) return {solid, kFringe};
+    const float middle = std::clamp((solid + kFringe) * 0.5f, 0.f, line);
+    return {middle, middle};
+}
 
 int sideOf(const std::vector<Vec2>& p, std::size_t seg, float base) {
     const float h = (base - p[seg].y) + (base - p[seg + 1].y);
@@ -439,61 +453,125 @@ void orderX(PainterScratch& s, const Vec2* pt, std::vector<Vec2>& v, std::size_t
     }
 }
 
-// Replaces stretches of `line` (left to right) that go up and down several times within a pixel by
-// their mean height, which is what the pixels there would show; the columns and fringes of addLobe
-// can't be finer than that. The first and last points keep their x. A stretch on both sides of
-// `base` has no such mean: false, with the line as it was.
-bool averageFineDetail(PainterScratch& s, std::vector<Vec2>& line, float base) {
-    const std::size_t n = line.size();
-    if (n < 4) return true;
-    auto& bends = s.ringPrev;  // the reversals of direction at the points before each one
-    bends.assign(n + 1, 0);
+// The stretches of `line` (left to right) that turn up and down again within a pixel, as pairs of
+// the first and last point of each. Drawing those edge by edge would pile their fringes up.
+void findFineStretches(const std::vector<Vec2>& line, std::vector<std::uint32_t>& out) {
+    out.clear();
     float going = 0.f;
-    for (std::size_t i = 0; i < n; ++i) {
-        const float d = i + 1 < n ? line[i + 1].y - line[i].y : 0.f;
-        bends[i + 1] = bends[i] + (d * going < 0.f ? 1u : 0u);
-        if (d != 0.f) going = d;
-    }
-    if (bends[n] < 2) return true;
-    for (const bool write : {false, true}) {
-        std::size_t out = 0, end = 0;  // end: past the points within a pixel of point i
-        for (std::size_t i = 0; i < n;) {
-            while (end < n && line[end].x < line[i].x + 1.f) ++end;
-            // The reversals strictly inside [i, end - 1].
-            if (end - i < 4 || bends[end - 1] - bends[i + 1] < 2) {
-                if (write) line[out++] = line[i];
-                ++i;
-                continue;
+    std::size_t bend = 0;  // the point where the direction last changed
+    bool bent = false;
+    for (std::size_t i = 0, level = 0; i + 1 < line.size(); ++i) {  // level: where the last slope ended
+        const float d = line[i + 1].y - line[i].y;
+        if (d == 0.f) continue;
+        if (d * going < 0.f) {
+            if (bent && line[level].x - line[bend].x < 1.f) {
+                if (!out.empty() && line[bend].x - line[out.back()].x < 1.f) out.back() = static_cast<std::uint32_t>(level);
+                else out.insert(out.end(), {static_cast<std::uint32_t>(bend), static_cast<std::uint32_t>(level)});
             }
-            if (!write) {
-                bool above = false, below = false;
-                for (std::size_t k = i; k < end; ++k) {
-                    above |= line[k].y < base;
-                    below |= line[k].y > base;
-                }
-                if (above && below) return false;
-                i = end;
-                continue;
-            }
-            const float x0 = line[i].x, x1 = line[end - 1].x;
-            double sum = 0;
-            for (std::size_t k = i; k + 1 < end; ++k)
-                sum += static_cast<double>(line[k + 1].x - line[k].x) *
-                       (static_cast<double>(line[k].y) + static_cast<double>(line[k + 1].y)) * 0.5;
-            const float mean = x1 > x0 ? static_cast<float>(sum / static_cast<double>(x1 - x0)) : line[i].y;
-            line[out++] = {i == 0 ? x0 : end == n ? x1 : (x0 + x1) * 0.5f, mean};
-            i = end;
+            bend = i;
+            bent = true;
         }
-        if (write) line.resize(out);
+        going = d;
+        level = i + 1;
     }
-    return true;
 }
 
-// `line` into `out`, with a point wherever it crosses the baseline.
-void addCrossings(const std::vector<Vec2>& line, float base, std::vector<Vec2>& out) {
+// Draws the fine stretch [first, last] of `line` as one strip with a point for each pixel column it
+// crosses: from solid at the lowest height in the column (or higher, where that gives the line's
+// mean) to clear at the highest, so a spike shows and the column's area is about right. On both sides
+// of the baseline at once, so nothing overlaps there. Its ends match the columns of joined lobes; an
+// end of the whole line gets the area's vertical side instead.
+void addFineStretch(PainterScratch& s, const std::vector<Vec2>& line, std::size_t first, std::size_t last, float base) {
+    Mesh m{s};
+    struct Column {
+        std::uint32_t clearTop, top, bottom, clearBottom;
+    } before{};
+    bool started = false;
+    // Heights over the baseline: where the colour ends and starts being solid, at the top and the bottom.
+    const auto add = [&](float x, float clearTop, float top, float bottom, float clearBottom, float coverage) {
+        const Column c{m.add({x, base - clearTop}, 0.f), m.add({x, base - top}, coverage), m.add({x, base - bottom}, coverage),
+                       m.add({x, base - clearBottom}, 0.f)};
+        if (started) {
+            m.quad(before.clearTop, c.clearTop, c.top, before.top);
+            m.quad(before.top, c.top, c.bottom, before.bottom);
+            m.quad(before.clearBottom, c.clearBottom, c.bottom, before.bottom);  // split as the top's mirror image
+        }
+        before = c;
+        started = true;
+        return c;
+    };
+    const auto addEnd = [&](std::size_t at, float x) {
+        const float h = base - line[at].y, line0 = std::fabs(h);
+        const Levels l = solidLevels(line0 - kFringe, line0);
+        return h >= 0.f ? add(x, line0 + kFringe, l.line, l.base, -kFringe, 1.f) : add(x, kFringe, -l.base, -l.line, -line0 - kFringe, 1.f);
+    };
+    const auto addSide = [&](const Column& c, float x, float h) {
+        const std::uint32_t top = m.add({x, base - std::max(h, 0.f) - kFringe}, 0.f);
+        const std::uint32_t bottom = m.add({x, base - std::min(h, 0.f) + kFringe}, 0.f);
+        m.quad(c.top, c.bottom, bottom, top);
+        m.tri(c.top, top, c.clearTop);
+        m.tri(c.bottom, c.clearBottom, bottom);
+    };
+    const float x0 = line[first].x, x1 = line[last].x;
+    const float indent = std::min(kFringe, (x1 - x0) * 0.25f);  // of a side, never past a column's middle
+    const Column start = addEnd(first, first == 0 ? x0 + indent : x0);
+    if (first == 0) addSide(start, x0 - kFringe, base - line[first].y);
+    std::size_t k = first;
+    for (float lo = x0; lo < x1;) {
+        // Whole pixel columns; one of under half a pixel at an end joins its neighbour.
+        float hi = std::floor(lo + 0.5f) + 1.f;
+        if (!(hi > lo) || x1 - hi < 0.5f) hi = x1;
+        const auto heightAt = [&](std::size_t seg, float x) {
+            const Vec2 a = line[seg], b = line[seg + 1];
+            const float along = b.x > a.x ? std::clamp((x - a.x) / (b.x - a.x), 0.f, 1.f) : 1.f;
+            return base - (a.y + (b.y - a.y) * along);
+        };
+        float highest = std::numeric_limits<float>::lowest(), lowest = std::numeric_limits<float>::max();
+        double above = 0, below = 0;  // the areas on both sides
+        for (;; ++k) {
+            const float from = std::max(lo, line[k].x), to = std::min(hi, line[k + 1].x);
+            const float ha = line[k].x >= lo ? base - line[k].y : heightAt(k, from);
+            const float hb = line[k + 1].x <= hi ? base - line[k + 1].y : heightAt(k, to);
+            highest = std::max({highest, ha, hb});
+            lowest = std::min({lowest, ha, hb});
+            const float up = std::max(ha, 0.f) + std::max(hb, 0.f), down = std::max(-ha, 0.f) + std::max(-hb, 0.f);
+            // Of an edge that crosses the baseline, each side has its own share of the width.
+            const float share = up > 0.f && down > 0.f ? up / (up + down) : 1.f;
+            const double half = static_cast<double>(std::max(to - from, 0.f)) * 0.5;
+            above += half * static_cast<double>(up * share);
+            below += half * static_cast<double>(down * (up > 0.f && down > 0.f ? 1.f - share : 1.f));
+            if (line[k + 1].x > hi || k + 1 >= last) break;
+        }
+        // One side: the solid height that gives the mean over a fade to `peak`, not below `least`; where
+        // even a fade from the baseline is too much, that starts fainter.
+        struct Fade {
+            float solid = 0, coverage = 1;
+        };
+        const auto fade = [&](double area, float peak, float least) -> Fade {
+            if (!(peak > 0.f)) return {};
+            const float solid = 2.f * static_cast<float>(area / static_cast<double>(hi - lo)) - peak;
+            if (solid >= 0.f || least > 0.f) return {std::clamp(solid, std::max(least, 0.f), peak), 1.f};
+            return {0.f, std::max((solid + peak) / peak, 0.5f)};
+        };
+        const float up = std::max(highest, 0.f), down = std::max(-lowest, 0.f);
+        const Fade over = fade(above, up, lowest), under = fade(below, down, -highest);
+        float top = over.solid - kFringe, bottom = kFringe - under.solid;
+        if (top < bottom) top = bottom = std::clamp((top + bottom) * 0.5f, -under.solid, over.solid);
+        const float coverage = up > 0.f && down > 0.f && over.solid + under.solid <= 0.f ? (over.coverage + under.coverage) * 0.5f
+                                                                                       : std::min(over.coverage, under.coverage);
+        add((lo + hi) * 0.5f, up + kFringe, top, bottom, -down - kFringe, coverage);
+        lo = hi;
+    }
+    const bool closes = last + 1 == line.size();
+    const Column end = addEnd(last, closes ? x1 - indent : x1);
+    if (closes) addSide(end, x1 + kFringe, base - line[last].y);
+}
+
+// The points [first, last] of `line` into `out`, with a point wherever they cross the baseline.
+void addCrossings(const std::vector<Vec2>& line, std::size_t first, std::size_t last, float base, std::vector<Vec2>& out) {
     out.clear();
-    for (Vec2 q : line) {
-        if (std::fabs(q.y - base) <= kSamePoint) q.y = base;
+    for (std::size_t i = first; i <= last; ++i) {
+        const Vec2 q = line[i];
         if (!out.empty()) {
             const Vec2 a = out.back();
             const float ha = a.y - base, hb = q.y - base;
@@ -507,10 +585,11 @@ void addCrossings(const std::vector<Vec2>& line, float base, std::vector<Vec2>& 
 // Moves the corners `out` of an area's line, already offset by their miters, past the edges that the
 // offset swallows: the corners of such an edge meet where the edges around it do. normal[k] is the
 // outward normal of the edge that ends at pt[k], normal[0] and normal[n] those of the area's own
-// sides. Solid corners are inside the line, clear ones outside it, where the first and the last
-// stay put.
+// sides. Solid corners are inside the line, clear ones outside it. A corner made this way goes no
+// higher (solid) or lower (clear) than the points it stands for. `keepFirst` and `keepLast` leave
+// the end corners where they are.
 void swallowEdges(PainterScratch& s, const Vec2* pt, std::size_t n, const std::vector<Vec2>& normal, float base,
-                  float side, bool solid, std::vector<Vec2>& out) {
+                  float side, bool solid, bool keepFirst, bool keepLast, std::vector<Vec2>& out) {
     auto& prev = s.ringPrev;
     auto& next = s.ringNext;
     const auto last = static_cast<std::uint32_t>(n);
@@ -520,6 +599,10 @@ void swallowEdges(PainterScratch& s, const Vec2* pt, std::size_t n, const std::v
         prev[k] = k - 1;
         next[k] = k + 1;
     }
+    // The highest (or lowest) of the points a corner stands for, kept at its first and last index.
+    auto& extreme = s.inwardBy;
+    extreme.resize(n);
+    for (std::size_t i = 0; i < n; ++i) extreme[i] = (base - pt[i].y) * side;
     for (std::uint32_t k = 1; k != last;) {
         const Vec2 along = Vec2{-normal[k].y, normal[k].x} * side;
         if (dot(out[k] - out[k - 1], along) >= -1e-4f) {
@@ -529,16 +612,31 @@ void swallowEdges(PainterScratch& s, const Vec2* pt, std::size_t n, const std::v
         const std::uint32_t a = prev[k], b = next[k];
         const Vec2 na = normal[a], nb = normal[b];
         const float cross = (na.x * nb.y - na.y * nb.x) * side;
+        const bool first = a == 0 && keepFirst, final = b == last && keepLast;
+        if (first && final) {  // both ends stay: so does the edge between them
+            k = b;
+            continue;
+        }
+        const float limit = solid ? std::max(extreme[k - 1], extreme[k]) : std::min(extreme[k - 1], extreme[k]);
         Vec2 at = (out[k] + out[k - 1]) * 0.5f;
-        if (!solid && (a == 0 || b == last)) {
-            at = out[a == 0 ? 0 : n - 1];
+        if (first || final) {
+            at = out[first ? 0 : n - 1];
         } else if (a == 0 && b == last) {
             at = {(pt[0].x + pt[n - 1].x) * 0.5f, base};  // nothing is left
         } else if (solid ? cross > 0.02f : cross < -0.02f) {
             const Vec2 meet = offsetCrossing(pt[a == 0 ? 0 : a - 1], na, pt[b - 1], nb, solid ? -kFringe : kFringe);
             if (length(meet - at) < kMaxMiter) at = meet;
         }
+        if (!first && !final) {
+            // A clear corner lies in a dip, so no higher than the fringe of the edges around it.
+            const auto heightOf = [&](std::size_t i) { return (base - pt[i].y) * side; };
+            const float around = std::max(heightOf(a == 0 ? 0 : a - 1), heightOf(std::min<std::size_t>(b, n - 1)));
+            const float ceiling = solid ? limit : around + kFringe;
+            const float height = std::clamp((base - at.y) * side, solid ? std::numeric_limits<float>::lowest() : limit, ceiling);
+            at.y = base - height * side;
+        }
         out[b - 1] = out[a] = at;
+        extreme[b - 1] = extreme[a] = limit;
         next[a] = b;
         prev[b] = a;
         k = a > 0 ? a : b;
@@ -552,7 +650,7 @@ void swallowEdges(PainterScratch& s, const Vec2* pt, std::size_t n, const std::v
 void addLobe(PainterScratch& s, const std::vector<Vec2>& p, const Lobe& l, float base) {
     const std::size_t n = l.last - l.first + 1;
     const Vec2* const pt = p.data() + l.first;
-    const bool tip0 = pt[0].y == base, tip1 = pt[n - 1].y == base;
+    const bool tip0 = pt[0].y == base && !l.joinFirst, tip1 = pt[n - 1].y == base && !l.joinLast;
     const auto lineOut = [&](std::size_t seg) { return leftNormal(pt[seg], pt[seg + 1]) * l.side; };
     const Vec2 baseOut{0.f, l.side};
     s.solid.resize(n);
@@ -571,7 +669,10 @@ void addLobe(PainterScratch& s, const std::vector<Vec2>& p, const Lobe& l, float
     for (int e = 0; e < 2; ++e) {
         const std::size_t i = e == 0 ? 0 : n - 1, seg = e == 0 ? 0 : n - 2;
         const Vec2 line = lineOut(seg);
-        if (e == 0 ? tip0 : tip1) {
+        if (e == 0 ? l.joinFirst : l.joinLast) {  // straight up and down, as addFineStretch's columns
+            place(i, baseOut * -1.f, baseOut * -1.f);
+            ends[e].base = baseOut;
+        } else if (e == 0 ? tip0 : tip1) {
             ends[e] = lobeTip(p, l.first + i, l, base);
             place(i, exactMiter(line, baseOut), ends[e].line);
         } else {  // the vertical side of the area
@@ -586,45 +687,72 @@ void addLobe(PainterScratch& s, const std::vector<Vec2>& p, const Lobe& l, float
     for (std::size_t k = 1; k < n; ++k) normal[k] = lineOut(k - 1);
     normal[0] = tip0 ? baseOut : Vec2{-1.f, 0.f};
     normal[n] = tip1 ? baseOut : Vec2{1.f, 0.f};
-    swallowEdges(s, pt, n, normal, base, l.side, true, s.solid);
-    swallowEdges(s, pt, n, normal, base, l.side, false, s.clear);
-    orderX(s, pt, s.solid, 0, n, l.side < 0.f);  // to the peaks
+    swallowEdges(s, pt, n, normal, base, l.side, true, l.joinFirst, l.joinLast, s.solid);
+    swallowEdges(s, pt, n, normal, base, l.side, false, true, true, s.clear);
+    const std::size_t from = l.joinFirst ? 1 : 0, to = l.joinLast ? n - 1 : n;
+    for (std::size_t i = from; i < to; ++i) s.solid[i].x = std::clamp(s.solid[i].x, pt[0].x, pt[n - 1].x);
+    if (from < to) orderX(s, pt, s.solid, from, to, l.side < 0.f);  // to the peaks
     // The ends of the clear lines stay where they are: another lobe may share them.
     const float left = std::min(s.clear[0].x, s.clear[n - 1].x), right = std::max(s.clear[0].x, s.clear[n - 1].x);
     for (std::size_t i = 1; i + 1 < n; ++i) s.clear[i].x = std::clamp(s.clear[i].x, left, right);
     const float baseLeft = pt[0].x + (tip0 && ends[0].joint < 0.f ? ends[0].line : ends[0].base).x * kFringe;
     const float baseRight = std::max(baseLeft, pt[n - 1].x + (tip1 && ends[1].joint < 0.f ? ends[1].line : ends[1].base).x * kFringe);
     if (n > 2) orderX(s, pt, s.clear, 1, n - 1, l.side > 0.f);  // to the dips
-    // What still turns an edge's fringe over (corners that ordering moved across it) goes back towards
-    // the line.
-    for (std::size_t i = 0; i + 1 < n; ++i) {
-        // Clockwise, clear side on the left: a lobe below the baseline runs right to left.
-        const std::size_t a = l.side > 0.f ? i : i + 1, b = l.side > 0.f ? i + 1 : i;
-        for (int step = 0; step < 4; ++step) {
-            if (!flipped(s.solid[a], s.clear[b], s.solid[b]) && !flipped(s.solid[a], s.clear[a], s.clear[b])) break;
-            const float keep = step < 3 ? 0.5f : 0.f;
-            for (const std::size_t c : {a, b}) {
-                s.solid[c] = pt[c] + (s.solid[c] - pt[c]) * keep;
-                if (c > 0 && c + 1 < n) s.clear[c] = pt[c] + (s.clear[c] - pt[c]) * keep;
-            }
-        }
-    }
-    // The heights of the solid line and of the solid baseline over the baseline. Where they would
-    // cross (an area thinner than a pixel) both are halfway.
+    // The heights of the solid line and of the solid baseline over the baseline.
     auto &height = s.inwardBy, &inset = s.outwardBy;
     height.resize(n);
-    inset.assign(n, kFringe);
+    inset.resize(n);
+    const auto settle = [&](std::size_t i) {
+        const float h = (base - s.solid[i].y) * l.side;
+        const bool tip = (i == 0 && tip0) || (i == n - 1 && tip1);
+        const Levels levels = tip ? Levels{std::max(h, 0.f), kFringe} : solidLevels(h, std::fabs(pt[i].y - base));
+        height[i] = levels.line;
+        inset[i] = levels.base;
+        s.solid[i].y = base - l.side * height[i];
+    };
     for (std::size_t i = 0; i < n; ++i) {
         if (i > 0) s.solid[i].x = std::max(s.solid[i].x, s.solid[i - 1].x);
-        height[i] = (base - s.solid[i].y) * l.side;
-        if ((i == 0 && tip0) || (i == n - 1 && tip1)) height[i] = std::max(height[i], 0.f);
-        else if (height[i] < inset[i])
-            height[i] = inset[i] = std::clamp((height[i] + inset[i]) * 0.5f, 0.f, std::fabs(pt[i].y - base));
+        settle(i);
     }
     // A tip that has met the next point's column is that column's foot.
-    if (tip0 && s.solid[1].x - s.solid[0].x <= kSamePoint) height[0] = inset[1];
-    if (tip1 && s.solid[n - 1].x - s.solid[n - 2].x <= kSamePoint) height[n - 1] = inset[n - 2];
-
+    const auto settleTips = [&] {
+        if (tip0 && s.solid[1].x - s.solid[0].x <= kSamePoint) height[0] = inset[1];
+        if (tip1 && s.solid[n - 1].x - s.solid[n - 2].x <= kSamePoint) height[n - 1] = inset[n - 2];
+        for (const std::size_t i : {std::size_t{0}, n - 1}) s.solid[i].y = base - l.side * height[i];
+    };
+    settleTips();
+    // What still turns an edge's fringe over: first the clear corners line up with solid ones that
+    // ordering moved past them, then both go back towards the line.
+    bool changed = true;
+    for (int sweep = 0; sweep < 3 && changed; ++sweep) {  // moving a corner can turn over the edge before
+        changed = false;
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            const std::size_t j = i + 1;
+            // The two triangles the mesh below draws, whose turn is the other way below the baseline.
+            const auto over = [&] {
+                const Vec2 s0 = s.solid[i], s1 = s.solid[j], c0 = s.clear[i], c1 = s.clear[j];
+                return l.side > 0.f ? flipped(s0, c1, s1) || flipped(s0, c0, c1) : flipped(s0, s1, c1) || flipped(s0, c1, c0);
+            };
+            for (int step = 0; step < 5 && over(); ++step) {
+                changed = true;
+                const float keep = step < 4 ? 0.5f : 0.f;
+                for (const std::size_t c : {i, j}) {
+                    const bool inside = c > 0 && c + 1 < n;
+                    if (step == 0) {
+                        if (inside) s.clear[c].x = std::clamp(s.solid[c].x, left, right);
+                        continue;
+                    }
+                    if (c >= from && c < to) {
+                        s.solid[c] = pt[c] + (s.solid[c] - pt[c]) * keep;
+                        settle(c);
+                    }
+                    if (inside) s.clear[c] = pt[c] + (s.clear[c] - pt[c]) * keep;
+                }
+            }
+        }
+        for (std::size_t i = 1; i < n; ++i) s.solid[i].x = std::max(s.solid[i].x, s.solid[i - 1].x);
+        settleTips();
+    }
     Mesh m{s};
     struct Column {
         std::uint32_t line, lineClear, base, baseClear;
@@ -645,7 +773,8 @@ void addLobe(PainterScratch& s, const std::vector<Vec2>& p, const Lobe& l, float
             m.quad(before.line, c.line, c.lineClear, before.lineClear);
             m.quad(before.base, c.base, c.baseClear, before.baseClear);
         }
-        if (end && !tip) {
+        const bool joined = i == 0 ? l.joinFirst : end && l.joinLast;
+        if (end && !tip && !joined) {
             m.quad(c.line, c.base, c.baseClear, c.lineClear);
         } else if (end && t.joint >= 0.f) {
             const std::uint32_t joint = m.add(pt[i], t.joint);
@@ -960,35 +1089,34 @@ bool tessellateArea(PainterScratch& s, std::span<const Vec2> points, float basel
     if (start == line.end()) return false;
     line.erase(line.begin(), start - 1);
 
-    auto& p = s.outline;  // the line with a point wherever it meets the baseline
-    const auto addLobes = [&] {
+    for (Vec2& v : line)
+        if (std::fabs(v.y - base) <= kSamePoint) v.y = base;
+
+    // The line edge by edge between the fine stretches.
+    auto& p = s.outline;  // a part of the line with a point wherever it meets the baseline
+    const std::size_t last = line.size() - 1;
+    const auto addPart = [&](std::size_t from, std::size_t to) {
+        if (from == to) return;
+        addCrossings(line, from, to, base, p);
         for (std::size_t k = 0; k + 1 < p.size();) {
             const int side = sideOf(p, k, base);
             std::size_t end = k + 1;
             if (side != 0) {
                 while (end + 1 < p.size() && p[end].y != base) ++end;
-                addLobe(s, p, {k, end, static_cast<float>(side)}, base);
+                addLobe(s, p, {k, end, static_cast<float>(side), k == 0 && from > 0, end + 1 == p.size() && to < last}, base);
             }
             k = end;
         }
     };
-    if (averageFineDetail(s, line, base)) {
-        addCrossings(line, base, p);
-        addLobes();
-    } else {
-        // Detail too fine to draw on both sides of the baseline (a sound wave): the part above and
-        // the part below are averaged and drawn on their own.
-        addCrossings(line, base, p);
-        line.assign(p.begin(), p.end());
-        for (const float side : {1.f, -1.f}) {
-            auto& half = s.arc;
-            half.assign(line.begin(), line.end());
-            for (Vec2& v : half) v.y = side > 0.f ? std::min(v.y, base) : std::max(v.y, base);
-            averageFineDetail(s, half, base);
-            addCrossings(half, base, p);
-            addLobes();
-        }
+    auto& fine = s.fine;
+    findFineStretches(line, fine);
+    std::size_t done = 0;
+    for (std::size_t i = 0; i < fine.size(); i += 2) {
+        addPart(done, fine[i]);
+        addFineStretch(s, line, fine[i], fine[i + 1], base);
+        done = fine[i + 1];
     }
+    addPart(done, last);
     return !s.meshIndices.empty();
 }
 

@@ -75,11 +75,16 @@ struct PainterScratch {
     std::vector<Vec2> solid, clear;         // the outline moved inwards and outwards
     std::vector<float> inwardBy, outwardBy;  // the part of each miter that is safe to move by, 0..1
     std::vector<std::uint32_t> ringPrev, ringNext, reflex, triangles;  // ear clipping
+    std::vector<std::uint32_t> cellStart, cellHeld, cellItems, cellPlace;       // its grid of reflex corners
+    std::vector<std::uint32_t> earQueue, earBlocked, earAfter, earBefore;       // the corners to test, and what blocks them
+    std::vector<std::uint8_t> earQueued;
+    std::size_t steps = 0;  // the work clipEars did so far, for tests
     struct Run {
         float lo = 0, hi = 0;
         std::uint32_t count = 0;
     };
-    std::vector<Run> runs;  // fillArea: points that share an x
+    std::vector<Run> runs;              // fillArea: points that share an x
+    std::vector<std::uint32_t> fine;    // fillArea: the first and last points of the stretches finer than a pixel
 };
 
 std::unique_ptr<PainterScratch, PainterScratchDeleter> makePainterScratch();
@@ -262,6 +267,7 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     explicit AnimatorCore(Context& c) : ctx(c) {}
 
     // One track of the animation on one concrete widget.
+    std::size_t steps = 0;  // the work clipEars did so far, for tests
     struct Run {
         std::uint32_t track = 0;    // index into Animation::tracks
         std::uint16_t target = 0;   // index into Instance::targets
