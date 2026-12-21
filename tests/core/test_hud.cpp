@@ -36,13 +36,19 @@ struct CountingBar : wb::ValueBar {
 
 // The overrides are never inlined: gcc -O3 otherwise devirtualizes a plain Counter's calls to them
 // speculatively and warns (-Warray-bounds) that their counters lie past the end of that Counter.
+// MSVC rejects the gnu:: attribute (C5030), so it is spelled for gcc and clang only.
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
 struct CountingCounter : wb::Counter {
     int measures = 0, arranges = 0;
-    [[gnu::noinline]] wb::Size measure(wb::Size a) override {
+    WB_TEST_NOINLINE wb::Size measure(wb::Size a) override {
         ++measures;
         return Counter::measure(a);
     }
-    [[gnu::noinline]] void arrange(wb::Rect r) override {
+    WB_TEST_NOINLINE void arrange(wb::Rect r) override {
         ++arranges;
         Counter::arrange(r);
     }
