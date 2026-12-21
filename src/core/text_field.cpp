@@ -228,7 +228,22 @@ TextField& TextField::setReturnKey(std::optional<ReturnKey> key) {
     return *this;
 }
 
-ReturnKey TextField::returnKey() const { return returnKey_.value_or(ReturnKey::Default); }
+ReturnKey TextField::returnKey() const {
+    if (returnKey_) return *returnKey_;
+    switch (returnAction_) {
+    case ReturnAction::Next: return ReturnKey::Next;
+    case ReturnAction::Done: return ReturnKey::Done;
+    case ReturnAction::Submit: break;
+    }
+    return ReturnKey::Default;
+}
+
+TextField& TextField::setReturnAction(ReturnAction action) {
+    if (action == returnAction_) return *this;
+    returnAction_ = action;
+    refreshTextInput();  // the return key hint follows the action
+    return *this;
+}
 
 TextInputOptions TextField::textInputOptions() const {
     // Password wins: no autocorrect and the kind's own capitalisation.
@@ -819,7 +834,15 @@ bool TextField::handleKey(const KeyEvent& k) {
     case Key::Enter: {
         if (k.repeat) return true;  // a held Enter submits once
         const std::string now = text_;
+        const std::weak_ptr<int> token = alive_;
         submitted.emit(now);
+        // A handler that moved focus, or hid, removed or destroyed the field, wins.
+        if (token.expired() || returnAction_ == ReturnAction::Submit || !hasFocus() || removalPendingFor(*this))
+            return true;
+        if (Window* w = window()) {
+            if (returnAction_ == ReturnAction::Next) w->navigateTab(false);  // wraps as Tab does
+            else w->clearFocus();
+        }
         return true;
     }
     case Key::A:

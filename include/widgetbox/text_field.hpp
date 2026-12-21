@@ -30,6 +30,13 @@ class TouchSelection;
 enum class GateResult;  // the edit gate's answer (src/core/input_gate.hpp)
 }  // namespace detail
 
+/// What Enter does on a TextField (TextField::setReturnAction), after `submitted` fires.
+enum class ReturnAction : std::uint8_t {
+    Submit,  ///< nothing more (the default)
+    Next,    ///< focus moves to the next widget in Tab order, wrapping as Tab does
+    Done,    ///< the field gives up focus (a phone keyboard hides)
+};
+
 /// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
 /// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
 /// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
@@ -50,6 +57,7 @@ enum class GateResult;  // the edit gate's answer (src/core/input_gate.hpp)
 ///   +Shift+Z redoes. Pasting empty text, or exactly the selected text, is no edit (the latter
 ///   moves the caret to the selection's end).
 /// - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
+///   Then the return action applies (setReturnAction: Next moves focus on, Done clears it).
 /// - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
 ///   navigates). Gamepad input is not consumed either.
 /// - A, C, V, X, Z and Space with Alt and neither Ctrl nor Super are not consumed either (a menu
@@ -197,8 +205,18 @@ public:
     /// The Return key's label hint (std::nullopt, the default: it follows the return action).
     /// The SDL3 backend ignores it. A focused field sends the new options at once.
     TextField& setReturnKey(std::optional<ReturnKey> key);
-    /// The return key hint textInputOptions() carries.
+    /// The return key hint textInputOptions() carries: the one set, else the return action's
+    /// (Next: ReturnKey::Next, Done: ReturnKey::Done, Submit: ReturnKey::Default).
     ReturnKey returnKey() const;
+    /// What Enter does after `submitted` (default ReturnAction::Submit: nothing more). Next moves
+    /// focus to the next widget in Tab order (wrapping as Tab does; on phones the keyboard stays
+    /// up for a next text field), Done clears focus (the keyboard hides). Either applies only
+    /// when the field still has focus after the submitted handlers: a handler that moved focus,
+    /// or hid, removed or destroyed the field, wins. A focused field sends its new
+    /// textInputOptions() (the return key hint follows) at once. Emits nothing.
+    TextField& setReturnAction(ReturnAction action);
+    /// The return action.
+    ReturnAction returnAction() const { return returnAction_; }
 
     /// Read-only mode (default off), as TextEdit's: focus, moving, selecting, copying and
     /// scrolling work; typing, IME composition, Backspace, Delete, cut, paste, undo, redo and the
@@ -381,6 +399,9 @@ private:
     Capitalization capitalization_ = Capitalization::Default;
     bool autocorrect_ = true;
     std::optional<ReturnKey> returnKey_;
+    ReturnAction returnAction_ = ReturnAction::Submit;
+    /// Expires with the field: Enter's return action checks it after the submitted handlers.
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);
     std::size_t maxLength_ = 0;
     std::function<bool(char32_t)> filter_;
     std::function<bool(std::string_view)> validator_;
