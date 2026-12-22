@@ -72,7 +72,9 @@
 #           mark, "skin-mark ok"), HOME (the swapchain and the surface go) and resume (a new surface,
 #           no texture created again, the probe), an activity re-creation (intent extra
 #           wb_recreate: the same pid, "WB_VK activity re-created", then a new surface and
-#           swapchain with the probe again), rotation (a swapchain recreation, then 60
+#           swapchain with the probe again; then once more with the host's release held 500 ms,
+#           wb_release_late_ms, which also requires "WB_VK re-creation without lifecycle
+#           events"), rotation (a swapchain recreation, then 60
 #           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
 #           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
 #           "WB_VK effect-glow fail", "WB_VK skin-mark fail", "WB_VK error" or "WB_VK validation"
@@ -87,7 +89,8 @@
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
 #           lifecycle ok"), an activity re-creation while the tour holds for the rotation (intent
 #           extra wb_recreate: the same pid, "game-ui activity re-created", then
-#           "game-ui frame-after-recreation"), a rotation away from the size it logs
+#           "game-ui frame-after-recreation"; then once more with the host's release held 500 ms,
+#           which also requires "game-ui re-creation without lifecycle events"), a rotation away from the size it logs
 #           ("game-ui waiting-for-rotation pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
 #           resized ok"), then the rest of the tour through "game-ui-exit code=0", in the tour's
 #           order; then main returns and the activity finishes. "game-ui-check-failed",
@@ -475,6 +478,10 @@ KEPT='WidgetBoxActivity *: activity re-created; SDL thread kept'
 # sdl3::NativeLink: game mode, vulkan mode). The activity is kept (KEPT), never "host parked:
 # false"; the host logs the re-attached marker; then each further marker once more than before
 # (the host drawing again; the Vulkan ones with a new surface and swapchain); the pid stays.
+# With RECREATE_LATE_MS=<ms> (as a prefix to the call) the host's release is held that long
+# (wb_release_late_ms): the new surface's resume comes first and cancels the re-creation's pause in
+# SDL's queue, so the host must apply the background and foreground itself (lifecycleMissed);
+# WidgetBoxActivity's "test: host release delayed" line is required too.
 recreate_embedded() {
     local what=$1 attached=$2 before now kept m
     shift 2
@@ -484,9 +491,19 @@ recreate_embedded() {
     local reattached
     reattached=$(count "$attached")
     for m in "${markers[@]}"; do counts+=("$(count "$m")"); done
-    say "$what: an activity re-creation (wb_recreate)"
-    adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 >/dev/null
+    local -a late=()
+    local delayed
+    delayed=$(count 'WidgetBoxActivity *: test: host release delayed')
+    if [[ -n ${RECREATE_LATE_MS:-} ]]; then
+        late=(--ei wb_release_late_ms "$RECREATE_LATE_MS")
+        say "$what: an activity re-creation (wb_recreate), the host released ${RECREATE_LATE_MS} ms late"
+    else
+        say "$what: an activity re-creation (wb_recreate)"
+    fi
+    adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 "${late[@]}" >/dev/null
     wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
+    [[ -z ${RECREATE_LATE_MS:-} ]] ||
+        wait_count 'WidgetBoxActivity *: test: host release delayed' $((delayed + 1)) "$MARKER_TIMEOUT"
     wait_count "$attached" $((reattached + 1)) "$MARKER_TIMEOUT"
     local i
     for i in "${!markers[@]}"; do wait_count "${markers[$i]}" $((counts[i] + 1)) "$MARKER_TIMEOUT"; done
@@ -780,6 +797,14 @@ if [[ $MODE == vulkan ]]; then
         'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok'
     vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 2 "$MARKER_TIMEOUT"
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
+    # 3b. The same with the host's release held 500 ms: SDL sends no lifecycle event for it, the
+    #     app applies the background and foreground itself ("re-creation without lifecycle
+    #     events"): again a new surface and swapchain, and the probe.
+    RECREATE_LATE_MS=500 recreate_embedded "vulkan (late release)" 'WB_VK activity re-created' \
+        'WB_VK re-creation without lifecycle events' 'WB_VK lifecycle=background surface-lost' \
+        'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok'
+    vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 3 "$MARKER_TIMEOUT"
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
 
     # 4. Rotate to landscape: a swapchain recreation, then 60 presented frames without another.
     recreated=$(count 'WB_VK swapchain-recreated extent=')
@@ -1020,6 +1045,13 @@ if [[ $MODE == game ]]; then
     #     SDL3 host claims its window again, the Vulkan host gets a new surface and swapchain from
     #     SDL's background and foreground). The tour then goes on and must still finish with 0.
     recreate_embedded "game" 'game-ui activity re-created' 'game-ui frame-after-recreation'
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
+    # 3b. The same with the host's release held 500 ms: SDL sends no lifecycle event for it, and
+    #     the host counts a background and a foreground itself ("game-ui re-creation without
+    #     lifecycle events"), then draws again. In both runs (SDL3 and Vulkan host): a few seconds
+    #     each against GAME_CAP's 900.
+    RECREATE_LATE_MS=500 recreate_embedded "game (late release)" 'game-ui activity re-created' \
+        'game-ui re-creation without lifecycle events' 'game-ui frame-after-recreation'
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
     # The tour's resized step ends on any held size change: one the re-creation made (the new
     # window at another size) would end it before the rotation, which would then land in a
