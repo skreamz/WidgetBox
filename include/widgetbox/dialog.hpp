@@ -332,12 +332,18 @@ Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<s
                   InputOptions options = {});
 ///@}
 
-/// A question with two answers: showMessage with the buttons {noText, yesText}, the yes button
-/// the default (it takes focus, Enter clicks it). `done` (may be empty) runs at most once, with
-/// true for the yes button and false for the no button, Escape, Back, gamepad B, or the dialog
-/// hidden or removed while open. Lifetime as showMessage (and askText).
+/// Which of confirm's two buttons is the default (tagged "primary": it takes focus on open, and
+/// Enter clicks it while focus is on the dialog or a non-button control).
+enum class ConfirmDefault : std::uint8_t { Yes, No };
+
+/// A question with two answers: showMessage's look with the buttons {noText, yesText} in that
+/// order, the yes button the default (it takes focus, Enter clicks it), or the no button with
+/// ConfirmDefault::No (for a destructive question: "Discard unsaved changes?" with Cancel as the
+/// default). `done` (may be empty) runs at most once, with true for the yes button and false for
+/// the no button, Escape, Back, gamepad B, or the dialog hidden or removed while open. Lifetime
+/// as showMessage (and askText).
 Dialog& confirm(Window& w, std::string title, std::string text, std::function<void(bool)> done,
-                std::string yesText = "OK", std::string noText = "Cancel");
+                std::string yesText = "OK", std::string noText = "Cancel", ConfirmDefault def = ConfirmDefault::Yes);
 
 /// @}
 

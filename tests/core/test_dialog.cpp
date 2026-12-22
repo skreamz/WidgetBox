@@ -2033,6 +2033,78 @@ TEST_CASE("confirm: the default texts") {
     CHECK(f.dialogGone());
 }
 
+TEST_CASE("confirm: ConfirmDefault::No makes the no button the default") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<bool> got;
+    wb::Dialog& d = wb::confirm(*f.win, "Discard", "Discard unsaved changes?", [&](bool yes) {
+        ++calls;
+        got = yes;
+    }, "Discard", "Cancel", wb::ConfirmDefault::No);
+    // The buttons keep their order; the no button is the default: focused, tagged primary.
+    CHECK(okOf(d).text() == "Discard");
+    CHECK(cancelOf(d).text() == "Cancel");
+    CHECK(cancelOf(d).hasFocus());
+    CHECK(cancelOf(d).tag() == "primary");
+    CHECK(okOf(d).tag() != "primary");
+    f.ctx.update(0);
+    SUBCASE("Enter presses the no button") {
+        f.press(wb::Key::Enter);
+        CHECK(got == std::optional<bool>{false});
+    }
+    SUBCASE("Enter with focus on the dialog itself presses the default, the no button") {
+        d.focus();
+        REQUIRE(d.hasFocus());
+        f.press(wb::Key::Enter);
+        CHECK(got == std::optional<bool>{false});
+    }
+    SUBCASE("the yes button still answers yes") {
+        f.clickAt(okOf(d).bounds().center());
+        CHECK(got == std::optional<bool>{true});
+    }
+    SUBCASE("Escape declines") {
+        f.press(wb::Key::Escape);
+        CHECK(got == std::optional<bool>{false});
+    }
+    CHECK(calls == 1);
+    f.ctx.update(0);
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("confirm: ConfirmDefault::Yes is the default argument") {
+    AskFixture f;
+    wb::Dialog& d = wb::confirm(*f.win, "T", "Sure?", {}, "Yes", "No", wb::ConfirmDefault::Yes);
+    CHECK(okOf(d).hasFocus());
+    CHECK(okOf(d).tag() == "primary");
+    CHECK(cancelOf(d).tag() != "primary");
+    static_assert(static_cast<int>(wb::ConfirmDefault::Yes) == 0);
+}
+
+TEST_CASE("confirm: with ConfirmDefault::No a removed or unopened dialog answers as before") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<bool> got;
+    SUBCASE("removed while open answers no once") {
+        wb::Dialog& d = wb::confirm(*f.win, "T", "?", [&](bool v) {
+            ++calls;
+            got = v;
+        }, "OK", "Cancel", wb::ConfirmDefault::No);
+        d.remove();
+        f.ctx.update(0);
+        CHECK(calls == 1);
+        CHECK(got == std::optional<bool>{false});
+    }
+    SUBCASE("a hidden overlay: removed on the next update, no answer") {
+        f.win->overlay().setVisible(false);
+        wb::Dialog& d = wb::confirm(*f.win, "T", "?", [&](bool) { ++calls; }, "OK", "Cancel",
+                                    wb::ConfirmDefault::No);
+        CHECK_FALSE(d.isOpen());
+        f.ctx.update(0);
+        CHECK(f.win->overlay().children().size() == f.overlayBefore);
+        CHECK(calls == 0);
+    }
+}
+
 // Review Focus 5: a torn-down window, and a done that opens another dialog or destroys the window.
 TEST_CASE("input dialogs: removed or hidden while open, each answers a cancel once") {
     AskFixture f;

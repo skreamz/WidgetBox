@@ -857,14 +857,17 @@ Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<s
 }
 
 Dialog& confirm(Window& w, std::string title, std::string text, std::function<void(bool)> done, std::string yesText,
-                std::string noText) {
-    return showMessage(w, std::move(title), std::move(text),
-                       {{std::move(noText), Dialog::Rejected}, {std::move(yesText), Dialog::Accepted}},
-                       [answered = false, onDone = std::move(done)](int r) mutable {
-                           if (answered) return;
-                           answered = true;
-                           if (onDone) onDone(r == Dialog::Accepted);
-                       });
+                std::string noText, ConfirmDefault def) {
+    // showMessage's layout, with the default on either button (the no button stays first).
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    d.add<Label>(std::move(text)).setWrap(true);
+    Button& no = d.addButton(std::move(noText), Dialog::Rejected, def == ConfirmDefault::No);
+    Button& yes = d.addButton(std::move(yesText), Dialog::Accepted, def != ConfirmDefault::No);
+    answerOnce(d, [onDone = std::move(done)](int r) {
+        if (onDone) onDone(r == Dialog::Accepted);
+    });
+    openOrDrop(w, d, def == ConfirmDefault::No ? no : yes);
+    return d;
 }
 
 }  // namespace wb

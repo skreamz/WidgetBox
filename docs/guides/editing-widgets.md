@@ -229,7 +229,12 @@ wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
 ```
 
 - **showMessage** shows a wrapping text and one button per `{text, result}` pair. The last button is the default: it takes focus and Enter clicks it. `done` gets the clicked button's result, or `Dialog::Rejected` for Escape, Back or gamepad B.
-- **confirm** is `showMessage` with a no and a yes button (default "Cancel" and "OK"). The yes button is the default. `done` gets true for yes, false for anything else.
+- **confirm** is `showMessage` with a no and a yes button (default "Cancel" and "OK"). The yes button is the default, unless the last argument is `ConfirmDefault::No`: then the no button takes focus and Enter presses it, for a destructive question such as "Discard unsaved changes?". `done` gets true for yes, false for anything else.
+
+```cpp
+wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes) discard(); },
+            "Discard", "Cancel", wb::ConfirmDefault::No);
+```
 - **askText** shows a `TextField`, **askNumber** a `NumberField` with a range, and **askChoice** a single-selection `ListView` (min(items, 8) rows tall, at least 2). `done` gets the value, or `std::nullopt` on cancel.
 - **Validity.** OK is disabled while the value is invalid, and Enter then does nothing:
   - askText: `InputOptions::validate` returns a message. It runs on the initial text and after every edit.
