@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/calendar.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
@@ -212,6 +214,94 @@ TEST_CASE("a Switch exposes the Switch role, checkable and checked, and Activate
     f.key(wb::Key::Space);
     REQUIRE(toggles.size() == 2);
     CHECK_FALSE(toggles[1]);
+}
+
+TEST_CASE("a Calendar is a Grid of named Cells, and Activate on a cell is a click on it") {
+    Fixture f;
+    auto& cal = f.col.add<wb::Calendar>(wb::Date{2026, 12, 22});
+    cal.setFirstWeekday(0);
+    cal.setRange(wb::Date{2026, 12, 3}, std::nullopt);
+    std::vector<wb::Date> changed, activated;
+    cal.onDateChanged([&](wb::Date d) { changed.push_back(d); });
+    cal.onDateActivated([&](wb::Date d) { activated.push_back(d); });
+    wb::AccessInfo info = describe(cal);
+    CHECK(info.role == AccessRole::Grid);
+    CHECK(info.name == "Calendar");
+    CHECK(info.value == "Tuesday 22 December 2026");
+    CHECK(info.description == "December 2026");
+    CHECK(info.rowCount == 6);
+    CHECK(info.columnCount == 7);
+    CHECK(info.states.focusable);
+    CHECK(info.actions.has(AccessAction::Activate));
+    cal.setLabel("Due date");
+    CHECK(describe(cal).name == "Due date");
+    cal.setLabel("");
+
+    f.activate();
+    // The snapshot the bridge reads: 42 cells under the grid (and the header buttons).
+    const wb::AccessNode* grid = f.tree().node(idOf(cal));
+    REQUIRE(grid != nullptr);
+    CHECK(grid->info.role == AccessRole::Grid);
+    int cells = 0;
+    for (const wb::AccessNodeId& id : grid->children) {
+        const wb::AccessNode* n = f.tree().node(id);
+        REQUIRE(n != nullptr);
+        if (n->info.role == AccessRole::Cell) ++cells;
+    }
+    CHECK(cells == 42);
+    const wb::AccessNode* prev = f.tree().node(idOf(cal.previousButton()));
+    REQUIRE(prev != nullptr);
+    CHECK(prev->info.role == AccessRole::Button);
+    CHECK(prev->info.name == "Previous month");
+    CHECK(f.tree().node(idOf(cal.nextButton()))->info.name == "Next month");
+    // The first cell (from Monday) is Monday 30 November, out of range.
+    const wb::AccessNode* first = f.tree().node({cal.serial(), 1});
+    REQUIRE(first != nullptr);
+    CHECK(first->info.role == AccessRole::Cell);
+    CHECK(first->info.name == "Monday 30 November 2026");
+    CHECK(first->info.rowIndex == 0);
+    CHECK(first->info.columnIndex == 0);
+    CHECK(first->info.states.disabled);
+    CHECK(first->info.states.selectable);
+    CHECK_FALSE(first->info.states.selected);
+    CHECK_FALSE(first->info.actions.has(AccessAction::Activate));
+    // 22 December is cell 22 (node 23): row 3, column 1, selected.
+    const wb::AccessNode* sel = f.tree().node({cal.serial(), 23});
+    REQUIRE(sel != nullptr);
+    CHECK(sel->info.name == "Tuesday 22 December 2026");
+    CHECK(sel->info.rowIndex == 3);
+    CHECK(sel->info.columnIndex == 1);
+    CHECK(sel->info.states.selected);
+    CHECK_FALSE(sel->info.states.disabled);
+    CHECK(sel->info.actions.has(AccessAction::Activate));
+    // Activate on another cell selects it, as a click does; on the selected one it activates.
+    CHECK(f.act(cal, AccessAction::Activate) == true);
+    CHECK(activated == std::vector<wb::Date>{{2026, 12, 22}});
+    CHECK(f.ctx.requestAccessibilityAction({cal.serial(), 24}, AccessAction::Activate));
+    f.frame();
+    f.frame();
+    CHECK(cal.date() == wb::Date{2026, 12, 23});
+    CHECK(changed == std::vector<wb::Date>{{2026, 12, 23}});
+    const wb::AccessNode* now = f.tree().node({cal.serial(), 24});
+    REQUIRE(now != nullptr);
+    CHECK(now->info.states.selected);
+    CHECK_FALSE(f.tree().node({cal.serial(), 23})->info.states.selected);
+    CHECK(f.tree().node(idOf(cal))->info.value == "Wednesday 23 December 2026");
+    CHECK(f.ctx.requestAccessibilityAction({cal.serial(), 24}, AccessAction::Activate));
+    f.frame();
+    f.frame();
+    CHECK(activated.size() == 2);
+    CHECK(changed.size() == 1);
+    // A disabled cell does nothing.
+    f.ctx.requestAccessibilityAction({cal.serial(), 1}, AccessAction::Activate);
+    f.frame();
+    f.frame();
+    CHECK(cal.date() == wb::Date{2026, 12, 23});
+    CHECK(changed.size() == 1);
+    // Keys move the selection the tree reports.
+    cal.focus();
+    f.key(wb::Key::Right);
+    CHECK(f.tree().node({cal.serial(), 25})->info.states.selected);
 }
 
 TEST_CASE("Checkbox exposes role name value states and actions") {

@@ -12,7 +12,8 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - `Slider::setOrientation`;
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
   - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`);
-  - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`).
+  - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
+  - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), and the `Calendar` month grid (`<widgetbox/calendar.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -251,6 +252,26 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 auto& music = settings.add<wb::Switch>("Music");
 music.setChecked(prefs.music);
 music.onToggle([&](bool on) { prefs.music = on; audio.setMusic(on); });
+```
+
+### Dates and the Calendar
+
+`Date` (`{year, month, day}`) and `TimeOfDay` (`{hour, minute, second}`) are plain values in `<widgetbox/date_time.hpp>`, with no time zone. `valid()` checks them; a Date does weekday (0 = Monday), `addDays`, `addMonths` and `addYears` (clamped to the month's length: January 31 + 1 month is February 28 or 29), `daysUntil`, ISO text (`toIso`, `fromIso`) and patterns such as `"D MMMM YYYY"` (`format`, `parse`). `Date::today()` and `TimeOfDay::now()` read the local clock. Month and weekday names are English until `setDateNames` replaces them for the whole process.
+
+`Calendar` (`<widgetbox/calendar.hpp>`) is a month grid that picks one date:
+
+- `setDate` and `date()` hold the selection, which is always a valid date inside the range. `setRange(min, max)` limits it (nullopt for no limit; a min later than the max is swapped, and a selection outside is clamped). `setFirstWeekday` (0 = Monday, the default) and `setVisibleMonth` change the page. None of these emits.
+- The header shows the month and year between previous and next month buttons, which turn the page only. Below are the weekday names and always 6 rows of 7 days, so the size never jumps between months.
+- The user changes the date with a click on a day (a day of the month before or after turns the page), the arrows (a day, a week), Page Up and Page Down (a month; with Shift, a year) and Home and End (the ends of the week). Each change emits `dateChanged` once. Days outside the range are disabled: a move stops at the end of the range.
+- Enter, Space, gamepad A and a click on the selected day emit `dateActivated` (a date picker's "done"); `Widget::activated` follows.
+- Parts `header`, `weekday`, `day`, `today` and `outside`, each day drawn in its own states: `:checked` for the selection, `:hover`, `:pressed` and `:disabled` (outside the range). The buttons are `CalendarButton`s.
+- Screen readers get a `Grid` of `Cell`s, each named with its full date ("Tuesday 22 December 2026") and marked selected or disabled.
+
+```cpp
+auto& due = form.add<wb::Calendar>(task.due);
+due.setRange(wb::Date::today(), std::nullopt);  // no dates in the past
+due.onDateChanged([&](wb::Date d) { task.due = d; });
+due.onDateActivated([&](wb::Date) { popup.close(); });
 ```
 
 ### Text input rules

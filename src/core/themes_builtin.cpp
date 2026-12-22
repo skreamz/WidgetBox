@@ -1,6 +1,7 @@
 #include "widgetbox/theme.hpp"
 
 #include <cstdint>
+#include <string_view>
 #include <utility>
 
 #include "widgetbox/widget.hpp"
@@ -462,6 +463,44 @@ void addRules(Theme& t) {
     t.rule({"TabBar", "", {}, "overflow"}, {.foreground = p.textMuted});
     t.rule({"TabBar", "", {}, "insert"}, {.background = p.primary});
     t.rule({"TabView"}, {.background = p.surface});
+    // Calendar (batch 7): a card with no ring of its own (the selected day draws it), a muted
+    // weekday row, and days that snap between looks as grid cells do: a highlight under the
+    // pointer, the selection filled with the primary colour, today outlined in it, the days of
+    // the months around muted, and days outside the range dimmer than the rest. The month
+    // buttons are flat, as ToolButtons.
+    t.rule({"Calendar"}, {.background = p.surface,
+                          .foreground = p.text,
+                          .radius = k.radiusMd,
+                          .padding = Insets::all(8),
+                          .focusRing = FocusRing{}});
+    t.rule({"Calendar", "", {}, "header"}, {.foreground = p.text,
+                                          .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY}});
+    t.rule({"Calendar", "", WidgetState::Disabled, "header"}, {.foreground = p.textMuted});
+    t.rule({"Calendar", "", {}, "weekday"}, {.foreground = p.textMuted, .padding = Insets{0, k.itemPadY, 0, k.itemPadY}});
+    for (const char* part : {"day", "today", "outside"}) {
+        const bool outside = std::string_view(part) == "outside";
+        t.rule({"Calendar", "", {}, part}, {.background = Color{0, 0, 0, 0},
+                                          .foreground = outside ? p.textMuted : p.text,
+                                          .radius = k.radiusSm,
+                                          .focusRing = FocusRing{p.focusRing, 2.f, 0.f}});
+        t.rule({"Calendar", "", WidgetState::Hovered, part}, {.background = highlight});
+        t.rule({"Calendar", "", WidgetState::Pressed, part}, {.backgroundMix = pressMix});
+        t.rule({"Calendar", "", WidgetState::Checked, part}, {.background = p.primary, .foreground = p.onPrimary});
+        t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Hovered, part}, {.backgroundMix = hoverMix});
+        t.rule({"Calendar", "", WidgetState::Disabled, part}, {.foreground = outside ? p.border : p.textMuted});
+        t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Disabled, part}, {.background = p.border,
+                                                                                    .foreground = p.textMuted});
+    }
+    t.rule({"Calendar", "", {}, "today"}, {.foreground = p.primary, .border = p.primary, .borderWidth = 1.f});
+    t.rule({"Calendar", "", WidgetState::Checked, "today"}, {.foreground = p.onPrimary});
+    t.rule({"Calendar", "", WidgetState::Disabled, "today"}, {.foreground = p.textMuted, .border = p.border});
+    t.rule({"CalendarButton"}, {.background = Color{0, 0, 0, 0},
+                                .foreground = p.text,
+                                .radius = k.radiusSm,
+                                .transitionSeconds = k.transitionSeconds});
+    t.rule({"CalendarButton", "", WidgetState::Hovered}, {.background = highlight});
+    t.rule({"CalendarButton", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
+    t.rule({"CalendarButton", "", WidgetState::Disabled}, {.foreground = p.textMuted});
     // Docking (2c-1): the areas on the background (DockSpace, the main one, has its own type);
     // each stack a bordered surface; an empty main area's "Drop panels here" muted; panels
     // transparent over their stack.

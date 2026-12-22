@@ -59,6 +59,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `ValueBar` | `""` | box | the track |
 | `ValueBar` | `fill`, `lag`, `gain` | box with span | box: the bar; span: each extent |
 | `MenuItem` | `check`, `arrow` | mark | the tick (or radio dot), the submenu arrow |
+| `Calendar` | `header`, `weekday`, `day`, `today`, `outside` | box | the header strip, each weekday name's cell, each day's box (its cell inset 1; a day uses one of the last three parts) |
 | `TabBar` | `""`, `tab`, `indicator`, `insert` | box | the strip, each tab, the current tab's bar, the reorder caret |
 | `TabBar` | `close` | box and mark | each close button |
 | `TabBar` | `overflow` | mark | the overflow chevron |
@@ -199,7 +200,7 @@ Button.burst:pressed { skin: frames(image("burst.png", 0, 0, 32, 32), 6, 24, onc
 ```
 
 - **The frame clock.** Each part's skin, mark and ring image has a clock: the `Context::time()` at which it became the resolved image (a state change, `setSkin`, a theme change or the first resolve). The frame is `floor(elapsed * fps)`, computed from elapsed time (never accumulated), wrapping when looping and holding the last frame of a one-shot. The same image across a state change keeps its clock; a changed image (changed frames included) restarts it, so re-entering a state restarts its one-shot.
-- **Self-resolved parts share the widget's part clock.** A `TabBar`'s tabs and a `Splitter`'s handles resolve their per-tab and per-handle styles themselves, but their images take their flipbook clock from the widget's own clock for that part, not from each tab's or handle's state. So a one-shot on a per-tab state (`TabBar::tab:hover`) may already show as finished when that tab enters the state, and looping sheets on different tabs share one phase.
+- **Self-resolved parts share the widget's part clock.** A `TabBar`'s tabs, a `Calendar`'s days and a `Splitter`'s handles resolve their per-tab and per-handle styles themselves, but their images take their flipbook clock from the widget's own clock for that part, not from each tab's or handle's state. So a one-shot on a per-tab state (`TabBar::tab:hover`) may already show as finished when that tab enters the state, and looping sheets on different tabs share one phase.
 - **Outside a Context the clock starts at 0.** A skin resolved while the widget is not in a `Context` (`style()` before it is added) stamps its clock at time 0. Once the widget is added, the image keeps that clock, so its elapsed time is the whole `Context::time()`, not the time since it was added: a one-shot may show as finished at once.
 - **Skins run on `Context::time()`, not the Animator's time scale.** A paused game (`Animator` time scale 0) still animates its menus.
 - **The redraw rule.** A widget requests a redraw only when a frame it drew changes: painting records the time of the next frame change of every image drawn, and each update requests a redraw only once that time is reached. A finished one-shot, a single frame and a held frame request nothing. The tick stops when the widget's window painted a frame without painting the widget (scrolled out, culled) and starts again when it is painted. `Context::timeUntilNextTimer()` includes the next frame change, so an idle app sleeps until then.

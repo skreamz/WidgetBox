@@ -8,6 +8,7 @@
 #include "widgetbox/binding_button.hpp"
 #include "widgetbox/button_group.hpp"
 #include "widgetbox/button_prompt.hpp"
+#include "widgetbox/calendar.hpp"
 #include "widgetbox/color.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"

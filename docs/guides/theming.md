@@ -67,6 +67,8 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `Checkbox` | `indicator`, `mixed` (drawn instead of the indicator while the box is indeterminate: its background fills the box, its foreground draws the 8 x 2 dash) | disabled; on `indicator`: hover, checked, pressed, disabled; on `mixed`: disabled |
 | `Radio` | `indicator` | disabled; on the part: hover, checked, pressed, disabled |
 | `Switch` | `track`, `thumb` (the thumb slides over the `thumb` part's `transition` when the switch flips) | disabled; on `track`: hover, checked, pressed, disabled; on `thumb`: disabled |
+| `Calendar` (a month grid; the built-in rules give it no ring of its own, the selected day draws its part's `focus-ring` while the calendar has focus) | `header` (the month and year, between the buttons), `weekday` (each weekday name), `day` (a day of the visible month), `today` (today's date, wherever it falls), `outside` (a day of the month before or after) | `day`, `today` and `outside`: hover, pressed, checked (the selected day), disabled (outside the range, or the calendar disabled); `header`: disabled |
+| `CalendarButton` (a Calendar's previous and next month buttons, flat in the built-in rules) | none | hover, pressed, disabled (no month to turn to) |
 | `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
 | `ProgressBar` | `fill` | |
 | `TextField` | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour) |

@@ -392,6 +392,43 @@ TabBar::close:hover { background: alpha($primary, 20%); color: $text }
 TabBar::overflow { color: $text-muted }
 TabBar::insert { background: $primary }
 TabView { background: $surface }
+// Calendar (batch 7): a card with no ring of its own (the selected day draws it), a muted
+// weekday row, and days that snap between looks as grid cells do: a highlight under the
+// pointer, the selection filled with the primary colour, today outlined in it, the days of the
+// months around muted, and days outside the range dimmer than the rest. The month buttons are
+// flat, as ToolButtons.
+Calendar { background: $surface; color: $text; radius: $radius-md; padding: 8; focus-ring: none }
+Calendar::header { color: $text; padding: $item-pad-y $item-pad-x }
+Calendar::header:disabled { color: $text-muted }
+Calendar::weekday { color: $text-muted; padding: $item-pad-y 0 }
+Calendar::day { background: transparent; color: $text; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
+Calendar::day:hover { background: alpha($primary, 20%) }
+Calendar::day:pressed { background: mix($press-tint, $press-amount) }
+Calendar::day:checked { background: $primary; color: $on-primary }
+Calendar::day:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::day:disabled { color: $text-muted }
+Calendar::day:checked:disabled { background: $border; color: $text-muted }
+Calendar::today { background: transparent; color: $text; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
+Calendar::today:hover { background: alpha($primary, 20%) }
+Calendar::today:pressed { background: mix($press-tint, $press-amount) }
+Calendar::today:checked { background: $primary; color: $on-primary }
+Calendar::today:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::today:disabled { color: $text-muted }
+Calendar::today:checked:disabled { background: $border; color: $text-muted }
+Calendar::outside { background: transparent; color: $text-muted; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
+Calendar::outside:hover { background: alpha($primary, 20%) }
+Calendar::outside:pressed { background: mix($press-tint, $press-amount) }
+Calendar::outside:checked { background: $primary; color: $on-primary }
+Calendar::outside:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::outside:disabled { color: $border }
+Calendar::outside:checked:disabled { background: $border; color: $text-muted }
+Calendar::today { color: $primary; border-color: $primary; border-width: 1 }
+Calendar::today:checked { color: $on-primary }
+Calendar::today:disabled { color: $text-muted; border-color: $border }
+CalendarButton { background: transparent; color: $text; radius: $radius-sm; transition: $transition }
+CalendarButton:hover { background: alpha($primary, 20%) }
+CalendarButton:pressed { background: mix($press-tint, $press-amount) }
+CalendarButton:disabled { color: $text-muted }
 // Docking: the areas on the background (DockSpace, the main one, has its own type); each
 // stack a bordered surface; an empty main area's "Drop panels here" muted; panels
 // transparent over their stack.
