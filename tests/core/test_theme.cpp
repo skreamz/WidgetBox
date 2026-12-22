@@ -907,3 +907,164 @@ TEST_CASE("WidgetState is scoped and WidgetStates is a complete flags type") {
     CHECK(stored.matches("Button", "", mask | WidgetState::Hovered));
     CHECK_FALSE(stored.matches("Button", "", WidgetState::Checked));
 }
+
+// Widget::setInheritedStates: a child styled by its parent's state.
+
+namespace {
+
+// An icon-like decoration: its own type for theme rules, never hit.
+struct IconProbe : wb::Widget {
+    IconProbe() { setHitTestVisible(false); }
+    std::string_view typeName() const override { return "Icon"; }
+    wb::Size measure(wb::Size) override { return {16, 16}; }
+};
+
+struct InheritRig {
+    wb::Context ctx;
+    wb::Window& win;
+    std::shared_ptr<wb::Theme> t = std::make_shared<wb::Theme>(wb::themes::dark()->tokens());
+    wb::Canvas* canvas = nullptr;
+    wb::Button* button = nullptr;
+    IconProbe* icon = nullptr;
+    IconProbe* plain = nullptr;
+    InheritRig() : win(ctx.createWindow({.size = {300, 200}})) {
+        t->rule({"Icon", "heart"}, {.foreground = wb::Color{10, 0, 0, 255}});
+        t->rule({"Icon", "heart", wb::WidgetState::Checked}, {.foreground = wb::Color{20, 0, 0, 255}});
+        t->rule({"Icon", "heart", wb::WidgetState::Hovered}, {.foreground = wb::Color{30, 0, 0, 255}});
+        t->rule({"Icon", "heart", wb::WidgetState::Pressed}, {.foreground = wb::Color{40, 0, 0, 255}});
+        ctx.setTheme(t);
+        canvas = &win.root().add<wb::Canvas>();
+        button = &canvas->add<wb::Button>("Like");
+        button->layout().offsets = {20, 20, 140, 60};
+        button->setCheckable(true);
+        icon = &button->add<IconProbe>();
+        icon->setTag("heart");
+        plain = &button->add<IconProbe>();
+        plain->setTag("heart");
+        ctx.update(0);
+    }
+    void pointer(wb::PointerAction a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p});
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("inheritedStates: none by default, set and read back, chains") {
+    wb::Widget w;
+    CHECK(w.inheritedStates() == wb::WidgetStates{});
+    CHECK(&w.setInheritedStates(wb::WidgetState::Checked | wb::WidgetState::Hovered) == &w);
+    CHECK(w.inheritedStates() == (wb::WidgetState::Checked | wb::WidgetState::Hovered));
+    w.setInheritedStates(wb::WidgetState::Checked);
+    CHECK(w.inheritedStates() == wb::WidgetStates{wb::WidgetState::Checked});
+}
+
+TEST_CASE("inheritedStates: an icon in a checkable Button gets :checked rules when it is checked") {
+    InheritRig f;
+    f.icon->setInheritedStates(wb::WidgetState::Checked);
+    f.ctx.update(0);
+    CHECK(f.icon->style().foreground.r == 10);
+    f.button->setChecked(true);
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 20);
+    // A child that does not inherit keeps its own state.
+    CHECK(f.plain->style().foreground.r == 10);
+    // Its state() is its own: accessibility and code see no Checked.
+    CHECK_FALSE(f.icon->state().has(wb::WidgetState::Checked));
+    f.button->setChecked(false);
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 10);
+    // Turning inheritance off restyles it from its own state.
+    f.button->setChecked(true);
+    f.ctx.update(1);
+    REQUIRE(f.icon->style().foreground.r == 20);
+    f.icon->setInheritedStates({});
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 10);
+}
+
+TEST_CASE("inheritedStates: a click on the Button checks it and restyles the icon") {
+    InheritRig f;
+    f.icon->setInheritedStates(wb::WidgetState::Checked);
+    f.pointer(wb::PointerAction::Down, {80, 40});
+    f.pointer(wb::PointerAction::Up, {80, 40});
+    REQUIRE(f.button->checked());
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 20);
+}
+
+TEST_CASE("inheritedStates: hover and pressed are inherited when asked for") {
+    InheritRig f;
+    f.icon->setInheritedStates(wb::WidgetState::Hovered | wb::WidgetState::Pressed);
+    f.pointer(wb::PointerAction::Move, {80, 40});
+    REQUIRE(f.button->state().has(wb::WidgetState::Hovered));
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 30);
+    CHECK(f.plain->style().foreground.r == 10);
+    f.pointer(wb::PointerAction::Down, {80, 40});
+    REQUIRE(f.button->state().has(wb::WidgetState::Pressed));
+    f.ctx.update(1);
+    // Hovered and Pressed both match; the later rule of equal specificity wins.
+    CHECK(f.icon->style().foreground.r == 40);
+    f.pointer(wb::PointerAction::Up, {80, 40});
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 30);
+    // Checked is not asked for: a checked Button changes nothing.
+    REQUIRE(f.button->checked());
+    f.pointer(wb::PointerAction::Move, {250, 150});
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 10);
+}
+
+TEST_CASE("inheritedStates: the child's transition plays when the parent's state changes") {
+    InheritRig f;
+    f.t->rule({"Icon", "fade"}, {.background = wb::Color{0, 0, 0, 255}, .transitionSeconds = 1.0f});
+    f.t->rule({"Icon", "fade", wb::WidgetState::Checked}, {.background = wb::Color{200, 0, 0, 255}});
+    f.icon->setTag("fade");
+    f.icon->setInheritedStates(wb::WidgetState::Checked);
+    f.ctx.update(0);
+    REQUIRE(f.icon->style().background.r == 0);
+    f.button->setChecked(true);
+    wb::test::clearRedraw(f.ctx);
+    f.ctx.update(0.5);
+    CHECK(f.icon->style().background.r == 100);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0.6);
+    CHECK(f.icon->style().background.r == 200);
+}
+
+TEST_CASE("inheritedStates: the child's own state still counts, and only the parent's state is read") {
+    InheritRig f;
+    // A grandchild inheriting from a plain wrapper sees the wrapper's state, not the Button's.
+    auto& wrap = f.button->add<wb::Row>();
+    auto& deep = wrap.add<IconProbe>();
+    deep.setTag("heart");
+    deep.setInheritedStates(wb::WidgetState::Checked);
+    f.icon->setInheritedStates(wb::WidgetState::Checked);
+    f.button->setChecked(true);
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 20);
+    CHECK(deep.style().foreground.r == 10);
+    // Its own state still applies on top.
+    wb::test::setState(deep, wb::WidgetState::Checked);
+    f.ctx.update(1);
+    CHECK(deep.style().foreground.r == 20);
+}
+
+TEST_CASE("inheritedStates: a moved child follows its new parent's state") {
+    InheritRig f;
+    auto& other = f.canvas->add<wb::Button>("Other");
+    other.layout().offsets = {160, 20, 280, 60};
+    other.setCheckable(true);
+    f.icon->setInheritedStates(wb::WidgetState::Checked);
+    f.button->setChecked(true);
+    f.ctx.update(1);
+    REQUIRE(f.icon->style().foreground.r == 20);
+    CHECK(f.icon->moveTo(other));
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 10);
+    other.setChecked(true);
+    f.ctx.update(1);
+    CHECK(f.icon->style().foreground.r == 20);
+}

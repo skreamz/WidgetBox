@@ -139,6 +139,23 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 
 Selectors with states or parts never match these: they are resolved with no state and no part.
 
+**A child styled by its parent's state.** A rule matches the widget's own states, so an icon inside a checkable `Button` doesn't see the Button's `:checked`. `Widget::setInheritedStates(bits)` lends it some of its parent's states for styling: theme rules, skins and transitions match the child as if it also had `parent()->state() & bits`. Its `state()`, accessibility and focus ring stay its own. Only the direct parent's state counts, and a change of it restyles the child in the next update, with the child's own transition. A widget that doesn't use it costs nothing.
+
+```cpp
+auto& like = row.add<wb::Button>();
+like.setCheckable(true);
+auto& heart = like.add<Icon>("heart");  // an app widget, typeName() "Icon"
+heart.setInheritedStates(wb::WidgetState::Checked | wb::WidgetState::Hovered);
+```
+
+```
+Icon.heart { skin: image("icons/heart.svg"); skin-tint: $text-muted }
+Icon.heart:checked { skin: image("icons/heart-on.svg"); skin-tint: $primary }
+Icon.heart:hover { skin-tint: $text }
+```
+
+The `widgetbox_media_player` example's Like, Mute and page buttons style their icons this way.
+
 **The code module's look** ([code module guide](code.md), section 9). The syntax colours are the `TextSpan` rules above; the example theme files define them as the custom tokens `syntax-keyword` ... `syntax-decorator` (every file that sets `hover-tint` sets them too) and `widgets.wbtheme` reads them, so a theme recolours code with one token each. `TextEdit.code` (the tag `CodeEditor` gives its TextEdit) and `Label.code-hover-code` (a code-only hover answer) get the family `"JetBrains Mono"`, which `widgetbox::code` embeds and registers; a rule of yours (after `@font` for another face) overrides it. `Label.active-parameter` (the signature hint's current argument: `$primary`, `font-weight: 600`) and `Label.code-signature-doc` (`$text-muted`) style the signature hint. The module's popups and labels carry tags a theme can target, with no built-in rules of their own: `Popup.code-completion` (the completion list) with `Label.code-completion-detail`, `Popup.code-hover` (the hover card) with `Label.code-hover-diagnostic`, and `Popup.code-signature`. A host adds its own classes as ordinary rules, in code (`theme->rule({"GutterMarker", "bookmark"}, {.foreground = ...})`, as the editor shell does) or in a file (`GutterMarker.bookmark { color: $primary }`).
 
 For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. Two tagged built-in children can be styled too: a Dialog's button row is a `Row` tagged `dialog-buttons`, and a toast's action is a `Button` tagged `toast-action`. `widgets.wbtheme` in the example spells out all the built-in rules.

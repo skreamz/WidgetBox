@@ -819,6 +819,18 @@ public:
 
     /// Includes Disabled when the widget is effectively disabled.
     WidgetStates state() const;
+    /// A child styled by its parent's state: when this widget's style resolves (theme rules,
+    /// skins, setSkin and setStyle patches, and their transitions), its state counts as
+    /// state() | (parent()->state() & bits), so an icon inside a checkable Button gets
+    /// `Icon.heart:checked` rules while the Button is checked (bits Checked), or follows the
+    /// Button's hover and press (Hovered, Pressed). Only the parent's own state() is read (not
+    /// what it inherits in turn). A change of the parent's state restyles the child in the next
+    /// update, with the child's transition. state() itself, accessibility and the focus ring are
+    /// unchanged: the bits only style. Default none (the empty mask), which costs nothing.
+    /// Returns *this.
+    Widget& setInheritedStates(WidgetStates bits);
+    /// The bits setInheritedStates set (empty: none).
+    WidgetStates inheritedStates() const { return inheritedStates_; }
 
     /// Marks this widget and every ancestor for measuring and arranging again, and its window
     /// for a layout pass on the next update.
@@ -1520,6 +1532,9 @@ private:
     std::optional<bool> focusableOverride_;                  ///< setFocusable
     std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor
     WidgetStates state_{};  ///< Disabled is derived, never stored
+    WidgetStates inheritedStates_{};  ///< setInheritedStates
+    /// The state the style resolves in: state(), plus the parent's inheritedStates_ bits.
+    WidgetStates styleState() const;
     std::string tag_;
     std::string label_;
     std::string tooltip_;

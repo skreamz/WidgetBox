@@ -907,6 +907,18 @@ WidgetStates Widget::state() const {
     return enabled() ? state_ & ~WidgetState::Disabled : state_ | WidgetState::Disabled;
 }
 
+WidgetStates Widget::styleState() const {
+    if (!inheritedStates_.any() || !parent_) return state();
+    return state() | (parent_->state() & inheritedStates_);
+}
+
+Widget& Widget::setInheritedStates(WidgetStates bits) {
+    if (bits == inheritedStates_) return *this;
+    inheritedStates_ = bits;
+    invalidatePaint();  // the next update restyles it
+    return *this;
+}
+
 void Widget::setTheme(std::shared_ptr<const Theme> t) {
     theme_ = std::move(t);
     snapStyleTree(*this);
@@ -1058,7 +1070,7 @@ void Widget::snapStyle(const Theme& th) const {
     StyleState& s = style_;
     const bool first = !s.resolved;
     s.resolvedInWindow = window_ != nullptr;
-    s.resolvedState = s.fromState = state();
+    s.resolvedState = s.fromState = styleState();
     Style next = resolveSlot(th, s.resolvedState, 0);
     restartSkinClocks(s.self, next, first);
     s.self.current = s.self.from = s.self.to = std::move(next);
@@ -1198,7 +1210,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         invalidateLayout();  // also requests a redraw
         return false;
     }
-    if (WidgetStates now = state(); now != s.resolvedState) {
+    if (WidgetStates now = styleState(); now != s.resolvedState) {
         s.fromState = s.resolvedState;
         s.resolvedState = now;
         s.self.from = s.self.current;
