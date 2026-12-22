@@ -41,7 +41,8 @@
 #           disables the overlay), then re-creation through Activity.recreate() (the app with
 #           --wb-smoke-recreate=1, =2,0 and =3,150: every re-creation kept, no "host parked:
 #           false", a frame after the last, the same pid, one "main-start", a tap that counts;
-#           after the last run a GC in the app, then dumpsys meminfo: one live activity).
+#           the live activities after each run, after a GC in the app; after the last, within
+#           90 s, one live activity, else a heap dump with the reference chains and a failure).
 #           With WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the
 #           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
 #           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
@@ -97,7 +98,9 @@
 # 12+ for a root activity); both outcomes pass.
 #
 # Environment: ANDROID_SDK_ROOT (default $HOME/Android/Sdk), WB_SMOKE_WORKDIR (default: a new
-# temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only). The script
+# temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only),
+# WB_SMOKE_DUMP_DIR (smoke mode: where a heap dump goes when re-created activities stay alive;
+# default the APK's directory). The script
 # sets ANDROID_AVD_HOME=$HOME/.android/avd itself, so avdmanager and the emulator use the same
 # directory as the lock and the .ini check below, whatever the runner image exports.
 set -euo pipefail
@@ -1391,26 +1394,84 @@ wait_after() {
     die "no /$2/ after /$1/ within $3 s"
 }
 
-# one_activity <what>: after a GC the app runs (the intent extra wb_gc, WidgetBoxActivity's
-# debug-only hook: "test gc done"), dumpsys meminfo counts the live Activity instances of the
-# process ("Activities:", Debug.countInstancesOfClass, which collects first and counts only
-# reachable ones): exactly 1, the current activity. A kept re-creation that left the destroyed
-# activity reachable shows as more. Up to 4 tries, 5 s apart, so a reference the framework drops a
-# moment after a destroy does not count.
-one_activity() {
-    local try n gcs
-    for try in 1 2 3 4; do
-        sleep 5
-        gcs=$(count 'WidgetBoxActivity *: test gc done')
-        adbx shell am start -n "$ACTIVITY" --ez wb_gc true
-        wait_count 'WidgetBoxActivity *: test gc done' $((gcs + 1)) "$MARKER_TIMEOUT"
-        n=$(adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | sed -n 's/.*Activities: *\([0-9]*\).*/\1/p' | head -n 1)
-        [[ $n =~ ^[0-9]+$ ]] || die "cannot read the Activities count of dumpsys meminfo $PACKAGE"
-        say "$1: $n live activities (try $try)"
-        ((n == 1)) && return 0
+# live_activities: the app collects its garbage (the intent extra wb_gc, WidgetBoxActivity's
+# debug-only hook: "test gc done"), then dumpsys meminfo counts the process's live Activity
+# instances ("Activities:", Debug.countInstancesOfClass, which collects first and counts only
+# reachable ones) into LIVE. 1 is the current activity; each destroyed one still reachable adds 1.
+live_activities() {
+    local gcs
+    gcs=$(count 'WidgetBoxActivity *: test gc done')
+    adbx shell am start -n "$ACTIVITY" --ez wb_gc true >/dev/null
+    wait_count 'WidgetBoxActivity *: test gc done' $((gcs + 1)) "$MARKER_TIMEOUT" >/dev/null
+    LIVE=$(adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | sed -n 's/.*Activities: *\([0-9]*\).*/\1/p' | head -n 1)
+    [[ $LIVE =~ ^[0-9]+$ ]] || die "cannot read the Activities count of dumpsys meminfo $PACKAGE"
+}
+# record_activities <what>: the live count after <what>, for the log (growth per re-creation).
+record_activities() {
+    sleep 5
+    live_activities
+    say "live activities $1: $LIVE"
+}
+# heap_evidence <what>: a heap dump of the app (am dumpheap; the file is complete once its size
+# holds for 3 s), pulled into WB_SMOKE_DUMP_DIR (default: the APK's directory, the CI build
+# directory), converted with platform-tools' hprof-conv and read by tools/mobile/hprof_paths.py:
+# the shortest reference chain from a GC root to each WidgetBoxActivity, with the root's kind.
+heap_evidence() {
+    local dev=/data/local/tmp/wb-smoke-heap.hprof dir=${WB_SMOKE_DUMP_DIR:-$(dirname "$APK")} size last=-1 same=0 end
+    local raw out conv=$ANDROID_SDK_ROOT/platform-tools/hprof-conv
+    local analyzer
+    analyzer=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hprof_paths.py
+    mkdir -p "$dir"
+    raw=$dir/$PACKAGE-heap-android.hprof
+    out=$dir/$PACKAGE-heap.hprof
+    adbx shell rm -f "$dev"
+    say "heap dump of pid $pid ($1) to $dev"
+    adbx shell am dumpheap "$pid" "$dev" || { say "am dumpheap failed"; return 0; }
+    end=$((SECONDS + 120))
+    while ((SECONDS < end)); do
+        require_alive
+        size=$(adbx shell stat -c %s "$dev" 2>/dev/null | tr -d '\r')
+        if [[ $size =~ ^[0-9]+$ ]] && ((size > 0 && size == last)); then
+            same=$((same + 1))
+            ((same >= 3)) && break
+        else
+            same=0
+        fi
+        last=${size:--1}
+        sleep 1
+    done
+    ((same >= 3)) || { say "the heap dump did not complete within 120 s (size ${size:-none})"; return 0; }
+    adbx pull "$dev" "$raw" >/dev/null || { say "cannot pull $dev"; return 0; }
+    adbx shell rm -f "$dev"
+    say "heap dump: $raw ($size bytes)"
+    if [[ -x $conv ]] && "$conv" "$raw" "$out"; then
+        say "converted: $out"
+    else
+        say "hprof-conv missing or failed; the analyzer reads the ART dump itself"
+        out=$raw
+    fi
+    if command -v python3 >/dev/null; then
+        python3 -I "$analyzer" "$out" --class org.widgetbox.app.WidgetBoxActivity 2>&1 | sed 's/^/android smoke: heap: /' || true
+    else
+        say "python3 missing: run tools/mobile/hprof_paths.py $out yourself"
+    fi
+}
+# settle_activities <what> <re-creations>: the live count every 10 s for up to 90 s (system_server
+# may hold a removed binder listener until its own GC), logged each time; done at 1. Still above 1
+# after 90 s: the meminfo objects, a heap dump with the reference chains (heap_evidence), and the
+# run fails. (The final form of this check waits for the device's evidence.)
+settle_activities() {
+    local end=$((SECONDS + 90)) t0=$SECONDS
+    while :; do
+        sleep 10
+        live_activities
+        say "live activities $1 ($2 re-creations), after $((SECONDS - t0)) s: $LIVE"
+        ((LIVE == 1)) && return 0
+        ((SECONDS < end)) || break
     done
     adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | grep -A6 -E '^ *Objects' >&2 || true
-    die "$1: $n live activities after a GC, 1 expected (a re-created activity is kept alive)"
+    heap_evidence "$1"
+    die "$1: $LIVE live activities 90 s after $2 re-creations, 1 expected (the destroyed ones stay reachable; see the chains above)"
 }
 
 # 9a. Configuration changes that now re-lay out the running activity (configChanges lists
@@ -1478,8 +1539,10 @@ adbx shell am force-stop "$PACKAGE"
 #     frame 10). Each run: "recreate-requested", WidgetBoxActivity keeping SDL's thread n times,
 #     then "test re-creations done", never "host parked: false", "wb::App: activity re-created",
 #     a frame drawn after the last re-creation, the same pid, one "main-start", and a tap on the
-#     button that counts. After the last run the app collects its garbage (wb_gc) and dumpsys
-#     meminfo must count one live activity: no kept re-creation leaves the old one reachable.
+#     button that counts. After each run the app collects its garbage (wb_gc) and dumpsys meminfo
+#     counts the live activities (logged: does it grow with the re-creations?); after the last
+#     run it must reach 1 within 90 s, or the script dumps the app's heap, prints the reference
+#     chain to each WidgetBoxActivity (tools/mobile/hprof_paths.py) and fails.
 #       - 1: one re-creation.
 #       - 2,0: two back to back. The second is asked in the new activity's onResume, so it comes
 #         before that activity has its surface (the host waits in SDL's pause, and onPause sends
@@ -1509,10 +1572,13 @@ recreate_run() {
     say "re-creation $spec: kept $n, SDL resumed first in $(count 're-creation starts in onPause; host parked: true \(resumed first\)'), wb::App re-bound $(count 'wb::App: activity re-created') times, pid $pid"
 }
 recreate_run 1
+record_activities "after 1 re-creation"
 recreate_run 2,0
+record_activities "after 2 re-creations"
 recreate_run 3,150
-# The three re-created activities of the last run are gone after a GC: one live activity.
-one_activity "after 3 re-creations"
+# The re-created activities are gone after a GC: one live activity (each run is a fresh process,
+# so the counts above show whether it grows with the re-creations).
+settle_activities "after the re-creations of 3,150" 3
 adbx shell am force-stop "$PACKAGE"
 
 # --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
@@ -1654,7 +1720,7 @@ a11y_check "accessibility after re-creation 4"
 recreate 5 fg
 a11y_check "accessibility after re-creation 5"
 recreate 6 fg
-one_activity "after 6 re-creations"
+settle_activities "after the extended re-creations" 6
 say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
 
 # 12. A second start in a warm process: main returns (--wb-smoke-exit-after=20, "quit code=0"),

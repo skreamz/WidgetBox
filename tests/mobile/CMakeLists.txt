@@ -58,6 +58,20 @@ if(WIDGETBOX_BUILD_TESTS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cwd)
     set_tests_properties(mobile_smoke_desktop PROPERTIES TIMEOUT 60 ${_wb_sdl3_tsan_env})
 
+    # tools/mobile/hprof_paths.py (the Android smoke's heap analyser when a re-created activity
+    # stays alive): a HotSpot heap from tests/mobile/hprof/LeakFixture.java and an ART-style heap
+    # the test writes. Needs python3, javac and java; without them the test is not added.
+    find_program(WB_PYTHON3 python3)
+    find_program(WB_JAVAC javac)
+    find_program(WB_JAVA java)
+    if(WB_PYTHON3 AND WB_JAVAC AND WB_JAVA)
+      add_test(NAME widgetbox_hprof_paths
+        COMMAND ${WB_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/hprof/test_hprof_paths.py
+          ${PROJECT_SOURCE_DIR}/tools/mobile/hprof_paths.py ${CMAKE_CURRENT_SOURCE_DIR}/hprof
+          ${CMAKE_CURRENT_BINARY_DIR}/hprof_work ${WB_JAVAC} ${WB_JAVA})
+      set_tests_properties(widgetbox_hprof_paths PROPERTIES TIMEOUT 300)
+    endif()
+
     # The whole Vulkan sequence (first frame, background, foreground, a swapped window size) on
     # SDL's offscreen driver, which needs VK_EXT_headless_surface: without a device that presents
     # to one (the NVIDIA proprietary driver) the app prints why and exits with 77, "Not Run".
