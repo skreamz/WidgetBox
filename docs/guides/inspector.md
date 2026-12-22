@@ -29,6 +29,7 @@ Each `PropertyDesc` describes one property of every selected object:
 - `label`: empty gives `nicifyPropertyName(id)`. camelCase and snake_case split into capitalised words and a leading `m_` is dropped, so `castShadows` and `m_cast_shadows` both read "Cast Shadows".
 - `type`: `Bool`, `Int`, `Float`, `String`, `Enum`, `Flags`, `Color`, `Vector`, `Path`, `Object`, `Array` or `Custom`.
 - `editor`: an editor key. Empty means the type's built-in editor (section 5).
+- `editorFactory`: this property's own editor, used in place of the key's and the type's (section 5).
 - `meta`: `PropertyMeta`. Every field is optional:
   - `category`, `tooltip` and `readOnly`;
   - for numbers: `minimum`, `maximum`, `step`, `dragSpeed` and `decimals`;
@@ -39,7 +40,8 @@ Each `PropertyDesc` describes one property of every selected object:
   - for Vector: `componentLabels`;
   - `defaultValue`, which enables "Reset to Default";
   - `equals`, which compares Custom values;
-  - `acceptDrop` (section 6).
+  - `acceptDrop` (section 6);
+  - `validate`, which refuses a value with a message (section 5, "Refusing an edit").
 - `get(object)` and `set(object, value)`: plain functions over the object's index in the selection. Without a setter the property is read-only.
 - `children` (Object) and `array` (Array): section 7.
 
@@ -211,6 +213,35 @@ grid.setEditor("curve", curve);  // rows whose PropertyDesc::editor is "curve"
 Registering a built-in key (`setEditor("float", ...)`) replaces that built-in editor. An empty `create` removes a custom key, or restores the built-in one. Changes apply the next time the rows are laid out again: `rebuild()`, `setProperties`, an expansion, the filter or `setCategoriesShown`.
 
 A `create` that throws leaves the row showing "Error: <what>", and the exception propagates once the rows are built. That factory is not run again for the row until the key's factory changes, so a host recovers by registering a working one and rebuilding.
+
+**One property's own editor**. `PropertyDesc::editorFactory` gives one property an editor without registering a key. When it is set (with a `create`), it wins over both the `editor` key and the type's editor. It works the same way for array elements, children and Object, Array and Custom rows:
+
+```cpp
+static const auto picker = std::make_shared<const wb::PropertyEditorFactory>(wb::PropertyEditorFactory{
+    .create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& { /* ... */ },
+});
+desc.editorFactory = picker;  // shared by every descriptor that uses it
+```
+
+A row keeps its editor across `setProperties` while the factory is the same object. Another factory, or none, builds the editor again. So share one factory between descriptors rather than making a new one for each `setProperties`.
+
+**Refusing an edit**. `meta.validate` sees each value before it is set. An answer that is not empty refuses the value and says why:
+
+```cpp
+desc.meta.validate = [](const wb::PropertyValue& v) -> std::optional<std::string> {
+    if (std::get<std::string>(v).empty()) return "A name is required";
+    return std::nullopt;
+};
+```
+
+- It runs on every path that sets a value: Enter, blur, a scrub or stepper, a pick, a toggle, a drop, Paste and Reset to Default. It runs once per value, not once per object. A refused value is set on no object.
+- `ctx.apply(v)` asks before the edit begins, so a refused apply runs no edit hook. During a scrub, each value is asked about. Refused ones are skipped, and the release commits the last accepted value, or ends the edit uncommitted when none was accepted.
+- The edit stays open: the editor keeps what the user entered, and its focus. While the refusal shows, the editor is marked `:invalid` and the message shows under the row (a Label tagged `property-error`):
+  - Text fields take the message as `TextField::setInvalidReason`, which also makes it their accessible description. This covers the "string", "int", "float" and "path" editors, each "vector" field, and any TextField inside a custom editor.
+  - Other editors (Checkbox, Dropdown, ColorButton, the flags Button, the "text" editor, a custom widget) take `WidgetState::Invalid` themselves, and the message as their accessible description. Their own description returns afterwards.
+  - The built-in themes draw each built-in editor with a danger border (a Checkbox on its indicator).
+- The refusal ends when a value is accepted, when the edit is cancelled (`ctx.cancel()`, or Escape during a scrub), or when Escape reaches the row (the property's value shows again). `setProperties` and `rebuild()` end it too. Until then the grid does not refresh the editor, so what was refused stays visible. `ctx.refusal()` gives the message.
+- A validator that throws is treated like a setter that throws: the edit is cancelled, every object is restored, and the exception propagates.
 
 Built-in editors re-apply the meta whenever they refresh. An Enum or Flags editor whose items changed, a Vector editor whose component count changed, and a String editor whose suggestions appeared or went are built again by the same built-in factory, and keep focus.
 

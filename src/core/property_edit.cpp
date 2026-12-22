@@ -151,7 +151,54 @@ void PropertyEditorContext::previewEach(
     write([this, &fn](std::size_t o) { return fn(o < before_.size() ? before_[o] : PropertyValue{}, o); });
 }
 
-void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)>& value) {
+bool PropertyEditorContext::accepts(const std::vector<PropertyValue>& values) {
+    const std::shared_ptr<const PropertyDesc> d = desc_;  // keeps the validator alive while it runs
+    const std::shared_ptr<bool> self = alive_;
+    std::optional<std::string> refusal;
+    if (d->meta.validate) {
+        const std::size_t want = valueIndex(d->type);
+        // Once per value: objects given an equal value share one answer.
+        std::vector<const PropertyValue*> asked;
+        for (const PropertyValue& v : values) {
+            if (v.index() != want) continue;
+            if (std::any_of(asked.begin(), asked.end(),
+                            [&](const PropertyValue* a) { return propertyValuesEqual(*d, *a, v); }))
+                continue;
+            asked.push_back(&v);
+            std::optional<std::string> r = d->meta.validate(v);
+            if (lost(self)) return false;
+            if (r && !r->empty()) {
+                refusal = std::move(r);
+                break;
+            }
+        }
+    }
+    const bool ok = !refusal;
+    setRefusal(std::move(refusal));
+    return ok;
+}
+
+void PropertyEditorContext::setRefusal(std::optional<std::string> message) {
+    if (message == refusal_) return;
+    refusal_ = std::move(message);
+    if (*gridAlive_ && !orphaned_) grid_->showRefusal(*this);
+}
+
+void PropertyEditorContext::fail(std::exception_ptr error, const std::shared_ptr<bool>& self) {
+    if (lost(self)) std::rethrow_exception(error);
+    // The edit ends restored; the rest of the editor's session is ignored.
+    if (open_) {
+        try {
+            finish(End::Cancel);
+        } catch (...) {
+            // The first error is the one reported.
+        }
+    }
+    if (!lost(self)) detached_ = true;
+    std::rethrow_exception(error);
+}
+
+void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)>& value, bool checked) {
     if (detached_ || readOnly()) return;
     const std::shared_ptr<bool> self = alive_;
     const Scope scope(*grid_);
@@ -166,9 +213,21 @@ void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)
     if (lost(self) || !open_) return;
     const std::shared_ptr<const PropertyDesc> d = desc_;  // keeps the setter alive while it runs
     const std::size_t n = std::min(objectCount(), before_.size());
+    std::vector<PropertyValue> values(n);
+    for (std::size_t o = 0; o < n; ++o) values[o] = value(o);
+    // Validated before any object's set: a refused value is set on none.
+    if (!checked) {
+        bool ok = false;
+        try {
+            ok = accepts(values);
+        } catch (...) {
+            fail(std::current_exception(), self);
+        }
+        if (!ok || lost(self) || !open_) return;
+    }
     for (std::size_t o = 0; o < n; ++o) {
         if (!open_) return;  // ended by user code
-        PropertyValue v = value(o);
+        PropertyValue& v = values[o];
         if (v.index() != valueIndex(d->type)) continue;  // only the type's alternative is written
         try {
             setRan_ = true;
@@ -176,18 +235,7 @@ void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)
             if (o < after_.size()) after_[o] = v;
             d->set(o, v);
         } catch (...) {
-            const std::exception_ptr error = std::current_exception();
-            if (lost(self)) throw;
-            // The edit ends restored; the rest of the editor's session is ignored.
-            if (open_) {
-                try {
-                    finish(End::Cancel);
-                } catch (...) {
-                    // The setter's error is the one reported.
-                }
-            }
-            if (!lost(self)) detached_ = true;
-            std::rethrow_exception(error);
+            fail(std::current_exception(), self);
         }
         if (lost(self)) return;
     }
@@ -201,11 +249,12 @@ void PropertyEditorContext::commit() {
         grid_->refreshAll();
         return;
     }
-    if (open_) finish(End::Commit);
+    if (open_) finish(commitEnd());
 }
 
 void PropertyEditorContext::cancel() {
     closedInBegin_ = false;
+    setRefusal(std::nullopt);
     if (detached_) {
         detached_ = false;
         const Scope scope(*grid_);
@@ -222,8 +271,16 @@ void PropertyEditorContext::applyWith(const PropertyValue& v, std::string label)
     detached_ = false;
     const std::shared_ptr<bool> self = alive_;
     const Scope scope(*grid_);
+    // Asked before the edit begins: a refused value begins none.
+    bool ok = false;
+    try {
+        ok = accepts({v});
+    } catch (...) {
+        fail(std::current_exception(), self);
+    }
+    if (!ok || lost(self)) return;
     if (!beginWith(std::move(label))) return;
-    preview(v);
+    write([&v](std::size_t) { return v; }, true);
     if (lost(self)) return;
     if (open_) finish(End::Commit);
 }
@@ -237,7 +294,7 @@ void PropertyEditorContext::applyEach(
     if (!beginWith("Edit " + label())) return;
     previewEach(fn);
     if (lost(self)) return;
-    if (open_) finish(End::Commit);
+    if (open_) finish(commitEnd());
 }
 
 void PropertyEditorContext::endForHistory() {

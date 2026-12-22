@@ -28,6 +28,7 @@ namespace wb {
 /// @{
 
 struct DragEvent;
+struct PropertyEditorFactory;  // property_grid.hpp
 
 enum class PropertyType { Bool, Int, Float, String, Enum, Flags, Color, Vector, Path, Object, Array, Custom };
 
@@ -94,6 +95,12 @@ struct PropertyMeta {
     /// The field accepts a drag it answers a value for (nullopt: refused); a drop applies that
     /// value to every object.
     std::function<std::optional<PropertyValue>(const DragEvent&)> acceptDrop{};
+    /// Asked before a value an edit proposes is set: an answer that is not empty refuses it (its
+    /// text says why), nullopt or an empty text accepts it. A refused value is set on no object;
+    /// the editor shows the refusal (PropertyGrid, "Refusing an edit") and the edit stays open to
+    /// correct or cancel. Asked once per value, not once per object (values propertyValuesEqual
+    /// counts equal are one value); only ever passed the type's alternative.
+    std::function<std::optional<std::string>(const PropertyValue&)> validate{};
 };
 
 struct PropertyArray;
@@ -112,6 +119,11 @@ struct PropertyDesc {
     std::function<std::vector<PropertyDesc>()> children{};
     /// Array: its elements.
     std::shared_ptr<const PropertyArray> array{};
+    /// This property's own editor (PropertyGrid): when set (with a create), it is used in place
+    /// of `editor`'s key and of the type's editor. The grid keeps a row's editor across
+    /// setProperties while the row's factory is the same object, so share one factory between the
+    /// descriptors that use it rather than making one per setProperties.
+    std::shared_ptr<const PropertyEditorFactory> editorFactory{};
 };
 
 /// The elements of an Array property, per object.

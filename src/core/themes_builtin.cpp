@@ -47,6 +47,9 @@ void addRules(Theme& t) {
     t.rule({"Button", "", WidgetState::Hovered}, {.backgroundMix = hoverMix});
     t.rule({"Button", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"Button", "", WidgetState::Disabled}, {.foreground = p.textMuted, .clearShadow = true});
+    // A value it cannot accept (a PropertyGrid editor's refused edit): after the checked, hover
+    // and focus rules, so it shows through them.
+    t.rule({"Button", "", WidgetState::Invalid}, {.border = p.danger});
     // Tagged buttons keep their colour in every state: the state mixes tint it.
     for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
@@ -91,6 +94,8 @@ void addRules(Theme& t) {
         t.rule({type, "", WidgetState::Pressed, "indicator"}, {.backgroundMix = pressMix});
         // Disabled: no hover border, and a checked box drops the primary fill.
         t.rule({type, "", WidgetState::Disabled, "indicator"}, {.border = p.border});
+        // A refused value (a PropertyGrid editor): after hover and checked.
+        t.rule({type, "", WidgetState::Invalid, "indicator"}, {.border = p.danger});
         t.rule({type, "", WidgetState::Checked | WidgetState::Disabled, "indicator"}, {.background = p.border,
                                                             .foreground = p.textMuted,
                                                             .border = p.border});
@@ -201,6 +206,7 @@ void addRules(Theme& t) {
     t.rule({"TextEdit", "", WidgetState::Hovered}, {.border = p.textMuted});
     t.rule({"TextEdit", "", WidgetState::Focused}, {.border = p.primary});
     t.rule({"TextEdit", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"TextEdit", "", WidgetState::Invalid}, {.border = p.danger});  // a refused value
     Color editThumb = p.textMuted;
     editThumb.a = 0x80;
     t.rule({"TextEdit", "", {}, "thumb"}, {.background = editThumb, .radius = 3.f});
@@ -272,6 +278,7 @@ void addRules(Theme& t) {
     t.rule({"Dropdown", "", WidgetState::Hovered}, {.backgroundMix = hoverMix});
     t.rule({"Dropdown", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"Dropdown", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"Dropdown", "", WidgetState::Invalid}, {.border = p.danger});  // a refused value
     t.rule({"Dropdown", "", {}, "arrow"}, {.foreground = p.textMuted});
     t.rule({"Dropdown", "", {}, "placeholder"}, {.foreground = p.textMuted});
     t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
@@ -592,6 +599,7 @@ void addRules(Theme& t) {
     t.rule({"ColorButton", "", WidgetState::Hovered}, {.backgroundMix = hoverMix});
     t.rule({"ColorButton", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"ColorButton", "", WidgetState::Disabled}, {.foreground = p.textMuted, .clearShadow = true});
+    t.rule({"ColorButton", "", WidgetState::Invalid}, {.border = p.danger});  // a refused value
     t.rule({"ColorButton", "", {}, "swatch"}, {.border = p.border, .borderWidth = 1.f, .radius = k.radiusSm});
     t.rule({"ColorButton", "", {}, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
     // The property grid: category headers on a raised strip, rows on the grid's background; the

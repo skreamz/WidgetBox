@@ -213,6 +213,7 @@ Size PropertyRow::measure(Size available) {
     float h = name_->measureCached({std::max(0.f, nameW - nameStart() - kNameGap), inf}).h;
     const float valueW = std::max(0.f, w - nameW - s.padding.right);
     if (Widget* v = valueWidget(); v && v->visible()) h = std::max(h, v->measureCached({valueW, inf}).h);
+    if (refusal_ && refusal_->visible()) h += refusal_->measureCached({valueW, inf}).h;  // under the line
     return {w, h + s.padding.top + s.padding.bottom};
 }
 
@@ -222,7 +223,10 @@ void PropertyRow::arrange(Rect r) {
     const float inf = std::numeric_limits<float>::infinity();
     const float nameW = grid_->nameWidth(r.w);
     const float top = r.y + s.padding.top;
-    const float h = std::max(0.f, r.h - s.padding.top - s.padding.bottom);
+    const float valueW = std::max(0.f, r.w - nameW - s.padding.right);
+    // A refusal's message takes the bottom of the row, under the value column.
+    const float noteH = refusal_ && refusal_->visible() ? refusal_->measureCached({valueW, inf}).h : 0.f;
+    const float h = std::max(0.f, r.h - s.padding.top - s.padding.bottom - noteH);
     const auto place = [&](Widget& c, float x, float w) {
         const Size m = c.measureCached({w, inf});
         const float cw = c.layout().crossAlign == Align::Fill ? w : std::min(m.w, w);
@@ -231,9 +235,9 @@ void PropertyRow::arrange(Rect r) {
     };
     const float x0 = nameStart();
     place(*name_, r.x + x0, std::max(0.f, nameW - x0 - kNameGap));
-    const float valueW = std::max(0.f, r.w - nameW - s.padding.right);
     for (Widget* c : {editor_, bar_, static_cast<Widget*>(note_), static_cast<Widget*>(error_)})
         if (c && c->visible()) place(*c, r.x + nameW, valueW);
+    if (noteH > 0) refusal_->arrangeCached({r.x + nameW, top + h, valueW, noteH});
 }
 
 float PropertyRow::dividerX() const { return bounds().x + grid_->nameWidth(bounds().w); }
@@ -256,6 +260,12 @@ PlatformBackend::Cursor PropertyRow::cursor() const {
 
 bool PropertyRow::handleEvent(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e)) {
+        // Escape from the editor (one it did not consume) ends a refusal: the value shows again.
+        if (k->down && k->key == Key::Escape && ctx_.refusal_ && !ctx_.orphaned_ && !k->mods.ctrl && !k->mods.alt &&
+            !k->mods.super && !k->mods.shift) {
+            grid_->revertRefusal(*this);
+            return true;
+        }
         if (!k->down || !expandable() || !hasFocus() || k->mods.ctrl || k->mods.alt || k->mods.super ||
             k->mods.shift)
             return false;
@@ -598,6 +608,11 @@ bool PropertyGrid::matches(const PropertyDesc& d) const { return containsNoCase(
 std::shared_ptr<const PropertyEditorFactory> PropertyGrid::factoryFor(const std::string& key) const {
     auto it = editors_.find(key);
     return it == editors_.end() ? nullptr : it->second;
+}
+
+std::shared_ptr<const PropertyEditorFactory> PropertyGrid::factoryOf(const PropertyDesc& d) const {
+    if (d.editorFactory && d.editorFactory->create) return d.editorFactory;
+    return factoryFor(editorKeyOf(d));
 }
 
 float PropertyGrid::nameWidth(float width) const { return std::max(kMinNameWidth, nameFraction_ * width); }
@@ -960,8 +975,8 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
             auto it = rows_.find(n.path);
             if (it == rows_.end() || it->second->desc().type != n.desc->type) continue;
             const std::string key = editorKeyOf(*n.desc);
-            // A row whose key's factory changed (setEditor) is built again.
-            if (it->second->editorKey_ == key && it->second->factory_ == factoryFor(key)) keep.insert(n.path);
+            // A row whose factory changed (setEditor, PropertyDesc::editorFactory) is built again.
+            if (it->second->editorKey_ == key && it->second->factory_ == factoryOf(*n.desc)) keep.insert(n.path);
         }
     if (openEdit_ && !openEdit_->orphaned_ && !keep.contains(openEdit_->path())) {
         if (!commitOpenEdit() || generation_ != gen) return false;
@@ -1013,6 +1028,8 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
             row->ctx_.desc_ = n.desc;
             row->name_->setText(labelOf(*n.desc));
             row->Widget::setTooltip(n.desc->meta.tooltip);
+            // setProperties and rebuild show the values again: a refusal shown ends.
+            if (refreshReused && row->ctx_.refusal_) row->ctx_.setRefusal(std::nullopt);
             reused.push_back(row);
         } else {
             row = &area_->insert<PropertyRow>(index++, PropertyRow::Passkey{}, *this, n.path, n.desc, n.depth);
@@ -1092,11 +1109,12 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
         row.note_ = &row.add<Label>("\u2026");
         row.note_->setTag("property-note");
     }
-    if (key.empty() && branchType(d.type)) {  // an Object or Array row without an editor
+    const bool own = d.editorFactory && d.editorFactory->create;
+    if (key.empty() && !own && branchType(d.type)) {  // an Object or Array row without an editor
         if (d.type == PropertyType::Array && row.expandable()) buildArrayBar(row);
         return nullptr;
     }
-    const std::shared_ptr<const PropertyEditorFactory> f = factory ? std::move(factory) : factoryFor(key);
+    const std::shared_ptr<const PropertyEditorFactory> f = factory ? std::move(factory) : factoryOf(d);
     const auto note = [&](std::string text, const char* tag) {
         if (!row.note_) row.note_ = &row.add<Label>("");
         row.note_->setText(std::move(text));
@@ -1117,12 +1135,73 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
         note(errorText(error), "property-error");
         return error;
     }
+    // Every editor built (a key's, a descriptor's own, a built-in built again) goes through here.
     row.editor_ = e;
     if (d.meta.acceptDrop) disableTextDrops(*e);
     if (auto* nf = dynamic_cast<NumberField*>(e))
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
     nameEditor(*e, row.name_->text(), d.meta.componentLabels);
+    row.savedDescription_.reset();  // the old editor's
+    if (row.ctx_.refusal_) showRefusal(row);
     return nullptr;
+}
+
+namespace {
+
+// Marks w's text fields (w itself, or those inside it) with the refusal's message (empty: none).
+// Whether there was one. A TextEdit's own parts (its find bar's fields) are not its text.
+bool markTextFields(Widget& w, const std::string& message) {
+    if (auto* tf = dynamic_cast<TextField*>(&w)) {
+        tf->setInvalidReason(message);
+        return true;
+    }
+    if (dynamic_cast<TextEdit*>(&w)) return false;
+    bool any = false;
+    for (const auto& c : w.children()) any = markTextFields(*c, message) || any;
+    return any;
+}
+
+}  // namespace
+
+void PropertyGrid::showRefusal(PropertyEditorContext& c) {
+    auto it = rows_.find(c.path());
+    if (it != rows_.end() && &it->second->ctx_ == &c) showRefusal(*it->second);
+}
+
+void PropertyGrid::showRefusal(PropertyRow& row) {
+    const std::optional<std::string>& refusal = row.ctx_.refusal_;
+    if (refusal) {
+        if (!row.refusal_) {
+            row.refusal_ = &row.add<Label>("");
+            row.refusal_->setTag("property-error");
+            row.refusal_->setWrap(true);
+        }
+        row.refusal_->setText(*refusal);
+        row.refusal_->setVisible(true, Transition::Immediate);
+    } else if (row.refusal_) {
+        row.refusal_->setVisible(false, Transition::Immediate);
+    }
+    row.invalidateLayout();
+    Widget* e = row.editor_;
+    if (!e) return;
+    // Text fields take the message as their invalid reason (the state and their description);
+    // an editor without one takes the state and the description itself.
+    if (markTextFields(*e, refusal ? *refusal : std::string())) return;
+    e->setInvalidState(refusal.has_value());
+    if (refusal) {
+        if (!row.savedDescription_)
+            row.savedDescription_ = e->accessOverrides_ ? e->accessOverrides_->description : std::string();
+        e->setAccessibleDescription(*refusal);
+    } else if (row.savedDescription_) {
+        e->setAccessibleDescription(std::exchange(row.savedDescription_, std::nullopt).value_or(std::string()));
+    }
+}
+
+bool PropertyGrid::revertRefusal(PropertyRow& row) {
+    const Scope scope(*this);
+    row.ctx_.setRefusal(std::nullopt);
+    // The values, read again, shown in the editor (getters and the factory's refresh are user code).
+    return refreshRow(row);
 }
 
 void PropertyGrid::dropRow(PropertyRow& row) {
@@ -1200,6 +1279,8 @@ bool PropertyGrid::showValues(PropertyRow& row) {
     if (row.factory_ && !detail::propertyEditorFits(*row.editor_, c)) {
         const std::shared_ptr<bool> alive = alive_;
         const std::shared_ptr<bool> token = c.alive_;
+        // What was refused goes with the old editor: the new one shows the values.
+        c.setRefusal(std::nullopt);
         Widget* old = std::exchange(row.editor_, nullptr);
         bool hadFocus = false;
         if (Window* win = window())
@@ -1219,6 +1300,7 @@ bool PropertyGrid::showValues(PropertyRow& row) {
     }
     row.editor_->setVisible(true, Transition::Immediate);
     row.editor_->setEnabled(!c.readOnly());
+    if (c.refusal_) return true;  // what was refused stays shown until the refusal ends
     if (!row.factory_ || !row.factory_->refresh) return true;
     const std::shared_ptr<bool> alive = alive_;
     const std::shared_ptr<const PropertyEditorFactory> f = row.factory_;  // stays alive while it runs

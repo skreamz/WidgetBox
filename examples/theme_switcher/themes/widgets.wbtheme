@@ -32,6 +32,9 @@ Button:checked { background: mix($primary, 25%); border-color: $primary }
 Button:hover { background: mix($hover-tint, $hover-amount) }
 Button:pressed { background: mix($press-tint, $press-amount) }
 Button:disabled { color: $text-muted; shadow: none }
+// A value it cannot accept (a PropertyGrid editor's refused edit): after the checked, hover and
+// focus rules, so it shows through them.
+Button:invalid { border-color: $danger }
 // Tagged buttons keep their colour in every state: the state mixes tint it.
 Button.primary { background: $primary; color: $on-primary; border-color: $primary }
 Button.danger { background: $danger; color: $on-primary; border-color: $danger }
@@ -75,6 +78,7 @@ Checkbox::indicator:checked { background: $primary; border-color: $primary }
 Checkbox::indicator:pressed { background: mix($press-tint, $press-amount) }
 // Disabled: no hover border, and a checked box drops the primary fill.
 Checkbox::indicator:disabled { border-color: $border }
+Checkbox::indicator:invalid { border-color: $danger }  // a refused value (a PropertyGrid editor)
 Checkbox::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
 // An indeterminate Checkbox's box: the primary fill with an on-primary dash.
 Checkbox::mixed {
@@ -93,6 +97,7 @@ Radio::indicator:hover { border-color: $text-muted }
 Radio::indicator:checked { background: $primary; border-color: $primary }
 Radio::indicator:pressed { background: mix($press-tint, $press-amount) }
 Radio::indicator:disabled { border-color: $border }
+Radio::indicator:invalid { border-color: $danger }
 Radio::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
 
 // Switch: transparent like Checkbox; a border-coloured pill track that takes the primary colour
@@ -184,6 +189,7 @@ TextEdit {
 TextEdit:hover { border-color: $text-muted }
 TextEdit:focus { border-color: $primary }
 TextEdit:disabled { color: $text-muted }
+TextEdit:invalid { border-color: $danger }  // a refused value
 TextEdit::thumb { background: alpha($text-muted, 50%); radius: 3 }
 TextEdit::thumb:hover { background: alpha($text-muted, 70%) }
 TextEdit::selection { background: alpha($primary, 40%) }
@@ -237,6 +243,7 @@ Dropdown {
 Dropdown:hover { background: mix($hover-tint, $hover-amount) }
 Dropdown:pressed { background: mix($press-tint, $press-amount) }
 Dropdown:disabled { color: $text-muted }
+Dropdown:invalid { border-color: $danger }  // a refused value
 Dropdown::arrow { color: $text-muted }
 Dropdown::placeholder { color: $text-muted }
 DropdownItem { background: transparent; radius: $radius-sm; padding: $item-pad-y $item-pad-x; transition: $transition }
@@ -498,6 +505,7 @@ ColorButton {
 ColorButton:hover { background: mix($hover-tint, $hover-amount) }
 ColorButton:pressed { background: mix($press-tint, $press-amount) }
 ColorButton:disabled { color: $text-muted; shadow: none }
+ColorButton:invalid { border-color: $danger }  // a refused value
 ColorButton::swatch { border-color: $border; border-width: 1; radius: $radius-sm }
 ColorButton::checker { background: $surface-raised; color: $border }
 // The property grid: category headers on a raised strip, rows on the grid's background; the
