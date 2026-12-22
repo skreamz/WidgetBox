@@ -17,7 +17,8 @@
 ///     (UIKeyboardWillChangeFrameNotification's end frame converted into the attached view,
 ///     keyboardRectInBounds; none on UIKeyboardWillHideNotification). The sdl3 backend sends SDL a
 ///     zero-height text input area there, so SDL does not shift its view itself.
-///   - Android: the text scale (the configuration's fontScale), reduced motion
+///   - Android: the text scale (the configuration's fontScale), the display's density
+///     (displayDensity), reduced motion
 ///     (animator_duration_scale 0, observed) and the keyboard rectangle (keyboardRectFromScreen,
 ///     re-read when the activity's layout or the keyboard's inset animation changes), through the
 ///     Java class org.widgetbox.app.WidgetBoxNative (platform/android), whose natives attach
@@ -27,7 +28,10 @@
 ///     list), the host thread waits inside poll() from the old activity's onPause (or onDestroy)
 ///     to the new one's onCreate; that poll() then returns true and the host re-attaches its
 ///     window with the new activity (SDL_GetAndroidActivity) and draws no frame before its next
-///     SDL event pump (wb::App does both).
+///     SDL event pump (wb::App does both). The park belongs to the process, not to one attach:
+///     a re-creation that comes while the host is still re-attaching for the previous one, or
+///     before the new activity got its surface, parks it all the same, so any number of
+///     re-creations, however close together, keep the app running.
 ///   - Linux and others: nothing. The text size and reduced motion need the D-Bus settings portal,
 ///     which the module does not read yet.
 ///
@@ -82,7 +86,12 @@
 ///   3. calls refresh() at startup and whenever its own toolkit reports a settings change
 ///      (the app returning to the foreground, a window gaining focus; on Windows also
 ///      WM_SETTINGCHANGE if the host's window procedure sees it);
-///   4. calls poll() in its loop, after its events and before Context::update.
+///   4. calls poll() in its loop, after its events and before Context::update;
+///   5. Android: after poll(), gives displayDensity() to its backend as every window's display
+///      scale (with sdl3::Platform: setDisplayScaleOverride), so the layout, text and touch sizes
+///      follow a display-size change.
+/// With widgetbox::sdl3, sdl3::NativeLink does steps 2 to 5 for SDL windows, and on Android
+/// re-attaches them after an activity re-creation.
 #pragma once
 
 #include <cstdint>
@@ -170,6 +179,14 @@ public:
     /// null where the platform has none. Host thread. Lives as long as the Platform: detach it
     /// (setAccessibilityBridge(nullptr)) before destroying the Platform.
     AccessibilityBridge* accessibility();
+    /// Android: the display's density (densityDpi / 160, the factor SDL takes as the display's
+    /// content scale) as of the last poll(): reported at attach and on every configuration change,
+    /// so it follows a display-size change or a fold that configChanges keeps from re-creating the
+    /// activity. nullopt before the first report and on every other platform. SDL 3.4.18 reads the
+    /// density only at startup: the host gives this to its backend as every window's display scale
+    /// (wb::App does, through sdl3::Platform::setDisplayScaleOverride). poll() returns true when it
+    /// changed. Host thread.
+    std::optional<float> displayDensity() const;
     /// Called from any thread, once per batch of posts until the next poll(), never under the
     /// Platform's lock. Null means no calls. A post already running may still call the previous
     /// callable after setWake returns.

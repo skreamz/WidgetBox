@@ -32,6 +32,13 @@
 // swapchain creation racing Android's surface destruction) is expected: the host lets go of the
 // swapchain and the surface and skips frames until the background event; a loss with no background
 // within kSurfaceLostFrames frames is a failure. The tour's lifecycle step injects one on the desktop.
+//
+// The native module, as the SDL3 host: attached through sdl3::NativeLink and polled every
+// iteration, the suspended ones included (Android parks the host inside the poll during an
+// activity re-creation), for the system settings, the phone keyboard and, on Android, the display
+// density as the window's scale. The poll that re-attached after a re-creation draws no frame
+// ("game-ui activity re-created"); SDL's background and foreground around it give the host a new
+// surface and swapchain, and the first frame drawn after it logs "game-ui frame-after-recreation".
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -44,6 +51,9 @@
 
 #include <SDL3/SDL.h>
 
+#if WB_SDL3_HAS_NATIVE
+#include <widgetbox/native.hpp>
+#endif
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/vulkan.hpp>
 #if WB_SDL3_HAS_TEXT
@@ -797,6 +807,16 @@ int run(const Options& o) {
     wb::text::install(ctx);
 #endif
     platform.syncWindows(ctx);
+#if WB_SDL3_HAS_NATIVE
+    // After the Context (destroyed before it) and destroyed before the SDL window (SdlSession);
+    // ~NativeLink detaches the window first.
+    wb::native::Platform native(ctx);
+    native.setWake(platform.wakeHook());
+    wb::sdl3::NativeLink nativeLink(ctx, platform, native);
+    nativeLink.attach(main);
+    native.refresh();
+    nativeLink.poll();
+#endif
 
     GameWorld world;
     std::string themeText;
@@ -918,15 +938,36 @@ int run(const Options& o) {
     SceneFrame sceneFrame;
     wb::vulkan::Frame frame;  // the last one taken, drawn again while render() gives no new one
     bool allRecorded = true;
+    bool recreated = false;  // Android: an activity re-creation, until a frame is drawn after it
     for (std::uint64_t n = 0; running && !ui.finished();) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = false;
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) host.resized();
+#if WB_SDL3_HAS_NATIVE
+            nativeLink.processEvent(e);  // the native settings, re-read on focus (the foreground: the link)
+#endif
             // The host's ray input on the in-world terminal, per pointer (mouse or finger).
             if (routeTerminalEvent(ui, world, e, sdlWindow, main.layoutSize())) continue;
             platform.processEvent(ctx, e);
         }
+#if WB_SDL3_HAS_NATIVE
+        // Before the suspended check below: Android asks a host in the background to wait for an
+        // activity re-creation too. After one, no frame in this iteration (NativeLink::Polled).
+        const wb::sdl3::NativeLink::Polled polled = nativeLink.poll();
+        if (polled.lifecycleMissed) {
+            // SDL gave this re-creation no background or foreground (a resume reached SDL first):
+            // the same swapchain and surface teardown and rebuild as for a pair the watch saw.
+            SDL_Log("game-ui re-creation without lifecycle events: applying background and foreground");
+            ++life.backgrounds;
+            ++life.foregrounds;
+        }
+        if (polled.reattached) {
+            SDL_Log("game-ui activity re-created");
+            recreated = true;
+            continue;
+        }
+#endif
         // The lifecycle the watch recorded, in order: a background then a foreground seen in one
         // drain suspends, then resumes. The newest event decides where the loop ends up.
         const int backgrounds = life.backgrounds.exchange(0);
@@ -1003,6 +1044,7 @@ int run(const Options& o) {
         lastFrame.backdropCaptures = now2.backdropCaptures - statsBefore.backdropCaptures;
         statsBefore = now2;
         drawn.frame(true);
+        if (std::exchange(recreated, false)) SDL_Log("game-ui frame-after-recreation");
         ++n;
     }
     device->waitIdle();

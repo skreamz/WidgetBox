@@ -227,15 +227,36 @@ A host that does not use the SDL backend implements `wb::ProcessLauncher` and `w
 
 **Low memory.** `wb::App` trims on SDL's `LowMemory`. A host that listens for its own low-memory signal (SDL's `SDL_EVENT_LOW_MEMORY`, the toolkit's, the OS's) calls `ctx.trimMemory()` on the thread that owns the Context, between frames, never inside `update`, `prepareFrame` or `render`. It frees the text layouts, the glyph pages the last frame does not draw from, the CPU copies of textures with a reloader (`ctx.setTextureReloader(id, reload)`) and, through `RendererBackend::trimMemory()`, the renderer's layer textures, and it returns a `MemoryTrimReport`. It requests a redraw, and the next frame looks the same. In borrowing mode `sdl3::Renderer::trimMemory()` frees nothing while a frame is open (between `beginFrame` and `render`), so call it before `beginFrame`. Connect `ctx.textureReloadFailed` (`Signal<TextureId>`) if you register reloaders: a reload that fails leaves a transparent texture and emits it once. See the [mobile guide](mobile.md), section 18.
 
+**The native module for your own SDL window.** A host that makes its own SDL window gets what `wb::App` gets from the native module (the system text size and reduced motion, the phone keyboard, and on Android the display density and surviving an activity re-creation) through `sdl3::NativeLink`, with no platform code of its own:
+
+```cpp
+wb::native::Platform native(ctx);                 // after the Context, so destroyed before it
+native.setWake(platform.wakeHook());
+wb::sdl3::NativeLink link(ctx, platform, native); // destroyed before `native`; it detaches its windows
+link.attach(main);                                // its SDL window's OS handles, through `platform`
+native.refresh();
+link.poll();                                      // the first frame gets the density
+// each SDL event, after your own handling:
+link.processEvent(e);                             // re-reads the settings on focus, theme, content scale (the foreground: at poll())
+// each loop iteration, after the events and before ctx.update(dt), also while suspended:
+const auto polled = link.poll();
+if (polled.lifecycleMissed) { /* do what you do on background, then on foreground */ }
+if (polled.reattached) continue;                  // Android: no frame in this iteration
+```
+
+On Android, keep polling while the app is in the background: an activity re-creation parks the host inside `poll()`, and the link sets the hint (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY`) that lets SDL keep the host. After `reattached`, a GPU window the host claimed itself has a new surface: claim it again before the next frame, and do not block in an event wait before the next `poll()`. Usually the next event pump brings the background events and then waits for the new surface; when a resume reached SDL's lifecycle queue first (the new surface's, or the next re-creation's), the queue has dropped that pause and sends no lifecycle event for the re-creation, and the next `poll()` reports `lifecycleMissed`: do what you do on background and foreground then (wb::App applies the four events itself). The two flags never come in the same poll: when a second re-creation re-attaches before the first one's pair was decided, only the second one's follows. `examples/game_ui`'s two hosts and the Vulkan smoke app do this ([game UI guide](game-ui.md), section 8); the [mobile guide](mobile.md), section 17, has the details.
+
 **Haptics.** The Context has none until you give it a backend. On a phone or a Mac, create the native module (the [mobile guide](mobile.md), section 17) and install its backend:
 
 ```cpp
 wb::native::Platform native(ctx);
 ctx.setHaptics(&native.haptics());    // before the first frame
-// ... each frame: native.poll();      // it sends the pending requests
+// ... each frame: native.poll();      // it sends the pending requests (with a NativeLink: link.poll())
 // before destroying `native`:
 ctx.setHaptics(nullptr);
 ```
+
+With a `sdl3::NativeLink` (above), call `link.poll()` each frame instead of `native.poll()`: it includes it.
 
 `haptics()` lives as long as the `Platform`, so detach it first. It records at most one request per kind and sends them from `poll()`, so a host that never polls feels nothing. Requests made while the Context is suspended or before a window is attached are dropped. Any other `HapticsBackend` works the same way.
 
@@ -248,10 +269,10 @@ ctx.setHaptics(nullptr);
 ```cpp
 wb::native::Platform native(ctx);
 native.setWake(platform.wakeHook());
-native.attach(main, nativeWindow);                  // a wb::native::NativeWindow for the host's window
+native.attach(main, nativeWindow);                  // a wb::native::NativeWindow (with a NativeLink: link.attach(main))
 ctx.setAccessibilityBridge(native.accessibility()); // after attach; null where there is none
 // ... each frame, after the events and before ctx.update(dt):
-native.poll();                                      // the reader's state and the actions it asks for
+native.poll();                                      // the reader's state and its actions (with a NativeLink: link.poll())
 // teardown, before destroying `native`:
 ctx.setAccessibilityBridge(nullptr);
 ```

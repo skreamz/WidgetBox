@@ -22,6 +22,10 @@
 #include "widgetbox/process.hpp"
 #include "widgetbox/theme_file.hpp"  // kDefaultMaxFileBytes
 
+namespace wb::native {
+class Platform;
+}
+
 namespace wb::sdl3 {
 
 /// @addtogroup app
@@ -542,6 +546,17 @@ public:
     /// sync succeeds.
     /// Returns whether any window's dpi scale, size or safe insets changed.
     bool syncWindows(Context& ctx);
+    /// Replaces SDL's display scale (SDL_GetWindowDisplayScale) for every mapped window and every
+    /// window opened or attached afterwards: the dpi scale, the logical size, the cached factor
+    /// (pointer mapping, the text input area, the safe insets, the size limits) and windowScale
+    /// follow it. nullopt, or a value that is not finite or not above 0, gives SDL's back. When
+    /// the value changed it re-syncs (syncWindows) and returns whether any window changed.
+    /// Android: SDL 3.4.18 reads the display's density only at startup, so a display-size change
+    /// would keep the old scale. sdl3::NativeLink (and so wb::App) drives this override from the
+    /// native module's density there: it sets it at the first density report and at each change,
+    /// so a value set here lasts until the next report. Elsewhere nothing reports a density and
+    /// the override is the host's alone.
+    bool setDisplayScaleOverride(Context& ctx, std::optional<float> scale);
 
     /// Starts (options set) or stops (nullopt) SDL text input, the on-screen keyboard on phones,
     /// on the window mapped to `id`; ignores unknown ids. Context calls it when focus moves to or
@@ -770,6 +785,10 @@ private:
     static bool SDLCALL lifecycleWatch(void* userdata, SDL_Event* e);
     static void applyLifecycle(Context& ctx, int state);
     std::optional<WindowInfo> lookupWindow(Context& ctx, SDL_WindowID id) const;
+    /// The display scale of `w`: setDisplayScaleOverride's value, else SDL's.
+    float displayScaleOf(SDL_Window* w) const;
+    /// toLogicalFactor of `w`'s pixel density and displayScaleOf(w).
+    float factorOf(SDL_Window* w) const;
 
     SDL_Window* makeWindow(const WindowDesc& desc, bool shown, float& factor);
     void map(WindowId id, const Entry& e);
@@ -795,6 +814,7 @@ private:
     std::function<void(WindowId, SDL_Window*)> windowCreated_, windowDestroying_;
     std::function<void(WindowId)> closeRequested_;
     bool createHidden_ = false;
+    std::optional<float> displayScale_;  ///< setDisplayScaleOverride's value
 };
 
 /// The desktop file system through SDL3: SDL_EnumerateDirectory with SDL_GetPathInfo per entry
@@ -973,6 +993,109 @@ public:
     bool supported() const override;
     std::unique_ptr<wb::ChildProcess> start(const wb::ProcessSpec& spec, std::string* error = nullptr) override;
 };
+
+#if WB_SDL3_HAS_NATIVE
+/// Connects SDL windows to a native::Platform (widgetbox::native, <widgetbox/native.hpp>) the way
+/// wb::App does, for an embedded host with its own loop and its own SDL windows: it supplies each
+/// window's OS handles and does steps 2 to 5 of native.hpp's list (attach, refresh on the events
+/// that call for it, poll, the display scale), including everything Android needs to keep the
+/// host running through an activity re-creation. The host makes the native::Platform, calls
+/// setWake and a first refresh(), and installs haptics() and accessibility() as it wants
+/// (docs/guides/mobile.md, section 17). wb::App uses it for its own windows. Declared where
+/// widgetbox::sdl3 is built with widgetbox::native (WB_SDL3_HAS_NATIVE); the host links
+/// widgetbox::native too. Host thread only.
+///
+/// Android: a re-creation that WidgetBoxActivity keeps the host through (the
+/// [mobile guide](mobile.md), section 3) needs SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, which the
+/// constructor sets to "1" unless the host set it already (without it SDL ends the process at the
+/// new activity's onCreate, and WidgetBoxActivity then lets SDL quit as it would alone). A host
+/// that wants SDL's quit sets it to "0" before constructing the link. After the re-creation SDL's activity
+/// is a new Java object: poll() notices it, re-attaches the windows, which moves the native
+/// module's listeners (the keyboard, the settings, the density, the screen reader) to the new
+/// activity, and reports it (Polled::reattached). One link, like one native::Platform, per
+/// process there.
+class NativeLink {
+public:
+    /// What poll() did.
+    struct Polled {
+        /// native::Platform::poll() applied something. Independent of `reattached`, which can be
+        /// true when this is false (the host's own native poll took the re-creation's post, or the
+        /// activity changed before it was posted).
+        bool any = false;
+        /// Android: the windows were re-attached to a new activity. Never set together with
+        /// `lifecycleMissed`. The host draws no frame in this loop iteration, and does not block
+        /// in an event wait before its next poll(): SDL has not yet given it the pause the
+        /// re-creation queued, and the old surface is gone.
+        /// Usually its next event pump then brings the background events and waits for the new
+        /// surface (the foreground events); when it does not, the next poll() reports
+        /// `lifecycleMissed`. The host re-applies what the new activity starts without
+        /// (fullscreen, the screen saver flag, the orientation) and, for a GPU window it claimed
+        /// itself, claims it again (the window has a new surface). wb::App does all of this.
+        bool reattached = false;
+        /// Android: the poll after a `reattached` found that SDL gave the host no background
+        /// events for the re-creation: a resume reached SDL's lifecycle queue before the host's
+        /// next event pump (the new surface's, or the next re-creation's in its onPause) and
+        /// cancelled the pause the re-creation had queued, so SDL sends neither background nor
+        /// foreground for it, while the window already has its new surface. The host does now
+        /// what it does on background and then foreground: it rebuilds what it built on the old
+        /// surface (a swapchain, a VkSurfaceKHR, a GPU claim) and draws again. wb::App applies the
+        /// four lifecycle events itself, so its lifecycle handler sees a re-creation as a
+        /// background and a foreground either way. Never set together with `reattached`: when a
+        /// further re-creation re-attached in the same poll, this one's pair is dropped (that
+        /// re-creation's own pause or `lifecycleMissed` follows). After a park that timed out it
+        /// can follow a pair the host already had, so applying it again must be harmless.
+        bool lifecycleMissed = false;
+    };
+
+    /// The Context, the sdl3::Platform and the native::Platform outlive the link. Android: sets
+    /// SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY to "1" unless the host set it (to any value: "0"
+    /// opts out of surviving re-creations). Adds an SDL event watch (SDL is initialized).
+    NativeLink(Context& ctx, Platform& sdl, native::Platform& native);
+    /// Detaches the windows it attached (native::Platform::detach) and removes its event watch.
+    ~NativeLink();
+    NativeLink(const NativeLink&) = delete;
+    NativeLink& operator=(const NativeLink&) = delete;
+
+    /// Attaches `w` to the native::Platform with the OS handles of its SDL window, which `w` must
+    /// be mapped to in the sdl3::Platform (openWindow, createWindow or attachWindow). The handles
+    /// come from SDL's window properties, on Android SDL's activity. Does nothing for a window
+    /// that is not mapped, or where SDL has no handles (the offscreen video driver). Attaching an
+    /// attached window again re-attaches it.
+    void attach(Window& w);
+    /// The same by id, for a window the sdl3::Platform maps before the Context knows it: the
+    /// sdl3::Platform's window-created handler (wb::App attaches its windows there).
+    void attach(WindowId id);
+    /// Detaches the window (native::Platform::detach). A host that destroys a window while the
+    /// link lives calls it first.
+    void detach(WindowId id);
+    /// Each SDL event the host takes, once, anywhere in its event drain (it only posts a re-read,
+    /// so the order does not matter; the examples call it first, before handling that may skip
+    /// the rest of the drain for an event): re-reads the native settings
+    /// (native::Platform::refresh) on the events after which wb::App does: the system theme
+    /// changing, a window gaining focus and a display's content scale changing. The app entering
+    /// the foreground is seen by the link's own event watch (SDL raises the lifecycle events only
+    /// to watches) and refreshed at the next poll(). Settings the OS does not push (Windows: text
+    /// size and animations) are read then.
+    void processEvent(const SDL_Event& e);
+    /// Each loop iteration, after the host's events and before Context::update, also while the
+    /// app is in the background (Android has the host wait inside it during a re-creation):
+    /// native::Platform::poll(); on Android, re-attaches the windows when SDL's activity changed;
+    /// then, when native::Platform::displayDensity() changed since the link last saw it, gives it
+    /// to the sdl3::Platform as every window's display scale (setDisplayScaleOverride). Only
+    /// Android reports a density, so elsewhere the link never touches the override. Call it once
+    /// right after the first refresh() too, so the first frame has the density. It includes
+    /// native::Platform::poll() (the settings, the keyboard, the haptics, the screen reader's
+    /// actions): with a link the host calls this instead of native::Platform::poll(). A host that
+    /// also polls the native::Platform before calling this still gets the re-attach and the
+    /// density in the same iteration, which the link checks at every poll; polled after it, the
+    /// re-attach would come one iteration late, after a frame drawn on the gone surface.
+    Polled poll();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+#endif
 
 /// @}
 

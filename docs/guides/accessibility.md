@@ -453,7 +453,7 @@ native.poll();                                              // the reader's stat
 ctx.setAccessibilityBridge(nullptr);
 ```
 
-The bridge lives as long as the `Platform`: clear it from the Context first, as with `setHaptics(nullptr)`. A host that never calls `poll()` never learns that a screen reader is on, so it never builds a tree.
+The bridge lives as long as the `Platform`: clear it from the Context first, as with `setHaptics(nullptr)`. A host that never calls `poll()` never learns that a screen reader is on, so it never builds a tree. A host with SDL windows attaches them through `sdl3::NativeLink` instead (`link.attach(mainWindow)`) and calls `link.poll()` in place of `native.poll()`, which it includes ([embedding guide](embedding-sdl3.md), section 11).
 
 **A custom bridge** (a test, a remote inspector) implements `AccessibilityBridge::accessibilityEvents(AccessTree& tree, std::span<const AccessEvent> events)` and tells the Context a reader is active:
 

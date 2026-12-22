@@ -19,6 +19,14 @@
 // meets the in-world terminal (routeTerminalRay), which the terminal takes. Lifecycle: an
 // SDL_AddEventWatch records background and foreground (and pauses the renderer at once); the loop
 // applies Context::suspend() and resume() and logs "game-ui resumed screen=<s> focus=<w>".
+//
+// The native module (docs/guides/mobile.md section 17), attached through sdl3::NativeLink and
+// polled every iteration, the suspended ones included: the system text size and reduced motion,
+// the phone keyboard and, on Android, the display density as the window's scale (a display-size
+// change re-scales the UI) and an activity re-creation the host is kept through: it waits inside
+// the poll while Android replaces the activity; the poll that re-attached draws no frame (logs
+// "game-ui activity re-created"), and the next frame claims the window again, on the new surface
+// ("game-ui frame-after-recreation" once it is drawn).
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +40,9 @@
 #include <SDL3/SDL.h>
 
 #include <widgetbox/sdl3.hpp>
+#if WB_SDL3_HAS_NATIVE
+#include <widgetbox/native.hpp>
+#endif
 #if WB_SDL3_HAS_TEXT
 #include <widgetbox/text.hpp>
 #endif
@@ -271,6 +282,16 @@ int runSdl3(const Options& o) {
     wb::text::install(ctx);
 #endif
     platform.syncWindows(ctx);
+#if WB_SDL3_HAS_NATIVE
+    // After the Context (destroyed before it), before the window goes (~Host); ~NativeLink
+    // detaches the window first.
+    wb::native::Platform native(ctx);
+    native.setWake(platform.wakeHook());
+    wb::sdl3::NativeLink nativeLink(ctx, platform, native);
+    nativeLink.attach(main);
+    native.refresh();
+    nativeLink.poll();
+#endif
 
     GameWorld world;
     std::string themeText;
@@ -379,14 +400,36 @@ int runSdl3(const Options& o) {
     // Set when an acquire reported VK_ERROR_SURFACE_LOST_KHR: the next frame releases the window
     // and claims it again (a new surface and swapchain).
     bool reclaimWindow = false;
+    bool recreated = false;  // Android: an activity re-creation, until a frame is drawn after it
     for (std::uint64_t n = 0; running && !ui.finished();) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = false;
+#if WB_SDL3_HAS_NATIVE
+            nativeLink.processEvent(e);  // the native settings, re-read on focus (the foreground: the link)
+#endif
             // The host's ray input on the in-world terminal, per pointer (mouse or finger).
             if (routeTerminalEvent(ui, world, e, host.window, main.layoutSize())) continue;
             platform.processEvent(ctx, e);
         }
+#if WB_SDL3_HAS_NATIVE
+        // Before the suspended check below: Android asks a host in the background to wait for an
+        // activity re-creation too. After one, no frame in this iteration (NativeLink::Polled),
+        // and the window has a new surface: claimed again before the next frame.
+        const wb::sdl3::NativeLink::Polled polled = nativeLink.poll();
+        if (polled.lifecycleMissed) {
+            // SDL gave this re-creation no background or foreground (a resume reached SDL first):
+            // the same suspend and resume as for a pair the watch saw, below.
+            SDL_Log("game-ui re-creation without lifecycle events: applying background and foreground");
+            ++host.life.backgrounds;
+            ++host.life.foregrounds;
+        }
+        if (polled.reattached) {
+            SDL_Log("game-ui activity re-created");
+            reclaimWindow = recreated = true;
+            continue;
+        }
+#endif
         // The lifecycle the watch recorded, in order: a background then a foreground seen in one
         // drain suspends, then resumes. The newest event decides where the loop ends up.
         const int backgrounds = host.life.backgrounds.exchange(0);
@@ -527,6 +570,7 @@ int runSdl3(const Options& o) {
         statsBefore = now2;
         ++n;
         drawn.frame(target != nullptr);
+        if (target && std::exchange(recreated, false)) SDL_Log("game-ui frame-after-recreation");
         if (!target) SDL_WaitEventTimeout(nullptr, 16);  // nothing visible: do not spin
     }
 

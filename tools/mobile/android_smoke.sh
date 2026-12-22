@@ -34,34 +34,47 @@
 #           ("probe-above-keyboard=1"). Then it changes the font scale, the animator duration
 #           scale and night mode and waits for the app's "settings ..." line to follow each; the
 #           EXIT trap puts the three back (font_scale 1.0, animator_duration_scale 1, night no).
+#           After the system Back: configuration changes that re-lay out instead of re-creating
+#           (the app again: "wm density 320" gives its window the new scale, "dpi=2", with the
+#           same pid and no re-creation, and a tap still counts; then "wm density reset"; then a
+#           resource overlay enabled and disabled, likewise; the EXIT trap resets the density and
+#           disables the overlay), then re-creation through Activity.recreate() (the app with
+#           --wb-smoke-recreate=1, =2,0 and =3,150: every re-creation kept, no "host parked:
+#           false", a frame after the last, the same pid, one "main-start", a tap that counts;
+#           the live activities after a GC in the app: within 90 s at most 2, the current and the
+#           first (SDL's main() frame), and no more after 3 re-creations than after 1; else a
+#           heap dump with the reference chains and a failure).
 #           With WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the
 #           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
 #           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
 #           centre: "idle-input frames-before=<n>" with the same n, then "idle-redrawn frames=<m>",
 #           m > n), then orientation (the app with --wb-smoke-orientation, the device held in
 #           portrait: "orientation landscape ok", then "orientation portrait ok"), then activity
-#           re-creation (the app again, the keyboard up: "wm density 320",
-#           then "wm density reset", each re-creating the activity; after each "wb::App: activity
-#           re-created", a frame ("frame-after-resume"), the same pid, one "main-start" and a tap
-#           counted on from before ("counter=<n>"); after the first, a held button's haptic and
-#           the keyboard shown again; then HOME and back, and a density change made while the app
-#           is in the background; then the accessibility nodes again in the re-created activity,
-#           and once more after a re-creation at "wm density 320", then "wm density reset"; the
-#           EXIT trap resets the density too), then a second start in a
+#           re-creation with the app in use (the app again, the keyboard up; each re-creation
+#           asked with the intent extra wb_recreate=1; after each "wb::App: activity re-created",
+#           a frame ("frame-after-resume"), the same pid, one "main-start" and a tap counted on
+#           from before ("counter=<n>"); after the first, a held button's haptic and the keyboard
+#           shown again; then HOME and back, and a re-creation asked as the app comes back from
+#           HOME; then the accessibility nodes again in the re-created activity, and once more
+#           after another re-creation), then a second start in a
 #           warm process (main returned: that process ends, and a fresh one runs one main),
 #           then the system file picker (the app with --wb-smoke-picker: DocumentsUI's SAVE
 #           tapped, "picker-saved=1 uri=content://...", the saved file picked in an Open picker,
 #           "picker-read=wb-smoke-picker", a third picker cancelled with Back,
 #           "picker-cancelled=1"), then the Save picker again with "wm density 320" while
-#           DocumentsUI shows (both activities re-created; SAVE tapped in the new DocumentsUI:
-#           "wb::App: activity re-created", then "picker-saved=1", the same pid, one
+#           DocumentsUI shows (DocumentsUI re-created, the app's activity not; SAVE tapped in the
+#           new DocumentsUI: "picker-saved=1", the app at "dpi=2", the same pid, one
 #           "main-start"; the density reset). Without it the script says the extended steps were
 #           skipped.
 #   vulkan  drives widgetbox_vulkan_smoke (tests/mobile/vulkan_smoke_app.cpp): its first frame
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
 #           mark, "skin-mark ok"), HOME (the swapchain and the surface go) and resume (a new surface,
-#           no texture created again, the probe), rotation (a swapchain recreation, then 60
+#           no texture created again, the probe), an activity re-creation (intent extra
+#           wb_recreate: the same pid, "WB_VK activity re-created", then a new surface and
+#           swapchain with the probe again; then once more with the host's release held until
+#           SDL's resume of the new surface (wb_release_late_ms), which also requires "WB_VK
+#           re-creation without lifecycle events"), rotation (a swapchain recreation, then 60
 #           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
 #           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
 #           "WB_VK effect-glow fail", "WB_VK skin-mark fail", "WB_VK error" or "WB_VK validation"
@@ -74,8 +87,11 @@
 #           "game-ui waiting-for-landscape pixels=<w>x<h>" line shows a portrait size; then
 #           "game-tour <step>" lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
-#           lifecycle ok"), a rotation away from the size it logs ("game-ui waiting-for-rotation
-#           pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
+#           lifecycle ok"), an activity re-creation while the tour holds for the rotation (intent
+#           extra wb_recreate: the same pid, "game-ui activity re-created", then
+#           "game-ui frame-after-recreation"; then once more with the host's release held until
+#           SDL's resume of the new surface, which also requires "game-ui re-creation without lifecycle events"), a rotation away from the size it logs
+#           ("game-ui waiting-for-rotation pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
 #           resized ok"), then the rest of the tour through "game-ui-exit code=0", in the tour's
 #           order; then main returns and the activity finishes. "game-ui-check-failed",
 #           "game-ui-exit code=<n != 0>", "game-ui no-gpu", "game-ui no-vulkan", "WB_VK
@@ -90,7 +106,9 @@
 # 12+ for a root activity); both outcomes pass.
 #
 # Environment: ANDROID_SDK_ROOT (default $HOME/Android/Sdk), WB_SMOKE_WORKDIR (default: a new
-# temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only). The script
+# temporary directory; holds emulator.log), WB_SMOKE_SCREENSHOT (hello mode only),
+# WB_SMOKE_DUMP_DIR (smoke mode: where a heap dump goes when re-created activities stay alive;
+# default the APK's directory). The script
 # sets ANDROID_AVD_HOME=$HOME/.android/avd itself, so avdmanager and the emulator use the same
 # directory as the lock and the .ini check below, whatever the runner image exports.
 set -euo pipefail
@@ -168,10 +186,26 @@ fi
 EMU_PID=
 GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the teardown resets them)
 SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night mode (teardown resets them)
-DENSITY_SET=       # the re-creation step overrode the display's density (the teardown resets it)
-SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts back the two values below
-SAVED_SCREEN_OFF_TIMEOUT=
-SAVED_STAY_ON=
+DENSITY_SET=       # a step overrode the display's density (the teardown resets it)
+OVERLAY_SET=       # step 9a enabled this resource overlay (the teardown disables it)
+SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts the values back (below)
+# The two screen settings: the teardown writes back each value found at start (logged then), unless
+# that value is not the AVD's own: not a number (an unset setting reads "null"), or for
+# stay_on_while_plugged_in 7, the script's own `svc power stayon true` left by a run that died
+# before its teardown. Such a value is replaced by that setting's default in the emulator image, as
+# the first run's log showed them: the goldfish overlay's SettingsProvider values, stay on while
+# plugged in (stored as 1) and a screen timeout of Integer.MAX_VALUE.
+IMAGE_STAY_ON=1
+IMAGE_SCREEN_OFF_TIMEOUT=2147483647
+FOUND_STAY_ON=
+FOUND_SCREEN_OFF_TIMEOUT=
+# screen_restore_values: the two values the teardown writes, "<stay_on> <screen_off_timeout>".
+screen_restore_values() {
+    local stay=$FOUND_STAY_ON off=$FOUND_SCREEN_OFF_TIMEOUT
+    [[ $stay =~ ^[0-9]+$ && $stay != 7 ]] || stay=$IMAGE_STAY_ON
+    [[ $off =~ ^[0-9]+$ ]] || off=$IMAGE_SCREEN_OFF_TIMEOUT
+    echo "$stay $off"
+}
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -203,12 +237,12 @@ teardown() {
         # Only ever touch emulator-5580 when it is provably ours; otherwise kill only our PID.
         if is_ours; then
             if [[ -n $SCREEN_SET && $(adbx get-state 2>/dev/null) == device ]]; then
-                # The screen's own settings as they were before the run (only values that read back
-                # as numbers: an unset setting reads "null" and is left as the run left it).
-                [[ $SAVED_STAY_ON =~ ^[0-9]+$ ]] &&
-                    adbx shell settings put global stay_on_while_plugged_in "$SAVED_STAY_ON"
-                [[ $SAVED_SCREEN_OFF_TIMEOUT =~ ^[0-9]+$ ]] &&
-                    adbx shell settings put system screen_off_timeout "$SAVED_SCREEN_OFF_TIMEOUT"
+                # The values found at start, or the image's defaults (see IMAGE_STAY_ON above).
+                local restore_stay restore_off
+                read -r restore_stay restore_off <<<"$(screen_restore_values)"
+                say "screen settings put back: stay_on_while_plugged_in=$restore_stay screen_off_timeout=$restore_off"
+                adbx shell settings put global stay_on_while_plugged_in "$restore_stay"
+                adbx shell settings put system screen_off_timeout "$restore_off"
                 # As below: the settings provider writes its files a moment later.
                 sleep 3
                 adbx shell sync
@@ -222,6 +256,7 @@ teardown() {
                     adbx shell wm density reset
                 fi
                 [[ -n $DENSITY_SET ]] && adbx shell wm density reset
+                [[ -n $OVERLAY_SET ]] && adbx shell cmd overlay disable "$OVERLAY_SET"
                 if [[ -n $SETTINGS_SET ]]; then
                     adbx shell settings put system font_scale 1.0
                     adbx shell settings put global animator_duration_scale 1
@@ -435,6 +470,84 @@ wait_count() {
     dump_app_log
     die "marker /$re/ not seen $n times"
 }
+
+# WidgetBoxActivity kept SDL's thread for a re-created activity.
+KEPT='WidgetBoxActivity *: activity re-created; SDL thread kept'
+# recreate_embedded <what> <re-attached marker> [<marker>...]: one activity re-creation of the
+# running app through WidgetBoxActivity's debug-only intent extra wb_recreate (an embedded host,
+# sdl3::NativeLink: game mode, vulkan mode). The activity is kept (KEPT), never "host parked:
+# false"; the host logs the re-attached marker; then each further marker once more than before
+# (the host drawing again; the Vulkan ones with a new surface and swapchain); the pid stays.
+# With RECREATE_LATE=1 (as a prefix to the call) the host's release is held until SDL has sent the
+# new surface's resume (wb_release_late_ms, the cap: LATE_RELEASE_CAP_MS): that resume cancels the
+# re-creation's pause in SDL's queue, so the host must apply the background and foreground itself
+# (lifecycleMissed). WidgetBoxActivity's "test: host released after SDL resumed" is required.
+# The cap stays well under the park's limit (AndroidPark::kMax, 10 s from the re-creation's
+# request; past it the host runs on unreleased: PARK_TIMEOUT), so a slow resume ends at the cap
+# with its own message rather than as a park timeout; the device runs see 10-40 ms.
+LATE_RELEASE_CAP_MS=3000
+LATE_RELEASED='WidgetBoxActivity *: test: host released after SDL resumed'
+LATE_CAPPED='WidgetBoxActivity *: test: host release cap reached'
+PARK_TIMEOUT='wb::native: no new activity within'
+# wait_late_release <what> <released before> <capped before> <park timeouts before>: the held
+# release ended after SDL's resume; a release at the cap (SDL did not resume the new activity in
+# time) or a park timeout during the hold fails plainly.
+wait_late_release() {
+    local end=$((SECONDS + MARKER_TIMEOUT + LATE_RELEASE_CAP_MS / 1000))
+    while ((SECONDS < end)); do
+        require_alive
+        if (($(count "$PARK_TIMEOUT") > $4)); then
+            dump_app_log
+            die "$1: the park timed out while the release was held (SDL had not resumed the new activity): $(logs | grep -E "$PARK_TIMEOUT" | tail -n 1)"
+        fi
+        if (($(count "$LATE_CAPPED") > $3)); then
+            dump_app_log
+            die "$1: the late release did not force the order: SDL had not resumed the new activity after ${LATE_RELEASE_CAP_MS} ms ($(logs | grep -E "$LATE_CAPPED" | tail -n 1))"
+        fi
+        if (($(count "$LATE_RELEASED") > $2)); then
+            say "$1: $(logs | grep -E "$LATE_RELEASED" | tail -n 1 | sed 's/.*WidgetBoxActivity *: //')"
+            return 0
+        fi
+        sleep 1
+    done
+    dump_app_log
+    die "$1: the held release never ended (no \"host released after SDL resumed\" line)"
+}
+recreate_embedded() {
+    local what=$1 attached=$2 before now kept m
+    shift 2
+    local -a markers=("$@") counts=()
+    before=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    kept=$(count "$KEPT")
+    local reattached
+    reattached=$(count "$attached")
+    for m in "${markers[@]}"; do counts+=("$(count "$m")"); done
+    local -a late=()
+    local released capped parks
+    released=$(count "$LATE_RELEASED")
+    capped=$(count "$LATE_CAPPED")
+    parks=$(count "$PARK_TIMEOUT")
+    if [[ -n ${RECREATE_LATE:-} ]]; then
+        late=(--ei wb_release_late_ms "$LATE_RELEASE_CAP_MS")
+        say "$what: an activity re-creation (wb_recreate), the host released after SDL's resume"
+    else
+        say "$what: an activity re-creation (wb_recreate)"
+    fi
+    adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 "${late[@]}" >/dev/null
+    wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
+    [[ -z ${RECREATE_LATE:-} ]] || wait_late_release "$what" "$released" "$capped" "$parks"
+    wait_count "$attached" $((reattached + 1)) "$MARKER_TIMEOUT"
+    local i
+    for i in "${!markers[@]}"; do wait_count "${markers[$i]}" $((counts[i] + 1)) "$MARKER_TIMEOUT"; done
+    if logs | grep -qE 'host parked: false'; then
+        logs | grep -E 'WidgetBoxActivity *:' | tail -n 20 >&2
+        dump_app_log
+        die "$what: a re-creation found the host unparked"
+    fi
+    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    [[ $now == "$before" ]] || { dump_app_log; die "$what: the pid changed across the re-creation: $before, then '$now'"; }
+    say "$what: re-created, kept in pid $now: $(logs | grep -E 'WidgetBoxActivity *: re-creation starts' | tail -n 1)"
+}
 app_running() { adbx shell pidof "$PACKAGE" >/dev/null 2>&1; }
 
 # wait_ime_shown <seconds>: waits until the input method service reports its window shown, then
@@ -558,9 +671,11 @@ adbx logcat -G 16M
 adbx shell settings put global hide_error_dialogs 1
 # A wb::App lets the display sleep unless it asks to keep it awake (App::setKeepAwake), and the smoke
 # apps don't ask: the script keeps the emulator's screen on itself, so a long step without input
-# never turns it off (that would pause the activity). The EXIT trap puts the two settings back.
-SAVED_SCREEN_OFF_TIMEOUT=$(adbx shell settings get system screen_off_timeout | tr -d '\r')
-SAVED_STAY_ON=$(adbx shell settings get global stay_on_while_plugged_in | tr -d '\r')
+# never turns it off (that would pause the activity). The EXIT trap writes the image's defaults
+# back. The values found are logged: one that differs from the defaults was left by something else.
+FOUND_STAY_ON=$(adbx shell settings get global stay_on_while_plugged_in | tr -d '\r')
+FOUND_SCREEN_OFF_TIMEOUT=$(adbx shell settings get system screen_off_timeout | tr -d '\r')
+say "screen settings found: stay_on_while_plugged_in=$FOUND_STAY_ON screen_off_timeout=$FOUND_SCREEN_OFF_TIMEOUT (the teardown puts back: $(screen_restore_values))"
 SCREEN_SET=1
 adbx shell svc power stayon true
 # Smoke mode's step 6b changes the font scale, the animator scale and night mode: start from their
@@ -574,8 +689,8 @@ if [[ $MODE == smoke ]]; then
 fi
 
 # Settle. For a while after sys.boot_completed the system is still busy: it applies resource
-# overlays (a "Config changes=80000000" assets-path change, which no configChanges entry covers, so
-# Android re-creates the activity and the SDL app exits) and System UI may still be catching up.
+# overlays (a "Config changes=80000000" assets-path change, which configChanges now covers, but an
+# app built before it was re-created) and System UI may still be catching up.
 # Wait until no new configuration change has been
 # logged for 15 s and the launcher has focus. Only a rising count resets the wait, so a log
 # rotation (a falling count) cannot.
@@ -706,6 +821,23 @@ if [[ $MODE == vulkan ]]; then
     adbx shell am start -n "$ACTIVITY"
     vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 1 "$MARKER_TIMEOUT"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+
+    # 3a. An activity re-creation (sdl3::NativeLink in an embedded host): the same process, the
+    #     host re-attached ("activity re-created"), then SDL's background and foreground around it
+    #     give it a new surface and swapchain, with the textures kept and the probe passing.
+    recreate_embedded "vulkan" 'WB_VK activity re-created' 'WB_VK lifecycle=background surface-lost' \
+        'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok'
+    vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 2 "$MARKER_TIMEOUT"
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
+    # 3b. The same with the host's release held until SDL resumed the new surface: SDL sends no
+    #     lifecycle event for it, the app applies the background and foreground itself
+    #     ("re-creation without lifecycle events"): again a new surface and swapchain, and the
+    #     probe.
+    RECREATE_LATE=1 recreate_embedded "vulkan (late release)" 'WB_VK activity re-created' \
+        'WB_VK re-creation without lifecycle events' 'WB_VK lifecycle=background surface-lost' \
+        'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok'
+    vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 3 "$MARKER_TIMEOUT"
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
 
     # 4. Rotate to landscape: a swapchain recreation, then 60 presented frames without another.
     recreated=$(count 'WB_VK swapchain-recreated extent=')
@@ -940,8 +1072,33 @@ if [[ $MODE == game ]]; then
     #    to portrait from landscape, else to landscape (through reverse landscape, so
     #    user_rotation really changes). The rest of the tour runs in the new orientation.
     game_wait 'game-ui waiting-for-rotation pixels=[0-9]+x[0-9]+'
+    # 3a. While the tour waits for the rotation: an activity re-creation (sdl3::NativeLink in an
+    #     embedded host). The same process, the host re-attached ("game-ui activity re-created",
+    #     a poll that draws no frame), then drawing again ("game-ui frame-after-recreation": the
+    #     SDL3 host claims its window again, the Vulkan host gets a new surface and swapchain from
+    #     SDL's background and foreground). The tour then goes on and must still finish with 0.
+    recreate_embedded "game" 'game-ui activity re-created' 'game-ui frame-after-recreation'
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
+    # 3b. The same with the host's release held until SDL resumed the new surface: SDL sends no
+    #     lifecycle event for it, and the host counts a background and a foreground itself
+    #     ("game-ui re-creation without lifecycle events"), then draws again. In both runs (SDL3
+    #     and Vulkan host): a few seconds each against GAME_CAP's 900.
+    RECREATE_LATE=1 recreate_embedded "game (late release)" 'game-ui activity re-created' \
+        'game-ui re-creation without lifecycle events' 'game-ui frame-after-recreation'
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
+    # The tour's resized step ends on any held size change: one the re-creation made (the new
+    # window at another size) would end it before the rotation, which would then land in a
+    # checked step. Say so plainly instead.
+    if (($(count 'game-tour resized ok') > 0)); then
+        logs | tr -d '\r' | grep -E 'game-ui (window-size|waiting-for-rotation)' | tail -n 5 >&2 || true
+        die "game: the re-creation changed the window's size and ended the tour's rotation wait (game-tour resized ok before the rotation)"
+    fi
     read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-rotation)"
     [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-rotation line"
+    # Once more just before the rotation: a size change from the re-creation that settled after
+    # the check above would end the rotation wait too.
+    (($(count 'game-tour resized ok') == 0)) ||
+        die "game: the re-creation changed the window's size and ended the tour's rotation wait (game-tour resized ok before the rotation)"
     if ((PW > PH)); then
         say "the app is ${PW}x${PH} px: rotating to portrait"
         rotate_to portrait
@@ -1280,6 +1437,356 @@ background)
     ;;
 esac
 
+# --- Helpers of the configuration-change and re-creation steps (9a, 9b, 11, 14) -------------------
+tap_point() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE tap-point \([0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
+counter() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE counter=\([0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
+size_now() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE \(size=.*\)$/\1/p' | tail -n 1; }
+# The newest tap-point once it held for 2 s (after a re-creation the window resizes a few times as
+# the keyboard comes back, and the button moves with it).
+stable_tap_point() {
+    local a b end=$((SECONDS + MARKER_TIMEOUT))
+    b=$(tap_point)
+    while ((SECONDS < end)); do
+        require_alive
+        sleep 2
+        a=$b
+        b=$(tap_point)
+        [[ -n $b && $a == "$b" ]] && { echo "$b"; return 0; }
+    done
+    echo "$b"
+}
+tap_button() {
+    local tx ty
+    read -r tx ty <<<"$(stable_tap_point)"
+    [[ -n ${ty:-} ]] || die "cannot parse the tap-point line"
+    adbx shell input tap "$tx" "$ty"
+}
+# ready_after_recreation <what>: input can reach the re-created activity. Signals that are always
+# there after a re-creation (the caller has already seen the app's frame-after-resume after it):
+# the window manager names the activity focused for 3 checks in a row (settle_focus). SDL's own
+# focus line is not one: a same-task re-creation through recreate() reports no focus change
+# (seen on the API 33 image), so it is only logged when it shows.
+ready_after_recreation() {
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after $1"
+    if (($(logs | grep -nE "$KEPT|SDL *: onWindowFocusChanged\(\): true" | tail -n 1 | grep -c 'onWindowFocusChanged') > 0)); then
+        say "$1: SDL reported the focus too"
+    fi
+}
+# tap_counts <counter before> <what>: taps the button until the app logs counter=<before + 1>, at
+# most 3 taps, 10 s apart. The window manager can name the new window focused a moment before it
+# takes touches; a tap sent then is dropped, and the next one counts. More than one tap counting
+# shows as counter=<before + 2>, which fails (after a retry, checked once the earlier tap's 10 s
+# have passed, so a late tap is seen too).
+tap_counts() {
+    local want=$(($1 + 1)) try
+    for try in 1 2 3; do
+        tap_button
+        if poll_count "WB_SMOKE counter=$want\$" 1 10; then
+            # After a retry an earlier tap may only have been late, not dropped: give it the full
+            # 10 s window before checking that no second tap counted.
+            if ((try == 1)); then sleep 1; else say "$2: the tap counted at try $try"; sleep 10; fi
+            (($(count "WB_SMOKE counter=$((want + 1))\$") == 0)) || die "$2: more than one tap counted"
+            return 0
+        fi
+    done
+    dump_app_log
+    die "$2: no tap counted in 3 tries (counter stays at $1)"
+}
+# same_process <what>: the pid is unchanged and main started once.
+same_process() {
+    local now
+    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    [[ $now == "$pid" ]] || { dump_app_log; die "the pid changed across $1: $pid, then '$now'"; }
+    (($(count 'WB_SMOKE main-start') == 1)) || { dump_app_log; die "main started $(count 'WB_SMOKE main-start') times"; }
+    # Drawing goes to the live surface: no stream of "BufferQueue has been abandoned" errors. One
+    # failed acquire as the surface changes is how SDL learns it is lost (seen once locally, 3 s
+    # after the picker re-creation), so the count is taken after 2 s and must then stay put for 2 s.
+    local abandoned
+    sleep 2
+    abandoned=$(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned")
+    sleep 2
+    (($(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned") == abandoned)) ||
+        { logs | grep -E 'abandoned|E vulkan' | tail -n 5 >&2; die "the app draws to an abandoned surface after $1"; }
+    say "$1: pid $now, main-start x1"
+}
+# go_home: HOME, and the app's DidEnterBackground.
+go_home() {
+    local backgrounds
+    backgrounds=$(count 'WB_SMOKE lifecycle=DidEnterBackground')
+    adbx shell input keyevent KEYCODE_HOME
+    wait_count 'WB_SMOKE lifecycle=DidEnterBackground' $((backgrounds + 1)) "$MARKER_TIMEOUT"
+}
+# fresh_app [<wb_args>] [nofocus]: the app again in a fresh process with a cleared log, past its
+# frame 10; then (unless nofocus) focused and taking input. Sets pid.
+fresh_app() {
+    local args=${1:-}
+    adbx shell am force-stop "$PACKAGE"
+    adbx logcat -c
+    if [[ -n $args ]]; then
+        start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "'$args'"  # one device-shell word
+    else
+        start_app 'WB_SMOKE frames=' -n "$ACTIVITY"
+    fi
+    wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
+    pid=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    [[ $pid =~ ^[0-9]+$ ]] || die "cannot read the pid of $PACKAGE ($pid)"
+    [[ ${2:-} == nofocus ]] && return 0
+    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
+    # The window manager names the activity focused before its window takes input: a tap sent
+    # then is dropped (seen once, 4 s between the two on a loaded host). SDL's own focus line
+    # comes when it does.
+    wait_for 'SDL *: onWindowFocusChanged\(\): true' "$MARKER_TIMEOUT"
+}
+# not_recreated <what>: no activity re-creation since the log was cleared, looked for every
+# second for 6 s, then same_process (4 s more), then once again: a re-creation a slow emulator
+# dispatches late keeps the same pid, so only these lines show it.
+recreated_lines() {
+    echo $(($(count 'WidgetBoxActivity *: (activity re-created|re-creation starts)') +
+        $(count 'wb::App: activity re-created')))
+}
+not_recreated() {
+    local i
+    for i in 1 2 3 4 5 6; do
+        sleep 1
+        (($(recreated_lines) == 0)) || { dump_app_log; die "$1 re-created the activity"; }
+    done
+    same_process "$1"
+    (($(recreated_lines) == 0)) || { dump_app_log; die "$1 re-created the activity"; }
+}
+# wait_after <earlier ERE> <later ERE> <seconds>: waits until a line matching <later> follows the
+# newest line matching <earlier>.
+wait_after() {
+    local end=$((SECONDS + $3)) out a b
+    while ((SECONDS < end)); do
+        require_alive
+        out=$(logs)
+        a=$(grep -nE -- "$1" <<<"$out" | tail -n 1 | cut -d: -f1)
+        b=$(grep -nE -- "$2" <<<"$out" | tail -n 1 | cut -d: -f1)
+        if [[ -n $a && -n $b ]] && ((b > a)); then
+            say "saw /$2/ after /$1/"
+            return 0
+        fi
+        sleep 1
+    done
+    logs | tail -n 200 >&2
+    dump_app_log
+    die "no /$2/ after /$1/ within $3 s"
+}
+
+# live_activities: the app collects its garbage (the intent extra wb_gc, WidgetBoxActivity's
+# debug-only hook: "test gc done"), then dumpsys meminfo counts the process's live Activity
+# instances ("Activities:", Debug.countInstancesOfClass, which collects first and counts only
+# reachable ones) into LIVE. 1 is the current activity; each destroyed one still reachable adds 1.
+live_activities() {
+    local gcs
+    gcs=$(count 'WidgetBoxActivity *: test gc done')
+    adbx shell am start -n "$ACTIVITY" --ez wb_gc true >/dev/null
+    wait_count 'WidgetBoxActivity *: test gc done' $((gcs + 1)) "$MARKER_TIMEOUT" >/dev/null
+    LIVE=$(adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | sed -n 's/.*Activities: *\([0-9]*\).*/\1/p' | head -n 1)
+    [[ $LIVE =~ ^[0-9]+$ ]] || die "cannot read the Activities count of dumpsys meminfo $PACKAGE"
+}
+# record_activities <what>: the live count after <what>, for the log (growth per re-creation).
+record_activities() {
+    sleep 5
+    live_activities
+    say "live activities $1: $LIVE"
+}
+# heap_evidence <what>: a heap dump of the app (am dumpheap; the file is complete once its size
+# holds for 3 s), pulled into WB_SMOKE_DUMP_DIR (default: the APK's directory, the CI build
+# directory), converted with platform-tools' hprof-conv and read by tools/mobile/hprof_paths.py:
+# the shortest reference chain from a GC root to each WidgetBoxActivity, with the root's kind.
+heap_evidence() {
+    local dev=/data/local/tmp/wb-smoke-heap.hprof dir=${WB_SMOKE_DUMP_DIR:-$(dirname "$APK")} size last=-1 same=0 end
+    local raw out conv=$ANDROID_SDK_ROOT/platform-tools/hprof-conv
+    local analyzer
+    analyzer=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hprof_paths.py
+    mkdir -p "$dir"
+    raw=$dir/$PACKAGE-heap-android.hprof
+    out=$dir/$PACKAGE-heap.hprof
+    adbx shell rm -f "$dev"
+    say "heap dump of pid $pid ($1) to $dev"
+    adbx shell am dumpheap "$pid" "$dev" || { say "am dumpheap failed"; return 0; }
+    end=$((SECONDS + 120))
+    while ((SECONDS < end)); do
+        require_alive
+        size=$(adbx shell stat -c %s "$dev" 2>/dev/null | tr -d '\r')
+        if [[ $size =~ ^[0-9]+$ ]] && ((size > 0 && size == last)); then
+            same=$((same + 1))
+            ((same >= 3)) && break
+        else
+            same=0
+        fi
+        last=${size:--1}
+        sleep 1
+    done
+    ((same >= 3)) || { say "the heap dump did not complete within 120 s (size ${size:-none})"; return 0; }
+    adbx pull "$dev" "$raw" >/dev/null || { say "cannot pull $dev"; return 0; }
+    adbx shell rm -f "$dev"
+    say "heap dump: $raw ($size bytes)"
+    if [[ -x $conv ]] && "$conv" "$raw" "$out"; then
+        say "converted: $out"
+    else
+        say "hprof-conv missing or failed; the analyzer reads the ART dump itself"
+        out=$raw
+    fi
+    if command -v python3 >/dev/null; then
+        python3 -I "$analyzer" "$out" --class org.widgetbox.app.WidgetBoxActivity 2>&1 | sed 's/^/android smoke: heap: /' || true
+    else
+        say "python3 missing: run tools/mobile/hprof_paths.py $out yourself"
+    fi
+}
+# settle_activities <what> <re-creations>: the live count every 10 s, logged each time, until it
+# is at most 2 for 3 counts in a row (or 1 once), for up to 90 s; LIVE holds the last count.
+#   - 1 is the current activity. 2 is the bound after a kept re-creation: SDL 3.4.18 runs the app
+#     inside SDLActivity.main(), an instance method it calls on the first activity on SDLThread
+#     (SDLMain.run: SDLActivity.mSingleton.main()), so that frame holds the first activity for
+#     the life of the process. A heap dump showed exactly that (round 3: the destroyed activity's
+#     only roots are Java frames of SDLThread; the current one is held by a JNI global, the
+#     native module's). Later activities are not held.
+#   - Above 2 after 90 s: the meminfo objects, a heap dump with the reference chains
+#     (heap_evidence), and the run fails.
+settle_activities() {
+    local end=$((SECONDS + 90)) t0=$SECONDS low=0
+    while :; do
+        sleep 10
+        live_activities
+        say "live activities $1 ($2 re-creations), after $((SECONDS - t0)) s: $LIVE"
+        ((LIVE == 1)) && return 0
+        if ((LIVE <= 2)); then
+            low=$((low + 1))
+            ((low >= 3)) && { say "$1: 1 destroyed activity stays (the first, held by SDL's main() frame)"; return 0; }
+        else
+            low=0
+        fi
+        ((SECONDS < end)) || break
+    done
+    adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | grep -A6 -E '^ *Objects' >&2 || true
+    heap_evidence "$1"
+    die "$1: $LIVE live activities 90 s after $2 re-creations, at most 2 expected (the current and the first; see the chains above)"
+}
+
+# 9a. Configuration changes that now re-lay out the running activity (configChanges lists
+#     density, touchscreen, colorMode and assetsPaths): no re-creation, the same process, one
+#     main. The app again, plain, with a tap on the button ("counter=1").
+#       - "wm density 320": the app's window takes the new scale (a size line with "dpi=2": the
+#         App's override of the density SDL read at startup) and a tap on the button, at the
+#         point the app logs at the new scale, counts; "wm density reset": the old dpi again, and
+#         a tap.
+#       - A resource overlay enabled, then disabled (an assets-path change, as the wallpaper's
+#         theme colours apply them): a configuration change logged by the system, no re-creation,
+#         and a tap after each. The first disabled overlay of a short list (the EXIT trap disables
+#         it again); none found is said, and that part skipped.
+say "configuration changes without re-creation"
+adbx shell wm density reset
+fresh_app
+density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
+[[ $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm density' ($density)"
+((density != 320)) || die "the display's density is already 320: the change would change nothing"
+dpi_before=$(size_now | sed -n 's/.* dpi=\([0-9.]*\) .*/\1/p')
+[[ -n $dpi_before ]] || die "cannot parse the dpi of the size line ($(size_now))"
+tap_button
+wait_for 'WB_SMOKE counter=1$' "$MARKER_TIMEOUT"
+DENSITY_SET=1
+adbx shell wm density 320
+wait_for 'WB_SMOKE size=[0-9]+x[0-9]+ dpi=2 ' "$MARKER_TIMEOUT"
+not_recreated '"wm density 320"'
+tap_button
+wait_for 'WB_SMOKE counter=2$' "$MARKER_TIMEOUT"
+adbx shell wm density reset
+# After the dpi=2 line (the startup line has the old dpi too).
+wait_after 'WB_SMOKE size=[0-9]+x[0-9]+ dpi=2 ' "WB_SMOKE size=[0-9]+x[0-9]+ dpi=${dpi_before//./\\.} " "$MARKER_TIMEOUT"
+DENSITY_SET=
+not_recreated '"wm density reset"'
+tap_button
+wait_for 'WB_SMOKE counter=3$' "$MARKER_TIMEOUT"
+overlays=$(adbx shell cmd overlay list 2>/dev/null | tr -d '\r' || true)
+overlay=
+for o in com.android.theme.font.notoserifsource com.android.theme.icon_pack.circular.android \
+    com.android.theme.icon_pack.rounded.android com.android.theme.icon_pack.filled.android; do
+    if grep -qE "^[[:space:]]*\[ \][[:space:]]+${o//./\\.}[[:space:]]*$" <<<"$overlays"; then
+        overlay=$o
+        break
+    fi
+done
+if [[ -n $overlay ]]; then
+    for action in enable disable; do
+        changes=$(count 'ActivityTaskManager: Config changes=')
+        c=$(counter)
+        [[ $action == enable ]] && OVERLAY_SET=$overlay
+        adbx shell cmd overlay "$action" "$overlay"
+        [[ $action == disable ]] && OVERLAY_SET=
+        wait_count 'ActivityTaskManager: Config changes=' $((changes + 1)) "$MARKER_TIMEOUT"
+        not_recreated "cmd overlay $action $overlay"
+        tap_button
+        wait_for "WB_SMOKE counter=$((c + 1))\$" "$MARKER_TIMEOUT"
+    done
+    say "overlay $overlay enabled and disabled: no re-creation, pid $pid"
+else
+    say "warning: no disabled overlay of the list on this image; the overlay check is skipped"
+fi
+adbx shell am force-stop "$PACKAGE"
+
+# 9b. Activity re-creation through Activity.recreate(): the app again with
+#     --wb-smoke-recreate=<n>[,<gap ms>] (WidgetBoxActivity's debug-only test hook, asked at
+#     frame 10). Each run: "recreate-requested", WidgetBoxActivity keeping SDL's thread n times,
+#     then "test re-creations done", never "host parked: false", "wb::App: activity re-created",
+#     a frame drawn after the last re-creation, the same pid, one "main-start", the clipboard
+#     written and read back after the last re-creation (--wb-smoke-clipboard: "clipboard ok", never
+#     "clipboard fail"; the system's change notices, "clipboard-update", are counted, not
+#     required: Android sends them only to a focused app), and a tap on the button that counts.
+#     After each run the app collects its garbage (wb_gc) and dumpsys meminfo
+#     counts the live activities; after the first and the last run it must settle at 2 or fewer
+#     within 90 s (the current activity and the first, which SDL's main() frame holds), and not
+#     grow from the first run to the last, or the script dumps the app's heap, prints the reference
+#     chain to each WidgetBoxActivity (tools/mobile/hprof_paths.py) and fails.
+#       - 1: one re-creation.
+#       - 2,0: two back to back: the second is asked in the new activity's onResume, right after
+#         its onCreate released the host. Android's relaunch then waits for the first traversal,
+#         so on the device (c2e24ecf) SDL had resumed the new activity already: no "(resumed
+#         first)". Each onPause line (SDL's state, "(resumed first)", "re-attach pending") is
+#         printed for the record; neither path is required.
+#       - 3,150: three, 150 ms apart, as API 37 sends two within 0.1-0.3 s for one change.
+recreate_run() {
+    local spec=$1 n=${1%%,*} c
+    say "re-creation through recreate(): $spec"
+    fresh_app "--wb-smoke-recreate=$spec --wb-smoke-clipboard" nofocus
+    wait_for "WB_SMOKE recreate-requested n=$n " "$MARKER_TIMEOUT"
+    wait_count "$KEPT" "$n" "$MARKER_TIMEOUT"
+    wait_for 'WidgetBoxActivity *: test re-creations done' "$MARKER_TIMEOUT"
+    wait_for 'wb::App: activity re-created' "$MARKER_TIMEOUT"
+    wait_after 'WidgetBoxActivity *: test re-creations done' 'WB_SMOKE frame-after-resume$' "$MARKER_TIMEOUT"
+    if logs | grep -qE 'host parked: false'; then
+        logs | grep -E 'WidgetBoxActivity *:' | tail -n 20 >&2
+        dump_app_log
+        die "a re-creation found the host unparked ($spec)"
+    fi
+    (($(count "$KEPT") == n)) || { dump_app_log; die "$(count "$KEPT") re-creations kept, $n asked ($spec)"; }
+    same_process "re-creation $spec"
+    ready_after_recreation "re-creation $spec"
+    # The clipboard through the last activity's handler (SDL's, on the application's
+    # ClipboardManager): written at its frame-after-resume and read back.
+    wait_after "$KEPT" 'WB_SMOKE clipboard (ok|fail) n=' "$MARKER_TIMEOUT"
+    if logs | grep -qE 'WB_SMOKE clipboard fail'; then
+        logs | grep -E 'WB_SMOKE clipboard' >&2
+        die "the clipboard failed across re-creation $spec"
+    fi
+    c=$(counter)
+    tap_counts "${c:-0}" "re-creation $spec"
+    say "re-creation $spec: kept $n, SDL resumed first in $(count 're-creation starts in onPause; host parked: true \(resumed first\)'), re-attach pending in $(count 're-creation starts in onPause; .*re-attach pending'), wb::App re-bound $(count 'wb::App: activity re-created') times, clipboard ok $(count 'WB_SMOKE clipboard ok') with $(count 'WB_SMOKE clipboard-update') system notice(s), pid $pid"
+    logs | grep -E 'WidgetBoxActivity *: re-creation starts' | sed 's/^/android smoke:   /' || true
+}
+recreate_run 1
+settle_activities "after 1 re-creation" 1
+live_after_one=$LIVE
+recreate_run 2,0
+record_activities "after 2 re-creations"
+recreate_run 3,150
+# After a GC: the current activity and at most the first one (SDL's main() frame); each run is a
+# fresh process, and 3 re-creations keep no more than 1 did.
+settle_activities "after the re-creations of 3,150" 3
+((LIVE <= live_after_one)) || die "live activities grow with re-creations: $live_after_one after 1, $LIVE after 3"
+adbx shell am force-stop "$PACKAGE"
+
 # --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
 if [[ ${WB_SMOKE_EXTENDED:-0} != 1 ]]; then
     say "extended steps skipped (WB_SMOKE_EXTENDED is not 1)"
@@ -1334,119 +1841,94 @@ wait_for 'WB_SMOKE orientation landscape ok' "$MARKER_TIMEOUT"
 wait_for 'WB_SMOKE orientation portrait ok' "$MARKER_TIMEOUT"
 adbx shell am force-stop "$PACKAGE"
 
-# 11. Activity re-creation: a density change is not in configChanges, so Android re-creates the
-#     activity; the app keeps running in the same process with one main ("main-start" once), and
-#     wb::App logs "wb::App: activity re-created" once it re-bound the new activity. The app
-#     again, plain, with a tap on the button ("counter=1", at the point it logs, "tap-point <x>
-#     <y>") and the probe focused (the keyboard up). Each re-creation is followed by: the re-bound
-#     line, a frame drawn after it (the re-creation pauses and resumes the app as HOME does:
-#     "frame-after-resume"), the same pid, still one "main-start", and a tap giving counter + 1.
-#       a. "wm density 320" in the foreground, with the keyboard up; then a 2 s hold on the button:
-#          its Medium haptic still reaches the device ("haptic 0 -> true"); then a tap on the
-#          probe (at the newest "hold-points"): the keyboard shows again ("keyboard=1") and the
-#          native module reports its rectangle (a "keyboard-rect" with a height).
-#       b. "wm density reset" in the foreground.
+# 11. Activity re-creation with the app in use. Configuration changes no longer re-create the
+#     activity, so each re-creation is asked through the intent extra wb_recreate=1 (am start to
+#     the running activity; WidgetBoxActivity's debug-only test hook calls Activity.recreate());
+#     the app keeps running in the same process with one main ("main-start" once), and wb::App
+#     logs "wb::App: activity re-created" once it re-bound the new activity. The app again, plain,
+#     with a tap on the button ("counter=1", at the point it logs, "tap-point <x> <y>") and the
+#     probe focused (the keyboard up). Each re-creation is followed by: WidgetBoxActivity keeping
+#     SDL's thread, the re-bound line, a frame drawn after it (the re-creation pauses and resumes
+#     the app as HOME does: "frame-after-resume"), the same pid, still one "main-start", and a tap
+#     giving counter + 1.
+#       a. In the foreground, with the keyboard up; then a 2 s hold on the button: its Medium
+#          haptic still reaches the device ("haptic 0 -> true"); then a tap on the probe (at the
+#          newest "hold-points"): the keyboard shows again ("keyboard=1") and the native module
+#          reports its rectangle (a "keyboard-rect" with a height).
+#       b. In the foreground.
 #       c. HOME and back (no re-creation): a frame after the resume, the same pid.
-#       d. HOME, "wm density 320" while in the background, back: the activity, already stopped,
-#          is re-created without an onPause.
-#       e. "wm density reset" in the foreground.
-#     (SDL 3.4.18 reads the display's density once, at startup: the app's dpi does not follow.)
+#       d. HOME, then back with the re-creation asked at once. `am start` resumes the activity
+#          before it handles the request, so the park comes in onPause, as in b; the line naming
+#          the path is printed. The paused paths cannot be reached through recreate(); the
+#          host-side model test (widgetbox_recreation_model) covers them.
+#       Every re-creation must log "host parked: true".
+#       e. In the foreground.
+#       f. (below) accessibility after re-creation.
+#       g. In the foreground, with the host's release held until SDL has sent the new surface's
+#          resume (the debug-only intent extra wb_release_late_ms, a 3 s cap: reaching it fails
+#          the step plainly): that resume comes first and cancels the pause the
+#          re-creation queued, so SDL sends no lifecycle event for it; the App must apply the
+#          background and foreground itself ("the re-creation's pause was cancelled"), and then
+#          draw ("frame-after-resume") and take a tap, as in the other order. Then, after a GC, at
+#          most 2 live activities.
 say "extended: activity re-creation"
-adbx shell am force-stop "$PACKAGE"
-# The display's own density first (an earlier run may have left an override), before the app runs.
-adbx shell wm density reset
-adbx logcat -c
-start_app 'WB_SMOKE frames=' -n "$ACTIVITY"
-wait_for 'WB_SMOKE frames=10' "$MARKER_TIMEOUT"
-wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
-# The window manager names the activity focused before its window takes input: a tap sent then
-# is dropped (seen once, 4 s between the two on a loaded host). SDL's own focus line comes when it
-# does.
-wait_for 'SDL *: onWindowFocusChanged\(\): true' "$MARKER_TIMEOUT"
-density=$(adbx shell wm density | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p' | tail -n 1)
-[[ $density =~ ^[0-9]+$ ]] || die "cannot parse 'wm density' ($density)"
-((density != 320)) || die "the display's density is already 320: the change would re-create nothing"
-tap_point() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE tap-point \([0-9]* [0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
-counter() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE counter=\([0-9]*\)[[:space:]]*$/\1/p' | tail -n 1; }
-size_now() { logs | tr -d '\r' | sed -n 's/.*WB_SMOKE \(size=.*\)$/\1/p' | tail -n 1; }
-# The newest tap-point once it held for 2 s (after a re-creation the window resizes a few times as
-# the keyboard comes back, and the button moves with it).
-stable_tap_point() {
-    local a b end=$((SECONDS + MARKER_TIMEOUT))
-    b=$(tap_point)
-    while ((SECONDS < end)); do
-        require_alive
-        sleep 2
-        a=$b
-        b=$(tap_point)
-        [[ -n $b && $a == "$b" ]] && { echo "$b"; return 0; }
-    done
-    echo "$b"
-}
-tap_button() {
-    local tx ty
-    read -r tx ty <<<"$(stable_tap_point)"
-    [[ -n ${ty:-} ]] || die "cannot parse the tap-point line"
-    adbx shell input tap "$tx" "$ty"
-}
+fresh_app
 tap_button
 wait_for 'WB_SMOKE counter=1$' "$MARKER_TIMEOUT"
 keyboards=$(count 'WB_SMOKE keyboard=1')
 adbx shell input tap $((W / 2)) $((H * 80 / 100))
 wait_count 'WB_SMOKE keyboard=1' $((keyboards + 1)) "$MARKER_TIMEOUT"
 wait_ime_shown "$MARKER_TIMEOUT"
-pid=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
-[[ $pid =~ ^[0-9]+$ ]] || die "cannot read the pid of $PACKAGE ($pid)"
 say "pid $pid before the re-creation, counter=$(counter)"
-# same_process <what>: the pid is unchanged and main started once.
-same_process() {
-    local now
-    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
-    [[ $now == "$pid" ]] || { dump_app_log; die "the pid changed across $1: $pid, then '$now'"; }
-    (($(count 'WB_SMOKE main-start') == 1)) || { dump_app_log; die "main started $(count 'WB_SMOKE main-start') times"; }
-    # Drawing goes to the live surface: no stream of "BufferQueue has been abandoned" errors. One
-    # failed acquire as the surface changes is how SDL learns it is lost (seen once locally, 3 s
-    # after the picker re-creation), so the count is taken after 2 s and must then stay put for 2 s.
-    local abandoned
-    sleep 2
-    abandoned=$(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned")
-    sleep 2
-    (($(count "^.* $pid +[0-9]+ E BufferQueueProducer: .*abandoned") == abandoned)) ||
-        { logs | grep -E 'abandoned|E vulkan' | tail -n 5 >&2; die "the app draws to an abandoned surface after $1"; }
-    say "$1: pid $now, main-start x1"
-}
-# go_home: HOME, and the app's DidEnterBackground.
-go_home() {
-    local backgrounds
-    backgrounds=$(count 'WB_SMOKE lifecycle=DidEnterBackground')
-    adbx shell input keyevent KEYCODE_HOME
-    wait_count 'WB_SMOKE lifecycle=DidEnterBackground' $((backgrounds + 1)) "$MARKER_TIMEOUT"
-}
-# recreate <n> <fg|bg> <wm density argument>: the n-th re-creation, in the foreground or (bg) with
-# the density changed while the app is in the background, then brought back; and its checks.
+# recreate <n> <fg|home>: the n-th re-creation, in the foreground or (home) asked as the app comes
+# back from HOME; and its checks.
 recreate() {
-    local n=$1 where=$2 arg=$3 frames c
+    local n=$1 where=$2 frames c kept released capped parks cancelled
     frames=$(count 'WB_SMOKE frame-after-resume$')
+    kept=$(count "$KEPT")
+    released=$(count "$LATE_RELEASED")
+    capped=$(count "$LATE_CAPPED")
+    parks=$(count "$PARK_TIMEOUT")
+    cancelled=$(count "wb::App: the re-creation's pause was cancelled")
     c=$(counter)
-    DENSITY_SET=1
-    if [[ $where == bg ]]; then
+    if [[ $where == home ]]; then
         go_home
-        adbx shell wm density "$arg"
         sleep 2
-        adbx shell am start -n "$ACTIVITY"
-    else
-        adbx shell wm density "$arg"
     fi
+    if [[ $where == late ]]; then
+        adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 --ei wb_release_late_ms "$LATE_RELEASE_CAP_MS"
+    else
+        adbx shell am start -n "$ACTIVITY" --es wb_recreate 1
+    fi
+    wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
+    # The held release first: a cap or a park timeout names itself before the re-attach's wait.
+    [[ $where != late ]] || wait_late_release "re-creation $n (late)" "$released" "$capped" "$parks"
     wait_count 'wb::App: activity re-created' "$n" "$MARKER_TIMEOUT"
+    if [[ $where == late ]]; then
+        # The release came after the new surface's resume, which cancelled the re-creation's pause:
+        # the App applies the background and the foreground itself (NativeLink: lifecycleMissed).
+        wait_count "wb::App: the re-creation's pause was cancelled" $((cancelled + 1)) "$MARKER_TIMEOUT"
+    fi
     wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
     say "a frame after re-creation $n ($where, $(size_now))"
+    local starts
+    starts=$(logs | grep -E 'WidgetBoxActivity *: re-creation starts' | tail -n 1)
+    say "re-creation $n ($where): ${starts#*WidgetBoxActivity}"
+    # Every re-creation must park the host. HOME: `am start` brings the activity back to the front
+    # (resumed) before it handles wb_recreate, so recreate() runs from a resumed activity and the
+    # park comes in onPause as in the foreground. The paused paths ("(resumed first)", the park in
+    # onDestroy) cannot be reached through recreate(), which does nothing on a stopped activity;
+    # the host-side model test (widgetbox_recreation_model) covers them. The line names the path.
+    if ! grep -qE 'host parked: true' <<<"$starts"; then
+        dump_app_log
+        die "re-creation $n ($where): the host was not parked: $starts"
+    fi
     same_process "re-creation $n ($where)"
-    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after re-creation $n"
-    tap_button
-    wait_for "WB_SMOKE counter=$((c + 1))\$" "$MARKER_TIMEOUT"
+    ready_after_recreation "re-creation $n ($where)"
+    tap_counts "${c:-0}" "re-creation $n ($where)"
 }
 # a.
-recreate 1 fg 320
+recreate 1 fg
 haptics=$(count 'WidgetBoxNative: haptic 0 -> true')
 read -r TX TY <<<"$(stable_tap_point)"
 adbx shell "input motionevent DOWN $TX $TY; sleep 2; input motionevent UP $TX $TY"
@@ -1462,7 +1944,7 @@ wait_ime_shown "$MARKER_TIMEOUT"
 wait_count "$KEYBOARD_RECT" $((rects + 1)) "$MARKER_TIMEOUT"
 say "the keyboard shows again after re-creation 1"
 # b.
-recreate 2 fg reset
+recreate 2 fg
 # c.
 frames=$(count 'WB_SMOKE frame-after-resume$')
 go_home
@@ -1470,16 +1952,17 @@ adbx shell am start -n "$ACTIVITY"
 wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
 same_process "HOME and back after re-creation 2"
 # d. and e.
-recreate 3 bg 320
-recreate 4 fg reset
+recreate 3 home
+recreate 4 fg
 # f. Accessibility after re-creation (Layer 4e): the re-created activity's new surface has the
 #    node provider at once, the same three nodes as step 1e (the button within 2 px of its newest
-#    logged rectangle); then once more re-created at density 320, and the density reset.
+#    logged rectangle); then once more after another re-creation.
 a11y_check "accessibility after re-creation 4"
-recreate 5 fg 320
-a11y_check "accessibility after re-creation 5 (density 320)"
-recreate 6 fg reset
-DENSITY_SET=
+recreate 5 fg
+a11y_check "accessibility after re-creation 5"
+recreate 6 fg
+recreate 7 late
+settle_activities "after the extended re-creations" 7
 say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
 
 # 12. A second start in a warm process: main returns (--wb-smoke-exit-after=20, "quit code=0"),
@@ -1583,13 +2066,14 @@ say "picker: saved, read back and cancelled through DocumentsUI"
 adbx shell am force-stop "$PACKAGE"
 rm_picked
 
-# 14. Activity re-creation while the system picker shows. The app again, with --wb-smoke-picker:
-#     once DocumentsUI has the focus over the Save picker, "wm density 320" re-creates DocumentsUI
-#     at once, and the app's activity behind it when it comes back. The script waits for the
-#     re-created DocumentsUI to settle and taps SAVE; then "wb::App: activity re-created" and,
-#     after it, "picker-saved=1", with the same pid and one "main-start". The density is reset
-#     here (and in the EXIT trap).
-say "extended: activity re-creation while the system picker shows"
+# 14. A density change while the system picker shows. The app again, with --wb-smoke-picker: once
+#     DocumentsUI has the focus over the Save picker, "wm density 320" re-creates DocumentsUI (its
+#     own manifest does not list density) but not the app's activity behind it (WidgetBox's does).
+#     The script waits for the re-created DocumentsUI to settle and taps SAVE: "picker-saved=1",
+#     no re-creation of the app's activity, the same pid, one "main-start", and the app's window
+#     at the new scale ("dpi=2" in its size line). The density is reset here (and in the EXIT
+#     trap).
+say "extended: a density change while the system picker shows"
 adbx shell am force-stop "$PACKAGE"
 adbx shell wm density reset
 adbx logcat -c
@@ -1603,22 +2087,17 @@ adbx shell wm density 320
 # DocumentsUI is re-created at once: let it go and come back before looking for SAVE.
 sleep 2
 settle_focus '*documentsui*' "$MARKER_TIMEOUT" || die "DocumentsUI does not keep the focus after the density change"
-pick_step 'the SAVE button (after the re-creation)' text 'save'
-wait_for 'wb::App: activity re-created' "$MARKER_TIMEOUT"
+pick_step 'the SAVE button (after the density change)' text 'save'
 wait_for 'WB_SMOKE picker-saved=1 uri=content://' "$MARKER_TIMEOUT"
-recreated_at=$(logs | grep -nE 'wb::App: activity re-created' | head -n 1 | cut -d: -f1)
-saved_at=$(logs | grep -nE 'WB_SMOKE picker-saved=1' | head -n 1 | cut -d: -f1)
-((recreated_at < saved_at)) || { dump_app_log; die "picker-saved=1 came before the activity was re-created"; }
-(($(count 'wb::App: activity re-created') == 1)) ||
-    { dump_app_log; die "the activity was re-created $(count 'wb::App: activity re-created') times"; }
-same_process "re-creation while the picker shows"
+wait_for 'WB_SMOKE size=[0-9]+x[0-9]+ dpi=2 ' "$MARKER_TIMEOUT"
+not_recreated "the density change while the picker shows"
 if logs | grep -qE 'WB_SMOKE picker-(fail|unavailable)'; then
     dump_app_log
-    die "the picker logged a failure across the re-creation"
+    die "the picker logged a failure across the density change"
 fi
 adbx shell wm density reset
 DENSITY_SET=
-say "picker: saved through a DocumentsUI re-created over a re-created activity, pid $pid"
+say "picker: saved through a re-created DocumentsUI, the app not re-created and at the new scale, pid $pid"
 adbx shell am force-stop "$PACKAGE"
 rm_picked
 

@@ -10,6 +10,7 @@
 //   WB_VK lifecycle=background surface-lost
 //   WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok
 //   WB_VK swapchain-recreated extent=<w>x<h>
+//   WB_VK activity re-created
 //   WB_VK steady after-rotation recreations=0
 //   WB_VK quit code=0
 //   WB_VK unavailable <reason>
@@ -60,6 +61,13 @@
 // quits with 0 once every marker was logged (1 if that takes more than 1200 loop iterations).
 // --wb-vk-exit-after=<n> quits after n presented frames. On Android, Back is passed to the system
 // (SDL_SendAndroidBackButton).
+//
+// The native module (docs/guides/mobile.md section 17) is attached through sdl3::NativeLink and
+// polled every frame, as an embedded host does: the system settings, the phone keyboard and, on
+// Android, the display density as the window's scale and a park through an activity re-creation.
+// The frame that re-attached after a re-creation draws nothing and logs
+// "WB_VK activity re-created"; SDL's background and foreground around the re-creation then give
+// the app a new surface and swapchain (the lifecycle lines above).
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -80,6 +88,9 @@
 #include <widgetbox/effects.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/main.hpp>
+#if WB_SDL3_HAS_NATIVE
+#include <widgetbox/native.hpp>
+#endif
 #include <widgetbox/painter.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/skin.hpp>
@@ -518,6 +529,11 @@ private:
     // (the embedded teardown order); ~SmokeApp detaches the renderer first.
     wb::sdl3::Platform platform_;
     wb::Context ctx_;
+#if WB_SDL3_HAS_NATIVE
+    // After the Context, so destroyed before it; the window (sdl_) outlives both.
+    std::unique_ptr<wb::native::Platform> native_;
+    std::unique_ptr<wb::sdl3::NativeLink> nativeLink_;
+#endif
     wb::Window* window_ = nullptr;
     RedPanel* panel_ = nullptr;
     EffectBox* glowBox_ = nullptr;
@@ -794,8 +810,26 @@ void SmokeApp::frame() {
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_AC_BACK && !e.key.repeat) SDL_SendAndroidBackButton();
 #endif
         platform_.processEvent(ctx_, e);
+#if WB_SDL3_HAS_NATIVE
+        nativeLink_->processEvent(e);  // the native settings, re-read on focus (the foreground: the link)
+#endif
     }
     if (!running_) return;
+#if WB_SDL3_HAS_NATIVE
+    const wb::sdl3::NativeLink::Polled polled = nativeLink_->poll();
+    if (polled.lifecycleMissed) {
+        // SDL gave the re-creation no background or foreground (a resume reached SDL first): the
+        // same surface teardown and rebuild as for the pair the watch sees.
+        WB_VK_LOG("re-creation without lifecycle events");
+        onLifecycle(SDL_EVENT_DID_ENTER_BACKGROUND);
+        onLifecycle(SDL_EVENT_WILL_ENTER_FOREGROUND);
+        if (!running_) return;
+    }
+    if (polled.reattached) {  // no frame in this iteration (NativeLink::Polled)
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "WB_VK activity re-created");
+        return;
+    }
+#endif
     platform_.syncWindows(ctx_);
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(sdl_.window, &pw, &ph);
@@ -879,6 +913,14 @@ int SmokeApp::run() {
     ctx_.setRenderer(renderer_.get());
     ctx_.setWakeHook(platform_.wakeHook());
     platform_.syncWindows(ctx_);
+#if WB_SDL3_HAS_NATIVE
+    native_ = std::make_unique<wb::native::Platform>(ctx_);
+    native_->setWake(platform_.wakeHook());
+    nativeLink_ = std::make_unique<wb::sdl3::NativeLink>(ctx_, platform_, *native_);
+    nativeLink_->attach(w);
+    native_->refresh();
+    nativeLink_->poll();
+#endif
 
     auto& page = w.root().add<wb::Column>();
     page.setSpacing(8).setPadding(wb::Insets::all(16));

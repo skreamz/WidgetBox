@@ -68,7 +68,8 @@ function(_wb_app_is_icon_image out path)
 endfunction()
 
 # FATAL_ERROR on any rule broken by the packaging arguments. Reads _wb_ICON, _wb_ICON_BACKGROUND,
-# _wb_BUILD_NUMBER, _wb_ORIENTATIONS, _wb_PERMISSIONS, _wb_ANDROID_SOFT_INPUT, _wb_ANDROID_KEYSTORE,
+# _wb_BUILD_NUMBER, _wb_ORIENTATIONS, _wb_PERMISSIONS, _wb_ANDROID_SOFT_INPUT,
+# _wb_ANDROID_CONFIG_CHANGES, _wb_ANDROID_KEYSTORE,
 # _wb_ANDROID_KEY_ALIAS, _wb_IOS_TEAM, _wb_IOS_PROFILE and _wb_KEYWORDS_MISSING_VALUES from the
 # caller's scope (cmake_parse_arguments' names). Image paths must already be resolved (absolute
 # or relative to the current directory); none of the arguments is required.
@@ -108,6 +109,22 @@ function(_wb_app_check_package_args target)
       message(FATAL_ERROR "${_wb_p} ORIENTATIONS lists '${_wb_o}' twice")
     endif()
     list(APPEND _wb_seen "${_wb_o}")
+  endforeach()
+  if("ANDROID_CONFIG_CHANGES" IN_LIST _wb_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "${_wb_p} ANDROID_CONFIG_CHANGES needs at least one name")
+  endif()
+  _wb_android_config_change_names(_wb_cc_names)
+  set(_wb_seen "")
+  foreach(_wb_c IN LISTS _wb_ANDROID_CONFIG_CHANGES)
+    if(NOT _wb_c IN_LIST _wb_cc_names)
+      list(JOIN _wb_cc_names ", " _wb_cc_text)
+      message(FATAL_ERROR "${_wb_p} ANDROID_CONFIG_CHANGES '${_wb_c}' is not one of Android's "
+                          "configChanges names (${_wb_cc_text})")
+    endif()
+    if(_wb_c IN_LIST _wb_seen)
+      message(FATAL_ERROR "${_wb_p} ANDROID_CONFIG_CHANGES lists '${_wb_c}' twice")
+    endif()
+    list(APPEND _wb_seen "${_wb_c}")
   endforeach()
   if("${_wb_PERMISSIONS}" MATCHES "[][]")
     message(FATAL_ERROR "${_wb_p} PERMISSIONS must not contain '[' or ']' (CMake cannot carry "
@@ -213,6 +230,27 @@ function(_wb_app_android_permissions out permissions)
   endforeach()
   list(JOIN _wb_lines "\n" _wb_text)
   set(${out} "${_wb_text}" PARENT_SCOPE)
+endfunction()
+
+# <out>: the names android:configChanges takes (android-36's attrs_manifest.xml, case as written).
+function(_wb_android_config_change_names out)
+  set(${out} mcc mnc locale touchscreen keyboard keyboardHidden navigation orientation screenLayout
+    uiMode screenSize smallestScreenSize density layoutDirection colorMode grammaticalGender fontScale
+    fontWeightAdjustment assetsPaths resourcesUnused PARENT_SCOPE)
+endfunction()
+
+# <out>: the activity's android:configChanges value, the template's '|'-separated <template_list>
+# followed by each name of the validated list <extra> that it does not hold yet, in order.
+function(_wb_app_android_config_changes out template_list extra)
+  string(REPLACE "|" ";" _wb_have "${template_list}")
+  set(_wb_value "${template_list}")
+  foreach(_wb_c IN LISTS extra)
+    if(NOT _wb_c IN_LIST _wb_have)
+      list(APPEND _wb_have "${_wb_c}")
+      string(APPEND _wb_value "|${_wb_c}")
+    endif()
+  endforeach()
+  set(${out} "${_wb_value}" PARENT_SCOPE)
 endfunction()
 
 # Which of portrait and landscape <orientations> allows: sets <out_portrait> and <out_landscape>

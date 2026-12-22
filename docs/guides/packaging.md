@@ -37,6 +37,7 @@ The keywords, with the platforms they affect:
 | `ORIENTATIONS <portrait\|landscape>...` | iOS, Android | both | `portrait`, `landscape` or both. Each may appear once. |
 | `PERMISSIONS <name[:reason]>...` | iOS, Android | none | Section 6. |
 | `ANDROID_SOFT_INPUT <resize\|pan>` | Android | `resize` | The activity's `windowSoftInputMode`: `adjustResize` or `adjustPan`. A game that pans instead of shrinking its window uses `pan`. |
+| `ANDROID_CONFIG_CHANGES <name>...` | Android | none | More `android:configChanges` names for the activity, appended to WidgetBox's list. WidgetBox already lists everything but `mcc`, `mnc` and `resourcesUnused` (a name it lists is accepted and not repeated). From targetSdk 26 Android never re-creates the activity for `mcc` or `mnc`, so listing them changes nothing; in practice only `resourcesUnused` and a call of `Activity.recreate()` re-create it, which the app survives ([Mobile guide](mobile.md), section 3). An unknown or repeated name stops the configure. |
 | `ANDROID_KEYSTORE <path>` and `ANDROID_KEY_ALIAS <alias>` | Android | none | The release signing key (section 3). Each needs the other. |
 | `IOS_TEAM <id>` and `IOS_PROFILE <name>` | iOS | `WIDGETBOX_IOS_TEAM`, none | The development team, and a provisioning profile for manual signing (section 4). `IOS_PROFILE` needs a team. |
 | `CONSOLE` | Windows | off | A console-subsystem executable instead of a GUI one (section 5). No effect elsewhere. |

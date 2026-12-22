@@ -132,6 +132,19 @@ void Shared::postReducedMotion(bool on) {
   callWake(wake);
 }
 
+void Shared::postDisplayDensity(float density) {
+  if (!std::isfinite(density) || !(density > 0.0f)) return;
+  std::shared_ptr<const std::function<void()>> wake;
+  {
+    std::lock_guard lock(mutex_);
+    if (lastDisplayDensity_ == density) return;
+    lastDisplayDensity_ = density;
+    pendingDisplayDensity_ = density;
+    wake = dueWake();
+  }
+  callWake(wake);
+}
+
 void Shared::postKeyboardRect(WindowId window, std::optional<Rect> rect) {
   std::shared_ptr<const std::function<void()>> wake;
   {
@@ -214,6 +227,7 @@ Shared::Taken Shared::take() {
   woken_ = false;
   t.textScale = std::exchange(pendingTextScale_, std::nullopt);
   t.reducedMotion = std::exchange(pendingReducedMotion_, std::nullopt);
+  t.displayDensity = std::exchange(pendingDisplayDensity_, std::nullopt);
   t.activityChanged = std::exchange(pendingActivity_, false);
   t.screenReader = std::exchange(pendingReader_, std::nullopt);
   t.accessActions = std::exchange(pendingActions_, {});
@@ -228,7 +242,7 @@ void Shared::setWake(std::function<void()> wake) {
     std::lock_guard lock(mutex_);
     wake_ = wake ? std::make_shared<const std::function<void()>>(std::move(wake)) : nullptr;
     woken_ = false;
-    bool pending = pendingTextScale_ || pendingReducedMotion_ || pendingActivity_ || pendingReader_ ||
+    bool pending = pendingTextScale_ || pendingReducedMotion_ || pendingDisplayDensity_ || pendingActivity_ || pendingReader_ ||
                    !pendingActions_.empty();
     for (const auto& entry : windows_) pending = pending || entry.second.pending;
     if (pending) due = dueWake();
@@ -268,6 +282,7 @@ struct Platform::Impl {
   std::vector<std::unique_ptr<detail::Source>> sources;
   detail::HapticsFront haptics;
   std::function<void(HapticFeedback)> hapticSink;  // tests (PlatformAccess::setHapticSink)
+  std::optional<float> displayDensity;  // the last one poll() took
 };
 
 Platform::Platform(Context& ctx)
@@ -316,6 +331,7 @@ bool Platform::poll() {
   const bool any = !t.empty();
   if (t.textScale) ctx_.setSystemTextScale(*t.textScale);
   if (t.reducedMotion) ctx_.setSystemReducedMotion(*t.reducedMotion);
+  if (t.displayDensity) impl_->displayDensity = t.displayDensity;
   if (t.screenReader) ctx_.setScreenReaderActive(*t.screenReader);
   // A node gone since the reader asked (or no tree any more) is not acted on.
   for (auto& a : t.accessActions)
@@ -348,6 +364,8 @@ int androidOrientation(ScreenOrientation o) {
 }
 
 HapticsBackend& Platform::haptics() { return impl_->haptics; }
+
+std::optional<float> Platform::displayDensity() const { return impl_->displayDensity; }
 
 AccessibilityBridge* Platform::accessibility() {
   for (auto& s : impl_->sources)

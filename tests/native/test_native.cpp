@@ -132,6 +132,35 @@ TEST_CASE("a Platform on a host without native settings polls nothing and keeps 
 }
 #endif
 
+TEST_CASE("a posted display density is kept by poll, and a repeat or an invalid value is no change") {
+  Context ctx;
+  Platform p(ctx);
+  int wakes = 0;
+  p.setWake([&] { ++wakes; });
+  CHECK_FALSE(p.displayDensity());  // nothing reported (every platform but Android)
+  nd::Shared& shared = nd::PlatformAccess::shared(p);
+  shared.postDisplayDensity(2.625f);
+  CHECK(wakes == 1);
+  CHECK(p.poll());
+  REQUIRE(p.displayDensity());
+  CHECK(*p.displayDensity() == 2.625f);
+  // The same density again (a configuration change that kept it): nothing pending.
+  shared.postDisplayDensity(2.625f);
+  CHECK_FALSE(p.poll());
+  CHECK(wakes == 1);
+  // Not a density: dropped.
+  shared.postDisplayDensity(0.0f);
+  shared.postDisplayDensity(-1.0f);
+  shared.postDisplayDensity(std::numeric_limits<float>::quiet_NaN());
+  shared.postDisplayDensity(std::numeric_limits<float>::infinity());
+  CHECK_FALSE(p.poll());
+  CHECK(*p.displayDensity() == 2.625f);
+  // A new density (wm density 320: 2.0).
+  shared.postDisplayDensity(2.0f);
+  CHECK(p.poll());
+  CHECK(*p.displayDensity() == 2.0f);
+}
+
 TEST_CASE("values posted from another thread are applied by poll on the host thread") {
   Context ctx;
   Window& w = ctx.createWindow({});

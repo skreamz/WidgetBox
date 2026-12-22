@@ -127,6 +127,11 @@ expect_contains("${_m1}" "android:screenOrientation=\"sensorLandscape\""
   "android.permission.CAMERA" "android:icon=\"@mipmap/ic_launcher\""
   "android:roundIcon=\"@mipmap/ic_launcher_round\"")
 expect_contains("${_m2}" "android:windowSoftInputMode=\"adjustResize\"")
+# configChanges: the template's list (density, touchscreen, colorMode and assetsPaths among it),
+# then consumer_one's ANDROID_CONFIG_CHANGES names it lacks, in their order (density is listed).
+set(_cc "layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|touchscreen|colorMode|assetsPaths")
+expect_contains("${_m1}" "android:configChanges=\"${_cc}|mnc|mcc\"")
+expect_contains("${_m2}" "android:configChanges=\"${_cc}\"")
 expect_lacks("${_m2}" "android:icon" "android:roundIcon" "screenOrientation" "uses-permission")
 
 set(_s1 "${_one}/app/res/values/wb_app.xml")

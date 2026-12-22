@@ -143,8 +143,8 @@ endfunction()
 
 # The Gradle project and store targets of the app <target>. Reads the calling wb_add_app's parsed
 # arguments (_wb_BUNDLE_ID, _wb_DISPLAY_NAME, _wb_VERSION, _wb_BUILD_NUMBER, _wb_ASSETS, _wb_ICON,
-# _wb_ORIENTATIONS, _wb_PERMISSIONS, _wb_ANDROID_SOFT_INPUT, _wb_ANDROID_KEYSTORE,
-# _wb_ANDROID_KEY_ALIAS), all validated.
+# _wb_ORIENTATIONS, _wb_PERMISSIONS, _wb_ANDROID_SOFT_INPUT, _wb_ANDROID_CONFIG_CHANGES,
+# _wb_ANDROID_KEYSTORE, _wb_ANDROID_KEY_ALIAS), all validated.
 function(_wb_app_android_project target)
   set(_wb_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/..")
   cmake_path(NORMAL_PATH _wb_root)
@@ -219,6 +219,16 @@ function(_wb_app_android_project target)
   if(NOT _wb_orientation STREQUAL "")
     set(WB_MANIFEST_ORIENTATION "\n            android:screenOrientation=\"${_wb_orientation}\"")
   endif()
+  # configChanges: the template's own list (read from it), then ANDROID_CONFIG_CHANGES' names it
+  # lacks.
+  file(READ "${_wb_templates}/app/AndroidManifest.xml.in" _wb_manifest_in)
+  if(NOT _wb_manifest_in MATCHES "android:configChanges=\"([A-Za-z|]+)@WB_EXTRA_CONFIG_CHANGES@\"")
+    message(FATAL_ERROR "AndroidManifest.xml.in has no configChanges list ending in @WB_EXTRA_CONFIG_CHANGES@")
+  endif()
+  set(_wb_template_changes "${CMAKE_MATCH_1}")
+  _wb_app_android_config_changes(_wb_changes "${_wb_template_changes}" "${_wb_ANDROID_CONFIG_CHANGES}")
+  string(LENGTH "${_wb_template_changes}" _wb_len)
+  string(SUBSTRING "${_wb_changes}" ${_wb_len} -1 WB_EXTRA_CONFIG_CHANGES)
   set(WB_SOFT_INPUT adjustResize)
   if(DEFINED _wb_ANDROID_SOFT_INPUT AND _wb_ANDROID_SOFT_INPUT STREQUAL "pan")
     set(WB_SOFT_INPUT adjustPan)
