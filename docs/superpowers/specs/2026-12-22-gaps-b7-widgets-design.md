@@ -140,6 +140,37 @@ For TextField and TextEdit:
   scene_editor's settings or editor_shell's rename.
 - The examples workaround audit is run again at the end of the batch.
 
+## Addendum: gaps found by the examples audit (for approval)
+
+Moving the examples onto this batch showed five things they still do by hand. Under the
+no-workarounds rule, each one is a library gap, so it is closed in this batch:
+
+1. **Tooltip at a spot inside a widget.** `Window::showTooltip(Widget& anchor, Rect spot,
+   TooltipSide side = TooltipSide::Below)` shows the anchor's own tooltip (text, rich or
+   content) at a rect in the anchor's frame, placed like a `tooltipAt` spot: below, or above,
+   flipping when there is no room. Calling it again moves the tooltip, without rebuilding it.
+   The dashboard's point-anchored chart card moves onto it (gap 49).
+2. **A click that doesn't activate.** `Widget::setActivateOnClick(bool)`, default true. When
+   false, a primary click only focuses; Enter, Space, gamepad A and the accessibility Activate
+   still emit `activated`, and `doubleClicked` is unchanged (as ItemView rows already behave).
+   The inventory's `focusVisible()` check goes.
+3. **A child styled by its parent's state.** `Widget::setInheritedStates(WidgetState bits)`: theme
+   rules match the widget as if it also had those bits of its parent's state (for example
+   Checked, Hovered, Pressed). An icon inside a checkable Button then gets `Icon.heart:checked`
+   rules, and media player stops swapping icon tags.
+4. **Tooltips on keyboard and gamepad focus.** `Window::setTooltipOnFocus(bool)`, default false.
+   When focus moves by keyboard or gamepad (`focusVisible()`), the focused widget's tooltip shows
+   after the usual delay; a pointer move or a focus change hides it. The inventory drops its own
+   tooltip bookkeeping.
+5. **Time-of-day text.** `TimeOfDay::format(pattern)` and `TimeOfDay::parse(text, pattern)`, with
+   the tokens HH, H, hh, h, mm, ss and A (AM/PM, from settable names). The dashboard's snprintf
+   goes. (Durations such as media player's track length stay with gap 13.)
+
+Also in this batch: `confirm` gains a trailing option to make Cancel the default button (the
+examples' two-button questions use it), theme_switcher's Dark/Light pair becomes a ButtonGroup,
+game_menu and game_ui use a Switch for their on/off settings, and media player's icon buttons get
+a checked rule of their own.
+
 ## Non-goals
 
 - A blocking dialog exec.
