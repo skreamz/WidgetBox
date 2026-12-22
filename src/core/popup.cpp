@@ -441,12 +441,10 @@ void Window::hideTooltipPopup() {
     Widget* content = std::exchange(tooltipContent_, nullptr);
     // Hiding takes it off the popup stack without emitting closed: no user code runs.
     if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false, Transition::Immediate);
-    // The content is hidden now and destroyed by the next flush (its destructor and destroyed
-    // handlers are user code).
-    if (content && !content->dying_) {
-        content->setVisible(false, Transition::Immediate);
-        ctx_->deferRemove(*content);
-    }
+    // The content goes with the hidden popup and is destroyed by the next flush (its destructor
+    // and destroyed handlers are user code). It is not hidden itself here: openTooltipPopup hides
+    // a retired one before the popup shows again.
+    if (content && !content->dying_) ctx_->deferRemove(*content);
 }
 
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
@@ -524,40 +522,41 @@ void Window::showPendingTooltip() {
     if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
     if (tooltipSpot_) {
         if (tooltipSpot_->text.empty()) return;
-        presentTooltip(*src, nullptr, &tooltipSpot_->text, tooltipSpot_->anchor);
+        presentTooltip(*src, nullptr, &tooltipSpot_->text, tooltipSpot_->anchor, true);
         return;
     }
     const Widget* owner = tooltipOwnerFor(src);
     if (!owner) return;
     // The programmatic tooltip of this very widget's own tooltip already shows it: it stays.
     if (tooltipProgAnchor_ == src && !tooltipProgText_ && owner == src) return;
-    presentTooltip(*src, owner, nullptr, std::nullopt);
+    presentTooltip(*src, owner, nullptr, std::nullopt, true);
 }
 
 // Whether `anchor` may have a programmatic tooltip of this window.
 bool Window::mayAnchorTooltip(const Widget& anchor) const {
     return anchor.window() == this && !tearingDown_ && anchor.shownInWindow() &&
-           !ctx_->removalPending(anchor) && !(tooltip_ && detail::within(&anchor, *tooltip_));
+           !ctx_->removalPending(anchor) && !(tooltip_ && detail::within(&anchor, *tooltip_)) &&
+           inModalRegion(anchor, true);
 }
 
 void Window::showTooltip(Widget& anchor) {
     if (!anchor.hasOwnTooltip() || !mayAnchorTooltip(anchor)) return;
     Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
     hideTooltip();
-    if (presentTooltip(anchor, &anchor, nullptr, std::nullopt)) tooltipProgAnchor_ = &anchor;
+    if (presentTooltip(anchor, &anchor, nullptr, std::nullopt, false)) tooltipProgAnchor_ = &anchor;
 }
 
 void Window::showTooltip(Widget& anchor, std::string text) {
     if (text.empty() || !mayAnchorTooltip(anchor)) return;
     hideTooltip();
-    if (presentTooltip(anchor, nullptr, &text, std::nullopt)) {
+    if (presentTooltip(anchor, nullptr, &text, std::nullopt, false)) {
         tooltipProgAnchor_ = &anchor;
         tooltipProgText_ = std::move(text);
     }
 }
 
 bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::string* text,
-                            const std::optional<Rect>& spot) {
+                            const std::optional<Rect>& spot, bool hover) {
     // The shown tooltip (a programmatic one, a content widget) goes; the pending source stays.
     hideTooltipPopup();
     std::unique_ptr<Widget> content;
@@ -579,7 +578,8 @@ bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::stri
             std::find(ctx_->pendingWindows_.begin(), ctx_->pendingWindows_.end(), this) != ctx_->pendingWindows_.end();
         if (windowGoing || tearingDown_ || anchor.window() != this || !anchor.shownInWindow() ||
             ctx_->removalPending(anchor) || tooltipContent_ || tooltipProgAnchor_ ||
-            (tooltip_ && tooltip_->visible()))
+            (tooltip_ && tooltip_->visible()) || (hover && (tooltipSource_ != &anchor || hover_ != &anchor)) ||
+            (!hover && !inModalRegion(anchor, true)))
             return false;
         return openTooltipPopup(anchor, std::move(content), owner, nullptr, spot);
     }
@@ -592,6 +592,10 @@ bool Window::openTooltipPopup(Widget& anchor, std::unique_ptr<Widget> content, c
         tooltip_->setInputExcluded(true);  // a content widget inside takes no input either
     }
     auto& tip = static_cast<detail::TooltipPopup&>(*tooltip_);  // tooltip_ only ever holds one
+    // A content widget retired by a hide awaits the next flush: hidden now, so it neither lays out
+    // nor paints in this tooltip (the popup is hidden, so this runs no user code).
+    for (const auto& c : tip.children_)
+        if (c->pendingRemoval_ && c->visible_) c->setVisible(false, Transition::Immediate);
     const RichText* rich = owner ? owner->richTooltip() : nullptr;
     if (content) {
         tooltipContent_ = content.get();

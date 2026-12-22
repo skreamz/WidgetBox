@@ -713,6 +713,8 @@ void Window::dropCapturesIn(Widget& w, bool silent) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    // Taken before anything that may run user code, so a nested call never sees it.
+    const bool byDisable = std::exchange(unavailableByDisable_, false) && !silent;
     scopesDirty_ = true;  // a player scope inside may be going (never left dangling in the cache)
     // Its recognisers stop silently (no user code), and so do the touch holds inside it.
     if (gestureArena_) gestureArena_->dropIn(w, silent);
@@ -730,7 +732,8 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     }
     if (silent && within(tooltipContent_, w)) tooltipContent_ = nullptr;
     if (within(tooltipSource_, w)) hideHoverTooltip();
-    if (within(tooltipProgAnchor_, w)) dropProgrammaticTooltip();
+    // Only removal, hiding or a window change take a programmatic tooltip away, not disabling.
+    if (within(tooltipProgAnchor_, w) && !byDisable) dropProgrammaticTooltip();
     if (tooltip_ && within(tooltip_, w) && (tooltipProgAnchor_ || tooltipContent_)) hideTooltipPopup();
     if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).

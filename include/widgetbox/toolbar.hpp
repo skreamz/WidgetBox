@@ -54,6 +54,11 @@ public:
     ToolButton& setTooltip(std::string text);
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     ToolButton& setTooltip(RichText text);
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ToolButton& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -120,6 +125,11 @@ public:
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     ToolbarOverflow& setTooltip(RichText text) {
         Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ToolbarOverflow& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
         return *this;
     }
 

@@ -155,6 +155,11 @@ public:
     ColorPicker& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     ColorPicker& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ColorPicker& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -355,6 +360,11 @@ public:
     ColorButton& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     ColorButton& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ColorButton& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     Size measure(Size available) override;
     bool focusable() const override { return true; }

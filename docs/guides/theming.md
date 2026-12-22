@@ -99,7 +99,7 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `GridCell` (a grid's cells: the icon fitted in the top square, the text centred below, inside its padding; tag `inactive` while focus is outside the grid) | none | hover, checked (a selected cell); `.inactive:checked`. The current cell draws the cell's `focus-ring` while the grid has focus |
 | `DragPreview` (the card that follows the pointer during a drag, in the overlay; tag `refused` while nothing accepts the drag, muted in the built-in rules; tag `window` when it fills a preview OS window outside every window (a dock tear-off's window-sized ghost), where `refused` never replaces it: give `DragPreview.window` an opaque background, since the window clears to the theme background around it, and the built-in rules use `surface` with a 2-unit `primary` border) | none | |
 | `Separator` | none | |
-| `Tooltip`, `Popup` | none | |
+| `Tooltip`, `Popup` (a rich tooltip's text is a Label child styled by `Label.tooltip-text`) | none | |
 | `Menu` (a popup: the raised box around the items) | none | |
 | `MenuItem` (a command, action or submenu row of a Menu) | `check` (the tick or radio dot), `shortcut` (the right-aligned shortcut text), `arrow` (the submenu arrow) | hover, focus, disabled. The mnemonic underline uses the item's foreground |
 | `MenuBar` | none | |

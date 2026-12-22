@@ -136,6 +136,11 @@ public:
         Widget::setTooltip(std::move(text));
         return *this;
     }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Calendar& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     /// The user changed the selection (a click, a key, the accessibility Activate on a cell).
     Signal<Date> dateChanged;

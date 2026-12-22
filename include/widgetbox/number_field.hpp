@@ -184,6 +184,11 @@ public:
     NumberField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     NumberField& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    NumberField& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     /// Connects fn to TextField::changed.
     NumberField& onChange(std::function<void(const std::string&)> fn) {
         changed.connect(std::move(fn));
@@ -342,6 +347,11 @@ public:
     DragLabel& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     DragLabel& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    DragLabel& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     bool handleEvent(const Event& e) override;
     PlatformBackend::Cursor cursor() const override;

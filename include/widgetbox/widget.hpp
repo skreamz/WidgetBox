@@ -470,9 +470,13 @@ public:
     /// widgets (the anchor too, which then shows nothing) or destroy the window. An empty
     /// function clears it. Precedence, on one widget: a tooltipAt spot, then the content, then
     /// the rich text, then the plain text. Content and a text may both be set: the content shows
-    /// and tooltip() stays the text, which screen readers read as the description. Setting or
-    /// clearing it hides the tooltip it shows, as setTooltip does. Returns Widget& (not
-    /// re-declared by the built-in widgets).
+    /// and tooltip() stays the text, which screen readers read as the description and as the
+    /// tooltip's name. With no text, screen readers get no description of the widget and the
+    /// tooltip is named only by its anchor, so set a short text too. Setting a factory (even a
+    /// new non-empty one in place of another) or clearing it hides a tooltip, pending or shown,
+    /// that shows this widget's tooltip, as setTooltip does; the next open calls the new one.
+    /// Returns Widget&; the built-in widgets re-declare it returning their own type, as for
+    /// setTooltip.
     Widget& setTooltipContent(std::function<std::unique_ptr<Widget>()> make);
     /// Whether setTooltipContent set a factory.
     bool hasTooltipContent() const;
@@ -1380,7 +1384,8 @@ private:
     const char* moveRefusal(const Widget& newParent, bool& refused) const;
     /// Detaches this widget from its parent and inserts it under newParent at index.
     void reparent(Widget& newParent, std::size_t index);
-    /// After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled.
+    /// After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled
+    /// (as setEnabled(false) marks it when the ancestors are only disabled).
     void releaseIfUnavailable();
     static void runWindowChanged(Widget& top, Window* old);
     /// invalidateLayout() for this widget and every descendant (their caches are all stale).

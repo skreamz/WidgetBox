@@ -174,11 +174,17 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
 }
 
 void Widget::releaseIfUnavailable() {
-    for (const Widget* x = parent_; x; x = x->parent_)
-        if (!x->visible_ || !x->enabled_) {
-            notifyUnavailable();  // as setVisible(false) / setEnabled(false) would
+    bool disabled = false;
+    for (const Widget* x = parent_; x; x = x->parent_) {
+        if (!x->visible_) {
+            notifyUnavailable();  // as setVisible(false) would
             return;
         }
+        disabled = disabled || !x->enabled_;
+    }
+    if (!disabled) return;
+    if (window_) window_->unavailableByDisable_ = true;  // as setEnabled(false) would
+    notifyUnavailable();
 }
 
 void Widget::runWindowChanged(Widget& top, Window* old) {
@@ -496,7 +502,11 @@ void Widget::setEnabled(bool e) {
         if (e) window_->scopesMayGain(*this);
         else window_->scopesDirty_ = true;
     }
-    if (!e) notifyUnavailable();
+    if (!e) {
+        // Only disabled: a programmatic tooltip anchored inside stays (onSubtreeUnavailable).
+        if (window_) window_->unavailableByDisable_ = true;
+        notifyUnavailable();
+    }
     if (window_) window_->hoverDirty_ = true;
     invalidatePaint();
 }

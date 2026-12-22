@@ -135,6 +135,11 @@ public:
     ComboBox& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     ComboBox& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ComboBox& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     /// Connects fn to TextField::changed.
     ComboBox& onChange(std::function<void(const std::string&)> fn) {
         changed.connect(std::move(fn));

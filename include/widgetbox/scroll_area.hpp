@@ -201,6 +201,11 @@ public:
     ScrollArea& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     ScrollArea& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ScrollArea& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "ScrollArea"; }
     Role role() const override { return Role::ScrollArea; }
 

@@ -149,6 +149,11 @@ public:
     TreeView& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
     TreeView& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    TreeView& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     /// Connects fn to scrolled.
     TreeView& onScrolled(std::function<void(Vec2)> fn) {
         scrolled.connect(std::move(fn));

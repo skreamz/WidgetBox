@@ -1199,3 +1199,107 @@ TEST_CASE("rich and content tooltips describe themselves to screen readers") {
     CHECK_FALSE(fac.last->accessibilityHidden());
     CHECK(fac.last->parent() == shown(f.win));
 }
+
+TEST_CASE("a modal hides a programmatic tooltip whose anchor is outside it, and refuses new ones") {
+    Fixture f;
+    auto& card = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+    auto& inside = card.add<wb::Button>("inside");
+    inside.setTooltip("in the modal");
+    f.ctx.update(0);
+    SUBCASE("the tooltip first, then the modal") {
+        f.win.showTooltip(f.a);
+        REQUIRE(shown(f.win));
+        f.win.pushModal(card);
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(1);
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("the modal first, then showTooltip") {
+        f.win.pushModal(card);
+        f.win.showTooltip(f.a);
+        CHECK_FALSE(shown(f.win));
+        f.win.showTooltip(f.a, "text");
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("an anchor inside the modal keeps its tooltip") {
+        f.win.showTooltip(inside);
+        REQUIRE(shown(f.win));
+        f.win.pushModal(card);
+        CHECK(shown(f.win));
+        f.win.hideTooltip();
+        f.win.showTooltip(inside, "again");
+        CHECK(shown(f.win));
+    }
+    // Once the modal is gone, an outside anchor works again.
+    f.win.popModal(card);
+    f.win.showTooltip(f.a);
+    CHECK(shown(f.win));
+}
+
+TEST_CASE("disabling the anchor or an ancestor keeps a programmatic tooltip") {
+    Fixture f;
+    auto& panel = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+    auto& submit = panel.add<wb::Button>("Submit");
+    f.ctx.update(0);
+    f.win.showTooltip(submit, "Sending…");
+    REQUIRE(shown(f.win));
+    SUBCASE("the anchor") { submit.setEnabled(false); }
+    SUBCASE("an ancestor") { panel.setEnabled(false); }
+    SUBCASE("moved under a disabled parent") {
+        auto& off = place(f.canvas.add<wb::Panel>(), 0, 150, 190, 280);
+        off.setEnabled(false);
+        f.ctx.update(0);
+        CHECK(submit.moveTo(off));
+    }
+    f.ctx.update(1);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Sending…");
+    // Showing one on a disabled anchor works too; hiding still drops it.
+    f.win.hideTooltip();
+    f.win.showTooltip(submit, "Disabled");
+    REQUIRE(shown(f.win));
+    submit.setVisible(false);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("moving a programmatic anchor under a hidden parent in the same window hides it") {
+    Fixture f;
+    auto& hidden = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+    hidden.setVisible(false);
+    f.win.showTooltip(f.a);
+    REQUIRE(shown(f.win));
+    CHECK(f.a.moveTo(hidden));
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("setTooltipContent keeps chains working") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 200}});
+    auto& col = win.root().add<wb::Column>();
+    auto make = [] { return std::make_unique<wb::Label>("x"); };
+    wb::Button& b = col.add<wb::Button>("b").setTooltipContent(make).setTooltip("t");
+    CHECK(b.hasTooltipContent());
+    static_assert(std::is_same_v<decltype(col.add<wb::Button>("b").setTooltipContent(make)), wb::Button&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Label>("l").setTooltipContent(make)), wb::Label&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Switch>("s").setTooltipContent(make)), wb::Switch&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::TextField>().setTooltipContent(make)), wb::TextField&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Panel>().setTooltipContent(make)), wb::Panel&>);
+    wb::Widget& asWidget = b;
+    CHECK(&asWidget.setTooltipContent({}) == &asWidget);
+}
+
+TEST_CASE("a hover content factory that cancels the hover tooltip shows nothing") {
+    Fixture f;
+    int made = 0;
+    f.a.setTooltipContent([&] {
+        ++made;
+        f.win.hideTooltip();  // the pending source is gone when the factory returns
+        return std::make_unique<wb::Label>("x");
+    });
+    f.hoverA();
+    f.ctx.update(0.6);
+    CHECK(made == 1);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+}
