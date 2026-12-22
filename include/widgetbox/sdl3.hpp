@@ -1023,19 +1023,30 @@ public:
         /// activity changed before it was posted).
         bool any = false;
         /// Android: the windows were re-attached to a new activity. The host draws no frame in
-        /// this loop iteration: SDL has not yet taken the pause the old activity sent, and the old
-        /// surface is gone; the next event pump pauses the host until the new surface is up. Then
-        /// it re-applies what the new activity starts without (fullscreen, the screen saver flag,
-        /// the orientation) and, for a GPU window it claimed itself, claims it again (the window
-        /// has a new surface). wb::App does all of this.
+        /// this loop iteration, and does not block in an event wait before its next poll(): SDL
+        /// has not yet given it the pause the re-creation queued, and the old surface is gone.
+        /// Usually its next event pump then brings the background events and waits for the new
+        /// surface (the foreground events); when it does not, the next poll() reports
+        /// `lifecycleMissed`. The host re-applies what the new activity starts without
+        /// (fullscreen, the screen saver flag, the orientation) and, for a GPU window it claimed
+        /// itself, claims it again (the window has a new surface). wb::App does all of this.
         bool reattached = false;
+        /// Android: the poll after a `reattached` found that SDL gave the host no background
+        /// events for the re-creation: the new surface's resume came before the host's event pump
+        /// and cancelled the pause the re-creation had queued, so SDL sends neither background nor
+        /// foreground for it, while the window already has its new surface. The host does now
+        /// what it does on background and then foreground: it rebuilds what it built on the old
+        /// surface (a swapchain, a VkSurfaceKHR, a GPU claim) and draws again. wb::App applies the
+        /// four lifecycle events itself, so its lifecycle handler sees a re-creation as a
+        /// background and a foreground either way.
+        bool lifecycleMissed = false;
     };
 
     /// The Context, the sdl3::Platform and the native::Platform outlive the link. Android: sets
     /// SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY to "1" unless the host set it (to any value: "0"
-    /// opts out of surviving re-creations).
+    /// opts out of surviving re-creations). Adds an SDL event watch (SDL is initialized).
     NativeLink(Context& ctx, Platform& sdl, native::Platform& native);
-    /// Detaches the windows it attached (native::Platform::detach).
+    /// Detaches the windows it attached (native::Platform::detach) and removes its event watch.
     ~NativeLink();
     NativeLink(const NativeLink&) = delete;
     NativeLink& operator=(const NativeLink&) = delete;
@@ -1056,9 +1067,10 @@ public:
     /// so the order does not matter; the examples call it first, before handling that may skip
     /// the rest of the drain for an event): re-reads the native settings
     /// (native::Platform::refresh) on the events after which wb::App does: the system theme
-    /// changing, a window gaining focus, a display's content scale changing and the app entering
-    /// the foreground. Settings the OS does not push (Windows: text size and animations) are
-    /// read then.
+    /// changing, a window gaining focus and a display's content scale changing. The app entering
+    /// the foreground is seen by the link's own event watch (SDL raises the lifecycle events only
+    /// to watches) and refreshed at the next poll(). Settings the OS does not push (Windows: text
+    /// size and animations) are read then.
     void processEvent(const SDL_Event& e);
     /// Each loop iteration, after the host's events and before Context::update, also while the
     /// app is in the background (Android has the host wait inside it during a re-creation):

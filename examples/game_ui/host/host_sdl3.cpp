@@ -416,7 +416,15 @@ int runSdl3(const Options& o) {
         // Before the suspended check below: Android asks a host in the background to wait for an
         // activity re-creation too. After one, no frame in this iteration (NativeLink::Polled),
         // and the window has a new surface: claimed again before the next frame.
-        if (nativeLink.poll().reattached) {
+        const wb::sdl3::NativeLink::Polled polled = nativeLink.poll();
+        if (polled.lifecycleMissed) {
+            // SDL gave this re-creation no background or foreground (the new surface came first):
+            // the same suspend and resume as for a pair the watch saw, below.
+            SDL_Log("game-ui re-creation without lifecycle events: applying background and foreground");
+            ++host.life.backgrounds;
+            ++host.life.foregrounds;
+        }
+        if (polled.reattached) {
             SDL_Log("game-ui activity re-created");
             reclaimWindow = recreated = true;
             continue;

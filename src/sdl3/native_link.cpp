@@ -1,5 +1,6 @@
 // sdl3::NativeLink: SDL windows to widgetbox::native (built only with widgetbox::native).
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -72,6 +73,19 @@ struct NativeLink::Impl {
   jobject activity = nullptr;
 #endif
   const void* testActivity = nullptr;  // detail::setActivitySourceForTesting's, at the first attach
+  // SDL raises its lifecycle events only to event watchers (SDL_SendAppEvent queues none), so the
+  // link has a watch of its own. It may run on another thread: atomics, read in poll().
+  std::atomic<bool> backgroundSeen{false};  // a DID_ENTER_BACKGROUND since the last re-attach
+  std::atomic<bool> refreshWanted{false};   // a DID_ENTER_FOREGROUND: refresh() at the next poll
+  bool awaitingPause = false;               // the last poll re-attached; the next one decides
+  bool watching = false;
+
+  static bool SDLCALL watch(void* self, SDL_Event* e) {
+    auto* impl = static_cast<Impl*>(self);
+    if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) impl->backgroundSeen.store(true);
+    if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) impl->refreshWanted.store(true);
+    return true;
+  }
 
   Impl(Context& c, Platform& s, native::Platform& n) : ctx(c), sdl(s), native(n) {}
 
@@ -149,6 +163,7 @@ struct NativeLink::Impl {
 
 NativeLink::NativeLink(Context& ctx, Platform& sdl, native::Platform& native)
     : impl_(std::make_unique<Impl>(ctx, sdl, native)) {
+  impl_->watching = SDL_AddEventWatch(&Impl::watch, impl_.get());
 #if defined(SDL_PLATFORM_ANDROID)
   // The new activity's SDLActivity.onCreate ends the process without it (SDL 3.4.18's
   // nativeAllowRecreateActivity); WidgetBoxActivity parks the host only when it is set. A value
@@ -160,7 +175,9 @@ NativeLink::NativeLink(Context& ctx, Platform& sdl, native::Platform& native)
 #endif
 }
 
-NativeLink::~NativeLink() = default;
+NativeLink::~NativeLink() {
+  if (impl_->watching) SDL_RemoveEventWatch(&Impl::watch, impl_.get());
+}
 
 void NativeLink::attach(Window& w) { attach(w.id()); }
 
@@ -178,17 +195,30 @@ void NativeLink::detach(WindowId id) {
 }
 
 void NativeLink::processEvent(const SDL_Event& e) {
-  // wb::App's rule (app_detail.hpp), plus the foreground, which the App takes in applyLifecycle.
-  if (wb::detail::refreshesSettings(e.type) || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) impl_->native.refresh();
+  // wb::App's rule (app_detail.hpp). The foreground's refresh is the watch's: SDL raises the
+  // lifecycle events only to event watchers, so they never come through the host's drain.
+  if (wb::detail::refreshesSettings(e.type)) impl_->native.refresh();
 }
 
 NativeLink::Polled NativeLink::poll() {
   Polled r;
+  // The poll after a re-attach: the host has pumped SDL's events since. A kept re-creation queues
+  // a pause for the host (WidgetBoxActivity.onCreate), which SDL turns into the background events
+  // at that pump and then blocks until the new surface's resume (the foreground events). But
+  // when the new surface's resume came before the host's pump, SDL's queue cancelled the pause
+  // with it (Android_SendLifecycleEvent): no background, no foreground, while the window already
+  // has its new surface. Then the host is told to do both now.
+  if (std::exchange(impl_->awaitingPause, false)) r.lifecycleMissed = !impl_->backgroundSeen.exchange(false);
+  if (impl_->refreshWanted.exchange(false)) impl_->native.refresh();  // after the foreground
   r.any = impl_->native.poll();
   // Every poll, not only one that applied something: a host that also polls the native::Platform
   // itself may have taken the re-creation's post (one SDL_GetAndroidActivity and IsSameObject on
   // Android, nothing elsewhere).
   r.reattached = impl_->followActivity();
+  if (r.reattached) {
+    impl_->backgroundSeen.store(false);
+    impl_->awaitingPause = true;
+  }
   // Android: the display's density replaces SDL's content scale, which SDL 3.4.18 sets only at
   // startup, so a display-size change (configChanges lists density: no re-creation) re-scales
   // every window at once. Only a change is applied, so a host's own override lasts until the next

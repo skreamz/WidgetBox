@@ -513,9 +513,22 @@ struct App::Impl {
     // Also the Android re-attach after a re-creation, and the density as every window's display
     // scale (sdl3::NativeLink::poll).
     const sdl3::NativeLink::Polled r = nativeLink->poll();
+    if (r.lifecycleMissed) {
+      // The new surface's resume cancelled the re-creation's pause before this host's pump: SDL
+      // sends no background or foreground for it. Applied here, in order, so the Context, the
+      // renderer and the lifecycle handler see a re-creation the same way either way (the
+      // renderer claims the window's new surface at its next frame: reclaimMovedSurfaces).
+      SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: the re-creation's pause was cancelled; "
+                                                "applying background and foreground");
+      for (const Lifecycle l : {Lifecycle::WillEnterBackground, Lifecycle::DidEnterBackground,
+                                Lifecycle::WillEnterForeground, Lifecycle::DidEnterForeground})
+        pendingLifecycle.push_back(l);
+      applyPending();
+    }
     if (r.reattached) {
       reapplyAfterRecreation();
       activityRebound = true;
+      ctx->requestRedraw();  // the next iterate must not block before its poll (lifecycleMissed)
     }
 #endif
   }

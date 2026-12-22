@@ -816,7 +816,16 @@ void SmokeApp::frame() {
     }
     if (!running_) return;
 #if WB_SDL3_HAS_NATIVE
-    if (nativeLink_->poll().reattached) {  // no frame in this iteration (NativeLink::Polled)
+    const wb::sdl3::NativeLink::Polled polled = nativeLink_->poll();
+    if (polled.lifecycleMissed) {
+        // SDL gave the re-creation no background or foreground (the new surface came first): the
+        // same surface teardown and rebuild as for the pair the watch sees.
+        WB_VK_LOG("re-creation without lifecycle events");
+        onLifecycle(SDL_EVENT_DID_ENTER_BACKGROUND);
+        onLifecycle(SDL_EVENT_WILL_ENTER_FOREGROUND);
+        if (!running_) return;
+    }
+    if (polled.reattached) {  // no frame in this iteration (NativeLink::Polled)
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "WB_VK activity re-created");
         return;
     }

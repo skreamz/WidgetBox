@@ -476,6 +476,91 @@ TEST_CASE("wb::App draws no frame in the iterate whose poll re-attached, even wi
   CHECK(app.frameCount() == frames + 2);  // and no frame is skipped later
 }
 
+TEST_CASE("wb::App applies background and foreground itself when SDL gave none for a re-creation") {
+  // The race of a kept re-creation whose new surface's resume came before the host's event pump:
+  // SDL's queue cancelled the pause the re-creation queued, so SDL sends no lifecycle event for
+  // it. The poll after the re-attach finds no background (NativeLink: lifecycleMissed) and the App
+  // applies the four events, in order, then draws: the lifecycle handler sees a re-creation as a
+  // background and a foreground either way, and the next iterate does not wait for input first.
+  const int first = 0, second = 0;
+  FakeActivity activity(&first);
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  std::vector<Lifecycle> seen;
+  app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
+  app.iterate(false);
+  const std::uint64_t frames = app.frameCount();
+  activity.current = &second;
+  app.iterate(true);  // the re-attach: no frame
+  CHECK(app.frameCount() == frames);
+  CHECK(seen.empty());
+  CHECK(app.context().needsRedraw());  // so the next iterate(true) polls rather than waits
+  app.iterate(true);  // no pause came: the App applies the pair, then draws
+  CHECK(seen == std::vector<Lifecycle>{Lifecycle::WillEnterBackground, Lifecycle::DidEnterBackground,
+                                       Lifecycle::WillEnterForeground, Lifecycle::DidEnterForeground});
+  CHECK_FALSE(app.context().suspended());
+  CHECK(app.frameCount() == frames + 1);
+  app.iterate(false);
+  CHECK(seen.size() == 4);  // once
+}
+
+TEST_CASE("wb::App adds nothing when SDL gives a re-creation its background and foreground") {
+  // The usual order: the host's next pump takes the re-creation's pause (the background events)
+  // and then SDL's resume (the foreground events); the App applies no second pair.
+  const int first = 0, second = 0;
+  FakeActivity activity(&first);
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  std::vector<Lifecycle> seen;
+  app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
+  app.iterate(false);
+  activity.current = &second;
+  app.iterate(false);  // the re-attach
+  for (const SDL_EventType type : {SDL_EVENT_WILL_ENTER_BACKGROUND, SDL_EVENT_DID_ENTER_BACKGROUND,
+                                   SDL_EVENT_WILL_ENTER_FOREGROUND, SDL_EVENT_DID_ENTER_FOREGROUND}) {
+    SDL_Event e{};
+    e.type = type;
+    SDL_PushEvent(&e);  // the watches see it, as SDL's own pump would raise it
+  }
+  app.iterate(false);
+  app.iterate(false);
+  CHECK(seen == std::vector<Lifecycle>{Lifecycle::WillEnterBackground, Lifecycle::DidEnterBackground,
+                                       Lifecycle::WillEnterForeground, Lifecycle::DidEnterForeground});
+}
+
+TEST_CASE("NativeLink: lifecycleMissed only when no background came between a re-attach and the next poll") {
+  OffscreenDriver offscreen;
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform sdl;
+  Window& w = ctx.createWindow({.title = "N", .size{320, 200}});
+  REQUIRE(sdl.openWindow(w) != nullptr);
+  ctx.setPlatform(&sdl);
+  {
+    const int a = 0, b = 0, c = 0;
+    FakeActivity activity(&a);
+    native::Platform np(ctx);
+    sdl3::NativeLink link(ctx, sdl, np);
+    link.attach(w);
+    CHECK_FALSE(link.poll().lifecycleMissed);
+    activity.current = &b;
+    CHECK(link.poll().reattached);
+    const sdl3::NativeLink::Polled missed = link.poll();  // no background since
+    CHECK(missed.lifecycleMissed);
+    CHECK_FALSE(missed.reattached);
+    CHECK_FALSE(link.poll().lifecycleMissed);  // once
+    activity.current = &c;
+    CHECK(link.poll().reattached);
+    SDL_Event e{};
+    e.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+    SDL_PushEvent(&e);  // the re-creation's pause, taken
+    CHECK_FALSE(link.poll().lifecycleMissed);
+    CHECK_FALSE(link.poll().lifecycleMissed);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  }
+  ctx.setPlatform(nullptr);
+}
+
 TEST_CASE("NativeLink: an unmapped window is not attached, and settings events refresh harmlessly") {
   OffscreenDriver offscreen;
   sdl3::test::SdlVideo v;
