@@ -71,6 +71,15 @@ if(WIDGETBOX_BUILD_TESTS)
           ${CMAKE_CURRENT_BINARY_DIR}/hprof_work ${WB_JAVAC} ${WB_JAVA})
       set_tests_properties(widgetbox_hprof_paths PROPERTIES TIMEOUT 300)
     endif()
+    # WidgetBoxActivity's lifecycle decisions (RecreationLogic.java) against a model of SDL's
+    # lifecycle queue and the host thread. Needs javac and java.
+    if(WB_JAVAC AND WB_JAVA)
+      add_test(NAME widgetbox_recreation_model
+        COMMAND ${CMAKE_COMMAND} -DJAVAC=${WB_JAVAC} -DJAVA=${WB_JAVA} -DSOURCE=${PROJECT_SOURCE_DIR}
+          -DWORK=${CMAKE_CURRENT_BINARY_DIR}/recreation_model
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/run_recreation_model.cmake)
+      set_tests_properties(widgetbox_recreation_model PROPERTIES TIMEOUT 120)
+    endif()
 
     # The whole Vulkan sequence (first frame, background, foreground, a swapped window size) on
     # SDL's offscreen driver, which needs VK_EXT_headless_surface: without a device that presents

@@ -182,9 +182,25 @@ public final class WidgetBoxNative {
      * attached).
      */
     static boolean recreationStarting(boolean resumeSdl) {
+        sLastResumeSent = false;
         if (!sNativesRegistered || !requestPark()) return false;
-        if (resumeSdl) SDLActivity.nativeResume();
+        if (resumeSdl) {
+            SDLActivity.nativeResume();
+            sLastResumeSent = true;
+        }
         return awaitPark();
+    }
+
+    // UI thread: whether the last recreationStarting sent SDL its resume (the park was requested).
+    private static boolean sLastResumeSent;
+
+    static boolean lastResumeSent() {
+        return sLastResumeSent;
+    }
+
+    /** UI thread: the listeners are installed for this activity (its host's re-attach reached Java). */
+    static boolean attachedTo(Activity a) {
+        return sPtr != 0 && sActivity == a;
     }
 
     /**

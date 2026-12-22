@@ -32,6 +32,9 @@ public class WidgetBoxActivity extends SDLActivity {
     private static boolean sHostParked;
     // It parked before SDL's pause was sent (onPause): that pause is still queued.
     private static boolean sPausePending;
+    // onPause's park failed after it sent SDL a resume while SDL was PAUSED: no pause follows, so
+    // onDestroy sends no second resume (RecreationLogic.resumedWithNoPauseToCome).
+    private static boolean sResumedNoPause;
 
     /*
      * Activity re-creation (a configuration change configChanges does not list, or a call of
@@ -106,6 +109,13 @@ public class WidgetBoxActivity extends SDLActivity {
         }
         sHostParked = false;
         sPausePending = false;
+        sResumedNoPause = false;
+    }
+
+    private static RecreationLogic.Sdl sdlState() {
+        if (mCurrentNativeState == NativeState.RESUMED) return RecreationLogic.Sdl.RESUMED;
+        if (mCurrentNativeState == NativeState.PAUSED) return RecreationLogic.Sdl.PAUSED;
+        return RecreationLogic.Sdl.INIT;
     }
 
     @Override
@@ -223,17 +233,32 @@ public class WidgetBoxActivity extends SDLActivity {
      *    paused is in the queue. SDL's own pause follows from onStop unless its state is PAUSED
      *    already (handleNativeState drops a repeat): only then is no pause pending.
      * onCreate's accounting then holds as before: it drops a pending pause, adds spare counts and
-     * queues one counted pause for the released host.
+     * queues one counted pause for the released host. It assumes no RESUME waits in the queue.
+     *  - A park that times out (the host did not reach poll() within 2.5 s) leaves it to
+     *    onDestroy. From PAUSED, onPause's resume is not followed by any pause (onStop keeps
+     *    PAUSED), so onDestroy sends no second resume (sResumedNoPause): nothing would take it, and
+     *    onCreate's final pause would cancel it instead of queueing the released host's pause.
+     *    From INIT, onStop's pause follows; when it cancels onPause's resume the host never paused,
+     *    and onDestroy's resume can still be left over. That needs a timed-out park whose resume
+     *    the host had not taken; the cost is frames to the old surface until SDL's resume.
+     * The decisions are RecreationLogic's (modelled on the host by
+     * tests/mobile/recreation/RecreationModelTest.java).
      */
     @Override
     protected void onPause() {
         if (isChangingConfigurations()) {
-            final boolean sdlResumed = mCurrentNativeState == NativeState.RESUMED;
-            final boolean sdlPaused = mCurrentNativeState == NativeState.PAUSED;
-            sHostParked = WidgetBoxNative.recreationStarting(!sdlResumed);
-            sPausePending = sHostParked && !sdlPaused;
+            final RecreationLogic.Sdl sdl = sdlState();
+            final boolean attached = WidgetBoxNative.attachedTo(this);
+            final boolean resume = RecreationLogic.resumeInPause(sdl);
+            sHostParked = WidgetBoxNative.recreationStarting(resume);
+            final boolean resumeSent = resume && WidgetBoxNative.lastResumeSent();
+            sPausePending = RecreationLogic.pausePending(sHostParked, sdl);
+            sResumedNoPause = RecreationLogic.resumedWithNoPauseToCome(sHostParked, resumeSent, sdl);
+            // "(resumed first)": SDL got a resume before the park (bug 2's path); "re-attach
+            // pending": the native listeners are not this activity's yet (bug 1's path).
             Log.v(TAG, "re-creation starts in onPause; host parked: " + sHostParked
-                    + (sdlResumed ? "" : " (resumed first)"));
+                    + (resumeSent ? " (resumed first)" : "") + "; SDL " + sdl
+                    + (attached ? "" : "; re-attach pending"));
         }
         super.onPause();
     }
@@ -247,9 +272,12 @@ public class WidgetBoxActivity extends SDLActivity {
                 // multi-window), or the park timed out. The host may be blocked in SDL's pause on
                 // the semaphore the new onCreate replaces: a resume wakes it (dropping a pause it
                 // has not taken yet), and it parks before drawing.
-                sHostParked = WidgetBoxNative.recreationStarting(mCurrentNativeState == NativeState.PAUSED);
+                final RecreationLogic.Sdl sdl = sdlState();
+                sHostParked = WidgetBoxNative.recreationStarting(
+                        RecreationLogic.resumeInDestroy(sdl, sResumedNoPause));
                 sPausePending = false;
-                Log.v(TAG, "re-creation starts in onDestroy; host parked: " + sHostParked);
+                Log.v(TAG, "re-creation starts in onDestroy; host parked: " + sHostParked + "; SDL " + sdl
+                        + (sResumedNoPause ? " (resumed in onPause)" : ""));
             }
             if (sHostParked) {
                 releaseForKeptRecreation();
