@@ -70,7 +70,9 @@
 #           with a pixel probe, a glow probe (a pixel inside a glowing widget's halo,
 #           "effect-glow ok") and a skin probe (the centre of a checkbox's texture("probe/tick")
 #           mark, "skin-mark ok"), HOME (the swapchain and the surface go) and resume (a new surface,
-#           no texture created again, the probe), rotation (a swapchain recreation, then 60
+#           no texture created again, the probe), an activity re-creation (intent extra
+#           wb_recreate: the same pid, "WB_VK activity re-created", then a new surface and
+#           swapchain with the probe again), rotation (a swapchain recreation, then 60
 #           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
 #           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
 #           "WB_VK effect-glow fail", "WB_VK skin-mark fail", "WB_VK error" or "WB_VK validation"
@@ -83,8 +85,10 @@
 #           "game-ui waiting-for-landscape pixels=<w>x<h>" line shows a portrait size; then
 #           "game-tour <step>" lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
-#           lifecycle ok"), a rotation away from the size it logs ("game-ui waiting-for-rotation
-#           pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
+#           lifecycle ok"), an activity re-creation while the tour holds for the rotation (intent
+#           extra wb_recreate: the same pid, "game-ui activity re-created", then
+#           "game-ui frame-after-recreation"), a rotation away from the size it logs
+#           ("game-ui waiting-for-rotation pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
 #           resized ok"), then the rest of the tour through "game-ui-exit code=0", in the tour's
 #           order; then main returns and the activity finishes. "game-ui-check-failed",
 #           "game-ui-exit code=<n != 0>", "game-ui no-gpu", "game-ui no-vulkan", "WB_VK
@@ -450,6 +454,38 @@ wait_count() {
     dump_app_log
     die "marker /$re/ not seen $n times"
 }
+
+# WidgetBoxActivity kept SDL's thread for a re-created activity.
+KEPT='WidgetBoxActivity *: activity re-created; SDL thread kept'
+# recreate_embedded <what> <re-attached marker> [<marker>...]: one activity re-creation of the
+# running app through WidgetBoxActivity's debug-only intent extra wb_recreate (an embedded host,
+# sdl3::NativeLink: game mode, vulkan mode). The activity is kept (KEPT), never "host parked:
+# false"; the host logs the re-attached marker; then each further marker once more than before
+# (the host drawing again; the Vulkan ones with a new surface and swapchain); the pid stays.
+recreate_embedded() {
+    local what=$1 attached=$2 before now kept m
+    shift 2
+    local -a markers=("$@") counts=()
+    before=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    kept=$(count "$KEPT")
+    local reattached
+    reattached=$(count "$attached")
+    for m in "${markers[@]}"; do counts+=("$(count "$m")"); done
+    say "$what: an activity re-creation (wb_recreate)"
+    adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 >/dev/null
+    wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
+    wait_count "$attached" $((reattached + 1)) "$MARKER_TIMEOUT"
+    local i
+    for i in "${!markers[@]}"; do wait_count "${markers[$i]}" $((counts[i] + 1)) "$MARKER_TIMEOUT"; done
+    if logs | grep -qE 'host parked: false'; then
+        logs | grep -E 'WidgetBoxActivity *:' | tail -n 20 >&2
+        dump_app_log
+        die "$what: a re-creation found the host unparked"
+    fi
+    now=$(adbx shell pidof "$PACKAGE" | tr -d '\r')
+    [[ $now == "$before" ]] || { dump_app_log; die "$what: the pid changed across the re-creation: $before, then '$now'"; }
+    say "$what: re-created, kept in pid $now: $(logs | grep -E 'WidgetBoxActivity *: re-creation starts' | tail -n 1)"
+}
 app_running() { adbx shell pidof "$PACKAGE" >/dev/null 2>&1; }
 
 # wait_ime_shown <seconds>: waits until the input method service reports its window shown, then
@@ -722,6 +758,14 @@ if [[ $MODE == vulkan ]]; then
     vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 1 "$MARKER_TIMEOUT"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
+    # 3a. An activity re-creation (sdl3::NativeLink in an embedded host): the same process, the
+    #     host re-attached ("activity re-created"), then SDL's background and foreground around it
+    #     give it a new surface and swapchain, with the textures kept and the probe passing.
+    recreate_embedded "vulkan" 'WB_VK activity re-created' 'WB_VK lifecycle=background surface-lost' \
+        'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok'
+    vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 2 "$MARKER_TIMEOUT"
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
+
     # 4. Rotate to landscape: a swapchain recreation, then 60 presented frames without another.
     recreated=$(count 'WB_VK swapchain-recreated extent=')
     steady=$(count 'WB_VK steady after-rotation recreations=')
@@ -955,6 +999,13 @@ if [[ $MODE == game ]]; then
     #    to portrait from landscape, else to landscape (through reverse landscape, so
     #    user_rotation really changes). The rest of the tour runs in the new orientation.
     game_wait 'game-ui waiting-for-rotation pixels=[0-9]+x[0-9]+'
+    # 3a. While the tour waits for the rotation: an activity re-creation (sdl3::NativeLink in an
+    #     embedded host). The same process, the host re-attached ("game-ui activity re-created",
+    #     a poll that draws no frame), then drawing again ("game-ui frame-after-recreation": the
+    #     SDL3 host claims its window again, the Vulkan host gets a new surface and swapchain from
+    #     SDL's background and foreground). The tour then goes on and must still finish with 0.
+    recreate_embedded "game" 'game-ui activity re-created' 'game-ui frame-after-recreation'
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
     read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-rotation)"
     [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-rotation line"
     if ((PW > PH)); then
@@ -1333,14 +1384,16 @@ ready_after_recreation() {
 # tap_counts <counter before> <what>: taps the button until the app logs counter=<before + 1>, at
 # most 3 taps, 10 s apart. The window manager can name the new window focused a moment before it
 # takes touches; a tap sent then is dropped, and the next one counts. More than one tap counting
-# shows as counter=<before + 2>, which fails.
+# shows as counter=<before + 2>, which fails (after a retry, checked once the earlier tap's 10 s
+# have passed, so a late tap is seen too).
 tap_counts() {
     local want=$(($1 + 1)) try
     for try in 1 2 3; do
         tap_button
         if poll_count "WB_SMOKE counter=$want\$" 1 10; then
-            ((try == 1)) || say "$2: the tap counted at try $try"
-            sleep 1
+            # After a retry an earlier tap may only have been late, not dropped: give it the full
+            # 10 s window before checking that no second tap counted.
+            if ((try == 1)); then sleep 1; else say "$2: the tap counted at try $try"; sleep 10; fi
             (($(count "WB_SMOKE counter=$((want + 1))\$") == 0)) || die "$2: more than one tap counted"
             return 0
         fi
@@ -1372,8 +1425,6 @@ go_home() {
     adbx shell input keyevent KEYCODE_HOME
     wait_count 'WB_SMOKE lifecycle=DidEnterBackground' $((backgrounds + 1)) "$MARKER_TIMEOUT"
 }
-# WidgetBoxActivity kept SDL's thread for a re-created activity.
-KEPT='WidgetBoxActivity *: activity re-created; SDL thread kept'
 # fresh_app [<wb_args>] [nofocus]: the app again in a fresh process with a cleared log, past its
 # frame 10; then (unless nofocus) focused and taking input. Sets pid.
 fresh_app() {
@@ -1716,8 +1767,9 @@ adbx shell am force-stop "$PACKAGE"
 #       b. In the foreground.
 #       c. HOME and back (no re-creation): a frame after the resume, the same pid.
 #       d. HOME, then back with the re-creation asked at once: the activity is re-created as it
-#          returns, before its new surface, with SDL still paused from the HOME (onPause sends
-#          SDL a resume first).
+#          returns, before its new surface, with SDL still paused from the HOME. Checked: the
+#          newest "re-creation starts" line says "(resumed first)" (onPause sent SDL a resume
+#          first) or is onDestroy's (the activity was not resumed again before the re-creation).
 #       e. In the foreground.
 #       f. (below) accessibility after re-creation; then, after a GC, at most 2 live activities.
 say "extended: activity re-creation"
@@ -1745,6 +1797,16 @@ recreate() {
     wait_count 'wb::App: activity re-created' "$n" "$MARKER_TIMEOUT"
     wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
     say "a frame after re-creation $n ($where, $(size_now))"
+    local starts
+    starts=$(logs | grep -E 'WidgetBoxActivity *: re-creation starts' | tail -n 1)
+    say "re-creation $n ($where): ${starts#*WidgetBoxActivity}"
+    # HOME: SDL is paused when the re-creation starts, so either onPause resumes it first or the
+    # park comes in onDestroy (the activity was never resumed again): the one device check of
+    # that path.
+    if [[ $where == home ]] && ! grep -qE '\(resumed first\)|re-creation starts in onDestroy' <<<"$starts"; then
+        dump_app_log
+        die "re-creation $n (home): SDL was not resumed first and the park was not in onDestroy: $starts"
+    fi
     same_process "re-creation $n ($where)"
     ready_after_recreation "re-creation $n ($where)"
     tap_counts "${c:-0}" "re-creation $n ($where)"

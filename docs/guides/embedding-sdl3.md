@@ -232,15 +232,17 @@ A host that does not use the SDL backend implements `wb::ProcessLauncher` and `w
 ```cpp
 wb::native::Platform native(ctx);                 // after the Context, so destroyed before it
 native.setWake(platform.wakeHook());
-wb::sdl3::NativeLink link(ctx, platform, native);
-link.attach(main, sdlWindow);                     // the window's OS handles, from SDL
+wb::sdl3::NativeLink link(ctx, platform, native); // destroyed before `native`; it detaches its windows
+link.attach(main);                                // its SDL window's OS handles, through `platform`
 native.refresh();
 link.poll();                                      // the first frame gets the density
+// each SDL event, after your own handling:
+link.processEvent(e);                             // re-reads the settings on focus, foreground, theme
 // each loop iteration, after the events and before ctx.update(dt), also while suspended:
-link.poll();
+if (link.poll().reattached) continue;             // Android: no frame in this iteration
 ```
 
-On Android, keep polling while the app is in the background: an activity re-creation parks the host inside `poll()`. `examples/game_ui`'s two hosts do this ([game UI guide](game-ui.md), section 8); the [mobile guide](mobile.md), section 17, has the details.
+On Android, keep polling while the app is in the background: an activity re-creation parks the host inside `poll()`, and the link sets the hint (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY`) that lets SDL keep the host. After `reattached`, a GPU window the host claimed itself has a new surface: claim it again before the next frame. `examples/game_ui`'s two hosts and the Vulkan smoke app do this ([game UI guide](game-ui.md), section 8); the [mobile guide](mobile.md), section 17, has the details.
 
 **Haptics.** The Context has none until you give it a backend. On a phone or a Mac, create the native module (the [mobile guide](mobile.md), section 17) and install its backend:
 
