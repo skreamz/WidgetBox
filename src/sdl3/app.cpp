@@ -507,9 +507,9 @@ struct App::Impl {
 #endif
   }
 
-  bool pollNative() {
+  void pollNative() {
 #if WB_SDL3_HAS_NATIVE
-    if (!nativeLink) return false;
+    if (!nativeLink) return;
     // Also the Android re-attach after a re-creation, and the density as every window's display
     // scale (sdl3::NativeLink::poll).
     const sdl3::NativeLink::Polled r = nativeLink->poll();
@@ -517,9 +517,6 @@ struct App::Impl {
       reapplyAfterRecreation();
       activityRebound = true;
     }
-    return r.any;
-#else
-    return false;
 #endif
   }
 
@@ -823,8 +820,10 @@ struct App::Impl {
     // After the events, before update: what the OS reported (on any thread) reaches the Context.
     // Right after an activity re-creation SDL has not yet taken the pause the old activity sent
     // (WidgetBoxActivity queued it again for the new activity): no frame until the next pump,
-    // which pauses the renderer until the new surface is up.
-    if (!pollNative() || !std::exchange(activityRebound, false)) frame(false);
+    // which pauses the renderer until the new surface is up. Only `reattached` decides: it can
+    // come without `any` (NativeLink::Polled).
+    pollNative();
+    if (!std::exchange(activityRebound, false)) frame(false);
     applyPending();  // raised during this iterate's processing
     stepDeviceLoss();
     rethrowWatchError();

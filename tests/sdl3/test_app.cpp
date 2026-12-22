@@ -28,6 +28,7 @@
 #include <widgetbox/native.hpp>
 
 #include "native_detail.hpp"  // forceScreenReaderForTesting
+#include "native_link_detail.hpp"  // setActivitySourceForTesting
 #endif
 #if WB_SDL3_HAS_TEXT
 #include <widgetbox/text.hpp>
@@ -388,9 +389,8 @@ TEST_CASE("NativeLink: the display-scale override is the host's until a density 
 }
 
 TEST_CASE("NativeLink: a host that polls the native::Platform itself first still gets the density") {
-  // The link checks what it follows (the density; on Android the activity) at every poll, not
-  // only when its own native::Platform::poll() applied something: here the host's own poll takes
-  // the report first.
+  // Pins the density half of the rule (the density was compared at every poll before I-B too);
+  // the activity half is the next test.
   OffscreenDriver offscreen;
   sdl3::test::SdlVideo v;
   Context ctx;
@@ -412,6 +412,68 @@ TEST_CASE("NativeLink: a host that polls the native::Platform itself first still
     CHECK(w.dpiScale() == doctest::Approx(density));  // still applied
   }
   ctx.setPlatform(nullptr);
+}
+
+namespace {
+// Replaces SDL's current activity for the link (native_link_detail.hpp) while it lives.
+struct FakeActivity {
+  const void* current;
+  explicit FakeActivity(const void* first) : current(first) {
+    sdl3::detail::setActivitySourceForTesting([this] { return current; });
+  }
+  ~FakeActivity() { sdl3::detail::setActivitySourceForTesting({}); }
+  FakeActivity(const FakeActivity&) = delete;
+  FakeActivity& operator=(const FakeActivity&) = delete;
+};
+}  // namespace
+
+TEST_CASE("NativeLink: a re-creation is reported although the host's own native poll took its post") {
+  // I-B: the host polls the native::Platform before the link, so its poll takes the re-creation's
+  // post (activityChanged) and the link's sees nothing applied (any false). The link compares the
+  // activity at every poll and still reports reattached, in the same iteration.
+  OffscreenDriver offscreen;
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform sdl;
+  Window& w = ctx.createWindow({.title = "N", .size{320, 200}});
+  REQUIRE(sdl.openWindow(w) != nullptr);
+  ctx.setPlatform(&sdl);
+  {
+    const int first = 0, second = 0;
+    FakeActivity activity(&first);
+    native::Platform np(ctx);
+    sdl3::NativeLink link(ctx, sdl, np);
+    link.attach(w);
+    CHECK_FALSE(link.poll().reattached);
+    activity.current = &second;  // SDL's activity is a new object
+    native::detail::PlatformAccess::shared(np).postActivityChanged();
+    np.poll();  // the host's own poll takes the post
+    const sdl3::NativeLink::Polled r = link.poll();
+    CHECK_FALSE(r.any);
+    CHECK(r.reattached);
+    CHECK_FALSE(link.poll().reattached);  // once
+  }
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("wb::App draws no frame in the iterate whose poll re-attached, even with nothing applied") {
+  // I-1: Polled::reattached without Polled::any (the activity changed before anything was posted)
+  // still skips the frame, once.
+  const int first = 0, second = 0;
+  FakeActivity activity(&first);
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  app.iterate(false);
+  const std::uint64_t frames = app.frameCount();
+  activity.current = &second;
+  app.window().root().invalidatePaint();
+  app.iterate(false);
+  CHECK(app.frameCount() == frames);  // the re-attach: no frame
+  app.iterate(false);
+  CHECK(app.frameCount() == frames + 1);  // the next iterate draws
+  app.window().root().invalidatePaint();
+  app.iterate(false);
+  CHECK(app.frameCount() == frames + 2);  // and no frame is skipped later
 }
 
 TEST_CASE("NativeLink: an unmapped window is not attached, and settings events refresh harmlessly") {

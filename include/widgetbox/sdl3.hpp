@@ -1018,7 +1018,9 @@ class NativeLink {
 public:
     /// What poll() did.
     struct Polled {
-        /// native::Platform::poll() applied something.
+        /// native::Platform::poll() applied something. Independent of `reattached`, which can be
+        /// true when this is false (the host's own native poll took the re-creation's post, or the
+        /// activity changed before it was posted).
         bool any = false;
         /// Android: the windows were re-attached to a new activity. The host draws no frame in
         /// this loop iteration: SDL has not yet taken the pause the old activity sent, and the old
@@ -1066,8 +1068,10 @@ public:
     /// Android reports a density, so elsewhere the link never touches the override. Call it once
     /// right after the first refresh() too, so the first frame has the density. It includes
     /// native::Platform::poll() (the settings, the keyboard, the haptics, the screen reader's
-    /// actions): with a link the host calls this instead. A host that polls the native::Platform
-    /// as well still gets the re-attach and the density, which the link checks at every poll.
+    /// actions): with a link the host calls this instead of native::Platform::poll(). A host that
+    /// also polls the native::Platform before calling this still gets the re-attach and the
+    /// density in the same iteration, which the link checks at every poll; polled after it, the
+    /// re-attach would come one iteration late, after a frame drawn on the gone surface.
     Polled poll();
 
 private:

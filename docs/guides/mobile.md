@@ -146,7 +146,7 @@ If the App cannot be parked (it did not reach `poll()` in 2.5 s, or no native mo
 Limits:
 
 - SDL's audio: the new `onCreate` replaces SDL's audio-device callback object, while the one registered for an open audio device stays registered. Hotplug still reports, but closing audio later unregisters the new object, not the old one. WidgetBox opens no audio. SDL's HID manager is released by the old `onDestroy` and acquired again by the new `onCreate`.
-- `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` is set by `wb::App` and by `sdl3::NativeLink` (section 17), and `WidgetBoxActivity` keeps the host only when it is set. An embedded host without the link gets SDL's behaviour: the re-creation quits and ends the app. With the link it polls in its loop (in the background too), and when `poll()` reports `reattached` it draws no frame in that iteration, then re-applies what the new activity starts without and claims again any GPU window it claimed itself.
+- `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` is set by `wb::App` and by `sdl3::NativeLink` (section 17; unless the host set it already: a host that sets `"0"` opts out of surviving re-creations), and `WidgetBoxActivity` keeps the host only when it is set. An embedded host without the link gets SDL's behaviour: the re-creation quits and ends the app. With the link it polls in its loop (in the background too), and when `poll()` reports `reattached` it draws no frame in that iteration, then re-applies what the new activity starts without and claims again any GPU window it claimed itself.
 
 **Embedded hosts on phones** (your own loop, a borrowing `sdl3::Renderer`) do not get this from `wb::App`. `Platform`'s own watch only records the event and wakes the loop, and the deferred apply comes too late for iOS. Add your own watch with `SDL_AddEventWatch`:
 
@@ -455,7 +455,7 @@ native.poll();                                          // with a NativeLink (be
 native.detach(window);
 ```
 
-With `widgetbox::sdl3`, `sdl3::NativeLink` does the attaching, the refresh and the polling as `wb::App` does (wb::App uses it): it finds each SDL window's handles through the `sdl3::Platform`, `processEvent` re-reads the settings on the events that call for it, and `poll()` also re-attaches the windows after an Android activity re-creation (section 3) and, when the density changes, gives it to the `sdl3::Platform` as every window's scale. On Android its constructor sets `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY`. Destroying it detaches its windows. `examples/game_ui`'s SDL3 and Vulkan hosts and `tests/mobile/vulkan_smoke_app.cpp` use it, and the Android smoke re-creates each of them once:
+With `widgetbox::sdl3`, `sdl3::NativeLink` does the attaching, the refresh and the polling as `wb::App` does (wb::App uses it): it finds each SDL window's handles through the `sdl3::Platform`, `processEvent` re-reads the settings on the events that call for it, and `poll()` also re-attaches the windows after an Android activity re-creation (section 3) and, when the density changes, gives it to the `sdl3::Platform` as every window's scale. On Android its constructor sets `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` to `"1"`, unless the host set it already (`"0"` opts out of surviving re-creations). Destroying it detaches its windows. `examples/game_ui`'s SDL3 and Vulkan hosts and `tests/mobile/vulkan_smoke_app.cpp` use it, and the Android smoke re-creates each of them once:
 
 ```cpp
 wb::native::Platform native(ctx);

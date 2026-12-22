@@ -1,6 +1,7 @@
 // sdl3::NativeLink: SDL windows to widgetbox::native (built only with widgetbox::native).
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -9,6 +10,7 @@
 #include <widgetbox/sdl3.hpp>
 
 #include "app_detail.hpp"  // refreshesSettings: wb::App's rule
+#include "native_link_detail.hpp"
 
 #if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
@@ -47,7 +49,16 @@ std::optional<native::NativeWindow> nativeWindowOf(SDL_Window* s) {
 }
 #endif
 
+std::function<const void*()>& activitySource() {
+  static std::function<const void*()> source;
+  return source;
+}
+
 }  // namespace
+
+void detail::setActivitySourceForTesting(std::function<const void*()> source) {
+  activitySource() = std::move(source);
+}
 
 struct NativeLink::Impl {
   Context& ctx;
@@ -60,6 +71,7 @@ struct NativeLink::Impl {
   // activity being another object (compared in poll()).
   jobject activity = nullptr;
 #endif
+  const void* testActivity = nullptr;  // detail::setActivitySourceForTesting's, at the first attach
 
   Impl(Context& c, Platform& s, native::Platform& n) : ctx(c), sdl(s), native(n) {}
 
@@ -72,6 +84,7 @@ struct NativeLink::Impl {
   }
 
   void attachOne(WindowId id, [[maybe_unused]] SDL_Window* s) {
+    if (activitySource() && !testActivity) testActivity = activitySource()();
 #if defined(SDL_PLATFORM_ANDROID)
     auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
     if (!env) return;
@@ -94,6 +107,14 @@ struct NativeLink::Impl {
   // re-attach every window that is still mapped (a window destroyed without detach is dropped,
   // so it cannot take the listeners from a live one). Checked at every poll().
   bool followActivity() {
+    if (activitySource()) {  // tests (native_link_detail.hpp)
+      const void* now = activitySource()();
+      if (!testActivity || !now || now == testActivity) return false;
+      testActivity = now;
+      dropGone();
+      for (WindowId id : windows) attachOne(id, sdl.sdlWindow(id));
+      return true;
+    }
 #if defined(SDL_PLATFORM_ANDROID)
     if (!activity) return false;
     auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
