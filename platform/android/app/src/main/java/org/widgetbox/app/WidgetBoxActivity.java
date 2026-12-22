@@ -47,7 +47,11 @@ public class WidgetBoxActivity extends SDLActivity {
      *  - SDL's lifecycle event queue outlives the semaphore that counts it; nativeResume drops a
      *    queued pause without signalling, nativePause queues one and signals it (see onCreate);
      *    wake and low-memory events are queued at most once each.
-     * When the host cannot be parked, the re-creation ends the app as SDL alone would.
+     * When the host cannot be parked, the re-creation ends the app as SDL alone would. Nothing is
+     * parked unless SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY is set (sdlKeepsMain): without it
+     * SDL's own onCreate ends the process, so a parked host would be killed without SDL's quit.
+     * wb::App and sdl3::NativeLink set it; a host that attaches no native module gets SDL's
+     * behaviour, a quit and then the end of the process.
      *
      * What keeps a destroyed activity alive across a kept re-creation (SDL 3.4.18; SDL undoes
      * none of it because it expects the process to end), checked in SDLActivity.onCreate and
@@ -119,6 +123,20 @@ public class WidgetBoxActivity extends SDLActivity {
         sHostParked = false;
         sPausePending = false;
         sResumedNoPause = false;
+    }
+
+    // Whether SDL will let the new activity keep this main: SDL 3.4.18's SDLActivity.onCreate ends
+    // the process at a second onCreate unless SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY is set
+    // (wb::App and sdl3::NativeLink set it). Without it nothing is parked: a host parked here would
+    // only be killed there, so the re-creation goes as with SDL alone (its quit in onDestroy, then
+    // the exit).
+    private boolean sdlKeepsMain() {
+        if (mBrokenLibraries) return false;
+        try {
+            return SDLActivity.nativeAllowRecreateActivity();
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
     }
 
     private static RecreationLogic.Sdl sdlState() {
@@ -255,7 +273,7 @@ public class WidgetBoxActivity extends SDLActivity {
      */
     @Override
     protected void onPause() {
-        if (isChangingConfigurations()) {
+        if (isChangingConfigurations() && sdlKeepsMain()) {
             final RecreationLogic.Sdl sdl = sdlState();
             final boolean attached = WidgetBoxNative.attachedTo(this);
             final boolean resume = RecreationLogic.resumeInPause(sdl);
@@ -274,7 +292,7 @@ public class WidgetBoxActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
-        if (isChangingConfigurations() && !mBrokenLibraries && !mSDLMainFinished && mSDLThread != null
+        if (isChangingConfigurations() && sdlKeepsMain() && !mSDLMainFinished && mSDLThread != null
                 && mSDLThread.isAlive()) {
             if (!sHostParked) {
                 // No park in onPause: the activity was already paused or stopped (HOME, a dialog,
