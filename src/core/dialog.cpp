@@ -46,7 +46,7 @@ bool drawsShadow(const Style& s) {
 // Controls that use Enter themselves (builtInKey activates them): the dialog leaves it to them.
 bool usesEnter(Role r) {
     return r == Role::Button || r == Role::Checkbox || r == Role::Radio || r == Role::Dropdown ||
-           r == Role::ToolButton;
+           r == Role::ToolButton || r == Role::Switch;
 }
 
 bool showsWithin(const Widget& w, const Widget& top) {

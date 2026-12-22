@@ -304,7 +304,7 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
 // Pure: every node atspiInterfaces can give Text is one the bridge tracks (isTextRole), and an
 // editable one has it even empty and unnamed.
 TEST_CASE("AT-SPI text: the tracked roles cover every Text interface") {
-    for (int i = 0; i <= static_cast<int>(AccessRole::Tooltip); ++i) {
+    for (int i = 0; i <= static_cast<int>(AccessRole::Switch); ++i) {
         AccessInfo info;
         info.role = static_cast<AccessRole>(i);
         info.name = "n";
@@ -361,6 +361,7 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     int clicks = 0;
     ok.onClick([&] { ++clicks; });
     at(rig.canvas.add<Checkbox>("Loud"), 0, 40);
+    at(rig.canvas.add<Switch>("Wi-Fi"), 0, 120);
     auto& slider = at(rig.canvas.add<Slider>(0.0f, 10.0f, 5.0f), 0, 80);
     slider.setStep(1.0f);
     nd::forceScreenReaderForTesting(*rig.platform, true);
@@ -399,6 +400,13 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     button.role = AccessRole::Button;
     CHECK(c.u32(okPath, kAccessible, "GetRole") == nd::atspiRole(button));
     CHECK(c.str(okPath, kAccessible, "GetRoleName") == "push button");
+    // The Switch reports ATSPI_ROLE_SWITCH and its name.
+    {
+        const std::string switchPath = rig.pathOf("Wi-Fi");
+        REQUIRE_FALSE(switchPath.empty());
+        CHECK(c.u32(switchPath, kAccessible, "GetRole") == 130u);  // ATSPI_ROLE_SWITCH
+        CHECK(c.str(switchPath, kAccessible, "GetRoleName") == "switch");
+    }
     {
         dbus::Message reply = c.call(okPath, kAccessible, "GetState");
         REQUIRE(reply);

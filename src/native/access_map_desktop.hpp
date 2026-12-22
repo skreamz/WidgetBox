@@ -27,7 +27,8 @@ inline constexpr int kButton = 50000, kCheckBox = 50002, kComboBox = 50003, kEdi
 
 int uiaControlType(AccessRole r);
 // The LocalizedControlType text for the roles UIA has no type for, else empty:
-// Cell "cell", Splitter "splitter", Status "status", Alert "alert".
+// Cell "cell", Splitter "splitter", Status "status", Alert "alert", Switch "toggle switch" (a
+// Button with the Toggle pattern, as the Windows ToggleSwitch reports).
 std::string_view uiaLocalizedType(AccessRole r);
 
 struct UiaPatterns {
@@ -44,7 +45,8 @@ int uiaLiveSetting(AccessLive l);
 
 // ---- AT-SPI ----
 
-// AtspiRole values, verbatim from at-spi2-core's atspi-constants.h (enum order).
+// AtspiRole values, verbatim from at-spi2-core's atspi-constants.h (enum order). Switch is
+// ATSPI_ROLE_SWITCH (130, "switch"), added in at-spi2-core 2.56.
 std::uint32_t atspiRole(AccessRole r);
 // GetRoleName: "push button", "check box", ...
 std::string_view atspiRoleName(AccessRole r);
@@ -89,6 +91,7 @@ struct MacRole {
     bool operator==(const MacRole&) const = default;
 };
 MacRole macRole(const AccessNode& n);  // n.children decides ListItem; states.password a TextField's subrole;
-                                       // states.checkable makes a Button AXCheckBox/AXToggle
+                                       // states.checkable makes a Button AXCheckBox/AXToggle; a Switch is
+                                       // AXCheckBox/AXSwitch
 
 }  // namespace wb::native::detail

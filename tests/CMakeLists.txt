@@ -189,6 +189,10 @@ if(TARGET widgetbox_native)
     if(WB_HAVE_ATSPI_HEADER)
       target_link_libraries(widgetbox_native_tests PRIVATE PkgConfig::WB_ATSPI)
       target_compile_definitions(widgetbox_native_tests PRIVATE WB_HAVE_ATSPI_CONSTANTS=1)
+      # ATSPI_ROLE_SWITCH is at-spi2-core 2.56 and later.
+      if(WB_ATSPI_VERSION VERSION_GREATER_EQUAL 2.56)
+        target_compile_definitions(widgetbox_native_tests PRIVATE WB_ATSPI_HAS_SWITCH=1)
+      endif()
     endif()
   endif()
   # libdbus's header, when installed: test_dbus_loader.cpp checks dbus_loader's declarations (the

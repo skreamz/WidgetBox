@@ -27,11 +27,13 @@ namespace wb {
 /// @{
 
 /// What a node is, for a screen reader. Separate from wb::Role, which the widgets' own logic reads.
+/// Switch (batch 7, appended) is an on/off switch (wb::Switch), checkable: the platforms that have
+/// a switch role report it as one, the others as a toggle button.
 enum class AccessRole : std::uint8_t {
     Generic, Group, Text, Button, Checkbox, Radio, Slider, SpinButton, ProgressBar, TextField,
     TextArea, ComboBox, List, ListItem, Tree, TreeItem, Table, Row, Cell, ColumnHeader, Grid,
     TabList, Tab, TabPanel, Menu, MenuBar, MenuItem, Toolbar, Separator, Image, Dialog, Alert,
-    Status, ScrollArea, Splitter, Window, Tooltip
+    Status, ScrollArea, Splitter, Window, Tooltip, Switch
 };
 
 /// What a screen reader can ask a node to do.

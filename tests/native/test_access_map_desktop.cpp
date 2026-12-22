@@ -20,7 +20,7 @@ namespace nd = wb::native::detail;
 
 namespace {
 
-constexpr int kRoleCount = static_cast<int>(AccessRole::Tooltip) + 1;
+constexpr int kRoleCount = static_cast<int>(AccessRole::Switch) + 1;
 
 struct Row {
     AccessRole role;
@@ -69,6 +69,7 @@ const Row kRows[] = {
     {AccessRole::Splitter, 50033, "splitter", 53, "split pane", "AXSplitter", ""},
     {AccessRole::Window, 50032, "", 23, "frame", "AXGroup", ""},
     {AccessRole::Tooltip, 50022, "", 64, "tool tip", "AXHelpTag", ""},
+    {AccessRole::Switch, 50000, "toggle switch", 130, "switch", "AXCheckBox", "AXSwitch"},
 };
 
 AccessNode nodeOf(AccessRole r) {
@@ -111,6 +112,36 @@ TEST_CASE("role variations: password fields and list items with children") {
     AccessNode li = nodeOf(AccessRole::ListItem);
     li.children.push_back(AccessNodeId{1, 0});
     CHECK(nd::macRole(li) == nd::MacRole{"AXGroup", ""});
+}
+
+TEST_CASE("a Switch is a switch where the platform has one, and a toggle elsewhere") {
+    AccessNode n = nodeOf(AccessRole::Switch);
+    n.info.actions = actions({AccessAction::Activate});
+    n.info.states.checkable = true;
+    // macOS: NSSwitch's role and subrole.
+    CHECK(nd::macRole(n) == nd::MacRole{"AXCheckBox", "AXSwitch"});
+    // AT-SPI: ATSPI_ROLE_SWITCH (at-spi2-core 2.56), not the checkable Button's toggle button.
+    CHECK(nd::atspiRole(n.info) == 130);
+    CHECK(nd::atspiRoleName(n.info) == "switch");
+    // UIA: a Button with the Toggle pattern (no Invoke) and the "toggle switch" localized type,
+    // as the Windows ToggleSwitch reports.
+    CHECK(nd::uiaControlType(n.info.role) == 50000);
+    CHECK(nd::uiaLocalizedType(n.info.role) == "toggle switch");
+    const nd::UiaPatterns p = nd::uiaPatterns(n.info);
+    CHECK(p.toggle);
+    CHECK_FALSE(p.invoke);
+    CHECK(nd::uiaToggleState(n.info.states) == 0);
+    n.info.states.checked = true;
+    CHECK(nd::uiaToggleState(n.info.states) == 1);
+    const auto st = nd::atspiStates(n.info, true);
+    CHECK(bit(st, nd::atspi_state::kCheckable));
+    CHECK(bit(st, nd::atspi_state::kChecked));
+    // A checkable Button stays a toggle button: the two differ on every platform that can tell.
+    AccessNode b = nodeOf(AccessRole::Button);
+    b.info.states.checkable = true;
+    CHECK(nd::macRole(b) != nd::macRole(n));
+    CHECK(nd::atspiRole(b.info) != nd::atspiRole(n.info));
+    CHECK(nd::uiaLocalizedType(b.info.role) != nd::uiaLocalizedType(n.info.role));
 }
 
 TEST_CASE("a checkable Button is a toggle button where the platform has one") {
@@ -433,6 +464,11 @@ TEST_CASE("AT-SPI values match atspi-constants.h") {
         {AccessRole::Status, ATSPI_ROLE_STATUS_BAR}, {AccessRole::ScrollArea, ATSPI_ROLE_SCROLL_PANE},
         {AccessRole::Splitter, ATSPI_ROLE_SPLIT_PANE}, {AccessRole::Window, ATSPI_ROLE_FRAME},
         {AccessRole::Tooltip, ATSPI_ROLE_TOOL_TIP},
+#ifdef WB_ATSPI_HAS_SWITCH
+        {AccessRole::Switch, ATSPI_ROLE_SWITCH},
+#else
+        {AccessRole::Switch, 130},  // ATSPI_ROLE_SWITCH: at-spi2-core 2.56 and later
+#endif
     };
     static_assert(sizeof(roles) / sizeof(roles[0]) == kRoleCount);
     for (const R& r : roles) {

@@ -95,6 +95,19 @@ Radio::indicator:pressed { background: mix($press-tint, $press-amount) }
 Radio::indicator:disabled { border-color: $border }
 Radio::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
 
+// Switch: transparent like Checkbox; a border-coloured pill track that takes the primary colour
+// when on, and a white thumb that slides on its own transition (the checked one). Disabled, an
+// on track drops the primary fill as a checked box does.
+Switch { background: transparent; color: $text; radius: $radius-sm; padding: 2 0 }
+Switch:disabled { color: $text-muted }
+Switch::track { background: $border; radius: 10; transition: $transition }
+Switch::track:checked { background: $primary }
+Switch::track:hover { background: mix($hover-tint, $hover-amount) }
+Switch::track:pressed { background: mix($press-tint, $press-amount) }
+Switch::track:checked:disabled { background: $border }
+Switch::thumb { background: white; radius: 8; shadow: $elevation-1; transition: $transition }
+Switch::thumb:disabled { background: $text-muted; shadow: none }
+
 // Tracks use the border colour: surface-raised is white in the light theme, so a track on a
 // Panel (surface, also white) would not show.
 Slider::track { background: $border; radius: 2 }

@@ -223,6 +223,8 @@ TEST_CASE("macOS: macRole's names are AppKit's constants") {
   check(wb::AccessRole::Dialog, NSAccessibilityGroupRole, NSAccessibilityDialogSubrole);
   check(wb::AccessRole::ScrollArea, NSAccessibilityScrollAreaRole, nil);
   check(wb::AccessRole::Tooltip, NSAccessibilityHelpTagRole, nil);
+  // NSAccessibilitySwitchSubrole's value, written out: the constant is macOS 10.15 and later.
+  check(wb::AccessRole::Switch, NSAccessibilityCheckBoxRole, @"AXSwitch");
 }
 
 TEST_CASE("macOS: a fresh Platform posts no initial reader state") {

@@ -333,6 +333,54 @@ private:
     Radio* stepSibling(int step) const;
 };
 
+/// An on/off switch: a 36 x 20 track (the part "track") with a 16 x 16 thumb (the part "thumb")
+/// inset 2 from its left end while off and from its right end while on, then an 8 gap and the
+/// text, drawn in style().foreground. Clicking, Space, Enter, gamepad A or the accessibility
+/// Activate action flips it and emits toggled; setChecked emits nothing. It measures
+/// {36 + 8 + text width, max(20, text height)} plus the padding, the track centred down.
+///
+/// The thumb slides with the Checked transition: across the thumb part's own transitionSeconds
+/// and ease, at once under Context::reducedMotion() or with no transition. A transition that
+/// does not change Checked (hover, disabled) leaves it at its end. typeName "Switch",
+/// Role::Switch, AccessRole::Switch (checkable, checked while on).
+class Switch : public detail::Toggle {
+public:
+    /// An off switch labelled `text`.
+    explicit Switch(std::string text);
+    /// Sets the Checked state; emits nothing.
+    Switch& setChecked(bool on) { setCheckedState(on); return *this; }
+    /// Replaces the text (relayouts and repaints).
+    Switch& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// Connects fn to toggled.
+    Switch& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    /// Widget::setTooltip, returning this type for fluent chains.
+    Switch& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// {36 + 8 + text width, max(20, text height)} plus the padding.
+    Size measure(Size available) override;
+    /// Where the thumb is drawn now, in the coordinates of bounds(): 16 x 16, 2 below the
+    /// track's top, and 2 + 16 * p from its left, p running from 0 (off) to 1 (on) with the
+    /// Checked transition.
+    Rect thumbRect() const;
+    /// Widget::inkBounds grown by the thumb's shadow at either end of its travel.
+    Rect inkBounds() const override;
+    std::string_view typeName() const override { return "Switch"; }
+    Role role() const override { return Role::Switch; }
+
+protected:
+    /// Flips checked() and emits toggled with the new value.
+    void activate() override;
+    /// The track, the thumb, then the text.
+    void paintContent(Painter& p) override;
+    /// Draws the thumb (the part "thumb") in `box`.
+    void paintIndicator(Painter& p, Rect box, const Style& part) override;
+    /// {"track", "thumb"}.
+    std::span<const std::string_view> styleParts() const override;
+
+private:
+    /// The track's rect in the coordinates of bounds().
+    Rect trackRect() const;
+};
+
 /// Empty space. Spacer() takes the free space in a Row or Column (layout().stretch = 1) and
 /// measures {0, 0}; Spacer(size) measures {size, size}. It is not hit-test visible.
 class Spacer : public Widget {

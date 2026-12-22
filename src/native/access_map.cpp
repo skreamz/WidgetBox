@@ -40,6 +40,7 @@ std::string_view androidClassName(AccessRole r) {
         case R::Menu:
         case R::MenuBar:
         case R::TabPanel: return "android.view.ViewGroup";
+        case R::Switch: return "android.widget.Switch";
         default: return "android.view.View";
     }
 }
@@ -122,6 +123,7 @@ IosTraits iosTraits(const AccessInfo& info) {
         case R::Tab:
         case R::MenuItem:
         case R::ComboBox: t.button = true; break;
+        case R::Switch: t.button = t.toggleButton = true; break;
         case R::Text:
         case R::Status:
         case R::Alert:

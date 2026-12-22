@@ -128,6 +128,7 @@ const Triples kBuiltinTriples = {
     {"Label", "", ""}, {"DragLabel", "", ""}, {"Label", "file-error", ""},
     {"Checkbox", "", ""}, {"Checkbox", "", "indicator"}, {"Checkbox", "", "mixed"},
     {"Radio", "", ""}, {"Radio", "", "indicator"},
+    {"Switch", "", ""}, {"Switch", "", "track"}, {"Switch", "", "thumb"},
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
     {"ProgressBar", "", ""}, {"ProgressBar", "", "fill"},
     {"ValueBar", "", ""}, {"ValueBar", "", "fill"}, {"ValueBar", "", "lag"}, {"ValueBar", "", "gain"},

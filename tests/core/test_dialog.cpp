@@ -221,6 +221,22 @@ TEST_CASE("Enter in a text field inside a dialog submits only the field") {
     CHECK(d.isOpen());
 }
 
+TEST_CASE("Enter on a focused Switch inside a dialog toggles it and keeps the dialog open") {
+    Fixture f;
+    wb::Dialog& d = f.dialog();
+    wb::Switch& sw = d.add<wb::Switch>("Wi-Fi");
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    std::vector<int> results;
+    d.onFinished([&](int r) { results.push_back(r); });
+    d.open();
+    f.ctx.update(0);
+    sw.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    CHECK(sw.checked());
+    CHECK(results.empty());
+    CHECK(d.isOpen());
+}
+
 TEST_CASE("open focuses the default button, else the first focusable descendant, else the dialog") {
     Fixture f;
     wb::Dialog& d1 = f.dialog();

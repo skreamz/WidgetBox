@@ -42,6 +42,8 @@ int uiaControlType(AccessRole r) {
         case AccessRole::Splitter: return uia::kPane;
         case AccessRole::Window: return uia::kWindow;
         case AccessRole::Tooltip: return uia::kToolTip;
+        // The Windows ToggleSwitch: a Button with the Toggle pattern, "toggle switch".
+        case AccessRole::Switch: return uia::kButton;
     }
     return uia::kCustom;
 }
@@ -52,6 +54,7 @@ std::string_view uiaLocalizedType(AccessRole r) {
         case AccessRole::Splitter: return "splitter";
         case AccessRole::Status: return "status";
         case AccessRole::Alert: return "alert";
+        case AccessRole::Switch: return "toggle switch";
         default: return {};
     }
 }
@@ -136,6 +139,7 @@ std::uint32_t atspiRole(AccessRole r) {
         case AccessRole::Splitter: return 53;
         case AccessRole::Window: return 23;
         case AccessRole::Tooltip: return 64;
+        case AccessRole::Switch: return 130;  // ATSPI_ROLE_SWITCH, at-spi2-core 2.56
     }
     return 39;
 }
@@ -179,6 +183,7 @@ std::string_view atspiRoleName(AccessRole r) {
         case AccessRole::Splitter: return "split pane";
         case AccessRole::Window: return "frame";
         case AccessRole::Tooltip: return "tool tip";
+        case AccessRole::Switch: return "switch";
     }
     return "panel";
 }
@@ -304,6 +309,7 @@ MacRole macRole(const AccessNode& n) {
         case AccessRole::Splitter: return {"AXSplitter", {}};
         case AccessRole::Window: return {"AXGroup", {}};
         case AccessRole::Tooltip: return {"AXHelpTag", {}};
+        case AccessRole::Switch: return {"AXCheckBox", "AXSwitch"};  // NSSwitch
     }
     return {"AXGroup", {}};
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -23,6 +24,24 @@ constexpr float kDashW = 8, kDashH = 2;  // an indeterminate Checkbox's dash
 
 constexpr std::array<std::string_view, 1> kParts{"indicator"};
 constexpr std::array<std::string_view, 2> kCheckboxParts{"indicator", "mixed"};
+
+// A Switch: its track, and the thumb inset in it.
+constexpr float kTrackW = 36, kTrackH = 20, kThumb = 16, kThumbInset = 2;
+constexpr std::array<std::string_view, 2> kSwitchParts{"track", "thumb"};
+
+// Whether a part's shadow draws.
+bool showsShadow(const Style& s) {
+    return s.shadow && s.shadow->color.a > 0 && std::isfinite(s.shadow->blur) &&
+           std::isfinite(s.shadow->offset.x) && std::isfinite(s.shadow->offset.y);
+}
+
+// One of a Switch's parts: the backdrop and layer, the shadow, the skin or fill, the border.
+void paintSwitchPart(Painter& p, const Widget& w, detail::PartSlot slot, Rect box, const Style& s) {
+    detail::PartEffects fx(p, w, slot, box, s);
+    if (showsShadow(s)) p.shadow(box, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
+    detail::paintSkinOrFill(p, w, slot, box, s, s.radius);
+    if (s.border.a > 0 && s.borderWidth > 0) p.strokeRoundedRect(box, s.radius, s.borderWidth, s.border);
+}
 
 Rect indicatorBox(Rect content) {
     return {content.x, content.y + (content.h - kIndicator) * 0.5f, kIndicator, kIndicator};
@@ -195,6 +214,72 @@ void detail::Toggle::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     if (out.name.empty()) out.name = text_;
     out.states.checkable = true;
+}
+
+Switch::Switch(std::string text) : Toggle(std::move(text)) {}
+
+std::span<const std::string_view> Switch::styleParts() const { return kSwitchParts; }
+
+Size Switch::measure(Size) {
+    const Insets pad = style().padding;
+    const Size t = detail::measureText(*this, text(), {});
+    return {kTrackW + kGap + t.w + pad.left + pad.right, std::max(kTrackH, t.h) + pad.top + pad.bottom};
+}
+
+Rect Switch::trackRect() const {
+    const Rect content = bounds().inset(style().padding);
+    return {content.x, content.y + (content.h - kTrackH) * 0.5f, kTrackW, kTrackH};
+}
+
+Rect Switch::thumbRect() const {
+    // The thumb's place from 0 (off) to 1 (on): a transition into or out of Checked slides it
+    // across the thumb part's own duration; any other transition leaves it at its end.
+    const bool to = checked();
+    float at = to ? 1.f : 0.f;
+    if (detail::SkinClocks::transitionFrom(*this).has(WidgetState::Checked) != to) {
+        const float progress = detail::SkinClocks::transitionProgress(*this, 2);
+        at = to ? progress : 1.f - progress;
+    }
+    const Rect track = trackRect();
+    const float travel = kTrackW - 2 * kThumbInset - kThumb;
+    return {track.x + kThumbInset + travel * at, track.y + kThumbInset, kThumb, kThumb};
+}
+
+Rect Switch::inkBounds() const {
+    Rect r = Widget::inkBounds();
+    const Style& s = partStyle(1);
+    if (!showsShadow(s)) return r;
+    // The thumb's shadow at either end of its travel: the offset span grown by 1.5 * blur.
+    const Rect track = trackRect();
+    const float g = 1.5f * std::max(s.shadow->blur, 0.f);
+    const Rect t{track.x + kThumbInset + s.shadow->offset.x, track.y + kThumbInset + s.shadow->offset.y,
+                 kTrackW - 2 * kThumbInset, kThumb};
+    const float x0 = std::min(r.x, t.x - g), y0 = std::min(r.y, t.y - g);
+    const float x1 = std::max(r.x + r.w, t.x + t.w + g), y1 = std::max(r.y + r.h, t.y + t.h + g);
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+void Switch::activate() {
+    const bool next = !checked();
+    setCheckedState(next);
+    invalidatePaint();
+    toggled.emit(next);
+}
+
+void Switch::paintIndicator(Painter& p, Rect box, const Style& part) {
+    paintSwitchPart(p, *this, 2, box, part);
+}
+
+void Switch::paintContent(Painter& p) {
+    const Rect content = bounds().inset(style().padding);
+    const Style& track = partStyle(0);
+    paintSwitchPart(p, *this, 1, trackRect(), track);
+    paintIndicator(p, thumbRect(), partStyle(1));
+    const float x = content.x + kTrackW + kGap;
+    TextOptions opts;
+    opts.maxWidth = std::max(0.f, content.x + content.w - x);
+    opts.elide = true;
+    detail::paintText(p, *this, text(), {x, content.y, opts.maxWidth, content.h}, style().foreground, opts);
 }
 
 void Checkbox::describeAccessibility(AccessInfo& out) const {

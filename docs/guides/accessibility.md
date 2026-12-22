@@ -154,7 +154,7 @@ A row's actions are `Activate` and `Focus` (and a tree row's `Expand` or `Collap
 
 Each widget's header documents its description under "Accessibility". In short:
 
-- Text and buttons: `Label` is `Text`; `Button`, `ToolButton`, `TouchButton` are `Button` with `Activate`; `Checkbox` and `Radio` are checkable (`mixed` while indeterminate).
+- Text and buttons: `Label` is `Text`; `Button`, `ToolButton`, `TouchButton` are `Button` with `Activate`; `Checkbox` and `Radio` are checkable (`mixed` while indeterminate); `Switch` is a checkable `Switch`.
 - Ranges: `Slider` (`Increment`/`Decrement`, the arrow keys' step), `ProgressBar` ("NN%", or "busy" while indeterminate), `NumberField` (`SpinButton`), `ValueBar` ("NN%"), a `Splitter`'s handles (`Slider` parts, "NN%"), the colour picker's area and strips.
 - Text: `TextField` exposes its text and selection, with `SetText` (one undo step, as a paste) and `SetSelection`; a password field exposes no text. `NumberField` and `ComboBox` commit a `SetText` as Enter does, but do not submit (`submitted` is not emitted). `TextEdit` is a `TextArea` with the whole document as its value.
 - Choices: `Dropdown` and `ComboBox` (`Expand` while closed, `Collapse` while open), `TabBar` (a `Tab` part per tab), menus (`MenuItem`, `Expand` on a submenu item).
@@ -243,6 +243,7 @@ The bridge publishes an immutable snapshot of each window's tree at every flush 
 | `Text`, `Status`, `Alert`, `Tooltip` | `android.widget.TextView` |
 | `TabList` | `android.widget.TabWidget` |
 | `Group`, `Dialog`, `Window`, `Toolbar`, `Menu`, `MenuBar`, `TabPanel` | `android.view.ViewGroup` |
+| `Switch` | `android.widget.Switch` |
 | **Unmapped:** `Generic`, `ListItem`, `TreeItem`, `Row`, `Cell`, `ColumnHeader`, `Tab`, `MenuItem`, `Separator`, `Splitter` | `android.view.View` |
 
 The actions map to the legacy `ACTION_*` constants: `Activate` to CLICK, `ShowMenu` to LONG_CLICK, `Focus` to FOCUS, `Increment` and `ScrollForward` to SCROLL_FORWARD, `Decrement` and `ScrollBackward` to SCROLL_BACKWARD, and `Expand`, `Collapse`, `Dismiss`, `SetText` and `SetSelection` one to one. A SCROLL_FORWARD on a node that has `Increment` but no `ScrollForward` increments. A CLICK (TalkBack's double tap) on a node that has `Focus` but no `Activate` (a text field) focuses it, as iOS's double tap does. A live node's own `Announcement` is not passed on: the node carries its live region, which TalkBack speaks itself, so it is not spoken twice (`Context::announce` is spoken as before). The text roles get `setEditable(!readOnly)` and their text and selection (converted to UTF-16); a `ColumnHeader` is a heading (API 28+); ranges become `RangeInfo` (an unbounded `NumberField` reaches Java as plus or minus `FLT_MAX`); collection fields become `CollectionInfo` and `CollectionItemInfo`. Window-root events name the host view, so TalkBack's cache follows a tree that changes.
@@ -253,7 +254,8 @@ The bridge sets the SDL view's `accessibilityElements` to one `UIAccessibilityEl
 
 | Trait | From |
 |---|---|
-| `button` | `Button`, `Checkbox`, `Radio`, `Tab`, `MenuItem`, `ComboBox` |
+| `button` | `Button`, `Checkbox`, `Radio`, `Tab`, `MenuItem`, `ComboBox`, `Switch` |
+| `toggleButton` | `Switch`: `UIAccessibilityTraitToggleButton` from iOS 17, which drops `selected` and reads the value "1" or "0"; before iOS 17 a Switch is a button, selected while on |
 | `staticText` | `Text`, `Status`, `Alert`, `Tooltip` |
 | `image` | `Image` |
 | `updatesFrequently` | `ProgressBar` |
@@ -331,6 +333,7 @@ UI Automation (`uiaControlType`, `uiaLocalizedType`):
 | `Splitter` | Pane (50033) | splitter |
 | `Window` | Window (50032) |  |
 | `Tooltip` | ToolTip (50022) |  |
+| `Switch` | Button (50000) | toggle switch |
 
 AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
 
@@ -373,6 +376,7 @@ AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
 | `Splitter` | 53 | split pane |
 | `Window` | 23 | frame |
 | `Tooltip` | 64 | tool tip |
+| `Switch` | 130 | switch (`ATSPI_ROLE_SWITCH`, at-spi2-core 2.56 and later) |
 
 A `TextField` with `password` set is role 40, "password text", on AT-SPI.
 
@@ -417,6 +421,7 @@ NSAccessibility (`macRole`):
 | `Splitter` | AXSplitter |  |
 | `Window` | AXGroup |  |
 | `Tooltip` | AXHelpTag | |
+| `Switch` | AXCheckBox | AXSwitch |
 
 
 **What is not mapped.**

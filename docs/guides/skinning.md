@@ -48,6 +48,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `Checkbox` | `mixed` | box and mark | the indicator box while indeterminate; the mark is the dash |
 | `Radio` | `indicator` | box and mark | the indicator box; the mark is the dot |
 | `Slider` | `track`, `thumb` | box | the track, the thumb |
+| `Switch` | `track`, `thumb` | box | the 36 x 20 track, the 16 x 16 thumb at its place on the track |
 | `Slider` | `fill` | box with span | box: the track; span: the value |
 | `ProgressBar` | `""` | box | the track |
 | `ProgressBar` | `fill` | box with span | box: the content; span: the value, or the moving indeterminate segment |

@@ -88,7 +88,9 @@ enum class Role {
     // The property grid (Layer 2d-2).
     PropertyGrid, PropertyRow, PropertyCategory,
     // The text editor (Layer 2e).
-    TextEdit
+    TextEdit,
+    // An on/off switch (batch 7).
+    Switch
 };
 
 enum class Align { Start, Center, End, Fill };

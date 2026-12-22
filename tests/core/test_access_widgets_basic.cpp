@@ -177,6 +177,43 @@ TEST_CASE("a checkable Button exposes checkable and checked, and Activate toggle
     CHECK(clicks == 2);
 }
 
+TEST_CASE("a Switch exposes the Switch role, checkable and checked, and Activate toggles it") {
+    Fixture f;
+    auto& sw = f.col.add<wb::Switch>("Wi-Fi");
+    wb::AccessInfo info = describe(sw);
+    CHECK(info.role == AccessRole::Switch);
+    CHECK(info.name == "Wi-Fi");
+    CHECK(info.states.checkable);
+    CHECK_FALSE(info.states.checked);
+    CHECK_FALSE(info.states.mixed);
+    CHECK(info.actions.has(AccessAction::Activate));
+    sw.setChecked(true);
+    CHECK(describe(sw).states.checked);
+    sw.setChecked(false);
+
+    std::vector<bool> toggles;
+    sw.toggled.connect([&](bool on) { toggles.push_back(on); });
+    f.activate();
+    // The snapshot the bridge reads.
+    const wb::AccessNode* node = f.tree().node(idOf(sw));
+    REQUIRE(node != nullptr);
+    CHECK(node->info.role == AccessRole::Switch);
+    CHECK(node->info.name == "Wi-Fi");
+    CHECK(node->info.states.checkable);
+    CHECK_FALSE(node->info.states.checked);
+    CHECK(f.act(sw, AccessAction::Activate));
+    REQUIRE(toggles.size() == 1);  // one toggle, as Space
+    CHECK(toggles[0]);
+    CHECK(sw.checked());
+    node = f.tree().node(idOf(sw));
+    REQUIRE(node != nullptr);
+    CHECK(node->info.states.checked);
+    sw.focus();
+    f.key(wb::Key::Space);
+    REQUIRE(toggles.size() == 2);
+    CHECK_FALSE(toggles[1]);
+}
+
 TEST_CASE("Checkbox exposes role name value states and actions") {
     Fixture f;
     auto& c = f.col.add<wb::Checkbox>("Snap");

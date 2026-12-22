@@ -106,6 +106,24 @@ void addRules(Theme& t) {
                                                   .border = p.border});
         }
     }
+    // Switch: transparent like Checkbox; a border-coloured pill track that takes the primary
+    // colour when on, and a white thumb that slides on its own transition (the Checked one).
+    // Disabled, an on track drops the primary fill as a checked box does.
+    t.rule({"Switch"}, {.background = Color{0, 0, 0, 0},
+                        .foreground = p.text,
+                        .radius = k.radiusSm,
+                        .padding = Insets{0, 2, 0, 2}});
+    t.rule({"Switch", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"Switch", "", {}, "track"}, {.background = p.border, .radius = 10.f, .transitionSeconds = k.transitionSeconds});
+    t.rule({"Switch", "", WidgetState::Checked, "track"}, {.background = p.primary});
+    t.rule({"Switch", "", WidgetState::Hovered, "track"}, {.backgroundMix = hoverMix});
+    t.rule({"Switch", "", WidgetState::Pressed, "track"}, {.backgroundMix = pressMix});
+    t.rule({"Switch", "", WidgetState::Checked | WidgetState::Disabled, "track"}, {.background = p.border});
+    t.rule({"Switch", "", {}, "thumb"}, {.background = kWhite,
+                                       .radius = 8.f,
+                                       .shadow = k.elevation1,
+                                       .transitionSeconds = k.transitionSeconds});
+    t.rule({"Switch", "", WidgetState::Disabled, "thumb"}, {.background = p.textMuted, .clearShadow = true});
     // Tracks use the border colour: surfaceRaised is white in the light theme, so a track on a
     // Panel (surface, also white) would not show.
     t.rule({"Slider", "", {}, "track"}, {.background = p.border, .radius = 2.f});

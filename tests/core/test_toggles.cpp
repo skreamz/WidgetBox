@@ -30,6 +30,18 @@ struct PartCheckbox : wb::Checkbox {
     using wb::Checkbox::partStyle;
 };
 
+struct PartSwitch : wb::Switch {
+    using wb::Switch::Switch;
+    using wb::Switch::partStyle;
+    using wb::Switch::styleParts;
+};
+
+// The track's rect: 36 x 20 at the content's left, centred down.
+wb::Rect trackOf(const wb::Switch& s) {
+    const wb::Rect c = s.bounds().inset(s.style().padding);
+    return {c.x, c.y + (c.h - 20) * 0.5f, 36, 20};
+}
+
 }  // namespace
 
 TEST_CASE("clicking a Checkbox toggles it and emits toggled with the new value") {
@@ -479,4 +491,122 @@ TEST_CASE("a disabled indeterminate checkbox drops the primary fill") {
     CHECK(cb.partStyle(1).background == p.border);
     CHECK(cb.partStyle(1).foreground == p.textMuted);
     CHECK(cb.partStyle(1).border == p.border);
+}
+
+TEST_CASE("a click, Space and Enter toggle a Switch and emit toggled, setChecked emits nothing") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& sw = w.root().add<wb::Row>().add<wb::Switch>("Wi-Fi");
+    std::vector<bool> seen;
+    sw.onToggle([&](bool v) { seen.push_back(v); });
+    CHECK(!sw.checked());
+    CHECK(sw.typeName() == "Switch");
+    CHECK(sw.role() == wb::Role::Switch);
+    CHECK(sw.text() == "Wi-Fi");
+    ctx.update(0);
+    click(ctx, w, centre(sw));
+    CHECK(sw.checked());
+    sw.focus();
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Space, true});
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Space, false});
+    ctx.update(0);
+    CHECK(!sw.checked());
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Enter, true});
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::Enter, false});
+    ctx.update(0);
+    CHECK(sw.checked());
+    CHECK(seen == std::vector<bool>{true, false, true});
+    CHECK(&sw.setChecked(false) == &sw);
+    CHECK(!sw.checked());
+    CHECK(&sw.setText("Bluetooth") == &sw);
+    CHECK(sw.text() == "Bluetooth");
+    CHECK(seen.size() == 3);
+}
+
+TEST_CASE("Switch measures its track, gap and text, with the parts track and thumb") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& sw = w.root().add<wb::Row>().add<PartSwitch>("Wi-Fi");
+    ctx.update(0);
+    const wb::Insets pad = sw.style().padding;
+    const wb::Size t = sw.measureText("Wi-Fi");
+    const wb::Size s = sw.measure({300, 100});
+    CHECK(s.w == doctest::Approx(36 + 8 + t.w + pad.left + pad.right));
+    CHECK(s.h == doctest::Approx(std::max(20.f, t.h) + pad.top + pad.bottom));
+    const auto parts = sw.styleParts();
+    REQUIRE(parts.size() == 2);
+    CHECK(parts[0] == "track");
+    CHECK(parts[1] == "thumb");
+    // Every built-in theme styles both parts: the track takes the primary colour when checked.
+    const auto& p = sw.theme().tokens().palette;
+    CHECK(sw.partStyle(0).background == p.border);
+    sw.setChecked(true);
+    ctx.update(1.f);
+    CHECK(sw.partStyle(0).background == p.primary);
+    CHECK(sw.partStyle(1).background.a == 255);
+}
+
+TEST_CASE("the Switch thumb sits at the track's ends and slides with the Checked transition") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    ctx.setReducedMotionOverride(false);
+    auto& sw = w.root().add<wb::Row>().add<PartSwitch>("Wi-Fi");
+    ctx.update(0);
+    const wb::Rect track = trackOf(sw);
+    const wb::Rect off = sw.thumbRect();
+    CHECK(off.x == doctest::Approx(track.x + 2));
+    CHECK(off.y == doctest::Approx(track.y + 2));
+    CHECK(off.w == doctest::Approx(16));
+    CHECK(off.h == doctest::Approx(16));
+    const float seconds = sw.partStyle(1).transitionSeconds;
+    REQUIRE(seconds > 0.f);
+    sw.setChecked(true);
+    ctx.update(0);  // the transition starts where the thumb was
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 2));
+    ctx.update(seconds * 0.5f);  // smoothstep(0.5) is 0.5: half way
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 2 + 8));
+    CHECK(sw.thumbRect().y == doctest::Approx(track.y + 2));
+    ctx.update(seconds);
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 36 - 2 - 16));
+    // And back.
+    sw.setChecked(false);
+    ctx.update(0);
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 36 - 2 - 16));
+    ctx.update(seconds * 0.5f);
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 2 + 8));
+    ctx.update(seconds);
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 2));
+    // A state change that leaves Checked alone (hover, disabled) does not move it.
+    sw.setEnabled(false);
+    ctx.update(0);
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 2));
+}
+
+TEST_CASE("under Reduce Motion the Switch thumb moves at once") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    ctx.setReducedMotionOverride(true);
+    auto& sw = w.root().add<wb::Row>().add<wb::Switch>("Wi-Fi");
+    ctx.update(0);
+    const wb::Rect track = trackOf(sw);
+    sw.setChecked(true);
+    ctx.update(0);
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 36 - 2 - 16));
+    sw.setChecked(false);
+    ctx.update(0.01f);
+    CHECK(sw.thumbRect().x == doctest::Approx(track.x + 2));
+}
+
+TEST_CASE("a Switch paints its track and thumb") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& sw = w.root().add<wb::Row>().add<PartSwitch>("");
+    ctx.update(1.f);
+    const auto& p = sw.theme().tokens().palette;
+    const wb::DrawList& dl = ctx.paintWindow(w);
+    const std::uint32_t track = p.border.packABGR(), thumb = sw.partStyle(1).background.packABGR();
+    float tx0 = 1e9f, tx1 = -1e9f, hx0 = 1e9f, hx1 = -1e9f;
+    for (const auto& v : dl.vertices) {
+        if (v.color == track) { tx0 = std::min(tx0, v.pos.x); tx1 = std::max(tx1, v.pos.x); }
+        if (v.color == thumb) { hx0 = std::min(hx0, v.pos.x); hx1 = std::max(hx1, v.pos.x); }
+    }
+    const float s = ctx.userScale() * w.dpiScale();
+    CHECK(tx1 - tx0 == doctest::Approx(36 * s).epsilon(0.1));
+    CHECK(hx1 - hx0 == doctest::Approx(16 * s).epsilon(0.15));
+    CHECK((hx0 + hx1) * 0.5f == doctest::Approx((sw.thumbRect().x + 8) * s).epsilon(0.02));
 }

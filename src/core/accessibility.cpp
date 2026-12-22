@@ -61,6 +61,7 @@ AccessRole defaultAccessRole(Role r) {
     case Role::TabView: return AccessRole::TabPanel;
     case Role::PropertyRow: return AccessRole::Row;
     case Role::PropertyCategory: return AccessRole::TreeItem;
+    case Role::Switch: return AccessRole::Switch;
     }
     return AccessRole::Generic;
 }
@@ -104,6 +105,7 @@ std::string_view accessRoleName(AccessRole r) {
     case AccessRole::Splitter: return "Splitter";
     case AccessRole::Window: return "Window";
     case AccessRole::Tooltip: return "Tooltip";
+    case AccessRole::Switch: return "Switch";
     }
     return "Unknown";
 }
