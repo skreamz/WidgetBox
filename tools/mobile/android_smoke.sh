@@ -181,9 +181,14 @@ GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the tear
 SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night mode (teardown resets them)
 DENSITY_SET=       # a step overrode the display's density (the teardown resets it)
 OVERLAY_SET=       # step 9a enabled this resource overlay (the teardown disables it)
-SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts back the two values below
-SAVED_SCREEN_OFF_TIMEOUT=
-SAVED_STAY_ON=
+SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts the image's defaults back
+# The image's own defaults for the two screen settings, which the teardown writes back whatever the
+# run found: AOSP's SettingsProvider defaults (def_stay_on_while_plugged_in false,
+# def_screen_off_timeout 60000 ms), which the API 33 google_apis image does not override. Fixed
+# values, not the ones found at start: a value something outside left on the AVD (it is not run
+# with -read-only) would otherwise be kept for good. The values found are logged at start.
+DEFAULT_STAY_ON=0
+DEFAULT_SCREEN_OFF_TIMEOUT=60000
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -215,12 +220,9 @@ teardown() {
         # Only ever touch emulator-5580 when it is provably ours; otherwise kill only our PID.
         if is_ours; then
             if [[ -n $SCREEN_SET && $(adbx get-state 2>/dev/null) == device ]]; then
-                # The screen's own settings as they were before the run (only values that read back
-                # as numbers: an unset setting reads "null" and is left as the run left it).
-                [[ $SAVED_STAY_ON =~ ^[0-9]+$ ]] &&
-                    adbx shell settings put global stay_on_while_plugged_in "$SAVED_STAY_ON"
-                [[ $SAVED_SCREEN_OFF_TIMEOUT =~ ^[0-9]+$ ]] &&
-                    adbx shell settings put system screen_off_timeout "$SAVED_SCREEN_OFF_TIMEOUT"
+                # The image's defaults (see DEFAULT_STAY_ON above), not the values found at start.
+                adbx shell settings put global stay_on_while_plugged_in "$DEFAULT_STAY_ON"
+                adbx shell settings put system screen_off_timeout "$DEFAULT_SCREEN_OFF_TIMEOUT"
                 # As below: the settings provider writes its files a moment later.
                 sleep 3
                 adbx shell sync
@@ -571,9 +573,9 @@ adbx logcat -G 16M
 adbx shell settings put global hide_error_dialogs 1
 # A wb::App lets the display sleep unless it asks to keep it awake (App::setKeepAwake), and the smoke
 # apps don't ask: the script keeps the emulator's screen on itself, so a long step without input
-# never turns it off (that would pause the activity). The EXIT trap puts the two settings back.
-SAVED_SCREEN_OFF_TIMEOUT=$(adbx shell settings get system screen_off_timeout | tr -d '\r')
-SAVED_STAY_ON=$(adbx shell settings get global stay_on_while_plugged_in | tr -d '\r')
+# never turns it off (that would pause the activity). The EXIT trap writes the image's defaults
+# back. The values found are logged: one that differs from the defaults was left by something else.
+say "screen settings found: stay_on_while_plugged_in=$(adbx shell settings get global stay_on_while_plugged_in | tr -d '\r') screen_off_timeout=$(adbx shell settings get system screen_off_timeout | tr -d '\r') (defaults $DEFAULT_STAY_ON and $DEFAULT_SCREEN_OFF_TIMEOUT)"
 SCREEN_SET=1
 adbx shell svc power stayon true
 # Smoke mode's step 6b changes the font scale, the animator scale and night mode: start from their
