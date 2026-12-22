@@ -162,7 +162,8 @@ public:
     /// wider than the content box starts at its left edge and the text elides.
     void arrange(Rect r) override;
     /// Where the icon-and-text group sits in the content box: Start (the default, flush left),
-    /// Center or End (flush right); Fill counts as Start. The measured size does not change.
+    /// Center or End (flush right); Fill counts as Start. A shifted group starts on a whole layout
+    /// unit, rounded down. The measured size does not change.
     /// Relayouts when it changes.
     Button& setContentAlign(Align a);
     /// The alignment set by setContentAlign; Align::Start by default.
@@ -193,14 +194,16 @@ public:
 
     Signal<> clicked;
     /// Fires with the new value when the user flips a checkable button (a click, Enter, Space,
-    /// gamepad A or the accessibility Activate), before clicked; never from setChecked, nor for
-    /// the buttons an exclusive group unchecks (its checkedChanged reports those).
+    /// gamepad A or the accessibility Activate), before clicked, and with false on the buttons
+    /// an exclusive group unchecks for that activation (before the activated button's); never
+    /// from setChecked.
     Signal<bool> toggled;
 
 protected:
-    /// A checkable button flips its state first (toggled, then its group's checkedChanged),
-    /// unless it is the checked button of an exclusive group; then clicked. A button awaiting
-    /// removal after toggled emits nothing more.
+    /// A checkable button flips its state first, unless it is the checked button of an exclusive
+    /// group: toggled(false) on the buttons its group unchecked, its own toggled, then the
+    /// group's checkedChanged; then clicked. Once this button awaits removal it emits nothing
+    /// more; a destroyed group ends the group's part.
     void activate() override;
     void paintContent(Painter& p) override;
     /// Named by label(), else text(); a checkable button is checkable (and checked when it is);

@@ -212,7 +212,7 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 - **Checkable buttons.** `setCheckable(true)` turns a Button into a toggle button, such as a Like or Mute button:
   - a click, Enter, Space, gamepad A or the screen reader's Activate flips it and emits `toggled(bool)`, then `clicked`, then `activated`;
   - `setChecked(bool)` sets it from code and emits no `toggled`;
-  - the Checked state drives the theme's `Button:checked` rules (a primary-tinted background and a primary border in the built-in themes; hover and press still tint it);
+  - the Checked state drives the theme's `Button:checked` rules (in the built-in themes a primary-tinted background and a primary border; a `primary` or `danger` button darkens its own colour 30% toward black and keeps its border; hover and press still tint it);
   - screen readers hear a toggle button with its on or off state.
 
   ```cpp
@@ -224,8 +224,9 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 - **ButtonGroup** (`<widgetbox/button_group.hpp>`) ties checkable buttons together, for a segmented control or a toolbar's mode buttons. It is not a widget, so the buttons stay where they are in the tree.
   - `add(button)` makes the button checkable; `remove(button)` takes it out.
   - Exclusive by default: checking one unchecks the others, and clicking the checked one leaves it checked. `setExclusive(false)` lets each button toggle on its own.
+  - A user click in an exclusive group goes as with Radio: `toggled(false)` on the button the group unchecked, `toggled(true)` on the clicked one, then the group's `checkedChanged`, then `clicked`. `setChecked` from code emits no `toggled`.
   - `checked()` is the checked button, or null.
-  - `checkedChanged(Button*)` fires with `checked()` whenever a button of the group is checked or unchecked, by the user or by `setChecked`. The buttons the group unchecks emit no `toggled`, so listen to the group.
+  - `checkedChanged(Button*)` fires with `checked()` whenever a button of the group is checked or unchecked, by the user or by `setChecked`, so one slot on the group follows both.
   - A button that is destroyed leaves the group, and a group destroyed first leaves its buttons working on their own. A button joins one group at a time.
 
   ```cpp

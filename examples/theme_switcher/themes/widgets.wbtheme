@@ -35,6 +35,17 @@ Button:disabled { color: $text-muted; shadow: none }
 // Tagged buttons keep their colour in every state: the state mixes tint it.
 Button.primary { background: $primary; color: $on-primary; border-color: $primary }
 Button.danger { background: $danger; color: $on-primary; border-color: $danger }
+// A checked tagged button: its own colour again (the primary tint of Button:checked would hide
+// on primary and muddy danger), 30% toward black, in its own colour's border. These outrank
+// :hover and :pressed, so the compound rules tint it again.
+Button.primary:checked { background: $primary; border-color: $primary }
+Button.primary:checked { background: mix(black, 30%) }
+Button.primary:checked:hover { background: mix($hover-tint, $hover-amount) }
+Button.primary:checked:pressed { background: mix($press-tint, $press-amount) }
+Button.danger:checked { background: $danger; border-color: $danger }
+Button.danger:checked { background: mix(black, 30%) }
+Button.danger:checked:hover { background: mix($hover-tint, $hover-amount) }
+Button.danger:checked:pressed { background: mix($press-tint, $press-amount) }
 // A touch control's button looks like a Button.
 TouchButton {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;

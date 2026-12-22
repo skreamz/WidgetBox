@@ -49,6 +49,15 @@ void addRules(Theme& t) {
     // Tagged buttons keep their colour in every state: the state mixes tint it.
     for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
+    // A checked tagged button: its own colour again (the primary tint of Button:checked would
+    // hide on primary and muddy danger), 30% toward black, in its own colour's border. These
+    // outrank the hover and press rules, so the two below tint it again.
+    for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}}) {
+        t.rule({"Button", tag, WidgetState::Checked}, {.background = c, .border = c});
+        t.rule({"Button", tag, WidgetState::Checked}, {.backgroundMix = ColorMix{kBlack, 0.3f}});
+        t.rule({"Button", tag, WidgetState::Checked | WidgetState::Hovered}, {.backgroundMix = hoverMix});
+        t.rule({"Button", tag, WidgetState::Checked | WidgetState::Pressed}, {.backgroundMix = pressMix});
+    }
     // A touch control's button (touch_controls.hpp) and a BindingButton look like a Button.
     for (const char* type : {"TouchButton", "BindingButton"}) {
         t.rule({type}, {.background = p.surfaceRaised,

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <utility>
 #include <memory>
@@ -120,8 +121,10 @@ TEST_CASE("Button places the icon, text and trailing icon at Start, Center or En
         a.b.setContentAlign(align);
         CHECK(a.b.contentAlign() == align);
         r.frame();
-        const float x0 = bb.x + 12 + offset;
+        // A shifted group starts on a whole layout unit, rounded down.
+        const float x0 = offset > 0 ? std::floor(bb.x + 12 + offset) : bb.x + 12;
         CHECK(a.icon.bounds().x == doctest::Approx(x0));
+        CHECK(a.icon.bounds().x == std::floor(a.icon.bounds().x));  // no fractional x
         // The glyphs snap to whole pixels.
         CHECK(std::abs(firstGlyphX(r.ctx.paintWindow(r.win)) - (x0 + 16 + 6)) <= 0.5f);
         CHECK(a.trail.bounds().x == doctest::Approx(x0 + 16 + 6 + text + 6));
@@ -130,7 +133,9 @@ TEST_CASE("Button places the icon, text and trailing icon at Start, Center or En
         CHECK(a.trail.bounds().y == doctest::Approx(a.icon.bounds().y + 3));
         CHECK_FALSE(a.trail.hitTestVisible());
     }
-    CHECK(right(a.trail.bounds()) == doctest::Approx(right(bb) - 12));  // End is flush right
+    // End is flush right, less the rounding.
+    CHECK(right(a.trail.bounds()) <= right(bb) - 12 + 1e-3f);
+    CHECK(right(a.trail.bounds()) > right(bb) - 13);
     // The measured width is unchanged by alignment: the children and the text, as before.
     CHECK(a.b.measure({400, 200}).w == doctest::Approx(group + 24));
 }
@@ -281,8 +286,8 @@ TEST_CASE("an exclusive ButtonGroup keeps one button checked") {
     CHECK(g.checked() == &b);
     CHECK(b.isChecked());
     CHECK_FALSE(a.isChecked());
-    // The unchecked one emits no toggled: checkedChanged tells the group's listeners.
-    CHECK(log.events == Events{"b.toggled(1)", "changed(b)", "b.clicked", "b.activated"});
+    // As Radio: toggled(false) on the one the group unchecked, then toggled(true) on this one.
+    CHECK(log.events == Events{"a.toggled(0)", "b.toggled(1)", "changed(b)", "b.clicked", "b.activated"});
     log.events.clear();
 
     // Clicking the checked button leaves it checked, with no toggled and no checkedChanged.
@@ -480,29 +485,98 @@ TEST_CASE("slots may destroy the group or the button that emitted") {
     }
 }
 
+TEST_CASE("a toggled(false) slot may destroy the group, another button or the activated one") {
+    Rig r;
+    auto& a = r.row.add<wb::Button>("a");
+    auto& c = r.row.add<wb::Button>("c");
+    auto g = std::make_unique<wb::ButtonGroup>();
+    g->add(a);
+    g->add(c);
+    a.setChecked(true);
+    Log log;
+    log.watch(a, "a");
+    log.watch(c, "c");
+    log.watch(*g);
+    r.frame();
+
+    SUBCASE("the group") {
+        a.toggled.connect([&](bool on) { if (!on) g.reset(); });
+        r.click(c);
+        CHECK(g == nullptr);
+        CHECK_FALSE(a.isChecked());
+        CHECK(c.isChecked());
+        // No checkedChanged: the group is gone.
+        CHECK(log.events == Events{"a.toggled(0)", "c.toggled(1)", "c.clicked", "c.activated"});
+    }
+    SUBCASE("a button in no window, deleted") {
+        auto loose = std::make_unique<wb::Button>("loose");
+        g->add(*loose);
+        a.toggled.connect([&](bool on) { if (!on) loose.reset(); });
+        r.click(c);
+        CHECK(loose == nullptr);
+        CHECK(g->buttons().size() == 2);
+        CHECK(log.events == Events{"a.toggled(0)", "c.toggled(1)", "changed(c)", "c.clicked", "c.activated"});
+    }
+    SUBCASE("the unchecked button itself, in no window") {
+        auto loose = std::make_unique<wb::Button>("loose");
+        g->add(*loose);
+        loose->setChecked(true);  // unchecks a
+        loose->toggled.connect([&](bool on) { if (!on) loose.reset(); });
+        log.events.clear();
+        r.click(c);
+        CHECK(loose == nullptr);
+        CHECK(g->checked() == &c);
+        CHECK(log.events == Events{"c.toggled(1)", "changed(c)", "c.clicked", "c.activated"});
+    }
+    SUBCASE("the activated button") {
+        bool gone = false;
+        c.destroyed.connect([&] { gone = true; });
+        a.toggled.connect([&](bool on) { if (!on) c.remove(); });
+        r.click(c);
+        r.frame();
+        CHECK(gone);
+        CHECK(log.events == Events{"a.toggled(0)"});
+        CHECK(g->checked() == nullptr);
+    }
+    SUBCASE("a slot that checks the unchecked button again") {
+        a.toggled.connect([&](bool on) { if (!on) a.setChecked(true); });
+        r.click(c);
+        // setChecked unchecked c and reported a; c's toggled(true) no longer holds, so it is
+        // not emitted, and the group's report is the state as it is.
+        CHECK(a.isChecked());
+        CHECK_FALSE(c.isChecked());
+        CHECK(log.events == Events{"a.toggled(0)", "changed(a)", "changed(a)", "c.clicked", "c.activated"});
+    }
+}
+
 // ---- Themes ----
 
 TEST_CASE("every built-in theme styles a checked Button apart from its other states") {
     using S = wb::WidgetState;
     for (const auto& theme : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(), wb::themes::editorLight()}) {
-        const wb::Color primary = theme->tokens().palette.primary;
-        auto bg = [&](wb::WidgetStates s) { return theme->resolve("Button", "", s).background; };
+        const auto& pal = theme->tokens().palette;
         // Far enough apart to see: the largest channel difference.
         auto apart = [](wb::Color x, wb::Color y) {
             const int d = std::max({std::abs(x.r - y.r), std::abs(x.g - y.g), std::abs(x.b - y.b)});
             return d >= 24;
         };
-        const wb::Style checked = theme->resolve("Button", "", S::Checked);
-        CHECK(checked.border == primary);
-        CHECK(apart(checked.background, bg({})));
-        CHECK(apart(checked.background, bg(S::Hovered)));
-        CHECK(apart(checked.background, bg(S::Pressed)));
-        // Hover and press still show on a checked button.
-        CHECK(bg(S::Checked | S::Hovered) != checked.background);
-        CHECK(bg(S::Checked | S::Pressed) != bg(S::Checked | S::Hovered));
-        CHECK(apart(bg(S::Checked | S::Hovered), bg(S::Hovered)));
-        CHECK(apart(bg(S::Checked | S::Pressed), bg(S::Pressed)));
-        // The text stays readable: the theme's text colour.
-        CHECK(checked.foreground == theme->tokens().palette.text);
+        struct Tag { const char* tag; wb::Color border, text; };
+        for (const Tag& t : {Tag{"", pal.primary, pal.text}, Tag{"primary", pal.primary, pal.onPrimary},
+                             Tag{"danger", pal.danger, pal.onPrimary}}) {
+            CAPTURE(std::string(t.tag));
+            auto bg = [&](wb::WidgetStates s) { return theme->resolve("Button", t.tag, s).background; };
+            const wb::Style checked = theme->resolve("Button", t.tag, S::Checked);
+            CHECK(checked.border == t.border);  // a danger button keeps a danger border
+            CHECK(apart(checked.background, bg({})));
+            CHECK(apart(checked.background, bg(S::Hovered)));
+            CHECK(apart(checked.background, bg(S::Pressed)));
+            // Hover and press still show on a checked button.
+            CHECK(bg(S::Checked | S::Hovered) != checked.background);
+            CHECK(bg(S::Checked | S::Pressed) != bg(S::Checked | S::Hovered));
+            CHECK(apart(bg(S::Checked | S::Hovered), bg(S::Hovered)));
+            CHECK(apart(bg(S::Checked | S::Pressed), bg(S::Pressed)));
+            // The text stays readable: the colour the tag's text already has.
+            CHECK(checked.foreground == t.text);
+        }
     }
 }

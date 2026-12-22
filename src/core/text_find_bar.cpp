@@ -20,19 +20,14 @@ namespace wb {
 
 namespace detail {
 
-// A find bar toggle ("Aa", "W", ".*"): a Button that flips its Checked state when activated.
+// A find bar toggle ("Aa", "W", ".*"): a checkable Button of its own type (theme rules for
+// Button do not reach it).
 class FindToggle : public Button {
 public:
-    explicit FindToggle(std::string text) : Button(std::move(text)) {}
-    bool on() const { return state().has(WidgetState::Checked); }
-    void setOn(bool v) { setCheckedState(v); }
+    explicit FindToggle(std::string text) : Button(std::move(text)) { setCheckable(true); }
+    bool on() const { return isChecked(); }
+    void setOn(bool v) { setChecked(v); }
     std::string_view typeName() const override { return "FindToggle"; }
-
-protected:
-    void activate() override {
-        setOn(!on());
-        Button::activate();
-    }
 };
 
 // The bar's find and replace fields: a TextField (same typeName and theming) that first offers

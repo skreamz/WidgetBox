@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
@@ -126,12 +127,22 @@ void Button::activate() {
     if (checkable_ && !(group_ && group_->exclusive() && isChecked())) {
         const bool on = !isChecked();
         ButtonGroup* const g = group_;
+        // As Radio: the others first, then this one, then the signals.
+        const std::vector<Button*> others =
+            g && on && g->exclusive() ? g->uncheckOthers(*this) : std::vector<Button*>{};
         setCheckedState(on);
-        if (g && on && g->exclusive()) g->uncheckOthers(*this);
-        // Each signal runs user code: a slot may remove this button (the removal waits for
-        // runActivate's dispatch scope, so this stays alive) or destroy the group (which clears
-        // group_).
-        toggled.emit(on);
+        // Each signal runs user code: a slot may remove a button (the removal waits for
+        // runActivate's dispatch scope, so this stays alive), delete a button that is in no
+        // window (which takes it out of the group) or destroy the group (which clears group_).
+        // Each signal reports the state as it still is when its turn comes.
+        for (Button* other : others) {
+            if (group_ != g) break;  // the group is gone: the others may be too
+            const auto& members = g->buttons();
+            if (std::find(members.begin(), members.end(), other) == members.end()) continue;
+            if (!other->isChecked() && !removalPendingFor(*other)) other->toggled.emit(false);
+        }
+        if (removalPendingFor(*this)) return;
+        if (isChecked() == on) toggled.emit(on);
         if (removalPendingFor(*this)) return;
         if (g && group_ == g) g->checkedChanged.emit(g->checked());
         if (removalPendingFor(*this)) return;
@@ -189,7 +200,8 @@ void Button::arrange(Rect r) {
         c.arrangeCached({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
         x += s.w + kButtonGap;
     };
-    float x = content.x + shift;
+    // Shifted groups start on a whole layout unit (rounded down, so End never overflows).
+    float x = shift > 0.f ? std::floor(content.x + shift) : content.x;
     for (const auto& c : children())
         if (c->visible() && c.get() != trail) place(*c, x);
     // Without a trailing child at Start, the text runs to the content box's right edge, as it

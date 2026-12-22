@@ -15,8 +15,10 @@ namespace wb {
 /// first. A button belongs to one group at a time.
 ///
 /// Exclusive (the default): checking one button, by the user or by Button::setChecked, unchecks
-/// the others (their toggled does not fire); the user clicking the checked button leaves it
-/// checked and emits nothing but its clicked. setChecked(false) may leave none checked.
+/// the others. When the user checks it, as Radio does: toggled(false) on each button the group
+/// unchecked, toggled(true) on this one, then checkedChanged, then its clicked; setChecked emits
+/// no toggled. The user clicking the checked button leaves it checked and emits nothing but its
+/// clicked. setChecked(false) may leave none checked.
 ///
 /// A button that is destroyed (removed from the tree, or deleted outside one) leaves the group
 /// without a signal; so does one taken out by remove() or Button::setCheckable(false). Destroying
@@ -49,14 +51,14 @@ public:
     const std::vector<Button*>& buttons() const { return buttons_; }
 
     /// Fires with checked() after a button of the group is checked or unchecked, by the user (after
-    /// that button's toggled, before its clicked) or by Button::setChecked. Not for add, remove,
+    /// the toggled signals, before the activated button's clicked) or by Button::setChecked. Not for add, remove,
     /// setExclusive or a button's destruction. A slot may destroy the group or the button.
     Signal<Button*> checkedChanged;
 
 private:
     friend class Button;
-    /// Unchecks every other button, silently (exclusive groups).
-    void uncheckOthers(const Button& keep);
+    /// Unchecks every other button, silently (exclusive groups); returns those it unchecked.
+    std::vector<Button*> uncheckOthers(const Button& keep);
     /// Drops b from buttons_ (b's group_ is the caller's to clear).
     void forget(const Button& b);
 

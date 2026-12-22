@@ -14,7 +14,7 @@ ButtonGroup::~ButtonGroup() {
 void ButtonGroup::add(Button& b) {
     if (b.group_ == this) return;
     if (b.group_) b.group_->remove(b);
-    b.checkable_ = true;
+    b.setCheckable(true);
     if (exclusive_ && b.isChecked() && checked()) b.setCheckedState(false);
     buttons_.push_back(&b);
     b.group_ = this;
@@ -38,10 +38,15 @@ Button* ButtonGroup::checked() const {
     return it == buttons_.end() ? nullptr : *it;
 }
 
-void ButtonGroup::uncheckOthers(const Button& keep) {
+std::vector<Button*> ButtonGroup::uncheckOthers(const Button& keep) {
     // setCheckedState runs no user code, so the list cannot change under the loop.
+    std::vector<Button*> changed;
     for (Button* b : buttons_)
-        if (b != &keep) b->setCheckedState(false);
+        if (b != &keep && b->isChecked()) {
+            b->setCheckedState(false);
+            changed.push_back(b);
+        }
+    return changed;
 }
 
 void ButtonGroup::forget(const Button& b) { std::erase(buttons_, &b); }
