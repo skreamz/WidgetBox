@@ -90,7 +90,7 @@
 ///   5. Android: after poll(), gives displayDensity() to its backend as every window's display
 ///      scale (with sdl3::Platform: setDisplayScaleOverride), so the layout, text and touch sizes
 ///      follow a display-size change.
-/// With widgetbox::sdl3, sdl3::NativeLink does steps 2, 4 and 5 for SDL windows, and on Android
+/// With widgetbox::sdl3, sdl3::NativeLink does steps 2 to 5 for SDL windows, and on Android
 /// re-attaches them after an activity re-creation.
 #pragma once
 

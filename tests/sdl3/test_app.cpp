@@ -334,7 +334,7 @@ TEST_CASE("NativeLink: a density reported before the first poll applies at that 
   {
     native::Platform np(ctx);
     sdl3::NativeLink link(ctx, sdl, np);
-    link.attach(w, s);  // the offscreen driver has no OS handles: nothing is attached
+    link.attach(w);  // the offscreen driver has no OS handles: nothing is attached
     const float before = w.dpiScale();
     const float density = before * 2.0f;
     native::detail::PlatformAccess::shared(np).postDisplayDensity(density);
@@ -349,6 +349,68 @@ TEST_CASE("NativeLink: a density reported before the first poll applies at that 
     CHECK(w.dpiScale() == doctest::Approx(density));
     link.detach(w.id());
   }
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("NativeLink: the display-scale override is the host's until a density changes") {
+  // Off Android no density is ever reported: the link never touches a host's own override. On
+  // Android a report replaces it, and a repeat of the same density (which the native module drops)
+  // leaves a host's later value alone.
+  OffscreenDriver offscreen;
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform sdl;
+  Window& w = ctx.createWindow({.title = "N", .size{320, 200}});
+  REQUIRE(sdl.openWindow(w) != nullptr);
+  ctx.setPlatform(&sdl);
+  sdl.syncWindows(ctx);
+  {
+    native::Platform np(ctx);
+    sdl3::NativeLink link(ctx, sdl, np);
+    link.attach(w);
+    const float sdlScale = w.dpiScale();
+    REQUIRE(sdl.setDisplayScaleOverride(ctx, sdlScale * 1.5f));
+    for (int i = 0; i < 3; ++i) link.poll();
+    CHECK(w.dpiScale() == doctest::Approx(sdlScale * 1.5f));  // no density: untouched
+    native::detail::PlatformAccess::shared(np).postDisplayDensity(sdlScale * 2.0f);
+    link.poll();
+    CHECK(w.dpiScale() == doctest::Approx(sdlScale * 2.0f));  // the report replaces it
+    REQUIRE(sdl.setDisplayScaleOverride(ctx, sdlScale * 3.0f));
+    native::detail::PlatformAccess::shared(np).postDisplayDensity(sdlScale * 2.0f);  // a repeat
+    link.poll();
+    link.poll();
+    CHECK(w.dpiScale() == doctest::Approx(sdlScale * 3.0f));  // the host's value lasts
+    native::detail::PlatformAccess::shared(np).postDisplayDensity(sdlScale * 2.5f);
+    link.poll();
+    CHECK(w.dpiScale() == doctest::Approx(sdlScale * 2.5f));  // until the density changes
+  }
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("NativeLink: an unmapped window is not attached, and settings events refresh harmlessly") {
+  OffscreenDriver offscreen;
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform sdl;
+  Window& mapped = ctx.createWindow({.title = "M", .size{320, 200}});
+  Window& unmapped = ctx.createWindow({.title = "U", .size{100, 100}});
+  REQUIRE(sdl.openWindow(mapped) != nullptr);
+  ctx.setPlatform(&sdl);
+  {
+    native::Platform np(ctx);
+    sdl3::NativeLink link(ctx, sdl, np);
+    link.attach(unmapped);  // not mapped in the sdl3::Platform: nothing to attach
+    link.attach(mapped);
+    SDL_Event e{};
+    for (const Uint32 type : {static_cast<Uint32>(SDL_EVENT_WINDOW_FOCUS_GAINED),
+                              static_cast<Uint32>(SDL_EVENT_DID_ENTER_FOREGROUND),
+                              static_cast<Uint32>(SDL_EVENT_SYSTEM_THEME_CHANGED),
+                              static_cast<Uint32>(SDL_EVENT_MOUSE_MOTION)}) {
+      e.type = type;
+      link.processEvent(e);
+    }
+    CHECK_FALSE(link.poll().reattached);
+  }  // ~NativeLink detaches the mapped window, before the native::Platform goes
   ctx.setPlatform(nullptr);
 }
 #endif

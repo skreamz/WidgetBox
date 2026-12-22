@@ -552,8 +552,10 @@ public:
     /// follow it. nullopt, or a value that is not finite or not above 0, gives SDL's back. When
     /// the value changed it re-syncs (syncWindows) and returns whether any window changed.
     /// Android: SDL 3.4.18 reads the display's density only at startup, so a display-size change
-    /// would keep the old scale; wb::App passes native::Platform::displayDensity() here (an
-    /// embedded host does the same).
+    /// would keep the old scale. sdl3::NativeLink (and so wb::App) drives this override from the
+    /// native module's density there: it sets it at the first density report and at each change,
+    /// so a value set here lasts until the next report. Elsewhere nothing reports a density and
+    /// the override is the host's alone.
     bool setDisplayScaleOverride(Context& ctx, std::optional<float> scale);
 
     /// Starts (options set) or stops (nullopt) SDL text input, the on-screen keyboard on phones,
@@ -994,48 +996,71 @@ public:
 
 #if WB_SDL3_HAS_NATIVE
 /// Connects SDL windows to a native::Platform (widgetbox::native, <widgetbox/native.hpp>) the way
-/// wb::App does, for an embedded host with its own loop: it supplies each window's OS handles and
-/// does steps 2, 4 and 5 of native.hpp's list (attach, poll, the display scale), including what
-/// Android needs to keep a host running through an activity re-creation. The host still makes
-/// the native::Platform, calls setWake and refresh(), and installs haptics() and accessibility()
-/// as it wants (docs/guides/mobile.md, section 17). Declared where widgetbox::sdl3 is built with
-/// widgetbox::native (WB_SDL3_HAS_NATIVE); the host links widgetbox::native too. Host thread only.
+/// wb::App does, for an embedded host with its own loop and its own SDL windows: it supplies each
+/// window's OS handles and does steps 2 to 5 of native.hpp's list (attach, refresh on the events
+/// that call for it, poll, the display scale), including everything Android needs to keep the
+/// host running through an activity re-creation. The host makes the native::Platform, calls
+/// setWake and a first refresh(), and installs haptics() and accessibility() as it wants
+/// (docs/guides/mobile.md, section 17). wb::App uses it for its own windows. Declared where
+/// widgetbox::sdl3 is built with widgetbox::native (WB_SDL3_HAS_NATIVE); the host links
+/// widgetbox::native too. Host thread only.
 ///
-/// Android: SDL's activity is a new Java object after a re-creation that WidgetBoxActivity keeps
-/// the host through (the [mobile guide](mobile.md), section 3). poll() notices it and re-attaches
-/// the windows, which moves the native module's listeners (the keyboard, the settings, the
-/// density, the screen reader) to the new activity; the host then re-applies what the new
-/// activity starts without (fullscreen, the screen saver flag, the orientation). One link, like
-/// one native::Platform, per process there.
+/// Android: a re-creation that WidgetBoxActivity keeps the host through (the
+/// [mobile guide](mobile.md), section 3) needs SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, which the
+/// constructor sets (without it SDL ends the process at the new activity's onCreate, and
+/// WidgetBoxActivity then lets SDL quit as it would alone). After the re-creation SDL's activity
+/// is a new Java object: poll() notices it, re-attaches the windows, which moves the native
+/// module's listeners (the keyboard, the settings, the density, the screen reader) to the new
+/// activity, and reports it (Polled::reattached). One link, like one native::Platform, per
+/// process there.
 class NativeLink {
 public:
     /// What poll() did.
     struct Polled {
-        bool any = false;         ///< native::Platform::poll() applied something
-        bool reattached = false;  ///< Android: the windows were re-attached to a new activity
+        /// native::Platform::poll() applied something.
+        bool any = false;
+        /// Android: the windows were re-attached to a new activity. The host draws no frame in
+        /// this loop iteration: SDL has not yet taken the pause the old activity sent, and the old
+        /// surface is gone; the next event pump pauses the host until the new surface is up. Then
+        /// it re-applies what the new activity starts without (fullscreen, the screen saver flag,
+        /// the orientation) and, for a GPU window it claimed itself, claims it again (the window
+        /// has a new surface). wb::App does all of this.
+        bool reattached = false;
     };
 
-    /// Both outlive the link.
+    /// The Context, the sdl3::Platform and the native::Platform outlive the link. Android: sets
+    /// SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY to "1".
     NativeLink(Context& ctx, Platform& sdl, native::Platform& native);
-    /// Detaches nothing (the host detaches its windows before destroying them).
+    /// Detaches the windows it attached (native::Platform::detach).
     ~NativeLink();
     NativeLink(const NativeLink&) = delete;
     NativeLink& operator=(const NativeLink&) = delete;
 
-    /// Attaches `w` to the native::Platform with the OS handles of `s`, its SDL window (SDL's
-    /// window properties; on Android SDL's activity). Does nothing where SDL has none, as under
-    /// the offscreen video driver. Attaching an attached window again re-attaches it.
-    void attach(Window& w, SDL_Window* s);
-    /// The same, for a window the Context does not know yet (see native::Platform::attach).
-    void attach(WindowId id, SDL_Window* s);
-    /// Detaches the window (native::Platform::detach). Before destroying its SDL window.
+    /// Attaches `w` to the native::Platform with the OS handles of its SDL window, which `w` must
+    /// be mapped to in the sdl3::Platform (openWindow, createWindow or attachWindow). The handles
+    /// come from SDL's window properties, on Android SDL's activity. Does nothing for a window
+    /// that is not mapped, or where SDL has no handles (the offscreen video driver). Attaching an
+    /// attached window again re-attaches it.
+    void attach(Window& w);
+    /// The same by id, for a window the sdl3::Platform maps before the Context knows it: the
+    /// sdl3::Platform's window-created handler (wb::App attaches its windows there).
+    void attach(WindowId id);
+    /// Detaches the window (native::Platform::detach). A host that destroys a window while the
+    /// link lives calls it first.
     void detach(WindowId id);
-    /// Each loop iteration, after the host's events and before Context::update:
+    /// Each SDL event the host takes, after its own handling: re-reads the native settings
+    /// (native::Platform::refresh) on the events after which wb::App does: the system theme
+    /// changing, a window gaining focus, a display's content scale changing and the app entering
+    /// the foreground. Settings the OS does not push (Windows: text size and animations) are
+    /// read then.
+    void processEvent(const SDL_Event& e);
+    /// Each loop iteration, after the host's events and before Context::update, also while the
+    /// app is in the background (Android has the host wait inside it during a re-creation):
     /// native::Platform::poll(); on Android, re-attaches the windows when SDL's activity changed;
-    /// then gives native::Platform::displayDensity() to the sdl3::Platform as every window's
-    /// display scale (setDisplayScaleOverride; nothing is reported off Android, which leaves SDL's
-    /// scale). Call it once right after the first refresh() too, so the first frame has the
-    /// density.
+    /// then, when native::Platform::displayDensity() changed since the link last saw it, gives it
+    /// to the sdl3::Platform as every window's display scale (setDisplayScaleOverride). Only
+    /// Android reports a density, so elsewhere the link never touches the override. Call it once
+    /// right after the first refresh() too, so the first frame has the density.
     Polled poll();
 
 private:

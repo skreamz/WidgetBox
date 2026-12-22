@@ -36,7 +36,9 @@
 // The native module, as the SDL3 host: attached through sdl3::NativeLink and polled every
 // iteration, the suspended ones included (Android parks the host inside the poll during an
 // activity re-creation), for the system settings, the phone keyboard and, on Android, the display
-// density as the window's scale.
+// density as the window's scale. The poll that re-attached after a re-creation draws no frame
+// ("game-ui activity re-created"); SDL's background and foreground around it give the host a new
+// surface and swapchain, and the first frame drawn after it logs "game-ui frame-after-recreation".
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -806,12 +808,12 @@ int run(const Options& o) {
 #endif
     platform.syncWindows(ctx);
 #if WB_SDL3_HAS_NATIVE
-    // After the Context (destroyed before it) and destroyed before the SDL window (SdlSession):
-    // ~native::Platform removes its OS registrations for the window, so no detach is needed.
+    // After the Context (destroyed before it) and destroyed before the SDL window (SdlSession);
+    // ~NativeLink detaches the window first.
     wb::native::Platform native(ctx);
     native.setWake(platform.wakeHook());
     wb::sdl3::NativeLink nativeLink(ctx, platform, native);
-    nativeLink.attach(main, sdl.window);
+    nativeLink.attach(main);
     native.refresh();
     nativeLink.poll();
 #endif
@@ -936,19 +938,27 @@ int run(const Options& o) {
     SceneFrame sceneFrame;
     wb::vulkan::Frame frame;  // the last one taken, drawn again while render() gives no new one
     bool allRecorded = true;
+    bool recreated = false;  // Android: an activity re-creation, until a frame is drawn after it
     for (std::uint64_t n = 0; running && !ui.finished();) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = false;
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) host.resized();
+#if WB_SDL3_HAS_NATIVE
+            nativeLink.processEvent(e);  // the native settings, re-read on focus or foreground
+#endif
             // The host's ray input on the in-world terminal, per pointer (mouse or finger).
             if (routeTerminalEvent(ui, world, e, sdlWindow, main.layoutSize())) continue;
             platform.processEvent(ctx, e);
         }
 #if WB_SDL3_HAS_NATIVE
         // Before the suspended check below: Android asks a host in the background to wait for an
-        // activity re-creation too.
-        nativeLink.poll();
+        // activity re-creation too. After one, no frame in this iteration (NativeLink::Polled).
+        if (nativeLink.poll().reattached) {
+            SDL_Log("game-ui activity re-created");
+            recreated = true;
+            continue;
+        }
 #endif
         // The lifecycle the watch recorded, in order: a background then a foreground seen in one
         // drain suspends, then resumes. The newest event decides where the loop ends up.
@@ -1026,6 +1036,7 @@ int run(const Options& o) {
         lastFrame.backdropCaptures = now2.backdropCaptures - statsBefore.backdropCaptures;
         statsBefore = now2;
         drawn.frame(true);
+        if (std::exchange(recreated, false)) SDL_Log("game-ui frame-after-recreation");
         ++n;
     }
     device->waitIdle();

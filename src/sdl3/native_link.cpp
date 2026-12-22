@@ -1,4 +1,5 @@
 // sdl3::NativeLink: SDL windows to widgetbox::native (built only with widgetbox::native).
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -6,6 +7,8 @@
 
 #include <widgetbox/native.hpp>
 #include <widgetbox/sdl3.hpp>
+
+#include "app_detail.hpp"  // refreshesSettings: wb::App's rule
 
 #if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
@@ -50,7 +53,8 @@ struct NativeLink::Impl {
   Context& ctx;
   Platform& sdl;
   native::Platform& native;
-  std::vector<std::pair<WindowId, SDL_Window*>> windows;  // attached, in attach order
+  std::vector<WindowId> windows;  // attached, in attach order
+  std::optional<float> density;   // the last displayDensity() poll() saw (I2: applied on change)
 #if defined(SDL_PLATFORM_ANDROID)
   // A global reference to the activity the windows were attached to: a re-creation is SDL's
   // activity being another object (compared in poll()).
@@ -60,6 +64,7 @@ struct NativeLink::Impl {
   Impl(Context& c, Platform& s, native::Platform& n) : ctx(c), sdl(s), native(n) {}
 
   ~Impl() {
+    for (WindowId id : windows) native.detach(id);
 #if defined(SDL_PLATFORM_ANDROID)
     if (activity)
       if (auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv())) env->DeleteGlobalRef(activity);
@@ -86,8 +91,9 @@ struct NativeLink::Impl {
   }
 
   // Android: SDL's activity is another object (a kept re-creation): take a reference to it and
-  // re-attach every window. Checked only after a poll() that applied something, since a
-  // re-creation posts to the native module.
+  // re-attach every window that is still mapped (a window destroyed without detach is dropped,
+  // so it cannot take the listeners from a live one). Checked only after a poll() that applied
+  // something, since a re-creation posts to the native module.
   bool followActivity() {
 #if defined(SDL_PLATFORM_ANDROID)
     if (!activity) return false;
@@ -100,7 +106,8 @@ struct NativeLink::Impl {
       if (jobject fresh = env->NewGlobalRef(local)) {
         env->DeleteGlobalRef(activity);
         activity = fresh;
-        for (const auto& [id, s] : windows) attachOne(id, s);
+        dropGone();
+        for (WindowId id : windows) attachOne(id, sdl.sdlWindow(id));
         moved = true;
       }
     }
@@ -110,30 +117,45 @@ struct NativeLink::Impl {
     return false;
 #endif
   }
+
+  void dropGone() {
+    std::erase_if(windows, [this](WindowId id) {
+      if (sdl.sdlWindow(id)) return false;
+      native.detach(id);
+      return true;
+    });
+  }
 };
 
 NativeLink::NativeLink(Context& ctx, Platform& sdl, native::Platform& native)
-    : impl_(std::make_unique<Impl>(ctx, sdl, native)) {}
+    : impl_(std::make_unique<Impl>(ctx, sdl, native)) {
+#if defined(SDL_PLATFORM_ANDROID)
+  // The new activity's SDLActivity.onCreate ends the process without it (SDL 3.4.18's
+  // nativeAllowRecreateActivity); WidgetBoxActivity parks the host only when it is set.
+  SDL_SetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, "1");
+#endif
+}
 
 NativeLink::~NativeLink() = default;
 
-void NativeLink::attach(Window& w, SDL_Window* s) { attach(w.id(), s); }
+void NativeLink::attach(Window& w) { attach(w.id()); }
 
-void NativeLink::attach(WindowId id, SDL_Window* s) {
+void NativeLink::attach(WindowId id) {
+  SDL_Window* s = impl_->sdl.sdlWindow(id);
   if (!s) return;
-  bool known = false;
-  for (auto& [wid, ws] : impl_->windows)
-    if (wid == id) {
-      ws = s;
-      known = true;
-    }
-  if (!known) impl_->windows.emplace_back(id, s);
+  if (std::find(impl_->windows.begin(), impl_->windows.end(), id) == impl_->windows.end())
+    impl_->windows.push_back(id);
   impl_->attachOne(id, s);
 }
 
 void NativeLink::detach(WindowId id) {
-  std::erase_if(impl_->windows, [id](const auto& e) { return e.first == id; });
+  std::erase(impl_->windows, id);
   impl_->native.detach(id);
+}
+
+void NativeLink::processEvent(const SDL_Event& e) {
+  // wb::App's rule (app_detail.hpp), plus the foreground, which the App takes in applyLifecycle.
+  if (wb::detail::refreshesSettings(e.type) || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) impl_->native.refresh();
 }
 
 NativeLink::Polled NativeLink::poll() {
@@ -142,9 +164,13 @@ NativeLink::Polled NativeLink::poll() {
   if (r.any) r.reattached = impl_->followActivity();
   // Android: the display's density replaces SDL's content scale, which SDL 3.4.18 sets only at
   // startup, so a display-size change (configChanges lists density: no re-creation) re-scales
-  // every window at once. Nothing is reported elsewhere: the override stays unset. A repeat of
-  // the same value does nothing (setDisplayScaleOverride compares).
-  impl_->sdl.setDisplayScaleOverride(impl_->ctx, impl_->native.displayDensity());
+  // every window at once. Only a change is applied, so a host's own override lasts until the next
+  // report, and off Android (no density, ever) the override is never touched.
+  const std::optional<float> d = impl_->native.displayDensity();
+  if (d != impl_->density) {
+    impl_->density = d;
+    impl_->sdl.setDisplayScaleOverride(impl_->ctx, d);
+  }
   return r;
 }
 

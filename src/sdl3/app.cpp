@@ -426,7 +426,7 @@ struct App::Impl {
     platform->setWindowCreatedHandler([this](WindowId id, SDL_Window* s) {
       if (renderer && !renderer->claimWindow(id, s)) throwSdlError();
       backPending.push_back(id);
-      attachNative(id, s);
+      attachNative(id);
     });
     platform->setWindowDestroyingHandler([this](WindowId id, SDL_Window*) {
       detachNative(id);
@@ -472,7 +472,7 @@ struct App::Impl {
 
   // The native module: created after the Context, woken through the Platform's wake event (any
   // thread), read now and polled each iterate. Settings the OS does not push (Windows: text
-  // size and animations) are re-read on focus gained and on foreground (refreshesSettings,
+  // size and animations) are re-read on focus gained and on foreground (NativeLink::processEvent,
   // applyLifecycle): one changed while the app keeps focus shows at the next focus or
   // foreground. No Windows message hook: WM_SETTINGCHANGE is sent straight to the window
   // procedure, so SDL's message hook never sees it.
@@ -494,7 +494,7 @@ struct App::Impl {
     if (!ctx->accessibilityBridge())
       if (AccessibilityBridge* bridge = nativePlatform->accessibility()) ctx->setAccessibilityBridge(bridge);
     nativeLink = std::make_unique<sdl3::NativeLink>(*ctx, *platform, *nativePlatform);
-    attachNative(mainId, mainSdl);
+    attachNative(mainId);
     nativePlatform->refresh();
     // Also applies a density this first poll took (Java's start reported it already).
     nativeLink->poll();
@@ -539,9 +539,9 @@ struct App::Impl {
 #endif
   }
 
-  void attachNative([[maybe_unused]] WindowId id, [[maybe_unused]] SDL_Window* s) {
+  void attachNative([[maybe_unused]] WindowId id) {
 #if WB_SDL3_HAS_NATIVE
-    if (nativeLink) nativeLink->attach(id, s);
+    if (nativeLink) nativeLink->attach(id);
 #endif
   }
 
@@ -813,7 +813,11 @@ struct App::Impl {
         else closeMain();
       }
       platform->processEvent(*ctx, e);
-      if (detail::refreshesSettings(e.type)) refreshNative();
+#if WB_SDL3_HAS_NATIVE
+      // Re-reads the native settings on the events that call for it (the foreground's refresh is
+      // applyLifecycle's: lifecycle events do not reach here).
+      if (nativeLink) nativeLink->processEvent(e);
+#endif
     }
     rethrowWatchError();
     // After the events, before update: what the OS reported (on any thread) reaches the Context.
