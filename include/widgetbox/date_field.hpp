@@ -160,8 +160,10 @@ protected:
     void windowChanged(Window* old) override;
 
 private:
+    /// @cond WB_INTERNAL
     friend class detail::DateText;
     friend class detail::DateCalendar;
+    /// @endcond
     /// Commits the text field's text (Enter, blur, opening the popup).
     void commitText();
     /// Commits `d` from the popup: closes it, shows `d`, emits dateChanged when it changed.
