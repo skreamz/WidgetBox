@@ -514,8 +514,8 @@ struct App::Impl {
     // scale (sdl3::NativeLink::poll).
     const sdl3::NativeLink::Polled r = nativeLink->poll();
     if (r.lifecycleMissed) {
-      // The new surface's resume cancelled the re-creation's pause before this host's pump: SDL
-      // sends no background or foreground for it. Applied here, in order, so the Context, the
+      // A resume reached SDL's lifecycle queue before this host's next event pump and cancelled
+      // the re-creation's pause: SDL sends no background or foreground for it. Applied here, in order, so the Context, the
       // renderer and the lifecycle handler see a re-creation the same way either way (the
       // renderer claims the window's new surface at its next frame: reclaimMovedSurfaces).
       SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: the re-creation's pause was cancelled; "

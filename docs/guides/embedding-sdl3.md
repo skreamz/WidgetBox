@@ -237,7 +237,7 @@ link.attach(main);                                // its SDL window's OS handles
 native.refresh();
 link.poll();                                      // the first frame gets the density
 // each SDL event, after your own handling:
-link.processEvent(e);                             // re-reads the settings on focus, foreground, theme
+link.processEvent(e);                             // re-reads the settings on focus, theme, content scale (the foreground: at poll())
 // each loop iteration, after the events and before ctx.update(dt), also while suspended:
 const auto polled = link.poll();
 if (polled.lifecycleMissed) { /* do what you do on background, then on foreground */ }

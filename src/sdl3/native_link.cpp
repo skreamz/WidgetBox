@@ -205,9 +205,10 @@ NativeLink::Polled NativeLink::poll() {
   // The poll after a re-attach: the host has pumped SDL's events since. A kept re-creation queues
   // a pause for the host (WidgetBoxActivity.onCreate), which SDL turns into the background events
   // at that pump and then blocks until the new surface's resume (the foreground events). But
-  // when the new surface's resume came before the host's pump, SDL's queue cancelled the pause
-  // with it (Android_SendLifecycleEvent): no background, no foreground, while the window already
-  // has its new surface. Then the host is told to do both now.
+  // when a resume reached SDL's lifecycle queue before the host's next event pump (the new
+  // surface's, or the next re-creation's in its onPause), the queue cancelled the pause with it
+  // (Android_SendLifecycleEvent): no background, no foreground, while the window already has its
+  // new surface. Then the host is told to do both now.
   if (std::exchange(impl_->awaitingPause, false)) r.lifecycleMissed = !impl_->backgroundSeen.exchange(false);
   if (impl_->refreshWanted.exchange(false)) impl_->native.refresh();  // after the foreground
   r.any = impl_->native.poll();

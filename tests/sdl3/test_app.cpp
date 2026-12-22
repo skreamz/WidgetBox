@@ -617,7 +617,9 @@ TEST_CASE("wb::App: two re-creations close together give one pair, after the sec
 TEST_CASE("wb::App: a missed pair while suspended (re-created in the background, back before the pump)") {
   // The App was in the background (suspended) when the activity was re-created, and the user came
   // back before its next pump: SDL sends no lifecycle event for the re-creation. The applied pair
-  // leaves the App resumed and drawing.
+  // leaves the App resumed and drawing. On a device the App is usually resumed by the time it
+  // parks (the background re-creation's own foreground pair comes first), so this covers the
+  // App's robustness to a missed pair from any state rather than an order seen on the device.
   const int first = 0, second = 0;
   FakeActivity activity(&first);
   OffscreenDriver offscreen;
