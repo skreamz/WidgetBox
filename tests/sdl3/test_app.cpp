@@ -318,6 +318,41 @@ TEST_CASE("a display density the native Platform reports becomes the main window
 #endif
 }
 
+#if WB_SDL3_HAS_NATIVE
+TEST_CASE("NativeLink: a density reported before the first poll applies at that poll") {
+  // An embedded host's start (and wb::App's): Java's start reports the density as the window is
+  // attached, before the host's first poll; the first frame has it.
+  OffscreenDriver offscreen;
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform sdl;
+  Window& w = ctx.createWindow({.title = "N", .size{320, 200}});
+  SDL_Window* s = sdl.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&sdl);
+  sdl.syncWindows(ctx);
+  {
+    native::Platform np(ctx);
+    sdl3::NativeLink link(ctx, sdl, np);
+    link.attach(w, s);  // the offscreen driver has no OS handles: nothing is attached
+    const float before = w.dpiScale();
+    const float density = before * 2.0f;
+    native::detail::PlatformAccess::shared(np).postDisplayDensity(density);
+    const sdl3::NativeLink::Polled r = link.poll();  // the first
+    CHECK(r.any);
+    CHECK_FALSE(r.reattached);  // off Android there is no activity to follow
+    CHECK(w.dpiScale() == doctest::Approx(density));
+    CHECK(w.size().w == doctest::Approx(320.0f * before / density));
+    // No new report: the scale stays, and nothing was applied.
+    CHECK_FALSE(link.poll().reattached);
+    CHECK_FALSE(link.poll().any);
+    CHECK(w.dpiScale() == doctest::Approx(density));
+    link.detach(w.id());
+  }
+  ctx.setPlatform(nullptr);
+}
+#endif
+
 TEST_CASE("iterate renders only on demand") {
   OffscreenDriver offscreen;
   App app(AppOptions{.headless = true});

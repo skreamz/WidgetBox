@@ -19,6 +19,12 @@
 // meets the in-world terminal (routeTerminalRay), which the terminal takes. Lifecycle: an
 // SDL_AddEventWatch records background and foreground (and pauses the renderer at once); the loop
 // applies Context::suspend() and resume() and logs "game-ui resumed screen=<s> focus=<w>".
+//
+// The native module (docs/guides/mobile.md section 17), attached through sdl3::NativeLink and
+// polled every iteration, the suspended ones included: the system text size and reduced motion,
+// the phone keyboard and, on Android, the display density as the window's scale (a display-size
+// change re-scales the UI) and an activity re-creation the host is kept through (it waits inside
+// the poll while Android replaces the activity, then claims the new surface).
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +38,9 @@
 #include <SDL3/SDL.h>
 
 #include <widgetbox/sdl3.hpp>
+#if WB_SDL3_HAS_NATIVE
+#include <widgetbox/native.hpp>
+#endif
 #if WB_SDL3_HAS_TEXT
 #include <widgetbox/text.hpp>
 #endif
@@ -271,6 +280,15 @@ int runSdl3(const Options& o) {
     wb::text::install(ctx);
 #endif
     platform.syncWindows(ctx);
+#if WB_SDL3_HAS_NATIVE
+    // After the Context (destroyed before it), before the window goes (~Host).
+    wb::native::Platform native(ctx);
+    native.setWake(platform.wakeHook());
+    wb::sdl3::NativeLink nativeLink(ctx, platform, native);
+    nativeLink.attach(main, host.window);
+    native.refresh();
+    nativeLink.poll();
+#endif
 
     GameWorld world;
     std::string themeText;
@@ -387,6 +405,11 @@ int runSdl3(const Options& o) {
             if (routeTerminalEvent(ui, world, e, host.window, main.layoutSize())) continue;
             platform.processEvent(ctx, e);
         }
+#if WB_SDL3_HAS_NATIVE
+        // Before the suspended check below: Android asks a host in the background to wait for an
+        // activity re-creation too.
+        nativeLink.poll();
+#endif
         // The lifecycle the watch recorded, in order: a background then a foreground seen in one
         // drain suspends, then resumes. The newest event decides where the loop ends up.
         const int backgrounds = host.life.backgrounds.exchange(0);

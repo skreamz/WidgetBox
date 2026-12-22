@@ -26,13 +26,10 @@
 #include <widgetbox/native.hpp>
 
 #include "native_detail.hpp"  // forceScreenReaderForTesting (WIDGETBOX_APP_A11Y_CHECK)
-#if defined(SDL_PLATFORM_ANDROID)
-#include <jni.h>
-#endif
 #endif
 
 #if defined(SDL_PLATFORM_ANDROID)
-// Activity re-creation (WidgetBoxActivity, src/native/android.cpp, rebindActivity below) relies
+// Activity re-creation (WidgetBoxActivity, src/native/android.cpp, sdl3::NativeLink) relies
 // on SDL 3.4.18 internals: SDLActivity.onDestroy skipping its quit while mBrokenLibraries is set,
 // SDL.initialize() nulling mSDLThread, nativeSetupJNI replacing the native lifecycle semaphore
 // (Android_LifecycleEventSem) but not its event queue, Android_SendLifecycleEvent's pause/resume
@@ -213,38 +210,6 @@ bool isMobilePlatform() {
 
 }  // namespace
 
-#if WB_SDL3_HAS_NATIVE && !defined(SDL_PLATFORM_ANDROID)
-namespace {
-
-// The handles native::Platform::attach takes, from SDL's window properties; nullopt when SDL has
-// none (the offscreen driver). Android's activity goes through App::Impl (a global reference).
-std::optional<native::NativeWindow> nativeWindowOf(SDL_Window* s) {
-  const SDL_PropertiesID props = SDL_GetWindowProperties(s);
-  if (!props) return std::nullopt;
-#if defined(SDL_PLATFORM_WINDOWS)
-  if (void* hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))
-    return native::NativeWindow{native::HandleKind::Win32, hwnd, nullptr};
-#elif defined(SDL_PLATFORM_MACOS)
-  if (void* view = native::viewOfWindow(native::HandleKind::Cocoa,
-                                        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr)))
-    return native::NativeWindow{native::HandleKind::Cocoa, view, nullptr};
-#elif defined(SDL_PLATFORM_IOS)
-  if (void* view = native::viewOfWindow(native::HandleKind::UIKit,
-                                        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr)))
-    return native::NativeWindow{native::HandleKind::UIKit, view, nullptr};
-#else
-  if (const Sint64 x11 = SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0))
-    return native::NativeWindow{native::HandleKind::X11, reinterpret_cast<void*>(static_cast<std::uintptr_t>(x11)),
-                                SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr)};
-  if (void* surface = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr))
-    return native::NativeWindow{native::HandleKind::Wayland, surface,
-                                SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr)};
-#endif
-  return std::nullopt;
-}
-
-}  // namespace
-#endif
 
 struct App::Impl {
   bool sdlUp = false;
@@ -308,9 +273,8 @@ struct App::Impl {
   // the haptics backend the Context uses unless the app set its own.
   // Destroyed first in ~Impl: it holds the Context and OS registrations.
   std::unique_ptr<native::Platform> nativePlatform;
-#ifdef SDL_PLATFORM_ANDROID
-  jobject androidActivity = nullptr;  // global reference, deleted after the native Platform
-#endif
+  // The windows' OS handles for it, the activity re-creation and the density (sdl3::NativeLink).
+  std::unique_ptr<sdl3::NativeLink> nativeLink;
 #endif
   std::optional<ScreenOrientation> orientation;  // App::setOrientation's last (phones)
   bool activityRebound = false;  // pollNative re-bound the activity: this iterate draws no frame
@@ -356,11 +320,8 @@ struct App::Impl {
     if (nativePlatform && ctx && ctx->accessibilityBridge() &&
         ctx->accessibilityBridge() == nativePlatform->accessibility())
       ctx->setAccessibilityBridge(nullptr);
+    nativeLink.reset();
     nativePlatform.reset();
-#ifdef SDL_PLATFORM_ANDROID
-    if (androidActivity)
-      if (auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv())) env->DeleteGlobalRef(androidActivity);
-#endif
 #endif
     // ~Platform fires the window-destroying handler for its windows after the renderer is gone:
     // clear the handlers first so nothing reaches a destroyed renderer or Context.
@@ -532,9 +493,11 @@ struct App::Impl {
     // re-creation (re-attach).
     if (!ctx->accessibilityBridge())
       if (AccessibilityBridge* bridge = nativePlatform->accessibility()) ctx->setAccessibilityBridge(bridge);
+    nativeLink = std::make_unique<sdl3::NativeLink>(*ctx, *platform, *nativePlatform);
     attachNative(mainId, mainSdl);
     nativePlatform->refresh();
-    nativePlatform->poll();
+    // Also applies a density this first poll took (Java's start reported it already).
+    nativeLink->poll();
 #endif
   }
 
@@ -546,78 +509,45 @@ struct App::Impl {
 
   bool pollNative() {
 #if WB_SDL3_HAS_NATIVE
-    if (!nativePlatform) return false;
-    const bool any = nativePlatform->poll();
-    if (any && rebindActivity()) activityRebound = true;
-    // Android: the display's density replaces SDL's content scale, which SDL 3.4.18 sets only at
-    // startup, so a display-size change (configChanges lists density: no re-creation) re-scales
-    // every window at once. Nothing is reported elsewhere, and the override then stays unset.
-    if (any) platform->setDisplayScaleOverride(*ctx, nativePlatform->displayDensity());
-    return any;
+    if (!nativeLink) return false;
+    // Also the Android re-attach after a re-creation, and the density as every window's display
+    // scale (sdl3::NativeLink::poll).
+    const sdl3::NativeLink::Polled r = nativeLink->poll();
+    if (r.reattached) {
+      reapplyAfterRecreation();
+      activityRebound = true;
+    }
+    return r.any;
 #else
     return false;
 #endif
   }
 
   // Android: after an activity re-creation (WidgetBoxActivity keeps this main running) SDL's
-  // activity is a new object. Then the App replaces its reference and re-attaches the main
-  // window, which moves the native module's listeners to the new activity. Checked only after a
-  // poll() that applied something: a re-creation posts to the native module.
-  // Returns whether it re-bound.
-  bool rebindActivity() {
-    bool rebound = false;
+  // activity is a new object, and the NativeLink has moved the native module's listeners to it.
+  // The new activity starts without what the App had set on the old one.
+  void reapplyAfterRecreation() {
 #if WB_SDL3_HAS_NATIVE && defined(SDL_PLATFORM_ANDROID)
-    if (!androidActivity) return false;
-    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
-    if (!env) return false;
-    auto local = static_cast<jobject>(SDL_GetAndroidActivity());
-    if (!local) return false;
-    if (!env->IsSameObject(local, androidActivity)) {
-      if (jobject fresh = env->NewGlobalRef(local)) {
-        env->DeleteGlobalRef(androidActivity);
-        androidActivity = fresh;
-        attachNative(mainId, mainSdl);
-        // The new activity starts with the system bars shown; SDL still has the window fullscreen.
-        if (main->isFullscreen()) platform->setWindowFullscreen(mainId, true);
-        if (!SDL_ScreenSaverEnabled()) {  // likewise the flag that keeps the display on
-          setScreenSaver(true);
-          setScreenSaver(false);
-        }
-        if (orientation) nativePlatform->setOrientation(*orientation);
-        rebound = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: activity re-created");
-      }
+    // The new activity starts with the system bars shown; SDL still has the window fullscreen.
+    if (main->isFullscreen()) platform->setWindowFullscreen(mainId, true);
+    if (!SDL_ScreenSaverEnabled()) {  // likewise the flag that keeps the display on
+      setScreenSaver(true);
+      setScreenSaver(false);
     }
-    env->DeleteLocalRef(local);
+    if (orientation) nativePlatform->setOrientation(*orientation);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "wb::App: activity re-created");
 #endif
-    return rebound;
   }
 
   void attachNative([[maybe_unused]] WindowId id, [[maybe_unused]] SDL_Window* s) {
 #if WB_SDL3_HAS_NATIVE
-    if (!nativePlatform || !s) return;
-#ifdef SDL_PLATFORM_ANDROID
-    auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
-    if (!env) return;
-    if (!androidActivity) {
-      auto local = static_cast<jobject>(SDL_GetAndroidActivity());
-      if (!local) return;
-      androidActivity = env->NewGlobalRef(local);
-      env->DeleteLocalRef(local);
-      if (!androidActivity) return;
-    }
-    JavaVM* vm = nullptr;
-    if (env->GetJavaVM(&vm) != JNI_OK) return;
-    nativePlatform->attach(id, {native::HandleKind::Android, androidActivity, vm});
-#else
-    if (const std::optional<native::NativeWindow> nw = nativeWindowOf(s)) nativePlatform->attach(id, *nw);
-#endif
+    if (nativeLink) nativeLink->attach(id, s);
 #endif
   }
 
   void detachNative([[maybe_unused]] WindowId id) {
 #if WB_SDL3_HAS_NATIVE
-    if (nativePlatform) nativePlatform->detach(id);
+    if (nativeLink) nativeLink->detach(id);
 #endif
   }
 

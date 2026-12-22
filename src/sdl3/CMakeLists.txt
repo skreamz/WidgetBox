@@ -60,6 +60,8 @@ endif()
 if(TARGET widgetbox_native)
   target_link_libraries(widgetbox_sdl3 PRIVATE widgetbox::native)
   target_compile_definitions(widgetbox_sdl3 PUBLIC WB_SDL3_HAS_NATIVE=1)
+  # sdl3::NativeLink, for embedded hosts (and wb::App).
+  target_sources(widgetbox_sdl3 PRIVATE native_link.cpp)
   # native_detail.hpp (app.cpp): WIDGETBOX_APP_A11Y_CHECK forces the reader through the Platform.
   target_include_directories(widgetbox_sdl3 PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
 else()

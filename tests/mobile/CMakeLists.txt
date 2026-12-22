@@ -34,6 +34,10 @@ if(TARGET widgetbox_vulkan AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   wb_add_app(widgetbox_vulkan_smoke SOURCES vulkan_smoke_app.cpp BUNDLE_ID org.widgetbox.vulkansmoke
     DISPLAY_NAME "WidgetBox Vulkan Smoke" _WB_INTERNAL_WARNINGS)
   target_link_libraries(widgetbox_vulkan_smoke PRIVATE widgetbox::vulkan)
+  # It attaches the native module (sdl3::NativeLink) where widgetbox::sdl3 has it.
+  if(TARGET widgetbox_native)
+    target_link_libraries(widgetbox_vulkan_smoke PRIVATE widgetbox::native)
+  endif()
 endif()
 
 if(WIDGETBOX_BUILD_TESTS)

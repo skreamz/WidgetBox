@@ -131,7 +131,7 @@ The rules:
 
 **Android: configuration changes re-lay out the running activity.** The manifest's `configChanges` lists SDL's list (orientation, screen size, keyboard, locale, UI mode and others) plus `density`, `touchscreen`, `colorMode` and `assetsPaths` (resource overlays and the wallpaper's theme colours, which a freshly booted device applies about 25 s after boot). So a rotation, a display-size change, a fold, an overlay or a theme-colour change re-lays out the activity instead of re-creating it. `assetsPaths` needs compileSdk 36, which the generated project uses; older devices ignore it. Not listed: `mcc` and `mnc`, for which Android never re-creates the activity from targetSdk 26 (it handles a SIM change itself), and `resourcesUnused`; so in practice only `resourcesUnused` and a call of `Activity.recreate()` re-create it. To list more, use `wb_add_app(... ANDROID_CONFIG_CHANGES <name>...)`; the names are appended to WidgetBox's list, and an unknown or repeated name stops the configure ([Packaging](packaging.md)).
 
-**The UI scale follows the display's density.** SDL 3.4.18 reads the display's density only at startup. The native module reports the density (`densityDpi / 160`, as SDL computes it) at start and on every configuration change, and `wb::App` makes it every window's display scale (`sdl3::Platform::setDisplayScaleOverride`). After a display-size change the layout, the text and the touch sizes follow at once, open dialogs and popups included. An embedded host passes `native::Platform::displayDensity()` to its backend after `poll()` (see `widgetbox/native.hpp`).
+**The UI scale follows the display's density.** SDL 3.4.18 reads the display's density only at startup. The native module reports the density (`densityDpi / 160`, as SDL computes it) at start and on every configuration change, and `wb::App` makes it every window's display scale (`sdl3::Platform::setDisplayScaleOverride`). After a display-size change the layout, the text and the touch sizes follow at once, open dialogs and popups included. An embedded host passes `native::Platform::displayDensity()` to its backend after `poll()` (see `widgetbox/native.hpp`); with `widgetbox::sdl3`, `sdl3::NativeLink::poll()` does it (section 17).
 
 **Android: activity re-creation keeps the app running.** Android can still re-create the activity: for a change that is not listed, or when something calls `Activity.recreate()`. SDL 3.4.18 alone would end the app (its `onDestroy` sends `SDL_EVENT_QUIT`, and the new `onCreate` calls `System.exit(0)`). With `wb::App` and `WidgetBoxActivity` the process, `main`, the `Context`, the widgets and their state all survive, however many re-creations come and however close together:
 
@@ -454,6 +454,21 @@ native.poll();
 // before destroying the OS window:
 native.detach(window);
 ```
+
+With `widgetbox::sdl3`, `sdl3::NativeLink` does the attaching and the polling as `wb::App` does: it finds each SDL window's handles, and its `poll()` also re-attaches the window after an Android activity re-creation (section 3) and gives the display density to the `sdl3::Platform` as every window's scale. `examples/game_ui`'s SDL3 host and `tests/mobile/vulkan_smoke_app.cpp` use it:
+
+```cpp
+wb::native::Platform native(ctx);
+native.setWake(platform.wakeHook());
+wb::sdl3::NativeLink link(ctx, platform, native);
+link.attach(window, sdlWindow);
+native.refresh();
+link.poll();                // the first frame gets the density
+// each loop iteration, after the events, also while the app is in the background:
+link.poll();
+```
+
+On Android the host waits inside `poll()` while an activity re-creation replaces the activity, so it must keep polling in the background. After a re-creation (`poll().reattached`) it re-applies what the new activity starts without: fullscreen, the screen saver flag, the orientation. Declared where `widgetbox::sdl3` is built with the native module (`WB_SDL3_HAS_NATIVE`); link `widgetbox::native` too.
 
 `attach(WindowId, ...)` and `detach(WindowId)` are for a host that learns of a window before the Context registers it. The `handle` is an `HWND` (Win32), an `NSView*` (Cocoa), a `UIView*` (UIKit), the activity's `jobject` with the `JavaVM*` as `context` (Android), or the X11 `Window` / a `wl_surface*` (nothing is reported there yet); `native::viewOfWindow(kind, window)` turns an `NSWindow*` or `UIWindow*` into the view. The pure conversions (`textScaleFromContentSizeCategory`, `textScaleFromWindowsPercent`, `keyboardRectFromScreen`, `keyboardRectInBounds`, `keyboardRectFromBottomInset`) are public so a host can test its own wiring.
 

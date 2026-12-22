@@ -32,6 +32,10 @@ wb_add_app(widgetbox_game_ui
   DISPLAY_NAME "WidgetBox Game UI" ICON game_ui/icon.svg ICON_BACKGROUND "#14161C"
   ANDROID_SOFT_INPUT pan)
 target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
+# The SDL3 host attaches the native module (sdl3::NativeLink) where widgetbox::sdl3 has it.
+if(TARGET widgetbox_native)
+  target_link_libraries(widgetbox_game_ui PRIVATE widgetbox::native)
+endif()
 # The Vulkan host (--vulkan): the example's own swapchain, render pass and scene, with an embedded
 # wb::vulkan::Renderer. Without the module --vulkan answers 77. Not on iOS (the user's ruling: the
 # ios job only compiles widgetbox_vulkan, and the simulator runs the headless tour).

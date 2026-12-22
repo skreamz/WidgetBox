@@ -60,6 +60,10 @@
 // quits with 0 once every marker was logged (1 if that takes more than 1200 loop iterations).
 // --wb-vk-exit-after=<n> quits after n presented frames. On Android, Back is passed to the system
 // (SDL_SendAndroidBackButton).
+//
+// The native module (docs/guides/mobile.md section 17) is attached through sdl3::NativeLink and
+// polled every frame, as an embedded host does: the system settings, the phone keyboard and, on
+// Android, the display density as the window's scale and a park through an activity re-creation.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -80,6 +84,9 @@
 #include <widgetbox/effects.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/main.hpp>
+#if WB_SDL3_HAS_NATIVE
+#include <widgetbox/native.hpp>
+#endif
 #include <widgetbox/painter.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/skin.hpp>
@@ -518,6 +525,11 @@ private:
     // (the embedded teardown order); ~SmokeApp detaches the renderer first.
     wb::sdl3::Platform platform_;
     wb::Context ctx_;
+#if WB_SDL3_HAS_NATIVE
+    // After the Context, so destroyed before it; the window (sdl_) outlives both.
+    std::unique_ptr<wb::native::Platform> native_;
+    std::unique_ptr<wb::sdl3::NativeLink> nativeLink_;
+#endif
     wb::Window* window_ = nullptr;
     RedPanel* panel_ = nullptr;
     EffectBox* glowBox_ = nullptr;
@@ -796,6 +808,9 @@ void SmokeApp::frame() {
         platform_.processEvent(ctx_, e);
     }
     if (!running_) return;
+#if WB_SDL3_HAS_NATIVE
+    nativeLink_->poll();
+#endif
     platform_.syncWindows(ctx_);
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(sdl_.window, &pw, &ph);
@@ -879,6 +894,14 @@ int SmokeApp::run() {
     ctx_.setRenderer(renderer_.get());
     ctx_.setWakeHook(platform_.wakeHook());
     platform_.syncWindows(ctx_);
+#if WB_SDL3_HAS_NATIVE
+    native_ = std::make_unique<wb::native::Platform>(ctx_);
+    native_->setWake(platform_.wakeHook());
+    nativeLink_ = std::make_unique<wb::sdl3::NativeLink>(ctx_, platform_, *native_);
+    nativeLink_->attach(w, sdl_.window);
+    native_->refresh();
+    nativeLink_->poll();
+#endif
 
     auto& page = w.root().add<wb::Column>();
     page.setSpacing(8).setPadding(wb::Insets::all(16));
