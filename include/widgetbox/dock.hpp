@@ -138,6 +138,8 @@ public:
 
     /// Widget::setTooltip, returning this type (the tab shows it too).
     DockPanel& setTooltip(std::string text);
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    DockPanel& setTooltip(RichText text);
 
     /// Emitted when the panel is closed and when it is shown again.
     Signal<> closed, opened;
@@ -209,6 +211,11 @@ public:
 
     /// TabView's helpers and setters, returning this type.
     DockStack& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    DockStack& setTooltip(RichText text) {
         Widget::setTooltip(std::move(text));
         return *this;
     }
@@ -316,6 +323,11 @@ public:
         Widget::setTooltip(std::move(text));
         return *this;
     }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    DockArea& setTooltip(RichText text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
 
     std::string_view typeName() const override { return "DockArea"; }
     Role role() const override { return Role::DockArea; }
@@ -400,6 +412,11 @@ public:
 
     /// Widget::setTooltip, returning this type for fluent chains.
     DockFrame& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    DockFrame& setTooltip(RichText text) {
         Widget::setTooltip(std::move(text));
         return *this;
     }
@@ -681,6 +698,11 @@ public:
 
     /// Widget::setTooltip, returning this type for fluent chains.
     DockSpace& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    DockSpace& setTooltip(RichText text) {
         Widget::setTooltip(std::move(text));
         return *this;
     }

@@ -333,7 +333,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
-        within(oldWin->tooltipSource_, *this))
+        within(oldWin->tooltipSource_, *this) || within(oldWin->tooltipProgAnchor_, *this))
         return abort();
     for (const auto& c : oldWin->captures_)
         if (within(c.widget, *this)) return abort();
@@ -542,24 +542,58 @@ Widget& Widget::setContextMenu(Menu* m) {
 }
 
 Widget& Widget::setTooltip(std::string text) {
-    if (text == tooltip_) return *this;
+    if (text == tooltip_ && !richTooltip()) return *this;
     tooltip_ = std::move(text);
-    // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip hides.
-    if (window_ && !window_->tooltipSpot_) {
-        for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
-            if (x == this) {
-                window_->hideTooltip();
-                break;
-            }
-    }
+    if (tooltipExtras_) tooltipExtras_->rich.reset();
+    ownTooltipChanged();
     return *this;
+}
+
+Widget& Widget::setTooltip(RichText text) {
+    if (text.items.empty()) return setTooltip(std::string{});
+    if (const RichText* r = richTooltip(); r && *r == text) return *this;
+    if (!tooltipExtras_) tooltipExtras_ = std::make_unique<TooltipExtras>();
+    tooltip_ = text.plainText();
+    tooltipExtras_->rich = std::move(text);
+    ownTooltipChanged();
+    return *this;
+}
+
+const RichText* Widget::richTooltip() const {
+    return tooltipExtras_ && tooltipExtras_->rich ? &*tooltipExtras_->rich : nullptr;
+}
+
+Widget& Widget::setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+    if (!make && !hasTooltipContent()) return *this;
+    if (!tooltipExtras_) tooltipExtras_ = std::make_unique<TooltipExtras>();
+    tooltipExtras_->content = std::move(make);
+    ownTooltipChanged();
+    return *this;
+}
+
+bool Widget::hasTooltipContent() const { return tooltipExtras_ && tooltipExtras_->content; }
+
+bool Widget::hasOwnTooltip() const { return !tooltip_.empty() || richTooltip() || hasTooltipContent(); }
+
+void Widget::ownTooltipChanged() {
+    if (!window_) return;
+    Window& w = *window_;
+    // A programmatic tooltip showing this widget's own tooltip (not a text it was given).
+    if (w.tooltipProgAnchor_ == this && !w.tooltipProgText_) w.dropProgrammaticTooltip();
+    // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip hides.
+    if (w.tooltipSpot_) return;
+    for (const Widget* x = w.tooltipSource_; x; x = x->parent_)
+        if (x == this) {
+            w.hideHoverTooltip();
+            break;
+        }
 }
 
 void Widget::tooltipSpotsChanged() {
     if (!window_ || !window_->tooltipSpot_ || window_->tooltipSpot_->text.empty()) return;
     for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
         if (x == this) {
-            window_->hideTooltip();
+            window_->hideHoverTooltip();
             window_->tooltipSpotStale_ = true;
             return;
         }

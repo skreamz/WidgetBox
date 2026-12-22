@@ -334,7 +334,7 @@ bool Window::escapeInputBlock() {
 void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner, std::function<void()> onEscape) {
     if (!owner) return;
     w.inputBlocks_.push_back({std::move(owner), std::move(onEscape)});
-    w.hideTooltip();
+    w.hideHoverTooltip();
     w.disarmTouchHolds();
     if (w.gestureArena_) {
         w.gestureArena_->dropIn(*w.rootPtr_, false);
@@ -372,7 +372,7 @@ void Window::routeEvent(const Event& e, WindowId padWindow) {
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             ScrollEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
-            hideTooltip();
+            hideHoverTooltip();
             if (Widget* t = enabledOrNull(hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */)) dispatch(t, scaled);
         } else if constexpr (std::is_same_v<T, OsDropEvent>) {
             // Files or text dragged in from the OS: the drag session's, never a widget's.
@@ -718,10 +718,20 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     if (gestureArena_) gestureArena_->dropIn(w, silent);
     disarmTouchHoldsIn(w);
     forgetAvoidanceIn(w);  // keyboard avoidance's saved ScrollAreas and target
-    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
-    // A tooltip source going away hides the tooltip and cancels its timer.
-    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
-    if (within(tooltipSource_, w)) hideTooltip();
+    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused),
+    // and so is its content widget's; a tooltip hidden from outside (the overlay) forgets its
+    // programmatic anchor and retires its content. A tooltip source going away hides the hover
+    // tooltip and cancels its timer; a programmatic anchor going away hides that tooltip.
+    if (silent && within(tooltip_, w)) {
+        tooltip_ = nullptr;
+        tooltipContent_ = nullptr;
+        tooltipProgAnchor_ = nullptr;
+        tooltipProgText_.reset();
+    }
+    if (silent && within(tooltipContent_, w)) tooltipContent_ = nullptr;
+    if (within(tooltipSource_, w)) hideHoverTooltip();
+    if (within(tooltipProgAnchor_, w)) dropProgrammaticTooltip();
+    if (tooltip_ && within(tooltip_, w) && (tooltipProgAnchor_ || tooltipContent_)) hideTooltipPopup();
     if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).
     if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
@@ -1196,7 +1206,7 @@ void Window::routePointer(const PointerEvent& in) {
         detail::chainTransformed(*cap->widget) && !cap->widget->mapFromWindow(e.pos)) {
         Widget* lost = std::exchange(cap->widget, nullptr);
         refreshPressed(*lost);
-        if (within(tooltipSource_, *lost)) hideTooltip();  // as for a hidden capturer
+        if (within(tooltipSource_, *lost)) hideHoverTooltip();  // as for a hidden capturer
         if (!touch) {
             if (hoverOwner_ == key && hover_ && within(hover_, *lost)) setHover(nullptr, key);
             rehoverOnRelease_ = key;
@@ -1208,7 +1218,7 @@ void Window::routePointer(const PointerEvent& in) {
     switch (e.action) {
     case PointerAction::Down: {
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();
-        hideTooltip();
+        hideHoverTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
         if (!ctx_->pressObservers_.empty()) {
             // An observer may not change the list (press_hook.hpp); the bound is only a guard.

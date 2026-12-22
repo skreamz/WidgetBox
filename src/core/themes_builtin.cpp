@@ -289,6 +289,8 @@ void addRules(Theme& t) {
                          .padding = Insets{k.itemPadX, 4, k.itemPadX, 4},
                          .shadow = k.elevation2,
                          .fontSize = 12.f});
+    // A rich tooltip's Label (Widget::setTooltip(RichText)): the tooltip's text look.
+    t.rule({"Label", "tooltip-text"}, {.foreground = p.text, .fontSize = 12.f});
     // The Dropdown list and other popups (Task 4).
     t.rule({"Popup"}, {.background = p.surfaceRaised,
                        .border = p.border,

@@ -242,6 +242,8 @@ public:
 
     /// Widget::setTooltip, returning this type for fluent chains.
     PropertyRow& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    PropertyRow& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -650,6 +652,8 @@ public:
     }
     /// Widget::setTooltip, returning this type for fluent chains.
     PropertyGrid& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    PropertyGrid& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;

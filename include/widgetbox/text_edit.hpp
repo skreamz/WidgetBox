@@ -121,6 +121,8 @@ public:
     bool handleEvent(const Event& e) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     TextFindBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TextFindBar& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "TextFindBar"; }
 
 protected:
@@ -897,6 +899,8 @@ public:
     TextEdit& setScrollOffset(Vec2 offset);
     /// Widget::setTooltip, returning this type for fluent chains.
     TextEdit& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TextEdit& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Connects fn to edited.
     TextEdit& onEdited(std::function<void()> fn) {
         edited.connect(std::move(fn));

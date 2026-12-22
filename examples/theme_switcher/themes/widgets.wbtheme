@@ -247,6 +247,8 @@ Tooltip {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
   radius: $radius-sm; padding: 4 $item-pad-x; shadow: $elevation-2; font-size: 12;
 }
+// A rich tooltip's text (Widget::setTooltip(RichText)): the tooltip's text look.
+Label.tooltip-text { color: $text; font-size: 12 }
 // The Dropdown list and other popups.
 Popup {
   background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;

@@ -339,6 +339,34 @@ at.setTwelveHour(true);
 at.onTimeChanged([&](wb::TimeOfDay t) { task.time = t; });
 ```
 
+### Tooltips
+
+`setTooltip("text")` gives any widget a plain tooltip: it shows after a mouse or pen rests on the widget (or a descendant without a tooltip of its own) for `Window::kTooltipDelay` (0.5 s), below the widget, centred, wrapped at `Window::kTooltipMaxWidth` (320). Two more kinds go in the same popup:
+
+- **Rich text.** `setTooltip(wb::RichText::parse("[b]Ctrl+S[/b] saves"))` shows the markup in a wrapped Label tagged `tooltip-text` (the built-in themes give it the tooltip's 12-unit text and colour). A plain text and a rich text replace each other, and an empty `RichText` clears the tooltip. `tooltip()` then returns the rich text's `plainText()`, which screen readers read as the widget's description and as the tooltip's name. `richTooltip()` returns the rich text, or null.
+- **Any widget.** `setTooltipContent(factory)` calls the factory each time the tooltip opens and shows the widget it returns, at most 320 wide inside the tooltip's padding. The widget is hidden when the tooltip hides and destroyed at the next update, so build it fresh from current data. It takes no input: clicks pass through it, as through every tooltip, and nothing in it takes focus. A factory that returns null shows no tooltip; one that throws shows none and the error comes out of the next `Context::update()`. An empty function clears it. Content and a text may both be set: the content shows, and the text stays what screen readers read.
+
+On one widget a `tooltipAt` spot wins, then the content, then the rich text, then the plain text. The nearest widget with any kind of tooltip wins over its ancestors.
+
+**Programmatic tooltips.** `Window::showTooltip(anchor)` shows the anchor's own tooltip at once, with no hover and no delay. `showTooltip(anchor, "text")` shows a given text whatever the anchor has. Both use the hover placement and maximum width, and replace any tooltip that is showing or waiting. The tooltip stays until one of these happens:
+
+- the app calls `Window::hideTooltip()`, which runs no user code and is safe anywhere;
+- a hover opens another tooltip, which replaces it after the usual delay (moving the pointer, pressing, scrolling and typing leave it);
+- the anchor is destroyed, hidden or moved to another window, which hides it.
+
+Changing the anchor's own tooltip also hides it, unless it shows a given text. Touch never opens a hover tooltip, but `showTooltip` works on touch-only devices too, since the app calls it, for example from a long press or a help button.
+
+```cpp
+save.setTooltip(wb::RichText::parse("Save the file [prompt=Ctrl+S]"));
+chart.setTooltipContent([&] {
+    auto card = std::make_unique<wb::Column>();
+    card->add<wb::Label>(series.name());
+    card->add<wb::Label>(std::to_string(series.total()) + " total");
+    return card;
+});
+helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); });
+```
+
 ### Text input rules
 
 A `TextField` or `TextEdit` can refuse an edit before it lands: a refused edit changes nothing (not the text, the caret, the selection or the undo history) and fires `rejected`. Apps no longer need to rewrite the text in `changed`, which moved the caret and filled the undo history.

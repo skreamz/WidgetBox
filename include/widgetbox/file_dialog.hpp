@@ -172,6 +172,11 @@ public:
         Widget::setTooltip(std::move(text));
         return *this;
     }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    FileDialog& setTooltip(RichText text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
 
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;

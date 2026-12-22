@@ -126,6 +126,11 @@ public:
         Widget::setTooltip(std::move(text));
         return *this;
     }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    DateField& setTooltip(RichText text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
 
     /// The user committed another date (typed text, the popup): the new date, or nullopt for an
     /// empty field.
@@ -245,6 +250,11 @@ public:
 
     /// Widget::setTooltip, returning this type for fluent chains.
     TimeField& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TimeField& setTooltip(RichText text) {
         Widget::setTooltip(std::move(text));
         return *this;
     }

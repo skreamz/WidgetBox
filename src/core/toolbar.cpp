@@ -89,6 +89,12 @@ ToolButton& ToolButton::setTooltip(std::string text) {
     return *this;
 }
 
+ToolButton& ToolButton::setTooltip(RichText text) {
+    userTooltip_ = true;
+    Widget::setTooltip(std::move(text));
+    return *this;
+}
+
 ToolButton& ToolButton::setShowText(bool on) {
     if (showText_ == on) return *this;
     showText_ = on;

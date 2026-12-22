@@ -41,9 +41,12 @@ public:
 
 std::unique_ptr<Widget> makeOverlay() { return std::make_unique<Overlay>(); }
 
-// The window's tooltip: a non-dismissible popup, never hit-test visible, with no children. It
-// draws its text itself, wrapped at Window::kTooltipMaxWidth (or the room the overlay gives).
-// Its label is the text.
+// The window's tooltip: a non-dismissible popup, never hit-test visible (and input-excluded, so
+// its children take no input either). A plain text it draws itself, wrapped at
+// Window::kTooltipMaxWidth (or the room the overlay gives); a rich text shows in a wrapped Label
+// child (tagged "tooltip-text", hidden from screen readers), and a content widget as a child,
+// both laid out as a Panel at most kTooltipMaxWidth (plus the padding) wide. Its label is the
+// text (a rich text's plain text).
 class TooltipPopup final : public Popup {
 public:
     TooltipPopup() {
@@ -51,11 +54,31 @@ public:
         setHitTestVisible(false);
         setAlign(Align::Center);
     }
+    // Plain text: no child shows.
     void setText(const std::string& t) {
-        if (t == text_) return;
+        showRich(false);
+        if (!childMode_ && t == text_) return;
+        childMode_ = false;
         text_ = t;
         setLabel(t);
         invalidateLayout();
+    }
+    void setRich(const RichText& r) {
+        if (!rich_) {
+            rich_ = &add<Label>("");
+            rich_->setTag("tooltip-text");
+            rich_->setWrap(true);
+            rich_->setAccessibilityHidden(true);
+        }
+        showRich(true);
+        rich_->setRichText(r);
+        enterChildMode(r.plainText());
+    }
+    // A content widget the window just attached (it retired the one before): `name` is the
+    // tooltip's label.
+    void setContent(const std::string& name) {
+        showRich(false);
+        enterChildMode(name);
     }
     std::string_view typeName() const override { return "Tooltip"; }
     Role role() const override { return Role::Tooltip; }
@@ -64,21 +87,41 @@ public:
     Size measure(Size available) override {
         const Insets pad = style().padding;
         const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
+        if (childMode_) {
+            const float maxW = Window::kTooltipMaxWidth + padW;
+            Size s = Panel::measure({std::min(available.w, maxW), available.h});
+            s.w = std::min(s.w, maxW);
+            return s;
+        }
         const Size t = detail::measureText(*this, text_, multiLineOptions(style(), options(wrapWidthFor(available.w))));
         return {t.w + padW, t.h + padH};
     }
     void arrange(Rect r) override {
+        if (childMode_) {
+            Panel::arrange(r);
+            return;
+        }
         Widget::arrange(r);
         wrapWidth_ = wrapWidthFor(r.w);
     }
 
 protected:
     void paintContent(Painter& p) override {
+        if (childMode_) return;
         paintText(p, *this, text_, bounds().inset(style().padding), style().foreground,
                   multiLineOptions(style(), options(wrapWidth_)), Align::Start, bounds());
     }
 
 private:
+    void showRich(bool on) {
+        if (rich_ && rich_->visible() != on) rich_->setVisible(on, Transition::Immediate);
+    }
+    void enterChildMode(const std::string& name) {
+        childMode_ = true;
+        text_.clear();
+        setLabel(name);
+        invalidateLayout();
+    }
     // The text width for a border-box width w: at most kTooltipMaxWidth.
     float wrapWidthFor(float w) const {
         const Insets pad = style().padding;
@@ -93,6 +136,10 @@ private:
         return o;
     }
     std::string text_;
+    // The rich text's Label (created on first use, hidden while another kind shows).
+    Label* rich_ = nullptr;
+    // Whether a child (the rich Label or a content widget) shows, laid out as a Panel.
+    bool childMode_ = false;
     // The width arrange() was given, less the padding, so painting breaks the lines as the
     // measure at that width did.
     float wrapWidth_ = Window::kTooltipMaxWidth;
@@ -364,23 +411,46 @@ void Popup::placeAtPoint(Rect area) {
 // Window's tooltip.
 
 namespace {
-// The text of w's tooltip, or of its nearest ancestor that has one; null when there is none.
-const std::string* tooltipTextFor(const Widget* w) {
+// The nearest widget of w's chain (w first) with a tooltip of any kind; null when there is none.
+const Widget* tooltipOwnerFor(const Widget* w) {
     for (; w; w = w->parent())
-        if (!w->tooltip().empty()) return &w->tooltip();
+        if (!w->tooltip().empty() || w->richTooltip() || w->hasTooltipContent()) return w;
     return nullptr;
 }
 }  // namespace
 
 void Window::hideTooltip() {
+    hideHoverTooltip();
+    dropProgrammaticTooltip();
+}
+
+void Window::hideHoverTooltip() {
     ctx_->cancelTimer(std::exchange(tooltipTimer_, TimerId::Invalid));
     tooltipSource_ = nullptr;
+    if (!tooltipProgAnchor_) hideTooltipPopup();  // a programmatic tooltip stays
+}
+
+void Window::dropProgrammaticTooltip() {
+    if (tooltipProgAnchor_) hideTooltipPopup();
+}
+
+void Window::hideTooltipPopup() {
+    // The state goes first: hiding re-enters onSubtreeUnavailable, which then finds nothing.
+    tooltipProgAnchor_ = nullptr;
+    tooltipProgText_.reset();
+    Widget* content = std::exchange(tooltipContent_, nullptr);
     // Hiding takes it off the popup stack without emitting closed: no user code runs.
     if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false, Transition::Immediate);
+    // The content is hidden now and destroyed by the next flush (its destructor and destroyed
+    // handlers are user code).
+    if (content && !content->dying_) {
+        content->setVisible(false, Transition::Immediate);
+        ctx_->deferRemove(*content);
+    }
 }
 
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
-    hideTooltip();
+    hideHoverTooltip();
     tooltipSpot_.reset();
     tooltipSpotStale_ = false;
     if (!hovered || k.type == PointerType::Touch || tearingDown_) return;
@@ -398,7 +468,7 @@ void Window::hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p) {
     if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
     if (*spot == tooltipSpot_ && !tooltipSpotStale_) return;
     tooltipSpotStale_ = false;
-    hideTooltip();
+    hideHoverTooltip();
     tooltipSpot_ = std::move(*spot);
     startTooltip(*hovered);
 }
@@ -438,28 +508,110 @@ std::optional<TooltipSpot> Window::tooltipSpotFor(const Widget& hovered, Vec2 p)
 }
 
 void Window::startTooltip(Widget& hovered) {
-    if (tooltipSpot_ ? tooltipSpot_->text.empty() : !tooltipTextFor(&hovered)) return;
+    if (tooltipSpot_ ? tooltipSpot_->text.empty() : !tooltipOwnerFor(&hovered)) return;
     tooltipSource_ = &hovered;
     // Cancelled by every hide and by teardown, so `this` is alive whenever it fires.
     tooltipTimer_ = ctx_->addTimer(kTooltipDelay, [this] {
         tooltipTimer_ = TimerId::Invalid;
-        showTooltip();
+        showPendingTooltip();
     });
 }
 
-void Window::showTooltip() {
+void Window::showPendingTooltip() {
     Widget* src = tooltipSource_;
     if (!src || hover_ != src || tearingDown_) return;
     // Not while the hovering pointer is pressed.
     if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
-    const std::string* text = tooltipSpot_ ? &tooltipSpot_->text : tooltipTextFor(src);
-    if (!text || text->empty()) return;
-    if (!tooltip_) tooltip_ = &overlayPtr_->add<detail::TooltipPopup>();
+    if (tooltipSpot_) {
+        if (tooltipSpot_->text.empty()) return;
+        presentTooltip(*src, nullptr, &tooltipSpot_->text, tooltipSpot_->anchor);
+        return;
+    }
+    const Widget* owner = tooltipOwnerFor(src);
+    if (!owner) return;
+    // The programmatic tooltip of this very widget's own tooltip already shows it: it stays.
+    if (tooltipProgAnchor_ == src && !tooltipProgText_ && owner == src) return;
+    presentTooltip(*src, owner, nullptr, std::nullopt);
+}
+
+// Whether `anchor` may have a programmatic tooltip of this window.
+bool Window::mayAnchorTooltip(const Widget& anchor) const {
+    return anchor.window() == this && !tearingDown_ && anchor.shownInWindow() &&
+           !ctx_->removalPending(anchor) && !(tooltip_ && detail::within(&anchor, *tooltip_));
+}
+
+void Window::showTooltip(Widget& anchor) {
+    if (!anchor.hasOwnTooltip() || !mayAnchorTooltip(anchor)) return;
+    Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
+    hideTooltip();
+    if (presentTooltip(anchor, &anchor, nullptr, std::nullopt)) tooltipProgAnchor_ = &anchor;
+}
+
+void Window::showTooltip(Widget& anchor, std::string text) {
+    if (text.empty() || !mayAnchorTooltip(anchor)) return;
+    hideTooltip();
+    if (presentTooltip(anchor, nullptr, &text, std::nullopt)) {
+        tooltipProgAnchor_ = &anchor;
+        tooltipProgText_ = std::move(text);
+    }
+}
+
+bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::string* text,
+                            const std::optional<Rect>& spot) {
+    // The shown tooltip (a programmatic one, a content widget) goes; the pending source stays.
+    hideTooltipPopup();
+    std::unique_ptr<Widget> content;
+    if (!text && owner && owner->hasTooltipContent()) {
+        // User code: removals and window destruction wait for this scope. The factory is copied,
+        // as it may replace itself.
+        Context::DispatchGuard guard(*ctx_);
+        const std::function<std::unique_ptr<Widget>()> make = owner->tooltipExtras_->content;
+        try {
+            content = make();
+        } catch (...) {
+            ctx_->deferError(std::current_exception());  // rethrown by the next update()
+            return false;
+        }
+        if (!content) return false;
+        // The factory may have removed the anchor, hidden it, destroyed the window or shown
+        // another tooltip: then this one does not open (the widget it made is destroyed).
+        const bool windowGoing =
+            std::find(ctx_->pendingWindows_.begin(), ctx_->pendingWindows_.end(), this) != ctx_->pendingWindows_.end();
+        if (windowGoing || tearingDown_ || anchor.window() != this || !anchor.shownInWindow() ||
+            ctx_->removalPending(anchor) || tooltipContent_ || tooltipProgAnchor_ ||
+            (tooltip_ && tooltip_->visible()))
+            return false;
+        return openTooltipPopup(anchor, std::move(content), owner, nullptr, spot);
+    }
+    return openTooltipPopup(anchor, nullptr, owner, text, spot);
+}
+bool Window::openTooltipPopup(Widget& anchor, std::unique_ptr<Widget> content, const Widget* owner,
+                              const std::string* text, const std::optional<Rect>& spot) {
+    if (!tooltip_) {
+        tooltip_ = &overlayPtr_->add<detail::TooltipPopup>();
+        tooltip_->setInputExcluded(true);  // a content widget inside takes no input either
+    }
     auto& tip = static_cast<detail::TooltipPopup&>(*tooltip_);  // tooltip_ only ever holds one
-    tip.setText(*text);
-    // A spot opens below its rect; the tooltip() chain below the hovered widget (following it).
-    if (tooltipSpot_) tip.openNear(*src, tooltipSpot_->anchor, Placement::Below);
-    else tip.open(*src, Placement::Below);
+    const RichText* rich = owner ? owner->richTooltip() : nullptr;
+    if (content) {
+        tooltipContent_ = content.get();
+        tip.attach(std::move(content), Widget::npos);
+        tip.setContent(owner->tooltip());
+    } else if (text) {
+        tip.setText(*text);
+    } else if (rich) {
+        tip.setRich(*rich);
+    } else if (owner && !owner->tooltip().empty()) {
+        tip.setText(owner->tooltip());
+    } else {
+        return false;
+    }
+    // A spot opens below its rect; a widget's tooltip below the anchor (following it).
+    if (spot) tip.openNear(anchor, *spot, Placement::Below);
+    else tip.open(anchor, Placement::Below);
+    if (tip.isOpen()) return true;
+    hideTooltipPopup();  // refused (the overlay is hidden): the content goes again
+    return false;
 }
 
 // Window's popup bookkeeping.

@@ -199,6 +199,8 @@ public:
     bool handleEvent(const Event& e) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     ScrollArea& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    ScrollArea& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "ScrollArea"; }
     Role role() const override { return Role::ScrollArea; }
 

@@ -194,6 +194,12 @@ DockPanel& DockPanel::setTooltip(std::string text) {
     return *this;
 }
 
+DockPanel& DockPanel::setTooltip(RichText text) {
+    Widget::setTooltip(std::move(text));
+    infoChanged();
+    return *this;
+}
+
 bool DockPanel::isOpen() const {
     return space_ && findDockPanel(space_->dockLayout(), id_).has_value();
 }

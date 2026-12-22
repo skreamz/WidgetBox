@@ -131,6 +131,11 @@ public:
         Widget::setTooltip(std::move(text));
         return *this;
     }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Calendar& setTooltip(RichText text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
 
     /// The user changed the selection (a click, a key, the accessibility Activate on a cell).
     Signal<Date> dateChanged;

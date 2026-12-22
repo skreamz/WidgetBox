@@ -22,6 +22,7 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/transform.hpp"
@@ -444,11 +445,37 @@ public:
     /// this widget or a descendant; it shows again from the next hover change. The same text is
     /// a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
     /// `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
-    /// with a one-line forwarding overload.
+    /// with a one-line forwarding overload (one for each overload, the RichText one too).
+    ///
+    /// The RichText overload shows styled text (RichText::parse markup: bold, colours, inline
+    /// prompts and images) in a wrapped Label tagged "tooltip-text" inside the tooltip, at most
+    /// Window::kTooltipMaxWidth wide. A plain text and a rich text replace each other; an empty
+    /// RichText (no items) clears the tooltip, and the same rich text again is a no-op. With a
+    /// rich text set, tooltip() is its RichText::plainText(), which is also what screen readers
+    /// read: the accessible description and the tooltip's name.
     ///@{
     Widget& setTooltip(std::string text);
+    Widget& setTooltip(RichText text);
     const std::string& tooltip() const { return tooltip_; }
     ///@}
+    /// The rich text set by setTooltip(RichText), or null when the tooltip is plain (or none).
+    const RichText* richTooltip() const;
+    /// A tooltip of any widget: `make` is called each time the tooltip opens (after the hover
+    /// delay, or by Window::showTooltip), and the widget it returns is shown inside the tooltip,
+    /// at most Window::kTooltipMaxWidth wide, in the tooltip's padding. It is hidden when the
+    /// tooltip hides and destroyed at the next update (never inside the hide, which runs no user
+    /// code). The widget takes no input: pointer input passes through it, as through the tooltip,
+    /// and nothing in it can be focused. A null result shows no tooltip; a throw shows none and
+    /// comes out of the next Context::update(). `make` runs in a dispatch scope: it may remove
+    /// widgets (the anchor too, which then shows nothing) or destroy the window. An empty
+    /// function clears it. Precedence, on one widget: a tooltipAt spot, then the content, then
+    /// the rich text, then the plain text. Content and a text may both be set: the content shows
+    /// and tooltip() stays the text, which screen readers read as the description. Setting or
+    /// clearing it hides the tooltip it shows, as setTooltip does. Returns Widget& (not
+    /// re-declared by the built-in widgets).
+    Widget& setTooltipContent(std::function<std::unique_ptr<Widget>()> make);
+    /// Whether setTooltipContent set a factory.
+    bool hasTooltipContent() const;
     /// A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
     /// On every mouse or pen hover change, and on every Move over the same hovered widget, the
     /// window asks the hovered widget and then its ancestors, innermost first, with the pointer's
@@ -1455,6 +1482,16 @@ private:
     std::string tag_;
     std::string label_;
     std::string tooltip_;
+    /// setTooltip(RichText) and setTooltipContent (allocated on first use; widget.cpp).
+    struct TooltipExtras {
+        std::optional<RichText> rich;
+        std::function<std::unique_ptr<Widget>()> content;
+    };
+    std::unique_ptr<TooltipExtras> tooltipExtras_;
+    /// Whether this widget has a tooltip of any kind (text, rich or content).
+    bool hasOwnTooltip() const;
+    /// Hides the window's tooltip when it shows this widget's tooltip (setTooltip's rule).
+    void ownTooltipChanged();
     Menu* contextMenu_ = nullptr;
     ScopedConnection contextMenuGone_;  ///< contextMenu_->destroyed: forget it
     LayoutParams layout_;

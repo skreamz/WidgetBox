@@ -40,6 +40,8 @@ public:
     void arrange(Rect r) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Panel& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Panel& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Panel"; }
     Role role() const override { return Role::Panel; }
 
@@ -107,6 +109,8 @@ public:
     Size measure(Size available) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Label& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Label& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Label"; }
     Role role() const override { return Role::Label; }
 
@@ -188,6 +192,8 @@ public:
     bool isChecked() const { return state().has(WidgetState::Checked); }
     /// Widget::setTooltip, returning this type for fluent chains.
     Button& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Button& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Button"; }
     Role role() const override { return Role::Button; }
     bool focusable() const override { return true; }
@@ -277,6 +283,8 @@ public:
     Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Checkbox& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Checkbox& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Checkbox"; }
     Role role() const override { return Role::Checkbox; }
 
@@ -313,6 +321,8 @@ public:
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Radio& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Radio& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     bool handleEvent(const Event& e) override;
     std::string_view typeName() const override { return "Radio"; }
     Role role() const override { return Role::Radio; }
@@ -357,6 +367,8 @@ public:
     Switch& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Switch& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Switch& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     /// {36 + 8 + text width, max(20, text height)} plus the padding.
     Size measure(Size available) override;
     /// Where the thumb is drawn now, in the coordinates of bounds(): 16 x 16, 2 below the
@@ -454,6 +466,8 @@ public:
     Size measure(Size available) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Image& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Image& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Image"; }
     Role role() const override { return Role::Image; }
 
@@ -508,6 +522,8 @@ public:
     Rect inkBounds() const override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Slider& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Slider& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Slider"; }
     Role role() const override { return Role::Slider; }
 
@@ -573,6 +589,8 @@ public:
     void arrange(Rect r) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     ProgressBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    ProgressBar& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "ProgressBar"; }
     Role role() const override { return Role::ProgressBar; }
 
@@ -653,6 +671,8 @@ public:
     bool focusable() const override { return true; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Dropdown& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Dropdown& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Dropdown"; }
     Role role() const override { return Role::Dropdown; }
 

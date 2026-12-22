@@ -1,17 +1,21 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
@@ -684,4 +688,514 @@ TEST_CASE("a tooltipAt that removes its widget on the Move path is safe") {
     CHECK_FALSE(shown(win));
     outer.setTooltip("changed");
     ctx.update(1);
+}
+
+// Rich and widget tooltips, and the public showTooltip and hideTooltip.
+
+namespace {
+
+// The tooltip's visible children (a rich tooltip's Label, a content widget).
+std::vector<wb::Widget*> visibleChildren(wb::Popup& t) {
+    std::vector<wb::Widget*> out;
+    for (auto& c : t.children())
+        if (c->visible()) out.push_back(c.get());
+    return out;
+}
+
+// The shown tooltip's rich Label, or null.
+wb::Label* richLabel(wb::Window& w) {
+    wb::Popup* t = shown(w);
+    if (!t) return nullptr;
+    for (wb::Widget* c : visibleChildren(*t))
+        if (auto* l = dynamic_cast<wb::Label*>(c); l && l->tag() == "tooltip-text") return l;
+    return nullptr;
+}
+
+// A factory that counts its calls and the widgets it made that were destroyed.
+struct Factory {
+    int made = 0;
+    int gone = 0;
+    wb::Widget* last = nullptr;
+    std::function<std::unique_ptr<wb::Widget>()> fn() {
+        return [this] {
+            ++made;
+            auto l = std::make_unique<wb::Label>("content " + std::to_string(made));
+            l->destroyed.connect([this] { ++gone; });
+            last = l.get();
+            return std::unique_ptr<wb::Widget>(std::move(l));
+        };
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a rich tooltip shows its spans in a Label") {
+    Fixture f;
+    const wb::RichText rich = wb::RichText::parse("[b]Bold[/b] and [color=#f00]red[/color]");
+    CHECK(&f.a.setTooltip(rich) == &f.a);
+    REQUIRE(f.a.richTooltip());
+    CHECK(*f.a.richTooltip() == rich);
+    CHECK(f.a.tooltip() == "Bold and red");  // the plain text: the accessible description
+    f.showA();
+    wb::Popup* t = shown(f.win);
+    wb::Label* l = richLabel(f.win);
+    REQUIRE(l);
+    REQUIRE(l->richText());
+    CHECK(*l->richText() == rich);
+    CHECK(visibleChildren(*t).size() == 1);
+    CHECK(t->label() == "Bold and red");
+    CHECK(l->accessibilityHidden());  // the tooltip node is named; its Label is not read twice
+    CHECK(l->style().fontSize == 12);  // Label.tooltip-text: the tooltip's text size
+    CHECK(l->style().foreground == t->style().foreground);
+    CHECK_FALSE(t->hitTestVisible());
+    // Placed as a plain tooltip: centred below the widget.
+    CHECK(t->bounds().center().x == doctest::Approx(f.a.bounds().center().x));
+    CHECK(t->bounds().y == doctest::Approx(bottom(f.a.bounds()) + 4));
+    CHECK(l->bounds().h > 0);
+    CHECK(t->bounds().contains(l->bounds().center()));
+    // Setting a plain text replaces the rich one, and the other way round.
+    f.a.setTooltip("plain");
+    CHECK_FALSE(shown(f.win));
+    CHECK_FALSE(f.a.richTooltip());
+    CHECK(f.a.tooltip() == "plain");
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.showA();
+    CHECK(shown(f.win)->label() == "plain");
+    CHECK(visibleChildren(*shown(f.win)).empty());
+    f.a.setTooltip(rich);
+    CHECK(f.a.richTooltip());
+    // The same rich text again is a no-op; an empty one clears the tooltip.
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.showA();
+    f.a.setTooltip(rich);
+    CHECK(shown(f.win));
+    f.a.setTooltip(wb::RichText{});
+    CHECK_FALSE(shown(f.win));
+    CHECK_FALSE(f.a.richTooltip());
+    CHECK(f.a.tooltip().empty());
+}
+
+TEST_CASE("a long rich tooltip wraps at 320") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {600, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& a = place(canvas.add<wb::Button>("A"), 20, 20, 70, 50);
+    std::string markup;
+    for (int i = 0; i < 40; ++i) markup += "[b]word[/b] ";
+    a.setTooltip(wb::RichText::parse(markup));
+    ctx.update(0);
+    ptr(ctx, win, PointerAction::Move, a.bounds().center());
+    ctx.update(0.5);
+    wb::Popup* t = shown(win);
+    REQUIRE(t);
+    CHECK(t->bounds().w <= 320 + 16 + 0.01f);
+    CHECK(t->bounds().h > 12 * 1.2f * 2);  // more than one line
+    REQUIRE(richLabel(win));
+    CHECK(richLabel(win)->bounds().w <= 320 + 0.01f);
+}
+
+TEST_CASE("a content tooltip is built on each open and destroyed after it hides") {
+    Fixture f;
+    Factory fac;
+    CHECK(&f.a.setTooltipContent(fac.fn()) == &f.a);
+    CHECK(f.a.hasTooltipContent());
+    f.hoverA();
+    f.ctx.update(0.3);
+    CHECK(fac.made == 0);  // not while pending
+    f.ctx.update(0.21);
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    CHECK(fac.made == 1);
+    REQUIRE(fac.last);
+    CHECK(fac.last->parent() == t);
+    CHECK(visibleChildren(*t) == std::vector<wb::Widget*>{fac.last});
+    CHECK(t->bounds().contains(fac.last->bounds().center()));
+    CHECK(t->bounds().w <= 320 + 16 + 0.01f);
+    f.ctx.update(2);  // resting longer builds nothing more
+    CHECK(fac.made == 1);
+    // The tooltip and its content take no input: a click on them reaches what is below.
+    const wb::Vec2 onContent = fac.last->bounds().center();
+    REQUIRE(f.under.bounds().contains(onContent));
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, onContent});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, onContent});
+    f.ctx.update(0);
+    CHECK(f.underClicks == 1);
+    CHECK_FALSE(shown(f.win));  // the press hid it
+    f.ctx.update(0);
+    CHECK(fac.gone == 1);
+    CHECK(visibleChildren(*t).empty());
+    // Every open builds a new one.
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.showA();
+    CHECK(fac.made == 2);
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(0);
+    CHECK(fac.gone == 2);
+    // An empty function clears it: the plain text shows again.
+    f.a.setTooltipContent({});
+    CHECK_FALSE(f.a.hasTooltipContent());
+    f.showA();
+    CHECK(shown(f.win)->label() == "Save");
+    CHECK(fac.made == 2);
+}
+
+TEST_CASE("a content factory that returns null or throws shows nothing") {
+    Fixture f;
+    int calls = 0;
+    SUBCASE("null") {
+        f.a.setTooltipContent([&]() -> std::unique_ptr<wb::Widget> {
+            ++calls;
+            return nullptr;
+        });
+        f.hoverA();
+        f.ctx.update(0.6);
+    }
+    SUBCASE("throws") {
+        f.a.setTooltipContent([&]() -> std::unique_ptr<wb::Widget> {
+            ++calls;
+            throw std::runtime_error("factory");
+        });
+        f.hoverA();
+        CHECK_THROWS_AS(f.ctx.update(0.6), std::runtime_error);  // the error comes out of update
+    }
+    CHECK(calls == 1);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(1);
+    CHECK(calls == 1);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("a content factory that removes the anchor or destroys the window is safe") {
+    wb::Context ctx;
+    auto& keep = ctx.createWindow({.size = {100, 100}});
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& a = win.root().add<wb::Button>("A");
+    bool destroyWindow = false;
+    SUBCASE("remove the anchor") {}
+    SUBCASE("destroy the window") { destroyWindow = true; }
+    a.setTooltipContent([&] {
+        if (destroyWindow) ctx.destroyWindow(win);
+        else a.remove();
+        return std::make_unique<wb::Label>("x");
+    });
+    ctx.update(0);
+    ptr(ctx, win, PointerAction::Move, a.bounds().center());
+    ctx.update(0.6);
+    ctx.update(1);
+    if (destroyWindow) {
+        CHECK(ctx.windows().size() == 1);
+        CHECK(ctx.windows()[0] == &keep);
+    } else {
+        CHECK_FALSE(shown(win));
+    }
+}
+
+TEST_CASE("tooltip precedence: a spot, then content, then rich, then plain") {
+    SpotFixture f;
+    Factory fac;
+    // A spot wins over every kind of the widget's tooltip.
+    f.spot.setTooltipContent(fac.fn());
+    f.spot.setTooltip(wb::RichText::parse("[b]rich[/b]"));
+    f.moveTo(f.spot.leftHalf().center());
+    f.ctx.update(wb::Window::kTooltipDelay);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "left");
+    CHECK(visibleChildren(*shown(f.win)).empty());
+    CHECK(fac.made == 0);
+    // Without a spot: the content, then the rich text, then the plain text.
+    f.spot.mode = SpotWidget::Mode::Absent;
+    auto again = [&] {
+        f.moveTo({390, 290});
+        f.moveTo(f.spot.leftHalf().center());
+        f.ctx.update(wb::Window::kTooltipDelay);
+        f.ctx.update(0);
+        return shown(f.win);
+    };
+    REQUIRE(again());
+    CHECK(fac.made == 1);
+    CHECK(visibleChildren(*shown(f.win)) == std::vector<wb::Widget*>{fac.last});
+    f.spot.setTooltipContent({});
+    REQUIRE(again());
+    REQUIRE(richLabel(f.win));
+    CHECK(shown(f.win)->label() == "rich");
+    f.spot.setTooltip("plain");
+    REQUIRE(again());
+    CHECK(shown(f.win)->label() == "plain");
+    CHECK(visibleChildren(*shown(f.win)).empty());
+    // Content and plain text coexist: the content shows, the text stays the description.
+    f.spot.setTooltipContent(fac.fn());
+    CHECK(f.spot.tooltip() == "plain");
+    REQUIRE(again());
+    CHECK(fac.made == 2);
+    CHECK(visibleChildren(*shown(f.win)) == std::vector<wb::Widget*>{fac.last});
+    // The nearest widget with any kind of tooltip wins over an ancestor's.
+    f.outer.setTooltip("outer");
+    REQUIRE(again());
+    CHECK(fac.made == 3);
+}
+
+TEST_CASE("showTooltip shows at once without a hover, and hideTooltip hides it") {
+    Fixture f;
+    f.win.showTooltip(f.a);
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "Save");
+    CHECK(t->anchor() == &f.a);
+    f.ctx.update(0);
+    CHECK(t->bounds().center().x == doctest::Approx(f.a.bounds().center().x));
+    CHECK(t->bounds().y == doctest::Approx(bottom(f.a.bounds()) + 4));
+    CHECK(tooltipCount(f.win) == 1);
+    // It stays: time, pointer movement over widgets without a tooltip, presses, keys, scrolls.
+    f.ctx.update(5);
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center() + wb::Vec2{3, 1});
+    ptr(f.ctx, f.win, PointerAction::Down, f.b.bounds().center());
+    ptr(f.ctx, f.win, PointerAction::Up, f.b.bounds().center());
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::A, true});
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{f.b.bounds().center(), {0, -1}});
+    f.ctx.update(1);
+    CHECK(shown(f.win) == t);
+    f.win.hideTooltip();
+    CHECK_FALSE(shown(f.win));
+    f.win.hideTooltip();  // again: nothing to do
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    // With a given text, on a widget without a tooltip.
+    f.win.showTooltip(f.b, "Custom");
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Custom");
+    CHECK(shown(f.win)->anchor() == &f.b);
+    // Showing another replaces it.
+    f.win.showTooltip(f.a);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Save");
+    CHECK(tooltipCount(f.win) == 1);
+    f.win.hideTooltip();
+    // An anchor without a tooltip, a hidden anchor and one in another window show nothing.
+    f.win.showTooltip(f.b);
+    CHECK_FALSE(shown(f.win));
+    f.b.setVisible(false);
+    f.win.showTooltip(f.b, "hidden");
+    CHECK_FALSE(shown(f.win));
+    auto& other = f.ctx.createWindow({.size = {100, 100}});
+    auto& elsewhere = other.root().add<wb::Button>("x");
+    elsewhere.setTooltip("x");
+    f.win.showTooltip(elsewhere);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("showTooltip shows rich and content tooltips too") {
+    Fixture f;
+    Factory fac;
+    SUBCASE("rich") {
+        f.a.setTooltip(wb::RichText::parse("[i]rich[/i]"));
+        f.win.showTooltip(f.a);
+        REQUIRE(richLabel(f.win));
+        CHECK(shown(f.win)->label() == "rich");
+    }
+    SUBCASE("content") {
+        f.a.setTooltipContent(fac.fn());
+        f.win.showTooltip(f.a);
+        REQUIRE(shown(f.win));
+        CHECK(fac.made == 1);
+        CHECK(fac.last->parent() == shown(f.win));
+        f.win.hideTooltip();
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0);
+        CHECK(fac.gone == 1);
+    }
+    SUBCASE("a given text wins over the anchor's own") {
+        f.a.setTooltipContent(fac.fn());
+        f.win.showTooltip(f.a, "text");
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "text");
+        CHECK(fac.made == 0);
+        CHECK(visibleChildren(*shown(f.win)).empty());
+    }
+}
+
+TEST_CASE("a hover onto another tooltip replaces a programmatic one after the delay") {
+    Fixture f;
+    f.win.showTooltip(f.b, "Custom");
+    f.hoverA();
+    f.ctx.update(0.3);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Custom");
+    f.ctx.update(0.21);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Save");
+    CHECK(shown(f.win)->anchor() == &f.a);
+    // Now it is a hover tooltip: leaving hides it.
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    CHECK_FALSE(shown(f.win));
+    // A programmatic show replaces a hover one and cancels a pending one.
+    f.showA();
+    f.win.showTooltip(f.b, "Custom");
+    CHECK(shown(f.win)->label() == "Custom");
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.hoverA();
+    f.ctx.update(0.2);
+    f.win.showTooltip(f.b, "Again");
+    f.ctx.update(1);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Again");
+    // hideTooltip also cancels a pending hover tooltip.
+    f.win.hideTooltip();
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.hoverA();
+    f.win.hideTooltip();
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("changing the anchor's tooltip hides a programmatic tooltip that shows it") {
+    Fixture f;
+    f.win.showTooltip(f.a);
+    REQUIRE(shown(f.win));
+    SUBCASE("plain") { f.a.setTooltip("other"); }
+    SUBCASE("rich") { f.a.setTooltip(wb::RichText::parse("x")); }
+    SUBCASE("content") { f.a.setTooltipContent([] { return std::make_unique<wb::Label>("x"); }); }
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("a programmatic tooltip with its own text survives the anchor's tooltip changing") {
+    Fixture f;
+    f.win.showTooltip(f.a, "given");
+    f.a.setTooltip("other");
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "given");
+}
+
+TEST_CASE("a programmatic tooltip hides when its anchor is destroyed, hidden or moved away") {
+    enum class Away { Removed, RemovedFromTimer, AncestorRemoved, Hidden, AncestorHidden, Moved, AncestorMoved };
+    for (const bool withContent : {false, true}) {
+        for (const Away away : {Away::Removed, Away::RemovedFromTimer, Away::AncestorRemoved, Away::Hidden,
+                                Away::AncestorHidden, Away::Moved, Away::AncestorMoved}) {
+            CAPTURE(withContent);
+            CAPTURE(static_cast<int>(away));
+            Fixture f;
+            Factory fac;
+            auto& panel = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+            auto& anchor = panel.add<wb::Button>("anchor");
+            anchor.setTooltip("anchored");
+            if (withContent) anchor.setTooltipContent(fac.fn());
+            f.ctx.update(0);
+            auto& other = f.ctx.createWindow({.size = {200, 200}});
+            f.win.showTooltip(anchor);
+            REQUIRE(shown(f.win));
+            switch (away) {
+            case Away::Removed: anchor.remove(); break;
+            case Away::RemovedFromTimer:
+                f.ctx.addTimer(0, [&] { anchor.remove(); });
+                f.ctx.update(0);
+                break;
+            case Away::AncestorRemoved: panel.remove(); break;
+            case Away::Hidden: anchor.setVisible(false); break;
+            case Away::AncestorHidden: panel.setVisible(false); break;
+            case Away::Moved: CHECK(anchor.moveTo(other.root())); break;
+            case Away::AncestorMoved: CHECK(panel.moveTo(other.root())); break;
+            }
+            CHECK_FALSE(shown(f.win));
+            f.ctx.update(1);
+            CHECK_FALSE(shown(f.win));
+            CHECK_FALSE(shown(other));
+            CHECK(fac.made == (withContent ? 1 : 0));
+            CHECK(fac.gone == fac.made);
+            f.ctx.paintWindow(f.win);
+            f.ctx.paintWindow(other);
+            f.win.hideTooltip();  // nothing left to hide
+            // A later hover tooltip still works.
+            f.showA();
+            CHECK(shown(f.win)->label() == "Save");
+            CHECK(shown(f.win)->anchor() == &f.a);
+        }
+    }
+}
+
+TEST_CASE("destroying the window or the Context with a programmatic tooltip is safe") {
+    auto ctx = std::make_unique<wb::Context>();
+    auto& win = ctx->createWindow({.size = {400, 300}});
+    auto& a = win.root().add<wb::Button>("A");
+    a.setTooltipContent([] { return std::make_unique<wb::Label>("x"); });
+    ctx->update(0);
+    win.showTooltip(a);
+    REQUIRE(shown(win));
+    SUBCASE("the window") {
+        auto& keep = ctx->createWindow({.size = {100, 100}});
+        ctx->destroyWindow(win);
+        ctx->update(1);
+        CHECK(ctx->windows().size() == 1);
+        CHECK(ctx->windows()[0] == &keep);
+    }
+    SUBCASE("the Context") { ctx.reset(); }
+}
+
+TEST_CASE("touch never shows a hover tooltip of any kind, and leaves a programmatic one") {
+    Fixture f;
+    Factory fac;
+    SUBCASE("rich") { f.a.setTooltip(wb::RichText::parse("[b]x[/b]")); }
+    SUBCASE("content") { f.a.setTooltipContent(fac.fn()); }
+    ptr(f.ctx, f.win, PointerAction::Down, f.a.bounds().center(), PointerType::Touch, 1);
+    REQUIRE(f.a.state().has(wb::WidgetState::Hovered));
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    ptr(f.ctx, f.win, PointerAction::Up, f.a.bounds().center(), PointerType::Touch, 1);
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    CHECK(fac.made == 0);
+    // The app may still show one on a touch-only device.
+    f.win.showTooltip(f.a);
+    REQUIRE(shown(f.win));
+    ptr(f.ctx, f.win, PointerAction::Down, f.b.bounds().center(), PointerType::Touch, 2);
+    ptr(f.ctx, f.win, PointerAction::Up, f.b.bounds().center(), PointerType::Touch, 2);
+    f.ctx.update(1);
+    CHECK(shown(f.win));
+}
+
+TEST_CASE("setTooltip(RichText) and setTooltipContent keep chains working") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{300, 200}});
+    auto& col = win.root().add<wb::Column>();
+    const wb::RichText r = wb::RichText::parse("x");
+    wb::Button& b = col.add<wb::Button>("b").setTooltip(r).setTooltip("t").setTooltip(r);
+    CHECK(b.richTooltip());
+    static_assert(std::is_same_v<decltype(col.add<wb::Button>("b").setTooltip(r)), wb::Button&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Label>("l").setTooltip(r)), wb::Label&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Checkbox>("c").setTooltip(r)), wb::Checkbox&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Switch>("s").setTooltip(r)), wb::Switch&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Slider>().setTooltip(r)), wb::Slider&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::TextField>().setTooltip(r)), wb::TextField&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::ScrollArea>().setTooltip(r)), wb::ScrollArea&>);
+    static_assert(std::is_same_v<decltype(col.add<wb::Panel>().setTooltip(r)), wb::Panel&>);
+    // The markup string still picks the plain overload.
+    static_assert(std::is_same_v<decltype(col.add<wb::Button>("b").setTooltip("t")), wb::Button&>);
+    wb::Widget& asWidget = b;
+    CHECK(&asWidget.setTooltip(r) == &asWidget);
+    CHECK(&b.setTooltipContent({}) == &b);
+}
+
+TEST_CASE("rich and content tooltips describe themselves to screen readers") {
+    Fixture f;
+    f.a.setTooltip(wb::RichText::parse("[b]Bold[/b] text"));
+    wb::AccessInfo widgetInfo;
+    f.a.describeAccessibilityInto(widgetInfo);
+    CHECK(widgetInfo.description == "Bold text");
+    f.showA();
+    wb::AccessInfo info;
+    shown(f.win)->describeAccessibilityInto(info);
+    CHECK(info.role == wb::AccessRole::Tooltip);
+    CHECK(info.name == "Bold text");
+    REQUIRE(richLabel(f.win));
+    CHECK(richLabel(f.win)->accessibilityHidden());
+    // A content tooltip keeps its widget's own subtree, named by the widget's text when it has one.
+    Factory fac;
+    f.a.setTooltip("Totals");
+    f.a.setTooltipContent(fac.fn());
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.showA();
+    REQUIRE(fac.last);
+    CHECK(shown(f.win)->label() == "Totals");
+    CHECK_FALSE(fac.last->accessibilityHidden());
+    CHECK(fac.last->parent() == shown(f.win));
 }

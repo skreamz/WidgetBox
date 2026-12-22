@@ -142,6 +142,11 @@ public:
         Widget::setTooltip(std::move(text));
         return *this;
     }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TabBar& setTooltip(RichText text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
     /// The hovered tab's TabInfo::tooltip, anchored at tabRect() (nullopt off the tabs and for a
     /// tab without one).
     std::optional<TooltipSpot> tooltipAt(Vec2 point) const override;
@@ -377,6 +382,11 @@ public:
 
     /// Widget::setTooltip, returning this type for fluent chains.
     TabView& setTooltip(std::string text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TabView& setTooltip(RichText text) {
         Widget::setTooltip(std::move(text));
         return *this;
     }
