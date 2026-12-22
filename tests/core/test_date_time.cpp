@@ -176,6 +176,13 @@ TEST_CASE("Date: format with each token") {
     CHECK(d.format("x") == "x");
 }
 
+TEST_CASE("Date: format writes an invalid date's fields as they are") {
+    const wb::Date bad = ymd(2026, 13, -4);
+    CHECK(bad.format("[MMMM][MMM][MM][M][DD][D]") == "[][][13][13][00][0]");
+    CHECK(ymd(-7, 0, 31).format("YYYY-MM-DD MMM") == "0000-00-31 ");
+    CHECK(ymd(2026, 2, 30).format("D MMMM YYYY") == "30 February 2026");
+}
+
 TEST_CASE("Date: parse with each token") {
     CHECK(wb::Date::parse("2026-03-07", "YYYY-MM-DD") == ymd(2026, 3, 7));
     CHECK(wb::Date::parse("7/3/2026", "D/M/YYYY") == ymd(2026, 3, 7));
@@ -212,6 +219,16 @@ TEST_CASE("Date: parse refuses trailing text and missing parts") {
     // A pattern without every part.
     CHECK_FALSE(wb::Date::parse("2026-03", "YYYY-MM"));
     CHECK_FALSE(wb::Date::parse("", ""));
+}
+
+TEST_CASE("Date: parse refuses a pattern that gives a field twice") {
+    CHECK_FALSE(wb::Date::parse("March 03 7 2026", "MMMM MM D YYYY"));
+    CHECK_FALSE(wb::Date::parse("Mar 3 7 2026", "MMM M D YYYY"));
+    CHECK_FALSE(wb::Date::parse("7 07 3 2026", "D DD M YYYY"));
+    CHECK_FALSE(wb::Date::parse("2026 7 3 2026", "YYYY D M YYYY"));
+    // Even when both agree; each field once still parses.
+    CHECK_FALSE(wb::Date::parse("2026-03-07 07", "YYYY-MM-DD DD"));
+    CHECK(wb::Date::parse("2026-03-07", "YYYY-MM-DD") == ymd(2026, 3, 7));
 }
 
 TEST_CASE("Date: names follow setDateNames") {

@@ -256,12 +256,11 @@ std::optional<Date> Date::parse(std::string_view text, std::string_view pattern)
                 case Token::Literal: break;
             }
             if (!value) return std::nullopt;
-            if (token == Token::Year)
-                y = value;
-            else if (token == Token::Day2 || token == Token::Day1)
-                d = value;
-            else
-                m = value;
+            std::optional<int>& field = token == Token::Year                          ? y
+                                        : token == Token::Day2 || token == Token::Day1 ? d
+                                                                                       : m;
+            if (field) return std::nullopt;  // the pattern gives this field twice
+            field = value;
         }
         i += length;
     }

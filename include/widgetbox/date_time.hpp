@@ -8,7 +8,7 @@
 
 namespace wb {
 
-/// @addtogroup widgets
+/// @addtogroup values
 /// @{
 
 /// A calendar date in the proleptic Gregorian calendar (the Gregorian rules carried back before
@@ -63,8 +63,8 @@ struct Date {
     /// match. YYYY takes exactly four digits, MM and DD exactly two, M and D one or two. MMMM and
     /// MMM take a full or short name from dateNames(), ignoring ASCII case (the longest that
     /// matches). Every other pattern character must appear in the text as it is. nullopt when
-    /// the text does not match, has text left over, the pattern lacks the year, month or day, or
-    /// the date is invalid.
+    /// the text does not match, has text left over, the pattern lacks the year, month or day or
+    /// gives one of them twice (as "MMMM MM" or "D DD"), or the date is invalid.
     static std::optional<Date> parse(std::string_view text, std::string_view pattern);
 
     /// Compares by year, then month, then day.

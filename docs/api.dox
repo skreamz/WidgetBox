@@ -35,6 +35,9 @@
 /// The Context, the standalone App, the platform and renderer interfaces, the SDL3 and Vulkan
 /// backends, draw data and the Painter.
 
+/// @defgroup values Core values
+/// Plain value types with no widget behind them: dates, times and their names.
+
 /// @namespace wb
 /// Everything WidgetBox declares. The core library (`widgetbox::core`) is in this namespace.
 
