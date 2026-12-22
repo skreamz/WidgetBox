@@ -113,24 +113,15 @@ public class WidgetBoxActivity extends SDLActivity {
             }
             nativePause();
             Log.v(TAG, "activity re-created; SDL thread kept");
-            if (sTestReleaseDelayMs > 0) {
-                // Test hook (wb_release_late_ms): the host is released only after the new surface's
-                // resume, which then cancels the pause queued above before the host takes it.
-                final Activity created = this;
-                Log.v(TAG, "test: host release delayed by " + sTestReleaseDelayMs + " ms");
-                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        WidgetBoxNative.activityRecreated(created);
-                    }
-                }, sTestReleaseDelayMs);
+            if (sTestReleaseCapMs > 0) {
+                releaseAfterSdlResumedForTesting(this, sTestReleaseCapMs);
+                sTestReleaseCapMs = 0;  // this re-creation only
             } else {
                 WidgetBoxNative.activityRecreated(this);
             }
             if (sTestRecreating && sTestRecreatesLeft == 0) {
                 sTestRecreating = false;
                 sTestAskedOf = null;
-                sTestReleaseDelayMs = 0;
                 Log.v(TAG, "test re-creations done");
             }
         }
@@ -192,9 +183,34 @@ public class WidgetBoxActivity extends SDLActivity {
     private static int sTestRecreatesLeft;       // re-creations still to ask for
     private static int sTestRecreateGapMs;
     private static Activity sTestAskedOf;        // the activity the last re-creation was asked of
-    // wb_release_late_ms: each kept re-creation of the sequence releases the host this late, after
-    // the new surface's resume (the order in which SDL's queue drops the re-creation's pause).
-    private static int sTestReleaseDelayMs;
+    // wb_release_late_ms=<cap>: the (single) kept re-creation of the sequence releases the host
+    // only once SDL has sent the new surface's resume (mCurrentNativeState RESUMED), which cancels
+    // the pause queued for the host in SDL's queue: the order in which SDL sends no lifecycle event
+    // for the re-creation. Polled every 10 ms on the UI thread, at most <cap> ms; then the host is
+    // released anyway and the log says the order was not forced.
+    private static int sTestReleaseCapMs;
+
+    private static void releaseAfterSdlResumedForTesting(final Activity created, final int capMs) {
+        final long start = android.os.SystemClock.uptimeMillis();
+        final Handler handler = new Handler(Looper.getMainLooper());
+        Log.v(TAG, "test: host release delayed until SDL resumed (cap " + capMs + " ms)");
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                final long waited = android.os.SystemClock.uptimeMillis() - start;
+                if (mCurrentNativeState == NativeState.RESUMED) {
+                    Log.v(TAG, "test: host released after SDL resumed (" + waited + " ms)");
+                } else if (waited >= capMs) {
+                    Log.w(TAG, "test: host release cap reached before SDL resumed (" + waited
+                            + " ms): order not forced");
+                } else {
+                    handler.postDelayed(this, 10);
+                    return;
+                }
+                WidgetBoxNative.activityRecreated(created);
+            }
+        });
+    }
 
     private static boolean debuggable(Context c) {
         return (c.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
@@ -235,8 +251,8 @@ public class WidgetBoxActivity extends SDLActivity {
     }
 
     // The intent extras of the smoke script (debuggable builds; am start to the running activity):
-    // wb_recreate=<n>[,<gap ms>], a re-creation sequence starting now, with wb_release_late_ms=<ms>
-    // (int) the host released that late in each of its re-creations; wb_gc (boolean), two full
+    // wb_recreate=<n>[,<gap ms>], a re-creation sequence starting now, with wb_release_late_ms=<cap>
+    // (int; n must be 1) the host released only after SDL's resume, at most <cap> ms late; wb_gc (boolean), two full
     // garbage collections with finalization, then "test gc done", before the script counts the
     // live activities (dumpsys meminfo: a kept re-creation must not leave the old one alive).
     @Override
@@ -252,12 +268,17 @@ public class WidgetBoxActivity extends SDLActivity {
         }
         String spec = intent.getStringExtra("wb_recreate");
         if (spec == null) return;
-        sTestReleaseDelayMs = Math.max(0, intent.getIntExtra("wb_release_late_ms", 0));
         String[] parts = spec.trim().split(",");
         try {
             int count = Integer.parseInt(parts[0].trim());
             int gap = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 0;
+            int cap = intent.getIntExtra("wb_release_late_ms", 0);
+            if (cap > 0 && count != 1) {
+                Log.w(TAG, "wb_release_late_ms: only with one re-creation (wb_recreate=1); ignored");
+                cap = 0;
+            }
             startTestRecreations(count, gap);
+            if (sTestRecreating) sTestReleaseCapMs = Math.max(0, cap);  // set only for a started sequence
         } catch (NumberFormatException e) {
             Log.w(TAG, "wb_recreate: not <n>[,<gap ms>]: " + spec);
         }

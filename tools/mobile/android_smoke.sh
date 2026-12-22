@@ -72,9 +72,9 @@
 #           mark, "skin-mark ok"), HOME (the swapchain and the surface go) and resume (a new surface,
 #           no texture created again, the probe), an activity re-creation (intent extra
 #           wb_recreate: the same pid, "WB_VK activity re-created", then a new surface and
-#           swapchain with the probe again; then once more with the host's release held 500 ms,
-#           wb_release_late_ms, which also requires "WB_VK re-creation without lifecycle
-#           events"), rotation (a swapchain recreation, then 60
+#           swapchain with the probe again; then once more with the host's release held until
+#           SDL's resume of the new surface (wb_release_late_ms), which also requires "WB_VK
+#           re-creation without lifecycle events"), rotation (a swapchain recreation, then 60
 #           frames without another) and Back, waiting for its "WB_VK ..." markers. A line
 #           "WB_VK unavailable <reason>" (no Vulkan device on the emulator), "WB_VK probe=fail",
 #           "WB_VK effect-glow fail", "WB_VK skin-mark fail", "WB_VK error" or "WB_VK validation"
@@ -89,8 +89,8 @@
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
 #           lifecycle ok"), an activity re-creation while the tour holds for the rotation (intent
 #           extra wb_recreate: the same pid, "game-ui activity re-created", then
-#           "game-ui frame-after-recreation"; then once more with the host's release held 500 ms,
-#           which also requires "game-ui re-creation without lifecycle events"), a rotation away from the size it logs
+#           "game-ui frame-after-recreation"; then once more with the host's release held until
+#           SDL's resume of the new surface, which also requires "game-ui re-creation without lifecycle events"), a rotation away from the size it logs
 #           ("game-ui waiting-for-rotation pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
 #           resized ok"), then the rest of the tour through "game-ui-exit code=0", in the tour's
 #           order; then main returns and the activity finishes. "game-ui-check-failed",
@@ -478,10 +478,32 @@ KEPT='WidgetBoxActivity *: activity re-created; SDL thread kept'
 # sdl3::NativeLink: game mode, vulkan mode). The activity is kept (KEPT), never "host parked:
 # false"; the host logs the re-attached marker; then each further marker once more than before
 # (the host drawing again; the Vulkan ones with a new surface and swapchain); the pid stays.
-# With RECREATE_LATE_MS=<ms> (as a prefix to the call) the host's release is held that long
-# (wb_release_late_ms): the new surface's resume comes first and cancels the re-creation's pause in
-# SDL's queue, so the host must apply the background and foreground itself (lifecycleMissed);
-# WidgetBoxActivity's "test: host release delayed" line is required too.
+# With RECREATE_LATE=1 (as a prefix to the call) the host's release is held until SDL has sent the
+# new surface's resume (wb_release_late_ms, the cap: LATE_RELEASE_CAP_MS): that resume cancels the
+# re-creation's pause in SDL's queue, so the host must apply the background and foreground itself
+# (lifecycleMissed). WidgetBoxActivity's "test: host released after SDL resumed" is required.
+LATE_RELEASE_CAP_MS=5000
+LATE_RELEASED='WidgetBoxActivity *: test: host released after SDL resumed'
+LATE_CAPPED='WidgetBoxActivity *: test: host release cap reached'
+# wait_late_release <what> <released before> <capped before>: the held release ended after SDL's
+# resume; a release at the cap (SDL did not resume the new activity in time) fails plainly.
+wait_late_release() {
+    local end=$((SECONDS + MARKER_TIMEOUT + LATE_RELEASE_CAP_MS / 1000))
+    while ((SECONDS < end)); do
+        require_alive
+        if (($(count "$LATE_CAPPED") > $3)); then
+            dump_app_log
+            die "$1: the late release did not force the order: SDL had not resumed the new activity after ${LATE_RELEASE_CAP_MS} ms ($(logs | grep -E "$LATE_CAPPED" | tail -n 1))"
+        fi
+        if (($(count "$LATE_RELEASED") > $2)); then
+            say "$1: $(logs | grep -E "$LATE_RELEASED" | tail -n 1 | sed 's/.*WidgetBoxActivity *: //')"
+            return 0
+        fi
+        sleep 1
+    done
+    dump_app_log
+    die "$1: the held release never ended (no \"host released after SDL resumed\" line)"
+}
 recreate_embedded() {
     local what=$1 attached=$2 before now kept m
     shift 2
@@ -492,18 +514,18 @@ recreate_embedded() {
     reattached=$(count "$attached")
     for m in "${markers[@]}"; do counts+=("$(count "$m")"); done
     local -a late=()
-    local delayed
-    delayed=$(count 'WidgetBoxActivity *: test: host release delayed')
-    if [[ -n ${RECREATE_LATE_MS:-} ]]; then
-        late=(--ei wb_release_late_ms "$RECREATE_LATE_MS")
-        say "$what: an activity re-creation (wb_recreate), the host released ${RECREATE_LATE_MS} ms late"
+    local released capped
+    released=$(count "$LATE_RELEASED")
+    capped=$(count "$LATE_CAPPED")
+    if [[ -n ${RECREATE_LATE:-} ]]; then
+        late=(--ei wb_release_late_ms "$LATE_RELEASE_CAP_MS")
+        say "$what: an activity re-creation (wb_recreate), the host released after SDL's resume"
     else
         say "$what: an activity re-creation (wb_recreate)"
     fi
     adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 "${late[@]}" >/dev/null
     wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
-    [[ -z ${RECREATE_LATE_MS:-} ]] ||
-        wait_count 'WidgetBoxActivity *: test: host release delayed' $((delayed + 1)) "$MARKER_TIMEOUT"
+    [[ -z ${RECREATE_LATE:-} ]] || wait_late_release "$what" "$released" "$capped"
     wait_count "$attached" $((reattached + 1)) "$MARKER_TIMEOUT"
     local i
     for i in "${!markers[@]}"; do wait_count "${markers[$i]}" $((counts[i] + 1)) "$MARKER_TIMEOUT"; done
@@ -797,10 +819,11 @@ if [[ $MODE == vulkan ]]; then
         'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok'
     vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 2 "$MARKER_TIMEOUT"
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
-    # 3b. The same with the host's release held 500 ms: SDL sends no lifecycle event for it, the
-    #     app applies the background and foreground itself ("re-creation without lifecycle
-    #     events"): again a new surface and swapchain, and the probe.
-    RECREATE_LATE_MS=500 recreate_embedded "vulkan (late release)" 'WB_VK activity re-created' \
+    # 3b. The same with the host's release held until SDL resumed the new surface: SDL sends no
+    #     lifecycle event for it, the app applies the background and foreground itself
+    #     ("re-creation without lifecycle events"): again a new surface and swapchain, and the
+    #     probe.
+    RECREATE_LATE=1 recreate_embedded "vulkan (late release)" 'WB_VK activity re-created' \
         'WB_VK re-creation without lifecycle events' 'WB_VK lifecycle=background surface-lost' \
         'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok'
     vk_wait 'WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok' 3 "$MARKER_TIMEOUT"
@@ -1046,11 +1069,11 @@ if [[ $MODE == game ]]; then
     #     SDL's background and foreground). The tour then goes on and must still finish with 0.
     recreate_embedded "game" 'game-ui activity re-created' 'game-ui frame-after-recreation'
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
-    # 3b. The same with the host's release held 500 ms: SDL sends no lifecycle event for it, and
-    #     the host counts a background and a foreground itself ("game-ui re-creation without
-    #     lifecycle events"), then draws again. In both runs (SDL3 and Vulkan host): a few seconds
-    #     each against GAME_CAP's 900.
-    RECREATE_LATE_MS=500 recreate_embedded "game (late release)" 'game-ui activity re-created' \
+    # 3b. The same with the host's release held until SDL resumed the new surface: SDL sends no
+    #     lifecycle event for it, and the host counts a background and a foreground itself
+    #     ("game-ui re-creation without lifecycle events"), then draws again. In both runs (SDL3
+    #     and Vulkan host): a few seconds each against GAME_CAP's 900.
+    RECREATE_LATE=1 recreate_embedded "game (late release)" 'game-ui activity re-created' \
         'game-ui re-creation without lifecycle events' 'game-ui frame-after-recreation'
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
     # The tour's resized step ends on any held size change: one the re-creation made (the new
@@ -1831,8 +1854,9 @@ adbx shell am force-stop "$PACKAGE"
 #       Every re-creation must log "host parked: true".
 #       e. In the foreground.
 #       f. (below) accessibility after re-creation.
-#       g. In the foreground, with the host's release held 500 ms (the debug-only intent extra
-#          wb_release_late_ms): the new surface's resume comes first and cancels the pause the
+#       g. In the foreground, with the host's release held until SDL has sent the new surface's
+#          resume (the debug-only intent extra wb_release_late_ms, a 5 s cap: reaching it fails
+#          the step plainly): that resume comes first and cancels the pause the
 #          re-creation queued, so SDL sends no lifecycle event for it; the App must apply the
 #          background and foreground itself ("the re-creation's pause was cancelled"), and then
 #          draw ("frame-after-resume") and take a tap, as in the other order. Then, after a GC, at
@@ -1849,16 +1873,19 @@ say "pid $pid before the re-creation, counter=$(counter)"
 # recreate <n> <fg|home>: the n-th re-creation, in the foreground or (home) asked as the app comes
 # back from HOME; and its checks.
 recreate() {
-    local n=$1 where=$2 frames c kept
+    local n=$1 where=$2 frames c kept released capped cancelled
     frames=$(count 'WB_SMOKE frame-after-resume$')
     kept=$(count "$KEPT")
+    released=$(count "$LATE_RELEASED")
+    capped=$(count "$LATE_CAPPED")
+    cancelled=$(count "wb::App: the re-creation's pause was cancelled")
     c=$(counter)
     if [[ $where == home ]]; then
         go_home
         sleep 2
     fi
     if [[ $where == late ]]; then
-        adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 --ei wb_release_late_ms 500
+        adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 --ei wb_release_late_ms "$LATE_RELEASE_CAP_MS"
     else
         adbx shell am start -n "$ACTIVITY" --es wb_recreate 1
     fi
@@ -1867,8 +1894,8 @@ recreate() {
     if [[ $where == late ]]; then
         # The release came after the new surface's resume, which cancelled the re-creation's pause:
         # the App applies the background and the foreground itself (NativeLink: lifecycleMissed).
-        wait_count "WidgetBoxActivity *: test: host release delayed" 1 "$MARKER_TIMEOUT"
-        wait_count "wb::App: the re-creation's pause was cancelled" 1 "$MARKER_TIMEOUT"
+        wait_late_release "re-creation $n (late)" "$released" "$capped"
+        wait_count "wb::App: the re-creation's pause was cancelled" $((cancelled + 1)) "$MARKER_TIMEOUT"
     fi
     wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
     say "a frame after re-creation $n ($where, $(size_now))"
