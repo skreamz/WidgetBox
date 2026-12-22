@@ -279,7 +279,8 @@ struct InputOptions {
     /// Checks the whole text (null: none): a message says why it is not acceptable, std::nullopt
     /// accepts it. It runs on the initial text and after every change; while it refuses, OK is
     /// disabled and the message shows under the field. askNumber calls it only for text that is
-    /// a number inside the range. It must not throw.
+    /// a number inside the range, and passes the field's text (a typed expression such as "4*5",
+    /// or the shown value as displayed, e.g. "0.123"), not the parsed value. It must not throw.
     std::function<std::optional<std::string>(std::string_view)> validate;
     /// The accept button's text.
     std::string okText = "OK";
@@ -290,8 +291,9 @@ struct InputOptions {
 /// Input dialogs, in showMessage's style: each builds a Dialog in w's overlay, opens it and
 /// returns it, with no blocking exec. Below the title: a wrapping Label holding `label` (none when
 /// it is empty; it also names the field for accessibility), the field, for askText and askNumber
-/// an error Label tagged "dialog-error" (hidden while the value is valid; `$danger` in the
-/// built-in themes), then the cancel and OK buttons (OK is the default button).
+/// an error Label tagged "dialog-error" (empty while the value is valid, but always one line tall
+/// so the field does not move; `$danger` in the built-in themes), then the cancel and OK buttons
+/// (OK is the default button).
 ///
 /// - The field takes focus on open. While the value is invalid, OK is disabled; for askText and
 ///   askNumber the reason shows in the error Label and the field is marked with
@@ -314,17 +316,19 @@ Dialog& askText(Window& w, std::string title, std::string label, std::string ini
 /// A NumberField starting at `initial`, with the range [min, max] (a reversed range is swapped;
 /// NaN leaves that side unbounded, as NumberField::setRange). The text is invalid when it does not
 /// evaluate (NumberField's expressions: "4*5" is 20) or evaluates outside the range; Enter on such
-/// text does nothing (the field keeps it, unclamped). Escape cancels at once, even with a typed
-/// entry. The answer is the evaluated text, or `initial` (clamped) exactly when the text is still
+/// text does nothing, with any modifiers (the field keeps it, unclamped). Escape cancels at once,
+/// even with a typed entry. The answer is the evaluated text, or `initial` (clamped) exactly when the text is still
 /// the shown value. options.maxLength and options.validate apply; options.filter does not.
 Dialog& askNumber(Window& w, std::string title, std::string label, double initial, double min, double max,
                   std::function<void(std::optional<double>)> done, InputOptions options = {});
 /// A single-selection ListView of `items` with the row `initial` selected and current (none when
 /// it is past the end). The answer is the selected row's index; OK is disabled while no row is
 /// selected (always, for an empty list). Enter, a double click or a double tap on a row accepts
-/// that row. The buttons are "Cancel" and "OK".
+/// that row. The list is min(items, 8) rows tall (at least 2), from its row height. Of `options`
+/// only okText and cancelText apply (maxLength, filter and validate do not).
 Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<std::string> items,
-                  std::size_t initial, std::function<void(std::optional<std::size_t>)> done);
+                  std::size_t initial, std::function<void(std::optional<std::size_t>)> done,
+                  InputOptions options = {});
 ///@}
 
 /// A question with two answers: showMessage with the buttons {noText, yesText}, the yes button

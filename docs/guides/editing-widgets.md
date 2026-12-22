@@ -230,14 +230,14 @@ wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
 
 - **showMessage** shows a wrapping text and one button per `{text, result}` pair. The last button is the default: it takes focus and Enter clicks it. `done` gets the clicked button's result, or `Dialog::Rejected` for Escape, Back or gamepad B.
 - **confirm** is `showMessage` with a no and a yes button (default "Cancel" and "OK"). The yes button is the default. `done` gets true for yes, false for anything else.
-- **askText** shows a `TextField`, **askNumber** a `NumberField` with a range, and **askChoice** a single-selection `ListView`. `done` gets the value, or `std::nullopt` on cancel.
+- **askText** shows a `TextField`, **askNumber** a `NumberField` with a range, and **askChoice** a single-selection `ListView` (min(items, 8) rows tall, at least 2). `done` gets the value, or `std::nullopt` on cancel.
 - **Validity.** OK is disabled while the value is invalid, and Enter then does nothing:
   - askText: `InputOptions::validate` returns a message. It runs on the initial text and after every edit.
   - askNumber: the text does not evaluate (the field takes expressions: "4*5" is 20) or is outside the range; then `validate`, if set.
   - askChoice: no row is selected (always, for an empty list).
 
-  For askText and askNumber the message shows in red under the field (a Label tagged `dialog-error`), and the field gets the `:invalid` look with the message as its accessible description.
-- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons.
+  For askText and askNumber the message shows in red under the field, on a line that is kept one line tall while empty so the field doesn't move (a Label tagged `dialog-error`), and the field gets the `:invalid` look with the message as its accessible description.
+- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons (askChoice takes `InputOptions` for these two only). For askNumber, `validate` gets the field's text (a typed expression such as "4*5", or the shown value as displayed), not the parsed number.
 - **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
 - **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 

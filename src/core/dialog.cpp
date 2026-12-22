@@ -610,7 +610,8 @@ Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<
 namespace {
 
 constexpr std::string_view kErrorTag = "dialog-error";
-constexpr float kChoiceListHeight = 160;
+// askChoice's list shows min(count, kChoiceMaxRows) rows, at least kChoiceMinRows.
+constexpr std::size_t kChoiceMinRows = 2, kChoiceMaxRows = 8;
 
 // What an input dialog's handlers share: whether the value is acceptable (OK is enabled).
 struct AskState {
@@ -622,12 +623,24 @@ void addPrompt(Dialog& d, const std::string& label) {
     if (!label.empty()) d.add<Label>(label).setWrap(true);
 }
 
-// The error line under the field, hidden while the value is valid.
+// The error line under the field: always at least one line tall (empty while the value is
+// valid), so the field does not move when validity flips. A long wrapped message may grow it.
+class ErrorLabel final : public Label {
+public:
+    ErrorLabel() : Label(std::string{}) {}
+    Size measure(Size available) override {
+        Size m = Label::measure(available);
+        if (!context()) return m;
+        const Style& s = style();
+        m.h = std::max(m.h, detail::measureText(*this, "Ag", {}).h + s.padding.top + s.padding.bottom);
+        return m;
+    }
+};
+
 Label& addError(Dialog& d) {
-    Label& error = d.add<Label>(std::string{});
+    Label& error = d.add<ErrorLabel>();
     error.setTag(std::string(kErrorTag));
     error.setWrap(true);
-    error.setVisible(false, Transition::Immediate);
     return error;
 }
 
@@ -636,9 +649,7 @@ void showError(AskState& state, TextField& field, Label& error, Button& ok, std:
     state.valid = !message;
     ok.setEnabled(state.valid);
     field.setInvalidReason(message.value_or(std::string{}));
-    const bool shown = message && !message->empty();
     error.setText(std::move(message).value_or(std::string{}));
-    error.setVisible(shown, Transition::Immediate);
 }
 
 // showMessage's lifetime: the first `finished` answers (at most once) and removes the dialog
@@ -680,10 +691,12 @@ public:
     bool blocked = false;         ///< the text is invalid: Enter does nothing
 
     bool handleEvent(const Event& e) override {
-        if (const auto* k = std::get_if<KeyEvent>(&e);
-            k && k->down && !composing() && !k->mods.shift && !k->mods.ctrl && !k->mods.alt && !k->mods.super) {
-            if (k->key == Key::Escape) return false;
+        if (const auto* k = std::get_if<KeyEvent>(&e); k && k->down && !composing()) {
+            // Any Enter (Shift, Ctrl...): NumberField would commit, clamping the entry.
             if (k->key == Key::Enter && blocked) return true;
+            // An open session (one a throwing handler stranded) is NumberField's to end first.
+            const bool plain = !k->mods.shift && !k->mods.ctrl && !k->mods.alt && !k->mods.super;
+            if (k->key == Key::Escape && plain && !editing()) return false;
         }
         return NumberField::handleEvent(e);
     }
@@ -693,6 +706,22 @@ protected:
         NumberField::afterLayout();
         if (check && text() != checked) check();
     }
+};
+
+// askChoice's list: as tall as min(count, kChoiceMaxRows) rows, at least kChoiceMinRows, from
+// the current row height (so scaled text still shows several rows).
+class ChoiceList final : public ListView {
+public:
+    explicit ChoiceList(std::size_t count) : count_(count) {}
+    Size measure(Size available) override {
+        Size m = ListView::measure(available);
+        const auto rows = static_cast<float>(std::clamp(count_, kChoiceMinRows, kChoiceMaxRows));
+        m.h = std::min(rows * rowHeight(), available.h);  // std::min keeps the rows for a NaN bound
+        return m;
+    }
+
+private:
+    std::size_t count_;
 };
 
 std::string rangeMessage(double lo, double hi) {
@@ -787,15 +816,14 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
 }
 
 Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<std::string> items,
-                  std::size_t initial, std::function<void(std::optional<std::size_t>)> done) {
+                  std::size_t initial, std::function<void(std::optional<std::size_t>)> done, InputOptions options) {
     Dialog& d = w.overlay().add<Dialog>(std::move(title));
     addPrompt(d, label);
     const std::size_t count = items.size();
-    ListView& list = d.add<ListView>();
+    ListView& list = d.add<ChoiceList>(count);
     list.setModel(std::make_shared<StringListModel>(std::move(items)));
     list.setSelectionMode(SelectionMode::Single);
     list.setLabel(std::move(label));
-    list.layout().preferred.h = kChoiceListHeight;
     if (initial < count) {
         ItemSelection s;
         s.add(initial, initial);
@@ -803,8 +831,8 @@ Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<s
         list.setCurrent(initial);
         list.scrollToIndex(initial);
     }
-    d.addButton("Cancel", Dialog::Rejected);
-    Button& ok = d.addButton("OK", Dialog::Accepted, true);
+    d.addButton(std::move(options.cancelText), Dialog::Rejected);
+    Button& ok = d.addButton(std::move(options.okText), Dialog::Accepted, true);
     auto check = [&list, &ok] { ok.setEnabled(!list.selection().empty()); };
     check();
     list.onSelectionChanged(check);

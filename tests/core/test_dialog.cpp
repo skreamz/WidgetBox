@@ -1660,10 +1660,10 @@ struct AskFixture {
     wb::Window* win;
     std::size_t overlayBefore = 0;
 
-    AskFixture() {
+    explicit AskFixture(wb::Size size = {600, 400}) {
         ctx.setPlatform(&platform);
         ctx.setAppleModifiers(false);
-        win = &ctx.createWindow({.size = {600, 400}});
+        win = &ctx.createWindow({.size = size});
         win->root().add<wb::Column>().add<wb::Button>("below");
         ctx.update(0);
         overlayBefore = win->overlay().children().size();
@@ -2180,4 +2180,82 @@ TEST_CASE("input dialogs: done may destroy the window") {
     f.press(wb::Key::Enter);
     f.ctx.update(0);
     CHECK(calls == 1);
+}
+
+TEST_CASE("input dialogs: the field stays put when validity flips") {
+    AskFixture f;
+    wb::InputOptions o;
+    o.validate = [](std::string_view s) -> std::optional<std::string> {
+        return s.find('/') != std::string_view::npos ? std::optional<std::string>{"No slashes"} : std::nullopt;
+    };
+    SUBCASE("askText") {
+        wb::Dialog& d = wb::askText(*f.win, "T", "L", "ok", {}, o);
+        f.ctx.update(0);
+        wb::TextField& field = *findIn<wb::TextField>(d);
+        const wb::Rect at = field.bounds();
+        const wb::Rect card = d.cardRect();
+        f.type("/");
+        REQUIRE(shownError(d) == "No slashes");
+        CHECK(sameRect(field.bounds(), at));
+        CHECK(sameRect(d.cardRect(), card));
+        f.press(wb::Key::Backspace);
+        REQUIRE(shownError(d).empty());
+        CHECK(sameRect(field.bounds(), at));
+        CHECK(sameRect(d.cardRect(), card));
+    }
+    SUBCASE("askNumber") {
+        wb::Dialog& d = wb::askNumber(*f.win, "T", "L", 1, 0, 10, {});
+        f.ctx.update(0);
+        wb::NumberField& field = *findIn<wb::NumberField>(d);
+        const wb::Rect at = field.bounds();
+        f.type("99");
+        REQUIRE_FALSE(shownError(d).empty());
+        CHECK(sameRect(field.bounds(), at));
+        f.press(wb::Key::Backspace);
+        REQUIRE(shownError(d).empty());
+        CHECK(sameRect(field.bounds(), at));
+    }
+}
+
+TEST_CASE("askNumber: Enter with any modifier does nothing on an invalid entry") {
+    AskFixture f;
+    int calls = 0;
+    wb::Dialog& d = wb::askNumber(*f.win, "T", "L", 1, 0, 10, [&](std::optional<double>) { ++calls; });
+    wb::NumberField& field = *findIn<wb::NumberField>(d);
+    f.ctx.update(0);
+    f.type("500");
+    for (wb::Modifiers m : {kShift, kCtrl, kAlt, wb::Modifiers{.shift = true, .ctrl = true}}) {
+        f.press(wb::Key::Enter, m);
+        CHECK(field.text() == "500");  // not committed (clamped to 10)
+        CHECK(field.value() == 1);
+        CHECK_FALSE(okOf(d).enabled());
+    }
+    CHECK(calls == 0);
+    CHECK(d.isOpen());
+}
+
+TEST_CASE("askChoice: the list is min(count, 8) rows tall, at least 2") {
+    AskFixture f({800, 900});
+    std::size_t count = 0, rows = 0;
+    SUBCASE("2 items") { count = 2; rows = 2; }
+    SUBCASE("50 items") { count = 50; rows = 8; }
+    SUBCASE("no items") { count = 0; rows = 2; }
+    std::vector<std::string> items;
+    for (std::size_t i = 0; i < count; ++i) items.push_back("item " + std::to_string(i));
+    wb::Dialog& d = wb::askChoice(*f.win, "T", "L", items, 0, {});
+    f.ctx.update(0);
+    wb::ListView& list = *findIn<wb::ListView>(d);
+    REQUIRE(list.rowHeight() > 0);
+    CHECK(list.bounds().h == doctest::Approx(static_cast<float>(rows) * list.rowHeight()));
+    CHECK(rowsOf(list).size() >= std::min<std::size_t>(count, rows));
+}
+
+TEST_CASE("askChoice: okText and cancelText name its buttons") {
+    AskFixture f;
+    wb::InputOptions o;
+    o.okText = "Pick";
+    o.cancelText = "Back";
+    wb::Dialog& d = wb::askChoice(*f.win, "T", "L", {"a"}, 0, {}, o);
+    CHECK(okOf(d).text() == "Pick");
+    CHECK(cancelOf(d).text() == "Back");
 }
