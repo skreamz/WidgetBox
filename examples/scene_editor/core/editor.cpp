@@ -453,15 +453,15 @@ void Editor::confirmDiscard(std::string action, bool skinToo, std::function<void
                              : scene       ? name + " has"
                                            : std::string("The skin has");
     asking_ = true;
-    // Cancel, the last button, is the default.
-    wb::showMessage(window_, std::move(action), what + " unsaved changes. Discard them?",
-                    {{"Discard", wb::Dialog::Accepted}, {"Cancel", wb::Dialog::Rejected}},
-                    [this, alive = std::weak_ptr<bool>(alive_), next = std::move(then)](int result) {
-                        const auto a = alive.lock();
-                        if (!a || !*a) return;
-                        asking_ = false;
-                        if (result == wb::Dialog::Accepted) next();
-                    });
+    // Cancel is the default: Enter keeps the changes.
+    wb::confirm(window_, std::move(action), what + " unsaved changes. Discard them?",
+                [this, alive = std::weak_ptr<bool>(alive_), next = std::move(then)](bool discard) {
+                    const auto a = alive.lock();
+                    if (!a || !*a) return;
+                    asking_ = false;
+                    if (discard) next();
+                },
+                "Discard", "Cancel", wb::ConfirmDefault::No);
 }
 
 void Editor::showFileDialog(bool save) {

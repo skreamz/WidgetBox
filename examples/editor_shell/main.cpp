@@ -79,7 +79,8 @@
 // - Open... and Save As... show WidgetBox's file dialog over the desktop file system
 //   (App::fileSystem; Scenes *.scene and All files filters; the dialog moves by its title and
 //   resizes by its edges); a toast names the chosen path. Nothing is read or written.
-// - Save posts a success toast; Quit asks for confirmation in a modal dialog (showMessage).
+// - Save posts a success toast; Quit asks for confirmation in a modal dialog (confirm, with
+//   Cancel as the default button).
 // - Save Layout writes DockSpace::saveLayout()'s text to layout.wbdock in
 //   SDL_GetPrefPath("WidgetBox", "editor_shell") (OS windows with their desktop positions); Load
 //   Layout restores it from there (an OS window saved on a display that is gone comes back on the
@@ -1121,11 +1122,10 @@ int main(int, char*[]) try {
         wb::notify(win, "Saved.", {.kind = wb::ToastKind::Success});
     });
     quitCmd.onTriggered([&app, &win] {
-        wb::showMessage(win, "Quit", "Quit the editor shell?",
-                        {{"Quit", wb::Dialog::Accepted}, {"Cancel", wb::Dialog::Rejected}},
-                        [&app](int result) {
-                            if (result == wb::Dialog::Accepted) app.quit();
-                        });
+        // Cancel is the default: Enter keeps the editor open.
+        wb::confirm(win, "Quit", "Quit the editor shell?", [&app](bool quit) {
+            if (quit) app.quit();
+        }, "Quit", "Cancel", wb::ConfirmDefault::No);
     });
 
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless

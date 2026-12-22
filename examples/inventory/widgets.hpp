@@ -17,8 +17,8 @@ namespace inventory {
 // :checked rows of the generated frame atlas, and a glow per rarity); the item's icon is an Image
 // child (so it takes its own effects: the shine, the dimming) and a stack shows its count in a
 // Label at the bottom right. Interactive (setInteractive: focusable, a button for screen
-// readers); the screen connects its activation signals (activated, doubleClicked,
-// secondaryClicked) and follows the hover through its hoverChanged signal.
+// readers); a click only focuses it (setActivateOnClick(false)), and the screen connects its
+// activation signals (activated, doubleClicked, secondaryClicked).
 class SlotView : public wb::Widget {
 public:
     enum class Place : std::uint8_t { Bag, Equip, Bin };
@@ -31,7 +31,7 @@ public:
     const wb::Image& icon() const { return *icon_; }
     wb::Label& count() { return *count_; }
     const wb::Label& count() const { return *count_; }
-    // The selected look (the :checked frame): the slot whose tooltip shows, or a drop target.
+    // The selected look (the :checked frame): the focused slot, or a drop target.
     void setSelected(bool on) { setCheckedState(on); }
     bool selected() const { return state().has(wb::WidgetState::Checked); }
     // Whether the slot is dimmed by the bag's filter (set by the screen, with its opacity).

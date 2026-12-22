@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <widgetbox/context.hpp>
+#include <widgetbox/popup.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/theme.hpp>
@@ -69,6 +70,11 @@ void Screen::settle() {
     ctx_.update(0.3);
 }
 
+void Screen::waitForTooltip() {
+    // The window's tooltips (hover and focus) show after Window::kTooltipDelay.
+    ctx_.update(wb::Window::kTooltipDelay + 0.05);
+}
+
 void Screen::resizeWindow(wb::Size s) { win_.setWindowSize(s); }
 
 // --- Checks --------------------------------------------------------------------------------
@@ -125,11 +131,12 @@ std::string Screen::checkSlots() const {
 }
 
 std::string Screen::checkTip(const SlotView& s) const {
-    if (!tipOpen() || tipFor_ != &s) return "the tooltip is not open on the slot";
+    const auto* tip = tipOpen() ? dynamic_cast<const wb::Popup*>(card_->parent()) : nullptr;
+    if (!tip || tip->anchor() != &s) return "the tooltip is not open on the slot";
     const Item& item = *inv_.itemAt(s.loc());
     if (!tipName_ || tipName_->text() != item.name)
         return "the tooltip names '" + (tipName_ ? tipName_->text() : std::string()) + "'";
-    if (!s.selected()) return "the slot whose tooltip shows is not selected";
+    if (&s == focus_ && !s.selected()) return "the focused slot whose tooltip shows is not selected";
     if (homeSlot(item.kind)) {
         const std::vector<StatLine> lines = compare(item, comparedWith(s));
         for (std::size_t i = 0; i < tipLines_.size(); ++i) {
@@ -321,7 +328,9 @@ std::vector<Step> Screen::tour() {
                      key(wb::Key::Down);
                      const std::size_t below = 1 + static_cast<std::size_t>(grid_->columns());
                      if (focus_ != bag_[below]) return std::string("Right and Down did not move along the bag");
-                     if (tipFor_ != bag_[below]) return std::string("the tooltip did not follow the keyboard");
+                     waitForTooltip();
+                     if (std::string why = checkTip(*bag_[below]); !why.empty())
+                         return "the tooltip did not follow the keyboard: " + why;
                      const Item* ring = inv_.itemAt(Loc::bag(below));
                      if (!ring || ring->kind != Kind::Ring) return std::string("the cell below is not the ring");
                      key(wb::Key::Enter);
@@ -421,7 +430,7 @@ std::vector<Step> Screen::tour() {
     s.push_back({"hover tooltip", [this] {
                      const std::size_t cell = cellOf("Scaleguard Cuirass");
                      pointer(wb::PointerAction::Move, centreOf(bag_[cell]->bounds()));
-                     settle();
+                     waitForTooltip();
                      if (std::string why = checkTip(*bag_[cell]); !why.empty()) return why;
                      const wb::Label* armour = tipLines_[0].delta;
                      if (!armour || armour->text() != "+26")
@@ -452,6 +461,7 @@ std::vector<Step> Screen::padRun() {
                      const std::size_t from = cellOf("Wyrmtooth Cleaver");
                      pad(wb::GamepadButton::DPadRight);
                      if (focus_ != bag_[from + 1]) return std::string("D-pad right did not move the cursor");
+                     waitForTooltip();
                      if (std::string why = checkTip(*bag_[from + 1]); !why.empty()) return why;
                      const Item* ring = inv_.itemAt(Loc::bag(from + 1));
                      pad(wb::GamepadButton::A);
@@ -499,8 +509,8 @@ std::vector<Step> Screen::script() {
                  }});
     s.push_back({"compact", [this] {
                      if (!compact_) return std::string("a 980 wide window is not compact");
-                     if (tipFor_ && !opts_.pad) {
-                         if (std::string why = checkTip(*tipFor_); !why.empty()) return why;
+                     if (opts_.tooltip) {
+                         if (std::string why = checkTip(*bag_[cellOf(kTooltipItem)]); !why.empty()) return why;
                      }
                      if (std::string why = checkLayout(); !why.empty()) return why;
                      resizeWindow(kWindowSize);

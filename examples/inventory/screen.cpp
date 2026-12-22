@@ -115,6 +115,8 @@ Screen::Screen(wb::App& app, const Options& o)
     vitals_ = openingVitals(derive(hero(), inv_.equippedStats()));
 
     buildCommands();
+    // The item cards show for the keyboard and the pad too, as for the pointer's hover.
+    win_.setTooltipOnFocus(true);
     shell_ = &win_.root().add<wb::Column>();
     shell_->setPadding({20, 16, 20, 16}).setSpacing(14);
     buildHeader(*shell_);
@@ -261,20 +263,18 @@ void Screen::buildSheet() {
 
 SlotView& Screen::makeSlot(wb::Widget& parent, SlotView::Place place, std::size_t index) {
     auto& s = parent.add<SlotView>(place, index, kSlot);
-    conns_.emplace_back(s.hoverChanged.connect([this, &s](bool inside) { onHover(s, inside); }));
     // The primary action: a double click, a right click (or a touch long press), and Enter, Space
-    // or the pad's A. A single click only focuses the slot: `activated` acts while the focus ring
-    // shows (Window::focusVisible: the keyboard or the pad is in use; any press clears it).
+    // or the pad's A (`activated`). A single click only focuses the slot (setActivateOnClick).
+    s.setActivateOnClick(false);
     conns_.emplace_back(s.doubleClicked.connect([this, &s](wb::Vec2) { primaryAction(s); }));
     conns_.emplace_back(s.secondaryClicked.connect([this, &s](wb::Vec2) { primaryAction(s); }));
-    conns_.emplace_back(s.activated.connect([this, &s] {
-        if (win_.focusVisible()) primaryAction(s);
-    }));
-    // The item card, the slot's tooltip content (updateTip shows it with Window::showTooltip).
+    conns_.emplace_back(s.activated.connect([this, &s] { primaryAction(s); }));
+    // The item card: the slot's tooltip content, shown by the window on a hover and on keyboard or
+    // pad focus (Window::setTooltipOnFocus).
     if (place != SlotView::Place::Bin) s.setTooltipContent([this, &s] { return makeTip(s); });
-    conns_.emplace_back(s.focused.connect([this, &s] { onFocus(&s); }));
+    conns_.emplace_back(s.focused.connect([this, &s] { setFocusSlot(&s); }));
     conns_.emplace_back(s.blurred.connect([this, &s] {
-        if (focus_ == &s) onFocus(nullptr);
+        if (focus_ == &s) setFocusSlot(nullptr);
     }));
     wireDrag(s);
     return s;
@@ -387,7 +387,7 @@ void Screen::buildBag(wb::Widget& parent) {
         query_ = t;
         refreshSlots();
         refreshCounts();
-        updateTip();
+        refreshSelection();
     }));
     std::vector<std::string> keys;
     for (std::size_t k = 0; k < kSortKeys; ++k) keys.emplace_back(sortKeyName(static_cast<SortKey>(k)));
@@ -489,7 +489,7 @@ void Screen::setCategory(Category c) {
         tabs_->setCurrent(static_cast<std::size_t>(c));
     refreshSlots();
     refreshCounts();
-    updateTip();
+    refreshSelection();
 }
 
 void Screen::sortBag(SortKey k) {
@@ -504,7 +504,9 @@ void Screen::changed(std::optional<Loc> landed, bool animateBars) {
     refreshSheet(animateBars);
     refreshCounts();
     if (landed) startShine(viewOf(*landed));
-    updateTip();
+    // An open card shows the inventory as it was.
+    if (tipOpen()) win_.hideTooltip();
+    refreshSelection();
 }
 
 void Screen::refreshSlot(SlotView& s) {
@@ -613,8 +615,8 @@ void Screen::refreshCounts() {
 }
 
 void Screen::refreshPrimaryLabel() {
-    // The A / Enter prompt names what it does to the item in question.
-    SlotView* s = tipFor_ ? tipFor_ : focus_;
+    // The A / Enter prompt names what it does to the focused item.
+    SlotView* s = focus_;
     const Item* item = s && s->place() != SlotView::Place::Bin ? inv_.itemAt(s->loc()) : nullptr;
     std::string label = "Equip";
     bool enabled = item != nullptr;
@@ -630,20 +632,9 @@ void Screen::refreshPrimaryLabel() {
 
 // --- The tooltip ---------------------------------------------------------------------------
 
-void Screen::onHover(SlotView& s, bool inside) {
-    if (inside) {
-        hover_ = &s;
-        pointerLast_ = true;
-    } else if (hover_ == &s) {
-        hover_ = nullptr;
-    }
-    updateTip();
-}
-
-void Screen::onFocus(SlotView* s) {
+void Screen::setFocusSlot(SlotView* s) {
     focus_ = s;
-    if (s) pointerLast_ = false;
-    updateTip();
+    refreshSelection();
 }
 
 const Item* Screen::comparedWith(const SlotView& s) const {
@@ -652,25 +643,16 @@ const Item* Screen::comparedWith(const SlotView& s) const {
     return target ? inv_.equipped(*target) : nullptr;
 }
 
-void Screen::updateTip() {
-    SlotView* subject = pointerLast_ ? hover_ : focus_;
-    if (subject && (subject->place() == SlotView::Place::Bin || !inv_.itemAt(subject->loc()) || ctx_.dragActive()))
-        subject = nullptr;
-    tipFor_ = subject;
-    // Shown again on every change, so the card is built afresh from the inventory. Hidden only
-    // while it is the card: another widget's hover tooltip stays.
-    if (subject) win_.showTooltip(*subject);
-    else if (tipOpen()) win_.hideTooltip();
-    for (SlotView* s : bag_) s->setSelected(s == tipFor_ || s == dropTarget_);
-    for (SlotView* s : equip_) s->setSelected(s == tipFor_ || s == dropTarget_);
+void Screen::refreshSelection() {
+    for (SlotView* s : bag_) s->setSelected(s == focus_ || s == dropTarget_);
+    for (SlotView* s : equip_) s->setSelected(s == focus_ || s == dropTarget_);
     bin_->setSelected(bin_ == dropTarget_);
     refreshPrimaryLabel();
 }
 
 std::unique_ptr<wb::Widget> Screen::makeTip(const SlotView& s) {
-    // Only for the slot updateTip chose: a hover tooltip the window starts on its own for another
-    // slot shows nothing.
-    if (&s != tipFor_ || !inv_.itemAt(s.loc())) return nullptr;
+    // An empty slot has no card (null shows nothing), and nor does a slot during a drag.
+    if (!inv_.itemAt(s.loc()) || ctx_.dragActive()) return nullptr;
     const Loc l = s.loc();
     const Item& item = *inv_.itemAt(l);
     const int count = inv_.at(l)->count;
@@ -752,7 +734,7 @@ void Screen::wireDrag(SlotView& s) {
             o.icon = wb::Icon{.texture = art_.icon(e->item), .size = {32, 32}, .monochrome = false};
             o.finished = [this](const wb::DragResult&) {
                 dropTarget_ = nullptr;
-                updateTip();
+                refreshSelection();
             };
             return true;
         });
@@ -768,14 +750,14 @@ void Screen::wireDrag(SlotView& s) {
             const bool ok = accepts(e).has_value();
             if ((dropTarget_ == &s) != ok) {
                 dropTarget_ = ok ? &s : (dropTarget_ == &s ? nullptr : dropTarget_);
-                updateTip();
+                refreshSelection();
             }
             return ok ? wb::DropAction::Move : wb::DropAction::Ignore;
         },
         .leave = [this, &s] {
             if (dropTarget_ == &s) {
                 dropTarget_ = nullptr;
-                updateTip();
+                refreshSelection();
             }
         },
         .drop = [this, &s, accepts](const wb::DragEvent& e, wb::DropAction) {
@@ -908,6 +890,8 @@ void Screen::applyFlags() {
         bag_[cellOf("Wyrmtooth Cleaver")]->focus();
     }
     if (opts_.tooltip) bag_[cellOf(kTooltipItem)]->focus();
+    // The flag's card shows at once (focus from code shows no focus tooltip).
+    if ((opts_.pad || opts_.tooltip) && focus_) win_.showTooltip(*focus_);
 }
 
 std::size_t Screen::cellOf(std::string_view name) const {

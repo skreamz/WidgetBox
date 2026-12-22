@@ -152,6 +152,7 @@ void Player::buildTransportButtons(wb::Widget& parent, Transport& t, bool withLi
         t.like = &iconButton(row, "heart", "Like");
         t.like->setCheckable(true);
         t.likeIcon = static_cast<mp::Icon*>(t.like->children().front().get());
+        t.likeIcon->setInheritedStates(wb::WidgetState::Checked);  // Icon.heart:checked
     }
     t.previous = &iconButton(row, "previous", "Previous track");
     t.play = &iconButton(row, "pause", "Pause", "play");
@@ -186,6 +187,7 @@ void Player::buildVolume(wb::Widget& parent, Transport& t) {
     t.mute = &iconButton(row, "volume", "Mute");
     t.mute->setCheckable(true);  // checked while muted
     t.muteIcon = static_cast<mp::Icon*>(t.mute->children().front().get());
+    t.muteIcon->setInheritedStates(wb::WidgetState::Checked);  // Icon.volume:checked shows muted
     t.volume = &row.add<wb::Slider>(0.f, 1.f, playback_.volume());
     t.volume->setAccessibleName("Volume");
     t.volume->layout().stretch = 1;
@@ -390,6 +392,7 @@ void Player::buildWide() {
         b.setTag("nav");
         navGroup_.add(b);
         navIcons_[i] = &b.add<mp::Icon>(kNav[i].second, 22);
+        navIcons_[i]->setInheritedStates(wb::WidgetState::Checked);  // tinted on the current page
         b.onClick([this, i] { showPage(i == 0 ? Page::Library : Page::NowPlaying, false); });
         nav_[i] = &b;
     }
@@ -539,6 +542,7 @@ void Player::buildNarrow() {
         b.setTag("tab");
         tabGroup_.add(b);
         tabIcons_[i] = &b.add<mp::Icon>(kTabIcons[i], 22);
+        tabIcons_[i]->setInheritedStates(wb::WidgetState::Checked);  // tinted on the current page
         b.setAccessibleName(std::string(kPageNames[i]));
         b.layout().stretch = 1;
         b.onClick([this, i] { showPage(static_cast<Page>(i), true); });
@@ -723,9 +727,7 @@ void Player::placePages() {
         show(*upNext_, true);
         table_->body().setRowHeight(36);
         for (std::size_t i = 0; i < nav_.size(); ++i) {
-            const bool on = (i == 0) == !np;
-            if (on) nav_[i]->setChecked(true);
-            navIcons_[i]->setTag(std::string(i == 0 ? "library" : "now-playing") + (on ? "-on" : ""));
+            if ((i == 0) == !np) nav_[i]->setChecked(true);
         }
     } else {
         if (roomy_) {
@@ -752,12 +754,8 @@ void Player::placePages() {
         show(*upNext_, false);
         table_->body().setRowHeight(48);
         narrowTitle_->setText(std::string(kPageNames[static_cast<std::size_t>(page_)]));
-        constexpr std::array<std::string_view, 3> kTabIcons{"library", "album", "now-playing"};
-        for (std::size_t i = 0; i < tabs_.size(); ++i) {
-            const bool on = static_cast<std::size_t>(page_) == i;
-            if (on) tabs_[i]->setChecked(true);
-            tabIcons_[i]->setTag(std::string(kTabIcons[i]) + (on ? "-on" : ""));
-        }
+        for (std::size_t i = 0; i < tabs_.size(); ++i)
+            if (static_cast<std::size_t>(page_) == i) tabs_[i]->setChecked(true);
     }
 }
 
@@ -859,8 +857,7 @@ void Player::refreshTrack() {
     }
     const bool liked = liked_[t.album][t.track];
     for (Transport* tr : {&wide_t_, &narrow_t_}) {
-        tr->like->setChecked(liked);
-        tr->likeIcon->setTag(liked ? "heart-on" : "heart");  // the icon's look follows the state
+        tr->like->setChecked(liked);  // the icon's look follows (Icon.heart:checked)
         tr->seek->setRange(0, static_cast<float>(playback_.duration()));
         tr->total->setNumberImmediate(playback_.duration());
     }
@@ -894,8 +891,7 @@ void Player::refreshPosition() {
             tr->play->setTooltip(playing ? "Pause" : "Play");
         }
         if (muteToggled) {
-            tr->mute->setChecked(muted);
-            tr->muteIcon->setTag(muted ? "muted" : "volume");  // the icon's look follows the state
+            tr->mute->setChecked(muted);  // the icon's look follows (Icon.volume:checked)
         }
         if (tr->volume->value() != playback_.volume()) tr->volume->setValue(playback_.volume());
     }

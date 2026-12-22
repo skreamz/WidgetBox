@@ -29,6 +29,7 @@
 #include <SDL3/SDL_stdinc.h>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/button_group.hpp>
 #include <widgetbox/color.hpp>
 #include <widgetbox/color_picker.hpp>
 #include <widgetbox/combo_box.hpp>
@@ -220,18 +221,20 @@ int main() try {
 
     auto& header = page.add<wb::Row>();
     header.setSpacing(8);
+    // Dark and Light: a segmented pair, the current theme's button checked.
     auto& darkButton = header.add<wb::Button>("Dark");
     auto& lightButton = header.add<wb::Button>("Light");
+    wb::ButtonGroup themeGroup;
+    themeGroup.add(darkButton);
+    themeGroup.add(lightButton);
+    darkButton.setChecked(true);
     auto& densityButton = header.add<wb::Button>("Density: Default");
-    darkButton.setTag("primary");
     // The window background and the left panel follow the context theme; the right panel is
     // scoped to the opposite theme, so the two always differ.
     wb::Widget* sampleRight = nullptr;
     auto choose = [&] {
         ctx.setTheme(themeFor(useDark));
         sampleRight->setTheme(themeFor(!useDark));
-        darkButton.setTag(useDark ? "primary" : "");
-        lightButton.setTag(useDark ? "" : "primary");
         densityButton.setText(editorDensity ? "Density: Editor" : "Density: Default");
     };
     darkButton.onClick([&] { useDark = true; choose(); });

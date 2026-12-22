@@ -184,9 +184,7 @@ std::string Metrics::axisLabel(std::size_t i) const {
     case 0: {
         // The window starts at 14:00 yesterday.
         const std::uint64_t m = (14 * 60 + minutes) % 1440;
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "%02u:%02u", static_cast<unsigned>(m / 60), static_cast<unsigned>(m % 60));
-        return buf;
+        return wb::TimeOfDay{static_cast<int>(m / 60), static_cast<int>(m % 60), 0}.format("HH:mm");
     }
     case 1: {
         const std::uint64_t day = minutes / 1440;
@@ -204,10 +202,8 @@ std::string Metrics::pointLabel(std::size_t i) const {
     if (range_ == 1) {
         const std::uint64_t minutes = (shifts_ + i) * kBucketMinutes[1];
         const std::uint64_t m = minutes % 1440;
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "%s %02u:%02u", wb::dateNames().weekdaysShort[(minutes / 1440) % 7].c_str(),
-                      static_cast<unsigned>(m / 60), static_cast<unsigned>(m % 60));
-        return buf;
+        return wb::dateNames().weekdaysShort[(minutes / 1440) % 7] + " " +
+               wb::TimeOfDay{static_cast<int>(m / 60), static_cast<int>(m % 60), 0}.format("HH:mm");
     }
     return axisLabel(i);
 }

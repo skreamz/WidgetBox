@@ -130,16 +130,18 @@ Icon.pause { skin: image("icons/pause.svg"); skin-tint: $on-primary }
 Icon.pill-play { skin: image("icons/play.svg"); skin-tint: $on-primary }
 Icon.previous { skin: image("icons/previous.svg"); skin-tint: $text }
 Icon.next { skin: image("icons/next.svg"); skin-tint: $text }
+// Icons inside checkable Buttons take their Button's checked state (setInheritedStates): Like,
+// Mute, and the sidebar's and tab bar's current page.
 Icon.heart { skin: image("icons/heart.svg") }
-Icon.heart-on { skin: image("icons/heart-on.svg"); skin-tint: $primary }
+Icon.heart:checked { skin: image("icons/heart-on.svg"); skin-tint: $primary }
 Icon.volume { skin: image("icons/volume.svg") }
-Icon.muted { skin: image("icons/muted.svg"); skin-tint: $primary }
+Icon.volume:checked { skin: image("icons/muted.svg"); skin-tint: $primary }
 Icon.library { skin: image("icons/library.svg") }
-Icon.library-on { skin: image("icons/library.svg"); skin-tint: $primary }
+Icon.library:checked { skin-tint: $primary }
 Icon.album { skin: image("icons/album.svg") }
-Icon.album-on { skin: image("icons/album.svg"); skin-tint: $primary }
+Icon.album:checked { skin-tint: $primary }
 Icon.now-playing { skin: image("icons/now-playing.svg") }
-Icon.now-playing-on { skin: image("icons/now-playing.svg"); skin-tint: $primary }
+Icon.now-playing:checked { skin-tint: $primary }
 Icon.logo { skin: image("icons/logo.svg"); skin-tint: $primary }
 
 // ---- Ranges ----

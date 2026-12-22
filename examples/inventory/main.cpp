@@ -25,13 +25,14 @@
 // - Tabs and search filter by dimming: what does not match fades, loses its glow and turns grey,
 //   but keeps its cell, so a drag always means the cell under the pointer. Sorting is an action
 //   that reorders the bag (free cells last).
-// - The tooltip is the slots' item card (Widget::setTooltipContent, shown at once with
-//   Window::showTooltip and placed as the window's tooltips are: below the slot): the item's
-//   name in its rarity's colour, its kind and slot, its level and power, each stat with the
-//   change against what is worn where it would go (green gains, red losses, a stat it would lose
-//   listed at 0), what it is compared with, its flavour line, its salvage value and the prompts
-//   for what A and X do to it. It follows the slot the pointer is over or the focused slot,
-//   whichever moved last, and hides during a drag.
+// - The tooltip is the slots' item card (Widget::setTooltipContent, shown by the window below
+//   the slot): the item's name in its rarity's colour, its kind and slot, its level and power,
+//   each stat with the change against what is worn where it would go (green gains, red losses,
+//   a stat it would lose listed at 0), what it is compared with, its flavour line, its salvage
+//   value and the prompts for what A and X do to it. The window shows it on the pointer's hover
+//   and on keyboard or pad focus (Window::setTooltipOnFocus), whichever came last, after the
+//   tooltip delay; it hides during a drag and when the inventory changes under it. A single
+//   click only focuses a slot (Widget::setActivateOnClick(false)); Enter, Space and A act.
 // - Skin: inventory.wbtheme, read in place with hot reload (WIDGETBOX_THEME_DIR overrides the
 //   folder): nine-slice panels, slot frames per rarity with hover and selected states, tabs,
 //   fields, bars tinted per meter, the tooltip card and a focus ring, all generated textures
@@ -49,10 +50,10 @@
 // the library's Dissolve, the shine its Shine with the band's position driven by the example.
 //
 // Flags (the smoke tests run them under the offscreen video driver):
-//   --tooltip       after the first frame, focus the legendary sword in the bag (Widget::focus),
-//                   which shows its tooltip compared with the worn sword;
+//   --tooltip       after the first frame, focus the legendary sword in the bag (Widget::focus)
+//                   and show its tooltip (Window::showTooltip), compared with the worn sword;
 //   --pad           after the first frame, switch the input family to Xbox (the prompts show the
-//                   pad's buttons) and rest the pad's cursor on an epic axe (its tooltip shows);
+//                   pad's buttons) and rest the pad's cursor on an epic axe (its tooltip shown);
 //   --sweep         with --exit: resize through a list of sizes (1440 down to 960 wide and back),
 //                   checking the layout at each;
 //   --frames <n>    with --exit, quit after n frames (default 600);

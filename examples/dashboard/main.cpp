@@ -31,10 +31,9 @@
 // LinearGradient, the bars gradient-filled rounded rects, and the donut's segments strokeArc. Their
 // text is Widget::drawTextAt, so it follows the theme's font and the font scale.
 //
-// Substitution: the chart tooltip pinned by --tooltip is the example's own Popup. The library's
-// programmatic tooltip (Window::showTooltip) opens below a whole widget; it cannot open at one
-// point inside a widget (a chart's data point, as a tooltipAt spot does on a hover) nor above
-// it (gap 49 of the v1.0 gap audit).
+// The chart tooltip pinned by --tooltip is the traffic chart's tooltip content (a card with the
+// bucket and both periods' values), shown above its data point with Window::showTooltip at a
+// spot; each pass calls it again, which moves the card as the data slides without rebuilding it.
 //
 // Flags (the smoke tests run them under the offscreen video driver):
 //   --light         open in the light theme;
@@ -239,10 +238,11 @@ std::shared_ptr<const wb::Theme> makeTheme(bool light) {
         t->rule({"ValueBar", tag, {}, "gain"}, {.background = wb::lerp(fill, wb::Color{255, 255, 255, 255}, 0.45f),
                                                .radius = 4.f});
     }
-    t->rule({"Popup", "chart-tip"}, {.background = p.surfaceRaised, .border = p.border, .borderWidth = 1.f,
-                                     .radius = 10.f, .padding = wb::Insets{12, 9, 12, 10},
-                                     .shadow = wb::Shadow{.offset = {0, 6}, .blur = 18,
-                                                          .color = wb::Color{0, 0, 0, light ? std::uint8_t{40} : std::uint8_t{120}}}});
+    // The window's tooltips (the charts' hover tips and the pinned card): a raised card.
+    t->rule({"Tooltip"}, {.background = p.surfaceRaised, .foreground = p.text, .border = p.border,
+                          .borderWidth = 1.f, .radius = 10.f, .padding = wb::Insets{12, 9, 12, 10},
+                          .shadow = wb::Shadow{.offset = {0, 6}, .blur = 18,
+                                               .color = wb::Color{0, 0, 0, light ? std::uint8_t{40} : std::uint8_t{120}}}});
     // The table sits on the card: no fill of its own.
     t->rule({"TableView"}, {.background = clear});
     t->rule({"TableBody"}, {.background = clear});
@@ -319,7 +319,10 @@ private:
     wb::Panel& addCard(std::string_view title, std::string_view subtitle, int span, float height,
                        std::string_view tag = "card");
     void buildKpi(std::size_t i);
-    void buildTooltip();
+    // The pinned card: the traffic chart's tooltip content (--tooltip), and its three lines'
+    // texts for the pinned bucket.
+    std::unique_ptr<wb::Widget> makeCard();
+    std::array<std::string, 3> cardTexts() const;
     void selectSection(std::size_t i);
     void setLight(bool light);
     void applyEffects();
@@ -368,10 +371,12 @@ private:
     std::array<GoalRow, dashboard::kGoals> goals_{};
     std::shared_ptr<EventsModel> events_ = std::make_shared<EventsModel>();
     wb::TableView* table_ = nullptr;
-    // The pinned tooltip (--tooltip).
-    wb::Popup* tip_ = nullptr;
+    // The pinned card while the window's tooltip shows it (null otherwise), and its lines.
+    wb::Column* card_ = nullptr;
     wb::Label *tipTitle_ = nullptr, *tipCurrent_ = nullptr, *tipPrevious_ = nullptr;
-    wb::Rect tipRect_{};
+    wb::ScopedConnection cardGone_;
+    // The card's popup while it shows the card (the window's tooltip), else null.
+    const wb::Popup* cardPopup() const;
     std::vector<wb::ScopedConnection> conns_;
 };
 
@@ -392,7 +397,7 @@ Dashboard::Dashboard(wb::App& app, const Options& o)
     // Room for the cards' shadows and the highlighted card's glow inside the scroll clip.
     grid_->layout().margin = {12, 10, 12, 16};
     buildCards();
-    buildTooltip();
+    if (opts_.tooltip) traffic_->setTooltipContent([this] { return makeCard(); });
     applyEffects();
     refresh(false);
     if (!opts_.exitAfter) {
@@ -588,23 +593,37 @@ void Dashboard::buildCards() {
     table_->layout().stretch = 1;
 }
 
-void Dashboard::buildTooltip() {
-    tip_ = &win_.overlay().add<wb::Popup>();
-    tip_->setTag("chart-tip");
-    tip_->setDismissible(false);
-    tip_->setGap(10);
-    tip_->setAlign(wb::Align::Center);
-    tip_->setSpacing(5);
-    tip_->setAccessibleName("Traffic chart point");
-    tipTitle_ = &tip_->add<wb::Label>("");
+std::array<std::string, 3> Dashboard::cardTexts() const {
+    return {metrics_.pointLabel(kPinned),
+            "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned])),
+            "Previous  " + dashboard::grouped(std::llround(metrics_.previous()[kPinned]))};
+}
+
+std::unique_ptr<wb::Widget> Dashboard::makeCard() {
+    auto card = std::make_unique<wb::Column>();
+    card->setSpacing(5);
+    const std::array<std::string, 3> texts = cardTexts();
+    tipTitle_ = &card->add<wb::Label>(texts[0]);
     tipTitle_->setTag("muted");
     for (int series : {0, 1}) {
-        auto& row = tip_->add<wb::Row>();
+        auto& row = card->add<wb::Row>();
         row.setSpacing(8);
         row.add<dashboard::Dot>(series, 8).layout().crossAlign = wb::Align::Center;
-        (series == 0 ? tipCurrent_ : tipPrevious_) = &row.add<wb::Label>("");
-        (series == 0 ? tipCurrent_ : tipPrevious_)->setTag("strong");
+        wb::Label*& line = series == 0 ? tipCurrent_ : tipPrevious_;
+        line = &row.add<wb::Label>(texts[static_cast<std::size_t>(series) + 1]);
+        line->setTag("strong");
     }
+    card_ = card.get();
+    cardGone_ = card->destroyed.connect([this] {
+        card_ = nullptr;
+        tipTitle_ = tipCurrent_ = tipPrevious_ = nullptr;
+    });
+    return card;
+}
+
+const wb::Popup* Dashboard::cardPopup() const {
+    const auto* p = card_ ? dynamic_cast<const wb::Popup*>(card_->parent()) : nullptr;
+    return p && p->isOpen() ? p : nullptr;
 }
 
 void Dashboard::selectSection(std::size_t i) {
@@ -704,20 +723,16 @@ void Dashboard::keepTooltip() {
     if (!opts_.tooltip) return;
     const wb::Rect r = traffic_->pointRect(kPinned);
     if (r.empty()) return;
-    const std::string title = metrics_.pointLabel(kPinned);
-    const std::string current = "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned]));
-    const std::string previous = "Previous  " + dashboard::grouped(std::llround(metrics_.previous()[kPinned]));
-    tipTitle_->setText(title);
-    tipCurrent_->setText(current);
-    tipPrevious_->setText(previous);
-    // Reopened if it closed (its point scrolled out of view at a narrow width, say).
-    if (!tip_->isOpen()) {
-        tip_->openNear(*traffic_, r, wb::Placement::Above);
-        tipRect_ = r;
-    } else if (r != tipRect_) {
-        tip_->moveNear(r);
-        tipRect_ = r;
-    }
+    // Above the point and its ring, 10 clear of it. Shows the card (the factory builds it), opens
+    // it again if it closed (its point scrolled out of view at a narrow width, say), moves it
+    // when the point moved, and changes nothing when it did not.
+    constexpr float kClear = 6;  // with the tooltip's own 4 gap
+    win_.showTooltip(*traffic_, {r.x, r.y - kClear, r.w, r.h + 2 * kClear}, wb::TooltipSide::Above);
+    if (!card_) return;
+    const std::array<std::string, 3> texts = cardTexts();
+    tipTitle_->setText(texts[0]);
+    tipCurrent_->setText(texts[1]);
+    tipPrevious_->setText(texts[2]);
 }
 
 void Dashboard::hoverProbe() {
@@ -796,14 +811,15 @@ std::string Dashboard::check(std::uint64_t frames) const {
     if (!spot || !spot->text.starts_with(std::string(Metrics::channelName(kProbedBar)) + ": $"))
         return "the hovered bar's tooltip is '" + (spot ? spot->text : std::string()) + "'";
 
+    const wb::Popup* tip = cardPopup();
     if (opts_.tooltip) {
-        if (!tip_->isOpen()) return "--tooltip: the pinned tooltip is not open";
+        if (!tip || tip->anchor() != traffic_) return "--tooltip: the pinned tooltip is not open";
         const std::string want = "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned]));
         if (tipCurrent_->text() != want) return "--tooltip: the tooltip shows '" + tipCurrent_->text() + "'";
-        const wb::Rect tip = tip_->bounds(), point = traffic_->pointRect(kPinned);
-        if (tip.y + tip.h > point.y + 1 || tip.x > point.x + point.w || tip.x + tip.w < point.x)
+        const wb::Rect box = tip->bounds(), point = traffic_->pointRect(kPinned);
+        if (box.y + box.h > point.y + 1 || box.x > point.x + point.w || box.x + box.w < point.x)
             return "--tooltip: the tooltip is not above its point";
-    } else if (tip_->isOpen()) {
+    } else if (tip) {
         return "the pinned tooltip is open without --tooltip";
     }
     const wb::Theme* want = (opts_.light ? light_ : dark_).get();

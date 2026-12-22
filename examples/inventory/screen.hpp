@@ -135,13 +135,13 @@ private:
     void refreshCounts();
     void refreshPrimaryLabel();
     bool matches(const Item& item) const;
-    // The tooltip: shown for the slot the pointer is over or the focused slot, whichever moved
-    // last; hidden while a drag runs or over an empty slot.
-    void onHover(SlotView& s, bool inside);
-    void onFocus(SlotView* s);
-    void updateTip();
-    // The slots' tooltip content: the item card for `s`, built each time the tooltip opens (null
-    // for any slot but tipFor_, or an empty one).
+    // The focused slot (the commands act on it), from the slots' focused and blurred signals.
+    void setFocusSlot(SlotView* s);
+    // The selected look (the focused slot and the drop target) and the primary prompt's label.
+    void refreshSelection();
+    // The slots' tooltip content: the item card for `s`, built each time the window's tooltip
+    // opens on it, on a hover or on keyboard or pad focus (null for an empty slot or during a
+    // drag).
     std::unique_ptr<wb::Widget> makeTip(const SlotView& s);
     const Item* comparedWith(const SlotView& s) const;
     // The drag and drop hooks of a slot.
@@ -167,6 +167,7 @@ private:
     void pad(wb::GamepadButton b);
     void type(std::string text);
     void settle();
+    void waitForTooltip();
     void resizeWindow(wb::Size s);
     std::size_t cellOf(std::string_view name) const;
     std::string checkOpening() const;
@@ -206,11 +207,8 @@ private:
     std::optional<double> dissolve_;
     std::size_t dissolving_ = 0;  // the catalogue index of the item in the bin
 
-    // The tooltip's subject.
-    SlotView* hover_ = nullptr;
+    // The focused slot, and the slot a drag would drop on.
     SlotView* focus_ = nullptr;
-    bool pointerLast_ = false;
-    SlotView* tipFor_ = nullptr;
     SlotView* dropTarget_ = nullptr;
 
     wb::Column* shell_ = nullptr;  // the window's root column; its onTick runs the effects
