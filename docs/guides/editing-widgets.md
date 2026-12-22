@@ -282,8 +282,9 @@ due.onDateActivated([&](wb::Date) { popup.close(); });
 - `setDate`, `setFormat` (a `Date::format` pattern, default `"YYYY-MM-DD"`) and `setRange(min, max)` emit nothing. A date outside a new range is clamped into it.
 - Typing goes through the text field's edit gate, with a filter that keeps the digits, the pattern's other characters and, for a pattern with `MMM` or `MMMM`, the month names' letters.
 - Enter or focus leaving the field commits the text: an empty text commits nullopt, text that parses and lies in the range commits that date (rewritten as the format writes it), and `dateChanged` fires when the date changed.
-- Text that does not parse, or a date out of range, commits nothing. The field gets `WidgetState::Invalid` (`:invalid`: the built-in themes draw its border in the danger colour), and its accessibility description says why: "Not a date (expected YYYY-MM-DD)", "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31".
-- F4, Alt+Down or the button opens the calendar on the field's date (else today), with the field's range, and gives it focus. The arrows only move the selection there; Enter, Space or a click on a day commits that day and closes the popup. Escape or a press outside closes it and commits nothing. Focus goes back to the text field.
+- Text that does not parse, or a date out of range, commits nothing. The field gets `WidgetState::Invalid` (`:invalid`: the built-in themes draw its border in the danger colour), and its accessibility description says why: "Not a date (expected 2026-12-31)" (an example in the field's format), "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31".
+- Down, Alt+Down, F4 (ComboBox's keys) or the button opens the calendar on the field's date (else today), with the field's range, and gives it focus; a read-only text field never opens it. The arrows only move the selection there; Enter, Space or a click on a day commits that day and closes the popup. Escape, F4, Alt+Up, Alt+Down or a press outside closes it and commits nothing. Focus goes back to the text field. Screen readers see the text field as expandable, with `Expand` and `Collapse`.
+- The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
 - `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
 
 `TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; `setAmPmNames` localises the names).
@@ -342,7 +343,7 @@ On a `TextEdit` the rules cover every input edit: typing, IME commits, paste, En
 
 A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Drag and drop into a text field does not exist yet, so it has no rules of its own.
 
-Text that passes the checks but still cannot be used (a date that does not exist, a name already taken) is marked rather than refused: `setInvalidReason("Not a date (expected YYYY-MM-DD)")` gives the field `WidgetState::Invalid` (`:invalid` in theme files; the built-in themes draw the border in the danger colour) and makes the reason its accessibility description. An empty reason clears it. Nothing clears it by itself: the code that checks the text clears it when the text is fixed, as `DateField` does on its next commit.
+Text that passes the checks but still cannot be used (a date that does not exist, a name already taken) is marked rather than refused: `setInvalidReason("Not a date (expected 2026-12-31)")` gives the field `WidgetState::Invalid` (`:invalid` in theme files; the built-in themes draw the border in the danger colour) and makes the reason its accessibility description. An empty reason clears it. Nothing clears it by itself: the code that checks the text clears it when the text is fixed, as `DateField` does on its next commit.
 
 ### Read-only TextField
 

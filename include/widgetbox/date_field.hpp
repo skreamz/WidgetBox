@@ -31,8 +31,9 @@ class DateCalendar;
 /// A date entry: a TextField for typing the date and a button that opens a Calendar in a Popup.
 /// typeName "DateField"; the field is a TextField (typeName "TextField", so the TextField rules
 /// style it) and the button a Button with typeName "DateFieldButton" (a calendar glyph in its
-/// foreground). The DateField itself takes no focus: Tab reaches its text field, and the button
-/// stays out of the Tab order (the keys below open the popup). It measures the text field's size
+/// foreground). The DateField itself takes no focus, so Widget::focus() on it does nothing: focus
+/// it with `textField().focus()` (Tab reaches the text field by itself). The button stays out of
+/// the Tab order (the keys below open the popup). It measures the text field's size
 /// plus kGap and kButtonWidth across; the button is as tall as the field.
 ///
 /// The value is `std::optional<Date>`: nullopt while the field is empty. setDate, setFormat and
@@ -47,22 +48,27 @@ class DateCalendar;
 ///   nullopt; text that Date::parse reads with format() and that lies in the range commits that
 ///   date, and the text is rewritten as format() writes it ("5 march 2027" becomes "5 March
 ///   2027"). Other text commits nothing and leaves the field invalid (below).
-/// - The popup: F4, Alt+Down or a click on the button opens it below the text field. Opening
+/// - The popup: Down, Alt+Down or F4 in the text field (ComboBox's keys), a click on the button
+///   or the text field's accessibility Expand opens it below the text field; never while the
+///   text field is read-only (setReadOnly on textField(): the keys bubble then). Opening
 ///   first commits the typed text. The Calendar (typeName "Calendar", with the field's range)
 ///   shows date(), else today, and takes focus. Its arrows, Page keys and Home and End only move
 ///   the selection; Enter, Space, gamepad A or a click on an enabled day commits that day, closes
-///   the popup and returns focus to the text field. Escape, or a press outside the popup, closes
-///   it and commits nothing.
+///   the popup and returns focus to the text field. Escape, F4, Alt+Up or Alt+Down in the
+///   Calendar, the text field's accessibility Collapse, or a press outside the popup closes it
+///   and commits nothing.
 ///
 /// Invalid text: the text field and the DateField get WidgetState::Invalid (`:invalid` in theme
 /// files; the built-in themes draw the field's border in the danger colour), through
 /// TextField::setInvalidReason, so the text field's accessibility description gives the reason
-/// in English: "Not a date (expected YYYY-MM-DD)", "Before the earliest date 2026-01-01" or
-/// "After the latest date 2026-12-31" (dates in format()). The next commit that succeeds, and
+/// in English: "Not a date (expected 2026-12-31)" (December 31 of this year as format() writes
+/// it), "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31" (dates in
+/// format()). The next commit that succeeds, and
 /// setDate, setFormat and setRange, clear it.
 ///
 /// Accessibility: the DateField is a Group named label(); the text field is a TextField named
-/// label() too, else "Date"; the button is a Button named "Choose date".
+/// label() too, else "Date", expandable (expanded while the popup is open), with Expand while
+/// closed and Collapse while open, as ComboBox; the button is a Button named "Choose date".
 ///
 /// Lifetime: the popup belongs to the window's overlay, made on the first open. Destroying the
 /// DateField removes it; moving the DateField to another window drops it (the next open makes a
@@ -101,7 +107,7 @@ public:
     bool invalid() const;
 
     /// Opens the Calendar popup (committing the typed text first). A no-op without a window,
-    /// while disabled, or while open.
+    /// while disabled, while the text field is read-only, or while open.
     void open();
     /// Closes the popup without committing. A no-op unless open.
     void close();

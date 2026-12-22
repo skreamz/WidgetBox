@@ -72,8 +72,9 @@ protected:
 
 namespace detail {
 
-// A DateField's text field: a TextField (typeName "TextField") that opens the popup on F4 and
-// Alt+Down, commits on blur (from afterLayout) and is named for its DateField.
+// A DateField's text field: a TextField (typeName "TextField") that opens the popup on Down, F4
+// and Alt+Down (ComboBox's keys), commits on blur (from afterLayout), is named for its DateField
+// and exposes the popup as expandable, with Expand and Collapse.
 class DateText final : public TextField {
 public:
     explicit DateText(std::string text) : TextField(std::move(text)) {}
@@ -84,11 +85,12 @@ public:
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && !k->repeat && hasFocus() && !composing()) {
             const bool plain = !k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
             const bool alt = k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
-            if ((k->key == Key::F4 && plain) || (k->key == Key::Down && alt)) {
+            const bool opens = (k->key == Key::F4 && plain) || (k->key == Key::Down && (alt || plain));
+            if (opens && !readOnly()) {  // read-only: the popup never opens, the key bubbles
                 if (dismissTouchSelection(*k)) return true;
                 if (DateField* f = owner()) {
                     f->open();  // user code (a commit)
-                    return true;
+                    return f->isOpen() || removalPendingFor(*this);
                 }
             }
         }
@@ -110,10 +112,30 @@ protected:
     }
     void describeAccessibility(AccessInfo& out) const override {
         TextField::describeAccessibility(out);
-        if (!label().empty()) return;
         const DateField* f = owner();
+        // The popup, as ComboBox's list: expandable, with Expand while closed (not read-only)
+        // and Collapse while open.
+        const bool shown = f && f->isOpen();
+        out.states.expandable = true;
+        out.states.expanded = shown;
+        if (enabled() && (shown || !readOnly())) out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
+        if (!label().empty()) return;
         if (f && !f->label().empty()) out.name = f->label();
         else if (out.name.empty()) out.name = "Date";  // focusable: a screen reader needs a name
+    }
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
+        DateField* f = owner();
+        switch (action) {
+        case AccessAction::Expand:
+            if (!f) return false;
+            f->open();  // user code (a commit)
+            return f->isOpen();
+        case AccessAction::Collapse:
+            if (!f || !f->isOpen()) return false;
+            f->close();
+            return true;
+        default: return TextField::performAccessibilityAction(action, args);
+        }
     }
 
 private:
@@ -140,6 +162,17 @@ public:
     bool handleEvent(const Event& e) override {
         const auto* pe = std::get_if<PointerEvent>(&e);
         pointerUp_ = pe && pe->action == PointerAction::Up && pe->button == 0;
+        // F4, Alt+Up and Alt+Down close the popup without committing, as ComboBox's list.
+        if (const auto* k = std::get_if<KeyEvent>(&e); k && k->down && !k->repeat) {
+            const bool plain = !k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
+            const bool alt = k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
+            if ((k->key == Key::F4 && plain) || ((k->key == Key::Up || k->key == Key::Down) && alt)) {
+                if (DateField* f = field()) {
+                    f->close();  // focus goes back to the text field
+                    return true;
+                }
+            }
+        }
         return Calendar::handleEvent(e);
     }
 
@@ -157,7 +190,11 @@ protected:
     }
 
 private:
-    bool pointerUp_ = false;  ///< the last event was a primary release (activate() follows it)
+    // Whether the last event was a primary release. It stays: activate() runs both after a
+    // release (a click, which commits any day) and for Enter, Space, gamepad A and the
+    // accessibility Activate with no event of ours just before, and Calendar keeps its own
+    // pending click private, so this is the only way to tell them apart.
+    bool pointerUp_ = false;
     bool inClick_ = false;    ///< a click is being handled
 };
 
@@ -288,7 +325,8 @@ void DateField::commitText() {
     if (!t.empty()) {
         const std::optional<Date> d = Date::parse(t, format_);
         if (!d) {
-            setInvalid("Not a date (expected " + format_ + ")");
+            // An example in the format, with a day past 12 so day and month cannot be confused.
+            setInvalid("Not a date (expected " + Date{Date::today().year, 12, 31}.format(format_) + ")");
             return;
         }
         if (min_ && *d < *min_) {
@@ -323,7 +361,7 @@ void DateField::pick(Date d) {
 
 void DateField::open() {
     Window* win = window();
-    if (!win || !enabled() || isOpen()) return;
+    if (!win || !enabled() || text_->readOnly() || isOpen()) return;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     commitText();  // user code: a handler may remove this DateField or move it
@@ -590,6 +628,7 @@ void TimeField::typeChar(char32_t c) {
         if (setTyped(v, t)) {
             current_ = std::min(current_ + 1, last);
             invalidatePaint();
+            notifyAccessibilityChanged();  // the current segment (the description) moved
             userSet(t);  // user code
             return;
         }
@@ -599,6 +638,7 @@ void TimeField::typeChar(char32_t c) {
         if (!setTyped(d, t)) return;
         current_ = std::min(current_ + 1, last);
         invalidatePaint();
+        notifyAccessibilityChanged();  // the current segment (the description) moved
         userSet(t);  // user code
         return;
     }

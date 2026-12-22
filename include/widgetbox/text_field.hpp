@@ -254,7 +254,7 @@ public:
     /// are never checked. Example: InputFilter::decimalValidator().
     TextField& setValidator(std::function<bool(std::string_view)> validator);
     /// Marks the text as not acceptable, with `reason` saying why in a sentence for the user
-    /// ("Not a date (expected YYYY-MM-DD)"); an empty reason clears the mark. While marked the
+    /// ("Not a date (expected 2026-12-31)"); an empty reason clears the mark. While marked the
     /// field has WidgetState::Invalid (`:invalid` in theme files: the built-in themes draw the
     /// border in the danger colour) and its accessibility description is the reason (in place
     /// of the tooltip; an accessible description the app set still wins). Nothing clears it but this call: the

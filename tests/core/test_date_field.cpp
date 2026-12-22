@@ -178,8 +178,9 @@ TEST_CASE("DateField: text that does not parse is invalid and commits nothing") 
     CHECK(f.df.invalid());
     CHECK(f.df.textField().state().has(S::Invalid));
     CHECK(f.df.state().has(S::Invalid));
-    CHECK(f.df.textField().invalidReason() == "Not a date (expected YYYY-MM-DD)");
-    CHECK(describe(f.df.textField()).description == "Not a date (expected YYYY-MM-DD)");
+    const std::string example = Date{Date::today().year, 12, 31}.toIso();
+    CHECK(f.df.textField().invalidReason() == "Not a date (expected " + example + ")");
+    CHECK(describe(f.df.textField()).description == "Not a date (expected " + example + ")");
     CHECK(f.df.textField().text() == "2026-02-30");  // the text stays for the user to fix
 
     // Text that commits clears it.
@@ -233,7 +234,8 @@ TEST_CASE("DateField: a custom format") {
     f.retype("2027-03-05");
     f.key(wb::Key::Enter);
     CHECK(f.df.invalid());
-    CHECK(f.df.textField().invalidReason() == "Not a date (expected D MMMM YYYY)");
+    CHECK(f.df.textField().invalidReason() ==
+          "Not a date (expected 31 December " + std::to_string(Date::today().year) + ")");
     f.df.setFormat("DD.MM.YYYY");
     CHECK_FALSE(f.df.invalid());
     CHECK(f.df.textField().text() == "05.03.2027");
@@ -352,6 +354,49 @@ TEST_CASE("DateField: Escape or a press outside closes the popup and commits not
     CHECK(f.df.date() == Date{2026, 12, 22});
 }
 
+TEST_CASE("DateField: Down opens the popup; F4, Alt+Up and Alt+Down close it without committing") {
+    DateFixture f;
+    f.key(wb::Key::Down);
+    REQUIRE(f.df.isOpen());
+    f.key(wb::Key::Right);
+    f.key(wb::Key::F4);
+    CHECK_FALSE(f.df.isOpen());
+    CHECK(f.df.textField().hasFocus());
+    for (const wb::Key k : {wb::Key::Up, wb::Key::Down}) {
+        f.key(wb::Key::F4);
+        REQUIRE(f.df.isOpen());
+        f.key(wb::Key::Right);
+        f.key(k, wb::Modifiers{.alt = true});
+        CHECK_FALSE(f.df.isOpen());
+        CHECK(f.df.textField().hasFocus());
+    }
+    CHECK(f.changed.empty());
+    CHECK(f.df.date() == Date{2026, 12, 22});
+}
+
+TEST_CASE("DateField: a read-only text field never opens the popup") {
+    DateFixture f;
+    f.df.textField().setReadOnly(true);
+    f.key(wb::Key::Down);
+    f.key(wb::Key::F4);
+    f.key(wb::Key::Down, wb::Modifiers{.alt = true});
+    f.df.open();
+    f.click(f.df.button().bounds().center());
+    CHECK_FALSE(f.df.isOpen());
+    CHECK_FALSE(describe(f.df.textField()).actions.has(wb::AccessAction::Expand));
+}
+
+TEST_CASE("DateField: focus loss with text that does not parse commits nothing") {
+    DateFixture f;
+    f.retype("2026-13-01");
+    f.other.focus();
+    f.ctx.update(0);
+    CHECK(f.changed.empty());
+    CHECK(f.df.invalid());
+    CHECK(f.df.date() == Date{2026, 12, 22});
+    CHECK(f.df.textField().text() == "2026-13-01");
+}
+
 TEST_CASE("DateField: a dateChanged slot may destroy the field") {
     SUBCASE("from Enter") {
         DateFixture f;
@@ -381,8 +426,19 @@ TEST_CASE("DateField: a dateChanged slot may destroy the field") {
         f.df.open();
         f.ctx.update(0);
         REQUIRE(f.df.isOpen());
+        // The overlay holds one popup with a Calendar, and none after the field is gone.
+        const auto popups = [&] {
+            int n = 0;
+            for (const auto& child : f.win.overlay().children())
+                if (auto* p = dynamic_cast<wb::Popup*>(child.get()))
+                    for (const auto& inner : p->children())
+                        if (dynamic_cast<wb::Calendar*>(inner.get())) ++n;
+            return n;
+        };
+        CHECK(popups() == 1);
         f.df.remove(wb::Transition::Immediate);
         f.ctx.update(0);
+        CHECK(popups() == 0);
         f.key(wb::Key::Enter);  // nothing left to commit to
     }
 }
@@ -532,6 +588,36 @@ TEST_CASE("TimeField: typed digits fill a segment and move on") {
     CHECK(f.changed.size() == n);
 }
 
+TEST_CASE("TimeField: typed digits on a 12-hour clock") {
+    TimeFixture f;
+    f.tf.setTwelveHour(true);
+    f.tf.setTime(TimeOfDay{14, 5, 0});  // 2:05 PM
+    f.type("0");  // a 12-hour 0 waits for its second digit
+    CHECK(f.tf.time() == TimeOfDay{14, 5, 0});
+    CHECK(f.changed.empty());
+    CHECK(f.tf.currentSegment() == 0);
+    f.type("9");
+    CHECK(f.tf.time() == TimeOfDay{21, 5, 0});  // 9 PM: the half stays
+    CHECK(f.tf.currentSegment() == 1);
+    f.tf.setCurrentSegment(0);
+    f.type("1");
+    f.type("2");
+    CHECK(f.tf.time() == TimeOfDay{12, 5, 0});  // 12 PM
+    f.tf.setCurrentSegment(0);
+    f.ctx.update(2.0);
+    f.type("1");
+    f.type("3");  // 13 is past 12: the 3 starts the hour again, and moves on
+    CHECK(f.tf.time() == TimeOfDay{15, 5, 0});
+    CHECK(f.tf.currentSegment() == 1);
+    f.tf.setCurrentSegment(0);
+    f.ctx.update(2.0);
+    f.type("0");
+    f.ctx.update(2.0);  // a pause: the waiting 0 is dropped
+    f.type("4");
+    CHECK(f.tf.time() == TimeOfDay{16, 5, 0});
+    CHECK(f.tf.currentSegment() == 1);
+}
+
 TEST_CASE("TimeField: a click picks a segment") {
     TimeFixture f;
     f.tf.setShowSeconds(true);
@@ -588,6 +674,16 @@ TEST_CASE("DateField and TimeField: accessibility names, values and actions") {
     df.setLabel("Due");
     CHECK(describe(df).name == "Due");
     CHECK(describe(df.textField()).name == "Due");
+    CHECK(field.states.expandable);
+    CHECK_FALSE(field.states.expanded);
+    CHECK(field.actions.has(wb::AccessAction::Expand));
+    CHECK(act(df.textField(), wb::AccessAction::Expand));
+    CHECK(df.isOpen());
+    field = describe(df.textField());
+    CHECK(field.states.expanded);
+    CHECK(field.actions.has(wb::AccessAction::Collapse));
+    CHECK(act(df.textField(), wb::AccessAction::Collapse));
+    CHECK_FALSE(df.isOpen());
     // The button's Activate opens the popup, whose Calendar is named.
     CHECK(act(df.button(), wb::AccessAction::Activate));
     CHECK(df.isOpen());
