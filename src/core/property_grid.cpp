@@ -1151,12 +1151,17 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
 
 namespace {
 
-// Gives w the refusal's message as its invalid reason; an empty message clears only `previous`
-// (the message the grid gave before), so a reason another writer gave since (a DateField's
-// "Not a date") stays.
+// Gives w the refusal's message as its invalid reason, unless another writer's reason is on it
+// (a DateField's "Not a date": the refusal still shows in the row's note); an empty message
+// clears only `previous` (the message the grid gave before). So the grid never overwrites, nor
+// later clears, a reason it did not give.
 void markInvalid(Widget& w, const std::string& message, const std::string& previous) {
-    if (!message.empty()) w.setInvalidReason(message);
-    else if (!previous.empty() && w.invalidReason() == previous) w.setInvalidReason({});
+    const std::string& now = w.invalidReason();
+    if (!message.empty()) {
+        if (now.empty() || now == previous) w.setInvalidReason(message);
+    } else if (!previous.empty() && now == previous) {
+        w.setInvalidReason({});
+    }
 }
 
 // Marks w's text fields (w itself, or those inside it) as markInvalid does. Whether there was

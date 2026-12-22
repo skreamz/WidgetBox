@@ -581,6 +581,8 @@ private:
 ///   "text" editor, a custom widget) gets it as its own Widget::setInvalidReason; the built-in
 ///   themes give every built-in editor a danger border (a Checkbox's on its indicator), and a
 ///   custom editor's type needs its own `:invalid` theme rule to show the state;
+/// - a widget that already holds another writer's invalid reason (a DateField's "Not a date")
+///   keeps it: the grid neither overwrites it nor, when the refusal ends, clears it;
 /// - the message shows under the row (see PropertyRow);
 /// - the grid does not refresh the editor (factory.refresh), so what was refused stays shown.
 /// The grid moves focus into an editor only when it builds a built-in editor again because its

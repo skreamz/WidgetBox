@@ -2188,6 +2188,43 @@ TEST_CASE("a refusal and a DateField's own invalid reason on one text field leav
     CHECK(*got == wb::Date{2026, 12, 28});
 }
 
+TEST_CASE("a refused apply over a DateField showing text that is not a date keeps its own reason") {
+    // Paste, Reset to Default and a drop all apply through the editor's context, as here.
+    Fixture f;
+    PropertyValue store(wb::PropertyCustom{std::any(std::optional<wb::Date>(wb::Date{2026, 12, 22}))});
+    PropertyDesc when = stored("when", PropertyType::Custom, store);
+    when.editorFactory = dateFactory();
+    when.meta.validate = refuseWeekend;
+    std::vector<PropertyDesc> props{when};
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& df = f.editor<wb::DateField>("when");
+    wb::TextField& tf = df.textField();
+    tf.focus();
+    f.ctx.update(0);
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.type("2026-02-30");
+    f.key(Key::Enter);
+    const std::string notADate = tf.invalidReason();
+    REQUIRE(notADate.rfind("Not a date", 0) == 0);
+    // A refused value: the refusal shows on the row, and the field keeps the DateField's reason.
+    f.row("when").context().apply(
+        PropertyValue(wb::PropertyCustom{std::any(std::optional<wb::Date>(wb::Date{2026, 12, 26}))}));
+    f.ctx.update(0);
+    REQUIRE(f.row("when").context().refusal() == std::optional<std::string>("Not on a weekend"));
+    CHECK(tf.invalidReason() == notADate);
+    CHECK(df.invalidReason() == notADate);
+    // The refusal ends while the field still holds the bad text (it has focus: no refresh).
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.row("when").context().refusal().has_value());
+    CHECK(tf.text() == "2026-02-30");
+    CHECK(tf.invalidReason() == notADate);
+    CHECK(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(df.invalidReason() == notADate);
+}
+
 TEST_CASE("Paste and Reset to Default go through validation") {
     Fixture f;  // speed 2.5, default 1
     std::vector<PropertyDesc> props = f.descs();
