@@ -231,8 +231,6 @@ Calendar* DateField::calendar() const {
 
 bool DateField::isOpen() const { return popup_ && popup_->isOpen(); }
 
-bool DateField::invalid() const { return !text_->invalidReason().empty(); }
-
 Date DateField::clampToRange(Date d) const {
     if (min_ && d < *min_) return *min_;
     if (max_ && d > *max_) return *max_;
@@ -240,8 +238,25 @@ Date DateField::clampToRange(Date d) const {
 }
 
 void DateField::setInvalid(std::string reason) {
-    setInvalidState(!reason.empty());
-    text_->setInvalidReason(std::move(reason));
+    // Each reason is cleared only where it is still the one this DateField wrote: another
+    // writer's (a PropertyGrid refusal on the text field, the app's on the DateField) stays.
+    const auto clearOwn = [](Widget& w, const std::string& mine) {
+        if (!mine.empty() && w.invalidReason() == mine) w.setInvalidReason({});
+    };
+    if (reason.empty()) {
+        clearOwn(*text_, textReason_);
+        clearOwn(*this, selfReason_);
+        textReason_.clear();
+        selfReason_.clear();
+        return;
+    }
+    // The text field shows the newest word on its text; the DateField keeps the app's reason.
+    text_->setInvalidReason(reason);
+    textReason_ = reason;
+    if (invalidReason().empty() || invalidReason() == selfReason_) {
+        Widget::setInvalidReason(reason);
+        selfReason_ = std::move(reason);
+    }
 }
 
 void DateField::show(std::optional<Date> d) {

@@ -1215,8 +1215,7 @@ protected:
     void setCheckedState(bool on) { setStateFlag(WidgetState::Checked, on); }
     /// Sets or clears the ReadOnly state bit (as setCheckedState; TextField and TextEdit use it).
     void setReadOnlyState(bool on) { setStateFlag(WidgetState::ReadOnly, on); }
-    /// Sets or clears the Invalid state bit (as setCheckedState; setInvalidReason and DateField
-    /// use it).
+    /// Sets or clears the Invalid state bit (as setCheckedState; setInvalidReason uses it).
     void setInvalidState(bool on) { setStateFlag(WidgetState::Invalid, on); }
     /// Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
     /// Menu key does: only a menu of this window that is in the modal region's reach, after every

@@ -52,7 +52,7 @@
 // published for their window, are queued for the thread (only while it is on the a11y bus), which
 // emits them after the eventfd wake, in org.a11y.atspi.Event's (siiva{sv}) form. A NodeChanged
 // sends only what changed against the window's snapshot before (PropertyChange accessible-name;
-// StateChanged checked, indeterminate, expanded, selected); a ValueChanged, PropertyChange
+// StateChanged checked, indeterminate, expanded, selected, invalid-entry); a ValueChanged, PropertyChange
 // accessible-value; a ScreenChanged, StateChanged modal on the root, on while a node is modal.
 //
 // Text signals. The thread keeps, per window and node, the text and selection (code points) it
@@ -1143,6 +1143,7 @@ private:
             if (now.mixed != was.mixed) emitState(path, "indeterminate", now.mixed);
             if (now.expanded != was.expanded) emitState(path, "expanded", now.expanded);
             if (now.selected != was.selected) emitState(path, "selected", now.selected);
+            if (now.invalid != was.invalid) emitState(path, "invalid-entry", now.invalid);
             emitTextEvents(e.window, path, *node);
             break;
         }

@@ -2,6 +2,7 @@
 // mixed values, errors, search, the name column and the row menu.
 #include <doctest/doctest.h>
 
+#include <any>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -18,6 +19,7 @@
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/date_field.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
@@ -2072,6 +2074,89 @@ TEST_CASE("a validator that calls setProperties leaves the grid consistent") {
     f.key(Key::Enter);
     CHECK(f.things[0].name == "Kim");
     CHECK_FALSE(f.row("name").context().refusal().has_value());
+}
+
+namespace {
+
+// A factory whose editor is a DateField applying each committed date (a PropertyCustom holding
+// std::optional<wb::Date>); a refresh shows the value unless the text field has focus.
+Factory dateFactory() {
+    auto f = std::make_shared<PropertyEditorFactory>();
+    f->create = [](wb::Widget& parent, PropertyEditorContext& ctx) -> wb::Widget& {
+        auto& df = parent.add<wb::DateField>();
+        df.onDateChanged([&ctx](std::optional<wb::Date> d) { ctx.apply(PropertyValue(wb::PropertyCustom{std::any(d)})); });
+        return df;
+    };
+    f->refresh = [](wb::Widget& editor, PropertyEditorContext& ctx) {
+        auto* df = dynamic_cast<wb::DateField*>(&editor);
+        if (!df || df->textField().hasFocus()) return;
+        const PropertyValue v = ctx.value();
+        const auto* c = std::get_if<wb::PropertyCustom>(&v);
+        const auto* d = c ? std::any_cast<std::optional<wb::Date>>(&c->value) : nullptr;
+        df->setDate(d ? *d : std::nullopt);
+    };
+    return f;
+}
+
+// Refuses the weekend of 2026-12-26 and 27 with one message.
+std::optional<std::string> refuseWeekend(const PropertyValue& v) {
+    const auto* d = std::any_cast<std::optional<wb::Date>>(&std::get<wb::PropertyCustom>(v).value);
+    if (d && *d && (**d == wb::Date{2026, 12, 26} || **d == wb::Date{2026, 12, 27}))
+        return std::string("Not on a weekend");
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("a refusal and a DateField's own invalid reason on one text field leave each other alone") {
+    Fixture f;
+    PropertyValue store(wb::PropertyCustom{std::any(std::optional<wb::Date>(wb::Date{2026, 12, 22}))});
+    PropertyDesc when = stored("when", PropertyType::Custom, store);
+    when.editorFactory = dateFactory();
+    when.meta.validate = refuseWeekend;
+    std::vector<PropertyDesc> props{when};
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& df = f.editor<wb::DateField>("when");
+    wb::TextField& tf = df.textField();
+    const auto retype = [&](const std::string& t) {
+        tf.selectAll();
+        f.key(Key::Backspace);
+        if (!t.empty()) f.type(t);
+        f.key(Key::Enter);
+    };
+    tf.focus();
+    f.ctx.update(0);
+
+    // Saturday is refused, then Sunday with the same message: the DateField's successful commit
+    // of Sunday does not take the refusal off the field.
+    retype("2026-12-26");
+    REQUIRE(f.row("when").context().refusal() == std::optional<std::string>("Not on a weekend"));
+    CHECK(tf.invalidReason() == "Not on a weekend");
+    retype("2026-12-27");
+    REQUIRE(f.row("when").context().refusal() == std::optional<std::string>("Not on a weekend"));
+    CHECK(tf.invalidReason() == "Not on a weekend");
+    CHECK(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(description(tf) == "Not on a weekend");
+
+    // Text that is not a date takes the field over; the refusal ending leaves that reason.
+    retype("2026-02-30");
+    const std::string notADate = tf.invalidReason();
+    CHECK(notADate.rfind("Not a date", 0) == 0);
+    f.grid.setProperties(f.set(props));  // another selection: the refusal ends
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.row("when").context().refusal().has_value());
+    CHECK(tf.invalidReason() == notADate);
+    CHECK(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(df.invalidReason() == notADate);
+
+    // A Monday commits and clears it all.
+    retype("2026-12-28");
+    CHECK(tf.invalidReason().empty());
+    CHECK_FALSE(tf.state().has(wb::WidgetState::Invalid));
+    const auto* got = std::any_cast<std::optional<wb::Date>>(&std::get<wb::PropertyCustom>(store).value);
+    REQUIRE(got != nullptr);
+    CHECK(*got == wb::Date{2026, 12, 28});
 }
 
 TEST_CASE("Paste and Reset to Default go through validation") {

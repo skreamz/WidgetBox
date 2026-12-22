@@ -63,7 +63,7 @@ namespace atspi_state {
 inline constexpr unsigned kActive = 1, kChecked = 4, kCollapsed = 5, kEditable = 7, kEnabled = 8,
     kExpandable = 9, kExpanded = 10, kFocusable = 11, kFocused = 12, kModal = 16, kMultiLine = 17,
     kSelectable = 22, kSelected = 23, kSensitive = 24, kShowing = 25, kSingleLine = 26, kVisible = 30,
-    kIndeterminate = 32, kCheckable = 41, kReadOnly = 43;
+    kIndeterminate = 32, kInvalidEntry = 36, kCheckable = 41, kReadOnly = 43;
 }  // namespace atspi_state
 
 // GetState: two uint32 words, a bit per AtspiStateType.

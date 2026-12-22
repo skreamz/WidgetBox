@@ -179,7 +179,9 @@ bool PropertyEditorContext::accepts(const std::vector<PropertyValue>& values) {
 }
 
 void PropertyEditorContext::setRefusal(std::optional<std::string> message) {
-    if (message == refusal_) return;
+    // A refusal is shown again even with the same message: another writer (a DateField's own
+    // successful commit) may have cleared it from the editor since.
+    if (!message && !refusal_) return;
     refusal_ = std::move(message);
     if (*gridAlive_ && !orphaned_) grid_->showRefusal(*this);
 }

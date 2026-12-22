@@ -50,6 +50,10 @@ struct AccessStates {
     bool disabled = false, focusable = false, focused = false, checkable = false, checked = false,
          mixed = false, selectable = false, selected = false, expandable = false, expanded = false,
          readOnly = false, modal = false, password = false, multiline = false;
+    /// Holds a value it cannot accept: a non-empty Widget::invalidReason, or WidgetState::Invalid
+    /// (AT-SPI INVALID_ENTRY, macOS AXInvalid, UIA IsDataValidForForm false, Android
+    /// setContentInvalid, iOS ", invalid" after the hint).
+    bool invalid = false;
     bool operator==(const AccessStates&) const = default;
 };
 

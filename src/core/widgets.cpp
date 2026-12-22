@@ -127,16 +127,20 @@ void Button::activate() {
     if (checkable_ && !(group_ && group_->exclusive() && checked())) {
         const bool on = !checked();
         ButtonGroup* const g = group_;
+        // The group's liveness: a slot may destroy it (and another may take its address).
+        const std::shared_ptr<bool> groupAlive = g ? g->alive_ : nullptr;
+        const auto live = [&groupAlive] { return groupAlive && *groupAlive; };
         // As Radio: the others first, then this one, then the signals.
         const std::vector<Button*> others =
             g && on && g->exclusive() ? g->uncheckOthers(*this) : std::vector<Button*>{};
         setCheckedState(on);
         // Each signal runs user code: a slot may remove a button (the removal waits for
         // runActivate's dispatch scope, so this stays alive), delete a button that is in no
-        // window (which takes it out of the group) or destroy the group (which clears group_).
-        // Each signal reports the state as it still is when its turn comes.
+        // window (which takes it out of the group), take a button (this one too) out of the
+        // group or destroy the group. Each signal reports the state as it still is when its
+        // turn comes, for the buttons still in the group, while the group lives.
         for (Button* other : others) {
-            if (group_ != g) break;  // the group is gone: the others may be too
+            if (!live()) break;  // the group is gone: the others may be too
             const auto& members = g->buttons();
             if (std::find(members.begin(), members.end(), other) == members.end()) continue;
             if (!other->checked() && !removalPendingFor(*other)) other->toggled.emit(false);
@@ -144,7 +148,7 @@ void Button::activate() {
         if (removalPendingFor(*this)) return;
         if (checked() == on) toggled.emit(on);
         if (removalPendingFor(*this)) return;
-        if (g && group_ == g) g->checkedChanged.emit(g->checked());
+        if (live()) g->checkedChanged.emit(g->checked());
         if (removalPendingFor(*this)) return;
     }
     clicked.emit();

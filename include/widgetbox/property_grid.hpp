@@ -346,6 +346,7 @@ private:
     Label* note_ = nullptr;   ///< "No editor for '<key>'", or the depth limit's ellipsis
     Label* error_ = nullptr;  ///< "Error: <what>"
     Label* refusal_ = nullptr;  ///< a refused edit's message, under the value column
+    std::string markedReason_;  ///< the refusal message last given the editor as invalid reason
     /// Array rows: the count ("N elements") and the "+" button, in a Row.
     Widget* bar_ = nullptr;
     Label* count_ = nullptr;

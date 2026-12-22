@@ -113,7 +113,7 @@ constexpr bool AccessStates::*kStateFlags[] = {
     &AccessStates::disabled,   &AccessStates::focusable, &AccessStates::focused,  &AccessStates::checkable,
     &AccessStates::checked,    &AccessStates::mixed,     &AccessStates::selectable, &AccessStates::selected,
     &AccessStates::expandable, &AccessStates::expanded,  &AccessStates::readOnly, &AccessStates::modal,
-    &AccessStates::password,   &AccessStates::multiline};
+    &AccessStates::password,   &AccessStates::multiline, &AccessStates::invalid};
 
 bool isRoot(const AccessSnapshot& snap, int virtualId) {
     return !snap.nodes.empty() && snap.nodes.front().id == virtualId;

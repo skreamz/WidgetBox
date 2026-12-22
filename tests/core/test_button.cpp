@@ -538,6 +538,26 @@ TEST_CASE("a toggled(false) slot may destroy the group, another button or the ac
         CHECK(log.events == Events{"a.toggled(0)"});
         CHECK(g->checked() == nullptr);
     }
+    SUBCASE("the activated button, taken out of the group") {
+        a.toggled.connect([&](bool on) { if (!on) g->remove(c); });
+        r.click(c);
+        CHECK(c.checked());
+        CHECK(g->buttons() == std::vector<wb::Button*>{&a});
+        // The group lives, so it still reports its state (none of its buttons checked).
+        CHECK(log.events == Events{"a.toggled(0)", "c.toggled(1)", "changed(null)", "c.clicked", "c.activated"});
+    }
+    SUBCASE("the group, replaced by another at the same address") {
+        a.toggled.connect([&](bool on) {
+            if (on) return;
+            g.reset();
+            g = std::make_unique<wb::ButtonGroup>();  // may reuse the address
+            g->add(c);
+            log.watch(*g);
+        });
+        r.click(c);
+        // The group that was checking is gone; the new one has no report of it.
+        CHECK(log.events == Events{"a.toggled(0)", "c.toggled(1)", "c.clicked", "c.activated"});
+    }
     SUBCASE("a slot that checks the unchecked button again") {
         a.toggled.connect([&](bool on) { if (!on) a.setChecked(true); });
         r.click(c);

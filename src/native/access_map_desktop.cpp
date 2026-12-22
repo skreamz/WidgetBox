@@ -229,6 +229,7 @@ std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     set(st::kEditable, info.actions.has(AccessAction::SetText) && !s.readOnly);
     set(st::kMultiLine, s.multiline);
     set(st::kSingleLine, !s.multiline && info.role == AccessRole::TextField);
+    set(st::kInvalidEntry, s.invalid);
     set(st::kActive, info.role == AccessRole::Window);
     return w;
 }

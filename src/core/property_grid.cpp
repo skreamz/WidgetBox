@@ -1147,16 +1147,24 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
 
 namespace {
 
-// Marks w's text fields (w itself, or those inside it) with the refusal's message (empty: none).
-// Whether there was one. A TextEdit's own parts (its find bar's fields) are not its text.
-bool markTextFields(Widget& w, const std::string& message) {
-    if (auto* tf = dynamic_cast<TextField*>(&w)) {
-        tf->setInvalidReason(message);
+// Gives w the refusal's message as its invalid reason; an empty message clears only `previous`
+// (the message the grid gave before), so a reason another writer gave since (a DateField's
+// "Not a date") stays.
+void markInvalid(Widget& w, const std::string& message, const std::string& previous) {
+    if (!message.empty()) w.setInvalidReason(message);
+    else if (!previous.empty() && w.invalidReason() == previous) w.setInvalidReason({});
+}
+
+// Marks w's text fields (w itself, or those inside it) as markInvalid does. Whether there was
+// one. A TextEdit's own parts (its find bar's fields) are not its text.
+bool markTextFields(Widget& w, const std::string& message, const std::string& previous) {
+    if (dynamic_cast<TextField*>(&w)) {
+        markInvalid(w, message, previous);
         return true;
     }
     if (dynamic_cast<TextEdit*>(&w)) return false;
     bool any = false;
-    for (const auto& c : w.children()) any = markTextFields(*c, message) || any;
+    for (const auto& c : w.children()) any = markTextFields(*c, message, previous) || any;
     return any;
 }
 
@@ -1185,8 +1193,9 @@ void PropertyGrid::showRefusal(PropertyRow& row) {
     if (!e) return;
     // Its text fields take the message as their invalid reason (the state and their
     // description); an editor without one takes it itself.
-    const std::string message = refusal ? *refusal : std::string();
-    if (!markTextFields(*e, message)) e->setInvalidReason(message);
+    std::string message = refusal ? *refusal : std::string();
+    if (!markTextFields(*e, message, row.markedReason_)) markInvalid(*e, message, row.markedReason_);
+    row.markedReason_ = std::move(message);
 }
 
 bool PropertyGrid::revertRefusal(PropertyRow& row) {

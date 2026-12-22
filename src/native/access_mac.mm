@@ -765,6 +765,26 @@ void unwrapClass(Class cls) {
   return l.node && !l.node->info.description.empty() ? nsString(l.node->info.description) : nil;
 }
 
+// AXInvalid, "true" or "false" (as WebKit reports it): the NSAccessibility protocol has no
+// property for it, so it goes through the older attribute methods, which AppKit still asks.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+- (NSArray*)accessibilityAttributeNames {
+  NSArray* names = [super accessibilityAttributeNames];
+  if (!names) return @[ @"AXInvalid" ];
+  return [names containsObject:@"AXInvalid"] ? names : [names arrayByAddingObject:@"AXInvalid"];
+}
+
+- (id)accessibilityAttributeValue:(NSAccessibilityAttributeName)attribute {
+  if ([attribute isEqualToString:@"AXInvalid"]) {
+    const wb::native::detail::mac::Live l = [self wbLive];
+    if (!l.node) return nil;
+    return l.node->info.states.invalid ? @"true" : @"false";
+  }
+  return [super accessibilityAttributeValue:attribute];
+}
+#pragma clang diagnostic pop
+
 - (id)accessibilityValue {
   const wb::native::detail::mac::Live l = [self wbLive];
   if (!l.node) return nil;

@@ -363,6 +363,9 @@ TEST_CASE("AT-SPI states, interfaces and actions") {
         CHECK(bit(w, 43));   // read only
         CHECK(bit(w, 17));   // multi line
         CHECK_FALSE(bit(w, 26));
+        CHECK_FALSE(bit(w, 36));
+        t.states.invalid = true;
+        CHECK(bit(nd::atspiStates(t, true), 36));  // invalid entry
         AccessInfo x;
         x.role = AccessRole::TreeItem;
         x.states.expandable = true;

@@ -58,13 +58,15 @@ class DateCalendar;
 ///   Calendar, the text field's accessibility Collapse, or a press outside the popup closes it
 ///   and commits nothing.
 ///
-/// Invalid text: the text field and the DateField get WidgetState::Invalid (`:invalid` in theme
-/// files; the built-in themes draw the field's border in the danger colour), through
-/// TextField::setInvalidReason, so the text field's accessibility description gives the reason
-/// in English: "Not a date (expected 2026-12-31)" (December 31 of this year as format() writes
-/// it), "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31" (dates in
-/// format()). The next commit that succeeds, and
-/// setDate, setFormat and setRange, clear it.
+/// Invalid text: the text field and the DateField both get the reason as
+/// Widget::setInvalidReason, so both have WidgetState::Invalid (`:invalid` in theme files; the
+/// built-in themes draw the field's border in the danger colour) and the text field's
+/// accessibility description gives the reason in English: "Not a date (expected 2026-12-31)"
+/// (December 31 of this year as format() writes it), "Before the earliest date 2026-01-01" or
+/// "After the latest date 2026-12-31" (dates in format()). The next commit that succeeds, and
+/// setDate, setFormat and setRange, clear it. They clear only a reason the DateField set and
+/// that still holds: a reason another writer gave the text field since (a PropertyGrid refusal)
+/// stays, and a reason the app gave the DateField itself is neither replaced nor cleared.
 ///
 /// Accessibility: the DateField is a Group named label(); the text field is a TextField named
 /// label() too, else "Date", expandable (expanded while the popup is open), with Expand while
@@ -103,8 +105,6 @@ public:
     std::optional<Date> minimum() const { return min_; }
     /// The latest date, if limited.
     std::optional<Date> maximum() const { return max_; }
-    /// Whether the text field shows invalid text (WidgetState::Invalid).
-    bool invalid() const;
 
     /// Opens the Calendar popup (committing the typed text first). A no-op without a window,
     /// while disabled, while the text field is read-only, or while open.
@@ -168,7 +168,8 @@ private:
     void pick(Date d);
     /// Shows `d` (already checked) in the text field and clears the invalid state.
     void show(std::optional<Date> d);
-    /// Marks the field invalid with `reason` (empty: valid).
+    /// Marks the text field and the DateField invalid with `reason` (Widget::setInvalidReason);
+    /// empty: clears the reasons this DateField set, where they still hold.
     void setInvalid(std::string reason);
     /// Clamps `d` into the range.
     Date clampToRange(Date d) const;
@@ -178,6 +179,8 @@ private:
     std::optional<Date> date_;
     std::string format_ = "YYYY-MM-DD";
     std::optional<Date> min_, max_;
+    std::string textReason_;  ///< the invalid reason this DateField last gave its text field
+    std::string selfReason_;  ///< the invalid reason this DateField last gave itself
     detail::DateText* text_ = nullptr;
     Button* button_ = nullptr;
     Popup* popup_ = nullptr;

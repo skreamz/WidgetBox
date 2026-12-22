@@ -379,6 +379,16 @@ TEST_CASE("macOS: checked and expanded state changes reach the elements") {
   CHECK([[b accessibilityValue] isEqual:@2]);
   CHECK([s isAccessibilityExpanded]);
   CHECK([[s accessibilityLabel] isEqualToString:@"Section"]);
+  // AXInvalid (the older attribute methods): "false", then "true" with the reason as the help.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  CHECK([[b accessibilityAttributeNames] containsObject:@"AXInvalid"]);
+  CHECK([[b accessibilityAttributeValue:@"AXInvalid"] isEqual:@"false"]);
+  box.setInvalidReason("Required");
+  r.frame();
+  CHECK([[b accessibilityAttributeValue:@"AXInvalid"] isEqual:@"true"]);
+  CHECK([[b accessibilityHelp] isEqualToString:@"Required"]);
+#pragma clang diagnostic pop
   // Collapsing again: RowCollapsed.
   section.setStates(folded);
   box.setChecked(true);

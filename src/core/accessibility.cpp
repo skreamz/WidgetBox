@@ -192,6 +192,8 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
     out.selectionStart = out.selectionEnd = -1;
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
     describeAccessibility(out);
+    // Set here, so no describeAccessibility override can drop it.
+    if (state().has(WidgetState::Invalid) || !invalidReason().empty()) out.states.invalid = true;
     if (const auto* o = accessOverrides_.get()) {
         if (!o->name.empty()) out.name = o->name;
         // The invalid reason replaces the widget's own description; the app's still wins.

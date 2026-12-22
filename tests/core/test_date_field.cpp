@@ -170,12 +170,12 @@ TEST_CASE("DateField: the filter keeps typing to the pattern's characters") {
 TEST_CASE("DateField: text that does not parse is invalid and commits nothing") {
     DateFixture f;
     using S = wb::WidgetState;
-    CHECK_FALSE(f.df.invalid());
+    CHECK(f.df.invalidReason().empty());
     f.retype("2026-02-30");
     f.key(wb::Key::Enter);
     CHECK(f.changed.empty());
     CHECK(f.df.date() == Date{2026, 12, 22});
-    CHECK(f.df.invalid());
+    CHECK_FALSE(f.df.invalidReason().empty());
     CHECK(f.df.textField().state().has(S::Invalid));
     CHECK(f.df.state().has(S::Invalid));
     const std::string example = Date{Date::today().year, 12, 31}.toIso();
@@ -187,16 +187,55 @@ TEST_CASE("DateField: text that does not parse is invalid and commits nothing") 
     f.retype("2026-02-28");
     f.key(wb::Key::Enter);
     REQUIRE(f.changed.size() == 1);
-    CHECK_FALSE(f.df.invalid());
+    CHECK(f.df.invalidReason().empty());
     CHECK_FALSE(f.df.textField().state().has(S::Invalid));
     CHECK(describe(f.df.textField()).description.empty());
 
     // So does setDate.
     f.retype("20");
     f.key(wb::Key::Enter);
-    CHECK(f.df.invalid());
+    CHECK_FALSE(f.df.invalidReason().empty());
     f.df.setDate(Date{2026, 1, 1});
-    CHECK_FALSE(f.df.invalid());
+    CHECK(f.df.invalidReason().empty());
+}
+
+TEST_CASE("DateField: its own invalid reason is the text field's, and leaves other writers' alone") {
+    DateFixture f;
+    using S = wb::WidgetState;
+    f.retype("2026-02-30");
+    f.key(wb::Key::Enter);
+    const std::string reason = f.df.textField().invalidReason();
+    REQUIRE_FALSE(reason.empty());
+    CHECK(f.df.invalidReason() == reason);
+    CHECK(f.df.state().has(S::Invalid));
+    f.retype("2026-02-28");
+    f.key(wb::Key::Enter);
+    CHECK(f.df.invalidReason().empty());
+    CHECK_FALSE(f.df.state().has(S::Invalid));
+
+    // A reason the app gives the DateField itself: invalid commits do not replace it and
+    // commits that succeed do not clear it, while the text field still says why.
+    f.df.setInvalidReason("Booked out");
+    f.retype("2026-02-31");
+    f.key(wb::Key::Enter);
+    CHECK(f.df.invalidReason() == "Booked out");
+    CHECK(f.df.textField().invalidReason() == reason);
+    f.retype("2026-03-01");
+    f.key(wb::Key::Enter);
+    CHECK(f.df.invalidReason() == "Booked out");
+    CHECK(f.df.state().has(S::Invalid));
+    CHECK(f.df.textField().invalidReason().empty());
+    f.df.setDate(Date{2026, 3, 2});
+    CHECK(f.df.invalidReason() == "Booked out");
+    f.df.setInvalidReason({});
+    CHECK_FALSE(f.df.state().has(S::Invalid));
+
+    // A reason another writer gives the text field outlives the DateField's next good commit.
+    f.df.textField().setInvalidReason("Taken");
+    f.retype("2026-03-03");
+    f.key(wb::Key::Enter);
+    CHECK(f.df.textField().invalidReason() == "Taken");
+    CHECK(f.df.invalidReason().empty());
 }
 
 TEST_CASE("DateField: the built-in themes draw an invalid text field in the danger colour") {
@@ -233,11 +272,11 @@ TEST_CASE("DateField: a custom format") {
     CHECK(f.df.textField().text() == "5 March 2027");  // rewritten as the format writes it
     f.retype("2027-03-05");
     f.key(wb::Key::Enter);
-    CHECK(f.df.invalid());
+    CHECK_FALSE(f.df.invalidReason().empty());
     CHECK(f.df.textField().invalidReason() ==
           "Not a date (expected 31 December " + std::to_string(Date::today().year) + ")");
     f.df.setFormat("DD.MM.YYYY");
-    CHECK_FALSE(f.df.invalid());
+    CHECK(f.df.invalidReason().empty());
     CHECK(f.df.textField().text() == "05.03.2027");
 }
 
@@ -249,7 +288,7 @@ TEST_CASE("DateField: a range") {
     f.retype("2025-12-31");
     f.key(wb::Key::Enter);
     CHECK(f.changed.empty());
-    CHECK(f.df.invalid());
+    CHECK_FALSE(f.df.invalidReason().empty());
     CHECK(describe(f.df.textField()).description == "Before the earliest date 2026-01-01");
     f.retype("2027-01-01");
     f.key(wb::Key::Enter);
@@ -258,7 +297,7 @@ TEST_CASE("DateField: a range") {
     f.retype("2026-12-31");
     f.key(wb::Key::Enter);
     REQUIRE(f.changed.size() == 1);
-    CHECK_FALSE(f.df.invalid());
+    CHECK(f.df.invalidReason().empty());
     // A narrower range clamps the date silently.
     f.df.setRange(Date{2026, 2, 1}, Date{2026, 6, 30});
     CHECK(f.df.date() == Date{2026, 6, 30});
@@ -392,7 +431,7 @@ TEST_CASE("DateField: focus loss with text that does not parse commits nothing")
     f.other.focus();
     f.ctx.update(0);
     CHECK(f.changed.empty());
-    CHECK(f.df.invalid());
+    CHECK_FALSE(f.df.invalidReason().empty());
     CHECK(f.df.date() == Date{2026, 12, 22});
     CHECK(f.df.textField().text() == "2026-13-01");
 }

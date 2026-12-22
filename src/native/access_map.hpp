@@ -121,6 +121,10 @@ std::optional<AccessAction> iosActivateAction(const AccessActions& a);
 // progress bar described by its range only), the range's place as a whole percentage "NN%" of
 // floatSafeRange(range) (0% when max == min), else empty (no value).
 std::string iosValueText(const AccessInfo& info);
+// accessibilityHint's text: info.description, with ", invalid" after it for a node with
+// states.invalid (iOS has no invalid trait): "Not a date, invalid", or "invalid" alone when there
+// is no description. Empty: no hint.
+std::string iosHintText(const AccessInfo& info);
 
 // UIAccessibilityScrollDirection's values.
 namespace ios_scroll {

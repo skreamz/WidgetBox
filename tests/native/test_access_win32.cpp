@@ -406,6 +406,21 @@ TEST_CASE("UIA: names, control types and patterns of a dialog") {
     CHECK(check.checked());
     CHECK(toggle->get_ToggleState(&ts) == S_OK);
     CHECK(ts == ToggleState_On);
+    // IsDataValidForForm: true, then false while the checkbox has an invalid reason.
+    {
+        VARIANT valid = prop(box.p, UIA_IsDataValidForFormPropertyId);
+        CHECK(valid.vt == VT_BOOL);
+        CHECK(valid.boolVal == VARIANT_TRUE);
+        check.setInvalidReason("Required");
+        r.frame();
+        r.frame();
+        valid = prop(box.p, UIA_IsDataValidForFormPropertyId);
+        CHECK(valid.vt == VT_BOOL);
+        CHECK(valid.boolVal == VARIANT_FALSE);
+        check.setInvalidReason({});
+        r.frame();
+        r.frame();
+    }
 
     auto sl = r.child(box.p, NavigateDirection_NextSibling);
     REQUIRE(sl);

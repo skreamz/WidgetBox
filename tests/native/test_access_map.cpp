@@ -371,6 +371,17 @@ TEST_CASE("a non-finite range becomes float-safe") {
     for (double v : {r.min, r.max, r.now, r.step}) CHECK(std::isfinite(static_cast<float>(v)));
 }
 
+TEST_CASE("iOS hint text is the description, with \", invalid\" for an invalid node") {
+    AccessInfo info;
+    CHECK(nd::iosHintText(info).empty());
+    info.description = "Not a date";
+    CHECK(nd::iosHintText(info) == "Not a date");
+    info.states.invalid = true;
+    CHECK(nd::iosHintText(info) == "Not a date, invalid");
+    info.description.clear();
+    CHECK(nd::iosHintText(info) == "invalid");
+}
+
 TEST_CASE("iOS value text falls back to a range's percentage") {
     constexpr double inf = std::numeric_limits<double>::infinity();
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();

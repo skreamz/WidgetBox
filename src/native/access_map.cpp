@@ -198,6 +198,11 @@ std::string iosValueText(const AccessInfo& info) {
     return std::to_string(pct) + "%";
 }
 
+std::string iosHintText(const AccessInfo& info) {
+    if (!info.states.invalid) return info.description;
+    return info.description.empty() ? std::string("invalid") : info.description + ", invalid";
+}
+
 std::optional<AccessAction> iosScrollAction(int direction) {
     namespace is = ios_scroll;
     switch (direction) {

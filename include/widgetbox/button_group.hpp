@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include "widgetbox/signal.hpp"
@@ -51,8 +52,10 @@ public:
     const std::vector<Button*>& buttons() const { return buttons_; }
 
     /// Fires with checked() after a button of the group is checked or unchecked, by the user (after
-    /// the toggled signals, before the activated button's clicked) or by Button::setChecked. Not for add, remove,
-    /// setExclusive or a button's destruction. A slot may destroy the group or the button.
+    /// the toggled signals, before the activated button's clicked) or by Button::setChecked. Not
+    /// for add, remove, setExclusive or a button's destruction. A slot may destroy the group or the
+    /// button, or take a button out of the group: the signals of that activation still left go to
+    /// the buttons still in the group, while it lives.
     Signal<Button*> checkedChanged;
 
 private:
@@ -64,6 +67,8 @@ private:
 
     std::vector<Button*> buttons_;
     bool exclusive_ = true;
+    /// False once destroyed: Button::activate holds it across its signals' user code.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 /// @}

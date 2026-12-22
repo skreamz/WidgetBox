@@ -8,6 +8,7 @@ namespace wb {
 // destructor clears the other's pointer: a Button may be destroyed outside any window, where
 // Widget::destroyed does not fire, and Widget carries no per-widget weak handle.
 ButtonGroup::~ButtonGroup() {
+    *alive_ = false;
     for (Button* b : buttons_) b->group_ = nullptr;
 }
 

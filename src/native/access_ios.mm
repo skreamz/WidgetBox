@@ -198,7 +198,10 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 
 - (NSString*)accessibilityHint {
   const wb::AccessNode* n = [self wbNode];
-  return n && !n->info.description.empty() ? nsString(n->info.description) : nil;
+  if (!n) return nil;
+  // The description, and ", invalid" for a node that holds a value it cannot accept.
+  const std::string text = wb::native::detail::iosHintText(n->info);
+  return text.empty() ? nil : nsString(text);
 }
 
 - (UIAccessibilityTraits)accessibilityTraits {
