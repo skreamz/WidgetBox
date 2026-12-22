@@ -1303,3 +1303,203 @@ TEST_CASE("a hover content factory that cancels the hover tooltip shows nothing"
     f.ctx.update(1);
     CHECK_FALSE(shown(f.win));
 }
+
+// showTooltip at a spot inside the anchor (gap 49).
+
+TEST_CASE("showTooltip at a spot opens below or above the spot, centred on it") {
+    Fixture f;
+    // a's bounds are {20, 20, 100, 30}; the spot is in its own frame (window units here).
+    const wb::Rect spot{40, 30, 20, 10};
+    SUBCASE("below, the default") {
+        f.win.showTooltip(f.a, spot);
+        REQUIRE(shown(f.win));
+        f.ctx.update(0);
+        wb::Popup* t = shown(f.win);
+        REQUIRE(t);
+        CHECK(t->anchor() == &f.a);
+        CHECK(t->label() == "Save");
+        CHECK(t->bounds().center().x == doctest::Approx(50));
+        CHECK(t->bounds().y == doctest::Approx(bottom(spot) + 4));
+    }
+    SUBCASE("above") {
+        auto& low = place(f.canvas.add<wb::Button>("low"), 20, 200, 120, 240);
+        low.setTooltip("Low");
+        f.ctx.update(0);
+        const wb::Rect s{60, 210, 10, 10};
+        f.win.showTooltip(low, s, wb::TooltipSide::Above);
+        f.ctx.update(0);
+        wb::Popup* t = shown(f.win);
+        REQUIRE(t);
+        CHECK(t->bounds().center().x == doctest::Approx(65));
+        CHECK(bottom(t->bounds()) == doctest::Approx(s.y - 4));
+    }
+    SUBCASE("a spot of a transformed anchor maps to the window") {
+        f.a.setRenderTransform({.translate = {60, 0}});
+        f.ctx.update(0);
+        f.win.showTooltip(f.a, spot, wb::TooltipSide::Below);
+        f.ctx.update(0);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->bounds().center().x == doctest::Approx(110));
+    }
+}
+
+TEST_CASE("showTooltip at a spot flips to the other side when there is no room") {
+    Fixture f;
+    auto& low = place(f.canvas.add<wb::Button>("low"), 20, 270, 120, 298);
+    low.setTooltip("Low");
+    f.ctx.update(0);
+    SUBCASE("above at the top edge shows below") {
+        f.win.showTooltip(f.a, wb::Rect{30, 20, 10, 6}, wb::TooltipSide::Above);
+        f.ctx.update(0);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->bounds().y == doctest::Approx(26 + 4));
+    }
+    SUBCASE("below at the bottom edge shows above") {
+        f.win.showTooltip(low, wb::Rect{30, 280, 10, 10});
+        f.ctx.update(0);
+        REQUIRE(shown(f.win));
+        CHECK(bottom(shown(f.win)->bounds()) == doctest::Approx(280 - 4));
+    }
+}
+
+TEST_CASE("showTooltip at a spot again moves the tooltip without rebuilding it") {
+    Fixture f;
+    Factory fac;
+    f.a.setTooltipContent(fac.fn());
+    f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});
+    f.ctx.update(0);
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    REQUIRE(fac.made == 1);
+    wb::Widget* content = fac.last;
+    const float x0 = t->bounds().center().x;
+    CHECK(x0 == doctest::Approx(100));
+    // Another spot, and the other side: the same popup and content, moved.
+    auto& below = place(f.canvas.add<wb::Button>("deep"), 0, 150, 400, 300);
+    below.setTooltip("x");
+    f.ctx.update(0);
+    f.win.showTooltip(f.a, wb::Rect{110, 25, 10, 10});
+    f.ctx.update(0);
+    CHECK(shown(f.win) == t);
+    CHECK(fac.made == 1);
+    CHECK(fac.gone == 0);
+    CHECK(fac.last == content);
+    CHECK(t->bounds().center().x == doctest::Approx(115));
+    // The side changes too (room below and above: the side asked for wins).
+    f.a.layout().offsets = {20, 120, 120, 150};
+    f.ctx.update(0);
+    f.win.showTooltip(f.a, wb::Rect{90, 125, 10, 10}, wb::TooltipSide::Above);
+    f.ctx.update(0);
+    CHECK(shown(f.win) == t);
+    CHECK(fac.made == 1);
+    CHECK(bottom(t->bounds()) == doctest::Approx(125 - 4));
+    // Showing the whole-widget form afterwards rebuilds (it is another show), as before.
+    f.win.showTooltip(f.a);
+    f.ctx.update(0);
+    CHECK(fac.made == 2);
+    CHECK(t->bounds().y == doctest::Approx(bottom(f.a.bounds()) + 4));
+}
+
+TEST_CASE("a spot tooltip keeps the programmatic rules") {
+    Fixture f;
+    Factory fac;
+    SUBCASE("an anchor without a tooltip, or a hidden one, shows nothing") {
+        f.win.showTooltip(f.b, wb::Rect{210, 25, 10, 10});
+        CHECK_FALSE(shown(f.win));
+        f.a.setVisible(false);
+        f.win.showTooltip(f.a, wb::Rect{30, 25, 10, 10});
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("time, presses and keys leave it; hideTooltip hides it") {
+        f.win.showTooltip(f.a, wb::Rect{30, 25, 10, 10});
+        ptr(f.ctx, f.win, PointerAction::Down, f.b.bounds().center());
+        ptr(f.ctx, f.win, PointerAction::Up, f.b.bounds().center());
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::A, true});
+        f.ctx.update(5);
+        CHECK(shown(f.win));
+        f.win.hideTooltip();
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("a modal refuses an anchor outside its region") {
+        auto& card = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+        f.ctx.update(0);
+        f.win.showTooltip(f.a, wb::Rect{30, 25, 10, 10});
+        REQUIRE(shown(f.win));
+        f.win.pushModal(card);
+        CHECK_FALSE(shown(f.win));
+        f.win.showTooltip(f.a, wb::Rect{30, 25, 10, 10});
+        CHECK_FALSE(shown(f.win));
+        f.win.popModal(card);
+    }
+    SUBCASE("disabling keeps it") {
+        f.win.showTooltip(f.a, wb::Rect{30, 25, 10, 10});
+        f.a.setEnabled(false);
+        f.ctx.update(1);
+        CHECK(shown(f.win));
+    }
+    SUBCASE("a hover onto another tooltip replaces it after the delay") {
+        f.b.setTooltip("B");
+        f.win.showTooltip(f.a, wb::Rect{30, 25, 10, 10});
+        ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "B");
+    }
+    SUBCASE("a given text is replaced, not moved") {
+        f.a.setTooltipContent(fac.fn());
+        f.win.showTooltip(f.a, "text");
+        f.win.showTooltip(f.a, wb::Rect{30, 25, 10, 10});
+        REQUIRE(shown(f.win));
+        CHECK(fac.made == 1);
+        CHECK(fac.last->parent() == shown(f.win));
+    }
+}
+
+TEST_CASE("a spot tooltip hides when its anchor is destroyed, hidden or moved away") {
+    enum class Away { Removed, RemovedFromTimer, AncestorRemoved, Hidden, AncestorHidden, Moved, AncestorMoved };
+    for (const bool withContent : {false, true}) {
+        for (const Away away : {Away::Removed, Away::RemovedFromTimer, Away::AncestorRemoved, Away::Hidden,
+                                Away::AncestorHidden, Away::Moved, Away::AncestorMoved}) {
+            CAPTURE(withContent);
+            CAPTURE(static_cast<int>(away));
+            Fixture f;
+            Factory fac;
+            auto& panel = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+            auto& anchor = panel.add<wb::Button>("anchor");
+            anchor.setTooltip("anchored");
+            if (withContent) anchor.setTooltipContent(fac.fn());
+            f.ctx.update(0);
+            auto& other = f.ctx.createWindow({.size = {200, 200}});
+            const wb::Rect r = anchor.bounds();
+            f.win.showTooltip(anchor, wb::Rect{r.x + 4, r.y + 4, 8, 8}, wb::TooltipSide::Above);
+            REQUIRE(shown(f.win));
+            f.win.showTooltip(anchor, wb::Rect{r.x + 20, r.y + 4, 8, 8}, wb::TooltipSide::Above);  // a move
+            switch (away) {
+            case Away::Removed: anchor.remove(); break;
+            case Away::RemovedFromTimer:
+                f.ctx.addTimer(0, [&] { anchor.remove(); });
+                f.ctx.update(0);
+                break;
+            case Away::AncestorRemoved: panel.remove(); break;
+            case Away::Hidden: anchor.setVisible(false); break;
+            case Away::AncestorHidden: panel.setVisible(false); break;
+            case Away::Moved: CHECK(anchor.moveTo(other.root())); break;
+            case Away::AncestorMoved: CHECK(panel.moveTo(other.root())); break;
+            }
+            CHECK_FALSE(shown(f.win));
+            f.ctx.update(1);
+            CHECK_FALSE(shown(f.win));
+            CHECK_FALSE(shown(other));
+            CHECK(fac.made == (withContent ? 1 : 0));
+            CHECK(fac.gone == fac.made);
+            f.ctx.paintWindow(f.win);
+            f.ctx.paintWindow(other);
+            f.win.hideTooltip();
+            f.showA();
+            CHECK(shown(f.win)->label() == "Save");
+            CHECK(shown(f.win)->anchor() == &f.a);
+            // The next hover tooltip opens below its widget, not at the old spot.
+            CHECK(shown(f.win)->bounds().y == doctest::Approx(bottom(f.a.bounds()) + 4));
+        }
+    }
+}

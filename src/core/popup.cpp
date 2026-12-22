@@ -546,6 +546,20 @@ void Window::showTooltip(Widget& anchor) {
     if (presentTooltip(anchor, &anchor, nullptr, std::nullopt, false)) tooltipProgAnchor_ = &anchor;
 }
 
+void Window::showTooltip(Widget& anchor, Rect spot, TooltipSide side) {
+    if (!anchor.hasOwnTooltip() || !mayAnchorTooltip(anchor)) return;
+    const Rect at = anchor.mapRectToWindow(spot);
+    const Placement p = side == TooltipSide::Above ? Placement::Above : Placement::Below;
+    // The anchor's own tooltip shows from showTooltip already: moved, not rebuilt (no user code).
+    if (tooltipProgAnchor_ == &anchor && !tooltipProgText_ && tooltip_ && tooltip_->isOpen()) {
+        tooltip_->openNear(anchor, at, p);
+        return;
+    }
+    Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
+    hideTooltip();
+    if (presentTooltip(anchor, &anchor, nullptr, at, false, side)) tooltipProgAnchor_ = &anchor;
+}
+
 void Window::showTooltip(Widget& anchor, std::string text) {
     if (text.empty() || !mayAnchorTooltip(anchor)) return;
     hideTooltip();
@@ -556,7 +570,7 @@ void Window::showTooltip(Widget& anchor, std::string text) {
 }
 
 bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::string* text,
-                            const std::optional<Rect>& spot, bool hover) {
+                            const std::optional<Rect>& spot, bool hover, TooltipSide side) {
     // The shown tooltip (a programmatic one, a content widget) goes; the pending source stays.
     hideTooltipPopup();
     std::unique_ptr<Widget> content;
@@ -581,12 +595,12 @@ bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::stri
             (tooltip_ && tooltip_->visible()) || (hover && (tooltipSource_ != &anchor || hover_ != &anchor)) ||
             (!hover && !inModalRegion(anchor, true)))
             return false;
-        return openTooltipPopup(anchor, std::move(content), owner, nullptr, spot);
+        return openTooltipPopup(anchor, std::move(content), owner, nullptr, spot, side);
     }
-    return openTooltipPopup(anchor, nullptr, owner, text, spot);
+    return openTooltipPopup(anchor, nullptr, owner, text, spot, side);
 }
 bool Window::openTooltipPopup(Widget& anchor, std::unique_ptr<Widget> content, const Widget* owner,
-                              const std::string* text, const std::optional<Rect>& spot) {
+                              const std::string* text, const std::optional<Rect>& spot, TooltipSide side) {
     if (!tooltip_) {
         tooltip_ = &overlayPtr_->add<detail::TooltipPopup>();
         tooltip_->setInputExcluded(true);  // a content widget inside takes no input either
@@ -610,8 +624,8 @@ bool Window::openTooltipPopup(Widget& anchor, std::unique_ptr<Widget> content, c
     } else {
         return false;
     }
-    // A spot opens below its rect; a widget's tooltip below the anchor (following it).
-    if (spot) tip.openNear(anchor, *spot, Placement::Below);
+    // A spot opens on its side of the rect; a widget's tooltip below the anchor (following it).
+    if (spot) tip.openNear(anchor, *spot, side == TooltipSide::Above ? Placement::Above : Placement::Below);
     else tip.open(anchor, Placement::Below);
     if (tip.isOpen()) return true;
     hideTooltipPopup();  // refused (the overlay is hidden): the content goes again

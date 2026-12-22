@@ -378,6 +378,15 @@ chart.setTooltipContent([&] {
 helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); });
 ```
 
+**A tooltip at a spot.** `Window::showTooltip(anchor, spot, side)` shows the anchor's own tooltip at a rect inside it, such as a chart's data point, instead of below the whole widget. The rect is in the anchor's own frame, like a `TooltipSpot`'s rect. `side` is `TooltipSide::Below` (the default) or `TooltipSide::Above`, and the tooltip flips to the other side when that side has more room. The programmatic rules above all apply. Calling it again for the same anchor moves the tooltip to the new spot and side without rebuilding it, so it doesn't flicker and a content factory runs only once. To change what the card says, update the widgets the factory made:
+
+```cpp
+chart.setTooltipContent([&] { return makePointCard(); });  // runs once per show
+win.showTooltip(chart, chart.pointRect(i), wb::TooltipSide::Above);
+// Later, when the data moves: the same card, moved.
+win.showTooltip(chart, chart.pointRect(i), wb::TooltipSide::Above);
+```
+
 The `widgetbox_inventory` example's item card is each slot's tooltip content, shown with `showTooltip` for the slot under the pointer or the focused one (so the keyboard and the gamepad get it too), with the item's flavour line as the short text screen readers read.
 
 ### Text input rules

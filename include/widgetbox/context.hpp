@@ -429,6 +429,18 @@ public:
     void showTooltip(Widget& anchor);
     void showTooltip(Widget& anchor, std::string text);
     ///@}
+    /// A programmatic tooltip at a spot inside its anchor (a chart's data point): shows the
+    /// anchor's own tooltip (content, else rich, else plain, as showTooltip(anchor)) at `spot`,
+    /// a rect in the anchor's own frame, as a TooltipSpot's anchor rect (window layout units
+    /// when nothing is transformed; mapped through the render transforms at the call). It opens
+    /// on `side` of the spot, centred on it (Popup::openNear), and flips to the other side when
+    /// that one has more room. Every rule of showTooltip(anchor) applies: what refuses it, what
+    /// hides it, a modal's region, a disabled anchor keeping it. Calling it again for the same
+    /// anchor while that anchor's own tooltip shows from showTooltip moves the tooltip to the new
+    /// spot and side without rebuilding it: no flicker, and a content factory does not run again
+    /// (update the content widget it made to change what it shows). Anything else showing (a
+    /// hover tooltip, another anchor's, a given text) is replaced, as by showTooltip(anchor).
+    void showTooltip(Widget& anchor, Rect spot, TooltipSide side = TooltipSide::Below);
     /// Hides the tooltip, programmatic or hover, without emitting Popup::closed, and cancels a
     /// pending hover tooltip (it shows again from the next hover change). A content widget is
     /// not touched here: it goes with the hidden popup and is destroyed at the next update (or
@@ -589,7 +601,8 @@ private:
     /// Hides the popup and retires its content widget (hidden now, removed at the next flush).
     /// Runs no user code.
     void hideTooltipPopup();
-    /// Shows the popup for `anchor` (placed below spot when set, else below the anchor) with
+    /// Shows the popup for `anchor` (placed on `side` of spot, a window rect, when set, else
+    /// below the anchor) with
     /// `text` when set, else with `owner`'s own tooltip (content, rich, plain). Builds a content
     /// widget in a dispatch scope; false when nothing was shown (no tooltip, a null or throwing
     /// factory, or a factory that removed the anchor or destroyed the window). After a content
@@ -598,12 +611,12 @@ private:
     /// `hover`: for the pending hover source (after a factory it must still be the pending,
     /// hovered source), else programmatic (the anchor must still be in the modal region).
     bool presentTooltip(Widget& anchor, const Widget* owner, const std::string* text,
-                        const std::optional<Rect>& spot, bool hover);
+                        const std::optional<Rect>& spot, bool hover, TooltipSide side = TooltipSide::Below);
     /// presentTooltip's last step (no user code): fills the popup with `content` (named by
     /// owner's tooltip()), else `text`, else owner's rich or plain text, and opens it. False
     /// when there was nothing to show or the popup could not open.
     bool openTooltipPopup(Widget& anchor, std::unique_ptr<Widget> content, const Widget* owner,
-                          const std::string* text, const std::optional<Rect>& spot);
+                          const std::string* text, const std::optional<Rect>& spot, TooltipSide side);
     /// Whether showTooltip may anchor a tooltip at `anchor`: in this window, effectively visible,
     /// not being removed, not inside the tooltip, and the window not tearing down.
     bool mayAnchorTooltip(const Widget& anchor) const;

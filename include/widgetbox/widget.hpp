@@ -160,6 +160,10 @@ struct TooltipSpot {
     friend bool operator==(const TooltipSpot&, const TooltipSpot&) = default;
 };
 
+/// The side of its spot a tooltip shown with Window::showTooltip(anchor, spot, side) opens on:
+/// below it or above it, centred. It flips to the other side when that one has more room.
+enum class TooltipSide : std::uint8_t { Below, Above };
+
 /// How a show, hide or removal treats the widget's appear and disappear animations
 /// (Style::triggers.appear and .disappear; not the theme's state transitions): Animated plays
 /// them (setVisible(true) plays appear; setVisible(false) and remove() play the exit as a ghost
