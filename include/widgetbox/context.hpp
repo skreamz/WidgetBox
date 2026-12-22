@@ -441,8 +441,27 @@ public:
     /// (update the content widget it made to change what it shows). Anything else showing (a
     /// hover tooltip, another anchor's, a given text) is replaced, as by showTooltip(anchor).
     void showTooltip(Widget& anchor, Rect spot, TooltipSide side = TooltipSide::Below);
-    /// Hides the tooltip, programmatic or hover, without emitting Popup::closed, and cancels a
-    /// pending hover tooltip (it shows again from the next hover change). A content widget is
+    /// Tooltips on keyboard and gamepad focus. When on, a focus move that leaves focusVisible()
+    /// true (Tab, the arrows, the D-pad; a key that turns the ring on, such as Enter or Space,
+    /// counts for the widget already focused) starts a kTooltipDelay timer for the window's
+    /// newly focused widget; when it fires, that widget's tooltip shows below it, centred, by
+    /// the hover tooltip's precedence (content, else rich, else plain, of the widget or its
+    /// nearest ancestor with one; no tooltipAt spot, as there is no pointer). It never shows for
+    /// pointer focus (a press turns focusVisible() off), nor for a player's focus. It hides, and
+    /// a pending one is cancelled, on a focus change, a pointer press, focusVisible() turning
+    /// false, a pointer move that starts a hover tooltip, hideTooltip(), showTooltip, and
+    /// setTooltipOnFocus(false); other keys, time and pointer movement that starts no hover
+    /// tooltip leave it. One tooltip shows per window, and the latest cause wins: a focus
+    /// tooltip cancels a pending hover tooltip when its timer starts and replaces a shown one,
+    /// and a hover tooltip started by the pointer replaces it. Default false. Turning it on
+    /// starts nothing for the widget already focused (the next focus move does).
+    ///@{
+    Window& setTooltipOnFocus(bool on);
+    bool tooltipOnFocus() const { return tooltipOnFocus_; }
+    ///@}
+    /// Hides the tooltip, programmatic, hover or focus (setTooltipOnFocus), without emitting
+    /// Popup::closed, and cancels a pending hover or focus tooltip (a hover one shows again from
+    /// the next hover change, a focus one from the next focus move). A content widget is
     /// not touched here: it goes with the hidden popup and is destroyed at the next update (or
     /// the end of the outermost dispatch). Runs no user code, so it is safe from any handler, a
     /// destructor included. A no-op when nothing shows or waits.
@@ -598,6 +617,19 @@ private:
     void hideHoverTooltip();
     /// Hides a shown programmatic tooltip (nothing else). Runs no user code.
     void dropProgrammaticTooltip();
+    /// Hides a shown focus tooltip (setTooltipOnFocus) and cancels a pending one. Runs no user
+    /// code, so the destruction path may call it.
+    void hideFocusTooltip();
+    /// Called when the window's focus moves, and when focusVisible() turns on: hides the focus
+    /// tooltip, then starts its timer for the focused widget when tooltipOnFocus_, focusVisible_
+    /// and the widget (or an ancestor) has a tooltip; starting it cancels a pending hover
+    /// tooltip. Runs no user code.
+    void focusMovedForTooltip();
+    /// The focus timer's callback: shows the focus tooltip when the focus and the ring are
+    /// still focusTipSource_'s.
+    void showFocusTooltip();
+    /// Why a tooltip is presented (presentTooltip's checks after a content factory ran).
+    enum class TipCause : std::uint8_t { Hover, Programmatic, Focus };
     /// Hides the popup and retires its content widget (hidden now, removed at the next flush).
     /// Runs no user code.
     void hideTooltipPopup();
@@ -608,10 +640,11 @@ private:
     /// factory, or a factory that removed the anchor or destroyed the window). After a content
     /// factory ran, the caller must not touch anything (the window may be gone) unless it is
     /// still inside its own dispatch scope.
-    /// `hover`: for the pending hover source (after a factory it must still be the pending,
-    /// hovered source), else programmatic (the anchor must still be in the modal region).
+    /// `cause`: Hover for the pending hover source (after a factory it must still be the
+    /// pending, hovered source), Focus for the pending focus source (still focused, the ring
+    /// still showing), else Programmatic (the anchor must still be in the modal region).
     bool presentTooltip(Widget& anchor, const Widget* owner, const std::string* text,
-                        const std::optional<Rect>& spot, bool hover, TooltipSide side = TooltipSide::Below);
+                        const std::optional<Rect>& spot, TipCause cause, TooltipSide side = TooltipSide::Below);
     /// presentTooltip's last step (no user code): fills the popup with `content` (named by
     /// owner's tooltip()), else `text`, else owner's rich or plain text, and opens it. False
     /// when there was nothing to show or the popup could not open.
@@ -896,6 +929,17 @@ private:
     /// unavailable (onSubtreeUnavailable).
     Widget* tooltipProgAnchor_ = nullptr;
     std::optional<std::string> tooltipProgText_;
+    /// setTooltipOnFocus; the focused widget the pending focus timer or the shown focus tooltip
+    /// is for (cleared by every focus-tooltip hide, and when it becomes unavailable); the
+    /// pending timer; and the anchor of the shown focus tooltip (null: none, or the popup shows
+    /// another kind; cleared with the programmatic anchor by hideTooltipPopup).
+    bool tooltipOnFocus_ = false;
+    Widget* focusTipSource_ = nullptr;
+    TimerId focusTipTimer_ = TimerId::Invalid;
+    Widget* tooltipFocusAnchor_ = nullptr;
+    /// Set while a pointer Move is routed: a hover tooltip that starts then hides a focus
+    /// tooltip (a hover change from a layout under a resting pointer does not).
+    bool hoverByMove_ = false;
     /// The content widget (Widget::setTooltipContent) the popup shows, a child of tooltip_ (null:
     /// none). Raw: cleared when it is retired and when it is destroyed.
     Widget* tooltipContent_ = nullptr;

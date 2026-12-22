@@ -590,6 +590,12 @@ void Widget::ownTooltipChanged() {
     Window& w = *window_;
     // A programmatic tooltip showing this widget's own tooltip (not a text it was given).
     if (w.tooltipProgAnchor_ == this && !w.tooltipProgText_) w.dropProgrammaticTooltip();
+    // A focus tooltip showing (or waiting to show) this widget's or a descendant's tooltip.
+    for (const Widget* x = w.focusTipSource_; x; x = x->parent_)
+        if (x == this) {
+            w.hideFocusTooltip();
+            break;
+        }
     // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip hides.
     if (w.tooltipSpot_) return;
     for (const Widget* x = w.tooltipSource_; x; x = x->parent_)

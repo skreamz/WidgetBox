@@ -1503,3 +1503,316 @@ TEST_CASE("a spot tooltip hides when its anchor is destroyed, hidden or moved aw
         }
     }
 }
+
+// Window::setTooltipOnFocus: tooltips on keyboard and gamepad focus.
+
+namespace {
+
+void key(wb::Context& c, wb::Window& w, wb::Key k, bool shift = false) {
+    wb::KeyEvent e{k, true};
+    e.mods.shift = shift;
+    c.queueEvent(w.id(), e);
+    wb::KeyEvent up{k, false};
+    up.mods.shift = shift;
+    c.queueEvent(w.id(), up);
+    c.update(0);
+}
+
+}  // namespace
+
+TEST_CASE("tooltipOnFocus is off by default: keyboard focus shows no tooltip") {
+    Fixture f;
+    CHECK_FALSE(f.win.tooltipOnFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.a.hasFocus());
+    REQUIRE(f.win.focusVisible());
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("tooltipOnFocus shows the keyboard-focused widget's tooltip after the delay, below it") {
+    Fixture f;
+    CHECK(&f.win.setTooltipOnFocus(true) == &f.win);
+    CHECK(f.win.tooltipOnFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    REQUIRE(f.a.hasFocus());
+    f.ctx.update(0.49);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(0.02);
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "Save");
+    CHECK(t->anchor() == &f.a);
+    f.ctx.update(0);
+    CHECK(t->bounds().center().x == doctest::Approx(f.a.bounds().center().x));
+    CHECK(t->bounds().y == doctest::Approx(bottom(f.a.bounds()) + 4));
+    // It stays: time, a key that moves no focus, a pointer move over a widget without a tooltip.
+    f.ctx.update(5);
+    key(f.ctx, f.win, wb::Key::A);
+    ptr(f.ctx, f.win, PointerAction::Move, {390, 290});
+    CHECK(shown(f.win) == t);
+    CHECK(tooltipCount(f.win) == 1);
+}
+
+TEST_CASE("tooltipOnFocus: a focus change hides it and the next focus starts afresh") {
+    Fixture f;
+    f.win.setTooltipOnFocus(true);
+    f.under.setTooltip("Under");
+    key(f.ctx, f.win, wb::Key::Tab);
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    key(f.ctx, f.win, wb::Key::Tab);  // b: no tooltip
+    REQUIRE(f.b.hasFocus());
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    key(f.ctx, f.win, wb::Key::Tab);  // under
+    REQUIRE(f.under.hasFocus());
+    f.ctx.update(0.3);
+    CHECK_FALSE(shown(f.win));
+    key(f.ctx, f.win, wb::Key::Tab, true);  // back to b before the delay: nothing shows
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    key(f.ctx, f.win, wb::Key::Tab, true);  // a
+    REQUIRE(f.a.hasFocus());
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Save");
+}
+
+TEST_CASE("tooltipOnFocus: gamepad navigation shows it too") {
+    Fixture f;
+    f.win.setTooltipOnFocus(true);
+    f.under.setTooltip("Under");
+    f.a.focus();  // programmatic, focus ring hidden: nothing
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::DPadDown, true});
+    f.ctx.update(0);
+    REQUIRE(f.under.hasFocus());
+    REQUIRE(f.win.focusVisible());
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Under");
+}
+
+TEST_CASE("tooltipOnFocus: a key that makes focus visible shows the focused widget's tooltip") {
+    Fixture f;
+    f.win.setTooltipOnFocus(true);
+    f.a.focus();
+    REQUIRE_FALSE(f.win.focusVisible());
+    key(f.ctx, f.win, wb::Key::Enter);  // activates and shows the ring
+    REQUIRE(f.win.focusVisible());
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    // Activating again keeps it, and does not restart it.
+    key(f.ctx, f.win, wb::Key::Enter);
+    CHECK(shown(f.win));
+}
+
+TEST_CASE("tooltipOnFocus never shows for pointer focus") {
+    Fixture f;
+    f.win.setTooltipOnFocus(true);
+    ptr(f.ctx, f.win, PointerAction::Down, f.a.bounds().center());
+    ptr(f.ctx, f.win, PointerAction::Up, f.a.bounds().center());
+    REQUIRE(f.a.hasFocus());
+    ptr(f.ctx, f.win, PointerAction::Move, {390, 290});
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    // A touch tap neither.
+    ptr(f.ctx, f.win, PointerAction::Down, f.b.bounds().center(), PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Up, f.b.bounds().center(), PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Down, f.a.bounds().center(), PointerType::Touch, 1);
+    ptr(f.ctx, f.win, PointerAction::Up, f.a.bounds().center(), PointerType::Touch, 1);
+    REQUIRE(f.a.hasFocus());
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("tooltipOnFocus: a pointer press hides it, pending or shown") {
+    Fixture f;
+    f.win.setTooltipOnFocus(true);
+    SUBCASE("shown") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        ptr(f.ctx, f.win, PointerAction::Down, {390, 290});
+        CHECK_FALSE(shown(f.win));
+        CHECK_FALSE(f.win.focusVisible());
+    }
+    SUBCASE("pending") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.3);
+        ptr(f.ctx, f.win, PointerAction::Down, {390, 290});
+    }
+    ptr(f.ctx, f.win, PointerAction::Up, {390, 290});
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("tooltipOnFocus: a pointer move that starts a hover tooltip hides it, the latest cause wins") {
+    Fixture f;
+    f.win.setTooltipOnFocus(true);
+    f.b.setTooltip("B");
+    SUBCASE("the hover after the focus tooltip") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "B");
+    }
+    SUBCASE("the hover while the focus tooltip is pending") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.3);
+        ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+        f.ctx.update(0.3);  // the focus timer would have fired here
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.3);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "B");
+    }
+    SUBCASE("the focus after a hover tooltip") {
+        ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win)->label() == "B");
+        key(f.ctx, f.win, wb::Key::Tab);  // the key-down hides the hover tooltip
+        REQUIRE(f.a.hasFocus());
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "Save");
+        f.ctx.update(2);  // the resting pointer starts nothing new
+        CHECK(shown(f.win)->label() == "Save");
+    }
+    SUBCASE("a hover pending when the focus moves is cancelled") {
+        ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+        f.ctx.update(0.2);
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.35);  // the hover timer would have fired here
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.2);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "Save");
+    }
+    CHECK(tooltipCount(f.win) == 1);
+}
+
+TEST_CASE("tooltipOnFocus: content, an ancestor's tooltip, and the programmatic calls") {
+    Fixture f;
+    Factory fac;
+    f.win.setTooltipOnFocus(true);
+    SUBCASE("a content tooltip is built when it shows") {
+        f.a.setTooltipContent(fac.fn());
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.3);
+        CHECK(fac.made == 0);
+        f.ctx.update(0.3);
+        REQUIRE(shown(f.win));
+        CHECK(fac.made == 1);
+        CHECK(fac.last->parent() == shown(f.win));
+        key(f.ctx, f.win, wb::Key::Tab);
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0);
+        CHECK(fac.gone == 1);
+    }
+    SUBCASE("the nearest ancestor's tooltip") {
+        auto& panel = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+        panel.setTooltip("Panel");
+        auto& inner = panel.add<wb::Button>("inner");
+        f.ctx.update(0);
+        inner.focus();
+        key(f.ctx, f.win, wb::Key::Space);  // shows the ring on the focused widget
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "Panel");
+        CHECK(shown(f.win)->anchor() == &inner);
+    }
+    SUBCASE("showTooltip replaces it, hideTooltip hides it and cancels a pending one") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.6);
+        f.win.showTooltip(f.b, "Given");
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "Given");
+        f.win.hideTooltip();
+        CHECK_FALSE(shown(f.win));
+        key(f.ctx, f.win, wb::Key::Tab);
+        key(f.ctx, f.win, wb::Key::Tab, true);
+        f.ctx.update(0.3);
+        f.win.hideTooltip();
+        f.ctx.update(1);
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("turning it off hides it") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        f.win.setTooltipOnFocus(false);
+        CHECK_FALSE(shown(f.win));
+        key(f.ctx, f.win, wb::Key::Tab);
+        key(f.ctx, f.win, wb::Key::Tab, true);
+        f.ctx.update(1);
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("changing the focused widget's tooltip hides it") {
+        key(f.ctx, f.win, wb::Key::Tab);
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        f.a.setTooltip("Changed");
+        CHECK_FALSE(shown(f.win));
+    }
+}
+
+TEST_CASE("tooltipOnFocus: the focused widget going away, pending or shown, is safe") {
+    enum class Away { Removed, Hidden, Disabled, Moved, ModalElsewhere };
+    for (const bool pending : {true, false}) {
+        for (const Away away : {Away::Removed, Away::Hidden, Away::Disabled, Away::Moved, Away::ModalElsewhere}) {
+            CAPTURE(pending);
+            CAPTURE(static_cast<int>(away));
+            Fixture f;
+            Factory fac;
+            f.win.setTooltipOnFocus(true);
+            f.a.setTooltipContent(fac.fn());
+            auto& card = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+            card.add<wb::Button>("in");
+            f.ctx.update(0);
+            auto& other = f.ctx.createWindow({.size = {200, 200}});
+            key(f.ctx, f.win, wb::Key::Tab);
+            REQUIRE(f.a.hasFocus());
+            f.ctx.update(pending ? 0.3 : 0.6);
+            REQUIRE(static_cast<bool>(shown(f.win)) == !pending);
+            switch (away) {
+            case Away::Removed: f.a.remove(); break;
+            case Away::Hidden: f.a.setVisible(false); break;
+            case Away::Disabled: f.a.setEnabled(false); break;
+            case Away::Moved: CHECK(f.a.moveTo(other.root())); break;
+            case Away::ModalElsewhere: f.win.pushModal(card); break;
+            }
+            CHECK_FALSE(shown(f.win));
+            f.ctx.update(1);
+            CHECK_FALSE(shown(f.win));
+            CHECK_FALSE(shown(other));
+            CHECK(fac.gone == fac.made);
+            f.ctx.paintWindow(f.win);
+            f.win.hideTooltip();
+        }
+    }
+}
+
+TEST_CASE("tooltipOnFocus: destroying the window or the Context with a pending focus tooltip is safe") {
+    auto ctx = std::make_unique<wb::Context>();
+    auto& win = ctx->createWindow({.size = {400, 300}});
+    auto& a = win.root().add<wb::Button>("A");
+    a.setTooltip("A");
+    win.setTooltipOnFocus(true);
+    ctx->update(0);
+    key(*ctx, win, wb::Key::Tab);
+    REQUIRE(a.hasFocus());
+    SUBCASE("the window") {
+        ctx->destroyWindow(win);
+        ctx->update(1);
+    }
+    SUBCASE("the Context") { ctx.reset(); }
+}

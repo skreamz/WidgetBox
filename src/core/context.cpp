@@ -255,6 +255,7 @@ void Window::teardown() noexcept {
     tearingDown_ = true;
     // The pending tooltip timer captures this window.
     ctx_->cancelTimer(std::exchange(tooltipTimer_, TimerId::Invalid));
+    ctx_->cancelTimer(std::exchange(focusTipTimer_, TimerId::Invalid));  // setTooltipOnFocus's too
     disarmTouchHolds();  // their timers capture this window too
     while (!overlayPtr_->children_.empty()) {
         auto child = std::move(overlayPtr_->children_.back());
@@ -276,6 +277,8 @@ void Window::teardown() noexcept {
     tooltipProgAnchor_ = nullptr;
     tooltipProgText_.reset();
     tooltipContent_ = nullptr;
+    focusTipSource_ = nullptr;
+    tooltipFocusAnchor_ = nullptr;
 }
 
 void Window::setDpiScale(float s) {

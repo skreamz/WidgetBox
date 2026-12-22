@@ -421,13 +421,53 @@ const Widget* tooltipOwnerFor(const Widget* w) {
 
 void Window::hideTooltip() {
     hideHoverTooltip();
+    hideFocusTooltip();
     dropProgrammaticTooltip();
 }
 
 void Window::hideHoverTooltip() {
     ctx_->cancelTimer(std::exchange(tooltipTimer_, TimerId::Invalid));
     tooltipSource_ = nullptr;
-    if (!tooltipProgAnchor_) hideTooltipPopup();  // a programmatic tooltip stays
+    if (!tooltipProgAnchor_ && !tooltipFocusAnchor_) hideTooltipPopup();  // the other kinds stay
+}
+
+void Window::hideFocusTooltip() {
+    ctx_->cancelTimer(std::exchange(focusTipTimer_, TimerId::Invalid));
+    focusTipSource_ = nullptr;
+    if (tooltipFocusAnchor_) hideTooltipPopup();
+}
+
+Window& Window::setTooltipOnFocus(bool on) {
+    tooltipOnFocus_ = on;
+    if (!on) hideFocusTooltip();
+    return *this;
+}
+
+void Window::focusMovedForTooltip() {
+    hideFocusTooltip();
+    if (!tooltipOnFocus_ || !focusVisible_ || !focused_ || tearingDown_ || !tooltipOwnerFor(focused_)) return;
+    // The latest cause wins: a hover tooltip waiting (or showing) gives way.
+    hideHoverTooltip();
+    focusTipSource_ = focused_;
+    // Cancelled by every hide and by teardown, so `this` is alive whenever it fires.
+    focusTipTimer_ = ctx_->addTimer(kTooltipDelay, [this] {
+        focusTipTimer_ = TimerId::Invalid;
+        showFocusTooltip();
+    });
+}
+
+void Window::showFocusTooltip() {
+    Widget* src = focusTipSource_;
+    if (!src || focused_ != src || !focusVisible_ || !tooltipOnFocus_ || tearingDown_) return;
+    if (!mayAnchorTooltip(*src)) return;
+    const Widget* owner = tooltipOwnerFor(src);
+    if (!owner) return;
+    Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
+    // One tooltip per window: a hover one waiting or showing, or a programmatic one, goes.
+    ctx_->cancelTimer(std::exchange(tooltipTimer_, TimerId::Invalid));
+    tooltipSource_ = nullptr;
+    if (presentTooltip(*src, owner, nullptr, std::nullopt, TipCause::Focus) && focusTipSource_ == src)
+        tooltipFocusAnchor_ = src;
 }
 
 void Window::dropProgrammaticTooltip() {
@@ -438,6 +478,7 @@ void Window::hideTooltipPopup() {
     // The state goes first: hiding re-enters onSubtreeUnavailable, which then finds nothing.
     tooltipProgAnchor_ = nullptr;
     tooltipProgText_.reset();
+    tooltipFocusAnchor_ = nullptr;
     Widget* content = std::exchange(tooltipContent_, nullptr);
     // Hiding takes it off the popup stack without emitting closed: no user code runs.
     if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false, Transition::Immediate);
@@ -507,6 +548,8 @@ std::optional<TooltipSpot> Window::tooltipSpotFor(const Widget& hovered, Vec2 p)
 
 void Window::startTooltip(Widget& hovered) {
     if (tooltipSpot_ ? tooltipSpot_->text.empty() : !tooltipOwnerFor(&hovered)) return;
+    // The latest cause wins: a pointer move that starts a hover tooltip ends a focus one.
+    if (hoverByMove_) hideFocusTooltip();
     tooltipSource_ = &hovered;
     // Cancelled by every hide and by teardown, so `this` is alive whenever it fires.
     tooltipTimer_ = ctx_->addTimer(kTooltipDelay, [this] {
@@ -522,14 +565,14 @@ void Window::showPendingTooltip() {
     if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
     if (tooltipSpot_) {
         if (tooltipSpot_->text.empty()) return;
-        presentTooltip(*src, nullptr, &tooltipSpot_->text, tooltipSpot_->anchor, true);
+        presentTooltip(*src, nullptr, &tooltipSpot_->text, tooltipSpot_->anchor, TipCause::Hover);
         return;
     }
     const Widget* owner = tooltipOwnerFor(src);
     if (!owner) return;
     // The programmatic tooltip of this very widget's own tooltip already shows it: it stays.
     if (tooltipProgAnchor_ == src && !tooltipProgText_ && owner == src) return;
-    presentTooltip(*src, owner, nullptr, std::nullopt, true);
+    presentTooltip(*src, owner, nullptr, std::nullopt, TipCause::Hover);
 }
 
 // Whether `anchor` may have a programmatic tooltip of this window.
@@ -543,7 +586,7 @@ void Window::showTooltip(Widget& anchor) {
     if (!anchor.hasOwnTooltip() || !mayAnchorTooltip(anchor)) return;
     Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
     hideTooltip();
-    if (presentTooltip(anchor, &anchor, nullptr, std::nullopt, false)) tooltipProgAnchor_ = &anchor;
+    if (presentTooltip(anchor, &anchor, nullptr, std::nullopt, TipCause::Programmatic)) tooltipProgAnchor_ = &anchor;
 }
 
 void Window::showTooltip(Widget& anchor, Rect spot, TooltipSide side) {
@@ -557,20 +600,20 @@ void Window::showTooltip(Widget& anchor, Rect spot, TooltipSide side) {
     }
     Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
     hideTooltip();
-    if (presentTooltip(anchor, &anchor, nullptr, at, false, side)) tooltipProgAnchor_ = &anchor;
+    if (presentTooltip(anchor, &anchor, nullptr, at, TipCause::Programmatic, side)) tooltipProgAnchor_ = &anchor;
 }
 
 void Window::showTooltip(Widget& anchor, std::string text) {
     if (text.empty() || !mayAnchorTooltip(anchor)) return;
     hideTooltip();
-    if (presentTooltip(anchor, nullptr, &text, std::nullopt, false)) {
+    if (presentTooltip(anchor, nullptr, &text, std::nullopt, TipCause::Programmatic)) {
         tooltipProgAnchor_ = &anchor;
         tooltipProgText_ = std::move(text);
     }
 }
 
 bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::string* text,
-                            const std::optional<Rect>& spot, bool hover, TooltipSide side) {
+                            const std::optional<Rect>& spot, TipCause cause, TooltipSide side) {
     // The shown tooltip (a programmatic one, a content widget) goes; the pending source stays.
     hideTooltipPopup();
     std::unique_ptr<Widget> content;
@@ -590,10 +633,14 @@ bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::stri
         // another tooltip: then this one does not open (the widget it made is destroyed).
         const bool windowGoing =
             std::find(ctx_->pendingWindows_.begin(), ctx_->pendingWindows_.end(), this) != ctx_->pendingWindows_.end();
+        const bool stale =
+            cause == TipCause::Hover ? tooltipSource_ != &anchor || hover_ != &anchor
+            : cause == TipCause::Focus
+                ? focusTipSource_ != &anchor || focused_ != &anchor || !focusVisible_ || !inModalRegion(anchor, true)
+                : !inModalRegion(anchor, true);
         if (windowGoing || tearingDown_ || anchor.window() != this || !anchor.shownInWindow() ||
-            ctx_->removalPending(anchor) || tooltipContent_ || tooltipProgAnchor_ ||
-            (tooltip_ && tooltip_->visible()) || (hover && (tooltipSource_ != &anchor || hover_ != &anchor)) ||
-            (!hover && !inModalRegion(anchor, true)))
+            ctx_->removalPending(anchor) || tooltipContent_ || tooltipProgAnchor_ || tooltipFocusAnchor_ ||
+            (tooltip_ && tooltip_->visible()) || stale)
             return false;
         return openTooltipPopup(anchor, std::move(content), owner, nullptr, spot, side);
     }

@@ -79,6 +79,7 @@ void Window::setFocus(Widget* w) {
     focusWithinMoved(old, w);
     // Focus groups' memory: no user code, no allocation.
     if (w) rememberFocus(*w);
+    focusMovedForTooltip();  // setTooltipOnFocus (no user code)
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.
@@ -372,6 +373,9 @@ void Window::setFocusVisible(bool v) {
     if (focusVisible_ == v) return;
     focusVisible_ = v;
     ctx_->requestRedraw();
+    // setTooltipOnFocus: the ring turning on counts as a focus move for the widget focused now.
+    if (!v) hideFocusTooltip();
+    else if (focused_ && focusTipSource_ != focused_) focusMovedForTooltip();
 }
 
 namespace {

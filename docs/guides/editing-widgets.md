@@ -378,6 +378,12 @@ chart.setTooltipContent([&] {
 helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); });
 ```
 
+**Tooltips on keyboard and gamepad focus.** `Window::setTooltipOnFocus(true)` shows the focused widget's tooltip when focus moves by the keyboard or a gamepad (Tab, the arrows, the D-pad, so that `Window::focusVisible()` is true). It shows after the usual delay, below the widget, with the hover tooltip's precedence (content, then rich, then plain, of the widget or its nearest ancestor that has one). It hides on a focus change, a pointer press, the focus ring turning off, or a pointer move that starts a hover tooltip; other keys leave it. It never shows for pointer focus. One tooltip shows per window and the latest cause wins: keyboard focus cancels a waiting hover tooltip and replaces a shown one, and the pointer moving onto another tooltip replaces the focus tooltip. It's off by default.
+
+```cpp
+win.setTooltipOnFocus(true);  // the keyboard and the pad see the same cards as the mouse
+```
+
 **A tooltip at a spot.** `Window::showTooltip(anchor, spot, side)` shows the anchor's own tooltip at a rect inside it, such as a chart's data point, instead of below the whole widget. The rect is in the anchor's own frame, like a `TooltipSpot`'s rect. `side` is `TooltipSide::Below` (the default) or `TooltipSide::Above`, and the tooltip flips to the other side when that side has more room. The programmatic rules above all apply. Calling it again for the same anchor moves the tooltip to the new spot and side without rebuilding it, so it doesn't flicker and a content factory runs only once. To change what the card says, update the widgets the factory made:
 
 ```cpp

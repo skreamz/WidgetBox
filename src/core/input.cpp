@@ -729,12 +729,16 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         tooltipContent_ = nullptr;
         tooltipProgAnchor_ = nullptr;
         tooltipProgText_.reset();
+        tooltipFocusAnchor_ = nullptr;
     }
     if (silent && within(tooltipContent_, w)) tooltipContent_ = nullptr;
     if (within(tooltipSource_, w)) hideHoverTooltip();
+    // A focus tooltip's widget going (removed, hidden, disabled, moved) hides it.
+    if (within(focusTipSource_, w) || within(tooltipFocusAnchor_, w)) hideFocusTooltip();
     // Only removal, hiding or a window change take a programmatic tooltip away, not disabling.
     if (within(tooltipProgAnchor_, w) && !byDisable) dropProgrammaticTooltip();
-    if (tooltip_ && within(tooltip_, w) && (tooltipProgAnchor_ || tooltipContent_)) hideTooltipPopup();
+    if (tooltip_ && within(tooltip_, w) && (tooltipProgAnchor_ || tooltipFocusAnchor_ || tooltipContent_))
+        hideTooltipPopup();
     if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).
     if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
@@ -1330,6 +1334,14 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if (!touch && mayHover(key)) {
             const bool sameHover = target && hover_ == target;
+            // A hover tooltip this move starts ends a focus tooltip (setTooltipOnFocus).
+            struct ByMove {
+                bool& flag;
+                explicit ByMove(bool& f) : flag(f) { flag = true; }
+                ~ByMove() { flag = false; }
+                ByMove(const ByMove&) = delete;
+                ByMove& operator=(const ByMove&) = delete;
+            } byMove(hoverByMove_);
             setHover(target, key);
             // Over the same widget, a per-position tooltip (Widget::tooltipAt) may change.
             if (sameHover) hoverMovedForTooltip(target, key, e.pos);
