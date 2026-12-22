@@ -186,26 +186,26 @@ TEST_CASE("Button's trailing mark is cleared by null, by the child's removal and
 TEST_CASE("a checkable Button flips on a click, Space and Enter: toggled, then clicked, then activated") {
     Rig r;
     auto& b = r.row.add<wb::Button>("Like");
-    CHECK_FALSE(b.isCheckable());
+    CHECK_FALSE(b.checkable());
     CHECK(&b.setCheckable(true) == &b);
-    CHECK(b.isCheckable());
-    CHECK_FALSE(b.isChecked());
+    CHECK(b.checkable());
+    CHECK_FALSE(b.checked());
     Log log;
     log.watch(b, "b");
     r.frame();
     r.click(b);
-    CHECK(b.isChecked());
+    CHECK(b.checked());
     CHECK(b.state().has(wb::WidgetState::Checked));
     CHECK(log.events == Events{"b.toggled(1)", "b.clicked", "b.activated"});
     log.events.clear();
     b.focus();
     r.key(wb::Key::Space);
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
     CHECK_FALSE(b.state().has(wb::WidgetState::Checked));
     CHECK(log.events == Events{"b.toggled(0)", "b.clicked", "b.activated"});
     log.events.clear();
     r.key(wb::Key::Enter);
-    CHECK(b.isChecked());
+    CHECK(b.checked());
     CHECK(log.events == Events{"b.toggled(1)", "b.clicked", "b.activated"});
 }
 
@@ -215,24 +215,24 @@ TEST_CASE("setChecked is silent, needs a checkable Button, and setCheckable(fals
     Log log;
     log.watch(b, "b");
     b.setChecked(true);  // not checkable: ignored
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
     b.setCheckable(true);
     CHECK(&b.setChecked(true) == &b);
-    CHECK(b.isChecked());
+    CHECK(b.checked());
     CHECK(b.state().has(wb::WidgetState::Checked));
     b.setChecked(true);
     b.setChecked(false);
     b.setChecked(true);
     CHECK(log.events.empty());
     b.setCheckable(false);
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
     CHECK_FALSE(b.state().has(wb::WidgetState::Checked));
     CHECK(log.events.empty());
     // A plain Button's click only clicks.
     r.frame();
     r.click(b);
     CHECK(log.events == Events{"b.clicked", "b.activated"});
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
 }
 
 TEST_CASE("a toggled slot that removes its checkable Button stops the click and the activation") {
@@ -269,8 +269,8 @@ TEST_CASE("an exclusive ButtonGroup keeps one button checked") {
     g.add(c);
     g.add(c);  // twice: once
     CHECK(g.buttons().size() == 3);
-    CHECK(a.isCheckable());  // add makes it checkable
-    CHECK(c.isCheckable());
+    CHECK(a.checkable());  // add makes it checkable
+    CHECK(c.checkable());
     Log log;
     log.watch(a, "a");
     log.watch(b, "b");
@@ -284,15 +284,15 @@ TEST_CASE("an exclusive ButtonGroup keeps one button checked") {
 
     r.click(b);
     CHECK(g.checked() == &b);
-    CHECK(b.isChecked());
-    CHECK_FALSE(a.isChecked());
+    CHECK(b.checked());
+    CHECK_FALSE(a.checked());
     // As Radio: toggled(false) on the one the group unchecked, then toggled(true) on this one.
     CHECK(log.events == Events{"a.toggled(0)", "b.toggled(1)", "changed(b)", "b.clicked", "b.activated"});
     log.events.clear();
 
     // Clicking the checked button leaves it checked, with no toggled and no checkedChanged.
     r.click(b);
-    CHECK(b.isChecked());
+    CHECK(b.checked());
     CHECK(g.checked() == &b);
     CHECK(log.events == Events{"b.clicked", "b.activated"});
     log.events.clear();
@@ -300,7 +300,7 @@ TEST_CASE("an exclusive ButtonGroup keeps one button checked") {
     // setChecked: the group unchecks the others and emits checkedChanged; toggled stays silent.
     a.setChecked(true);
     CHECK(g.checked() == &a);
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
     CHECK(log.events == Events{"changed(a)"});
     log.events.clear();
     a.setChecked(true);  // no change: nothing
@@ -324,32 +324,32 @@ TEST_CASE("ButtonGroup add, remove and setExclusive") {
     g.add(a);
     g.add(b);  // a is already checked: b is unchecked, silently
     CHECK(g.checked() == &a);
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
     CHECK(log.events.empty());
 
     CHECK(&g.setExclusive(false) == &g);
     CHECK_FALSE(g.exclusive());
     b.setChecked(true);
-    CHECK(a.isChecked());
-    CHECK(b.isChecked());
+    CHECK(a.checked());
+    CHECK(b.checked());
     CHECK(g.checked() == &a);  // the first checked, in add order
     CHECK(log.events == Events{"changed(a)"});
     log.events.clear();
     // Back to exclusive: the first checked stays, the rest are unchecked silently.
     g.setExclusive(true);
-    CHECK(a.isChecked());
-    CHECK_FALSE(b.isChecked());
+    CHECK(a.checked());
+    CHECK_FALSE(b.checked());
     CHECK(log.events.empty());
 
     // remove: the button leaves, keeps its state, and is checkable on its own.
     g.remove(a);
     CHECK(g.checked() == nullptr);
     CHECK(g.buttons().size() == 1);
-    CHECK(a.isChecked());
-    CHECK(a.isCheckable());
+    CHECK(a.checked());
+    CHECK(a.checkable());
     g.remove(a);  // not a member: nothing
     b.setChecked(true);
-    CHECK(a.isChecked());  // no longer in b's group
+    CHECK(a.checked());  // no longer in b's group
     CHECK(log.events == Events{"changed(b)"});
 
     // A button joins one group at a time: adding it to another takes it out of the first.
@@ -376,10 +376,10 @@ TEST_CASE("a non-exclusive ButtonGroup lets each button toggle") {
     r.frame();
     r.click(a);
     r.click(b);
-    CHECK(a.isChecked());
-    CHECK(b.isChecked());
+    CHECK(a.checked());
+    CHECK(b.checked());
     r.click(a);  // clicking a checked one unchecks it
-    CHECK_FALSE(a.isChecked());
+    CHECK_FALSE(a.checked());
     CHECK(g.checked() == &b);
     CHECK(log.events == Events{"a.toggled(1)", "changed(a)", "a.clicked", "a.activated", "changed(a)",
                                "a.toggled(0)", "changed(b)", "a.clicked", "a.activated"});
@@ -409,7 +409,7 @@ TEST_CASE("a Button removed or destroyed leaves its ButtonGroup") {
     g.add(*loose);
     loose->setChecked(true);
     CHECK(g.checked() == loose.get());
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
     loose.reset();
     CHECK(g.checked() == nullptr);
     CHECK(g.buttons().size() == 1);
@@ -426,10 +426,10 @@ TEST_CASE("a ButtonGroup destroyed before its buttons leaves them working on the
     g.reset();
     r.frame();
     r.click(b);  // no group: b checks without unchecking a
-    CHECK(a.isChecked());
-    CHECK(b.isChecked());
+    CHECK(a.checked());
+    CHECK(b.checked());
     r.click(b);
-    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.checked());
     // A later group takes them in.
     wb::ButtonGroup g2;
     g2.add(a);
@@ -452,10 +452,10 @@ TEST_CASE("slots may destroy the group or the button that emitted") {
         r.frame();
         r.click(a);
         CHECK(g == nullptr);
-        CHECK(a.isChecked());
+        CHECK(a.checked());
         CHECK(clicks == 1);
         r.click(b);  // on its own now
-        CHECK(a.isChecked());
+        CHECK(a.checked());
     }
     SUBCASE("toggled destroys the group") {
         a.toggled.connect([&](bool) { g.reset(); });
@@ -479,9 +479,9 @@ TEST_CASE("slots may destroy the group or the button that emitted") {
         g->checkedChanged.connect([&](wb::Button*) { g.reset(); });
         b.setChecked(true);
         CHECK(g == nullptr);
-        CHECK(b.isChecked());
+        CHECK(b.checked());
         a.setChecked(true);
-        CHECK(b.isChecked());
+        CHECK(b.checked());
     }
 }
 
@@ -503,8 +503,8 @@ TEST_CASE("a toggled(false) slot may destroy the group, another button or the ac
         a.toggled.connect([&](bool on) { if (!on) g.reset(); });
         r.click(c);
         CHECK(g == nullptr);
-        CHECK_FALSE(a.isChecked());
-        CHECK(c.isChecked());
+        CHECK_FALSE(a.checked());
+        CHECK(c.checked());
         // No checkedChanged: the group is gone.
         CHECK(log.events == Events{"a.toggled(0)", "c.toggled(1)", "c.clicked", "c.activated"});
     }
@@ -543,8 +543,8 @@ TEST_CASE("a toggled(false) slot may destroy the group, another button or the ac
         r.click(c);
         // setChecked unchecked c and reported a; c's toggled(true) no longer holds, so it is
         // not emitted, and the group's report is the state as it is.
-        CHECK(a.isChecked());
-        CHECK_FALSE(c.isChecked());
+        CHECK(a.checked());
+        CHECK_FALSE(c.checked());
         CHECK(log.events == Events{"a.toggled(0)", "changed(a)", "changed(a)", "c.clicked", "c.activated"});
     }
 }

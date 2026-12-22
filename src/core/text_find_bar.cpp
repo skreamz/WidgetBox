@@ -25,7 +25,7 @@ namespace detail {
 class FindToggle : public Button {
 public:
     explicit FindToggle(std::string text) : Button(std::move(text)) { setCheckable(true); }
-    bool on() const { return isChecked(); }
+    bool on() const { return checked(); }
     void setOn(bool v) { setChecked(v); }
     std::string_view typeName() const override { return "FindToggle"; }
 };

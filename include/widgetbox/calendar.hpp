@@ -166,6 +166,8 @@ public:
     Size measure(Size available) override;
     /// Places the header buttons; a larger box grows the cells to fill it.
     void arrange(Rect r) override;
+    /// The pointer (hover, and the day pressed and released that a click selects) and the keys
+    /// above; a subclass that handles some events itself calls this for the rest.
     bool handleEvent(const Event& e) override;
 
 protected:

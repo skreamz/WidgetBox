@@ -457,7 +457,7 @@ std::vector<Step> Player::wideTour() {
                      click(*wide_t_.mute);
                      if (!playback_.muted()) return std::string("the mute button did not mute");
                      for (const Transport* tr : {&wide_t_, &narrow_t_})
-                         if (tr->mute && !tr->mute->isChecked())
+                         if (tr->mute && !tr->mute->checked())
                              return std::string("a mute button is not checked while muted");
                      const TrackRef t = playback_.current();
                      const bool before = liked_[t.album][t.track];
@@ -465,7 +465,7 @@ std::vector<Step> Player::wideTour() {
                      ++expectedToasts_;
                      if (liked_[t.album][t.track] == before) return std::string("the like button did nothing");
                      for (const Transport* tr : {&wide_t_, &narrow_t_})
-                         if (tr->like && tr->like->isChecked() == before)
+                         if (tr->like && tr->like->checked() == before)
                              return std::string("a like button's checked state does not follow the like");
                      return std::string();
                  }});

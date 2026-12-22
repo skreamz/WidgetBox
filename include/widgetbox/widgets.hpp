@@ -165,6 +165,8 @@ public:
     ~Button() override;
     /// Connects fn to clicked.
     Button& onClick(std::function<void()> fn);
+    /// Connects fn to toggled.
+    Button& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Relayouts and repaints when the text changes; does nothing when it equals text().
     Button& setText(std::string t);
     const std::string& text() const { return text_; }
@@ -193,13 +195,13 @@ public:
     /// it and takes it out of its ButtonGroup, both silently. False by default.
     Button& setCheckable(bool on);
     /// Whether setCheckable(true) is in effect (ButtonGroup::add sets it too).
-    bool isCheckable() const { return checkable_; }
+    bool checkable() const { return checkable_; }
     /// Sets the checked state of a checkable button (ignored on one that is not); emits no
     /// toggled. In a ButtonGroup a change goes through the group: checking a button of an
     /// exclusive group unchecks the others, and the group emits checkedChanged.
     Button& setChecked(bool on);
     /// Whether the Checked state is set (only a checkable button sets it).
-    bool isChecked() const { return state().has(WidgetState::Checked); }
+    bool checked() const { return state().has(WidgetState::Checked); }
     /// Widget::setTooltip, returning this type for fluent chains.
     Button& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.

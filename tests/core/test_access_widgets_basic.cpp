@@ -168,7 +168,7 @@ TEST_CASE("a checkable Button exposes checkable and checked, and Activate toggle
     REQUIRE(toggles.size() == 1);  // one toggle and one click, as Space
     CHECK(toggles[0]);
     CHECK(clicks == 1);
-    CHECK(b.isChecked());
+    CHECK(b.checked());
     node = f.tree().node(idOf(b));
     REQUIRE(node != nullptr);
     CHECK(node->info.states.checked);

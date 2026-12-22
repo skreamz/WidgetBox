@@ -113,7 +113,7 @@ Button& Button::setCheckable(bool on) {
 }
 
 Button& Button::setChecked(bool on) {
-    if (!checkable_ || on == isChecked()) return *this;
+    if (!checkable_ || on == checked()) return *this;
     setCheckedState(on);
     if (ButtonGroup* g = group_) {
         if (on && g->exclusive()) g->uncheckOthers(*this);
@@ -124,8 +124,8 @@ Button& Button::setChecked(bool on) {
 }
 
 void Button::activate() {
-    if (checkable_ && !(group_ && group_->exclusive() && isChecked())) {
-        const bool on = !isChecked();
+    if (checkable_ && !(group_ && group_->exclusive() && checked())) {
+        const bool on = !checked();
         ButtonGroup* const g = group_;
         // As Radio: the others first, then this one, then the signals.
         const std::vector<Button*> others =
@@ -139,10 +139,10 @@ void Button::activate() {
             if (group_ != g) break;  // the group is gone: the others may be too
             const auto& members = g->buttons();
             if (std::find(members.begin(), members.end(), other) == members.end()) continue;
-            if (!other->isChecked() && !removalPendingFor(*other)) other->toggled.emit(false);
+            if (!other->checked() && !removalPendingFor(*other)) other->toggled.emit(false);
         }
         if (removalPendingFor(*this)) return;
-        if (isChecked() == on) toggled.emit(on);
+        if (checked() == on) toggled.emit(on);
         if (removalPendingFor(*this)) return;
         if (g && group_ == g) g->checkedChanged.emit(g->checked());
         if (removalPendingFor(*this)) return;
