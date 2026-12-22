@@ -450,7 +450,7 @@ native.setWake([] { /* make the host loop run poll() soon; any thread, cheap */ 
 native.attach(window, {wb::native::HandleKind::Win32, hwnd});   // once per OS window
 native.refresh();                                       // at startup and when the host's toolkit reports a settings change
 // each frame, after the host's events and before Context::update:
-native.poll();
+native.poll();                                          // with a NativeLink (below): link.poll() instead
 // before destroying the OS window:
 native.detach(window);
 ```

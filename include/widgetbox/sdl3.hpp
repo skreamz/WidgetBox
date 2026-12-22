@@ -1007,8 +1007,9 @@ public:
 ///
 /// Android: a re-creation that WidgetBoxActivity keeps the host through (the
 /// [mobile guide](mobile.md), section 3) needs SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, which the
-/// constructor sets (without it SDL ends the process at the new activity's onCreate, and
-/// WidgetBoxActivity then lets SDL quit as it would alone). After the re-creation SDL's activity
+/// constructor sets to "1" unless the host set it already (without it SDL ends the process at the
+/// new activity's onCreate, and WidgetBoxActivity then lets SDL quit as it would alone). A host
+/// that wants SDL's quit sets it to "0" before constructing the link. After the re-creation SDL's activity
 /// is a new Java object: poll() notices it, re-attaches the windows, which moves the native
 /// module's listeners (the keyboard, the settings, the density, the screen reader) to the new
 /// activity, and reports it (Polled::reattached). One link, like one native::Platform, per
@@ -1029,7 +1030,8 @@ public:
     };
 
     /// The Context, the sdl3::Platform and the native::Platform outlive the link. Android: sets
-    /// SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY to "1".
+    /// SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY to "1" unless the host set it (to any value: "0"
+    /// opts out of surviving re-creations).
     NativeLink(Context& ctx, Platform& sdl, native::Platform& native);
     /// Detaches the windows it attached (native::Platform::detach).
     ~NativeLink();
@@ -1048,7 +1050,9 @@ public:
     /// Detaches the window (native::Platform::detach). A host that destroys a window while the
     /// link lives calls it first.
     void detach(WindowId id);
-    /// Each SDL event the host takes, after its own handling: re-reads the native settings
+    /// Each SDL event the host takes, once, anywhere in its event drain (it only posts a re-read,
+    /// so the order does not matter; the examples call it first, before handling that may skip
+    /// the rest of the drain for an event): re-reads the native settings
     /// (native::Platform::refresh) on the events after which wb::App does: the system theme
     /// changing, a window gaining focus, a display's content scale changing and the app entering
     /// the foreground. Settings the OS does not push (Windows: text size and animations) are
@@ -1060,7 +1064,10 @@ public:
     /// then, when native::Platform::displayDensity() changed since the link last saw it, gives it
     /// to the sdl3::Platform as every window's display scale (setDisplayScaleOverride). Only
     /// Android reports a density, so elsewhere the link never touches the override. Call it once
-    /// right after the first refresh() too, so the first frame has the density.
+    /// right after the first refresh() too, so the first frame has the density. It includes
+    /// native::Platform::poll() (the settings, the keyboard, the haptics, the screen reader's
+    /// actions): with a link the host calls this instead. A host that polls the native::Platform
+    /// as well still gets the re-attach and the density, which the link checks at every poll.
     Polled poll();
 
 private:

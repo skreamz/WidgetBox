@@ -92,8 +92,7 @@ struct NativeLink::Impl {
 
   // Android: SDL's activity is another object (a kept re-creation): take a reference to it and
   // re-attach every window that is still mapped (a window destroyed without detach is dropped,
-  // so it cannot take the listeners from a live one). Checked only after a poll() that applied
-  // something, since a re-creation posts to the native module.
+  // so it cannot take the listeners from a live one). Checked at every poll().
   bool followActivity() {
 #if defined(SDL_PLATFORM_ANDROID)
     if (!activity) return false;
@@ -131,8 +130,12 @@ NativeLink::NativeLink(Context& ctx, Platform& sdl, native::Platform& native)
     : impl_(std::make_unique<Impl>(ctx, sdl, native)) {
 #if defined(SDL_PLATFORM_ANDROID)
   // The new activity's SDLActivity.onCreate ends the process without it (SDL 3.4.18's
-  // nativeAllowRecreateActivity); WidgetBoxActivity parks the host only when it is set.
-  SDL_SetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, "1");
+  // nativeAllowRecreateActivity); WidgetBoxActivity parks the host only when it is set. A value
+  // the host set (any value, including "0" for SDL's quit) stands: SDL 3.4.18 flips its Android
+  // flag on every SDL_SetHint of this hint, even one its priority check refuses, so the link does
+  // not call it at all then.
+  if (!SDL_GetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY))
+    SDL_SetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, "1");
 #endif
 }
 
@@ -161,7 +164,10 @@ void NativeLink::processEvent(const SDL_Event& e) {
 NativeLink::Polled NativeLink::poll() {
   Polled r;
   r.any = impl_->native.poll();
-  if (r.any) r.reattached = impl_->followActivity();
+  // Every poll, not only one that applied something: a host that also polls the native::Platform
+  // itself may have taken the re-creation's post (one SDL_GetAndroidActivity and IsSameObject on
+  // Android, nothing elsewhere).
+  r.reattached = impl_->followActivity();
   // Android: the display's density replaces SDL's content scale, which SDL 3.4.18 sets only at
   // startup, so a display-size change (configChanges lists density: no re-creation) re-scales
   // every window at once. Only a change is applied, so a host's own override lasts until the next

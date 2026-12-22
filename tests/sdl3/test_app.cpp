@@ -387,6 +387,33 @@ TEST_CASE("NativeLink: the display-scale override is the host's until a density 
   ctx.setPlatform(nullptr);
 }
 
+TEST_CASE("NativeLink: a host that polls the native::Platform itself first still gets the density") {
+  // The link checks what it follows (the density; on Android the activity) at every poll, not
+  // only when its own native::Platform::poll() applied something: here the host's own poll takes
+  // the report first.
+  OffscreenDriver offscreen;
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform sdl;
+  Window& w = ctx.createWindow({.title = "N", .size{320, 200}});
+  REQUIRE(sdl.openWindow(w) != nullptr);
+  ctx.setPlatform(&sdl);
+  sdl.syncWindows(ctx);
+  {
+    native::Platform np(ctx);
+    sdl3::NativeLink link(ctx, sdl, np);
+    link.attach(w);
+    const float density = w.dpiScale() * 2.0f;
+    native::detail::PlatformAccess::shared(np).postDisplayDensity(density);
+    CHECK(np.poll());  // the host's own poll applied the report
+    const sdl3::NativeLink::Polled r = link.poll();
+    CHECK_FALSE(r.any);  // nothing left for the link's
+    CHECK_FALSE(r.reattached);
+    CHECK(w.dpiScale() == doctest::Approx(density));  // still applied
+  }
+  ctx.setPlatform(nullptr);
+}
+
 TEST_CASE("NativeLink: an unmapped window is not attached, and settings events refresh harmlessly") {
   OffscreenDriver offscreen;
   sdl3::test::SdlVideo v;

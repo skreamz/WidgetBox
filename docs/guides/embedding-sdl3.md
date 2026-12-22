@@ -249,10 +249,12 @@ On Android, keep polling while the app is in the background: an activity re-crea
 ```cpp
 wb::native::Platform native(ctx);
 ctx.setHaptics(&native.haptics());    // before the first frame
-// ... each frame: native.poll();      // it sends the pending requests
+// ... each frame: native.poll();      // it sends the pending requests (with a NativeLink: link.poll())
 // before destroying `native`:
 ctx.setHaptics(nullptr);
 ```
+
+With a `sdl3::NativeLink` (above), call `link.poll()` each frame instead of `native.poll()`: it includes it.
 
 `haptics()` lives as long as the `Platform`, so detach it first. It records at most one request per kind and sends them from `poll()`, so a host that never polls feels nothing. Requests made while the Context is suspended or before a window is attached are dropped. Any other `HapticsBackend` works the same way.
 
@@ -265,10 +267,10 @@ ctx.setHaptics(nullptr);
 ```cpp
 wb::native::Platform native(ctx);
 native.setWake(platform.wakeHook());
-native.attach(main, nativeWindow);                  // a wb::native::NativeWindow for the host's window
+native.attach(main, nativeWindow);                  // a wb::native::NativeWindow (with a NativeLink: link.attach(main))
 ctx.setAccessibilityBridge(native.accessibility()); // after attach; null where there is none
 // ... each frame, after the events and before ctx.update(dt):
-native.poll();                                      // the reader's state and the actions it asks for
+native.poll();                                      // the reader's state and its actions (with a NativeLink: link.poll())
 // teardown, before destroying `native`:
 ctx.setAccessibilityBridge(nullptr);
 ```
