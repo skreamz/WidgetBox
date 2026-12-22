@@ -76,6 +76,16 @@ TEST_CASE("every AccessRole has an Android class") {
     }
 }
 
+TEST_CASE("a checkable Button's Android class is ToggleButton") {
+    wb::AccessInfo info;
+    info.role = AccessRole::Button;
+    CHECK(nd::androidClassName(info) == "android.widget.Button");
+    info.states.checkable = true;
+    CHECK(nd::androidClassName(info) == "android.widget.ToggleButton");
+    info.role = AccessRole::Checkbox;
+    CHECK(nd::androidClassName(info) == "android.widget.CheckBox");
+}
+
 TEST_CASE("android actions round-trip") {
     namespace aa = nd::android_action;
     using A = AccessAction;

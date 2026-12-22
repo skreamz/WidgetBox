@@ -185,11 +185,13 @@ std::string_view atspiRoleName(AccessRole r) {
 
 std::uint32_t atspiRole(const AccessInfo& info) {
     if (info.role == AccessRole::TextField && info.states.password) return 40;
+    if (info.role == AccessRole::Button && info.states.checkable) return 62;  // TOGGLE_BUTTON
     return atspiRole(info.role);
 }
 
 std::string_view atspiRoleName(const AccessInfo& info) {
     if (info.role == AccessRole::TextField && info.states.password) return "password text";
+    if (info.role == AccessRole::Button && info.states.checkable) return "toggle button";
     return atspiRoleName(info.role);
 }
 
@@ -264,7 +266,9 @@ MacRole macRole(const AccessNode& n) {
         case AccessRole::Generic: return {"AXGroup", {}};
         case AccessRole::Group: return {"AXGroup", {}};
         case AccessRole::Text: return {"AXStaticText", {}};
-        case AccessRole::Button: return {"AXButton", {}};
+        // A checkable Button is AppKit's toggle button: a check box with the toggle subrole.
+        case AccessRole::Button:
+            return n.info.states.checkable ? MacRole{"AXCheckBox", "AXToggle"} : MacRole{"AXButton", {}};
         case AccessRole::Checkbox: return {"AXCheckBox", {}};
         case AccessRole::Radio: return {"AXRadioButton", {}};
         case AccessRole::Slider: return {"AXSlider", {}};

@@ -40,6 +40,9 @@ void addRules(Theme& t) {
                         .padding = Insets{k.controlPadX, k.controlPadY, k.controlPadX, k.controlPadY},
                         .shadow = k.elevation1,
                         .transitionSeconds = k.transitionSeconds});
+    // A checked checkable Button: a quarter of the way to the primary colour, with a primary
+    // border. Before the hover and press rules, which tint it like any other background.
+    t.rule({"Button", "", WidgetState::Checked}, {.border = p.primary, .backgroundMix = ColorMix{p.primary, 0.25f}});
     t.rule({"Button", "", WidgetState::Hovered}, {.backgroundMix = hoverMix});
     t.rule({"Button", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"Button", "", WidgetState::Disabled}, {.foreground = p.textMuted, .clearShadow = true});

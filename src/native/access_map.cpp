@@ -107,6 +107,11 @@ std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& h
     return a;
 }
 
+std::string_view androidClassName(const AccessInfo& info) {
+    if (info.role == AccessRole::Button && info.states.checkable) return "android.widget.ToggleButton";
+    return androidClassName(info.role);
+}
+
 IosTraits iosTraits(const AccessInfo& info) {
     using R = AccessRole;
     IosTraits t;

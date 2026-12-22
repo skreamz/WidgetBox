@@ -49,8 +49,9 @@ std::uint32_t atspiRole(AccessRole r);
 // GetRoleName: "push button", "check box", ...
 std::string_view atspiRoleName(AccessRole r);
 // The role of a node as the bridges report it (they call these, not the AccessRole overloads): a
-// TextField with states.password is PASSWORD_TEXT (40) and "password text"; every other node is
-// the AccessRole's.
+// TextField with states.password is PASSWORD_TEXT (40) and "password text", a Button with
+// states.checkable is TOGGLE_BUTTON (62) and "toggle button"; every other node is the
+// AccessRole's.
 std::uint32_t atspiRole(const AccessInfo& info);
 std::string_view atspiRoleName(const AccessInfo& info);
 
@@ -87,6 +88,7 @@ struct MacRole {
     std::string_view role, subrole;
     bool operator==(const MacRole&) const = default;
 };
-MacRole macRole(const AccessNode& n);  // n.children decides ListItem; states.password a TextField's subrole
+MacRole macRole(const AccessNode& n);  // n.children decides ListItem; states.password a TextField's subrole;
+                                       // states.checkable makes a Button AXCheckBox/AXToggle
 
 }  // namespace wb::native::detail

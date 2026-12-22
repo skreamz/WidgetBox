@@ -10,7 +10,8 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
   - `Slider::setOrientation`;
-  - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`).
+  - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
+  - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -203,6 +204,36 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
   - `setResizable(true)` resizes the card by its edges and corners, with a grip (part `grip`) at the bottom-right corner.
   - `setCardSize` and `resetPlacement` set the size and the placement from code.
   - Escape during a move or resize restores the card.
+
+### Buttons: alignment, trailing icons, checkable buttons and groups
+
+- **Content alignment.** A Button lays its icons and text out as one group. `setContentAlign(wb::Align::Center)` centres the group in a button wider than it (a stretched toolbar or form button), and `Align::End` puts it flush right. The default, `Align::Start`, is the layout Button always had. Alignment never changes the measured size; a group wider than the button starts at the left and the text elides.
+- **Trailing icon.** `setTrailing(&child)` marks one child, already added to the button, to go after the text: a drop-down chevron, a shortcut badge, an external-link mark. The other children stay before the text. `setTrailing(nullptr)` clears the mark, and so does removing or moving the child. The accessible name is still the text.
+- **Checkable buttons.** `setCheckable(true)` turns a Button into a toggle button, such as a Like or Mute button:
+  - a click, Enter, Space, gamepad A or the screen reader's Activate flips it and emits `toggled(bool)`, then `clicked`, then `activated`;
+  - `setChecked(bool)` sets it from code and emits no `toggled`;
+  - the Checked state drives the theme's `Button:checked` rules (a primary-tinted background and a primary border in the built-in themes; hover and press still tint it);
+  - screen readers hear a toggle button with its on or off state.
+
+  ```cpp
+  auto& like = row.add<wb::Button>("Like");
+  like.add<wb::Image>(heartIcon);
+  like.setCheckable(true);
+  like.toggled.connect([&](bool on) { track.setLiked(on); });
+  ```
+- **ButtonGroup** (`<widgetbox/button_group.hpp>`) ties checkable buttons together, for a segmented control or a toolbar's mode buttons. It is not a widget, so the buttons stay where they are in the tree.
+  - `add(button)` makes the button checkable; `remove(button)` takes it out.
+  - Exclusive by default: checking one unchecks the others, and clicking the checked one leaves it checked. `setExclusive(false)` lets each button toggle on its own.
+  - `checked()` is the checked button, or null.
+  - `checkedChanged(Button*)` fires with `checked()` whenever a button of the group is checked or unchecked, by the user or by `setChecked`. The buttons the group unchecks emit no `toggled`, so listen to the group.
+  - A button that is destroyed leaves the group, and a group destroyed first leaves its buttons working on their own. A button joins one group at a time.
+
+  ```cpp
+  wb::ButtonGroup modes;  // lives as long as the screen, beside the widgets
+  for (const char* name : {"Move", "Rotate", "Scale"}) modes.add(bar.add<wb::Button>(name));
+  modes.buttons()[0]->setChecked(true);
+  modes.checkedChanged.connect([&](wb::Button* b) { if (b) setTool(b->text()); });
+  ```
 
 ### Text input rules
 

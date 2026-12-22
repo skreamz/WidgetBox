@@ -6,6 +6,7 @@
 #include "widgetbox/animation.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/binding_button.hpp"
+#include "widgetbox/button_group.hpp"
 #include "widgetbox/button_prompt.hpp"
 #include "widgetbox/color.hpp"
 #include "widgetbox/color_picker.hpp"

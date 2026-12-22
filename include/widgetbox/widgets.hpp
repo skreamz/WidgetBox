@@ -131,14 +131,24 @@ private:
     std::string reserve_;         ///< setReserveText
 };
 
+class ButtonGroup;
+
 /// A clickable text button. It draws its own text in style().foreground. Children the user adds
 /// (icons) are laid out left to right before the text, 6 apart and vertically centred, each at its
-/// preferred size. Laying a child out makes it not hit-test visible, so a click on an icon lands
-/// on the Button. Only the direct children: an icon's own hit-test visible descendants still take
-/// the click (make them not hit-test visible, or use a leaf widget as the icon).
+/// preferred size; one child marked by setTrailing goes after the text. Laying a child out makes
+/// it not hit-test visible, so a click on an icon lands on the Button. Only the direct children:
+/// an icon's own hit-test visible descendants still take the click (make them not hit-test
+/// visible, or use a leaf widget as the icon). Clicking, Enter, Space or gamepad A emits clicked.
+///
+/// Checkable (setCheckable(true)): the button holds a checked state (WidgetState::Checked, which
+/// the `:checked` theme rules style) that a user activation flips, emitting toggled and then
+/// clicked. In an exclusive ButtonGroup (button_group.hpp) activating the checked button leaves it
+/// checked and emits only clicked.
 class Button : public Widget {
 public:
     explicit Button(std::string text) : text_(std::move(text)) {}
+    /// Leaves its ButtonGroup, if any (the group forgets it; no signal).
+    ~Button() override;
     /// Connects fn to clicked.
     Button& onClick(std::function<void()> fn);
     /// Relayouts and repaints when the text changes; does nothing when it equals text().
@@ -147,8 +157,34 @@ public:
     /// The children's widths, 6 between items, the text width and the padding; the height is the
     /// tallest of the children and the text, plus the padding.
     Size measure(Size available) override;
-    /// Lays the children out from the content box's left edge; the text follows them.
+    /// Lays the children out in child order (trailing() last, after the text), 6 apart and
+    /// centred vertically, as one group placed in the content box by contentAlign(). A group
+    /// wider than the content box starts at its left edge and the text elides.
     void arrange(Rect r) override;
+    /// Where the icon-and-text group sits in the content box: Start (the default, flush left),
+    /// Center or End (flush right); Fill counts as Start. The measured size does not change.
+    /// Relayouts when it changes.
+    Button& setContentAlign(Align a);
+    /// The alignment set by setContentAlign; Align::Start by default.
+    Align contentAlign() const { return contentAlign_; }
+    /// Marks one child to be laid out after the text (a chevron, a shortcut badge); the other
+    /// children stay before it. Null clears the mark; a widget that is not a child of this
+    /// button is ignored. The mark clears itself when the child leaves the button (removed or
+    /// moved). The accessible name is unchanged. Relayouts when it changes.
+    Button& setTrailing(Widget* child);
+    /// The child marked by setTrailing, or null.
+    Widget* trailing() const { return trailing_; }
+    /// Makes the button hold a checked state that activations flip. setCheckable(false) unchecks
+    /// it and takes it out of its ButtonGroup, both silently. False by default.
+    Button& setCheckable(bool on);
+    /// Whether setCheckable(true) is in effect (ButtonGroup::add sets it too).
+    bool isCheckable() const { return checkable_; }
+    /// Sets the checked state of a checkable button (ignored on one that is not); emits no
+    /// toggled. In a ButtonGroup a change goes through the group: checking a button of an
+    /// exclusive group unchecks the others, and the group emits checkedChanged.
+    Button& setChecked(bool on);
+    /// Whether the Checked state is set (only a checkable button sets it).
+    bool isChecked() const { return state().has(WidgetState::Checked); }
     /// Widget::setTooltip, returning this type for fluent chains.
     Button& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     std::string_view typeName() const override { return "Button"; }
@@ -156,16 +192,31 @@ public:
     bool focusable() const override { return true; }
 
     Signal<> clicked;
+    /// Fires with the new value when the user flips a checkable button (a click, Enter, Space,
+    /// gamepad A or the accessibility Activate), before clicked; never from setChecked, nor for
+    /// the buttons an exclusive group unchecks (its checkedChanged reports those).
+    Signal<bool> toggled;
 
 protected:
-    void activate() override { clicked.emit(); }
+    /// A checkable button flips its state first (toggled, then its group's checkedChanged),
+    /// unless it is the checked button of an exclusive group; then clicked. A button awaiting
+    /// removal after toggled emits nothing more.
+    void activate() override;
     void paintContent(Painter& p) override;
-    /// Named by label(), else text(); Activate emits clicked (Widget's default).
+    /// Named by label(), else text(); a checkable button is checkable (and checked when it is);
+    /// Activate runs activate(), as a click does (Widget's default).
     void describeAccessibility(AccessInfo& out) const override;
+    /// Clears trailing() when that child leaves.
+    void childDetached(Widget& child) override;
 
 private:
+    friend class ButtonGroup;
     std::string text_;
     Rect textBox_{};  ///< where the text is drawn, relative to bounds()' origin; set by arrange
+    Widget* trailing_ = nullptr;
+    ButtonGroup* group_ = nullptr;  ///< set and cleared by ButtonGroup
+    Align contentAlign_ = Align::Start;
+    bool checkable_ = false;
 };
 
 namespace detail {

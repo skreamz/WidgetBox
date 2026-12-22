@@ -26,6 +26,9 @@ Button {
 }
 // Relative tints, applied over whatever the type and tag rules produced. Hovered and pressed
 // together apply both, hover first.
+// A checked checkable Button: a quarter of the way to the primary colour, with a primary border.
+// Before :hover and :pressed, which tint it like any other background.
+Button:checked { background: mix($primary, 25%); border-color: $primary }
 Button:hover { background: mix($hover-tint, $hover-amount) }
 Button:pressed { background: mix($press-tint, $press-amount) }
 Button:disabled { color: $text-muted; shadow: none }

@@ -1,0 +1,508 @@
+// Button's content alignment, trailing icon and checkable state, and ButtonGroup (gap batch 7).
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/button_group.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/theme.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+
+constexpr wb::TextureId kGlyphAtlas{1};
+constexpr float kGlyph = 0.6f * 14;  // one character's width in the test font
+
+// A fixed-size widget.
+struct Box : wb::Widget {
+    wb::Size size;
+    explicit Box(wb::Size s) : size(s) {}
+    wb::Size measure(wb::Size) override { return size; }
+};
+
+float firstGlyphX(const wb::DrawList& dl) {
+    float x = 1e9f;
+    for (auto& c : dl.commands)
+        if (c.texture == kGlyphAtlas)
+            for (unsigned i = 0; i < c.indexCount; ++i)
+                x = std::min(x, dl.vertices[dl.indices[c.indexOffset + i]].pos.x);
+    return x;
+}
+
+float right(wb::Rect r) { return r.x + r.w; }
+
+// A 400 x 200 window with a Row of buttons.
+struct Rig {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    wb::Row& row = win.root().add<wb::Row>();
+    void frame() { ctx.update(0); }
+    void click(const wb::Widget& w) {
+        const wb::Vec2 p = w.bounds().center();
+        ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, p});
+        ctx.queueEvent(win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, p});
+        ctx.update(0);
+    }
+    void key(wb::Key k) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, {}});
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, {}});
+        ctx.update(0);
+    }
+};
+
+// A 300-wide Button "Hi" with a 16 x 16 leading icon and a 10 x 10 trailing icon (added first,
+// so the child order differs from the layout order).
+struct Aligned {
+    wb::Button& b;
+    Box& trail;
+    Box& icon;
+    explicit Aligned(wb::Row& row)
+        : b(row.add<wb::Button>("Hi")), trail(b.add<Box>(wb::Size{10, 10})), icon(b.add<Box>(wb::Size{16, 16})) {
+        b.layout().minSize = {300, 0};
+        b.layout().crossAlign = wb::Align::Start;
+        b.setTrailing(&trail);
+    }
+};
+
+// Records every signal a button and its group emit, in order.
+struct Log {
+    std::vector<std::string> events;
+    void watch(wb::Button& b, const std::string& name) {
+        b.toggled.connect([this, name](bool on) { events.push_back(name + (on ? ".toggled(1)" : ".toggled(0)")); });
+        b.clicked.connect([this, name] { events.push_back(name + ".clicked"); });
+        b.activated.connect([this, name] { events.push_back(name + ".activated"); });
+    }
+    void watch(wb::ButtonGroup& g) {
+        g.checkedChanged.connect([this](wb::Button* b) {
+            events.push_back("changed(" + (b ? b->text() : std::string("null")) + ")");
+        });
+    }
+};
+
+using Events = std::vector<std::string>;
+
+}  // namespace
+
+// ---- Content alignment and the trailing icon ----
+
+TEST_CASE("Button content alignment defaults to Start and leaves the layout as it was") {
+    Rig r;
+    auto& b = r.row.add<wb::Button>("Hi");
+    CHECK(b.contentAlign() == wb::Align::Start);
+    CHECK(b.trailing() == nullptr);
+    b.layout().minSize = {300, 0};
+    r.frame();
+    CHECK(firstGlyphX(r.ctx.paintWindow(r.win)) == doctest::Approx(b.bounds().x + 12));
+}
+
+TEST_CASE("Button places the icon, text and trailing icon at Start, Center or End") {
+    Rig r;
+    Aligned a(r.row);
+    CHECK(&a.b.setContentAlign(wb::Align::Start) == &a.b);
+    r.frame();
+    const wb::Rect bb = a.b.bounds();
+    REQUIRE(bb.w == doctest::Approx(300));
+    REQUIRE(a.b.style().padding.left == 12);
+    // The group: 16 + 6 + text + 6 + 10.
+    const float text = 2 * kGlyph;
+    const float group = 16 + 6 + text + 6 + 10;
+    const float content = 300 - 24;
+    for (auto [align, offset] : {std::pair{wb::Align::Start, 0.f}, std::pair{wb::Align::Center, (content - group) / 2},
+                                 std::pair{wb::Align::End, content - group}}) {
+        CAPTURE(static_cast<int>(align));
+        a.b.setContentAlign(align);
+        CHECK(a.b.contentAlign() == align);
+        r.frame();
+        const float x0 = bb.x + 12 + offset;
+        CHECK(a.icon.bounds().x == doctest::Approx(x0));
+        // The glyphs snap to whole pixels.
+        CHECK(std::abs(firstGlyphX(r.ctx.paintWindow(r.win)) - (x0 + 16 + 6)) <= 0.5f);
+        CHECK(a.trail.bounds().x == doctest::Approx(x0 + 16 + 6 + text + 6));
+        CHECK(a.trail.bounds().w == doctest::Approx(10));
+        // Vertically centred like the leading icons.
+        CHECK(a.trail.bounds().y == doctest::Approx(a.icon.bounds().y + 3));
+        CHECK_FALSE(a.trail.hitTestVisible());
+    }
+    CHECK(right(a.trail.bounds()) == doctest::Approx(right(bb) - 12));  // End is flush right
+    // The measured width is unchanged by alignment: the children and the text, as before.
+    CHECK(a.b.measure({400, 200}).w == doctest::Approx(group + 24));
+}
+
+TEST_CASE("a Button too narrow for its group elides the text and keeps the trailing icon inside") {
+    Rig r;
+    auto& b = r.row.add<wb::Button>("A long label");
+    auto& trail = b.add<Box>(wb::Size{10, 10});
+    b.setTrailing(&trail).setContentAlign(wb::Align::Center);
+    b.layout().maxSize = {80, 1000};
+    b.layout().crossAlign = wb::Align::Start;
+    r.frame();
+    REQUIRE(b.bounds().w == doctest::Approx(80));
+    // No room to centre: the group starts at the content box and the icon ends at its edge.
+    CHECK(firstGlyphX(r.ctx.paintWindow(r.win)) == doctest::Approx(b.bounds().x + 12));
+    CHECK(right(trail.bounds()) == doctest::Approx(right(b.bounds()) - 12));
+}
+
+TEST_CASE("Button's trailing mark is cleared by null, by the child's removal and ignores strangers") {
+    Rig r;
+    Aligned a(r.row);
+    r.frame();
+    CHECK(a.b.trailing() == &a.trail);
+    // A widget that is not a child is ignored.
+    auto& stranger = r.row.add<Box>(wb::Size{5, 5});
+    a.b.setTrailing(&stranger);
+    CHECK(a.b.trailing() == &a.trail);
+    a.b.setTrailing(nullptr);
+    CHECK(a.b.trailing() == nullptr);
+    r.frame();
+    // Back in child order: the old trailing icon is first again.
+    CHECK(a.trail.bounds().x == doctest::Approx(a.b.bounds().x + 12));
+    a.b.setTrailing(&a.trail);
+    r.frame();
+    a.trail.remove();
+    r.frame();
+    CHECK(a.b.trailing() == nullptr);
+    CHECK(a.icon.bounds().x == doctest::Approx(a.b.bounds().x + 12));
+    // Moving the child to another parent clears it too.
+    auto& other = a.b.add<Box>(wb::Size{8, 8});
+    a.b.setTrailing(&other);
+    other.moveTo(r.row);
+    CHECK(a.b.trailing() == nullptr);
+}
+
+// ---- Checkable buttons ----
+
+TEST_CASE("a checkable Button flips on a click, Space and Enter: toggled, then clicked, then activated") {
+    Rig r;
+    auto& b = r.row.add<wb::Button>("Like");
+    CHECK_FALSE(b.isCheckable());
+    CHECK(&b.setCheckable(true) == &b);
+    CHECK(b.isCheckable());
+    CHECK_FALSE(b.isChecked());
+    Log log;
+    log.watch(b, "b");
+    r.frame();
+    r.click(b);
+    CHECK(b.isChecked());
+    CHECK(b.state().has(wb::WidgetState::Checked));
+    CHECK(log.events == Events{"b.toggled(1)", "b.clicked", "b.activated"});
+    log.events.clear();
+    b.focus();
+    r.key(wb::Key::Space);
+    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.state().has(wb::WidgetState::Checked));
+    CHECK(log.events == Events{"b.toggled(0)", "b.clicked", "b.activated"});
+    log.events.clear();
+    r.key(wb::Key::Enter);
+    CHECK(b.isChecked());
+    CHECK(log.events == Events{"b.toggled(1)", "b.clicked", "b.activated"});
+}
+
+TEST_CASE("setChecked is silent, needs a checkable Button, and setCheckable(false) unchecks") {
+    Rig r;
+    auto& b = r.row.add<wb::Button>("Like");
+    Log log;
+    log.watch(b, "b");
+    b.setChecked(true);  // not checkable: ignored
+    CHECK_FALSE(b.isChecked());
+    b.setCheckable(true);
+    CHECK(&b.setChecked(true) == &b);
+    CHECK(b.isChecked());
+    CHECK(b.state().has(wb::WidgetState::Checked));
+    b.setChecked(true);
+    b.setChecked(false);
+    b.setChecked(true);
+    CHECK(log.events.empty());
+    b.setCheckable(false);
+    CHECK_FALSE(b.isChecked());
+    CHECK_FALSE(b.state().has(wb::WidgetState::Checked));
+    CHECK(log.events.empty());
+    // A plain Button's click only clicks.
+    r.frame();
+    r.click(b);
+    CHECK(log.events == Events{"b.clicked", "b.activated"});
+    CHECK_FALSE(b.isChecked());
+}
+
+TEST_CASE("a toggled slot that removes its checkable Button stops the click and the activation") {
+    Rig r;
+    auto& b = r.row.add<wb::Button>("X");
+    b.setCheckable(true);
+    int clicks = 0, acts = 0;
+    bool gone = false;
+    b.toggled.connect([&](bool) { b.remove(); });
+    b.clicked.connect([&] { ++clicks; });
+    b.activated.connect([&] { ++acts; });
+    b.destroyed.connect([&] { gone = true; });
+    r.frame();
+    r.click(b);
+    r.frame();
+    CHECK(gone);
+    CHECK(clicks == 0);
+    CHECK(acts == 0);  // runActivate skips a widget awaiting removal
+    CHECK(r.row.children().empty());
+}
+
+// ---- ButtonGroup ----
+
+TEST_CASE("an exclusive ButtonGroup keeps one button checked") {
+    Rig r;
+    auto& a = r.row.add<wb::Button>("a");
+    auto& b = r.row.add<wb::Button>("b");
+    auto& c = r.row.add<wb::Button>("c");
+    wb::ButtonGroup g;
+    CHECK(g.exclusive());
+    CHECK(g.checked() == nullptr);
+    g.add(a);
+    g.add(b);
+    g.add(c);
+    g.add(c);  // twice: once
+    CHECK(g.buttons().size() == 3);
+    CHECK(a.isCheckable());  // add makes it checkable
+    CHECK(c.isCheckable());
+    Log log;
+    log.watch(a, "a");
+    log.watch(b, "b");
+    log.watch(g);
+    r.frame();
+
+    r.click(a);
+    CHECK(g.checked() == &a);
+    CHECK(log.events == Events{"a.toggled(1)", "changed(a)", "a.clicked", "a.activated"});
+    log.events.clear();
+
+    r.click(b);
+    CHECK(g.checked() == &b);
+    CHECK(b.isChecked());
+    CHECK_FALSE(a.isChecked());
+    // The unchecked one emits no toggled: checkedChanged tells the group's listeners.
+    CHECK(log.events == Events{"b.toggled(1)", "changed(b)", "b.clicked", "b.activated"});
+    log.events.clear();
+
+    // Clicking the checked button leaves it checked, with no toggled and no checkedChanged.
+    r.click(b);
+    CHECK(b.isChecked());
+    CHECK(g.checked() == &b);
+    CHECK(log.events == Events{"b.clicked", "b.activated"});
+    log.events.clear();
+
+    // setChecked: the group unchecks the others and emits checkedChanged; toggled stays silent.
+    a.setChecked(true);
+    CHECK(g.checked() == &a);
+    CHECK_FALSE(b.isChecked());
+    CHECK(log.events == Events{"changed(a)"});
+    log.events.clear();
+    a.setChecked(true);  // no change: nothing
+    CHECK(log.events.empty());
+    a.setChecked(false);  // an exclusive group may end with none checked
+    CHECK(g.checked() == nullptr);
+    CHECK(log.events == Events{"changed(null)"});
+}
+
+TEST_CASE("ButtonGroup add, remove and setExclusive") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{400, 200}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Button>("a");
+    auto& b = row.add<wb::Button>("b");
+    a.setCheckable(true).setChecked(true);
+    b.setCheckable(true).setChecked(true);
+    wb::ButtonGroup g;
+    Log log;
+    log.watch(g);
+    g.add(a);
+    g.add(b);  // a is already checked: b is unchecked, silently
+    CHECK(g.checked() == &a);
+    CHECK_FALSE(b.isChecked());
+    CHECK(log.events.empty());
+
+    CHECK(&g.setExclusive(false) == &g);
+    CHECK_FALSE(g.exclusive());
+    b.setChecked(true);
+    CHECK(a.isChecked());
+    CHECK(b.isChecked());
+    CHECK(g.checked() == &a);  // the first checked, in add order
+    CHECK(log.events == Events{"changed(a)"});
+    log.events.clear();
+    // Back to exclusive: the first checked stays, the rest are unchecked silently.
+    g.setExclusive(true);
+    CHECK(a.isChecked());
+    CHECK_FALSE(b.isChecked());
+    CHECK(log.events.empty());
+
+    // remove: the button leaves, keeps its state, and is checkable on its own.
+    g.remove(a);
+    CHECK(g.checked() == nullptr);
+    CHECK(g.buttons().size() == 1);
+    CHECK(a.isChecked());
+    CHECK(a.isCheckable());
+    g.remove(a);  // not a member: nothing
+    b.setChecked(true);
+    CHECK(a.isChecked());  // no longer in b's group
+    CHECK(log.events == Events{"changed(b)"});
+
+    // A button joins one group at a time: adding it to another takes it out of the first.
+    wb::ButtonGroup g2;
+    g2.add(b);
+    CHECK(g.buttons().empty());
+    CHECK(g2.checked() == &b);
+    // setCheckable(false) takes a button out of its group.
+    b.setCheckable(false);
+    CHECK(g2.buttons().empty());
+}
+
+TEST_CASE("a non-exclusive ButtonGroup lets each button toggle") {
+    Rig r;
+    auto& a = r.row.add<wb::Button>("a");
+    auto& b = r.row.add<wb::Button>("b");
+    wb::ButtonGroup g;
+    g.setExclusive(false);
+    g.add(a);
+    g.add(b);
+    Log log;
+    log.watch(a, "a");
+    log.watch(g);
+    r.frame();
+    r.click(a);
+    r.click(b);
+    CHECK(a.isChecked());
+    CHECK(b.isChecked());
+    r.click(a);  // clicking a checked one unchecks it
+    CHECK_FALSE(a.isChecked());
+    CHECK(g.checked() == &b);
+    CHECK(log.events == Events{"a.toggled(1)", "changed(a)", "a.clicked", "a.activated", "changed(a)",
+                               "a.toggled(0)", "changed(b)", "a.clicked", "a.activated"});
+}
+
+// ---- Review Focus 1: destruction on either side ----
+
+TEST_CASE("a Button removed or destroyed leaves its ButtonGroup") {
+    Rig r;
+    auto& a = r.row.add<wb::Button>("a");
+    auto& b = r.row.add<wb::Button>("b");
+    wb::ButtonGroup g;
+    g.add(a);
+    g.add(b);
+    a.setChecked(true);
+    r.frame();
+    a.remove();
+    r.frame();
+    CHECK(g.checked() == nullptr);
+    CHECK(g.buttons().size() == 1);
+    CHECK(g.buttons()[0] == &b);
+    r.click(b);
+    CHECK(g.checked() == &b);
+
+    // A Button outside any window, destroyed directly.
+    auto loose = std::make_unique<wb::Button>("loose");
+    g.add(*loose);
+    loose->setChecked(true);
+    CHECK(g.checked() == loose.get());
+    CHECK_FALSE(b.isChecked());
+    loose.reset();
+    CHECK(g.checked() == nullptr);
+    CHECK(g.buttons().size() == 1);
+}
+
+TEST_CASE("a ButtonGroup destroyed before its buttons leaves them working on their own") {
+    Rig r;
+    auto& a = r.row.add<wb::Button>("a");
+    auto& b = r.row.add<wb::Button>("b");
+    auto g = std::make_unique<wb::ButtonGroup>();
+    g->add(a);
+    g->add(b);
+    a.setChecked(true);
+    g.reset();
+    r.frame();
+    r.click(b);  // no group: b checks without unchecking a
+    CHECK(a.isChecked());
+    CHECK(b.isChecked());
+    r.click(b);
+    CHECK_FALSE(b.isChecked());
+    // A later group takes them in.
+    wb::ButtonGroup g2;
+    g2.add(a);
+    g2.add(b);
+    CHECK(g2.checked() == &a);
+}
+
+TEST_CASE("slots may destroy the group or the button that emitted") {
+    Rig r;
+    auto& a = r.row.add<wb::Button>("a");
+    auto& b = r.row.add<wb::Button>("b");
+    auto g = std::make_unique<wb::ButtonGroup>();
+    g->add(a);
+    g->add(b);
+    int clicks = 0;
+    a.clicked.connect([&] { ++clicks; });
+
+    SUBCASE("checkedChanged destroys the group") {
+        g->checkedChanged.connect([&](wb::Button*) { g.reset(); });
+        r.frame();
+        r.click(a);
+        CHECK(g == nullptr);
+        CHECK(a.isChecked());
+        CHECK(clicks == 1);
+        r.click(b);  // on its own now
+        CHECK(a.isChecked());
+    }
+    SUBCASE("toggled destroys the group") {
+        a.toggled.connect([&](bool) { g.reset(); });
+        r.frame();
+        r.click(a);
+        CHECK(g == nullptr);
+        CHECK(clicks == 1);
+    }
+    SUBCASE("checkedChanged removes the button") {
+        bool gone = false;
+        a.destroyed.connect([&] { gone = true; });
+        g->checkedChanged.connect([&](wb::Button* x) { if (x) x->remove(); });
+        r.frame();
+        r.click(a);
+        r.frame();
+        CHECK(gone);
+        CHECK(g->checked() == nullptr);
+        CHECK(g->buttons().size() == 1);
+    }
+    SUBCASE("setChecked's checkedChanged destroys the group") {
+        g->checkedChanged.connect([&](wb::Button*) { g.reset(); });
+        b.setChecked(true);
+        CHECK(g == nullptr);
+        CHECK(b.isChecked());
+        a.setChecked(true);
+        CHECK(b.isChecked());
+    }
+}
+
+// ---- Themes ----
+
+TEST_CASE("every built-in theme styles a checked Button apart from its other states") {
+    using S = wb::WidgetState;
+    for (const auto& theme : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(), wb::themes::editorLight()}) {
+        const wb::Color primary = theme->tokens().palette.primary;
+        auto bg = [&](wb::WidgetStates s) { return theme->resolve("Button", "", s).background; };
+        // Far enough apart to see: the largest channel difference.
+        auto apart = [](wb::Color x, wb::Color y) {
+            const int d = std::max({std::abs(x.r - y.r), std::abs(x.g - y.g), std::abs(x.b - y.b)});
+            return d >= 24;
+        };
+        const wb::Style checked = theme->resolve("Button", "", S::Checked);
+        CHECK(checked.border == primary);
+        CHECK(apart(checked.background, bg({})));
+        CHECK(apart(checked.background, bg(S::Hovered)));
+        CHECK(apart(checked.background, bg(S::Pressed)));
+        // Hover and press still show on a checked button.
+        CHECK(bg(S::Checked | S::Hovered) != checked.background);
+        CHECK(bg(S::Checked | S::Pressed) != bg(S::Checked | S::Hovered));
+        CHECK(apart(bg(S::Checked | S::Hovered), bg(S::Hovered)));
+        CHECK(apart(bg(S::Checked | S::Pressed), bg(S::Pressed)));
+        // The text stays readable: the theme's text colour.
+        CHECK(checked.foreground == theme->tokens().palette.text);
+    }
+}

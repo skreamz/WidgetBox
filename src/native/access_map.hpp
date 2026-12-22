@@ -49,6 +49,9 @@ inline constexpr int kAndroidHostViewId = -1;
 //   Text, Status, Alert, Tooltip TextView; TabList TabWidget; Group, Dialog, Window, Toolbar,
 //   Menu, MenuBar, TabPanel android.view.ViewGroup; every other role android.view.View.
 std::string_view androidClassName(AccessRole r);
+// The class name of a node: a Button with states.checkable is android.widget.ToggleButton; every
+// other node is its role's.
+std::string_view androidClassName(const AccessInfo& info);
 
 // The ACTION_* bits of a node's actions:
 //   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;

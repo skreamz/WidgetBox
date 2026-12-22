@@ -113,6 +113,28 @@ TEST_CASE("role variations: password fields and list items with children") {
     CHECK(nd::macRole(li) == nd::MacRole{"AXGroup", ""});
 }
 
+TEST_CASE("a checkable Button is a toggle button where the platform has one") {
+    AccessNode n = nodeOf(AccessRole::Button);
+    n.info.actions = actions({AccessAction::Activate});
+    n.info.states.checkable = true;
+    CHECK(nd::macRole(n) == nd::MacRole{"AXCheckBox", "AXToggle"});
+    CHECK(nd::atspiRole(n.info) == 62);  // ATSPI_ROLE_TOGGLE_BUTTON
+    CHECK(nd::atspiRoleName(n.info) == "toggle button");
+    // UIA: a Button with the Toggle pattern (no Invoke) is a toggle button.
+    CHECK(nd::uiaControlType(n.info.role) == 50000);
+    const nd::UiaPatterns p = nd::uiaPatterns(n.info);
+    CHECK(p.toggle);
+    CHECK_FALSE(p.invoke);
+    n.info.states.checked = true;
+    CHECK(nd::uiaToggleState(n.info.states) == 1);
+    CHECK(bit(nd::atspiStates(n.info, true), nd::atspi_state::kChecked));
+    // A plain Button is a push button.
+    n.info.states = {};
+    CHECK(nd::macRole(n) == nd::MacRole{"AXButton", ""});
+    CHECK(nd::atspiRole(n.info) == 43);
+    CHECK(nd::atspiRoleName(n.info) == "push button");
+}
+
 TEST_CASE("AT-SPI role of an AccessInfo: a password field is password text") {
     AccessInfo f;
     f.role = AccessRole::TextField;

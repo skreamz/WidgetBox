@@ -137,6 +137,46 @@ TEST_CASE("Button exposes role name value states and actions") {
     CHECK(clicks == 2);  // one click, as by hand
 }
 
+TEST_CASE("a checkable Button exposes checkable and checked, and Activate toggles it") {
+    Fixture f;
+    auto& b = f.col.add<wb::Button>("Like");
+    CHECK_FALSE(describe(b).states.checkable);
+    b.setCheckable(true);
+    wb::AccessInfo info = describe(b);
+    CHECK(info.role == AccessRole::Button);  // a toggle button where the platform has one
+    CHECK(info.name == "Like");
+    CHECK(info.states.checkable);
+    CHECK_FALSE(info.states.checked);
+    CHECK(info.actions.has(AccessAction::Activate));
+    b.setChecked(true);
+    CHECK(describe(b).states.checked);
+    b.setChecked(false);
+
+    std::vector<bool> toggles;
+    int clicks = 0;
+    b.toggled.connect([&](bool on) { toggles.push_back(on); });
+    b.clicked.connect([&] { ++clicks; });
+    f.activate();
+    // The snapshot the bridge reads.
+    const wb::AccessNode* node = f.tree().node(idOf(b));
+    REQUIRE(node != nullptr);
+    CHECK(node->info.states.checkable);
+    CHECK_FALSE(node->info.states.checked);
+    CHECK(f.act(b, AccessAction::Activate));
+    REQUIRE(toggles.size() == 1);  // one toggle and one click, as Space
+    CHECK(toggles[0]);
+    CHECK(clicks == 1);
+    CHECK(b.isChecked());
+    node = f.tree().node(idOf(b));
+    REQUIRE(node != nullptr);
+    CHECK(node->info.states.checked);
+    b.focus();
+    f.key(wb::Key::Space);
+    REQUIRE(toggles.size() == 2);
+    CHECK_FALSE(toggles[1]);
+    CHECK(clicks == 2);
+}
+
 TEST_CASE("Checkbox exposes role name value states and actions") {
     Fixture f;
     auto& c = f.col.add<wb::Checkbox>("Snap");

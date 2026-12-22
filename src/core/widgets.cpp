@@ -7,6 +7,7 @@
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/button_group.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/image.hpp"
 #include "widgetbox/painter.hpp"
@@ -61,6 +62,10 @@ namespace {
 constexpr float kButtonGap = 6;  // between a Button's icons and its text
 }  // namespace
 
+Button::~Button() {
+    if (group_) group_->forget(*this);
+}
+
 Button& Button::onClick(std::function<void()> fn) {
     clicked.connect(std::move(fn));
     return *this;
@@ -72,6 +77,66 @@ Button& Button::setText(std::string t) {
     invalidateLayout();
     invalidatePaint();
     return *this;
+}
+
+Button& Button::setContentAlign(Align a) {
+    if (a == contentAlign_) return *this;
+    contentAlign_ = a;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+Button& Button::setTrailing(Widget* child) {
+    if (child && child->parent() != this) return *this;
+    if (child == trailing_) return *this;
+    trailing_ = child;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+void Button::childDetached(Widget& child) {
+    if (&child == trailing_) trailing_ = nullptr;
+}
+
+Button& Button::setCheckable(bool on) {
+    if (on == checkable_) return *this;
+    if (!on) {
+        setCheckedState(false);
+        if (group_) group_->remove(*this);
+    }
+    checkable_ = on;
+    invalidatePaint();
+    return *this;
+}
+
+Button& Button::setChecked(bool on) {
+    if (!checkable_ || on == isChecked()) return *this;
+    setCheckedState(on);
+    if (ButtonGroup* g = group_) {
+        if (on && g->exclusive()) g->uncheckOthers(*this);
+        // Last: a slot may destroy the group or this button.
+        g->checkedChanged.emit(g->checked());
+    }
+    return *this;
+}
+
+void Button::activate() {
+    if (checkable_ && !(group_ && group_->exclusive() && isChecked())) {
+        const bool on = !isChecked();
+        ButtonGroup* const g = group_;
+        setCheckedState(on);
+        if (g && on && g->exclusive()) g->uncheckOthers(*this);
+        // Each signal runs user code: a slot may remove this button (the removal waits for
+        // runActivate's dispatch scope, so this stays alive) or destroy the group (which clears
+        // group_).
+        toggled.emit(on);
+        if (removalPendingFor(*this)) return;
+        if (g && group_ == g) g->checkedChanged.emit(g->checked());
+        if (removalPendingFor(*this)) return;
+    }
+    clicked.emit();
 }
 
 Size Button::measure(Size available) {
@@ -99,17 +164,43 @@ Size Button::measure(Size available) {
 void Button::arrange(Rect r) {
     Widget::arrange(r);
     const Rect content = r.inset(style().padding);
-    float x = content.x;
+    const Size avail{content.w, content.h};
+    Widget* const trail = trailing_ && trailing_->visible() ? trailing_ : nullptr;
+    // The group's width: the icons, the text and the gaps between them.
+    float fixed = 0;
+    int items = 0;
     for (const auto& c : children()) {
         if (!c->visible()) continue;
-        const Size s = detail::preferredSize(*c, {content.w, content.h});
-        // A no-op once set, so a re-layout does not mark the hover dirty.
-        c->setHitTestVisible(false);
-        c->arrangeCached({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
-        x += s.w + kButtonGap;
+        fixed += detail::preferredSize(*c, avail).w;
+        ++items;
     }
+    const float textW = !text_.empty() && context() ? detail::measureText(*this, text_, {}).w : 0.f;
+    if (!text_.empty()) ++items;
+    fixed += kButtonGap * static_cast<float>(std::max(0, items - 1));
+    const float textSpace = std::max(0.f, content.w - fixed);
+    const float shown = std::min(textW, textSpace);
+    const float spare = std::max(0.f, content.w - fixed - shown);
+    const float shift = contentAlign_ == Align::Center ? spare * 0.5f : contentAlign_ == Align::End ? spare : 0.f;
+
+    auto place = [&](Widget& c, float& x) {
+        const Size s = detail::preferredSize(c, avail);
+        // A no-op once set, so a re-layout does not mark the hover dirty.
+        c.setHitTestVisible(false);
+        c.arrangeCached({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
+        x += s.w + kButtonGap;
+    };
+    float x = content.x + shift;
+    for (const auto& c : children())
+        if (c->visible() && c.get() != trail) place(*c, x);
+    // Without a trailing child at Start, the text runs to the content box's right edge, as it
+    // always has; otherwise it takes its own width (elided to what is left).
+    const float boxW = !trail && shift <= 0.f ? std::max(0.f, content.x + content.w - x) : shown;
     // Relative to the bounds' origin: a scroll may move the Button without arranging it.
-    textBox_ = {x - r.x, content.y - r.y, std::max(0.f, content.x + content.w - x), content.h};
+    textBox_ = {x - r.x, content.y - r.y, boxW, content.h};
+    if (trail) {
+        x += text_.empty() ? 0.f : shown + kButtonGap;
+        place(*trail, x);
+    }
 }
 
 void Button::paintContent(Painter& p) {
@@ -215,6 +306,7 @@ void Label::describeAccessibility(AccessInfo& out) const {
 void Button::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     if (out.name.empty()) out.name = text_;
+    if (checkable_) out.states.checkable = true;
 }
 
 void Image::describeAccessibility(AccessInfo& out) const {
