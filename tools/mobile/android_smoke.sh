@@ -1798,7 +1798,13 @@ adbx shell am force-stop "$PACKAGE"
 #          host-side model test (widgetbox_recreation_model) covers them.
 #       Every re-creation must log "host parked: true".
 #       e. In the foreground.
-#       f. (below) accessibility after re-creation; then, after a GC, at most 2 live activities.
+#       f. (below) accessibility after re-creation.
+#       g. In the foreground, with the host's release held 500 ms (the debug-only intent extra
+#          wb_release_late_ms): the new surface's resume comes first and cancels the pause the
+#          re-creation queued, so SDL sends no lifecycle event for it; the App must apply the
+#          background and foreground itself ("the re-creation's pause was cancelled"), and then
+#          draw ("frame-after-resume") and take a tap, as in the other order. Then, after a GC, at
+#          most 2 live activities.
 say "extended: activity re-creation"
 fresh_app
 tap_button
@@ -1819,9 +1825,19 @@ recreate() {
         go_home
         sleep 2
     fi
-    adbx shell am start -n "$ACTIVITY" --es wb_recreate 1
+    if [[ $where == late ]]; then
+        adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 --ei wb_release_late_ms 500
+    else
+        adbx shell am start -n "$ACTIVITY" --es wb_recreate 1
+    fi
     wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
     wait_count 'wb::App: activity re-created' "$n" "$MARKER_TIMEOUT"
+    if [[ $where == late ]]; then
+        # The release came after the new surface's resume, which cancelled the re-creation's pause:
+        # the App applies the background and the foreground itself (NativeLink: lifecycleMissed).
+        wait_count "WidgetBoxActivity *: test: host release delayed" 1 "$MARKER_TIMEOUT"
+        wait_count "wb::App: the re-creation's pause was cancelled" 1 "$MARKER_TIMEOUT"
+    fi
     wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
     say "a frame after re-creation $n ($where, $(size_now))"
     local starts
@@ -1874,7 +1890,8 @@ a11y_check "accessibility after re-creation 4"
 recreate 5 fg
 a11y_check "accessibility after re-creation 5"
 recreate 6 fg
-settle_activities "after the extended re-creations" 6
+recreate 7 late
+settle_activities "after the extended re-creations" 7
 say "activity re-creation: pid $pid throughout, main-start x1, counter=$(counter)"
 
 # 12. A second start in a warm process: main returns (--wb-smoke-exit-after=20, "quit code=0"),

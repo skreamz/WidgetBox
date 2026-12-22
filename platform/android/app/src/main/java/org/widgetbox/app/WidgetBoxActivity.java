@@ -113,10 +113,24 @@ public class WidgetBoxActivity extends SDLActivity {
             }
             nativePause();
             Log.v(TAG, "activity re-created; SDL thread kept");
-            WidgetBoxNative.activityRecreated(this);
+            if (sTestReleaseDelayMs > 0) {
+                // Test hook (wb_release_late_ms): the host is released only after the new surface's
+                // resume, which then cancels the pause queued above before the host takes it.
+                final Activity created = this;
+                Log.v(TAG, "test: host release delayed by " + sTestReleaseDelayMs + " ms");
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        WidgetBoxNative.activityRecreated(created);
+                    }
+                }, sTestReleaseDelayMs);
+            } else {
+                WidgetBoxNative.activityRecreated(this);
+            }
             if (sTestRecreating && sTestRecreatesLeft == 0) {
                 sTestRecreating = false;
                 sTestAskedOf = null;
+                sTestReleaseDelayMs = 0;
                 Log.v(TAG, "test re-creations done");
             }
         }
@@ -178,6 +192,9 @@ public class WidgetBoxActivity extends SDLActivity {
     private static int sTestRecreatesLeft;       // re-creations still to ask for
     private static int sTestRecreateGapMs;
     private static Activity sTestAskedOf;        // the activity the last re-creation was asked of
+    // wb_release_late_ms: each kept re-creation of the sequence releases the host this late, after
+    // the new surface's resume (the order in which SDL's queue drops the re-creation's pause).
+    private static int sTestReleaseDelayMs;
 
     private static boolean debuggable(Context c) {
         return (c.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
@@ -218,7 +235,8 @@ public class WidgetBoxActivity extends SDLActivity {
     }
 
     // The intent extras of the smoke script (debuggable builds; am start to the running activity):
-    // wb_recreate=<n>[,<gap ms>], a re-creation sequence starting now; wb_gc (boolean), two full
+    // wb_recreate=<n>[,<gap ms>], a re-creation sequence starting now, with wb_release_late_ms=<ms>
+    // (int) the host released that late in each of its re-creations; wb_gc (boolean), two full
     // garbage collections with finalization, then "test gc done", before the script counts the
     // live activities (dumpsys meminfo: a kept re-creation must not leave the old one alive).
     @Override
@@ -234,6 +252,7 @@ public class WidgetBoxActivity extends SDLActivity {
         }
         String spec = intent.getStringExtra("wb_recreate");
         if (spec == null) return;
+        sTestReleaseDelayMs = Math.max(0, intent.getIntExtra("wb_release_late_ms", 0));
         String[] parts = spec.trim().split(",");
         try {
             int count = Integer.parseInt(parts[0].trim());
