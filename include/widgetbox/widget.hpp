@@ -842,10 +842,10 @@ public:
     /// Handles an event routed to this widget, positions in its own frame. Returning true
     /// consumes it; false passes it on to the parent.
     virtual bool handleEvent(const Event&) { return false; }
-    /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default:
-    /// interactive(). setFocusable overrides it; the library asks isFocusable(), which also
-    /// counts interactive() when a subclass overrides this.
-    virtual bool focusable() const { return interactive_; }
+    /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default false.
+    /// setFocusable overrides it; the library asks isFocusable(), which also counts
+    /// interactive().
+    virtual bool focusable() const { return false; }
     /// Whether the widget takes text input while focused. Focusing such a widget starts the
     /// platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
     virtual bool acceptsTextInput() const { return false; }

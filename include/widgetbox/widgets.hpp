@@ -96,8 +96,10 @@ public:
     /// Reserves width for a sample text (gap 41), as Counter::setReserveDigits does for digits:
     /// measure() is as wide as the wider of the text and `sample`, measured with the same style,
     /// font and options; the height stays the text's. A changing value ("1:05" then "12:40")
-    /// keeps its width when the sample is its widest form ("00:00"). An empty sample clears it.
-    /// Relayouts when it changes. Returns *this.
+    /// keeps its width when the sample is its widest form ("00:00"). On a wrapped, elided or
+    /// line-limited Label the sample is measured under the same width bound as the text (so it
+    /// never asks for more than the available width). An empty sample clears it. Relayouts when
+    /// it changes. Returns *this.
     Label& setReserveText(std::string sample);
     /// The sample set by setReserveText (empty: none).
     const std::string& reserveText() const { return reserve_; }

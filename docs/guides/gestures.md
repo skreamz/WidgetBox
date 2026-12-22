@@ -161,9 +161,9 @@ Built-in uses: a long press that opens a menu or selects text (Medium, section 9
 
 ## 9. Long press: context menus and text
 
-A touch long press opens a widget's context menu and starts text selection. This is not a recogniser: the window arms one hold per finger, using the `GestureSettings` long-press time and touch slop.
+A touch long press opens a widget's context menu, starts text selection, and emits a widget's `secondaryClicked` (see "Activation signals" at the end of this section). This is not a recogniser: the window arms one hold per finger, using the `GestureSettings` long-press time and touch slop.
 
-**What arms a hold.** A touch (never mouse or pen) button-0 Down that is not swallowed by a popup's light dismiss. After the Down is dispatched, the window walks from the hit target up to the root, stopping at the modal region's edge. At each widget, in order: if `acceptsTouchHold(point)` is true, a **handler** hold arms on it and the walk stops; otherwise if `contextMenuFor(target, point)` returns a menu that would open, a **menu** hold arms; a null menu stops the walk with no hold. Two more conditions: a Down while another finger is held arms nothing, and a hold arms only while the finger's capture is still the target or one of its ancestors, so a menu-bar dropdown that a touch opened is never replaced. A Down taken by a built-in continuous drag control arms nothing either: a `Slider`, a `Splitter` handle, a `ColorPicker` area or strip, a `VirtualStick` or `TouchButton`, and an unfocused `NumberField` or a `DragLabel` (their scrub press). Held still and then dragged, these keep dragging instead of opening an ancestor's menu (a `PropertyGrid` row's, say). A click-type target such as a `Button` keeps the hold: the ancestor's menu opens and the button does not click. There is no public opt-out for a custom drag widget yet.
+**What arms a hold.** A touch (never mouse or pen) button-0 Down that is not swallowed by a popup's light dismiss. After the Down is dispatched, the window walks from the hit target up to the root, stopping at the modal region's edge. At each widget, in order: if `acceptsTouchHold(point)` is true, a **handler** hold arms on it and the walk stops; otherwise if `contextMenuFor(target, point)` returns a menu that would open, a **menu** hold arms; a null menu stops the walk with no hold; otherwise, if the widget has no context menu at all, takes activation (`interactive()` or `isFocusable()`) and its `secondaryClicked` has a connection at the Down, a **secondary-click** hold arms on it and the walk stops. So at one widget `acceptsTouchHold` wins first and its context menu second; an inner widget's secondary-click hold wins over an ancestor's menu or `acceptsTouchHold`. A slot connected while the finger is already held misses that press: the hold was decided at the Down. Two more conditions: a Down while another finger is held arms nothing, and a hold arms only while the finger's capture is still the target or one of its ancestors, so a menu-bar dropdown that a touch opened is never replaced. A Down taken by a built-in continuous drag control arms nothing either: a `Slider`, a `Splitter` handle, a `ColorPicker` area or strip, a `VirtualStick` or `TouchButton`, and an unfocused `NumberField` or a `DragLabel` (their scrub press). Held still and then dragged, these keep dragging instead of opening an ancestor's menu (a `PropertyGrid` row's, say). A click-type target such as a `Button` keeps the hold: the ancestor's menu opens and the button does not click. There is no public opt-out for a custom drag widget yet.
 
 The walk calls `acceptsTouchHold` and `contextMenuFor` at every touch Down that reaches them and again at the deadline (and at the Up of a hold waiting for its drag press, below). `contextMenuFor` is also asked by the touch-selection edit bar, to decide whether it shows More and to open that menu; this can happen while a scroll moves the bar. Neither hook may run user code or have side effects.
 
@@ -173,8 +173,9 @@ The walk calls `acceptsTouchHold` and `contextMenuFor` at every touch Down that 
 
 1. A `LongPressRecognizer` tracking the finger (Possible or Began): the hold disarms. The app's long press wins.
 2. **Handler hold:** every pending touch drag on the path is dropped; the finger is claimed (the arena and each enclosing `ScrollArea` forget it); its capture moves to the handler (the old capturer gets a Cancel, so the release is no click); a Medium haptic; then `touchHeld(e)`. The handler gets the finger's later Moves, its Up or its Cancel.
-3. **Menu hold, with a drag source pressed by the finger** (an item view's row drag, a `TabBar` or `TableHeader` touch long-press drag, any pending drag press): no menu yet. A drag source with a menu drags on hold-then-move and opens the menu on hold-then-lift: if the finger moves past the slop the drag starts as usual; if it lifts first, the menu opens at the Up's position.
-4. **Menu hold:** the menu is resolved again; if none would open now, nothing happens and the Up clicks as usual. Otherwise the finger is claimed and its capture dropped (its remaining events are ignored until its Up), a Medium haptic plays, `touchContextPress(point)` runs on every widget from the target up to the menu's owner, and the menu opens. Lifting activates no item; the menu is used by a new tap.
+3. **Secondary-click hold:** the owner is resolved again (nothing happens if the walk now finds another owner). If a drag press of the finger is pending (`setDragSource`, an item view's row drag, a `TabBar` or `TableHeader` drag), **the drag wins**: nothing fires, a hold then a move drags, and a lift clicks as usual. Otherwise the finger is claimed, its capturer and that capturer's ancestors get one Cancel and its remaining events are ignored until its Up (so the release clicks nothing), a Medium haptic plays, and `secondaryClicked` is emitted, once, with the finger's last position within the slop, while the finger is still down.
+4. **Menu hold, with a drag source pressed by the finger** (an item view's row drag, a `TabBar` or `TableHeader` touch long-press drag, any pending drag press): no menu yet. A drag source with a menu drags on hold-then-move and opens the menu on hold-then-lift: if the finger moves past the slop the drag starts as usual; if it lifts first, the menu opens at the Up's position.
+5. **Menu hold:** the menu is resolved again; if none would open now, nothing happens and the Up clicks as usual. Otherwise the finger is claimed and its capture dropped (its remaining events are ignored until its Up), a Medium haptic plays, `touchContextPress(point)` runs on every widget from the target up to the menu's owner, and the menu opens. Lifting activates no item; the menu is used by a new tap.
 
 **Recognisers and the hold share a finger** by the first rule above: a `LongPressRecognizer` that is still tracking the finger always wins the deadline, and the hold never fires on a finger a recogniser or a pan has already won.
 
@@ -224,6 +225,27 @@ private:
 ```
 
 `TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and a `TextEdit`'s own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
+
+### Activation signals
+
+A plain `Widget` can be clicked without a subclass. `setInteractive(true)` makes it focusable and gives it the three activation signals:
+
+- `activated`: a primary click completing on it (Down, then Up inside it, the same pointer captured throughout), Enter or Space (not their repeats) or gamepad A while it holds the window focus or a player's focus, and the accessibility `Activate` action. It fires after the `activate()` virtual, so a `Button` emits `clicked` first and then `activated`.
+- `doubleClicked(Vec2)`: the second Down of a double click (`PointerEvent::clicks == 2`), mouse, pen or touch. Both clicks of the pair still emit `activated`; a third click emits nothing here.
+- `secondaryClicked(Vec2)`: the right button released inside the widget where it was pressed (also when another button of the chord is still held), or a touch long press as above. A context menu takes the right click instead: the menu opens on the Down and takes the press, so no `secondaryClicked` follows.
+
+Widgets that already take input emit all three without `setInteractive`: every widget whose `isFocusable()` is true, such as `Button` and its kinds, `Checkbox`, `Radio`, `Dropdown`, `Slider`, `TextField`, `TextEdit`, the item views, `MenuItem`, `TabBar` and `ToolButton`. A non-interactive, non-focusable widget emits nothing.
+
+The positions are relative to the top-left of the widget's `bounds()` (its own frame less `bounds().x` and `bounds().y`), not the frame `handleEvent` receives. The pointer signals go to the widget the press hit: a hit-test visible child takes the press itself, so make decorations `setHitTestVisible(false)`. Only the touch long press walks up to an interactive ancestor. Each signal runs inside a dispatch scope, so a slot may remove its widget; a widget awaiting removal is not signalled.
+
+`ItemView` (and so `ListView`, `TreeView`, `TableView`'s body and `GridView`) has its own `Signal<ItemKey> activated`, the row signal, which hides `Widget::activated`: `list.activated` is the row signal, and the base one is reached through `static_cast<wb::Widget&>(list).activated`. A subclass member of the same name hides the base the same way.
+
+```cpp
+auto& card = column.add<wb::Panel>();
+card.setInteractive(true);
+card.activated.connect([] { openItem(); });
+card.secondaryClicked.connect([&card](wb::Vec2 p) { showActions(card, p); });
+```
 
 ## 10. Testing gestures
 

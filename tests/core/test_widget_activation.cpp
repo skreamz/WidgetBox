@@ -6,7 +6,9 @@
 #include <string>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
@@ -140,6 +142,32 @@ TEST_CASE("activation: a right click emits secondaryClicked with the local posit
     REQUIRE(f.secondaries.size() == 1);
     CHECK(f.secondaries[0] == wb::Vec2{50, 30});
     CHECK(f.activated == 0);
+}
+
+TEST_CASE("activation: a right release while the left button is still held emits secondaryClicked at once") {
+    Rig f;
+    f.w.setInteractive(true);
+    f.pointer(A::Down, {120, 60});
+    f.pointer(A::Down, {140, 70}, PointerType::Mouse, 2);  // joins the left button's capture
+    f.pointer(A::Up, {140, 70}, PointerType::Mouse, 2);
+    REQUIRE(f.secondaries.size() == 1);  // while the capture continues
+    CHECK(f.secondaries[0] == wb::Vec2{40, 20});
+    CHECK(f.activated == 0);
+    f.pointer(A::Up, {140, 70});
+    CHECK(f.activated == 1);
+    CHECK(f.secondaries.size() == 1);
+}
+
+TEST_CASE("activation: a right click on a widget with a context menu opens the menu, no secondaryClicked") {
+    Rig f;
+    f.w.setInteractive(true);
+    auto& menu = f.win.overlay().add<wb::Menu>();
+    menu.addAction("Cut", [] {});
+    f.w.setContextMenu(&menu);
+    f.ctx.update(0);
+    f.click({120, 60}, 2);
+    CHECK(menu.isOpen());
+    CHECK(f.secondaries.empty());
 }
 
 TEST_CASE("activation: Enter and Space on the focused interactive widget emit activated") {
@@ -321,4 +349,39 @@ TEST_CASE("activation: a Button whose clicked slot removes it emits no activated
     f.ctx.update(0);
     CHECK(gone);
     CHECK(activated == 0);
+}
+
+TEST_CASE("activation: the accessibility Activate action emits activated") {
+    Rig f;
+    f.w.setInteractive(true);
+    wb::test::RecordingAccessBridge bridge;
+    f.ctx.setAccessibilityBridge(&bridge);
+    f.ctx.setScreenReaderActive(true);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.ctx.requestAccessibilityAction({f.w.serial(), 0}, wb::AccessAction::Activate));
+    f.ctx.update(0);
+    CHECK(f.activated == 1);
+    f.ctx.setAccessibilityBridge(nullptr);
+}
+
+TEST_CASE("activation: gamepad A on a player's focus emits activated") {
+    Rig f;
+    auto& scope = f.canvas.add<wb::Panel>();
+    place(scope, {200, 150, 150, 100});
+    scope.setPlayerScope(0);
+    auto& x = scope.add<wb::Widget>();
+    x.setInteractive(true);
+    int activated = 0;
+    x.activated.connect([&] { ++activated; });
+    f.ctx.queueGamepadDevice({1, true, wb::GamepadType::Xbox, "Pad"});
+    f.ctx.update(0);
+    f.ctx.setGamepadPlayer(1, 0);
+    f.win.setPlayerFocus(0, &x);
+    REQUIRE(f.win.playerFocus(0) == &x);
+    CHECK_FALSE(x.hasFocus());  // a player's focus, not the window's
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, true, 1});
+    f.ctx.update(0);
+    CHECK(activated == 1);
+    CHECK(f.activated == 0);
 }

@@ -56,9 +56,9 @@ virtual void describeAccessibility(AccessInfo& out) const;
 virtual bool performAccessibilityAction(AccessAction action, const AccessArgs& args);
 ```
 
-`describeAccessibility` fills `out`, which arrives reset (its strings keep their capacity, so assigning into them does not allocate once they have grown). The default gives the role `defaultAccessRole(role())`, the name `label()`, the description `tooltip()`, the states `disabled`, `focusable`, `focused` and `checked`, and the actions `Activate` and `Focus` when `isFocusable()` (`focusable()`, or the `setFocusable` value when one is set), and `ShowMenu` with a context menu. An override usually calls the base first. It must change nothing.
+`describeAccessibility` fills `out`, which arrives reset (its strings keep their capacity, so assigning into them does not allocate once they have grown). The default gives the role `defaultAccessRole(role())`, the name `label()`, the description `tooltip()`, the states `disabled`, `focusable`, `focused` and `checked`, and the actions `Activate` and `Focus` when `isFocusable()` (`interactive()` or `focusable()`, or the `setFocusable` value when one is set), and `ShowMenu` with a context menu. An override usually calls the base first. It must change nothing.
 
-`performAccessibilityAction` runs inside a dispatch scope and may run user code. The default: `Activate` calls `activate()` when `enabled()`, `Focus` calls `focus()`, `ShowMenu` opens the context menu, anything else returns false. Return whether the action did anything.
+`performAccessibilityAction` runs inside a dispatch scope and may run user code. The default: `Activate` calls `activate()` when `enabled()`, then emits `activated` (as a click does, see the [gestures guide](gestures.md#activation-signals)), `Focus` calls `focus()`, `ShowMenu` opens the context menu, anything else returns false. Return whether the action did anything.
 
 A worked example, a five-star rating a screen reader adjusts like a slider:
 
