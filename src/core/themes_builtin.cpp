@@ -163,6 +163,8 @@ void addRules(Theme& t) {
     t.rule({"DragLabel", "", WidgetState::Pressed}, {.foreground = p.primary});
     // A file dialog's status line (a listing error, a folder that cannot be made).
     t.rule({"Label", "file-error"}, {.foreground = p.danger});
+    // An input dialog's error line (askText, askNumber: why OK is disabled).
+    t.rule({"Label", "dialog-error"}, {.foreground = p.danger});
     Color highlight = p.primary;
     highlight.a = 0x33;
     Color selection = p.primary;

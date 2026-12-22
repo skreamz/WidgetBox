@@ -11,6 +11,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
   - `Slider::setOrientation`;
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
+  - message and input dialogs: `showMessage`, `askText`, `askNumber`, `askChoice` and `confirm` (`<widgetbox/dialog.hpp>`);
   - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`);
   - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
   - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
@@ -206,6 +207,39 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
   - `setResizable(true)` resizes the card by its edges and corners, with a grip (part `grip`) at the bottom-right corner.
   - `setCardSize` and `resetPlacement` set the size and the placement from code.
   - Escape during a move or resize restores the card.
+
+### Message and input dialogs
+
+`<widgetbox/dialog.hpp>` has five functions that build a `Dialog` in a window's overlay, open it and return it. None of them blocks: the answer arrives through `done`.
+
+```cpp
+wb::showMessage(win, "Save?", "Save the changes?", {{"No", 0}, {"Yes", 1}},
+                [](int r) { if (r == 1) save(); });
+wb::confirm(win, "Delete", "Delete the file?", [](bool yes) { if (yes) remove(); },
+            "Delete", "Keep");
+wb::askText(win, "Rename", "Name:", current, [](std::optional<std::string> name) {
+    if (name) rename(*name);
+}, {.maxLength = 64, .validate = [](std::string_view s) -> std::optional<std::string> {
+        if (s.empty()) return "A name is needed";
+        return std::nullopt;
+    }});
+wb::askNumber(win, "Grid", "Cell size:", 16, 1, 256, [](std::optional<double> v) { if (v) setCell(*v); });
+wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
+              [](std::optional<std::size_t> i) { if (i) moveTo(*i); });
+```
+
+- **showMessage** shows a wrapping text and one button per `{text, result}` pair. The last button is the default: it takes focus and Enter clicks it. `done` gets the clicked button's result, or `Dialog::Rejected` for Escape, Back or gamepad B.
+- **confirm** is `showMessage` with a no and a yes button (default "Cancel" and "OK"). The yes button is the default. `done` gets true for yes, false for anything else.
+- **askText** shows a `TextField`, **askNumber** a `NumberField` with a range, and **askChoice** a single-selection `ListView`. `done` gets the value, or `std::nullopt` on cancel.
+- **Validity.** OK is disabled while the value is invalid, and Enter then does nothing:
+  - askText: `InputOptions::validate` returns a message. It runs on the initial text and after every edit.
+  - askNumber: the text does not evaluate (the field takes expressions: "4*5" is 20) or is outside the range; then `validate`, if set.
+  - askChoice: no row is selected (always, for an empty list).
+
+  For askText and askNumber the message shows in red under the field (a Label tagged `dialog-error`), and the field gets the `:invalid` look with the message as its accessible description.
+- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons.
+- **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
+- **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 
 ### Buttons: alignment, trailing icons, checkable buttons and groups
 

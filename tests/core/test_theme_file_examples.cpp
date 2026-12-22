@@ -125,7 +125,7 @@ const Triples kBuiltinTriples = {
     {"TouchButton", "", ""},
     {"BindingButton", "", ""},
     {"Panel", "", ""}, {"Panel", "frame", ""},
-    {"Label", "", ""}, {"DragLabel", "", ""}, {"Label", "file-error", ""},
+    {"Label", "", ""}, {"DragLabel", "", ""}, {"Label", "file-error", ""}, {"Label", "dialog-error", ""},
     {"Checkbox", "", ""}, {"Checkbox", "", "indicator"}, {"Checkbox", "", "mixed"},
     {"Radio", "", ""}, {"Radio", "", "indicator"},
     {"Switch", "", ""}, {"Switch", "", "track"}, {"Switch", "", "thumb"},

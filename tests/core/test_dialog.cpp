@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -13,8 +15,11 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/item_selection.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
@@ -1600,4 +1605,579 @@ TEST_CASE("a resize zone stays inside a compact card's padding") {
     }
     CHECK(results == std::vector<int>{wb::Dialog::Accepted});
     CHECK(sameRect(d.cardRect(), card));
+}
+
+// --- Input dialogs: askText, askNumber, askChoice and confirm ------------------------------------
+
+namespace {
+
+template <class T>
+T* findIn(const wb::Widget& w) {
+    for (const auto& c : w.children()) {
+        if (auto* t = dynamic_cast<T*>(c.get())) return t;
+        if (T* t = findIn<T>(*c)) return t;
+    }
+    return nullptr;
+}
+
+wb::Label* errorLabel(const wb::Widget& w) {
+    for (const auto& c : w.children()) {
+        if (auto* l = dynamic_cast<wb::Label*>(c.get()); l && l->tag() == "dialog-error") return l;
+        if (wb::Label* l = errorLabel(*c)) return l;
+    }
+    return nullptr;
+}
+
+// The shown error under the field ("" when hidden).
+std::string shownError(const wb::Widget& d) {
+    const wb::Label* l = errorLabel(d);
+    return l && l->visible() ? l->text() : std::string{};
+}
+
+// The dialog's buttons: [0] cancel (or no), [1] OK (or yes).
+wb::Button& okOf(const wb::Widget& d) { return *buttonsOf(d).at(1); }
+wb::Button& cancelOf(const wb::Widget& d) { return *buttonsOf(d).at(0); }
+
+void collectRows(const wb::Widget& w, std::vector<wb::Widget*>& out) {
+    for (const auto& c : w.children()) {
+        if (c->typeName() == "ListRow" && c->visible()) out.push_back(c.get());
+        collectRows(*c, out);
+    }
+}
+
+// The list's row widgets, top to bottom.
+std::vector<wb::Widget*> rowsOf(const wb::Widget& list) {
+    std::vector<wb::Widget*> rows;
+    collectRows(list, rows);
+    std::sort(rows.begin(), rows.end(), [](auto* a, auto* b) { return a->bounds().y < b->bounds().y; });
+    return rows;
+}
+
+// A Fixture with a fake platform (for the clipboard), the window 600 x 400.
+struct AskFixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window* win;
+    std::size_t overlayBefore = 0;
+
+    AskFixture() {
+        ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);
+        win = &ctx.createWindow({.size = {600, 400}});
+        win->root().add<wb::Column>().add<wb::Button>("below");
+        ctx.update(0);
+        overlayBefore = win->overlay().children().size();
+    }
+    void type(std::string s) {
+        ctx.queueEvent(win->id(), wb::TextInputEvent{std::move(s)});
+        ctx.update(0);
+    }
+    void press(wb::Key k, wb::Modifiers m = {}) { key(ctx, *win, k, m); }
+    void clickAt(wb::Vec2 p) { click(ctx, *win, p); }
+    void doubleClickAt(wb::Vec2 p) {
+        wb::PointerEvent down{PointerAction::Down, PointerType::Mouse, p, 0};
+        down.clicks = 1;
+        ctx.queueEvent(win->id(), down);
+        ctx.queueEvent(win->id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p, 0});
+        down.clicks = 2;
+        ctx.queueEvent(win->id(), down);
+        ctx.queueEvent(win->id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p, 0});
+        ctx.update(0);
+    }
+    bool dialogGone() const { return win->overlay().children().size() == overlayBefore && win->modal() == nullptr; }
+};
+
+}  // namespace
+
+TEST_CASE("askText: OK, Enter, Cancel and Escape answer once, and the dialog removes itself") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<std::string> got;
+    wb::Dialog& d = wb::askText(*f.win, "Rename", "Name:", "old", [&](std::optional<std::string> s) {
+        ++calls;
+        got = std::move(s);
+    });
+    REQUIRE(d.isOpen());
+    CHECK(d.title() == "Rename");
+    wb::TextField* field = findIn<wb::TextField>(d);
+    REQUIRE(field);
+    CHECK(field->hasFocus());
+    CHECK(field->text() == "old");
+    CHECK(field->selectedText() == "old");  // typing replaces the initial text
+    CHECK(field->label() == "Name:");
+    CHECK(okOf(d).text() == "OK");
+    CHECK(cancelOf(d).text() == "Cancel");
+    CHECK(okOf(d).enabled());
+    f.ctx.update(0);
+    f.type("new");
+    CHECK(field->text() == "new");
+
+    SUBCASE("Enter in the field accepts") {
+        f.press(wb::Key::Enter);
+        CHECK(got == std::optional<std::string>{"new"});
+    }
+    SUBCASE("OK accepts") {
+        f.clickAt(okOf(d).bounds().center());
+        CHECK(got == std::optional<std::string>{"new"});
+    }
+    SUBCASE("Cancel cancels") {
+        f.clickAt(cancelOf(d).bounds().center());
+        CHECK_FALSE(got.has_value());
+    }
+    SUBCASE("Escape cancels") {
+        f.press(wb::Key::Escape);
+        CHECK_FALSE(got.has_value());
+    }
+    CHECK(calls == 1);
+    f.ctx.update(0);
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("askText: the validator disables OK and shows its message under the field") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<std::string> got;
+    wb::InputOptions o;
+    o.validate = [](std::string_view s) -> std::optional<std::string> {
+        if (s.empty()) return "A name is needed";
+        if (s.find('/') != std::string_view::npos) return "No slashes";
+        return std::nullopt;
+    };
+    o.okText = "Rename";
+    o.cancelText = "Keep";
+    wb::Dialog& d = wb::askText(*f.win, "Rename", "Name:", "", [&](std::optional<std::string> s) {
+        ++calls;
+        got = std::move(s);
+    }, o);
+    wb::TextField& field = *findIn<wb::TextField>(d);
+    CHECK(okOf(d).text() == "Rename");
+    CHECK(cancelOf(d).text() == "Keep");
+    // The initial (empty) text is refused: OK is off, the message shows, the field is invalid.
+    CHECK_FALSE(okOf(d).enabled());
+    CHECK(shownError(d) == "A name is needed");
+    CHECK(field.invalidReason() == "A name is needed");
+    CHECK(field.state().has(wb::WidgetState::Invalid));
+    CHECK(field.hasFocus());  // the field, not the disabled default button
+    f.ctx.update(0);
+
+    f.type("a/b");
+    CHECK_FALSE(okOf(d).enabled());
+    CHECK(shownError(d) == "No slashes");
+    // Enter while OK is disabled does nothing.
+    f.press(wb::Key::Enter);
+    CHECK(calls == 0);
+    CHECK(d.isOpen());
+    // Nor does Enter with focus on the dialog itself.
+    d.focus();
+    f.press(wb::Key::Enter);
+    CHECK(calls == 0);
+    CHECK(d.isOpen());
+    field.focus();
+    field.setSelection(3, 3);
+    f.press(wb::Key::Backspace);
+    f.press(wb::Key::Backspace);
+    CHECK(field.text() == "a");
+    CHECK(okOf(d).enabled());
+    CHECK(shownError(d).empty());
+    CHECK(field.invalidReason().empty());
+    CHECK_FALSE(field.state().has(wb::WidgetState::Invalid));
+    f.press(wb::Key::Enter);
+    CHECK(calls == 1);
+    CHECK(got == std::optional<std::string>{"a"});
+}
+
+TEST_CASE("askText: maxLength and the filter apply to typing and paste") {
+    AskFixture f;
+    std::optional<std::string> got;
+    wb::InputOptions o;
+    o.maxLength = 4;
+    o.filter = [](char32_t c) { return c >= U'a' && c <= U'z'; };
+    wb::Dialog& d = wb::askText(*f.win, "T", "L", "", [&](std::optional<std::string> s) { got = std::move(s); }, o);
+    wb::TextField& field = *findIn<wb::TextField>(d);
+    CHECK(field.maxLength() == 4);
+    f.ctx.update(0);
+    f.type("aB1c");
+    CHECK(field.text() == "ac");
+    f.platform.clipboard = "X-yz-w-q";
+    f.press(wb::Key::V, kCtrl);
+    CHECK(field.text() == "acyz");  // filtered to "yzwq", then cut at 4 clusters
+    f.type("k");
+    CHECK(field.text() == "acyz");
+    f.press(wb::Key::Enter);
+    CHECK(got == std::optional<std::string>{"acyz"});
+}
+
+TEST_CASE("askText: an accept from code while the value is invalid answers as a cancel") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<std::string> got{"unset"};
+    wb::InputOptions o;
+    o.validate = [](std::string_view s) -> std::optional<std::string> {
+        return s.empty() ? std::optional<std::string>{"Empty"} : std::nullopt;
+    };
+    wb::Dialog& d = wb::askText(*f.win, "T", "L", "", [&](std::optional<std::string> s) {
+        ++calls;
+        got = std::move(s);
+    }, o);
+    d.accept();
+    CHECK(calls == 1);
+    CHECK_FALSE(got.has_value());
+}
+
+TEST_CASE("askNumber: accepts in-range values, refuses the rest, and Escape cancels at once") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<double> got;
+    wb::Dialog& d = wb::askNumber(*f.win, "Size", "Pixels:", 0.12345, 0, 100, [&](std::optional<double> v) {
+        ++calls;
+        got = v;
+    });
+    wb::NumberField* field = findIn<wb::NumberField>(d);
+    REQUIRE(field);
+    CHECK(field->hasFocus());
+    CHECK(field->minimum() == 0);
+    CHECK(field->maximum() == 100);
+    CHECK(okOf(d).enabled());
+    f.ctx.update(0);
+
+    SUBCASE("OK on the untouched value gives it exactly (not the shown 0.123)") {
+        f.clickAt(okOf(d).bounds().center());
+        CHECK(calls == 1);
+        CHECK(got == std::optional<double>{0.12345});
+    }
+    SUBCASE("a typed value, accepted by OK") {
+        f.type("4*5");
+        CHECK(okOf(d).enabled());
+        f.clickAt(okOf(d).bounds().center());
+        CHECK(got == std::optional<double>{20.0});
+    }
+    SUBCASE("a typed value, accepted by Enter") {
+        f.type("42");
+        f.press(wb::Key::Enter);
+        CHECK(calls == 1);
+        CHECK(got == std::optional<double>{42.0});
+    }
+    SUBCASE("out of range: OK is off, Enter does nothing, the field keeps the entry") {
+        f.type("500");
+        CHECK_FALSE(okOf(d).enabled());
+        CHECK_FALSE(shownError(d).empty());
+        CHECK(field->invalidReason() == shownError(d));
+        f.press(wb::Key::Enter);
+        CHECK(calls == 0);
+        CHECK(d.isOpen());
+        CHECK(field->text() == "500");  // not clamped to 100 by a commit
+        f.press(wb::Key::Backspace);
+        CHECK(field->text() == "50");
+        CHECK(okOf(d).enabled());
+        CHECK(shownError(d).empty());
+        f.press(wb::Key::Enter);
+        CHECK(got == std::optional<double>{50.0});
+    }
+    SUBCASE("not a number: OK is off") {
+        f.type("4*");
+        CHECK_FALSE(okOf(d).enabled());
+        CHECK_FALSE(shownError(d).empty());
+        // Tab away: the field reverts the entry with no signal; the dialog follows.
+        f.press(wb::Key::Tab);
+        f.ctx.update(0);
+        CHECK(field->text() == "0.123");
+        CHECK(okOf(d).enabled());
+        CHECK(shownError(d).empty());
+        d.accept();
+        CHECK(got == std::optional<double>{0.12345});
+    }
+    SUBCASE("Escape after typing cancels at once") {
+        f.type("7");
+        f.press(wb::Key::Escape);
+        CHECK(calls == 1);
+        CHECK_FALSE(got.has_value());
+    }
+    f.ctx.update(0);
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("askNumber: maxLength and validate apply; the range may be given reversed") {
+    AskFixture f;
+    std::optional<double> got;
+    wb::InputOptions o;
+    o.maxLength = 3;
+    o.validate = [](std::string_view s) -> std::optional<std::string> {
+        return s == "13" ? std::optional<std::string>{"Unlucky"} : std::nullopt;
+    };
+    wb::Dialog& d = wb::askNumber(*f.win, "T", "L", 5, 20, -20, [&](std::optional<double> v) { got = v; }, o);
+    wb::NumberField& field = *findIn<wb::NumberField>(d);
+    CHECK(field.minimum() == -20);
+    CHECK(field.maximum() == 20);
+    CHECK(field.maxLength() == 3);
+    f.ctx.update(0);
+    f.type("1234");
+    CHECK(field.text() == "123");
+    CHECK_FALSE(okOf(d).enabled());  // out of range
+    f.press(wb::Key::Backspace);
+    f.press(wb::Key::Backspace);
+    f.type("3");
+    CHECK(field.text() == "13");
+    CHECK_FALSE(okOf(d).enabled());  // in range, refused by validate
+    CHECK(shownError(d) == "Unlucky");
+    f.press(wb::Key::Backspace);
+    f.press(wb::Key::Enter);
+    CHECK(got == std::optional<double>{1.0});
+}
+
+TEST_CASE("askChoice: the initial item, arrows, Enter, a double click, OK and Escape") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<std::size_t> got;
+    wb::Dialog& d = wb::askChoice(*f.win, "Pick", "Fruit:", {"apple", "pear", "plum"}, 1,
+                                  [&](std::optional<std::size_t> i) {
+                                      ++calls;
+                                      got = i;
+                                  });
+    wb::ListView* list = findIn<wb::ListView>(d);
+    REQUIRE(list);
+    CHECK(list->hasFocus());
+    CHECK(list->selectionMode() == wb::SelectionMode::Single);
+    CHECK(list->isSelected(1));
+    CHECK(list->currentIndex() == std::optional<std::size_t>{1});
+    CHECK(okOf(d).enabled());
+    f.ctx.update(0);
+
+    SUBCASE("OK gives the selected item") {
+        f.clickAt(okOf(d).bounds().center());
+        CHECK(got == std::optional<std::size_t>{1});
+    }
+    SUBCASE("Down then Enter gives the next one") {
+        f.press(wb::Key::Down);
+        f.press(wb::Key::Enter);
+        CHECK(got == std::optional<std::size_t>{2});
+    }
+    SUBCASE("a double click on an item accepts it") {
+        const auto rows = rowsOf(*list);
+        REQUIRE(rows.size() == 3);
+        f.doubleClickAt(rows[0]->bounds().center());
+        CHECK(got == std::optional<std::size_t>{0});
+    }
+    SUBCASE("Escape cancels") {
+        f.press(wb::Key::Escape);
+        CHECK_FALSE(got.has_value());
+    }
+    CHECK(calls == 1);
+    f.ctx.update(0);
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("askChoice: no items, or none selected, keeps OK off; Escape still cancels") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<std::size_t> got{7};
+    std::vector<std::string> items;
+    SUBCASE("no items") {}
+    SUBCASE("an initial index past the end") { items = {"a", "b"}; }
+    wb::Dialog& d = wb::askChoice(*f.win, "Pick", "", items, 5, [&](std::optional<std::size_t> i) {
+        ++calls;
+        got = i;
+    });
+    CHECK_FALSE(okOf(d).enabled());
+    f.ctx.update(0);
+    f.press(wb::Key::Enter);
+    CHECK(calls == 0);
+    CHECK(d.isOpen());
+    if (!items.empty()) {
+        // Selecting a row turns OK on.
+        f.clickAt(rowsOf(*findIn<wb::ListView>(d)).at(1)->bounds().center());
+        CHECK(okOf(d).enabled());
+        d.focus();
+    }
+    f.press(wb::Key::Escape);
+    CHECK(calls == 1);
+    CHECK_FALSE(got.has_value());
+}
+
+TEST_CASE("confirm: the yes button is the default; Enter accepts and Escape declines") {
+    AskFixture f;
+    int calls = 0;
+    std::optional<bool> got;
+    wb::Dialog& d = wb::confirm(*f.win, "Delete", "Delete the file?", [&](bool yes) {
+        ++calls;
+        got = yes;
+    }, "Delete", "Keep");
+    CHECK(okOf(d).text() == "Delete");
+    CHECK(cancelOf(d).text() == "Keep");
+    CHECK(okOf(d).hasFocus());
+    CHECK(okOf(d).tag() == "primary");
+    f.ctx.update(0);
+    SUBCASE("Enter") {
+        f.press(wb::Key::Enter);
+        CHECK(got == std::optional<bool>{true});
+    }
+    SUBCASE("Escape") {
+        f.press(wb::Key::Escape);
+        CHECK(got == std::optional<bool>{false});
+    }
+    SUBCASE("the no button") {
+        f.clickAt(cancelOf(d).bounds().center());
+        CHECK(got == std::optional<bool>{false});
+    }
+    CHECK(calls == 1);
+    f.ctx.update(0);
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("confirm: the default texts") {
+    AskFixture f;
+    wb::Dialog& d = wb::confirm(*f.win, "T", "Sure?", {});
+    CHECK(okOf(d).text() == "OK");
+    CHECK(cancelOf(d).text() == "Cancel");
+    f.press(wb::Key::Enter);  // no done: harmless
+    f.ctx.update(0);
+    CHECK(f.dialogGone());
+}
+
+// Review Focus 5: a torn-down window, and a done that opens another dialog or destroys the window.
+TEST_CASE("input dialogs: removed or hidden while open, each answers a cancel once") {
+    AskFixture f;
+    int text = 0, number = 0, choice = 0, yesNo = 0;
+    bool lastYes = true;
+    wb::Dialog& a = wb::askText(*f.win, "T", "L", "x", [&](std::optional<std::string> s) {
+        ++text;
+        CHECK_FALSE(s.has_value());
+    });
+    wb::Dialog& b = wb::askNumber(*f.win, "N", "L", 1, 0, 2, [&](std::optional<double> v) {
+        ++number;
+        CHECK_FALSE(v.has_value());
+    });
+    wb::Dialog& c = wb::askChoice(*f.win, "C", "L", {"a"}, 0, [&](std::optional<std::size_t> i) {
+        ++choice;
+        CHECK_FALSE(i.has_value());
+    });
+    wb::Dialog& y = wb::confirm(*f.win, "Y", "?", [&](bool v) {
+        ++yesNo;
+        lastYes = v;
+    });
+    REQUIRE(y.isOpen());
+    SUBCASE("removed") {
+        y.remove();
+        c.remove();
+        b.remove();
+        a.remove();
+    }
+    SUBCASE("hidden") {
+        y.setVisible(false);
+        c.setVisible(false);
+        b.setVisible(false);
+        a.setVisible(false);
+    }
+    f.ctx.update(0);
+    CHECK(text == 1);
+    CHECK(number == 1);
+    CHECK(choice == 1);
+    CHECK(yesNo == 1);
+    CHECK_FALSE(lastYes);
+    f.ctx.update(0);
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("input dialogs: a destroyed window answers nothing and nothing crashes") {
+    AskFixture f;
+    int calls = 0;
+    wb::askText(*f.win, "T", "L", "x", [&](std::optional<std::string>) { ++calls; });
+    wb::askNumber(*f.win, "N", "L", 1, 0, 2, [&](std::optional<double>) { ++calls; });
+    wb::askChoice(*f.win, "C", "L", {"a"}, 0, [&](std::optional<std::size_t>) { ++calls; });
+    wb::confirm(*f.win, "Y", "?", [&](bool) { ++calls; });
+    f.ctx.destroyWindow(*f.win);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(calls == 0);  // as showMessage: destroying the window emits nothing
+}
+
+TEST_CASE("input dialogs: one that cannot open is removed on the next update and answers nothing") {
+    AskFixture f;
+    int calls = 0;
+    f.win->overlay().setVisible(false);
+    wb::Dialog& a = wb::askText(*f.win, "T", "L", "x", [&](std::optional<std::string>) { ++calls; });
+    wb::askNumber(*f.win, "N", "L", 1, 0, 2, [&](std::optional<double>) { ++calls; });
+    wb::askChoice(*f.win, "C", "L", {"a"}, 0, [&](std::optional<std::size_t>) { ++calls; });
+    wb::confirm(*f.win, "Y", "?", [&](bool) { ++calls; });
+    CHECK_FALSE(a.isOpen());
+    CHECK(f.win->modal() == nullptr);
+    f.ctx.update(0);
+    CHECK(f.win->overlay().children().size() == f.overlayBefore);
+    CHECK(calls == 0);
+}
+
+TEST_CASE("input dialogs: done runs once, even when accepted twice or accepted then removed") {
+    AskFixture f;
+    int calls = 0;
+    wb::Dialog& d = wb::askText(*f.win, "T", "L", "x", [&](std::optional<std::string> s) {
+        ++calls;
+        CHECK(s == std::optional<std::string>{"x"});
+    });
+    // A finished handler of the app's own that re-opens the dialog: the removal wins.
+    d.onFinished([&](int) { d.open(); });
+    // In one dispatch, so the deferred removal waits until all of them ran.
+    f.ctx.post([&] {
+        d.accept();
+        d.accept();
+        d.reject();
+        d.remove();
+    });
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(calls == 1);
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("input dialogs: done may open another dialog") {
+    AskFixture f;
+    std::vector<std::string> log;
+    wb::askText(*f.win, "First", "L", "one", [&](std::optional<std::string> s) {
+        log.push_back("first:" + s.value_or("-"));
+        wb::askNumber(*f.win, "Second", "L", 2, 0, 9, [&](std::optional<double> v) {
+            log.push_back(v ? "second:" + std::to_string(static_cast<int>(*v)) : "second:-");
+            wb::confirm(*f.win, "Third", "?", [&](bool yes) { log.push_back(yes ? "third:yes" : "third:no"); });
+        });
+    });
+    f.press(wb::Key::Enter);
+    REQUIRE(f.win->modal() != nullptr);
+    CHECK(static_cast<wb::Dialog*>(f.win->modal())->title() == "Second");
+    CHECK(findIn<wb::NumberField>(*f.win->modal())->hasFocus());
+    f.press(wb::Key::Enter);
+    REQUIRE(f.win->modal() != nullptr);
+    CHECK(static_cast<wb::Dialog*>(f.win->modal())->title() == "Third");
+    f.press(wb::Key::Escape);
+    f.ctx.update(0);
+    CHECK(log == std::vector<std::string>{"first:one", "second:2", "third:no"});
+    CHECK(f.dialogGone());
+}
+
+TEST_CASE("input dialogs: done may destroy the window") {
+    AskFixture f;
+    int calls = 0;
+    SUBCASE("askText") {
+        wb::askText(*f.win, "T", "L", "x", [&](std::optional<std::string>) {
+            ++calls;
+            f.ctx.destroyWindow(*f.win);
+        });
+    }
+    SUBCASE("askNumber") {
+        wb::askNumber(*f.win, "T", "L", 1, 0, 2, [&](std::optional<double>) {
+            ++calls;
+            f.ctx.destroyWindow(*f.win);
+        });
+    }
+    SUBCASE("askChoice") {
+        wb::askChoice(*f.win, "T", "L", {"a"}, 0, [&](std::optional<std::size_t>) {
+            ++calls;
+            f.ctx.destroyWindow(*f.win);
+        });
+    }
+    SUBCASE("confirm") {
+        wb::confirm(*f.win, "T", "?", [&](bool) {
+            ++calls;
+            f.ctx.destroyWindow(*f.win);
+        });
+    }
+    f.press(wb::Key::Enter);
+    f.ctx.update(0);
+    CHECK(calls == 1);
 }
