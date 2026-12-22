@@ -67,6 +67,11 @@ struct Fixture {
     }
 };
 
+struct ProbeCalendar : wb::Calendar {
+    using wb::Calendar::Calendar;
+    using wb::Calendar::focusCell;
+};
+
 }  // namespace
 
 TEST_CASE("Calendar: the first cell is the month's first day or the days back to the first weekday") {
@@ -468,9 +473,102 @@ TEST_CASE("Calendar: the built-in themes style every part and state") {
             const wb::Style hover = theme->resolve("Calendar", "", S::Hovered, part);
             CHECK(hover.background != rest.background);
             CHECK(theme->resolve("Calendar", "", S::Disabled, part).foreground != rest.foreground);
+            // Pressed under the mouse (hovered too) darkens or lightens the hover.
+            CHECK(theme->resolve("Calendar", "", S::Hovered | S::Pressed, part).background != hover.background);
+            CHECK(theme->resolve("Calendar", "", S::Checked | S::Pressed, part).background != primary);
         }
         CHECK(theme->resolve("Calendar", "", {}, "weekday").foreground == muted);
         CHECK(theme->resolve("Calendar", "", {}, "today").border == primary);
         CHECK(theme->resolve("CalendarButton", "", S::Disabled).foreground == muted);
     }
+}
+
+TEST_CASE("Calendar: a press released off the Calendar leaves no click for gamepad A") {
+    Fixture f;
+    const wb::Vec2 day = f.cal.cellRect(f.cellOf(Date{2026, 12, 24})).center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, day});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Move, wb::PointerType::Mouse, {399, 399}});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, {399, 399}});
+    f.ctx.update(0);
+    f.ctx.update(1.0);
+    CHECK(f.cal.date() == Date{2026, 12, 22});
+    REQUIRE(f.cal.hasFocus());
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, true});
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, false});
+    f.ctx.update(0);
+    CHECK(f.activatedDates == std::vector<Date>{{2026, 12, 22}});
+    CHECK(f.changed.empty());
+    // A press released on the header (on the Calendar, on no day) activates nothing.
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, day});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse,
+                                                 f.cal.headerRect().center()});
+    f.ctx.update(0);
+    f.ctx.update(1.0);
+    CHECK(f.activatedDates.size() == 1);
+    CHECK(f.changed.empty());
+}
+
+TEST_CASE("Calendar: the focus ring falls on the first selectable day when the page hides the selection") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 400}});
+    auto& cal = win.root().add<ProbeCalendar>(Date{2026, 12, 22});
+    ctx.update(0);
+    cal.focus();
+    const auto cellOf = [&](Date d) {
+        for (int i = 0; i < wb::Calendar::kCells; ++i)
+            if (cal.cellDate(i) == d) return i;
+        return -1;
+    };
+    CHECK(cal.focusCell() == cellOf(Date{2026, 12, 22}));
+    // Another month: its 1st, not a leading day of the month before.
+    cal.setVisibleMonth(2027, 3);
+    CHECK(cal.focusCell() == cellOf(Date{2027, 3, 1}));
+    // The selection shown as an outside day still holds the ring.
+    cal.setDate(Date{2026, 12, 2});
+    cal.setVisibleMonth(2026, 11);
+    REQUIRE(cellOf(Date{2026, 12, 2}) >= 0);
+    CHECK(cal.focusCell() == cellOf(Date{2026, 12, 2}));
+    // The first selectable day of the month, past the range's start.
+    cal.setRange(Date{2026, 12, 10}, Date{2027, 3, 20});
+    cal.setVisibleMonth(2027, 3);
+    CHECK(cal.focusCell() == cellOf(Date{2027, 3, 1}));
+    cal.setDate(Date{2027, 3, 15});
+    cal.setVisibleMonth(2026, 12);
+    CHECK(cal.focusCell() == cellOf(Date{2026, 12, 10}));
+    // No selectable day on the page: no cell (the Calendar's bounds draw the ring).
+    cal.setVisibleMonth(2026, 6);
+    CHECK_FALSE(cal.focusCell().has_value());
+    ctx.update(0);
+    ctx.render();
+}
+
+TEST_CASE("Calendar: Page keys at the ends of the calendar") {
+    Fixture f;
+    f.cal.setDate(Date{9999, 12, 15});
+    f.key(wb::Key::PageDown);  // addMonths clamps to the last day there is
+    CHECK(f.cal.date() == Date{9999, 12, 31});
+    f.key(wb::Key::PageDown);
+    f.key(wb::Key::PageDown, {.shift = true});
+    CHECK(f.cal.date() == Date{9999, 12, 31});
+    f.cal.setDate(Date{1, 1, 20});
+    f.key(wb::Key::PageUp);
+    CHECK(f.cal.date() == Date{1, 1, 1});
+    f.cal.setDate(Date{1, 1, 20});
+    f.key(wb::Key::PageUp, {.shift = true});
+    CHECK(f.cal.date() == Date{1, 1, 1});
+    CHECK(f.changed == std::vector<Date>{{9999, 12, 31}, {1, 1, 1}, {1, 1, 1}});
+}
+
+TEST_CASE("Calendar: a range inside the visible month disables both header buttons") {
+    Fixture f;
+    f.cal.setRange(Date{2026, 12, 5}, Date{2026, 12, 20});
+    CHECK(f.cal.date() == Date{2026, 12, 20});
+    CHECK_FALSE(f.cal.previousButton().enabled());
+    CHECK_FALSE(f.cal.nextButton().enabled());
+    f.cal.setRange(Date{2026, 12, 1}, Date{2026, 12, 31});  // the whole month, still no other
+    CHECK_FALSE(f.cal.previousButton().enabled());
+    CHECK_FALSE(f.cal.nextButton().enabled());
+    f.cal.setRange(Date{2026, 11, 30}, std::nullopt);
+    CHECK(f.cal.previousButton().enabled());
+    CHECK(f.cal.nextButton().enabled());
 }

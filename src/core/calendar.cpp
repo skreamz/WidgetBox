@@ -15,6 +15,7 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/widgets.hpp"
 
 namespace wb {
 
@@ -283,9 +284,13 @@ bool Calendar::handleEvent(const Event& e) {
         case PointerAction::Up: {
             if (pe->button != 0) return false;
             const int cell = cellAt(pe->pos).value_or(-1);
-            // A press released on the day it began on clicks that day; any other release is a
-            // click on no day (activate() then does nothing).
-            click_ = cell >= 0 && cell == pressCell_ ? cell : -1;
+            // A press released on the day it began on clicks that day. A release elsewhere on the
+            // Calendar is a click on no day (activate() then does nothing). A release off it is
+            // no click: the router does not activate, so nothing is left pending for a later
+            // activation (gamepad A, which reaches activate() without an event here).
+            if (cell >= 0 && cell == pressCell_) click_ = cell;
+            else if (visibleAt(pe->pos)) click_ = -1;
+            else click_.reset();
             pressCell_ = -1;
             invalidatePaint();
             return true;
@@ -300,9 +305,9 @@ bool Calendar::handleEvent(const Event& e) {
         }
         return false;
     }
+    click_.reset();  // any other event: a pending click belongs to the release just before
     const auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down) return false;
-    click_.reset();
     if (k->mods.ctrl || k->mods.alt || k->mods.super) return false;
     const bool shift = k->mods.shift;
     const int intoWeek = (date_.weekday() - firstWeekday_ + kColumns) % kColumns;
@@ -402,6 +407,7 @@ void Calendar::paintContent(Painter& p) {
     const WidgetStates base = state() & WidgetState::Disabled;
     const std::optional<int> hover = hoveredCell();
     const bool ring = hasAnyFocus() && window() && window()->focusVisible();
+    const std::optional<int> ringCell = ring ? focusCell() : std::nullopt;
     opts.elide = false;
     opts.maxWidth = std::numeric_limits<float>::infinity();
     for (int i = 0; i < kCells; ++i) {
@@ -426,9 +432,34 @@ void Calendar::paintContent(Painter& p) {
         }
         detail::paintText(p, *this, s, std::to_string(d->day), box.inset(s.padding), s.foreground, opts, Align::Center);
         const FocusRing& fr = s.focusRing;
-        if (ring && *d == date_ && (fr.color.a > 0 || s.focusRingSkin) && fr.width > 0)
+        if (ringCell == i && (fr.color.a > 0 || s.focusRingSkin) && fr.width > 0)
             detail::paintFocusRing(p, *this, slot, box, s.radius, s);
     }
+    // No day on the page can take the ring (the range lies off it): the Calendar draws the day
+    // part's ring around itself, so focus still shows.
+    if (ring && !ringCell) {
+        const Style& s = cellStyle(0, base);
+        const FocusRing& fr = s.focusRing;
+        if ((fr.color.a > 0 || s.focusRingSkin) && fr.width > 0)
+            detail::paintFocusRing(p, *this, 3, bounds(), style().radius, s);
+    }
+}
+
+std::optional<int> Calendar::focusCell() const {
+    // The selection where the page shows it; else, as a view's current item, the first day of
+    // the visible month that can be selected, else the first such day on the page.
+    std::optional<int> firstInMonth, firstEnabled;
+    for (int i = 0; i < kCells; ++i) {
+        const std::optional<Date> d = cellDate(i);
+        if (!d) continue;
+        if (*d == date_) return i;
+        if (!selectable(*d)) continue;
+        if (!firstEnabled) firstEnabled = i;
+        if (!firstInMonth && d->year == visYear_ && d->month == visMonth_) firstInMonth = i;
+    }
+    if (firstInMonth) return firstInMonth;
+    if (firstEnabled) return firstEnabled;
+    return std::nullopt;
 }
 
 // --- Accessibility -------------------------------------------------------------------------------

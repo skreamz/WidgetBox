@@ -406,6 +406,7 @@ Calendar::day:hover { background: alpha($primary, 20%) }
 Calendar::day:pressed { background: mix($press-tint, $press-amount) }
 Calendar::day:checked { background: $primary; color: $on-primary }
 Calendar::day:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::day:checked:pressed { background: mix($press-tint, $press-amount) }
 Calendar::day:disabled { color: $text-muted }
 Calendar::day:checked:disabled { background: $border; color: $text-muted }
 Calendar::today { background: transparent; color: $text; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
@@ -413,6 +414,7 @@ Calendar::today:hover { background: alpha($primary, 20%) }
 Calendar::today:pressed { background: mix($press-tint, $press-amount) }
 Calendar::today:checked { background: $primary; color: $on-primary }
 Calendar::today:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::today:checked:pressed { background: mix($press-tint, $press-amount) }
 Calendar::today:disabled { color: $text-muted }
 Calendar::today:checked:disabled { background: $border; color: $text-muted }
 Calendar::outside { background: transparent; color: $text-muted; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
@@ -420,6 +422,7 @@ Calendar::outside:hover { background: alpha($primary, 20%) }
 Calendar::outside:pressed { background: mix($press-tint, $press-amount) }
 Calendar::outside:checked { background: $primary; color: $on-primary }
 Calendar::outside:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::outside:checked:pressed { background: mix($press-tint, $press-amount) }
 Calendar::outside:disabled { color: $border }
 Calendar::outside:checked:disabled { background: $border; color: $text-muted }
 Calendar::today { color: $primary; border-color: $primary; border-width: 1 }

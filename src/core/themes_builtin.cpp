@@ -487,6 +487,7 @@ void addRules(Theme& t) {
         t.rule({"Calendar", "", WidgetState::Pressed, part}, {.backgroundMix = pressMix});
         t.rule({"Calendar", "", WidgetState::Checked, part}, {.background = p.primary, .foreground = p.onPrimary});
         t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Hovered, part}, {.backgroundMix = hoverMix});
+        t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Pressed, part}, {.backgroundMix = pressMix});
         t.rule({"Calendar", "", WidgetState::Disabled, part}, {.foreground = outside ? p.border : p.textMuted});
         t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Disabled, part}, {.background = p.border,
                                                                                     .foreground = p.textMuted});

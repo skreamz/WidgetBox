@@ -263,7 +263,8 @@ music.onToggle([&](bool on) { prefs.music = on; audio.setMusic(on); });
 - `setDate` and `date()` hold the selection, which is always a valid date inside the range. `setRange(min, max)` limits it (nullopt for no limit; a min later than the max is swapped, and a selection outside is clamped). `setFirstWeekday` (0 = Monday, the default) and `setVisibleMonth` change the page. None of these emits.
 - The header shows the month and year between previous and next month buttons, which turn the page only. Below are the weekday names and always 6 rows of 7 days, so the size never jumps between months.
 - The user changes the date with a click on a day (a day of the month before or after turns the page), the arrows (a day, a week), Page Up and Page Down (a month; with Shift, a year) and Home and End (the ends of the week). Each change emits `dateChanged` once. Days outside the range are disabled: a move stops at the end of the range.
-- Enter, Space, gamepad A and a click on the selected day emit `dateActivated` (a date picker's "done"); `Widget::activated` follows.
+- Enter, Space, gamepad A and a click on the selected day emit `dateActivated` (a date picker's "done"); `Widget::activated` follows. Inside a `Dialog` with a default button, Enter clicks that button instead, while Space still emits `dateActivated`. The gamepad D-pad moves focus between widgets, as elsewhere, not the selection.
+- While focused, the selected day draws the focus ring; when the page shows another month, the first selectable day of that month draws it.
 - Parts `header`, `weekday`, `day`, `today` and `outside`, each day drawn in its own states: `:checked` for the selection, `:hover`, `:pressed` and `:disabled` (outside the range). The buttons are `CalendarButton`s.
 - Screen readers get a `Grid` of `Cell`s, each named with its full date ("Tuesday 22 December 2026") and marked selected or disabled.
 

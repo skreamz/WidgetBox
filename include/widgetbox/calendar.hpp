@@ -14,12 +14,13 @@
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
-#include "widgetbox/widgets.hpp"
 
 namespace wb {
 
 /// @addtogroup widgets
 /// @{
+
+class Button;
 
 /// A month grid that picks one date. typeName "Calendar", focusable, parts "header", "weekday",
 /// "day", "today" and "outside".
@@ -33,7 +34,10 @@ namespace wb {
 /// lies in the month before or after the visible one, else "day". Each day cell is resolved in
 /// its own states: Checked (`:checked`) for the selected date, Hovered under a mouse or pen,
 /// Pressed while pressed, Disabled outside the range or while the Calendar is disabled. The
-/// selected cell draws its part's focus ring while the Calendar has visible focus. The previous
+/// selected cell draws its part's focus ring while the Calendar has visible focus; when the page
+/// does not show the selection (setVisibleMonth, the month buttons), the first selectable day of
+/// the visible month draws it instead (else the first selectable day on the page, else the
+/// Calendar's own bounds, with the day part's ring). The previous
 /// and next buttons are child Buttons with typeName "CalendarButton" (accessible names
 /// "Previous month" and "Next month"); they change the visible month only, take no focus when
 /// clicked, and are disabled where the month they would show is past the range or the years 1
@@ -50,11 +54,14 @@ namespace wb {
 /// - Home and End go to the first and last day of the week (by firstWeekday()).
 /// A move that would land past the range stops at its end; at the end already, nothing moves.
 /// Disabled days can never be selected. Arrows are used while focused, even when nothing moves,
-/// so they never move focus away.
+/// so they never move focus away. The gamepad D-pad is not a key: it moves focus between widgets,
+/// as everywhere else.
 ///
 /// dateActivated fires with date() on Enter, Space, gamepad A, the accessibility Activate on the
 /// Calendar, and a click on the selected day; Widget::activated follows it, and also follows
-/// every other completed click on the Calendar (Widget's rule). Signals may destroy the Calendar.
+/// every other completed click on the Calendar (Widget's rule). Inside a Dialog with a default
+/// button, Enter clicks that button instead (the Calendar is not one of the controls a Dialog
+/// leaves Enter to), while Space still emits dateActivated. Signals may destroy the Calendar.
 ///
 /// Accessibility: a Grid (name label(), else "Calendar"; value the selected date's full name;
 /// description the header's month and year; 6 rows, 7 columns) with one Cell part per day, named
@@ -175,6 +182,10 @@ protected:
     Rect accessibilityPartRect(int index) const override;
     /// Activate on cell `index` is a click on it.
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
+    /// The day cell that draws the focus ring: the selection's when the page shows it, else the
+    /// first selectable day of the visible month, else the first selectable day on the page;
+    /// nullopt when no day on the page is selectable (the Calendar's bounds draw it then).
+    std::optional<int> focusCell() const;
 
 private:
     /// The first visible day's offset from the visible month's first day (0 to -6).
