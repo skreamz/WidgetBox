@@ -594,8 +594,10 @@ void Window::showTooltip(Widget& anchor, Rect spot, TooltipSide side) {
     const Rect at = anchor.mapRectToWindow(spot);
     const Placement p = side == TooltipSide::Above ? Placement::Above : Placement::Below;
     // The anchor's own tooltip shows from showTooltip already: moved, not rebuilt (no user code).
+    // The same spot and side change nothing (no relayout), so a per-frame call stays idle.
     if (tooltipProgAnchor_ == &anchor && !tooltipProgText_ && tooltip_ && tooltip_->isOpen()) {
-        tooltip_->openNear(anchor, at, p);
+        if (tooltip_->placement() == p && tooltip_->nearRect_) tooltip_->moveNear(at);
+        else tooltip_->openNear(anchor, at, p);
         return;
     }
     Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window

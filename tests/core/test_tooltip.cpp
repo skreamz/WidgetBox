@@ -1816,3 +1816,18 @@ TEST_CASE("tooltipOnFocus: destroying the window or the Context with a pending f
     }
     SUBCASE("the Context") { ctx.reset(); }
 }
+
+TEST_CASE("showTooltip at the same spot and side again changes nothing") {
+    Fixture f;
+    Factory fac;
+    f.a.setTooltipContent(fac.fn());
+    f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});
+    f.ctx.update(0);
+    REQUIRE(shown(f.win));
+    wb::test::clearRedraw(f.ctx);
+    f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});
+    CHECK_FALSE(f.ctx.needsRedraw());  // no relayout, no repaint: a per-frame call stays idle
+    f.ctx.update(0);
+    CHECK(fac.made == 1);
+    CHECK(shown(f.win));
+}

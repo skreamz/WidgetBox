@@ -438,7 +438,8 @@ public:
     /// hides it, a modal's region, a disabled anchor keeping it. Calling it again for the same
     /// anchor while that anchor's own tooltip shows from showTooltip moves the tooltip to the new
     /// spot and side without rebuilding it: no flicker, and a content factory does not run again
-    /// (update the content widget it made to change what it shows). Anything else showing (a
+    /// (update the content widget it made to change what it shows); the same spot and side
+    /// change nothing, so calling it every frame costs no layout. Anything else showing (a
     /// hover tooltip, another anchor's, a given text) is replaced, as by showTooltip(anchor).
     void showTooltip(Widget& anchor, Rect spot, TooltipSide side = TooltipSide::Below);
     /// Tooltips on keyboard and gamepad focus. When on, a focus move that leaves focusVisible()
