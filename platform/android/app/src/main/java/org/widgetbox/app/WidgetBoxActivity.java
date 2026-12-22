@@ -86,6 +86,8 @@ public class WidgetBoxActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         final boolean kept = sRecreating;
         sRecreating = false;
+        final int testReleaseCapMs = sTestReleaseCapMs;
+        sTestReleaseCapMs = 0;  // the next onCreate's only, kept or not
         if (sCreated && !kept) {
             // An earlier SDL main ran in this process (it returned, or its activity was destroyed
             // without being kept): SDL 3.4.18's own answer, as without
@@ -113,9 +115,8 @@ public class WidgetBoxActivity extends SDLActivity {
             }
             nativePause();
             Log.v(TAG, "activity re-created; SDL thread kept");
-            if (sTestReleaseCapMs > 0) {
-                releaseAfterSdlResumedForTesting(this, sTestReleaseCapMs);
-                sTestReleaseCapMs = 0;  // this re-creation only
+            if (testReleaseCapMs > 0) {
+                releaseAfterSdlResumedForTesting(this, testReleaseCapMs);
             } else {
                 WidgetBoxNative.activityRecreated(this);
             }
@@ -187,7 +188,9 @@ public class WidgetBoxActivity extends SDLActivity {
     // only once SDL has sent the new surface's resume (mCurrentNativeState RESUMED), which cancels
     // the pause queued for the host in SDL's queue: the order in which SDL sends no lifecycle event
     // for the re-creation. Polled every 10 ms on the UI thread, at most <cap> ms; then the host is
-    // released anyway and the log says the order was not forced.
+    // released anyway and the log says the order was not forced. Armed only when that re-creation
+    // was asked (recreate() called), and cleared by the next onCreate, so it cannot reach a later
+    // one; the held release is dropped if its activity is re-created again or destroyed first.
     private static int sTestReleaseCapMs;
 
     private static void releaseAfterSdlResumedForTesting(final Activity created, final int capMs) {
@@ -198,6 +201,13 @@ public class WidgetBoxActivity extends SDLActivity {
             @Override
             public void run() {
                 final long waited = android.os.SystemClock.uptimeMillis() - start;
+                // Only for the activity it was armed for, while it lives: a further re-creation
+                // during the hold released the host in its own onCreate, and a late release here
+                // could free a park asked by a re-creation after that.
+                if (mSingleton != created || created.isDestroyed()) {
+                    Log.v(TAG, "test: held release superseded (the activity was re-created again)");
+                    return;
+                }
                 if (mCurrentNativeState == NativeState.RESUMED) {
                     Log.v(TAG, "test: host released after SDL resumed (" + waited + " ms)");
                 } else if (waited >= capMs) {
@@ -217,22 +227,30 @@ public class WidgetBoxActivity extends SDLActivity {
     }
 
     // Starts a sequence of `count` re-creations, the first now (UI thread).
-    private static void startTestRecreations(int count, int gapMs) {
-        if (count <= 0) return;
+    // Starts a sequence of `count` re-creations, the first now (UI thread). Returns whether the
+    // first was asked (recreate() called); if not, no sequence is left behind.
+    private static boolean startTestRecreations(int count, int gapMs) {
+        if (count <= 0) return false;
         sTestRecreating = true;
         sTestRecreatesLeft = count;
         sTestRecreateGapMs = Math.max(0, gapMs);
         Log.v(TAG, "test re-creations: " + count + ", " + sTestRecreateGapMs + " ms apart");
-        recreateNextForTesting();
+        if (recreateNextForTesting()) return true;
+        Log.w(TAG, "test re-creations: none asked (no running activity)");
+        sTestRecreating = false;
+        sTestRecreatesLeft = 0;
+        return false;
     }
 
-    private static void recreateNextForTesting() {
+    // Returns whether it called recreate().
+    private static boolean recreateNextForTesting() {
         SDLActivity a = mSingleton;
-        if (sTestRecreatesLeft <= 0 || a == null || a.isFinishing()) return;
+        if (sTestRecreatesLeft <= 0 || a == null || a.isFinishing()) return false;
         --sTestRecreatesLeft;
         sTestAskedOf = a;  // the next one is asked from the new activity's onResume
         Log.v(TAG, "test re-creation asked (" + sTestRecreatesLeft + " more to come)");
         a.recreate();
+        return true;
     }
 
     /**
@@ -277,8 +295,10 @@ public class WidgetBoxActivity extends SDLActivity {
                 Log.w(TAG, "wb_release_late_ms: only with one re-creation (wb_recreate=1); ignored");
                 cap = 0;
             }
-            startTestRecreations(count, gap);
-            if (sTestRecreating) sTestReleaseCapMs = Math.max(0, cap);  // set only for a started sequence
+            // Armed only when recreate() was called, so the kept re-creation it is for follows; it
+            // is cleared as soon as that re-creation uses it. A sequence that did not start
+            // leaves nothing armed for a later (natural) re-creation.
+            sTestReleaseCapMs = startTestRecreations(count, gap) ? Math.max(0, cap) : 0;
         } catch (NumberFormatException e) {
             Log.w(TAG, "wb_recreate: not <n>[,<gap ms>]: " + spec);
         }

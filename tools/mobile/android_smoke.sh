@@ -482,15 +482,24 @@ KEPT='WidgetBoxActivity *: activity re-created; SDL thread kept'
 # new surface's resume (wb_release_late_ms, the cap: LATE_RELEASE_CAP_MS): that resume cancels the
 # re-creation's pause in SDL's queue, so the host must apply the background and foreground itself
 # (lifecycleMissed). WidgetBoxActivity's "test: host released after SDL resumed" is required.
-LATE_RELEASE_CAP_MS=5000
+# The cap stays well under the park's limit (AndroidPark::kMax, 10 s from the re-creation's
+# request; past it the host runs on unreleased: PARK_TIMEOUT), so a slow resume ends at the cap
+# with its own message rather than as a park timeout; the device runs see 10-40 ms.
+LATE_RELEASE_CAP_MS=3000
 LATE_RELEASED='WidgetBoxActivity *: test: host released after SDL resumed'
 LATE_CAPPED='WidgetBoxActivity *: test: host release cap reached'
-# wait_late_release <what> <released before> <capped before>: the held release ended after SDL's
-# resume; a release at the cap (SDL did not resume the new activity in time) fails plainly.
+PARK_TIMEOUT='wb::native: no new activity within'
+# wait_late_release <what> <released before> <capped before> <park timeouts before>: the held
+# release ended after SDL's resume; a release at the cap (SDL did not resume the new activity in
+# time) or a park timeout during the hold fails plainly.
 wait_late_release() {
     local end=$((SECONDS + MARKER_TIMEOUT + LATE_RELEASE_CAP_MS / 1000))
     while ((SECONDS < end)); do
         require_alive
+        if (($(count "$PARK_TIMEOUT") > $4)); then
+            dump_app_log
+            die "$1: the park timed out while the release was held (SDL had not resumed the new activity): $(logs | grep -E "$PARK_TIMEOUT" | tail -n 1)"
+        fi
         if (($(count "$LATE_CAPPED") > $3)); then
             dump_app_log
             die "$1: the late release did not force the order: SDL had not resumed the new activity after ${LATE_RELEASE_CAP_MS} ms ($(logs | grep -E "$LATE_CAPPED" | tail -n 1))"
@@ -514,9 +523,10 @@ recreate_embedded() {
     reattached=$(count "$attached")
     for m in "${markers[@]}"; do counts+=("$(count "$m")"); done
     local -a late=()
-    local released capped
+    local released capped parks
     released=$(count "$LATE_RELEASED")
     capped=$(count "$LATE_CAPPED")
+    parks=$(count "$PARK_TIMEOUT")
     if [[ -n ${RECREATE_LATE:-} ]]; then
         late=(--ei wb_release_late_ms "$LATE_RELEASE_CAP_MS")
         say "$what: an activity re-creation (wb_recreate), the host released after SDL's resume"
@@ -525,7 +535,7 @@ recreate_embedded() {
     fi
     adbx shell am start -n "$ACTIVITY" --es wb_recreate 1 "${late[@]}" >/dev/null
     wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
-    [[ -z ${RECREATE_LATE:-} ]] || wait_late_release "$what" "$released" "$capped"
+    [[ -z ${RECREATE_LATE:-} ]] || wait_late_release "$what" "$released" "$capped" "$parks"
     wait_count "$attached" $((reattached + 1)) "$MARKER_TIMEOUT"
     local i
     for i in "${!markers[@]}"; do wait_count "${markers[$i]}" $((counts[i] + 1)) "$MARKER_TIMEOUT"; done
@@ -1855,7 +1865,7 @@ adbx shell am force-stop "$PACKAGE"
 #       e. In the foreground.
 #       f. (below) accessibility after re-creation.
 #       g. In the foreground, with the host's release held until SDL has sent the new surface's
-#          resume (the debug-only intent extra wb_release_late_ms, a 5 s cap: reaching it fails
+#          resume (the debug-only intent extra wb_release_late_ms, a 3 s cap: reaching it fails
 #          the step plainly): that resume comes first and cancels the pause the
 #          re-creation queued, so SDL sends no lifecycle event for it; the App must apply the
 #          background and foreground itself ("the re-creation's pause was cancelled"), and then
@@ -1873,11 +1883,12 @@ say "pid $pid before the re-creation, counter=$(counter)"
 # recreate <n> <fg|home>: the n-th re-creation, in the foreground or (home) asked as the app comes
 # back from HOME; and its checks.
 recreate() {
-    local n=$1 where=$2 frames c kept released capped cancelled
+    local n=$1 where=$2 frames c kept released capped parks cancelled
     frames=$(count 'WB_SMOKE frame-after-resume$')
     kept=$(count "$KEPT")
     released=$(count "$LATE_RELEASED")
     capped=$(count "$LATE_CAPPED")
+    parks=$(count "$PARK_TIMEOUT")
     cancelled=$(count "wb::App: the re-creation's pause was cancelled")
     c=$(counter)
     if [[ $where == home ]]; then
@@ -1890,11 +1901,12 @@ recreate() {
         adbx shell am start -n "$ACTIVITY" --es wb_recreate 1
     fi
     wait_count "$KEPT" $((kept + 1)) "$MARKER_TIMEOUT"
+    # The held release first: a cap or a park timeout names itself before the re-attach's wait.
+    [[ $where != late ]] || wait_late_release "re-creation $n (late)" "$released" "$capped" "$parks"
     wait_count 'wb::App: activity re-created' "$n" "$MARKER_TIMEOUT"
     if [[ $where == late ]]; then
         # The release came after the new surface's resume, which cancelled the re-creation's pause:
         # the App applies the background and the foreground itself (NativeLink: lifecycleMissed).
-        wait_late_release "re-creation $n (late)" "$released" "$capped"
         wait_count "wb::App: the re-creation's pause was cancelled" $((cancelled + 1)) "$MARKER_TIMEOUT"
     fi
     wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
