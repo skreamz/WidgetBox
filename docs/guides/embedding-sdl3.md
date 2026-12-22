@@ -227,6 +227,21 @@ A host that does not use the SDL backend implements `wb::ProcessLauncher` and `w
 
 **Low memory.** `wb::App` trims on SDL's `LowMemory`. A host that listens for its own low-memory signal (SDL's `SDL_EVENT_LOW_MEMORY`, the toolkit's, the OS's) calls `ctx.trimMemory()` on the thread that owns the Context, between frames, never inside `update`, `prepareFrame` or `render`. It frees the text layouts, the glyph pages the last frame does not draw from, the CPU copies of textures with a reloader (`ctx.setTextureReloader(id, reload)`) and, through `RendererBackend::trimMemory()`, the renderer's layer textures, and it returns a `MemoryTrimReport`. It requests a redraw, and the next frame looks the same. In borrowing mode `sdl3::Renderer::trimMemory()` frees nothing while a frame is open (between `beginFrame` and `render`), so call it before `beginFrame`. Connect `ctx.textureReloadFailed` (`Signal<TextureId>`) if you register reloaders: a reload that fails leaves a transparent texture and emits it once. See the [mobile guide](mobile.md), section 18.
 
+**The native module for your own SDL window.** A host that makes its own SDL window gets what `wb::App` gets from the native module (the system text size and reduced motion, the phone keyboard, and on Android the display density and surviving an activity re-creation) through `sdl3::NativeLink`, with no platform code of its own:
+
+```cpp
+wb::native::Platform native(ctx);                 // after the Context, so destroyed before it
+native.setWake(platform.wakeHook());
+wb::sdl3::NativeLink link(ctx, platform, native);
+link.attach(main, sdlWindow);                     // the window's OS handles, from SDL
+native.refresh();
+link.poll();                                      // the first frame gets the density
+// each loop iteration, after the events and before ctx.update(dt), also while suspended:
+link.poll();
+```
+
+On Android, keep polling while the app is in the background: an activity re-creation parks the host inside `poll()`. `examples/game_ui`'s two hosts do this ([game UI guide](game-ui.md), section 8); the [mobile guide](mobile.md), section 17, has the details.
+
 **Haptics.** The Context has none until you give it a backend. On a phone or a Mac, create the native module (the [mobile guide](mobile.md), section 17) and install its backend:
 
 ```cpp
