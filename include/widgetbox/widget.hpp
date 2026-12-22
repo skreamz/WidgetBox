@@ -682,8 +682,20 @@ public:
     /// `blurred` fires). Updates the accessibility tree. Returns *this.
     Widget& setFocusable(std::optional<bool> f);
     /// Whether the library treats the widget as focusable: the setFocusable value when set,
-    /// otherwise focusable(). Everything that asks whether a widget can take focus asks this.
-    bool isFocusable() const { return focusableOverride_ ? *focusableOverride_ : focusable(); }
+    /// otherwise interactive() or focusable(). Everything that asks whether a widget can take
+    /// focus asks this.
+    bool isFocusable() const { return focusableOverride_ ? *focusableOverride_ : interactive_ || focusable(); }
+    /// Makes a plain widget take input without a subclass, for the activation signals
+    /// (`activated`, `doubleClicked`, `secondaryClicked`): true makes it focusable (as
+    /// setFocusable(true) does, unless setFocusable(false) is set), so it takes focus on a press
+    /// and from Tab, Enter and Space activate it, and it gets the activation Action in the
+    /// accessibility tree. Turning it off blurs the focused widget, as setFocusable(false) does.
+    /// Widgets that already take input (every widget whose isFocusable() is true: Button and its
+    /// kinds, Checkbox, Radio, Dropdown, Slider, TextField, TextEdit, the item views, MenuItem,
+    /// TabBar, ToolButton...) emit the signals without it. Default false. Returns *this.
+    Widget& setInteractive(bool on);
+    /// Whether setInteractive(true) is set.
+    bool interactive() const { return interactive_; }
     /// Overrides cursor() without a subclass: the pointer cursor shown over this widget (also
     /// while it holds a mouse or pen capture); nullopt goes back to cursor(). When the widget owns
     /// the cursor now (it is hovered, or the capturer), the cursor changes at once. Runs no user
@@ -830,9 +842,10 @@ public:
     /// Handles an event routed to this widget, positions in its own frame. Returning true
     /// consumes it; false passes it on to the parent.
     virtual bool handleEvent(const Event&) { return false; }
-    /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default false.
-    /// setFocusable overrides it; the library asks isFocusable().
-    virtual bool focusable() const { return false; }
+    /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default:
+    /// interactive(). setFocusable overrides it; the library asks isFocusable(), which also
+    /// counts interactive() when a subclass overrides this.
+    virtual bool focusable() const { return interactive_; }
     /// Whether the widget takes text input while focused. Focusing such a widget starts the
     /// platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
     virtual bool acceptsTextInput() const { return false; }
@@ -867,6 +880,32 @@ public:
     /// removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
     /// It is only emitted for a widget whose `focused` signal fired.
     Signal<> blurred;
+    /// The activation signals (gap 40), emitted on a widget that takes input: one made
+    /// setInteractive(true), or any isFocusable() widget (Button, Checkbox, TextField...). The
+    /// pointer ones go to the widget the press hit: a hit-test visible child takes the press
+    /// itself (make decorations setHitTestVisible(false)). Each runs inside a dispatch scope, so a
+    /// slot may remove the widget (the removal waits for the scope's end); a widget awaiting
+    /// removal is not signalled. Positions are relative to the top-left of bounds().
+    ///@{
+    /// Fires after activate() (the override's work first: a Button's `clicked`, then this): when
+    /// a primary click completes on the widget, on Enter or Space (not their repeats) or gamepad
+    /// A while it is focused, and on the accessibility Activate action. Not emitted when
+    /// activate() removed the widget.
+    Signal<> activated;
+    /// A primary Down that is the second of a double click (PointerEvent::clicks 2, mouse, pen or
+    /// touch), after the Down's dispatch, with the press position. The two clicks still each
+    /// emit `activated`; a third click emits nothing here.
+    Signal<Vec2> doubleClicked;
+    /// A secondary click: the right button (2) released inside the widget, where it was pressed;
+    /// or a touch held still for the long-press time (GestureSettings::longPressSeconds, the
+    /// drag long press's kLongPressSeconds by default) within the touch slop, at that deadline
+    /// while the finger is still down. The held finger then clicks nothing on release, and its
+    /// press gets a Cancel. A long press arms only while this signal has a connection; it yields
+    /// to a context menu of the widget or a nearer ancestor, to a widget whose acceptsTouchHold is
+    /// true, to a recogniser's long press and to a drag press (setDragSource: the drag wins). The
+    /// position is the press's, or the finger's last within the slop.
+    Signal<Vec2> secondaryClicked;
+    ///@}
     /// The new bounds size (layout units), when a layout pass changes it: on the first layout
     /// (from 0 to its first size) and on every later size change, never on a move alone. A
     /// size that changes and changes back within one update emits nothing. Emitted after the
@@ -988,7 +1027,9 @@ protected:
     /// is not the focused widget or nothing changed. Runs no user code besides those two queries.
     void refreshTextInput();
     /// Called by the input router when a click completes (pointer Down, then Up inside this
-    /// widget, with the same pointer captured throughout).
+    /// widget, with the same pointer captured throughout), on Enter or Space (gamepad A) while
+    /// focused, and by the accessibility Activate action. Overrides need not emit `activated`:
+    /// the library emits it after this returns, for a widget that takes input. Default: nothing.
     virtual void activate() {}
     /// Children are clipped to childClipRect() while painting, hit-testing and in visibleBounds().
     virtual bool clipsChildren() const { return false; }
@@ -1242,6 +1283,15 @@ protected:
     virtual int accessibilityPartOfChild(const Widget& /*descendant*/) const { return -1; }
 
 private:
+    /// The router's activation (non-virtual): activate(), then `activated` when the widget takes
+    /// input (takesActivation()) and activate() did not remove it. Runs in a dispatch scope.
+    void runActivate();
+    /// Whether the activation signals apply: interactive() or isFocusable().
+    bool takesActivation() const { return interactive_ || isFocusable(); }
+    /// Emits sig (doubleClicked or secondaryClicked) with the window point mapped to the top-left
+    /// of bounds(), when takesActivation() and the widget is not awaiting removal. Runs in a
+    /// dispatch scope.
+    void emitPointerActivation(Signal<Vec2>& sig, Vec2 windowPoint);
     friend class Window;
     friend class Context;
     friend class CommandRegistry;  // rejects scope widgets that are being destroyed
@@ -1393,6 +1443,7 @@ private:
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
     bool accessHidden_ = false;    ///< setAccessibilityHidden
+    bool interactive_ = false;     ///< setInteractive
     std::optional<bool> focusableOverride_;                  ///< setFocusable
     std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor
     WidgetStates state_{};  ///< Disabled is derived, never stored

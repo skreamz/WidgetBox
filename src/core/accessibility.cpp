@@ -203,7 +203,7 @@ bool Widget::performAccessibilityAction(AccessAction action, const AccessArgs& /
     switch (action) {
     case AccessAction::Activate:
         if (!enabled()) return false;
-        activate();
+        runActivate();
         return true;
     case AccessAction::Focus:
         focus();

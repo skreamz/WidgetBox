@@ -861,6 +861,7 @@ private:
         PointerEvent last;     ///< the finger's last event (its Down or last Move), window units
         TimerId timer = TimerId::Invalid;  ///< Invalid once fired (an at-Up hold)
         bool atUp = false;     ///< a menu hold past its deadline over a pending drag press
+        bool secondary = false;  ///< handler's hold emits Widget::secondaryClicked, not touchHeld
     };
     std::vector<TouchHold> touchHolds_;
     /// The widget that marked the Down being dispatched as a continuous drag (detail::HoldHook),
@@ -882,8 +883,11 @@ private:
     /// The widget a hold at point (window units) on target goes to: the innermost one whose
     /// acceptsTouchHold is true (with `handlers`; menu stays null), or the one whose contextMenuFor
     /// answers a menu openContextMenu would show (menu set). Null when none, or when a widget on
-    /// the way opens nothing. Mirrors openContextMenu's walk; calls only those two virtuals.
-    Widget* touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu);
+    /// the way opens nothing. Mirrors openContextMenu's walk; calls only those two virtuals and,
+    /// with `secondary` (and `handlers`), focusable(): then a widget with no context menu that
+    /// takes activation and has a secondaryClicked connection also owns the hold, and *secondary
+    /// is set true for it.
+    Widget* touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu, bool* secondary = nullptr);
     /// A menu hold firing (at the deadline, or at the Up of an at-Up hold, `released`): claims the
     /// finger, cancels its capture (kept dropped until its Up unless released), a Medium haptic,
     /// touchContextPress from target up to the menu's owner, then the hold's walk again

@@ -798,6 +798,38 @@ Widget& Widget::setFocusable(std::optional<bool> f) {
     return *this;
 }
 
+Widget& Widget::setInteractive(bool on) {
+    if (interactive_ == on) return *this;
+    const bool was = isFocusable();
+    interactive_ = on;
+    if (was == isFocusable()) return *this;
+    // As setFocusable: the tree, the preset's minTargetSize, and a focus it can no longer hold.
+    notifyAccessibilityChanged();
+    invalidateLayout();
+    if (window_ && !dying_ && hasFocus() && !isFocusable()) window_->clearFocus();
+    if (window_ && !isFocusable()) window_->dropPlayerFocusOf(*this);
+    return *this;
+}
+
+void Widget::runActivate() {
+    Context* const ctx = context();
+    std::optional<Context::DispatchGuard> guard;  // a slot's removal waits: this stays alive
+    if (ctx) guard.emplace(*ctx);
+    const bool takes = takesActivation();
+    activate();
+    if (takes && !dying_ && !removalPendingFor(*this)) activated.emit();
+}
+
+void Widget::emitPointerActivation(Signal<Vec2>& sig, Vec2 windowPoint) {
+    if (!takesActivation() || dying_ || removalPendingFor(*this)) return;
+    const std::optional<Vec2> local = mapFromWindow(windowPoint);
+    if (!local) return;
+    Context* const ctx = context();
+    std::optional<Context::DispatchGuard> guard;
+    if (ctx) guard.emplace(*ctx);
+    sig.emit(Vec2{local->x - bounds_.x, local->y - bounds_.y});
+}
+
 void Widget::refreshCursor() {
     if (!window_ || dying_) return;
     Window& w = *window_;

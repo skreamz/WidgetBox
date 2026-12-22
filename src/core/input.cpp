@@ -905,8 +905,9 @@ void Window::disarmTouchHoldsOutsideModal() {
     });
 }
 
-Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu) {
+Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu, bool* secondary) {
     menu = nullptr;
+    if (secondary) *secondary = false;
     if (target.window_ != this || ctx_->removalPending(target)) return nullptr;
     struct WalkScope {  // contextMenuFor runs no user code: nothing re-enters this walk
         bool& flag;
@@ -920,7 +921,14 @@ Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*&
         if (!local) continue;
         if (handlers && w->acceptsTouchHold(*local)) return w;
         const std::optional<Menu*> pick = w->contextMenuFor(target, local);
-        if (!pick) continue;
+        if (!pick) {
+            // A long press as a secondary click (Widget::secondaryClicked), while one is wanted.
+            if (handlers && secondary && w->takesActivation() && w->secondaryClicked.size() > 0) {
+                *secondary = true;
+                return w;
+            }
+            continue;
+        }
         Menu* m = *pick;
         if (!m) return nullptr;  // this widget opens nothing here
         if (!showsContextMenu(target, *m)) continue;  // as openContextMenu
@@ -944,10 +952,12 @@ void Window::armTouchHold(const PointerEvent& e, Widget& target) {
     for (const Widget* w = &target; w && continuousDown_; w = w->parent_)
         if (w == continuousDown_) return;
     Menu* menu = nullptr;
-    Widget* const owner = touchHoldOwner(target, e.pos, true, menu);
+    bool secondary = false;
+    Widget* const owner = touchHoldOwner(target, e.pos, true, menu, &secondary);
     if (!owner) return;  // nothing on the path wants a hold: no timer
     const std::uint64_t id = e.pointerId;
     touchHolds_.push_back({id, &target, menu ? nullptr : owner, e.pos, e});
+    touchHolds_.back().secondary = secondary;
     touchHolds_.back().timer =
         ctx_->addTimer(ctx_->gestureSettings().longPressSeconds, [this, id] { touchHoldDeadline(id); });
 }
@@ -973,6 +983,25 @@ void Window::touchHoldDeadline(std::uint64_t id) {
         return;
     }
     Context::DispatchGuard guard(*ctx_);
+    if (h.secondary) {
+        disarmTouchHold(id);
+        Menu* none = nullptr;
+        bool still = false;
+        if (ctx_->removalPending(*h.handler) || touchHoldOwner(*h.target, h.last.pos, true, none, &still) != h.handler ||
+            !still)
+            return;
+        // A drag press of the finger wins (a hold then a move drags): no secondary click.
+        if (detail::GestureArena::dragPressPending(*this, PointerType::Touch, id)) return;
+        claimHeldTouch(*h.target, id);
+        // The finger clicks nothing more: its capturer gets one Cancel, and the rest of it is
+        // ignored until its Up (as for a menu hold).
+        cancelForGesture(key, h.last.pos);
+        if (findCapture(key) == captures_.end()) captures_.push_back({key, nullptr, buttonBit(0), false});
+        if (h.handler->window_ != this || ctx_->removalPending(*h.handler)) return;
+        ctx_->haptic(HapticFeedback::Medium);
+        h.handler->emitPointerActivation(h.handler->secondaryClicked, h.last.pos);
+        return;
+    }
     if (h.handler) {
         disarmTouchHold(id);
         Menu* none = nullptr;
@@ -1265,6 +1294,13 @@ void Window::routePointer(const PointerEvent& in) {
         if (touch && e.button == 0 && target->window_ == this && !ctx_->removalPending(*target))
             armTouchHold(e, *target);
         continuousDown_ = nullptr;
+        // A double click's second Down (Widget::doubleClicked): after the Down's handlers, on the
+        // widget it hit while that widget still holds the press.
+        if (e.button == 0 && e.clicks == 2) {
+            cap = findCapture(key);
+            if (cap != captures_.end() && cap->widget == target && target->window_ == this)
+                target->emitPointerActivation(target->doubleClicked, e.pos);
+        }
         return;
     }
     case PointerAction::Move: {
@@ -1326,14 +1362,22 @@ void Window::routePointer(const PointerEvent& in) {
         bool stillCaptured = now == c;
         if (stillCaptured && e.action == PointerAction::Up && e.button == 0)
             cap->primaryInside = c->visibleAt(e.pos);
+        // A secondary click (Widget::secondaryClicked): the right button released inside the
+        // widget that still holds its press.
+        const bool secondary =
+            stillCaptured && e.action == PointerAction::Up && e.button == 2 && c->visibleAt(e.pos);
         cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
-        if (cap->buttons) return;  // other buttons are still held: the capture continues
+        if (cap->buttons) {  // other buttons are still held: the capture continues
+            if (secondary) c->emitPointerActivation(c->secondaryClicked, e.pos);
+            return;
+        }
         const bool click = cap->primary && cap->primaryInside;
         captures_.erase(cap);
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();  // dropped by a handler: re-hovers below
         if (now) refreshPressed(*now);
         if (stillCaptured && e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
-            c->activate();
+            c->runActivate();
+        if (secondary && c->window_ == this) c->emitPointerActivation(c->secondaryClicked, e.pos);
         if (touch) {
             if (hoverOwner_ == key) setHover(nullptr, key);
         } else {

@@ -548,7 +548,7 @@ void Window::routeKeyboard(const Event& e) {
         bool used = false;
         if (dir) used = navigateSpatial(*dir);
         else if (!g->repeat && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_)) {
-            focused_->activate();
+            focused_->runActivate();
             used = true;
         }
         if (!used) routeButton(*g);
@@ -570,7 +570,7 @@ bool Window::builtInKey(const KeyEvent& k) {
         // A focused widget that can be activated uses the key; a held key's repeats are used
         // without activating again.
         if (!focused_ || !focused_->enabled() || ctx_->removalPending(*focused_)) return false;
-        if (!k.repeat) focused_->activate();
+        if (!k.repeat) focused_->runActivate();
         return true;
     case Key::Back:
         if (k.repeat) return false;
@@ -854,7 +854,7 @@ void Window::routePlayerButton(const GamepadEvent& g, int player, Widget& scope)
         } else if (dir) {
             used = navigatePlayer(player, scope, *pf, *dir);
         } else if (!g.repeat && pf->enabled() && !ctx_->removalPending(*pf)) {
-            pf->activate();
+            pf->runActivate();
             used = true;
         }
     }

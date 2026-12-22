@@ -93,7 +93,15 @@ public:
     Label& setTextAlign(Align a);
     /// The alignment as set by setTextAlign (Fill is kept as Fill); defaults to Align::Start.
     Align textAlign() const { return textAlign_; }
-    /// Returns the border-box size: text size plus padding.
+    /// Reserves width for a sample text (gap 41), as Counter::setReserveDigits does for digits:
+    /// measure() is as wide as the wider of the text and `sample`, measured with the same style,
+    /// font and options; the height stays the text's. A changing value ("1:05" then "12:40")
+    /// keeps its width when the sample is its widest form ("00:00"). An empty sample clears it.
+    /// Relayouts when it changes. Returns *this.
+    Label& setReserveText(std::string sample);
+    /// The sample set by setReserveText (empty: none).
+    const std::string& reserveText() const { return reserve_; }
+    /// Returns the border-box size: text size (widened to reserveText()) plus padding.
     Size measure(Size available) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Label& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
@@ -118,6 +126,7 @@ private:
     Align textAlign_ = Align::Start;
     int maxLines_ = 0;
     std::unique_ptr<Rich> rich_;  ///< null while the label shows plain text
+    std::string reserve_;         ///< setReserveText
 };
 
 /// A clickable text button. It draws its own text in style().foreground. Children the user adds

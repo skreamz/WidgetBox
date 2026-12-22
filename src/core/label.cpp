@@ -178,6 +178,13 @@ TextOptions Label::textOptions(float width, bool bounded) const {
     return opts;
 }
 
+Label& Label::setReserveText(std::string sample) {
+    if (sample == reserve_) return *this;
+    reserve_ = std::move(sample);
+    invalidateLayout();
+    return *this;
+}
+
 Size Label::measure(Size available) {
     Context* ctx = context();
     if (!ctx) return {0, 0};
@@ -194,6 +201,7 @@ Size Label::measure(Size available) {
     } else {
         t = detail::measureText(*this, text_, detail::multiLineOptions(s, opts));
     }
+    if (!reserve_.empty()) t.w = std::max(t.w, detail::measureText(*this, reserve_, detail::multiLineOptions(s, opts)).w);
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
 }
 
