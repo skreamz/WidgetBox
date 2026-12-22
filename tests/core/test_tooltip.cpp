@@ -430,17 +430,28 @@ TEST_CASE("hiding the overlay hides the tooltip, and the next hover shows it aga
     CHECK(shown(f.win));
 }
 
-TEST_CASE("changing or clearing the tooltip text of the hovered widget hides its tooltip") {
+TEST_CASE("clearing the hovered widget's tooltip text hides its tooltip, changing it updates it") {
     Fixture f;
     SUBCASE("shown, cleared") {
         f.showA();
         f.a.setTooltip("");
         CHECK_FALSE(shown(f.win));
     }
-    SUBCASE("shown, changed") {
+    SUBCASE("shown, changed: rebuilt in place") {
         f.showA();
+        wb::Popup* t = shown(f.win);
+        f.a.setTooltip("Save as");
+        REQUIRE(shown(f.win) == t);
+        CHECK(t->label() == "Save as");
+    }
+    SUBCASE("pending, changed: shows the new text when the delay ends") {
+        f.hoverA();
+        f.ctx.update(0.3);
         f.a.setTooltip("Save as");
         CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.25);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "Save as");
     }
     SUBCASE("pending, cleared") {
         f.hoverA();
@@ -753,9 +764,11 @@ TEST_CASE("a rich tooltip shows its spans in a Label") {
     CHECK(t->bounds().y == doctest::Approx(bottom(f.a.bounds()) + 4));
     CHECK(l->bounds().h > 0);
     CHECK(t->bounds().contains(l->bounds().center()));
-    // Setting a plain text replaces the rich one, and the other way round.
+    // Setting a plain text replaces the rich one, and the other way round: the shown tooltip is
+    // rebuilt in place.
     f.a.setTooltip("plain");
-    CHECK_FALSE(shown(f.win));
+    REQUIRE(shown(f.win) == t);
+    CHECK(t->label() == "plain");
     CHECK_FALSE(f.a.richTooltip());
     CHECK(f.a.tooltip() == "plain");
     ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
@@ -924,15 +937,18 @@ TEST_CASE("tooltip precedence: a spot, then content, then rich, then plain") {
     CHECK(shown(f.win)->label() == "plain");
     CHECK(visibleChildren(*shown(f.win)).empty());
     // Content and plain text coexist: the content shows, the text stays the description.
-    f.spot.setTooltipContent(fac.fn());
+    f.spot.setTooltipContent(fac.fn());  // the shown tooltip is rebuilt with it at once
+    CHECK(fac.made == 2);
     CHECK(f.spot.tooltip() == "plain");
     REQUIRE(again());
-    CHECK(fac.made == 2);
-    CHECK(visibleChildren(*shown(f.win)) == std::vector<wb::Widget*>{fac.last});
-    // The nearest widget with any kind of tooltip wins over an ancestor's.
-    f.outer.setTooltip("outer");
-    REQUIRE(again());
     CHECK(fac.made == 3);
+    CHECK(visibleChildren(*shown(f.win)) == std::vector<wb::Widget*>{fac.last});
+    // The nearest widget with any kind of tooltip wins over an ancestor's (whose change does not
+    // touch the shown tooltip).
+    f.outer.setTooltip("outer");
+    CHECK(fac.made == 3);
+    REQUIRE(again());
+    CHECK(fac.made == 4);
 }
 
 TEST_CASE("showTooltip shows at once without a hover, and hideTooltip hides it") {
@@ -1049,14 +1065,39 @@ TEST_CASE("a hover onto another tooltip replaces a programmatic one after the de
     CHECK_FALSE(shown(f.win));
 }
 
-TEST_CASE("changing the anchor's tooltip hides a programmatic tooltip that shows it") {
+TEST_CASE("changing the anchor's tooltip rebuilds a programmatic tooltip that shows it, clearing hides it") {
     Fixture f;
     f.win.showTooltip(f.a);
-    REQUIRE(shown(f.win));
-    SUBCASE("plain") { f.a.setTooltip("other"); }
-    SUBCASE("rich") { f.a.setTooltip(wb::RichText::parse("x")); }
-    SUBCASE("content") { f.a.setTooltipContent([] { return std::make_unique<wb::Label>("x"); }); }
-    CHECK_FALSE(shown(f.win));
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    SUBCASE("plain") {
+        f.a.setTooltip("other");
+        REQUIRE(shown(f.win) == t);
+        CHECK(t->label() == "other");
+    }
+    SUBCASE("rich") {
+        f.a.setTooltip(wb::RichText::parse("[b]x[/b]"));
+        REQUIRE(shown(f.win) == t);
+        CHECK(richLabel(f.win) != nullptr);
+        CHECK(t->label() == "x");
+    }
+    SUBCASE("content") {
+        f.a.setTooltipContent([] { return std::make_unique<wb::Label>("made"); });
+        REQUIRE(shown(f.win) == t);
+        CHECK(visibleChildren(*t).size() == 1);
+    }
+    SUBCASE("cleared") {
+        f.a.setTooltip("");
+        CHECK_FALSE(shown(f.win));
+    }
+    // Still programmatic: hideTooltip hides it, a pointer move leaves it.
+    if (shown(f.win)) {
+        ptr(f.ctx, f.win, PointerAction::Move, {390, 290});
+        f.ctx.update(1);
+        CHECK(shown(f.win) == t);
+        f.win.hideTooltip();
+        CHECK_FALSE(shown(f.win));
+    }
 }
 
 TEST_CASE("a programmatic tooltip with its own text survives the anchor's tooltip changing") {
@@ -1756,11 +1797,16 @@ TEST_CASE("tooltipOnFocus: content, an ancestor's tooltip, and the programmatic 
         f.ctx.update(1);
         CHECK_FALSE(shown(f.win));
     }
-    SUBCASE("changing the focused widget's tooltip hides it") {
+    SUBCASE("changing the focused widget's tooltip rebuilds it, clearing it hides it") {
         key(f.ctx, f.win, wb::Key::Tab);
         f.ctx.update(0.6);
         REQUIRE(shown(f.win));
         f.a.setTooltip("Changed");
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "Changed");
+        key(f.ctx, f.win, wb::Key::A);  // still a focus tooltip: other keys leave it
+        CHECK(shown(f.win));
+        f.a.setTooltip("");
         CHECK_FALSE(shown(f.win));
     }
 }
@@ -1899,7 +1945,7 @@ TEST_CASE("refreshTooltip rebuilds a spot tooltip in place, keeping its spot, si
     CHECK_FALSE(shown(f.win));
 }
 
-TEST_CASE("refreshTooltip keeps a given text and rereads the anchor's own text") {
+TEST_CASE("refreshTooltip keeps a given text and the anchor's own text") {
     Fixture f;
     f.win.showTooltip(f.b, "Given");
     f.win.refreshTooltip();
@@ -2032,4 +2078,66 @@ TEST_CASE("showTooltip at a spot, moved, cancels pending hover and focus tooltip
         REQUIRE(shown(f.win));
         CHECK(shown(f.win)->label() == "B");
     }
+}
+
+// A shown tooltip follows its anchor's tooltip changes (Widget::setTooltip, setTooltipContent).
+
+TEST_CASE("a hover tooltip follows its anchor's rich text and factory changes") {
+    Factory fac;
+    Fixture f;
+    f.showA();
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    f.a.setTooltip(wb::RichText::parse("[i]Save now[/i]"));
+    REQUIRE(shown(f.win) == t);
+    REQUIRE(richLabel(f.win));
+    CHECK(t->label() == "Save now");
+    f.a.setTooltipContent(fac.fn());
+    REQUIRE(shown(f.win) == t);
+    CHECK(fac.made == 1);
+    CHECK(fac.last->parent() == t);
+    f.a.setTooltipContent(fac.fn());  // a new factory: built again
+    f.ctx.update(0);
+    REQUIRE(shown(f.win) == t);
+    CHECK(fac.made == 2);
+    CHECK(fac.gone == 1);
+    // Still a hover tooltip: a hover change hides it.
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("a live text update while the pointer drags keeps the tooltip, as a volume readout does") {
+    Fixture f;
+    f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10}, wb::TooltipSide::Above);
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    f.ctx.update(0);
+    const wb::Rect at = t->bounds();
+    for (int v = 40; v <= 44; ++v) {
+        f.a.setTooltip("Volume " + std::to_string(v) + "%");
+        f.ctx.update(0.016);
+        REQUIRE(shown(f.win) == t);
+        CHECK(t->label() == "Volume " + std::to_string(v) + "%");
+        CHECK(bottom(t->bounds()) == doctest::Approx(bottom(at)));  // the same spot and side
+    }
+}
+
+TEST_CASE("a tooltip change on a widget that is not the shown anchor changes nothing") {
+    Factory fac;
+    Fixture f;
+    f.b.setTooltipContent(fac.fn());
+    f.ctx.update(0);
+    f.showA();
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    f.b.setTooltip("B");
+    f.b.setTooltipContent(fac.fn());
+    f.b.setTooltip("");
+    CHECK(shown(f.win) == t);
+    CHECK(t->label() == "Save");
+    CHECK(fac.made == 0);
+    // An ancestor whose tooltip the anchor's own tooltip hides: no rebuild either.
+    f.canvas.setTooltip("canvas");
+    CHECK(shown(f.win) == t);
+    CHECK(t->label() == "Save");
 }

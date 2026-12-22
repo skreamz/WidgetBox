@@ -378,7 +378,7 @@ On one widget a `tooltipAt` spot wins, then the content, then the rich text, the
 - a modal (`pushModal`, such as a Dialog) opens and the anchor is outside it, which hides it;
 - the anchor is destroyed, hidden or moved to another window, which hides it.
 
-Disabling the anchor leaves it, and `showTooltip` works on a disabled anchor, so a disabled Submit button can say "Sending…". While a modal is up, `showTooltip` refuses anchors outside it. Changing the anchor's own tooltip also hides it, unless it shows a given text. Touch never opens a hover tooltip, but `showTooltip` works on touch-only devices too, since the app calls it, for example from a long press or a help button.
+Disabling the anchor leaves it, and `showTooltip` works on a disabled anchor, so a disabled Submit button can say "Sending…". While a modal is up, `showTooltip` refuses anchors outside it. Changing the anchor's own tooltip (its text, rich text or content factory) rebuilds a tooltip that shows it in place, whatever opened it (a hover, focus or `showTooltip`), so a "Volume 40%" readout updated live during a drag stays up; clearing it hides the tooltip. A tooltip showing a given text keeps it. Touch never opens a hover tooltip, but `showTooltip` works on touch-only devices too, since the app calls it, for example from a long press or a help button.
 
 ```cpp
 save.setTooltip(wb::RichText::parse("Save the file [prompt=Ctrl+S]"));
@@ -397,7 +397,7 @@ helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); 
 win.setTooltipOnFocus(true);  // the keyboard and the pad see the same cards as the mouse
 ```
 
-**Refreshing the shown tooltip.** `Window::refreshTooltip()` rebuilds the tooltip that shows now, in place, when what it shows went out of date (the item in an inventory slot changed while its card shows). It keeps the anchor, the cause (hover, keyboard or gamepad focus, or `showTooltip` with its text, spot and side), the placement and every hide rule; a content factory runs again, and a factory that now returns null hides it. `Window::tooltipAnchor()` is the anchor of the tooltip shown now, or null.
+**Refreshing the shown tooltip.** A new text or factory on the anchor rebuilds the shown tooltip by itself. When the factory stays the same but what it would build went out of date (the item in an inventory slot changed while its card shows), `Window::refreshTooltip()` rebuilds the tooltip that shows now, in place. It keeps the anchor, the cause (hover, keyboard or gamepad focus, or `showTooltip` with its text, spot and side), the placement and every hide rule; the content factory runs again, and a factory that now returns null hides it. `Window::tooltipAnchor()` is the anchor of the tooltip shown now, or null.
 
 ```cpp
 inventory.changed.connect([&] { win.refreshTooltip(); });  // the open card shows the new item

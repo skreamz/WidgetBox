@@ -444,10 +444,16 @@ public:
     ///@}
 
     /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
-    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
-    /// text hides the tooltip (and cancels a pending one) when the hovered widget it is for is
-    /// this widget or a descendant; it shows again from the next hover change. The same text is
-    /// a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
+    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A tooltip
+    /// shown for this widget's own tooltip (hover, keyboard or gamepad focus, or
+    /// Window::showTooltip(anchor) with no given text) follows a change in place: a new non-empty
+    /// text, rich text or content factory rebuilds it (Window::refreshTooltip: the same cause,
+    /// spot, side and timers, so a "Volume 40%" readout updated live stays up), and one waiting
+    /// to show shows the new tooltip when its delay ends. When the widget is left with no tooltip
+    /// at all, a tooltip shown or pending for it, or for a descendant that used it, hides (a hover
+    /// one shows again from the next hover change). A widget whose tooltip is not the one showing
+    /// (another widget, an ancestor a nearer tooltip hides) changes nothing. The same text is a
+    /// no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
     /// `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
     /// with a one-line forwarding overload (one for each overload, the RichText one too).
     ///
@@ -477,8 +483,8 @@ public:
     /// and tooltip() stays the text, which screen readers read as the description and as the
     /// tooltip's name. With no text, screen readers get no description of the widget and the
     /// tooltip is named only by its anchor, so set a short text too. Setting a factory (even a
-    /// new non-empty one in place of another) or clearing it hides a tooltip, pending or shown,
-    /// that shows this widget's tooltip, as setTooltip does; the next open calls the new one.
+    /// new non-empty one in place of another) rebuilds a shown tooltip that shows this widget's
+    /// tooltip with it, as setTooltip does; clearing it hides one when no text is left.
     /// Returns Widget&; the built-in widgets re-declare it returning their own type, as for
     /// setTooltip.
     Widget& setTooltipContent(std::function<std::unique_ptr<Widget>()> make);
@@ -1546,7 +1552,9 @@ private:
     std::unique_ptr<TooltipExtras> tooltipExtras_;
     /// Whether this widget has a tooltip of any kind (text, rich or content).
     bool hasOwnTooltip() const;
-    /// Hides the window's tooltip when it shows this widget's tooltip (setTooltip's rule).
+    /// The window's tooltip follows a change of this widget's own tooltip (setTooltip's rule):
+    /// rebuilt in place when it shows this widget's tooltip and one is left, hidden when none is.
+    /// May run a content factory (user code).
     void ownTooltipChanged();
     Menu* contextMenu_ = nullptr;
     ScopedConnection contextMenuGone_;  ///< contextMenu_->destroyed: forget it

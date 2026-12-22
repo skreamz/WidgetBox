@@ -588,21 +588,47 @@ bool Widget::hasOwnTooltip() const { return !tooltip_.empty() || richTooltip() |
 void Widget::ownTooltipChanged() {
     if (!window_) return;
     Window& w = *window_;
-    // A programmatic tooltip showing this widget's own tooltip (not a text it was given).
-    if (w.tooltipProgAnchor_ == this && !w.tooltipProgText_) w.dropProgrammaticTooltip();
-    // A focus tooltip showing (or waiting to show) this widget's or a descendant's tooltip.
-    for (const Widget* x = w.focusTipSource_; x; x = x->parent_)
-        if (x == this) {
+    const bool has = hasOwnTooltip();
+    // Whether this widget is `from` or one of its ancestors; and whether its tooltip is the one
+    // `from` shows (the nearest with any kind of tooltip, as the hover chain finds it).
+    const auto inChain = [this](const Widget* from) {
+        for (const Widget* x = from; x; x = x->parent_)
+            if (x == this) return true;
+        return false;
+    };
+    const auto owns = [this](const Widget* from) {
+        for (const Widget* x = from; x; x = x->parent_)
+            if (!x->tooltip_.empty() || x->richTooltip() || x->hasTooltipContent()) return x == this;
+        return false;
+    };
+    // A tooltip shown for this widget's own tooltip follows the change: rebuilt in place when it
+    // still has one (Window::refreshTooltip: same cause, placement and timers), hidden when it
+    // is now empty. One waiting to show keeps waiting, or is cancelled when there is none.
+    if (w.tooltipProgAnchor_ == this && !w.tooltipProgText_) {
+        if (has) {
+            w.refreshTooltip();  // user code (a factory)
+            return;
+        }
+        w.dropProgrammaticTooltip();
+    }
+    if (inChain(w.focusTipSource_)) {
+        if (!has) {
             w.hideFocusTooltip();
-            break;
+        } else if (w.tooltipFocusAnchor_ && owns(w.tooltipFocusAnchor_)) {
+            w.refreshTooltip();  // user code (a factory)
+            return;
         }
-    // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip hides.
+    }
+    // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip follows.
     if (w.tooltipSpot_) return;
-    for (const Widget* x = w.tooltipSource_; x; x = x->parent_)
-        if (x == this) {
+    if (inChain(w.tooltipSource_)) {
+        if (!has) {
             w.hideHoverTooltip();
-            break;
+        } else if (w.tooltipAnchor() == w.tooltipSource_ && !w.tooltipProgAnchor_ && !w.tooltipFocusAnchor_ &&
+                   owns(w.tooltipSource_)) {
+            w.refreshTooltip();  // user code (a factory)
         }
+    }
 }
 
 void Widget::tooltipSpotsChanged() {

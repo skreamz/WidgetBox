@@ -423,8 +423,9 @@ public:
     /// it), another showTooltip, a modal pushed with the anchor outside its region, or the anchor
     /// being destroyed, hidden or moved to another window (then it hides). Disabling the anchor
     /// or an ancestor leaves it (showTooltip on a disabled anchor works too: "Sending..." on a
-    /// disabled Submit). Changing the anchor's own tooltip hides the first form's tooltip, not
-    /// the second's. A content factory runs inside the call.
+    /// disabled Submit). Changing the anchor's own tooltip rebuilds the first form's tooltip in
+    /// place with the new one (clearing it hides it) and leaves the second's. A content factory
+    /// runs inside the call.
     ///@{
     void showTooltip(Widget& anchor);
     void showTooltip(Widget& anchor, std::string text);
@@ -448,11 +449,13 @@ public:
     /// shows (a pending one does not count). A content tooltip's widget is a child of the shown
     /// popup, so its parent() gives the popup's bounds while it shows.
     Widget* tooltipAnchor() const;
-    /// Rebuilds the shown tooltip in place, for content that went out of date (an inventory slot
-    /// whose item changed): the same anchor and cause (hover, focus, or programmatic with its
-    /// given text, spot and side), its content made again by the anchor's factory (or its rich or
-    /// plain text read again; a hover tooltipAt spot keeps its text, which tooltipSpotsChanged
-    /// asks again), with the same placement and hide rules, and no timer touched. The old content
+    /// Rebuilds the shown tooltip in place, for content that went out of date while its factory
+    /// stayed the same (an inventory slot whose item changed): the same anchor and cause (hover,
+    /// focus, or programmatic with its given text, spot and side), its content made again by the
+    /// anchor's factory, with the same placement and hide rules, and no timer touched. A text,
+    /// rich text or new factory set on the anchor already rebuilds the shown tooltip by itself
+    /// (Widget::setTooltip), so for a text tooltip this shows the same text again; a hover
+    /// tooltipAt spot keeps its text, which tooltipSpotsChanged asks again. The old content
     /// widget is retired as by a hide. Nothing happens when no tooltip shows. When the anchor no
     /// longer has a tooltip, or the factory returns null, throws or removes the anchor, the
     /// tooltip hides. A content factory runs inside the call.
