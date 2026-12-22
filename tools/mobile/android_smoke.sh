@@ -1379,7 +1379,7 @@ fresh_app() {
     adbx shell am force-stop "$PACKAGE"
     adbx logcat -c
     if [[ -n $args ]]; then
-        start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "$args"
+        start_app 'WB_SMOKE frames=' -n "$ACTIVITY" --es wb_args "'$args'"  # one device-shell word
     else
         start_app 'WB_SMOKE frames=' -n "$ACTIVITY"
     fi
