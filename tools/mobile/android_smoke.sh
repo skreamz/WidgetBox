@@ -1316,6 +1316,35 @@ tap_button() {
     [[ -n ${ty:-} ]] || die "cannot parse the tap-point line"
     adbx shell input tap "$tx" "$ty"
 }
+# ready_after_recreation <what>: input can reach the re-created activity. Signals that are always
+# there after a re-creation (the caller has already seen the app's frame-after-resume after it):
+# the window manager names the activity focused for 3 checks in a row (settle_focus). SDL's own
+# focus line is not one: a same-task re-creation through recreate() reports no focus change
+# (seen on the API 33 image), so it is only logged when it shows.
+ready_after_recreation() {
+    settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after $1"
+    if (($(logs | grep -nE "$KEPT|SDL *: onWindowFocusChanged\(\): true" | tail -n 1 | grep -c 'onWindowFocusChanged') > 0)); then
+        say "$1: SDL reported the focus too"
+    fi
+}
+# tap_counts <counter before> <what>: taps the button until the app logs counter=<before + 1>, at
+# most 3 taps, 10 s apart. The window manager can name the new window focused a moment before it
+# takes touches; a tap sent then is dropped, and the next one counts. More than one tap counting
+# shows as counter=<before + 2>, which fails.
+tap_counts() {
+    local want=$(($1 + 1)) try
+    for try in 1 2 3; do
+        tap_button
+        if poll_count "WB_SMOKE counter=$want\$" 1 10; then
+            ((try == 1)) || say "$2: the tap counted at try $try"
+            sleep 1
+            (($(count "WB_SMOKE counter=$((want + 1))\$") == 0)) || die "$2: more than one tap counted"
+            return 0
+        fi
+    done
+    dump_app_log
+    die "$2: no tap counted in 3 tries (counter stays at $1)"
+}
 # same_process <what>: the pid is unchanged and main started once.
 same_process() {
     local now
@@ -1572,13 +1601,9 @@ recreate_run() {
     fi
     (($(count "$KEPT") == n)) || { dump_app_log; die "$(count "$KEPT") re-creations kept, $n asked ($spec)"; }
     same_process "re-creation $spec"
-    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after re-creation $spec"
-    # The window manager names the activity focused before its window takes input; SDL's focus
-    # line for the last activity comes when it does.
-    wait_after "$KEPT" 'SDL *: onWindowFocusChanged\(\): true' "$MARKER_TIMEOUT"
+    ready_after_recreation "re-creation $spec"
     c=$(counter)
-    tap_button
-    wait_for "WB_SMOKE counter=$((${c:-0} + 1))\$" "$MARKER_TIMEOUT"
+    tap_counts "${c:-0}" "re-creation $spec"
     say "re-creation $spec: kept $n, SDL resumed first in $(count 're-creation starts in onPause; host parked: true \(resumed first\)'), re-attach pending in $(count 're-creation starts in onPause; .*re-attach pending'), wb::App re-bound $(count 'wb::App: activity re-created') times, pid $pid"
     logs | grep -E 'WidgetBoxActivity *: re-creation starts' | sed 's/^/android smoke:   /' || true
 }
@@ -1693,9 +1718,8 @@ recreate() {
     wait_count 'WB_SMOKE frame-after-resume$' $((frames + 1)) "$MARKER_TIMEOUT"
     say "a frame after re-creation $n ($where, $(size_now))"
     same_process "re-creation $n ($where)"
-    wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after re-creation $n"
-    tap_button
-    wait_for "WB_SMOKE counter=$((c + 1))\$" "$MARKER_TIMEOUT"
+    ready_after_recreation "re-creation $n ($where)"
+    tap_counts "${c:-0}" "re-creation $n ($where)"
 }
 # a.
 recreate 1 fg
