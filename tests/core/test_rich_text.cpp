@@ -2,6 +2,8 @@
 // provider that does not override it: MonoTestFont) and drawn by Label.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -611,34 +613,52 @@ TEST_CASE("a rich Label re-lays out when its rich text changes, and not when it 
 }
 
 TEST_CASE("RichText::parse is linear on hostile markup") {
+    // Linear, not quadratic: the time for 4n tags is compared with the time for n (best of three
+    // each), so a slow machine or a sanitizer build doesn't fail it the way a fixed limit did.
+    // Linear parsing gives about 4x; a quadratic one about 16x.
     using Clock = std::chrono::steady_clock;
-    const auto seconds = [](Clock::time_point a, Clock::time_point b) {
-        return std::chrono::duration<double>(b - a).count();
+    const auto build = [](int n) {
+        std::string closes, opens, tail, pairs;
+        for (int i = 0; i < n; ++i) {
+            closes += "[/b]x";  // close tags with nothing open, between text
+            opens += "[b]";     // n opens, then n closes of another kind
+            tail += "[/i]";
+            pairs += "[b]x[/b]y";  // a style change, then a merge back, every few bytes
+        }
+        opens += tail;
+        const std::string longFont = "[font=" + std::string(300, 'f') + "]";
+        return std::array<std::string, 4>{closes, opens, pairs, longFont + pairs + "[/font]"};
     };
-    constexpr int n = 40000;
-    std::string closes, opens, tail, pairs;
-    for (int i = 0; i < n; ++i) {
-        closes += "[/b]x";  // close tags with nothing open, between text
-        opens += "[b]";     // 40000 opens, then 40000 closes of another kind
-        tail += "[/i]";
-        pairs += "[b]x[/b]y";  // a style change, then a merge back, every few bytes
+    const auto bestSeconds = [](const std::string& m) {
+        double best = 1e9;
+        for (int run = 0; run < 3; ++run) {
+            const auto t0 = Clock::now();
+            const RichText r = RichText::parse(m);
+            const auto t1 = Clock::now();
+            CHECK_FALSE(r.items.empty());
+            best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
+        }
+        return best;
+    };
+    constexpr int n = 10000;
+    const auto small = build(n);
+    const auto large = build(4 * n);
+    for (std::size_t i = 0; i < small.size(); ++i) {
+        CAPTURE(i);
+        const double a = bestSeconds(small[i]);
+        const double b = bestSeconds(large[i]);
+        CAPTURE(a);
+        CAPTURE(b);
+        CHECK(b < 10.0 * a + 0.005);  // 5 ms of slack for timer noise on tiny runs
     }
-    opens += tail;
-    const std::string longFont = "[font=" + std::string(300, 'f') + "]";
-    const std::string fonts = longFont + pairs + "[/font]";
-    const std::string* const hostile[] = {&closes, &opens, &pairs, &fonts};
-    for (const std::string* m : hostile) {
-        CAPTURE(m->size());
-        const auto t0 = Clock::now();
-        const RichText r = RichText::parse(*m);
-        const auto t1 = Clock::now();
-        CHECK(seconds(t0, t1) < 1.0);
-        CHECK_FALSE(r.items.empty());
-    }
+    const std::string& closes = large[0];
+    const std::string& opens = large[1];
+    const std::string& pairs = large[2];
     // Nothing is dropped: the unpaired tags are text.
     CHECK(RichText::parse(closes).plainText() == closes);
     CHECK(RichText::parse(opens).plainText() == opens);
-    CHECK(RichText::parse(pairs).plainText().size() == 2u * n);
+    CHECK(RichText::parse(pairs).plainText().size() == 2u * 4u * n);
     // A font name over 256 bytes is not a font: the tag is text.
+    const std::string longFont = "[font=" + std::string(300, 'f') + "]";
     CHECK(RichText::parse(longFont + "a[/font]").plainText() == longFont + "a[/font]");
 }
