@@ -15,6 +15,7 @@
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -160,6 +161,62 @@ TEST_CASE("TextEdit's Primary+A follows primary") {
         CHECK(te.selectedText().empty());
         press(apple ? kCmd : kCtrl);
         CHECK(te.selectedText() == "hello world");
+        ctx.setPlatform(nullptr);
+    }
+}
+
+TEST_CASE("TextField's Primary+A follows primary") {
+    for (const bool apple : {false, true}) {
+        CAPTURE(apple);
+        wb::test::FakePlatform platform;
+        wb::Context ctx;
+        ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(apple);
+        auto& win = ctx.createWindow({.size{400, 200}});
+        auto& tf = win.root().add<wb::TextField>();
+        tf.setText("hello");
+        ctx.update(0);
+        tf.focus();
+        ctx.update(0);
+        const auto press = [&](Modifiers m) {
+            ctx.queueEvent(win.id(), wb::KeyEvent{Key::A, true, false, m});
+            ctx.queueEvent(win.id(), wb::KeyEvent{Key::A, false, false, m});
+            ctx.update(0);
+        };
+        // Cmd+A off Apple, Ctrl+A on Apple: no select all.
+        press(apple ? kCtrl : kCmd);
+        CHECK(tf.selectedText().empty());
+        press(apple ? kCmd : kCtrl);
+        CHECK(tf.selectedText() == "hello");
+        ctx.setPlatform(nullptr);
+    }
+}
+
+TEST_CASE("the find bar's Primary+H follows primary") {
+    for (const bool apple : {false, true}) {
+        CAPTURE(apple);
+        wb::test::FakePlatform platform;
+        wb::Context ctx;
+        ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(apple);
+        auto& win = ctx.createWindow({.size{600, 400}});
+        auto& te = win.root().add<wb::TextEdit>("alpha beta");
+        ctx.update(0);
+        te.openFind(false);
+        ctx.update(0);
+        REQUIRE(te.findBar() != nullptr);
+        REQUIRE(te.findBar()->findField().hasFocus());
+        REQUIRE_FALSE(te.findBar()->replaceShown());
+        const auto press = [&](Modifiers m) {
+            ctx.queueEvent(win.id(), wb::KeyEvent{Key::H, true, false, m});
+            ctx.queueEvent(win.id(), wb::KeyEvent{Key::H, false, false, m});
+            ctx.update(0);
+        };
+        // From the find field, the modifier that is not Primary here is refused.
+        press(apple ? kCtrl : kCmd);
+        CHECK_FALSE(te.findBar()->replaceShown());
+        press(apple ? kCmd : kCtrl);
+        CHECK(te.findBar()->replaceShown());
         ctx.setPlatform(nullptr);
     }
 }

@@ -32,9 +32,14 @@ struct Modifiers {
     bool primary = false;
 };
 
-/// The primary command modifier in m: super (Cmd) when apple is true (Context::appleModifiers()),
-/// else ctrl. Modifiers::primary and Shortcut's Primary both follow this rule.
-constexpr bool primaryModifier(const Modifiers& m, bool apple) noexcept { return apple ? m.super : m.ctrl; }
+/// Whether the primary command modifier is Cmd (super) rather than Ctrl: true exactly when apple
+/// is (Context::appleModifiers()). Modifiers::primary and Shortcut's Primary both follow this rule.
+constexpr bool primaryIsCmd(bool apple) noexcept { return apple; }
+
+/// The primary command modifier in m: super (Cmd) when primaryIsCmd(apple), else ctrl.
+constexpr bool primaryModifier(const Modifiers& m, bool apple) noexcept {
+    return primaryIsCmd(apple) ? m.super : m.ctrl;
+}
 
 /// A mouse, touch or pen event. pos is window-relative: platform logical units when queued,
 /// layout units (divided by userScale) when a widget's handleEvent sees it, in that widget's own

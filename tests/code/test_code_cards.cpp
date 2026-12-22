@@ -588,6 +588,23 @@ TEST_CASE("a definition in another document is reported") {
     CHECK(f.te.selections() == std::vector<TextSelection>{caretAt(150, 11)});
 }
 
+TEST_CASE("go-to-definition's Primary+click follows primary") {
+    for (const bool apple : {false, true}) {
+        CAPTURE(apple);
+        CodeFixture f(definitionText());
+        f.ctx.setAppleModifiers(apple);
+        auto svc = std::make_shared<HostService>();
+        CodeEditor ed(f.te, cpp());
+        ed.addService(svc);
+        f.caret({150, 0});
+        // Cmd+click off Apple, Ctrl+click on Apple: no definition asked.
+        f.click(f.at({150, 11}), apple ? wb::Modifiers{.ctrl = true} : wb::Modifiers{.super = true});
+        CHECK(svc->definitions.empty());
+        f.click(f.at({150, 11}), apple ? wb::Modifiers{.super = true} : wb::Modifiers{.ctrl = true});
+        CHECK(svc->definitions.size() == 1);
+    }
+}
+
 TEST_CASE("Primary+click falls through without a definition service") {
     CodeFixture f(definitionText());
     auto svc = std::make_shared<HostService>();

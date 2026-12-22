@@ -78,8 +78,7 @@ const char* displayName(Key key) {
 struct Resolved { bool ctrl, alt, shift, super; };
 
 Resolved resolve(const Shortcut& s, bool apple) {
-    // Primary is whichever of Ctrl and Cmd primaryModifier picks.
-    const bool cmd = primaryModifier(Modifiers{.super = true}, apple);
+    const bool cmd = primaryIsCmd(apple);
     return {s.ctrl || (s.primary && !cmd), s.alt, s.shift, s.super || (s.primary && cmd)};
 }
 
