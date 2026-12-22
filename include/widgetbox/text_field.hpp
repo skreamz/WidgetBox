@@ -130,8 +130,12 @@ enum class ReturnAction : std::uint8_t {
 /// (kTextFormat; labelled with its first line); released without travelling, it places the caret
 /// at the press. Touch never starts a text drag: a finger keeps its taps, holds and selection
 /// handles. A password field never drags; a read-only one allows Copy only, else Copy and Move.
-/// The field takes drops whose data holds text (also from other applications, through the OS drag
-/// session) while enabled, editable and dropEnabled(): over it a caret shows at the stop under the
+/// The field takes plain-text drops while enabled, editable and dropEnabled(): an OS drag with
+/// text (another application's, through the OS drag session), or an in-app drag whose data holds
+/// kTextFormat and no other format (a text field's or editor's drag, an app's plain-text drag); a
+/// drag with formats of its own (an item view's rows, an app's assets) is left to the ancestors.
+/// A DropHandler set on the field (setDropHandler) is authoritative: it alone answers, and the
+/// text drop never runs. Over it a caret shows at the stop under the
 /// pointer (dropCaret(); the selection stays until the drop), and the drop inserts the text, cleaned
 /// as a paste is, through the edit gate as one undo step, then focuses the field with the caret
 /// after it. A drop the gate refuses changes nothing and fires `rejected` (a trimmed one fires it
@@ -283,8 +287,8 @@ public:
     /// The reason set by setInvalidReason (empty: valid).
     const std::string& invalidReason() const { return invalidReason_; }
 
-    /// Whether the field takes text drops (default true; see "Drag and drop" above). Off, its
-    /// dragOver answers only its DropHandler, as a plain widget's does. Dragging text out is not
+    /// Whether the field takes text drops (default true; see "Drag and drop" above). Off, it is
+    /// no drop target of its own (a DropHandler set on it still answers). Dragging text out is not
     /// affected. Emits nothing.
     TextField& setDropEnabled(bool on);
     /// Whether the field takes text drops.
@@ -356,8 +360,8 @@ protected:
     /// calls setSelection(start, end), clamped to the text. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
-    /// Text drops (see "Drag and drop" above). A DropHandler set on the field is asked first and,
-    /// when it accepts, gets the drag as on a plain widget. A subclass that overrides these calls
+    /// Text drops (see "Drag and drop" above). With a DropHandler set on the field, they are
+    /// Widget's: the handler alone answers. A subclass that overrides these calls
     /// the TextField versions, or loses text drops.
     ///@{
     DropAction dragOver(const DragEvent& e) override;

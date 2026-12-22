@@ -1155,6 +1155,7 @@ TEST_CASE("an OsDropEvent never reaches the focused widget") {
     };
     OsFixture f;
     auto& field = place(f.canvas.add<Field>(), 10, 200, 210, 230);
+    field.setDropEnabled(false);  // its own text drop is test_text_drag_drop.cpp's
     f.ctx.update(0);
     field.focus();
     REQUIRE(field.hasFocus());
@@ -1167,7 +1168,7 @@ TEST_CASE("an OsDropEvent never reaches the focused widget") {
     f.os(OA::File, {250, 30}, "a.png");
     f.os(OA::Complete, {250, 30});
     CHECK(field.osDrops == 0);
-    CHECK(field.text() == "dropped");  // through the session's drop hooks (text drop), not handleEvent
+    CHECK(field.text().empty());
     CHECK(f.rec.drops.size() == 1);
 }
 

@@ -2120,8 +2120,15 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         // A press inside the primary selection may drag its text (released in place: a caret).
         if (!column && detail::TextDragState::canArm(p) && !self.isDragSource() && !sels[primary].empty()) {
             const TextRange r = sels[primary].range();
-            const TextPosition at = positionAt(p.pos);
-            if (r.start <= at && at <= r.end) {
+            bool trail = false;
+            const TextPosition at = positionAt(p.pos, &trail);
+            // Past the end of a row's text is not on the selection, unless its line break is.
+            bool past = trail;
+            if (!past && at.column == doc->lineLength(at.line)) {
+                const std::optional<Rect> box = rectAt(at);
+                past = box && p.pos.x > box->x;
+            }
+            if (r.start <= at && at <= r.end && (!past || r.end.line > at.line)) {
                 textDrag.arm(p);
                 dragging = false;
                 return true;
@@ -2228,8 +2235,9 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     case PointerAction::Up: {
         if (textDrag.armedBy(p)) {
             textDrag.armed = false;
-            const TextPosition at = positionAt(textDrag.pos);
-            setOne({at, at});
+            bool trail = false;
+            const TextPosition at = positionAt(textDrag.pos, &trail);
+            setOne({at, at}, trail ? 1 : 0);
             restartBlink();
             return true;
         }
@@ -2355,13 +2363,11 @@ std::optional<TextPosition> TextEdit::dropCaret() const { return impl_->dropAt; 
 
 DropAction TextEdit::dragOver(const DragEvent& e) {
     Impl& d = *impl_;
-    // The app's DropHandler first: when it accepts, the drag is its, as on a plain widget.
-    if (const DropAction a = Widget::dragOver(e); a != DropAction::Ignore) {
-        d.textDrag.handlerTarget = true;
+    // A DropHandler the app set is authoritative: it alone answers, as on a plain widget.
+    if (hasDropHandler()) {
         d.clearDropCaret();
-        return a;
+        return Widget::dragOver(e);
     }
-    if (std::exchange(d.textDrag.handlerTarget, false)) Widget::dragLeave();
     const DropAction a =
         d.dropEnabled && enabled() && !d.readOnly ? detail::textDropAction(e, *this) : DropAction::Ignore;
     if (a == DropAction::Ignore) {
@@ -2379,15 +2385,16 @@ DropAction TextEdit::dragOver(const DragEvent& e) {
 void TextEdit::dragLeave() {
     Impl& d = *impl_;
     d.clearDropCaret();
-    if (std::exchange(d.textDrag.handlerTarget, false)) Widget::dragLeave();
+    if (hasDropHandler()) Widget::dragLeave();
 }
 
 bool TextEdit::drop(const DragEvent& e, DropAction action) {
     Impl& d = *impl_;
     d.flushSels();
     d.clearDropCaret();
-    if (std::exchange(d.textDrag.handlerTarget, false)) return Widget::drop(e, action);
-    if (!d.dropEnabled || !enabled() || d.readOnly) return false;
+    if (hasDropHandler()) return Widget::drop(e, action);
+    if (!d.dropEnabled || !enabled() || d.readOnly || detail::textDropAction(e, *this) == DropAction::Ignore)
+        return false;
     const std::optional<std::string_view> t = detail::dragText(e);
     if (!t || t->empty()) return false;
     const TextPosition at = d.positionAt(e.pos);

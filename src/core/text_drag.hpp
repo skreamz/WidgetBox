@@ -33,9 +33,6 @@ struct TextDragState {
     // The text's revision when the drag started: a source deletes its moved text only while
     // nothing else changed it.
     std::uint64_t revision = 0;
-    // The last dragOver made the widget the target through its DropHandler (the app's), which
-    // then also gets the leave and the drop.
-    bool handlerTarget = false;
 
     // Whether p may arm a press: a mouse or pen primary single press, no Shift or Alt.
     static bool canArm(const PointerEvent& p);
@@ -56,8 +53,10 @@ void prepareTextDrag(DragData& data, DragOptions& options, std::string text, boo
 // The text a drag offers (kTextFormat), or nullopt.
 std::optional<std::string_view> dragText(const DragEvent& e);
 
-// What an enabled, editable text widget `self` answers to e: Ignore without text (an OS drag
-// is accepted while its data is still empty: it names the text only at the drop); its own drag
+// What an enabled, editable text widget `self` answers to e: Ignore unless e is an OS drag with
+// text (or no data yet: the OS names it only at the drop) or an in-app drag whose data holds
+// kTextFormat and no other format (so an item view's or an app's own drags reach the
+// ancestors); its own drag
 // takes the proposed action (Move, or Copy with Ctrl, Option under Apple keys; Link reads as
 // Copy); another's is a Copy, or a Move when the source allows only that.
 DropAction textDropAction(const DragEvent& e, const Widget& self);

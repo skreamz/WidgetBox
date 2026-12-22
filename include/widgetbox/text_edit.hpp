@@ -305,8 +305,10 @@ private:
 ///   selection (primary button, a single click, no Shift or Alt) that travels past
 ///   kDragThreshold drags its text (kTextFormat; the other selections are not dragged); released
 ///   without travelling, it puts one caret at the press. Touch never starts a text drag. A
-///   read-only editor allows Copy only, else Copy and Move. The editor takes drops whose data
-///   holds text (also from other applications) while enabled, editable and dropEnabled(): over
+///   read-only editor allows Copy only, else Copy and Move. The editor takes plain-text drops
+///   (an OS drag with text, or an in-app drag whose data holds kTextFormat and no other format;
+///   other drags are left to the ancestors) while enabled, editable and dropEnabled(), unless a
+///   DropHandler is set on it, which then alone answers: over
 ///   it a caret shows at the stop under the pointer (dropCaret(); the selections stay until the
 ///   drop, and ScrollArea's drag auto-scroll applies), and the drop inserts the text through the
 ///   edit gate as one undo step (an input edit: edited follows), leaving one caret after it
@@ -634,7 +636,7 @@ public:
     /// each edit: costly on big documents). Deletions are never refused.
     TextEdit& setValidator(std::function<bool(std::string_view)> validator);
     /// Whether the editor takes text drops (default true; see "Drag and drop" under "Pointer").
-    /// Off, its dragOver answers only its DropHandler, as a plain widget's does. Dragging text out
+    /// Off, it is no drop target of its own (a DropHandler set on it still answers). Dragging text out
     /// is not affected. Emits nothing.
     TextEdit& setDropEnabled(bool on);
     /// Whether the editor takes text drops.
@@ -1089,8 +1091,8 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     std::uint64_t accessibilityValueStamp() const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
-    /// Text drops (see "Drag and drop" under "Pointer"). A DropHandler set on the editor is asked
-    /// first and, when it accepts, gets the drag as on a plain widget.
+    /// Text drops (see "Drag and drop" under "Pointer"). With a DropHandler set on the editor,
+    /// they are Widget's: the handler alone answers.
     ///@{
     DropAction dragOver(const DragEvent& e) override;
     void dragLeave() override;

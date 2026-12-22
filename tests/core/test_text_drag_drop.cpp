@@ -13,7 +13,9 @@
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/input_filter.hpp"
+#include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
@@ -594,4 +596,107 @@ TEST_CASE("text drag: a drop into askText's field runs its filter and max length
     CHECK(field->text() == "1234");
     f.key(Key::Enter);
     CHECK(answer == std::optional<std::string>{"1234"});
+}
+
+TEST_CASE("text drag: an item-view drag over a field reaches its container, and an app format too") {
+    Fixture f;
+    auto& list = f.col.add<wb::ListView>();
+    list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"Row 0", "Row 1"}))
+        .setRowHeight(20)
+        .setDragEnabled(true);
+    list.layout().preferred = wb::Size{400, 40};
+    auto& box = f.col.add<wb::Panel>();
+    auto& field = box.add<wb::TextField>();
+    int drops = 0;
+    box.setDropHandler({.over = [](const wb::DragEvent& e) {
+                            return e.data.has(wb::kItemsFormat) || e.data.has("app/asset") ? DropAction::Copy
+                                                                                            : DropAction::Ignore;
+                        },
+                        .drop =
+                            [&](const wb::DragEvent&, DropAction) {
+                                ++drops;
+                                return true;
+                            }});
+    f.ctx.update(0);
+    const wb::Rect row = list.itemRect(0);
+    const wb::Vec2 from{row.x + 30, row.y + row.h / 2};
+    f.dragTo(from, field.bounds().center());
+    REQUIRE(f.ctx.dragActive());
+    CHECK_FALSE(field.dropCaret());
+    f.ptr(A::Up, field.bounds().center());
+    CHECK(drops == 1);
+    CHECK(field.text().empty());
+
+    // An app drag with a format of its own (and text beside it) goes to the container too.
+    f.plain.setDragSource([](wb::DragData& d, wb::DragOptions&) {
+        d.setText("app/asset", "/a.png");
+        d.setText(std::string(wb::kTextFormat), "a.png");
+        return true;
+    });
+    const wb::Vec2 p = f.plain.bounds().center();
+    f.dragDrop(p, field.bounds().center());
+    CHECK(drops == 2);
+    CHECK(field.text().empty());
+}
+
+TEST_CASE("text drag: a DropHandler on the field alone answers") {
+    Fixture f;
+    int asks = 0;
+    f.b.setDropHandler({.over = [&](const wb::DragEvent&) {
+        ++asks;
+        return DropAction::Ignore;
+    }});
+    const wb::Vec2 at = Fixture::stop(f.b, 0);
+    f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Begin, at, {}});
+    f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Move, at, {}});
+    f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Text, at, "hello"});
+    f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Complete, at, {}});
+    f.ctx.update(0);
+    CHECK(asks > 0);
+    CHECK_FALSE(f.b.dropCaret());
+    CHECK(f.b.text().empty());
+    // An in-app text drag too.
+    f.a.setText("abc");
+    f.a.focus();
+    f.a.selectAll();
+    f.ctx.update(0);
+    f.dragDrop(Fixture::mid(f.a, 1), at);
+    CHECK(f.b.text().empty());
+    CHECK(f.a.text() == "abc");
+}
+
+TEST_CASE("text drag: a press past a line's end is not on the selection") {
+    Fixture f;
+    f.te.setText("ab\ncd");
+    f.te.focus();
+    f.te.setSelection({{0, 0}, {0, 2}});
+    f.ctx.update(0);
+    const wb::Vec2 past = f.stop({0, 2}) + wb::Vec2{60, 0};
+    f.ptr(A::Down, past);
+    f.ptr(A::Move, past + wb::Vec2{0, 20});
+    CHECK_FALSE(f.ctx.dragActive());
+    f.ptr(A::Up, past + wb::Vec2{0, 20});
+    // With the line break selected, the space past the text is on it.
+    f.te.setSelection({{0, 0}, {1, 1}});
+    f.ctx.update(0);
+    f.dragTo(past, Fixture::stop(f.b, 0));
+    CHECK(f.ctx.dragActive());
+    f.key(Key::Escape);
+}
+
+TEST_CASE("text drag: undo of a drop into a field restores its selection") {
+    Fixture f;
+    f.b.setText("hello");
+    f.b.focus();
+    f.b.setSelection(1, 3);
+    f.a.setText("X");
+    f.a.focus();
+    f.a.selectAll();
+    f.ctx.update(0);
+    f.dragDrop(Fixture::mid(f.a, 0), Fixture::stop(f.b, 5));
+    CHECK(f.b.text() == "helloX");
+    f.key(Key::Z, ctrl());
+    CHECK(f.b.text() == "hello");
+    CHECK(f.b.anchor() == 1);
+    CHECK(f.b.caret() == 3);
 }

@@ -1,7 +1,9 @@
 // Text drag and drop shared by TextField and TextEdit (text_drag.hpp).
 #include "text_drag.hpp"
 
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/detail/text_layout.hpp"
 
@@ -42,7 +44,15 @@ void prepareTextDrag(DragData& data, DragOptions& options, std::string text, boo
 std::optional<std::string_view> dragText(const DragEvent& e) { return e.data.text(kTextFormat); }
 
 DropAction textDropAction(const DragEvent& e, const Widget& self) {
-    if (!dragText(e) && !(e.fromOs && e.data.formats().empty())) return DropAction::Ignore;
+    // An OS drag (text, or no data yet: it names the text only at the drop), or an in-app drag of
+    // plain text alone (a text widget's, an app's plain-text drag). A drag with formats of its own
+    // (an item view's rows, an app's assets) is left to the ancestors.
+    if (e.fromOs) {
+        if (!dragText(e) && !e.data.formats().empty()) return DropAction::Ignore;
+    } else {
+        const std::vector<std::string> formats = e.data.formats();
+        if (formats.size() != 1 || formats.front() != kTextFormat) return DropAction::Ignore;
+    }
     const auto pick = [&](DropAction first, DropAction second) {
         if (allowsAction(e.allowed, first)) return first;
         if (allowsAction(e.allowed, second)) return second;

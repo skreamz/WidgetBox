@@ -551,6 +551,9 @@ public:
     Widget& setDragSource(std::function<bool(DragData&, DragOptions&)> prepare);
     Widget& setDropHandler(DropHandler handler);
     bool isDragSource() const;
+    /// Whether a DropHandler with at least one callback is set (TextField and TextEdit then
+    /// leave their drops to it alone).
+    bool hasDropHandler() const;
     ///@}
 
     /// Render transform and opacity: how the widget and its subtree are drawn, applied at paint

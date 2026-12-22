@@ -1091,14 +1091,11 @@ void TextField::clearDropCaret() {
 }
 
 DropAction TextField::dragOver(const DragEvent& e) {
-    detail::TextDragState& st = dragState();
-    // The app's DropHandler first: when it accepts, the drag is its, as on a plain widget.
-    if (const DropAction a = Widget::dragOver(e); a != DropAction::Ignore) {
-        st.handlerTarget = true;
+    // A DropHandler the app set is authoritative: it alone answers, as on a plain widget.
+    if (hasDropHandler()) {
         clearDropCaret();
-        return a;
+        return Widget::dragOver(e);
     }
-    if (std::exchange(st.handlerTarget, false)) Widget::dragLeave();
     const DropAction a =
         dropEnabled_ && enabled() && !readOnly_ ? detail::textDropAction(e, *this) : DropAction::Ignore;
     if (a == DropAction::Ignore) {
@@ -1115,13 +1112,13 @@ DropAction TextField::dragOver(const DragEvent& e) {
 
 void TextField::dragLeave() {
     clearDropCaret();
-    if (drag_ && std::exchange(drag_->handlerTarget, false)) Widget::dragLeave();
+    if (hasDropHandler()) Widget::dragLeave();
 }
 
 bool TextField::drop(const DragEvent& e, DropAction action) {
     clearDropCaret();
-    if (drag_ && std::exchange(drag_->handlerTarget, false)) return Widget::drop(e, action);
-    if (!dropEnabled_ || !enabled() || readOnly_) return false;
+    if (hasDropHandler()) return Widget::drop(e, action);
+    if (!dropEnabled_ || !enabled() || readOnly_ || detail::textDropAction(e, *this) == DropAction::Ignore) return false;
     const std::optional<std::string_view> t = detail::dragText(e);
     if (!t) return false;
     std::string in = clean(*t);
@@ -1138,16 +1135,25 @@ bool TextField::drop(const DragEvent& e, DropAction action) {
 
 bool TextField::dropInsert(std::size_t at, std::string in) {
     // The gate first: a refused drop leaves the selection, the composition and the focus.
-    std::string probe = in;
-    if (gate(at, at, probe) == detail::GateResult::Refused) {
+    const detail::GateResult verdict = gate(at, at, in);
+    if (verdict == detail::GateResult::Refused) {
         rejected.emit();
         return false;
     }
     abandonComposition();
     hideTouchSelection();
+    pushUndo(EditKind::Other);  // first: undo restores the selection the field had
     if (!hasFocus()) focus();
-    anchor_ = caret_ = at;  // after focus, which may select all
-    return replaceSelection(in, EditKind::Other);
+    text_.insert(at, in);
+    ++textRevision_;
+    caret_ = anchor_ = snapForward(at + in.size());
+    lastEdit_ = EditKind::Other;
+    ensureCaretVisible();
+    restartBlink();
+    invalidatePaint();
+    emitChanged();
+    if (verdict == detail::GateResult::Trimmed) rejected.emit();
+    return true;
 }
 
 bool TextField::dropMove(std::size_t at) {

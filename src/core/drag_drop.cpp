@@ -155,6 +155,10 @@ Widget& Widget::setDropHandler(DropHandler handler) {
 
 bool Widget::isDragSource() const { return dragHooks_ && dragHooks_->prepare; }
 
+bool Widget::hasDropHandler() const {
+    return dragHooks_ && (dragHooks_->handler.over || dragHooks_->handler.leave || dragHooks_->handler.drop);
+}
+
 // The callbacks are copied before they run, so one may replace the handler.
 DropAction Widget::dragOver(const DragEvent& e) {
     if (!dragHooks_ || !dragHooks_->handler.over) return DropAction::Ignore;
