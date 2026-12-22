@@ -1766,10 +1766,11 @@ adbx shell am force-stop "$PACKAGE"
 #          reports its rectangle (a "keyboard-rect" with a height).
 #       b. In the foreground.
 #       c. HOME and back (no re-creation): a frame after the resume, the same pid.
-#       d. HOME, then back with the re-creation asked at once: the activity is re-created as it
-#          returns, before its new surface, with SDL still paused from the HOME. Checked: the
-#          newest "re-creation starts" line says "(resumed first)" (onPause sent SDL a resume
-#          first) or is onDestroy's (the activity was not resumed again before the re-creation).
+#       d. HOME, then back with the re-creation asked at once. `am start` resumes the activity
+#          before it handles the request, so the park comes in onPause, as in b; the line naming
+#          the path is printed. The paused paths cannot be reached through recreate(); the
+#          host-side model test (widgetbox_recreation_model) covers them.
+#       Every re-creation must log "host parked: true".
 #       e. In the foreground.
 #       f. (below) accessibility after re-creation; then, after a GC, at most 2 live activities.
 say "extended: activity re-creation"
@@ -1800,12 +1801,14 @@ recreate() {
     local starts
     starts=$(logs | grep -E 'WidgetBoxActivity *: re-creation starts' | tail -n 1)
     say "re-creation $n ($where): ${starts#*WidgetBoxActivity}"
-    # HOME: SDL is paused when the re-creation starts, so either onPause resumes it first or the
-    # park comes in onDestroy (the activity was never resumed again): the one device check of
-    # that path.
-    if [[ $where == home ]] && ! grep -qE '\(resumed first\)|re-creation starts in onDestroy' <<<"$starts"; then
+    # Every re-creation must park the host. HOME: `am start` brings the activity back to the front
+    # (resumed) before it handles wb_recreate, so recreate() runs from a resumed activity and the
+    # park comes in onPause as in the foreground. The paused paths ("(resumed first)", the park in
+    # onDestroy) cannot be reached through recreate(), which does nothing on a stopped activity;
+    # the host-side model test (widgetbox_recreation_model) covers them. The line names the path.
+    if ! grep -qE 'host parked: true' <<<"$starts"; then
         dump_app_log
-        die "re-creation $n (home): SDL was not resumed first and the park was not in onDestroy: $starts"
+        die "re-creation $n ($where): the host was not parked: $starts"
     fi
     same_process "re-creation $n ($where)"
     ready_after_recreation "re-creation $n ($where)"
