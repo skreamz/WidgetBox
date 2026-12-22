@@ -22,6 +22,7 @@
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -36,6 +37,14 @@ constexpr float kNameGap = 4;    // between the name and the value column
 constexpr float kSearchGap = 4;  // between the search field and the rows
 
 using Scope = detail::PropertyScope;
+
+// Turns off the text drops of the text widgets in w (a row's editor): a row with
+// meta.acceptDrop takes every drag over its editor itself.
+void disableTextDrops(Widget& w) {
+    if (auto* f = dynamic_cast<TextField*>(&w)) f->setDropEnabled(false);
+    else if (auto* t = dynamic_cast<TextEdit*>(&w)) t->setDropEnabled(false);
+    for (const auto& c : w.children()) disableTextDrops(*c);
+}
 constexpr auto valueIndex = detail::propertyValueIndex;
 constexpr auto branchType = detail::propertyBranchType;
 constexpr auto errorText = detail::propertyErrorText;
@@ -1109,6 +1118,7 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
         return error;
     }
     row.editor_ = e;
+    if (d.meta.acceptDrop) disableTextDrops(*e);
     if (auto* nf = dynamic_cast<NumberField*>(e))
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
     nameEditor(*e, row.name_->text(), d.meta.componentLabels);

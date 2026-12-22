@@ -404,9 +404,19 @@ What the checks never see:
 
 On a `TextEdit` the rules cover every input edit: typing, IME commits, paste, Enter and Tab, the find bar's Replace and Replace All, the input plug-ins and autocomplete. The max length counts the whole document (a line break is one character), and the validator gets the whole document's text, so both cost more on big documents: they are meant for chat boxes and notes. The filter also sees the line breaks and tabs that Enter and Tab insert: with `InputFilter::digits()`, Enter and Tab are refused. An edit at several selections is atomic: if one selection's part fails, or the total would pass the max length, the whole edit is refused, never trimmed. Structured edits, which come through `applyEdits` inside an input event (the plug-ins' line moves, duplicates, comment toggles, auto-indent and auto-close, a formatter, completion inserts and snippets), are atomic too: they bypass the character filter (they re-insert or rearrange text) and are never trimmed. They are refused whole, with `rejected` and no change (their selections are not applied), when the result passes the max length and has more characters than before (one that does not grow the text always passes), or when the validator refuses the result.
 
-A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Drag and drop into a text field does not exist yet, so it has no rules of its own.
+A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Text dropped into a field goes through the same checks (next section).
 
 Text that passes the checks but still cannot be used (a date that does not exist, a name already taken) is marked rather than refused: `setInvalidReason("Not a date (expected 2026-12-31)")` gives the field `WidgetState::Invalid` (`:invalid` in theme files; the built-in themes draw the border in the danger colour) and makes the reason its accessibility description. An empty reason clears it. Nothing clears it by itself: the code that checks the text clears it when the text is fixed, as `DateField` does on its next commit.
+
+### Text drag and drop
+
+`TextField` and `TextEdit` drag and drop text through the session in `<widgetbox/drag_drop.hpp>`, with no code in the app:
+
+- **Dragging out.** A mouse or pen press inside the selection that moves past `kDragThreshold` drags the selected text (`kTextFormat`). A press that does not move places the caret where it went down, as a click always did. Touch never starts a text drag: a finger keeps its taps, holds and selection handles. A password field never drags. A read-only field drags a copy only. In a `TextEdit` with several selections, only the primary one is dragged.
+- **Dropping in.** A field takes any drag whose data holds text, from another widget or from another application (the OS drop events run the same session). While the drag is over it, a caret shows where the text would land (`dropCaret()`); the selection stays until the drop. The drop goes through the edit gate above as one undo step: a filter or max length trims it, and a refused drop changes nothing and fires `rejected`, as typing does. Then the field takes focus with one caret after the dropped text. Read-only and disabled fields refuse drops.
+- **Move or copy.** Within one widget the drop moves the text, or copies it with Ctrl (Option with Apple keys). A drop on the dragged selection, or at its edges, does nothing, and a move must pass the gate untrimmed, so it never loses text. Between widgets the drop copies, unless the source allows only a move. When a field's drag ends in a move to another widget (an app target that answers Move), the field deletes the dragged text as one undo step of its own.
+
+`setDropEnabled(false)` turns a field's drops off (it still drags out). A `DropHandler` set on the field with `setDropHandler` is asked first and wins when it accepts. In a `PropertyGrid`, a row with `meta.acceptDrop` turns off its editor's text drops, so drags over the editor stay the row's.
 
 ### Read-only TextField
 

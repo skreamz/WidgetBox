@@ -83,6 +83,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/text_field.cpp
   src/core/input_gate.cpp
   src/core/touch_selection.cpp
+  src/core/text_drag.cpp
   src/core/text_document.cpp
   src/core/text_history.cpp
   src/core/text_search.cpp

@@ -301,6 +301,22 @@ private:
 /// kAutoScrollFrame Context timer) while the pointer is near or past the viewport's edge; a
 /// double click selects the word, a triple click the line with its line break. The cursor is
 /// IBeam except over the scrollbars.
+/// - Drag and drop (drag_drop.hpp), as TextField's: a mouse or pen press inside the primary
+///   selection (primary button, a single click, no Shift or Alt) that travels past
+///   kDragThreshold drags its text (kTextFormat; the other selections are not dragged); released
+///   without travelling, it puts one caret at the press. Touch never starts a text drag. A
+///   read-only editor allows Copy only, else Copy and Move. The editor takes drops whose data
+///   holds text (also from other applications) while enabled, editable and dropEnabled(): over
+///   it a caret shows at the stop under the pointer (dropCaret(); the selections stay until the
+///   drop, and ScrollArea's drag auto-scroll applies), and the drop inserts the text through the
+///   edit gate as one undo step (an input edit: edited follows), leaving one caret after it
+///   (several selections collapse to it) and focusing the editor. A drop the gate refuses
+///   changes nothing and fires `rejected`, as typing does (a trimmed one fires it too). Its own
+///   drag drops as a Move (Copy with Ctrl, or Option with Apple keys); a drop on the dragged
+///   selection or at its edges does nothing, and a move is one undo step that the gate must pass
+///   untrimmed. Another widget's drag drops as a Copy, or a Move when its source allows only
+///   that. When this editor's drag ends in a Move to another widget, it deletes the dragged range
+///   as one undo step (unless the document changed during the drag).
 /// - Touch: a Down is not consumed, a pan scrolls, and a tap that did not pan puts the caret where
 ///   it lifts. In a focused, enabled, editable editor that tap shows a caret handle below the
 ///   caret (Teardrop handles only, GestureSettings::selectionHandles): dragging it moves the
@@ -617,6 +633,15 @@ public:
     /// TextField::setValidator. It sees the whole document's text the edit would make (built for
     /// each edit: costly on big documents). Deletions are never refused.
     TextEdit& setValidator(std::function<bool(std::string_view)> validator);
+    /// Whether the editor takes text drops (default true; see "Drag and drop" under "Pointer").
+    /// Off, its dragOver answers only its DropHandler, as a plain widget's does. Dragging text out
+    /// is not affected. Emits nothing.
+    TextEdit& setDropEnabled(bool on);
+    /// Whether the editor takes text drops.
+    bool dropEnabled() const;
+    /// The stop a text drag over the editor would drop at, drawn as a caret while the drag is over
+    /// it; nullopt otherwise.
+    std::optional<TextPosition> dropCaret() const;
     /// The unit Tab inserts and indents by: `'\t'` (default), or `width` spaces (clamped to
     /// [1, 16], default 4; Shift+Tab removes up to that many leading spaces in both modes).
     TextEdit& setIndentUsingSpaces(bool on, int width = 4);
@@ -1064,6 +1089,13 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     std::uint64_t accessibilityValueStamp() const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// Text drops (see "Drag and drop" under "Pointer"). A DropHandler set on the editor is asked
+    /// first and, when it accepts, gets the drag as on a plain widget.
+    ///@{
+    DropAction dragOver(const DragEvent& e) override;
+    void dragLeave() override;
+    bool drop(const DragEvent& e, DropAction action) override;
+    ///@}
 
 private:
     friend class TextFindBar;

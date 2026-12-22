@@ -1499,6 +1499,7 @@ void TextEdit::focusChanged(bool gained) {
     // the drags end, so that ending them shows nothing.
     if (!gained) d.hideTouch();
     d.endDrag();
+    d.textDrag.armed = false;
     d.tapPending = false;
     if (gained) d.restartBlink();
     else d.stopBlink();
@@ -2061,6 +2062,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     case PointerAction::Down: {
         endHover(true);
         pressTookMenu = false;
+        textDrag.armed = false;
         if (holdDrag) {
             // Another pointer: the hold's drag ends where it is. A second finger does nothing
             // more here (the selection stays); a mouse or pen press goes on (and hides).
@@ -2115,6 +2117,16 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         if ((p.button != 0 && !column) || self.ScrollArea::claimsPointerAt(p.pos, p.type))
             return self.ScrollArea::handleEvent(e);
         if (!self.hasFocus()) self.focus();
+        // A press inside the primary selection may drag its text (released in place: a caret).
+        if (!column && detail::TextDragState::canArm(p) && !self.isDragSource() && !sels[primary].empty()) {
+            const TextRange r = sels[primary].range();
+            const TextPosition at = positionAt(p.pos);
+            if (r.start <= at && at <= r.end) {
+                textDrag.arm(p);
+                dragging = false;
+                return true;
+            }
+        }
         dragBase.clear();
         dragBaseTrailing.clear();
         dragColumn = column;
@@ -2166,6 +2178,28 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         return true;
     }
     case PointerAction::Move: {
+        if (textDrag.armedBy(p)) {
+            if (!self.holdsCapture(p)) {
+                textDrag.armed = false;
+                return false;
+            }
+            if (!textDrag.passed(p)) return true;
+            textDrag.armed = false;
+            if (startTextDrag(p)) return true;
+            // The session refused: select from the press, as a press outside the selection does.
+            const TextPosition from = positionAt(textDrag.pos);
+            dragBase.clear();
+            dragBaseTrailing.clear();
+            dragColumn = false;
+            dragUnit = 0;
+            dragOrigin = {from, from};
+            dragging = true;
+            dragType = p.type;
+            dragId = p.pointerId;
+            dragPos = p.pos;
+            dragAt(p.pos);
+            return true;
+        }
         if (sameDrag) {
             if (!self.holdsCapture(p)) {
                 endDrag();
@@ -2192,6 +2226,13 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         return consumed;
     }
     case PointerAction::Up: {
+        if (textDrag.armedBy(p)) {
+            textDrag.armed = false;
+            const TextPosition at = positionAt(textDrag.pos);
+            setOne({at, at});
+            restartBlink();
+            return true;
+        }
         if (sameDrag) {
             endDrag();
             return true;
@@ -2222,6 +2263,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
     }
     case PointerAction::Cancel:
         endHover(true);
+        if (textDrag.armedBy(p)) textDrag.armed = false;
         if (sameTap) tapPending = false;
         if (sameDrag) endDrag();
         return self.ScrollArea::handleEvent(e);
@@ -2230,6 +2272,137 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
         return self.ScrollArea::handleEvent(e);
     }
     return false;
+}
+
+// ---- text drag and drop ------------------------------------------------------------------------
+
+bool TextEdit::Impl::startTextDrag(const PointerEvent& p) {
+    const TextRange r = sels[primary].range();
+    DragData data;
+    DragOptions options;
+    detail::prepareTextDrag(data, options, doc->text(r), readOnly, textDrag, [this] { dragMovedOut(); });
+    textDrag.revision = doc->revision();
+    dragDoc = doc;
+    dragRange = r;
+    if (self.startDrag(p, std::move(data), std::move(options))) return true;
+    textDrag.active = false;
+    return false;
+}
+
+void TextEdit::Impl::dragMovedOut() {
+    flushSels();
+    if (readOnly || dragDoc.lock() != doc || doc->revision() != textDrag.revision) return;
+    std::optional<Context::DispatchGuard> guard;  // a handler may remove this editor
+    if (Context* c = self.context()) guard.emplace(*c);
+    const TextRange r = dragRange;
+    runEvent(true, [&] {
+        abandonComposition();
+        hideTouch();
+        std::vector<TextReplace> per{{r, {}}};
+        edit(std::move(per), EditMerge::Never, true);
+    });
+}
+
+bool TextEdit::Impl::dropInsert(TextPosition at, std::string text) {
+    std::vector<TextReplace> per{{{at, at}, std::move(text)}};
+    // The gate first: a refused drop leaves the composition and the focus (rejected is owed).
+    std::vector<TextReplace> probe = per;
+    if (gate(probe) == detail::GateResult::Refused) return false;
+    abandonComposition();
+    hideTouch();
+    // One replacement: edit leaves one caret after it, whatever the selections were.
+    if (!edit(std::move(per), EditMerge::Never, true)) return false;
+    if (!self.hasFocus()) self.focus();
+    return true;
+}
+
+bool TextEdit::Impl::dropMove(TextPosition at) {
+    const TextRange r = dragRange;
+    std::vector<TextReplace> per{{r, {}}, {{at, at}, doc->text(r)}};
+    // A move must pass untrimmed: a trim would lose the text it deletes (rejected is owed).
+    std::vector<TextReplace> probe = per;
+    if (gate(probe) != detail::GateResult::Accepted) return false;
+    abandonComposition();
+    hideTouch();
+    if (!edit(std::move(per), EditMerge::Never, true)) return false;
+    textDrag.droppedOnSelf = true;
+    // edit left a caret after each replacement: the one after the moved text stays.
+    flushSels();
+    if (sels.size() > 1) {
+        const TextSelection caret = at < r.start ? sels.front() : sels.back();
+        setOne(caret);
+        doc->setUndoSelectionsAfter(sels);
+    }
+    if (!self.hasFocus()) self.focus();
+    return true;
+}
+
+void TextEdit::Impl::clearDropCaret() {
+    if (!dropAt) return;
+    dropAt.reset();
+    self.invalidatePaint();
+}
+
+TextEdit& TextEdit::setDropEnabled(bool on) {
+    impl_->dropEnabled = on;
+    if (!on) impl_->clearDropCaret();
+    return *this;
+}
+
+bool TextEdit::dropEnabled() const { return impl_->dropEnabled; }
+
+std::optional<TextPosition> TextEdit::dropCaret() const { return impl_->dropAt; }
+
+DropAction TextEdit::dragOver(const DragEvent& e) {
+    Impl& d = *impl_;
+    // The app's DropHandler first: when it accepts, the drag is its, as on a plain widget.
+    if (const DropAction a = Widget::dragOver(e); a != DropAction::Ignore) {
+        d.textDrag.handlerTarget = true;
+        d.clearDropCaret();
+        return a;
+    }
+    if (std::exchange(d.textDrag.handlerTarget, false)) Widget::dragLeave();
+    const DropAction a =
+        d.dropEnabled && enabled() && !d.readOnly ? detail::textDropAction(e, *this) : DropAction::Ignore;
+    if (a == DropAction::Ignore) {
+        d.clearDropCaret();
+        return a;
+    }
+    const TextPosition at = d.positionAt(e.pos);
+    if (d.dropAt != at) {
+        d.dropAt = at;
+        invalidatePaint();
+    }
+    return a;
+}
+
+void TextEdit::dragLeave() {
+    Impl& d = *impl_;
+    d.clearDropCaret();
+    if (std::exchange(d.textDrag.handlerTarget, false)) Widget::dragLeave();
+}
+
+bool TextEdit::drop(const DragEvent& e, DropAction action) {
+    Impl& d = *impl_;
+    d.flushSels();
+    d.clearDropCaret();
+    if (std::exchange(d.textDrag.handlerTarget, false)) return Widget::drop(e, action);
+    if (!d.dropEnabled || !enabled() || d.readOnly) return false;
+    const std::optional<std::string_view> t = detail::dragText(e);
+    if (!t || t->empty()) return false;
+    const TextPosition at = d.positionAt(e.pos);
+    const bool own = e.source == this && d.textDrag.active;
+    // Its own drag: nothing when the document changed meanwhile (the range is stale) or when it
+    // lands on the dragged range.
+    if (own && (d.dragDoc.lock() != d.doc || d.doc->revision() != d.textDrag.revision ||
+                detail::dropOnSelection(at, d.dragRange.start, d.dragRange.end)))
+        return false;
+    std::optional<Context::DispatchGuard> guard;  // a handler may remove this editor
+    if (Context* c = context()) guard.emplace(*c);
+    std::string text(*t);
+    bool done = false;
+    d.runEvent(true, [&] { done = own && action == DropAction::Move ? d.dropMove(at) : d.dropInsert(at, std::move(text)); });
+    return done;
 }
 
 }  // namespace wb

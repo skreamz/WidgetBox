@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "input_gate.hpp"
+#include "text_drag.hpp"
 #include "touch_selection.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
@@ -538,6 +539,22 @@ struct TextEdit::Impl {
     // A column drag (Alt+Shift or the middle button): the press's line, row in it and x (from
     // the rows' origin).
     bool dragColumn = false;
+    // Text drag and drop (text_drag.hpp): the press and the drag of the primary selection, the
+    // dragged range and its document while that drag runs, the drop caret and the switch.
+    detail::TextDragState textDrag;
+    TextRange dragRange;
+    std::weak_ptr<TextDocument> dragDoc;
+    std::optional<TextPosition> dropAt;
+    bool dropEnabled = true;
+    // Starts the drag of the primary selection from the armed press (false: the session refused).
+    bool startTextDrag(const PointerEvent& p);
+    // A Move of this editor's drag to another widget: deletes the dragged range as one input edit
+    // (nothing when the document changed meanwhile).
+    void dragMovedOut();
+    // Drops, inside an input event: `text` inserted at `at`, or the dragged range moved there.
+    bool dropInsert(TextPosition at, std::string text);
+    bool dropMove(TextPosition at);
+    void clearDropCaret();
     std::size_t colLine = 0;
     std::uint32_t colSub = 0;
     float colX = 0;

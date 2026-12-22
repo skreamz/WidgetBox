@@ -1706,6 +1706,16 @@ void TextEdit::Impl::paint(Painter& p) {
             p.fillRect({px / s, py / s, w / s, h / s}, fg);
         }
     }
+    // The drop caret of a text drag over the editor: the caret's look, shown without focus.
+    if (dropAt && fg.a > 0 && s > 0) {
+        if (const std::optional<Rect> r = rectAt(*dropAt)) {
+            const float px = std::round(r->x * s);
+            const float py = std::round(r->y * s);
+            const float w = std::max(1.f, std::round(kCaretWidth * s));
+            const float h = std::max(1.f, std::round(lh * s));
+            p.fillRect({px / s, py / s, w / s, h / s}, fg);
+        }
+    }
     p.popClip();
     paintGutter(p, first, last);
     trimCache();

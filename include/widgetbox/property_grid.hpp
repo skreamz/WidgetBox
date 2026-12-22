@@ -201,7 +201,10 @@ struct PropertyEditorFactory {
 /// the row accepts the drag with Link when the source allows it, else Copy, else Move, and is
 /// tagged "drop" until the drag leaves it, ends or is refused (a tag the host gave the row returns
 /// afterwards; a widget has one tag). The drop applies that value to
-/// every object as one edit labelled "Drop on <label>".
+/// every object as one edit labelled "Drop on <label>". With meta.acceptDrop set, the text
+/// fields and editors inside the row's editor take no text drops of their own
+/// (TextField::setDropEnabled(false)), so every drag over the editor is the row's; without it they
+/// take text drops as usual.
 ///
 /// Array elements: the element rows of an array with PropertyArray::move (in a grid that may edit
 /// its structure) show a grip (part "grip") left of their name: dragging it past kDragThreshold

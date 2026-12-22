@@ -10,11 +10,13 @@
 
 #include "input_gate.hpp"
 #include "skin_paint.hpp"
+#include "text_drag.hpp"
 #include "text_segment.hpp"
 #include "touch_selection.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -189,6 +191,12 @@ TextField& TextField::setInvalidReason(std::string reason) {
     invalidReason_ = std::move(reason);
     setInvalidState(!invalidReason_.empty());
     notifyAccessibilityChanged();
+    return *this;
+}
+
+TextField& TextField::setDropEnabled(bool on) {
+    dropEnabled_ = on;
+    if (!on) clearDropCaret();
     return *this;
 }
 
@@ -567,9 +575,16 @@ void TextField::pushUndo(EditKind kind) {
 }
 
 detail::GateResult TextField::gate(std::size_t a, std::size_t b, std::string& insert) const {
-    const detail::InputRules rules{maxLength_, gateFilter_, validator_};
-    if (insert.empty() || !rules.active()) return detail::GateResult::Accepted;
+    if (insert.empty()) return detail::GateResult::Accepted;
     std::vector<detail::GateEdit> edits{{a, b, std::move(insert)}};
+    const detail::GateResult r = gateEdits(edits);
+    insert = std::move(edits.front().text);
+    return r;
+}
+
+detail::GateResult TextField::gateEdits(std::vector<detail::GateEdit>& edits) const {
+    const detail::InputRules rules{maxLength_, gateFilter_, validator_};
+    if (!rules.active()) return detail::GateResult::Accepted;
     // The caret's own stops (the provider's, or code points when it breaks the contract).
     std::vector<CaretStop> scratch;
     const auto stopsOf = [&](std::string_view s) {
@@ -583,10 +598,7 @@ detail::GateResult TextField::gate(std::size_t a, std::size_t b, std::string& in
         for (const CaretStop& st : scratch) out.push_back(st.byte);
         return out;
     };
-    const detail::GateResult r =
-        detail::gateEdits(rules, text_, edits, stopsOf, 0, [](std::string whole) { return whole; });
-    insert = std::move(edits.front().text);
-    return r;
+    return detail::gateEdits(rules, text_, edits, stopsOf, 0, [](std::string whole) { return whole; });
 }
 
 bool TextField::replaceSelection(std::string_view in, EditKind kind) {
@@ -719,6 +731,7 @@ void TextField::stopBlink() {
 
 void TextField::focusChanged(bool gained) {
     dragging_ = false;
+    if (drag_) drag_->armed = false;
     tapPending_ = false;
     lastEdit_ = EditKind::Idle;
     // Blur, hide, disable, removal and a move to another window all blur first. Hidden before
@@ -929,10 +942,47 @@ bool TextField::handlePointer(const PointerEvent& p) {
         default: return false;
         }
     }
+    // A press inside the selection: a drag of the text once it travels, else a caret at the press.
+    if (drag_ && drag_->armedBy(p)) {
+        switch (p.action) {
+        case PointerAction::Move: {
+            if (!holdsCapture(p)) {
+                drag_->armed = false;
+                return false;
+            }
+            if (!drag_->passed(p)) return true;
+            drag_->armed = false;
+            DragData data;
+            DragOptions options;
+            const std::size_t lo = std::min(anchor_, caret_), hi = std::max(anchor_, caret_);
+            detail::prepareTextDrag(data, options, std::string(selectedText()), readOnly_, *drag_,
+                                    [this] { dragMovedOut(); });
+            drag_->revision = textRevision_;
+            dragLo_ = lo;
+            dragHi_ = hi;
+            if (startDrag(p, std::move(data), std::move(options))) return true;
+            drag_->active = false;
+            // The session refused: select from the press, as a press outside the selection does.
+            dragging_ = true;
+            dragType_ = p.type;
+            dragId_ = p.pointerId;
+            moveCaret(stopAtX(drag_->pos.x), false);
+            moveCaret(stopAtX(p.pos.x), true);
+            return true;
+        }
+        case PointerAction::Up:
+            drag_->armed = false;
+            moveCaret(stopAtX(drag_->pos.x), false);
+            return true;
+        case PointerAction::Cancel: drag_->armed = false; return false;
+        default: break;
+        }
+    }
     const bool sameDrag = dragging_ && dragType_ == p.type && dragId_ == p.pointerId;
     const bool sameTap = tapPending_ && tapType_ == p.type && tapId_ == p.pointerId;
     switch (p.action) {
     case PointerAction::Down: {
+        if (drag_) drag_->armed = false;
         const bool focusedNow = std::exchange(focusedByThisDown_, false);
         if (holdDrag_) {
             // Another pointer: the hold's drag ends where it is. A second finger does nothing
@@ -974,6 +1024,12 @@ bool TextField::handlePointer(const PointerEvent& p) {
         }
         lastPressTime_ = now;
         lastPressPos_ = p.pos;
+        if (!password_ && anchor_ != caret_ && detail::TextDragState::canArm(p) && !isDragSource() &&
+            overSelection(p.pos.x)) {
+            dragState().arm(p);
+            dragging_ = false;
+            return true;
+        }
         dragging_ = true;
         dragType_ = p.type;
         dragId_ = p.pointerId;
@@ -1013,6 +1069,129 @@ bool TextField::handlePointer(const PointerEvent& p) {
         return false;
     }
     return false;
+}
+
+// --- Drag and drop ----------------------------------------------------------------------------
+
+detail::TextDragState& TextField::dragState() {
+    if (!drag_) drag_ = std::make_unique<detail::TextDragState>();
+    return *drag_;
+}
+
+bool TextField::overSelection(float x) const {
+    const float rel = x - (contentBox().x - scrollX_);
+    const float x0 = stopX(anchor_), x1 = stopX(caret_);
+    return rel >= std::min(x0, x1) && rel <= std::max(x0, x1);
+}
+
+void TextField::clearDropCaret() {
+    if (!dropAt_) return;
+    dropAt_.reset();
+    invalidatePaint();
+}
+
+DropAction TextField::dragOver(const DragEvent& e) {
+    detail::TextDragState& st = dragState();
+    // The app's DropHandler first: when it accepts, the drag is its, as on a plain widget.
+    if (const DropAction a = Widget::dragOver(e); a != DropAction::Ignore) {
+        st.handlerTarget = true;
+        clearDropCaret();
+        return a;
+    }
+    if (std::exchange(st.handlerTarget, false)) Widget::dragLeave();
+    const DropAction a =
+        dropEnabled_ && enabled() && !readOnly_ ? detail::textDropAction(e, *this) : DropAction::Ignore;
+    if (a == DropAction::Ignore) {
+        clearDropCaret();
+        return a;
+    }
+    const std::size_t at = stopAtX(e.pos.x);
+    if (dropAt_ != at) {
+        dropAt_ = at;
+        invalidatePaint();
+    }
+    return a;
+}
+
+void TextField::dragLeave() {
+    clearDropCaret();
+    if (drag_ && std::exchange(drag_->handlerTarget, false)) Widget::dragLeave();
+}
+
+bool TextField::drop(const DragEvent& e, DropAction action) {
+    clearDropCaret();
+    if (drag_ && std::exchange(drag_->handlerTarget, false)) return Widget::drop(e, action);
+    if (!dropEnabled_ || !enabled() || readOnly_) return false;
+    const std::optional<std::string_view> t = detail::dragText(e);
+    if (!t) return false;
+    std::string in = clean(*t);
+    if (in.empty()) return false;
+    const std::size_t at = stopAtX(e.pos.x);
+    if (e.source == this && drag_ && drag_->active) {
+        // Its own drag: nothing when the text changed meanwhile (the range is stale) or when it
+        // lands on the dragged range.
+        if (drag_->revision != textRevision_ || detail::dropOnSelection(at, dragLo_, dragHi_)) return false;
+        if (action == DropAction::Move) return dropMove(at);
+    }
+    return dropInsert(at, std::move(in));
+}
+
+bool TextField::dropInsert(std::size_t at, std::string in) {
+    // The gate first: a refused drop leaves the selection, the composition and the focus.
+    std::string probe = in;
+    if (gate(at, at, probe) == detail::GateResult::Refused) {
+        rejected.emit();
+        return false;
+    }
+    abandonComposition();
+    hideTouchSelection();
+    if (!hasFocus()) focus();
+    anchor_ = caret_ = at;  // after focus, which may select all
+    return replaceSelection(in, EditKind::Other);
+}
+
+bool TextField::dropMove(std::size_t at) {
+    const std::size_t lo = dragLo_, hi = dragHi_;
+    const std::string moved = text_.substr(lo, hi - lo);
+    std::vector<detail::GateEdit> edits;
+    if (at < lo) {
+        edits.push_back({at, at, moved});
+        edits.push_back({lo, hi, {}});
+    } else {
+        edits.push_back({lo, hi, {}});
+        edits.push_back({at, at, moved});
+    }
+    // A move must pass untrimmed: a trim would lose the text it deletes.
+    if (gateEdits(edits) != detail::GateResult::Accepted) {
+        rejected.emit();
+        return false;
+    }
+    abandonComposition();
+    hideTouchSelection();
+    if (!hasFocus()) focus();
+    pushUndo(EditKind::Other);  // undo restores the text and the dragged selection
+    text_ = detail::applyGateEdits(text_, edits);
+    ++textRevision_;
+    caret_ = anchor_ = snapForward((at < lo ? at : at - (hi - lo)) + moved.size());
+    lastEdit_ = EditKind::Other;
+    drag_->droppedOnSelf = true;
+    ensureCaretVisible();
+    restartBlink();
+    invalidatePaint();
+    emitChanged();
+    return true;
+}
+
+void TextField::dragMovedOut() {
+    if (!drag_ || drag_->revision != textRevision_ || readOnly_) return;
+    abandonComposition();
+    hideTouchSelection();
+    // The dragged range, in the direction the selection had when it still covers it.
+    if (std::min(anchor_, caret_) != dragLo_ || std::max(anchor_, caret_) != dragHi_) {
+        anchor_ = dragLo_;
+        caret_ = dragHi_;
+    }
+    replaceSelection({}, EditKind::Other);
 }
 
 // --- Touch selection --------------------------------------------------------------------------
@@ -1216,6 +1395,14 @@ void TextField::paintContent(Painter& p) {
         // Snapped as Painter::glyphRun places glyphs: the origin rounded to whole pixels, then the
         // stop's rounded offset.
         const float px = std::round(origin.x * s) + std::round(caretDisplayX() * s);
+        const float py = std::round(origin.y * s);
+        const float w = std::max(1.f, std::round(kCaretWidth * s));
+        const float h = std::max(1.f, std::round(lh * s));
+        p.fillRect({px / s, py / s, w / s, h / s}, style().foreground);
+    }
+    if (dropAt_ && style().foreground.a > 0 && s > 0) {
+        // The drop caret: the caret's look at the drop stop, shown without focus and not blinking.
+        const float px = std::round(origin.x * s) + std::round(stopX(*dropAt_) * s);
         const float py = std::round(origin.y * s);
         const float w = std::max(1.f, std::round(kCaretWidth * s));
         const float h = std::max(1.f, std::round(lh * s));
