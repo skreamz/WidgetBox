@@ -1852,8 +1852,8 @@ TEST_CASE("tooltipAnchor is the shown tooltip's anchor, else null") {
 }
 
 TEST_CASE("refreshTooltip with nothing shown does nothing") {
-    Fixture f;
     Factory fac;
+    Fixture f;
     f.a.setTooltipContent(fac.fn());
     f.win.refreshTooltip();
     CHECK_FALSE(shown(f.win));
@@ -1867,8 +1867,8 @@ TEST_CASE("refreshTooltip with nothing shown does nothing") {
 }
 
 TEST_CASE("refreshTooltip rebuilds a spot tooltip in place, keeping its spot, side and rules") {
-    Fixture f;
     Factory fac;
+    Fixture f;
     f.a.setTooltipContent(fac.fn());
     auto& low = place(f.canvas.add<wb::Button>("low"), 20, 200, 120, 240);
     low.setTooltipContent(fac.fn());
@@ -1913,8 +1913,8 @@ TEST_CASE("refreshTooltip keeps a given text and rereads the anchor's own text")
 }
 
 TEST_CASE("refreshTooltip rebuilds a hover tooltip, which keeps the hover rules") {
-    Fixture f;
     Factory fac;
+    Fixture f;
     f.a.setTooltipContent(fac.fn());
     f.showA();
     REQUIRE(fac.made == 1);
@@ -1932,8 +1932,8 @@ TEST_CASE("refreshTooltip rebuilds a hover tooltip, which keeps the hover rules"
 }
 
 TEST_CASE("refreshTooltip rebuilds a focus tooltip, which keeps the focus rules") {
-    Fixture f;
     Factory fac;
+    Fixture f;
     f.win.setTooltipOnFocus(true);
     f.a.setTooltipContent(fac.fn());
     key(f.ctx, f.win, wb::Key::Tab);
@@ -1999,6 +1999,7 @@ TEST_CASE("refreshTooltip hides when the content is gone, and survives a factory
 }
 
 TEST_CASE("showTooltip at a spot, moved, cancels pending hover and focus tooltips, the same spot does not") {
+    Factory fac;  // before the Fixture: a content widget's destroyed slot may run in its teardown
     Fixture f;
     f.b.setTooltip("B");
     f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});
@@ -2011,7 +2012,6 @@ TEST_CASE("showTooltip at a spot, moved, cancels pending hover and focus tooltip
         CHECK(shown(f.win)->anchor() == &f.a);
     }
     SUBCASE("a pending focus tooltip, then a move") {
-        Factory fac;
         f.a.setTooltipContent(fac.fn());  // hides the shown "Save" (the anchor's tooltip changed)
         f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});  // built with the content: made 1
         REQUIRE(fac.made == 1);
