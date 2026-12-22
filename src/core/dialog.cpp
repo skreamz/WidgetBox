@@ -586,12 +586,25 @@ void Dialog::paint(Painter& p) {
     if (overflow) p.popClip();
 }
 
+namespace {
+// The message dialogs' shared look (showMessage, confirm): `title`, a wrapping Label holding
+// `text`, then one button per entry, the one at `defaultIndex` the default. Returns the buttons.
+std::vector<Button*> buildMessage(Dialog& d, std::string text, std::vector<std::pair<std::string, int>> buttons,
+                                  std::size_t defaultIndex) {
+    d.add<Label>(std::move(text)).setWrap(true);
+    std::vector<Button*> made;
+    made.reserve(buttons.size());
+    for (std::size_t i = 0; i < buttons.size(); ++i)
+        made.push_back(&d.addButton(std::move(buttons[i].first), buttons[i].second, i == defaultIndex));
+    return made;
+}
+}  // namespace
+
 Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<std::pair<std::string, int>> buttons,
                     std::function<void(int)> done) {
     Dialog& d = w.overlay().add<Dialog>(std::move(title));
-    d.add<Label>(std::move(text)).setWrap(true);
-    for (std::size_t i = 0; i < buttons.size(); ++i)
-        d.addButton(std::move(buttons[i].first), buttons[i].second, i + 1 == buttons.size());
+    const std::size_t last = buttons.empty() ? 0 : buttons.size() - 1;
+    buildMessage(d, std::move(text), std::move(buttons), last);
     d.onFinished([&d, onDone = std::move(done)](int r) {
         d.remove(Transition::Immediate);  // deferred (close() runs in a dispatch scope); a no-op while being removed
         if (onDone) onDone(r);
@@ -858,11 +871,13 @@ Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<s
 
 Dialog& confirm(Window& w, std::string title, std::string text, std::function<void(bool)> done, std::string yesText,
                 std::string noText, ConfirmDefault def) {
-    // showMessage's layout, with the default on either button (the no button stays first).
+    // showMessage's look, with the default on either button (the no button stays first).
     Dialog& d = w.overlay().add<Dialog>(std::move(title));
-    d.add<Label>(std::move(text)).setWrap(true);
-    Button& no = d.addButton(std::move(noText), Dialog::Rejected, def == ConfirmDefault::No);
-    Button& yes = d.addButton(std::move(yesText), Dialog::Accepted, def != ConfirmDefault::No);
+    const std::vector<Button*> b =
+        buildMessage(d, std::move(text), {{std::move(noText), Dialog::Rejected}, {std::move(yesText), Dialog::Accepted}},
+                     def == ConfirmDefault::No ? 0 : 1);
+    Button& no = *b[0];
+    Button& yes = *b[1];
     answerOnce(d, [onDone = std::move(done)](int r) {
         if (onDone) onDone(r == Dialog::Accepted);
     });
