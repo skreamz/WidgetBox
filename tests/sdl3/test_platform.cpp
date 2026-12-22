@@ -12,6 +12,7 @@
 
 #include <widgetbox/drag_drop.hpp>
 #include <widgetbox/layout.hpp>
+#include <widgetbox/popup.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
@@ -177,7 +178,7 @@ TEST_CASE("syncWindows applies scale and size and drops windows the context dest
 }
 
 namespace {
-// Records where the last pointer press landed (its own coordinates; it sits at the window's origin).
+// Records where the last pointer press landed, in window layout units.
 struct PressRecorder : Widget {
   std::optional<Vec2> pressed;
   bool handleEvent(const Event& e) override {
@@ -251,6 +252,65 @@ TEST_CASE("setDisplayScaleOverride replaces SDL's display scale: dpi, size and p
   CHECK(p.setDisplayScaleOverride(ctx, std::nullopt));
   CHECK(w.dpiScale() == doctest::Approx(sdlScale));
   CHECK(w.size().w == doctest::Approx(static_cast<float>(pw) / sdlScale));
+  ctx.setPlatform(nullptr);
+}
+
+namespace {
+// A fixed-size press recorder for the popup below.
+struct SizedPressRecorder : PressRecorder {
+  Size measure(Size) override { return {60, 40}; }
+};
+}  // namespace
+
+TEST_CASE("an open popup re-lays out at a new display scale, and a press lands where it is drawn") {
+  // mobile.md: after a display-size change on Android the layout, text and touch sizes follow at
+  // once, open dialogs and popups included (they live in the window's overlay layer).
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  Window& w = ctx.createWindow({.title = "P", .size{320, 200}});
+  SDL_Window* s = p.openWindow(w);
+  REQUIRE(s != nullptr);
+  ctx.setPlatform(&p);
+  p.syncWindows(ctx);
+  // The anchor at the top-left of a canvas (offsets: left, top, right, bottom edges).
+  auto& anchor = w.root().add<Canvas>().add<SizedPressRecorder>();
+  anchor.layout().offsets = {10, 10, 70, 30};
+  auto& popup = w.overlay().add<Popup>();
+  auto& inside = popup.add<SizedPressRecorder>();
+  popup.open(anchor);
+  ctx.update(0);
+  REQUIRE(popup.isOpen());
+  const float sdlScale = SDL_GetWindowDisplayScale(s);
+  const float density = SDL_GetWindowPixelDensity(s);
+  const float scaled = sdlScale * 2.0f;
+  REQUIRE(p.setDisplayScaleOverride(ctx, scaled));
+  ctx.update(0);
+  CHECK(popup.isOpen());
+  // Laid out in the smaller logical window: inside it, below its anchor.
+  const Rect r = popup.mapRectToWindow(popup.bounds());
+  CHECK(r.x >= 0.0f);
+  CHECK(r.y >= 0.0f);
+  CHECK(r.x + r.w <= w.size().w + 0.01f);
+  CHECK(r.y + r.h <= w.size().h + 0.01f);
+  CHECK(r.y >= anchor.mapRectToWindow(anchor.bounds()).y + anchor.bounds().h - 0.01f);
+  // A press at the SDL coordinates of the popup content's centre reaches it.
+  const Rect c = inside.mapRectToWindow(inside.bounds());
+  const Vec2 centre{c.x + c.w / 2, c.y + c.h / 2};
+  SDL_Event down{};
+  down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  down.button.windowID = SDL_GetWindowID(s);
+  down.button.which = 1;
+  down.button.button = SDL_BUTTON_LEFT;
+  down.button.down = true;
+  down.button.x = centre.x * scaled / density;
+  down.button.y = centre.y * scaled / density;
+  p.processEvent(ctx, down);
+  ctx.update(0);
+  REQUIRE(inside.pressed);
+  CHECK(inside.pressed->x == doctest::Approx(centre.x).epsilon(0.02));  // window coordinates
+  CHECK(inside.pressed->y == doctest::Approx(centre.y).epsilon(0.02));
+  CHECK_FALSE(anchor.pressed);
   ctx.setPlatform(nullptr);
 }
 

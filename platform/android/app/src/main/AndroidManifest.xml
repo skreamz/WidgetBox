@@ -27,8 +27,9 @@
              keyboard avoidance. Without the attribute the system may pan the window itself. -->
         <!-- configChanges is SDL's list plus density, touchscreen, colorMode and assetsPaths (theme
              colours, resource overlays; compileSdk 36), so rotation, a display-size change, an
-             overlay and the like re-lay out instead of re-creating the activity. A change it does
-             not list (mcc, mnc) re-creates the activity, and WidgetBoxActivity keeps the app running through it (see
+             overlay and the like re-lay out instead of re-creating the activity. Unlisted are mcc and
+             mnc, which Android never re-creates for from targetSdk 26, and resourcesUnused; a
+             re-creation (that, or Activity.recreate()) keeps the app running (see
              docs/guides/mobile.md, section 3). No screenOrientation: every orientation is allowed. -->
         <activity
             android:name="org.widgetbox.app.WidgetBoxActivity"

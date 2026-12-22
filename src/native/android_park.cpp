@@ -57,6 +57,24 @@ void AndroidPark::release() {
   changed_.notify_all();
 }
 
+bool AndroidPark::releaseThenRequestForTesting() {
+  std::shared_ptr<Shared> host;
+  {
+    std::lock_guard lock(mutex_);
+    host = host_;
+  }
+  if (host) host->postActivityChanged();
+  std::lock_guard lock(mutex_);
+  changed_.notify_all();  // release()'s wake; the request below is in place before the host runs
+  if (!host_) {
+    requested_ = false;
+    return false;
+  }
+  requested_ = true;
+  ++requests_;
+  return true;
+}
+
 AndroidPark::Outcome AndroidPark::parkIfRequested(const Shared* self) {
   std::unique_lock lock(mutex_);
   if (!requested_ || !host_ || host_.get() != self) return Outcome::None;

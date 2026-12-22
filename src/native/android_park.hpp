@@ -61,6 +61,11 @@ public:
     bool await();
     void release();
 
+    // Tests: release() and then request() in one step, so the host thread cannot run between
+    // them (the next re-creation's onPause before the released host woke). The host must stay
+    // parked: it never sees the request withdrawn. Returns request()'s answer.
+    bool releaseThenRequestForTesting();
+
     enum class Outcome : std::uint8_t { None, Released, TimedOut };
     // Host thread, `self` its Shared: None at once unless a request is outstanding and `self` is
     // the host.

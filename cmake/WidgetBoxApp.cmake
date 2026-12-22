@@ -29,9 +29,10 @@
 #   ICON <png|svg> [ICON_BACKGROUND <#RRGGBB|image>]   BUILD_NUMBER <1..2100000000>
 #   ORIENTATIONS <portrait|landscape>...   PERMISSIONS <name[:reason]>...
 #   ANDROID_SOFT_INPUT <resize|pan>   ANDROID_KEYSTORE <path> ANDROID_KEY_ALIAS <alias>
-#   ANDROID_CONFIG_CHANGES <name>...: more android:configChanges names for the activity (mcc, mnc,
-#   resourcesUnused; a name WidgetBox already lists is accepted and not repeated), appended to
-#   WidgetBox's list. An unknown or repeated name is a FATAL_ERROR.
+#   ANDROID_CONFIG_CHANGES <name>...: more android:configChanges names for the activity, appended
+#   to WidgetBox's list, which has all but mcc, mnc and resourcesUnused (a name it has is accepted
+#   and not repeated). From targetSdk 26 Android never re-creates for mcc or mnc, so in practice
+#   only resourcesUnused changes anything. An unknown or repeated name is a FATAL_ERROR.
 #   IOS_TEAM <id> [IOS_PROFILE <name>]
 #   DESKTOP_ONLY: a desktop app only: no generated Android project on a host build; an Android or
 #   iOS build of it is a FATAL_ERROR (guard the call to skip the app on phones).

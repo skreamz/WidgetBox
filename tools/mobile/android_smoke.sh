@@ -1363,16 +1363,21 @@ fresh_app() {
     # comes when it does.
     wait_for 'SDL *: onWindowFocusChanged\(\): true' "$MARKER_TIMEOUT"
 }
-# not_recreated <what>: 3 s later, no activity re-creation since the log was cleared, and
-# same_process.
+# not_recreated <what>: no activity re-creation since the log was cleared, looked for every
+# second for 6 s, then same_process (4 s more), then once again: a re-creation a slow emulator
+# dispatches late keeps the same pid, so only these lines show it.
+recreated_lines() {
+    echo $(($(count 'WidgetBoxActivity *: (activity re-created|re-creation starts)') +
+        $(count 'wb::App: activity re-created')))
+}
 not_recreated() {
-    sleep 3
-    if (($(count 'WidgetBoxActivity *: (activity re-created|re-creation starts)') > 0 ||
-        $(count 'wb::App: activity re-created') > 0)); then
-        dump_app_log
-        die "$1 re-created the activity"
-    fi
+    local i
+    for i in 1 2 3 4 5 6; do
+        sleep 1
+        (($(recreated_lines) == 0)) || { dump_app_log; die "$1 re-created the activity"; }
+    done
     same_process "$1"
+    (($(recreated_lines) == 0)) || { dump_app_log; die "$1 re-created the activity"; }
 }
 # wait_after <earlier ERE> <later ERE> <seconds>: waits until a line matching <later> follows the
 # newest line matching <earlier>.
@@ -1502,7 +1507,8 @@ not_recreated '"wm density 320"'
 tap_button
 wait_for 'WB_SMOKE counter=2$' "$MARKER_TIMEOUT"
 adbx shell wm density reset
-wait_for "WB_SMOKE size=[0-9]+x[0-9]+ dpi=${dpi_before//./\\.} " "$MARKER_TIMEOUT"
+# After the dpi=2 line (the startup line has the old dpi too).
+wait_after 'WB_SMOKE size=[0-9]+x[0-9]+ dpi=2 ' "WB_SMOKE size=[0-9]+x[0-9]+ dpi=${dpi_before//./\\.} " "$MARKER_TIMEOUT"
 DENSITY_SET=
 not_recreated '"wm density reset"'
 tap_button
@@ -1544,10 +1550,11 @@ adbx shell am force-stop "$PACKAGE"
 #     run it must reach 1 within 90 s, or the script dumps the app's heap, prints the reference
 #     chain to each WidgetBoxActivity (tools/mobile/hprof_paths.py) and fails.
 #       - 1: one re-creation.
-#       - 2,0: two back to back. The second is asked in the new activity's onResume, so it comes
-#         before that activity has its surface (the host waits in SDL's pause, and onPause sends
-#         SDL a resume first: "(resumed first)") and right after the new onCreate released the
-#         host (its re-attach still on its way to Java).
+#       - 2,0: two back to back: the second is asked in the new activity's onResume, right after
+#         its onCreate released the host. Android's relaunch then waits for the first traversal,
+#         so on the device (c2e24ecf) SDL had resumed the new activity already: no "(resumed
+#         first)". Each onPause line (SDL's state, "(resumed first)", "re-attach pending") is
+#         printed for the record; neither path is required.
 #       - 3,150: three, 150 ms apart, as API 37 sends two within 0.1-0.3 s for one change.
 recreate_run() {
     local spec=$1 n=${1%%,*} c
@@ -1566,10 +1573,14 @@ recreate_run() {
     (($(count "$KEPT") == n)) || { dump_app_log; die "$(count "$KEPT") re-creations kept, $n asked ($spec)"; }
     same_process "re-creation $spec"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after re-creation $spec"
+    # The window manager names the activity focused before its window takes input; SDL's focus
+    # line for the last activity comes when it does.
+    wait_after "$KEPT" 'SDL *: onWindowFocusChanged\(\): true' "$MARKER_TIMEOUT"
     c=$(counter)
     tap_button
     wait_for "WB_SMOKE counter=$((${c:-0} + 1))\$" "$MARKER_TIMEOUT"
-    say "re-creation $spec: kept $n, SDL resumed first in $(count 're-creation starts in onPause; host parked: true \(resumed first\)'), wb::App re-bound $(count 'wb::App: activity re-created') times, pid $pid"
+    say "re-creation $spec: kept $n, SDL resumed first in $(count 're-creation starts in onPause; host parked: true \(resumed first\)'), re-attach pending in $(count 're-creation starts in onPause; .*re-attach pending'), wb::App re-bound $(count 'wb::App: activity re-created') times, pid $pid"
+    logs | grep -E 'WidgetBoxActivity *: re-creation starts' | sed 's/^/android smoke:   /' || true
 }
 recreate_run 1
 record_activities "after 1 re-creation"

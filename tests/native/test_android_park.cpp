@@ -23,6 +23,7 @@ struct HostThread {
   const nd::Shared* self;
   std::atomic<bool> stop{false};
   std::atomic<int> outcome{-1};  // the first park's Outcome, -1 before one
+  std::atomic<int> parks{0};     // parks ended so far
   std::thread thread;
 
   HostThread(nd::AndroidPark& p, const nd::Shared* s) : park(p), self(s) {
@@ -30,6 +31,7 @@ struct HostThread {
       while (!stop.load()) {
         const Outcome o = park.parkIfRequested(self);
         if (o != Outcome::None) {
+          parks.fetch_add(1);
           int none = -1;
           outcome.compare_exchange_strong(none, static_cast<int>(o));
           continue;  // parks again at the next request, as the next poll() would
@@ -119,9 +121,9 @@ TEST_CASE("AndroidPark: a parked host with no release runs on after the maximum"
   CHECK(park.parkIfRequested(s.get()) == Outcome::None);  // the request is spent
 }
 
-TEST_CASE("AndroidPark: a release then a new request before the host woke keeps it parked") {
-  // The next re-creation's onPause right after the new onCreate's release: the host thread has not
-  // left its wait yet, so it stays parked and the new await sees it parked.
+TEST_CASE("AndroidPark: a release then a new request leaves the host parked, or parked again") {
+  // The next re-creation's onPause right after the new onCreate's release. Whether the host thread
+  // left its wait in between is up to the scheduler: either way the new await sees it parked.
   auto s = std::make_shared<nd::Shared>();
   nd::AndroidPark park(2s, 5s);
   park.setHost(s);
@@ -153,4 +155,28 @@ TEST_CASE("AndroidPark: only the registered host parks, and clearing it ends a w
   CHECK(std::chrono::steady_clock::now() - t0 < 1500ms);
   ui.join();
   CHECK_FALSE(park.request());
+}
+
+TEST_CASE("AndroidPark: a host that never sees the release stays in its first park past the maximum") {
+  // Each release is followed by the next request before the host can run (in one step, through
+  // the test hook): the host never sees the request withdrawn, so it stays in its first park, and
+  // every new request restarts the maximum (40 ms apart against a 400 ms maximum, for 600 ms).
+  auto s = std::make_shared<nd::Shared>();
+  nd::AndroidPark park(2s, 400ms);
+  park.setHost(s);
+  REQUIRE(park.request());
+  HostThread host(park, s.get());
+  REQUIRE(park.await());
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 15; ++i) {
+    std::this_thread::sleep_for(40ms);
+    REQUIRE(park.releaseThenRequestForTesting());
+    CHECK(park.await());
+    CHECK(host.parks.load() == 0);  // still in its first park
+  }
+  CHECK(std::chrono::steady_clock::now() - t0 >= 600ms);
+  park.release();
+  CHECK(host.finish() == static_cast<int>(Outcome::Released));
+  CHECK(host.parks.load() == 1);
+  CHECK(s->take().activityChanged);
 }

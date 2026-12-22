@@ -139,14 +139,14 @@ public class WidgetBoxActivity extends SDLActivity {
 
     // ---- Test hook: re-creations on demand (debuggable builds only) ----
     // Configuration changes no longer re-create the activity (configChanges lists all but mcc, mnc
-    // and resourcesUnused), so the smoke tests re-create it through Activity.recreate(): the smoke
+    // and resourcesUnused, and from targetSdk 26 Android never re-creates for mcc or mnc), so the smoke tests re-create it through Activity.recreate(): the smoke
     // app's --wb-smoke-recreate=<n>[,<gap ms>] (tests/mobile/smoke_app.cpp, through JNI) and the
     // intent extra wb_recreate=<n>[,<gap ms>] (tools/mobile/android_smoke.sh, onNewIntent). Each
     // next re-creation is asked from the new activity's onResume, <gap ms> later. With 0 it is
-    // asked in onResume itself: Android's relaunch message is then queued before the first
-    // traversal, so the new activity is re-created before it gets its surface (SDL has not resumed
-    // it: the host may be inside SDL's pause), and right after onCreate released the host, so
-    // usually before the host's re-attach reached the UI thread. Not library API. UI thread only.
+    // asked in onResume itself, right after onCreate released the host. Android carries out the
+    // relaunch only after the new window's first traversal, so on the device (API 33 emulator)
+    // SDL had already resumed the new activity by its onPause: this does not reach the path where
+    // the host waits in SDL's pause. Not library API. UI thread only.
     private static boolean sTestRecreating;      // a sequence runs
     private static int sTestRecreatesLeft;       // re-creations still to ask for
     private static int sTestRecreateGapMs;

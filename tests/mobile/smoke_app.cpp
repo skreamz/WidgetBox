@@ -126,7 +126,7 @@
 // Re-creation (Android), with --wb-smoke-recreate=<n>[,<gap ms>]: at frame 10 the app asks
 // WidgetBoxActivity's test hook (recreateForTesting, through JNI; debuggable builds only) to
 // re-create the activity n times, each next one <gap ms> after the new activity's onResume (0:
-// in that onResume, before the new activity has its surface), and logs "recreate-requested
+// in that onResume, right after the host's release), and logs "recreate-requested
 // n=<n> gap=<gap>". Configuration changes no longer re-create the activity, so this is how the
 // script re-creates it. Elsewhere it logs "recreate-unavailable". Test code, not library API.
 //
