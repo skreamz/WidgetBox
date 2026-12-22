@@ -876,3 +876,43 @@ TEST_CASE("typed text in a mixed vector component equal to the first object's su
     CHECK(f.vecAt(1).v[2] == 6);
     CHECK(f.ends == std::vector<bool>{true});
 }
+
+TEST_CASE("a drop goes through validation: a refused value is set on no object") {
+    Fixture f({PropertyValue(std::string("/a.mesh")), PropertyValue(std::string("/b.mesh"))});
+    std::string dragged = "/bad.mesh";
+    f.source.setDragSource([&dragged](wb::DragData& data, wb::DragOptions&) {
+        data.setText("editor/asset", dragged);
+        return true;
+    });
+    PropertyDesc d = f.desc("mesh", PropertyType::Path);
+    d.meta.acceptDrop = [](const wb::DragEvent& e) -> std::optional<PropertyValue> {
+        const auto t = e.data.text("editor/asset");
+        if (!t) return std::nullopt;
+        return PropertyValue(std::string(*t));
+    };
+    int asked = 0;
+    d.meta.validate = [&asked](const PropertyValue& v) -> std::optional<std::string> {
+        ++asked;
+        if (std::get<std::string>(v).starts_with("/bad")) return std::string("Not a usable mesh");
+        return std::nullopt;
+    };
+    f.show(std::move(d));
+    wb::PropertyRow& r = f.row("mesh");
+    const auto dropOnRow = [&] {
+        const wb::Vec2 from = f.source.bounds().center();
+        const wb::Vec2 over = r.editor()->bounds().center();
+        f.ptr(PointerAction::Down, from);
+        f.ptr(PointerAction::Move, {from.x + 10, from.y});
+        f.ptr(PointerAction::Move, over);
+        f.ptr(PointerAction::Up, over);
+    };
+    dropOnRow();
+    CHECK(asked == 1);  // once for both objects
+    CHECK(f.sets.empty());
+    CHECK(f.begins.empty());
+    CHECK(r.context().refusal() == std::optional<std::string>("Not a usable mesh"));
+    dragged = "/good.mesh";
+    dropOnRow();
+    CHECK(f.sets.size() == 2);
+    CHECK_FALSE(r.context().refusal().has_value());
+}

@@ -525,6 +525,19 @@ public:
     void setAccessibleDescription(std::string description);
     void setAccessibleRole(std::optional<AccessRole> r);
     ///@}
+    /// Marks the widget's value as not acceptable, with `reason` saying why in a sentence for the
+    /// user ("Not a date (expected 2026-12-31)"); an empty reason clears the mark. While marked
+    /// the widget has WidgetState::Invalid (`:invalid` in theme files: the built-in themes draw
+    /// the border of the text fields, Button, Dropdown, ColorButton and TextEdit, and a Checkbox's
+    /// or Radio's indicator, in the danger colour) and its accessibility description is the
+    /// reason (in place of the tooltip or the description describeAccessibility gives; an
+    /// accessible description the app set with setAccessibleDescription still wins). Nothing
+    /// clears it but this call: the owner of the check (DateField, a dialog, a PropertyGrid)
+    /// clears it when the value is fixed. Input is not refused. Runs no user code; the same
+    /// reason again is a no-op.
+    Widget& setInvalidReason(std::string reason);
+    /// The reason set by setInvalidReason (empty: valid).
+    const std::string& invalidReason() const;
     /// Hides this widget and its whole subtree from screen readers (decoration, a duplicate of
     /// something already described). Default false.
     ///@{
@@ -1202,8 +1215,8 @@ protected:
     void setCheckedState(bool on) { setStateFlag(WidgetState::Checked, on); }
     /// Sets or clears the ReadOnly state bit (as setCheckedState; TextField and TextEdit use it).
     void setReadOnlyState(bool on) { setStateFlag(WidgetState::ReadOnly, on); }
-    /// Sets or clears the Invalid state bit (as setCheckedState; TextField::setInvalidReason and
-    /// DateField use it).
+    /// Sets or clears the Invalid state bit (as setCheckedState; setInvalidReason and DateField
+    /// use it).
     void setInvalidState(bool on) { setStateFlag(WidgetState::Invalid, on); }
     /// Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
     /// Menu key does: only a menu of this window that is in the modal region's reach, after every
@@ -1342,7 +1355,6 @@ private:
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
-    friend class PropertyGrid;           // setInvalidState on a refused edit's editor
     /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions

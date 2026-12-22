@@ -1141,7 +1141,6 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
     if (auto* nf = dynamic_cast<NumberField*>(e))
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
     nameEditor(*e, row.name_->text(), d.meta.componentLabels);
-    row.savedDescription_.reset();  // the old editor's
     if (row.ctx_.refusal_) showRefusal(row);
     return nullptr;
 }
@@ -1184,17 +1183,10 @@ void PropertyGrid::showRefusal(PropertyRow& row) {
     row.invalidateLayout();
     Widget* e = row.editor_;
     if (!e) return;
-    // Text fields take the message as their invalid reason (the state and their description);
-    // an editor without one takes the state and the description itself.
-    if (markTextFields(*e, refusal ? *refusal : std::string())) return;
-    e->setInvalidState(refusal.has_value());
-    if (refusal) {
-        if (!row.savedDescription_)
-            row.savedDescription_ = e->accessOverrides_ ? e->accessOverrides_->description : std::string();
-        e->setAccessibleDescription(*refusal);
-    } else if (row.savedDescription_) {
-        e->setAccessibleDescription(std::exchange(row.savedDescription_, std::nullopt).value_or(std::string()));
-    }
+    // Its text fields take the message as their invalid reason (the state and their
+    // description); an editor without one takes it itself.
+    const std::string message = refusal ? *refusal : std::string();
+    if (!markTextFields(*e, message)) e->setInvalidReason(message);
 }
 
 bool PropertyGrid::revertRefusal(PropertyRow& row) {

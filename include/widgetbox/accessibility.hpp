@@ -109,11 +109,13 @@ AccessRole defaultAccessRole(Role r);
 std::string_view accessRoleName(AccessRole r);
 
 namespace detail {
-// A widget's app-set overrides (Widget::setAccessibleName, ...), allocated on the first set.
-// An empty name or description is not an override.
+// A widget's app-set overrides (Widget::setAccessibleName, ...) and its invalid reason
+// (Widget::setInvalidReason), allocated on the first set. An empty name or description is not
+// an override.
 struct AccessOverrides {
     std::string name, description;
     std::optional<AccessRole> role;
+    std::string invalidReason;
 };
 }  // namespace detail
 

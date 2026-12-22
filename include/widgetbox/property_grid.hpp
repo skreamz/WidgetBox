@@ -102,8 +102,8 @@ struct PropertyElementDrag;
 /// once per value: preview(v) and apply(v) ask about v once whatever the number of objects;
 /// previewEach asks once about each value no other object gets (propertyValuesEqual). A refused
 /// value is set on no object, and refusal() holds the message until it ends: a later value is
-/// accepted, cancel() runs, Escape reaches the row, or setProperties or rebuild() refresh the
-/// row. apply(v) asks before the edit begins, so a refused apply begins no edit (no hook runs).
+/// accepted, cancel() runs, a validator or setter throws, Escape reaches the row, an undo or redo
+/// writes the property, or setProperties or rebuild() refresh the row. apply(v) asks before the edit begins, so a refused apply begins no edit (no hook runs).
 /// A refused preview leaves the edit open with the values set so far; commit() then commits
 /// them, or, while a refusal shows and nothing was set, ends the edit as cancel() does (endEdit
 /// and editEnded with false). Values written by undo and redo, and the restores of a cancel, are
@@ -346,8 +346,6 @@ private:
     Label* note_ = nullptr;   ///< "No editor for '<key>'", or the depth limit's ellipsis
     Label* error_ = nullptr;  ///< "Error: <what>"
     Label* refusal_ = nullptr;  ///< a refused edit's message, under the value column
-    /// The editor's own accessible description, while the refusal's message replaces it.
-    std::optional<std::string> savedDescription_;
     /// Array rows: the count ("N elements") and the "+" button, in a Row.
     Widget* bar_ = nullptr;
     Label* count_ = nullptr;
@@ -570,20 +568,23 @@ private:
 /// PropertyEditorContext, Validation). A refused value is set on no object, and the edit stays
 /// open: the editor keeps what the user entered and its focus, and shows the refusal until a
 /// value is accepted, the edit is cancelled (cancel(), as Escape during a scrub or in the colour
-/// popup does), Escape reaches the row (the property's value shows again), or setProperties or
-/// rebuild() refresh the row. While it shows:
+/// popup does), Escape reaches the row (the property's value shows again; the built-in editors
+/// let Escape through to the row while it shows, even over text typed since), an undo or redo
+/// writes the property, or setProperties or rebuild() refresh the row. While it shows:
 /// - the editor's text fields (the editor itself when it is a TextField, NumberField or
 ///   ComboBox; a "path" editor's field; every field of a "vector" editor; every TextField inside
-///   a custom editor) get the message as TextField::setInvalidReason: WidgetState::Invalid
+///   a custom editor) get the message as Widget::setInvalidReason: WidgetState::Invalid
 ///   (`:invalid`) and their accessible description;
 /// - an editor with no text field (a Checkbox, Dropdown, ColorButton, the flags Button, the
-///   "text" editor, a custom widget) gets WidgetState::Invalid itself and the message as its
-///   accessible description (the description it had returns afterwards); the built-in themes
-///   give every built-in editor a danger border (a Checkbox's on its indicator);
+///   "text" editor, a custom widget) gets it as its own Widget::setInvalidReason; the built-in
+///   themes give every built-in editor a danger border (a Checkbox's on its indicator), and a
+///   custom editor's type needs its own `:invalid` theme rule to show the state;
 /// - the message shows under the row (see PropertyRow);
 /// - the grid does not refresh the editor (factory.refresh), so what was refused stays shown.
-/// A built-in editor gets focus back through its first focusable widget when it is built again
-/// (a composite such as a DateField, which is not focusable itself, focuses its text field).
+/// The grid moves focus into an editor only when it builds a built-in editor again because its
+/// shape changed and focus was inside the old one: to the new editor's first focusable widget.
+/// It never focuses a custom editor; one that is a composite focuses its own part (a DateField,
+/// whose focus() does nothing, through textField().focus()).
 ///
 /// Custom editors: setEditor(key, factory) adds an editor key or replaces a built-in one; an empty
 /// factory.create removes a custom key and restores a built-in one. Rows built afterwards use it:

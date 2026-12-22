@@ -100,10 +100,15 @@ public:
     bool typing() const { return (hasFocus() || commitOwed_) && text() != shown_; }
 
     bool handleEvent(const Event& e) override {
-        if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && !composing() &&
-                                                  text() != shown_) {
-            setText(shown_);
-            return true;
+        if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && !composing()) {
+            if (ctx_.refusal()) {  // the row's: it shows the value again, over text typed since
+                setText(shown_);
+                return false;
+            }
+            if (text() != shown_) {
+                setText(shown_);
+                return true;
+            }
         }
         return TextField::handleEvent(e);
     }
@@ -179,9 +184,15 @@ public:
     bool handleEvent(const Event& e) override {
         // Escape from the find bar is the TextEdit's (it closes the bar).
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && hasFocus() &&
-                                                  !composing() && text() != shown_) {
-            setText(shown_);
-            return true;
+                                                  !composing()) {
+            if (ctx_.refusal()) {  // the row's: it shows the value again, over text typed since
+                setText(shown_);
+                return false;
+            }
+            if (text() != shown_) {
+                setText(shown_);
+                return true;
+            }
         }
         return TextEdit::handleEvent(e);
     }
@@ -297,10 +308,28 @@ PropertyEditorFactory boolEditor() {
     return f;
 }
 
+// A NumberField of a built-in editor: while its row shows a refusal, Escape (outside a session)
+// goes to the row, which shows the value again, even over text typed since.
+class PropertyNumberField final : public NumberField {
+public:
+    explicit PropertyNumberField(const PropertyEditorContext& ctx) : ctx_(ctx) {}
+    bool handleEvent(const Event& e) override {
+        if (auto* k = std::get_if<KeyEvent>(&e);
+            k && k->down && k->key == Key::Escape && !composing() && !editing() && ctx_.refusal()) {
+            NumberField::handleEvent(e);  // drops text typed since (its own Escape)
+            return false;
+        }
+        return NumberField::handleEvent(e);
+    }
+
+private:
+    const PropertyEditorContext& ctx_;
+};
+
 PropertyEditorFactory numberEditor(bool integer) {
     PropertyEditorFactory f;
     f.create = [integer](Widget& parent, PropertyEditorContext& ctx) -> Widget& {
-        auto& nf = parent.add<NumberField>();
+        auto& nf = parent.add<PropertyNumberField>(ctx);
         nf.setInteger(integer);
         nf.onEditBegun([&ctx] { ctx.begin(); });
         nf.onValueChanged([&ctx, integer](double v) {
@@ -370,9 +399,15 @@ public:
 
     bool handleEvent(const Event& e) override {
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && !composing() &&
-                                                  !isOpen() && text() != shown_) {
-            setText(shown_);
-            return true;
+                                                  !isOpen()) {
+            if (ctx_.refusal()) {  // the row's: it shows the value again, over text typed since
+                setText(shown_);
+                return false;
+            }
+            if (text() != shown_) {
+                setText(shown_);
+                return true;
+            }
         }
         return ComboBox::handleEvent(e);
     }
@@ -602,7 +637,7 @@ public:
 
 private:
     void addField(std::size_t i) {
-        auto& nf = add<NumberField>();
+        auto& nf = add<PropertyNumberField>(ctx_);
         nf.layout().stretch = 1;
         nf.layout().preferred.w = 0;  // the fields share the width
         nf.onEditBegun([this] { ctx_.begin(); });

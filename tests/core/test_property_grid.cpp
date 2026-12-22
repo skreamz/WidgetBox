@@ -28,6 +28,7 @@
 #include "widgetbox/theme.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/undo.hpp"
 #include "widgetbox/widgets.hpp"
 
 // MonoTestFont at the theme's size 14 (every code point advances 8.4, a line is 16.8 high), in a
@@ -1902,13 +1903,199 @@ TEST_CASE("a refused edit marks each built-in editor kind :invalid, which every 
         REQUIRE(taggedLabel(f.row(id), "property-error") != nullptr);
     }
     CHECK(allOf<wb::TextField>(*f.row("pos").editor()).size() == 3);
-    // A host's own description returns when the refusal ends.
-    f.row("kind").context().cancel();  // cancel() ends a refusal
+    CHECK(f.row("kind").editor()->invalidReason() == "No");
+    // cancel() ends a refusal; a description the host set wins over the reason.
+    f.row("kind").context().cancel();
     CHECK(description(*f.row("kind").editor()).empty());
+    CHECK(f.row("kind").editor()->invalidReason().empty());
     f.row("kind").editor()->setAccessibleDescription("Pick one");
     f.row("kind").context().apply(PropertyValue(std::int64_t{2}));
-    CHECK(description(*f.row("kind").editor()) == "No");
+    CHECK(f.row("kind").editor()->state().has(S::Invalid));
+    CHECK(f.row("kind").editor()->invalidReason() == "No");
+    CHECK(description(*f.row("kind").editor()) == "Pick one");
     f.row("kind").context().cancel();
     CHECK(description(*f.row("kind").editor()) == "Pick one");
     CHECK_FALSE(f.row("kind").editor()->state().has(S::Invalid));
+}
+
+TEST_CASE("an undo or redo that writes a refused row ends its refusal and shows the value") {
+    Fixture f;  // name "Ann"
+    wb::UndoStack stack;
+    f.grid.setUndoStack(&stack);
+    std::vector<PropertyDesc> props = f.descs();
+    props[3].meta.validate = refuseEmpty;
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Zed");
+    f.key(Key::Enter);
+    REQUIRE(f.things[0].name == "Zed");
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    REQUIRE(f.row("name").context().refusal().has_value());
+    stack.undo();  // from outside the grid
+    f.ctx.update(0);
+    CHECK(f.things[0].name == "Ann");
+    CHECK(tf.text() == "Ann");
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+    CHECK(tf.invalidReason().empty());
+    CHECK(taggedLabel(f.row("name"), "property-error") == nullptr);
+    // Redo too.
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    REQUIRE(f.row("name").context().refusal().has_value());
+    stack.redo();
+    f.ctx.update(0);
+    CHECK(tf.text() == "Zed");
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+}
+
+TEST_CASE("Escape reverts a refusal at once even over text typed since") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    props[3].meta.validate = refuseEmpty;
+    props[2].meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+        if (std::get<std::int64_t>(v) < 0) return std::string("Must be 0 or more");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    REQUIRE(f.row("name").context().refusal().has_value());
+    f.type("abc");
+    f.key(Key::Escape);
+    CHECK(tf.text() == "Ann");
+    CHECK(tf.invalidReason().empty());
+    CHECK(tf.hasFocus());
+    CHECK(f.log.setsOf("name") == 0);
+    auto& nf = f.editor<wb::NumberField>("count");
+    nf.focus();
+    nf.selectAll();
+    f.type("-4");
+    f.key(Key::Enter);
+    REQUIRE(f.row("count").context().refusal().has_value());
+    f.type("7");
+    f.key(Key::Escape);
+    CHECK(nf.text() == "3");
+    CHECK(nf.invalidReason().empty());
+    CHECK(f.log.setsOf("count") == 0);
+}
+
+TEST_CASE("previewEach asks about each distinct value, and one refusal sets nothing") {
+    Fixture f({Thing{.count = 1}, Thing{.count = 2}, Thing{.count = 1}});
+    std::vector<PropertyDesc> props = f.descs();
+    std::vector<std::int64_t> asked;
+    props[2].meta.validate = [&asked](const PropertyValue& v) -> std::optional<std::string> {
+        asked.push_back(std::get<std::int64_t>(v));
+        if (std::get<std::int64_t>(v) > 15) return std::string("At most 15");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    PropertyEditorContext& c = f.row("count").context();
+    const auto times = [](std::int64_t k) {
+        return [k](const PropertyValue& before, std::size_t) { return PropertyValue(std::get<std::int64_t>(before) * k); };
+    };
+    c.begin();
+    c.previewEach(times(5));  // 5, 10, 5: two values
+    CHECK(asked == std::vector<std::int64_t>{5, 10});
+    CHECK(f.log.setsOf("count") == 3);
+    asked.clear();
+    c.previewEach(times(10));  // 10, 20, 10: 20 is refused, so no object is set
+    CHECK(asked == std::vector<std::int64_t>{10, 20});
+    CHECK(f.log.setsOf("count") == 3);
+    CHECK(c.refusal() == std::optional<std::string>("At most 15"));
+    c.commit();  // the accepted values commit
+    CHECK(f.log.ends == std::vector<bool>{true});
+    CHECK(f.things[0].count == 5);
+    CHECK(f.things[1].count == 10);
+    CHECK(f.things[2].count == 5);
+}
+
+TEST_CASE("a throwing validator in apply begins no edit, propagates, and ends a refusal shown") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    bool boom = false;
+    props[3].meta.validate = [&boom](const PropertyValue& v) -> std::optional<std::string> {
+        if (boom) throw std::runtime_error("validator failed");
+        return refuseEmpty(v);
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    PropertyEditorContext& c = f.row("name").context();
+    c.apply(PropertyValue(std::string()));
+    REQUIRE(c.refusal().has_value());
+    boom = true;
+    CHECK_THROWS_AS(c.apply(PropertyValue(std::string("Bob"))), std::runtime_error);
+    CHECK(f.log.begins.empty());
+    CHECK(f.log.setsOf("name") == 0);
+    CHECK_FALSE(c.refusal().has_value());
+    CHECK(f.editor<wb::TextField>("name").invalidReason().empty());
+    CHECK_FALSE(f.grid.editing());
+    // The next apply works.
+    boom = false;
+    c.apply(PropertyValue(std::string("Bob")));
+    CHECK(f.things[0].name == "Bob");
+    CHECK(f.log.ends == std::vector<bool>{true});
+}
+
+TEST_CASE("a validator that calls setProperties leaves the grid consistent") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    int calls = 0;
+    props[3].meta.validate = [&](const PropertyValue& v) -> std::optional<std::string> {
+        if (++calls == 1) f.grid.setProperties(f.set(props));
+        return refuseEmpty(v);
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Zed");
+    f.key(Key::Enter);
+    CHECK(calls == 1);
+    CHECK_FALSE(f.grid.editing());
+    CHECK(f.log.begins.size() == f.log.ends.size());
+    CHECK(f.things[0].name == (f.log.setsOf("name") == 1 ? "Zed" : "Ann"));
+    // The grid works after.
+    tf.selectAll();
+    f.type("Kim");
+    f.key(Key::Enter);
+    CHECK(f.things[0].name == "Kim");
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+}
+
+TEST_CASE("Paste and Reset to Default go through validation") {
+    Fixture f;  // speed 2.5, default 1
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[1].id == "speed");
+    props[1].meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+        if (std::get<double>(v) < 2) return std::string("At least 2");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    f.platform.clipboard = "1.5";
+    f.menu("speed", "Paste");
+    CHECK(f.log.setsOf("speed") == 0);
+    CHECK(f.log.begins.empty());
+    CHECK(f.row("speed").context().refusal() == std::optional<std::string>("At least 2"));
+    CHECK(f.editor<wb::NumberField>("speed").invalidReason() == "At least 2");
+    f.platform.clipboard = "3";
+    f.menu("speed", "Paste");
+    CHECK(f.things[0].speed == 3);
+    CHECK_FALSE(f.row("speed").context().refusal().has_value());
+    f.menu("speed", "Reset to Default");  // 1: refused
+    CHECK(f.things[0].speed == 3);
+    CHECK(f.log.setsOf("speed") == 1);
+    CHECK(f.row("speed").context().refusal() == std::optional<std::string>("At least 2"));
 }

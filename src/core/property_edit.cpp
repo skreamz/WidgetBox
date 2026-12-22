@@ -186,6 +186,7 @@ void PropertyEditorContext::setRefusal(std::optional<std::string> message) {
 
 void PropertyEditorContext::fail(std::exception_ptr error, const std::shared_ptr<bool>& self) {
     if (lost(self)) std::rethrow_exception(error);
+    setRefusal(std::nullopt);  // the edit ends: what was refused before goes with it
     // The edit ends restored; the rest of the editor's session is ignored.
     if (open_) {
         try {
@@ -506,7 +507,10 @@ void PropertyGrid::refreshForHistory(const Path& path, const Structural* op, boo
     // The stored expansion follows the elements whether or not the array is shown, but only while
     // the grid shows the objects the entry changed.
     if (op && remap) remapStructural(path, *op);
-    if (!rows_.contains(path)) return;
+    auto row = rows_.find(path);
+    if (row == rows_.end()) return;
+    // The history wrote the property: a refusal shown for it ends, and the values show.
+    if (row->second->ctx_.refusal_) row->second->ctx_.setRefusal(std::nullopt);
     try {
         if (op) {
             invalidateBranch(path);
