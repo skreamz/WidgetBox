@@ -268,20 +268,21 @@ Dialog& showMessage(Window& w, std::string title, std::string text,
                     std::vector<std::pair<std::string, int>> buttons = {{"OK", Dialog::Accepted}},
                     std::function<void(int)> done = {});
 
-/// Options for askText and askNumber.
+/// Options for askText and askNumber. Every member has a default, so designated initialisers may
+/// name any subset (`{.maxLength = 64, .okText = "Rename"}`).
 struct InputOptions {
     /// The most user-perceived characters typing or a paste may leave in the field (0, the
     /// default: no limit), as TextField::setMaxLength. The initial text is never cut.
     std::size_t maxLength = 0;
     /// A per-character filter for typed and pasted text (null: none), as
     /// TextField::setInputFilter. askNumber ignores it (NumberField has its own).
-    std::function<bool(char32_t)> filter;
+    std::function<bool(char32_t)> filter{};
     /// Checks the whole text (null: none): a message says why it is not acceptable, std::nullopt
     /// accepts it. It runs on the initial text and after every change; while it refuses, OK is
     /// disabled and the message shows under the field. askNumber calls it only for text that is
     /// a number inside the range, and passes the field's text (a typed expression such as "4*5",
     /// or the shown value as displayed, e.g. "0.123"), not the parsed value. It must not throw.
-    std::function<std::optional<std::string>(std::string_view)> validate;
+    std::function<std::optional<std::string>(std::string_view)> validate{};
     /// The accept button's text.
     std::string okText = "OK";
     /// The cancel button's text.

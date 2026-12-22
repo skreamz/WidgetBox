@@ -247,6 +247,8 @@ card.activated.connect([] { openItem(); });
 card.secondaryClicked.connect([&card](wb::Vec2 p) { showActions(card, p); });
 ```
 
+The `widgetbox_inventory` example's slots are interactive widgets with all three: a double click, a right click (or a touch long press), and Enter, Space or gamepad A use the item, while a single click only selects it (its `activated` slot acts only while `Window::focusVisible()` says the keyboard or a pad is in use, as any pointer press clears it). The `widgetbox_game_ui` example's equipment slots act on `activated` alone, so a click uses them.
+
 ## 10. Testing gestures
 
 Time is `Context::update(dt)`, never the wall clock, so a test counts frames and seconds. The recogniser tests (`tests/core/test_gestures.cpp`) use two small helpers:

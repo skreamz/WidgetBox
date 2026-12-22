@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,7 +17,6 @@
 #include <widgetbox/button_prompt.hpp>
 #include <widgetbox/command.hpp>
 #include <widgetbox/hud.hpp>
-#include <widgetbox/popup.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/skin.hpp>
 #include <widgetbox/tab_bar.hpp>
@@ -113,7 +113,6 @@ private:
     void buildDoll();
     void buildBag(wb::Widget& parent);
     void buildPrompts(wb::Widget& parent);
-    void buildTooltip();
     void buildCommands();
     SlotView& makeSlot(wb::Widget& parent, SlotView::Place place, std::size_t index);
     wb::Label& section(wb::Widget& parent, std::string text);
@@ -141,7 +140,9 @@ private:
     void onHover(SlotView& s, bool inside);
     void onFocus(SlotView* s);
     void updateTip();
-    void fillTip(const SlotView& s);
+    // The slots' tooltip content: the item card for `s`, built each time the tooltip opens (null
+    // for any slot but tipFor_, or an empty one).
+    std::unique_ptr<wb::Widget> makeTip(const SlotView& s);
     const Item* comparedWith(const SlotView& s) const;
     // The drag and drop hooks of a slot.
     void wireDrag(SlotView& s);
@@ -246,17 +247,18 @@ private:
     wb::Panel* promptBar_ = nullptr;
     std::vector<wb::ButtonPrompt*> prompts_;
     wb::Label* dragHint_ = nullptr;
-    // The tooltip card.
-    wb::Popup* tip_ = nullptr;
-    wb::Label *tipName_ = nullptr, *tipType_ = nullptr, *tipLevel_ = nullptr, *tipPower_ = nullptr;
-    wb::Separator* tipRule_ = nullptr;
+    // The tooltip card on show (made by makeTip; null once destroyed), and the parts the checks
+    // read.
+    wb::Column* card_ = nullptr;
+    wb::ScopedConnection cardGone_;
+    wb::Label* tipName_ = nullptr;
     struct TipLine {
         wb::Row* row = nullptr;
-        wb::Label *text = nullptr, *delta = nullptr;
+        wb::Label *text = nullptr, *delta = nullptr;  // delta: only when compared with worn gear
     };
     std::array<TipLine, kStats> tipLines_{};
-    wb::Label *tipVersus_ = nullptr, *tipFlavour_ = nullptr, *tipValue_ = nullptr;
-    wb::Row* tipPrompts_ = nullptr;
+    // Whether the card shows (the window's tooltip popup holding it is visible).
+    bool tipOpen() const { return card_ && card_->parent() && card_->parent()->visible(); }
     // Commands (prompts, keys and pad buttons).
     wb::Command *primary_ = nullptr, *salvageCmd_ = nullptr, *sortCmd_ = nullptr, *prevCmd_ = nullptr,
                 *nextCmd_ = nullptr;

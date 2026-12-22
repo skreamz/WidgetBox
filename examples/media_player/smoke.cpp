@@ -456,11 +456,17 @@ std::vector<Step> Player::wideTour() {
                      ctx_.update(3.5);
                      click(*wide_t_.mute);
                      if (!playback_.muted()) return std::string("the mute button did not mute");
+                     for (const Transport* tr : {&wide_t_, &narrow_t_})
+                         if (tr->mute && !tr->mute->isChecked())
+                             return std::string("a mute button is not checked while muted");
                      const TrackRef t = playback_.current();
                      const bool before = liked_[t.album][t.track];
                      click(*wide_t_.like);
                      ++expectedToasts_;
                      if (liked_[t.album][t.track] == before) return std::string("the like button did nothing");
+                     for (const Transport* tr : {&wide_t_, &narrow_t_})
+                         if (tr->like && tr->like->isChecked() == before)
+                             return std::string("a like button's checked state does not follow the like");
                      return std::string();
                  }});
     return s;

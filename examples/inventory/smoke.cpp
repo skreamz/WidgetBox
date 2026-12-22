@@ -125,26 +125,28 @@ std::string Screen::checkSlots() const {
 }
 
 std::string Screen::checkTip(const SlotView& s) const {
-    if (!tip_->isOpen() || tip_->anchor() != &s || tipFor_ != &s) return "the tooltip is not open on the slot";
+    if (!tipOpen() || tipFor_ != &s) return "the tooltip is not open on the slot";
     const Item& item = *inv_.itemAt(s.loc());
-    if (tipName_->text() != item.name) return "the tooltip names '" + tipName_->text() + "'";
+    if (!tipName_ || tipName_->text() != item.name)
+        return "the tooltip names '" + (tipName_ ? tipName_->text() : std::string()) + "'";
     if (!s.selected()) return "the slot whose tooltip shows is not selected";
     if (homeSlot(item.kind)) {
         const std::vector<StatLine> lines = compare(item, comparedWith(s));
         for (std::size_t i = 0; i < tipLines_.size(); ++i) {
             const TipLine& t = tipLines_[i];
-            if (t.row->visible() != (i < lines.size())) return "the tooltip shows the wrong number of stat lines";
+            if ((t.row != nullptr) != (i < lines.size())) return "the tooltip shows the wrong number of stat lines";
             if (i >= lines.size()) continue;
             const std::string want = lines[i].delta == 0 ? "="
                                      : (lines[i].delta > 0 ? "+" : "") + std::to_string(lines[i].delta) +
                                            (lines[i].stat == Stat::Crit ? "%" : "");
-            if (s.loc().isBag() && (!t.delta->visible() || t.delta->text() != want))
-                return "the tooltip's " + std::string(statName(lines[i].stat)) + " change reads " + t.delta->text() +
-                       ", not " + want;
+            const std::string shown = t.delta ? t.delta->text() : std::string();
+            if (s.loc().isBag() && shown != want)
+                return "the tooltip's " + std::string(statName(lines[i].stat)) + " change reads " + shown + ", not " +
+                       want;
         }
     }
-    // Beside the slot, inside the window, every line as wide as its text (checkFit walks it).
-    const wb::Rect t = tip_->bounds(), b = s.bounds(), w{0, 0, shell_->bounds().w, shell_->bounds().h};
+    // Clear of the slot, inside the window, every line as wide as its text (checkFit walks it).
+    const wb::Rect t = card_->parent()->bounds(), b = s.bounds(), w{0, 0, shell_->bounds().w, shell_->bounds().h};
     if (t.x < b.x + b.w && b.x < t.x + t.w && t.y < b.y + b.h && b.y < t.y + t.h) return "the tooltip covers its slot";
     if (t.x < -0.5f || t.y < -0.5f || t.x + t.w > w.w + 0.5f || t.y + t.h > w.h + 0.5f)
         return "the tooltip leaves the window";
@@ -165,7 +167,7 @@ std::string Screen::checkOpening() const {
         bagScroll_->contentSize().h > bagScroll_->viewportSize().h + 0.5f)
         return "the bag scrolls at the default size (" + std::to_string(static_cast<int>(bagScroll_->contentSize().h)) +
                " in " + std::to_string(static_cast<int>(bagScroll_->viewportSize().h)) + ")";
-    if (const bool want = opts_.tooltip || opts_.pad; want != tip_->isOpen())
+    if (const bool want = opts_.tooltip || opts_.pad; want != tipOpen())
         return want ? "the flag's tooltip is not open" : "a tooltip shows at the start";
     if (opts_.tooltip) {
         if (std::string why = checkTip(*bag_[cellOf(kTooltipItem)]); !why.empty()) return why;
@@ -204,7 +206,7 @@ std::string Screen::checkFit() const {
     const wb::Rect window{0, 0, shell_->bounds().w, shell_->bounds().h};
     std::string why;
     std::vector<std::pair<wb::Widget*, bool>> stack{{shell_, false}};
-    if (tip_->isOpen()) stack.emplace_back(tip_, false);
+    if (tipOpen()) stack.emplace_back(card_->parent(), false);
     while (!stack.empty() && why.empty()) {
         const auto [w, scrolled] = stack.back();
         stack.pop_back();
@@ -406,16 +408,28 @@ std::vector<Step> Screen::tour() {
                      if (vitals_.health != std::min(health + 180, maxHealth)) return std::string("the potion did not heal");
                      return checkSheet();
                  }});
+    s.push_back({"double click a potion", [this] {
+                     // The second click of a double click uses one; neither click acts on its own.
+                     const std::size_t cell = cellOf("Draught of Mending");
+                     const int count = inv_.at(Loc::bag(cell))->count;
+                     click(*bag_[cell]);
+                     click(*bag_[cell]);
+                     if (inv_.at(Loc::bag(cell))->count != count - 1)
+                         return std::string("a double click did not use exactly one potion");
+                     return checkSheet();
+                 }});
     s.push_back({"hover tooltip", [this] {
                      const std::size_t cell = cellOf("Scaleguard Cuirass");
                      pointer(wb::PointerAction::Move, centreOf(bag_[cell]->bounds()));
                      settle();
                      if (std::string why = checkTip(*bag_[cell]); !why.empty()) return why;
-                     if (tipLines_[0].delta->text() != "+26") return "the armour change reads " + tipLines_[0].delta->text();
+                     const wb::Label* armour = tipLines_[0].delta;
+                     if (!armour || armour->text() != "+26")
+                         return "the armour change reads " + (armour ? armour->text() : std::string());
                      if (std::string why = checkFit(); !why.empty()) return why;
                      pointer(wb::PointerAction::Move, centreOf(heroName_->bounds()));
                      settle();
-                     if (tip_->isOpen()) return std::string("the tooltip stayed open off the slot");
+                     if (tipOpen()) return std::string("the tooltip stayed open off the slot");
                      resizeWindow({1000, 720});
                      return std::string();
                  }});

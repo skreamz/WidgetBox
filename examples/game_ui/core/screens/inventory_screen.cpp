@@ -4,7 +4,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <variant>
 
 #include "core/screens/prompt_bar.hpp"
 #include "widgetbox/context.hpp"
@@ -44,12 +43,12 @@ private:
 };
 
 // A slot: a Panel.slot holding the item's icon. Bag cells' tiles are content of the GridView's
-// cells (the view is the focus target); the equip slots and the bin are focus targets of their
-// own, activated by A, Enter or a click.
+// cells (the view is the focus target); the equip slots and the bin are interactive
+// (setInteractive): a press focuses them, and A, Enter or a click activates them.
 class SlotTile final : public wb::Panel {
 public:
     SlotTile(InventoryScreen& screen, int slotIndex, bool focusTarget, const char* caption = nullptr)
-        : screen_(screen), slot_(slotIndex), focusTarget_(focusTarget) {
+        : screen_(screen), slot_(slotIndex) {
         setTag("slot");
         if (caption) {
             auto& l = add<wb::Label>(caption);
@@ -62,7 +61,11 @@ public:
             icon_->setHitTestVisible(false);
             icon_->layout().crossAlign = wb::Align::Center;
         }
-        if (focusTarget_) layout().preferred = wb::Size{kCell, kCell};
+        if (focusTarget) {
+            layout().preferred = wb::Size{kCell, kCell};
+            setInteractive(true);
+            activated.connect([this] { screen_.activateSlot(slot_); });
+        }
     }
     void setSlot(int slotIndex) { slot_ = slotIndex; }
     int slot() const { return slot_; }
@@ -76,28 +79,10 @@ public:
     void setIconTag(std::string_view value) {
         if (icon_ && icon_->tag() != value) icon_->setTag(std::string(value));
     }
-    bool focusable() const override { return focusTarget_; }
-    void activate() override {
-        if (focusTarget_) screen_.activateSlot(slot_);
-    }
-    bool handleEvent(const wb::Event& e) override {
-        const auto* p = std::get_if<wb::PointerEvent>(&e);
-        if (!focusTarget_ || !p || p->button != 0) return wb::Panel::handleEvent(e);
-        if (p->action == wb::PointerAction::Down) {
-            focus();
-            return true;
-        }
-        if (p->action == wb::PointerAction::Up && bounds().contains(p->pos)) {
-            screen_.activateSlot(slot_);
-            return true;
-        }
-        return wb::Panel::handleEvent(e);
-    }
 
 private:
     InventoryScreen& screen_;
     int slot_;
-    bool focusTarget_;
     wb::Image* icon_ = nullptr;
 };
 

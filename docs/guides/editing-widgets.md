@@ -241,6 +241,8 @@ wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
 - **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
 - **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 
+The `widgetbox_editor_shell` example's Edit > Rename... (F2) is an askText whose validator refuses an empty name and another object's; its inspector's Name field refuses the same names through the property grid's validator ([inspector guide](inspector.md), section 5, "Refusing an edit").
+
 ### Buttons: alignment, trailing icons, checkable buttons and groups
 
 - **Content alignment.** A Button lays its icons and text out as one group. `setContentAlign(wb::Align::Center)` centres the group in a button wider than it (a stretched toolbar or form button), and `Align::End` puts it flush right. The default, `Align::Start`, is the layout Button always had. Alignment never changes the measured size; a group wider than the button starts at the left and the text elides.
@@ -250,6 +252,8 @@ wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
   - `setChecked(bool)` sets it from code and emits no `toggled`;
   - the Checked state drives the theme's `Button:checked` rules (in the built-in themes a primary-tinted background and a primary border; a `primary` or `danger` button darkens its own colour 30% toward black and keeps its border; hover and press still tint it);
   - screen readers hear a toggle button with its on or off state.
+
+  Every Button also emits the `activated`, `doubleClicked` and `secondaryClicked` signals that any widget can have ([gestures guide](gestures.md), "Activation signals").
 
   ```cpp
   auto& like = row.add<wb::Button>("Like");
@@ -272,6 +276,8 @@ wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
   modes.checkedChanged.connect([&](wb::Button* b) { if (b) setTool(b->text()); });
   ```
 
+  The `widgetbox_media_player` example's Like and Mute are checkable buttons, and its sidebar and phone tab bar are ButtonGroups with the current page's button checked; the `widgetbox_dashboard` sidebar is one too.
+
 ### Switch
 
 `Switch` is an on/off switch for a setting that applies at once, such as Wi-Fi or Music. It has Checkbox's API: `checked()`, `setChecked` (no signal), `text()`, `setText` and `toggled(bool)`.
@@ -287,6 +293,8 @@ auto& music = settings.add<wb::Switch>("Music");
 music.setChecked(prefs.music);
 music.onToggle([&](bool on) { prefs.music = on; audio.setMusic(on); });
 ```
+
+In the `widgetbox_editor_shell` example's inspector, Active is a Switch: a custom property-grid editor ([inspector guide](inspector.md), section 5).
 
 ### Dates and the Calendar
 
@@ -339,6 +347,8 @@ at.setTwelveHour(true);
 at.onTimeChanged([&](wb::TimeOfDay t) { task.time = t; });
 ```
 
+The `widgetbox_editor_shell` example's inspector edits an optional date (Shown from) with a DateField in a custom property-grid editor: an empty field is no date.
+
 ### Tooltips
 
 `setTooltip("text")` gives any widget a plain tooltip: it shows after a mouse or pen rests on the widget (or a descendant without a tooltip of its own) for `Window::kTooltipDelay` (0.5 s), below the widget, centred, wrapped at `Window::kTooltipMaxWidth` (320). Two more kinds go in the same popup:
@@ -367,6 +377,8 @@ chart.setTooltipContent([&] {
 });
 helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); });
 ```
+
+The `widgetbox_inventory` example's item card is each slot's tooltip content, shown with `showTooltip` for the slot under the pointer or the focused one (so the keyboard and the gamepad get it too), with the item's flavour line as the short text screen readers read.
 
 ### Text input rules
 
@@ -406,7 +418,7 @@ On a `TextEdit` the rules cover every input edit: typing, IME commits, paste, En
 
 A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Text dropped into a field goes through the same checks (next section).
 
-Text that passes the checks but still cannot be used (a date that does not exist, a name already taken) is marked rather than refused: `setInvalidReason("Not a date (expected 2026-12-31)")` gives the field `WidgetState::Invalid` (`:invalid` in theme files; the built-in themes draw the border in the danger colour) and makes the reason its accessibility description. An empty reason clears it. Nothing clears it by itself: the code that checks the text clears it when the text is fixed, as `DateField` does on its next commit.
+Text that passes the checks but still cannot be used (a date that does not exist, a name already taken) is marked rather than refused: `setInvalidReason("Not a date (expected 2026-12-31)")` (a `Widget` member, so any widget can be marked) gives the field `WidgetState::Invalid` (`:invalid` in theme files; the built-in themes draw the border in the danger colour) and makes the reason its accessibility description. An empty reason clears it. Nothing clears it by itself: the code that checks the text clears it when the text is fixed, as `DateField` does on its next commit. The input dialogs and the property grid's validators mark their fields this way.
 
 ### Text drag and drop
 

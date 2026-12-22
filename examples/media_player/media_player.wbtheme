@@ -51,8 +51,8 @@ Counter.time { color: $text-muted; font-size: 12 }
 Label.up-next { color: $text; font-size: 13 }
 
 // ---- Buttons ----
-// Sidebar entries: flat until hovered; the current one washed with the accent.
-Button.nav, Button.nav-on {
+// Sidebar entries: flat until hovered; the current page's (checked) washed with the accent.
+Button.nav {
     background: transparent;
     border-width: 0;
     radius: 10;
@@ -62,10 +62,10 @@ Button.nav, Button.nav-on {
 }
 Button.nav:hover { background: $hover-wash; color: $text }
 Button.nav:pressed { background: $press-wash }
-Button.nav-on, Button.nav-on:hover, Button.nav-on:pressed { background: $accent-wash; color: $text }
+Button.nav:checked, Button.nav:checked:hover, Button.nav:checked:pressed { background: $accent-wash; color: $text }
 
-// The narrow layout's tab bar: tall, touch-sized entries.
-Button.tab, Button.tab-on {
+// The narrow layout's tab bar: tall, touch-sized entries (the current page's checked).
+Button.tab {
     background: transparent;
     border-width: 0;
     radius: 14;
@@ -75,7 +75,7 @@ Button.tab, Button.tab-on {
     font-size: 13;
 }
 Button.tab:pressed { background: $press-wash }
-Button.tab-on, Button.tab-on:hover, Button.tab-on:pressed { background: $accent-wash; color: $text }
+Button.tab:checked, Button.tab:checked:hover, Button.tab:checked:pressed { background: $accent-wash; color: $text }
 
 // Icon buttons: a 24-unit glyph in 10 units of padding, 44 square (a touch-sized target).
 Button.icon {

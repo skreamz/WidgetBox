@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/button_group.hpp>
 #include <widgetbox/command.hpp>
 #include <widgetbox/grid_view.hpp>
 #include <widgetbox/hud.hpp>
@@ -195,7 +196,7 @@ private:
     void selectAlbum(std::size_t album, bool fromUser);
     void showAlbum(std::size_t album);
     void togglePlay();
-    void toggleLike();
+    void setLiked(bool on);
     void startDriver();
     void postToast(std::string text);
     // On the shell's resized: the layout mode and the pages' places, the now-playing panel and
@@ -277,8 +278,10 @@ private:
     wb::Column* wide_ = nullptr;
     wb::Panel *sidebar_ = nullptr, *right_ = nullptr, *transportBar_ = nullptr;
     wb::Column* center_ = nullptr;
+    // The sidebar's pages: checkable buttons, one checked (the page shown).
     std::array<wb::Button*, 2> nav_{};
     std::array<mp::Icon*, 2> navIcons_{};
+    wb::ButtonGroup navGroup_;
     wb::Image* barCover_ = nullptr;
     wb::Widget *barNow_ = nullptr, *barControls_ = nullptr, *barVolume_ = nullptr;
     wb::Label *barTitle_ = nullptr, *barArtist_ = nullptr;
@@ -287,8 +290,10 @@ private:
     wb::Column* narrow_ = nullptr;
     wb::Label* narrowTitle_ = nullptr;
     wb::Panel *host_ = nullptr, *mini_ = nullptr, *tabBar_ = nullptr;
+    // The tab bar's pages, as the sidebar's.
     std::array<wb::Button*, 3> tabs_{};
     std::array<mp::Icon*, 3> tabIcons_{};
+    wb::ButtonGroup tabGroup_;
     wb::Image* miniCover_ = nullptr;
     wb::Label *miniTitle_ = nullptr, *miniArtist_ = nullptr;
     wb::Button *miniPlay_ = nullptr, *miniNext_ = nullptr;

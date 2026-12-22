@@ -2,9 +2,10 @@
 // from a seeded generator (data.cpp) and charts painted by the example's own widgets
 // (charts.cpp, on wb::Painter). Every name and number is made up.
 //
-// - A sidebar of sections (Overview selected), a header with the page title, a pulsing "live"
-//   marker and the time of the last update, a date-range Dropdown and a light/dark theme toggle
-//   (Context::setTheme with a 0.3 s blend between the example's two themes).
+// - A sidebar of sections (checkable Buttons in a ButtonGroup, Overview checked), a header with
+//   the page title, a pulsing "live" marker and the time of the last update, a date-range
+//   Dropdown and a light/dark theme toggle (Context::setTheme with a 0.3 s blend between the
+//   example's two themes).
 // - A grid of cards over a soft gradient with blurred colour blobs (Backdrop). The grid
 //   (CardGrid) reflows from 4 columns to 2 to 1 as the window narrows, live on resize, and
 //   scrolls when it does not fit.
@@ -30,8 +31,10 @@
 // LinearGradient, the bars gradient-filled rounded rects, and the donut's segments strokeArc. Their
 // text is Widget::drawTextAt, so it follows the theme's font and the font scale.
 //
-// Substitution: the chart tooltip pinned by --tooltip is the example's own Popup (the
-// library's tooltip opens only on a hover).
+// Substitution: the chart tooltip pinned by --tooltip is the example's own Popup. The library's
+// programmatic tooltip (Window::showTooltip) opens below a whole widget; it cannot open at one
+// point inside a widget (a chart's data point, as a tooltipAt spot does on a hover) nor above
+// it (gap 49 of the v1.0 gap audit).
 //
 // Flags (the smoke tests run them under the offscreen video driver):
 //   --light         open in the light theme;
@@ -72,6 +75,7 @@
 
 #include <widgetbox/animation.hpp>
 #include <widgetbox/app.hpp>
+#include <widgetbox/button_group.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/effects.hpp>
 #include <widgetbox/hud.hpp>
@@ -205,11 +209,13 @@ std::shared_ptr<const wb::Theme> makeTheme(bool light) {
                                 .radius = 10.f, .padding = wb::Insets{14, 10, 14, 10}, .clearShadow = true});
     t->rule({"Button", "nav", wb::WidgetState::Hovered}, {.background = hover, .foreground = p.text});
     t->rule({"Button", "nav", wb::WidgetState::Pressed}, {.background = selected});
-    t->rule({"Button", "nav-selected"}, {.background = selected, .foreground = light ? p.primary : p.text,
-                                         .border = clear, .borderWidth = 0.f, .radius = 10.f,
-                                         .padding = wb::Insets{14, 10, 14, 10}, .clearShadow = true});
-    t->rule({"Button", "nav-selected", wb::WidgetState::Hovered}, {.background = selected});
-    t->rule({"Button", "nav-selected", wb::WidgetState::Pressed}, {.background = selected});
+    // The current section: a checked Button of the sidebar's ButtonGroup. The built-in
+    // Button:checked tint and border give way to the accent wash.
+    t->rule({"Button", "nav", wb::WidgetState::Checked},
+            {.background = selected, .foreground = light ? p.primary : p.text, .border = clear,
+             .backgroundMix = wb::ColorMix{selected, 0.f}});
+    t->rule({"Button", "nav", wb::WidgetState::Checked | wb::WidgetState::Hovered}, {.background = selected});
+    t->rule({"Button", "nav", wb::WidgetState::Checked | wb::WidgetState::Pressed}, {.background = selected});
     t->rule({"Button", "pill"}, {.radius = 18.f, .padding = wb::Insets{14, 7, 14, 7}});
     // The type scale.
     t->rule({"Label", "brand"}, {.foreground = p.text, .fontSize = 18.f});
@@ -338,6 +344,7 @@ private:
     dashboard::Dot* live_ = nullptr;
 
     std::vector<wb::Button*> nav_;
+    wb::ButtonGroup navGroup_;  // the sidebar's sections: the current one checked
     wb::Label *title_ = nullptr, *updated_ = nullptr;
     wb::Button* themeButton_ = nullptr;
     wb::Dropdown* range_ = nullptr;
@@ -410,6 +417,8 @@ void Dashboard::buildSidebar(wb::Widget& page) {
     for (std::size_t i = 0; i < kSections.size(); ++i) {
         if (i == 4) side.add<wb::Label>("MORE").setTag("section");
         auto& b = side.add<wb::Button>(std::string(kSections[i]));
+        b.setTag("nav");
+        navGroup_.add(b);
         b.onClick([this, i] { selectSection(i); });
         nav_.push_back(&b);
     }
@@ -599,7 +608,7 @@ void Dashboard::buildTooltip() {
 }
 
 void Dashboard::selectSection(std::size_t i) {
-    for (std::size_t n = 0; n < nav_.size(); ++n) nav_[n]->setTag(n == i ? "nav-selected" : "nav");
+    nav_[i]->setChecked(true);
     if (title_) title_->setText(std::string(kSections[i]));
 }
 

@@ -3,7 +3,6 @@
 #pragma once
 
 #include <cstddef>
-#include <functional>
 #include <string_view>
 
 #include <widgetbox/layout.hpp>
@@ -17,11 +16,9 @@ namespace inventory {
 // A square slot. The theme draws its frame (Slot.<rarity>, Slot.empty, Slot.bin, with :hover and
 // :checked rows of the generated frame atlas, and a glow per rarity); the item's icon is an Image
 // child (so it takes its own effects: the shine, the dimming) and a stack shows its count in a
-// Label at the bottom right. Focusable, a button for screen readers.
-//
-// Input: a press focuses it; a double click, a right click, Enter, Space or the pad's A run the
-// primary action (onAction); a single click does not. The screen follows the hover through the
-// slot's hoverChanged signal.
+// Label at the bottom right. Interactive (setInteractive: focusable, a button for screen
+// readers); the screen connects its activation signals (activated, doubleClicked,
+// secondaryClicked) and follows the hover through its hoverChanged signal.
 class SlotView : public wb::Widget {
 public:
     enum class Place : std::uint8_t { Bag, Equip, Bin };
@@ -40,16 +37,9 @@ public:
     // Whether the slot is dimmed by the bag's filter (set by the screen, with its opacity).
     bool dimmed = false;
 
-    std::function<void(SlotView&)> onAction;
-
     wb::Size measure(wb::Size) override { return {size_, size_}; }
     void arrange(wb::Rect r) override;
-    bool focusable() const override { return true; }
-    bool handleEvent(const wb::Event& e) override;
     std::string_view typeName() const override { return "Slot"; }
-
-protected:
-    void activate() override;
 
 private:
     Place place_;
@@ -57,7 +47,6 @@ private:
     float size_;
     wb::Image* icon_ = nullptr;
     wb::Label* count_ = nullptr;
-    bool pointerPress_ = false, doublePress_ = false;
 };
 
 // The bag's cells: as many whole columns of `cell` squares as fit (between minColumns and

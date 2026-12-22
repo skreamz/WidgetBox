@@ -210,6 +210,8 @@ curve.refresh = [](wb::Widget& w, wb::PropertyEditorContext& ctx) {
 grid.setEditor("curve", curve);  // rows whose PropertyDesc::editor is "curve"
 ```
 
+The `widgetbox_editor_shell` example registers three: "curve" (much like the one above), "switch" (a `Switch` for its Bool Active) and "date" (a `DateField` for an optional date held in a Custom value). Its Name property has a validator: an empty name, or another object's, is refused.
+
 Registering a built-in key (`setEditor("float", ...)`) replaces that built-in editor. An empty `create` removes a custom key, or restores the built-in one. Changes apply the next time the rows are laid out again: `rebuild()`, `setProperties`, an expansion, the filter or `setCategoriesShown`.
 
 A `create` that throws leaves the row showing "Error: <what>", and the exception propagates once the rows are built. That factory is not run again for the row until the key's factory changes, so a host recovers by registering a working one and rebuilding.
