@@ -406,7 +406,7 @@ int runSdl3(const Options& o) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = false;
 #if WB_SDL3_HAS_NATIVE
-            nativeLink.processEvent(e);  // the native settings, re-read on focus or foreground
+            nativeLink.processEvent(e);  // the native settings, re-read on focus (the foreground: the link)
 #endif
             // The host's ray input on the in-world terminal, per pointer (mouse or finger).
             if (routeTerminalEvent(ui, world, e, host.window, main.layoutSize())) continue;
@@ -418,7 +418,7 @@ int runSdl3(const Options& o) {
         // and the window has a new surface: claimed again before the next frame.
         const wb::sdl3::NativeLink::Polled polled = nativeLink.poll();
         if (polled.lifecycleMissed) {
-            // SDL gave this re-creation no background or foreground (the new surface came first):
+            // SDL gave this re-creation no background or foreground (a resume reached SDL first):
             // the same suspend and resume as for a pair the watch saw, below.
             SDL_Log("game-ui re-creation without lifecycle events: applying background and foreground");
             ++host.life.backgrounds;

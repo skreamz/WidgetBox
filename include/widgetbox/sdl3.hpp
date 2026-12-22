@@ -1022,9 +1022,10 @@ public:
         /// true when this is false (the host's own native poll took the re-creation's post, or the
         /// activity changed before it was posted).
         bool any = false;
-        /// Android: the windows were re-attached to a new activity. The host draws no frame in
-        /// this loop iteration, and does not block in an event wait before its next poll(): SDL
-        /// has not yet given it the pause the re-creation queued, and the old surface is gone.
+        /// Android: the windows were re-attached to a new activity. Never set together with
+        /// `lifecycleMissed`. The host draws no frame in this loop iteration, and does not block
+        /// in an event wait before its next poll(): SDL has not yet given it the pause the
+        /// re-creation queued, and the old surface is gone.
         /// Usually its next event pump then brings the background events and waits for the new
         /// surface (the foreground events); when it does not, the next poll() reports
         /// `lifecycleMissed`. The host re-applies what the new activity starts without
@@ -1032,13 +1033,17 @@ public:
         /// itself, claims it again (the window has a new surface). wb::App does all of this.
         bool reattached = false;
         /// Android: the poll after a `reattached` found that SDL gave the host no background
-        /// events for the re-creation: the new surface's resume came before the host's event pump
-        /// and cancelled the pause the re-creation had queued, so SDL sends neither background nor
+        /// events for the re-creation: a resume reached SDL's lifecycle queue before the host's
+        /// next event pump (the new surface's, or the next re-creation's in its onPause) and
+        /// cancelled the pause the re-creation had queued, so SDL sends neither background nor
         /// foreground for it, while the window already has its new surface. The host does now
         /// what it does on background and then foreground: it rebuilds what it built on the old
         /// surface (a swapchain, a VkSurfaceKHR, a GPU claim) and draws again. wb::App applies the
         /// four lifecycle events itself, so its lifecycle handler sees a re-creation as a
-        /// background and a foreground either way.
+        /// background and a foreground either way. Never set together with `reattached`: when a
+        /// further re-creation re-attached in the same poll, this one's pair is dropped (that
+        /// re-creation's own pause or `lifecycleMissed` follows). After a park that timed out it
+        /// can follow a pair the host already had, so applying it again must be harmless.
         bool lifecycleMissed = false;
     };
 

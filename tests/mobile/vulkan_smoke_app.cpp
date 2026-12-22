@@ -811,14 +811,14 @@ void SmokeApp::frame() {
 #endif
         platform_.processEvent(ctx_, e);
 #if WB_SDL3_HAS_NATIVE
-        nativeLink_->processEvent(e);  // the native settings, re-read on focus or foreground
+        nativeLink_->processEvent(e);  // the native settings, re-read on focus (the foreground: the link)
 #endif
     }
     if (!running_) return;
 #if WB_SDL3_HAS_NATIVE
     const wb::sdl3::NativeLink::Polled polled = nativeLink_->poll();
     if (polled.lifecycleMissed) {
-        // SDL gave the re-creation no background or foreground (the new surface came first): the
+        // SDL gave the re-creation no background or foreground (a resume reached SDL first): the
         // same surface teardown and rebuild as for the pair the watch sees.
         WB_VK_LOG("re-creation without lifecycle events");
         onLifecycle(SDL_EVENT_DID_ENTER_BACKGROUND);

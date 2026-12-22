@@ -561,6 +561,88 @@ TEST_CASE("NativeLink: lifecycleMissed only when no background came between a re
   ctx.setPlatform(nullptr);
 }
 
+TEST_CASE("NativeLink: two re-creations close together never report lifecycleMissed with reattached") {
+  // The second re-creation re-attaches in the poll that would report the first one's missed pair:
+  // that pair is dropped (its surface is gone, the next one's does not exist yet), and the second
+  // re-creation's own deciding poll reports it if its pause does not come either.
+  OffscreenDriver offscreen;
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform sdl;
+  Window& w = ctx.createWindow({.title = "N", .size{320, 200}});
+  REQUIRE(sdl.openWindow(w) != nullptr);
+  ctx.setPlatform(&sdl);
+  {
+    const int a = 0, b = 0, c = 0;
+    FakeActivity activity(&a);
+    native::Platform np(ctx);
+    sdl3::NativeLink link(ctx, sdl, np);
+    link.attach(w);
+    link.poll();
+    activity.current = &b;
+    CHECK(link.poll().reattached);  // re-creation 1
+    activity.current = &c;          // re-creation 2, before the deciding poll; no pause came
+    const sdl3::NativeLink::Polled both = link.poll();
+    CHECK(both.reattached);
+    CHECK_FALSE(both.lifecycleMissed);
+    const sdl3::NativeLink::Polled after = link.poll();  // re-creation 2's deciding poll
+    CHECK(after.lifecycleMissed);
+    CHECK_FALSE(after.reattached);
+    CHECK_FALSE(link.poll().lifecycleMissed);
+  }
+  ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("wb::App: two re-creations close together give one pair, after the second") {
+  const int first = 0, second = 0, third = 0;
+  FakeActivity activity(&first);
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  std::vector<Lifecycle> seen;
+  app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
+  app.iterate(false);
+  const std::uint64_t frames = app.frameCount();
+  activity.current = &second;
+  app.iterate(false);  // re-creation 1: no frame
+  activity.current = &third;
+  app.iterate(false);  // re-creation 2 re-attaches: re-creation 1's pair dropped, no frame
+  CHECK(seen.empty());
+  CHECK(app.frameCount() == frames);
+  app.iterate(false);  // no pause for re-creation 2 either: one pair, then a frame
+  CHECK(seen == std::vector<Lifecycle>{Lifecycle::WillEnterBackground, Lifecycle::DidEnterBackground,
+                                       Lifecycle::WillEnterForeground, Lifecycle::DidEnterForeground});
+  CHECK(app.frameCount() == frames + 1);
+}
+
+TEST_CASE("wb::App: a missed pair while suspended (re-created in the background, back before the pump)") {
+  // The App was in the background (suspended) when the activity was re-created, and the user came
+  // back before its next pump: SDL sends no lifecycle event for the re-creation. The applied pair
+  // leaves the App resumed and drawing.
+  const int first = 0, second = 0;
+  FakeActivity activity(&first);
+  OffscreenDriver offscreen;
+  App app(AppOptions{.headless = true});
+  std::vector<Lifecycle> seen;
+  app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
+  app.iterate(false);
+  for (const SDL_EventType type : {SDL_EVENT_WILL_ENTER_BACKGROUND, SDL_EVENT_DID_ENTER_BACKGROUND}) {
+    SDL_Event e{};
+    e.type = type;
+    SDL_PushEvent(&e);
+  }
+  app.iterate(false);
+  REQUIRE(app.context().suspended());
+  seen.clear();
+  const std::uint64_t frames = app.frameCount();
+  activity.current = &second;
+  app.iterate(false);  // the re-attach
+  app.iterate(false);  // the missed pair
+  CHECK(seen == std::vector<Lifecycle>{Lifecycle::WillEnterBackground, Lifecycle::DidEnterBackground,
+                                       Lifecycle::WillEnterForeground, Lifecycle::DidEnterForeground});
+  CHECK_FALSE(app.context().suspended());
+  CHECK(app.frameCount() == frames + 1);
+}
+
 TEST_CASE("NativeLink: an unmapped window is not attached, and settings events refresh harmlessly") {
   OffscreenDriver offscreen;
   sdl3::test::SdlVideo v;

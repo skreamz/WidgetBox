@@ -945,7 +945,7 @@ int run(const Options& o) {
             if (e.type == SDL_EVENT_QUIT) running = false;
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) host.resized();
 #if WB_SDL3_HAS_NATIVE
-            nativeLink.processEvent(e);  // the native settings, re-read on focus or foreground
+            nativeLink.processEvent(e);  // the native settings, re-read on focus (the foreground: the link)
 #endif
             // The host's ray input on the in-world terminal, per pointer (mouse or finger).
             if (routeTerminalEvent(ui, world, e, sdlWindow, main.layoutSize())) continue;
@@ -956,7 +956,7 @@ int run(const Options& o) {
         // activity re-creation too. After one, no frame in this iteration (NativeLink::Polled).
         const wb::sdl3::NativeLink::Polled polled = nativeLink.poll();
         if (polled.lifecycleMissed) {
-            // SDL gave this re-creation no background or foreground (the new surface came first):
+            // SDL gave this re-creation no background or foreground (a resume reached SDL first):
             // the same swapchain and surface teardown and rebuild as for a pair the watch saw.
             SDL_Log("game-ui re-creation without lifecycle events: applying background and foreground");
             ++life.backgrounds;

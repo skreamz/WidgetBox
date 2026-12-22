@@ -216,6 +216,11 @@ NativeLink::Polled NativeLink::poll() {
   // Android, nothing elsewhere).
   r.reattached = impl_->followActivity();
   if (r.reattached) {
+    // A further re-creation parked and released the host inside this poll: the earlier one's
+    // missed pair is dropped (its surface is gone too, and the new one's does not exist yet); the
+    // new re-creation's pause, or its own lifecycleMissed at the next poll, drives the rebuild.
+    // So the two flags never come together.
+    r.lifecycleMissed = false;
     impl_->backgroundSeen.store(false);
     impl_->awaitingPause = true;
   }
