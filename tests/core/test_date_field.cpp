@@ -582,6 +582,28 @@ TEST_CASE("TimeField: a 12-hour clock shows 00:30 as 12:30 AM") {
     CHECK(f.tf.time() == TimeOfDay{11, 0, 0});
 }
 
+TEST_CASE("TimeField: AM/PM names come from DateNames until setAmPmNames") {
+    const wb::DateNames saved = wb::dateNames();
+    TimeFixture f;
+    f.tf.setTwelveHour(true);
+    f.tf.setTime(TimeOfDay{23, 0, 0});
+    CHECK(f.tf.amName() == "AM");
+    CHECK(f.tf.pmName() == "PM");
+    wb::DateNames de = saved;
+    de.amPm = {"vorm.", "nachm."};
+    wb::setDateNames(de);
+    CHECK(f.tf.amName() == "vorm.");
+    CHECK(f.tf.text() == "11:00 nachm.");
+    CHECK(f.tf.text() == f.tf.time().format("h:mm A"));
+    // A field's own names win; an empty one keeps the name before.
+    f.tf.setAmPmNames("", "pm!");
+    CHECK(f.tf.amName() == "vorm.");
+    CHECK(f.tf.pmName() == "pm!");
+    wb::setDateNames(saved);
+    CHECK(f.tf.amName() == "AM");
+    CHECK(f.tf.pmName() == "pm!");
+}
+
 TEST_CASE("TimeField: typed digits fill a segment and move on") {
     TimeFixture f;
     f.tf.setShowSeconds(true);

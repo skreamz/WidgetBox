@@ -237,13 +237,14 @@ public:
     TimeField& setTwelveHour(bool on);
     /// Whether the clock is 12-hour.
     bool twelveHour() const { return twelve_; }
-    /// The AM/PM segment's names (default "AM" and "PM"), for localising; an empty name keeps
-    /// the one before.
+    /// This field's own AM/PM segment names, over the process-wide dateNames().amPm (the
+    /// default: "AM" and "PM" until setDateNames); an empty name keeps the one before (the
+    /// field's own, or else the process-wide one).
     TimeField& setAmPmNames(std::string am, std::string pm);
-    /// The AM name.
-    const std::string& amName() const { return am_; }
-    /// The PM name.
-    const std::string& pmName() const { return pm_; }
+    /// The AM name: the field's own (setAmPmNames), else dateNames().amPm[0].
+    const std::string& amName() const;
+    /// The PM name: the field's own (setAmPmNames), else dateNames().amPm[1].
+    const std::string& pmName() const;
 
     /// The text shown: "14:05", "14:05:30" with seconds, "2:05 PM" on a 12-hour clock.
     std::string text() const;
@@ -327,7 +328,7 @@ private:
 
     TimeOfDay time_{};
     bool seconds_ = false, twelve_ = false;
-    std::string am_ = "AM", pm_ = "PM";
+    std::string am_, pm_;  ///< setAmPmNames (empty: dateNames().amPm)
     int current_ = 0;
     int pending_ = -1;            ///< the first digit typed into the current segment, or -1
     double pendingAt_ = 0;        ///< Context::time() of that digit

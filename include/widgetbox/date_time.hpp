@@ -93,6 +93,22 @@ struct TimeOfDay {
     /// time comes back unchanged.
     TimeOfDay addSeconds(int seconds) const;
 
+    /// The time as text by `pattern`. Tokens, matched longest first: HH (the hour 00 to 23, two
+    /// digits), H (0 to 23, no leading zero), hh (the 12-hour hour 01 to 12, two digits), h (1 to
+    /// 12), mm (the minute, two digits), ss (the second, two digits) and A (the AM or PM name
+    /// from dateNames().amPm: AM for hours 0 to 11). On the 12-hour clock midnight is 12 AM and
+    /// noon 12 PM. Every other character, including a single m or s, is copied as it is. An
+    /// invalid time's fields are written as they are, a negative one as 0.
+    std::string format(std::string_view pattern) const;
+    /// The time from `text` laid out by `pattern`, with format's tokens; the whole text must
+    /// match. HH, hh, mm and ss take exactly two digits, H and h one or two. A takes the AM or PM
+    /// name from dateNames().amPm, ignoring ASCII case (the longer when both match). Every other
+    /// pattern character must appear in the text as it is. The minute and second are 0 when the
+    /// pattern has none. nullopt when the text does not match or has text left over, the
+    /// pattern lacks the hour, gives a field twice (as "HH h" or "mm:mm"), has hh or h without
+    /// A or A without hh or h, or a field is out of range (an hh or h outside 1 to 12).
+    static std::optional<TimeOfDay> parse(std::string_view text, std::string_view pattern);
+
     /// Compares by hour, then minute, then second.
     auto operator<=>(const TimeOfDay&) const = default;
 
@@ -101,7 +117,8 @@ struct TimeOfDay {
     static TimeOfDay now();
 };
 
-/// Month and weekday names, as Date::format, Date::parse and the date widgets use them. English
+/// Month, weekday and AM/PM names, as Date's and TimeOfDay's format and parse and the date and
+/// time widgets use them. English
 /// by default; an app localises them with setDateNames.
 struct DateNames {
     /// Full month names, January first.
@@ -116,6 +133,9 @@ struct DateNames {
                                         "Friday", "Saturday", "Sunday"};
     /// Short weekday names, Monday first.
     std::array<std::string, 7> weekdaysShort{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+    /// The 12-hour clock's names, AM first: TimeOfDay::format and parse's A token, and
+    /// TimeField's AM/PM segment (unless TimeField::setAmPmNames overrides them).
+    std::array<std::string, 2> amPm{"AM", "PM"};
 };
 
 /// The process-wide month and weekday names (English until setDateNames). UI thread only.

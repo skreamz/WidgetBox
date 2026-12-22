@@ -298,7 +298,15 @@ In the `widgetbox_editor_shell` example's inspector, Active is a Switch: a custo
 
 ### Dates and the Calendar
 
-`Date` (`{year, month, day}`) and `TimeOfDay` (`{hour, minute, second}`) are plain values in `<widgetbox/date_time.hpp>`, with no time zone. `valid()` checks them; a Date does weekday (0 = Monday), `addDays`, `addMonths` and `addYears` (clamped to the month's length: January 31 + 1 month is February 28 or 29), `daysUntil`, ISO text (`toIso`, `fromIso`) and patterns such as `"D MMMM YYYY"` (`format`, `parse`). `Date::today()` and `TimeOfDay::now()` read the local clock. Month and weekday names are English until `setDateNames` replaces them for the whole process.
+`Date` (`{year, month, day}`) and `TimeOfDay` (`{hour, minute, second}`) are plain values in `<widgetbox/date_time.hpp>`, with no time zone. `valid()` checks them; a Date does weekday (0 = Monday), `addDays`, `addMonths` and `addYears` (clamped to the month's length: January 31 + 1 month is February 28 or 29), `daysUntil`, ISO text (`toIso`, `fromIso`) and patterns such as `"D MMMM YYYY"` (`format`, `parse`). `Date::today()` and `TimeOfDay::now()` read the local clock. Month, weekday and AM/PM names are English until `setDateNames` replaces them for the whole process.
+
+A `TimeOfDay` has patterns too. `format` and `parse` take the tokens `HH` (00 to 23), `H` (0 to 23), `hh` (01 to 12), `h` (1 to 12), `mm`, `ss` and `A` (the AM or PM name from `DateNames::amPm`). Midnight is 12 AM and noon 12 PM. `parse` follows `Date::parse`'s rules: the longest token matches first, other characters must appear as they are, text left over or a field given twice is refused, and `A` ignores ASCII case. A 12-hour `hh` or `h` needs an `A`, and the pattern needs an hour (the minute and second default to 0):
+
+```cpp
+wb::TimeOfDay{14, 5}.format("HH:mm");           // "14:05"
+wb::TimeOfDay{0, 30}.format("h:mm A");          // "12:30 AM"
+wb::TimeOfDay::parse("2:05 pm", "h:mm A");      // 14:05:00
+```
 
 `Calendar` (`<widgetbox/calendar.hpp>`) is a month grid that picks one date:
 
@@ -329,7 +337,7 @@ due.onDateActivated([&](wb::Date) { popup.close(); });
 - The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
 - `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
 
-`TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; `setAmPmNames` localises the names).
+`TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; its names are `DateNames::amPm` unless `setAmPmNames` gives the field its own).
 
 - Left and Right move between the segments, and a click picks one. Up, Down and the wheel step the current segment, wrapping within it with no carry: minute 59 goes to 0 and the hour stays. On the AM/PM segment they switch the half, as do the first letters of the names ("a", "p").
 - Digits type into the current segment: two digits fill it and move to the next one, and a digit no two-digit value can start (a minute's 7) moves on at once. After a pause of `TimeField::kTypePause` seconds, or Left or Right, the next digit starts the segment afresh.

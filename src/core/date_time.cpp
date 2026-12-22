@@ -322,6 +322,98 @@ TimeOfDay TimeOfDay::addSeconds(int seconds) const {
                      static_cast<int>(total % 60)};
 }
 
+namespace {
+
+enum class TimeToken { Literal, Hour24x2, Hour24, Hour12x2, Hour12, Minute, Second, AmPm };
+
+// The time token at the start of `pattern`, and its length.
+std::pair<TimeToken, std::size_t> timeTokenAt(std::string_view pattern) {
+    if (pattern.starts_with("HH")) return {TimeToken::Hour24x2, 2};
+    if (pattern.starts_with("H")) return {TimeToken::Hour24, 1};
+    if (pattern.starts_with("hh")) return {TimeToken::Hour12x2, 2};
+    if (pattern.starts_with("h")) return {TimeToken::Hour12, 1};
+    if (pattern.starts_with("mm")) return {TimeToken::Minute, 2};
+    if (pattern.starts_with("ss")) return {TimeToken::Second, 2};
+    if (pattern.starts_with("A")) return {TimeToken::AmPm, 1};
+    return {TimeToken::Literal, 1};
+}
+
+}  // namespace
+
+std::string TimeOfDay::format(std::string_view pattern) const {
+    const DateNames& n = names();
+    const int h = std::max(hour, 0);
+    const int h12 = h % 12 == 0 ? 12 : h % 12;
+    std::string out;
+    out.reserve(pattern.size() + 8);
+    std::size_t i = 0;
+    while (i < pattern.size()) {
+        const auto [token, length] = timeTokenAt(pattern.substr(i));
+        switch (token) {
+            case TimeToken::Hour24x2: appendNumber(out, h, 2); break;
+            case TimeToken::Hour24: appendNumber(out, h, 1); break;
+            case TimeToken::Hour12x2: appendNumber(out, h12, 2); break;
+            case TimeToken::Hour12: appendNumber(out, h12, 1); break;
+            case TimeToken::Minute: appendNumber(out, std::max(minute, 0), 2); break;
+            case TimeToken::Second: appendNumber(out, std::max(second, 0), 2); break;
+            case TimeToken::AmPm: out += n.amPm[h < 12 ? 0 : 1]; break;
+            case TimeToken::Literal: out += pattern[i]; break;
+        }
+        i += length;
+    }
+    return out;
+}
+
+std::optional<TimeOfDay> TimeOfDay::parse(std::string_view text, std::string_view pattern) {
+    const DateNames& n = names();
+    std::optional<int> h24, h12, m, s, pm;
+    std::size_t pos = 0;
+    std::size_t i = 0;
+    while (i < pattern.size()) {
+        const auto [token, length] = timeTokenAt(pattern.substr(i));
+        if (token == TimeToken::Literal) {
+            if (pos >= text.size() || text[pos] != pattern[i]) return std::nullopt;
+            ++pos;
+            i += length;
+            continue;
+        }
+        std::optional<int> value;
+        std::optional<int>* field = nullptr;
+        switch (token) {
+            case TimeToken::Hour24x2: value = readNumber(text, pos, 2, 2); field = &h24; break;
+            case TimeToken::Hour24: value = readNumber(text, pos, 1, 2); field = &h24; break;
+            case TimeToken::Hour12x2: value = readNumber(text, pos, 2, 2); field = &h12; break;
+            case TimeToken::Hour12: value = readNumber(text, pos, 1, 2); field = &h12; break;
+            case TimeToken::Minute: value = readNumber(text, pos, 2, 2); field = &m; break;
+            case TimeToken::Second: value = readNumber(text, pos, 2, 2); field = &s; break;
+            case TimeToken::AmPm:
+                value = readName(text, pos, n.amPm);  // 1 AM, 2 PM
+                field = &pm;
+                break;
+            case TimeToken::Literal: break;
+        }
+        if (!value || !field) return std::nullopt;
+        // The pattern gives this field twice (both hour kinds count as one field).
+        if (*field || (field == &h24 && h12) || (field == &h12 && h24)) return std::nullopt;
+        *field = value;
+        i += length;
+    }
+    if (pos != text.size()) return std::nullopt;
+    // A 12-hour hour needs AM or PM, and AM or PM needs a 12-hour hour.
+    if (h12.has_value() != pm.has_value()) return std::nullopt;
+    TimeOfDay t{0, m.value_or(0), s.value_or(0)};
+    if (h24) {
+        t.hour = *h24;
+    } else if (h12) {
+        if (*h12 < 1 || *h12 > 12) return std::nullopt;
+        t.hour = *h12 % 12 + (*pm == 2 ? 12 : 0);
+    } else {
+        return std::nullopt;  // no hour
+    }
+    if (!t.valid()) return std::nullopt;
+    return t;
+}
+
 TimeOfDay TimeOfDay::now() {
     std::tm tm{};
     if (!localNow(tm)) return TimeOfDay{};

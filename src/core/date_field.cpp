@@ -482,6 +482,10 @@ TimeField& TimeField::setAmPmNames(std::string am, std::string pm) {
     return *this;
 }
 
+const std::string& TimeField::amName() const { return am_.empty() ? dateNames().amPm[0] : am_; }
+
+const std::string& TimeField::pmName() const { return pm_.empty() ? dateNames().amPm[1] : pm_; }
+
 int TimeField::segmentCount() const { return 2 + (seconds_ ? 1 : 0) + (twelve_ ? 1 : 0); }
 
 TimeField& TimeField::setCurrentSegment(int index) {
@@ -511,7 +515,7 @@ std::string TimeField::segmentText(int index) const {
     }
     case Seg::Minute: return twoDigits(time_.minute);
     case Seg::Second: return twoDigits(time_.second);
-    case Seg::AmPm: return time_.hour < 12 ? am_ : pm_;
+    case Seg::AmPm: return time_.hour < 12 ? amName() : pmName();
     }
     return {};
 }
@@ -536,7 +540,7 @@ std::array<TimeField::Piece, 4> TimeField::layoutSegments() const {
     for (int i = 0; i < segmentCount(); ++i) {
         const Seg s = segAt(i);
         if (i > 0) x += s == Seg::AmPm ? space : colon;
-        float w = s == Seg::AmPm ? std::max(width(am_), width(pm_)) : std::max(width("00"), width(segmentText(i)));
+        float w = s == Seg::AmPm ? std::max(width(amName()), width(pmName())) : std::max(width("00"), width(segmentText(i)));
         w += padW;
         out[static_cast<std::size_t>(i)] = {x, w};
         x += w;
@@ -626,8 +630,10 @@ void TimeField::typeChar(char32_t c) {
         if (c >= 128) return;
         const char lc = lowerAscii(static_cast<char>(c));
         TimeOfDay t = time_;
-        if (!am_.empty() && lowerAscii(am_[0]) == lc) t.hour %= 12;
-        else if (!pm_.empty() && lowerAscii(pm_[0]) == lc) t.hour = t.hour % 12 + 12;
+        const std::string& am = amName();
+        const std::string& pm = pmName();
+        if (!am.empty() && lowerAscii(am[0]) == lc) t.hour %= 12;
+        else if (!pm.empty() && lowerAscii(pm[0]) == lc) t.hour = t.hour % 12 + 12;
         else return;
         userSet(t);  // user code
         return;

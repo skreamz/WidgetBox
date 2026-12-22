@@ -298,3 +298,106 @@ TEST_CASE("TimeOfDay: addSeconds wraps at 24 h") {
 TEST_CASE("TimeOfDay: now is valid") {
     CHECK(wb::TimeOfDay::now().valid());
 }
+
+TEST_CASE("TimeOfDay: format with each token") {
+    const wb::TimeOfDay t{14, 5, 9};
+    CHECK(t.format("HH:mm") == "14:05");
+    CHECK(t.format("HH:mm:ss") == "14:05:09");
+    CHECK(t.format("H.mm") == "14.05");
+    CHECK(t.format("hh:mm A") == "02:05 PM");
+    CHECK(t.format("h:mm:ss A") == "2:05:09 PM");
+    CHECK(wb::TimeOfDay{7, 30, 0}.format("H:mm") == "7:30");
+    CHECK(wb::TimeOfDay{7, 30, 0}.format("HH:mm") == "07:30");
+    // A single m or s, and other letters, are copied.
+    CHECK(t.format("H m s x") == "14 m s x");
+    CHECK(t.format("") == "");
+}
+
+TEST_CASE("TimeOfDay: format's 12-hour edges") {
+    CHECK(wb::TimeOfDay{0, 0, 0}.format("h:mm A") == "12:00 AM");
+    CHECK(wb::TimeOfDay{0, 59, 0}.format("hh:mm A") == "12:59 AM");
+    CHECK(wb::TimeOfDay{1, 0, 0}.format("h A") == "1 AM");
+    CHECK(wb::TimeOfDay{11, 59, 59}.format("h:mm:ss A") == "11:59:59 AM");
+    CHECK(wb::TimeOfDay{12, 0, 0}.format("h:mm A") == "12:00 PM");
+    CHECK(wb::TimeOfDay{13, 0, 0}.format("h A") == "1 PM");
+    CHECK(wb::TimeOfDay{23, 59, 0}.format("hh:mm A") == "11:59 PM");
+}
+
+TEST_CASE("TimeOfDay: format writes an invalid time's fields as they are") {
+    CHECK(wb::TimeOfDay{25, 61, -3}.format("HH:mm:ss") == "25:61:00");
+    CHECK(wb::TimeOfDay{-1, 0, 0}.format("H") == "0");
+}
+
+TEST_CASE("TimeOfDay: parse with each token") {
+    using T = wb::TimeOfDay;
+    CHECK(T::parse("14:05", "HH:mm") == T{14, 5, 0});
+    CHECK(T::parse("14:05:09", "HH:mm:ss") == T{14, 5, 9});
+    CHECK(T::parse("7:30", "H:mm") == T{7, 30, 0});
+    CHECK(T::parse("17:30", "H:mm") == T{17, 30, 0});
+    CHECK(T::parse("2:05 PM", "h:mm A") == T{14, 5, 0});
+    CHECK(T::parse("02:05:09 pm", "hh:mm:ss A") == T{14, 5, 9});
+    CHECK(T::parse("2:05 Am", "h:mm A") == T{2, 5, 0});
+    CHECK(T::parse("9", "H") == T{9, 0, 0});  // only the hour: minutes and seconds are 0
+    // Exact widths: HH, hh, mm and ss take two digits; H and h one or two.
+    CHECK_FALSE(T::parse("7:30", "HH:mm"));
+    CHECK_FALSE(T::parse("07:3", "HH:mm"));
+    CHECK_FALSE(T::parse("2:05 PM", "hh:mm A"));
+    // Out of range.
+    CHECK_FALSE(T::parse("24:00", "HH:mm"));
+    CHECK_FALSE(T::parse("12:60", "HH:mm"));
+    CHECK_FALSE(T::parse("12:00:60", "HH:mm:ss"));
+    CHECK_FALSE(T::parse("13:00 PM", "h:mm A"));
+    CHECK_FALSE(T::parse("0:00 AM", "h:mm A"));
+    // Literals must match.
+    CHECK_FALSE(T::parse("14.05", "HH:mm"));
+    CHECK(T::parse("at 14.05", "at HH.mm") == T{14, 5, 0});
+}
+
+TEST_CASE("TimeOfDay: parse's 12-hour edges") {
+    using T = wb::TimeOfDay;
+    CHECK(T::parse("12:00 AM", "h:mm A") == T{0, 0, 0});
+    CHECK(T::parse("12:30 AM", "hh:mm A") == T{0, 30, 0});
+    CHECK(T::parse("1:00 AM", "h:mm A") == T{1, 0, 0});
+    CHECK(T::parse("11:59 AM", "h:mm A") == T{11, 59, 0});
+    CHECK(T::parse("12:00 PM", "h:mm A") == T{12, 0, 0});
+    CHECK(T::parse("12:59 PM", "h:mm A") == T{12, 59, 0});
+    CHECK(T::parse("1:00 PM", "h:mm A") == T{13, 0, 0});
+    CHECK(T::parse("11:59 PM", "h:mm A") == T{23, 59, 0});
+    // Round trips over the whole day.
+    for (int h = 0; h < 24; ++h) {
+        const T t{h, 7, 0};
+        CHECK(T::parse(t.format("h:mm A"), "h:mm A") == t);
+        CHECK(T::parse(t.format("HH:mm"), "HH:mm") == t);
+    }
+}
+
+TEST_CASE("TimeOfDay: parse refuses trailing text, a missing hour or AM/PM, and repeated fields") {
+    using T = wb::TimeOfDay;
+    CHECK_FALSE(T::parse("14:05 ", "HH:mm"));
+    CHECK_FALSE(T::parse("14:05x", "HH:mm"));
+    CHECK_FALSE(T::parse("14:05", "HH:mm:ss"));
+    CHECK_FALSE(T::parse("", "HH:mm"));
+    CHECK_FALSE(T::parse("05", "mm"));            // no hour
+    CHECK_FALSE(T::parse("2:05", "h:mm"));        // a 12-hour hour needs A
+    CHECK_FALSE(T::parse("PM", "A"));             // A alone: no hour
+    CHECK_FALSE(T::parse("14:05 PM", "HH:mm A")); // A with a 24-hour hour
+    CHECK_FALSE(T::parse("14 14", "HH H"));       // the hour twice
+    CHECK_FALSE(T::parse("2 14", "h HH"));
+    CHECK_FALSE(T::parse("14:05:05", "HH:mm:mm"));
+    CHECK_FALSE(T::parse("14:05:05:05", "HH:mm:ss:ss"));
+    CHECK_FALSE(T::parse("2 PM AM", "h A A"));
+    CHECK_FALSE(T::parse("2 XM", "h A"));
+}
+
+TEST_CASE("TimeOfDay: AM/PM names follow setDateNames") {
+    NamesGuard guard;
+    CHECK(wb::dateNames().amPm[0] == "AM");
+    CHECK(wb::dateNames().amPm[1] == "PM");
+    wb::DateNames de = wb::dateNames();
+    de.amPm = {"vorm.", "nachm."};
+    wb::setDateNames(de);
+    CHECK(wb::TimeOfDay{14, 5, 0}.format("h:mm A") == "2:05 nachm.");
+    CHECK(wb::TimeOfDay::parse("2:05 NACHM.", "h:mm A") == wb::TimeOfDay{14, 5, 0});
+    CHECK(wb::TimeOfDay::parse("2:05 vorm.", "h:mm A") == wb::TimeOfDay{2, 5, 0});
+    CHECK_FALSE(wb::TimeOfDay::parse("2:05 PM", "h:mm A"));
+}
