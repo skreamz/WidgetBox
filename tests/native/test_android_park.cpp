@@ -160,21 +160,22 @@ TEST_CASE("AndroidPark: only the registered host parks, and clearing it ends a w
 TEST_CASE("AndroidPark: a host that never sees the release stays in its first park past the maximum") {
   // Each release is followed by the next request before the host can run (in one step, through
   // the test hook): the host never sees the request withdrawn, so it stays in its first park, and
-  // every new request restarts the maximum (40 ms apart against a 400 ms maximum, for 600 ms).
+  // every new request restarts the maximum (50 ms apart against a 1 s maximum, for 1.5 s: a
+  // stall of up to about 0.9 s between two steps on a slow runner still passes).
   auto s = std::make_shared<nd::Shared>();
-  nd::AndroidPark park(2s, 400ms);
+  nd::AndroidPark park(2s, 1s);
   park.setHost(s);
   REQUIRE(park.request());
   HostThread host(park, s.get());
   REQUIRE(park.await());
   const auto t0 = std::chrono::steady_clock::now();
-  for (int i = 0; i < 15; ++i) {
-    std::this_thread::sleep_for(40ms);
+  for (int i = 0; i < 30; ++i) {
+    std::this_thread::sleep_for(50ms);
     REQUIRE(park.releaseThenRequestForTesting());
     CHECK(park.await());
     CHECK(host.parks.load() == 0);  // still in its first park
   }
-  CHECK(std::chrono::steady_clock::now() - t0 >= 600ms);
+  CHECK(std::chrono::steady_clock::now() - t0 >= 1500ms);
   park.release();
   CHECK(host.finish() == static_cast<int>(Outcome::Released));
   CHECK(host.parks.load() == 1);

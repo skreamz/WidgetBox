@@ -62,25 +62,40 @@ if(WIDGETBOX_BUILD_TESTS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cwd)
     set_tests_properties(mobile_smoke_desktop PROPERTIES TIMEOUT 60 ${_wb_sdl3_tsan_env})
 
+    # Host tools for the two tests below, looked up so that a machine without them skips the
+    # tests instead of failing them: Python 3 through FindPython3 (which runs the interpreter, so a
+    # launcher stub such as Windows' python3.exe alias does not count), and a JDK through FindJava,
+    # whose java and javac must also answer -version (macOS's /usr/bin/java stub does not when no
+    # JDK is installed).
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    find_package(Java COMPONENTS Runtime Development QUIET)
+    set(_wb_jdk_ok FALSE)
+    if(Java_FOUND AND Java_JAVA_EXECUTABLE AND Java_JAVAC_EXECUTABLE)
+      execute_process(COMMAND "${Java_JAVA_EXECUTABLE}" -version RESULT_VARIABLE _wb_java_rc
+        OUTPUT_QUIET ERROR_QUIET TIMEOUT 30)
+      execute_process(COMMAND "${Java_JAVAC_EXECUTABLE}" -version RESULT_VARIABLE _wb_javac_rc
+        OUTPUT_QUIET ERROR_QUIET TIMEOUT 30)
+      if(_wb_java_rc EQUAL 0 AND _wb_javac_rc EQUAL 0)
+        set(_wb_jdk_ok TRUE)
+      endif()
+    endif()
+
     # tools/mobile/hprof_paths.py (the Android smoke's heap analyser when a re-created activity
     # stays alive): a HotSpot heap from tests/mobile/hprof/LeakFixture.java and an ART-style heap
-    # the test writes. Needs python3, javac and java; without them the test is not added.
-    find_program(WB_PYTHON3 python3)
-    find_program(WB_JAVAC javac)
-    find_program(WB_JAVA java)
-    if(WB_PYTHON3 AND WB_JAVAC AND WB_JAVA)
+    # the test writes. Needs Python 3 and a JDK; without them the test is not added.
+    if(Python3_Interpreter_FOUND AND _wb_jdk_ok)
       add_test(NAME widgetbox_hprof_paths
-        COMMAND ${WB_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/hprof/test_hprof_paths.py
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/hprof/test_hprof_paths.py
           ${PROJECT_SOURCE_DIR}/tools/mobile/hprof_paths.py ${CMAKE_CURRENT_SOURCE_DIR}/hprof
-          ${CMAKE_CURRENT_BINARY_DIR}/hprof_work ${WB_JAVAC} ${WB_JAVA})
+          ${CMAKE_CURRENT_BINARY_DIR}/hprof_work ${Java_JAVAC_EXECUTABLE} ${Java_JAVA_EXECUTABLE})
       set_tests_properties(widgetbox_hprof_paths PROPERTIES TIMEOUT 300)
     endif()
     # WidgetBoxActivity's lifecycle decisions (RecreationLogic.java) against a model of SDL's
-    # lifecycle queue and the host thread. Needs javac and java.
-    if(WB_JAVAC AND WB_JAVA)
+    # lifecycle queue and the host thread. Needs a JDK.
+    if(_wb_jdk_ok)
       add_test(NAME widgetbox_recreation_model
-        COMMAND ${CMAKE_COMMAND} -DJAVAC=${WB_JAVAC} -DJAVA=${WB_JAVA} -DSOURCE=${PROJECT_SOURCE_DIR}
-          -DWORK=${CMAKE_CURRENT_BINARY_DIR}/recreation_model
+        COMMAND ${CMAKE_COMMAND} -DJAVAC=${Java_JAVAC_EXECUTABLE} -DJAVA=${Java_JAVA_EXECUTABLE}
+          -DSOURCE=${PROJECT_SOURCE_DIR} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/recreation_model
           -P ${CMAKE_CURRENT_SOURCE_DIR}/run_recreation_model.cmake)
       set_tests_properties(widgetbox_recreation_model PROPERTIES TIMEOUT 120)
     endif()
