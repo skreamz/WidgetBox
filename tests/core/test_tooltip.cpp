@@ -1998,7 +1998,7 @@ TEST_CASE("refreshTooltip hides when the content is gone, and survives a factory
     CHECK(shown(f.win)->label() == "B");
 }
 
-TEST_CASE("showTooltip at a spot, moved, cancels pending hover and focus tooltips; the same spot does not") {
+TEST_CASE("showTooltip at a spot, moved, cancels pending hover and focus tooltips, the same spot does not") {
     Fixture f;
     f.b.setTooltip("B");
     f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});
