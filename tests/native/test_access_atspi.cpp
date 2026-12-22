@@ -400,12 +400,12 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     button.role = AccessRole::Button;
     CHECK(c.u32(okPath, kAccessible, "GetRole") == nd::atspiRole(button));
     CHECK(c.str(okPath, kAccessible, "GetRoleName") == "push button");
-    // The Switch reports ATSPI_ROLE_SWITCH and its name.
+    // The Switch reports a toggle button and its name.
     {
         const std::string switchPath = rig.pathOf("Wi-Fi");
         REQUIRE_FALSE(switchPath.empty());
-        CHECK(c.u32(switchPath, kAccessible, "GetRole") == 130u);  // ATSPI_ROLE_SWITCH
-        CHECK(c.str(switchPath, kAccessible, "GetRoleName") == "switch");
+        CHECK(c.u32(switchPath, kAccessible, "GetRole") == 62u);  // ATSPI_ROLE_TOGGLE_BUTTON
+        CHECK(c.str(switchPath, kAccessible, "GetRoleName") == "toggle button");
     }
     {
         dbus::Message reply = c.call(okPath, kAccessible, "GetState");

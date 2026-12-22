@@ -139,7 +139,10 @@ std::uint32_t atspiRole(AccessRole r) {
         case AccessRole::Splitter: return 53;
         case AccessRole::Window: return 23;
         case AccessRole::Tooltip: return 64;
-        case AccessRole::Switch: return 130;  // ATSPI_ROLE_SWITCH, at-spi2-core 2.56
+        // TOGGLE_BUTTON, not ATSPI_ROLE_SWITCH (130): that arrived in at-spi2-core 2.56, and
+        // the older desktops still in wide use (Ubuntu 24.04, Debian 12, RHEL 9) would not
+        // speak a role they do not know, nor its on/off state.
+        case AccessRole::Switch: return 62;
     }
     return 39;
 }
@@ -183,7 +186,7 @@ std::string_view atspiRoleName(AccessRole r) {
         case AccessRole::Splitter: return "split pane";
         case AccessRole::Window: return "frame";
         case AccessRole::Tooltip: return "tool tip";
-        case AccessRole::Switch: return "switch";
+        case AccessRole::Switch: return "toggle button";  // see atspiRole
     }
     return "panel";
 }

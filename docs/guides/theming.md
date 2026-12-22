@@ -66,7 +66,7 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `Button` | none | hover, pressed, disabled, checked (a checkable button that is on: `setCheckable`) |
 | `Checkbox` | `indicator`, `mixed` (drawn instead of the indicator while the box is indeterminate: its background fills the box, its foreground draws the 8 x 2 dash) | disabled; on `indicator`: hover, checked, pressed, disabled; on `mixed`: disabled |
 | `Radio` | `indicator` | disabled; on the part: hover, checked, pressed, disabled |
-| `Switch` | `track`, `thumb` (the thumb slides with the `thumb` part's `transition`) | disabled; on `track`: hover, checked, pressed, disabled; on `thumb`: disabled |
+| `Switch` | `track`, `thumb` (the thumb slides over the `thumb` part's `transition` when the switch flips) | disabled; on `track`: hover, checked, pressed, disabled; on `thumb`: disabled |
 | `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
 | `ProgressBar` | `fill` | |
 | `TextField` | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour) |

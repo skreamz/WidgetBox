@@ -376,7 +376,7 @@ AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
 | `Splitter` | 53 | split pane |
 | `Window` | 23 | frame |
 | `Tooltip` | 64 | tool tip |
-| `Switch` | 130 | switch (`ATSPI_ROLE_SWITCH`, at-spi2-core 2.56 and later) |
+| `Switch` | 62 | toggle button (not `ATSPI_ROLE_SWITCH`, 130, which only at-spi2-core 2.56 and later know) |
 
 A `TextField` with `password` set is role 40, "password text", on AT-SPI.
 

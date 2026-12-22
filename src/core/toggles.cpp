@@ -231,18 +231,45 @@ Rect Switch::trackRect() const {
     return {content.x, content.y + (content.h - kTrackH) * 0.5f, kTrackW, kTrackH};
 }
 
+float Switch::slideProgress() const {
+    if (!sliding_) return 1.f;
+    const Context* ctx = context();
+    if (!ctx || ctx->reducedMotion()) return 1.f;
+    const Style& thumb = partStyle(1);
+    const float duration = thumb.transitionSeconds;
+    if (!(duration > 0.f)) return 1.f;
+    const double t = (ctx->time() - slideStart_) / static_cast<double>(duration);
+    if (!(t < 1.0)) return 1.f;
+    return std::clamp(thumb.transitionEase(static_cast<float>(std::max(t, 0.0))), 0.f, 1.f);
+}
+
+float Switch::thumbAt() const {
+    const float target = checked() ? 1.f : 0.f;
+    return slideFrom_ + (target - slideFrom_) * slideProgress();
+}
+
+void Switch::flip(bool on) {
+    if (on == checked()) return;
+    // From wherever the thumb is now: a flip mid-slide reverses from there.
+    slideFrom_ = thumbAt();
+    Context* ctx = context();
+    sliding_ = ctx != nullptr;
+    if (ctx) slideStart_ = ctx->time();
+    setCheckedState(on);
+    invalidatePaint();
+    if (sliding_) startTicking();
+}
+
+bool Switch::tick(float dt) {
+    const bool handler = Widget::tick(dt);
+    if (slideProgress() >= 1.f) sliding_ = false;
+    return handler || sliding_;
+}
+
 Rect Switch::thumbRect() const {
-    // The thumb's place from 0 (off) to 1 (on): a transition into or out of Checked slides it
-    // across the thumb part's own duration; any other transition leaves it at its end.
-    const bool to = checked();
-    float at = to ? 1.f : 0.f;
-    if (detail::SkinClocks::transitionFrom(*this).has(WidgetState::Checked) != to) {
-        const float progress = detail::SkinClocks::transitionProgress(*this, 2);
-        at = to ? progress : 1.f - progress;
-    }
     const Rect track = trackRect();
     const float travel = kTrackW - 2 * kThumbInset - kThumb;
-    return {track.x + kThumbInset + travel * at, track.y + kThumbInset, kThumb, kThumb};
+    return {track.x + kThumbInset + travel * thumbAt(), track.y + kThumbInset, kThumb, kThumb};
 }
 
 Rect Switch::inkBounds() const {
@@ -261,8 +288,7 @@ Rect Switch::inkBounds() const {
 
 void Switch::activate() {
     const bool next = !checked();
-    setCheckedState(next);
-    invalidatePaint();
+    flip(next);
     toggled.emit(next);
 }
 

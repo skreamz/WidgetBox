@@ -69,7 +69,7 @@ const Row kRows[] = {
     {AccessRole::Splitter, 50033, "splitter", 53, "split pane", "AXSplitter", ""},
     {AccessRole::Window, 50032, "", 23, "frame", "AXGroup", ""},
     {AccessRole::Tooltip, 50022, "", 64, "tool tip", "AXHelpTag", ""},
-    {AccessRole::Switch, 50000, "toggle switch", 130, "switch", "AXCheckBox", "AXSwitch"},
+    {AccessRole::Switch, 50000, "toggle switch", 62, "toggle button", "AXCheckBox", "AXSwitch"},
 };
 
 AccessNode nodeOf(AccessRole r) {
@@ -120,9 +120,9 @@ TEST_CASE("a Switch is a switch where the platform has one, and a toggle elsewhe
     n.info.states.checkable = true;
     // macOS: NSSwitch's role and subrole.
     CHECK(nd::macRole(n) == nd::MacRole{"AXCheckBox", "AXSwitch"});
-    // AT-SPI: ATSPI_ROLE_SWITCH (at-spi2-core 2.56), not the checkable Button's toggle button.
-    CHECK(nd::atspiRole(n.info) == 130);
-    CHECK(nd::atspiRoleName(n.info) == "switch");
+    // AT-SPI: a toggle button, as a checkable Button (ATSPI_ROLE_SWITCH is too new to rely on).
+    CHECK(nd::atspiRole(n.info) == 62);
+    CHECK(nd::atspiRoleName(n.info) == "toggle button");
     // UIA: a Button with the Toggle pattern (no Invoke) and the "toggle switch" localized type,
     // as the Windows ToggleSwitch reports.
     CHECK(nd::uiaControlType(n.info.role) == 50000);
@@ -136,11 +136,10 @@ TEST_CASE("a Switch is a switch where the platform has one, and a toggle elsewhe
     const auto st = nd::atspiStates(n.info, true);
     CHECK(bit(st, nd::atspi_state::kCheckable));
     CHECK(bit(st, nd::atspi_state::kChecked));
-    // A checkable Button stays a toggle button: the two differ on every platform that can tell.
+    // A checkable Button stays a toggle button: the two differ on macOS and UIA.
     AccessNode b = nodeOf(AccessRole::Button);
     b.info.states.checkable = true;
     CHECK(nd::macRole(b) != nd::macRole(n));
-    CHECK(nd::atspiRole(b.info) != nd::atspiRole(n.info));
     CHECK(nd::uiaLocalizedType(b.info.role) != nd::uiaLocalizedType(n.info.role));
 }
 
@@ -464,11 +463,7 @@ TEST_CASE("AT-SPI values match atspi-constants.h") {
         {AccessRole::Status, ATSPI_ROLE_STATUS_BAR}, {AccessRole::ScrollArea, ATSPI_ROLE_SCROLL_PANE},
         {AccessRole::Splitter, ATSPI_ROLE_SPLIT_PANE}, {AccessRole::Window, ATSPI_ROLE_FRAME},
         {AccessRole::Tooltip, ATSPI_ROLE_TOOL_TIP},
-#ifdef WB_ATSPI_HAS_SWITCH
-        {AccessRole::Switch, ATSPI_ROLE_SWITCH},
-#else
-        {AccessRole::Switch, 130},  // ATSPI_ROLE_SWITCH: at-spi2-core 2.56 and later
-#endif
+        {AccessRole::Switch, ATSPI_ROLE_TOGGLE_BUTTON},
     };
     static_assert(sizeof(roles) / sizeof(roles[0]) == kRoleCount);
     for (const R& r : roles) {

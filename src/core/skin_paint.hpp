@@ -52,11 +52,6 @@ struct SkinClocks {
     // The widget state its latest style transition left (its resolved state before any ran):
     // while a cross-fade runs, whether a mark showed in the outgoing look.
     static WidgetStates transitionFrom(const Widget& w);
-    // The eased progress, 0 to 1, of the latest style transition on the slot's track, on the
-    // track's own duration and ease (or a running theme transition's): 1 when it is not running
-    // (finished, snapped, no transition), under reduced motion, and for a slot the widget does
-    // not have.
-    static float transitionProgress(const Widget& w, PartSlot slot);
     // Lowers the widget's skinNextFrame to `at` (allocating its visual block if it has none).
     static void noteFrameChange(const Widget& w, double at);
 };

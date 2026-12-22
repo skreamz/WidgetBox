@@ -243,9 +243,9 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 
 - A click, Enter, Space, gamepad A or the screen reader's Activate flips it and emits `toggled`.
 - It draws a 36 x 20 track (part `track`), a 16 x 16 thumb (part `thumb`) inset 2 in it, an 8 gap, then the text. It measures {36 + 8 + text width, max(20, text height)} plus the padding.
-- The thumb slides with the Checked transition, on the `thumb` part's own `transition` time and ease. It moves at once under Reduce Motion (`Context::reducedMotion()`) or with no transition. `thumbRect()` is where it is now.
+- The thumb slides each time it flips, over the `thumb` part's `transition` time and ease, from wherever it is: a flip mid-slide reverses from there, and hover, press or a theme change does not disturb it. It moves at once under Reduce Motion (`Context::reducedMotion()`) or with no transition. `thumbRect()` is where it is now.
 - In the built-in themes the track is the border colour, and the primary colour while on; the thumb is white with a shadow.
-- Screen readers hear a switch with its on or off state (`AccessRole::Switch`): AT-SPI's switch role, AppKit's `AXSwitch` subrole, Android's `Switch` class, the Windows "toggle switch" (a Button with the Toggle pattern) and, from iOS 17, the toggle button trait.
+- Screen readers hear a switch with its on or off state (`AccessRole::Switch`): AT-SPI's toggle button, AppKit's `AXSwitch` subrole, Android's `Switch` class, the Windows "toggle switch" (a Button with the Toggle pattern) and, from iOS 17, the toggle button trait.
 
 ```cpp
 auto& music = settings.add<wb::Switch>("Music");

@@ -10,6 +10,7 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -577,6 +578,95 @@ TEST_CASE("the Switch thumb sits at the track's ends and slides with the Checked
     sw.setEnabled(false);
     ctx.update(0);
     CHECK(sw.thumbRect().x == doctest::Approx(track.x + 2));
+}
+
+TEST_CASE("the Switch thumb keeps sliding through a press or a theme change mid-slide") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    ctx.setReducedMotionOverride(false);
+    auto& sw = w.root().add<wb::Row>().add<PartSwitch>("Wi-Fi");
+    ctx.update(0);
+    const wb::Rect track = trackOf(sw);
+    const float off = track.x + 2, on = track.x + 18;
+    const float seconds = sw.partStyle(1).transitionSeconds;
+    REQUIRE(seconds > 0.f);
+
+    SUBCASE("a press") {
+        sw.setChecked(true);
+        ctx.update(0);
+        ctx.update(seconds * 0.5f);
+        const float mid = sw.thumbRect().x;
+        CHECK(mid == doctest::Approx(off + 8));
+        // Down without Up: the Pressed state changes (a style transition that leaves Checked).
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, {}, centre(sw)});
+        ctx.update(seconds * 0.1f);
+        CHECK(sw.thumbRect().x > mid);
+        CHECK(sw.thumbRect().x < on);
+        ctx.update(seconds);
+        CHECK(sw.thumbRect().x == doctest::Approx(on));
+        CHECK(sw.checked());
+    }
+    SUBCASE("a theme change") {
+        sw.setChecked(true);
+        ctx.update(0);
+        ctx.update(seconds * 0.5f);
+        const float mid = sw.thumbRect().x;
+        ctx.setTheme(wb::themes::light());  // snaps every style
+        ctx.update(seconds * 0.1f);
+        CHECK(sw.thumbRect().x > mid);
+        CHECK(sw.thumbRect().x < on);
+        ctx.update(seconds);
+        CHECK(sw.thumbRect().x == doctest::Approx(on));
+    }
+    SUBCASE("a quick double toggle reverses from where the thumb is") {
+        sw.setChecked(true);
+        ctx.update(0);
+        ctx.update(seconds * 0.25f);
+        const float at = sw.thumbRect().x;
+        CHECK(at > off);
+        CHECK(at < off + 8);
+        sw.setChecked(false);
+        ctx.update(0);
+        CHECK(sw.thumbRect().x == doctest::Approx(at));  // no jump
+        ctx.update(seconds * 0.5f);                       // half way back from there
+        CHECK(sw.thumbRect().x == doctest::Approx(off + (at - off) * 0.5f));
+        ctx.update(seconds);
+        CHECK(sw.thumbRect().x == doctest::Approx(off));
+    }
+    SUBCASE("a toggle by click slides too, and setChecked to the same value does not restart") {
+        click(ctx, w, centre(sw));  // updates 0
+        CHECK(sw.checked());
+        CHECK(sw.thumbRect().x == doctest::Approx(off));
+        ctx.update(seconds * 0.5f);
+        CHECK(sw.thumbRect().x == doctest::Approx(off + 8));
+        sw.setChecked(true);
+        CHECK(sw.thumbRect().x == doctest::Approx(off + 8));
+        ctx.update(seconds);
+        CHECK(sw.thumbRect().x == doctest::Approx(on));
+    }
+}
+
+TEST_CASE("a sliding Switch asks for frames until the slide ends") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    ctx.setReducedMotionOverride(false);
+    auto& sw = w.root().add<wb::Row>().add<PartSwitch>("Wi-Fi");
+    ctx.update(1.f);
+    (void)ctx.paintWindow(w);
+    const float seconds = sw.partStyle(1).transitionSeconds;
+    sw.setChecked(true);
+    ctx.update(0);
+    ctx.update(seconds * 0.5f);
+    ctx.setTheme(wb::themes::light());  // the style transition ends at once: only the slide runs
+    ctx.update(0);
+    ctx.render();
+    ctx.update(seconds * 0.1f);
+    CHECK(ctx.needsRedraw());
+    ctx.update(seconds);
+    ctx.render();
+    ctx.update(0.01f);
+    ctx.update(0.01f);
+    ctx.render();
+    ctx.update(0.01f);
+    CHECK_FALSE(ctx.needsRedraw());
 }
 
 TEST_CASE("under Reduce Motion the Switch thumb moves at once") {

@@ -162,21 +162,6 @@ std::optional<float> SkinClocks::heldFrame(const Widget& w) {
 
 WidgetStates SkinClocks::transitionFrom(const Widget& w) { return w.style_.fromState; }
 
-float SkinClocks::transitionProgress(const Widget& w, PartSlot slot) {
-    const Widget::StyleState& st = w.style_;
-    const Widget::StyleTrack* t = nullptr;
-    if (slot == 0) t = &st.self;
-    else if (slot - 1u < st.parts.size()) t = &st.parts[slot - 1u];
-    if (!t || !t->animating) return 1.f;
-    if (const Context* c = w.context(); c && c->reducedMotion()) return 1.f;
-    // As Widget::updateStyle advances the track.
-    const bool themed = st.themeSeconds > 0.f;
-    const float duration = themed ? st.themeSeconds : t->to.transitionSeconds;
-    if (!(duration > 0.f) || st.elapsed >= duration) return 1.f;
-    const Easing ease = themed ? Easing{Ease::OutCubic} : t->to.transitionEase;
-    return std::clamp(ease(st.elapsed / duration), 0.f, 1.f);
-}
-
 void SkinClocks::noteFrameChange(const Widget& w, double at) {
     // A widget is never a const object: the helpers see it const only through paint.
     WidgetVisual& v = const_cast<Widget&>(w).visual();

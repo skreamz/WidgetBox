@@ -46,7 +46,8 @@ int uiaLiveSetting(AccessLive l);
 // ---- AT-SPI ----
 
 // AtspiRole values, verbatim from at-spi2-core's atspi-constants.h (enum order). Switch is
-// ATSPI_ROLE_SWITCH (130, "switch"), added in at-spi2-core 2.56.
+// TOGGLE_BUTTON (62, "toggle button"), not ATSPI_ROLE_SWITCH (130), which only at-spi2-core 2.56
+// and later know.
 std::uint32_t atspiRole(AccessRole r);
 // GetRoleName: "push button", "check box", ...
 std::string_view atspiRoleName(AccessRole r);

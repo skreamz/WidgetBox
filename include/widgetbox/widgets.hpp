@@ -339,16 +339,18 @@ private:
 /// Activate action flips it and emits toggled; setChecked emits nothing. It measures
 /// {36 + 8 + text width, max(20, text height)} plus the padding, the track centred down.
 ///
-/// The thumb slides with the Checked transition: across the thumb part's own transitionSeconds
-/// and ease, at once under Context::reducedMotion() or with no transition. A transition that
-/// does not change Checked (hover, disabled) leaves it at its end. typeName "Switch",
-/// Role::Switch, AccessRole::Switch (checkable, checked while on).
+/// The thumb slides on its own clock each time Checked flips (setChecked or a user toggle), over
+/// the thumb part's transitionSeconds and transitionEase in Context::time(), from wherever it
+/// was: a flip mid-slide reverses from the current place, and other state changes (hover,
+/// press, a theme change) do not disturb it. It moves at once under Context::reducedMotion(),
+/// with no transition, and for a flip outside a Context. typeName "Switch", Role::Switch,
+/// AccessRole::Switch (checkable, checked while on).
 class Switch : public detail::Toggle {
 public:
     /// An off switch labelled `text`.
     explicit Switch(std::string text);
-    /// Sets the Checked state; emits nothing.
-    Switch& setChecked(bool on) { setCheckedState(on); return *this; }
+    /// Sets the Checked state, sliding the thumb when it changes; emits nothing.
+    Switch& setChecked(bool on) { flip(on); return *this; }
     /// Replaces the text (relayouts and repaints).
     Switch& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
     /// Connects fn to toggled.
@@ -358,8 +360,8 @@ public:
     /// {36 + 8 + text width, max(20, text height)} plus the padding.
     Size measure(Size available) override;
     /// Where the thumb is drawn now, in the coordinates of bounds(): 16 x 16, 2 below the
-    /// track's top, and 2 + 16 * p from its left, p running from 0 (off) to 1 (on) with the
-    /// Checked transition.
+    /// track's top, and 2 + 16 * p from its left, p running from 0 (off) to 1 (on) as the
+    /// thumb slides.
     Rect thumbRect() const;
     /// Widget::inkBounds grown by the thumb's shadow at either end of its travel.
     Rect inkBounds() const override;
@@ -375,10 +377,22 @@ protected:
     void paintIndicator(Painter& p, Rect box, const Style& part) override;
     /// {"track", "thumb"}.
     std::span<const std::string_view> styleParts() const override;
+    /// Keeps redrawing while the thumb slides (and runs Widget::tick's onTick handler).
+    bool tick(float dt) override;
 
 private:
     /// The track's rect in the coordinates of bounds().
     Rect trackRect() const;
+    /// Sets Checked to `on`; when that changes it, starts a slide from the thumb's current place.
+    void flip(bool on);
+    /// The slide's eased progress, 0 to 1 (1 when none runs).
+    float slideProgress() const;
+    /// The thumb's place, 0 (off end) to 1 (on end).
+    float thumbAt() const;
+
+    float slideFrom_ = 0;     ///< the thumb's place when the slide began
+    double slideStart_ = 0;   ///< Context::time() when the slide began
+    bool sliding_ = false;    ///< a slide began in a Context and has not been seen to finish
 };
 
 /// Empty space. Spacer() takes the free space in a Row or Column (layout().stretch = 1) and
