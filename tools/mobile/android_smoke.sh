@@ -185,14 +185,29 @@ GAME_DISPLAY_SET=  # game mode overrode the display's size and density (the tear
 SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night mode (teardown resets them)
 DENSITY_SET=       # a step overrode the display's density (the teardown resets it)
 OVERLAY_SET=       # step 9a enabled this resource overlay (the teardown disables it)
-SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts the image's defaults back
-# The image's own defaults for the two screen settings, which the teardown writes back whatever the
-# run found: AOSP's SettingsProvider defaults (def_stay_on_while_plugged_in false,
-# def_screen_off_timeout 60000 ms), which the API 33 google_apis image does not override. Fixed
-# values, not the ones found at start: a value something outside left on the AVD (it is not run
-# with -read-only) would otherwise be kept for good. The values found are logged at start.
-DEFAULT_STAY_ON=0
-DEFAULT_SCREEN_OFF_TIMEOUT=60000
+SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts the values back (below)
+# The two screen settings: the teardown writes back the values found at start (logged then), unless
+# they are not the AVD's own:
+#   - stay_on_while_plugged_in 7 is the script's own `svc power stayon true`, left by a run that
+#     died before its teardown;
+#   - 0 and 60000 are what two runs of an earlier version of this teardown wrote (fixed values
+#     that were not the image's).
+# Then it writes the emulator image's own defaults, as the first run's log showed them: the
+# goldfish overlay's SettingsProvider values, stay on while plugged in (stored as 1) and a screen
+# timeout of Integer.MAX_VALUE.
+IMAGE_STAY_ON=1
+IMAGE_SCREEN_OFF_TIMEOUT=2147483647
+FOUND_STAY_ON=
+FOUND_SCREEN_OFF_TIMEOUT=
+# screen_restore_values: the two values the teardown writes, "<stay_on> <screen_off_timeout>".
+screen_restore_values() {
+    local stay=$FOUND_STAY_ON off=$FOUND_SCREEN_OFF_TIMEOUT
+    if [[ ! $stay =~ ^[0-9]+$ || ! $off =~ ^[0-9]+$ || $stay == 7 || ($stay == 0 && $off == 60000) ]]; then
+        stay=$IMAGE_STAY_ON
+        off=$IMAGE_SCREEN_OFF_TIMEOUT
+    fi
+    echo "$stay $off"
+}
 emulator_gone() {
     local state
     state=$(ps -o stat= -p "$EMU_PID" 2>/dev/null || true)
@@ -224,9 +239,12 @@ teardown() {
         # Only ever touch emulator-5580 when it is provably ours; otherwise kill only our PID.
         if is_ours; then
             if [[ -n $SCREEN_SET && $(adbx get-state 2>/dev/null) == device ]]; then
-                # The image's defaults (see DEFAULT_STAY_ON above), not the values found at start.
-                adbx shell settings put global stay_on_while_plugged_in "$DEFAULT_STAY_ON"
-                adbx shell settings put system screen_off_timeout "$DEFAULT_SCREEN_OFF_TIMEOUT"
+                # The values found at start, or the image's defaults (see IMAGE_STAY_ON above).
+                local restore_stay restore_off
+                read -r restore_stay restore_off <<<"$(screen_restore_values)"
+                say "screen settings put back: stay_on_while_plugged_in=$restore_stay screen_off_timeout=$restore_off"
+                adbx shell settings put global stay_on_while_plugged_in "$restore_stay"
+                adbx shell settings put system screen_off_timeout "$restore_off"
                 # As below: the settings provider writes its files a moment later.
                 sleep 3
                 adbx shell sync
@@ -611,7 +629,9 @@ adbx shell settings put global hide_error_dialogs 1
 # apps don't ask: the script keeps the emulator's screen on itself, so a long step without input
 # never turns it off (that would pause the activity). The EXIT trap writes the image's defaults
 # back. The values found are logged: one that differs from the defaults was left by something else.
-say "screen settings found: stay_on_while_plugged_in=$(adbx shell settings get global stay_on_while_plugged_in | tr -d '\r') screen_off_timeout=$(adbx shell settings get system screen_off_timeout | tr -d '\r') (defaults $DEFAULT_STAY_ON and $DEFAULT_SCREEN_OFF_TIMEOUT)"
+FOUND_STAY_ON=$(adbx shell settings get global stay_on_while_plugged_in | tr -d '\r')
+FOUND_SCREEN_OFF_TIMEOUT=$(adbx shell settings get system screen_off_timeout | tr -d '\r')
+say "screen settings found: stay_on_while_plugged_in=$FOUND_STAY_ON screen_off_timeout=$FOUND_SCREEN_OFF_TIMEOUT (the teardown puts back: $(screen_restore_values))"
 SCREEN_SET=1
 adbx shell svc power stayon true
 # Smoke mode's step 6b changes the font scale, the animator scale and night mode: start from their
@@ -1006,6 +1026,13 @@ if [[ $MODE == game ]]; then
     #     SDL's background and foreground). The tour then goes on and must still finish with 0.
     recreate_embedded "game" 'game-ui activity re-created' 'game-ui frame-after-recreation'
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
+    # The tour's resized step ends on any held size change: one the re-creation made (the new
+    # window at another size) would end it before the rotation, which would then land in a
+    # checked step. Say so plainly instead.
+    if (($(count 'game-tour resized ok') > 0)); then
+        logs | tr -d '\r' | grep -E 'game-ui (window-size|waiting-for-rotation)' | tail -n 5 >&2 || true
+        die "game: the re-creation changed the window's size and ended the tour's rotation wait (game-tour resized ok before the rotation)"
+    fi
     read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-rotation)"
     [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-rotation line"
     if ((PW > PH)); then
