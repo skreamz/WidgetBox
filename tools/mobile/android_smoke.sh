@@ -1586,8 +1586,11 @@ adbx shell am force-stop "$PACKAGE"
 #     --wb-smoke-recreate=<n>[,<gap ms>] (WidgetBoxActivity's debug-only test hook, asked at
 #     frame 10). Each run: "recreate-requested", WidgetBoxActivity keeping SDL's thread n times,
 #     then "test re-creations done", never "host parked: false", "wb::App: activity re-created",
-#     a frame drawn after the last re-creation, the same pid, one "main-start", and a tap on the
-#     button that counts. After each run the app collects its garbage (wb_gc) and dumpsys meminfo
+#     a frame drawn after the last re-creation, the same pid, one "main-start", the clipboard
+#     written and read back after the last re-creation (--wb-smoke-clipboard: "clipboard ok", never
+#     "clipboard fail"; the system's change notices, "clipboard-update", are counted, not
+#     required: Android sends them only to a focused app), and a tap on the button that counts.
+#     After each run the app collects its garbage (wb_gc) and dumpsys meminfo
 #     counts the live activities; after the first and the last run it must settle at 2 or fewer
 #     within 90 s (the current activity and the first, which SDL's main() frame holds), and not
 #     grow from the first run to the last, or the script dumps the app's heap, prints the reference
@@ -1602,7 +1605,7 @@ adbx shell am force-stop "$PACKAGE"
 recreate_run() {
     local spec=$1 n=${1%%,*} c
     say "re-creation through recreate(): $spec"
-    fresh_app "--wb-smoke-recreate=$spec" nofocus
+    fresh_app "--wb-smoke-recreate=$spec --wb-smoke-clipboard" nofocus
     wait_for "WB_SMOKE recreate-requested n=$n " "$MARKER_TIMEOUT"
     wait_count "$KEPT" "$n" "$MARKER_TIMEOUT"
     wait_for 'WidgetBoxActivity *: test re-creations done' "$MARKER_TIMEOUT"
@@ -1616,9 +1619,16 @@ recreate_run() {
     (($(count "$KEPT") == n)) || { dump_app_log; die "$(count "$KEPT") re-creations kept, $n asked ($spec)"; }
     same_process "re-creation $spec"
     ready_after_recreation "re-creation $spec"
+    # The clipboard through the last activity's handler (SDL's, on the application's
+    # ClipboardManager): written at its frame-after-resume and read back.
+    wait_after "$KEPT" 'WB_SMOKE clipboard (ok|fail) n=' "$MARKER_TIMEOUT"
+    if logs | grep -qE 'WB_SMOKE clipboard fail'; then
+        logs | grep -E 'WB_SMOKE clipboard' >&2
+        die "the clipboard failed across re-creation $spec"
+    fi
     c=$(counter)
     tap_counts "${c:-0}" "re-creation $spec"
-    say "re-creation $spec: kept $n, SDL resumed first in $(count 're-creation starts in onPause; host parked: true \(resumed first\)'), re-attach pending in $(count 're-creation starts in onPause; .*re-attach pending'), wb::App re-bound $(count 'wb::App: activity re-created') times, pid $pid"
+    say "re-creation $spec: kept $n, SDL resumed first in $(count 're-creation starts in onPause; host parked: true \(resumed first\)'), re-attach pending in $(count 're-creation starts in onPause; .*re-attach pending'), wb::App re-bound $(count 'wb::App: activity re-created') times, clipboard ok $(count 'WB_SMOKE clipboard ok') with $(count 'WB_SMOKE clipboard-update') system notice(s), pid $pid"
     logs | grep -E 'WidgetBoxActivity *: re-creation starts' | sed 's/^/android smoke:   /' || true
 }
 recreate_run 1

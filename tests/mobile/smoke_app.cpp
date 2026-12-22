@@ -130,11 +130,22 @@
 // n=<n> gap=<gap>". Configuration changes no longer re-create the activity, so this is how the
 // script re-creates it. Elsewhere it logs "recreate-unavailable". Test code, not library API.
 //
+// Clipboard, with --wb-smoke-clipboard (the Android script passes it with --wb-smoke-recreate):
+// at frame 10 and at every "frame-after-resume" (so after each re-creation, through the new
+// activity's clipboard handler) the app writes "wb-smoke-clip-<k>" (SDL_SetClipboardText), then
+// reads the clipboard every frame until it holds that text: "clipboard ok n=<k>", or after 15 s
+// "clipboard fail n=<k> got=<text>" (Android lets only a focused app read it, so the first reads
+// after a resume may come too early). A change notice from the system after the write
+// (SDL_EVENT_CLIPBOARD_UPDATE with owner false: SDL's Java listener, onPrimaryClipChanged) logs
+// "clipboard-update n=<k>" once per write; Android sends it only to a focused app.
+//
 // Flags: --wb-smoke-continuous requests a redraw every frame; --wb-smoke-idle is the idle mode
 // above; --wb-smoke-picker the system picker steps above; --wb-smoke-a11y the iOS accessibility
-// read-back above; --wb-smoke-recreate the re-creation above; --wb-smoke-exit-after=<n> quits
+// read-back above; --wb-smoke-recreate the re-creation above; --wb-smoke-clipboard the clipboard
+// check above; --wb-smoke-exit-after=<n> quits
 // after n frames.
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -495,12 +506,74 @@ bool nearTexel(const std::array<std::uint8_t, 4>& px, const std::array<std::uint
     return true;
 }
 
+// --wb-smoke-clipboard (see the top of this file).
+class ClipboardProbe {
+public:
+    explicit ClipboardProbe(wb::App& app) : app_(app) {
+        if (!SDL_AddEventWatch(&ClipboardProbe::watch, this))
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE clipboard: no event watch: %s", SDL_GetError());
+    }
+    ~ClipboardProbe() { SDL_RemoveEventWatch(&ClipboardProbe::watch, this); }
+    ClipboardProbe(const ClipboardProbe&) = delete;
+    ClipboardProbe& operator=(const ClipboardProbe&) = delete;
+
+    void write() {
+        ++round_;
+        text_ = "wb-smoke-clip-" + std::to_string(round_);
+        reported_.store(false);
+        noticed_.store(round_);
+        if (!SDL_SetClipboardText(text_.c_str())) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE clipboard fail n=%d set: %s", round_, SDL_GetError());
+            return;
+        }
+        pending_ = true;
+        deadline_ = SDL_GetTicks() + 15000;
+    }
+
+    // Each frame: the read-back while one is pending, and the change notice.
+    void step() {
+        if (updates_.exchange(false) && !reported_.exchange(true))
+            WB_SMOKE_LOG("clipboard-update n=%d", noticed_.load());
+        if (!pending_) return;
+        char* got = SDL_GetClipboardText();
+        const std::string text = got ? got : "";
+        SDL_free(got);
+        if (text == text_) {
+            pending_ = false;
+            WB_SMOKE_LOG("clipboard ok n=%d", round_);
+        } else if (SDL_GetTicks() > deadline_) {
+            pending_ = false;
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "WB_SMOKE clipboard fail n=%d got=%s", round_, text.c_str());
+        } else {
+            app_.context().requestRedraw();  // read again next frame
+        }
+    }
+
+private:
+    // Any thread: SDL pushes Java's notice from the UI thread.
+    static bool SDLCALL watch(void* self, SDL_Event* e) {
+        if (e->type == SDL_EVENT_CLIPBOARD_UPDATE && !e->clipboard.owner)
+            static_cast<ClipboardProbe*>(self)->updates_.store(true);
+        return true;
+    }
+
+    wb::App& app_;
+    int round_ = 0;
+    std::string text_;
+    bool pending_ = false;
+    Uint64 deadline_ = 0;
+    std::atomic<bool> updates_{false};
+    std::atomic<bool> reported_{true};
+    std::atomic<int> noticed_{0};
+};
+
 struct Flags {
     bool continuous = false;
     bool idle = false;  // wins over continuous
     bool picker = false;
     bool a11y = false;
     bool orientation = false;
+    bool clipboard = false;
     int recreateCount = 0;  // --wb-smoke-recreate: 0 none
     int recreateGapMs = 0;
     std::uint64_t exitAfter = 0;  // 0: never
@@ -530,6 +603,8 @@ Flags parseFlags(int argc, char* argv[]) {
             f.a11y = true;
         } else if (arg == "--wb-smoke-orientation") {
             f.orientation = true;
+        } else if (arg == "--wb-smoke-clipboard") {
+            f.clipboard = true;
         } else if (arg.starts_with(recreate)) {
             const std::string_view spec = arg.substr(recreate.size());
             const std::size_t comma = spec.find(',');
@@ -1081,6 +1156,8 @@ int runSmoke(const Flags& flags) {
     }
     std::optional<A11yProbe> a11yProbe;
     if (flags.a11y) a11yProbe.emplace(app);
+    std::optional<ClipboardProbe> clipboardProbe;
+    if (flags.clipboard) clipboardProbe.emplace(app);
     while (app.iterate(true)) {
         const std::uint64_t frames = app.frameCount();
         if (frames >= 1 && !loggedFrame1) {
@@ -1091,6 +1168,7 @@ int runSmoke(const Flags& flags) {
             loggedFrame10 = true;
             WB_SMOKE_LOG("frames=10");
             if (pickerProbe) pickerProbe->start();
+            if (clipboardProbe) clipboardProbe->write();
             if (flags.recreateCount > 0) {
                 if (requestRecreations(flags.recreateCount, flags.recreateGapMs))
                     WB_SMOKE_LOG("recreate-requested n=%d gap=%d", flags.recreateCount, flags.recreateGapMs);
@@ -1245,6 +1323,7 @@ int runSmoke(const Flags& flags) {
         if (awaitResumeFrame && frames > framesAtResume) {
             awaitResumeFrame = false;
             WB_SMOKE_LOG("frame-after-resume");
+            if (clipboardProbe) clipboardProbe->write();
         }
 
         if (frames >= 1) {
@@ -1431,6 +1510,7 @@ int runSmoke(const Flags& flags) {
         if (flags.exitAfter > 0 && frames >= flags.exitAfter) app.quit(0);
         if (flags.continuous) app.context().requestRedraw();
         if (a11yProbe) a11yProbe->step();
+        if (clipboardProbe) clipboardProbe->step();
         if (idleProbe) idleProbe->step();  // last: what the next iterate(true) will see
     }
     return 0;  // every quit path (exit-after, Back, SDL_EVENT_QUIT, Terminating) quits with 0

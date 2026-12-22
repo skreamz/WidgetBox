@@ -56,7 +56,16 @@ public class WidgetBoxActivity extends SDLActivity {
      *    activity's ClipboardManager (created with the activity as its context). The manager hands
      *    the system a binder stub, a GC root, so the handler, the manager and the whole destroyed
      *    activity stay (about 345 KB each, 1 local binder: what the downstream report measured).
-     *    Fixed: onDestroy removes the old handler (releaseForKeptRecreation).
+     *    Removing the listener is not enough: the manager keeps its own service-listener stub
+     *    (ClipboardManager$1, this$0 the manager, whose mContext is the activity) registered with
+     *    system_server, a JNI global until system_server drops its proxy, which it may never do
+     *    while the app runs (a device heap dump after 6 re-creations showed exactly that chain).
+     *    Fixed in two parts: getSystemService(CLIPBOARD_SERVICE) here returns the application's
+     *    ClipboardManager (SDLClipboardHandler asks SDL.getContext(), this activity, for it), so
+     *    no manager with an activity as its context ever gets a listener, and its stub holds only
+     *    the application; and onDestroy removes the old handler (releaseForKeptRecreation), so
+     *    handlers do not pile up on that one shared manager. Reads, writes and the change
+     *    notifications go through the same manager as before, for the same package and user.
      *  - the surface's accelerometer listener (SDLSurface.handleResume and the SDL thread's start):
      *    the SensorManager holds the old surface. Normally removed when SDL pauses, but a kept
      *    re-creation does not guarantee that pause reached the old surface. Fixed likewise.
@@ -294,11 +303,24 @@ public class WidgetBoxActivity extends SDLActivity {
         super.onDestroy();  // SDL's quit; a new onCreate in this process then exits
     }
 
+    // The clipboard is the application's (see the comment above onCreate): SDLClipboardHandler
+    // gets its manager from SDL.getContext(), this activity, and an activity's own manager would
+    // tie the activity to the binder stub the manager registers with system_server. Before
+    // attachBaseContext there is no application context: the activity's own answer then.
+    @Override
+    public Object getSystemService(String name) {
+        if (Context.CLIPBOARD_SERVICE.equals(name) && getBaseContext() != null) {
+            Context app = getApplicationContext();
+            if (app != null) return app.getSystemService(name);
+        }
+        return super.getSystemService(name);
+    }
+
     // A kept re-creation's onDestroy: removes what SDL registered for this activity and would
     // otherwise keep alive (see the comment above onCreate). SDLClipboardHandler is package-private
     // in org.libsdl.app, so its listener is reached through the public interface it implements; it
-    // was added to this activity's ClipboardManager (SDL.getContext() was this activity), the same
-    // instance getSystemService returns here. The host is parked: SDL's thread calls no clipboard
+    // was added to the application's ClipboardManager (getSystemService above), the same instance
+    // getSystemService returns here. The host is parked: SDL's thread calls no clipboard
     // method meanwhile, and the new onCreate makes its own handler.
     private void releaseForKeptRecreation() {
         Object handler = mClipboardHandler;
