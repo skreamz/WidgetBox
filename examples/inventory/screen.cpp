@@ -504,8 +504,9 @@ void Screen::changed(std::optional<Loc> landed, bool animateBars) {
     refreshSheet(animateBars);
     refreshCounts();
     if (landed) startShine(viewOf(*landed));
-    // An open card shows the inventory as it was.
-    if (tipOpen()) win_.hideTooltip();
+    // An open card is rebuilt from the new inventory, keeping why it shows (a hover, the focus or
+    // a flag); a slot left empty has no card, so its card hides.
+    win_.refreshTooltip();
     refreshSelection();
 }
 
@@ -536,8 +537,9 @@ void Screen::refreshSlot(SlotView& s) {
         if (stack) name += ", " + std::to_string(e->count);
         if (!l.isBag()) name = std::string(slotName(l.slot())) + ": " + name;
         s.setAccessibleName(std::move(name));
-        // The card's short text: what screen readers read as the slot's description.
-        if (s.tooltip() != item.flavour) s.setTooltip(item.flavour);
+        // The card's short text: what screen readers read as the slot's description. (Not the
+        // slot's tooltip text: changing that would hide the card, which refreshTooltip rebuilds.)
+        s.setAccessibleDescription(item.flavour);
     } else {
         if (l.isBag()) {
             s.icon().setVisible(false, wb::Transition::Immediate);
@@ -548,7 +550,7 @@ void Screen::refreshSlot(SlotView& s) {
             s.setAccessibleName(std::string(slotName(l.slot())) + ": empty");
         }
         setTag(s, "empty");
-        if (!s.tooltip().empty()) s.setTooltip("");
+        s.setAccessibleDescription({});
         if (s.count().visible()) s.count().setVisible(false, wb::Transition::Immediate);
     }
     // The bag's filter dims what does not match: faded, without its glow, the icon grey.
@@ -651,7 +653,8 @@ void Screen::refreshSelection() {
 }
 
 std::unique_ptr<wb::Widget> Screen::makeTip(const SlotView& s) {
-    // An empty slot has no card (null shows nothing), and nor does a slot during a drag.
+    // An empty slot has no card (null shows nothing), and nor does a slot during a drag: a pointer
+    // drag stops hover tooltips, but a sticky drag and a focus tooltip are not stopped by one.
     if (!inv_.itemAt(s.loc()) || ctx_.dragActive()) return nullptr;
     const Loc l = s.loc();
     const Item& item = *inv_.itemAt(l);

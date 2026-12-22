@@ -31,7 +31,8 @@
 //   a stat it would lose listed at 0), what it is compared with, its flavour line, its salvage
 //   value and the prompts for what A and X do to it. The window shows it on the pointer's hover
 //   and on keyboard or pad focus (Window::setTooltipOnFocus), whichever came last, after the
-//   tooltip delay; it hides during a drag and when the inventory changes under it. A single
+//   tooltip delay; it hides during a drag, and an inventory change rebuilds it in place
+//   (Window::refreshTooltip; a slot left empty has none). A single
 //   click only focuses a slot (Widget::setActivateOnClick(false)); Enter, Space and A act.
 // - Skin: inventory.wbtheme, read in place with hot reload (WIDGETBOX_THEME_DIR overrides the
 //   folder): nine-slice panels, slot frames per rarity with hover and selected states, tabs,

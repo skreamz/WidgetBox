@@ -412,7 +412,7 @@ win.showTooltip(chart, chart.pointRect(i), wb::TooltipSide::Above);
 win.showTooltip(chart, chart.pointRect(i), wb::TooltipSide::Above);
 ```
 
-The `widgetbox_inventory` example's item card is each slot's tooltip content. The window shows it on a hover, and on keyboard and gamepad focus through `setTooltipOnFocus(true)`, so the example keeps no tooltip bookkeeping of its own; the item's flavour line is the slot's plain tooltip text, which screen readers read. The `widgetbox_dashboard` example's `--tooltip` card is the traffic chart's tooltip content, pinned above a data point with `showTooltip(chart, spot, TooltipSide::Above)` and moved there again every frame.
+The `widgetbox_inventory` example's item card is each slot's tooltip content. The window shows it on a hover, and on keyboard and gamepad focus through `setTooltipOnFocus(true)`, so the example keeps no tooltip bookkeeping of its own; an inventory change calls `refreshTooltip()`, so an open card shows the new item. The `widgetbox_dashboard` example's `--tooltip` card is the traffic chart's tooltip content, pinned above a data point with `showTooltip(chart, spot, TooltipSide::Above)` and moved there again every frame.
 
 ### Text input rules
 

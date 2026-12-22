@@ -11,7 +11,6 @@
 #include <vector>
 
 #include <widgetbox/context.hpp>
-#include <widgetbox/popup.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/theme.hpp>
@@ -131,8 +130,7 @@ std::string Screen::checkSlots() const {
 }
 
 std::string Screen::checkTip(const SlotView& s) const {
-    const auto* tip = tipOpen() ? dynamic_cast<const wb::Popup*>(card_->parent()) : nullptr;
-    if (!tip || tip->anchor() != &s) return "the tooltip is not open on the slot";
+    if (!tipOpen() || win_.tooltipAnchor() != &s) return "the tooltip is not open on the slot";
     const Item& item = *inv_.itemAt(s.loc());
     if (!tipName_ || tipName_->text() != item.name)
         return "the tooltip names '" + (tipName_ ? tipName_->text() : std::string()) + "'";
@@ -346,11 +344,15 @@ std::vector<Step> Screen::tour() {
                      if (focus_ != bag_[cell]) return std::string("D-pad left did not move to the next cell");
                      if (ctx_.inputFamily() == wb::InputFamily::KeyboardMouse || prompts_[0]->shownFamily() != ctx_.inputFamily())
                          return std::string("the prompts did not switch to the pad");
+                     waitForTooltip();
+                     if (std::string why = checkTip(*bag_[cell]); !why.empty()) return "the pad's card: " + why;
                      const Item* shiv = inv_.itemAt(Loc::bag(cell));
                      const Item* sword = inv_.equipped(Slot::MainHand);
                      pad(wb::GamepadButton::A);
                      if (inv_.equipped(Slot::MainHand) != shiv || inv_.itemAt(Loc::bag(cell)) != sword)
                          return std::string("A did not equip the dagger");
+                     // The open card now shows the sword that came back to the cell (refreshTooltip).
+                     if (std::string why = checkTip(*bag_[cell]); !why.empty()) return "after A, the card: " + why;
                      if (primary_->label() != "Equip") return std::string("the prompt does not read Equip");
                      pad(wb::GamepadButton::A);
                      if (inv_.equipped(Slot::MainHand) != sword) return std::string("A did not equip the sword back");

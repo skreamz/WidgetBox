@@ -34,6 +34,8 @@
 // The chart tooltip pinned by --tooltip is the traffic chart's tooltip content (a card with the
 // bucket and both periods' values), shown above its data point with Window::showTooltip at a
 // spot; each pass calls it again, which moves the card as the data slides without rebuilding it.
+// The window shows one tooltip at a time, so while a hover tooltip shows (a bar's) the card
+// waits, and it comes back when that one hides.
 //
 // Flags (the smoke tests run them under the offscreen video driver):
 //   --light         open in the light theme;
@@ -311,6 +313,8 @@ public:
     void clickThemeButton() { themeButton_->clicked.emit(); }
     // The --exit checks: empty when the run is right, else why not.
     std::string check(std::uint64_t frames) const;
+    // The --tooltip card: shown, its text current, above its point (empty when right).
+    std::string checkCard() const;
 
 private:
     void buildSidebar(wb::Widget& page);
@@ -375,8 +379,8 @@ private:
     wb::Column* card_ = nullptr;
     wb::Label *tipTitle_ = nullptr, *tipCurrent_ = nullptr, *tipPrevious_ = nullptr;
     wb::ScopedConnection cardGone_;
-    // The card's popup while it shows the card (the window's tooltip), else null.
-    const wb::Popup* cardPopup() const;
+    // Whether the window's tooltip shows the card now (Window::tooltipAnchor is the chart).
+    bool cardShown() const;
     std::vector<wb::ScopedConnection> conns_;
 };
 
@@ -621,9 +625,8 @@ std::unique_ptr<wb::Widget> Dashboard::makeCard() {
     return card;
 }
 
-const wb::Popup* Dashboard::cardPopup() const {
-    const auto* p = card_ ? dynamic_cast<const wb::Popup*>(card_->parent()) : nullptr;
-    return p && p->isOpen() ? p : nullptr;
+bool Dashboard::cardShown() const {
+    return card_ && win_.tooltipAnchor() == traffic_ && card_->parent() && card_->parent()->visible();
 }
 
 void Dashboard::selectSection(std::size_t i) {
@@ -723,6 +726,9 @@ void Dashboard::keepTooltip() {
     if (!opts_.tooltip) return;
     const wb::Rect r = traffic_->pointRect(kPinned);
     if (r.empty()) return;
+    // The window shows one tooltip: while a hover tooltip (a bar's, say) shows, the card waits,
+    // and comes back on the first pass after that tooltip hides.
+    if (win_.tooltipAnchor() && !cardShown()) return;
     // Above the point and its ring, 10 clear of it. Shows the card (the factory builds it), opens
     // it again if it closed (its point scrolled out of view at a narrow width, say), moves it
     // when the point moved, and changes nothing when it did not.
@@ -733,6 +739,16 @@ void Dashboard::keepTooltip() {
     tipTitle_->setText(texts[0]);
     tipCurrent_->setText(texts[1]);
     tipPrevious_->setText(texts[2]);
+}
+
+std::string Dashboard::checkCard() const {
+    if (!cardShown()) return "--tooltip: the pinned tooltip is not open";
+    const std::string want = "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned]));
+    if (tipCurrent_->text() != want) return "--tooltip: the tooltip shows '" + tipCurrent_->text() + "'";
+    const wb::Rect box = card_->parent()->bounds(), point = traffic_->pointRect(kPinned);
+    if (box.y + box.h > point.y + 1 || box.x > point.x + point.w || box.x + box.w < point.x)
+        return "--tooltip: the tooltip is not above its point";
+    return {};
 }
 
 void Dashboard::hoverProbe() {
@@ -811,15 +827,12 @@ std::string Dashboard::check(std::uint64_t frames) const {
     if (!spot || !spot->text.starts_with(std::string(Metrics::channelName(kProbedBar)) + ": $"))
         return "the hovered bar's tooltip is '" + (spot ? spot->text : std::string()) + "'";
 
-    const wb::Popup* tip = cardPopup();
     if (opts_.tooltip) {
-        if (!tip || tip->anchor() != traffic_) return "--tooltip: the pinned tooltip is not open";
-        const std::string want = "This period  " + dashboard::grouped(std::llround(metrics_.current()[kPinned]));
-        if (tipCurrent_->text() != want) return "--tooltip: the tooltip shows '" + tipCurrent_->text() + "'";
-        const wb::Rect box = tip->bounds(), point = traffic_->pointRect(kPinned);
-        if (box.y + box.h > point.y + 1 || box.x > point.x + point.w || box.x + box.w < point.x)
-            return "--tooltip: the tooltip is not above its point";
-    } else if (tip) {
+        // The card, unless the probed bar's hover tooltip has the window's one tooltip now (the
+        // card was checked before the probe, checkCard).
+        if (win_.tooltipAnchor() != bars_)
+            if (std::string why = checkCard(); !why.empty()) return why;
+    } else if (cardShown()) {
         return "the pinned tooltip is open without --tooltip";
     }
     const wb::Theme* want = (opts_.light ? light_ : dark_).get();
@@ -881,6 +894,8 @@ int run(const Options& o) {
             }
             if (o.exitAfter && !probed && static_cast<double>(f) >= kProbeAt * static_cast<double>(o.frames)) {
                 probed = true;
+                // The card before the probe's hover tooltip may take the window's one tooltip.
+                if (o.tooltip && why.empty()) why = d.checkCard();
                 d.hoverProbe();
             }
             if (o.exitAfter && f >= o.frames) app.quit(0);
