@@ -186,15 +186,12 @@ SETTINGS_SET=      # smoke mode changed the font scale, animator scale or night 
 DENSITY_SET=       # a step overrode the display's density (the teardown resets it)
 OVERLAY_SET=       # step 9a enabled this resource overlay (the teardown disables it)
 SCREEN_SET=        # the screen is kept on (svc power stayon); the teardown puts the values back (below)
-# The two screen settings: the teardown writes back the values found at start (logged then), unless
-# they are not the AVD's own:
-#   - stay_on_while_plugged_in 7 is the script's own `svc power stayon true`, left by a run that
-#     died before its teardown;
-#   - 0 and 60000 are what two runs of an earlier version of this teardown wrote (fixed values
-#     that were not the image's).
-# Then it writes the emulator image's own defaults, as the first run's log showed them: the
-# goldfish overlay's SettingsProvider values, stay on while plugged in (stored as 1) and a screen
-# timeout of Integer.MAX_VALUE.
+# The two screen settings: the teardown writes back each value found at start (logged then), unless
+# that value is not the AVD's own: not a number (an unset setting reads "null"), or for
+# stay_on_while_plugged_in 7, the script's own `svc power stayon true` left by a run that died
+# before its teardown. Such a value is replaced by that setting's default in the emulator image, as
+# the first run's log showed them: the goldfish overlay's SettingsProvider values, stay on while
+# plugged in (stored as 1) and a screen timeout of Integer.MAX_VALUE.
 IMAGE_STAY_ON=1
 IMAGE_SCREEN_OFF_TIMEOUT=2147483647
 FOUND_STAY_ON=
@@ -202,10 +199,8 @@ FOUND_SCREEN_OFF_TIMEOUT=
 # screen_restore_values: the two values the teardown writes, "<stay_on> <screen_off_timeout>".
 screen_restore_values() {
     local stay=$FOUND_STAY_ON off=$FOUND_SCREEN_OFF_TIMEOUT
-    if [[ ! $stay =~ ^[0-9]+$ || ! $off =~ ^[0-9]+$ || $stay == 7 || ($stay == 0 && $off == 60000) ]]; then
-        stay=$IMAGE_STAY_ON
-        off=$IMAGE_SCREEN_OFF_TIMEOUT
-    fi
+    [[ $stay =~ ^[0-9]+$ && $stay != 7 ]] || stay=$IMAGE_STAY_ON
+    [[ $off =~ ^[0-9]+$ ]] || off=$IMAGE_SCREEN_OFF_TIMEOUT
     echo "$stay $off"
 }
 emulator_gone() {
@@ -1035,6 +1030,10 @@ if [[ $MODE == game ]]; then
     fi
     read -r PW PH <<<"$(app_pixels game-ui\ waiting-for-rotation)"
     [[ -n ${PH:-} ]] || die "cannot parse the waiting-for-rotation line"
+    # Once more just before the rotation: a size change from the re-creation that settled after
+    # the check above would end the rotation wait too.
+    (($(count 'game-tour resized ok') == 0)) ||
+        die "game: the re-creation changed the window's size and ended the tour's rotation wait (game-tour resized ok before the rotation)"
     if ((PW > PH)); then
         say "the app is ${PW}x${PH} px: rotating to portrait"
         rotate_to portrait
