@@ -5,12 +5,18 @@
 
 1. A HotSpot heap: LeakFixture.java dumps its own heap. Its Activity held through a static list
    is reported with the chain from the class's static field; the one held only by a WeakReference
-   is not reachable; the one in a local variable is reachable from a root that is no static.
+   is not reachable; the one in a local variable is reachable from a root that is no static, a
+   Java frame of the thread 'main' whose method (HotSpot writes stack frames) is LeakFixture.main.
 2. An ART-style heap written here (id size 4, ART's extra tags: HEAP_DUMP_INFO, an interned-string
    root, a primitive array without data): a destroyed WidgetBoxActivity held by a binder stub
    (a Binder subclass) through a JNI global root, as a clipboard listener would hold it, is
    reported as "JNI global, binder" with each field on the way; the current activity through a
-   static field; one only behind a WeakReference held by a JNI global is not reachable.
+   static field; one only behind a WeakReference held by a JNI global is not reachable. The
+   activities extend android.app.Activity: each block says mDestroyed and mFinished. The first
+   activity, destroyed, is held only by a Java frame of a thread named SDLThread (its name a
+   String over a char array, its thread object a root of the same serial; no stack frames, as ART
+   writes none): the root line names the thread and the frame, and says there is no method. The
+   JNI global roots give their global reference id.
 """
 
 import os
@@ -49,6 +55,10 @@ def blocks(output):
     return out[1:]  # the first is the summary
 
 
+def bl_of(output):
+    return blocks(output)
+
+
 def hotspot_case(analyzer, fixture_dir, work, javac, java):
     classes = os.path.join(work, "classes")
     os.makedirs(classes, exist_ok=True)
@@ -73,6 +83,10 @@ def hotspot_case(analyzer, fixture_dir, work, javac, java):
     check(len(unreachable) == 1, "HotSpot: the weakly held instance is not reachable", out)
     others = [b for b in bl if "reachable," in b and "STATIC_LIST" not in b]
     check(len(others) == 1, "HotSpot: the local variable's instance is reachable from another root", out)
+    if others:
+        check("held as a root: Java frame, thread 'main', frame " in others[0] and
+              ": LeakFixture.main([Ljava/lang/String;)V (LeakFixture.java:" in others[0],
+              "HotSpot: the Java frame root names the thread main and the method LeakFixture.main", out)
 
 
 class Writer:
@@ -113,9 +127,14 @@ class Writer:
         self.heap += b"\x20" + body
         return cid
 
-    def instance(self, oid, cid, values):
-        data = b"".join(struct.pack(">I", v) for v in values)
+    def instance(self, oid, cid, values, raw=b""):
+        """values: object ids (4 bytes each), then `raw`: the bytes of the remaining fields."""
+        data = b"".join(struct.pack(">I", v) for v in values) + raw
         self.heap += b"\x21" + struct.pack(">IIII", oid, 0, cid, len(data)) + data
+
+    def chars(self, oid, text):
+        data = text.encode("utf-16-be")
+        self.heap += b"\x23" + struct.pack(">IIIB", oid, 0, len(text), 5) + data
 
     def finish(self):
         self.record(0x1C, bytes(self.heap))
@@ -129,7 +148,10 @@ def art_case(analyzer, work):
     binder = w.klass("android.os.Binder", obj, [])
     stub_cls = w.klass("android.content.ClipboardManager$1", binder, [("this$0", 2)])
     manager_cls = w.klass("android.content.ClipboardManager", obj, [("mContext", 2)])
-    act_cls = w.klass("org.widgetbox.app.WidgetBoxActivity", obj, [])
+    activity_cls = w.klass("android.app.Activity", obj, [("mDestroyed", 4), ("mFinished", 4)])
+    act_cls = w.klass("org.widgetbox.app.WidgetBoxActivity", activity_cls, [])
+    string_cls = w.klass("java.lang.String", obj, [("value", 2)])
+    thread_cls = w.klass("java.lang.Thread", obj, [("name", 2)])
     ref_cls = w.klass("java.lang.ref.Reference", obj, [("referent", 2)])
     weak_cls = w.klass("java.lang.ref.WeakReference", ref_cls, [])
     old, current, weakly, stub, manager, weakref = (w.new_id() for _ in range(6))
@@ -142,20 +164,39 @@ def art_case(analyzer, work):
     w.heap += b"\x01" + struct.pack(">II", weakref, 0x7778)  # JNI global: a weak reference
     w.instance(stub, stub_cls, [manager])
     w.instance(manager, manager_cls, [old])
-    w.instance(old, act_cls, [])
-    w.instance(current, act_cls, [])
-    w.instance(weakly, act_cls, [])
+    destroyed, alive = b"\x01\x00", b"\x00\x00"  # mDestroyed, mFinished
+    w.instance(old, act_cls, [], destroyed)
+    w.instance(current, act_cls, [], alive)
+    w.instance(weakly, act_cls, [], destroyed)
     w.instance(weakref, weak_cls, [weakly])
+    # The first activity, held only by a frame of SDLThread (thread serial 7, frame -1 as ART
+    # writes it).
+    first, thread, name, chars = (w.new_id() for _ in range(4))
+    w.heap += b"\x08" + struct.pack(">III", thread, 7, 0)     # thread object root
+    w.heap += b"\x03" + struct.pack(">IIi", first, 7, -1)     # Java frame root
+    w.instance(first, act_cls, [], destroyed)
+    w.instance(thread, thread_cls, [name])
+    w.instance(name, string_cls, [chars])
+    w.chars(chars, "SDLThread")
     hprof = os.path.join(work, "art.hprof")
     with open(hprof, "wb") as f:
         f.write(w.finish())
     out = run_analyzer(analyzer, hprof, "org.widgetbox.app.WidgetBoxActivity")
-    check("3 instance(s) of org.widgetbox.app.WidgetBoxActivity" in out, "ART: three activities found", out)
+    check("4 instance(s) of org.widgetbox.app.WidgetBoxActivity" in out, "ART: four activities found", out)
+    framed = [b for b in bl_of(out) if ("@%x:" % first) in b]
+    check(len(framed) == 1 and "reachable, 0 step(s) [mDestroyed=True mFinished=False]" in framed[0],
+          "ART: the first activity, destroyed, is a root itself", out)
+    if framed:
+        check("held as a root: Java frame, thread 'SDLThread', frame -1 (the dump has no stack frames: no method)"
+              in framed[0], "ART: the Java frame root names the thread SDLThread and says no method", out)
+    check(any(("@%x: reachable" % current) in b and "[mDestroyed=False mFinished=False]" in b for b in bl_of(out)),
+          "ART: the current activity is neither destroyed nor finishing", out)
     bl = blocks(out)
     held = [b for b in bl if "JNI global, binder" in b]
     check(len(held) == 1, "ART: one activity held by a binder JNI global", out)
     if held:
         b = held[0]
+        check("held as a root" not in b, "ART: the held activity is not a root itself", out)
         check("android.content.ClipboardManager$1@%x [binder]  --.this$0-->" % stub in b,
               "ART: the stub, marked binder, and its field this$0", out)
         check("android.content.ClipboardManager@%x  --.mContext-->" % manager in b,
@@ -164,8 +205,12 @@ def art_case(analyzer, work):
               "ART: the destroyed activity at the end, two steps", out)
     check(any("sCurrentActivity (static)" in b and ("@%x" % current) in b for b in bl),
           "ART: the current activity through ActivityThread's static field", out)
-    check(any(("@%x: not reachable" % weakly) in b for b in bl),
-          "ART: the activity behind a WeakReference only is not reachable", out)
+    check(any(("@%x: not reachable" % weakly) in b and "[mDestroyed=True" in b for b in bl),
+          "ART: the activity behind a WeakReference only is not reachable (and destroyed)", out)
+    # The JNI global root entries of the stub: their global reference id.
+    stub_out = run_analyzer(analyzer, hprof, "android.content.ClipboardManager$1")
+    check("held as a root: JNI global, global ref id 0x7777" in stub_out,
+          "ART: a JNI global root gives its global reference id", stub_out)
 
 
 def main():

@@ -15,6 +15,15 @@ what kind of root it is (JNI global, Java frame, sticky class, static field of a
 every Binder object on the chain. References through java.lang.ref.Reference.referent (weak, soft,
 phantom, finalizer references) are not followed: they do not keep an object alive.
 
+Per instance it also prints:
+  - every root entry that holds the instance itself (a Java frame and a JNI global can both);
+  - for a Java frame (or JNI local) root: the thread (its name, from the thread object root of the
+    same thread serial) and the frame number, and the frame's method and line when the dump has
+    stack frames (HotSpot writes them; ART writes none, so a converted Android dump names the
+    thread and the frame's depth only);
+  - for a JNI global root: the global reference's id as the dump gives it (nothing more is there);
+  - for an android.app.Activity: whether it is destroyed (mDestroyed) or finishing (mFinished).
+
 Exit status: 0 when the dump was read (whatever it found), 2 for a file it cannot read.
 """
 
@@ -75,6 +84,12 @@ class Heap:
         self.instances = {}        # object id -> (class id, offset, length)
         self.obj_arrays = {}       # object id -> (array class id, offset, count)
         self.roots = []            # (object id, kind)
+        self.root_info = collections.defaultdict(list)  # object id -> [(tag, kind, info dict)]
+        self.prim_arrays = {}      # object id -> (type, offset, count)
+        self.class_serials = {}    # class serial -> class object id
+        self.frames = {}           # stack frame id -> (method, signature, source, class serial, line)
+        self.traces = {}           # thread serial -> [frame ids], innermost first
+        self.thread_objects = {}   # thread serial -> thread object id
         self._layouts = {}
         self._parse(nul + 1 + 4 + 8)
 
@@ -93,9 +108,20 @@ class Heap:
             if tag == 0x01:  # STRING
                 self.strings[self._id(body)] = bytes(buf[body + self.id_size:end]).decode("utf-8", "replace")
             elif tag == 0x02:  # LOAD_CLASS
+                (serial,) = struct.unpack_from(">I", buf, body)
                 class_id = self._id(body + 4)
                 name_id = self._id(body + 4 + self.id_size + 4)
                 self.class_names[class_id] = name_id  # resolved after the strings
+                self.class_serials[serial] = class_id
+            elif tag == 0x04:  # STACK_FRAME
+                ids = self.id_size
+                fid, method, sig, source = (self._id(body + i * ids) for i in range(4))
+                cserial, line = struct.unpack_from(">Ii", buf, body + 4 * ids)
+                self.frames[fid] = (method, sig, source, cserial, line)
+            elif tag == 0x05:  # STACK_TRACE
+                _, thread, count = struct.unpack_from(">III", buf, body)
+                if thread:
+                    self.traces[thread] = [self._id(body + 12 + i * self.id_size) for i in range(count)]
             elif tag in (0x0C, 0x1C):  # HEAP_DUMP, HEAP_DUMP_SEGMENT
                 self._parse_heap(body, end)
             off = end
@@ -115,6 +141,17 @@ class Heap:
                 extra_ids, extra_bytes = ROOT_EXTRA[tag]
                 if tag != 0x90:  # UNREACHABLE is not a root
                     self.roots.append((obj, ROOT_KINDS[tag]))
+                    info = {}
+                    if tag == 0x01:
+                        info["global ref"] = self._id(off + ids)
+                    elif tag in (0x02, 0x03):
+                        info["thread"], info["frame"] = struct.unpack_from(">Ii", buf, off + ids)
+                    elif tag == 0x08:
+                        info["thread"], info["trace"] = struct.unpack_from(">II", buf, off + ids)
+                        self.thread_objects[info["thread"]] = obj
+                    elif tag in (0x04, 0x06):
+                        (info["thread"],) = struct.unpack_from(">I", buf, off + ids)
+                    self.root_info[obj].append((tag, ROOT_KINDS[tag], info))
                 off += ids * (1 + extra_ids) + extra_bytes
             elif tag == 0x20:  # CLASS_DUMP
                 cid = self._id(off)
@@ -158,8 +195,10 @@ class Heap:
                 self.obj_arrays[obj] = (acid, data, count)
                 off = data + count * ids
             elif tag == 0x23:  # PRIM_ARRAY_DUMP
+                obj = self._id(off)
                 (count,) = struct.unpack_from(">I", buf, off + ids + 4)
                 t = buf[off + ids + 8]
+                self.prim_arrays[obj] = (t, off + ids + 9, count)
                 off += ids + 9 + count * TYPE_SIZES[t]
             elif tag == 0xC3:  # ART: PRIMITIVE_ARRAY_NODATA
                 off += ids + 9
@@ -196,6 +235,66 @@ class Heap:
                 pos += self._value_size(t)
         self._layouts[cid] = layout
         return layout
+
+    def field(self, obj, name):
+        """The value of the instance field `name` (the most derived class's first), or None."""
+        inst = self.instances.get(obj)
+        if inst is None:
+            return None
+        cid, data, length = inst
+        pos = 0
+        for c in self.superclasses(cid):
+            for name_id, t in self.classes[c][1]:
+                size = self._value_size(t)
+                if self.strings.get(name_id) == name and pos + size <= length:
+                    if t == TYPE_OBJECT:
+                        return self._id(data + pos)
+                    fmt = {4: ">?", 5: ">H", 6: ">f", 7: ">d", 8: ">b", 9: ">h", 10: ">i", 11: ">q"}[t]
+                    return struct.unpack_from(fmt, self.buf, data + pos)[0]
+                pos += size
+        return None
+
+    def string(self, obj):
+        """The text of a java.lang.String instance, or None."""
+        if not obj or obj not in self.instances:
+            return None
+        arr = self.prim_arrays.get(self.field(obj, "value") or 0)
+        if arr is None:
+            return None
+        t, data, count = arr
+        raw = bytes(self.buf[data:data + count * TYPE_SIZES[t]])
+        return raw.decode("utf-16-be", "replace") if t == 5 else raw.decode("latin-1")
+
+    def thread_name(self, serial):
+        obj = self.thread_objects.get(serial)
+        name = self.string(self.field(obj, "name")) if obj else None
+        return name if name is not None else "thread #%d" % serial
+
+    def root_details(self, tag, info):
+        """A description of one root entry's extra data."""
+        if tag == 0x01:
+            return "global ref id 0x%x" % info["global ref"]
+        if tag in (0x02, 0x03):
+            text = "thread '%s', frame %d" % (self.thread_name(info["thread"]), info["frame"])
+            trace = self.traces.get(info["thread"])
+            if trace and 0 <= info["frame"] < len(trace) and trace[info["frame"]] in self.frames:
+                method, sig, source, cserial, line = self.frames[trace[info["frame"]]]
+                cls = self.name(self.class_serials.get(cserial, 0))
+                text += ": %s.%s%s (%s:%d)" % (cls, self.strings.get(method, "?"), self.strings.get(sig, ""),
+                                              self.strings.get(source, "?"), line)
+            elif not self.frames:
+                text += " (the dump has no stack frames: no method)"
+            return text
+        if tag in (0x04, 0x06, 0x08):
+            return "thread '%s'" % self.thread_name(info["thread"])
+        return ""
+
+    def activity_state(self, obj):
+        """'destroyed', 'finishing', ... of an android.app.Activity instance; None otherwise."""
+        if obj not in self.instances or not self.is_a(self.instances[obj][0], "android.app.Activity"):
+            return None
+        destroyed, finished = self.field(obj, "mDestroyed"), self.field(obj, "mFinished")
+        return "mDestroyed=%s mFinished=%s" % (destroyed, finished)
 
     def refs(self, obj):
         """(label, target id) for each strong reference out of the object."""
@@ -296,14 +395,21 @@ def main(argv):
         print("")
         chain = paths.get(t)
         if chain is None:
-            print("%s: not reachable from any root (garbage the dump kept)" % heap.describe(t))
+            state = heap.activity_state(t)
+            print("%s: not reachable from any root (garbage the dump kept)%s" %
+                  (heap.describe(t), (" [%s]" % state) if state else ""))
             continue
-        print("%s: reachable, %d step(s):" % (heap.describe(t), len(chain) - 1))
+        state = heap.activity_state(t)
+        print("%s: reachable, %d step(s)%s:" % (heap.describe(t), len(chain) - 1,
+                                                 (" [%s]" % state) if state else ""))
         for i, (obj, label, kind) in enumerate(chain):
             text = heap.describe(obj)
             if kind is not None:
                 text = "root (%s): %s" % (heap.root_kind(obj, kind), text)
             print("  %s%s%s" % ("  " * i, text, ("  --" + label + "-->") if label else ""))
+        for tag, kind, info in heap.root_info.get(t, []):
+            details = heap.root_details(tag, info)
+            print("  held as a root: %s%s" % (kind, (", " + details) if details else ""))
     return 0
 
 

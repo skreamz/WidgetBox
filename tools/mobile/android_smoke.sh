@@ -41,8 +41,9 @@
 #           disables the overlay), then re-creation through Activity.recreate() (the app with
 #           --wb-smoke-recreate=1, =2,0 and =3,150: every re-creation kept, no "host parked:
 #           false", a frame after the last, the same pid, one "main-start", a tap that counts;
-#           the live activities after each run, after a GC in the app; after the last, within
-#           90 s, one live activity, else a heap dump with the reference chains and a failure).
+#           the live activities after a GC in the app: within 90 s at most 2, the current and the
+#           first (SDL's main() frame), and no more after 3 re-creations than after 1; else a
+#           heap dump with the reference chains and a failure).
 #           With WB_SMOKE_EXTENDED=1 (run.cmake -DEXTENDED=ON; CI only on a manual round) the
 #           extended steps follow: idle (the app again, with --wb-smoke-idle: its frame count at
 #           rest, "idle-rest frames=<n>", 5 s of host time with no frame drawn, then a tap at the
@@ -1490,22 +1491,34 @@ heap_evidence() {
         say "python3 missing: run tools/mobile/hprof_paths.py $out yourself"
     fi
 }
-# settle_activities <what> <re-creations>: the live count every 10 s for up to 90 s (system_server
-# may hold a removed binder listener until its own GC), logged each time; done at 1. Still above 1
-# after 90 s: the meminfo objects, a heap dump with the reference chains (heap_evidence), and the
-# run fails. (The final form of this check waits for the device's evidence.)
+# settle_activities <what> <re-creations>: the live count every 10 s, logged each time, until it
+# is at most 2 for 3 counts in a row (or 1 once), for up to 90 s; LIVE holds the last count.
+#   - 1 is the current activity. 2 is the bound after a kept re-creation: SDL 3.4.18 runs the app
+#     inside SDLActivity.main(), an instance method it calls on the first activity on SDLThread
+#     (SDLMain.run: SDLActivity.mSingleton.main()), so that frame holds the first activity for
+#     the life of the process. A heap dump showed exactly that (round 3: the destroyed activity's
+#     only roots are Java frames of SDLThread; the current one is held by a JNI global, the
+#     native module's). Later activities are not held.
+#   - Above 2 after 90 s: the meminfo objects, a heap dump with the reference chains
+#     (heap_evidence), and the run fails.
 settle_activities() {
-    local end=$((SECONDS + 90)) t0=$SECONDS
+    local end=$((SECONDS + 90)) t0=$SECONDS low=0
     while :; do
         sleep 10
         live_activities
         say "live activities $1 ($2 re-creations), after $((SECONDS - t0)) s: $LIVE"
         ((LIVE == 1)) && return 0
+        if ((LIVE <= 2)); then
+            low=$((low + 1))
+            ((low >= 3)) && { say "$1: 1 destroyed activity stays (the first, held by SDL's main() frame)"; return 0; }
+        else
+            low=0
+        fi
         ((SECONDS < end)) || break
     done
     adbx shell dumpsys meminfo "$PACKAGE" | tr -d '\r' | grep -A6 -E '^ *Objects' >&2 || true
     heap_evidence "$1"
-    die "$1: $LIVE live activities 90 s after $2 re-creations, 1 expected (the destroyed ones stay reachable; see the chains above)"
+    die "$1: $LIVE live activities 90 s after $2 re-creations, at most 2 expected (the current and the first; see the chains above)"
 }
 
 # 9a. Configuration changes that now re-lay out the running activity (configChanges lists
@@ -1575,8 +1588,9 @@ adbx shell am force-stop "$PACKAGE"
 #     then "test re-creations done", never "host parked: false", "wb::App: activity re-created",
 #     a frame drawn after the last re-creation, the same pid, one "main-start", and a tap on the
 #     button that counts. After each run the app collects its garbage (wb_gc) and dumpsys meminfo
-#     counts the live activities (logged: does it grow with the re-creations?); after the last
-#     run it must reach 1 within 90 s, or the script dumps the app's heap, prints the reference
+#     counts the live activities; after the first and the last run it must settle at 2 or fewer
+#     within 90 s (the current activity and the first, which SDL's main() frame holds), and not
+#     grow from the first run to the last, or the script dumps the app's heap, prints the reference
 #     chain to each WidgetBoxActivity (tools/mobile/hprof_paths.py) and fails.
 #       - 1: one re-creation.
 #       - 2,0: two back to back: the second is asked in the new activity's onResume, right after
@@ -1608,13 +1622,15 @@ recreate_run() {
     logs | grep -E 'WidgetBoxActivity *: re-creation starts' | sed 's/^/android smoke:   /' || true
 }
 recreate_run 1
-record_activities "after 1 re-creation"
+settle_activities "after 1 re-creation" 1
+live_after_one=$LIVE
 recreate_run 2,0
 record_activities "after 2 re-creations"
 recreate_run 3,150
-# The re-created activities are gone after a GC: one live activity (each run is a fresh process,
-# so the counts above show whether it grows with the re-creations).
+# After a GC: the current activity and at most the first one (SDL's main() frame); each run is a
+# fresh process, and 3 re-creations keep no more than 1 did.
 settle_activities "after the re-creations of 3,150" 3
+((LIVE <= live_after_one)) || die "live activities grow with re-creations: $live_after_one after 1, $LIVE after 3"
 adbx shell am force-stop "$PACKAGE"
 
 # --- Extended steps (WB_SMOKE_EXTENDED=1: run.cmake -DEXTENDED=ON) ------------------------------
@@ -1691,7 +1707,7 @@ adbx shell am force-stop "$PACKAGE"
 #          returns, before its new surface, with SDL still paused from the HOME (onPause sends
 #          SDL a resume first).
 #       e. In the foreground.
-#       f. (below) accessibility after re-creation; then, after a GC, one live activity.
+#       f. (below) accessibility after re-creation; then, after a GC, at most 2 live activities.
 say "extended: activity re-creation"
 fresh_app
 tap_button
