@@ -1896,7 +1896,7 @@ TEST_CASE("askNumber: accepts in-range values, refuses the rest, and Escape canc
     CHECK(f.dialogGone());
 }
 
-TEST_CASE("askNumber: maxLength and validate apply; the range may be given reversed") {
+TEST_CASE("askNumber: maxLength and validate apply, the range may be given reversed") {
     AskFixture f;
     std::optional<double> got;
     wb::InputOptions o;
@@ -1966,7 +1966,7 @@ TEST_CASE("askChoice: the initial item, arrows, Enter, a double click, OK and Es
     CHECK(f.dialogGone());
 }
 
-TEST_CASE("askChoice: no items, or none selected, keeps OK off; Escape still cancels") {
+TEST_CASE("askChoice: no items, or none selected, keeps OK off, Escape still cancels") {
     AskFixture f;
     int calls = 0;
     std::optional<std::size_t> got{7};
@@ -1993,7 +1993,7 @@ TEST_CASE("askChoice: no items, or none selected, keeps OK off; Escape still can
     CHECK_FALSE(got.has_value());
 }
 
-TEST_CASE("confirm: the yes button is the default; Enter accepts and Escape declines") {
+TEST_CASE("confirm: the yes button is the default, Enter accepts and Escape declines") {
     AskFixture f;
     int calls = 0;
     std::optional<bool> got;

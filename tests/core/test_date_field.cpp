@@ -354,7 +354,7 @@ TEST_CASE("DateField: Escape or a press outside closes the popup and commits not
     CHECK(f.df.date() == Date{2026, 12, 22});
 }
 
-TEST_CASE("DateField: Down opens the popup; F4, Alt+Up and Alt+Down close it without committing") {
+TEST_CASE("DateField: Down opens the popup, F4, Alt+Up and Alt+Down close it without committing") {
     DateFixture f;
     f.key(wb::Key::Down);
     REQUIRE(f.df.isOpen());
